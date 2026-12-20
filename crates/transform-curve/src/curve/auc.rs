@@ -8,15 +8,16 @@
 //!   measurement techniques. *Journal of Pharmacokinetics and Biopharmaceutics*, 16(3), 303-309.
 //!   `doi:10.1007/bf01062139`.
 
+use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
-    AnalysisSpec, AreaUnderCurveSpec, AucBaseline, Cell, ChecklistItem, ChecklistStatus, DataSheet, MultipleVariablesTable, ResultCell,
-    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, SummarizedPoint, TableArchetype, VariableColumn,
-    VariableRole, XColumnMode, XyTable,
+    AnalysisSpec, AreaUnderCurveSpec, AucBaseline, Cell, ChecklistItem, ChecklistStatus, DataSheet, MAX_TITLE_BYTES, MultipleVariablesTable,
+    ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SubcolumnMode, SummarizedPoint, TableArchetype,
+    VariableColumn, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_math::{SafeClamp, normalize_zero, sum};
 
-use super::{CurvePoint, prepare_sorted_points};
-use curvebook_transform_core::TransformError;
+use super::{CurvePoint, compute_xy_observation_accounting, pool_parametric_auc_group, prepare_sorted_points};
+use curvebook_transform_core::{TransformError, bounded_suffixed_str};
 
 /// Options controlling Area Under the Curve and peak detection.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -266,6 +267,8 @@ pub fn execute_area_under_curve(source: &DataSheet, analysis: &AnalysisSpec, spe
     push_auc_scalars(&mut sheet.scalars, &outcomes);
     sheet.analyzable_data = Some(build_auc_analyzable_sheet(analysis, &outcomes)?);
     sheet.checklist = build_auc_checklist(&outcomes, spec, non_numeric_x_rows);
+    let analyzed: usize = outcomes.iter().filter_map(|o| o.outcome.as_ref().ok()).map(|e| e.result.n_points).sum();
+    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, analyzed, false));
     Ok(sheet)
 }
 
@@ -339,27 +342,7 @@ fn collect_parametric_auc_points(xy: &XyTable, data_set: usize, active_rows: &mu
             let se = (first_pt.n >= 2.0).then(|| first_pt.sd / first_pt.n.sqrt());
             out.push((x_k, first_pt.mean, se));
         } else if let Some(group) = rows.get(i..j) {
-            let mut n_acc = sum::NeumaierSum::new();
-            let mut wmean_acc = sum::NeumaierSum::new();
-            let mut ssw_acc = sum::NeumaierSum::new();
-            for &(_, pt) in group {
-                n_acc.add(pt.n);
-                wmean_acc.add(pt.n * pt.mean);
-                ssw_acc.add(pt.ss_within);
-            }
-            let n_tot = n_acc.total();
-            let mean_p = wmean_acc.total() / n_tot;
-            let mut ssb_acc = sum::NeumaierSum::new();
-            for &(_, pt) in group {
-                let d = pt.mean - mean_p;
-                ssb_acc.add(pt.n * d * d);
-            }
-            let se = if n_tot >= 2.0 {
-                let sd_p = ((ssw_acc.total() + ssb_acc.total()) / (n_tot - 1.0)).max(0.0).sqrt();
-                Some(sd_p / n_tot.sqrt())
-            } else {
-                None
-            };
+            let (mean_p, se) = pool_parametric_auc_group(group);
             out.push((x_k, mean_p, se));
         }
         i = j;
@@ -408,8 +391,9 @@ fn collect_replicate_auc_points(
     Ok(out)
 }
 
-fn boundary_tol(bound: f64) -> f64 {
-    1e-12 * bound.abs().max(1.0)
+fn boundary_tol(bound: f64, span: f64) -> f64 {
+    let scale = if span.is_finite() { bound.abs().max(span.abs()) } else { bound.abs() };
+    1e-12 * scale
 }
 
 fn validate_window_options(opts: &AucWindowOptions) -> Result<(), TransformError> {
@@ -456,10 +440,16 @@ fn resolve_window_bounds(pts: &mut [CurvePoint], x_min: Option<f64>, x_max: Opti
     };
     let data_min = first.x;
     let data_max = last.x;
+    let data_span = (data_max - data_min).abs();
+    let window_span = match (x_min, x_max) {
+        (Some(lo), Some(hi)) => (hi - lo).abs().max(data_span),
+        _ => data_span,
+    };
+    let tol_span = if window_span.is_finite() { window_span } else { data_min.abs().max(data_max.abs()) };
 
     let start_x = match x_min {
         Some(req_min) => {
-            let tol = boundary_tol(req_min);
+            let tol = boundary_tol(req_min, tol_span);
             if data_min > req_min + tol {
                 return Err(format!(
                     "lower X coverage failed: data starts at {}, requires <= {}",
@@ -479,7 +469,7 @@ fn resolve_window_bounds(pts: &mut [CurvePoint], x_min: Option<f64>, x_max: Opti
 
     let end_x = match x_max {
         Some(req_max) => {
-            let tol = boundary_tol(req_max);
+            let tol = boundary_tol(req_max, tol_span);
             if data_max < req_max - tol {
                 return Err(format!(
                     "upper X coverage failed: data ends at {}, requires >= {}",
@@ -572,12 +562,15 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
     let (pos_area, neg_area, raw_peaks) = integrate_segments_and_peaks(&clipped, resolved_baseline);
     let net_area = normalize_zero(pos_area - neg_area);
     let total_area = normalize_zero(pos_area + neg_area);
+    if !pos_area.is_finite() || !neg_area.is_finite() || !net_area.is_finite() || !total_area.is_finite() {
+        return Err(String::from("AUC integration overflowed to non-finite area"));
+    }
 
     let mut missing_se_x = Vec::new();
     let mut knot_weights = Vec::new();
     let mut first_contrib_idx = n;
     let mut last_contrib_idx = 0_usize;
-    let mut var_acc = sum::NeumaierSum::new();
+    let mut se_terms = Vec::new();
 
     for (idx, ((pt, &is_contrib), w_acc)) in pts.iter().zip(contributing.iter()).zip(weight_acc.iter()).enumerate() {
         if !is_contrib {
@@ -588,12 +581,15 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
         let w = normalize_zero(w_acc.total());
         knot_weights.push((pt.x, w));
         match pt.se {
-            Some(se) => var_acc.add((w * se) * (w * se)),
+            Some(se) => se_terms.push(w * se),
             None => missing_se_x.push(pt.x),
         }
     }
 
-    let standard_error = if opts.compute_bailer_se && missing_se_x.is_empty() { Some(normalize_zero(var_acc.total().max(0.0).sqrt())) } else { None };
+    let standard_error = if opts.compute_bailer_se && missing_se_x.is_empty() { Some(normalize_zero(sum::scaled_norm2(&se_terms))) } else { None };
+    if standard_error.is_some_and(|se| !se.is_finite()) {
+        return Err(String::from("AUC Bailer standard error overflowed to non-finite value"));
+    }
 
     let qualifying: Vec<PeakSummary> = raw_peaks
         .into_iter()
@@ -605,6 +601,9 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
         })
         .collect();
     let total_peak_area = normalize_zero(sum::sum(&qualifying.iter().map(|p| p.area).collect::<Vec<_>>()));
+    if !total_peak_area.is_finite() {
+        return Err(String::from("AUC peak area overflowed to non-finite value"));
+    }
     let n_points = knot_weights.len();
 
     Ok(WindowedAucInternal {
@@ -646,14 +645,10 @@ pub(super) fn collapse_tied_auc_points(pts: &[CurvePoint]) -> Result<Vec<CurvePo
             let ys: Vec<f64> = slice.iter().map(|p| p.y).collect();
             let mean_y = sum::mean(&ys)?;
             let se = if slice.iter().all(|p| p.se.is_some()) {
-                let mut var_acc = sum::NeumaierSum::new();
-                for p in slice {
-                    let s = p.se.unwrap_or(0.0);
-                    var_acc.add(s * s);
-                }
+                let (scale, sum_sq) = sum::scaled_sum_squares(slice.iter().filter_map(|p| p.se));
                 #[allow(clippy::cast_precision_loss)]
                 let m = slice.len() as f64;
-                Some(var_acc.total().max(0.0).sqrt() / m)
+                Some(if scale == 0.0 || !scale.is_finite() { scale } else { scale * (sum_sq.sqrt() / m) })
             } else {
                 None
             };
@@ -692,7 +687,7 @@ fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64,
         let d1 = p1.y - baseline;
 
         if d0 >= 0.0 && d1 >= 0.0 {
-            let area = 0.5 * (d0 + d1) * dx;
+            let area = (0.5 * d0 + 0.5 * d1) * dx;
             pos_acc.add(area);
             if d0 > 0.0 || d1 > 0.0 {
                 let pk = active.get_or_insert_with(|| ActivePeak { start_x: p0.x, peak_x: p0.x, peak_y: p0.y, area_acc: sum::NeumaierSum::new() });
@@ -708,7 +703,7 @@ fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64,
                 peaks.push(finish_peak(finished, p1.x, baseline));
             }
         } else if d0 <= 0.0 && d1 <= 0.0 {
-            neg_acc.add(-0.5 * (d0 + d1) * dx);
+            neg_acc.add(-(0.5 * d0 + 0.5 * d1) * dx);
             if let Some(finished) = active.take() {
                 peaks.push(finish_peak(finished, p0.x, baseline));
             }
@@ -834,7 +829,7 @@ fn count_bridged_interior_rows(xy: &XyTable, active_rows: &[bool], orig_knot_xs:
 }
 
 pub(super) fn auc_num_cell(value: f64) -> ResultCell {
-    ResultCell::Number { value, prefix: None, units: None }
+    if value.is_finite() { ResultCell::Number { value, prefix: None, units: None } } else { ResultCell::Empty }
 }
 
 fn dominant_peak(peaks: &[PeakSummary]) -> Option<&PeakSummary> {
@@ -1048,17 +1043,18 @@ fn build_auc_analyzable_sheet(analysis: &AnalysisSpec, outcomes: &[SeriesAucOutc
                 let r = &eval.result;
                 #[allow(clippy::cast_precision_loss)]
                 let n_pts = r.n_points as f64;
+                let fin = |v: f64| if v.is_finite() { Cell::number(v) } else { Cell::empty() };
                 let vals = [
-                    Cell::number(r.start_x),
-                    Cell::number(r.end_x),
-                    Cell::number(r.span),
-                    Cell::number(n_pts),
-                    Cell::number(r.resolved_baseline),
-                    Cell::number(r.auc.positive_area),
-                    Cell::number(r.auc.negative_area),
-                    Cell::number(r.auc.net_area),
-                    Cell::number(r.auc.total_area),
-                    r.auc.standard_error.map_or_else(Cell::empty, Cell::number),
+                    fin(r.start_x),
+                    fin(r.end_x),
+                    fin(r.span),
+                    fin(n_pts),
+                    fin(r.resolved_baseline),
+                    fin(r.auc.positive_area),
+                    fin(r.auc.negative_area),
+                    fin(r.auc.net_area),
+                    fin(r.auc.total_area),
+                    r.auc.standard_error.map_or_else(Cell::empty, fin),
                 ];
                 for (var, val) in
                     [&mut *v1, &mut *v2, &mut *v3, &mut *v4, &mut *v5, &mut *v6, &mut *v7, &mut *v8, &mut *v9, &mut *v10].into_iter().zip(vals)
@@ -1072,12 +1068,9 @@ fn build_auc_analyzable_sheet(analysis: &AnalysisSpec, outcomes: &[SeriesAucOutc
     }
 
     let mv = MultipleVariablesTable { row_titles, row_titles_expanded: false, variables };
-    let data_id = format!("{}-data", analysis.id.as_str());
-    let data_title = format!("{} (data)", analysis.effective_title());
-    let sheet = match DataSheet::new(data_id, data_title.clone(), TableArchetype::MultipleVariables(mv.clone())) {
-        Ok(s) => s,
-        Err(_) => DataSheet::new(analysis.id.as_str(), analysis.effective_title(), TableArchetype::MultipleVariables(mv))?,
-    };
+    let data_id = bounded_suffixed_str(analysis.id.as_str(), "-data", MAX_SHEET_ID_BYTES);
+    let data_title = bounded_suffixed_str(analysis.effective_title(), " (data)", MAX_TITLE_BYTES);
+    let sheet = DataSheet::new(data_id, data_title, TableArchetype::MultipleVariables(mv))?;
     Ok(sheet)
 }
 
@@ -1165,12 +1158,13 @@ fn push_window_comparability_checklist_item(items: &mut Vec<ChecklistItem>, outc
             Some((entry.title.as_str(), r.start_x, r.end_x, r.span))
         })
         .collect();
-    let Some(&(_, ref_start, ref_end, _)) = available.first() else {
+    let Some(&(_, ref_start, ref_end, ref_span)) = available.first() else {
         return;
     };
-    let differs = available.iter().skip(1).any(|&(_, start_x, end_x, _)| {
-        let tol_start = boundary_tol(ref_start.abs().max(start_x.abs()));
-        let tol_end = boundary_tol(ref_end.abs().max(end_x.abs()));
+    let differs = available.iter().skip(1).any(|&(_, start_x, end_x, span)| {
+        let span_scale = ref_span.max(span);
+        let tol_start = boundary_tol(ref_start.abs().max(start_x.abs()), span_scale);
+        let tol_end = boundary_tol(ref_end.abs().max(end_x.abs()), span_scale);
         (start_x - ref_start).abs() > tol_start || (end_x - ref_end).abs() > tol_end
     });
     if !differs {

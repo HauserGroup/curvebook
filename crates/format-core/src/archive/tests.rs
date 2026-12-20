@@ -1142,3 +1142,134 @@ fn migrate_v15_to_v16_backfills_result_frozen_and_preserves_frozen_stale_roundtr
     assert!(reopened.result_sheets[0].frozen);
     assert_eq!(reopened.result_sheets[0].status, ResultStatus::FrozenStale);
 }
+
+#[test]
+fn overwrite_preflight_checks_document_json_version_and_compression_even_when_manifest_supported() {
+    use super::ensure_existing_archive_not_newer_bytes;
+    use crate::FormatError;
+    use crate::zip::ZipWriter;
+
+    let future_ver = CURRENT_SCHEMA_VERSION + 5;
+    // 1. manifest.json reports supported version, document.json has newer version first.
+    let mut zw = ZipWriter::with_limits(super::native_archive_zip_limits());
+    zw.add_file(MANIFEST_PATH, format!(r#"{{"schema_version":{CURRENT_SCHEMA_VERSION}}}"#).into_bytes()).unwrap();
+    zw.add_file(DOCUMENT_PATH, format!(r#"{{"schema_version":{future_ver},"title":"Future"}}"#).into_bytes()).unwrap();
+    let zip_prefix = zw.finish().unwrap();
+    assert!(matches!(
+        ensure_existing_archive_not_newer_bytes(&zip_prefix),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported: CURRENT_SCHEMA_VERSION }) if version == future_ver
+    ));
+
+    // 2. manifest.json reports supported version, document.json has newer version AFTER >512 bytes.
+    let mut zw2 = ZipWriter::with_limits(super::native_archive_zip_limits());
+    zw2.add_file(MANIFEST_PATH, format!(r#"{{"schema_version":{CURRENT_SCHEMA_VERSION}}}"#).into_bytes()).unwrap();
+    let pad = "x".repeat(600);
+    zw2.add_file(DOCUMENT_PATH, format!(r#"{{"title":"{pad}","schema_version":{future_ver}}}"#).into_bytes()).unwrap();
+    let zip_late = zw2.finish().unwrap();
+    assert!(matches!(
+        ensure_existing_archive_not_newer_bytes(&zip_late),
+        Err(FormatError::UnsupportedSchemaVersion { version, max_supported: CURRENT_SCHEMA_VERSION }) if version == future_ver
+    ));
+
+    // 3. manifest.json reports supported version, document.json uses unsupported Zstd compression (method 93).
+    let mut raw = Vec::new();
+    let mut writer = rawzip::ZipArchiveWriter::new(&mut raw);
+    let (mut e1, cfg1) = writer.new_file(MANIFEST_PATH).compression_method(rawzip::CompressionMethod::STORE).start().unwrap();
+    let mut w1 = cfg1.wrap(&mut e1);
+    std::io::Write::write_all(&mut w1, format!(r#"{{"schema_version":{CURRENT_SCHEMA_VERSION}}}"#).as_bytes()).unwrap();
+    let (_, d1) = w1.finish().unwrap();
+    e1.finish(d1).unwrap();
+    let (mut e2, cfg2) = writer.new_file(DOCUMENT_PATH).compression_method(rawzip::CompressionMethod::from(93)).start().unwrap();
+    let mut w2 = cfg2.wrap(&mut e2);
+    std::io::Write::write_all(&mut w2, b"zstd-payload").unwrap();
+    let (_, d2) = w2.finish().unwrap();
+    e2.finish(d2).unwrap();
+    writer.finish().unwrap();
+    assert!(matches!(
+        ensure_existing_archive_not_newer_bytes(&raw),
+        Err(FormatError::UnsupportedCompression { ref entry, method: 93 }) if entry == DOCUMENT_PATH
+    ));
+}
+
+#[test]
+fn measure_compressed_archive_bytes_counts_image_assets_uncompressed() {
+    use curvebook_doc::{ImageMimeKind, ProjectImageAsset};
+    use flate2::Compression;
+
+    let mut doc = ProjectDocument::new("Stored Image Budget").unwrap();
+    // Highly compressible payload (256 KiB of zeros) that deflate would shrink to <1 KiB,
+    // but BorrowedZipWriter stores uncompressed (`METHOD_STORED`).
+    let asset_len = 256 * 1024;
+    let payload = vec![0_u8; asset_len];
+    let asset = ProjectImageAsset {
+        asset_id: curvebook_doc::content_addressed_asset_id(&payload),
+        media_type: ImageMimeKind::Tiff,
+        pixel_size: (16, 16),
+        bytes: payload,
+    };
+    doc.image_assets.push(asset);
+
+    let measured = super::io::measure_compressed_archive_bytes(&doc, 512, b"{}", &[], 128, Compression::fast()).unwrap();
+    assert!(measured >= asset_len as u64, "expected stored image asset size >= {asset_len}, got {measured}");
+}
+
+#[test]
+fn archive_open_normalize_prunes_dangling_axis_link_group_members_with_warning() {
+    use crate::zip::ZipWriter;
+    use curvebook_doc::{AxisLinkGroup, AxisSlot, SheetId, ValidationMode};
+
+    let mut doc = ProjectDocument::new("Dangling Axis Link").unwrap();
+    doc.axis_link_groups.push(AxisLinkGroup {
+        id: String::from("grp-1"),
+        name: String::from("Group 1"),
+        axis_slot: AxisSlot::X,
+        members: vec![SheetId::new("missing-graph")],
+        manual_limits: None,
+    });
+    // Strict validation rejects dangling axis-link member; normalize mode prunes it with a warning.
+    let mut warnings = Vec::new();
+    let mut doc_copy = doc.clone();
+    super::validate_project_document_with_mode(&mut doc_copy, ValidationMode::Normalize, &mut warnings).unwrap();
+    assert!(doc_copy.axis_link_groups.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("axis_link_groups")), "expected warning, got {warnings:?}");
+
+    // Streaming archive open (`open_project_bytes_with_warnings`, Normalize mode) also prunes cleanly.
+    let base_bytes = super::save_project_bytes(&ProjectDocument::new("Dangling Axis Link").unwrap()).unwrap();
+    let base_zip = crate::zip::ZipArchive::from_bytes(&base_bytes).unwrap();
+    let doc_json = serde_json::to_vec(&doc).unwrap();
+    let mut manifest_val: serde_json::Value = serde_json::from_slice(base_zip.get(MANIFEST_PATH).unwrap()).unwrap();
+    manifest_val["document_crc32"] = serde_json::json!(crc32fast::hash(&doc_json));
+    let mut zw = ZipWriter::with_limits(super::native_archive_zip_limits());
+    zw.add_file(MANIFEST_PATH, serde_json::to_vec(&manifest_val).unwrap()).unwrap();
+    zw.add_file(DOCUMENT_PATH, doc_json).unwrap();
+    let bytes = zw.finish().unwrap();
+    let (opened, open_warnings) = super::open_project_bytes_with_warnings(&bytes).unwrap();
+    assert!(opened.axis_link_groups.is_empty());
+    assert!(open_warnings.iter().any(|w| w.contains("axis_link_groups")), "expected open warning, got {open_warnings:?}");
+
+    // Duplicate `axis_link_groups.id` must be rejected BEFORE dangling-member pruning on both paths.
+    let mut dup_doc = doc.clone();
+    dup_doc.axis_link_groups.push(AxisLinkGroup {
+        id: String::from("grp-1"),
+        name: String::from("Group 1 Duplicate"),
+        axis_slot: AxisSlot::Y,
+        members: vec![SheetId::new("missing-graph-2")],
+        manual_limits: None,
+    });
+    let mut dup_warnings = Vec::new();
+    let mut dup_copy = dup_doc.clone();
+    assert!(
+        super::validate_project_document_with_mode(&mut dup_copy, ValidationMode::Normalize, &mut dup_warnings).is_err(),
+        "validate_project_document_with_mode(Normalize) must reject duplicate axis_link_groups.id even when members are dangling"
+    );
+    let dup_json = serde_json::to_vec(&dup_doc).unwrap();
+    manifest_val["document_crc32"] = serde_json::json!(crc32fast::hash(&dup_json));
+    let mut dup_zw = ZipWriter::with_limits(super::native_archive_zip_limits());
+    dup_zw.add_file(MANIFEST_PATH, serde_json::to_vec(&manifest_val).unwrap()).unwrap();
+    dup_zw.add_file(DOCUMENT_PATH, dup_json).unwrap();
+    let dup_bytes = dup_zw.finish().unwrap();
+    assert!(
+        super::open_project_bytes_with_warnings(&dup_bytes).is_err(),
+        "open_project_bytes_with_warnings must reject duplicate axis_link_groups.id even when members are dangling"
+    );
+}

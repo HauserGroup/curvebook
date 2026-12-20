@@ -25,6 +25,7 @@ mod multiplicity;
 mod power;
 mod regression;
 mod transforms;
+mod validate;
 
 pub use assumptions::*;
 pub use biostats::*;
@@ -732,6 +733,8 @@ impl AnalysisSpec {
     /// and [`PowerAnalysisSpec::validate_domain`] when configured for power analysis).
     pub fn validate_structural(&self) -> Result<(), DocError> {
         self.id.validate_non_empty_bounded()?;
+        validate_title(&self.auto_title)?;
+        crate::error::validate_data_sets(self.selected_data_sets.len())?;
         match (&self.kind, &self.source_sheet_id) {
             (AnalysisKind::ImportedSnapshot(snapshot), maybe_src) => {
                 validate_title(&snapshot.original_kind_label)?;
@@ -755,12 +758,7 @@ impl AnalysisSpec {
         if let Some(estimand) = &self.target_estimand {
             validate_title(estimand)?;
         }
-        if let AnalysisKind::TwoGroupComparison(ref tg) = self.kind
-            && let Some(ref eq) = tg.equivalence
-            && let Some(ref reason) = eq.reason
-        {
-            validate_title(reason)?;
-        }
+        self.kind.validate_structural()?;
         if self.first_non_finite_float().is_some() {
             return Err(DocError::InvalidAnalysisSpec { reason: "analysis specification contains a non-finite float" });
         }
@@ -774,9 +772,6 @@ impl AnalysisSpec {
             return Err(DocError::InvalidAnalysisSpec {
                 reason: "nonparametric row-wise rank tests cannot be combined with lognormal or ratio-paired parametric tests",
             });
-        }
-        if let AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { roles: Some(roles), .. }) = &self.kind {
-            roles.validate()?;
         }
         for hook in self.kind.hooked_sources() {
             if let Some(sid) = hook.upstream_sheet_id() {

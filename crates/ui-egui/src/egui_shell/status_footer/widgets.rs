@@ -309,10 +309,15 @@ pub(super) fn draw_footer_summary_label(ui: &mut egui::Ui, tokens: &Tokens, spec
     let sum_en = spec.enabled;
     resp.widget_info(move || egui::WidgetInfo::labeled(sum_role, sum_en, acc_sum.clone()));
 
-    let resp = if ellipsized {
-        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(spec.text))
-    } else if !spec.tooltip.is_empty() && spec.tooltip != spec.text {
-        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(spec.tooltip))
+    let hover_tip = if !spec.tooltip.is_empty() && (ellipsized || spec.tooltip != spec.text) {
+        Some(spec.tooltip)
+    } else if ellipsized {
+        Some(spec.text)
+    } else {
+        None
+    };
+    let resp = if let Some(tip) = hover_tip {
+        crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tip))
     } else {
         resp
     };

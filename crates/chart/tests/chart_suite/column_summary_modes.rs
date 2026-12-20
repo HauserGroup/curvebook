@@ -567,3 +567,105 @@ fn unified_raincloud_emits_native_cubic_clouds_while_legacy_v1_preserves_polygon
         .count();
     assert_eq!(leg_cubic_clouds, 0, "LegacyV1 raincloud must preserve polygonal contour");
 }
+
+#[test]
+fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whole() {
+    use curvebook_chart::RectPt;
+    use curvebook_doc::{AxisScale, AxisSegment, AxisSpec, ContingencyTable, GraphKind, PartsOfWholeLayout};
+
+    // HV-270 + HV-271 + HV-479: Broken Y axis [0, 15] / [30, 60] — bars, violins, and before/after lines
+    // must emit per-segment clipped geometry and never paint straight through the break gap.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap();
+    col.data_sets[0].title = String::from("Before");
+    col.data_sets[1].title = String::from("After");
+    for r in 0..10 {
+        col.data_sets[0].cells[r][0] = Cell::number(4.0 + (r as f64) * 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(35.0 + (r as f64) * 2.0);
+    }
+    let ds = DataSheet::new(SheetId::new("col-brk"), "BrokenCol", TableArchetype::Column(col)).unwrap();
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).unwrap();
+
+    let mut broken_y = AxisSpec::linear("Y");
+    broken_y.segments = vec![
+        AxisSegment { min: Some(0.0), max: Some(15.0), scale: AxisScale::Linear, length_share: 0.5, ..AxisSegment::default() },
+        AxisSegment { min: Some(30.0), max: Some(60.0), scale: AxisScale::Linear, length_share: 0.5, ..AxisSegment::default() },
+    ];
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk-bar"), &ds).unwrap();
+    gs.spec.y_axis = broken_y.clone();
+    let sc_bar = compile_graph(&gs, &doc).unwrap();
+    let plot_h = sc_bar.plot_rect_pt.height;
+    let bar_clips: Vec<RectPt> = sc_bar
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { fill: Some(_), clip: Some(c), .. } if c.height < plot_h - 1.0 => Some(*c),
+            _ => None,
+        })
+        .collect();
+    assert!(bar_clips.len() >= 2, "broken-axis bar spanning two segments must split into per-segment clipped rects: {bar_clips:?}");
+
+    // BeforeAfterLines across broken Y axis must not draw a single segment bridging the break gap.
+    let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk-ba"), &ds).unwrap();
+    gs_ba.spec.y_axis = broken_y;
+    for s in &mut gs_ba.spec.series {
+        s.gdo = GraphicalDataObject::BeforeAfterLines { line_color: Rgba8::rgb(0, 114, 178), stroke_width_pt: 1.2, marker: None };
+    }
+    let sc_ba = compile_graph(&gs_ba, &doc).unwrap();
+    let bridging = sc_ba.primitives.iter().any(|p| {
+        matches!(
+            p,
+            ScenePrimitive::Path { stroke: Some(st), clip: Some(c), .. }
+            if st.color == Rgba8::rgb(0, 114, 178) && (c.height - sc_ba.plot_rect_pt.height).abs() < 0.5
+        )
+    });
+    assert!(!bridging, "BeforeAfterLines must not bridge across a broken Y-axis gap");
+
+    // HV-616: Parts-of-whole Column fallback must ignore +Inf so fractions stay finite.
+    let mut col_inf = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
+    col_inf.data_sets[0].cells[0][0] = Cell::number(10.0);
+    col_inf.data_sets[0].cells[1][0] = Cell::number(f64::INFINITY);
+    col_inf.data_sets[0].cells[2][0] = Cell::number(30.0);
+    let ds_inf = DataSheet::new(SheetId::new("col-inf"), "ColInf", TableArchetype::Column(col_inf)).unwrap();
+    let mut doc_inf = ProjectDocument::default();
+    doc_inf.add_data_sheet(ds_inf.clone()).unwrap();
+    let mut gs_pow = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pow-inf"), &ds_inf).unwrap();
+    gs_pow.spec.kind = GraphKind::PartsOfWhole;
+    gs_pow.spec.series[0].gdo = GraphicalDataObject::PartsOfWhole { layout: PartsOfWholeLayout::Donut, show_center_total: true };
+    let sc_pow = compile_graph(&gs_pow, &doc_inf).unwrap();
+    let pow_texts: Vec<String> = sc_pow
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !pow_texts.iter().any(|t| t.contains("NaN") || t.contains("inf")),
+        "parts-of-whole must ignore +Inf without NaN/inf labels: {pow_texts:?}"
+    );
+
+    // HV-619: Unstacked contingency proportion chart with small proportions (<= 0.25) must not clamp Y to [0, 1.1].
+    let mut cont = ContingencyTable::new(5, 2).unwrap();
+    for c in 0..5 {
+        cont.data_sets[c].title = format!("C{c}");
+        cont.data_sets[c].cells[0][0] = Cell::number(1.0);
+        cont.data_sets[c].cells[1][0] = Cell::number(1.0);
+    }
+    let ds_cont = DataSheet::new(SheetId::new("cont-prop"), "Prop", TableArchetype::Contingency(cont)).unwrap();
+    let mut doc_cont = ProjectDocument::default();
+    doc_cont.add_data_sheet(ds_cont.clone()).unwrap();
+    let mut gs_cont = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cont-prop"), &ds_cont).unwrap();
+    gs_cont.spec.y_axis.title = String::from("Proportion");
+    let sc_cont = compile_graph(&gs_cont, &doc_cont).unwrap();
+    let cont_texts: Vec<String> = sc_cont
+        .primitives
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Text(t) => Some(t.rich.plain_text()),
+            _ => None,
+        })
+        .collect();
+    assert!(!cont_texts.iter().any(|t| t == "1" || t == "1.0"), "unstacked proportion bars (max=0.2) must not force [0, 1.1] axis: {cont_texts:?}");
+}

@@ -21,29 +21,53 @@ pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &Scen
     {
         return;
     }
-    let Some(vis_doc) = prim.crop.visible_rect(curvebook_doc::RectPt::from(bounds)) else {
-        return;
-    };
     if !bounds.x.is_finite()
         || !bounds.y.is_finite()
         || !bounds.width.is_finite()
         || !bounds.height.is_finite()
         || bounds.width <= 0.0
         || bounds.height <= 0.0
+        || !bounds.right().is_finite()
+        || !bounds.bottom().is_finite()
     {
         return;
     }
+    let Some(vis_doc) = prim.crop.visible_rect(curvebook_doc::RectPt::from(bounds)) else {
+        return;
+    };
 
     let vis = RectPt::from(vis_doc);
-    let aabb = crate::rotated_cropped_aabb_pt(bounds, vis, prim.rotation_deg);
+    if !vis.x.is_finite()
+        || !vis.y.is_finite()
+        || !vis.width.is_finite()
+        || !vis.height.is_finite()
+        || vis.width <= 0.0
+        || vis.height <= 0.0
+        || !vis.right().is_finite()
+        || !vis.bottom().is_finite()
+    {
+        return;
+    }
     let cx = bounds.x + 0.5 * bounds.width;
     let cy = bounds.y + 0.5 * bounds.height;
+    let inv_w = f64::from(src_w) / bounds.width;
+    let inv_h = f64::from(src_h) / bounds.height;
+    if !cx.is_finite() || !cy.is_finite() || !inv_w.is_finite() || !inv_h.is_finite() {
+        return;
+    }
+    let aabb = crate::rotated_cropped_aabb_pt(bounds, vis, prim.rotation_deg);
+    if !aabb.x.is_finite() || !aabb.y.is_finite() || !aabb.right().is_finite() || !aabb.bottom().is_finite() {
+        return;
+    }
     let (sin_t, cos_t) = prim.rotation_deg.to_radians().sin_cos();
 
     let min_px = aabb.x * sx;
     let max_px = aabb.right() * sx;
     let min_py = aabb.y * sy;
     let max_py = aabb.bottom() * sy;
+    if min_px.is_nan() || max_px.is_nan() || min_py.is_nan() || max_py.is_nan() {
+        return;
+    }
 
     let x_lo = (min_px.max(clip.min_x).floor() as i64).clamp_or_lo(0, i64::from(img.width_px)) as u32;
     let x_hi = (max_px.min(clip.max_x).ceil() as i64).clamp_or_lo(0, i64::from(img.width_px)) as u32;
@@ -53,8 +77,6 @@ pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &Scen
         return;
     }
 
-    let inv_w = f64::from(src_w) / bounds.width;
-    let inv_h = f64::from(src_h) / bounds.height;
     let dst_w = img.width_px as usize;
 
     for py in y_lo..y_hi {
@@ -73,7 +95,7 @@ pub(crate) fn render_raster_image_with_bounds(img: &mut RasterImage, prim: &Scen
             let dy = sy_pt - cy;
             let ux = cx + dx * cos_t + dy * sin_t;
             let uy = cy - dx * sin_t + dy * cos_t;
-            if ux < vis.x || ux > vis.right() || uy < vis.y || uy > vis.bottom() {
+            if !(ux >= vis.x && ux <= vis.right() && uy >= vis.y && uy <= vis.bottom()) {
                 continue;
             }
             let u = ((ux - bounds.x) * inv_w - 0.5).clamp_or_lo(0.0, f64::from(src_w - 1));

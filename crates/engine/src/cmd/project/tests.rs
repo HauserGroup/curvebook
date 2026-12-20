@@ -209,3 +209,60 @@ fn project_open_example_loads_complete_and_starter_and_validates_inputs() {
     let bad_mode = exec_cmd(&mut session, "project.openExample", Caller::Mcp, json!({ "mode": "invalid" })).unwrap_err();
     assert_eq!(bad_mode.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
+    // HV-418: `project.save` with `{}` writes to the session's existing `file_path`, while inline `{ "return_bytes": true }` does not.
+    assert!(crate::services::command_step_writes_filesystem("project.save", &json!({})));
+    assert!(crate::services::command_step_writes_filesystem("project.save", &json!({ "path": "out.curvebook" })));
+    assert!(!crate::services::command_step_writes_filesystem("project.save", &json!({ "return_bytes": true })));
+    assert!(!crate::services::command_step_writes_filesystem("export.svg", &json!({ "sheet_id": "g1" })));
+
+    // HV-325: restoring a checkpoint with a dangling `axis_link_groups` member normalizes cleanly under ValidationMode::Normalize.
+    let mut session = new_session("Checkpoint Normalize");
+    exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3 })).unwrap();
+    exec_cmd(&mut session, "graph.create", Caller::Ui, json!({ "sheet_id": "g1", "data_sheet_id": "d1" })).unwrap();
+    exec_cmd(&mut session, "project.createCheckpoint", Caller::Ui, json!({ "id": "cp-norm", "name": "Norm" })).unwrap();
+
+    let mut snap_doc = session.document().clone();
+    snap_doc.checkpoints.clear();
+    snap_doc.axis_link_groups.push(curvebook_doc::AxisLinkGroup {
+        id: String::from("alg-1"),
+        name: String::from("Linked Y"),
+        axis_slot: curvebook_doc::AxisSlot::Y,
+        members: vec![SheetId::new("g1"), SheetId::new("deleted-graph")],
+        manual_limits: None,
+    });
+    let snap_json = serde_json::to_string(&snap_doc).unwrap();
+    let mut host = session.document().clone();
+    host.checkpoints[0].snapshot_json = snap_json;
+    let mut s2 = crate::Session::from_document(host);
+    let outcome = exec_cmd(&mut s2, "project.restoreCheckpoint", Caller::Ui, json!({ "id": "cp-norm" })).unwrap();
+    assert_eq!(s2.document().axis_link_groups.len(), 1);
+    assert_eq!(s2.document().axis_link_groups[0].members, vec![SheetId::new("g1")]);
+    assert!(!outcome.warnings.is_empty(), "expected normalization warning on dangling axis_link_groups member");
+
+    // HV-280: canonical `whole_f64_to_u64` accepts up to `MAX_EXACT_INT_F64` (2^53 - 1) and rejects 2^53, negatives, fractions, NaN/Inf.
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(0.0), Some(0));
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(crate::cmd::analysis::MAX_EXACT_INT_F64), Some(9_007_199_254_740_991));
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(9_007_199_254_740_992.0), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(-1.0), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(1.5), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(f64::NAN), None);
+    assert_eq!(crate::cmd::analysis::whole_f64_to_u64(f64::INFINITY), None);
+
+    // HV-019: fast `table.setCell` with dependents validates project-wide text-byte budget and populates `cached_cell_text_bytes`.
+    let mut s_fast = new_session("Fast Budget");
+    exec_cmd(&mut s_fast, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d-fast", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+    exec_cmd(
+        &mut s_fast,
+        "table.setCells",
+        Caller::Ui,
+        json!({ "sheet_id": "d-fast", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }] }),
+    )
+    .unwrap();
+    exec_cmd(&mut s_fast, "stats.run", Caller::Ui, json!({ "sheet_id": "r-fast", "source_sheet_id": "d-fast", "kind": "descriptive" })).unwrap();
+    exec_cmd(&mut s_fast, "table.setCell", Caller::Ui, json!({ "sheet_id": "d-fast", "row": 0, "col": 0, "value": 4.0 })).unwrap();
+    let mean = s_fast.document().result_sheet(&SheetId::new("r-fast")).unwrap().lookup_scalar("mean", Some(0)).unwrap();
+    assert!((mean - 3.0).abs() < 1e-9);
+}

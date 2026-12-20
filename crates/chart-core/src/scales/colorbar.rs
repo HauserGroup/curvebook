@@ -4,11 +4,11 @@
 use curvebook_doc::{ColorChannelMapping, ColorScale, TickLabelFormat};
 use curvebook_math::{AxisScale, SafeClamp};
 use curvebook_palette::{ColorRamp, ColormapKind, Rgba8};
-use curvebook_text::{ExportTypography, LocaleNumberPolicy, RichText, measure_text_pt_with_typography, parse_markup};
+use curvebook_text::{ExportTypography, LocaleNumberPolicy, measure_text_pt_with_typography, parse_markup};
 
 use super::segments::sanitize_linear_range;
 use super::ticks::format_tick_markup;
-use super::{LOG_POSITIVE_FLOOR_DEFAULT, truncate_plain_to_width_pt};
+use super::{LOG_POSITIVE_FLOOR_DEFAULT, truncate_rich_to_width_pt};
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use crate::survival_cat::normalize_domain_fraction;
 
@@ -329,7 +329,7 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
     }
 
     if !title.trim().is_empty() {
-        let title_rich = if title.contains('<') { parse_markup(title) } else { RichText::plain(title) };
+        let title_rich = parse_markup(title);
         let tm = measure_text_pt_with_typography(&title_rich, style.colorbar_title_pt, typography, None);
         let half_w = tm.width_pt * 0.5;
         let tx = (bar_rect.x + bar_rect.width * 0.5).clamp_or_lo(half_w + 2.0, (scene.width_pt - half_w - 2.0).max(half_w + 2.0));
@@ -358,7 +358,7 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
     let candidates = colorbar_tick_candidates(scale, lo, hi, diverging_center);
     let max_tick_w = candidates
         .iter()
-        .map(|(v, _)| measure_text_pt_with_typography(&RichText::plain(fmt(*v)), style.colorbar_tick_pt, typography, None).width_pt)
+        .map(|(v, _)| measure_text_pt_with_typography(&parse_markup(&fmt(*v)), style.colorbar_tick_pt, typography, None).width_pt)
         .fold(0.0_f64, f64::max);
     let tick_fs = if max_tick_w > avail_tick_w && max_tick_w > 0.0 {
         (style.colorbar_tick_pt * (avail_tick_w / max_tick_w)).clamp_or_lo(5.5, style.colorbar_tick_pt)
@@ -375,11 +375,11 @@ pub fn draw_colorbar(scene: &mut ChartScene, spec: &ContinuousColorSpec, title: 
     let min_y = tick_fs + 1.0;
     let max_y = (scene.height_pt - 2.0).max(min_y);
     for (val, t) in filtered {
-        let lbl = fmt(val);
-        let fitted = truncate_plain_to_width_pt(&lbl, avail_tick_w, tick_fs, typography);
+        let rich = parse_markup(&fmt(val));
+        let fitted = truncate_rich_to_width_pt(&rich, avail_tick_w, tick_fs, typography);
         let y = y_for_t(t);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
-            rich: RichText::plain(fitted),
+            rich: fitted,
             anchor_pt: PointPt::new(tick_x.min((scene.width_pt - 2.0).max(0.0)), y.clamp_or_lo(min_y, max_y)),
             anchor: TextAnchor::Start,
             font_size_pt: tick_fs,

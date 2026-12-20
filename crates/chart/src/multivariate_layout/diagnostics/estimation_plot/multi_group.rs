@@ -80,9 +80,18 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
         raw_max = 1.0;
     }
     let raw_span = raw_max - raw_min;
-    let raw_pad = if raw_span > 1e-12 { raw_span * 0.12 } else { raw_min.abs().max(1.0) * 0.15 };
-    let raw_bounds =
-        if data.is_lognormal { ((raw_min / 1.15).max(1e-12), (raw_max * 1.15).max(raw_min * 1.25)) } else { (raw_min - raw_pad, raw_max + raw_pad) };
+    let raw_pad = if raw_span > 0.0 {
+        raw_span * 0.12
+    } else if raw_min != 0.0 {
+        raw_min.abs() * 0.15
+    } else {
+        0.15
+    };
+    let raw_bounds = if data.is_lognormal {
+        ((raw_min / 1.15).max(f64::MIN_POSITIVE), (raw_max * 1.15).max(raw_min * 1.25))
+    } else {
+        (raw_min - raw_pad, raw_max + raw_pad)
+    };
 
     let baseline = if data.is_lognormal { 1.0_f64 } else { 0.0_f64 };
     let mut eff_min = baseline;
@@ -100,10 +109,16 @@ fn compute_cumming_bounds(data: &CummingData) -> ((f64, f64), (f64, f64), String
         }
     }
     let mut eff_bounds = if data.is_lognormal {
-        ((eff_min / 1.15).max(1e-12), (eff_max * 1.15).max(eff_min * 1.25))
+        ((eff_min / 1.15).max(f64::MIN_POSITIVE), (eff_max * 1.15).max(eff_min * 1.25))
     } else {
         let eff_span = eff_max - eff_min;
-        let eff_pad = if eff_span > 1e-12 { eff_span * 0.14 } else { 0.5 };
+        let eff_pad = if eff_span > 0.0 {
+            eff_span * 0.14
+        } else if eff_min != 0.0 {
+            eff_min.abs() * 0.14
+        } else {
+            0.5
+        };
         (eff_min - eff_pad, eff_max + eff_pad)
     };
     if data.effect == EstimationEffectSize::CliffsDelta {

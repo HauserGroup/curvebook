@@ -246,14 +246,8 @@ pub fn compute_cox_snell_rows(
     let km = kaplan_meier_curve("Cox-Snell", &obs, true, ConfidenceLevel::DEFAULT_95).ok();
     let lookup_km_h = |val: f64| -> Option<f64> {
         let km_res = km.as_ref()?;
-        let mut s_val = 1.0_f64;
-        for step in &km_res.steps {
-            if step.time <= val + 1e-12 {
-                s_val = step.survival;
-            } else {
-                break;
-            }
-        }
+        let idx = km_res.steps.partition_point(|s| s.time <= val + 1e-12);
+        let s_val = idx.checked_sub(1).and_then(|i| km_res.steps.get(i)).map_or(1.0_f64, |s| s.survival);
         (s_val > 0.0 && s_val <= 1.0).then(|| (-s_val.ln()).max(0.0))
     };
 

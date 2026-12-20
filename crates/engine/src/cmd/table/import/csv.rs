@@ -537,7 +537,7 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
                 .with_details(json!({ "pointer": "/convert_x_time_unit" })));
         }
     }
-    let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates.unwrap_or(1), target_kind)?;
+    let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), p.replicates.unwrap_or(1), effective_kind)?;
 
     let mut dirty_seeds: Vec<SheetId> = Vec::new();
     let mut imported_sheet_ids: Vec<String> = Vec::new();

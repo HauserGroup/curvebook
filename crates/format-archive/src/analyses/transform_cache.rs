@@ -6,7 +6,7 @@ use curvebook_format_core::error::FormatError;
 use curvebook_format_core::zip::ZipIndex;
 
 use super::crosswalk::{CachedBound, CachedResultDiagnostic, CachedScalarDiff, scalar_display_meta};
-use super::import::{ResolvedViewTable, load_three_hop_view_table, read_dataset_meta};
+use super::import::{ResolvedViewTable, load_three_hop_view_table, read_dataset_meta, resolve_data_format_width, resolve_view_x_width};
 use super::{MAX_CACHED_SCALARS_PER_ANALYSIS, MAX_RESULT_TAB_COLS, MAX_RESULT_TAB_ROWS};
 
 type JsonMap = serde_json::Map<String, serde_json::Value>;
@@ -89,19 +89,16 @@ pub fn load_cached_transform_table(
     };
 
     let has_row_titles = view_sheet.table.row_titles_data_set.is_some();
-    let x_width = if view_sheet.table.x_data_set.is_some() {
-        match view_sheet.table.x_data_set_format.as_deref().map(str::to_ascii_lowercase).as_deref() {
-            Some("series") => 0,
-            Some("y_errorbar" | "date_se") => 2,
-            _ => 1,
-        }
+    let x_width = if let Some(x_uid) = view_sheet.table.x_data_set.as_deref() {
+        let x_meta = read_dataset_meta(zip_index, id_index, x_uid)?;
+        resolve_view_x_width(view_sheet.table.x_data_set_format.as_deref(), x_meta.as_ref())
     } else {
         0
     };
-    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
+    let data_fmt_width = resolve_data_format_width(view_sheet.table.data_format.as_deref(), view_sheet.table.replicates_count);
     let mut ds_widths = Vec::with_capacity(view_sheet.table.data_sets.len().min(MAX_RESULT_TAB_COLS));
     for ds_uid in view_sheet.table.data_sets.iter().take(MAX_RESULT_TAB_COLS) {
-        let w = read_dataset_replicate_width(zip_index, id_index, ds_uid, fallback_rep)?.clamp_or_lo(1, MAX_RESULT_TAB_COLS);
+        let w = read_dataset_replicate_width(zip_index, id_index, ds_uid, data_fmt_width)?.clamp_or_lo(1, MAX_RESULT_TAB_COLS);
         ds_widths.push(w);
     }
 

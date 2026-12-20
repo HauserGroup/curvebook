@@ -60,7 +60,8 @@ pub fn agresti_coull_ci(k: u64, n: u64, confidence: ConfidenceLevel) -> (f64, f6
 /// Exact one-sample binomial test for `k` successes out of `n` trials against `null_proportion in (0, 1)`.
 ///
 /// `p_value_sterne` is the two-sided *P* of Sterne (1954, eqs. 2-3): the total probability of all
-/// outcomes no more probable than the observed count (ties within a `1e-12` relative tolerance).
+/// outcomes no more probable than the observed count (ties within a `1e-7` relative tolerance in
+/// log space, matching `fisher_exact_2x2`).
 /// `p_value_doubled_tail` doubles the smaller one-sided tail. The CIs cite their helpers
 /// (Clopper & Pearson 1934; Wilson 1927; Agresti & Coull 1998).
 pub fn exact_binomial_test(k: u64, n: u64, null_proportion: f64, confidence: ConfidenceLevel) -> Result<ExactBinomialResult, StatsError> {
@@ -79,28 +80,28 @@ pub fn exact_binomial_test(k: u64, n: u64, null_proportion: f64, confidence: Con
 
     let ln_p0 = null_proportion.ln();
     let ln_q0 = (1.0 - null_proportion).ln();
-    let pmf_at = |j: u64| -> Result<f64, StatsError> {
+    let log_pmf_at = |j: u64| -> Result<f64, StatsError> {
         let jf = j as f64;
         let rem = (n - j) as f64;
-        let log_pmf = ln_choose(n, j)? + jf * ln_p0 + rem * ln_q0;
-        Ok(log_pmf.exp())
+        Ok(ln_choose(n, j)? + jf * ln_p0 + rem * ln_q0)
     };
 
-    let p_obs = pmf_at(k)?;
-    let threshold = p_obs * (1.0 + 1e-12);
+    let obs_log = log_pmf_at(k)?;
+    let log_threshold = obs_log + 1e-7_f64.ln_1p();
     let mut p_lower = 0.0_f64;
     let mut p_upper = 0.0_f64;
     let mut p_sterne = 0.0_f64;
 
     for j in 0..=n {
-        let pj = pmf_at(j)?;
+        let log_pj = log_pmf_at(j)?;
+        let pj = log_pj.exp();
         if j <= k {
             p_lower += pj;
         }
         if j >= k {
             p_upper += pj;
         }
-        if pj <= threshold {
+        if log_pj <= log_threshold {
             p_sterne += pj;
         }
     }

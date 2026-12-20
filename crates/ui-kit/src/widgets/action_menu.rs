@@ -509,6 +509,11 @@ fn render_action_menu_item_row(
     let ak_role = item.a11y_role;
     let ak_enabled = item.enabled;
     resp.widget_info(move || WidgetInfo::labeled(ak_role, ak_enabled, ak_label.clone()));
+    if !item.enabled
+        && let Some(reason) = item.disabled_reason
+    {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+    }
 
     resp = show_resolved_tooltip(ui, tokens, resp, item.enabled, item.disabled_reason, ellipsized, item.label, item.tooltip, TooltipMode::Standard);
 

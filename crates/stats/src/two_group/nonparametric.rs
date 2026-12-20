@@ -933,16 +933,8 @@ fn bm_core_from_sorted_split(
 
 /// Exact binomial coefficient `C(n, k)` if it fits within `cap`, otherwise `None`.
 fn binom_u64_le(n: usize, k: usize, cap: u64) -> Option<u64> {
-    let k = k.min(n.saturating_sub(k));
-    let mut acc: u128 = 1;
-    for i in 1..=k {
-        acc = acc.checked_mul((n - k + i) as u128)?;
-        acc /= i as u128;
-        if acc > u128::from(cap) {
-            return None;
-        }
-    }
-    u64::try_from(acc).ok()
+    let val = curvebook_stats_core::exact_min_p::exact_binom_u128(n, k)?;
+    (val <= u128::from(cap)).then(|| u64::try_from(val).ok()).flatten()
 }
 
 /// Fill `idx_b` with the sorted complement of sorted `idx_a` inside `0..n`.

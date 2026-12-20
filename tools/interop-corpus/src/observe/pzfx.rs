@@ -156,6 +156,39 @@ fn xml_tag_end(s: &str) -> Option<usize> {
     curvebook_format::xml::find_xml_tag_end(s)
 }
 
+fn xml_decl_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut bracket_depth: usize = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let Some(&b) = bytes.get(i) else {
+            break;
+        };
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if bracket_depth > 0 && bytes.get(i..).is_some_and(|rest| rest.starts_with(b"<!--")) {
+            let rel = s.get(i + 4..)?.find("-->")?;
+            i = i + 4 + rel + 3;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' => bracket_depth = bracket_depth.saturating_add(1),
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'>' if bracket_depth == 0 => return Some(i),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 fn xml_tag_header(header: &str) -> (String, Vec<(String, String)>) {
     let bytes = header.as_bytes();
     let skip_ws = |idx: &mut usize| {
@@ -308,7 +341,7 @@ fn scan_pzfx_xml_structure(text: &str, obs: &mut PzfxObservation) {
             if head_upper.starts_with("<!DOCTYPE") || head_upper.starts_with("<!ENTITY") {
                 state.obs.has_doctype = true;
             }
-            let Some(gt_rel) = xml_tag_end(tail) else {
+            let Some(gt_rel) = xml_decl_end(tail) else {
                 state.obs.parse_error_class = Some(String::from("unclosed_decl"));
                 return;
             };

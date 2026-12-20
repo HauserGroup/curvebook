@@ -277,24 +277,6 @@ fn draw_heatmap_tile(
     }
 }
 
-fn truncate_heatmap_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    if text_metrics(label, font_pt, typography).width_pt <= max_w {
-        return label.to_owned();
-    }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if text_metrics(&cand, font_pt, typography).width_pt <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
-}
-
 /// Render heatmap tiles, missing-value hatching, centered value annotations, row labels, and
 /// rotated column labels. Returns the computed row cell height (`cell_h`) for optional dendrograms.
 pub(super) fn draw_heatmap_tiles_and_labels(
@@ -334,7 +316,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
         };
         if let Some(raw_row_lbl) = row_label_text {
             let max_row_w = (spec.row_label_x - 2.0).max(8.0);
-            let fitted = truncate_heatmap_label(&raw_row_lbl, max_row_w, 7.5, typography);
+            let fitted = crate::scales::truncate_plain_to_width_pt(&raw_row_lbl, max_row_w, 7.5, typography);
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(fitted),
                 anchor_pt: PointPt::new(spec.row_label_x, y + cell_h * 0.5 + 3.0),
@@ -368,7 +350,7 @@ pub(super) fn draw_heatmap_tiles_and_labels(
                 (PointPt::new(ax, ay), TextAnchor::End, -90.0, max_len)
             }
         };
-        let fitted = truncate_heatmap_label(lbl, max_w, 7.5, typography);
+        let fitted = crate::scales::truncate_plain_to_width_pt(lbl, max_w, 7.5, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(fitted),
             anchor_pt,

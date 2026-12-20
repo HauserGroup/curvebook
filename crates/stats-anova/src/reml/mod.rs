@@ -585,10 +585,11 @@ fn kr_multi_from_projected(
 
     // Fai & Cornelius (1996) Satterthwaite df via spectral decomposition of L Phi L^T.
     let eig = sym_eigen(sigma)?;
+    let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
     let mut nu_modes = Vec::with_capacity(q);
     for m in 0..q {
         let v_m = eig.eigenvalues[m];
-        if v_m <= 1e-30 {
+        if max_ev <= 0.0 || v_m <= 1e-12 * max_ev {
             nu_modes.push(ctx.n_minus_p);
             continue;
         }
@@ -596,14 +597,15 @@ fn kr_multi_from_projected(
         for r in 0..q {
             u_m.push(eig.eigenvectors.get(r, m).unwrap_or(0.0));
         }
-        let mut grad_m = Vec::with_capacity(n_vc);
+        let mut grad_m_norm = Vec::with_capacity(n_vc);
         for d_sub in d_mats {
             let sv = d_sub.matvec(&u_m)?;
-            grad_m.push(u_m.iter().zip(sv.iter()).map(|(&a, &b)| a * b).sum());
+            let g_r: f64 = u_m.iter().zip(sv.iter()).map(|(&a, &b)| a * b).sum();
+            grad_m_norm.push(g_r / v_m);
         }
-        let wg = ctx.w_info_inv.matvec(&grad_m)?;
-        let denom_m: f64 = grad_m.iter().zip(wg.iter()).map(|(&a, &b)| a * b).sum();
-        let nu_m = if denom_m > 1e-30 * v_m * v_m { 2.0 * v_m * v_m / denom_m } else { ctx.n_minus_p };
+        let wg = ctx.w_info_inv.matvec(&grad_m_norm)?;
+        let denom_norm: f64 = grad_m_norm.iter().zip(wg.iter()).map(|(&a, &b)| a * b).sum();
+        let nu_m = if denom_norm > 1e-30 { 2.0 / denom_norm } else { ctx.n_minus_p };
         nu_modes.push(nu_m);
     }
     let nu_sat = if nu_modes.iter().all(|&nm| nm > 2.0) {
@@ -830,4 +832,61 @@ pub(crate) fn eval_reml_wald_terms_for_df(
         df_method,
     };
     Ok(((fixed_terms, satt_dfs, kr_dfs), core))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{KrTermContext, kr_multi_from_projected};
+    use curvebook_math::linalg::DenseMatrix;
+
+    #[test]
+    fn kr_multi_from_projected_uses_scale_relative_eigenvalue_floor() {
+        let beta = [1.5, -0.8];
+        let sigma_unit = DenseMatrix::from_row_major(2, 2, vec![1.0, 0.2, 0.2, 0.8]).unwrap();
+        let d1_unit = DenseMatrix::from_row_major(2, 2, vec![0.4, 0.05, 0.05, 0.3]).unwrap();
+        let d2_unit = DenseMatrix::from_row_major(2, 2, vec![0.2, 0.02, 0.02, 0.25]).unwrap();
+        let w_info_inv = DenseMatrix::from_row_major(2, 2, vec![2.0, -0.3, -0.3, 2.4]).unwrap();
+
+        let ctx = KrTermContext {
+            phi: &sigma_unit,
+            phi_a: &sigma_unit,
+            beta: &beta,
+            sigma2_e: 1.0,
+            w_info_inv: &w_info_inv,
+            phi_m_phi: &[],
+            n_minus_p: 20.0,
+        };
+        let base = kr_multi_from_projected(&ctx, "T", &beta, &sigma_unit, &sigma_unit, &[d1_unit.clone(), d2_unit.clone()]).unwrap();
+        assert!(base.nu_sat < 19.5, "base nu_sat should be well below n_minus_p: {}", base.nu_sat);
+
+        let s = 1e-40_f64;
+        let scale_mat = |m: &DenseMatrix| {
+            let mut out = Vec::with_capacity(4);
+            for r in 0..2 {
+                for c in 0..2 {
+                    out.push(m.get(r, c).unwrap() * s);
+                }
+            }
+            DenseMatrix::from_row_major(2, 2, out).unwrap()
+        };
+        let beta_s = [beta[0] * s.sqrt(), beta[1] * s.sqrt()];
+        let sigma_s = scale_mat(&sigma_unit);
+        let d1_s = scale_mat(&d1_unit);
+        let d2_s = scale_mat(&d2_unit);
+        let scaled = kr_multi_from_projected(&ctx, "T", &beta_s, &sigma_s, &sigma_s, &[d1_s, d2_s]).unwrap();
+        assert!(
+            (scaled.nu_sat - base.nu_sat).abs() <= 1e-10 * base.nu_sat,
+            "nu_sat collapsed on 1e-40 eigenvalues: base={}, scaled={}",
+            base.nu_sat,
+            scaled.nu_sat
+        );
+        assert!(
+            (scaled.nu_kr - base.nu_kr).abs() <= 1e-10 * base.nu_kr,
+            "nu_kr diverged on 1e-40 eigenvalues: base={}, scaled={}",
+            base.nu_kr,
+            scaled.nu_kr
+        );
+    }
 }

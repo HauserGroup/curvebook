@@ -764,7 +764,7 @@ fn handle_tasks_result(id: Value, params: &Value, state: &mut McpServerState) ->
     let registry = state.task_registry();
     match registry.get_task_result(task_id, state) {
         Ok(result) => JsonRpcResponse::ok(id, result),
-        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+        Err((code, msg, data)) => JsonRpcResponse::err(id, code, msg, data),
     }
 }
 
@@ -837,29 +837,22 @@ fn extract_progress_token(map: &Map<String, Value>) -> Result<Option<Value>, &'s
     }
 }
 
-fn command_id_may_mutate_doc(command_id: &str) -> bool {
-    if command_id == "ping" || command_id.starts_with("ui.") {
-        return false;
-    }
-    match curvebook_engine::cmd::registry().get(command_id) {
-        Some(spec) => spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT),
-        None => true,
-    }
-}
-
 fn tool_may_change_sheet_inventory(name: &str, arguments: &Value) -> bool {
     match name {
         "doc_inspect" | "command_list" | "list_toolsets" | "enable_toolset" | "render_preview" | "export" | "save_file" | "ui_inspect"
         | "ui_screenshot" | "ui_switch_tab" => false,
         "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
-        "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_mutate_doc),
+        "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_change_sheet_inventory),
         "command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
             items.iter().any(|item| {
-                item.get("command_id").or_else(|| item.get("command")).and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_mutate_doc)
+                item.get("command_id")
+                    .or_else(|| item.get("command"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_none_or(command_id_may_change_sheet_inventory)
             })
         }),
-        _ => crate::toolsets::find_command_spec_by_tool_name(name)
-            .is_none_or(|spec| spec.effects.contains(curvebook_engine::cmd::Effects::MUTATES_DOCUMENT)),
+        _ => crate::toolsets::find_command_spec_by_tool_name(name).is_none_or(|spec| command_id_may_change_sheet_inventory(spec.id)),
     }
 }
 
@@ -1098,5 +1091,38 @@ fn handle_prompts_get(id: Value, params: &Value) -> JsonRpcResponse {
             Err(err) => JsonRpcResponse::err(id, ERR_INTERNAL_ERROR, format!("failed to encode prompt result: {err}"), None),
         },
         Err(msg) => JsonRpcResponse::err(id, ERR_INVALID_PARAMS, msg, None),
+    }
+}
+
+#[cfg(test)]
+mod inventory_tests {
+    use super::tool_may_change_sheet_inventory;
+    use serde_json::json;
+
+    #[test]
+    fn cell_and_style_mutations_do_not_trigger_sheet_inventory_refresh() {
+        for cmd in ["table.setCells", "graph.setAxes", "graph.setSpec", "layout.setSpec"] {
+            assert!(
+                !tool_may_change_sheet_inventory("command_run", &json!({ "command_id": cmd })),
+                "command_run({cmd}) should not claim to change sheet inventory"
+            );
+            assert!(
+                !tool_may_change_sheet_inventory("command_batch", &json!({ "commands": [{ "command_id": cmd }] })),
+                "command_batch([{cmd}]) should not claim to change sheet inventory"
+            );
+        }
+        for tool in ["table_set_cells", "graph_set_axes", "graph_set_spec", "layout_set_spec"] {
+            assert!(!tool_may_change_sheet_inventory(tool, &json!({})), "expanded tool `{tool}` should not claim to change sheet inventory");
+        }
+        for cmd in ["sheet.createData", "sheet.delete", "graph.create", "layout.create", "project.open", "edit.undo"] {
+            assert!(
+                tool_may_change_sheet_inventory("command_run", &json!({ "command_id": cmd })),
+                "command_run({cmd}) must trigger sheet inventory refresh"
+            );
+        }
+        assert!(tool_may_change_sheet_inventory(
+            "command_batch",
+            &json!({ "commands": [{ "command_id": "table.setCells" }, { "command_id": "graph.create" }] })
+        ));
     }
 }

@@ -40,7 +40,6 @@ struct CatSlotDraw<'a> {
     fill_pattern: FillPattern,
     cx: f64,
     box_w: f64,
-    y_zero: f64,
     y_axis: &'a SegmentedAxis,
     legacy_v1: bool,
     style: &'a crate::ResolvedFigureStyle,
@@ -132,19 +131,30 @@ fn draw_categorical_summary_slot(scene: &mut ChartScene, slot: &CatSlotComputed,
 
     match draw.gdo {
         GraphicalDataObject::BarWithReplicates { border_color, border_width_pt, replicate_overlay, .. } => {
-            if let Some(center_y) = slot.center_opt
-                && let Some((_, y_top)) = y_axis.map_value(center_y)
-            {
-                let rect = RectPt::new(cx - box_w * 0.5, y_top.min(draw.y_zero), box_w, (draw.y_zero - y_top).abs().max(0.5));
-                crate::hatching::emit_patterned_rect(
-                    &mut scene.primitives,
-                    rect,
-                    color.with_alpha(185),
-                    draw.fill_pattern,
-                    Some(solid_stroke(*border_color, *border_width_pt, LineDashStyle::Solid)),
-                    Some(r),
-                    crate::hatching::HatchMetrics::PLOT,
-                );
+            if let Some(center_y) = slot.center_opt {
+                let base_data = y_axis.segments.first().map_or(0.0, |seg| {
+                    if crate::xy::is_log_like(seg.scale) {
+                        seg.domain_min
+                    } else if seg.domain_min <= 0.0 && seg.domain_max >= 0.0 {
+                        0.0
+                    } else {
+                        seg.domain_min
+                    }
+                });
+                let stroke = solid_stroke(*border_color, *border_width_pt, LineDashStyle::Solid);
+                for span in y_axis.map_interval(base_data, center_y) {
+                    let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
+                    let rect = RectPt::new(cx - box_w * 0.5, span.start_pt.min(span.end_pt), box_w, (span.end_pt - span.start_pt).abs().max(0.5));
+                    crate::hatching::emit_patterned_rect(
+                        &mut scene.primitives,
+                        rect,
+                        color.with_alpha(185),
+                        draw.fill_pattern,
+                        Some(stroke),
+                        Some(seg_clip),
+                        crate::hatching::HatchMetrics::PLOT,
+                    );
+                }
             }
             if let Some(overlay_style) = *replicate_overlay {
                 let (bar_stroke_color, bar_stroke_width) = if draw.legacy_v1 { (Rgba8::WHITE, 0.5) } else { (Rgba8::BLACK, 0.5) };
@@ -373,7 +383,7 @@ fn build_categorical_slots(
     (slots, data_lo, data_hi)
 }
 
-fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataObject, line_centers: &[(f64, f64)], clip_rect: RectPt) {
+fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataObject, line_centers: &[(usize, f64, f64)], clip_rect: RectPt) {
     let line_stroke_opt = match gdo {
         GraphicalDataObject::ScatterAndLine { line: Some(ls), .. } if ls.stroke_width_pt.is_finite() && ls.stroke_width_pt > 0.0 => {
             Some(solid_stroke(ls.color, ls.stroke_width_pt, ls.dash_style))
@@ -384,15 +394,29 @@ fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataO
         _ => None,
     };
     if let Some(stroke) = line_stroke_opt
-        && let Some(&(x0, y0)) = line_centers.first()
         && line_centers.len() >= 2
     {
         let mut p = Path2D::new();
-        path_move(&mut p, PointPt::new(x0, y0));
-        for &(x, y) in line_centers.iter().skip(1) {
-            path_line(&mut p, PointPt::new(x, y));
+        let mut run_start = 0usize;
+        while run_start < line_centers.len() {
+            let Some(&(seg, _, _)) = line_centers.get(run_start) else { break };
+            let mut run_end = run_start + 1;
+            while line_centers.get(run_end).is_some_and(|&(s, _, _)| s == seg) {
+                run_end += 1;
+            }
+            if run_end - run_start >= 2
+                && let Some(&(_, x0, y0)) = line_centers.get(run_start)
+            {
+                path_move(&mut p, PointPt::new(x0, y0));
+                for &(_, x, y) in line_centers.get(run_start + 1..run_end).unwrap_or_default() {
+                    path_line(&mut p, PointPt::new(x, y));
+                }
+            }
+            run_start = run_end;
         }
-        scene.primitives.push(ScenePrimitive::Path { path: p, fill: None, stroke: Some(stroke), clip: Some(clip_rect) });
+        if !p.is_empty() {
+            scene.primitives.push(ScenePrimitive::Path { path: p, fill: None, stroke: Some(stroke), clip: Some(clip_rect) });
+        }
     }
 }
 
@@ -509,7 +533,6 @@ pub(super) fn compile_categorical_summary(
     );
 
     let r = scene.plot_rect_pt;
-    let y_zero = y_axis.map_value(0.0).map_or(r.bottom(), |(_, py)| crate::clamp_f64_safe(py, r.y, r.bottom()));
     let override_idx = crate::PointOverrideIndex::new(&graph.spec);
     let mut line_centers = Vec::new();
     let mut slot_bounds = Vec::with_capacity(slots.len());
@@ -555,7 +578,6 @@ pub(super) fn compile_categorical_summary(
                 fill_pattern,
                 cx,
                 box_w,
-                y_zero,
                 y_axis: &y_axis,
                 legacy_v1: matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1),
                 style: &style,
@@ -572,9 +594,9 @@ pub(super) fn compile_categorical_summary(
             val_ext_pt: top_y_pt,
         });
         if let Some(center_y) = slot.center_opt
-            && let Some((_, yc)) = y_axis.map_value(center_y)
+            && let Some((y_seg, yc)) = y_axis.map_value(center_y)
         {
-            line_centers.push((cx, yc));
+            line_centers.push((y_seg, cx, yc));
         }
     }
 

@@ -3007,6 +3007,7 @@ fn run_tidy_pivot(csv: &str, group_col: &str, value_col: &str, has_header: bool,
     let mut app = UiApp::new();
     app.grid.import_reshape.mode = ImportReshapeMode::TidyLongPivot;
     app.grid.import_reshape.tidy_delimiter = ',';
+    app.grid.import.delimiter = ',';
     app.grid.import_reshape.target_kind = TableKind::Column;
     app.grid.import_reshape.group_col = group_col.to_owned();
     app.grid.import_reshape.value_col = value_col.to_owned();
@@ -3029,6 +3030,7 @@ fn fa_sec15_04_external_csv_path_non_live_and_tidy_pivot_flags() -> TestRes {
     let mut app = UiApp::new();
     app.session_mut().set_path_policy(ExternalPathPolicy::Workdir(WorkdirGuard::new(dir.path()).map_err(err_s)?));
     app.grid.import_reshape.tidy_delimiter = ',';
+    app.grid.import.delimiter = ',';
     app.grid.import_reshape.target_kind = TableKind::Column;
     app.grid.import.origin_kind = ImportOriginKind::ExternalDelimitedFile;
     app.grid.import.is_live_link = false;

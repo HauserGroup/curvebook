@@ -235,31 +235,32 @@ fn extract_clipped_continuous_region(main_src: &[CurveSamplePoint], lo: f64, hi:
     };
     let first_x = first.x;
     let last_x = last.x;
+    let domain_tol = (last_x - first_x).abs().max(first_x.abs()).max(last_x.abs()) * 1e-12;
     let eff_lo = lo.max(first_x);
     let eff_hi = hi.min(last_x);
-    if eff_hi < eff_lo - 1e-12 {
+    if eff_hi < eff_lo - domain_tol {
         return Vec::new();
     }
 
     let mut out = Vec::new();
     if eff_lo.is_finite()
-        && eff_lo > first_x + 1e-12
+        && eff_lo > first_x + domain_tol
         && let Some(p_lo) = interpolate_curve_sample(main_src, eff_lo, false)
     {
         out.push(p_lo);
     }
     for &p in main_src {
-        if p.x >= eff_lo - 1e-12 && p.x <= eff_hi + 1e-12 {
-            if out.last().is_some_and(|prev| (prev.x - p.x).abs() <= 1e-12) {
+        if p.x >= eff_lo - domain_tol && p.x <= eff_hi + domain_tol {
+            if out.last().is_some_and(|prev| (prev.x - p.x).abs() <= domain_tol) {
                 continue;
             }
             out.push(p);
         }
     }
     if eff_hi.is_finite()
-        && eff_hi < last_x - 1e-12
+        && eff_hi < last_x - domain_tol
         && let Some(p_hi) = interpolate_curve_sample(main_src, eff_hi, false)
-        && !out.last().is_some_and(|prev| (prev.x - p_hi.x).abs() <= 1e-12)
+        && !out.last().is_some_and(|prev| (prev.x - p_hi.x).abs() <= domain_tol)
     {
         out.push(p_hi);
     }
@@ -285,7 +286,7 @@ fn extract_positive_y_runs(pts: &[CurveSamplePoint]) -> Vec<Vec<CurveSamplePoint
 }
 
 /// Emit a continuous shaded tail polygon (and crisp dashed cutoff edge) onto `primitives`.
-fn emit_continuous_tail_polygon(
+pub(super) fn emit_continuous_tail_polygon(
     primitives: &mut Vec<ScenePrimitive>,
     region_runs: &[Vec<CurveSamplePoint>],
     cutoffs: &[f64],
@@ -295,53 +296,66 @@ fn emit_continuous_tail_polygon(
 ) {
     let fill_alpha = if shade_color.a < 255 { shade_color.a } else { 88 };
     let fill = FillPaint::solid(shade_color.with_alpha(fill_alpha));
-    let (_, raw_base_py, _) = target.y_axis.map_clamped_to_nearest(0.0);
-    let base_py = raw_base_py + target.dy_pt;
+    let cell_clip = |seg_x: &crate::scales::ResolvedSegment, seg_y: &crate::scales::ResolvedSegment| -> Option<RectPt> {
+        let x0 = seg_x.span_start_pt.min(seg_x.span_end_pt) + target.dx_pt;
+        let x1 = seg_x.span_start_pt.max(seg_x.span_end_pt) + target.dx_pt;
+        let y0 = seg_y.span_start_pt.min(seg_y.span_end_pt) + target.dy_pt;
+        let y1 = seg_y.span_start_pt.max(seg_y.span_end_pt) + target.dy_pt;
+        let ix0 = x0.max(target.clip.x);
+        let iy0 = y0.max(target.clip.y);
+        let ix1 = x1.min(target.clip.right());
+        let iy1 = y1.min(target.clip.bottom());
+        (ix1 > ix0 && iy1 > iy0).then(|| RectPt::new(ix0, iy0, ix1 - ix0, iy1 - iy0))
+    };
 
     for run in region_runs {
         if run.len() < 2 {
             continue;
         }
         for seg_x in &target.x_axis.segments {
-            let mut seg_pts: Vec<PointPt> = Vec::new();
-            let mut active_y_seg: Option<usize> = None;
-
-            let flush_poly = |prims: &mut Vec<ScenePrimitive>, pts: &mut Vec<PointPt>| {
-                if let Some(first) = pts.first()
-                    && pts.len() >= 2
-                {
-                    let mut cmds = Vec::with_capacity(pts.len() + 4);
-                    cmds.push(PathCmd::MoveTo(PointPt::new(first.x, base_py)));
-                    for &p in pts.iter() {
-                        cmds.push(PathCmd::LineTo(p));
-                    }
-                    if let Some(last) = pts.last() {
-                        cmds.push(PathCmd::LineTo(PointPt::new(last.x, base_py)));
-                    }
-                    cmds.push(PathCmd::Close);
-                    prims.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: Some(fill), stroke: None, clip: Some(target.clip) });
-                }
-                pts.clear();
-            };
-
-            for sp in run {
-                let Some(raw_px) = seg_x.map_strict(sp.x) else {
-                    flush_poly(primitives, &mut seg_pts);
-                    active_y_seg = None;
+            for seg_y in &target.y_axis.segments {
+                let Some(seg_clip) = cell_clip(seg_x, seg_y) else {
                     continue;
                 };
-                if let Some((sy, py)) = target.y_axis.map_value(sp.y) {
-                    if active_y_seg.is_some() && active_y_seg != Some(sy) {
+                let y_lo = seg_y.domain_min.min(seg_y.domain_max);
+                let y_hi = seg_y.domain_min.max(seg_y.domain_max);
+                let seg_base_py = seg_y.map_clamped(0.0).0 + target.dy_pt;
+                let mut seg_pts: Vec<PointPt> = Vec::new();
+
+                let flush_poly = |prims: &mut Vec<ScenePrimitive>, pts: &mut Vec<PointPt>| {
+                    if let Some(first) = pts.first()
+                        && pts.len() >= 2
+                    {
+                        let mut cmds = Vec::with_capacity(pts.len() + 4);
+                        cmds.push(PathCmd::MoveTo(PointPt::new(first.x, seg_base_py)));
+                        for &p in pts.iter() {
+                            cmds.push(PathCmd::LineTo(p));
+                        }
+                        if let Some(last) = pts.last() {
+                            cmds.push(PathCmd::LineTo(PointPt::new(last.x, seg_base_py)));
+                        }
+                        cmds.push(PathCmd::Close);
+                        prims.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: Some(fill), stroke: None, clip: Some(seg_clip) });
+                    }
+                    pts.clear();
+                };
+
+                for sp in run {
+                    let Some(raw_px) = seg_x.map_strict(sp.x) else {
+                        flush_poly(primitives, &mut seg_pts);
+                        continue;
+                    };
+                    let span_lo = 0.0_f64.min(sp.y);
+                    let span_hi = 0.0_f64.max(sp.y);
+                    if span_hi > y_lo && span_lo < y_hi {
+                        let (py, _) = seg_y.map_clamped(sp.y);
+                        seg_pts.push(PointPt::new(raw_px + target.dx_pt, py + target.dy_pt));
+                    } else {
                         flush_poly(primitives, &mut seg_pts);
                     }
-                    active_y_seg = Some(sy);
-                    seg_pts.push(PointPt::new(raw_px + target.dx_pt, py + target.dy_pt));
-                } else {
-                    flush_poly(primitives, &mut seg_pts);
-                    active_y_seg = None;
                 }
+                flush_poly(primitives, &mut seg_pts);
             }
-            flush_poly(primitives, &mut seg_pts);
         }
     }
 
@@ -354,16 +368,32 @@ fn emit_continuous_tail_polygon(
         let Some(p_cut) = interpolate_curve_sample(main_src, cut, false) else {
             continue;
         };
-        if let (Some((_, px)), Some((_, py))) = (target.x_axis.map_value(cut), target.y_axis.map_value(p_cut.y)) {
+        let span_lo = 0.0_f64.min(p_cut.y);
+        let span_hi = 0.0_f64.max(p_cut.y);
+        for seg_x in &target.x_axis.segments {
+            let Some(px) = seg_x.map_strict(cut) else {
+                continue;
+            };
             let x_pt = px + target.dx_pt;
-            let y_top = py + target.dy_pt;
-            if (base_py - y_top).abs() >= 0.5 {
-                primitives.push(ScenePrimitive::Path {
-                    path: Path2D::line(PointPt::new(x_pt, base_py), PointPt::new(x_pt, y_top)),
-                    fill: None,
-                    stroke: Some(cut_stroke),
-                    clip: Some(target.clip),
-                });
+            for seg_y in &target.y_axis.segments {
+                let y_lo = seg_y.domain_min.min(seg_y.domain_max);
+                let y_hi = seg_y.domain_min.max(seg_y.domain_max);
+                if span_hi <= y_lo || span_lo >= y_hi {
+                    continue;
+                }
+                let Some(seg_clip) = cell_clip(seg_x, seg_y) else {
+                    continue;
+                };
+                let y_base = seg_y.map_clamped(0.0).0 + target.dy_pt;
+                let y_top = seg_y.map_clamped(p_cut.y).0 + target.dy_pt;
+                if (y_base - y_top).abs() >= 0.5 {
+                    primitives.push(ScenePrimitive::Path {
+                        path: Path2D::line(PointPt::new(x_pt, y_base), PointPt::new(x_pt, y_top)),
+                        fill: None,
+                        stroke: Some(cut_stroke),
+                        clip: Some(seg_clip),
+                    });
+                }
             }
         }
     }

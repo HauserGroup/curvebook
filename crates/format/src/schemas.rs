@@ -6,7 +6,8 @@ use curvebook_doc::schema::{
     string_schema,
 };
 use curvebook_doc::{
-    CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_PLATE_WELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT, MAX_TITLE_BYTES, SheetId,
+    CURRENT_SCHEMA_VERSION, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DIM_PX, MAX_PLATE_WELLS, MAX_PROJECT_IMAGE_ASSETS, MAX_SHEETS_PER_PROJECT,
+    MAX_TITLE_BYTES, SheetId,
 };
 
 use crate::plate::CURRENT_PLATE_MAP_VERSION;
@@ -29,7 +30,12 @@ const MAX_BATCH_COMMANDS: u64 = 2_000;
 const MAX_BATCH_EXPORTS: u64 = 500;
 const MIN_BATCH_RASTER_DPI: i64 = 18;
 const MAX_BATCH_RASTER_DPI: i64 = 2_400;
-const MAX_BATCH_RASTER_DIM_PX: i64 = 16_384;
+/// Maximum batch raster export width/height in pixels (`CB-1365`).
+///
+/// Derived from the L1 shared [`MAX_IMAGE_DIM_PX`] ceiling (`16,384 px`, matching
+/// `curvebook_render::MAX_RASTER_DIM_PX`), because `curvebook-format` and `curvebook-render` are
+/// sibling Layer 3 crates in `xtask/src/layers/deps.rs` and `format` cannot depend on `render`.
+const MAX_BATCH_RASTER_DIM_PX: i64 = MAX_IMAGE_DIM_PX as i64;
 
 /// Draft 2020-12 JSON Schema for native archive `manifest.json` (`ArchiveManifest`).
 pub fn archive_manifest_schema() -> serde_json::Value {

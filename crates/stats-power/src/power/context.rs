@@ -143,6 +143,15 @@ pub(super) fn welch_satterthwaite_df(n1: f64, n2: f64, sd1: f64, sd2: f64) -> Re
     Ok(1.0 / denom)
 }
 
+/// Scale-invariant effective standard deviation `sqrt((k * sd1^2 + sd2^2) / (k + 1))`
+/// normalized by `max(sd1, sd2)` to avoid overflow/underflow at extreme scales.
+pub(super) fn scaled_welch_effective_sd(k: f64, sd1: f64, sd2: f64) -> f64 {
+    let scale = sd1.max(sd2);
+    let r1 = sd1 / scale;
+    let r2 = sd2 / scale;
+    scale * ((k * r1 * r1 + r2 * r2) / (k + 1.0)).sqrt()
+}
+
 /// Resolve the unpaired-*t* effect to Cohen's `d` (or carry `(mean_diff, sd1, sd2)` for Welch's *t*-test
 /// when `sd_group2` is supplied).
 fn resolve_unpaired_t_effect(req: &PowerAnalysisRequest, k: f64) -> Result<ResolvedEffect, StatsError> {
@@ -162,7 +171,7 @@ fn resolve_unpaired_t_effect(req: &PowerAnalysisRequest, k: f64) -> Result<Resol
             let sd1 = validate_positive_finite("sd", *sd)?;
             if let Some(sd2_raw) = sd_group2 {
                 let sd2 = validate_positive_finite("sd_group2", *sd2_raw)?;
-                let eff_sd = ((k * sd1 * sd1 + sd2 * sd2) / (k + 1.0)).sqrt();
+                let eff_sd = scaled_welch_effective_sd(k, sd1, sd2);
                 Ok(ResolvedEffect::UnpairedT { d: mean_diff / eff_sd, raw_scale_sd: Some(eff_sd), welch_sds: Some((*mean_diff, sd1, sd2)) })
             } else {
                 Ok(ResolvedEffect::UnpairedT { d: mean_diff / sd1, raw_scale_sd: Some(sd1), welch_sds: None })
@@ -208,7 +217,12 @@ fn resolve_paired_t_effect(req: &PowerAnalysisRequest) -> Result<ResolvedEffect,
             }
             let sdd = if let Some(sd2_raw) = sd_group2 {
                 let sd2 = validate_positive_finite("sd_group2", *sd2_raw)?;
-                (sd1 * sd1 + sd2 * sd2 - 2.0 * r * sd1 * sd2).max(0.0).sqrt()
+                let scale = sd1.max(sd2);
+                let r1 = sd1 / scale;
+                let r2 = sd2 / scale;
+                let diff = r1 - r2;
+                let var_scaled = diff * diff + 2.0 * (1.0 - r) * r1 * r2;
+                if var_scaled <= 0.0 { 0.0 } else { scale * var_scaled.sqrt() }
             } else {
                 sd1 * (2.0 * (1.0 - r)).max(0.0).sqrt()
             };

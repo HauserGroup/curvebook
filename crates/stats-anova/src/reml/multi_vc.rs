@@ -872,7 +872,8 @@ pub(crate) fn fit_multi_vc_reml_with_policy_and_core(
     }
     let n_minus_p = (n - p_eff) as f64;
     let y_moments = SummaryMoments::from_slice(y)?;
-    let y_scale_raw = (y_moments.css / (n as f64)).sqrt();
+    let (y_s, y_m2) = y_moments.scaled_m2();
+    let y_scale_raw = y_s * (y_m2 / (n as f64)).sqrt();
     let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
     let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
 

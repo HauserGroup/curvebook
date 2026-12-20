@@ -53,7 +53,8 @@ fn read_analysis_json<'a>(
         return Some(std::borrow::Cow::Borrowed(val));
     }
     let bytes = zip_index.read_entry(&path).ok()??;
-    serde_json::from_slice::<Value>(&bytes).ok().map(std::borrow::Cow::Owned)
+    let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    serde_json::from_slice::<Value>(clean).ok().map(std::borrow::Cow::Owned)
 }
 
 fn record_blocked_analysis(
@@ -103,8 +104,9 @@ pub(super) fn run_archive_analysis_diagnostics(
         let raw_class = sheet_obj.get("analysisClass").and_then(Value::as_str).unwrap_or("UNKNOWN").trim();
         let class_key = if raw_class.is_empty() { String::from("UNKNOWN") } else { raw_class.to_owned() };
         let mapping_row = find_analysis_mapping(&class_key);
+        let diag_key = mapping_row.map_or_else(|| class_key.clone(), |r| r.foreign_class.to_owned());
 
-        let diag_entry = pipeline.archive_analysis_diagnostics.entry(class_key.clone()).or_insert_with(|| {
+        let diag_entry = pipeline.archive_analysis_diagnostics.entry(diag_key).or_insert_with(|| {
             let (status, kind_label) = match mapping_row {
                 Some(row) => (class_mapping_status(row.foreign_class), row.curvebook_kind_label),
                 None => ("Unmapped", "<unmapped>"),

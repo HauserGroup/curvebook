@@ -408,10 +408,19 @@ impl UndoEntry {
                     if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint.take()) };
                 inner.file_path = current_path;
                 inner.file_fingerprint = current_fp;
+                let prev_cp_verified = inner.cp_verified;
                 inner.cp_verified = current_cp_verified;
-                Ok((Self(Arc::new(inner)), true))
+                Ok((Self(Arc::new(inner)), prev_cp_verified))
             }
         }
+    }
+
+    /// Refresh retained file path/fingerprint metadata on an undo entry produced by a background
+    /// worker when the live session was saved concurrently (`CB-1369`).
+    pub(crate) fn sync_file_metadata(&mut self, file_path: &Option<PathBuf>, file_fingerprint: &Option<FileFingerprint>) {
+        let inner = Arc::make_mut(&mut self.0);
+        inner.file_path.clone_from(file_path);
+        inner.file_fingerprint.clone_from(file_fingerprint);
     }
 }
 
@@ -535,6 +544,98 @@ mod tests {
         let top_meta = session.undo_metadata().ok_or("expected top metadata")?;
         assert_eq!(top_meta.command_id, "table.setCell");
         assert_eq!(top_meta.target_objects, vec![String::from("cell:4,0,0")]);
+        Ok(())
+    }
+
+    #[test]
+    fn record_undo_false_rolls_back_document_on_command_and_hook_errors() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::ErrorCode;
+
+        use crate::{Caller, EngineError};
+
+        let mut session = Session::new_without_undo();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "First", "kind": "xy" }))?;
+        session.execute("sheet.createData", json!({ "sheet_id": "d2", "title": "Second", "kind": "xy" }))?;
+        session.execute("project.createCheckpoint", json!({ "name": "CP-1", "note": "keep" }))?;
+        assert_eq!(session.undo_depth(), 0, "record_undo=false must not push undo entries");
+
+        let before_doc = session.document().clone();
+        let before_dirty = session.is_dirty();
+
+        // 1. Mid-handler failure after draining `doc.data_sheets` (`sheet.reorder` invalid order).
+        let reorder_err =
+            session.execute("sheet.reorder", json!({ "folder": "data", "order": ["d1", "missing-sheet"] })).expect_err("invalid order must fail");
+        assert_eq!(reorder_err.code, ErrorCode::BadInput);
+        assert_eq!(session.document(), &before_doc, "failed mutating command with record_undo=false must roll back self.doc");
+        assert_eq!(session.document().data_sheets.len(), 2);
+        assert_eq!(session.document().checkpoints.len(), 1);
+        assert_eq!(session.is_dirty(), before_dirty);
+        assert_eq!(session.undo_depth(), 0);
+
+        // 2. Post-handler `after_commit` hook failure on a mutating command with `record_undo=false`.
+        let cancel = AtomicBool::new(false);
+        let hook_err = session
+            .execute_with_caller_and_hook("sheet.rename", json!({ "sheet_id": "d1", "title": "Mutated Title" }), Caller::Cli, &cancel, |_, _| {
+                Err(EngineError::with_code(ErrorCode::IoError, "forced after_commit failure"))
+            })
+            .expect_err("forced hook failure must fail");
+        assert_eq!(hook_err.code, ErrorCode::IoError);
+        assert_eq!(session.document(), &before_doc, "after_commit hook error with record_undo=false must roll back self.doc");
+        assert_eq!(session.is_dirty(), before_dirty);
+        assert_eq!(session.undo_depth(), 0);
+
+        // 3. Caught inner command failure inside `execute_atomic_group` must also roll back that failed step.
+        let mut group_session = Session::new();
+        group_session.execute("sheet.createData", json!({ "sheet_id": "g1", "title": "G1", "kind": "xy" }))?;
+        group_session.execute("sheet.createData", json!({ "sheet_id": "g2", "title": "G2", "kind": "xy" }))?;
+        let group_before = group_session.document().clone();
+        group_session.execute_atomic_group(|s| -> Result<(), EngineError> {
+            let err = s.execute("sheet.reorder", json!({ "folder": "data", "order": ["g1", "g1"] })).expect_err("duplicate order must fail");
+            assert_eq!(err.code, ErrorCode::BadInput);
+            Ok(())
+        })?;
+        assert_eq!(group_session.document(), &group_before, "caught inner error inside execute_atomic_group must leave doc intact");
+        Ok(())
+    }
+
+    #[test]
+    fn cell_delta_swap_preserves_unverified_checkpoint_flag() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{SingleCellDelta, UndoEntry, UndoMetadata};
+
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D", "kind": "xy" }))?;
+        session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }))?;
+        // Simulate an unverified checkpoint baseline (`HV-598`).
+        let mut doc = session.document().clone();
+        let entry = UndoEntry::from_cell_delta(
+            SingleCellDelta {
+                sheet_id: SheetId::new("d1"),
+                coord: curvebook_doc::CellCoord::new(0, 0, 0),
+                cell: curvebook_doc::Cell::number(99.0),
+                mv_role: None,
+                exclusion_notes: None,
+                plate_well_origins: None,
+                result_sheets: None,
+            },
+            None,
+            None,
+            0,
+            false,
+            UndoMetadata {
+                command_id: String::from("table.setCell"),
+                action_label: String::from("Edit Cell"),
+                target_sheets: vec![SheetId::new("d1")],
+                target_objects: Vec::new(),
+            },
+        );
+        let mut path = None;
+        let mut fp = None;
+        let (swapped, prev_cp_verified) = entry.swap_into_document(&mut doc, &mut path, &mut fp, true)?;
+        assert!(!prev_cp_verified, "CellDelta swap must return saved cp_verified=false, not hardcoded true");
+        let (_swapped_back, restored_cp_verified) = swapped.swap_into_document(&mut doc, &mut path, &mut fp, false)?;
+        assert!(restored_cp_verified, "round-trip swap must return the previously swapped cp_verified=true");
         Ok(())
     }
 }

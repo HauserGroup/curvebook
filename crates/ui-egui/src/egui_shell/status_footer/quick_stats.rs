@@ -33,6 +33,12 @@ impl QuickStatsSummary {
     /// Format compact full-telemetry status line (`N`, `Mean`, `SD`, `SEM`, `Median`, `Range`).
     #[must_use]
     pub fn format_telemetry(&self, locale: &str) -> String {
+        self.format_telemetry_with_preset(locale, &crate::i18n::LocalePreset::for_locale(locale))
+    }
+
+    /// Format full Quick-Stats telemetry using `preset` for decimal-separator localization (`HV-387`).
+    #[must_use]
+    pub fn format_telemetry_with_preset(&self, locale: &str, preset: &crate::i18n::LocalePreset) -> String {
         if self.n == 0 {
             return if self.excluded_count > 0 {
                 format!("N = 0 (Excl {})", self.excluded_count)
@@ -46,19 +52,19 @@ impl QuickStatsSummary {
         parts.push(format!("N={}", self.n));
         if self.n > 1 {
             if let Some(mean) = self.mean {
-                parts.push(format!("Mean={}", format_compact_stat(mean)));
+                parts.push(format!("Mean={}", format_compact_stat(mean, preset)));
             }
             if let Some(sd) = self.sd {
-                parts.push(format!("SD={}", format_compact_stat(sd)));
+                parts.push(format!("SD={}", format_compact_stat(sd, preset)));
             }
             if let Some(sem) = self.sem {
-                parts.push(format!("SEM={}", format_compact_stat(sem)));
+                parts.push(format!("SEM={}", format_compact_stat(sem, preset)));
             }
             if let Some(med) = self.median {
-                parts.push(format!("Median={}", format_compact_stat(med)));
+                parts.push(format!("Median={}", format_compact_stat(med, preset)));
             }
             if let Some(range) = self.range {
-                parts.push(format!("Range={}", format_compact_stat(range)));
+                parts.push(format!("Range={}", format_compact_stat(range, preset)));
             }
         }
         if self.excluded_count > 0 {
@@ -73,17 +79,23 @@ impl QuickStatsSummary {
     /// Format medium Quick-Stats telemetry (`N=… · Mean=… · SD=…`) for intermediate widths (`R31.4`).
     #[must_use]
     pub fn format_medium_telemetry(&self, locale: &str) -> String {
+        self.format_medium_telemetry_with_preset(locale, &crate::i18n::LocalePreset::for_locale(locale))
+    }
+
+    /// Format medium Quick-Stats telemetry using `preset` for decimal-separator localization (`HV-387`).
+    #[must_use]
+    pub fn format_medium_telemetry_with_preset(&self, locale: &str, preset: &crate::i18n::LocalePreset) -> String {
         if self.n == 0 {
-            return self.format_telemetry(locale);
+            return self.format_telemetry_with_preset(locale, preset);
         }
         let mut parts = Vec::with_capacity(3);
         parts.push(format!("N={}", self.n));
         if self.n > 1 {
             if let Some(mean) = self.mean {
-                parts.push(format!("Mean={}", format_compact_stat(mean)));
+                parts.push(format!("Mean={}", format_compact_stat(mean, preset)));
             }
             if let Some(sd) = self.sd {
-                parts.push(format!("SD={}", format_compact_stat(sd)));
+                parts.push(format!("SD={}", format_compact_stat(sd, preset)));
             }
         }
         parts.join(" · ")
@@ -559,18 +571,19 @@ pub fn compute_cached_quick_stats_for_sheet<'a>(
 }
 
 #[must_use]
-pub(super) fn format_compact_stat(val: f64) -> String {
+pub(super) fn format_compact_stat(val: f64, preset: &crate::i18n::LocalePreset) -> String {
     if !val.is_finite() {
         return String::from("—");
     }
     let abs = val.abs();
-    if abs != 0.0 && !(1e-3..1e6).contains(&abs) {
+    let raw = if abs != 0.0 && !(1e-3..1e6).contains(&abs) {
         format!("{val:.2e}")
     } else if (val - val.round()).abs() < 1e-9 && abs < 1e6 {
         format!("{:.0}", val.round())
     } else {
         format!("{val:.3}")
-    }
+    };
+    crate::grid_view::localize_decimal_str(raw, preset)
 }
 
 #[cfg(test)]
@@ -651,5 +664,20 @@ mod tests {
         assert_eq!(single.n, 1);
         assert_eq!(single.format_telemetry("en"), "N=1");
         assert_eq!(single.format_medium_telemetry("en"), "N=1");
+    }
+
+    #[test]
+    fn hv387_quick_stats_telemetry_uses_locale_preset_decimal_separator() {
+        use curvebook_doc::Cell;
+
+        let mut scratch = Vec::new();
+        let mut acc = StatsAccum::new(&mut scratch, 4);
+        acc.push_cell(&Cell::number(1.25));
+        acc.push_cell(&Cell::number(2.75));
+        let summary = acc.finalize(2, false);
+        let de = crate::i18n::LocalePreset::comma_semicolon("de");
+        let full = summary.format_telemetry_with_preset("de", &de);
+        assert!(full.contains(','), "expected comma decimal in German telemetry: `{full}`");
+        assert!(!full.contains("1.06"), "unexpected dot decimal in German telemetry: `{full}`");
     }
 }

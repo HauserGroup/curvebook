@@ -1468,7 +1468,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
 
     // Seed inventory via resources/list, then verify:
     // - read-only command_run (`project.inspect`) skips post-call doc.inspect & emits 0 notifications
-    // - unchanged mutating command (`table.setCell`) runs 1 post-call doc.inspect & emits 0 notifications
+    // - cell-only mutating command (`table.setCell`) skips redundant post-call doc.inspect & emits 0 notifications (HV-257)
     // - sheet-creating command (`sheet.createData`) runs 1 post-call doc.inspect & emits notifications/resources/list_changed!
     let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {} }), &mut live);
     let _ = live.take_pending_notifications();
@@ -1486,7 +1486,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
         json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": "command_run", "arguments": { "command_id": "table.setCell", "params": { "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 } } } }),
         &mut live,
     );
-    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute", "doc.inspect"]);
+    assert_eq!(*calls.lock().expect("lock"), vec!["engine.execute"], "cell-only mutation must skip redundant doc.inspect");
     assert!(live.take_pending_notifications().is_empty(), "unchanged sheet inventory must not emit list_changed");
 
     calls.lock().expect("lock").clear();

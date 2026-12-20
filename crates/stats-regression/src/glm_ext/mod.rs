@@ -281,12 +281,12 @@ pub(crate) fn accumulate_weighted_xtx(x: &DenseMatrix, weights: &[f64]) -> Resul
 
 /// Assemble GLM score gradient `X^T s` and symmetric Fisher information `X^T diag(w) X` using
 /// a per-row `(y_r, mu_r) -> (score, weight)` closure, optionally applying an L2 ridge penalty
-/// on non-intercept coordinates `1..p`.
+/// `(lambda, beta, penalize_from)` on coordinates `penalize_from..p`.
 pub(crate) fn accumulate_glm_grad_and_info<F>(
     x: &DenseMatrix,
     y: &[f64],
     mean: &[f64],
-    ridge: Option<(f64, &[f64])>,
+    ridge: Option<(f64, &[f64], usize)>,
     score_and_weight: F,
 ) -> Result<(Vec<f64>, DenseMatrix), StatsError>
 where
@@ -306,10 +306,10 @@ where
             }
         }
     }
-    if let Some((lambda, beta)) = ridge
+    if let Some((lambda, beta, penalize_from)) = ridge
         && lambda > 0.0
     {
-        for j in 1..p {
+        for j in penalize_from..p {
             grad[j] -= lambda * beta[j];
             info[j * p + j] += lambda;
         }
@@ -612,27 +612,34 @@ fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_
     let mut scales = vec![1.0_f64; q];
     let mut col_j_mean = 0.0_f64;
     if let Some(ic) = intercept_col {
-        col_j_mean = col_j.iter().sum::<f64>() / nf;
+        col_j_mean = curvebook_math::sum::SummaryMoments::from_slice(col_j).map_or(0.0, |m| m.mean);
         for c in 0..q {
             if c == ic {
                 continue;
             }
-            let mean_c = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).sum::<f64>() / nf;
-            let ss_c: f64 = (0..n)
-                .map(|r| {
-                    let d = x_rest.get(r, c).unwrap_or(0.0) - mean_c;
-                    d * d
-                })
-                .sum();
-            let sd_c = (ss_c / nf).sqrt();
+            let col_vals: Vec<f64> = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).collect();
+            let mean_c = curvebook_math::sum::SummaryMoments::from_slice(&col_vals).map_or(0.0, |m| m.mean);
+            let max_dev = col_vals.iter().map(|&v| (v - mean_c).abs()).fold(0.0_f64, f64::max);
+            let sd_c = if max_dev.is_finite() && max_dev > 0.0 {
+                let ss_scaled: f64 = col_vals
+                    .iter()
+                    .map(|&v| {
+                        let d = (v - mean_c) / max_dev;
+                        d * d
+                    })
+                    .sum();
+                max_dev * (ss_scaled / nf).sqrt()
+            } else {
+                0.0
+            };
             means[c] = mean_c;
-            scales[c] = if sd_c.is_finite() && sd_c > 1e-15 { sd_c } else { 1.0 };
+            scales[c] = if sd_c.is_finite() && sd_c > 0.0 { sd_c } else { 1.0 };
         }
     } else {
         for c in 0..q {
-            let ss_c: f64 = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0).powi(2)).sum();
-            let rms_c = (ss_c / nf).sqrt();
-            scales[c] = if rms_c.is_finite() && rms_c > 1e-15 { rms_c } else { 1.0 };
+            let col_vals: Vec<f64> = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).collect();
+            let rms_c = curvebook_math::scaled_norm2(&col_vals) / nf.sqrt();
+            scales[c] = if rms_c.is_finite() && rms_c > 0.0 { rms_c } else { 1.0 };
         }
     }
 

@@ -100,37 +100,43 @@ struct EqualGapCandidate {
     guides: [SnapGuide; 2],
 }
 
+fn rect_is_finite(r: RectPt) -> bool {
+    r.x.is_finite()
+        && r.y.is_finite()
+        && r.width.is_finite()
+        && r.height.is_finite()
+        && r.right().is_finite()
+        && r.bottom().is_finite()
+        && r.center().x.is_finite()
+        && r.center().y.is_finite()
+}
+
 /// Solve smart edge, center, equal-gap, plot-origin, and grid snapping for `input.candidate`.
 #[must_use]
 pub fn solve_snap_guides(input: &SnapSolveInput<'_>) -> SnapSolveOutput {
     let cand = input.candidate;
-    if !cand.x.is_finite()
-        || !cand.y.is_finite()
-        || !cand.width.is_finite()
-        || !cand.height.is_finite()
-        || !input.tolerance_pt.is_finite()
-        || input.tolerance_pt <= 0.0
-    {
+    if !rect_is_finite(cand) || !input.tolerance_pt.is_finite() || input.tolerance_pt <= 0.0 {
         return SnapSolveOutput { snapped_rect: cand, guides: Vec::new(), snapped_x: false, snapped_y: false };
     }
 
+    let page_bounds = input.page_bounds.filter(|p| rect_is_finite(*p));
     let mut x_lines = Vec::new();
     let mut y_lines = Vec::new();
-    collect_page_lines(input.page_bounds, input.page_margin_pt, &mut x_lines, &mut y_lines);
-    collect_sibling_lines(input.siblings, cand, input.page_bounds, &mut x_lines, &mut y_lines);
-    collect_plot_origin_lines(input.plot_origins, input.page_bounds, &mut x_lines, &mut y_lines);
-    collect_user_guide_lines(input.user_guides, cand, input.page_bounds, &mut x_lines, &mut y_lines);
+    collect_page_lines(page_bounds, input.page_margin_pt, &mut x_lines, &mut y_lines);
+    collect_sibling_lines(input.siblings, cand, page_bounds, &mut x_lines, &mut y_lines);
+    collect_plot_origin_lines(input.plot_origins, page_bounds, &mut x_lines, &mut y_lines);
+    collect_user_guide_lines(input.user_guides, cand, page_bounds, &mut x_lines, &mut y_lines);
 
     match input.resize_handle {
-        Some(handle) => solve_resize_snap(input, handle, &x_lines, &y_lines),
-        None => solve_move_snap(input, &x_lines, &y_lines),
+        Some(handle) => solve_resize_snap(input, page_bounds, handle, &x_lines, &y_lines),
+        None => solve_move_snap(input, page_bounds, &x_lines, &y_lines),
     }
 }
 
-fn solve_move_snap(input: &SnapSolveInput<'_>, x_lines: &[SnapLine], y_lines: &[SnapLine]) -> SnapSolveOutput {
+fn solve_move_snap(input: &SnapSolveInput<'_>, page_bounds: Option<RectPt>, x_lines: &[SnapLine], y_lines: &[SnapLine]) -> SnapSolveOutput {
     let cand = input.candidate;
     let tol = input.tolerance_pt;
-    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, input.page_bounds);
+    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, page_bounds);
 
     let (x_origin, x_guides, snapped_x) = snap_move_axis(
         SnapOrientation::Vertical,
@@ -228,10 +234,16 @@ fn snap_move_axis(
     (origin, Vec::new(), false)
 }
 
-fn solve_resize_snap(input: &SnapSolveInput<'_>, handle: BboxHandle, x_lines: &[SnapLine], y_lines: &[SnapLine]) -> SnapSolveOutput {
+fn solve_resize_snap(
+    input: &SnapSolveInput<'_>,
+    page_bounds: Option<RectPt>,
+    handle: BboxHandle,
+    x_lines: &[SnapLine],
+    y_lines: &[SnapLine],
+) -> SnapSolveOutput {
     let cand = input.candidate;
     let min_span = if input.min_span_pt.is_finite() { input.min_span_pt.max(1e-3) } else { MIN_RESIZE_SPAN_PT };
-    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, input.page_bounds);
+    let (cross_x0, cross_x1, cross_y0, cross_y1) = default_spans(cand, page_bounds);
 
     let mut left = cand.x;
     let mut right = cand.right();
@@ -328,7 +340,7 @@ fn default_spans(cand: RectPt, page_bounds: Option<RectPt>) -> (f64, f64, f64, f
 }
 
 fn collect_page_lines(page_bounds: Option<RectPt>, margin_pt: Option<f64>, x_lines: &mut Vec<SnapLine>, y_lines: &mut Vec<SnapLine>) {
-    let Some(page) = page_bounds else {
+    let Some(page) = page_bounds.filter(|p| rect_is_finite(*p)) else {
         return;
     };
     let (x0, x1, y0, y1) = (page.x, page.right(), page.y, page.bottom());
@@ -353,7 +365,7 @@ fn collect_page_lines(page_bounds: Option<RectPt>, margin_pt: Option<f64>, x_lin
 
 fn collect_sibling_lines(siblings: &[RectPt], cand: RectPt, page_bounds: Option<RectPt>, x_lines: &mut Vec<SnapLine>, y_lines: &mut Vec<SnapLine>) {
     for &sib in siblings {
-        if !sib.x.is_finite() || !sib.y.is_finite() || !sib.width.is_finite() || !sib.height.is_finite() {
+        if !rect_is_finite(sib) {
             continue;
         }
         let (y_start, y_end) = match page_bounds {
@@ -413,7 +425,8 @@ fn collect_user_guide_lines(
 
 /// Detect horizontal equal-gap snapping among siblings that share a vertical band with `cand`.
 fn find_equal_gap_x(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<EqualGapCandidate> {
-    let mut row: Vec<RectPt> = siblings.iter().copied().filter(|s| ranges_overlap(cand.y, cand.bottom(), s.y, s.bottom())).collect();
+    let mut row: Vec<RectPt> =
+        siblings.iter().copied().filter(|s| rect_is_finite(*s) && ranges_overlap(cand.y, cand.bottom(), s.y, s.bottom())).collect();
     if row.len() < 2 {
         return None;
     }
@@ -511,7 +524,8 @@ fn find_equal_gap_x(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<Equal
 
 /// Detect vertical equal-gap snapping among siblings that share a horizontal band with `cand`.
 fn find_equal_gap_y(cand: RectPt, siblings: &[RectPt], tol: f64) -> Option<EqualGapCandidate> {
-    let mut col: Vec<RectPt> = siblings.iter().copied().filter(|s| ranges_overlap(cand.x, cand.right(), s.x, s.right())).collect();
+    let mut col: Vec<RectPt> =
+        siblings.iter().copied().filter(|s| rect_is_finite(*s) && ranges_overlap(cand.x, cand.right(), s.x, s.right())).collect();
     if col.len() < 2 {
         return None;
     }
@@ -633,6 +647,75 @@ mod tests {
         });
         assert!((out.snapped_rect.x - 180.0).abs() < 1e-9);
         assert!(out.guides.iter().any(|g| g.source == SnapSource::EqualGap));
+    }
+
+    #[test]
+    fn solve_snap_guides_ignores_non_finite_page_bounds_and_siblings() {
+        // 1. Non-finite page_bounds must not inject NaN/Inf guides or break grid/sibling snapping.
+        let finite_sib = [RectPt::new(100.0, 40.0, 60.0, 50.0)];
+        for bad_page in [RectPt { x: f64::NAN, y: 0.0, width: 400.0, height: 300.0 }, RectPt { x: 0.0, y: 0.0, width: f64::INFINITY, height: 300.0 }]
+        {
+            let out = solve_snap_guides(&SnapSolveInput {
+                candidate: RectPt::new(101.0, 40.0, 60.0, 50.0),
+                page_bounds: Some(bad_page),
+                page_margin_pt: Some(12.0),
+                siblings: &finite_sib,
+                plot_origins: &[],
+                user_guides: &[],
+                snap_to_grid: true,
+                grid_pt: 10.0,
+                tolerance_pt: 5.0,
+                resize_handle: None,
+                min_span_pt: 12.0,
+            });
+            assert!((out.snapped_rect.x - 100.0).abs() < 1e-9);
+            assert!(
+                out.guides.iter().all(|g| g.position_pt.is_finite() && g.span_start_pt.is_finite() && g.span_end_pt.is_finite()),
+                "all emitted guides must be finite, got {:?}",
+                out.guides
+            );
+        }
+
+        // 2. Sibling with finite Y/height and NaN X must not poison horizontal equal-gap snapping.
+        let row_sibs =
+            [RectPt::new(20.0, 40.0, 60.0, 50.0), RectPt { x: f64::NAN, y: 40.0, width: 60.0, height: 50.0 }, RectPt::new(100.0, 40.0, 60.0, 50.0)];
+        let out_x = solve_snap_guides(&SnapSolveInput {
+            candidate: RectPt::new(182.0, 40.0, 60.0, 50.0),
+            page_bounds: None,
+            page_margin_pt: None,
+            siblings: &row_sibs,
+            plot_origins: &[],
+            user_guides: &[],
+            snap_to_grid: false,
+            grid_pt: 6.0,
+            tolerance_pt: 5.0,
+            resize_handle: None,
+            min_span_pt: 12.0,
+        });
+        assert!((out_x.snapped_rect.x - 180.0).abs() < 1e-9, "got {}", out_x.snapped_rect.x);
+        assert!(out_x.guides.iter().any(|g| g.source == SnapSource::EqualGap));
+
+        // 3. Sibling with finite X/width and Inf Y must not poison vertical equal-gap snapping.
+        let col_sibs = [
+            RectPt::new(40.0, 20.0, 50.0, 60.0),
+            RectPt { x: 40.0, y: f64::INFINITY, width: 50.0, height: 60.0 },
+            RectPt::new(40.0, 100.0, 50.0, 60.0),
+        ];
+        let out_y = solve_snap_guides(&SnapSolveInput {
+            candidate: RectPt::new(40.0, 182.0, 50.0, 60.0),
+            page_bounds: None,
+            page_margin_pt: None,
+            siblings: &col_sibs,
+            plot_origins: &[],
+            user_guides: &[],
+            snap_to_grid: false,
+            grid_pt: 6.0,
+            tolerance_pt: 5.0,
+            resize_handle: None,
+            min_span_pt: 12.0,
+        });
+        assert!((out_y.snapped_rect.y - 180.0).abs() < 1e-9, "got {}", out_y.snapped_rect.y);
+        assert!(out_y.guides.iter().any(|g| g.source == SnapSource::EqualGap));
     }
 
     #[test]

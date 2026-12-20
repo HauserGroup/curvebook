@@ -140,7 +140,23 @@ pub(super) fn build_windows_preview_candidate(stage_dir: &std::path::Path, pdf_p
 /// # Errors
 /// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
 pub fn open_os_print_preview_dialog_titled(spool: &crate::PrintSpoolOutput, title: &str) -> Result<OsAdapterStatus, String> {
-    open_os_print_dialog_impl(spool, title, false, false)
+    open_os_print_preview_dialog_titled_with_launch(spool, title, false)
+}
+
+/// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open host print preview.
+///
+/// Interactive desktop sessions pass `allow_live_launch = true`; headless and test sessions pass
+/// `false` so OS preview apps never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is explicitly set
+/// (`HV-553`).
+///
+/// # Errors
+/// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
+pub fn open_os_print_preview_dialog_titled_with_launch(
+    spool: &crate::PrintSpoolOutput,
+    title: &str,
+    allow_live_launch: bool,
+) -> Result<OsAdapterStatus, String> {
+    open_os_print_dialog_impl(spool, title, allow_live_launch, false)
 }
 
 /// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open the native OS print dialog
@@ -246,24 +262,7 @@ impl XdgPrintPortalAdapter for ZbusPrintPortalAdapter {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
-    adapter: &mut A,
-    pdf_path: &std::path::Path,
-    title: &str,
-) -> Option<OsAdapterStatus> {
-    let file = curvebook_platform::open_regular_file_readonly(pdf_path).ok()?;
-    let seq = STAGE_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let handle_token = format!("curvebook_print_{}_{:016x}", std::process::id(), stage_dir_nonce(seq));
-    let sender_seg = adapter.sender_segment();
-    let predicted_path = format!("/org/freedesktop/portal/desktop/request/{sender_seg}/{handle_token}");
-
-    // Subscribe to `org.freedesktop.portal.Request.Response` BEFORE invoking `Print` so fast
-    // portal responses cannot race ahead of the match rule, and keep the connection alive until completion.
-    if !adapter.subscribe_response(&predicted_path) {
-        return None;
-    }
-    let actual_handle = adapter.call_print(&file, title, &handle_token)?;
-    let response_code = adapter.await_response(&actual_handle, &predicted_path)?;
+fn xdg_portal_status_from_response_code(response_code: u32, title: &str) -> Option<OsAdapterStatus> {
     let outcome = match response_code {
         0 => XdgPortalPrintOutcome::Submitted,
         1 => XdgPortalPrintOutcome::Cancelled,
@@ -281,9 +280,74 @@ pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn try_open_xdg_print_portal(pdf_path: &std::path::Path, title: &str) -> Option<OsAdapterStatus> {
-    let mut adapter = ZbusPrintPortalAdapter::connect_session()?;
-    try_open_xdg_print_portal_with(&mut adapter, pdf_path, title)
+fn initiate_xdg_print_portal_request<A: XdgPrintPortalAdapter>(adapter: &mut A, pdf_path: &std::path::Path, title: &str) -> Option<(String, String)> {
+    let file = curvebook_platform::open_regular_file_readonly(pdf_path).ok()?;
+    let seq = STAGE_DIR_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let handle_token = format!("curvebook_print_{}_{:016x}", std::process::id(), stage_dir_nonce(seq));
+    let sender_seg = adapter.sender_segment();
+    let predicted_path = format!("/org/freedesktop/portal/desktop/request/{sender_seg}/{handle_token}");
+
+    // Subscribe to `org.freedesktop.portal.Request.Response` BEFORE invoking `Print` so fast
+    // portal responses cannot race ahead of the match rule, and keep the connection alive until completion.
+    if !adapter.subscribe_response(&predicted_path) {
+        return None;
+    }
+    let actual_handle = adapter.call_print(&file, title, &handle_token)?;
+    Some((actual_handle, predicted_path))
+}
+
+#[cfg(all(unix, not(target_os = "macos"), test))]
+pub(super) fn try_open_xdg_print_portal_with<A: XdgPrintPortalAdapter>(
+    adapter: &mut A,
+    pdf_path: &std::path::Path,
+    title: &str,
+) -> Option<OsAdapterStatus> {
+    let (actual_handle, predicted_path) = initiate_xdg_print_portal_request(adapter, pdf_path, title)?;
+    let response_code = adapter.await_response(&actual_handle, &predicted_path)?;
+    xdg_portal_status_from_response_code(response_code, title)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle<Option<OsAdapterStatus>>);
+
+/// Submit the XDG Print Portal request and offload the blocking `Request.Response` wait onto a
+/// background worker thread so the main UI loop never freezes while the system print dialog is
+/// open (`HV-554`).
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(super) fn launch_xdg_print_portal_async_with<A: XdgPrintPortalAdapter + Send + 'static>(
+    mut adapter: A,
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+) -> Result<Option<XdgPortalAsyncLaunch>, String> {
+    let Some((actual_handle, predicted_path)) = initiate_xdg_print_portal_request(&mut adapter, pdf_path, title) else {
+        return Ok(None);
+    };
+    let owned_stage_dir = stage_dir.take();
+    let worker_title = title.to_owned();
+    let handle = std::thread::Builder::new()
+        .name(String::from("cb-xdg-print-portal"))
+        .spawn(move || {
+            // Keep the staged PDF directory alive until the portal finishes, then clean up on drop.
+            let _stage_guard = owned_stage_dir;
+            let response_code = adapter.await_response(&actual_handle, &predicted_path)?;
+            xdg_portal_status_from_response_code(response_code, &worker_title)
+        })
+        .map_err(|err| format!("failed to spawn XDG print portal worker thread: {err}"))?;
+    let status = OsAdapterStatus::submitted("org.freedesktop.portal.Print", format!("opened system print dialog for `{title}`"));
+    Ok(Some((status, handle)))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn try_launch_xdg_print_portal_async(
+    stage_dir: &mut Option<StageDirGuard>,
+    pdf_path: &std::path::Path,
+    title: &str,
+) -> Result<Option<OsAdapterStatus>, String> {
+    let Some(adapter) = ZbusPrintPortalAdapter::connect_session() else {
+        return Ok(None);
+    };
+    Ok(launch_xdg_print_portal_async_with(adapter, stage_dir, pdf_path, title)?.map(|(status, _join_handle)| status))
 }
 
 fn open_os_print_dialog_impl(
@@ -296,8 +360,11 @@ fn open_os_print_dialog_impl(
         return Err(String::from("print preview payload must start with `%PDF-` signature"));
     }
     let safe_title = sanitize_print_title(title);
-    let mut stage_dir = StageDirGuard::create(if prefer_native_portal { "print-dialog" } else { "print-preview" })?;
-    let pdf_path = stage_dir.path().join(format!("{safe_title}.pdf"));
+    let mut stage_dir = Some(StageDirGuard::create(if prefer_native_portal { "print-dialog" } else { "print-preview" })?);
+    let Some(stage_root) = stage_dir.as_ref().map(|g| g.path().to_path_buf()) else {
+        return Err(String::from("failed to resolve print staging directory"));
+    };
+    let pdf_path = stage_root.join(format!("{safe_title}.pdf"));
     curvebook_platform::write_atomic(&pdf_path, &spool.pdf_bytes)
         .map_err(|err| format!("failed to stage print preview PDF '{}': {err}", pdf_path.display()))?;
 
@@ -313,7 +380,7 @@ fn open_os_print_dialog_impl(
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    if prefer_native_portal && let Some(status) = try_open_xdg_print_portal(&pdf_path, &safe_title) {
+    if prefer_native_portal && let Some(status) = try_launch_xdg_print_portal_async(&mut stage_dir, &pdf_path, &safe_title)? {
         return Ok(status);
     }
 
@@ -328,13 +395,15 @@ fn open_os_print_dialog_impl(
         OsCommandCandidate { program: String::from("xdg-open"), args: vec![path_str] }
     };
     #[cfg(target_os = "windows")]
-    let candidate = build_windows_preview_candidate(stage_dir.path(), &pdf_path)?;
+    let candidate = build_windows_preview_candidate(&stage_root, &pdf_path)?;
 
     // Use `discard_output()` so detached viewers launched by `xdg-open` / `open` / `Start-Process`
     // do not inherit captured pipes (preventing idle-timeout kills and post-close SIGPIPE).
     match run_candidate_with_stdio(&candidate, None, ProcessBounds::default(), false)? {
         CandidateOutcome::Completed(_output) => {
-            stage_dir.disarm();
+            if let Some(guard) = stage_dir.as_mut() {
+                guard.disarm();
+            }
             Ok(OsAdapterStatus::submitted(candidate.program, format!("opened print preview `{safe_title}.pdf` ({} bytes)", spool.pdf_bytes.len())))
         }
         CandidateOutcome::NotFound => {

@@ -65,7 +65,7 @@ pub(super) fn render_stage4_results(
 
     match state.results_tab {
         PowerResultsSubTab::NarrativeReport => {
-            let narrative = build_narrative_paragraph(pw, res);
+            let narrative = build_narrative_paragraph_with_preset(pw, res, &app.locale_preset);
             if state.last_copied_narrative.as_deref() != Some(narrative.as_str()) {
                 state.narrative_copied = false;
             }
@@ -131,15 +131,15 @@ pub(super) fn render_stage4_results(
             }
         }
         PowerResultsSubTab::PowerCurve => {
-            render_power_curve_plot(&mut form, res, state);
+            render_power_curve_plot(&mut form, res, &app.locale_preset, state);
         }
         PowerResultsSubTab::SensitivityMatrix => {
-            render_sensitivity_matrix_table(&mut form, pw, res, intents);
+            render_sensitivity_matrix_table(&mut form, pw, res, &app.locale_preset, intents);
         }
     }
 }
 
-fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, state: &mut PowerStudioEguiState) {
+fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, preset: &crate::i18n::LocalePreset, state: &mut PowerStudioEguiState) {
     let tokens = form.tokens;
     form.section_title_with_tooltip(
         tr(tokens.locale, "pw.results.curve_title"),
@@ -180,7 +180,8 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, st
     form.ui.painter().circle_filled(solved_pt, 4.5, tokens.accent);
 
     // Interactive pointer crosshair hover
-    let mut hover_desc = format!("Solved: N = {}, Power = {:.1}%", res.n_per_group, res.achieved_power * 100.0);
+    let solved_pwr = crate::grid_view::localize_decimal_str(format!("{:.1}", res.achieved_power * 100.0), preset);
+    let mut hover_desc = format!("Solved: N = {}, Power = {solved_pwr}%", res.n_per_group);
     if let Some(pos) = resp.hover_pos().filter(|p| plot.contains(*p)) {
         let frac = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp_or_lo(0.0, 1.0);
         let n_hover = min_n + f64::from(frac) * (max_n - min_n);
@@ -190,7 +191,8 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, st
             state.hover_n = Some(pt.n.round().max(1.0) as u32);
             form.ui.painter().line_segment([Pos2::new(hp.x, plot.top()), Pos2::new(hp.x, plot.bottom())], Stroke::new(1.0, tokens.border));
             form.ui.painter().circle_filled(hp, 4.0, tokens.link_blue);
-            hover_desc = format!("N = {:.0}, Power = {:.1}%", pt.n, pt.power * 100.0);
+            let pt_pwr = crate::grid_view::localize_decimal_str(format!("{:.1}", pt.power * 100.0), preset);
+            hover_desc = format!("N = {:.0}, Power = {pt_pwr}%", pt.n);
         }
     }
 
@@ -223,7 +225,13 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, st
     );
 }
 
-fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState, res: &PowerAnalysisResult, intents: &mut PendingUiIntents) {
+fn render_sensitivity_matrix_table(
+    form: &mut FormCtx<'_>,
+    pw: &PowerWizardState,
+    res: &PowerAnalysisResult,
+    preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     let tokens = form.tokens;
     let en = ControlEnablement::enabled();
     form.section_title_with_tooltip(
@@ -239,7 +247,8 @@ fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState
         }
         grid_form.ui.end_row();
         for (idx, cell) in res.sensitivity_table.iter().enumerate() {
-            grid_form.ui.label(egui::RichText::new(format!("{:.3}", cell.alpha)).size(tokens.metrics.font_ui_body_pt));
+            let alpha_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", cell.alpha), preset);
+            grid_form.ui.label(egui::RichText::new(alpha_txt).size(tokens.metrics.font_ui_body_pt));
             grid_form.ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).size(tokens.metrics.font_ui_body_pt));
             grid_form.ui.label(egui::RichText::new(cell.sample_size.to_string()).size(tokens.metrics.font_ui_body_pt));
             grid_form.ui.label(egui::RichText::new(cell.total_n.to_string()).size(tokens.metrics.font_ui_body_pt));
@@ -258,49 +267,48 @@ fn render_sensitivity_matrix_table(form: &mut FormCtx<'_>, pw: &PowerWizardState
 /// Format the human-readable methods paragraph for the active power calculation result.
 #[must_use]
 pub fn build_narrative_paragraph(pw: &PowerWizardState, res: &PowerAnalysisResult) -> String {
+    build_narrative_paragraph_with_preset(pw, res, &crate::i18n::LocalePreset::default())
+}
+
+/// Format the human-readable methods paragraph for the active power calculation result using `preset`.
+#[must_use]
+pub fn build_narrative_paragraph_with_preset(pw: &PowerWizardState, res: &PowerAnalysisResult, preset: &crate::i18n::LocalePreset) -> String {
     let tail = if pw.two_tailed { "two-tailed" } else { "one-tailed" };
     let power_lbl = res.planned_power_label();
+    let loc = |raw: String| crate::grid_view::localize_decimal_str(raw, preset);
+    let alpha_s = loc(format!("{:.3}", res.alpha));
+    let target_s = loc(format!("{:.1}", pw.target_power * 100.0));
+    let eff_s = loc(format!("{:.3}", res.effect_size));
+    let achieved_s = loc(format!("{:.1}", res.achieved_power * 100.0));
+    let crit_s = loc(format!("{:.3}", res.critical_value));
     match pw.solve_target {
         PowerSolveTarget::SampleSize => format!(
-            "For a {} {} test at α = {:.3} targeting {:.1}% statistical power with standardized effect {} = {:.3}, a required sample size of {} per group (total N = {}) gives {:.1}% power ({}; critical threshold = {:.3}). {}",
+            "For a {} {} test at α = {alpha_s} targeting {target_s}% statistical power with standardized effect {} = {eff_s}, a required sample size of {} per group (total N = {}) gives {achieved_s}% power ({}; critical threshold = {crit_s}). {}",
             tail,
             res.family.label(),
-            res.alpha,
-            pw.target_power * 100.0,
             pw.family.default_effect_label(),
-            res.effect_size,
             res.n_per_group,
             res.total_n,
-            res.achieved_power * 100.0,
             power_lbl,
-            res.critical_value,
             POWER_PLANNING_ONLY_NOTE,
         ),
         PowerSolveTarget::Power => format!(
-            "For a {} {} test at α = {:.3} with a fixed sample size of {} per group (total N = {}) and standardized effect {} = {:.3}, the planned statistical power ({}) is {:.1}% (critical threshold = {:.3}). {}",
+            "For a {} {} test at α = {alpha_s} with a fixed sample size of {} per group (total N = {}) and standardized effect {} = {eff_s}, the planned statistical power ({}) is {achieved_s}% (critical threshold = {crit_s}). {}",
             tail,
             res.family.label(),
-            res.alpha,
             res.n_per_group,
             res.total_n,
             pw.family.default_effect_label(),
-            res.effect_size,
             power_lbl,
-            res.achieved_power * 100.0,
-            res.critical_value,
             POWER_PLANNING_ONLY_NOTE,
         ),
         PowerSolveTarget::DetectableEffect => format!(
-            "For a {} {} test at α = {:.3} targeting {:.1}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {:.3} (critical threshold = {:.3}). {}",
+            "For a {} {} test at α = {alpha_s} targeting {target_s}% power with {} per group (total N = {}), the minimum detectable standardized effect is {} = {eff_s} (critical threshold = {crit_s}). {}",
             tail,
             res.family.label(),
-            res.alpha,
-            pw.target_power * 100.0,
             res.n_per_group,
             res.total_n,
             pw.family.default_effect_label(),
-            res.effect_size,
-            res.critical_value,
             POWER_PLANNING_ONLY_NOTE,
         ),
     }

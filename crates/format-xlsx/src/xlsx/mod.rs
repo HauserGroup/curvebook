@@ -506,9 +506,17 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
         };
         let mut parsed = parse_worksheet_xml(&ws_xml, &parse_cfg, &mut cumulative_text_bytes)?;
         drop(ws_xml);
-        emit_worksheet_warnings(&sheet_info.name, &parsed, effective_header_rows, opts.fill_merged_cells, parsed_range, &mut warnings);
+        emit_worksheet_warnings(
+            &sheet_info.name,
+            &parsed,
+            opts.skip_rows,
+            effective_header_rows,
+            opts.fill_merged_cells,
+            parsed_range,
+            &mut warnings,
+        );
         if opts.fill_merged_cells {
-            expand_merged_cells(&mut parsed, parsed_range, &mut cumulative_text_bytes)?;
+            expand_merged_cells(&mut parsed, parsed_range, opts.skip_rows, &mut cumulative_text_bytes)?;
         }
 
         let sheet_title = clamp_title(if sheet_info.name.trim().is_empty() { "Sheet" } else { sheet_info.name.trim() }, "worksheet", &mut warnings);
@@ -744,10 +752,11 @@ fn select_target_sheets<'a>(
 ) -> Result<Vec<&'a XlsxSheetInfo>, FormatError> {
     if opts.sheet_names.is_none() && opts.sheet_indices.is_none() {
         let mut selected = Vec::new();
+        let mut hidden_warnings = Vec::new();
         for sheet in sheets {
             let is_hidden = sheet.state.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("hidden") || s.eq_ignore_ascii_case("veryHidden"));
             if is_hidden && !opts.include_hidden {
-                warnings.push(ImportWarning::new(
+                hidden_warnings.push(ImportWarning::new(
                     ImportWarningKind::IgnoredSection,
                     sheet.name.clone(),
                     format!("skipped hidden worksheet `{}`", sheet.name),
@@ -759,6 +768,7 @@ fn select_target_sheets<'a>(
         if selected.is_empty() {
             return Ok(sheets.iter().collect());
         }
+        warnings.extend(hidden_warnings);
         return Ok(selected);
     }
 

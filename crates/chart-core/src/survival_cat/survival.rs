@@ -379,11 +379,16 @@ fn km_series_style(graph: &GraphSheet, data_set_idx: usize, fallback_idx: usize)
     }
 }
 
-fn lookup_step_greenwood_se(computed: &[KmPointStep], time: f64, ci_lo: f64, ci_hi: f64) -> f64 {
-    if let Some(exact) = computed.iter().find(|s| (s.time - time).abs() <= 1e-12) {
+fn fallback_greenwood_se_from_ci(ci_lo: f64, ci_hi: f64, confidence: ConfidenceLevel) -> f64 {
+    let z = curvebook_math::dist::norm_two_sided_isf(confidence.alpha()).unwrap_or(1.959_963_984_540_054);
+    if z.is_finite() && z > 0.0 { ((ci_hi - ci_lo) / (2.0 * z)).max(0.0) } else { 0.0 }
+}
+
+fn lookup_step_greenwood_se(computed: &[KmPointStep], time: f64, ci_lo: f64, ci_hi: f64, confidence: ConfidenceLevel) -> f64 {
+    if let Some(exact) = computed.iter().find(|s| same_schedule_time(s.time, time)) {
         return exact.greenwood_se;
     }
-    ((ci_hi - ci_lo) / (2.0 * 1.959_963_984_540_054)).max(0.0)
+    fallback_greenwood_se_from_ci(ci_lo, ci_hi, confidence)
 }
 
 fn build_km_from_survival_table(
@@ -450,7 +455,7 @@ fn build_km_from_survival_table(
                 .map(|p| {
                     let ci_lo = p.ci_lower.filter(|v| v.is_finite()).unwrap_or(p.y);
                     let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
-                    let se = lookup_step_greenwood_se(&computed_steps, p.x, ci_lo, ci_hi);
+                    let se = lookup_step_greenwood_se(&computed_steps, p.x, ci_lo, ci_hi, res.analysis.confidence_level);
                     KmPointStep {
                         time: p.x,
                         survival: p.y,
@@ -695,6 +700,8 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
         let canonical_label = result_curve_label(res, fc, idx);
         let label = style.legend_label.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| canonical_label.clone());
         let nar_rows = nar_tab.map_or_else(Vec::new, |tab| cohort_nar_rows(tab, res, idx, &canonical_label));
+        let nar_se = greenwood_se_series_from_nar(&nar_rows);
+        let first_nar_t = nar_rows.first().map(|&(t, _, _)| t);
         let steps: Vec<KmPointStep> = fc
             .points
             .iter()
@@ -702,7 +709,12 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
             .map(|p| {
                 let ci_lo = p.ci_lower.filter(|v| v.is_finite()).unwrap_or(p.y);
                 let ci_hi = p.ci_upper.filter(|v| v.is_finite()).unwrap_or(p.y);
-                let se = ((ci_hi - ci_lo) / (2.0 * 1.959_963_984_540_054)).max(0.0);
+                let se = nar_se
+                    .iter()
+                    .find(|&&(t, _)| same_schedule_time(t, p.x))
+                    .map(|&(_, s)| s)
+                    .or_else(|| (first_nar_t.is_some_and(|t0| p.x < t0 - 1e-12) && p.y >= 1.0 - 1e-12).then_some(0.0))
+                    .unwrap_or_else(|| fallback_greenwood_se_from_ci(ci_lo, ci_hi, res.analysis.confidence_level));
                 KmPointStep {
                     time: p.x,
                     survival: p.y,
@@ -752,91 +764,6 @@ fn build_km_from_result_sheet(graph: &GraphSheet, res: &ResultSheet) -> Vec<KmCu
         return build_km_from_cox_profile_tab(graph, tab);
     }
     out
-}
-
-/// One parsed `NumberAtRisk` schedule row: `(time, at_risk_before, events)`.
-type NarRow = (f64, usize, usize);
-
-fn parse_nar_row(row: &[ResultCell]) -> Option<(&str, NarRow)> {
-    let Some(ResultCell::Text(lbl)) = row.first() else { return None };
-    let row_t = row.get(1).and_then(ResultCell::as_f64)?;
-    let risk = row.get(2).and_then(ResultCell::as_f64)?;
-    let events = row.get(3).and_then(ResultCell::as_f64)?;
-    if !row_t.is_finite() || !risk.is_finite() || !events.is_finite() || risk < 0.0 || events < 0.0 {
-        return None;
-    }
-    Some((lbl.as_str(), (row_t, risk as usize, events as usize)))
-}
-
-fn same_schedule_time(a: f64, b: f64) -> bool {
-    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
-}
-
-/// Rows of the `NumberAtRisk` schedule tab belonging to fitted curve `curve_idx`.
-///
-/// The Kaplan-Meier producer (`curvebook_stats::survival`) writes one schedule row per curve step,
-/// cohort after cohort in `fitted_curves` order, so cohort `k` occupies the rows after the steps of
-/// cohorts `0..k` (each curve stores a leading `(0, 1)` point plus one point per step). That
-/// positional slice is used when its labels and times agree with the curve, so two cohorts with the
-/// same title never share rows. Older or hand-edited tabs fall back to label matching, split into
-/// runs wherever the time stops increasing, and take the run whose rank among equally labelled
-/// curves matches this curve.
-fn cohort_nar_rows(tab: &ResultTab, res: &ResultSheet, curve_idx: usize, cohort_label: &str) -> Vec<NarRow> {
-    let Some(fc) = res.fitted_curves.get(curve_idx) else { return Vec::new() };
-    let offset: usize = res.fitted_curves.iter().take(curve_idx).map(|c| c.points.len().saturating_sub(1)).sum();
-    let n_steps = fc.points.len().saturating_sub(1);
-    if n_steps > 0
-        && let Some(slice) = offset.checked_add(n_steps).and_then(|end| tab.rows.get(offset..end))
-    {
-        let positional: Option<Vec<NarRow>> = slice
-            .iter()
-            .zip(fc.points.iter().skip(1))
-            .map(|(row, pt)| {
-                let (lbl, parsed) = parse_nar_row(row)?;
-                (lbl == cohort_label && same_schedule_time(parsed.0, pt.x)).then_some(parsed)
-            })
-            .collect();
-        if let Some(rows) = positional {
-            return rows;
-        }
-    }
-
-    let mut runs: Vec<Vec<NarRow>> = Vec::new();
-    let mut prev_matching = false;
-    for row in &tab.rows {
-        let Some((lbl, parsed)) = parse_nar_row(row) else { continue };
-        if lbl != cohort_label {
-            prev_matching = false;
-            continue;
-        }
-        let continues_run = prev_matching && runs.last().and_then(|r| r.last()).is_some_and(|&(t_prev, _, _)| parsed.0 > t_prev);
-        if continues_run {
-            if let Some(run) = runs.last_mut() {
-                run.push(parsed);
-            }
-        } else {
-            runs.push(vec![parsed]);
-        }
-        prev_matching = true;
-    }
-    let rank = res.fitted_curves.iter().enumerate().take(curve_idx).filter(|(j, c)| result_curve_label(res, c, *j) == cohort_label).count();
-    runs.into_iter().nth(rank).unwrap_or_default()
-}
-
-fn nar_at_time(rows: &[NarRow], t: f64) -> Option<usize> {
-    rows.iter().find(|&&(row_t, _, _)| row_t >= t - 1e-9).map(|&(_, risk, _)| risk)
-}
-
-fn extract_censored_from_nar_rows(rows: &[NarRow], col_idx: usize, out: &mut Vec<(f64, Option<usize>, usize)>) {
-    // Each KM schedule row i records (t_i, n_i = at_risk_before, d_i = events at t_i)
-    // with recurrence n_{i+1} = n_i - d_i - c_i (and n_m = 0 after the final row m - 1).
-    // Therefore c_i = n_i - d_i - n_{i+1} subjects are censored at time t_i.
-    for (i, &(t_i, n_i, d_i)) in rows.iter().enumerate() {
-        let next_n = rows.get(i + 1).map_or(0, |&(_, n_next, _)| n_next);
-        if n_i > d_i.saturating_add(next_n) {
-            out.push((t_i, None, col_idx));
-        }
-    }
 }
 
 fn km_stroke_clips(r: RectPt, stroke_width_pt: f64, legacy_v1: bool) -> (RectPt, RectPt) {
@@ -1050,6 +977,53 @@ fn push_ci_run(runs: &mut Vec<CiRun>, cur_key: &mut Option<(usize, usize)>, xs: 
     }
 }
 
+fn collect_km_ci_runs(
+    cohort: &KmCurveData,
+    seg_x: &crate::scales::ResolvedSegment,
+    max_cens: Option<f64>,
+    map_y: impl Fn(f64, f64) -> Option<CiYs>,
+) -> Vec<CiRun> {
+    let seg_lo = seg_x.domain_min.min(seg_x.domain_max);
+    let seg_hi = seg_x.domain_min.max(seg_x.domain_max);
+    let mut runs: Vec<CiRun> = Vec::new();
+    let mut cur_key: Option<(usize, usize)> = None;
+    if cohort.staircase {
+        for win in cohort.steps.windows(2) {
+            let (Some(a), Some(b)) = (win.first(), win.get(1)) else { continue };
+            if b.time < seg_lo - 1e-12 || a.time > seg_hi + 1e-12 {
+                continue;
+            }
+            let (Some(xa), Some(xb)) = (seg_x.map_strict(a.time.max(seg_lo)), seg_x.map_strict(b.time.min(seg_hi))) else {
+                continue;
+            };
+            push_ci_run(&mut runs, &mut cur_key, &[xa, xb], map_y(a.ci_lower, a.ci_upper));
+        }
+    } else {
+        for st in &cohort.steps {
+            if st.time < seg_lo - 1e-12 || st.time > seg_hi + 1e-12 {
+                continue;
+            }
+            let Some(xs) = seg_x.map_strict(st.time) else { continue };
+            push_ci_run(&mut runs, &mut cur_key, &[xs], map_y(st.ci_lower, st.ci_upper));
+        }
+    }
+    if let Some(last_all) = cohort.steps.last() {
+        let tail_hi = max_cens.map_or(last_all.time, |mc| mc.max(last_all.time));
+        if tail_hi > last_all.time && tail_hi >= seg_lo - 1e-12 && last_all.time <= seg_hi + 1e-12 {
+            let (t0, t1) = (last_all.time.max(seg_lo), tail_hi.min(seg_hi));
+            if t1 > t0
+                && let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1))
+                && let Some(ys) = map_y(last_all.ci_lower, last_all.ci_upper)
+            {
+                let continues_run = cur_key == Some((ys.0, ys.2)) && !runs.is_empty();
+                let xs: &[f64] = if cohort.staircase || !continues_run { &[xa, xb] } else { &[xb] };
+                push_ci_run(&mut runs, &mut cur_key, xs, Some(ys));
+            }
+        }
+    }
+    runs
+}
+
 fn draw_km_ci_band(
     scene: &mut ChartScene,
     r: RectPt,
@@ -1060,101 +1034,73 @@ fn draw_km_ci_band(
     scale_pct: f64,
 ) {
     let max_cens = cohort.censored_times.iter().map(|&(t, _, _)| t).filter(|t| t.is_finite()).max_by(f64::total_cmp);
-    let y_dom_lo = y_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
-    let y_dom_hi = y_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
-    let map_ci_y = |ci_lo: f64, ci_hi: f64| -> Option<CiYs> {
-        let (lo_v, hi_v) = transform_km_ci(ci_lo, ci_hi, cohort.display_metric, scale_pct);
-        let (lo_b, hi_b) = (lo_v.min(hi_v), lo_v.max(hi_v));
-        if !lo_b.is_finite() || !hi_b.is_finite() || hi_b < y_dom_lo - 1e-12 || lo_b > y_dom_hi + 1e-12 {
-            return None;
-        }
-        let (hi_seg, y_hi, _) = y_axis.map_clamped_to_nearest(hi_b);
-        let (lo_seg, y_lo, _) = y_axis.map_clamped_to_nearest(lo_b);
-        Some((hi_seg, y_hi, lo_seg, y_lo))
-    };
-
-    for seg_x in &x_axis.segments {
-        let seg_lo = seg_x.domain_min.min(seg_x.domain_max);
-        let seg_hi = seg_x.domain_min.max(seg_x.domain_max);
-        // Runs of consecutive points sharing the same Y segments; a Y-axis break starts a new run.
-        let mut runs: Vec<CiRun> = Vec::new();
-        let mut cur_key: Option<(usize, usize)> = None;
-        if cohort.staircase {
-            for win in cohort.steps.windows(2) {
-                let (Some(a), Some(b)) = (win.first(), win.get(1)) else { continue };
-                if b.time < seg_lo - 1e-12 || a.time > seg_hi + 1e-12 {
-                    continue;
-                }
-                let t0 = a.time.max(seg_lo);
-                let t1 = b.time.min(seg_hi);
-                let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1)) else {
-                    continue;
-                };
-                push_ci_run(&mut runs, &mut cur_key, &[xa, xb], map_ci_y(a.ci_lower, a.ci_upper));
-            }
-        } else {
-            for st in &cohort.steps {
-                if st.time < seg_lo - 1e-12 || st.time > seg_hi + 1e-12 {
-                    continue;
-                }
-                let Some(xs) = seg_x.map_strict(st.time) else { continue };
-                push_ci_run(&mut runs, &mut cur_key, &[xs], map_ci_y(st.ci_lower, st.ci_upper));
-            }
-        }
-
-        if let Some(last_all) = cohort.steps.last() {
-            let tail_hi = max_cens.map_or(last_all.time, |mc| mc.max(last_all.time));
-            if tail_hi > last_all.time && tail_hi >= seg_lo - 1e-12 && last_all.time <= seg_hi + 1e-12 {
-                let t0 = last_all.time.max(seg_lo);
-                let t1 = tail_hi.min(seg_hi);
-                if t1 > t0
-                    && let (Some(xa), Some(xb)) = (seg_x.map_strict(t0), seg_x.map_strict(t1))
-                    && let Some(ys) = map_ci_y(last_all.ci_lower, last_all.ci_upper)
-                {
-                    // A linear band continues the open run with just the end point; a staircase band,
-                    // or a tail that starts a fresh run, needs both ends of the flat segment.
-                    let continues_run = cur_key == Some((ys.0, ys.2)) && !runs.is_empty();
-                    if cohort.staircase || !continues_run {
-                        push_ci_run(&mut runs, &mut cur_key, &[xa, xb], Some(ys));
-                    } else {
-                        push_ci_run(&mut runs, &mut cur_key, &[xb], Some(ys));
-                    }
-                }
-            }
-        }
-        for (upper_pts, lower_pts) in runs {
-            if upper_pts.is_empty() || lower_pts.is_empty() {
+    if !cohort.ci_dashed {
+        for seg_x in &x_axis.segments {
+            let x_clip_lo = seg_x.span_start_pt.min(seg_x.span_end_pt).max(r.x);
+            let x_clip_hi = seg_x.span_start_pt.max(seg_x.span_end_pt).min(r.right());
+            if x_clip_hi <= x_clip_lo {
                 continue;
             }
-
-            if cohort.ci_dashed {
-                let mut up_p = Path2D::new();
-                if let Some(&(x0, y0)) = upper_pts.first() {
-                    path_move(&mut up_p, PointPt::new(x0, y0));
-                    for &(x, y) in upper_pts.iter().skip(1) {
-                        path_line(&mut up_p, PointPt::new(x, y));
-                    }
+            for seg_y in &y_axis.segments {
+                let sy_lo = seg_y.domain_min.min(seg_y.domain_max);
+                let sy_hi = seg_y.domain_min.max(seg_y.domain_max);
+                let y_clip_lo = seg_y.span_start_pt.min(seg_y.span_end_pt).max(r.y);
+                let y_clip_hi = seg_y.span_start_pt.max(seg_y.span_end_pt).min(r.bottom());
+                if y_clip_hi <= y_clip_lo {
+                    continue;
                 }
-                let mut lo_p = Path2D::new();
-                if let Some(&(x0, y0)) = lower_pts.first() {
-                    path_move(&mut lo_p, PointPt::new(x0, y0));
-                    for &(x, y) in lower_pts.iter().skip(1) {
-                        path_line(&mut lo_p, PointPt::new(x, y));
+                let seg_clip = RectPt::new(x_clip_lo, y_clip_lo, x_clip_hi - x_clip_lo, y_clip_hi - y_clip_lo);
+                let runs = collect_km_ci_runs(cohort, seg_x, max_cens, |ci_lo, ci_hi| {
+                    let (lo_v, hi_v) = transform_km_ci(ci_lo, ci_hi, cohort.display_metric, scale_pct);
+                    let (lo_b, hi_b) = (lo_v.min(hi_v), lo_v.max(hi_v));
+                    if !lo_b.is_finite() || !hi_b.is_finite() || hi_b <= sy_lo || lo_b >= sy_hi {
+                        return None;
                     }
-                }
-                let dash_stroke = solid_stroke(cohort.color, 1.0, LineDashStyle::Dashed);
-                scene.primitives.push(ScenePrimitive::Path { path: up_p, fill: None, stroke: Some(dash_stroke), clip: Some(stroke_clip) });
-                scene.primitives.push(ScenePrimitive::Path { path: lo_p, fill: None, stroke: Some(dash_stroke), clip: Some(stroke_clip) });
-            } else {
-                let mut poly = Vec::with_capacity(upper_pts.len() + lower_pts.len());
-                poly.extend(upper_pts);
-                poly.extend(lower_pts.into_iter().rev());
-                scene.primitives.push(ScenePrimitive::Path {
-                    path: polygon_path(&poly),
-                    fill: Some(alpha_fill(cohort.color, 46)),
-                    stroke: None,
-                    clip: Some(r),
+                    Some((seg_y.segment_index, seg_y.map_clamped(hi_b).0, seg_y.segment_index, seg_y.map_clamped(lo_b).0))
                 });
+                for (upper_pts, lower_pts) in runs {
+                    if upper_pts.is_empty() || lower_pts.is_empty() {
+                        continue;
+                    }
+                    let mut poly = Vec::with_capacity(upper_pts.len() + lower_pts.len());
+                    poly.extend(upper_pts);
+                    poly.extend(lower_pts.into_iter().rev());
+                    scene.primitives.push(ScenePrimitive::Path {
+                        path: polygon_path(&poly),
+                        fill: Some(alpha_fill(cohort.color, 46)),
+                        stroke: None,
+                        clip: Some(seg_clip),
+                    });
+                }
+            }
+        }
+        return;
+    }
+
+    let y_dom_lo = y_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
+    let y_dom_hi = y_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
+    let dash_stroke = solid_stroke(cohort.color, 1.0, LineDashStyle::Dashed);
+    for seg_x in &x_axis.segments {
+        let runs = collect_km_ci_runs(cohort, seg_x, max_cens, |ci_lo, ci_hi| {
+            let (lo_v, hi_v) = transform_km_ci(ci_lo, ci_hi, cohort.display_metric, scale_pct);
+            let (lo_b, hi_b) = (lo_v.min(hi_v), lo_v.max(hi_v));
+            if !lo_b.is_finite() || !hi_b.is_finite() || hi_b < y_dom_lo - 1e-12 || lo_b > y_dom_hi + 1e-12 {
+                return None;
+            }
+            let (hi_seg, y_hi, _) = y_axis.map_clamped_to_nearest(hi_b);
+            let (lo_seg, y_lo, _) = y_axis.map_clamped_to_nearest(lo_b);
+            Some((hi_seg, y_hi, lo_seg, y_lo))
+        });
+        for (upper_pts, lower_pts) in runs {
+            for pts in [upper_pts, lower_pts] {
+                if let Some(&(x0, y0)) = pts.first() {
+                    let mut path = Path2D::new();
+                    path_move(&mut path, PointPt::new(x0, y0));
+                    for &(x, y) in pts.iter().skip(1) {
+                        path_line(&mut path, PointPt::new(x, y));
+                    }
+                    scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(dash_stroke), clip: Some(stroke_clip) });
+                }
             }
         }
     }
@@ -1192,4 +1138,6 @@ fn eval_km_at(steps: &[KmPointStep], t: f64, staircase: bool) -> f64 {
 #[path = "survival_nar.rs"]
 mod survival_nar;
 
-use survival_nar::draw_number_at_risk_table;
+use survival_nar::{
+    cohort_nar_rows, draw_number_at_risk_table, extract_censored_from_nar_rows, greenwood_se_series_from_nar, nar_at_time, same_schedule_time,
+};

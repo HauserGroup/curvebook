@@ -24,8 +24,25 @@ pub(super) fn effective_text(app: &UiApp, wid: &str, fallback: &str) -> String {
     app.interaction.text_field_buffers.get(wid).map_or_else(|| fallback.to_owned(), |b| b.text.clone())
 }
 
+pub(super) fn is_reshape_context(app: &UiApp, state: &ImportState) -> bool {
+    matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape) || state.origin_kind == ImportOriginKind::Reshape
+}
+
+pub(super) fn effective_delimiter_and_decimal(app: &UiApp, state: &ImportState) -> (char, char) {
+    if is_reshape_context(app, state) {
+        (app.grid.import_reshape.tidy_delimiter, app.grid.import_reshape.decimal_separator)
+    } else {
+        let delim = if state.delimiter == '\0' { '\t' } else { state.delimiter };
+        (delim, state.decimal_separator)
+    }
+}
+
 pub(super) fn effective_source_text(app: &UiApp, state: &ImportState) -> String {
-    let fallback = if !app.grid.import_reshape.tidy_csv.is_empty() { app.grid.import_reshape.tidy_csv.as_str() } else { state.raw_text.as_str() };
+    let fallback = if is_reshape_context(app, state) && !app.grid.import_reshape.tidy_csv.is_empty() {
+        app.grid.import_reshape.tidy_csv.as_str()
+    } else {
+        state.raw_text.as_str()
+    };
     effective_text(app, "import_paste.input.csv", fallback)
 }
 
@@ -143,9 +160,10 @@ fn execute_reshape_or_paste_commit(app: &mut UiApp, state: &ImportState) -> Resu
             if path.trim().is_empty() {
                 return Err(String::from("live external CSV link requires a file path"));
             }
+            let (delim, dec) = effective_delimiter_and_decimal(app, state);
             params.insert(String::from("source_path"), json!(path.trim()));
-            params.insert(String::from("delimiter"), json!(app.grid.import_reshape.tidy_delimiter.to_string()));
-            params.insert(String::from("decimal_separator"), json!(app.grid.import_reshape.decimal_separator.to_string()));
+            params.insert(String::from("delimiter"), json!(delim.to_string()));
+            params.insert(String::from("decimal_separator"), json!(dec.to_string()));
         }
         return app.execute_atomic_group(|a| {
             let out = a.execute_command("table.pasteLink", Value::Object(params)).map_err(|e| e.to_string())?;
@@ -290,9 +308,10 @@ fn commit_external_csv_live(app: &mut UiApp, state: &ImportState, path: &str) ->
     if let Some(pred) = live_row_predicate(&state.exclude_predicate, &app.locale_preset) {
         params.insert(String::from("exclude_row_predicate"), json!(pred));
     }
+    let (delim, dec) = effective_delimiter_and_decimal(app, state);
     params.insert(String::from("source_path"), json!(path.trim()));
-    params.insert(String::from("delimiter"), json!(app.grid.import_reshape.tidy_delimiter.to_string()));
-    params.insert(String::from("decimal_separator"), json!(app.grid.import_reshape.decimal_separator.to_string()));
+    params.insert(String::from("delimiter"), json!(delim.to_string()));
+    params.insert(String::from("decimal_separator"), json!(dec.to_string()));
     app.execute_atomic_group(|a| {
         let out = a.execute_command("table.pasteLink", Value::Object(params)).map_err(|e| e.to_string())?;
         maybe_append_provenance_to_info(a, state, Some(target_id.as_str()))?;
@@ -302,10 +321,11 @@ fn commit_external_csv_live(app: &mut UiApp, state: &ImportState, path: &str) ->
 
 fn commit_external_csv_non_live(app: &mut UiApp, state: &ImportState, path: &str) -> Result<Value, String> {
     let mut params = serde_json::Map::new();
+    let (delim, dec) = effective_delimiter_and_decimal(app, state);
     params.insert(String::from("path"), json!(path.trim()));
     params.insert(String::from("link"), json!(false));
-    params.insert(String::from("delimiter"), json!(app.grid.import_reshape.tidy_delimiter.to_string()));
-    params.insert(String::from("decimal_separator"), json!(app.grid.import_reshape.decimal_separator.to_string()));
+    params.insert(String::from("delimiter"), json!(delim.to_string()));
+    params.insert(String::from("decimal_separator"), json!(dec.to_string()));
     params.insert(String::from("has_header"), json!(state.header_rows > 0));
     params.insert(String::from("header_rows"), json!(state.header_rows));
     params.insert(String::from("has_row_titles"), json!(state.has_row_titles));

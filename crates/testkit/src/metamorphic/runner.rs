@@ -158,6 +158,9 @@ pub fn transform_permute_rows(sheet: &DataSheet, seed: u64) -> DataSheet {
         }
         TableArchetype::Grouped(t) => {
             permute_vec(&mut t.row_titles, &order);
+            if let Some(spacing) = &mut t.row_numeric_spacing {
+                permute_vec(spacing, &order);
+            }
             for ds in &mut t.data_sets {
                 permute_vec(&mut ds.cells, &order);
             }
@@ -263,6 +266,10 @@ pub fn transform_insert_empty_rows(sheet: &DataSheet, positions: &[usize]) -> Da
                     let at = pos.min(t.row_titles.len());
                     t.row_titles.insert(at, String::new());
                 }
+                if let Some(spacing) = &mut t.row_numeric_spacing {
+                    let at = pos.min(spacing.len());
+                    spacing.insert(at, None);
+                }
                 insert_empty_into_datasets(&mut t.data_sets, pos);
             }
             TableArchetype::Contingency(t) => {
@@ -331,6 +338,10 @@ pub fn transform_insert_empty_interior_ar1_timepoint(sheet: &DataSheet, insert_a
             if !t.row_titles.is_empty() {
                 t.row_titles.insert(insert_at, title.to_owned());
             }
+            if let Some(spacing) = &mut t.row_numeric_spacing {
+                let at = insert_at.min(spacing.len());
+                spacing.insert(at, None);
+            }
             insert_empty_into_datasets(&mut t.data_sets, insert_at);
             Ok(out)
         }
@@ -398,6 +409,7 @@ pub fn raw_replicates_to_mean_sd_n(sheet: &DataSheet) -> Result<DataSheet, Strin
         TableArchetype::Grouped(src) => {
             let mut dst = GroupedTable::new(SubcolumnMode::MeanSdN, src.data_sets.len(), src.row_count()).map_err(|e| e.to_string())?;
             dst.row_titles = src.row_titles.clone();
+            dst.row_numeric_spacing = src.row_numeric_spacing.clone();
             for (d_dst, d_src) in dst.data_sets.iter_mut().zip(src.data_sets.iter()) {
                 d_dst.title = d_src.title.clone();
                 for (r_dst, r_src) in d_dst.cells.iter_mut().zip(d_src.cells.iter()) {
@@ -600,6 +612,9 @@ pub fn check_scalar_relation(base: &ResultSheet, transformed: &ResultSheet, chec
             }
         }
         ScalarExpectation::DiffersByAtLeast(min_delta) => {
+            if !min_delta.is_finite() || min_delta <= 0.0 {
+                return Err(format!("{label}: scalar {:?} invalid DiffersByAtLeast threshold {min_delta:.3e} (must be finite and > 0)", check.key));
+            }
             let diff = (actual - base_val).abs();
             if !diff.is_finite() || diff < min_delta {
                 return Err(format!(

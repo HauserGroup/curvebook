@@ -165,14 +165,5 @@ impl FormatSelectedPointsState {
 }
 
 fn row_title_at(arch: &TableArchetype, row: usize) -> Option<String> {
-    match arch {
-        TableArchetype::Xy(t) => t.row_titles.get(row).cloned(),
-        TableArchetype::Column(t) => t.row_titles.get(row).cloned(),
-        TableArchetype::Grouped(t) => t.row_titles.get(row).cloned(),
-        TableArchetype::Contingency(t) => t.row_titles.get(row).cloned(),
-        TableArchetype::Survival(t) => t.row_titles.get(row).cloned(),
-        TableArchetype::PartsOfWhole(t) => t.slice_labels.get(row).cloned(),
-        TableArchetype::MultipleVariables(t) => t.row_titles.get(row).cloned(),
-        TableArchetype::Nested(t) => t.row_titles.get(row).cloned(),
-    }
+    crate::dialogs_canvas::data_row_title(arch, row).map(str::to_owned)
 }

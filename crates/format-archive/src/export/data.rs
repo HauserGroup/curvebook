@@ -79,7 +79,7 @@ pub(super) fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) 
             let (data_format, reps_count, y_transform) = resolve_export_data_format(xy.y_subcolumn_mode, sheet_id, ctx.warnings);
             let x_meta = write_xy_x_dataset(ctx, xy, sheet_id, &csv_opts)?;
             let (y_uids, y_total_csv_width) = write_dataset_columns_json(ctx, &xy.data_sets, data_format, y_transform, &csv_opts, sheet_id)?;
-            let subcol_titles_uid = write_subcol_titles_if_any(ctx, &xy.data_sets)?;
+            let subcol_titles_uid = write_subcol_titles_if_any(ctx, &xy.data_sets, y_transform)?;
             Ok(PreparedArchetype {
                 table_format: "xy",
                 table_class: "XYDataTable",
@@ -96,7 +96,7 @@ pub(super) fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) 
         TableArchetype::Column(col) => {
             let (data_format, reps_count, y_transform) = resolve_export_data_format(col.subcolumn_mode, sheet_id, ctx.warnings);
             let (y_uids, y_total_csv_width) = write_dataset_columns_json(ctx, &col.data_sets, data_format, y_transform, &csv_opts, sheet_id)?;
-            let subcol_titles_uid = write_subcol_titles_if_any(ctx, &col.data_sets)?;
+            let subcol_titles_uid = write_subcol_titles_if_any(ctx, &col.data_sets, y_transform)?;
             Ok(PreparedArchetype {
                 table_format: "column",
                 table_class: "DataTable",
@@ -113,7 +113,7 @@ pub(super) fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) 
         TableArchetype::Grouped(grp) => {
             let (data_format, reps_count, y_transform) = resolve_export_data_format(grp.subcolumn_mode, sheet_id, ctx.warnings);
             let (y_uids, y_total_csv_width) = write_dataset_columns_json(ctx, &grp.data_sets, data_format, y_transform, &csv_opts, sheet_id)?;
-            let subcol_titles_uid = write_subcol_titles_if_any(ctx, &grp.data_sets)?;
+            let subcol_titles_uid = write_subcol_titles_if_any(ctx, &grp.data_sets, y_transform)?;
             Ok(PreparedArchetype {
                 table_format: "grouped",
                 table_class: "DataTable",
@@ -156,7 +156,7 @@ pub(super) fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) 
                 "format": "y_single",
                 "attributes": ["DS_ATTR_X"],
                 "title": encode_rich_text_value(&surv.time_title),
-                "replicates": [build_replicate_json("real", x_decimals, surv.times.len(), &x_excl, &[])]
+                "replicates": [build_replicate_json("real", x_decimals, surv.times.len(), &x_excl)]
             });
             ctx.writer.add_file(&format!("data/sets/{x_uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             let x_meta = ExportedXMeta { uid: x_uid, format: "y_single", csv_width: 1 };
@@ -218,7 +218,7 @@ pub(super) fn prepare_archetype_export(ctx: &mut ExportCtx<'_>, ds: &DataSheet) 
                     let excl: Vec<usize> =
                         grp.cells.iter().enumerate().filter_map(|(r, row)| row.get(s).is_some_and(|c| c.excluded).then_some(r)).collect();
                     let dec = infer_decimals_from_cells(grp.cells.iter().filter_map(|row| row.get(s)), &csv_opts);
-                    reps_json.push(build_replicate_json("real", dec, grp.cells.len(), &excl, &[]));
+                    reps_json.push(build_replicate_json("real", dec, grp.cells.len(), &excl));
                 }
                 let ds_json = json!({
                     "@class": "DataSet",
@@ -622,7 +622,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
                 "format": "y_single",
                 "attributes": ["DS_ATTR_X"],
                 "title": encode_rich_text_value(&xy.x_title),
-                "replicates": [build_replicate_json("real", dec, row_count, &excl, &[])]
+                "replicates": [build_replicate_json("real", dec, row_count, &excl)]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXMeta { uid, format: "y_single", csv_width: 1 })
@@ -639,7 +639,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
                 "attributes": ["DS_ATTR_X"],
                 "title": encode_rich_text_value(&xy.x_title),
                 "dateTimeConversion": { "units": norm_units, "flags": ["ZERO_DATE", "AUTO_UNITS"] },
-                "replicates": [build_replicate_json("timespan", xy.x_display_decimals.filter(|&d| d > 0), row_count, &excl, &[])]
+                "replicates": [build_replicate_json("timespan", xy.x_display_decimals.map(|d| d.min(15)), row_count, &excl)]
             });
             ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&x_json)?)?;
             Ok(ExportedXMeta { uid, format: "timeSpan", csv_width: 1 })
@@ -675,7 +675,7 @@ fn write_xy_x_dataset(ctx: &mut ExportCtx<'_>, xy: &XyTable, sheet_id: &str, csv
             for s in 0..emit_subs {
                 let excl: Vec<usize> =
                     xy.x_cells.iter().enumerate().filter_map(|(r, row)| row.get(s).is_some_and(|c| c.excluded).then_some(r)).collect();
-                reps.push(build_replicate_json("real", shared_dec, row_count, &excl, &[]));
+                reps.push(build_replicate_json("real", shared_dec, row_count, &excl));
             }
             let x_json = json!({
                 "@class": "DataSet",
@@ -758,7 +758,7 @@ fn write_dataset_columns_json(
                     if f == 0 { None } else { u8::try_from(f.min(15)).ok() }
                 })
             };
-            reps_json.push(build_replicate_json(value_type, dec, col.cells.len(), &excl, &[]));
+            reps_json.push(build_replicate_json(value_type, dec, col.cells.len(), &excl));
         }
         let ds_json = json!({
             "@class": "DataSet",
@@ -884,14 +884,30 @@ fn write_subcol_titles_json(ctx: &mut ExportCtx<'_>, replicate_count: usize, ent
     Ok(Some(uid))
 }
 
-fn write_subcol_titles_if_any(ctx: &mut ExportCtx<'_>, columns: &[DataSetColumn]) -> Result<Option<String>, FormatError> {
+fn write_subcol_titles_if_any(
+    ctx: &mut ExportCtx<'_>,
+    columns: &[DataSetColumn],
+    transform: ExportSubcolTransform,
+) -> Result<Option<String>, FormatError> {
+    let swap_1_2 = matches!(transform, ExportSubcolTransform::SwapMeanLowHigh | ExportSubcolTransform::ConvertLimitsToOffsets);
     let mut entries = Vec::new();
     let mut max_subs = 0_usize;
     for (c_idx, col) in columns.iter().enumerate() {
         if col.subcolumn_titles.iter().any(|t| !t.trim().is_empty()) {
-            max_subs = max_subs.max(col.subcolumn_titles.len());
-            let reps: Vec<Value> =
-                col.subcolumn_titles.iter().enumerate().map(|(s, name)| json!({ "replicate": s, "name": encode_rich_text_value(name) })).collect();
+            let mut reps = Vec::with_capacity(col.subcolumn_titles.len());
+            for (s, name) in col.subcolumn_titles.iter().enumerate() {
+                let target_rep = if swap_1_2 {
+                    match s {
+                        1 => 2,
+                        2 => 1,
+                        other => other,
+                    }
+                } else {
+                    s
+                };
+                max_subs = max_subs.max(target_rep + 1);
+                reps.push(json!({ "replicate": target_rep, "name": encode_rich_text_value(name) }));
+            }
             entries.push(json!({ "column": c_idx, "replicates": reps }));
         }
     }
@@ -925,13 +941,7 @@ fn format_row_ranges(rows: &[usize]) -> String {
     parts.join(",")
 }
 
-pub(super) fn build_replicate_json(
-    value_type: &str,
-    decimals: Option<u8>,
-    row_count: usize,
-    excluded_rows: &[usize],
-    censored_rows: &[usize],
-) -> Value {
+pub(super) fn build_replicate_json(value_type: &str, decimals: Option<u8>, row_count: usize, excluded_rows: &[usize]) -> Value {
     let mut map = serde_json::Map::new();
     map.insert(String::from("@class"), Value::String(String::from("DriverReplicate")));
     map.insert(String::from("valueType"), Value::String(value_type.to_owned()));
@@ -949,15 +959,11 @@ pub(super) fn build_replicate_json(
         map.insert(String::from("firstRow"), json!(0));
         map.insert(String::from("lastRow"), json!(row_count - 1));
     }
-    let mut cell_attrs = Vec::new();
     if !excluded_rows.is_empty() {
-        cell_attrs.push(json!({ "rows": format_row_ranges(excluded_rows), "attributes": ["EXCLUDED"] }));
-    }
-    if !censored_rows.is_empty() {
-        cell_attrs.push(json!({ "rows": format_row_ranges(censored_rows), "attributes": ["CENSORED"] }));
-    }
-    if !cell_attrs.is_empty() {
-        map.insert(String::from("cellAttributes"), Value::Array(cell_attrs));
+        map.insert(
+            String::from("cellAttributes"),
+            Value::Array(vec![json!({ "rows": format_row_ranges(excluded_rows), "attributes": ["EXCLUDED"] })]),
+        );
     }
     Value::Object(map)
 }
@@ -977,7 +983,6 @@ pub(super) fn extract_row_titles(archetype: &TableArchetype) -> &[String] {
 
 fn resolve_explicit_or_inferred_decimals(explicit: Option<u8>, infer: impl FnOnce() -> Option<u8>) -> Option<u8> {
     match explicit {
-        Some(0) => None,
         Some(d) => Some(d.min(15)),
         None => infer(),
     }

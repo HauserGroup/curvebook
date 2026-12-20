@@ -673,3 +673,183 @@ fn audit_rv29_30_sphericity_and_nested_reml_guards() {
     assert_eq!(r_nt2.tabs.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["nested-anova", "variance-components"]);
     assert!(r_nt2.checklist.iter().any(|c| c.assumption == "Numeric input validation" && c.status == ChecklistStatus::Warn));
 }
+
+#[test]
+fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and_rm_dunnett() {
+    use curvebook_doc::{FactorialAnovaSpec, GroupedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, SubcolumnMode};
+    use curvebook_stats_anova::{FactorialObservations, fit_factorial_anova, variance_homogeneity_tests};
+
+    // 1. HV-642: ordinary_one_way_anova + HV-641: Bartlett homogeneity at 1e-160 and 1e160.
+    let g1 = [1.0, 2.0, 3.0, 2.5, 1.5];
+    let g2 = [10.0, 14.0, 18.0, 12.0, 16.0];
+    let g3 = [30.0, 42.0, 54.0, 36.0, 48.0];
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let ow_base = ordinary_one_way_anova(&[("G1", &g1), ("G2", &g2), ("G3", &g3)], conf).unwrap();
+    let vh_base = variance_homogeneity_tests(&[&g1, &g2, &g3]).unwrap();
+    assert!(vh_base.bartlett_chi2 > 5.0 && vh_base.bartlett_p < 0.05);
+    for &scale in &[1e-160_f64, 1e160_f64] {
+        let s1: Vec<f64> = g1.iter().map(|&x| x * scale).collect();
+        let s2: Vec<f64> = g2.iter().map(|&x| x * scale).collect();
+        let s3: Vec<f64> = g3.iter().map(|&x| x * scale).collect();
+        let ow_s = ordinary_one_way_anova(&[("G1", &s1), ("G2", &s2), ("G3", &s3)], conf).unwrap();
+        assert_approx_eq(ow_s.f_statistic, ow_base.f_statistic, 1e-11, 1e-11, "one-way F scale invariance");
+        assert_approx_eq(ow_s.p_value, ow_base.p_value, 1e-11, 1e-11, "one-way P scale invariance");
+        assert_approx_eq(ow_s.r_squared, ow_base.r_squared, 1e-12, 1e-12, "one-way R2 scale invariance");
+        assert_approx_eq(ow_s.effect_sizes.eta_squared, ow_base.effect_sizes.eta_squared, 1e-12, 1e-12, "eta2 scale invariance");
+        assert_approx_eq(ow_s.effect_sizes.omega_squared, ow_base.effect_sizes.omega_squared, 1e-12, 1e-12, "omega2 scale invariance");
+
+        let vh_s = variance_homogeneity_tests(&[&s1, &s2, &s3]).unwrap();
+        assert_approx_eq(vh_s.bartlett_chi2, vh_base.bartlett_chi2, 1e-10, 1e-10, "Bartlett chi2 scale invariance");
+        assert_approx_eq(vh_s.bartlett_p, vh_base.bartlett_p, 1e-10, 1e-10, "Bartlett P scale invariance");
+    }
+
+    // 2. HV-639 + HV-642: rm_one_way_anova and sphericity at 1e±85 and 1e±160.
+    let blocks: Vec<Vec<f64>> = vec![
+        vec![10.0, 12.0, 15.0, 22.0],
+        vec![11.0, 15.0, 14.0, 30.0],
+        vec![13.0, 14.0, 19.0, 25.0],
+        vec![9.0, 11.0, 16.0, 28.0],
+        vec![12.0, 16.0, 18.0, 34.0],
+        vec![14.0, 15.0, 20.0, 29.0],
+    ];
+    let rm_base = rm_one_way_anova(&blocks).unwrap();
+    assert!(rm_base.sphericity.mauchly_w.is_finite() && rm_base.sphericity.mauchly_p.is_finite());
+    for &scale in &[1e-85_f64, 1e85_f64, 1e-160_f64, 1e160_f64] {
+        let b_s: Vec<Vec<f64>> = blocks.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+        let rm_s = rm_one_way_anova(&b_s).unwrap();
+        assert_approx_eq(rm_s.f_treatment, rm_base.f_treatment, 1e-10, 1e-10, "RM F_treatment scale invariance");
+        assert_approx_eq(rm_s.p_uncorrected, rm_base.p_uncorrected, 1e-10, 1e-10, "RM P scale invariance");
+        assert_approx_eq(rm_s.partial_eta_squared, rm_base.partial_eta_squared, 1e-11, 1e-11, "RM partial eta2 scale invariance");
+        assert_approx_eq(rm_s.sphericity.mauchly_w, rm_base.sphericity.mauchly_w, 1e-10, 1e-10, "Mauchly W scale invariance");
+        assert_approx_eq(rm_s.sphericity.mauchly_p, rm_base.sphericity.mauchly_p, 1e-10, 1e-10, "Mauchly P scale invariance");
+        assert_approx_eq(rm_s.sphericity.greenhouse_geisser_eps, rm_base.sphericity.greenhouse_geisser_eps, 1e-10, 1e-10, "GG eps scale invariance");
+        assert_approx_eq(rm_s.sphericity.huynh_feldt_eps, rm_base.sphericity.huynh_feldt_eps, 1e-10, 1e-10, "HF eps scale invariance");
+    }
+
+    // 3. HV-642: nested_one_way_anova at 1e-160 and 1e160.
+    let nt_base = nested_table(&[
+        ("A", &[&[10.0, 10.4, 10.8], &[11.2, 11.6, 12.0], &[9.6, 10.0, 10.4]]),
+        ("B", &[&[15.0, 15.5, 16.0], &[16.5, 17.0, 17.5], &[14.5, 15.0, 15.5]]),
+    ]);
+    let n_base = nested_one_way_anova(&nt_base, true).unwrap();
+    for &scale in &[1e-160_f64, 1e160_f64] {
+        let mut nt_s = nt_base.clone();
+        for grp in &mut nt_s.groups {
+            for row in &mut grp.cells {
+                for cell in row {
+                    if let Some(v) = cell.active_number() {
+                        *cell = Cell::number(v * scale);
+                    }
+                }
+            }
+        }
+        let n_s = nested_one_way_anova(&nt_s, true).unwrap();
+        assert_approx_eq(n_s.f_among_groups, n_base.f_among_groups, 1e-6, 1e-6, "nested F_groups scale invariance");
+        assert_approx_eq(n_s.p_among_groups, n_base.p_among_groups, 1e-6, 1e-6, "nested P_groups scale invariance");
+        assert_approx_eq(n_s.f_among_subclusters, n_base.f_among_subclusters, 1e-10, 1e-10, "nested F_sub scale invariance");
+        assert_approx_eq(n_s.p_among_subclusters, n_base.p_among_subclusters, 1e-10, 1e-10, "nested P_sub scale invariance");
+        assert_approx_eq(n_s.icc_subclusters, n_base.icc_subclusters, 1e-6, 1e-6, "nested ICC scale invariance");
+    }
+
+    // 4. HV-642: fit_factorial_anova (Type I & Type III) at 1e-160 and 1e160.
+    let fac_rows: Vec<(Vec<usize>, f64)> = vec![
+        (vec![0, 0], 10.0),
+        (vec![0, 0], 11.2),
+        (vec![0, 0], 10.5),
+        (vec![0, 1], 14.0),
+        (vec![0, 1], 15.5),
+        (vec![0, 1], 14.8),
+        (vec![1, 0], 18.0),
+        (vec![1, 0], 19.3),
+        (vec![1, 0], 18.7),
+        (vec![1, 1], 27.0),
+        (vec![1, 1], 29.0),
+        (vec![1, 1], 28.2),
+    ];
+    for ss_type in [SumOfSquaresType::TypeIII, SumOfSquaresType::TypeI] {
+        let make_obs = |scale: f64| FactorialObservations {
+            factor_names: vec![String::from("A"), String::from("B")],
+            factor_levels: vec![vec![String::from("A1"), String::from("A2")], vec![String::from("B1"), String::from("B2")]],
+            rows: fac_rows.iter().map(|(lv, y)| (lv.clone(), y * scale)).collect(),
+        };
+        let f_base = fit_factorial_anova(&make_obs(1.0), 2, ss_type).unwrap();
+        for &scale in &[1e-160_f64, 1e160_f64] {
+            let f_s = fit_factorial_anova(&make_obs(scale), 2, ss_type).unwrap();
+            for (t_s, t_b) in f_s.terms.iter().zip(f_base.terms.iter()) {
+                assert_approx_eq(t_s.f_statistic.unwrap(), t_b.f_statistic.unwrap(), 1e-10, 1e-10, "factorial F scale invariance");
+                assert_approx_eq(t_s.p_value.unwrap(), t_b.p_value.unwrap(), 1e-10, 1e-10, "factorial P scale invariance");
+                assert_approx_eq(
+                    t_s.partial_eta_squared.unwrap(),
+                    t_b.partial_eta_squared.unwrap(),
+                    1e-11,
+                    1e-11,
+                    "factorial partial eta2 scale invariance",
+                );
+            }
+        }
+    }
+
+    // 5. HV-481: Spearman heteroscedasticity on small-scale (1e-12) GroupedTable preserves rho & P.
+    let make_grouped_fac = |scale: f64| {
+        let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 2).unwrap();
+        gt.row_titles = vec![String::from("Low"), String::from("High")];
+        gt.data_sets[0].title = String::from("A");
+        gt.data_sets[1].title = String::from("B");
+        let vals: [[[f64; 4]; 2]; 2] = [[[1.0, 1.1, 0.9, 1.05], [5.0, 5.5, 4.5, 5.2]], [[10.0, 11.5, 8.5, 10.8], [20.0, 24.0, 16.0, 22.0]]];
+        for r in 0..2 {
+            for c in 0..2 {
+                for s in 0..4 {
+                    gt.data_sets[c].cells[r][s] = Cell::number(vals[r][c][s] * scale);
+                }
+            }
+        }
+        DataSheet::new("fac-het", "Fac Het", TableArchetype::Grouped(gt)).unwrap()
+    };
+    let fac_spec = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::None,
+        heteroscedasticity_test: true,
+        ..Default::default()
+    });
+    let het_base = run_kind(&make_grouped_fac(1.0), fac_spec.clone()).unwrap();
+    let rho_base = het_base.scalars.iter().find(|s| s.key == "Heteroscedasticity Spearman rho").unwrap().value;
+    let p_base = het_base.scalars.iter().find(|s| s.key == "Heteroscedasticity P").unwrap().value;
+    for &scale in &[1e-12_f64, 1e-160_f64] {
+        let het_s = run_kind(&make_grouped_fac(scale), fac_spec.clone()).unwrap();
+        assert!(het_s.tabs.iter().any(|t| t.id == "heteroscedasticity"), "scale={scale:e}: heteroscedasticity tab dropped");
+        let rho_s = het_s.scalars.iter().find(|s| s.key == "Heteroscedasticity Spearman rho").unwrap().value;
+        let p_s = het_s.scalars.iter().find(|s| s.key == "Heteroscedasticity P").unwrap().value;
+        assert_approx_eq(rho_s, rho_base, 1e-12, 1e-12, "Spearman heteroscedasticity rho scale invariance");
+        assert_approx_eq(p_s, p_base, 1e-12, 1e-12, "Spearman heteroscedasticity P scale invariance");
+    }
+
+    // 6. HV-482: RM non-sphericity Dunnett vs control at 1e-160 and 1e160 matches unit scale.
+    let make_rm_sheet = |scale: f64| {
+        let c0: Vec<f64> = blocks.iter().map(|r| r[0] * scale).collect();
+        let c1: Vec<f64> = blocks.iter().map(|r| r[1] * scale).collect();
+        let c2: Vec<f64> = blocks.iter().map(|r| r[2] * scale).collect();
+        let c3: Vec<f64> = blocks.iter().map(|r| r[3] * scale).collect();
+        col_sheet("rm-dunnett-scale", &[("Ctrl", &c0), ("T1", &c1), ("T2", &c2), ("T3", &c3)])
+    };
+    let rm_dun_spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..Default::default() },
+        ..Default::default()
+    });
+    let dun_base = run_kind(&make_rm_sheet(1.0), rm_dun_spec.clone()).unwrap();
+    let mc_base = tab_by_id(&dun_base, "multiple-comparisons");
+    assert_eq!(dun_base.pairwise_comparisons.len(), 3);
+    for &scale in &[1e-160_f64, 1e160_f64] {
+        let dun_s = run_kind(&make_rm_sheet(scale), rm_dun_spec.clone()).unwrap();
+        let mc_s = tab_by_id(&dun_s, "multiple-comparisons");
+        assert_eq!(dun_s.pairwise_comparisons.len(), 3);
+        for (idx, (p_s, p_b)) in dun_s.pairwise_comparisons.iter().zip(dun_base.pairwise_comparisons.iter()).enumerate() {
+            assert_approx_eq(p_s.raw_p_or_q, p_b.raw_p_or_q, 1e-8, 1e-8, "RM Dunnett adj_p scale invariance");
+            let se_b = mc_base.rows[idx][1].as_f64().unwrap();
+            let se_s = mc_s.rows[idx][1].as_f64().unwrap();
+            assert!((se_s - se_b * scale).abs() <= 1e-10 * (se_b * scale).abs(), "RM Dunnett SE scale invariance");
+            let t_b = mc_base.rows[idx][2].as_f64().unwrap();
+            let t_s = mc_s.rows[idx][2].as_f64().unwrap();
+            assert_approx_eq(t_s, t_b, 1e-10, 1e-10, "RM Dunnett t scale invariance");
+        }
+    }
+}

@@ -6,8 +6,9 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::metrics::{core14_advance_em, is_combining_mark};
 use curvebook_text::{
-    ExportFallbackEvent, ExportTypography, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, TextLayoutContext, TrueTypeFont,
-    TrueTypeFontInfo, effective_span_scale, is_invisible_ignorable_char, logical_rtl_slice, outline_visual_rich_text_rotated_with_typography_and_ctx,
+    ExportFallbackEvent, ExportTypography, FontFamilyKind, PositionedGlyphOutline, RichSpan, RichText, SpanSlope, SpanWeight, TextLayoutContext,
+    TrueTypeFont, TrueTypeFontInfo, effective_span_scale, is_invisible_ignorable_char, logical_rtl_slice,
+    outline_visual_rich_text_rotated_with_typography_and_ctx,
 };
 use subsetter::GlyphRemapper;
 use unicode_normalization::UnicodeNormalization;
@@ -739,6 +740,8 @@ pub(super) fn split_span_into_pdf_segments(
 ) -> Vec<SpanPdfSegment> {
     let size_pt = effective_span_font_size(base_font_size_pt, span);
     let core14_font = PdfFontId::from_style(span.weight, span.slope);
+    let force_outlined_family =
+        matches!(span.font_family.as_deref().map(FontFamilyKind::from_family_name), Some(FontFamilyKind::ScientificSerif | FontFamilyKind::UiMono));
     let mut segments: Vec<SpanPdfSegment> = Vec::new();
     let normalized: String = span.text.nfc().filter(|&ch| !is_invisible_ignorable_char(ch)).collect();
     let mut chars = normalized.chars().peekable();
@@ -748,14 +751,15 @@ pub(super) fn split_span_into_pdf_segments(
             continue;
         }
         if ch == '\t' {
-            if let Some(face) = embedded_face
+            if !force_outlined_family
+                && let Some(face) = embedded_face
                 && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(' ')
             {
                 let w = adv_em * size_pt;
                 for _ in 0..4 {
                     push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ' ', w);
                 }
-            } else if !has_primary_face {
+            } else if !force_outlined_family && !has_primary_face {
                 let w = size_pt * core14_advance_em(' ', span.weight, span.slope);
                 for _ in 0..4 {
                     push_pdf_segment_byte(&mut segments, core14_font, b' ', w);
@@ -780,15 +784,22 @@ pub(super) fn split_span_into_pdf_segments(
             continue;
         }
 
-        if let Some(face) = embedded_face
+        if !force_outlined_family
+            && let Some(face) = embedded_face
             && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(ch)
         {
             let w = adv_em * size_pt;
             push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ch, w);
-        } else if !has_primary_face && let Some(sym_byte) = symbol_font_byte(ch) {
+        } else if !force_outlined_family
+            && !has_primary_face
+            && let Some(sym_byte) = symbol_font_byte(ch)
+        {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
-        } else if !has_primary_face && let Some(win_byte) = try_winansi_font_byte(ch) {
+        } else if !force_outlined_family
+            && !has_primary_face
+            && let Some(win_byte) = try_winansi_font_byte(ch)
+        {
             let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
             push_pdf_segment_byte(&mut segments, core14_font, win_byte, w);
         } else {

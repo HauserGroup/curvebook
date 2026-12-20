@@ -311,7 +311,23 @@ pub fn build_skill_md(_root: &Path) -> Result<String, String> {
     Ok(strip_internal_doc_links(&normalize_newlines(SKILL_MD_SOURCE)))
 }
 
-pub fn build_mcp_server_card_json(_root: &Path) -> Result<String, String> {
+pub(crate) struct WrittenLlmsFiles {
+    pub(crate) llms_txt: String,
+    pub(crate) llms_full: String,
+    pub(crate) agents_md: String,
+    pub(crate) skill_md: String,
+    pub(crate) mcp_server_card: String,
+}
+
+fn resolve_card_version(root: &Path, version: Option<&str>) -> String {
+    if let Some(v) = version.map(|s| s.trim().trim_start_matches('v')).filter(|s| !s.is_empty()) {
+        return v.to_owned();
+    }
+    crate::version::read_workspace_version_from_root(root).unwrap_or_else(|_| String::from(env!("CARGO_PKG_VERSION")))
+}
+
+pub fn build_mcp_server_card_json(root: &Path, version: Option<&str>) -> Result<String, String> {
+    let resolved_version = resolve_card_version(root, version);
     let core_tools: Vec<serde_json::Value> = curvebook_mcp::list_tools()
         .into_iter()
         .map(|t| {
@@ -348,7 +364,7 @@ pub fn build_mcp_server_card_json(_root: &Path) -> Result<String, String> {
         "serverInfo": {
             "name": curvebook_mcp::SERVER_NAME,
             "title": "CurveBook",
-            "version": env!("CARGO_PKG_VERSION"),
+            "version": resolved_version,
             "description": SITE_SUMMARY,
             "websiteUrl": SITE_BASE_URL.trim_end_matches('/'),
             "license": "MIT OR Apache-2.0",
@@ -407,14 +423,21 @@ pub fn build_mcp_server_card_json(_root: &Path) -> Result<String, String> {
     Ok(json)
 }
 
-pub fn write_llms_files_into(root: &Path, out_dir: &Path) -> Result<(), String> {
+pub(crate) fn write_llms_files_into(root: &Path, out_dir: &Path, version: Option<&str>) -> Result<WrittenLlmsFiles, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    let files = WrittenLlmsFiles {
+        llms_txt: build_llms_txt(root)?,
+        llms_full: build_llms_full_txt(root)?,
+        agents_md: build_agents_md(root)?,
+        skill_md: build_skill_md(root)?,
+        mcp_server_card: build_mcp_server_card_json(root, version)?,
+    };
     for (name, content) in [
-        ("llms.txt", build_llms_txt(root)?),
-        ("llms-full.txt", build_llms_full_txt(root)?),
-        ("agents.md", build_agents_md(root)?),
-        ("skill.md", build_skill_md(root)?),
-        (MCP_SERVER_CARD_REL_PATH, build_mcp_server_card_json(root)?),
+        ("llms.txt", files.llms_txt.as_str()),
+        ("llms-full.txt", files.llms_full.as_str()),
+        ("agents.md", files.agents_md.as_str()),
+        ("skill.md", files.skill_md.as_str()),
+        (MCP_SERVER_CARD_REL_PATH, files.mcp_server_card.as_str()),
     ] {
         let path = out_dir.join(name);
         if let Some(parent) = path.parent() {
@@ -422,7 +445,7 @@ pub fn write_llms_files_into(root: &Path, out_dir: &Path) -> Result<(), String> 
         }
         write_atomic(&path, content.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
     }
-    Ok(())
+    Ok(files)
 }
 
 #[cfg(test)]
@@ -457,8 +480,10 @@ mod tests {
         let skill = build_skill_md(root.path()).unwrap();
         assert_eq!(skill, build_skill_md(root.path()).unwrap());
         assert!(skill.starts_with("---\nname: curvebook\n") && skill.contains("command_batch") && !skill.contains("ROADMAP.md"));
-        let card_raw = build_mcp_server_card_json(root.path()).unwrap();
-        assert_eq!(card_raw, build_mcp_server_card_json(root.path()).unwrap());
+        let card_raw = build_mcp_server_card_json(root.path(), None).unwrap();
+        assert_eq!(card_raw, build_mcp_server_card_json(root.path(), None).unwrap());
+        let custom_card: serde_json::Value = serde_json::from_str(&build_mcp_server_card_json(root.path(), Some("v9.8.7")).unwrap()).unwrap();
+        assert_eq!(custom_card["serverInfo"]["version"], "9.8.7");
         let card: serde_json::Value = serde_json::from_str(&card_raw).unwrap();
         assert_eq!(card["serverInfo"]["name"], curvebook_mcp::SERVER_NAME);
         assert_eq!(card["protocolVersion"], curvebook_mcp::MCP_PROTOCOL_VERSION);

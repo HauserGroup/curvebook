@@ -104,9 +104,13 @@ fn append_chi_square_adequacy(runs: &mut Vec<TextRun>) {
 
 pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> Vec<ReportBlock> {
     if matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::PartsOfWhole(_)))
-        && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. })
+        && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2)
     {
-        let mut runs = vec![plain("Part-of-whole frequencies were evaluated using a one-way chi-square goodness-of-fit test.")];
+        let gof_name = match s.method {
+            ContingencyMethod::LikelihoodRatioG2 => "one-way likelihood-ratio G-squared goodness-of-fit test",
+            _ => "one-way chi-square goodness-of-fit test",
+        };
+        let mut runs = vec![plain(format!("Part-of-whole frequencies were evaluated using a {gof_name}."))];
         if let Some(props) = &s.expected_proportions {
             let formatted: Vec<String> = props.iter().map(|&p| format_exact_float(p)).collect();
             runs.push(plain(format!(" Expected counts were parameterized from custom ratios ({}, normalized to unit sum).", formatted.join(", "))));
@@ -162,13 +166,6 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
     };
 
     let mut runs = vec![plain(format!("Categorical counts were evaluated using {test_desc}."))];
-    if let Some(props) = &s.expected_proportions {
-        let formatted: Vec<String> = props.iter().map(|&p| format_exact_float(p)).collect();
-        runs.push(plain(format!(
-            " One-way goodness-of-fit expected counts were parameterized from custom ratios ({}, normalized to unit sum).",
-            formatted.join(", ")
-        )));
-    }
     let is_2x2 = contingency_table_is_2x2(spec, source_ds, res);
     if s.compute_odds_and_risk_ratios && is_2x2 {
         runs.push(plain(
@@ -188,6 +185,24 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         append_chi_square_adequacy(&mut runs);
     }
     para(runs)
+}
+
+fn append_custom_status_coding_run(
+    runs: &mut Vec<TextRun>,
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
+    treat_other_as: SurvivalOtherValuePolicy,
+) {
+    if event_code.is_some() || censored_code.is_some() || treat_other_as != SurvivalOtherValuePolicy::Exclude {
+        let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
+        let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
+        let other_lbl = match treat_other_as {
+            SurvivalOtherValuePolicy::Exclude => "excluded",
+            SurvivalOtherValuePolicy::Censor => "treated as right-censored",
+            SurvivalOtherValuePolicy::Event => "treated as events",
+        };
+        runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen} (other values {other_lbl}).")));
+    }
 }
 
 pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -234,16 +249,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 push_labeled_code(&mut runs, ", status=", column_title_at(source_ds, *sc), "");
                 push_labeled_code(&mut runs, ", group=", g_lbl, ".");
             }
-            if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
-                let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
-                let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
-                let other_lbl = match treat_other_as {
-                    SurvivalOtherValuePolicy::Exclude => "excluded",
-                    SurvivalOtherValuePolicy::Censor => "treated as right-censored",
-                    SurvivalOtherValuePolicy::Event => "treated as events",
-                };
-                runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen} (other values {other_lbl}).")));
-            }
+            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, *treat_other_as);
             if *ratio_median_ci {
                 runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
             }
@@ -333,34 +339,27 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             if !covariate_profiles.is_empty() {
                 runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
             }
-            if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
-                let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
-                let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
-                runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen}.")));
-            }
+            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, *treat_other_as);
             para(runs)
         }
     }
 }
 
-fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, thresh: &str, include_dunnett: bool) {
+fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, thresh: &str) {
     match mult.method {
         MultiplicityMethod::FisherLsd => {
             runs.push(plain(" reported unadjusted Fisher's LSD P values without familywise error control."));
         }
-        MultiplicityMethod::DunnRankSum | MultiplicityMethod::DunnettT3 => {
-            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
-        }
-        MultiplicityMethod::Dunnett { .. } if include_dunnett => {
-            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
+        m if m.is_pairwise_adjustment() => {
+            let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
+            runs.push(plain(": "));
+            runs.extend(describe_multiplicity_runs(&eff_spec, false));
         }
         MultiplicityMethod::TamhaneT2 => {
             runs.extend(multiplicity_adjustment_clause(" used Sidak FWER adjustment at ", false, thresh, "."));
         }
         _ => {
-            let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
-            runs.push(plain(": "));
-            runs.extend(describe_multiplicity_runs(&eff_spec, false));
+            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
         }
     }
 }
@@ -370,12 +369,12 @@ pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds
     let mut runs = vec![plain(" For "), math_pm(">= 3", "\\ge 3"), plain(" cohorts, ")];
     if let Some(pairs) = mult.selected_pairs.as_deref() {
         runs.push(plain(format!("pairwise log-rank comparisons across {} selected cohort pair(s)", pairs.len())));
-        append_survival_scoped_adjustment(&mut runs, mult, &thresh, false);
+        append_survival_scoped_adjustment(&mut runs, mult, &thresh);
         return runs;
     }
     if let Some(control_column) = mult.effective_control_column() {
         push_labeled_code(&mut runs, "pairwise log-rank comparisons against control cohort ", column_title_at(source_ds, control_column), "");
-        append_survival_scoped_adjustment(&mut runs, mult, &thresh, true);
+        append_survival_scoped_adjustment(&mut runs, mult, &thresh);
         return runs;
     }
     match mult.method {
@@ -590,7 +589,8 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                     )),
                     code(&outcome_name),
                     plain(format!(
-                        " (column {outcome_col}) to prevent target leakage.{pa_note}{pa_extra}{extra_note} Retained orthogonal component scores were then regressed on "
+                        " (column {}) to prevent target leakage.{pa_note}{pa_extra}{extra_note} Retained orthogonal component scores were then regressed on ",
+                        outcome_col + 1
                     )),
                     code(outcome_name),
                     plain(" by ordinary least squares and back-transformed onto the original predictor scale."),

@@ -80,7 +80,9 @@ pub enum NavigatorBadgeKind {
     Dirty,
     /// Analysis or calculation failed with a diagnostic error.
     Failed,
-    /// Data table is locked against edits (`DataSheet::frozen == true`).
+    /// Sheet is an imported external result snapshot (not dirty/stale).
+    Imported,
+    /// Data table or result sheet is locked against edits (`frozen == true`).
     Frozen,
 }
 
@@ -569,9 +571,10 @@ impl WorkspaceNavState {
         if let Some(anchor) = self.family_anchor_sheet_id.as_ref().or(doc.family_anchor_sheet_id.as_ref()).or(doc.active_sheet_id.as_ref()) {
             out.insert(anchor.clone());
             if self.family_nodes.is_empty() {
-                for dep in collect_downstream_dependents(doc, anchor) {
-                    out.insert(dep);
-                }
+                let upstream_map = build_upstream_map(doc);
+                let downstream_map = build_downstream_map(&upstream_map);
+                out.extend(collect_transitive(anchor, &upstream_map));
+                out.extend(collect_transitive(anchor, &downstream_map));
             }
         }
         out
@@ -899,7 +902,18 @@ impl WorkspaceNavState {
         for section in sections {
             self.set_section_collapsed(section, false);
         }
-        self.nested_collapsed_parents.clear();
+        let mut cursor = sheet_id.clone();
+        let max_hops = self.all_entries.len();
+        for _ in 0..max_hops {
+            let Some(parent) = self.all_entries.iter().find(|e| e.sheet_id == cursor).and_then(|e| e.parent_sheet_id.clone()) else {
+                break;
+            };
+            self.nested_collapsed_parents.remove(&parent);
+            if parent == cursor {
+                break;
+            }
+            cursor = parent;
+        }
     }
 
     /// Synchronize navigator folders, search results, transitive dependency highlighting, badges,

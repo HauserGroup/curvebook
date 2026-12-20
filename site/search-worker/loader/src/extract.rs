@@ -56,7 +56,22 @@ pub fn resolve(base_rel: &str, href: &str) -> Option<String> {
         return Some(format!("{}{href}", page_url(base_rel)));
     }
     if let Some(abs) = href.strip_prefix('/') {
-        return (!abs.starts_with('/')).then(|| format!("{ORIGIN}/{abs}"));
+        if abs.starts_with('/') {
+            return None;
+        }
+        let (path, fragment) = abs.split_once('#').map_or((abs, None), |(p, f)| (p, Some(f)));
+        let (path, query) = path.split_once('?').map_or((path, None), |(p, q)| (p, Some(q)));
+        let canonical = if path == "index.html" { "" } else { path };
+        let mut url = format!("{ORIGIN}/{canonical}");
+        if let Some(q) = query {
+            url.push('?');
+            url.push_str(q);
+        }
+        if let Some(f) = fragment {
+            url.push('#');
+            url.push_str(f);
+        }
+        return Some(url);
     }
     if has_uri_scheme(href) {
         return None;
@@ -74,7 +89,9 @@ pub fn resolve(base_rel: &str, href: &str) -> Option<String> {
             s => parts.push(s),
         }
     }
-    let mut url = format!("{ORIGIN}/{}", parts.join("/"));
+    let joined = parts.join("/");
+    let canonical = if joined == "index.html" { "" } else { joined.as_str() };
+    let mut url = format!("{ORIGIN}/{canonical}");
     if let Some(q) = query {
         url.push('?');
         url.push_str(q);

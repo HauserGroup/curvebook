@@ -118,6 +118,9 @@ impl EqualizeScalingDialogState {
         }
         let mut obj = serde_json::Map::from_iter([(String::from("sheet_id"), json!(lid.as_str())), (String::from("mode"), json!(self.mode))]);
         if self.mode == "explicit_percent" {
+            if !self.explicit_percent.is_finite() || self.explicit_percent <= 0.0 {
+                return None;
+            }
             obj.insert(String::from("percent"), json!(self.explicit_percent));
         }
         if !self.selected_panel_ids.is_empty() {
@@ -198,6 +201,15 @@ impl FormatEmbeddedTableDialogState {
     #[must_use]
     pub fn commit_intent(&self, doc: &ProjectDocument) -> Option<ToolCommandIntent> {
         let sid = self.sheet_id.as_ref()?;
+        if !self.bounds_pt.x.is_finite()
+            || !self.bounds_pt.y.is_finite()
+            || !self.bounds_pt.width.is_finite()
+            || !self.bounds_pt.height.is_finite()
+            || self.bounds_pt.width <= 0.0
+            || self.bounds_pt.height <= 0.0
+        {
+            return None;
+        }
         if self.is_layout {
             let ls = doc.layout_sheet(sid)?;
             let mut items = ls.spec.items.clone();
@@ -360,6 +372,25 @@ impl FormatImageDialogState {
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
         let sid = self.sheet_id.as_ref()?;
+        if !self.bounds_pt.x.is_finite()
+            || !self.bounds_pt.y.is_finite()
+            || !self.bounds_pt.width.is_finite()
+            || !self.bounds_pt.height.is_finite()
+            || self.bounds_pt.width <= 0.0
+            || self.bounds_pt.height <= 0.0
+            || !self.rotation_deg.is_finite()
+            || !self.crop.left_pt.is_finite()
+            || !self.crop.right_pt.is_finite()
+            || !self.crop.top_pt.is_finite()
+            || !self.crop.bottom_pt.is_finite()
+            || self.crop.left_pt < 0.0
+            || self.crop.right_pt < 0.0
+            || self.crop.top_pt < 0.0
+            || self.crop.bottom_pt < 0.0
+            || (self.border_enabled && (!self.border_width_pt.is_finite() || self.border_width_pt < 0.0))
+        {
+            return None;
+        }
         let dash_slug = match self.border_dash {
             LineDashStyle::Solid => "solid",
             LineDashStyle::Dashed => "dashed",
@@ -396,5 +427,38 @@ impl FormatImageDialogState {
             obj.insert(String::from(idx_key), json!(self.target_index));
         }
         Some(ToolCommandIntent::new(cmd_id, payload))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{ProjectDocument, SheetId};
+
+    use super::{EqualizeScalingDialogState, FormatEmbeddedTableDialogState, FormatImageDialogState};
+
+    #[test]
+    fn hv646_graph_layout_dialogs_reject_non_finite_or_out_of_domain_dimensions() {
+        let doc = ProjectDocument::new("hv646").unwrap();
+
+        let eq = EqualizeScalingDialogState {
+            layout_sheet_id: Some(SheetId::from("ls-1")),
+            available_panels: vec![(String::from("p1"), String::from("A"))],
+            mode: String::from("explicit_percent"),
+            explicit_percent: f64::NAN,
+            ..EqualizeScalingDialogState::default()
+        };
+        assert!(eq.commit_intent().is_none());
+
+        let mut tbl = FormatEmbeddedTableDialogState { sheet_id: Some(SheetId::from("gs-1")), ..FormatEmbeddedTableDialogState::default() };
+        tbl.bounds_pt.width = f64::INFINITY;
+        assert!(tbl.commit_intent(&doc).is_none());
+        tbl.bounds_pt.width = 0.0;
+        assert!(tbl.commit_intent(&doc).is_none());
+
+        let mut img = FormatImageDialogState { sheet_id: Some(SheetId::from("gs-1")), rotation_deg: f64::NAN, ..FormatImageDialogState::default() };
+        assert!(img.commit_intent().is_none());
+        img.rotation_deg = 0.0;
+        img.crop.left_pt = -1.0;
+        assert!(img.commit_intent().is_none());
     }
 }

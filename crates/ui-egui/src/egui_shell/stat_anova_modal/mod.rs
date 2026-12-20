@@ -211,33 +211,15 @@ pub fn render_one_way_anova_modal(
     state.last_resolved_banner.clone_from(&banner);
 
     let ActiveDialog::EditAnalysisParameters { result_sheet_id } = &app.canvas_dialogs.active_dialog else {
-        state.open_session_sheet_id = None;
-        state.method_reference_focus = None;
-        state.selected_pairs_filter.clear();
-        state.selected_pairs_cache = None;
-        state.more_post_hoc_open = false;
-        state.why_welch_open = false;
-        super::ui_kit::dismiss_active_term_definition_popover(ctx);
+        reset_inactive_modal_state(ctx, state);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let Some(spec) = app.canvas_dialogs.edit_params.draft.as_ref() else {
-        state.open_session_sheet_id = None;
-        state.method_reference_focus = None;
-        state.selected_pairs_filter.clear();
-        state.selected_pairs_cache = None;
-        state.more_post_hoc_open = false;
-        state.why_welch_open = false;
-        super::ui_kit::dismiss_active_term_definition_popover(ctx);
+        reset_inactive_modal_state(ctx, state);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
     let AnalysisKind::OneWayAnova(anova) = &spec.kind else {
-        state.open_session_sheet_id = None;
-        state.method_reference_focus = None;
-        state.selected_pairs_filter.clear();
-        state.selected_pairs_cache = None;
-        state.more_post_hoc_open = false;
-        state.why_welch_open = false;
-        super::ui_kit::dismiss_active_term_definition_popover(ctx);
+        reset_inactive_modal_state(ctx, state);
         return ModalCaptureReport { resolved_test_banner: banner, ..ModalCaptureReport::default() };
     };
 
@@ -300,6 +282,7 @@ pub fn render_one_way_anova_modal(
                     doc,
                     result_sheet_id,
                     locale,
+                    locale_preset: &app.locale_preset,
                     spec_p_fmt: spec.p_value_format,
                     spec_show_stars: spec.show_significance_stars,
                     conf_pct: spec.confidence_level.percent(),
@@ -338,6 +321,16 @@ pub fn render_one_way_anova_modal(
     report
 }
 
+fn reset_inactive_modal_state(ctx: &Context, state: &mut AnovaModalEguiState) {
+    state.open_session_sheet_id = None;
+    state.method_reference_focus = None;
+    state.selected_pairs_filter.clear();
+    state.selected_pairs_cache = None;
+    state.more_post_hoc_open = false;
+    state.why_welch_open = false;
+    super::ui_kit::dismiss_active_term_definition_popover(ctx);
+}
+
 fn compute_modal_dimensions(screen_rect: Rect) -> (f32, f32) {
     let max_w = (screen_rect.width() - 24.0).max(280.0);
     let max_h = (screen_rect.height() - 24.0).max(240.0);
@@ -366,7 +359,6 @@ fn sync_modal_state_from_app(
         state.selected_pairs_cache = None;
         state.why_welch_open = false;
         super::ui_kit::dismiss_active_term_definition_popover(ctx);
-        state.why_welch_open = false;
         state.more_post_hoc_open = !is_create_mode
             && matches!(
                 &spec.kind,
@@ -378,22 +370,23 @@ fn sync_modal_state_from_app(
                 intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(applied) });
             }
         }
+        let rm_tab_enabled = ep.paired_or_matched && ep.assume_gaussian;
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab) {
-            state.active_tab =
-                if !ep.paired_or_matched && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
+            state.active_tab = if !rm_tab_enabled && tab == AnovaModalTab::AssumptionsAndTest { AnovaModalTab::ExperimentalDesign } else { tab };
         }
     }
 
+    let rm_tab_enabled = ep.paired_or_matched && ep.assume_gaussian;
     let prev_ep_tab: Option<String> = ctx.data(|d| d.get_temp(key_last_ep_tab));
     if prev_ep_tab.as_deref() != Some(ep.active_tab.as_str()) {
         ctx.data_mut(|d| d.insert_temp(key_last_ep_tab, ep.active_tab.clone()));
         if let Some(tab) = AnovaModalTab::from_slug(&ep.active_tab)
-            && (ep.paired_or_matched || tab != AnovaModalTab::AssumptionsAndTest)
+            && (rm_tab_enabled || tab != AnovaModalTab::AssumptionsAndTest)
         {
             state.active_tab = tab;
         }
     }
-    if !ep.paired_or_matched && state.active_tab == AnovaModalTab::AssumptionsAndTest {
+    if !rm_tab_enabled && state.active_tab == AnovaModalTab::AssumptionsAndTest {
         state.active_tab = AnovaModalTab::ExperimentalDesign;
     }
 }
@@ -447,7 +440,17 @@ fn step_enabled_tab(ep: &EditAnalysisParametersState, state: &mut AnovaModalEgui
 
 fn tab_enablement(ep: &EditAnalysisParametersState, tab: AnovaModalTab) -> ControlEnablement {
     match tab {
-        AnovaModalTab::AssumptionsAndTest => r1_repeated_measures_tab(ep.paired_or_matched),
+        AnovaModalTab::AssumptionsAndTest => {
+            if !ep.paired_or_matched {
+                r1_repeated_measures_tab(false)
+            } else if !ep.assume_gaussian {
+                ControlEnablement::disabled(
+                    "Repeated-Measures Sphericity and Mixed-Effects REML apply only to parametric RM ANOVA (not nonparametric Friedman test).",
+                )
+            } else {
+                ControlEnablement::enabled()
+            }
+        }
         _ => ControlEnablement::enabled(),
     }
 }
@@ -496,6 +499,7 @@ struct TabRenderCtx<'a> {
     doc: &'a ProjectDocument,
     result_sheet_id: &'a SheetId,
     locale: &'a str,
+    locale_preset: &'a crate::i18n::LocalePreset,
     spec_p_fmt: PValueFormat,
     spec_show_stars: bool,
     conf_pct: f64,

@@ -21,8 +21,11 @@ use curvebook_doc::{
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
 
+/// Maximum byte prefix scanned during delimiter/separator auto-detection (`HV-458`).
+const DETECT_SAMPLE_MAX_BYTES: usize = 64 * 1024;
+
 /// Maximum dense `Cell` entries allocated by delimited table import, filtering, or growth.
-pub const MAX_IMPORT_CELLS: usize = 10_000_000;
+pub const MAX_IMPORT_CELLS: usize = curvebook_doc::MAX_IMPORT_CELLS;
 
 /// Maximum byte length permitted when reading a CSV/TSV or delimited text file from disk.
 pub const MAX_CSV_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -176,11 +179,23 @@ fn decode_utf16_bytes(bytes: &[u8], big_endian: bool, format_id: &str) -> Result
     Ok(out.strip_prefix('\u{FEFF}').unwrap_or(&out).to_owned())
 }
 
+fn bounded_detect_prefix(sample: &str) -> &str {
+    if sample.len() <= DETECT_SAMPLE_MAX_BYTES {
+        return sample;
+    }
+    let mut end = DETECT_SAMPLE_MAX_BYTES;
+    while end > 0 && !sample.is_char_boundary(end) {
+        end -= 1;
+    }
+    sample.get(..end).unwrap_or("")
+}
+
 fn collect_detection_tokens(sample: &str, delim: char) -> Vec<String> {
+    let bounded = bounded_detect_prefix(sample);
     let opts = DelimitedScanOptions { delimiter: delim, quote_char: Some('"') };
     let mut tokens = Vec::new();
     let mut fields_seen = 0_usize;
-    let _ = scan_delimited(sample, opts, |field| {
+    let _ = scan_delimited(bounded, opts, |field| {
         if field.record_index >= 32 || tokens.len() >= 1_024 || fields_seen >= 4_096 {
             return Err(());
         }
@@ -191,7 +206,7 @@ fn collect_detection_tokens(sample: &str, delim: char) -> Vec<String> {
         Ok(())
     });
     if tokens.is_empty() {
-        for line in sample.lines().take(16) {
+        for line in bounded.split(['\n', '\r']).filter(|l| !l.trim().is_empty()).take(16) {
             for part in line.split(delim) {
                 if tokens.len() >= 1_024 {
                     break;
@@ -220,11 +235,54 @@ fn count_unquoted_char(line: &str, target: char, quote: char) -> usize {
 }
 
 fn detect_sample_lines(sample: &str) -> Vec<&str> {
-    if !sample.contains('\n') && sample.contains('\r') {
-        sample.split('\r').filter(|l| !l.trim().is_empty()).take(10).collect()
-    } else {
-        sample.lines().filter(|l| !l.trim().is_empty()).take(10).collect()
+    let prefix = bounded_detect_prefix(sample);
+    let truncated = prefix.len() < sample.len();
+    let bytes = prefix.as_bytes();
+    let mut out = Vec::new();
+    let mut in_quotes = false;
+    let mut rec_start = 0_usize;
+    let mut i = 0_usize;
+
+    while i < bytes.len() {
+        match bytes.get(i).copied() {
+            Some(b'"') => {
+                if in_quotes && bytes.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                    continue;
+                }
+                in_quotes = !in_quotes;
+                i += 1;
+            }
+            Some(b'\r' | b'\n') if !in_quotes => {
+                if let Some(rec) = prefix.get(rec_start..i)
+                    && !rec.trim().is_empty()
+                {
+                    out.push(rec);
+                    if out.len() >= 10 {
+                        return out;
+                    }
+                }
+                if bytes.get(i) == Some(&b'\r') && bytes.get(i + 1) == Some(&b'\n') {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                rec_start = i;
+            }
+            _ => {
+                i += 1;
+            }
+        }
     }
+
+    if out.len() < 10
+        && (!truncated || out.is_empty())
+        && let Some(rec) = prefix.get(rec_start..)
+        && !rec.trim().is_empty()
+    {
+        out.push(rec);
+    }
+    out
 }
 
 fn token_is_numeric_with_comma(raw: &str) -> bool {
@@ -302,7 +360,7 @@ pub(crate) fn parse_delimited_records_with_limits(
     Ok(rows.into_iter().map(|r| r.into_iter().map(|f| f.text).collect()).collect())
 }
 
-fn map_csv_scan_error(err: DelimitedScanError) -> FormatError {
+pub(super) fn map_csv_scan_error(err: DelimitedScanError) -> FormatError {
     match err {
         DelimitedScanError::UnexpectedQuoteInUnquotedField { line } => {
             FormatError::CsvParse { line, reason: String::from("unexpected quote inside unquoted field") }

@@ -11,6 +11,9 @@ description = "Clean-room external .prism ZIP archive importer, analysis transla
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 curvebook-doc = { workspace = true }
 curvebook-format-core = { workspace = true }
@@ -21,7 +24,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-crc32fast = { workspace = true }
+curvebook-format-archive = { path = ".", features = ["test-support"] }
+curvebook-format-core = { path = "../format-core", features = ["test-support"] }
 curvebook-testkit = { workspace = true }
-flate2 = { workspace = true }
-image = { workspace = true }

@@ -1,7 +1,7 @@
 use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistItem, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, DescriptiveSpec, MultiplicityMethod,
     MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, ResultCell, ResultScalarEntry, ResultTab, ResultTabKind, SubcolumnMode,
-    WeightingScheme, WeightingSource,
+    TableArchetype, WeightingScheme, WeightingSource,
 };
 
 use super::describe_groups::{append_welch_posthoc_runs, describe_dunn_multiplicity_runs, describe_multiplicity_runs};
@@ -531,5 +531,475 @@ fn f45_manuscript_methods_report_emits_linked_figure_error_bar_and_whisker_metri
         report.contains("box-plot whiskers represent 10\u{2013}90th percentile"),
         "expected box-plot whisker disclosure in manuscript methods report:\n{report}"
     );
+    Ok(())
+}
+
+#[test]
+fn pvalue_stack_lead_omits_cis_and_uses_q_for_fdr_vs_alpha_for_fwer() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, PValueStackMethod, PValueStackSpec};
+
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4)?;
+    col.data_sets[0].title = String::from("RawP");
+    for (r, p) in [0.001, 0.02, 0.04, 0.5].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(p);
+    }
+    let ds = DataSheet::new(SheetId::new("pv-ds"), "Pvals", TableArchetype::Column(col))?;
+    doc.add_data_sheet(ds.clone())?;
+
+    // FDR (Benjamini-Hochberg at Q = 0.10) with stars enabled: no fabricated CIs, Q = 0.1 (not alpha = 0.1).
+    let mut fdr_spec = AnalysisSpec::new(
+        SheetId::new("pv-fdr"),
+        ds.id.clone(),
+        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::BenjaminiHochberg, threshold: 0.10, column: Some(0) }),
+    )?;
+    fdr_spec.show_significance_stars = true;
+    let fdr_res = curvebook_stats::run_analysis(&ds, &fdr_spec)?;
+    doc.add_result_sheet(fdr_res)?;
+    let fdr_full = generate_methods_report_with_scope(&doc, &SheetId::new("pv-fdr"), ReportFormat::PlainText, ReportScope::FullReport)?;
+    let fdr_methods = generate_methods_report_with_scope(&doc, &SheetId::new("pv-fdr"), ReportFormat::PlainText, ReportScope::Methods)?;
+    for txt in [&fdr_full, &fdr_methods] {
+        assert!(!txt.contains("confidence intervals"), "PValueStack must not claim confidence intervals:\n{txt}");
+        assert!(txt.contains("Q = 0.1"), "FDR PValueStack lead must cite Q = 0.1:\n{txt}");
+        assert!(!txt.contains("alpha = 0.1"), "FDR PValueStack lead must not call Q alpha:\n{txt}");
+    }
+
+    // FWER (Holm-Bonferroni at alpha = 0.05) with stars disabled: no fabricated CIs.
+    let mut fwer_spec = AnalysisSpec::new(
+        SheetId::new("pv-fwer"),
+        ds.id.clone(),
+        AnalysisKind::PValueStack(PValueStackSpec { method: PValueStackMethod::HolmBonferroni, threshold: 0.05, column: Some(0) }),
+    )?;
+    fwer_spec.show_significance_stars = false;
+    let fwer_res = curvebook_stats::run_analysis(&ds, &fwer_spec)?;
+    doc.add_result_sheet(fwer_res)?;
+    let fwer_full = generate_methods_report_with_scope(&doc, &SheetId::new("pv-fwer"), ReportFormat::PlainText, ReportScope::FullReport)?;
+    assert!(!fwer_full.contains("confidence intervals"), "PValueStack FWER must not claim confidence intervals:\n{fwer_full}");
+    assert!(fwer_full.contains("adjusted P values"), "expected adjusted P values lead:\n{fwer_full}");
+    Ok(())
+}
+
+#[test]
+fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_executed_methods() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, ContingencyMethod, ContingencySpec, ContingencyTable, GroupedTable, MultiplicityMethod, MultiplicitySpec,
+        OneWayAnovaSpec, OneWayMethod, PartsOfWholeTable, SurvivalAnalysisSpec, SurvivalTable,
+    };
+
+    // 1. HV-590: KM SelectedPairs and ControlVsAll with ANOVA-only / None methods report Bonferroni FWER adjustment.
+    let mut surv = SurvivalTable::new(3, 6)?;
+    for c in 0..3 {
+        surv.cohorts[c].title = format!("Arm{c}");
+    }
+    for r in 0..6 {
+        surv.times[r] = Cell::number((r + 1) as f64);
+        for c in 0..3 {
+            surv.cohorts[c].cells[r][0] = Cell::number(if (r + c) % 2 == 0 { 1.0 } else { 0.0 });
+        }
+    }
+    let surv_ds = DataSheet::new(SheetId::new("surv-ds"), "Survival", TableArchetype::Survival(surv))?;
+    let mk_km_spec = |id: &str, mult: MultiplicitySpec| -> Result<AnalysisSpec, Box<dyn std::error::Error>> {
+        Ok(AnalysisSpec::new(
+            SheetId::new(id),
+            surv_ds.id.clone(),
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: true,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: mult,
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: Default::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            }),
+        )?)
+    };
+    for bad_method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell, MultiplicityMethod::Scheffe, MultiplicityMethod::None] {
+        for mult in [
+            MultiplicitySpec { method: bad_method, selected_pairs: Some(vec![(0, 1), (0, 2)]), ..MultiplicitySpec::default() },
+            MultiplicitySpec { method: bad_method, control_column: Some(0), ..MultiplicitySpec::default() },
+        ] {
+            let mut doc = ProjectDocument::default();
+            doc.add_data_sheet(surv_ds.clone())?;
+            let spec = mk_km_spec("km-res", mult)?;
+            doc.add_result_sheet(ResultSheet::new(spec)?)?;
+            let report = generate_methods_report_with_scope(&doc, &SheetId::new("km-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+            assert!(
+                report.contains("Bonferroni FWER adjustment"),
+                "Scoped survival with {bad_method:?} must report Bonferroni FWER adjustment:\n{report}"
+            );
+        }
+    }
+    // Live executed KM ControlVsAll with Dunnett confirms Bonferroni fallback parity.
+    let mut doc_km_live = ProjectDocument::default();
+    doc_km_live.add_data_sheet(surv_ds.clone())?;
+    let live_km_spec =
+        mk_km_spec("km-live", MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() })?;
+    doc_km_live.add_result_sheet(curvebook_stats::run_analysis(&surv_ds, &live_km_spec)?)?;
+    let live_km_report = generate_methods_report_with_scope(&doc_km_live, &SheetId::new("km-live"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(live_km_report.contains("Bonferroni FWER adjustment"), "live KM Dunnett must report Bonferroni:\n{live_km_report}");
+
+    // 2. HV-591: PartsOfWhole + LikelihoodRatioG2 reports 1D G-squared GOF without phi/Cramer's V;
+    //    2D Contingency ignores leftover expected_proportions.
+    let mut pow = PartsOfWholeTable::new(1, 3)?;
+    for (r, v) in [20.0, 30.0, 50.0].into_iter().enumerate() {
+        pow.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let pow_ds = DataSheet::new(SheetId::new("pow-ds"), "Slices", TableArchetype::PartsOfWhole(pow))?;
+    let mut doc_pow = ProjectDocument::default();
+    doc_pow.add_data_sheet(pow_ds.clone())?;
+    let pow_spec = AnalysisSpec::new(
+        SheetId::new("pow-g2"),
+        pow_ds.id.clone(),
+        AnalysisKind::Contingency(ContingencySpec { method: ContingencyMethod::LikelihoodRatioG2, ..ContingencySpec::default() }),
+    )?;
+    doc_pow.add_result_sheet(curvebook_stats::run_analysis(&pow_ds, &pow_spec)?)?;
+    let pow_report = generate_methods_report_with_scope(&doc_pow, &SheetId::new("pow-g2"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(pow_report.contains("one-way likelihood-ratio G-squared goodness-of-fit test"), "expected 1D G2 GOF:\n{pow_report}");
+    assert!(!pow_report.contains("Cramer's V"), "1D PartsOfWhole G2 must not claim phi/Cramer's V:\n{pow_report}");
+
+    let mut cont = ContingencyTable::new(2, 2)?;
+    cont.data_sets[0].cells[0][0] = Cell::number(12.0);
+    cont.data_sets[0].cells[1][0] = Cell::number(8.0);
+    cont.data_sets[1].cells[0][0] = Cell::number(5.0);
+    cont.data_sets[1].cells[1][0] = Cell::number(15.0);
+    let cont_ds = DataSheet::new(SheetId::new("cont-ds"), "2x2", TableArchetype::Contingency(cont))?;
+    let mut doc_cont = ProjectDocument::default();
+    doc_cont.add_data_sheet(cont_ds.clone())?;
+    let cont_spec = AnalysisSpec::new(
+        SheetId::new("cont-2d"),
+        cont_ds.id.clone(),
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::PearsonChiSquare { yates_continuity: false },
+            expected_proportions: Some(vec![0.5, 0.5]),
+            ..ContingencySpec::default()
+        }),
+    )?;
+    doc_cont.add_result_sheet(curvebook_stats::run_analysis(&cont_ds, &cont_spec)?)?;
+    let cont_report = generate_methods_report_with_scope(&doc_cont, &SheetId::new("cont-2d"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(!cont_report.contains("One-way goodness-of-fit"), "2D Contingency must not claim one-way GOF expected counts:\n{cont_report}");
+
+    // 3. HV-593: Grouped factorial ANOVA with Dunnett { control_column: 0 } and control_factor: None identifies the control row-factor level.
+    let mut grp = GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(3), 2, 2)?;
+    grp.row_titles = vec![String::from("Vehicle"), String::from("Drug")];
+    grp.data_sets[0].title = String::from("WT");
+    grp.data_sets[1].title = String::from("KO");
+    for c in 0..2 {
+        for r in 0..2 {
+            for s in 0..3 {
+                grp.data_sets[c].cells[r][s] = Cell::number((1 + r * 3 + c * 2 + s) as f64);
+            }
+        }
+    }
+    let grp_ds = DataSheet::new(SheetId::new("grp-ds"), "Grouped", TableArchetype::Grouped(grp))?;
+    let mut doc_grp = ProjectDocument::default();
+    doc_grp.add_data_sheet(grp_ds.clone())?;
+    let fact_spec = AnalysisSpec::new(
+        SheetId::new("fact-res"),
+        grp_ds.id.clone(),
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
+            control_factor: None,
+            ..Default::default()
+        }),
+    )?;
+    doc_grp.add_result_sheet(curvebook_stats::run_analysis(&grp_ds, &fact_spec)?)?;
+    let fact_report = generate_methods_report_with_scope(&doc_grp, &SheetId::new("fact-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(
+        fact_report.contains("Control row-factor level for post-hoc comparisons: Vehicle"),
+        "expected resolved row-factor control label when control_factor is None:\n{fact_report}"
+    );
+
+    // 4. CB-1353: TrimmedMeansAnova describes pairwise Yuen trimmed-mean contrasts and Dunnett's T3 fallback.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 6)?;
+    for (c, vals) in [[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]].into_iter().enumerate() {
+        col.data_sets[c].title = format!("G{}", c + 1);
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let col_ds = DataSheet::new(SheetId::new("trim-ds"), "Trimmed", TableArchetype::Column(col))?;
+    let mut doc_tr = ProjectDocument::default();
+    doc_tr.add_data_sheet(col_ds.clone())?;
+    let tr_spec = AnalysisSpec::new(
+        SheetId::new("tr-tukey"),
+        col_ds.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::TrimmedMeansAnova,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..MultiplicitySpec::default() },
+            ..Default::default()
+        }),
+    )?;
+    doc_tr.add_result_sheet(curvebook_stats::run_analysis(&col_ds, &tr_spec)?)?;
+    let tr_report = generate_methods_report_with_scope(&doc_tr, &SheetId::new("tr-tukey"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(tr_report.contains("Pairwise Yuen trimmed-mean contrasts"), "expected Yuen post-hoc description:\n{tr_report}");
+    assert!(tr_report.contains("Dunnett's T3"), "expected Dunnett's T3 fallback for TukeyHsd on TrimmedMeansAnova:\n{tr_report}");
+    Ok(())
+}
+
+#[test]
+fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dispersion() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, GraphSheet, PassingBablokSpec, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable, XyTable};
+
+    // HV-592: Excluded X cell in XY table and excluded Time cell in Survival table appear in exclusion reasons.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6)?;
+    xy.x_title = String::from("Dose");
+    for r in 0..6 {
+        xy.x_cells[r][0] = if r == 0 { Cell::excluded_number(1.0) } else { Cell::number((r + 1) as f64) };
+        xy.data_sets[0].cells[r][0] = Cell::number(((r + 1) * 2) as f64);
+    }
+    let xy_ds = DataSheet::new(SheetId::new("xy-ex"), "XY Excl", TableArchetype::Xy(xy))?;
+    let mut doc_xy = ProjectDocument::default();
+    doc_xy.add_data_sheet(xy_ds.clone())?;
+    let pb_spec =
+        AnalysisSpec::new(SheetId::new("pb-ex"), xy_ds.id.clone(), AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 }))?;
+    doc_xy.add_result_sheet(curvebook_stats::run_analysis(&xy_ds, &pb_spec)?)?;
+    let xy_report = generate_methods_report_with_scope(&doc_xy, &SheetId::new("pb-ex"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(xy_report.contains("Dose (1: no reason recorded)"), "expected X exclusion entry:\n{xy_report}");
+    assert!(!xy_report.contains("No per-group exclusion reasons were recorded"), "must not say no per-group reasons:\n{xy_report}");
+
+    let mut surv = SurvivalTable::new(2, 5)?;
+    surv.time_title = String::from("Days");
+    for r in 0..5 {
+        surv.times[r] = if r == 0 { Cell::excluded_number(1.0) } else { Cell::number((r + 1) as f64) };
+        surv.cohorts[0].cells[r][0] = Cell::number(1.0);
+        surv.cohorts[1].cells[r][0] = Cell::number(if r % 2 == 0 { 1.0 } else { 0.0 });
+    }
+    let surv_ds = DataSheet::new(SheetId::new("surv-ex"), "Surv Excl", TableArchetype::Survival(surv))?;
+    let mut doc_surv = ProjectDocument::default();
+    doc_surv.add_data_sheet(surv_ds.clone())?;
+    let km_spec = AnalysisSpec::new(
+        SheetId::new("km-ex"),
+        surv_ds.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: Default::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )?;
+    doc_surv.add_result_sheet(curvebook_stats::run_analysis(&surv_ds, &km_spec)?)?;
+    let surv_report = generate_methods_report_with_scope(&doc_surv, &SheetId::new("km-ex"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(surv_report.contains("Days (1: no reason recorded)"), "expected Time exclusion entry:\n{surv_report}");
+
+    // CB-1336: Default UnifiedV1 column bar+replicates graph with n = 3 replicates omits error bars, so methods report must not claim them.
+    let mut doc_n3 = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3)?;
+    col.data_sets[0].title = String::from("Ctrl");
+    col.data_sets[1].title = String::from("Tx");
+    for (c, vals) in [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]].into_iter().enumerate() {
+        for (r, v) in vals.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let ds_n3 = DataSheet::new(SheetId::new("n3-ds"), "SmallN", TableArchetype::Column(col))?;
+    doc_n3.add_data_sheet(ds_n3.clone())?;
+    let g_n3 = GraphSheet::new_uninitialized_for_data(SheetId::new("n3-graph"), &ds_n3)?;
+    doc_n3.add_graph_sheet(g_n3)?;
+    let spec_n3 = AnalysisSpec::new(SheetId::new("n3-res"), ds_n3.id.clone(), AnalysisKind::DescriptiveStats(Default::default()))?;
+    doc_n3.add_result_sheet(curvebook_stats::run_analysis(&ds_n3, &spec_n3)?)?;
+    let n3_report = generate_methods_report_with_scope(&doc_n3, &SheetId::new("n3-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(
+        !n3_report.contains("error bars represent"),
+        "small-n UnifiedV1 bar+replicates figure omits default CI bars so report must not claim them:\n{n3_report}"
+    );
+    Ok(())
+}
+
+#[test]
+fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        BaselineKind, ColumnDesignHint, ColumnTable, DistributionTailShade, FactorialAnovaSpec, MonteCarloSpec, MultiplicityMethod, MultiplicitySpec,
+        MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, PValueFormat, ResultCell, ResultTab, ResultTabKind, SurvivalAnalysisSpec,
+        SurvivalOtherValuePolicy, TableKind, TheoreticalDistributionFamily, TheoreticalDistributionSpec, TransformAnalysisSpec,
+    };
+
+    // 1. HV-088: FDR q value uses Q (0.01 -> ns at 0.03), while Unadjusted P uses default alpha (0.05 -> * at 0.03).
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    for c in 0..3 {
+        for r in 0..4 {
+            col.data_sets[c].cells[r][0] = Cell::number((c * 5 + r) as f64);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("fdr-ds"), "FDR", TableArchetype::Column(col))?;
+    doc.add_data_sheet(ds.clone())?;
+    let mut anova_spec = AnalysisSpec::new(
+        SheetId::new("fdr-res"),
+        ds.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.01, ..Default::default() },
+            ..Default::default()
+        }),
+    )?;
+    anova_spec.p_value_format = PValueFormat::FourDecimal;
+    let mut rs = ResultSheet::new(anova_spec)?;
+    rs.status = curvebook_doc::ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("posthoc"),
+        title: String::from("Multiple comparisons"),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec![String::from("Unadjusted P"), String::from("FDR q value")],
+        row_labels: vec![String::from("A vs B")],
+        rows: vec![vec![
+            ResultCell::PValue { raw: 0.03, formatted: String::from("0.0300"), stars: String::from("*") },
+            ResultCell::PValue { raw: 0.03, formatted: String::from("0.0300"), stars: String::from("ns") },
+        ]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(rs)?;
+    let full_rep = generate_methods_report_with_scope(&doc, &SheetId::new("fdr-res"), ReportFormat::PlainText, ReportScope::FullReport)?;
+    assert!(full_rep.contains("0.0300 (*)"), "Unadjusted P must use default alpha 0.05:\n{full_rep}");
+    assert!(full_rep.contains("0.0300 (ns)"), "FDR q value must use Q = 0.01:\n{full_rep}");
+
+    // 2. HV-089: Manuscript-style report for plot_distribution must not emit fabricated nonlinear regression prose.
+    let mut dist_spec = NonlinearFitSpec::new("plot_distribution");
+    dist_spec.plot_distribution = Some(TheoreticalDistributionSpec {
+        family: TheoreticalDistributionFamily::Normal,
+        parameters: vec![0.0, 1.0],
+        parameter_hooks: Vec::new(),
+        tail_shade: DistributionTailShade::None,
+        cumulative: false,
+    });
+    let dist_an = AnalysisSpec::new(SheetId::new("dist-res"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(dist_spec)))?;
+    let mut dist_rs = ResultSheet::new(dist_an)?;
+    dist_rs.status = curvebook_doc::ResultStatus::UpToDate;
+    doc.add_result_sheet(dist_rs)?;
+    let dist_rep = generate_methods_report_with_scope(&doc, &SheetId::new("dist-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(dist_rep.contains("Theoretical"), "expected theoretical distribution prose:\n{dist_rep}");
+    assert!(!dist_rep.contains("Levenberg-Marquardt"), "must not fabricate regression prose:\n{dist_rep}");
+    assert!(!dist_rep.contains("Data were fitted"), "must not claim data were fitted:\n{dist_rep}");
+
+    // 3. HV-090: describe_monte_carlo emits a real Markdown code span, not escaped backticks.
+    let mc_an = AnalysisSpec::new(
+        SheetId::new("mc-res"),
+        ds.id.clone(),
+        AnalysisKind::MonteCarloSimulation(MonteCarloSpec { downstream_result_sheet_id: Some(SheetId::new("down-sheet")), ..Default::default() }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(mc_an)?)?;
+    let mc_md = generate_methods_report_with_scope(&doc, &SheetId::new("mc-res"), ReportFormat::Markdown, ReportScope::Methods)?;
+    assert!(mc_md.contains("`down-sheet`"), "expected Markdown code span:\n{mc_md}");
+    assert!(!mc_md.contains("\\`down-sheet\\`"), "must not escape backticks:\n{mc_md}");
+
+    // 4. HV-091: Cox custom status policy, 1-based PCR outcome column, 1-based Extract columns, 1-based Factorial control level.
+    let cox_an = AnalysisSpec::new(
+        SheetId::new("cox-res"),
+        ds.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            tie_method: Default::default(),
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: Default::default(),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::Censor,
+            reference_levels: Default::default(),
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(cox_an)?)?;
+    let cox_rep = generate_methods_report_with_scope(&doc, &SheetId::new("cox-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(cox_rep.contains("(other values treated as right-censored)"), "Cox must include treat_other_as policy:\n{cox_rep}");
+
+    let pcr_an = AnalysisSpec::new(
+        SheetId::new("pcr-res"),
+        ds.id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            retention_rule: Default::default(),
+            parallel_analysis_seed: None,
+            pcr_outcome_column: Some(0),
+            emit_extra_matrices: false,
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(pcr_an)?)?;
+    let pcr_rep = generate_methods_report_with_scope(&doc, &SheetId::new("pcr-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(pcr_rep.contains("(column 1)"), "PCR must print 1-based column number:\n{pcr_rep}");
+    assert!(!pcr_rep.contains("(column 0)"), "PCR must not print 0-based column number:\n{pcr_rep}");
+
+    let fac_an = AnalysisSpec::new(
+        SheetId::new("fac-res"),
+        ds.id.clone(),
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            control_factor: Some(2),
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(fac_an)?)?;
+    let fac_rep = generate_methods_report_with_scope(&doc, &SheetId::new("fac-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(fac_rep.contains("Control level 1 targeted factor 3."), "Factorial control level must be 1-based:\n{fac_rep}");
+
+    let ext_an = AnalysisSpec::new(
+        SheetId::new("ext-res"),
+        ds.id.clone(),
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Column,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: Some(0),
+            row_title_column: Some(1),
+            contingency_count_column: Some(2),
+            include_variable_name_prefixes: false,
+            roles: None,
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(ext_an)?)?;
+    let ext_rep = generate_methods_report_with_scope(&doc, &SheetId::new("ext-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(!ext_rep.contains("subject/block column 0"), "must not print raw 0-based subject column:\n{ext_rep}");
+    assert!(!ext_rep.contains("row-title column 1"), "must not print raw 0-based row-title column:\n{ext_rep}");
+    assert!(!ext_rep.contains("contingency count column 2"), "must not print raw 0-based count column:\n{ext_rep}");
+
+    // 5. HV-313: describe_baseline_source prints 1-based rows and column titles instead of raw Debug arrays.
+    let range_str = crate::describe::describe_baseline_source(&[], Some(&BaselineKind::RowRangeMean { start_row: 0, end_row: 2 }), None);
+    assert_eq!(range_str, "per-column mean across rows 1..=3");
+    let cols_str = crate::describe::describe_baseline_source(&[0, 2], None, None);
+    assert_eq!(cols_str, "baseline column(s) 'Column 1', 'Column 3'");
+
+    // 6. HV-315: Markdown renderer escapes CommonMark ordered-list markers at line start without breaking benign decimals.
+    let blocks = vec![
+        ReportBlock::Paragraph(vec![plain("1. Control group")]),
+        ReportBlock::Paragraph(vec![plain("2) Treated group")]),
+        ReportBlock::Paragraph(vec![plain("  123456789. Nine digits")]),
+        ReportBlock::Paragraph(vec![plain("1.")]),
+        ReportBlock::Paragraph(vec![plain("3.14 is pi and 1234567890. ten digits stay plain")]),
+        ReportBlock::Paragraph(vec![plain("Group 1. Control mid-line stays plain")]),
+    ];
+    let md = render::render_blocks(&blocks, ReportFormat::Markdown);
+    assert!(md.contains("1\\. Control group"), "expected escaped dot marker:\n{md}");
+    assert!(md.contains("2\\) Treated group"), "expected escaped paren marker:\n{md}");
+    assert!(md.contains("  123456789\\. Nine digits"), "expected escaped 9-digit marker:\n{md}");
+    assert!(md.contains("1\\.\n"), "expected escaped EOL marker:\n{md}");
+    assert!(md.contains("3.14 is pi and 1234567890. ten digits stay plain"), "benign decimal / 10-digit must stay unescaped:\n{md}");
+    assert!(md.contains("Group 1. Control mid-line stays plain"), "mid-line marker must stay unescaped:\n{md}");
     Ok(())
 }

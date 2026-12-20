@@ -7,6 +7,7 @@ use curvebook_math::SafeClamp;
 
 use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, IdLookup, parse_archive_color, parse_rich_text_value,
+    resolve_sheet_title,
 };
 use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use curvebook_format_core::csv::{CsvOptions, parse_delimited_records};
@@ -17,8 +18,8 @@ use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 use super::crosswalk::{ImportedAnalysisFallback, PromotedAnalysisRef, TranslatedAnalysis, extract_cached_analysis_reference_with_params};
 use super::registry::{AnalysisVerificationStatus, find_analysis_mapping};
 use super::transform_cache::extract_cached_scalars;
-use super::translate::{check_control_in_selection, check_source_sheet_option_compatibility, translate_analysis_parameters};
-use super::{MAX_RESULT_TAB_COLS, MAX_RESULT_TAB_ROWS, MAX_TABS_PER_ANALYSIS};
+use super::translate::{check_control_in_selection, translate_analysis_parameters};
+use super::{MAX_RESULT_TAB_COLS, MAX_RESULT_TAB_ROWS, MAX_TABS_PER_ANALYSIS, check_source_sheet_option_compatibility};
 
 type JsonMap = serde_json::Map<String, serde_json::Value>;
 
@@ -103,10 +104,8 @@ pub(crate) fn import_external_analyses(
         };
 
         let attr = ctx.doc_index.sheet_attrs.get(analysis_uid);
-        let raw_title = attr
-            .and_then(|a| a.title.clone())
-            .or_else(|| sheet_obj.get("title").map(|v| parse_rich_text_value(v).1))
-            .filter(|s| !s.trim().is_empty())
+        let (sheet_markup, sheet_plain) = sheet_obj.get("title").map(parse_rich_text_value).unwrap_or_default();
+        let raw_title = resolve_sheet_title(attr.and_then(|a| a.title.as_deref()), Some(&sheet_markup), Some(&sheet_plain))
             .unwrap_or_else(|| format!("Analysis {}", idx + 1));
         let analysis_class = sheet_obj.get("analysisClass").and_then(serde_json::Value::as_str).unwrap_or("UNKNOWN").trim();
         let color_tag = attr
@@ -719,6 +718,25 @@ pub(super) fn read_dataset_meta(
     }
 }
 
+pub(super) fn resolve_view_x_width(table_x_format: Option<&str>, x_meta: Option<&ExternalDataSetJson>) -> usize {
+    let x_fmt = table_x_format.or_else(|| x_meta.and_then(|ds| ds.format.as_deref()));
+    match x_fmt.map(str::to_ascii_lowercase).as_deref() {
+        Some("series") => 0,
+        Some("y_errorbar" | "date_se") => 2,
+        _ => 1,
+    }
+}
+
+pub(super) fn resolve_data_format_width(data_format: Option<&str>, replicates_count: Option<usize>) -> usize {
+    let fallback_rep = replicates_count.unwrap_or(1).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
+    match data_format.map(str::to_ascii_lowercase).as_deref() {
+        Some("y_replicates" | "text_replicates") | None => fallback_rep,
+        Some("y_sd_n" | "y_se_n" | "y_plus_minus" | "y_high_low" | "y_cv_n") => 3,
+        Some("y_sd" | "y_se") => 2,
+        _ => 1,
+    }
+}
+
 fn resolve_view_column_headers(
     zip_index: &mut ZipIndex<'_>,
     id_index: &ArchiveIdIndex,
@@ -727,12 +745,7 @@ fn resolve_view_column_headers(
     let mut headers = Vec::new();
     if let Some(x_uid) = view_sheet.table.x_data_set.as_deref() {
         let x_meta = read_dataset_meta(zip_index, id_index, x_uid)?;
-        let x_fmt = view_sheet.table.x_data_set_format.as_deref().or_else(|| x_meta.as_ref().and_then(|ds| ds.format.as_deref()));
-        let x_width = match x_fmt.map(str::to_ascii_lowercase).as_deref() {
-            Some("series") => 0,
-            Some("y_errorbar" | "date_se") => 2,
-            _ => 1,
-        };
+        let x_width = resolve_view_x_width(view_sheet.table.x_data_set_format.as_deref(), x_meta.as_ref());
         if x_width > 0 {
             let x_title = x_meta.and_then(|ds| ds.title_plain).unwrap_or_else(|| String::from("X"));
             headers.push(x_title.clone());
@@ -741,13 +754,7 @@ fn resolve_view_column_headers(
             }
         }
     }
-    let fallback_rep = view_sheet.table.replicates_count.unwrap_or(1).clamp_or_lo(1, MAX_RESULT_TAB_COLS);
-    let data_fmt_width = match view_sheet.table.data_format.as_deref().map(str::to_ascii_lowercase).as_deref() {
-        Some("y_replicates" | "text_replicates") => fallback_rep,
-        Some("y_sd_n" | "y_se_n" | "y_plus_minus" | "y_high_low" | "y_cv_n") => 3,
-        Some("y_sd" | "y_se") => 2,
-        _ => 1,
-    };
+    let data_fmt_width = resolve_data_format_width(view_sheet.table.data_format.as_deref(), view_sheet.table.replicates_count);
     for (idx, ds_uid) in view_sheet.table.data_sets.iter().take(MAX_RESULT_TAB_COLS).enumerate() {
         if headers.len() >= MAX_RESULT_TAB_COLS {
             break;

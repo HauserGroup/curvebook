@@ -81,19 +81,27 @@ pub(crate) fn parse_sibling_temp_name(file_name: &str) -> Option<(&str, &str, u3
     Some((stem, tag, pid, seq))
 }
 
-/// Probe whether a process with `pid` is currently alive on this host.
-///
-/// Returns `Some(true)` if the process exists (or is owned by another user), `Some(false)` if it
-/// is definitively absent, or `None` if liveness could not be determined.
 #[cfg(unix)]
-#[must_use]
-pub fn is_pid_alive(pid: u32) -> Option<bool> {
-    if pid == std::process::id() {
+pub(super) fn is_pid_alive_with_probes(
+    pid: u32,
+    current_pid: u32,
+    proc_visible: impl FnOnce(u32) -> bool,
+    kill_probe: impl FnOnce(u32) -> Option<bool>,
+) -> Option<bool> {
+    if pid == current_pid {
         return Some(true);
     }
-    if Path::new("/proc/self").is_dir() {
-        return Some(Path::new(&format!("/proc/{pid}")).exists());
+    // Positive `/proc/<pid>` visibility proves the process is alive. Absence does NOT prove death
+    // because Linux `/proc` mounted with `hidepid=1`/`hidepid=2` hides live processes owned by
+    // other users; fall through to `kill -0` which distinguishes `EPERM` (alive) from `ESRCH`.
+    if proc_visible(pid) {
+        return Some(true);
     }
+    kill_probe(pid)
+}
+
+#[cfg(unix)]
+fn probe_pid_via_kill(pid: u32) -> Option<bool> {
     let pid_str = pid.to_string();
     for bin in crate::process::UNIX_KILL_BINS {
         if !Path::new(bin).exists() {
@@ -126,6 +134,21 @@ pub fn is_pid_alive(pid: u32) -> Option<bool> {
         }
     }
     None
+}
+
+/// Probe whether a process with `pid` is currently alive on this host.
+///
+/// Returns `Some(true)` if the process exists (or is owned by another user), `Some(false)` if it
+/// is definitively absent, or `None` if liveness could not be determined.
+#[cfg(unix)]
+#[must_use]
+pub fn is_pid_alive(pid: u32) -> Option<bool> {
+    is_pid_alive_with_probes(
+        pid,
+        std::process::id(),
+        |target| Path::new("/proc/self").is_dir() && Path::new(&format!("/proc/{target}")).exists(),
+        probe_pid_via_kill,
+    )
 }
 
 /// Probe whether a process with `pid` is currently alive on this host.

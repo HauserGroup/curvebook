@@ -17,10 +17,36 @@ pub struct SceneCurveHit {
     pub hit: CurveHit,
 }
 
+/// Intersect two finite clip rectangles; returns `None` when non-finite or disjoint/empty.
+fn intersect_clip_rects(a: RectPt, b: RectPt) -> Option<RectPt> {
+    if !a.x.is_finite()
+        || !a.y.is_finite()
+        || !a.width.is_finite()
+        || !a.height.is_finite()
+        || !b.x.is_finite()
+        || !b.y.is_finite()
+        || !b.width.is_finite()
+        || !b.height.is_finite()
+    {
+        return None;
+    }
+    let left = a.x.max(b.x);
+    let top = a.y.max(b.y);
+    let right = a.right().min(b.right());
+    let bottom = a.bottom().min(b.bottom());
+    let width = right - left;
+    let height = bottom - top;
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(RectPt::new(left, top, width, height))
+}
+
 /// Hit-test stroked curve/path primitives in `scene` within `tolerance_pt` of `pt`.
 ///
-/// Iterates top-most primitives first, respects primitive clip rects, and returns the closest
-/// curve hit (preferring top-most primitives on ties).
+/// Tracks `PushClip`/`PopClip` stacks and inline clip rects, rejects hits whose nearest point
+/// falls outside the effective clip rect, and returns the closest curve hit (preferring top-most
+/// primitives on ties).
 #[must_use]
 pub fn hit_test_graph_curves(scene: &ChartScene, pt: PointPt, tolerance_pt: f64) -> Option<SceneCurveHit> {
     if !pt.x.is_finite() || !pt.y.is_finite() || !tolerance_pt.is_finite() || tolerance_pt < 0.0 {
@@ -28,24 +54,53 @@ pub fn hit_test_graph_curves(scene: &ChartScene, pt: PointPt, tolerance_pt: f64)
     }
     let mut best_dist = tolerance_pt;
     let mut best: Option<SceneCurveHit> = None;
+    // Stack of cumulative clip rectangles (`None` indicates an empty/invalid clip intersection).
+    let mut clip_stack: Vec<Option<RectPt>> = Vec::new();
 
-    for (idx, prim) in scene.primitives.iter().enumerate().rev() {
-        let ScenePrimitive::Path { path, stroke: Some(stroke), clip, .. } = prim else {
-            continue;
-        };
-        if stroke.color.a == 0 || !stroke.width_pt.is_finite() || stroke.width_pt <= 0.0 {
-            continue;
-        }
-        if let Some(clip_rect) = clip
-            && !rect_contains_with_margin(*clip_rect, pt, best_dist)
-        {
-            continue;
-        }
-        if let Some(hit) = nearest_point_on_path(path, pt, best_dist)
-            && best.is_none_or(|prev| hit.distance_pt < prev.hit.distance_pt)
-        {
-            best_dist = hit.distance_pt;
-            best = Some(SceneCurveHit { primitive_index: idx, hit });
+    for (idx, prim) in scene.primitives.iter().enumerate() {
+        match prim {
+            ScenePrimitive::PushClip { rect } => {
+                let next = match clip_stack.last() {
+                    None => intersect_clip_rects(*rect, *rect),
+                    Some(None) => None,
+                    Some(Some(prev)) => intersect_clip_rects(*prev, *rect),
+                };
+                clip_stack.push(next);
+            }
+            ScenePrimitive::PopClip => {
+                let _ = clip_stack.pop();
+            }
+            ScenePrimitive::Path { path, stroke: Some(stroke), clip, .. } => {
+                if stroke.color.a == 0 || !stroke.width_pt.is_finite() || stroke.width_pt <= 0.0 {
+                    continue;
+                }
+                let eff_clip: Option<RectPt> = match (clip_stack.last(), clip) {
+                    (Some(None), _) => continue,
+                    (Some(Some(stacked)), Some(inline)) => match intersect_clip_rects(*stacked, *inline) {
+                        Some(r) => Some(r),
+                        None => continue,
+                    },
+                    (Some(Some(stacked)), None) => Some(*stacked),
+                    (None, Some(inline)) => match intersect_clip_rects(*inline, *inline) {
+                        Some(r) => Some(r),
+                        None => continue,
+                    },
+                    (None, None) => None,
+                };
+                if let Some(clip_rect) = eff_clip
+                    && !rect_contains_with_margin(clip_rect, pt, best_dist)
+                {
+                    continue;
+                }
+                if let Some(hit) = nearest_point_on_path(path, pt, best_dist)
+                    && eff_clip.is_none_or(|clip_rect| rect_contains_with_margin(clip_rect, hit.nearest_pt, 1e-6))
+                    && best.is_none_or(|prev| hit.distance_pt <= prev.hit.distance_pt)
+                {
+                    best_dist = hit.distance_pt;
+                    best = Some(SceneCurveHit { primitive_index: idx, hit });
+                }
+            }
+            _ => {}
         }
     }
     best
@@ -104,7 +159,8 @@ pub fn hit_test_layout(layout: &LayoutSpec, pt: PointPt, tolerance_pt: f64) -> O
 /// Compute screen-space axis break boundary X or Y coordinates inside `plot_rect`.
 #[must_use]
 pub fn axis_break_positions_pt(plot_rect: RectPt, kind: AxisKind, axis: &AxisSpec) -> Vec<f64> {
-    if axis.segments.len() <= 1 {
+    let seg_count = axis.segments.len().min(3);
+    if seg_count <= 1 {
         return Vec::new();
     }
     let span = match kind {
@@ -115,28 +171,33 @@ pub fn axis_break_positions_pt(plot_rect: RectPt, kind: AxisKind, axis: &AxisSpe
         AxisKind::X => plot_rect.x,
         AxisKind::Y | AxisKind::Y2 => plot_rect.bottom(),
     };
+    if !span.is_finite() || !origin.is_finite() {
+        return Vec::new();
+    }
     let dir = match kind {
         AxisKind::X => 1.0,
         AxisKind::Y | AxisKind::Y2 => -1.0,
     };
 
-    let gap = axis.gap_width_pt.max(0.0);
-    let break_count = axis.segments.len().saturating_sub(1);
+    let gap = if axis.gap_width_pt.is_finite() { axis.gap_width_pt.max(0.0) } else { 0.0 };
+    let break_count = seg_count.saturating_sub(1);
     let total_gap = gap * (break_count as f64);
     let usable_span = (span - total_gap).max(0.0);
-    let total_share: f64 = axis.segments.iter().map(|seg| seg.length_share.max(0.0)).sum();
-    if total_share <= 0.0 {
+    let total_share: f64 =
+        axis.segments.iter().take(seg_count).map(|seg| if seg.length_share.is_finite() { seg.length_share.max(0.0) } else { 0.0 }).sum();
+    if !total_share.is_finite() || total_share <= 0.0 {
         return Vec::new();
     }
 
     let mut boundaries = Vec::with_capacity(break_count);
     let mut cursor = 0.0;
-    for (idx, seg) in axis.segments.iter().enumerate() {
+    for (idx, seg) in axis.segments.iter().take(seg_count).enumerate() {
         if idx > 0 {
             boundaries.push(origin + dir * (cursor + gap * 0.5));
             cursor += gap;
         }
-        cursor += usable_span * (seg.length_share.max(0.0) / total_share);
+        let share = if seg.length_share.is_finite() { seg.length_share.max(0.0) } else { 0.0 };
+        cursor += usable_span * (share / total_share);
     }
     boundaries
 }
@@ -453,4 +514,57 @@ fn point_to_segment_distance(pt: PointPt, a: PointPt, b: PointPt) -> f64 {
     let t = (((pt.x - a.x) * abx + (pt.y - a.y) * aby) / len_sq).clamp_or_lo(0.0, 1.0);
     let proj = PointPt::new(a.x + t * abx, a.y + t * aby);
     distance(pt, proj)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
+    use curvebook_doc::{AxisSegment, AxisSpec};
+    use curvebook_palette::Rgba8;
+
+    use super::{AxisKind, axis_break_positions_pt, hit_test_graph_curves};
+
+    #[test]
+    fn hit_test_graph_curves_tracks_push_clip_stack_and_rejects_clipped_nearest_pt() {
+        let mut scene = ChartScene::new("ht-clip", "ClipHit", 200.0, 100.0, Some(Rgba8::WHITE));
+        scene.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(10.0, 10.0, 40.0, 40.0) });
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(0.0, 25.0), PointPt::new(100.0, 25.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)),
+            clip: None,
+        });
+        scene.primitives.push(ScenePrimitive::PopClip);
+
+        // Inside PushClip -> hit succeeds.
+        assert!(hit_test_graph_curves(&scene, PointPt::new(30.0, 25.0), 4.0).is_some());
+        // Outside PushClip (even within tolerance of clip edge, nearest_pt at x=53 is outside [10, 50]) -> rejected.
+        assert!(hit_test_graph_curves(&scene, PointPt::new(53.0, 25.0), 5.0).is_none());
+        assert!(hit_test_graph_curves(&scene, PointPt::new(80.0, 25.0), 4.0).is_none());
+    }
+
+    #[test]
+    fn axis_break_positions_guards_non_finite_and_caps_at_three_segments() {
+        let plot = RectPt::new(20.0, 10.0, 200.0, 100.0);
+
+        let mut nan_axis = AxisSpec::linear("X");
+        nan_axis.gap_width_pt = f64::NAN;
+        nan_axis.segments =
+            vec![AxisSegment { length_share: f64::NAN, ..AxisSegment::default() }, AxisSegment { length_share: 1.0, ..AxisSegment::default() }];
+        let pos = axis_break_positions_pt(plot, AxisKind::X, &nan_axis);
+        assert_eq!(pos.len(), 1);
+        assert!(pos.iter().all(|v| v.is_finite()));
+
+        let mut all_nan = AxisSpec::linear("X");
+        all_nan.segments = vec![
+            AxisSegment { length_share: f64::NAN, ..AxisSegment::default() },
+            AxisSegment { length_share: f64::INFINITY, ..AxisSegment::default() },
+        ];
+        assert!(axis_break_positions_pt(plot, AxisKind::X, &all_nan).is_empty());
+
+        let mut five_segs = AxisSpec::linear("X");
+        five_segs.segments = vec![AxisSegment::default(); 5];
+        let capped = axis_break_positions_pt(plot, AxisKind::X, &five_segs);
+        assert_eq!(capped.len(), 2, "must cap at 3 segments (2 breaks) matching ResolvedAxis");
+    }
 }

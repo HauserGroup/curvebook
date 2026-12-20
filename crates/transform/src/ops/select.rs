@@ -691,7 +691,7 @@ fn rearrange_mv_by_subject(
 
     let out = execute_legacy_subject_pivot(mv, plan, &MvPivotOptions { include_variable_name_prefixes: include_prefixes }, coord_filter)?;
     warnings.extend(out.warnings);
-    Ok((out.archetype, BTreeMap::new()))
+    Ok((out.archetype, out.coord_map))
 }
 
 #[derive(Clone, Copy)]
@@ -846,7 +846,11 @@ fn apply_derived_column(working: &mut DataSheet, title: &str, expr: &Expr, info_
             Ok(idx)
         }
         TableArchetype::Survival(t) => apply_derived_to_datasets(&mut t.cohorts, 1, title, &cells, rows),
-        TableArchetype::PartsOfWhole(t) => apply_derived_to_datasets(&mut t.data_sets, 1, title, &cells, rows),
+        TableArchetype::PartsOfWhole(t) => {
+            let idx = apply_derived_to_datasets(&mut t.data_sets, 1, title, &cells, rows)?;
+            crate::ops::validate_parts_of_whole_non_negative(t)?;
+            Ok(idx)
+        }
         TableArchetype::Nested(t) => {
             let titles: Vec<&str> = t.groups.iter().map(|g| g.title.as_str()).collect();
             if let Some(idx) = find_matching_column_title(&titles, title) {
@@ -1139,6 +1143,7 @@ fn project_archetype(arch: &TableArchetype, target: TableKind, selected: &[usize
                 populate_single_datasets(&mut t.data_sets, &titles, &grid);
             }
             t.slice_labels = row_titles;
+            crate::ops::validate_parts_of_whole_non_negative(&t)?;
             Ok(TableArchetype::PartsOfWhole(t))
         }
         TableKind::Survival => project_into_survival(rows, &titles, row_titles, &grid),

@@ -421,10 +421,17 @@ fn render_recent_items_section(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<'_>,
         dispatch_open_file_path(cx.app, cx.state, &path, ui.ctx().cumulative_frame_nr(), cx.intents);
     } else if let Some(folder) = chosen_folder {
         cx.state.open_file_path_draft = folder.clone();
-        cx.state.open_file_error = None;
-        cx.state.open_file_request_count = cx.state.open_file_request_count.saturating_add(1);
-        begin_pending_open(cx.app, cx.state, ui.ctx().cumulative_frame_nr(), false);
-        cx.intents.push(UiIntent::OpenProjectFile { initial_directory: Some(folder) });
+        match cx.app.session().path_policy().resolve_read_path(&folder, "path") {
+            Ok(resolved) => {
+                cx.state.open_file_error = None;
+                cx.state.open_file_request_count = cx.state.open_file_request_count.saturating_add(1);
+                begin_pending_open(cx.app, cx.state, ui.ctx().cumulative_frame_nr(), false);
+                cx.intents.push(UiIntent::OpenProjectFile { initial_directory: Some(resolved.to_string_lossy().into_owned()) });
+            }
+            Err(err) => {
+                cx.state.open_file_error = Some(err.to_string());
+            }
+        }
     }
 }
 
@@ -612,19 +619,40 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
 pub(super) fn dispatch_welcome_primary_action(app: &UiApp, state: &mut WelcomeHubEguiState, frame_nr: u64, intents: &mut PendingUiIntents) {
     match state.left_mode {
         WelcomeLeftMode::OpenFile => {
-            if matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal) {
+            let policy = app.session().path_policy();
+            if matches!(policy, curvebook_engine::ExternalPathPolicy::RejectExternal) {
                 state.open_file_error = Some(String::from("External file access is disabled by host security policy."));
                 return;
             }
             let trimmed = state.open_file_path_draft.trim().to_owned();
-            let is_ordinary_folder = !trimmed.is_empty()
-                && (app.recent_items().folders.iter().any(|f| f == &trimmed)
-                    || (std::path::Path::new(&trimmed).is_dir() && !std::path::Path::new(&trimmed).join("manifest.json").is_file()));
-            if trimmed.is_empty() || is_ordinary_folder {
+            if trimmed.is_empty() {
                 state.open_file_error = None;
                 state.open_file_request_count = state.open_file_request_count.saturating_add(1);
                 begin_pending_open(app, state, frame_nr, false);
-                intents.push(UiIntent::OpenProjectFile { initial_directory: (!trimmed.is_empty()).then_some(trimmed) });
+                intents.push(UiIntent::OpenProjectFile { initial_directory: None });
+                return;
+            }
+            let resolved = match policy.resolve_read_path(&trimmed, "path") {
+                Ok(path) => path.to_string_lossy().into_owned(),
+                Err(err) => {
+                    state.open_file_error = Some(err.to_string());
+                    return;
+                }
+            };
+            let is_dir_not_unpacked = match (policy.is_dir(&trimmed), policy.is_unpacked_project_dir(&trimmed)) {
+                (Ok(true), Ok(false)) => true,
+                (Ok(_), Ok(_)) => false,
+                (Err(err), _) | (_, Err(err)) => {
+                    state.open_file_error = Some(err.to_string());
+                    return;
+                }
+            };
+            let is_ordinary_folder = app.recent_items().folders.iter().any(|f| f == &trimmed) || is_dir_not_unpacked;
+            if is_ordinary_folder {
+                state.open_file_error = None;
+                state.open_file_request_count = state.open_file_request_count.saturating_add(1);
+                begin_pending_open(app, state, frame_nr, false);
+                intents.push(UiIntent::OpenProjectFile { initial_directory: Some(resolved) });
             } else {
                 dispatch_open_file_path(app, state, &trimmed, frame_nr, intents);
             }
@@ -797,11 +825,12 @@ fn elide_single_line_unicode(
 fn render_recent_project_card(ui: &mut egui::Ui, width: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: RecentProjectCardSpec<'_>) -> bool {
     let card_w = width.max(120.0);
     let card_h = 46.0_f32;
-    let sense = if spec.enabled { Sense::click() } else { Sense::hover() };
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), sense);
+    let (id, rect) = ui.allocate_space(Vec2::new(card_w, card_h));
     if !ui.clip_rect().intersects(rect) {
         return false;
     }
+    let sense = if spec.enabled { Sense::click() } else { Sense::hover() };
+    let mut resp = ui.interact(rect, id, sense);
 
     let radius = CornerRadius::same(tokens.metrics.radius_md);
     let fill = if spec.selected {

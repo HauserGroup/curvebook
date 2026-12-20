@@ -491,6 +491,7 @@ impl<'a> FormCtx<'a> {
         format_canonical: fn(f64, &LocalePreset) -> String,
     ) -> Option<f64> {
         let canonical = format_canonical(current_value, locale_preset);
+        crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), spec.draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(spec.draft_id)).unwrap_or_else(|| canonical.clone());
         if !spec.label.is_empty() {
             self.ui.label(spec.label);
@@ -524,6 +525,7 @@ impl<'a> FormCtx<'a> {
     ) -> Option<f64> {
         let ValidatedF64Spec { widget_id, draft_id, label, width_pt, height_pt, current_value, bounds } = spec;
         let canonical = if current_value.is_finite() { format_localized_draft_f64(current_value, locale_preset) } else { String::new() };
+        crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
         let err_label = if label.is_empty() { widget_id } else { label };
@@ -573,6 +575,7 @@ impl<'a> FormCtx<'a> {
     pub fn f64_draft_textbox(&mut self, spec: DraftF64Spec<'_>, locale_preset: &LocalePreset, has_error: bool) -> (String, bool) {
         let DraftF64Spec { widget_id, draft_id, label, width_pt, current_value } = spec;
         let canonical = if current_value.is_finite() { format_localized_draft_f64(current_value, locale_preset) } else { String::new() };
+        crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         if !label.is_empty() {
             self.ui.label(label);
@@ -602,6 +605,7 @@ impl<'a> FormCtx<'a> {
     ) -> Option<Option<f64>> {
         let OptionalF64Spec { widget_id, error_key, draft_id, label, hint, width_pt, current_value } = spec;
         let canonical = current_value.map_or_else(String::new, |v| format_localized_draft_f64(v, locale_preset));
+        crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
         let err_label = if label.is_empty() { widget_id } else { label };
@@ -635,6 +639,7 @@ impl<'a> FormCtx<'a> {
     pub fn optional_u64_input(&mut self, spec: OptionalU64Spec<'_>, numeric_field_errors: &mut BTreeMap<String, String>) -> Option<Option<u64>> {
         let OptionalU64Spec { widget_id, error_key, draft_id, label, width_pt, current_value, invalid_message } = spec;
         let canonical = current_value.map_or_else(String::new, |v| format!("{v}"));
+        crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         if !label.is_empty() {
             self.ui.label(label);
@@ -666,6 +671,7 @@ impl<'a> FormCtx<'a> {
     /// `numeric_field_errors` management, and `FrameInspectMeta` recording.
     pub fn u32_input(&mut self, spec: U32InputSpec<'_>, numeric_field_errors: &mut BTreeMap<String, String>) -> Option<u32> {
         let U32InputSpec { widget_id, error_key, draft_id, label, width_pt, current_value, min, max, invalid_message } = spec;
+        crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| format!("{current_value}"));
         self.ui.label(label);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {

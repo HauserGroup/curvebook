@@ -372,3 +372,160 @@ fn ancova_and_mv_factorial_reports_render_factor_level_names_not_mv_column_title
 
     Ok(())
 }
+
+#[test]
+fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions() {
+    use curvebook_doc::{AnalysisKind, ErrorCode, ParameterScope, SheetId, SurvivalAnalysisSpec};
+    use curvebook_engine::{ExternalPathPolicy, Session};
+
+    let mut s = Session::new();
+    s.set_path_policy(ExternalPathPolicy::RejectExternal);
+    s.execute("sheet.createData", json!({ "sheet_id": "d-col", "kind": "column", "cols": 3, "rows": 4 })).unwrap();
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "d-col",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }, { "row": 3, "col": 0, "value": 2.5 },
+                { "row": 0, "col": 1, "value": 4.0 }, { "row": 1, "col": 1, "value": 5.0 }, { "row": 2, "col": 1, "value": 6.0 }, { "row": 3, "col": 1, "value": 5.5 },
+                { "row": 0, "col": 2, "value": 8.0 }, { "row": 1, "col": 2, "value": 9.0 }, { "row": 2, "col": 2, "value": 10.0 }, { "row": 3, "col": 2, "value": 9.5 }
+            ]
+        }),
+    )
+    .unwrap();
+
+    // HV-198: unknown `kind` under RejectExternal returns BadInput + suggestions, NOT PathEscape.
+    let bad_kind = s.execute("stats.run", json!({ "sheet_id": "r-bad", "source_sheet_id": "d-col", "kind": "unpaired_tt" })).unwrap_err();
+    assert_eq!(bad_kind.code, ErrorCode::BadInput);
+    assert!(bad_kind.remediation.as_deref().is_some_and(|r| r.contains("Did you mean")));
+
+    // HV-398: FDR multiplicity threshold out of (0, 1) is rejected on both shorthand and raw `spec`.
+    for bad_alpha in [0.0, -0.1, 1.0, 2.5] {
+        let err = s
+            .execute(
+                "stats.run",
+                json!({ "sheet_id": "r-fdr", "source_sheet_id": "d-col", "kind": "one_way_anova", "multiplicity": "benjamini_hochberg", "alpha": bad_alpha }),
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::BadInput, "FDR alpha={bad_alpha} must be rejected");
+    }
+
+    // HV-402: top-level `threshold` is rejected (only `alpha` or nested `multiplicity.threshold` is supported) without dead keys in `MULTIPLICITY_GATED_KEYS`.
+    let bad_top_thr = s
+        .execute(
+            "stats.run",
+            json!({ "sheet_id": "r-thr-bad", "source_sheet_id": "d-col", "kind": "one_way_anova", "multiplicity": "benjamini_hochberg", "threshold": 0.1 }),
+        )
+        .unwrap_err();
+    assert_eq!(bad_top_thr.code, ErrorCode::BadInput);
+    s.execute(
+        "stats.run",
+        json!({ "sheet_id": "r-thr", "source_sheet_id": "d-col", "kind": "one_way_anova", "multiplicity": "benjamini_hochberg", "alpha": 0.1 }),
+    )
+    .unwrap();
+    if let AnalysisKind::OneWayAnova(spec) = &s.document().result_sheet(&SheetId::new("r-thr")).unwrap().analysis.kind {
+        assert!((spec.multiplicity.threshold - 0.1).abs() < 1e-12);
+    } else {
+        panic!("expected OneWayAnova");
+    }
+
+    // HV-400: `analysis.updateParams` with `kind: "one_way_anova"` + `control_column` auto-upgrades multiplicity to Dunnett.
+    s.execute("stats.run", json!({ "sheet_id": "r-upd", "source_sheet_id": "d-col", "kind": "descriptive" })).unwrap();
+    s.execute("analysis.updateParams", json!({ "sheet_id": "r-upd", "kind": "one_way_anova", "control_column": 0 })).unwrap();
+    if let AnalysisKind::OneWayAnova(spec) = &s.document().result_sheet(&SheetId::new("r-upd")).unwrap().analysis.kind {
+        assert_eq!(spec.multiplicity.effective_control_column(), Some(0));
+        assert_eq!(spec.multiplicity.method, spec.method.default_vs_control_multiplicity(0).method);
+    } else {
+        panic!("expected OneWayAnova after updateParams");
+    }
+
+    // HV-399: `analysis.updateParams` rejects `KaplanMeier { compute_rmst: true, rmst_horizon: None }`.
+    s.execute("sheet.createData", json!({ "sheet_id": "surv-1", "kind": "survival", "cols": 1, "rows": 4 })).unwrap();
+    s.execute("table.setXCells", json!({ "sheet_id": "surv-1", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0] })).unwrap();
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "surv-1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 0.0 },
+                { "row": 2, "col": 0, "value": 1.0 }, { "row": 3, "col": 0, "value": 1.0 }
+            ]
+        }),
+    )
+    .unwrap();
+    s.execute("stats.run", json!({ "sheet_id": "km-1", "source_sheet_id": "surv-1", "kind": "kaplan_meier" })).unwrap();
+    let rmst_err = s.execute("analysis.updateParams", json!({ "sheet_id": "km-1", "compute_rmst": true })).unwrap_err();
+    assert_eq!(rmst_err.code, ErrorCode::BadInput);
+    s.execute("analysis.updateParams", json!({ "sheet_id": "km-1", "compute_rmst": true, "rmst_horizon": 3.0 })).unwrap();
+    let clear_horizon_err = s.execute("analysis.updateParams", json!({ "sheet_id": "km-1", "rmst_horizon": null })).unwrap_err();
+    assert_eq!(clear_horizon_err.code, ErrorCode::BadInput);
+    assert!(matches!(
+        s.document().result_sheet(&SheetId::new("km-1")).unwrap().analysis.kind,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: Some(_), .. })
+    ));
+
+    // HV-401: `parse_parameter_rule` infers `Constant` when `scope` is omitted and rejects mismatched `scope` + `value`.
+    s.execute("sheet.createData", json!({ "sheet_id": "xy-fit", "kind": "xy", "cols": 1, "rows": 5 })).unwrap();
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-fit", "start_row": 0, "values": [-2.0, -1.0, 0.0, 1.0, 2.0] })).unwrap();
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "xy-fit",
+            "edits": [
+                { "row": 0, "col": 0, "value": 5.0 }, { "row": 1, "col": 0, "value": 25.0 },
+                { "row": 2, "col": 0, "value": 50.0 }, { "row": 3, "col": 0, "value": 75.0 },
+                { "row": 4, "col": 0, "value": 95.0 }
+            ]
+        }),
+    )
+    .unwrap();
+    s.execute(
+        "fit.run",
+        json!({
+            "sheet_id": "fit-1",
+            "source_sheet_id": "xy-fit",
+            "kind": "4pl",
+            "parameter_rules": [{ "name": "Top", "value": 100.0 }]
+        }),
+    )
+    .unwrap();
+    if let AnalysisKind::NonlinearRegression(nl) = &s.document().result_sheet(&SheetId::new("fit-1")).unwrap().analysis.kind {
+        assert_eq!(nl.parameter_rules[0].scope, ParameterScope::Constant(100.0));
+    } else {
+        panic!("expected NonlinearRegression");
+    }
+    let bad_rule = s
+        .execute(
+            "fit.run",
+            json!({
+                "sheet_id": "fit-2",
+                "source_sheet_id": "xy-fit",
+                "kind": "4pl",
+                "parameter_rules": [{ "name": "Top", "scope": "local", "value": 100.0 }]
+            }),
+        )
+        .unwrap_err();
+    assert_eq!(bad_rule.code, ErrorCode::BadInput);
+
+    // HV-323: `SimpleLogistic::plot_segments` and `Manova::group_column` accept whole-number floats and clear cleanly to `null`.
+    s.execute("sheet.createData", json!({ "sheet_id": "xy-log", "kind": "xy", "cols": 1, "rows": 4 })).unwrap();
+    s.execute("table.setXCells", json!({ "sheet_id": "xy-log", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0] })).unwrap();
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "xy-log",
+            "edits": [
+                { "row": 0, "col": 0, "value": 0.0 }, { "row": 1, "col": 0, "value": 0.0 },
+                { "row": 2, "col": 0, "value": 1.0 }, { "row": 3, "col": 0, "value": 1.0 }
+            ]
+        }),
+    )
+    .unwrap();
+    s.execute("stats.run", json!({ "sheet_id": "sl-1", "source_sheet_id": "xy-log", "kind": "simple_logistic", "plot_segments": 50.0 })).unwrap();
+    s.execute("analysis.updateParams", json!({ "sheet_id": "sl-1", "plot_segments": null })).unwrap();
+    if let AnalysisKind::SimpleLogisticRegression(sl) = &s.document().result_sheet(&SheetId::new("sl-1")).unwrap().analysis.kind {
+        assert_eq!(sl.plot_segments, None);
+    } else {
+        panic!("expected SimpleLogistic");
+    }
+}

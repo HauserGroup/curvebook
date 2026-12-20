@@ -17,8 +17,8 @@ use curvebook_doc::{
 use curvebook_math::{normalize_zero, sum};
 
 use super::auc::{auc_num_cell, collapse_tied_auc_points, format_compact_f64};
-use super::prepare_sorted_points;
 use super::smooth::{SmoothMethod, smooth_xy_cancellable};
+use super::{compute_xy_observation_accounting, prepare_sorted_points};
 use curvebook_transform_core::TransformError;
 use curvebook_transform_core::check_cancelled;
 use curvebook_transform_core::{TransformContext, bounded_suffixed_str};
@@ -205,16 +205,24 @@ pub fn execute_curve_calculus_cancellable(
             value: curve.len() as f64,
             units: None,
         });
-        if let Some(min_y) = curve.iter().map(|&(_, _, y)| y).reduce(f64::min) {
+        if let Some(min_y) = curve.iter().map(|&(_, _, y)| y).reduce(f64::min)
+            && min_y.is_finite()
+        {
             sheet.scalars.push(ResultScalarEntry { key: String::from("MinY"), data_set_index: Some(ds_idx), value: min_y, units: None });
         }
-        if let Some(max_y) = curve.iter().map(|&(_, _, y)| y).reduce(f64::max) {
+        if let Some(max_y) = curve.iter().map(|&(_, _, y)| y).reduce(f64::max)
+            && max_y.is_finite()
+        {
             sheet.scalars.push(ResultScalarEntry { key: String::from("MaxY"), data_set_index: Some(ds_idx), value: max_y, units: None });
         }
-        if let Some(&(_, _, end_y)) = curve.last() {
+        if let Some(&(_, _, end_y)) = curve.last()
+            && end_y.is_finite()
+        {
             sheet.scalars.push(ResultScalarEntry { key: String::from("EndY"), data_set_index: Some(ds_idx), value: end_y, units: None });
         }
     }
+    let analyzed: usize = series_curves.iter().map(Vec::len).sum();
+    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, analyzed, false));
     sheet.analyzable_data = Some(derived_sheet);
     Ok(sheet)
 }
@@ -465,10 +473,16 @@ fn extract_xy_mean_entries(xy: &XyTable, ds_idx: usize) -> Result<Vec<(usize, f6
     };
     let mut entries = Vec::new();
     for (row, subcells) in ds.cells.iter().enumerate() {
-        let Some(x) = xy.x_summary_at(row)? else {
+        let Some(x) = xy.x_summary_at(row)?.filter(|v| v.is_finite()) else {
             continue;
         };
-        if xy.y_subcolumn_mode.is_pre_summarized() {
+        if xy.y_subcolumn_mode.supports_parametric_moments() {
+            if let Some(pt) = xy.summarized_y_point(row, ds_idx)?
+                && pt.mean.is_finite()
+            {
+                entries.push((row, x, pt.mean));
+            }
+        } else if xy.y_subcolumn_mode.is_pre_summarized() {
             if let Some(m) = subcells.first().and_then(Cell::active_number) {
                 entries.push((row, x, m));
             }

@@ -326,10 +326,16 @@ pub(crate) fn decode_xml_entity_name(entity: &str, base_offset: usize) -> Result
     if let Some(ch) = lookup_named_xml_entity(entity) {
         Ok(ch)
     } else if let Some(hex) = entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X")) {
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(FormatError::XmlParse { offset: base_offset, reason: format!("invalid hex XML entity `&{entity};`") });
+        }
         let code = u32::from_str_radix(hex, 16)
             .map_err(|_| FormatError::XmlParse { offset: base_offset, reason: format!("invalid hex XML entity `&{entity};`") })?;
         decode_numeric_xml_char(code, entity, base_offset)
     } else if let Some(digits) = entity.strip_prefix('#') {
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(FormatError::XmlParse { offset: base_offset, reason: format!("invalid decimal XML entity `&{entity};`") });
+        }
         let code = digits
             .parse::<u32>()
             .map_err(|_| FormatError::XmlParse { offset: base_offset, reason: format!("invalid decimal XML entity `&{entity};`") })?;
@@ -359,6 +365,16 @@ mod tests {
         }
         for &(name, ch) in NAMED_XML_ENTITIES {
             assert_eq!(lookup_named_xml_entity(name), Some(ch));
+        }
+    }
+
+    #[test]
+    fn numeric_char_refs_reject_leading_plus_or_minus_signs() {
+        assert_eq!(super::decode_xml_entity_name("#65", 0).ok(), Some('A'));
+        assert_eq!(super::decode_xml_entity_name("#x41", 0).ok(), Some('A'));
+        for bad in ["#+65", "#x+41", "#X+41", "#-65", "#x-41", "#", "#x", "#X"] {
+            let err = super::decode_xml_entity_name(bad, 0).expect_err("signed or empty char ref must fail");
+            assert!(matches!(err, crate::error::FormatError::XmlParse { .. }), "expected XmlParse for `{bad}`, got {err:?}");
         }
     }
 }

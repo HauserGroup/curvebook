@@ -1004,3 +1004,33 @@ fn mcp_leaf_string_guards_allow_canonical_and_reject_spoofed_contexts() {
         assert!(hits.iter().any(|h| h.brand == "prism"), "expected cmd_id rejection for {method} {ptr}: {hits:?}");
     }
 }
+
+#[test]
+fn hv210_check_tiff_metadata_fails_closed_on_bigtiff_truncated_and_oversized_ifd() {
+    let mut hits = Vec::new();
+    // 1. BigTIFF (0x2B) fails closed.
+    let err_big =
+        super::scan_brand_bytes_checked("big.tif", b"II\x2B\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00", false, &mut hits).unwrap_err();
+    assert!(err_big.contains("BigTIFF"), "{err_big}");
+
+    // 2. 4-7 byte truncated Classic TIFF fails closed.
+    let err_trunc = super::scan_brand_bytes_checked("short.tif", b"II\x2A\x00\x08\x00", false, &mut hits).unwrap_err();
+    assert!(err_trunc.contains("truncated TIFF header"), "{err_trunc}");
+
+    // 3. IFD entry count exceeding 256 fails closed instead of silently truncating.
+    let mut over_entries = Vec::new();
+    over_entries.extend_from_slice(b"II\x2A\x00");
+    over_entries.extend_from_slice(&8u32.to_le_bytes()); // IFD at offset 8
+    over_entries.extend_from_slice(&257u16.to_le_bytes()); // 257 entries > 256 cap
+    let err_cnt = super::scan_brand_bytes_checked("many.tif", &over_entries, false, &mut hits).unwrap_err();
+    assert!(err_cnt.contains("exceeds cap 256"), "{err_cnt}");
+
+    // 4. Truncated IFD body fails closed.
+    let mut trunc_ifd = Vec::new();
+    trunc_ifd.extend_from_slice(b"II\x2A\x00");
+    trunc_ifd.extend_from_slice(&8u32.to_le_bytes());
+    trunc_ifd.extend_from_slice(&1u16.to_le_bytes());
+    trunc_ifd.extend_from_slice(&[0u8; 4]); // fewer than 12 + 4 bytes
+    let err_body = super::scan_brand_bytes_checked("trunc_ifd.tif", &trunc_ifd, false, &mut hits).unwrap_err();
+    assert!(err_body.contains("truncated TIFF IFD"), "{err_body}");
+}

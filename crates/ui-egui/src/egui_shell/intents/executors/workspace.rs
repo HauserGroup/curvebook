@@ -43,12 +43,34 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::CanvasPanDelta { secondary, delta_x, delta_y } => {
             if app.split.enabled {
                 let view = if secondary { &mut app.egui_views.center_stage.secondary_canvas_view } else { &mut app.egui_views.canvas_view };
-                let pan = [view.pan_pt[0] + delta_x, view.pan_pt[1] + delta_y];
+                if let Some([mx, my]) = view.last_max_pan_pt {
+                    view.pan_pt[0] = view.pan_pt[0].clamp_or_lo(-mx, mx);
+                    view.pan_pt[1] = view.pan_pt[1].clamp_or_lo(-my, my);
+                }
+                let mut pan = [view.pan_pt[0] + delta_x, view.pan_pt[1] + delta_y];
                 if pan.iter().all(|v| v.is_finite()) {
+                    if let Some([mx, my]) = view.last_max_pan_pt {
+                        pan[0] = pan[0].clamp_or_lo(-mx, mx);
+                        pan[1] = pan[1].clamp_or_lo(-my, my);
+                    }
                     view.pan_pt = pan;
                 }
             } else {
+                let clamp_single_pane_pan = |pan: &mut [f64; 2], base: [f32; 2], max_pan: Option<[f32; 2]>| {
+                    if let Some([mx, my]) = max_pan {
+                        let base_x = f64::from(base[0]);
+                        let base_y = f64::from(base[1]);
+                        let mx64 = f64::from(mx);
+                        let my64 = f64::from(my);
+                        pan[0] = (base_x + pan[0]).clamp_or_lo(-mx64, mx64) - base_x;
+                        pan[1] = (base_y + pan[1]).clamp_or_lo(-my64, my64) - base_y;
+                    }
+                };
+                let base = app.egui_views.canvas_view.pan_pt;
+                let max_pan = app.egui_views.canvas_view.last_max_pan_pt;
+                clamp_single_pane_pan(&mut app.canvas_dialogs.pan_zoom.pan_pt, base, max_pan);
                 app.canvas_dialogs.pan_zoom.apply_pan_delta([f64::from(delta_x), f64::from(delta_y)], 0.016);
+                clamp_single_pane_pan(&mut app.canvas_dialogs.pan_zoom.pan_pt, base, max_pan);
                 app.canvas_dialogs.canvas.zoom = app.canvas_dialogs.pan_zoom.zoom;
                 app.canvas_dialogs.canvas.pan_pt =
                     curvebook_chart::PointPt::new(app.canvas_dialogs.pan_zoom.pan_pt[0], app.canvas_dialogs.pan_zoom.pan_pt[1]);
@@ -245,29 +267,28 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
 }
 
 fn step_history_intent(app: &mut UiApp, forward: bool) -> Result<UiIntentOutcome, EngineError> {
-    let target = if forward {
-        if app.egui_views.can_go_forward() {
-            app.egui_views.history_cursor += 1;
-            app.egui_views.active_sheet_history.get(app.egui_views.history_cursor).cloned()
-        } else {
-            None
-        }
-    } else if app.egui_views.can_go_back() {
-        app.egui_views.history_cursor -= 1;
-        app.egui_views.active_sheet_history.get(app.egui_views.history_cursor).cloned()
+    let next_cursor = if forward {
+        app.egui_views.can_go_forward().then(|| app.egui_views.history_cursor + 1)
     } else {
-        None
+        app.egui_views.can_go_back().then(|| app.egui_views.history_cursor - 1)
     };
-
-    if let Some(sheet_id) = target {
-        let outcome =
-            app.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
-                sheet_id: sheet_id.as_str().to_owned(),
-                mode: None,
-            }))?;
-        return Ok(UiIntentOutcome::Engine { command_id: String::from("sheet.select"), outcome });
-    }
-    Ok(UiIntentOutcome::ShellUpdated)
+    let Some(cursor) = next_cursor else {
+        return Ok(UiIntentOutcome::ShellUpdated);
+    };
+    let Some(sheet_id) = app.egui_views.active_sheet_history.get(cursor).cloned() else {
+        return Ok(UiIntentOutcome::ShellUpdated);
+    };
+    let prev_active = app.session.document().active_sheet_id.clone();
+    let outcome = app.execute_session_typed_cmd(curvebook_engine::EngineCommand::SheetSelect(curvebook_engine::cmd::sheet::SelectSheetParams {
+        sheet_id: sheet_id.as_str().to_owned(),
+        mode: None,
+    }))?;
+    app.egui_views.history_cursor = cursor;
+    app.nav.gallery.open = false;
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    super::finish_engine_intent_side_effects(app, "sheet.select", &outcome, prev_active.as_ref());
+    Ok(UiIntentOutcome::Engine { command_id: String::from("sheet.select"), outcome })
 }
 
 fn batch_layout_grid_dims(count: usize) -> (u8, u8) {

@@ -158,34 +158,9 @@ impl EditAnalysisParametersState {
         self.draft.as_ref().map(AnalysisSpec::effective_title)
     }
 
-    /// Returns an explicit error when a `Contingency` draft selects a non-default CI method
-    /// (`Woolf`, `Katz`, `Wald`, `Clopper-Pearson`) that `ContingencySpec` / `curvebook-stats`
-    /// does not yet compute (`AUD-09-12`), preventing silent wrong-method commits.
-    #[must_use]
-    pub fn unsupported_contingency_ci_error(&self) -> Option<String> {
-        let spec = self.draft.as_ref()?;
-        if !matches!(spec.kind, AnalysisKind::Contingency(_)) {
-            return None;
-        }
-        for (label, current, supported) in [
-            ("OR", self.contingency_or_ci_method.as_str(), "Baptista-Pike"),
-            ("RR", self.contingency_rr_ci_method.as_str(), "Koopman"),
-            ("ARR", self.contingency_arr_ci_method.as_str(), "Newcombe-Wilson"),
-            ("diagnostic", self.contingency_diag_ci_method.as_str(), "Wilson-Brown"),
-        ] {
-            if current != supported {
-                return Some(format!("unsupported {label} CI method `{current}`; engine currently computes `{supported}` only"));
-            }
-        }
-        None
-    }
-
     /// Emit declarative `analysis.updateParams` (existing sheet) or `analysis.run` (pending first-run create).
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
-        if self.unsupported_contingency_ci_error().is_some() {
-            return None;
-        }
         let spec = self.draft.as_ref()?;
         let mut kind = spec.kind.clone();
         match &mut kind {

@@ -950,6 +950,7 @@ pub fn rewrite_formula_recoded_level_literals(
     let title_refs: Vec<&str> = col_titles.iter().map(String::as_str).collect();
     let (_, collected) = parse_formula_internal(formula, true).ok()?;
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut countif_expansions: Vec<(usize, usize, usize, usize, Vec<String>)> = Vec::new();
     for span in collected.levels {
         let var_matches = match &span.var {
             VarRef::Ident(name) => super::eval::resolve_ident_mv_titles(&title_refs, name) == Some(col_idx),
@@ -984,22 +985,57 @@ pub fn rewrite_formula_recoded_level_literals(
             if let Some(to_label) = targets.first() {
                 edits.push((span.lit_start, span.lit_end, format!("\"{}\"", escape_formula_string_literal(to_label))));
             }
-        } else if let Some(expr_src) = formula.get(span.expr_start..span.expr_end)
-            && span.lit_start >= span.expr_start
-            && span.lit_end <= span.expr_end
-        {
-            let rel_start = span.lit_start - span.expr_start;
-            let rel_end = span.lit_end - span.expr_start;
-            if let (Some(prefix), Some(suffix)) = (expr_src.get(..rel_start), expr_src.get(rel_end..)) {
-                let parts: Vec<String> =
-                    targets.iter().map(|target| format!("{prefix}\"{}\"{suffix}", escape_formula_string_literal(target))).collect();
-                let joiner = match span.kind {
-                    LevelCompareKind::Eq => " || ",
-                    LevelCompareKind::Ne => " && ",
-                    LevelCompareKind::CountIf => " + ",
-                };
-                edits.push((span.expr_start, span.expr_end, format!("({})", parts.join(joiner))));
+        } else if span.lit_start >= span.expr_start && span.lit_end <= span.expr_end {
+            if matches!(span.kind, LevelCompareKind::CountIf) {
+                countif_expansions.push((span.expr_start, span.expr_end, span.lit_start, span.lit_end, targets));
+            } else if let Some(expr_src) = formula.get(span.expr_start..span.expr_end) {
+                let rel_start = span.lit_start - span.expr_start;
+                let rel_end = span.lit_end - span.expr_start;
+                if let (Some(prefix), Some(suffix)) = (expr_src.get(..rel_start), expr_src.get(rel_end..)) {
+                    let parts: Vec<String> =
+                        targets.iter().map(|target| format!("{prefix}\"{}\"{suffix}", escape_formula_string_literal(target))).collect();
+                    let joiner = match span.kind {
+                        LevelCompareKind::Eq => " || ",
+                        LevelCompareKind::Ne => " && ",
+                        LevelCompareKind::CountIf => " + ",
+                    };
+                    edits.push((span.expr_start, span.expr_end, format!("({})", parts.join(joiner))));
+                }
             }
+        }
+    }
+    countif_expansions.sort_by_key(|&(start, end, _, _, _)| end.saturating_sub(start));
+    for (expr_start, expr_end, lit_start, lit_end, targets) in countif_expansions {
+        let Some(expr_src) = formula.get(expr_start..expr_end) else {
+            continue;
+        };
+        let mut inner_edits: Vec<(usize, usize, String)> = Vec::new();
+        let mut remaining_edits: Vec<(usize, usize, String)> = Vec::with_capacity(edits.len());
+        for (s, e, rep) in edits {
+            if s >= expr_start && e <= expr_end {
+                inner_edits.push((s - expr_start, e - expr_start, rep));
+            } else {
+                remaining_edits.push((s, e, rep));
+            }
+        }
+        edits = remaining_edits;
+        let rel_lit_start = lit_start - expr_start;
+        let rel_lit_end = lit_end - expr_start;
+        let has_postfix = expr_src.get(rel_lit_end..).is_some_and(|tail| tail.trim() != ")");
+        let mut parts: Vec<String> = Vec::with_capacity(targets.len());
+        let mut ok = true;
+        for target in &targets {
+            let mut branch_edits = inner_edits.clone();
+            branch_edits.push((rel_lit_start, rel_lit_end, format!("\"{}\"", escape_formula_string_literal(target))));
+            if let Some(spliced) = splice_formula_edits(expr_src, branch_edits) {
+                parts.push(if has_postfix { format!("({spliced})") } else { spliced });
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            edits.push((expr_start, expr_end, format!("({})", parts.join(" + "))));
         }
     }
     splice_formula_edits(formula, edits)
@@ -2029,64 +2065,5 @@ fn normalize_special_call(pos: usize, name: String, args: Vec<Expr>) -> Result<E
 }
 
 #[cfg(test)]
-mod rewrite_tests {
-    use super::{MAX_FORMULA_BYTES, MAX_STRING_LITERAL_BYTES, parse_formula, rewrite_formula_column_refs};
-
-    #[test]
-    fn rewrites_bracketed_bare_and_col_refs_preserving_literals_and_info() {
-        let map = [("Dose", "Dose (mg/kg)")];
-        for (src, exp) in [
-            ("[Dose] / [Weight]", Some("[Dose (mg/kg)] / [Weight]")),
-            ("= [ Dose ] / [Weight]", Some("= [Dose (mg/kg)] / [Weight]")),
-            ("Dose / Weight", Some("[Dose (mg/kg)] / Weight")),
-            ("col(\"Dose\") + col('Weight')", Some("col(\"Dose (mg/kg)\") + col('Weight')")),
-            (
-                "IF([Dose] > 0, \"[Dose] ok\", '[Dose]') + [Dose2] + [dose] + Info([Dose])",
-                Some("IF([Dose (mg/kg)] > 0, \"[Dose] ok\", '[Dose]') + [Dose2] + [dose] + Info([Dose])"),
-            ),
-            ("\"[Dose]\" + [Dose_2] + [dose]", None),
-        ] {
-            assert_eq!(rewrite_formula_column_refs(src, &map).as_deref(), exp);
-        }
-    }
-
-    #[test]
-    fn simultaneous_swap_and_closing_bracket_titles_parse_cleanly() {
-        assert_eq!(rewrite_formula_column_refs("[Dose] / [Weight]", &[("Dose", "Weight"), ("Weight", "Dose")]).as_deref(), Some("[Weight] / [Dose]"));
-        let with_bracket = rewrite_formula_column_refs("[Dose] * 2", &[("Dose", "Dose [mg]")]).unwrap();
-        assert!(with_bracket == "col(\"Dose [mg]\") * 2" && parse_formula(&with_bracket).is_ok());
-    }
-
-    #[test]
-    fn aud_04_42_reserved_literals_are_never_rewritten_as_bare_idents() {
-        assert_eq!(rewrite_formula_column_refs("=if([X] > 0, true, false) + nan", &[("true", "Flag"), ("false", "Zero"), ("nan", "Missing")]), None);
-        assert_eq!(
-            rewrite_formula_column_refs("=if([true] > 0, true, col(\"false\"))", &[("true", "Flag"), ("false", "Zero")]).as_deref(),
-            Some("=if([Flag] > 0, true, col(\"Zero\"))")
-        );
-    }
-
-    #[test]
-    fn aud_04_02_deep_left_leaning_ast_clone_eq_debug_and_drop_are_iterative() {
-        let chain = vec!["1"; 8_191].join("+");
-        std::thread::Builder::new()
-            .stack_size(1024 * 1024)
-            .spawn(move || {
-                let ast = parse_formula(&chain).unwrap();
-                let cloned = ast.clone();
-                assert_eq!(ast, cloned);
-                assert!(format!("{ast:?}").starts_with("Binary { op: Add"));
-                drop((cloned, ast));
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
-
-    #[test]
-    fn aud_04_20_formula_byte_cap_and_string_literal_cap_enforced() {
-        assert!(parse_formula(&(" ".repeat(MAX_FORMULA_BYTES + 1) + "1")).is_err());
-        assert!(parse_formula(&format!("\"{}\"", "a".repeat(MAX_STRING_LITERAL_BYTES + 1))).is_err());
-        assert!(parse_formula(&format!("\"{}\"", "a".repeat(MAX_STRING_LITERAL_BYTES))).is_ok());
-    }
-}
+#[path = "parser_tests.rs"]
+mod rewrite_tests;

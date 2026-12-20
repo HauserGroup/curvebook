@@ -49,7 +49,9 @@ pub(super) enum LoadedPathPayload {
     Project {
         doc: Box<ProjectDocument>,
         archive_path: Option<PathBuf>,
+        file_fingerprint: Option<curvebook_platform::FileFingerprint>,
         clean_archive: bool,
+        archive_bytes_match_doc: bool,
         import_warnings: Vec<curvebook_format::ImportWarning>,
         import_command_id: Option<&'static str>,
     },
@@ -162,7 +164,31 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
 
     let desc = importer.descriptor();
     match desc.kind {
-        FormatKind::ProjectDir | FormatKind::Archive => {
+        FormatKind::Archive => {
+            let (mut doc, raw_warnings, fp) = curvebook_format::archive::open_project_file_with_warnings_and_fingerprint(path)
+                .map_err(|err| DesktopHostError::InvalidInput(format!("failed to open `{}`: {err}", path.display())))?;
+            let mut import_warnings: Vec<curvebook_format::ImportWarning> = raw_warnings
+                .into_iter()
+                .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg))
+                .collect();
+            let norm_warnings = curvebook_engine::normalize_loaded_document(&mut doc);
+            let archive_bytes_match_doc = import_warnings.is_empty() && norm_warnings.is_empty();
+            import_warnings.extend(
+                norm_warnings
+                    .into_iter()
+                    .map(|msg| curvebook_format::ImportWarning::new(curvebook_format::ImportWarningKind::CoercedValue, "project", msg)),
+            );
+            Ok(LoadedPathPayload::Project {
+                doc: Box::new(doc),
+                archive_path: Some(path.to_path_buf()),
+                file_fingerprint: Some(fp),
+                clean_archive: true,
+                archive_bytes_match_doc,
+                import_warnings,
+                import_command_id: Some("project.open"),
+            })
+        }
+        FormatKind::ProjectDir => {
             let payload = importer
                 .import_path(path, &ImportOptions::default())
                 .map_err(|err| DesktopHostError::InvalidInput(format!("failed to open `{}`: {err}", path.display())))?;
@@ -177,12 +203,14 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
             Ok(LoadedPathPayload::Project {
                 doc: Box::new(doc),
                 archive_path: Some(path.to_path_buf()),
+                file_fingerprint: None,
                 clean_archive: true,
+                archive_bytes_match_doc: false,
                 import_warnings,
                 import_command_id: Some("project.open"),
             })
         }
-        FormatKind::Template => {
+        FormatKind::Template if desc.id == "cbtemplate" => {
             let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_ARCHIVE_FILE_BYTES)
                 .map_err(|err| DesktopHostError::InvalidInput(format!("failed to read `{}`: {err}", path.display())))?;
             let (mut doc, loader_warnings) = instantiate_template_bytes_with_warnings(&bytes, None)
@@ -199,7 +227,9 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
             Ok(LoadedPathPayload::Project {
                 doc: Box::new(doc),
                 archive_path: None,
+                file_fingerprint: None,
                 clean_archive: false,
+                archive_bytes_match_doc: false,
                 import_warnings,
                 import_command_id: Some("project.instantiateTemplate"),
             })
@@ -217,16 +247,26 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
                 }
             };
             let import_command_id = interchange_import_command_for_extension(path);
-            Ok(LoadedPathPayload::Project { doc: Box::new(doc), archive_path: None, clean_archive: false, import_warnings, import_command_id })
+            Ok(LoadedPathPayload::Project {
+                doc: Box::new(doc),
+                archive_path: None,
+                file_fingerprint: None,
+                clean_archive: false,
+                archive_bytes_match_doc: false,
+                import_warnings,
+                import_command_id,
+            })
         }
         FormatKind::DelimitedText => {
             let is_tsv = path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
             Ok(LoadedPathPayload::DelimitedTable { importer_id: desc.id, title: file_stem_title(path), is_tsv })
         }
-        FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => Err(DesktopHostError::UnsupportedFile {
-            path: path.to_path_buf(),
-            reason: format!("format `{}` cannot be opened directly as a CurveBook project", desc.id),
-        }),
+        FormatKind::Template | FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => {
+            Err(DesktopHostError::UnsupportedFile {
+                path: path.to_path_buf(),
+                reason: format!("format `{}` cannot be opened directly as a CurveBook project", desc.id),
+            })
+        }
     }
 }
 
@@ -249,6 +289,7 @@ struct PrimaryStartupProject {
     source_path: PathBuf,
     doc: ProjectDocument,
     archive_path: Option<PathBuf>,
+    file_fingerprint: Option<curvebook_platform::FileFingerprint>,
     clean_archive: bool,
     startup_warnings: Option<StartupImportWarnings>,
 }
@@ -271,7 +312,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
 
     for (idx, path) in files.iter().enumerate() {
         match classify_and_load_path(path)? {
-            LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } => {
+            LoadedPathPayload::Project { doc, archive_path, file_fingerprint, clean_archive, import_warnings, import_command_id, .. } => {
                 if let Some(first) = &primary_project {
                     return Err(DesktopHostError::InvalidInput(format!(
                         "cannot open multiple project files together (`{}` and `{}`); pass at most one project file and optional .csv/.tsv files",
@@ -284,7 +325,14 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
                     command_id: import_command_id.or(Some("project.open")),
                     warnings: import_warnings,
                 });
-                primary_project = Some(PrimaryStartupProject { source_path: path.clone(), doc: *doc, archive_path, clean_archive, startup_warnings });
+                primary_project = Some(PrimaryStartupProject {
+                    source_path: path.clone(),
+                    doc: *doc,
+                    archive_path,
+                    file_fingerprint,
+                    clean_archive,
+                    startup_warnings,
+                });
             }
             LoadedPathPayload::DelimitedTable { importer_id, title, .. } => {
                 delimited_files.push(PendingDelimitedStartup { index: idx, path: path.clone(), importer_id, title });
@@ -293,13 +341,13 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
     }
 
     let primary_had_project = primary_project.is_some();
-    let (mut doc, pre_merge_doc, primary_archive_path, clean_archive, startup_warnings) = match primary_project {
+    let (mut doc, pre_merge_doc, primary_archive_path, primary_archive_fingerprint, clean_archive, startup_warnings) = match primary_project {
         Some(primary) => {
             let needs_baseline = primary.archive_path.is_some() && (!delimited_files.is_empty() || !primary.clean_archive);
             let baseline = needs_baseline.then(|| primary.doc.clone());
-            (primary.doc, baseline, primary.archive_path, primary.clean_archive, primary.startup_warnings)
+            (primary.doc, baseline, primary.archive_path, primary.file_fingerprint, primary.clean_archive, primary.startup_warnings)
         }
-        None => (ProjectDocument::default(), None, None, false, None),
+        None => (ProjectDocument::default(), None, None, None, false, None),
     };
 
     let merged_delimited = !delimited_files.is_empty();
@@ -339,7 +387,7 @@ pub fn open_document_from_files_with_warnings(files: &[PathBuf]) -> Result<(Sess
     }
     let should_mark_dirty = primary_archive_path.is_none() && (merged_delimited || primary_had_project) || !clean_archive || merged_delimited;
     if let Some(path) = primary_archive_path.clone() {
-        session.set_file_path(Some(path), clean_archive && !merged_delimited);
+        session.set_file_path_with_fingerprint(Some(path), primary_archive_fingerprint.clone(), clean_archive && !merged_delimited);
     }
     if should_mark_dirty && !session.is_dirty() {
         let mut baseline = match (primary_archive_path.as_ref(), pre_merge_doc) {
@@ -1234,10 +1282,15 @@ pub(super) fn resolve_native_export_sheet_id(doc: &ProjectDocument, kind: Native
     }
 }
 
-pub(super) fn session_from_loaded_project(doc: ProjectDocument, archive_path: Option<PathBuf>, clean_archive: bool) -> Session {
+pub(super) fn session_from_loaded_project(
+    doc: ProjectDocument,
+    archive_path: Option<PathBuf>,
+    file_fingerprint: Option<curvebook_platform::FileFingerprint>,
+    clean_archive: bool,
+) -> Session {
     let mut session = Session::from_document(doc);
     if let Some(p) = archive_path {
-        session.set_file_path(Some(p), clean_archive);
+        session.set_file_path_with_fingerprint(Some(p), file_fingerprint, clean_archive);
     } else if !session.is_dirty() {
         let _ = session.collapse_atomic_group(Session::new());
     }

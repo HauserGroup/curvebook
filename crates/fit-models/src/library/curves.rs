@@ -50,7 +50,7 @@
 
 use crate::library::{
     BuiltinEquationSpec, ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, checked_grad_1d, data_x_min_max, data_y_min_max,
-    push_finite_scalar, resolve_from_specs, safe_exp, spec_ids,
+    positive_or_default, push_finite_scalar, resolve_from_specs, safe_exp, spec_ids,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::{ParameterRule, ParameterScope};
@@ -86,7 +86,17 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
         })
     }),
     // Radiobiology
-    BuiltinEquationSpec::new("linear_quadratic_survival", &[], || Box::new(LinearQuadraticSurvival)),
+    BuiltinEquationSpec::new("linear_quadratic_survival", &[], || {
+        Box::new(LinearQuadraticVariant {
+            meta: ModelMeta::new(
+                "linear_quadratic_survival",
+                "Linear-quadratic radiation survival",
+                EquationCategory::Radiobiology,
+                &["Alpha", "Beta"],
+            ),
+            mode: LinearQuadraticMode::FractionSurviving,
+        })
+    }),
     BuiltinEquationSpec::new("linear_quadratic_percent_surviving", &[], || {
         Box::new(LinearQuadraticVariant {
             meta: ModelMeta::new(
@@ -316,7 +326,7 @@ impl ParametricModel for OnePhaseDecay {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax, ymin, 2.0 / (xmax - xmin).max(1.0)]
+        vec![ymax, ymin, 2.0 / positive_or_default(xmax - xmin, 1.0)]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), None)]
@@ -357,7 +367,7 @@ impl ParametricModel for TwoPhaseDecay {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let span_x = (xmax - xmin).max(1.0);
+        let span_x = positive_or_default(xmax - xmin, 1.0);
         vec![ymax, ymin, 50.0, 4.0 / span_x, 0.5 / span_x]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -401,7 +411,7 @@ impl ParametricModel for ThreePhaseDecay {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let span_x = (xmax - xmin).max(1.0);
+        let span_x = positive_or_default(xmax - xmin, 1.0);
         vec![ymax, ymin, 33.0, 33.0, 5.0 / span_x, 1.0 / span_x, 0.2 / span_x]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -447,7 +457,7 @@ impl ParametricModel for PlateauThenDecay {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let raw_span = (xmax - xmin).max(0.0);
-        vec![ymax, xmin + 0.2 * raw_span, ymin, 2.0 / raw_span.max(1e-12)]
+        vec![ymax, xmin + 0.2 * raw_span, ymin, 2.0 / positive_or_default(raw_span, 1.0)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let p = ctx.val("Plateau", "\\text{Plateau}");
@@ -484,7 +494,7 @@ impl ParametricModel for OnePhaseAssociation {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymin, ymax, 2.0 / (xmax - xmin).max(1.0)]
+        vec![ymin, ymax, 2.0 / positive_or_default(xmax - xmin, 1.0)]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), None)]
@@ -532,7 +542,7 @@ impl ParametricModel for PlateauThenAssoc {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let raw_span = (xmax - xmin).max(0.0);
-        vec![ymin, xmin + 0.2 * raw_span, ymax, 2.0 / raw_span.max(1e-12)]
+        vec![ymin, xmin + 0.2 * raw_span, ymax, 2.0 / positive_or_default(raw_span, 1.0)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let y0 = ctx.val("Y0", "Y_0");
@@ -615,7 +625,7 @@ impl ParametricModel for ExponentialPlateau {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax, ymin, 2.0 / (xmax - xmin).max(1.0)]
+        vec![ymax, ymin, 2.0 / positive_or_default(xmax - xmin, 1.0)]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(0.0), None)]
@@ -658,9 +668,9 @@ impl ParametricModel for LogisticGrowth {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax.max(1.0), ymin.max(1e-3), 3.0 / (xmax - xmin).max(1.0)]
+        let ((ymin, ymax), (xmin, xmax)) = (data_y_min_max(points), data_x_min_max(points));
+        let ym = positive_or_default(ymax, 1.0);
+        vec![ym, positive_or_default(ymin, 1e-3 * ym), 3.0 / positive_or_default(xmax - xmin, 1.0)]
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
@@ -703,9 +713,12 @@ impl ParametricModel for GompertzGrowth {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (ymin, ymax) = data_y_min_max(points);
-        let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax.max(1.0), ymin.max(1e-3), 2.0 / (xmax - xmin).max(1.0)]
+        let ((ymin, ymax), (xmin, xmax)) = (data_y_min_max(points), data_x_min_max(points));
+        let ym = positive_or_default(ymax, 1.0);
+        vec![ym, positive_or_default(ymin, 1e-3 * ym), 2.0 / positive_or_default(xmax - xmin, 1.0)]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(Some(1e-30), None), (Some(1e-30), None), (None, None)]
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
@@ -761,7 +774,7 @@ impl ParametricModel for BetaGrowthDecay {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let te = if xmax.is_finite() && xmax > 1e-6 { xmax } else { 1.0 };
+        let te = positive_or_default(xmax, 1.0);
         let x0 = if xmin.is_finite() { xmin.clamp_or_lo(0.0, 0.8 * te) } else { 0.0 };
         let tm = (0.5 * (x0 + te)).clamp_or_lo(0.0, 0.9 * te);
         vec![ymax, te, tm]
@@ -776,28 +789,6 @@ impl ParametricModel for BetaGrowthDecay {
         Some(format!(
             "Y = {ym} \\cdot (1 + \\frac{{{te} - X}}{{{te} - {tm}}}) \\cdot (\\frac{{X}}{{{te}}})^{{\\frac{{{te}}}{{{te} - {tm}}}}} \\quad (0 \\le X \\le {te}); \\quad {ym} \\quad (X > {te})"
         ))
-    }
-}
-
-/// Linear-quadratic cell survival `S = exp(-(alpha * D + beta * D^2))` (surviving fraction).
-/// Reference: Fowler (1989).
-struct LinearQuadraticSurvival;
-
-impl ParametricModel for LinearQuadraticSurvival {
-    impl_static_meta!("linear_quadratic_survival", "Linear-quadratic radiation survival", EquationCategory::Radiobiology, ["Alpha", "Beta"]);
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let d = x.first().copied()?;
-        if !d.is_finite() || !all_finite_params(params, 2) {
-            return None;
-        }
-        let (alpha, beta) = (params[0], params[1]);
-        safe_exp(-(alpha * d + beta * d * d))
-    }
-    fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
-        vec![0.2, 0.02]
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!("Y = \\exp(-({} \\cdot D + {} \\cdot D^2))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta")))
     }
 }
 
@@ -834,7 +825,7 @@ impl ParametricModel for GaussianCurve {
             .filter(|p| p.x0().is_finite() && p.y.is_finite())
             .max_by(|a, b| a.y.total_cmp(&b.y))
             .map_or(0.5 * (xmin + xmax), |p| p.x0());
-        let sd = ((xmax - xmin) / 6.0).max(1e-3);
+        let sd = positive_or_default((xmax - xmin) / 6.0, 1e-3);
         if self.with_baseline { vec![ymin, ymax - ymin, peak_x, sd] } else { vec![ymax, peak_x, sd] }
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
@@ -876,7 +867,7 @@ impl ParametricModel for TwoGaussians {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let raw_span = (xmax - xmin).max(0.0);
-        let width = raw_span.max(1e-12) / 8.0;
+        let width = positive_or_default(raw_span, 1.0) / 8.0;
         vec![ymax, xmin + 0.35 * raw_span, width, 0.5 * ymax, xmin + 0.65 * raw_span, width]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
@@ -913,9 +904,12 @@ impl ParametricModel for LogGaussian {
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (_, ymax) = data_y_min_max(points);
-        let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax, (xmin.max(1e-3) * xmax.max(1e-3)).sqrt(), 2.0]
+        let ((_, ymax), (xmin, xmax)) = (data_y_min_max(points), data_x_min_max(points));
+        let hi = positive_or_default(xmax, 1e-3);
+        vec![ymax, positive_or_default(xmin, 0.1 * hi).sqrt() * hi.sqrt(), 2.0]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (Some(1e-30), None), (Some(1.0 + 1e-9), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
@@ -953,7 +947,10 @@ impl ParametricModel for CumulativeGaussian {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymin, ymax, 0.5 * (xmin + xmax), ((xmax - xmin) / 6.0).max(1e-3)]
+        vec![ymin, ymax, 0.5 * xmin + 0.5 * xmax, positive_or_default((xmax - xmin) / 6.0, 1e-3)]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (None, None), (None, None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let bot = ctx.val("Bottom", "\\text{Bottom}");
@@ -1014,7 +1011,7 @@ impl ParametricModel for LorentzianPeak {
             .filter(|p| p.x0().is_finite() && p.y.is_finite())
             .max_by(|a, b| a.y.total_cmp(&b.y))
             .map_or(0.5 * (xmin + xmax), |p| p.x0());
-        vec![ymax, peak_x, ((xmax - xmin) / 8.0).max(1e-3)]
+        vec![ymax, peak_x, positive_or_default((xmax - xmin) / 8.0, 1e-3)]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (None, None), (Some(1e-15), None)]
@@ -1066,7 +1063,10 @@ impl ParametricModel for WeibullPeak {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax * (xmax - xmin).max(1.0), xmax.abs().max(1.0) * 0.5, 2.0]
+        vec![ymax * positive_or_default(xmax - xmin, 1.0), positive_or_default(xmax.abs(), 1.0) * 0.5, 2.0]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (Some(1e-30), None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let shape = ctx.val("Shape", "\\text{Shape}");
@@ -1128,11 +1128,11 @@ impl ParametricModel for SineWave {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let wavelength = (xmax - xmin).max(1.0);
+        let wavelength = positive_or_default(xmax - xmin, 1.0);
         if self.with_baseline {
-            vec![0.5 * (ymax - ymin), wavelength, 0.0, 0.5 * (ymax + ymin)]
+            vec![0.5 * (ymax - ymin), wavelength, 0.0, 0.5 * ymax + 0.5 * ymin]
         } else {
-            vec![ymax.abs().max(ymin.abs()).max(1.0), wavelength, 0.0]
+            vec![positive_or_default(ymax.abs().max(ymin.abs()), 1.0), wavelength, 0.0]
         }
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1207,8 +1207,8 @@ impl ParametricModel for DampedSineWave {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let amp = ymax.abs().max(ymin.abs()).max(1.0);
-        let span = (xmax - xmin).max(1.0);
+        let amp = positive_or_default(ymax.abs().max(ymin.abs()), 1.0);
+        let span = positive_or_default(xmax - xmin, 1.0);
         vec![amp, 0.1 / span, span, 0.0]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1285,8 +1285,8 @@ impl ParametricModel for SincWave {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let amp = ymax.abs().max(ymin.abs()).max(1.0);
-        vec![amp, ((xmax - xmin) / 2.0).max(1e-3)]
+        let amp = positive_or_default(ymax.abs().max(ymin.abs()), 1.0);
+        vec![amp, positive_or_default((xmax - xmin) / 2.0, 1e-3)]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(None, None), (Some(1e-15), None)]
@@ -1407,7 +1407,7 @@ impl ParametricModel for SmoothHinge {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, _) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymin, 0.5 * (xmin + xmax), 1.0, 0.1, ((xmax - xmin) * 0.05).max(1e-3)]
+        vec![ymin, 0.5 * xmin + 0.5 * xmax, 1.0, 0.1, positive_or_default((xmax - xmin) * 0.05, 1e-3)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let s1 = ctx.val("Slope1", "\\text{Slope}_1");
@@ -1499,7 +1499,7 @@ impl ParametricModel for PowerCurve {
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        vec![ymax.max(1.0), 1.0]
+        vec![positive_or_default(ymax, 1.0), 1.0]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!("Y = {} \\cdot X^{{{}}}", ctx.val("a", "a"), ctx.val("b", "b")))
@@ -1611,7 +1611,7 @@ impl ParametricModel for CenteredPolynomial {
         let Some(&x_center) = params.get(self.degree + 1) else {
             return false;
         };
-        if !x0.is_finite() || !x_center.is_finite() || params.len() < self.degree + 2 || out.len() < self.degree + 2 {
+        if !x0.is_finite() || !all_finite_params(params, self.degree + 2) || out.len() < self.degree + 2 {
             return false;
         }
         let dx = x0 - x_center;
@@ -1672,7 +1672,7 @@ impl ParametricModel for SemiLogLine {
         let Some(&x0) = x.first() else {
             return false;
         };
-        if !x0.is_finite() || x0 <= 0.0 || params.len() < 2 || out.len() < 2 {
+        if !x0.is_finite() || x0 <= 0.0 || !all_finite_params(params, 2) || out.len() < 2 {
             return false;
         }
         let lx = x0.log10();
@@ -1713,7 +1713,7 @@ impl ParametricModel for LogLogLine {
         let Some(&x0) = x.first() else {
             return false;
         };
-        if !x0.is_finite() || x0 <= 0.0 || params.len() < 2 || out.len() < 2 {
+        if !x0.is_finite() || x0 <= 0.0 || !all_finite_params(params, 2) || out.len() < 2 {
             return false;
         }
         let Some(y) = self.eval(x, params, 0) else {
@@ -1848,7 +1848,7 @@ impl ParametricModel for TwoPhaseAssociation {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let span_x = (xmax - xmin).max(1.0);
+        let span_x = positive_or_default(xmax - xmin, 1.0);
         vec![ymin, ymax, 50.0, 4.0 / span_x, 0.5 / span_x]
     }
 
@@ -1949,7 +1949,7 @@ impl ParametricModel for BoltzmannSigmoid {
             return None;
         }
         let [bottom, top, v50, slope] = [params[0], params[1], params[2], params[3]];
-        if slope.abs() < 1e-15 {
+        if slope == 0.0 {
             return None;
         }
         let arg = (v50 - v) / slope;
@@ -1975,7 +1975,7 @@ impl ParametricModel for BoltzmannSigmoid {
             return false;
         }
         let [bottom, top, v50, slope] = [params[0], params[1], params[2], params[3]];
-        if slope.abs() < 1e-15 {
+        if slope == 0.0 {
             return false;
         }
         let arg = (v50 - v) / slope;
@@ -2009,7 +2009,7 @@ impl ParametricModel for BoltzmannSigmoid {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let v50 = crate::library::estimate_x_at_ymid(points);
-        let slope = ((xmax - xmin) / 8.0).max(1e-3);
+        let slope = positive_or_default((xmax - xmin) / 8.0, 1e-3);
         vec![ymin, ymax, v50, slope]
     }
 
@@ -2033,6 +2033,7 @@ impl ParametricModel for BoltzmannSigmoid {
 
 #[derive(Clone, Copy)]
 enum LinearQuadraticMode {
+    FractionSurviving,
     PercentSurviving,
     NumberSurviving,
     FractionDead,
@@ -2042,6 +2043,7 @@ enum LinearQuadraticMode {
 
 /// Linear–quadratic radiation cell-survival and cell-death response family with
 /// `S(D) = exp(-(Alpha * D + Beta * D^2))`:
+/// - `linear_quadratic_survival`: `S(D)`
 /// - `linear_quadratic_percent_surviving`: `100 * S(D)`
 /// - `linear_quadratic_number_surviving`: `Y0 * S(D)`
 /// - `linear_quadratic_fraction_dead`: `1 - S(D)`
@@ -2056,13 +2058,13 @@ struct LinearQuadraticVariant {
 
 impl ParametricModel for LinearQuadraticVariant {
     impl_meta_methods!();
-
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let d = x.first().copied()?;
         if !d.is_finite() || params.len() < self.meta.params.len() || !params[..self.meta.params.len()].iter().all(|v| v.is_finite()) {
             return None;
         }
         let (scale, alpha, beta, is_dead) = match self.mode {
+            LinearQuadraticMode::FractionSurviving => (1.0, params[0], params[1], false),
             LinearQuadraticMode::PercentSurviving => (100.0, params[0], params[1], false),
             LinearQuadraticMode::NumberSurviving => (params[0], params[1], params[2], false),
             LinearQuadraticMode::FractionDead => (1.0, params[0], params[1], true),
@@ -2076,7 +2078,6 @@ impl ParametricModel for LinearQuadraticVariant {
         let y = if is_dead { scale * (-exponent.exp_m1()) } else { scale * safe_exp(exponent)? };
         y.is_finite().then_some(y)
     }
-
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
         let Some(&d) = x.first() else {
             return false;
@@ -2086,6 +2087,7 @@ impl ParametricModel for LinearQuadraticVariant {
             return false;
         }
         let (scale, alpha, beta, has_y0, is_dead) = match self.mode {
+            LinearQuadraticMode::FractionSurviving => (1.0, params[0], params[1], false, false),
             LinearQuadraticMode::PercentSurviving => (100.0, params[0], params[1], false, false),
             LinearQuadraticMode::NumberSurviving => (params[0], params[1], params[2], true, false),
             LinearQuadraticMode::FractionDead => (1.0, params[0], params[1], false, true),
@@ -2107,24 +2109,19 @@ impl ParametricModel for LinearQuadraticVariant {
         }
         out[..p_len].iter().all(|v| v.is_finite())
     }
-
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         match self.mode {
-            LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => vec![ymax.max(1.0), 0.2, 0.02],
-            LinearQuadraticMode::PercentSurviving | LinearQuadraticMode::FractionDead | LinearQuadraticMode::PercentDead => vec![0.2, 0.02],
+            LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => vec![positive_or_default(ymax, 1.0), 0.2, 0.02],
+            _ => vec![0.2, 0.02],
         }
     }
-
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         match self.mode {
             LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => vec![(Some(0.0), None), (None, None), (None, None)],
-            LinearQuadraticMode::PercentSurviving | LinearQuadraticMode::FractionDead | LinearQuadraticMode::PercentDead => {
-                vec![(None, None), (None, None)]
-            }
+            _ => vec![(None, None), (None, None)],
         }
     }
-
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let (alpha, beta) = match self.mode {
             LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => {
@@ -2150,6 +2147,7 @@ impl ParametricModel for LinearQuadraticVariant {
         let a = ctx.val("alpha", "\\alpha");
         let b = ctx.val("beta", "\\beta");
         let s = match self.mode {
+            LinearQuadraticMode::FractionSurviving => format!("Y = \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
             LinearQuadraticMode::PercentSurviving => format!("Y = 100 \\cdot \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
             LinearQuadraticMode::NumberSurviving => format!("Y = {} \\cdot \\exp(-({a} \\cdot D + {b} \\cdot D^2))", ctx.val("Y0", "Y_0")),
             LinearQuadraticMode::FractionDead => format!("Y = 1 - \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
@@ -2217,7 +2215,7 @@ impl ParametricModel for GaussianArea {
             .filter(|p| p.x0().is_finite() && p.y.is_finite())
             .max_by(|a, b| a.y.total_cmp(&b.y))
             .map_or(0.5 * (xmin + xmax), |p| p.x0());
-        let sd = ((xmax - xmin) / 6.0).max(1e-3);
+        let sd = positive_or_default((xmax - xmin) / 6.0, 1e-3);
         let area = ymax * sd * (2.0 * core::f64::consts::PI).sqrt();
         vec![area, peak_x, sd]
     }
@@ -2275,9 +2273,9 @@ impl ParametricModel for LognormalArea {
     }
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
-        let (_, ymax) = data_y_min_max(points);
-        let (xmin, xmax) = data_x_min_max(points);
-        let gmean = (xmin.max(1e-3) * xmax.max(1e-3)).sqrt();
+        let ((_, ymax), (xmin, xmax)) = (data_y_min_max(points), data_x_min_max(points));
+        let hi = positive_or_default(xmax, 1e-3);
+        let gmean = positive_or_default(xmin, 0.1 * hi).sqrt() * hi.sqrt();
         vec![ymax * gmean, gmean, 2.0]
     }
 
@@ -2456,7 +2454,7 @@ impl ParametricModel for PowerSeriesTwoTerm {
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        let scale = if ymax.is_finite() && ymax.abs() > 1e-6 { ymax } else { 1.0 };
+        let scale = if ymax.is_finite() && ymax != 0.0 { ymax } else { 1.0 };
         vec![0.5 * scale, 1.0, 0.5 * scale, 2.0]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
@@ -2668,7 +2666,7 @@ impl ParametricModel for TwoLorentzians {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let span = (xmax - xmin).max(0.0);
-        let width = (span / 12.0).max(1e-3);
+        let width = positive_or_default(span / 12.0, 1e-3);
         vec![ymax, xmin + 0.35 * span, width, 0.5 * ymax, xmin + 0.65 * span, width]
     }
 
@@ -2767,7 +2765,7 @@ impl ParametricModel for CumulativeGaussianScaled {
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (xmin, xmax) = data_x_min_max(points);
-        vec![0.5 * (xmin + xmax), ((xmax - xmin) / 6.0).max(1e-3)]
+        vec![0.5 * xmin + 0.5 * xmax, positive_or_default((xmax - xmin) / 6.0, 1e-3)]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -2834,7 +2832,7 @@ impl ParametricModel for CumulativeGaussianCounts {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax.max(1.0), 0.5 * (xmin + xmax), ((xmax - xmin) / 6.0).max(1e-3)]
+        vec![positive_or_default(ymax, 1.0), 0.5 * xmin + 0.5 * xmax, positive_or_default((xmax - xmin) / 6.0, 1e-3)]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -2882,7 +2880,7 @@ impl ParametricModel for ClassicOnePhaseDecay {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax - ymin, 2.0 / (xmax - xmin).max(1.0), ymin]
+        vec![ymax - ymin, 2.0 / positive_or_default(xmax - xmin, 1.0), ymin]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -2954,7 +2952,7 @@ impl ParametricModel for ClassicTwoPhaseDecay {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let span_x = (xmax - xmin).max(1.0);
+        let span_x = positive_or_default(xmax - xmin, 1.0);
         let half_y = 0.5 * (ymax - ymin);
         vec![half_y, 4.0 / span_x, half_y, 0.5 / span_x, ymin]
     }
@@ -3023,7 +3021,7 @@ impl ParametricModel for ClassicOnePhaseAssociation {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        vec![ymax, 2.0 / (xmax - xmin).max(1.0)]
+        vec![ymax, 2.0 / positive_or_default(xmax - xmin, 1.0)]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -3087,7 +3085,7 @@ impl ParametricModel for ClassicTwoPhaseAssociation {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let span_x = (xmax - xmin).max(1.0);
+        let span_x = positive_or_default(xmax - xmin, 1.0);
         vec![0.5 * ymax, 4.0 / span_x, 0.5 * ymax, 0.5 / span_x]
     }
 
@@ -3162,8 +3160,8 @@ impl ParametricModel for ClassicSineWave {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         let amp = 0.5 * (ymax - ymin);
-        let base = 0.5 * (ymax + ymin);
-        let freq = 1.0 / (xmax - xmin).max(1.0);
+        let base = 0.5 * ymax + 0.5 * ymin;
+        let freq = 1.0 / positive_or_default(xmax - xmin, 1.0);
         vec![amp, freq, 0.0, base]
     }
 

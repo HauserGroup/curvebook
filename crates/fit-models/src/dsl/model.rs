@@ -12,7 +12,7 @@ use curvebook_math::roots::{RootOptions, brent_root};
 
 use crate::dsl::ast::{CompiledInitRule, CompiledOdeInit, CompiledProgram, DatasetFilter, DslCompileWarning, DslEquationKind, Expr, OpCode};
 use crate::dsl::compile::compile_program_from_indices;
-use crate::dsl::implicit::{consume_implicit_fit_vm_ops, implicit_fit_budget_exceeded, implicit_newton_fallback, implicit_probes_and_scale};
+use crate::dsl::implicit::{consume_implicit_fit_vm_ops, implicit_fit_budget_exceeded, implicit_newton_fallback, with_implicit_probes_and_scale};
 use crate::dsl::limits::{
     MAX_DSL_PARAMETERS, MAX_DSL_SOURCE_BYTES, MAX_IMPLICIT_VM_OPS_PER_EVAL, MAX_ODE_STEPS, MAX_ODE_VM_OPS_PER_EVAL, MAX_TOTAL_OPCODES, MAX_VM_STEPS,
 };
@@ -26,8 +26,8 @@ use crate::dsl::statements::{
     preprocess_dsl_source, resolve_equation_branches,
 };
 use crate::dsl::vm::{
-    CurveTransformHost, VmInput, consume_explicit_fit_vm_ops, eval_bytecode_counted, eval_bytecode_with_budget, eval_bytecode_with_curve_host,
-    eval_bytecode_with_locals, explicit_fit_budget_exceeded, explicit_fit_remaining_budget,
+    CurveTransformHost, consume_explicit_fit_vm_ops, eval_bytecode_counted, eval_bytecode_with_curve_host, eval_bytecode_with_locals,
+    explicit_fit_budget_exceeded, explicit_fit_remaining_budget,
 };
 use crate::error::FitError;
 use crate::library::ParametricModel;
@@ -458,7 +458,6 @@ impl CompiledDslModel {
         let effective_max = max_steps.min(MAX_IMPLICIT_VM_OPS_PER_EVAL);
         let used = std::cell::Cell::new(0_usize);
         let exhausted = std::cell::Cell::new(false);
-        let buffers = std::cell::RefCell::new((vec![None; prog.local_count], Vec::<f64>::with_capacity(32)));
         let f = |y: f64| -> f64 {
             if exhausted.get() {
                 return f64::NAN;
@@ -469,13 +468,7 @@ impl CompiledDslModel {
                 return f64::NAN;
             }
             let rem = effective_max.saturating_sub(cur_used);
-            let (val_opt, ops) = {
-                let mut bufs = buffers.borrow_mut();
-                let (locals, stack) = &mut *bufs;
-                locals.fill(None);
-                stack.clear();
-                eval_bytecode_with_budget(prog, &VmInput { x, y, params, ds_idx }, locals, stack, rem)
-            };
+            let (val_opt, ops) = eval_bytecode_counted(prog, x, y, params, ds_idx, rem);
             let step_cost = ops.max(1);
             let next_used = cur_used.saturating_add(step_cost);
             used.set(next_used);
@@ -578,11 +571,12 @@ impl CompiledDslModel {
             return (Some(0.0), used.get().max(1));
         }
 
-        let (pos_probes, anchor_scale) = implicit_probes_and_scale(x, params);
-        let mut best_starts: Vec<(f64, f64)> = Vec::new();
+        let mut best_starts = [(0.0_f64, 0.0_f64); 3];
+        let mut best_len = 0_usize;
         let mut push_finite = |g: f64, val: f64| {
-            if best_starts.len() < 3 {
-                best_starts.push((g, val));
+            if best_len < best_starts.len() {
+                best_starts[best_len] = (g, val);
+                best_len += 1;
             } else if let Some((worst_idx, &(_, worst_val))) = best_starts.iter().enumerate().max_by(|a, b| a.1.1.abs().total_cmp(&b.1.1.abs()))
                 && val.abs() < worst_val.abs()
             {
@@ -595,44 +589,52 @@ impl CompiledDslModel {
 
         // Scan positive then negative half-lines outward from 0 so tight scale-matched brackets
         // are tested before large magnitudes and positive physical roots are found first.
-        for sign in [1.0_f64, -1.0_f64] {
-            let mut prev_y: Option<f64> = if f0.is_finite() { Some(0.0) } else { None };
-            let mut prev_val = f0;
-            for &m in &pos_probes {
-                if exhausted.get() {
-                    return (None, exhausted_cost());
-                }
-                let g = sign * m;
-                let val = f(g);
-                if exhausted.get() {
-                    return (None, exhausted_cost());
-                }
-                if val.is_finite() {
-                    if val == 0.0 {
-                        return (Some(g), used.get().max(1));
+        let scan_result = with_implicit_probes_and_scale(x, params, |pos_probes, anchor_scale| {
+            for sign in [1.0_f64, -1.0_f64] {
+                let mut prev_y: Option<f64> = if f0.is_finite() { Some(0.0) } else { None };
+                let mut prev_val = f0;
+                for &m in pos_probes {
+                    if exhausted.get() {
+                        return Ok((None, exhausted_cost()));
                     }
-                    push_finite(g, val);
-                    if let Some(py) = prev_y
-                        && (prev_val > 0.0) != (val > 0.0)
-                    {
-                        if let Some(root) = brent_scaled(py.min(g), py.max(g)) {
-                            return (Some(root), used.get().max(1));
-                        }
-                        if exhausted.get() {
-                            return (None, exhausted_cost());
-                        }
+                    let g = sign * m;
+                    let val = f(g);
+                    if exhausted.get() {
+                        return Ok((None, exhausted_cost()));
                     }
-                    prev_y = Some(g);
-                    prev_val = val;
+                    if val.is_finite() {
+                        if val == 0.0 {
+                            return Ok((Some(g), used.get().max(1)));
+                        }
+                        push_finite(g, val);
+                        if let Some(py) = prev_y
+                            && (prev_val > 0.0) != (val > 0.0)
+                        {
+                            if let Some(root) = brent_scaled(py.min(g), py.max(g)) {
+                                return Ok((Some(root), used.get().max(1)));
+                            }
+                            if exhausted.get() {
+                                return Ok((None, exhausted_cost()));
+                            }
+                        }
+                        prev_y = Some(g);
+                        prev_val = val;
+                    }
                 }
             }
-        }
+            Err(anchor_scale)
+        });
+        let anchor_scale = match scan_result {
+            Ok(done) => return done,
+            Err(scale) => scale,
+        };
 
         if exhausted.get() {
             return (None, exhausted_cost());
         }
-        best_starts.sort_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
-        let root = implicit_newton_fallback(&f, &brent_scaled, &best_starts, anchor_scale);
+        let starts = &mut best_starts[..best_len];
+        starts.sort_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+        let root = implicit_newton_fallback(&f, &brent_scaled, starts, anchor_scale);
         if exhausted.get() {
             return (None, exhausted_cost());
         }
@@ -694,12 +696,20 @@ impl CompiledDslModel {
             Some((rem_steps, _)) => local_rk_cap.min(rem_steps.saturating_add(1)),
             None => local_rk_cap,
         };
-        let mut budget = OdeEvalBudget { remaining_ops: local_vm_cap, used_ops: 0, used_rk_steps: 0, exceeded: false, stack: Vec::with_capacity(32) };
-        let mut xv = Vec::with_capacity(1 + x_tail.len());
-        xv.push(t0);
-        xv.extend_from_slice(x_tail);
-        let mut init_locals = vec![None; init.prog.local_count];
-        let Some(y0) = budget.eval(&init.prog, &xv, 0.0, params, ds_idx, &mut init_locals) else {
+        let mut budget = OdeEvalBudget { remaining_ops: local_vm_cap, used_ops: 0, used_rk_steps: 0, exceeded: false };
+        let mut xv_stack = [0.0_f64; 8];
+        let mut xv_heap = Vec::new();
+        let xv: &mut [f64] = if x_tail.len() < xv_stack.len() {
+            xv_stack[0] = t0;
+            xv_stack[1..=x_tail.len()].copy_from_slice(x_tail);
+            &mut xv_stack[..=x_tail.len()]
+        } else {
+            xv_heap.reserve(1 + x_tail.len());
+            xv_heap.push(t0);
+            xv_heap.extend_from_slice(x_tail);
+            &mut xv_heap
+        };
+        let Some(y0) = budget.eval(&init.prog, xv, 0.0, params, ds_idx) else {
             let cost = if budget.is_exceeded() { max_steps.saturating_add(1) } else { budget.total_work().max(1) };
             return (None, cost);
         };
@@ -727,8 +737,7 @@ impl CompiledDslModel {
             return (None, budget.total_work().max(1));
         }
 
-        let mut rhs_locals = vec![None; prog.local_count];
-        let mut rhs_src = VmOdeRhs { prog, xv: &mut xv, params, ds_idx, rhs_locals: &mut rhs_locals, budget: &mut budget };
+        let mut rhs_src = VmOdeRhs { prog, xv, params, ds_idx, budget: &mut budget };
         let outcome = eval_ode_on_side(side, t0, t_end, dir, target_dist, rk_step_cap, &mut rhs_src);
         store_cached_ode_trajectory(traj);
         let work = budget.total_work();
@@ -760,9 +769,7 @@ impl CompiledDslModel {
                     return (None, 1);
                 };
                 let step_cap = max_steps.min(explicit_fit_remaining_budget().unwrap_or(max_steps));
-                let mut locals = vec![None; prog.local_count];
-                let mut stack = Vec::with_capacity(32);
-                let (val, ops) = eval_bytecode_with_budget(prog, &VmInput { x, y: 0.0, params, ds_idx }, &mut locals, &mut stack, step_cap);
+                let (val, ops) = eval_bytecode_counted(prog, x, 0.0, params, ds_idx, step_cap);
                 let charged = ops.max(1);
                 if !consume_explicit_fit_vm_ops(charged) {
                     return (None, max_steps.saturating_add(1));
@@ -851,11 +858,12 @@ impl CompiledDslModel {
             }
         }
         pos_probes.sort_by(f64::total_cmp);
-        pos_probes.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0));
+        pos_probes.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * a.abs().max(b.abs()));
 
         let refine = |lo: f64, hi: f64| -> Option<f64> {
-            let scale = lo.abs().max(hi.abs()).max(1.0);
-            let root = brent_root(&g, lo, hi, RootOptions { abs_tol: 1e-13 * scale, rel_tol: 1e-12, max_iters: 120 }).ok()?;
+            let scale = lo.abs().max(hi.abs());
+            let abs_tol = (1e-13 * scale).max(f64::MIN_POSITIVE * 1e6);
+            let root = brent_root(&g, lo, hi, RootOptions { abs_tol, rel_tol: 1e-12, max_iters: 120 }).ok()?;
             if !root.is_finite() || exhausted.get() {
                 return None;
             }
@@ -865,7 +873,7 @@ impl CompiledDslModel {
             if !r_val.is_finite() || !f_lo.is_finite() || !f_hi.is_finite() {
                 return None;
             }
-            let ref_mag = f_lo.abs().max(f_hi.abs()).max(y_target.abs()).max(1.0);
+            let ref_mag = f_lo.abs().max(f_hi.abs()).max(y_target.abs()).max(f64::MIN_POSITIVE);
             (r_val.abs() <= 1e-6 * ref_mag).then_some(root)
         };
 
@@ -935,7 +943,6 @@ struct OdeEvalBudget {
     used_ops: usize,
     used_rk_steps: usize,
     exceeded: bool,
-    stack: Vec<f64>,
 }
 
 impl OdeEvalBudget {
@@ -947,15 +954,14 @@ impl OdeEvalBudget {
         self.used_ops.saturating_add(self.used_rk_steps)
     }
 
-    fn eval(&mut self, prog: &CompiledProgram, x: &[f64], y: f64, params: &[f64], ds_idx: usize, locals: &mut [Option<f64>]) -> Option<f64> {
+    fn eval(&mut self, prog: &CompiledProgram, x: &[f64], y: f64, params: &[f64], ds_idx: usize) -> Option<f64> {
         if self.is_exceeded() || self.remaining_ops == 0 {
             self.exceeded = true;
             return None;
         }
-        self.stack.clear();
         let parent_vm_cap = ode_fit_remaining_budget().map_or(usize::MAX, |(_, rem_vm)| rem_vm);
         let max_steps = self.remaining_ops.min(MAX_VM_STEPS).min(parent_vm_cap);
-        let (res, ops) = eval_bytecode_with_budget(prog, &VmInput { x, y, params, ds_idx }, locals, &mut self.stack, max_steps);
+        let (res, ops) = eval_bytecode_counted(prog, x, y, params, ds_idx, max_steps);
         self.used_ops = self.used_ops.saturating_add(ops);
         if ops > self.remaining_ops {
             self.remaining_ops = 0;
@@ -977,15 +983,13 @@ struct VmOdeRhs<'a> {
     xv: &'a mut [f64],
     params: &'a [f64],
     ds_idx: usize,
-    rhs_locals: &'a mut [Option<f64>],
     budget: &'a mut OdeEvalBudget,
 }
 
 impl OdeRhsSource for VmOdeRhs<'_> {
     fn eval_rhs(&mut self, t: f64, y: f64) -> Option<f64> {
         self.xv[0] = t;
-        self.rhs_locals.fill(None);
-        self.budget.eval(self.prog, self.xv, y, self.params, self.ds_idx, self.rhs_locals)
+        self.budget.eval(self.prog, self.xv, y, self.params, self.ds_idx)
     }
     fn budget_exceeded(&self) -> bool {
         self.budget.is_exceeded()

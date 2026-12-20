@@ -98,7 +98,7 @@ fn overlay_covers_interval(sorted_pts: &[(f64, f64)], x_min: f64, x_max: f64) ->
     let (Some(first), Some(last)) = (sorted_pts.first(), sorted_pts.last()) else {
         return false;
     };
-    let scale = (x_max - x_min).abs().max(x_min.abs()).max(x_max.abs()).max(1.0);
+    let scale = (x_max - x_min).abs().max(x_min.abs()).max(x_max.abs());
     let tol = 1e-12 * scale;
     first.0 <= x_min + tol && last.0 >= x_max - tol
 }
@@ -293,4 +293,17 @@ pub(super) fn append_auc_scalars_and_tab(
             )
             .build(),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overlay_covers_interval;
+
+    #[test]
+    fn overlay_covers_interval_rejects_partial_femtomolar_overlay() {
+        // HV-342: picomolar/femtomolar X domain [0, 1e-13] must reject partial overlay [0, 5e-14].
+        assert!(!overlay_covers_interval(&[(0.0, 1.0), (5e-14, 1.0)], 0.0, 1e-13));
+        assert!(!overlay_covers_interval(&[(5e-14, 1.0), (1e-13, 1.0)], 0.0, 1e-13));
+        assert!(overlay_covers_interval(&[(0.0, 1.0), (1e-13, 1.0)], 0.0, 1e-13));
+    }
 }

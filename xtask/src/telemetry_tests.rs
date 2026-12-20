@@ -1,6 +1,6 @@
 use super::{
-    collect_rust_fn_spans, contains_browser_fetch_call, is_binary_web_asset_blob, is_socket_ip_array_ctx, mask_spans_preserving_lines,
-    slice_has_loopback_guard,
+    check_non_loopback_host_or_ip, collect_rust_fn_spans, contains_browser_fetch_call, is_banned_crate_name, is_binary_web_asset_blob,
+    is_socket_ip_array_ctx, mask_spans_preserving_lines, slice_has_loopback_guard,
 };
 use crate::scan_util::test_support::TestDir;
 
@@ -92,5 +92,36 @@ fn contains_browser_fetch_call_matches_globals_and_ignores_methods() {
     }
     for miss in ["prefetch('/api')", "client.fetch(url)", "mywindow.fetch(url)", "fetch_data(url)", "const fetch = 1;"] {
         assert!(!contains_browser_fetch_call(miss), "unexpected fetch hit for `{miss}`");
+    }
+}
+
+#[test]
+fn hv634_bans_http_ws_quic_families_and_single_label_non_loopback_hosts() {
+    for banned in [
+        "hyper",
+        "hyper-util",
+        "hyper-rustls",
+        "reqwest-middleware",
+        "ureq-proto",
+        "curl-sys",
+        "socket2-ext",
+        "h2",
+        "h3",
+        "h3-quinn",
+        "quinn",
+        "quinn-proto",
+        "tungstenite",
+        "tokio-tungstenite",
+    ] {
+        assert!(is_banned_crate_name(banned), "expected `{banned}` to be banned");
+    }
+    for allowed in ["hyperbolic", "h264", "quinnic", "curling", "serde"] {
+        assert!(!is_banned_crate_name(allowed), "unexpected ban on `{allowed}`");
+    }
+    for bad_host in ["metadata:80", "collector:8080", "internal-svc:443", "example.com:443"] {
+        assert_eq!(check_non_loopback_host_or_ip(bad_host).as_deref(), Some(bad_host), "expected non-loopback hit for `{bad_host}`");
+    }
+    for ok_host in ["localhost:8080", "LOCALHOST:443", "127.0.0.1:8080", "[::1]:8080", "127.0.0.1", "::1"] {
+        assert_eq!(check_non_loopback_host_or_ip(ok_host), None, "unexpected hit for loopback `{ok_host}`");
     }
 }

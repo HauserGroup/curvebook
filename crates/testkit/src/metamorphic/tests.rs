@@ -271,3 +271,78 @@ fn strict_xfail_ledger_reports_stale_and_duplicate_entries() {
     let errors = dupes.outcome_errors(&[("suite/a", dupes.evaluate("suite/a", Err("x".to_owned())))], "suite/");
     assert!(errors.iter().any(|e| e.contains("DUPLICATE XFAIL [suite/a]")), "{errors:?}");
 }
+
+/// `HV-187`: `DiffersByAtLeast` must reject `NaN`, non-finite, zero, and negative `min_delta` thresholds
+/// rather than failing open when `actual == base`.
+#[test]
+fn differs_by_at_least_rejects_invalid_thresholds() {
+    let with_t = |id: &str, val: f64| {
+        let mut s = up_to_date_sheet(id);
+        s.scalars.push(ResultScalarEntry { key: "t".to_owned(), data_set_index: None, value: val, units: None });
+        s
+    };
+    let base = with_t("base", 2.5);
+    let same = with_t("same", 2.5);
+    let diff = with_t("diff", 3.5);
+
+    for bad_delta in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0, -0.0, 0.0] {
+        let check =
+            ScalarCheck { key: "t", data_set_index: None, expectation: ScalarExpectation::DiffersByAtLeast(bad_delta), abs_tol: 0.0, rel_tol: 0.0 };
+        assert!(check_scalar_relation(&base, &same, &check, "same").is_err(), "threshold {bad_delta:?} must fail on identical values");
+        assert!(check_scalar_relation(&base, &diff, &check, "diff").is_err(), "threshold {bad_delta:?} must fail on differing values");
+    }
+
+    let valid = ScalarCheck { key: "t", data_set_index: None, expectation: ScalarExpectation::DiffersByAtLeast(0.5), abs_tol: 0.0, rel_tol: 0.0 };
+    assert!(check_scalar_relation(&base, &same, &valid, "same").is_err());
+    assert!(check_scalar_relation(&base, &diff, &valid, "diff").is_ok());
+}
+
+/// `HV-188`: `Grouped` row transforms must keep `row_numeric_spacing` aligned and valid under `GroupedTable::validate()`.
+#[test]
+fn grouped_row_transforms_preserve_row_numeric_spacing_and_validation() {
+    let mut table =
+        curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 2, 3).unwrap_or_else(|e| panic!("GroupedTable::new: {e}"));
+    table.row_titles = vec!["T0".to_owned(), "T10".to_owned(), "T30".to_owned()];
+    table.row_numeric_spacing = Some(vec![Some(0.0), Some(10.0), Some(30.0)]);
+    for (r, val) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+        table.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(val);
+        table.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(val * 10.0);
+    }
+    let sheet = curvebook_doc::DataSheet::new(SheetId::new("g1"), "Grouped", TableArchetype::Grouped(table))
+        .unwrap_or_else(|e| panic!("DataSheet::new: {e}"));
+
+    // Permute rows: spacing must permute with row_titles and cell values.
+    let permuted = transform_permute_rows(&sheet, 7);
+    let TableArchetype::Grouped(ref gp) = permuted.archetype else {
+        panic!("expected Grouped");
+    };
+    assert_eq!(gp.validate(), Ok(()));
+    let expected_spacing: Vec<Option<f64>> = gp
+        .row_titles
+        .iter()
+        .map(|title| match title.as_str() {
+            "T0" => Some(0.0),
+            "T10" => Some(10.0),
+            "T30" => Some(30.0),
+            other => panic!("unexpected row title {other}"),
+        })
+        .collect();
+    assert_eq!(gp.row_numeric_spacing, Some(expected_spacing));
+
+    // Insert empty rows: None must be inserted at the same positions and validate cleanly.
+    let with_empty = transform_insert_empty_rows(&sheet, &[0, 2]);
+    let TableArchetype::Grouped(ref ge) = with_empty.archetype else {
+        panic!("expected Grouped");
+    };
+    assert_eq!(ge.validate(), Ok(()));
+    assert_eq!(ge.row_numeric_spacing, Some(vec![None, Some(0.0), Some(10.0), None, Some(30.0)]));
+
+    // Insert interior AR(1) timepoint: None inserted at insert_at and validates cleanly.
+    let with_gap = transform_insert_empty_interior_ar1_timepoint(&sheet, 1, "Gap")
+        .unwrap_or_else(|e| panic!("transform_insert_empty_interior_ar1_timepoint: {e}"));
+    let TableArchetype::Grouped(ref ga) = with_gap.archetype else {
+        panic!("expected Grouped");
+    };
+    assert_eq!(ga.validate(), Ok(()));
+    assert_eq!(ga.row_numeric_spacing, Some(vec![Some(0.0), None, Some(10.0), Some(30.0)]));
+}

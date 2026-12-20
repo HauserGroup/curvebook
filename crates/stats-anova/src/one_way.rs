@@ -25,7 +25,7 @@ use curvebook_math::dist::{chi2_sf, f_sf};
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::effect_sizes::{clamp_ss_roundoff, compute_anova_effect_sizes, f_ratio_p, variance_homogeneity_tests};
+use crate::effect_sizes::{clamp_ss_roundoff, compute_anova_effect_sizes, f_ratio_p, pow2_ss_scale, variance_homogeneity_tests};
 use crate::factorial::checked_dense_vec;
 use crate::reml::symmetrize_dense;
 use crate::results::{
@@ -62,17 +62,22 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     let mut group_n = Vec::with_capacity(groups.len());
     let mut group_means = Vec::with_capacity(groups.len());
     let mut group_sds = Vec::with_capacity(groups.len());
-    let mut ss_within_acc = NeumaierSum::new();
+    let mut group_scaled_m2 = Vec::with_capacity(groups.len());
     let mut grand_sum_acc = NeumaierSum::new();
     let mut total_n = 0_usize;
+    let mut max_dev = 0.0_f64;
 
     for &g in groups {
         validate_finite_slice(g)?;
         let m = SummaryMoments::from_slice(g)?;
+        let (s_i, m2_i) = m.scaled_m2();
+        if m2_i > 0.0 {
+            max_dev = max_dev.max(s_i * m2_i.sqrt());
+        }
         group_n.push(g.len());
         group_means.push(m.mean);
         group_sds.push(m.sample_sd().unwrap_or(0.0));
-        ss_within_acc.add(m.css);
+        group_scaled_m2.push((s_i, m2_i));
         grand_sum_acc.add((g.len() as f64) * m.mean);
         total_n += g.len();
     }
@@ -89,33 +94,44 @@ pub(crate) fn ordinary_one_way_anova_slices(groups: &[&[f64]], confidence: Confi
     }
     let grand_mean = grand_mean_approx + shift_corr.total() / total_nf;
 
+    for &m_i in &group_means {
+        max_dev = max_dev.max((m_i - grand_mean).abs());
+    }
+    let scale = pow2_ss_scale(max_dev);
+
+    let mut ss_within_acc = NeumaierSum::new();
+    for &(s_i, m2_i) in &group_scaled_m2 {
+        if m2_i > 0.0 {
+            let r = s_i / scale;
+            ss_within_acc.add(m2_i * (r * r));
+        }
+    }
     let mut ss_between_acc = NeumaierSum::new();
     for (&n_i, &m_i) in group_n.iter().zip(group_means.iter()) {
-        let diff = m_i - grand_mean;
+        let diff = (m_i - grand_mean) / scale;
         ss_between_acc.add((n_i as f64) * diff * diff);
     }
 
-    let ss_between = ss_between_acc.total().max(0.0);
-    let ss_within = ss_within_acc.total().max(0.0);
-    let ss_total = ss_between + ss_within;
+    let ss_between_s = ss_between_acc.total().max(0.0);
+    let ss_within_s = ss_within_acc.total().max(0.0);
+    let ss_total_s = ss_between_s + ss_within_s;
 
     let df_between = (groups.len() - 1) as f64;
     let df_within = (total_n - groups.len()) as f64;
     let df_total = (total_n - 1) as f64;
 
-    let ms_between = ss_between / df_between;
-    let ms_within = ss_within / df_within;
-    let (f_stat, p_val) = if ms_within > 0.0 {
-        let f = ms_between / ms_within;
-        (f, f_sf(f, df_between, df_within)?)
-    } else if ms_between > 0.0 {
-        (f64::INFINITY, 0.0)
-    } else {
-        (0.0, 1.0)
-    };
+    let ms_between_s = ss_between_s / df_between;
+    let ms_within_s = ss_within_s / df_within;
+    let (f_stat, p_val) = f_ratio_p(ms_between_s, ms_within_s, df_between, df_within)?;
 
-    let r_squared = if ss_total > 0.0 { ss_between / ss_total } else { 0.0 };
-    let effect_sizes = compute_anova_effect_sizes(ss_between, ss_within, ss_total, df_between, df_within, confidence);
+    let r_squared = if ss_total_s > 0.0 { ss_between_s / ss_total_s } else { 0.0 };
+    let effect_sizes = compute_anova_effect_sizes(ss_between_s, ss_within_s, ss_total_s, df_between, df_within, confidence);
+
+    let ss_between = (ss_between_s * scale) * scale;
+    let ss_within = (ss_within_s * scale) * scale;
+    let ss_total = ss_between + ss_within;
+    let ms_between = (ms_between_s * scale) * scale;
+    let ms_within = (ms_within_s * scale) * scale;
 
     Ok(OneWayAnovaResult {
         group_labels: (0..groups.len()).map(|i| format!("Group {}", i + 1)).collect(),
@@ -463,39 +479,53 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
     let grand_mean = grand_sum.total() / (nf * kf);
     let col_means: Vec<f64> = col_sums.iter().map(|s| s.total() / nf).collect();
 
+    let mut max_dev = 0.0_f64;
+    for &cm in &col_means {
+        max_dev = max_dev.max((cm - grand_mean).abs());
+    }
+    for &rm in &row_means {
+        max_dev = max_dev.max((rm - grand_mean).abs());
+    }
+    for (r, row) in blocks.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            max_dev = max_dev.max((v - row_means[r] - col_means[c] + grand_mean).abs());
+        }
+    }
+    let scale = pow2_ss_scale(max_dev);
+
     let mut ss_treat = NeumaierSum::new();
     for &cm in &col_means {
-        let d = cm - grand_mean;
+        let d = (cm - grand_mean) / scale;
         ss_treat.add(nf * d * d);
     }
     let mut ss_subj = NeumaierSum::new();
     for &rm in &row_means {
-        let d = rm - grand_mean;
+        let d = (rm - grand_mean) / scale;
         ss_subj.add(kf * d * d);
     }
     let mut ss_resid = NeumaierSum::new();
     for (r, row) in blocks.iter().enumerate() {
         for (c, &v) in row.iter().enumerate() {
-            let res = v - row_means[r] - col_means[c] + grand_mean;
+            let res = (v - row_means[r] - col_means[c] + grand_mean) / scale;
             ss_resid.add(res * res);
         }
     }
 
     let obs_count = n * k;
-    let sst = clamp_ss_roundoff(ss_treat.total(), data_max_abs, obs_count);
-    let sss = clamp_ss_roundoff(ss_subj.total(), data_max_abs, obs_count);
-    let ssr = clamp_ss_roundoff(ss_resid.total(), data_max_abs, obs_count);
-    let ss_total = sst + sss + ssr;
+    let scaled_max_abs = data_max_abs / scale;
+    let sst_s = clamp_ss_roundoff(ss_treat.total(), scaled_max_abs, obs_count);
+    let sss_s = clamp_ss_roundoff(ss_subj.total(), scaled_max_abs, obs_count);
+    let ssr_s = clamp_ss_roundoff(ss_resid.total(), scaled_max_abs, obs_count);
 
     let dft = kf - 1.0;
     let dfs = nf - 1.0;
     let dfr = dft * dfs;
-    let mst = sst / dft;
-    let mss = sss / dfs;
-    let msr = ssr / dfr;
+    let mst_s = sst_s / dft;
+    let mss_s = sss_s / dfs;
+    let msr_s = ssr_s / dfr;
 
-    let (f_treat, p_uncorr) = f_ratio_p(mst, msr, dft, dfr)?;
-    let (f_subj, p_subj) = f_ratio_p(mss, msr, dfs, dfr)?;
+    let (f_treat, p_uncorr) = f_ratio_p(mst_s, msr_s, dft, dfr)?;
+    let (f_subj, p_subj) = f_ratio_p(mss_s, msr_s, dfs, dfr)?;
 
     let sphericity = compute_sphericity(blocks)?;
     let gg_df1 = (dft * sphericity.greenhouse_geisser_eps).max(1.0);
@@ -505,7 +535,15 @@ pub fn rm_one_way_anova(blocks: &[Vec<f64>]) -> Result<RmOneWayAnovaResult, Stat
     let p_gg = f_sf(f_treat, gg_df1, gg_df2)?;
     let p_hf = f_sf(f_treat, hf_df1, hf_df2)?;
 
-    let partial_eta2 = if sst + ssr > 0.0 { sst / (sst + ssr) } else { 0.0 };
+    let partial_eta2 = if sst_s + ssr_s > 0.0 { sst_s / (sst_s + ssr_s) } else { 0.0 };
+
+    let sst = (sst_s * scale) * scale;
+    let sss = (sss_s * scale) * scale;
+    let ssr = (ssr_s * scale) * scale;
+    let ss_total = sst + sss + ssr;
+    let mst = (mst_s * scale) * scale;
+    let mss = (mss_s * scale) * scale;
+    let msr = (msr_s * scale) * scale;
 
     Ok(RmOneWayAnovaResult {
         n_subjects: n,
@@ -578,41 +616,64 @@ pub(crate) fn kronecker_dense(a: &DenseMatrix, b: &DenseMatrix) -> Result<DenseM
     Ok(DenseMatrix::from_row_major(rows, cols, data)?)
 }
 
+/// Scale-normalized pooled within-group covariance matrix `(1 / max_dev^2) * S_pool` for
+/// scale-invariant sphericity calculations (Mauchly's W, Greenhouse–Geisser, Huynh–Feldt)
+/// without overflow or underflow at extreme observation scales (`|x| ~ 1e±160`).
 pub(crate) fn pooled_within_group_cov(groups: &[Vec<Vec<f64>>]) -> Result<DenseMatrix, StatsError> {
     let k = groups.first().and_then(|g| g.first()).map_or(0, Vec::len);
     if k == 0 {
         return Err(StatsError::EmptyInput);
     }
     let mut total_df = 0.0_f64;
-    let mut s_sum = checked_dense_vec(k, k)?;
+    let mut group_means: Vec<Option<Vec<f64>>> = Vec::with_capacity(groups.len());
+    let mut max_dev = 0.0_f64;
     for grp in groups {
         let n_g = grp.len();
         if n_g < 2 {
+            group_means.push(None);
             continue;
         }
         let ng_f = n_g as f64;
-        let mut means = vec![0.0_f64; k];
+        let mut sums = vec![NeumaierSum::new(); k];
         for row in grp {
             if row.len() != k {
                 return Err(StatsError::DimensionMismatch { expected: k, actual: row.len() });
             }
             for (c, &v) in row.iter().enumerate() {
-                means[c] += v / ng_f;
+                sums[c].add(v / ng_f);
+            }
+        }
+        let means: Vec<f64> = sums.into_iter().map(|s| s.total()).collect();
+        for row in grp {
+            for (c, &v) in row.iter().enumerate() {
+                max_dev = max_dev.max((v - means[c]).abs());
             }
         }
         total_df += ng_f - 1.0;
+        group_means.push(Some(means));
+    }
+    if total_df <= 0.0 {
+        return Err(StatsError::InsufficientSampleSize { context: "within-group covariance df", required: 2, actual: 0 });
+    }
+    let mut s_sum = checked_dense_vec(k, k)?;
+    if max_dev == 0.0 || !max_dev.is_finite() {
+        return Ok(DenseMatrix::from_row_major(k, k, s_sum)?);
+    }
+    for (grp, means_opt) in groups.iter().zip(group_means.iter()) {
+        let Some(means) = means_opt else {
+            continue;
+        };
         for r in 0..k {
             for c in r..k {
                 let mut acc = NeumaierSum::new();
                 for row in grp {
-                    acc.add((row[r] - means[r]) * (row[c] - means[c]));
+                    let dr = (row[r] - means[r]) / max_dev;
+                    let dc = (row[c] - means[c]) / max_dev;
+                    acc.add(dr * dc);
                 }
                 s_sum[r * k + c] += acc.total();
             }
         }
-    }
-    if total_df <= 0.0 {
-        return Err(StatsError::InsufficientSampleSize { context: "within-group covariance df", required: 2, actual: 0 });
     }
     for r in 0..k {
         for c in r..k {
@@ -666,12 +727,47 @@ pub(crate) fn compute_sphericity_from_cov_contrast(
             huynh_feldt_eps: lower_bound,
         });
     }
-    let c_cov = symmetrize_dense(&contrast.matmul(s_cov)?.matmul(&contrast.transpose())?)?;
+    let c_cov_raw = symmetrize_dense(&contrast.matmul(s_cov)?.matmul(&contrast.transpose())?)?;
+    let mut c_max = 0.0_f64;
+    for r in 0..p {
+        for c in 0..p {
+            c_max = c_max.max(c_cov_raw.get(r, c).unwrap_or(0.0).abs());
+        }
+    }
+    if !c_max.is_finite() || c_max <= 0.0 {
+        return Ok(SphericityResult {
+            mauchly_w: f64::NAN,
+            mauchly_chi2: f64::NAN,
+            mauchly_df: m_df,
+            mauchly_p: f64::NAN,
+            greenhouse_geisser_eps: lower_bound,
+            huynh_feldt_eps: lower_bound,
+        });
+    }
+    let mut c_scaled_data = checked_dense_vec(p, p)?;
+    for r in 0..p {
+        for c in 0..p {
+            c_scaled_data[r * p + c] = c_cov_raw.get(r, c).unwrap_or(0.0) / c_max;
+        }
+    }
+    let c_cov = DenseMatrix::from_row_major(p, p, c_scaled_data)?;
     let eig = sym_eigen(&c_cov)?;
     let eigvals: Vec<f64> = eig.eigenvalues.iter().map(|&x| x.max(0.0)).collect();
-    let tr: f64 = eigvals.iter().sum();
-    let tr_sq: f64 = eigvals.iter().map(|&l| l * l).sum();
-    if tr <= 0.0 || tr_sq <= 0.0 {
+    let max_eig = eigvals.iter().copied().fold(0.0_f64, f64::max);
+    if !max_eig.is_finite() || max_eig <= 0.0 {
+        return Ok(SphericityResult {
+            mauchly_w: f64::NAN,
+            mauchly_chi2: f64::NAN,
+            mauchly_df: m_df,
+            mauchly_p: f64::NAN,
+            greenhouse_geisser_eps: lower_bound,
+            huynh_feldt_eps: lower_bound,
+        });
+    }
+    let eig_rel: Vec<f64> = eigvals.iter().map(|&l| l / max_eig).collect();
+    let tr: f64 = eig_rel.iter().sum();
+    let tr_sq: f64 = eig_rel.iter().map(|&l| l * l).sum();
+    if !tr.is_finite() || tr <= 0.0 || !tr_sq.is_finite() || tr_sq <= 0.0 {
         return Ok(SphericityResult {
             mauchly_w: f64::NAN,
             mauchly_chi2: f64::NAN,
@@ -708,7 +804,7 @@ pub(crate) fn compute_sphericity_from_cov_contrast(
 
     // Normalize eigenvalues by mean_eig = tr / p before taking logs so Mauchly W is scale-invariant.
     let mean_eig = tr / pf;
-    let ln_w: f64 = eigvals.iter().map(|&v| (v / mean_eig).max(1e-15).ln()).sum::<f64>().min(0.0);
+    let ln_w: f64 = eig_rel.iter().map(|&v| (v / mean_eig).max(1e-15).ln()).sum::<f64>().min(0.0);
     let w = ln_w.exp().clamp_or_lo(1e-15, 1.0);
     let f_scale = (1.0 - (2.0 * pf * pf + pf + 2.0) / (6.0 * pf * df_e)).max(0.0);
     let chi2 = (-df_e * f_scale * ln_w).max(0.0);

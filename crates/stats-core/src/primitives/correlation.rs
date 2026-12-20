@@ -122,7 +122,13 @@ fn spearman_two_sided_p(rx: &[f64], ry: &[f64], rho: f64) -> Result<(f64, bool),
 
 /// Compute Spearman rank-order correlation from precomputed mid-rank vectors `rx` and `ry`.
 pub fn spearman_from_ranks(rx: &[f64], ry: &[f64]) -> Result<CorrelationPairResult, StatsError> {
+    if rx.len() != ry.len() {
+        return Err(StatsError::DimensionMismatch { expected: rx.len(), actual: ry.len() });
+    }
     let n = rx.len();
+    if n < 3 {
+        return Err(StatsError::InsufficientSampleSize { context: "Spearman correlation", required: 3, actual: n });
+    }
     let rho = pearson_r(rx, ry)?;
     let df = (n - 2) as f64;
     let t_stat = if (1.0 - rho * rho).abs() <= 1e-15 {
@@ -163,7 +169,8 @@ pub fn spearman_correlation(x: &[f64], y: &[f64]) -> Result<CorrelationPairResul
 
 #[cfg(test)]
 mod tests {
-    use super::spearman_correlation;
+    use super::{spearman_correlation, spearman_from_ranks};
+    use crate::error::StatsError;
 
     #[test]
     fn spearman_exact_monotone_permutation_p_matches_combinatorial_bound() {
@@ -172,5 +179,14 @@ mod tests {
         assert!((res.r - 1.0).abs() < 1e-12);
         assert_eq!(res.exact_p_used, Some(true));
         assert!((res.p_value - 1.0 / 12.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn spearman_from_ranks_rejects_n_lt_3_and_mismatched_lengths() {
+        assert!(matches!(spearman_from_ranks(&[1.0, 2.0], &[1.0, 2.0]), Err(StatsError::InsufficientSampleSize { required: 3, actual: 2, .. })));
+        assert!(matches!(
+            spearman_from_ranks(&[1.0, 2.0, 3.0, 4.0], &[1.0, 2.0, 3.0]),
+            Err(StatsError::DimensionMismatch { expected: 4, actual: 3 })
+        ));
     }
 }

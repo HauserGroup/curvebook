@@ -1,7 +1,8 @@
 //! Multi-panel `Page Layout Composer` and `Export Figure` dialog state machines.
 
 use curvebook_doc::{
-    EmbeddedTableStyle, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, PhysicalUnit, RectPt, SheetId,
+    EmbeddedTableStyle, FigureStyleProfile, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, PageOrientation, PanelBadgeStyle, PhysicalUnit,
+    RectPt, SheetId,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
@@ -42,6 +43,10 @@ pub struct PageLayoutComposerState {
     #[serde(default)]
     pub background_fill: Option<Rgba8>,
     #[serde(default)]
+    pub style_profile: Option<FigureStyleProfile>,
+    #[serde(default)]
+    pub share_linked_grid_labels: Option<bool>,
+    #[serde(default)]
     pub preset_dirty: bool,
 }
 
@@ -64,6 +69,8 @@ impl Default for PageLayoutComposerState {
             page_unit: None,
             has_synced_background_fill: false,
             background_fill: Some(Rgba8::WHITE),
+            style_profile: None,
+            share_linked_grid_labels: None,
             preset_dirty: false,
         }
     }
@@ -87,6 +94,8 @@ impl PageLayoutComposerState {
         self.page_unit = Some(layout.spec.unit);
         self.has_synced_background_fill = true;
         self.background_fill = layout.spec.background_fill;
+        self.style_profile = Some(layout.spec.style_profile);
+        self.share_linked_grid_labels = Some(layout.spec.share_linked_grid_labels);
         self.preset_dirty = false;
         if let Some(matched) = detect_matching_preset(&layout.spec) {
             self.preset = matched;
@@ -213,6 +222,12 @@ impl PageLayoutComposerState {
         }
         if self.has_synced_background_fill {
             spec.background_fill = self.background_fill;
+        }
+        if let Some(style_profile) = self.style_profile {
+            spec.style_profile = style_profile;
+        }
+        if let Some(share_linked_grid_labels) = self.share_linked_grid_labels {
+            spec.share_linked_grid_labels = share_linked_grid_labels;
         }
         spec.orientation = self.orientation;
         spec.grid_template = Some((self.rows.max(1), self.cols.max(1)));
@@ -745,5 +760,24 @@ impl ExportDocxState {
             obj.insert(String::from("title"), json!(trimmed_title));
         }
         params
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composer_preserves_style_profile_and_share_linked_grid_labels() {
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.style_profile = FigureStyleProfile::LegacyV1;
+        spec.share_linked_grid_labels = false;
+        let layout = LayoutSheet::new(SheetId::new("lay-1"), "Legacy Layout", spec).expect("layout");
+
+        let mut composer = PageLayoutComposerState::default();
+        composer.sync_from_layout(&layout);
+        let out = composer.to_layout_spec();
+        assert_eq!(out.style_profile, FigureStyleProfile::LegacyV1);
+        assert!(!out.share_linked_grid_labels);
     }
 }

@@ -268,7 +268,7 @@ pub(in crate::solver) fn fit_poisson_irls(
             if let Some(dev) = poisson_deviance(&work_obs, &next.y_hat)
                 && dev <= prev_dev
             {
-                let rel_change = (prev_dev - dev).abs() / prev_dev.max(1.0);
+                let rel_change = (prev_dev - dev).abs() / prev_dev.max(f64::MIN_POSITIVE);
                 let max_step = irls_theta_step(&theta, &next.theta, &next.j_mat, y_scale);
                 let next_status = next.status;
                 last_out = next;
@@ -298,7 +298,7 @@ pub(in crate::solver) fn fit_poisson_irls(
                 cancelled,
             };
             let improved = if let Some(hit) = poisson_deviance_step_halving(&halving_in) {
-                let rel_change = (prev_dev - hit.deviance).abs() / prev_dev.max(1.0);
+                let rel_change = (prev_dev - hit.deviance).abs() / prev_dev.max(f64::MIN_POSITIVE);
                 let j_mat = compute_jacobian(model, layout, &work_obs, &hit.theta, &hit.y_hat, &bounds).unwrap_or_else(|| next.j_mat.clone());
                 last_out = LmRunOutput {
                     theta: hit.theta,
@@ -627,7 +627,6 @@ fn fit_cauchy_irls_ordered(
     // If L2 OLS warm start chased an outlier into an unrepresentative steep step, also launch
     // Cauchy IRLS directly from a Lorentzian-merit simplex search seeded at `init_theta`.
     if k_free > 0 && config.use_simplex_warm_start {
-        let bounds = layout.u_bounds();
         let sweep_order = compute_sweep_order(obs);
         let sweep_ref = sweep_order.as_deref();
         let nm_seed = nelder_mead_optimize(layout, init_theta, 500, 0.05, cancelled, |th| {
@@ -635,7 +634,7 @@ fn fit_cauchy_irls_ordered(
                 return f64::INFINITY;
             }
             let mut clamped = th.to_vec();
-            project_theta(&mut clamped, &bounds);
+            layout.project_u_feasible(&mut clamped);
             eval_residuals_with_domain_ordered(model, layout, obs, &clamped, false, sweep_ref, cancelled)
                 .map_or(f64::INFINITY, |(_, y_hat, _)| cauchy_marginal_nll(obs, &y_hat, k_free, w_y_scale))
         });
@@ -876,7 +875,7 @@ pub(in crate::solver) fn fit_predicted_y_irls(
             return Ok(last_out);
         }
         let new_wss = last_out.weighted_ss + obs_ss_within(obs);
-        let rel_ss_change = (prev_wss - new_wss).abs() / prev_wss.abs().max(1.0);
+        let rel_ss_change = (prev_wss - new_wss).abs() / prev_wss.abs().max(f64::MIN_POSITIVE);
         prev_wss = new_wss;
 
         if last_out.status == FitStatus::Diverged {

@@ -23,6 +23,15 @@ use crate::links::DataSheet;
 /// Maximum number of [`ResultTab`] tables allowed on a single [`ResultSheet`].
 pub const MAX_RESULT_TABS: usize = 256;
 
+/// Maximum number of rows (or row labels) allowed in a single [`ResultTab`].
+pub const MAX_RESULT_TAB_ROWS: usize = crate::error::MAX_ROWS;
+
+/// Maximum number of column headers allowed in a single [`ResultTab`].
+pub const MAX_RESULT_TAB_COLUMNS: usize = 4_096;
+
+/// Maximum number of footnotes allowed on a single [`ResultTab`].
+pub const MAX_RESULT_TAB_FOOTNOTES: usize = 1_024;
+
 /// Maximum number of [`ResultScalarEntry`] items allowed on a single [`ResultSheet`].
 pub const MAX_RESULT_SCALARS: usize = 100_000;
 
@@ -644,21 +653,19 @@ impl ResultSheet {
         bootstrap_distributions.clear();
     }
 
-    /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present.
+    /// Look up attached diagnostic metadata for `(tab_id, row, col)` if present in `O(log D)` time.
     ///
-    /// Uses `O(log D)` binary search when `cell_details` is sorted (via [`Self::sort_cell_details`])
-    /// and falls back to a linear scan if a caller pushed entries without sorting.
+    /// Requires `cell_details` to be sorted by `(tab_id, row, col)` via [`Self::sort_cell_details`],
+    /// which deserialization and engine recalculation maintain automatically.
     #[must_use]
     pub fn cell_detail(&self, tab_id: &str, row: usize, col: usize) -> Option<&ResultCellDetail> {
         if self.cell_details.is_empty() {
             return None;
         }
-        if let Ok(idx) =
-            self.cell_details.binary_search_by(|d| d.tab_id.as_str().cmp(tab_id).then_with(|| d.row.cmp(&row)).then_with(|| d.col.cmp(&col)))
-        {
-            return self.cell_details.get(idx);
-        }
-        self.cell_details.iter().find(|d| d.tab_id == tab_id && d.row == row && d.col == col)
+        self.cell_details
+            .binary_search_by(|d| d.tab_id.as_str().cmp(tab_id).then_with(|| d.row.cmp(&row)).then_with(|| d.col.cmp(&col)))
+            .ok()
+            .and_then(|idx| self.cell_details.get(idx))
     }
 
     /// Construct an imported read-only [`ResultSheet`] with [`ResultStatus::Imported`] and [`ResultProvenance::Imported`].
@@ -767,6 +774,22 @@ impl ResultSheet {
         for tab in &self.tabs {
             validate_title(&tab.id)?;
             validate_title(&tab.title)?;
+            if tab.rows.len() > MAX_RESULT_TAB_ROWS {
+                return Err(DocError::TooManyRows { count: tab.rows.len(), max: MAX_RESULT_TAB_ROWS });
+            }
+            if tab.column_headers.len() > MAX_RESULT_TAB_COLUMNS {
+                return Err(DocError::TooManyDataSets { count: tab.column_headers.len(), max: MAX_RESULT_TAB_COLUMNS });
+            }
+            if tab.row_labels.len() > MAX_RESULT_TAB_ROWS {
+                return Err(DocError::TooManyRows { count: tab.row_labels.len(), max: MAX_RESULT_TAB_ROWS });
+            }
+            if tab.footnotes.len() > MAX_RESULT_TAB_FOOTNOTES {
+                return Err(DocError::TooManyCells { count: tab.footnotes.len(), max: MAX_RESULT_TAB_FOOTNOTES });
+            }
+            let rectangular_cells = tab.rows.len().checked_mul(tab.column_headers.len());
+            if rectangular_cells.is_none_or(|n| n > crate::error::MAX_RESULT_TAB_CELLS) {
+                return Err(DocError::TooManyCells { count: rectangular_cells.unwrap_or(usize::MAX), max: crate::error::MAX_RESULT_TAB_CELLS });
+            }
             total_tab_text_bytes = total_tab_text_bytes.saturating_add(tab.id.len()).saturating_add(tab.title.len());
             for header in &tab.column_headers {
                 validate_title(header)?;

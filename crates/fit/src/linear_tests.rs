@@ -70,3 +70,32 @@ fn solve_inverse_quadratic_exact_g_eq_1_and_extreme_regimes() {
     assert!(b_lo.is_finite() && syx_lo.is_finite() && syx_lo > 0.0);
     assert!(b_hi.is_finite() && syx_hi.is_finite() && b_hi > b_lo);
 }
+
+#[test]
+fn solve_inverse_g_gt_1_overflow_fallback_returns_finite_two_rays() {
+    // HV-340: g = 2.0, S_xx = 1e308, k0 = 1.0 => r2 = g * S_xx * k0 overflows to +Inf,
+    // while scale_gsxx = (t_crit * sy_x) / |slope| = sqrt(2) * 1e154 and d = 2e154 are finite.
+    let ctx = InverseQuadraticContext {
+        slope: 1.0,
+        intercept: 0.0,
+        sy_x: 1e154,
+        t_crit: std::f64::consts::SQRT_2,
+        n_inv: 0.0,
+        x_center: 0.0,
+        s_xx: 1e308,
+        sqrt_sxx: 1e154,
+        g: 2.0,
+    };
+    let d = 2e154;
+    let res = solve_inverse_quadratic(&ctx, d, d, 1.0);
+    let InverseIntervalSet::TwoRays { left_upper, right_lower } = res else {
+        panic!("HV-340: expected finite TwoRays on r2 overflow, got {res:?}");
+    };
+    assert!(left_upper.is_finite() && right_lower.is_finite() && left_upper < right_lower);
+    // Exact roots of (g-1)*u^2 + 2*2*u + (2 - 4) = u^2 + 4u - 2 = 0 scaled by 1e154:
+    // u = -2 +- sqrt(6).
+    let expected_lo = (-2.0 - 6.0_f64.sqrt()) * 1e154;
+    let expected_hi = (-2.0 + 6.0_f64.sqrt()) * 1e154;
+    assert!((left_upper - expected_lo).abs() <= 1e-12 * expected_lo.abs(), "lo={left_upper:e}, exp={expected_lo:e}");
+    assert!((right_lower - expected_hi).abs() <= 1e-12 * expected_hi.abs(), "hi={right_lower:e}, exp={expected_hi:e}");
+}

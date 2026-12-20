@@ -277,9 +277,10 @@ fn extract_param_corr_matrix(graph: &GraphSheet, doc: &ProjectDocument, warnings
                     return Some(ParamCorrMatrix { row_labels, col_labels, values: normalize_matrix_to_correlation(raw, true) });
                 }
             }
-            if let [(_, only_lbl)] = num_cols.as_slice() {
+            if let [(ci, only_lbl)] = num_cols.as_slice() {
                 let lbl = only_lbl.clone();
-                return Some(ParamCorrMatrix { row_labels: vec![lbl.clone()], col_labels: vec![lbl], values: vec![vec![Some(1.0)]] });
+                let has_finite = mv.variables.get(*ci).is_some_and(|v| v.cells.iter().any(|c| c.active_number().is_some_and(f64::is_finite)));
+                return has_finite.then(|| ParamCorrMatrix { row_labels: vec![lbl.clone()], col_labels: vec![lbl], values: vec![vec![Some(1.0)]] });
             }
             let labels: Vec<String> = num_cols.iter().map(|(_, t)| t.clone()).collect();
             let opt_cols: Vec<Vec<Option<f64>>> = num_cols

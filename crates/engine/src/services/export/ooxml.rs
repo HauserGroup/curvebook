@@ -194,7 +194,7 @@ fn format_docx_number(value: f64) -> String {
     if clean.fract() == 0.0 && clean.abs() < 1e12 { format_exact_float(clean) } else { format_sig_figs_trimmed(clean, 4) }
 }
 
-fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat) -> String {
+fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat, show_stars: bool) -> String {
     match cell {
         ResultCell::Empty => String::new(),
         ResultCell::Number { value, prefix, units } => {
@@ -221,6 +221,9 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat) -> String 
             } else {
                 formatted.trim().to_owned()
             };
+            if !show_stars {
+                return base;
+            }
             let trimmed_stars = stars.trim();
             if trimmed_stars.is_empty() {
                 base
@@ -237,6 +240,9 @@ fn format_docx_result_cell(cell: &ResultCell, p_format: PValueFormat) -> String 
 
 fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
     let p_format = sheet.analysis.p_value_format;
+    let show_stars = sheet.analysis.show_significance_stars
+        || sheet.is_imported()
+        || matches!(sheet.analysis.kind, curvebook_doc::AnalysisKind::ImportedSnapshot(_));
     let multi_tab = sheet.tabs.len() > 1;
     let mut tables = Vec::with_capacity(sheet.tabs.len());
     for tab in &sheet.tabs {
@@ -245,20 +251,22 @@ fn result_sheet_to_docx_tabs(sheet: &ResultSheet) -> Vec<DocxTable> {
         }
         let include_row_labels = !tab.row_labels.is_empty();
         let data_col_count = tab.column_headers.len().max(tab.rows.iter().map(Vec::len).max().unwrap_or(0));
-        let mut headers = Vec::with_capacity(data_col_count + usize::from(include_row_labels));
+        let total_cols = data_col_count + usize::from(include_row_labels);
+        let mut headers = Vec::with_capacity(total_cols);
         if include_row_labels {
             headers.push(String::new());
         }
         headers.extend(tab.column_headers.iter().cloned());
+        headers.resize_with(total_cols, String::new);
 
         let mut rows = Vec::with_capacity(tab.rows.len());
         for (r_idx, row) in tab.rows.iter().enumerate() {
-            let mut out_row = Vec::with_capacity(data_col_count + usize::from(include_row_labels));
+            let mut out_row = Vec::with_capacity(total_cols);
             if include_row_labels {
                 out_row.push(tab.row_labels.get(r_idx).cloned().unwrap_or_default());
             }
             for c_idx in 0..data_col_count {
-                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format));
+                let cell_text = row.get(c_idx).map_or_else(String::new, |c| format_docx_result_cell(c, p_format, show_stars));
                 out_row.push(cell_text);
             }
             rows.push(out_row);
@@ -477,7 +485,19 @@ pub(super) fn export_docx_artifact_with_typography(
     let dpi = validate_dpi(req.dpi)?;
 
     let methods_target_ids: Vec<SheetId> = if req.include_methods {
-        if !req.result_sheet_ids.is_empty() { req.result_sheet_ids.clone() } else { doc.result_sheets.iter().map(|r| r.id.clone()).collect() }
+        let raw_ids: Vec<SheetId> = if !req.result_sheet_ids.is_empty() {
+            req.result_sheet_ids.clone()
+        } else {
+            doc.result_sheets.iter().filter(|r| !matches!(r.status, ResultStatus::Failed { .. })).map(|r| r.id.clone()).collect()
+        };
+        let mut seen_methods: std::collections::HashSet<SheetId> = std::collections::HashSet::with_capacity(raw_ids.len());
+        let mut deduped = Vec::with_capacity(raw_ids.len());
+        for sid in raw_ids {
+            if seen_methods.insert(sid.clone()) {
+                deduped.push(sid);
+            }
+        }
+        deduped
     } else {
         Vec::new()
     };

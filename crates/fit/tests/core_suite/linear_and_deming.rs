@@ -72,7 +72,10 @@ fn fa_sec07_08_deming_rejects_pre_summarized_and_survives_degenerate_loo() {
     let sheet_rep = xy_sheet_single("xy-dem3", "Dem3", "M", &[1.0, 1.0, 3.0], &[2.0, 2.0, 6.0]);
     let rs = exec_lin(&sheet_rep, dem_lin);
     assert!(rs.validate().is_ok());
-    assert_eq!(find_tab(&rs, "deming_summary").rows[4][0], ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Open });
+    assert_eq!(
+        find_tab(&rs, "deming_summary").rows[4][0],
+        ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }
+    );
 }
 
 #[test]

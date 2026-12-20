@@ -14,7 +14,9 @@ pub(crate) use self::build::resolve_sample_segment_domain;
 pub use self::build::sanitize_linear_range;
 #[cfg(test)]
 pub(super) use self::ticks::nice_linear_bounds;
+pub(crate) use self::ticks::with_legacy_v1_axis_mode;
 pub use self::ticks::{AutoRangeHeadroomPolicy, DEFAULT_AUTORANGE_HEADROOM, segment_has_manual_limits, segment_is_auto_range};
+pub(super) use self::ticks::{legacy_v1_axis_mode, prev_nice_linear_step, target_major_ticks_for_span};
 
 use self::build::{default_domain_for_scale, normalize_length_shares, normalize_segment_slice, resolve_all_segment_domains};
 
@@ -476,7 +478,7 @@ impl ResolvedAxis {
         if let Some(matched) = self.map_value(value) {
             return Some(matched);
         }
-        if self.segments.first().is_some_and(|first| scale_transform(first.scale, value).is_none()) {
+        if !self.segments.is_empty() && self.segments.iter().all(|seg| scale_transform(seg.scale, value).is_none()) {
             if let Some(first) = self.segments.first() {
                 diag.record_domain_rejection(first.scale, value);
             }
@@ -513,6 +515,29 @@ impl ResolvedAxis {
             }
         }
         out
+    }
+
+    /// Build the sub-rectangle of `plot_rect` confined to `segment_index` along this axis's
+    /// orientation, so broken-axis bars, boxes, whiskers, and violins cannot paint across gaps.
+    #[must_use]
+    pub fn segment_clip_rect(&self, plot_rect: RectPt, segment_index: usize) -> RectPt {
+        let Some(seg) = self.segments.get(segment_index) else {
+            return plot_rect;
+        };
+        let lo = seg.span_start_pt.min(seg.span_end_pt);
+        let hi = seg.span_start_pt.max(seg.span_end_pt);
+        match self.orientation {
+            AxisOrientation::Horizontal => {
+                let x0 = lo.max(plot_rect.x);
+                let x1 = hi.min(plot_rect.right());
+                RectPt::new(x0, plot_rect.y, (x1 - x0).max(0.0), plot_rect.height)
+            }
+            AxisOrientation::Vertical => {
+                let y0 = lo.max(plot_rect.y);
+                let y1 = hi.min(plot_rect.bottom());
+                RectPt::new(plot_rect.x, y0, plot_rect.width, (y1 - y0).max(0.0))
+            }
+        }
     }
 
     /// Map a data point and error-bar bounds `[lower, upper]` across all matching segments,

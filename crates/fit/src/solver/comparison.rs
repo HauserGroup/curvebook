@@ -312,7 +312,7 @@ fn compare_validated_pair(
 }
 
 fn ensure_nested_ss_order(null_fit: &NonlinearFitResult, complex_fit: &NonlinearFitResult) -> Result<(), FitError> {
-    if complex_fit.df < null_fit.df && complex_fit.weighted_ss > null_fit.weighted_ss + 1e-6 * null_fit.weighted_ss.abs().max(1.0) {
+    if complex_fit.df < null_fit.df && complex_fit.weighted_ss > null_fit.weighted_ss + 1e-6 * null_fit.weighted_ss.abs() {
         return Err(FitError::InvalidParameter {
             name: "comparison",
             reason: format!(
@@ -1150,7 +1150,7 @@ fn classify_vs_horizontal(
         _ => None,
     };
 
-    let primary_no_better = primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs().max(1.0);
+    let primary_no_better = primary_ss >= horiz_fit.weighted_ss - 1e-12 * horiz_fit.weighted_ss.abs();
 
     let (f_statistic, p_value) = if horiz_fit.df > primary_df {
         if primary_no_better {

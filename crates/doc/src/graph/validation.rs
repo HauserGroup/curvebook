@@ -2,13 +2,26 @@
 
 use curvebook_palette::{ColorRamp, MarkerStyle};
 
-use super::annotations::{GraphAnnotation, MAX_GRAPH_ANNOTATIONS};
+use super::annotations::{BracketLabelMode, GraphAnnotation, MAX_GRAPH_ANNOTATIONS};
 use super::axis::AxisSpec;
 use super::series::{
     ColorChannelMapping, ColorScale, ErrorBarSpec, GraphicalDataObject, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping,
 };
 use super::spec::{GraphSpec, MAX_VOLCANO_AUTO_LABELS, MAX_VOLCANO_PINNED_LABEL_BYTES, MAX_VOLCANO_PINNED_LABELS};
-use crate::error::{DocError, validate_title};
+use crate::archetypes::LevelOrderKind;
+use crate::error::{DocError, validate_rows, validate_title};
+
+/// Maximum number of [`super::SeriesSpec`] entries allowed on a single [`GraphSpec`].
+const MAX_GRAPH_SERIES: usize = crate::MAX_DATA_SETS;
+
+/// Maximum number of [`super::PairwiseBracketSpec`] entries allowed on a single [`GraphSpec`].
+const MAX_GRAPH_COMPARISONS: usize = 4_096;
+
+/// Maximum number of [`super::PointStyleOverride`] entries allowed on a single [`GraphSpec`].
+const MAX_GRAPH_POINT_OVERRIDES: usize = 100_000;
+
+/// Maximum number of gradient color stops allowed on a custom [`ColorRamp`].
+const MAX_CUSTOM_COLOR_RAMP_STOPS: usize = 256;
 
 impl GraphSpec {
     /// Return the first non-finite float field path in this graph specification, if any.
@@ -178,6 +191,15 @@ impl GraphSpec {
         if self.annotations.len() > MAX_GRAPH_ANNOTATIONS {
             return Err(geom_err("spec.annotations count exceeds maximum allowed MAX_GRAPH_ANNOTATIONS"));
         }
+        if self.series.len() > MAX_GRAPH_SERIES {
+            return Err(DocError::TooManyDataSets { count: self.series.len(), max: MAX_GRAPH_SERIES });
+        }
+        if self.comparisons.len() > MAX_GRAPH_COMPARISONS {
+            return Err(DocError::TooManyCells { count: self.comparisons.len(), max: MAX_GRAPH_COMPARISONS });
+        }
+        if self.point_overrides.len() > MAX_GRAPH_POINT_OVERRIDES {
+            return Err(DocError::TooManyCells { count: self.point_overrides.len(), max: MAX_GRAPH_POINT_OVERRIDES });
+        }
         if self.dismissed_advisories.len() > 64 {
             return Err(geom_err("spec.dismissed_advisories count exceeds maximum allowed 64"));
         }
@@ -210,15 +232,33 @@ impl GraphSpec {
             }
         }
         if let Some(mv) = &self.multivariate {
-            if let ColorChannelMapping::Continuous { scale, color_bins, .. } = &mv.color {
-                if let ColorScale::Symlog10 { linthresh } = scale
-                    && *linthresh <= 0.0
-                {
-                    return Err(geom_err("spec.multivariate.color.scale.linthresh must be > 0"));
+            match &mv.color {
+                ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, .. } => {
+                    if let ColorRamp::Custom { stops } = ramp
+                        && stops.len() > MAX_CUSTOM_COLOR_RAMP_STOPS
+                    {
+                        return Err(geom_err("spec.multivariate.color.ramp custom stops exceed maximum allowed"));
+                    }
+                    if let Some((lo, hi)) = domain_clamp
+                        && lo > hi
+                    {
+                        return Err(geom_err("spec.multivariate.color.domain_clamp must satisfy min <= max"));
+                    }
+                    if let ColorScale::Symlog10 { linthresh } = scale
+                        && *linthresh <= 0.0
+                    {
+                        return Err(geom_err("spec.multivariate.color.scale.linthresh must be > 0"));
+                    }
+                    if color_bins.is_some_and(|n| n < 2) {
+                        return Err(geom_err("spec.multivariate.color.color_bins must be >= 2"));
+                    }
                 }
-                if color_bins.is_some_and(|n| n < 2) {
-                    return Err(geom_err("spec.multivariate.color.color_bins must be >= 2"));
+                ColorChannelMapping::Categorical { level_order_override: Some(spec), .. } => {
+                    if let LevelOrderKind::Explicit(levels) = &spec.order {
+                        validate_rows(levels.len())?;
+                    }
                 }
+                ColorChannelMapping::Constant(_) | ColorChannelMapping::Categorical { level_order_override: None, .. } => {}
             }
             match mv.size {
                 SizeChannelMapping::Constant { radius_pt } if radius_pt <= 0.0 => {
@@ -262,12 +302,23 @@ impl GraphSpec {
                         });
                     }
                 }
-                GraphAnnotation::EmbeddedResultTable { bounds_pt, style, .. } => {
+                GraphAnnotation::EmbeddedResultTable { bounds_pt, selected_rows, selected_cols, style, .. } => {
                     if bounds_pt.width < 0.0 || bounds_pt.height < 0.0 {
                         return Err(DocError::InvalidGraphSpec {
                             field: "spec.annotations.embedded_result_table.bounds_pt",
                             reason: "spec.annotations.bounds_pt dimensions must be >= 0",
                         });
+                    }
+                    if let Some(rows) = selected_rows
+                        && rows.len() > crate::MAX_ROWS
+                    {
+                        return Err(DocError::TooManyRows { count: rows.len(), max: crate::MAX_ROWS });
+                    }
+                    let max_selected_cols = crate::MAX_DATA_SETS.saturating_mul(crate::MAX_SUBCOLUMNS);
+                    if let Some(cols) = selected_cols
+                        && cols.len() > max_selected_cols
+                    {
+                        return Err(DocError::TooManyDataSets { count: cols.len(), max: max_selected_cols });
                     }
                     style.validate()?;
                 }
@@ -347,15 +398,48 @@ impl GraphSpec {
     /// Validate axis segment counts, title byte ceilings, geometry bounds, and float finiteness.
     pub fn validate(&self) -> Result<(), DocError> {
         validate_title(&self.title)?;
+        for series in &self.series {
+            if let Some(label) = &series.legend_label {
+                validate_title(label)?;
+            }
+        }
         for cmp in &self.comparisons {
             cmp.result_sheet_id.validate_non_empty_bounded()?;
+            if let BracketLabelMode::Custom(label) = &cmp.label_mode {
+                validate_title(label)?;
+            }
         }
         if let Some(cld) = &self.compact_letter_display {
             cld.result_sheet_id.validate_non_empty_bounded()?;
         }
+        if let Some(mv) = &self.multivariate
+            && let ColorChannelMapping::Categorical { level_order_override: Some(spec), .. } = &mv.color
+            && let LevelOrderKind::Explicit(levels) = &spec.order
+        {
+            for level in levels {
+                validate_title(level)?;
+            }
+        }
         for ann in &self.annotations {
-            if let GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } = ann {
-                result_sheet_id.validate_non_empty_bounded()?;
+            match ann {
+                GraphAnnotation::TextBox { markdown, .. } => {
+                    if markdown.len() > crate::ids::MAX_FLOATING_NOTE_BODY_BYTES {
+                        return Err(DocError::TitleTooLong { byte_len: markdown.len(), max: crate::ids::MAX_FLOATING_NOTE_BODY_BYTES });
+                    }
+                }
+                GraphAnnotation::EmbeddedResultTable { result_sheet_id, tab_id, .. } => {
+                    result_sheet_id.validate_non_empty_bounded()?;
+                    if let Some(tid) = tab_id {
+                        validate_title(tid)?;
+                    }
+                }
+                GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
+                    result_sheet_id.validate_non_empty_bounded()?;
+                }
+                GraphAnnotation::EmbeddedImage { asset_id, .. } => {
+                    validate_title(asset_id)?;
+                }
+                GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::Shape { .. } => {}
             }
         }
         self.x_axis.validate_titles()?;

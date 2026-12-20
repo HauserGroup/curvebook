@@ -1,6 +1,6 @@
 //! Cell exclusion, exclusion audit reporting, and cell-clearing table commands.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, DataSheet, SheetCellRange, SheetId, TableArchetype, VariableSource, XColumnMode, validate_title,
@@ -16,7 +16,9 @@ use super::schema::{
     linked_region_conflict_error,
 };
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, column_subcolumn_count, parse_sheet_id, require_data_sheet, resolve_optional_utc_timestamp, x_subcolumn_count};
+use crate::cmd::helpers::{
+    bad_input, bad_input_ptr, column_subcolumn_count, parse_sheet_id, require_data_sheet, resolve_optional_utc_timestamp, x_subcolumn_count,
+};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -99,9 +101,24 @@ pub struct ExcludeCellsParams {
     pub coord: Option<Box<CoordInput>>,
 }
 
+fn resolve_x_coord(input: &CoordInput) -> Result<(usize, usize), EngineError> {
+    if let Some(inner) = &input.coord {
+        return resolve_x_coord(inner);
+    }
+    let row = input.row.ok_or_else(|| bad_input("missing required X cell `row`"))?;
+    Ok((row, input.subcol.unwrap_or(0)))
+}
+
 pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Result<CommandOutcome, EngineError> {
     let excluded = p.excluded.unwrap_or(true);
-    let target_x = p.target.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("x"));
+    let target_x = match p.target.as_deref() {
+        None => false,
+        Some(t) if t.eq_ignore_ascii_case("data") => false,
+        Some(t) if t.eq_ignore_ascii_case("x") => true,
+        Some(other) => {
+            return Err(bad_input_ptr("/target", format!("unknown `target` `{other}`; expected `data` or `x`")));
+        }
+    };
     let range_opt = p.bounds.resolve_range()?;
     let raw_id = p.sheet_id.clone();
 
@@ -128,8 +145,7 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
             if target_x {
                 let mut x_coords = Vec::with_capacity(coords.len());
                 for item in coords {
-                    let row = item.coord.row.ok_or_else(|| bad_input("missing required X cell `row`"))?;
-                    x_coords.push((row, item.coord.subcol.unwrap_or(0)));
+                    x_coords.push(resolve_x_coord(&item.coord)?);
                 }
                 for (row, subcol) in x_coords {
                     ds.set_x_or_time_excluded(row, subcol, excluded)?;
@@ -141,8 +157,8 @@ pub(crate) fn exec_exclude_cells(ctx: &mut Ctx<'_>, p: ExcludeCellsParams) -> Re
                 updated = ds.set_excluded_batch(resolved, excluded)?;
             }
         } else if target_x {
-            let row = p.bounds.row.ok_or_else(|| bad_input("missing required X cell `row`"))?;
-            ds.set_x_or_time_excluded(row, p.bounds.subcol.unwrap_or(0), excluded)?;
+            let (row, subcol) = resolve_x_coord(&CoordInput { coord: p.coord, row: p.bounds.row, col: p.bounds.col, subcol: p.bounds.subcol })?;
+            ds.set_x_or_time_excluded(row, subcol, excluded)?;
             updated = 1;
         } else {
             let coord = CoordInput { coord: p.coord, row: p.bounds.row, col: p.bounds.col, subcol: p.bounds.subcol }.resolve()?;
@@ -263,10 +279,15 @@ pub(crate) fn exec_exclude_cells_with_reason(ctx: &mut Ctx<'_>, p: ExcludeCellsW
     let raw_id = p.sheet_id.clone();
 
     let (sheet_id, count, recalc) = mutate_data_sheet_and_recalc(ctx, &raw_id, false, |ds| {
-        let coords = resolve_exclusion_targets(&p, &ds.archetype)?;
-        for coord in &coords {
-            if ds.archetype.data_cell(*coord).is_none() {
+        let raw_coords = resolve_exclusion_targets(&p, &ds.archetype)?;
+        let mut seen = HashSet::with_capacity(raw_coords.len());
+        let mut coords = Vec::with_capacity(raw_coords.len());
+        for coord in raw_coords {
+            if ds.archetype.data_cell(coord).is_none() {
                 return Err(bad_input(format!("cell ({}, {}, {}) is out of bounds for `{}`", coord.row, coord.col, coord.subcol, ds.id.as_str())));
+            }
+            if seen.insert(coord) {
+                coords.push(coord);
             }
         }
         ensure_coords_outside_linked_regions(ds, coords.iter().copied(), "exclude")?;

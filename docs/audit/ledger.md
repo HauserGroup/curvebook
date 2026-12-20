@@ -14,7 +14,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
   - `P1` — Wrong scientific/statistical result, major functional bug, or severe robustness gap
   - `P2` — Moderate bug, edge-case gap, or meaningful performance/maintainability issue
   - `P3` — Minor issue or low-risk cleanup
-- **Finding IDs:** Sequential starting at `CB-1335` (`CB-001`–`CB-1334` were remediated; recurring classes distilled into [docs/pitfalls.md](../pitfalls.md) and [docs/pitfalls-engineering.md](../pitfalls-engineering.md)). Zero gaps or duplicates.
+- **Finding IDs:** Sequential starting at `CB-1378` (`CB-001`–`CB-1377` were remediated; recurring classes distilled into [docs/pitfalls.md](../pitfalls.md) and [docs/pitfalls-engineering.md](../pitfalls-engineering.md)). Zero gaps or duplicates.
 
 ### Entry Template
 

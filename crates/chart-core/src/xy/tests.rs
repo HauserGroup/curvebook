@@ -417,3 +417,109 @@ fn xy_small_n_default_ci_policy_mirrors_f41_without_overriding_explicit_or_legac
     let sc_n4_default = compile_graph(&gs_n4, &doc_n4).expect("compile n=4 default");
     assert!(!collect_error_bar_stroke_colors(&sc_n4_default).is_empty(), "n >= 4 default 95% CI must draw error bars");
 }
+
+#[test]
+fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_never_bridge_gaps() {
+    use curvebook_doc::{AxisSegment, AxisSpec, CurveSamplePoint, HistogramDisplayStyle, HistogramSpec};
+    use curvebook_math::AxisScale;
+
+    // HV-241: femtomolar linear curve interpolates smoothly and rejects out-of-range X.
+    let src: Vec<CurveSamplePoint> = (0..=256)
+        .map(|i| {
+            let x = (i as f64) * (1e-14 / 256.0);
+            CurveSamplePoint { x, y: x * 2.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }
+        })
+        .collect();
+    let mid_x = 0.5 * (src[10].x + src[11].x);
+    let mid = super::fit_overlay::interpolate_curve_sample(&src, mid_x, false).expect("in-range femtomolar sample");
+    assert!((mid.y - mid_x * 2.0).abs() <= 1e-26, "femtomolar interpolation collapsed to staircase: {} vs {}", mid.y, mid_x * 2.0);
+    assert!(super::fit_overlay::interpolate_curve_sample(&src, 1e-13, false).is_none(), "out-of-range X must return None");
+
+    // HV-242: shaded distribution tail on broken Y axis stays strictly within Y segment clips (never crosses gap).
+    let plot_r = crate::RectPt::new(40.0, 20.0, 200.0, 200.0);
+    let mut x_spec = AxisSpec::linear("X");
+    x_spec.segments = vec![AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(4.0), ..AxisSegment::default() }];
+    let mut y_spec = AxisSpec::linear("Density");
+    y_spec.segments = vec![
+        AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(0.2), length_share: 0.45, ..AxisSegment::default() },
+        AxisSegment { scale: AxisScale::Linear, min: Some(0.5), max: Some(1.0), length_share: 0.45, ..AxisSegment::default() },
+    ];
+    let x_axis = super::SegmentedAxis::build_exact(&x_spec, crate::scales::AxisOrientation::Horizontal, plot_r.x, plot_r.right(), (0.0, 4.0));
+    let y_axis = super::SegmentedAxis::build_exact(&y_spec, crate::scales::AxisOrientation::Vertical, plot_r.bottom(), plot_r.y, (0.0, 1.0));
+    let dist_curve: Vec<CurveSamplePoint> = (0..=40)
+        .map(|i| {
+            let x = (i as f64) * 0.1;
+            CurveSamplePoint { x, y: 0.8, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }
+        })
+        .collect();
+    let tail_run: Vec<CurveSamplePoint> = dist_curve.iter().copied().filter(|p| p.x >= 1.0 && p.x <= 3.0).collect();
+    let mut prims = Vec::new();
+    super::distribution::emit_continuous_tail_polygon(
+        &mut prims,
+        &[tail_run],
+        &[1.0, 3.0],
+        &dist_curve,
+        Rgba8::rgb(0, 114, 178),
+        super::fit_overlay::OverlayDrawTarget {
+            x_axis: &x_axis,
+            y_axis: &y_axis,
+            color: Rgba8::rgb(0, 114, 178),
+            clip: plot_r,
+            dx_data: 0.0,
+            dx_pt: 0.0,
+            dy_pt: 0.0,
+            legacy_v1: false,
+            fit_curve_pt: 1.5,
+        },
+    );
+    let gap_mid_y = plot_r.y + 0.5 * plot_r.height;
+    let filled_tail_polys: Vec<_> = prims
+        .iter()
+        .filter_map(|p| match p {
+            ScenePrimitive::Path { path, fill: Some(f), stroke: None, clip: Some(c) } if f.color.r == 0 && f.color.g == 114 => Some((path, *c)),
+            _ => None,
+        })
+        .collect();
+    assert!(filled_tail_polys.len() >= 2, "expected separate shaded tail polygons per Y segment, got {}", filled_tail_polys.len());
+    for (path, clip) in &filled_tail_polys {
+        assert!(clip.bottom() <= gap_mid_y + 1.0 || clip.y >= gap_mid_y - 1.0, "tail clip spanned Y break gap: {clip:?}");
+        if let Some(bb) = path.bbox_pt() {
+            assert!(bb.bottom() <= gap_mid_y + 1.0 || bb.y >= gap_mid_y - 1.0, "tail polygon spanned Y break gap: {bb:?}");
+        }
+    }
+
+    // HV-243: histogram Bars and XyCurve never paint across broken X or Y axis gaps.
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 20).expect("col");
+    for r in 0..10 {
+        col.data_sets[0].cells[r][0] = Cell::number(1.0 + (r as f64) * 0.2);
+    }
+    for r in 10..20 {
+        col.data_sets[0].cells[r][0] = Cell::number(20.0 + ((r - 10) as f64) * 0.2);
+    }
+    let h_ds = DataSheet::new(SheetId::new("hist-d"), "Hist", TableArchetype::Column(col)).expect("h_ds");
+    let mut h_doc = ProjectDocument::default();
+    h_doc.add_data_sheet(h_ds.clone()).expect("add");
+    for style in [HistogramDisplayStyle::Bars, HistogramDisplayStyle::XyCurve] {
+        let mut h_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("hist-g"), &h_ds).expect("h_gs");
+        h_gs.spec.kind = curvebook_doc::GraphKind::Histogram;
+        h_gs.spec.histogram = HistogramSpec { display_style: style, ..HistogramSpec::default() };
+        h_gs.spec.x_axis.segments = vec![
+            AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(5.0), length_share: 0.45, ..AxisSegment::default() },
+            AxisSegment { scale: AxisScale::Linear, min: Some(18.0), max: Some(25.0), length_share: 0.45, ..AxisSegment::default() },
+        ];
+        h_gs.spec.y_axis.segments = vec![
+            AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(2.0), length_share: 0.45, ..AxisSegment::default() },
+            AxisSegment { scale: AxisScale::Linear, min: Some(4.0), max: Some(8.0), length_share: 0.45, ..AxisSegment::default() },
+        ];
+        let h_sc = compile_graph(&h_gs, &h_doc).expect("compile hist");
+        let mid_x_pt = h_sc.plot_rect_pt.x + 0.5 * h_sc.plot_rect_pt.width;
+        let mid_y_pt = h_sc.plot_rect_pt.y + 0.5 * h_sc.plot_rect_pt.height;
+        for prim in &h_sc.primitives {
+            if let ScenePrimitive::Path { clip: Some(c), .. } = prim {
+                let spans_x_gap = c.x < mid_x_pt - 1.0 && c.right() > mid_x_pt + 1.0;
+                let spans_y_gap = c.y < mid_y_pt - 1.0 && c.bottom() > mid_y_pt + 1.0;
+                assert!(!spans_x_gap && !spans_y_gap, "histogram ({style:?}) primitive clip bridged break gap: {c:?}");
+            }
+        }
+    }
+}

@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::scan_util::{collect_files_no_symlinks, has_ext_ci, read_dir_paths_sorted, rel_slash_lossy, walk_rel_files};
+use crate::scan_util::{collect_files_no_symlinks, has_ext_ci, read_dir_paths_sorted, rel_slash_lossy, strip_hash_comment, walk_rel_files};
 
 const ACTIONLINT_CONFIG: &str = ".github/actionlint.yaml";
 const REQUIRE_WORKFLOW_LINT_ENV: &str = "CURVEBOOK_REQUIRE_WORKFLOW_LINT";
@@ -35,6 +35,7 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let actions = collect_action_files(root)?;
     check_action_files_offline_yaml(root, &actions)?;
     check_toolchain_pins(root, &workflows, &actions)?;
+    check_pr_trigger_scoping(root, &workflows)?;
 
     let shell_scripts = collect_shell_scripts(root)?;
     let in_ci = is_ci_env();
@@ -86,7 +87,7 @@ pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String
     for rel in workflows.iter().chain(actions.iter()) {
         let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
         for (idx, line) in text.lines().enumerate() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let trimmed = strip_hash_comment(line, true).trim();
             if let Some(val) = trimmed.strip_prefix("toolchain:") {
                 let v = val.trim().trim_matches(|c| c == '\'' || c == '"');
                 if !v.is_empty() && !v.contains("${{") && v != "nightly" && v != "stable" && v != "beta" {
@@ -97,9 +98,13 @@ pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String
                     ));
                 }
             }
-            if let Some(rest) = trimmed.split("--default-toolchain").nth(1) {
-                let tok = rest.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
-                if !tok.is_empty() && !tok.starts_with('$') && tok != "nightly" {
+            for rest in trimmed.split("--default-toolchain").skip(1) {
+                if !rest.starts_with('=') && !rest.starts_with(char::is_whitespace) {
+                    continue;
+                }
+                let after_eq = rest.strip_prefix('=').unwrap_or(rest);
+                let tok = after_eq.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
+                if !tok.is_empty() && !tok.starts_with('$') && !tok.contains("${{") && tok != "nightly" {
                     return Err(format!(
                         "{}:{}: hardcoded `--default-toolchain {tok}` (rust-toolchain.toml pins `{pinned}`); derive it from `rust-toolchain.toml` instead",
                         rel,
@@ -110,6 +115,225 @@ pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String
         }
     }
     Ok(())
+}
+
+/// Parsed policy check over all PR-triggered workflows (CB-1285 / CB-1373):
+/// standard `pull_request` workflows must scope `branches` to `main`, subscribe to the standard
+/// non-label activity set `{opened, synchronize, reopened, ready_for_review}` (regardless of
+/// YAML inline vs block list formatting or element order), and gate every root job on
+/// `github.event.pull_request.draft == false` (ignoring comments). Opt-in label-gated workflows
+/// (`types` containing `labeled`) are exempt from draft/branch scoping but must reference a label
+/// guard in at least one job `if:`.
+pub fn check_pr_trigger_scoping(root: &Path, workflows: &[String]) -> Result<(), String> {
+    for rel in workflows {
+        let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        check_pr_trigger_scoping_source(rel, &text)?;
+    }
+    Ok(())
+}
+
+fn check_pr_trigger_scoping_source(rel: &str, text: &str) -> Result<(), String> {
+    let lines: Vec<(usize, &str)> = text
+        .lines()
+        .map(|raw| {
+            let clean = strip_hash_comment(raw, true).trim_end();
+            let indent = clean.bytes().take_while(|&b| b == b' ').count();
+            (indent, clean.trim())
+        })
+        .collect();
+
+    let Some(pr) = parse_pull_request_trigger(&lines) else {
+        return Ok(());
+    };
+    let jobs = parse_workflow_jobs(&lines);
+    if pr.types.iter().any(|t| t == "labeled") {
+        let has_label_guard =
+            jobs.iter().any(|j| j.if_expr.as_deref().is_some_and(|expr| expr.contains("label.name") || expr.contains("pull_request.labels")));
+        if !has_label_guard {
+            return Err(format!("{rel}: `pull_request` subscribes to `labeled` without any job `if:` gating on a label"));
+        }
+        return Ok(());
+    }
+
+    if !pr.branches.iter().any(|b| b == "main") {
+        return Err(format!("{rel}: standard `pull_request` trigger must scope `branches` to `main` (found {:?})", pr.branches));
+    }
+    let expected_types: std::collections::BTreeSet<&str> = ["opened", "synchronize", "reopened", "ready_for_review"].into_iter().collect();
+    let actual_types: std::collections::BTreeSet<&str> = pr.types.iter().map(String::as_str).collect();
+    if actual_types != expected_types {
+        return Err(format!(
+            "{rel}: standard `pull_request` trigger must declare `types` = {{opened, synchronize, reopened, ready_for_review}} (found {:?})",
+            pr.types
+        ));
+    }
+    let root_jobs: Vec<&ParsedJob> = jobs.iter().filter(|j| !j.has_needs).collect();
+    if root_jobs.is_empty() {
+        return Err(format!("{rel}: workflow with `pull_request` trigger has no root jobs"));
+    }
+    for job in root_jobs {
+        let expr = job.if_expr.as_deref().unwrap_or("");
+        let skips_draft = expr.contains("github.event.pull_request.draft == false");
+        let excludes_pr = expr.contains("github.event_name == 'push'")
+            || expr.contains("github.event_name == 'schedule'")
+            || expr.contains("github.event_name == 'workflow_dispatch'");
+        if !skips_draft && !excludes_pr {
+            return Err(format!(
+                "{rel}: root job `{}` in `pull_request` workflow must skip draft PRs (`github.event.pull_request.draft == false`)",
+                job.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct ParsedPrTrigger {
+    branches: Vec<String>,
+    types: Vec<String>,
+}
+
+struct ParsedJob {
+    name: String,
+    has_needs: bool,
+    if_expr: Option<String>,
+}
+
+fn unquote_yaml_scalar(s: &str) -> String {
+    let t = s.trim();
+    t.strip_prefix('"').and_then(|r| r.strip_suffix('"')).or_else(|| t.strip_prefix('\'').and_then(|r| r.strip_suffix('\''))).unwrap_or(t).to_owned()
+}
+
+fn parse_yaml_string_list(lines: &[(usize, &str)], key_idx: usize, key_indent: usize, inline_val: &str) -> Vec<String> {
+    let v = inline_val.trim();
+    if let Some(inner) = v.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.split(',').map(unquote_yaml_scalar).filter(|s| !s.is_empty()).collect();
+    }
+    if !v.is_empty() {
+        return vec![unquote_yaml_scalar(v)];
+    }
+    let mut items = Vec::new();
+    for &(indent, text) in lines.iter().skip(key_idx + 1) {
+        if text.is_empty() {
+            continue;
+        }
+        if indent <= key_indent {
+            break;
+        }
+        if let Some(rest) = text.strip_prefix("- ") {
+            let item = unquote_yaml_scalar(rest);
+            if !item.is_empty() {
+                items.push(item);
+            }
+        }
+    }
+    items
+}
+
+fn parse_pull_request_trigger(lines: &[(usize, &str)]) -> Option<ParsedPrTrigger> {
+    let on_idx = lines.iter().position(|&(ind, t)| {
+        ind == 0 && (t == "on:" || t.starts_with("on: ") || t == "'on':" || t.starts_with("'on': ") || t == "\"on\":" || t.starts_with("\"on\": "))
+    })?;
+    let on_val = lines[on_idx].1.split_once(':').map_or("", |(_, r)| r.trim());
+    if !on_val.is_empty() {
+        let triggers = parse_yaml_string_list(lines, on_idx, 0, on_val);
+        return triggers.iter().any(|t| t == "pull_request").then_some(ParsedPrTrigger { branches: Vec::new(), types: Vec::new() });
+    }
+    let mut pr_idx = None;
+    let mut pr_indent = 0usize;
+    for (idx, &(indent, text)) in lines.iter().enumerate().skip(on_idx + 1) {
+        if text.is_empty() {
+            continue;
+        }
+        if indent == 0 {
+            break;
+        }
+        if let Some(rest) = text.strip_prefix("- ") {
+            if unquote_yaml_scalar(rest) == "pull_request" {
+                return Some(ParsedPrTrigger { branches: Vec::new(), types: Vec::new() });
+            }
+            continue;
+        }
+        if text == "pull_request:" || text.starts_with("pull_request:") {
+            pr_idx = Some(idx);
+            pr_indent = indent;
+            break;
+        }
+    }
+    let pr_idx = pr_idx?;
+    let (mut branches, mut types) = (Vec::new(), Vec::new());
+    for (idx, &(indent, text)) in lines.iter().enumerate().skip(pr_idx + 1) {
+        if text.is_empty() {
+            continue;
+        }
+        if indent <= pr_indent {
+            break;
+        }
+        if let Some(rest) = text.strip_prefix("branches:") {
+            branches = parse_yaml_string_list(lines, idx, indent, rest);
+        } else if let Some(rest) = text.strip_prefix("types:") {
+            types = parse_yaml_string_list(lines, idx, indent, rest);
+        }
+    }
+    Some(ParsedPrTrigger { branches, types })
+}
+
+fn parse_workflow_jobs(lines: &[(usize, &str)]) -> Vec<ParsedJob> {
+    let Some(jobs_idx) = lines.iter().position(|&(ind, t)| ind == 0 && t == "jobs:") else {
+        return Vec::new();
+    };
+    let mut jobs: Vec<ParsedJob> = Vec::new();
+    let mut job_indent: Option<usize> = None;
+    let mut idx = jobs_idx + 1;
+    while idx < lines.len() {
+        let (indent, text) = lines[idx];
+        if text.is_empty() {
+            idx += 1;
+            continue;
+        }
+        if indent == 0 {
+            break;
+        }
+        let target_indent = *job_indent.get_or_insert(indent);
+        if indent == target_indent
+            && let Some(name) = text.strip_suffix(':')
+        {
+            jobs.push(ParsedJob { name: name.trim().to_owned(), has_needs: false, if_expr: None });
+            idx += 1;
+            continue;
+        }
+        if indent > target_indent
+            && let Some(cur) = jobs.last_mut()
+            && indent == target_indent + 2
+        {
+            if text.starts_with("needs:") {
+                cur.has_needs = true;
+            } else if let Some(raw_if) = text.strip_prefix("if:") {
+                let trimmed = raw_if.trim();
+                if matches!(trimmed, ">" | ">-" | "|" | "|-") {
+                    let mut buf = Vec::new();
+                    let mut j = idx + 1;
+                    while j < lines.len() {
+                        let (bi, bt) = lines[j];
+                        if bt.is_empty() {
+                            j += 1;
+                            continue;
+                        }
+                        if bi <= indent {
+                            break;
+                        }
+                        buf.push(bt);
+                        j += 1;
+                    }
+                    cur.if_expr = Some(buf.join(" "));
+                    idx = j;
+                    continue;
+                } else {
+                    cur.if_expr = Some(trimmed.to_owned());
+                }
+            }
+        }
+        idx += 1;
+    }
+    jobs
 }
 
 fn check_yaml_file_offline(root: &Path, rel: &str, require_workflow_keys: bool) -> Result<(), String> {
@@ -339,6 +563,27 @@ mod tests {
                 .unwrap_err()
                 .contains("hardcoded `--default-toolchain")
         );
+        // HV-654: parameterized `--default-toolchain=$VAR` passes, while `#` inside quotes cannot hide a hardcoded pin.
+        dir.write(
+            ".github/workflows/a.yml",
+            "name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: rustup-init --default-toolchain=\"$TOOLCHAIN\" --default-toolchain=${{ env.TC }}\n",
+        );
+        assert!(check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions).is_ok());
+        for bad_line in [
+            "echo \"a # b\" && rustup-init --default-toolchain 1.85.0",
+            "rustup-init --default-toolchain=\"$TOOLCHAIN\" && rustup-init --default-toolchain=1.85.0",
+        ] {
+            dir.write(
+                ".github/workflows/a.yml",
+                &format!("name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {bad_line}\n"),
+            );
+            assert!(
+                check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions)
+                    .unwrap_err()
+                    .contains("hardcoded `--default-toolchain"),
+                "expected hardcoded pin error for `{bad_line}`"
+            );
+        }
 
         assert!(report_lint_outcome(false, false, 1, 0).unwrap_err().contains("actionlint"));
         assert!(report_lint_outcome(false, false, 1, 2).unwrap_err().contains("neither `actionlint` nor `shellcheck`"));
@@ -359,5 +604,78 @@ mod tests {
             std::os::unix::fs::symlink(s.join("outside.yml"), s.join(".github/actions/setup/action.yml")).unwrap();
             assert!(collect_action_files(s.path()).unwrap_err().contains("symlink"));
         }
+    }
+
+    #[test]
+    fn cb1373_pr_trigger_scoping_parses_yaml_lists_and_rejects_comment_spoofs() {
+        let valid_block_pr = "\
+name: Block PR
+on:
+  pull_request:
+    branches:
+      - 'main'
+    types:
+      - ready_for_review
+      - reopened
+      - opened
+      - synchronize
+jobs:
+  check:
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert!(check_pr_trigger_scoping_source("block.yml", valid_block_pr).is_ok());
+
+        let comment_spoofed_pr = "\
+name: Spoofed
+on:
+  pull_request:
+    # branches: [main]
+    # types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened]
+jobs:
+  check:
+    # if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert!(check_pr_trigger_scoping_source("spoof.yml", comment_spoofed_pr).unwrap_err().contains("branches"));
+
+        let missing_draft_pr = "\
+name: NoDraftGuard
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert!(check_pr_trigger_scoping_source("nodraft.yml", missing_draft_pr).unwrap_err().contains("draft"));
+
+        let label_opt_in = "\
+name: OptIn
+on:
+  pull_request:
+    types: [labeled]
+jobs:
+  perf:
+    if: github.event.label.name == 'perf'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert!(check_pr_trigger_scoping_source("optin.yml", label_opt_in).is_ok());
+
+        let ws = crate::workspace_root().unwrap();
+        let ws_workflows = collect_workflow_files(&ws).unwrap();
+        assert!(check_pr_trigger_scoping(&ws, &ws_workflows).is_ok());
     }
 }

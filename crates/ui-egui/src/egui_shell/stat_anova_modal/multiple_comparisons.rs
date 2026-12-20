@@ -138,7 +138,7 @@ pub(super) fn render_tab_multiple_comparisons(
     form.ui.add_space(m.space_sm);
     super::super::ui_kit::settings_card(form.ui, tokens, Some("Comparison Scope & Threshold"), |ui| {
         let mut card = FormCtx::modal(ui, tokens, meta);
-        let threshold_txt = format!("{:.3}", mult.threshold);
+        let threshold_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", mult.threshold), rc.locale_preset);
         let step = card.stepper_row(StepperRowSpec::new("edit.mult_threshold", "Familywise Alpha / FDR Q", &threshold_txt));
         if step != 0 {
             intents.push(UiIntent::StatParams(StatParamsIntent::StepMultiplicityThreshold { delta: 0.01 * f64::from(step) }));

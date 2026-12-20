@@ -104,16 +104,7 @@ fn extract_optional_mv_meta(
                     continue;
                 }
                 row_sources.push(SourceCellId { sheet_id: ds.id.clone(), row: r, col: primary_col, subcol: 0 });
-                let grp = cat_col.and_then(|cc| {
-                    let cell = mv.variables.get(cc)?.cells.get(r)?;
-                    if cell.excluded {
-                        return None;
-                    }
-                    cell.active_text()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| cell.active_number().filter(|v| v.is_finite()).map(|v| format!("{v}")))
-                });
+                let grp = cat_col.and_then(|cc| categorical_cell_label(mv.variables.get(cc)?.cells.get(r)?));
                 if let Some(ref g) = grp
                     && !seen.contains_key(g)
                 {
@@ -191,13 +182,7 @@ fn compute_biplot_from_datasheet(
                         .and_then(|lc| mv.variables.get(lc)?.cells.get(r)?.active_text().map(str::to_owned))
                         .or_else(|| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned())
                         .unwrap_or_else(|| format!("Obs {}", r + 1));
-                    let grp = cat_col.and_then(|cc| {
-                        let cell = mv.variables.get(cc)?.cells.get(r)?;
-                        if cell.excluded {
-                            return None;
-                        }
-                        cell.active_text().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
-                    });
+                    let grp = cat_col.and_then(|cc| categorical_cell_label(mv.variables.get(cc)?.cells.get(r)?));
                     if let Some(ref g) = grp
                         && !seen.contains_key(g)
                     {
@@ -456,8 +441,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
 
     // 1. Subtle dashed origin crosshairs (PC1 = 0, PC2 = 0).
     let origin_stroke = solid_stroke(Rgba8::rgba(130, 138, 150, 140), 0.75, LineDashStyle::Dashed);
-    emit_vertical_ref_line(scene, &x_axis, 0.0, origin_stroke);
-    emit_horizontal_ref_line(scene, &y_axis, 0.0, origin_stroke);
+    emit_vertical_ref_line(scene, &x_axis, &y_axis, 0.0, origin_stroke);
+    emit_horizontal_ref_line(scene, &x_axis, &y_axis, 0.0, origin_stroke);
 
     // 2. Observation score scatter markers.
     let style = crate::resolve_figure_style(doc, &graph.spec);
@@ -604,7 +589,7 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
             if ly > r.bottom().min(max_y) - 1.5 {
                 break;
             }
-            let fitted = truncate_biplot_label(&gname, max_lbl_w, leg_font_pt, typography);
+            let fitted = crate::scales::truncate_plain_to_width_pt(&gname, max_lbl_w, leg_font_pt, typography);
             let m = diag_circle_marker(&graph.spec, col, 4.6, 0.5);
             emit_marker(&mut scene.primitives, PointPt::new(lx - 4.0, ly - 2.5), &m, Some(r));
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -622,22 +607,14 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
     Ok(())
 }
 
-fn truncate_biplot_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    if curvebook_text::measure_text_pt_with_typography(&RichText::plain(label), font_pt, typography, None).width_pt <= max_w {
-        return label.to_owned();
+fn categorical_cell_label(cell: &Cell) -> Option<String> {
+    if cell.excluded {
+        return None;
     }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if curvebook_text::measure_text_pt_with_typography(&RichText::plain(&cand), font_pt, typography, None).width_pt <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
+    cell.active_text()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .or_else(|| cell.active_number().filter(|v| v.is_finite()).map(|v| format!("{v}")))
 }
 
 #[cfg(test)]
@@ -688,6 +665,32 @@ mod tests {
                 assert!(x0 >= -0.5, "biplot label '{}' clipped left: x0={x0}", t.rich.plain_text());
                 assert!(x1 <= scene.width_pt + 0.5, "biplot label '{}' clipped right: x1={x1} > {}", t.rich.plain_text(), scene.width_pt);
             }
+        }
+    }
+
+    #[test]
+    fn direct_pca_biplot_preserves_numeric_coded_categorical_group_labels() {
+        let mut mv = MultipleVariablesTable::new(3, 6).expect("mv");
+        mv.variables[0].title = "X1".into();
+        mv.variables[1].title = "X2".into();
+        mv.variables[2].title = "GroupCode".into();
+        mv.variables[2].role = VariableRole::Categorical;
+        let rows = [(-3.0, -1.0, 0.0), (-2.5, -0.5, 0.0), (0.1, 0.2, 1.0), (0.3, -0.1, 1.0), (3.0, 1.0, 2.0), (2.8, 1.2, 2.0)];
+        for (r, (x1, x2, grp)) in rows.into_iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::number(x1);
+            mv.variables[1].cells[r] = Cell::number(x2);
+            mv.variables[2].cells[r] = Cell::number(grp);
+        }
+        let ds = DataSheet::new(SheetId::new("mv-num-cat"), "NumCat", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-num-cat"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::PcaBiplot);
+        let scene = compile_graph(&gs, &doc).expect("compile");
+        let texts: Vec<String> =
+            scene.primitives.iter().filter_map(|p| if let ScenePrimitive::Text(t) = p { Some(t.rich.plain_text()) } else { None }).collect();
+        for code in ["0", "1", "2"] {
+            assert!(texts.iter().any(|t| t == code), "missing numeric-coded categorical legend group '{code}' in {texts:?}");
         }
     }
 }

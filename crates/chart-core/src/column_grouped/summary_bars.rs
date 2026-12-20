@@ -5,8 +5,8 @@ use curvebook_palette::{FillPattern, Rgba8};
 
 use super::items::{emit_clipped_domain_warning, oriented_pt, oriented_span_rect};
 use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values};
-use crate::hatching::{HatchMetrics, emit_patterned_rect};
-use crate::scene::{ChartScene, ChartWarning, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
+use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
+use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use crate::xy::{SegmentedAxis, compute_central_tendency, compute_raw_error_bounds};
 
 pub(super) type SummaryEb<'a> = (f64, f64, f64, Vec<RawObs>, Option<&'a ErrorBarSpec>);
@@ -128,18 +128,34 @@ pub(super) fn render_floating_bar_item_oriented(
 #[doc(hidden)]
 pub fn render_floating_bar_bounds(scene: &mut ChartScene, lo: f64, hi: f64, mid: Option<f64>, cfg: &FloatingBarRenderCfg<'_>) -> Option<f64> {
     let clip = scene.plot_rect_pt;
-    let (_, py_lo, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
-    let (_, py_hi, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
+    let (_, _, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
+    let (_, _, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_hi {
         emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, hi]);
     }
-    let rect = oriented_span_rect(cfg.cx, cfg.is_horizontal, 0.5 * cfg.slot_w_pt, py_lo, py_hi);
     let border = (cfg.border_width_pt > 0.0).then(|| StrokePaint::solid(cfg.border_color, cfg.border_width_pt));
-    emit_patterned_rect(&mut scene.primitives, rect, cfg.fill_color, cfg.fill_pattern, border, Some(clip), HatchMetrics::PLOT);
+    let mut extent_pt: Option<f64> = None;
+    for span in cfg.val_axis.map_interval(lo, hi) {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
+        let rect = oriented_span_rect(cfg.cx, cfg.is_horizontal, 0.5 * cfg.slot_w_pt, span.start_pt, span.end_pt);
+        emit_patterned_rect(&mut scene.primitives, rect, cfg.fill_color, cfg.fill_pattern, border, Some(seg_clip), HatchMetrics::PLOT);
+        let ext = if cfg.is_horizontal { rect.right() } else { rect.y };
+        extent_pt = Some(match extent_pt {
+            Some(prev) => {
+                if cfg.is_horizontal {
+                    prev.max(ext)
+                } else {
+                    prev.min(ext)
+                }
+            }
+            None => ext,
+        });
+    }
 
     if let Some(m) = mid
-        && let Some((_, pv_m)) = cfg.val_axis.map_value(m)
+        && let Some((seg_idx, pv_m)) = cfg.val_axis.map_value(m)
     {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
         scene.primitives.push(ScenePrimitive::Path {
             path: Path2D::line(
                 oriented_pt(cfg.cx, cfg.is_horizontal, -0.5 * cfg.slot_w_pt, pv_m),
@@ -147,8 +163,226 @@ pub fn render_floating_bar_bounds(scene: &mut ChartScene, lo: f64, hi: f64, mid:
             ),
             fill: None,
             stroke: Some(StrokePaint::solid(cfg.border_color, cfg.border_width_pt.max(1.2))),
-            clip: Some(clip),
+            clip: Some(seg_clip),
         });
     }
-    Some(if cfg.is_horizontal { rect.right() } else { rect.y })
+    extent_pt
+}
+
+/// Emit `violin_tails_clamped` when unclipped KDE tails extend beyond the axis range by a
+/// scale-relative tolerance, formatting bounds adaptively for small-scale assays (`HV-480`).
+pub(super) fn maybe_warn_violin_tails_clamped(
+    warnings: &mut Vec<ChartWarning>,
+    val_axis: &SegmentedAxis,
+    unclipped_bounds: Option<(f64, f64)>,
+    kind_label: &str,
+) {
+    let Some((kde_lo, kde_hi)) = unclipped_bounds else {
+        return;
+    };
+    if val_axis.segments.is_empty() || warnings.iter().any(|w| w.code == "violin_tails_clamped") {
+        return;
+    }
+    let axis_min = val_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
+    let axis_max = val_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
+    let axis_span = (axis_max - axis_min).abs();
+    let tol = if axis_span > 0.0 { axis_span * 1e-6 } else { axis_min.abs().max(axis_max.abs()) * 1e-6 };
+    if kde_lo < axis_min - tol || kde_hi > axis_max + tol {
+        let lo_s = curvebook_math::format::format_adaptive_scalar(kde_lo, 4);
+        let hi_s = curvebook_math::format::format_adaptive_scalar(kde_hi, 4);
+        let amin_s = curvebook_math::format::format_adaptive_scalar(axis_min, 4);
+        let amax_s = curvebook_math::format::format_adaptive_scalar(axis_max, 4);
+        warnings.push(ChartWarning::new(
+            "violin_tails_clamped",
+            format!("{kind_label} KDE tails [{lo_s}, {hi_s}] extend beyond axis range [{amin_s}, {amax_s}] and were clamped"),
+        ));
+    }
+}
+
+/// Parameters for segment-aware KDE violin/raincloud contour emission (`HV-271`, `HV-480`).
+pub(super) struct SegmentedViolinContourCfg<'a> {
+    pub profile: &'a [(f64, f64)],
+    pub base_coord_pt: f64,
+    pub left_scale: f64,
+    pub right_scale: f64,
+    pub val_axis: &'a SegmentedAxis,
+    pub is_horizontal: bool,
+    pub legacy_v1: bool,
+    pub clip: RectPt,
+}
+
+/// Partition a KDE profile by `val_axis` segment index and emit one closed contour per segment
+/// clipped to that segment's plot sub-rect, returning the updated peak extent along the value axis.
+pub(super) fn emit_segmented_violin_contours<F>(scene: &mut ChartScene, cfg: &SegmentedViolinContourCfg<'_>, mut emit_path: F) -> Option<f64>
+where
+    F: FnMut(&mut ChartScene, Path2D, RectPt),
+{
+    let mut current_seg: Option<usize> = None;
+    let mut right_pts: Vec<PointPt> = Vec::with_capacity(cfg.profile.len());
+    let mut left_pts: Vec<PointPt> = Vec::with_capacity(cfg.profile.len());
+    let mut extent_pt: Option<f64> = None;
+
+    let flush = |scene: &mut ChartScene, seg_idx: usize, right_pts: &mut Vec<PointPt>, left_pts: &mut Vec<PointPt>, emit_path: &mut F| {
+        if right_pts.len() >= 2 {
+            let path = if cfg.legacy_v1 {
+                let mut contour = Vec::with_capacity(right_pts.len() + left_pts.len());
+                contour.extend_from_slice(right_pts);
+                contour.extend(left_pts.iter().rev().copied());
+                Path2D::polygon(&contour)
+            } else {
+                crate::curve_geom::build_fitted_violin_path(right_pts, left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
+            };
+            let seg_clip = cfg.val_axis.segment_clip_rect(cfg.clip, seg_idx);
+            emit_path(scene, path, seg_clip);
+        }
+        right_pts.clear();
+        left_pts.clear();
+    };
+
+    for &(yv, norm_d) in cfg.profile {
+        match cfg.val_axis.map_value(yv) {
+            Some((seg_idx, pv)) => {
+                if let Some(prev) = current_seg
+                    && prev != seg_idx
+                {
+                    flush(scene, prev, &mut right_pts, &mut left_pts, &mut emit_path);
+                }
+                current_seg = Some(seg_idx);
+                right_pts.push(oriented_pt(cfg.base_coord_pt, cfg.is_horizontal, norm_d * cfg.right_scale, pv));
+                left_pts.push(oriented_pt(cfg.base_coord_pt, cfg.is_horizontal, norm_d * cfg.left_scale, pv));
+                extent_pt = Some(match extent_pt {
+                    Some(prev) => {
+                        if cfg.is_horizontal {
+                            prev.max(pv)
+                        } else {
+                            prev.min(pv)
+                        }
+                    }
+                    None => pv,
+                });
+            }
+            None => {
+                if let Some(prev) = current_seg.take() {
+                    flush(scene, prev, &mut right_pts, &mut left_pts, &mut emit_path);
+                }
+            }
+        }
+    }
+    if let Some(prev) = current_seg.take() {
+        flush(scene, prev, &mut right_pts, &mut left_pts, &mut emit_path);
+    }
+    extent_pt
+}
+
+/// Parameters for segment-aware box-and-whisker emission shared by boxplots and rainclouds (`HV-270`, `HV-271`).
+pub(super) struct SegmentedBoxWhiskerCfg<'a> {
+    pub cx: f64,
+    pub box_w: f64,
+    pub cap_half: f64,
+    pub val_axis: &'a SegmentedAxis,
+    pub is_horizontal: bool,
+    pub fill_color: Rgba8,
+    pub fill_pattern: FillPattern,
+    pub whisker_stroke: StrokePaint,
+    pub box_stroke: StrokePaint,
+    pub median_stroke: StrokePaint,
+}
+
+/// Emit whisker stems, whisker caps, IQR box, and median rule split cleanly per axis segment.
+pub(super) fn emit_segmented_box_and_whiskers(
+    scene: &mut ChartScene,
+    w_lo: f64,
+    q1: f64,
+    median: f64,
+    q3: f64,
+    w_hi: f64,
+    cfg: &SegmentedBoxWhiskerCfg<'_>,
+) -> f64 {
+    let clip = scene.plot_rect_pt;
+    let cx = cfg.cx;
+    let is_horizontal = cfg.is_horizontal;
+    let mut extent_pt = if is_horizontal { clip.x } else { clip.bottom() };
+    let mut track = |v: f64| {
+        extent_pt = if is_horizontal { extent_pt.max(v) } else { extent_pt.min(v) };
+    };
+
+    // Lower & upper whisker stems clipped per segment.
+    for (lo_d, hi_d) in [(w_lo, q1), (q3, w_hi)] {
+        for span in cfg.val_axis.map_interval(lo_d, hi_d) {
+            let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, span.start_pt), oriented_pt(cx, is_horizontal, 0.0, span.end_pt)),
+                fill: None,
+                stroke: Some(cfg.whisker_stroke),
+                clip: Some(seg_clip),
+            });
+            track(span.start_pt);
+            track(span.end_pt);
+        }
+    }
+    // Whisker caps only where the whisker endpoint maps inside an axis segment.
+    for end_val in [w_lo, w_hi] {
+        if let Some((seg_idx, pv)) = cfg.val_axis.map_value(end_val) {
+            let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D::line(oriented_pt(cx, is_horizontal, -cfg.cap_half, pv), oriented_pt(cx, is_horizontal, cfg.cap_half, pv)),
+                fill: None,
+                stroke: Some(cfg.whisker_stroke),
+                clip: Some(seg_clip),
+            });
+            track(pv);
+        }
+    }
+    // IQR box split per segment.
+    for span in cfg.val_axis.map_interval(q1, q3) {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
+        let box_rect = oriented_span_rect(cx, is_horizontal, 0.5 * cfg.box_w, span.start_pt, span.end_pt);
+        emit_patterned_rect(
+            &mut scene.primitives,
+            box_rect,
+            cfg.fill_color,
+            cfg.fill_pattern,
+            Some(cfg.box_stroke),
+            Some(seg_clip),
+            HatchMetrics::PLOT,
+        );
+        track(if is_horizontal { box_rect.right() } else { box_rect.y });
+    }
+    // Median rule on its owning segment.
+    if let Some((seg_idx, pv_med)) = cfg.val_axis.map_value(median) {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * cfg.box_w, pv_med), oriented_pt(cx, is_horizontal, 0.5 * cfg.box_w, pv_med)),
+            fill: None,
+            stroke: Some(cfg.median_stroke),
+            clip: Some(seg_clip),
+        });
+        track(pv_med);
+    }
+    extent_pt
+}
+
+/// Emit a solid-filled patterned violin path (helper keeping `items.rs` and `raincloud.rs` concise).
+pub(super) fn emit_patterned_violin_contour(
+    scene: &mut ChartScene,
+    path: Path2D,
+    fill_color: Rgba8,
+    fill_pattern: FillPattern,
+    stroke_color: Rgba8,
+    seg_clip: RectPt,
+) {
+    emit_patterned_path(
+        &mut scene.primitives,
+        path,
+        fill_color,
+        fill_pattern,
+        Some(StrokePaint::solid(stroke_color, 1.0)),
+        Some(seg_clip),
+        HatchMetrics::PLOT,
+    );
+}
+
+/// Emit a solid-filled half-violin polygon clipped to a segment sub-rect.
+pub(super) fn emit_solid_violin_contour(scene: &mut ChartScene, path: Path2D, fill: FillPaint, stroke: Option<StrokePaint>, seg_clip: RectPt) {
+    scene.primitives.push(ScenePrimitive::Path { path, fill: Some(fill), stroke, clip: Some(seg_clip) });
 }

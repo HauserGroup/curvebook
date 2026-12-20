@@ -476,12 +476,7 @@ pub(crate) fn compute_result_input_fingerprint(
                 hasher.write_tag(12);
                 hasher.write_str(data_sheet_id.as_str());
                 hasher.write_u64(data_set_index as u64);
-                let title = doc.data_sheet(&data_sheet_id).and_then(|ds| match &ds.archetype {
-                    TableArchetype::Xy(xy) => xy.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-                    TableArchetype::Grouped(g) => g.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-                    TableArchetype::Column(c) => c.data_sets.get(data_set_index).map(|col| col.title.as_str()),
-                    _ => None,
-                });
+                let title = doc.data_sheet(&data_sheet_id).and_then(|ds| ds.archetype.column_title(data_set_index));
                 match title {
                     Some(title) => {
                         hasher.write_tag(1);

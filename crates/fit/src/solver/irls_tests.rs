@@ -188,3 +188,108 @@ fn canonical_obs_order_sorts_by_dataset_x_y_and_weight() {
     let order = canonical_obs_order(&scrambled).expect("canonical permutation");
     assert_eq!(order, vec![4, 2, 1, 3, 0]);
 }
+
+#[test]
+fn shared_poisson_fit_stores_deviance_in_per_dataset_weighted_ss() {
+    use crate::solver::fit::fit_nonlinear;
+    use crate::solver::results::SolverConfig;
+    use curvebook_doc::{FitMethod, ParameterRule, ParameterScope};
+    use curvebook_fit_models::library::get_builtin_model;
+
+    // HV-491: shared-parameter PoissonDeviance fit must store Poisson deviance (not Pearson chi^2)
+    // in each FittedDatasetResult::weighted_ss, matching poisson_gof.deviance and summing to fit.weighted_ss.
+    let model = get_builtin_model("straight_line").expect("straight_line");
+    let ds0 = DatasetSeries {
+        data_set_index: 0,
+        label: "A".to_owned(),
+        points: vec![DataPoint::xy(0.0, 1.0), DataPoint::xy(1.0, 9.0), DataPoint::xy(2.0, 4.0), DataPoint::xy(3.0, 20.0), DataPoint::xy(4.0, 11.0)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let ds1 = DatasetSeries {
+        data_set_index: 1,
+        label: "B".to_owned(),
+        points: vec![DataPoint::xy(0.0, 3.0), DataPoint::xy(1.0, 2.0), DataPoint::xy(2.0, 15.0), DataPoint::xy(3.0, 8.0), DataPoint::xy(4.0, 25.0)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let cfg = SolverConfig {
+        method: FitMethod::PoissonDeviance,
+        compute_profile_ci: false,
+        compute_bands: false,
+        parameter_rules: vec![ParameterRule {
+            name: "Slope".to_owned(),
+            scope: ParameterScope::SharedGlobal,
+            initial_override: Some(3.0),
+            lower_bound: Some(0.0),
+            upper_bound: None,
+        }],
+        ..SolverConfig::default()
+    };
+    let fit = fit_nonlinear(model.as_ref(), &[ds0, ds1], &HookContext::default(), &cfg).expect("shared poisson fit");
+    assert_eq!(fit.status, FitStatus::Converged);
+    let mut sum_ds_wss = 0.0_f64;
+    for ds in &fit.datasets {
+        let gof = ds.poisson_gof.as_ref().expect("per-dataset poisson_gof");
+        assert!(
+            (ds.weighted_ss - gof.deviance).abs() < 1e-10 * gof.deviance.abs().max(1.0),
+            "ds {} weighted_ss={} != poisson_gof.deviance={} (pearson={})",
+            ds.label,
+            ds.weighted_ss,
+            gof.deviance,
+            gof.pearson_chi2
+        );
+        sum_ds_wss += ds.weighted_ss;
+    }
+    assert!(
+        (sum_ds_wss - fit.weighted_ss).abs() < 1e-10 * fit.weighted_ss.abs().max(1.0),
+        "sum(ds.weighted_ss)={sum_ds_wss} != fit.weighted_ss={}",
+        fit.weighted_ss
+    );
+}
+
+#[test]
+fn weighted_gof_and_pure_error_scale_invariant_at_extreme_y() {
+    use crate::solver::inference::{compute_weighted_gof, group_pure_error_ss_ls, obs_y_centered_ss, obs_y_ss};
+
+    // HV-492: under InvY2 (sqrt_weight = 1/|y|), extreme |y| = 1e-160 and 1e160 must match unit scale
+    // without overflowing or underflowing sqrt_weight^2.
+    let base_ys = [1.0_f64, 2.0, 4.0, 8.0];
+    let mk_obs = |scale: f64| -> Vec<ObsRecord> {
+        base_ys
+            .iter()
+            .enumerate()
+            .map(|(i, &y)| {
+                let ys = y * scale;
+                make_obs(0, i as f64, ys, 1.0 / ys.abs())
+            })
+            .collect()
+    };
+    let obs_unit = mk_obs(1.0);
+    let ss_unit = obs_y_ss(&obs_unit);
+    let css_unit = obs_y_centered_ss(&obs_unit);
+    let gof_unit = compute_weighted_gof(&obs_unit, 0.1, 4, 2);
+    let pe_unit = group_pure_error_ss_ls(&obs_unit, &[0, 1, 2, 3]).expect("unit pure error");
+
+    for scale in [1e-160_f64, 1e160_f64] {
+        let obs_s = mk_obs(scale);
+        let ss_s = obs_y_ss(&obs_s);
+        let css_s = obs_y_centered_ss(&obs_s);
+        let gof_s = compute_weighted_gof(&obs_s, 0.1, 4, 2);
+        let pe_s = group_pure_error_ss_ls(&obs_s, &[0, 1, 2, 3]).expect("scaled pure error");
+
+        assert!((ss_s - ss_unit).abs() < 1e-12 * ss_unit, "scale={scale:e} obs_y_ss={ss_s} vs {ss_unit}");
+        assert!((css_s - css_unit).abs() < 1e-12 * css_unit, "scale={scale:e} obs_y_centered_ss={css_s} vs {css_unit}");
+        assert!(
+            (gof_s.weighted_r_squared.expect("wr2") - gof_unit.weighted_r_squared.expect("unit wr2")).abs() < 1e-12,
+            "scale={scale:e} wr2={:?} vs {:?}",
+            gof_s.weighted_r_squared,
+            gof_unit.weighted_r_squared
+        );
+        assert!((pe_s - pe_unit).abs() < 1e-12 * pe_unit, "scale={scale:e} pe={pe_s} vs {pe_unit}");
+    }
+}

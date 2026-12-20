@@ -51,8 +51,8 @@ pub use clamp::SafeClamp;
 pub use dist::noncentral::{noncentral_chi2_ci, noncentral_f_ci, noncentral_t_ci};
 pub use error::MathError;
 pub use format::{
-    format_adaptive_p_value, format_estimate_with_se, format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits,
-    format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
+    format_adaptive_p_value, format_adaptive_scalar, format_checklist_p_value, format_estimate_with_se, format_exact_float, format_sig_figs_tex,
+    format_sig_figs_trimmed, format_significant_digits, format_with_decimal_places, se_decimal_places, trim_decimal_trailing_zeros,
 };
 pub use linalg::{
     Cholesky, DenseMatrix, LeastSquaresSolution, PivotedQr, PivotedQrWorkspace, Svd, SymEigen, cholesky, parameter_dependencies, qr, qr_col_pivoted,
@@ -66,6 +66,7 @@ pub use quantile::{
 pub use rng::DeterministicRng;
 pub use rout::{RoutCoreResult, compute_rsdr, rout_detect_outliers_core};
 pub use special::with_math_work_budget;
+pub use sum::{scaled_norm2, scaled_pooled_sd, scaled_sum_squares};
 
 /// Canonicalize IEEE 754 negative zero (`-0.0`) to positive zero (`+0.0`), preserving `+0.0`,
 /// all non-zero finite and infinite values, and `NaN` bit-for-bit without epsilon snapping.
@@ -544,8 +545,9 @@ mod tests {
     #[test]
     fn symlog10_and_asinh_roundtrip_and_edge_cases() {
         // Documented relative tolerance for Symlog10 / Asinh round-trips across ~600 orders of
-        // magnitude (`5e-324` to `1e308`): `1e-13 * |u|.max(1.0)` (allowing ~1e-13 relative error
-        // from exponent-scaling `ln(10)` / `ln(2)` near `1e308`).
+        // magnitude (`5e-324` to `1e308`): `1e-13 * |u|` (allowing ~1e-13 relative error from
+        // exponent-scaling `ln(10)` / `ln(2)` near `1e308`), with explicit non-invertible
+        // underflow assertions where `|u| / (linthresh * ln(10))` underflows below `0.5 * 2^-1074`.
         let cases = [
             // Standard positive, negative, linear core (`|u| << linthresh`), and wide range.
             (AxisScale::Symlog10 { linthresh: 1.0 }, -250.0),
@@ -557,8 +559,6 @@ mod tests {
             (AxisScale::Symlog10 { linthresh: 0.01 }, 100.0),
             (AxisScale::Symlog10 { linthresh: 0.01 }, -1e-12),
             // Subnormals and near-`1e308`.
-            (AxisScale::Symlog10 { linthresh: 1.0 }, 5e-324),
-            (AxisScale::Symlog10 { linthresh: 1.0 }, -5e-324),
             (AxisScale::Symlog10 { linthresh: 5e-324 }, 5e-324),
             (AxisScale::Symlog10 { linthresh: 5e-324 }, -5e-324),
             (AxisScale::Symlog10 { linthresh: 1.0 }, f64::MIN_POSITIVE),
@@ -595,11 +595,21 @@ mod tests {
             let t = scale.transform(u).unwrap();
             assert!(t.is_finite(), "{scale:?}: transform({u:e}) must be finite");
             let u_back = scale.inverse(t).unwrap();
-            let tol = 1e-13 * u.abs().max(1.0);
+            let tol = 1e-13 * u.abs();
             assert!((u_back - u).abs() <= tol, "{scale:?}: {u:e} -> {t:e} -> {u_back:e} (err={:e}, tol={tol:e})", (u_back - u).abs());
             // Odd symmetry: g(-u) == -g(u).
             let t_neg = scale.transform(-u).unwrap();
             assert_eq!(t_neg, normalize_zero(-t), "{scale:?}: odd symmetry failed at u={u:e}");
+        }
+
+        // Explicit subnormal underflow cases: `5e-324 / ln(10) < 0.5 * f64::from_bits(1)` rounds
+        // to exact `0.0` in binary64, so `Symlog10 { linthresh: 1.0 }` is non-invertible there.
+        for u in [5e-324_f64, -5e-324_f64] {
+            let scale = AxisScale::Symlog10 { linthresh: 1.0 };
+            let t = scale.transform(u).unwrap();
+            assert_eq!(t, 0.0, "Symlog10(linthresh=1.0) at {u:e} must underflow to 0.0");
+            assert!(!t.is_sign_negative());
+            assert_eq!(scale.inverse(t), Some(0.0));
         }
 
         // Exact +0.0 / -0.0 canonicalization.

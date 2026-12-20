@@ -206,11 +206,11 @@ pub(crate) fn prune_out_of_bounds_point_overrides(doc: &mut ProjectDocument) {
         }
         let GraphSpec { kind, primary_source_sheet_id, series, point_overrides, .. } = &mut gs.spec;
         let view = PointOverrideSpecView { kind: *kind, primary_source_sheet_id, series };
-        point_overrides.retain(|ov| {
-            let Ok((row_count, subcol_count)) = point_override_bounds_parts(data_sheets, result_sheets, view, ov.series_index) else {
-                return false;
-            };
-            ov.point_index < row_count && ov.subcol.is_none_or(|sc| sc < subcol_count)
+        point_overrides.retain(|ov| match point_override_bounds_parts(data_sheets, result_sheets, view, ov.series_index) {
+            Ok((row_count, subcol_count)) => ov.point_index < row_count && ov.subcol.is_none_or(|sc| sc < subcol_count),
+            // Preserve overrides while a backing ResultSheet is temporarily `Failed` (`HV-548`).
+            Err(err) if err.code == ErrorCode::Conflict => true,
+            Err(_) => false,
         });
     }
 }

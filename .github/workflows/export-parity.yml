@@ -65,7 +65,7 @@ jobs:
         with:
           prefix-key: v0-rust-export-parity
           shared-key: ${{ runner.os }}-${{ runner.arch }}
-          save-if: 'true'
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
       - name: Stage pinned Liberation Sans 2.1.5 export fonts (Unix)
         if: runner.os != 'Windows'
         shell: bash

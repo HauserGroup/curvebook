@@ -67,7 +67,7 @@ impl ResultTabSeContext {
             return Self::default();
         }
 
-        let Some(total_cells) = num_rows.checked_mul(num_cols) else {
+        let Some(total_cells) = num_rows.checked_mul(num_cols).filter(|&n| n <= crate::error::MAX_RESULT_TAB_CELLS) else {
             return Self::default();
         };
         let mut decimals = vec![None; total_cells];

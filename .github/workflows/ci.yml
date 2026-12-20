@@ -428,9 +428,39 @@ jobs:
       - name: Run policy stage
         run: cargo run --locked -p xtask --features docs-site -- ci policy
 
+  packaging-licenses:
+    name: CI / packaging licenses
+    needs: [classify]
+    if: needs.classify.outputs.needs_freebsd == 'true' || needs.classify.outputs.needs_windows_arm64 == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/ci-setup
+        timeout-minutes: 10
+        with:
+          restore-cache: 'false'
+          save-cache: 'false'
+          install-gui-libs: 'false'
+          install-linker: 'false'
+          install-about: 'true'
+      - name: Generate license notices
+        timeout-minutes: 5
+        run: |
+          cargo fetch --locked
+          mkdir -p licenses
+          cargo about generate about.hbs -o licenses/THIRD-PARTY-LICENSES.html
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-license-notices
+          path: licenses/THIRD-PARTY-LICENSES.html
+          if-no-files-found: error
+
   freebsd:
     name: CI / FreeBSD x86_64 CLI
-    needs: [classify]
+    needs: [classify, packaging-licenses]
     if: needs.classify.outputs.needs_freebsd == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -438,6 +468,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-license-notices
+          path: licenses
       - name: Build and package inside FreeBSD VM
         uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
@@ -454,7 +488,7 @@ jobs:
 
   windows-arm64:
     name: CI / Windows ARM64 MSI
-    needs: [classify]
+    needs: [classify, packaging-licenses]
     if: needs.classify.outputs.needs_windows_arm64 == 'true'
     runs-on: windows-11-arm
     timeout-minutes: 45
@@ -462,6 +496,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ci-license-notices
+          path: licenses
       - name: Install Rust toolchain
         uses: ./.github/actions/rust-toolchain
         with:

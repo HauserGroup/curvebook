@@ -126,6 +126,15 @@ pub(super) fn split_annotation_layers(scene: &ChartScene, annotation_index: usiz
     Some((base, overlay))
 }
 
+fn keep_drag_preview_texture_alive(ctx: &egui::Context, slot_tag: &str) {
+    let tid = canvas_texture_slot_id(slot_tag);
+    crate::egui_shell::keep_alive_in_ctx(ctx, tid, move |c| {
+        c.data_mut(|d| {
+            d.remove::<egui::TextureHandle>(tid);
+        });
+    });
+}
+
 /// Drop the preview and free its layer textures.
 pub(super) fn clear_drag_preview(ctx: &egui::Context, state: &mut CanvasViewEguiState) {
     if let Some(preview) = state.annotation_drag_preview.take() {
@@ -266,8 +275,14 @@ pub(super) fn paint_drag_preview(
     overlay_key.view_affine_bits = quantize_view_affine_bits(ov_affine);
     if preview.overlay.as_ref().is_none_or(|l| l.key != overlay_key) {
         let rendered = render_scene_viewport(&preview.overlay_scene, ov_w_px, ov_h_px, ov_affine, app.preview_filter).ok();
-        let tex = rendered.map(|r| upload_canvas_texture(ctx, &overlay_tag(&preview.slot_tag), straight_alpha_color_image(&r)));
+        let tex = rendered.map(|r| {
+            let tag = overlay_tag(&preview.slot_tag);
+            keep_drag_preview_texture_alive(ctx, &tag);
+            upload_canvas_texture(ctx, &tag, straight_alpha_color_image(&r))
+        });
         preview.overlay = Some(PreviewLayer { key: overlay_key, tex, doc_rect: ov_doc_rect });
+    } else if preview.overlay.as_ref().is_some_and(|l| l.tex.is_some()) {
+        keep_drag_preview_texture_alive(ctx, &overlay_tag(&preview.slot_tag));
     }
 
     if preview.base.as_ref().is_none_or(|l| l.key != layer_key) {
@@ -300,9 +315,15 @@ pub(super) fn paint_drag_preview(
                 }
             };
         if let Some(img) = rendered {
-            let tex = img.map(|c| upload_canvas_texture(ctx, &base_tag(&preview.slot_tag), c));
+            let tex = img.map(|c| {
+                let tag = base_tag(&preview.slot_tag);
+                keep_drag_preview_texture_alive(ctx, &tag);
+                upload_canvas_texture(ctx, &tag, c)
+            });
             preview.base = Some(PreviewLayer { key: layer_key.clone(), tex, doc_rect: geom.doc_rect });
         }
+    } else if preview.base.as_ref().is_some_and(|l| l.tex.is_some()) {
+        keep_drag_preview_texture_alive(ctx, &base_tag(&preview.slot_tag));
     }
 
     let (w_pt, h_pt) = (spec.scene.width_pt, spec.scene.height_pt);

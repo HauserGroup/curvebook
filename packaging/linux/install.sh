@@ -73,6 +73,13 @@ if [ "$CUSTOM_PREFIX" -eq 0 ]; then
   DATA_DIR="${XDG_DATA_HOME:-$PREFIX/share}"
   DATA_DIR="${DATA_DIR%/}"
 else
+  case "$PREFIX" in
+    /*) ;;
+    *)
+      echo "error: --prefix must be an absolute path: $PREFIX" >&2
+      exit 2
+      ;;
+  esac
   if [ "$PREFIX" != "/" ]; then
     PREFIX="${PREFIX%/}"
   fi
@@ -134,8 +141,8 @@ install_escaped_entry() {
   exec_path="$2"
   src_file="$3"
   dst_file="$4"
-  ENTRY_TMP="$dst_file.tmp.$$"
-  trap 'rm -f "$ENTRY_TMP"' EXIT
+  ENTRY_TMP="$(mktemp "$dst_file.tmp.XXXXXX")"
+  trap 'if [ -n "$ENTRY_TMP" ]; then rm -f -- "$ENTRY_TMP"; fi' EXIT
   ENTRY_MODE="$entry_mode" EXEC_PATH="$exec_path" awk '
     function escape_tryexec(s,    i, c, out) {
       out = ""

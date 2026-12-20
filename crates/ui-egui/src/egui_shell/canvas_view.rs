@@ -95,6 +95,7 @@ pub struct CanvasViewEguiState {
     pub last_active_paper_sheet_id: Option<SheetId>,
     pub last_paper_rect_pt: Option<Rect>,
     pub last_scene_size_pt: Option<[f64; 2]>,
+    pub last_max_pan_pt: Option<[f32; 2]>,
     /// Sheet whose pan & selection are currently materialized in `pan_pt` / `selected_*`.
     pub active_viewport_sheet: Option<SheetId>,
     /// Saved pan & selection state keyed per [`SheetId`].
@@ -158,6 +159,7 @@ impl Default for CanvasViewEguiState {
             last_active_paper_sheet_id: None,
             last_paper_rect_pt: None,
             last_scene_size_pt: None,
+            last_max_pan_pt: None,
             active_viewport_sheet: None,
             sheet_viewports: BTreeMap::new(),
             fit_zoom_active: true,
@@ -695,6 +697,7 @@ fn resolve_canvas_pan(app: &UiApp, state: &mut CanvasViewEguiState, is_secondary
     state.last_split_enabled = Some(app.split.enabled);
     let max_pan_x = (paper_size.x * 0.5 + mat_rect.width() * 0.5 - 32.0).max(0.0);
     let max_pan_y = (paper_size.y * 0.5 + mat_rect.height() * 0.5 - 32.0).max(0.0);
+    state.last_max_pan_pt = Some([max_pan_x, max_pan_y]);
     if app.split.enabled {
         state.pan_pt[0] = state.pan_pt[0].clamp_or_lo(-max_pan_x, max_pan_x);
         state.pan_pt[1] = state.pan_pt[1].clamp_or_lo(-max_pan_y, max_pan_y);

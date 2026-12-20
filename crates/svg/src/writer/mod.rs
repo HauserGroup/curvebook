@@ -234,6 +234,12 @@ pub(super) struct SvgImageAsset<'a> {
     pub(super) data_uri: String,
 }
 
+#[derive(Debug, Clone)]
+pub(super) enum SvgGroupFrame {
+    Clip(String),
+    Group(String),
+}
+
 pub(super) struct SvgRenderCtx<'a> {
     pub(super) options: &'a SvgExportOptions,
     pub(super) typography: &'a ExportTypography,
@@ -251,8 +257,8 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) image_buckets: BTreeMap<(u32, u32, u32), Vec<usize>>,
     pub(super) has_images: bool,
     pub(super) body: String,
-    pub(super) clip_depth: usize,
-    pub(super) group_depth: usize,
+    pub(super) open_frames: Vec<SvgGroupFrame>,
+    pub(super) inline_indent: usize,
     pub(super) used_group_ids: HashSet<String>,
     pub(super) total_path_commands: usize,
     pub(super) total_glyph_uses: usize,
@@ -291,8 +297,8 @@ impl<'a> SvgRenderCtx<'a> {
             image_buckets: BTreeMap::new(),
             has_images: false,
             body: String::with_capacity(estimated_body_bytes.max(2048).min(max_output_bytes).min(1024 * 1024)),
-            clip_depth: 0,
-            group_depth: 0,
+            open_frames: Vec::new(),
+            inline_indent: 0,
             used_group_ids: HashSet::new(),
             total_path_commands: 0,
             total_glyph_uses: 0,
@@ -388,7 +394,7 @@ impl<'a> SvgRenderCtx<'a> {
 
     pub(super) fn push_indent(&mut self, extra: usize) {
         if self.options.pretty {
-            let depth = 1 + self.clip_depth + self.group_depth + extra;
+            let depth = 1 + self.open_frames.len() + self.inline_indent + extra;
             for _ in 0..depth {
                 self.body.push_str("  ");
             }
@@ -676,15 +682,39 @@ fn render_svg_core(
         return Err(SvgError::InvalidScene { message: String::from("SVG raster_layer_dpi must be positive") });
     }
     let start_idx = if options.transparent_bg { scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg)) } else { 0 };
-    let resolved_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
-        let map_render_err = |err: curvebook_render::RenderError| match err {
-            curvebook_render::RenderError::InvalidTarget { message } => SvgError::InvalidScene { message },
-            curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
-                SvgError::EncodingFailed { message: err.to_string() }
+    let map_render_err = |err: curvebook_render::RenderError| match err {
+        curvebook_render::RenderError::InvalidTarget { message } => SvgError::InvalidScene { message },
+        curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
+            SvgError::EncodingFailed { message: err.to_string() }
+        }
+    };
+    let use_raster_layers = options.rasterize_layers && !scene.raster_layers.is_empty();
+    let (rasterized_prim_count, active_layer_count) = if use_raster_layers {
+        let (ordered_layers, _) = curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
+        ordered_layers.iter().fold((0_usize, 0_usize), |(prims, count), l| {
+            if l.primitive_end <= start_idx {
+                (prims, count)
+            } else {
+                let eff_start = l.primitive_start.max(start_idx);
+                if eff_start < l.primitive_end {
+                    (prims.saturating_add(l.primitive_end.saturating_sub(eff_start)), count.saturating_add(1))
+                } else {
+                    (prims, count)
+                }
             }
-        };
+        })
+    } else {
+        (0, 0)
+    };
+    let effective_prim_count =
+        scene.primitives.len().saturating_sub(start_idx).saturating_sub(rasterized_prim_count).saturating_add(active_layer_count);
+    if effective_prim_count > MAX_SVG_PRIMITIVES {
+        return Err(SvgError::ResourceLimit {
+            message: format!("SVG scene primitive count {effective_prim_count} exceeds maximum {MAX_SVG_PRIMITIVES}"),
+        });
+    }
+    let resolved_layers = if use_raster_layers && active_layer_count > 0 {
         let layer_scene: Cow<'_, ChartScene> = if start_idx > 0 && scene.raster_layers.iter().any(|l| l.primitive_start < start_idx) {
-            let _ = curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
             let mut cloned = scene.clone();
             cloned.raster_layers = cloned
                 .raster_layers
@@ -708,15 +738,6 @@ fn render_svg_core(
     } else {
         Vec::new()
     };
-    let rasterized_prim_count: usize =
-        resolved_layers.iter().filter(|l| l.primitive_start >= start_idx).map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
-    let effective_prim_count =
-        scene.primitives.len().saturating_sub(start_idx).saturating_sub(rasterized_prim_count).saturating_add(resolved_layers.len());
-    if effective_prim_count > MAX_SVG_PRIMITIVES {
-        return Err(SvgError::ResourceLimit {
-            message: format!("SVG scene primitive count {effective_prim_count} exceeds maximum {MAX_SVG_PRIMITIVES}"),
-        });
-    }
     let prec = usize::from(options.precision.min(MAX_PRECISION));
     let w = format_scalar(scene.width_pt, prec)?;
     let h = format_scalar(scene.height_pt, prec)?;
@@ -752,17 +773,43 @@ fn render_svg_core(
             ScenePrimitive::PushClip { rect } => {
                 let clip_idx = ctx.clips.register(*rect, ctx.prec)?;
                 ctx.push_indent(0);
-                let clip_id = ctx.clips.id(clip_idx)?;
+                let clip_id = ctx.clips.id(clip_idx)?.to_owned();
                 let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
                 ctx.push_newline();
-                ctx.clip_depth += 1;
+                ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
             }
             ScenePrimitive::PopClip => {
-                if ctx.clip_depth > 0 {
-                    ctx.clip_depth -= 1;
+                if let Some(pos) = ctx.open_frames.iter().rposition(|f| matches!(f, SvgGroupFrame::Clip(_))) {
+                    let mut reopen = Vec::new();
+                    while ctx.open_frames.len() > pos + 1 {
+                        if let Some(frame) = ctx.open_frames.pop() {
+                            ctx.push_indent(0);
+                            ctx.body.push_str("</g>");
+                            ctx.push_newline();
+                            reopen.push(frame);
+                        }
+                    }
+                    let _ = ctx.open_frames.pop();
                     ctx.push_indent(0);
                     ctx.body.push_str("</g>");
                     ctx.push_newline();
+                    for frame in reopen.into_iter().rev() {
+                        match frame {
+                            SvgGroupFrame::Clip(clip_id) => {
+                                ctx.push_indent(0);
+                                let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
+                                ctx.push_newline();
+                                ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
+                            }
+                            SvgGroupFrame::Group(orig_id) => {
+                                let unique_id = unique_group_id(&mut ctx.used_group_ids, &orig_id);
+                                ctx.push_indent(0);
+                                let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
+                                ctx.push_newline();
+                                ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
+                            }
+                        }
+                    }
                 }
             }
             ScenePrimitive::PushGroup { id } => {
@@ -770,28 +817,47 @@ fn render_svg_core(
                 ctx.push_indent(0);
                 let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
                 ctx.push_newline();
-                ctx.group_depth += 1;
+                ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
             }
             ScenePrimitive::PopGroup => {
-                if ctx.group_depth > 0 {
-                    ctx.group_depth -= 1;
+                if let Some(pos) = ctx.open_frames.iter().rposition(|f| matches!(f, SvgGroupFrame::Group(_))) {
+                    let mut reopen = Vec::new();
+                    while ctx.open_frames.len() > pos + 1 {
+                        if let Some(frame) = ctx.open_frames.pop() {
+                            ctx.push_indent(0);
+                            ctx.body.push_str("</g>");
+                            ctx.push_newline();
+                            reopen.push(frame);
+                        }
+                    }
+                    let _ = ctx.open_frames.pop();
                     ctx.push_indent(0);
                     ctx.body.push_str("</g>");
                     ctx.push_newline();
+                    for frame in reopen.into_iter().rev() {
+                        match frame {
+                            SvgGroupFrame::Clip(clip_id) => {
+                                ctx.push_indent(0);
+                                let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
+                                ctx.push_newline();
+                                ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
+                            }
+                            SvgGroupFrame::Group(orig_id) => {
+                                let unique_id = unique_group_id(&mut ctx.used_group_ids, &orig_id);
+                                ctx.push_indent(0);
+                                let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
+                                ctx.push_newline();
+                                ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
+                            }
+                        }
+                    }
                 }
             }
         }
         ctx.check_output_budget(0)?;
         idx += 1;
     }
-    while ctx.group_depth > 0 {
-        ctx.group_depth -= 1;
-        ctx.push_indent(0);
-        ctx.body.push_str("</g>");
-        ctx.push_newline();
-    }
-    while ctx.clip_depth > 0 {
-        ctx.clip_depth -= 1;
+    while ctx.open_frames.pop().is_some() {
         ctx.push_indent(0);
         ctx.body.push_str("</g>");
         ctx.push_newline();

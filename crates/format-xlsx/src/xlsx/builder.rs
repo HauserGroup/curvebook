@@ -103,7 +103,13 @@ pub(super) fn build_datasheets_from_worksheet(
     emit_date_time_column_warning(
         sheet_info,
         ws,
-        DateTimeWarningWindow { date_1904, data_row_lo: row_lo + skipped + header_count, col_lo, total_cols },
+        DateTimeWarningWindow {
+            date_1904,
+            data_row_lo: row_lo.saturating_add(skipped).saturating_add(header_count),
+            data_row_hi: row_lo.saturating_add(total_rows),
+            col_lo,
+            total_cols,
+        },
         &headers,
         warnings,
     );

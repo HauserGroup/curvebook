@@ -698,18 +698,7 @@ pub fn describe_cld_source(sheet: &ResultSheet, alpha_override: Option<f64>) -> 
     let (test_name, spec_threshold, spec_is_fdr, subject) = match &sheet.analysis.kind {
         AnalysisKind::OneWayAnova(spec) => {
             let is_rank = matches!(spec.method, OneWayMethod::KruskalWallis | OneWayMethod::Friedman);
-            let effective_method = if is_rank
-                && !matches!(spec.multiplicity.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum)
-                && !spec.multiplicity.method.is_fdr()
-            {
-                MultiplicityMethod::DunnRankSum
-            } else if spec.method.uses_welch_unequal_variances()
-                && matches!(spec.multiplicity.method, MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan)
-            {
-                MultiplicityMethod::GamesHowell
-            } else {
-                spec.multiplicity.method
-            };
+            let effective_method = crate::anova::executed_one_way_multiplicity_method(spec);
             let test_name = if is_rank && matches!(effective_method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) {
                 String::from("Dunn's rank-sum test")
             } else {

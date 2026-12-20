@@ -67,6 +67,14 @@ fn scan_metadata_blob(source: &str, idx: usize, payload: &[u8], out: &mut Vec<Br
     visit_ascii_runs_with_nul_fallback(payload, 3, |run| check_single_string_with_extra(source, idx, run, PrismPolicy::Strict, true, out));
 }
 
+pub(crate) fn scan_binary_runtime_bytes(source: &str, bytes: &[u8]) -> Vec<BrandHit> {
+    let mut out = Vec::new();
+    scan_metadata_blob(source, 1, bytes, &mut out);
+    out.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)).then(a.brand.cmp(b.brand)));
+    out.dedup();
+    out
+}
+
 pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     if !png_bytes.starts_with(PNG_SIG) {
@@ -325,7 +333,11 @@ fn check_webp_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
             scan_metadata_blob(&chunk_src, chunk_idx, chunk, &mut out);
             if fourcc == b"EXIF" {
                 let tiff = chunk.strip_prefix(b"Exif\0\0").unwrap_or(chunk);
-                if tiff.starts_with(b"II\x2A\x00") || tiff.starts_with(b"MM\x00\x2A") {
+                if tiff.starts_with(b"II\x2A\x00")
+                    || tiff.starts_with(b"MM\x00\x2A")
+                    || tiff.starts_with(b"II\x2B\x00")
+                    || tiff.starts_with(b"MM\x00\x2B")
+                {
                     out.extend(check_tiff_metadata(&format!("{chunk_src}_tiff"), tiff)?);
                 }
             }
@@ -336,64 +348,93 @@ fn check_webp_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
 }
 
 fn check_tiff_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
-    let little = if bytes.starts_with(b"II\x2A\x00") || bytes.starts_with(b"II\x2B\x00") {
+    const MAX_TIFF_IFDS: usize = 64;
+    const MAX_TIFF_ENTRIES: usize = 256;
+    const MAX_TIFF_META_BYTES: u32 = 4 * 1024 * 1024;
+
+    if bytes.starts_with(b"II\x2B\x00") || bytes.starts_with(b"MM\x00\x2B") {
+        return Err(format!("cannot scan {source}: BigTIFF (version 43) is unsupported (failing closed)"));
+    }
+    let little = if bytes.starts_with(b"II\x2A\x00") {
         true
-    } else if bytes.starts_with(b"MM\x00\x2A") || bytes.starts_with(b"MM\x00\x2B") {
+    } else if bytes.starts_with(b"MM\x00\x2A") {
         false
     } else {
         return Err(format!("cannot scan {source}: invalid TIFF magic signature"));
     };
+    if bytes.len() < 8 {
+        return Err(format!("cannot scan {source}: truncated TIFF header ({} bytes)", bytes.len()));
+    }
     let mut out = Vec::new();
-    if (bytes[2] == 0x2A || bytes[3] == 0x2A) && bytes.len() >= 8 {
-        let u16_at = |off: usize| -> Option<u16> {
-            let s = bytes.get(off..off + 2)?;
-            Some(if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
-        };
-        let u32_at = |off: usize| -> Option<u32> {
-            let s = bytes.get(off..off + 4)?;
-            Some(if little { u32::from_le_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) })
-        };
-        let (mut queue, mut visited) = (vec![u32_at(4).unwrap_or(0) as usize], BTreeSet::new());
-        while let Some(ifd) = queue.pop() {
-            if ifd == 0 || !visited.insert(ifd) || visited.len() > 64 {
+    let u16_at = |off: usize| -> Option<u16> {
+        let end = off.checked_add(2)?;
+        let s = bytes.get(off..end)?;
+        Some(if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
+    };
+    let u32_at = |off: usize| -> Option<u32> {
+        let end = off.checked_add(4)?;
+        let s = bytes.get(off..end)?;
+        Some(if little { u32::from_le_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) })
+    };
+    let first_ifd = u32_at(4).ok_or_else(|| format!("cannot scan {source}: truncated TIFF header"))? as usize;
+    let (mut queue, mut visited) = (vec![first_ifd], BTreeSet::new());
+    while let Some(ifd) = queue.pop() {
+        if ifd == 0 || !visited.insert(ifd) {
+            continue;
+        }
+        if visited.len() > MAX_TIFF_IFDS {
+            return Err(format!("cannot scan {source}: TIFF IFD count exceeds cap {MAX_TIFF_IFDS}"));
+        }
+        let count = usize::from(u16_at(ifd).ok_or_else(|| format!("cannot scan {source}: truncated TIFF IFD at offset {ifd}"))?);
+        if count > MAX_TIFF_ENTRIES {
+            return Err(format!("cannot scan {source}: TIFF IFD at offset {ifd} has {count} entries (exceeds cap {MAX_TIFF_ENTRIES})"));
+        }
+        let entries_bytes = count.checked_mul(12).ok_or_else(|| format!("cannot scan {source}: TIFF IFD size overflow at offset {ifd}"))?;
+        let next_ifd_off = ifd
+            .checked_add(2)
+            .and_then(|v| v.checked_add(entries_bytes))
+            .ok_or_else(|| format!("cannot scan {source}: TIFF IFD offset overflow at offset {ifd}"))?;
+        let next = u32_at(next_ifd_off).ok_or_else(|| format!("cannot scan {source}: truncated TIFF IFD at offset {ifd}"))?;
+        for idx in 0..count {
+            let off = ifd + 2 + idx * 12;
+            let (Some(tag), Some(ty), Some(cnt)) = (u16_at(off), u16_at(off + 2), u32_at(off + 4)) else {
+                return Err(format!("cannot scan {source}: truncated TIFF IFD entry {idx} at offset {ifd}"));
+            };
+            if matches!(tag, 330 | 34665 | 34853 | 40965) && matches!(ty, 4 | 13) {
+                if cnt == 0 || cnt > 16 {
+                    return Err(format!("cannot scan {source}: unsupported TIFF sub-IFD count {cnt} for tag {tag}"));
+                }
+                let v = u32_at(off + 8).ok_or_else(|| format!("cannot scan {source}: truncated TIFF sub-IFD pointer for tag {tag}"))? as usize;
+                if cnt == 1 {
+                    queue.push(v);
+                } else {
+                    for k in 0..cnt as usize {
+                        let ptr_off =
+                            v.checked_add(k * 4).ok_or_else(|| format!("cannot scan {source}: TIFF sub-IFD offset overflow for tag {tag}"))?;
+                        let sub = u32_at(ptr_off).ok_or_else(|| format!("cannot scan {source}: truncated TIFF sub-IFD table for tag {tag}"))?;
+                        queue.push(sub as usize);
+                    }
+                }
                 continue;
             }
-            if ifd + 2 > bytes.len() {
-                return Err(format!("cannot scan {source}: truncated TIFF IFD at offset {ifd}"));
-            }
-            let count = usize::from(u16_at(ifd).unwrap_or(0));
-            for idx in 0..count.min(256) {
-                let off = ifd + 2 + idx * 12;
-                let (Some(tag), Some(ty), Some(cnt)) = (u16_at(off), u16_at(off + 2), u32_at(off + 4)) else { break };
-                if matches!(tag, 330 | 34665 | 34853 | 40965) && matches!(ty, 4 | 13) && (1..=16).contains(&cnt) {
-                    if let Some(v) = u32_at(off + 8) {
-                        if cnt == 1 {
-                            queue.push(v as usize);
-                        } else {
-                            queue.extend((0..cnt as usize).filter_map(|k| u32_at(v as usize + k * 4).map(|s| s as usize)));
-                        }
-                    }
-                    continue;
+            let is_meta = matches!(ty, 2 | 129)
+                || matches!(tag, 270 | 271 | 272 | 305 | 315 | 700 | 33432 | 33723 | 37510 | 40091..=40095 | 42016 | 42032..=42037);
+            if is_meta && cnt > 0 {
+                if cnt > MAX_TIFF_META_BYTES {
+                    return Err(format!("cannot scan {source}: TIFF metadata tag {tag} size {cnt} exceeds cap {MAX_TIFF_META_BYTES}"));
                 }
-                let is_meta = matches!(ty, 2 | 129)
-                    || matches!(tag, 270 | 271 | 272 | 305 | 315 | 700 | 33432 | 33723 | 37510 | 40091..=40095 | 42016 | 42032..=42037);
-                if is_meta && (1..=4 * 1024 * 1024).contains(&cnt) {
-                    let byte_len = cnt as usize;
-                    let slice = if byte_len <= 4 {
-                        bytes.get(off + 8..off + 8 + byte_len)
-                    } else {
-                        u32_at(off + 8).and_then(|v| (v as usize).checked_add(byte_len).and_then(|e| bytes.get(v as usize..e)))
-                    };
-                    if let Some(payload) = slice {
-                        scan_metadata_blob(&format!("{source}#tiff_tag{tag}"), usize::from(tag), payload, &mut out);
-                    }
+                let byte_len = cnt as usize;
+                let payload = if byte_len <= 4 {
+                    bytes.get(off + 8..off + 8 + byte_len)
+                } else {
+                    u32_at(off + 8).and_then(|v| (v as usize).checked_add(byte_len).and_then(|e| bytes.get(v as usize..e)))
                 }
+                .ok_or_else(|| format!("cannot scan {source}: truncated TIFF metadata payload for tag {tag}"))?;
+                scan_metadata_blob(&format!("{source}#tiff_tag{tag}"), usize::from(tag), payload, &mut out);
             }
-            if let Some(next) = u32_at(ifd + 2 + count * 12)
-                && next != 0
-            {
-                queue.push(next as usize);
-            }
+        }
+        if next != 0 {
+            queue.push(next as usize);
         }
     }
     Ok(out)

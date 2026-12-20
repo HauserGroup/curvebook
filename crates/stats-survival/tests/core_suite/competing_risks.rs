@@ -456,3 +456,48 @@ fn gray_test_size_matches_gray_1988_table1_simulation_design() {
         }
     }
 }
+
+#[test]
+fn competing_risks_mv_validates_and_scopes_selected_data_sets() {
+    let mut mv = MultipleVariablesTable::new(4, 8).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[2].title = String::from("Cohort");
+    mv.variables[2].role = VariableRole::Categorical;
+    mv.variables[3].title = String::from("AltGroup");
+    mv.variables[3].role = VariableRole::Categorical;
+    for r in 0..8 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64);
+        mv.variables[1].cells[r] = Cell::number(match r % 3 {
+            0 => 1.0,
+            1 => 2.0,
+            _ => 0.0,
+        });
+        mv.variables[2].cells[r] = Cell::text(if r < 4 { "ArmA" } else { "ArmB" });
+        mv.variables[3].cells[r] = Cell::text(if r % 2 == 0 { "Low" } else { "High" });
+    }
+    let sheet = DataSheet::new(SheetId::new("cr-mv-sel"), "CR MV", TableArchetype::MultipleVariables(mv)).unwrap();
+
+    // Out-of-range selected_data_sets index must return MissingColumn.
+    let mut bad_spec =
+        AnalysisSpec::new(SheetId::new("cr-bad"), sheet.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    bad_spec.selected_data_sets = vec![0, 1, 99];
+    assert!(matches!(run_analysis(&sheet, &bad_spec), Err(StatsError::MissingColumn { index: 99 })));
+
+    // Restricting selected_data_sets to [0, 1] omits the categorical group column at index 2 -> single pooled cohort.
+    let mut pooled_spec =
+        AnalysisSpec::new(SheetId::new("cr-pool"), sheet.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    pooled_spec.selected_data_sets = vec![0, 1];
+    let pooled = run_analysis(&sheet, &pooled_spec).unwrap();
+    assert!(pooled.tabs.iter().all(|t| t.id != "cr-gray-test"), "omitting group col from selected_data_sets must yield single cohort");
+
+    // Selecting [0, 1, 3] infers AltGroup ("Low"/"High") rather than scanning unselected col 2 ("ArmA"/"ArmB").
+    let mut alt_spec =
+        AnalysisSpec::new(SheetId::new("cr-alt"), sheet.id.clone(), AnalysisKind::CompetingRisks(CompetingRisksSpec::default())).unwrap();
+    alt_spec.selected_data_sets = vec![0, 1, 3];
+    let alt = run_analysis(&sheet, &alt_spec).unwrap();
+    let summary_tab = alt.tabs.iter().find(|t| t.id == "cr-summary").expect("cr-summary");
+    assert!(summary_tab.row_labels.iter().any(|l| l.contains("Low")));
+    assert!(summary_tab.row_labels.iter().any(|l| l.contains("High")));
+    assert!(!summary_tab.row_labels.iter().any(|l| l.contains("ArmA")));
+}

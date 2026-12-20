@@ -12,7 +12,7 @@ use super::super::{
     ImportOriginKind, ImportReshapeMode, ImportState, UnstackGridOptions, UnstackGroupOrder, normalize_text_for_encoding, unstack_cell_grid,
 };
 use super::extract::{extract_datasheet_grid, extract_resultsheet_grid};
-use super::paste::{effective_source_text, effective_text};
+use super::paste::{effective_delimiter_and_decimal, effective_source_text, effective_text};
 
 pub(super) struct ReshapePreviewGrid {
     pub(super) headers: Vec<String>,
@@ -23,8 +23,7 @@ pub(super) struct ReshapePreviewGrid {
 
 pub(super) fn compute_reshape_preview(app: &UiApp, state: &ImportState) -> ReshapePreviewGrid {
     let st = &app.grid.import_reshape;
-    let delim = st.tidy_delimiter;
-    let dec = st.decimal_separator;
+    let (delim, dec) = effective_delimiter_and_decimal(app, state);
 
     if matches!(state.origin_kind, ImportOriginKind::InternalDataSheet | ImportOriginKind::InternalResultSheet) {
         return compute_internal_sheet_preview(app, state);

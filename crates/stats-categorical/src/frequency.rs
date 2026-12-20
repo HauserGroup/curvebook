@@ -41,6 +41,7 @@ use curvebook_doc::{
     FrequencyDistributionSpec, FrequencyOutputMode, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype, XyTable,
 };
 use curvebook_math::dist::{norm_cdf, norm_pdf};
+use curvebook_math::format_adaptive_scalar;
 use curvebook_math::sum::SummaryMoments;
 use serde::{Deserialize, Serialize};
 
@@ -729,8 +730,8 @@ pub fn run_frequency_distribution_analysis(
         main_tab.push_row(format!("Bin {}", j + 1), row);
     }
     main_tab.push_footnote(format!(
-        "Binning rule: {rule_desc}; {k} uniform bins of width {:.6}; right-closed intervals (e_j, e_{{j+1}}] with leftmost bin [e_0, e_1].",
-        dist.bin_width
+        "Binning rule: {rule_desc}; {k} uniform bins of width {}; right-closed intervals (e_j, e_{{j+1}}] with leftmost bin [e_0, e_1].",
+        format_adaptive_scalar(dist.bin_width, 6)
     ));
     res.tabs.push(main_tab.build());
 
@@ -849,14 +850,14 @@ pub fn run_frequency_distribution_analysis(
         res.checklist.push(checklist_item(
             "Binning rule",
             ChecklistStatus::Warn,
-            Some(format!("{k} bins, width = {:.4}", dist.bin_width)),
+            Some(format!("{k} bins, width = {}", format_adaptive_scalar(dist.bin_width, 4))),
             note.clone(),
         ));
     } else {
         res.checklist.push(checklist_item(
             "Binning rule",
             ChecklistStatus::Info,
-            Some(format!("{rule_desc}: {k} bins, width = {:.4}", dist.bin_width)),
+            Some(format!("{rule_desc}: {k} bins, width = {}", format_adaptive_scalar(dist.bin_width, 4))),
             format!("Partitioned {} series into {k} uniform bins ({}).", dist.series.len(), fd.output_mode.label()),
         ));
     }

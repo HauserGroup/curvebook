@@ -187,3 +187,43 @@ fn horizontal_line_model_grad_and_null_solver_config() {
     assert_eq!(poisson_null.method, FitMethod::PoissonDeviance);
     assert_eq!(poisson_null.weighting, WeightingScheme::None);
 }
+
+#[test]
+fn small_scale_ss_horizontal_and_nested_order_are_scale_invariant() {
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use super::{HorizontalLineClassification, compare_vs_horizontal_line, ensure_nested_ss_order};
+    use crate::solver::fit_nonlinear;
+
+    // HV-134: Nanomolar linear signal (|Y| ~ 1e-9, horizontal SS ~ 1e-17) must not be declared
+    // indistinguishable from a horizontal line due to a `.max(1.0)` floor.
+    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let ys: Vec<f64> = xs.iter().map(|&x| (1.0 + 2.0 * x) * 1e-9).collect();
+    let ds = vec![DatasetSeries {
+        data_set_index: 0,
+        label: "Nano".to_owned(),
+        points: xs.iter().zip(ys.iter()).map(|(&x, &y)| DataPoint::xy(x, y)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let line = get_builtin_model("straight_line").expect("straight_line");
+    let cfg = SolverConfig { compute_profile_ci: false, compute_bands: false, curve_overlay_segments: 0, ..SolverConfig::default() };
+    let fit = fit_nonlinear(line.as_ref(), &ds, &HookContext::default(), &cfg).expect("nano fit");
+    let horiz = compare_vs_horizontal_line(&fit, &ds, &HookContext::default(), &cfg).expect("horiz compare");
+    assert_eq!(horiz.overall_classification, HorizontalLineClassification::DistinctFromHorizontalLine);
+    assert!(horiz.per_dataset[0].p_value.is_some_and(|p| p < 1e-6), "expected significant p, got {:?}", horiz.per_dataset[0].p_value);
+
+    // HV-134: `ensure_nested_ss_order` must still reject a strictly worse complex fit at small SS.
+    let mut null_fit = fit.clone();
+    null_fit.df = 5;
+    null_fit.weighted_ss = 1e-18;
+    let mut worse_complex = fit;
+    worse_complex.df = 4;
+    worse_complex.weighted_ss = 2e-18;
+    assert!(ensure_nested_ss_order(&null_fit, &worse_complex).is_err());
+    worse_complex.weighted_ss = 0.5e-18;
+    assert!(ensure_nested_ss_order(&null_fit, &worse_complex).is_ok());
+}

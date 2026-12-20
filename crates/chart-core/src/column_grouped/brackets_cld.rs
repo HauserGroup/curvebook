@@ -52,6 +52,7 @@ pub struct ResolvedCldLabels {
     pub color: Rgba8,
     pub labels: Vec<ResolvedCldSlot>,
     pub caption: String,
+    pub prefer_row_colon_col: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -484,13 +485,14 @@ pub fn resolve_cld_overlay(
         resolved_style.spacing_md_pt
     };
     let caption = format_cld_caption(res, cld_spec.alpha_override);
-    Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels, caption })
+    Some(ResolvedCldLabels { font_size_pt, offset_pt, color: cld_spec.color, labels, caption, prefer_row_colon_col })
 }
 
-fn find_cld_bound_index(bounds: &[RenderedSlotBound], group_key: usize, label: &str) -> Option<usize> {
+fn find_cld_bound_index(bounds: &[RenderedSlotBound], group_key: usize, label: &str, prefer_row_colon_col: bool) -> Option<usize> {
     if bounds.iter().any(|b| b.row_label.is_some()) {
-        return find_grouped_single_cell(bounds, label, false, |b| b.row_label.as_deref().map(|rl| (rl, b.col_label.as_str())))
-            .or_else(|| bounds.iter().position(|b| b.group_key == group_key));
+        return bounds.iter().position(|b| b.group_key == group_key).or_else(|| {
+            find_grouped_single_cell(bounds, label, prefer_row_colon_col, |b| b.row_label.as_deref().map(|rl| (rl, b.col_label.as_str())))
+        });
     }
     find_matched_index(bounds, group_key, Some(label), |b| (b.group_key, b.label.as_str(), b.alt_label.as_str()))
 }
@@ -517,7 +519,7 @@ pub(super) fn render_cld_labels_oriented(
     let title_floor_y: f64 = if graph.spec.title.trim().is_empty() { 4.0 } else { 24.0 };
     let max_x_floor = (scene.width_pt - 8.0).max(scene.plot_rect_pt.x + 12.0);
     for entry in &cld.labels {
-        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str()) else {
+        let Some(pos) = find_cld_bound_index(bounds, entry.group_key, entry.label.as_str(), cld.prefer_row_colon_col) else {
             continue;
         };
         let Some(bound) = bounds.get_mut(pos) else {

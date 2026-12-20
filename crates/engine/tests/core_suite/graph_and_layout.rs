@@ -1059,20 +1059,20 @@ fn r1_s07_09_title_validation_enforced_across_all_sheets_tables_graphs_and_layou
                 json!({ "sheet_id": "d-csv-bad-hdr", "csv": format!("{over_ascii},B\n1,2\n"), "has_header": true }),
                 ErrorCode::ResourceLimit,
             ),
-            (
-                "sheet.createData",
-                json!({ "sheet_id": "d-4095-info", "title": border_4095, "kind": "column", "auto_info": true }),
-                ErrorCode::ResourceLimit,
-            ),
         ],
     );
     assert!(matches!(&ds(&session, "d-xy").archetype, TableArchetype::Xy(xy) if xy.data_sets[0].title != "GoodFirstCol"));
     assert!(matches!(&ds(&session, "d-nest").archetype, TableArchetype::Nested(nt) if nt.groups[0].subcolumn_titles[0] != "FirstSubOk"));
     assert!(
-        session.document().graph_sheet(&SheetId::new("g-bad")).is_none()
-            && session.document().data_sheet(&SheetId::new("d-csv-bad-hdr")).is_none()
-            && session.document().data_sheet(&SheetId::new("d-4095-info")).is_none()
+        session.document().graph_sheet(&SheetId::new("g-bad")).is_none() && session.document().data_sheet(&SheetId::new("d-csv-bad-hdr")).is_none()
     );
+
+    // HV-629: derived titles (`Info`, `(Copy)`, `(Clone)`) from valid near-MAX_TITLE_BYTES titles clip safely to <= MAX_TITLE_BYTES,
+    // while explicit oversized `title` overrides continue to be rejected with ResourceLimit.
+    let info_ok =
+        ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d-4095-info", "title": border_4095, "kind": "column", "auto_info": true }));
+    let paired_info_id = SheetId::new(info_ok.payload["info_sheet_id"].as_str().unwrap());
+    assert!(session.document().info_sheet(&paired_info_id).unwrap().title.len() <= curvebook_doc::MAX_TITLE_BYTES);
 
     for (sid, copy_id) in [("d-xy", "d-copy"), ("i-1", "i-copy"), ("r-1", "r-copy"), ("g-1", "g-copy"), ("l-1", "l-copy")] {
         assert_err_code(
@@ -1082,12 +1082,17 @@ fn r1_s07_09_title_validation_enforced_across_all_sheets_tables_graphs_and_layou
             ErrorCode::ResourceLimit,
         );
         ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": sid, "title": border_4095 }));
-        assert_err_code(&mut session, "sheet.duplicate", json!({ "sheet_id": sid, "new_sheet_id": copy_id }), ErrorCode::ResourceLimit);
-        assert!(session.document().sheet_section(&SheetId::new(copy_id)).is_none());
+        ok_cmd(&mut session, "sheet.duplicate", json!({ "sheet_id": sid, "new_sheet_id": copy_id }));
+        assert!(session.document().sheet_section(&SheetId::new(copy_id)).is_some());
     }
-    let count_before = session.document().total_sheet_count();
-    assert_err_code(&mut session, "sheet.duplicateFamily", json!({ "sheet_id": "d-xy", "new_sheet_id": "d-fam" }), ErrorCode::ResourceLimit);
-    assert_eq!(session.document().total_sheet_count(), count_before);
+    assert_err_code(
+        &mut session,
+        "sheet.duplicateFamily",
+        json!({ "sheet_id": "d-xy", "new_sheet_id": "d-fam-bad", "title": over_ascii }),
+        ErrorCode::ResourceLimit,
+    );
+    ok_cmd(&mut session, "sheet.duplicateFamily", json!({ "sheet_id": "d-xy", "new_sheet_id": "d-fam" }));
+    assert!(session.document().data_sheet(&SheetId::new("d-fam")).unwrap().title.len() <= curvebook_doc::MAX_TITLE_BYTES);
     let _ = save_and_reopen(&mut session, &dir.child("titles.curvebook"));
 }
 

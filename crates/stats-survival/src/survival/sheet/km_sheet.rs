@@ -882,38 +882,7 @@ fn resolve_survival_pairwise_plan(
     if let curvebook_stats_core::multiplicity::MultiplicityFamilySelection::SelectedPairs(pairs) = family {
         let pair_indices =
             curvebook_stats_core::multiplicity::resolve_selected_pair_positions(pairs, |target| indices.iter().position(|&idx| idx == target))?;
-        let m = pair_indices.len();
-        let (procedure, note) = match requested {
-            MultiplicityProcedure::FisherLsd => (
-                MultiplicityProcedure::None,
-                Some(format!(
-                    "Fisher's LSD reports unadjusted pairwise log-rank P values across {m} selected cohort pair(s) without familywise error control."
-                )),
-            ),
-            MultiplicityProcedure::Bonferroni
-            | MultiplicityProcedure::Sidak
-            | MultiplicityProcedure::HolmBonferroni
-            | MultiplicityProcedure::Hochberg
-            | MultiplicityProcedure::Hommel
-            | MultiplicityProcedure::HolmSidak
-            | MultiplicityProcedure::BenjaminiHochbergFdr
-            | MultiplicityProcedure::BenjaminiYekutieliFdr
-            | MultiplicityProcedure::TwoStageBkyFdr => {
-                (requested, Some(format!("Selected-pairs mode evaluated {m} planned pairwise log-rank comparison(s).")))
-            }
-            MultiplicityProcedure::TamhaneT2 => (
-                MultiplicityProcedure::Sidak,
-                Some(format!(
-                    "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Sidak."
-                )),
-            ),
-            _ => (
-                MultiplicityProcedure::Bonferroni,
-                Some(format!(
-                    "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Bonferroni."
-                )),
-            ),
-        };
+        let (procedure, note) = resolve_survival_selected_pairs_procedure(requested, pair_indices.len());
         return Ok(SurvivalPairwisePlan { pair_indices, procedure, note });
     }
     if let curvebook_stats_core::multiplicity::MultiplicityFamilySelection::ControlVsAll(ctrl) = family {
@@ -921,51 +890,7 @@ fn resolve_survival_pairwise_plan(
             indices.iter().position(|&idx| idx == ctrl).ok_or(StatsError::InvalidParameter { name: "control_column", value: ctrl as f64 })?;
         let pair_indices: Vec<(usize, usize)> = (0..k).filter(|&i| i != ctrl_pos).map(|i| (i, ctrl_pos)).collect();
         let ctrl_lbl = km_results.get(ctrl_pos).map_or("control", |r| r.label.as_str());
-        let (procedure, note) = match requested {
-            MultiplicityProcedure::Dunnett { .. } => (
-                MultiplicityProcedure::Bonferroni,
-                Some(format!(
-                    "Dunnett control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({} log-rank comparisons) with Bonferroni FWER adjustment; exact Dunnett multivariate-t quantiles apply only to Gaussian ANOVA contrasts.",
-                    pair_indices.len()
-                )),
-            ),
-            MultiplicityProcedure::FisherLsd => (
-                MultiplicityProcedure::None,
-                Some(format!(
-                    "Fisher's LSD reports unadjusted pairwise log-rank P values against control cohort '{ctrl_lbl}' ({} comparisons) without familywise error control.",
-                    pair_indices.len()
-                )),
-            ),
-            MultiplicityProcedure::Bonferroni
-            | MultiplicityProcedure::Sidak
-            | MultiplicityProcedure::HolmBonferroni
-            | MultiplicityProcedure::Hochberg
-            | MultiplicityProcedure::Hommel
-            | MultiplicityProcedure::HolmSidak
-            | MultiplicityProcedure::BenjaminiHochbergFdr
-            | MultiplicityProcedure::BenjaminiYekutieliFdr
-            | MultiplicityProcedure::TwoStageBkyFdr => (
-                requested,
-                Some(format!(
-                    "Control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({} log-rank comparisons).",
-                    pair_indices.len()
-                )),
-            ),
-            MultiplicityProcedure::TamhaneT2 => (
-                MultiplicityProcedure::Sidak,
-                Some(format!(
-                    "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {} log-rank comparisons against '{ctrl_lbl}' were adjusted via Sidak.",
-                    pair_indices.len()
-                )),
-            ),
-            _ => (
-                MultiplicityProcedure::Bonferroni,
-                Some(format!(
-                    "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {} log-rank comparisons against '{ctrl_lbl}' were adjusted via Bonferroni.",
-                    pair_indices.len()
-                )),
-            ),
-        };
+        let (procedure, note) = resolve_survival_control_vs_all_procedure(requested, ctrl_lbl, pair_indices.len());
         return Ok(SurvivalPairwisePlan { pair_indices, procedure, note });
     }
     match requested {
@@ -1076,4 +1001,107 @@ fn append_survival_pairwise_rows(
         pw_tab.push_row(pair_label, row);
     }
     Ok((row_count, plan.note))
+}
+
+fn resolve_survival_selected_pairs_procedure(requested: MultiplicityProcedure, m: usize) -> (MultiplicityProcedure, Option<String>) {
+    match requested {
+        MultiplicityProcedure::None => (
+            MultiplicityProcedure::None,
+            Some(format!("Selected-pairs mode evaluated {m} planned pairwise log-rank comparison(s) without multiplicity adjustment.")),
+        ),
+        MultiplicityProcedure::FisherLsd => (
+            MultiplicityProcedure::None,
+            Some(format!(
+                "Fisher's LSD reports unadjusted pairwise log-rank P values across {m} selected cohort pair(s) without familywise error control."
+            )),
+        ),
+        MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => {
+            (requested, Some(format!("Selected-pairs mode evaluated {m} planned pairwise log-rank comparison(s).")))
+        }
+        MultiplicityProcedure::TamhaneT2 => (
+            MultiplicityProcedure::Sidak,
+            Some(format!(
+                "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Sidak."
+            )),
+        ),
+        _ => (
+            MultiplicityProcedure::Bonferroni,
+            Some(format!(
+                "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {m} selected log-rank comparisons were adjusted via Bonferroni."
+            )),
+        ),
+    }
+}
+
+fn resolve_survival_control_vs_all_procedure(requested: MultiplicityProcedure, ctrl_lbl: &str, m: usize) -> (MultiplicityProcedure, Option<String>) {
+    match requested {
+        MultiplicityProcedure::None => (
+            MultiplicityProcedure::None,
+            Some(format!(
+                "Control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({m} log-rank comparisons) without multiplicity adjustment."
+            )),
+        ),
+        MultiplicityProcedure::Dunnett { .. } => (
+            MultiplicityProcedure::Bonferroni,
+            Some(format!(
+                "Dunnett control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({m} log-rank comparisons) with Bonferroni FWER adjustment; exact Dunnett multivariate-t quantiles apply only to Gaussian ANOVA contrasts."
+            )),
+        ),
+        MultiplicityProcedure::FisherLsd => (
+            MultiplicityProcedure::None,
+            Some(format!(
+                "Fisher's LSD reports unadjusted pairwise log-rank P values against control cohort '{ctrl_lbl}' ({m} comparisons) without familywise error control."
+            )),
+        ),
+        MultiplicityProcedure::Bonferroni
+        | MultiplicityProcedure::Sidak
+        | MultiplicityProcedure::HolmBonferroni
+        | MultiplicityProcedure::Hochberg
+        | MultiplicityProcedure::Hommel
+        | MultiplicityProcedure::HolmSidak
+        | MultiplicityProcedure::BenjaminiHochbergFdr
+        | MultiplicityProcedure::BenjaminiYekutieliFdr
+        | MultiplicityProcedure::TwoStageBkyFdr => {
+            (requested, Some(format!("Control-comparison mode compared each non-control cohort against '{ctrl_lbl}' ({m} log-rank comparisons).")))
+        }
+        MultiplicityProcedure::TamhaneT2 => (
+            MultiplicityProcedure::Sidak,
+            Some(format!(
+                "Tamhane's T2 is defined for parametric ANOVA contrasts rather than censored survival curves; {m} log-rank comparisons against '{ctrl_lbl}' were adjusted via Sidak."
+            )),
+        ),
+        _ => (
+            MultiplicityProcedure::Bonferroni,
+            Some(format!(
+                "Requested ANOVA post-hoc procedure is defined for parametric or rank contrasts rather than censored survival curves; {m} log-rank comparisons against '{ctrl_lbl}' were adjusted via Bonferroni."
+            )),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{resolve_survival_control_vs_all_procedure, resolve_survival_selected_pairs_procedure};
+    use curvebook_stats_core::multiplicity::MultiplicityProcedure;
+
+    #[test]
+    fn survival_selected_pairs_and_control_vs_all_preserve_multiplicity_none() {
+        let (sel_proc, sel_note) = resolve_survival_selected_pairs_procedure(MultiplicityProcedure::None, 2);
+        assert_eq!(sel_proc, MultiplicityProcedure::None);
+        let sel_txt = sel_note.as_deref().unwrap_or("");
+        assert!(!sel_txt.contains("ANOVA") && !sel_txt.contains("Bonferroni"), "unexpected fallback note: {sel_txt}");
+
+        let (ctrl_proc, ctrl_note) = resolve_survival_control_vs_all_procedure(MultiplicityProcedure::None, "Control", 2);
+        assert_eq!(ctrl_proc, MultiplicityProcedure::None);
+        let ctrl_txt = ctrl_note.as_deref().unwrap_or("");
+        assert!(!ctrl_txt.contains("ANOVA") && !ctrl_txt.contains("Bonferroni"), "unexpected fallback note: {ctrl_txt}");
+    }
 }

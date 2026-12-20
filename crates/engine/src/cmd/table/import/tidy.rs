@@ -29,10 +29,10 @@ impl TidyColRef {
                 if let Some(pos) = headers.iter().position(|h| h == name) {
                     return Ok(pos);
                 }
-                let needle = name.trim().to_ascii_lowercase();
+                let needle = name.trim().to_lowercase();
                 headers
                     .iter()
-                    .position(|h| h.trim().to_ascii_lowercase() == needle)
+                    .position(|h| h.trim().to_lowercase() == needle)
                     .ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, format!("column header `{name}` for `{key_label}` not found")))
             }
         }

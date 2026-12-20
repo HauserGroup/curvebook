@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use curvebook_doc::{
-    AnalysisKind, AxisSpec, DataSheet, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource, MAX_SHEETS_PER_PROJECT,
-    ProjectDocument, RegressionOverlaySpec, ResultSheet, SheetId, TableArchetype,
+    AxisSpec, DataSheet, ErrorCode, GraphSheet, HookSource, LayoutItem, LayoutSheet, LinkSource, MAX_SHEETS_PER_PROJECT, ProjectDocument,
+    RegressionOverlaySpec, ResultSheet, SheetId, TableArchetype,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -388,9 +388,6 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
                         target_data_id.as_str()
                     ))
                     .with_remediation("Check that the target table contains all columns referenced by the donor analysis."));
-                }
-                if let AnalysisKind::BlandAltman(ref mut ba) = updated_spec.kind {
-                    ba.xy_compare_x_vs_y = None;
                 }
                 validate_and_resolve_spec_for_sheet(target_ds, &mut updated_spec, None)?;
             }

@@ -1,6 +1,6 @@
 use curvebook_doc::{CellCoord, SheetCellRange, SheetId};
 use curvebook_tools::GridCellCoord;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
@@ -43,6 +43,17 @@ pub(crate) fn resolve_result_sheet_for_shortcut(app: &UiApp, allow_any_split_fal
         return sec.filter(|id| doc.result_sheet(id).is_some()).or_else(|| prim.filter(|id| doc.result_sheet(id).is_some()));
     }
     None
+}
+
+pub(crate) fn resolve_data_sheet_for_shortcut(app: &UiApp) -> Option<SheetId> {
+    let doc = app.document();
+    if app.split.enabled {
+        let (_prim, sec) = app.split.resolve_sheets(doc);
+        if app.focus_widget_id.as_deref().is_some_and(|f| f.starts_with("secondary.")) {
+            return sec.filter(|id| doc.data_sheet(id).is_some());
+        }
+    }
+    doc.active_sheet_id.as_ref().filter(|id| doc.data_sheet(id).is_some()).cloned()
 }
 
 pub(crate) fn resolve_figure_sheet_for_shortcut(app: &UiApp) -> Option<SheetId> {
@@ -148,7 +159,7 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
     if app.nav.welcome.open || app.nav.gallery.open {
         return Ok(None);
     }
-    let Some(ds_id) = app.document().active_sheet_id.as_ref().filter(|id| app.document().data_sheet(id).is_some_and(|ds| !ds.frozen)).cloned() else {
+    let Some(ds_id) = resolve_data_sheet_for_shortcut(app).filter(|id| app.document().data_sheet(id).is_some_and(|ds| !ds.frozen)) else {
         return Ok(None);
     };
     let Some(clip) = read_clipboard_text_for_paste(app) else {
@@ -177,12 +188,12 @@ fn try_handle_workspace_paste_shortcut(app: &mut UiApp) -> Result<Option<UiEvent
 }
 
 fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOutcome>, UiError> {
-    // Clone only the active data sheet, not the whole project document.
-    let doc = app.session.document();
-    let Some(sid) = doc.active_sheet_id.as_ref() else {
+    // Clone only the targeted data sheet, not the whole project document.
+    let Some(sid) = resolve_data_sheet_for_shortcut(app) else {
         return Ok(None);
     };
-    let Some(ds) = doc.data_sheet(sid).cloned() else {
+    let doc = app.session.document();
+    let Some(ds) = doc.data_sheet(&sid).cloned() else {
         return Ok(None);
     };
     if ds.frozen {
@@ -216,6 +227,7 @@ fn toggle_exclude_active_grid_cells(app: &mut UiApp) -> Result<Option<UiEventOut
             "table.excludeCells",
             json!({ "sheet_id": ds.id.as_str(), "target": "x", "excluded": next_excl, "row": row, "subcol": subcol }),
         )?;
+        app.shell.grid.refresh_selection_stats(app.session.document());
         return Ok(Some(UiEventOutcome {
             handled: true,
             action: String::from("shortcut:grid.toggle_exclude_x"),
@@ -292,24 +304,6 @@ pub(crate) fn handle_key_down(app: &mut UiApp, metrics: ViewportMetrics, key: &s
     }
 
     let text_focused = app.focus_widget_id.as_deref().is_some_and(is_text_widget_id);
-    if !text_focused && (modifiers.meta || modifiers.ctrl) && !modifiers.shift && !modifiers.alt && trimmed.eq_ignore_ascii_case("e") {
-        if app.inline_editor.active {
-            let _ = cancel_inline_edit(app);
-        }
-        if let Some(out) = toggle_exclude_active_grid_cells(app)? {
-            return Ok(out);
-        }
-    }
-
-    if !text_focused
-        && (modifiers.meta || modifiers.ctrl)
-        && !modifiers.shift
-        && !modifiers.alt
-        && trimmed.eq_ignore_ascii_case("c")
-        && let Some(out) = try_handle_workspace_copy_shortcut(app, metrics)?
-    {
-        return Ok(out);
-    }
 
     if let Some(fid) = app.focus_widget_id.clone()
         && is_text_widget_id(&fid)
@@ -516,24 +510,7 @@ fn handle_modal_key_down(
     }
 
     if !modifiers.alt && matches!(trimmed, "Enter" | "Return") {
-        let out = crate::control_io::host_routing::commit_active_modal_dialog(app, |app, cmd_id| {
-            if let Some(res) = crate::control_io::dispatch_ui_command_as_ui(app, cmd_id, &Value::Null).map_err(|e| e.to_string())? {
-                return Ok(UiEventOutcome {
-                    handled: true,
-                    action: format!("palette:{cmd_id}"),
-                    command_id: Some(cmd_id.to_owned()),
-                    command_result: Some(res),
-                });
-            }
-            let outcome = app.execute_command(cmd_id, Value::Null).map_err(|e| e.to_string())?;
-            Ok(UiEventOutcome {
-                handled: true,
-                action: format!("palette:{cmd_id}"),
-                command_id: Some(cmd_id.to_owned()),
-                command_result: Some(outcome.payload),
-            })
-        })
-        .map_err(UiError::DialogBlocked)?;
+        let out = crate::control_io::host_routing::commit_active_modal_dialog(app).map_err(UiError::DialogBlocked)?;
         if app.canvas_dialogs.active_dialog == ActiveDialog::None {
             clear_context_menu_state(app);
         }
@@ -726,4 +703,91 @@ pub fn build_shortcut_candidates(key: &str, modifiers: KeyModifiers) -> Vec<Stri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+    use curvebook_tools::GridCellCoord;
+
+    use super::{KeyModifiers, ViewportMetrics, handle_key_down};
+    use crate::UiApp;
+
+    fn two_sheet_split_app() -> UiApp {
+        let mut t1 = ColumnTable::new(ColumnDesignHint::default(), 1, 2).unwrap();
+        t1.data_sets[0].cells[0][0] = Cell::number(10.0);
+        let mut t2 = ColumnTable::new(ColumnDesignHint::default(), 1, 2).unwrap();
+        t2.data_sets[0].cells[0][0] = Cell::number(20.0);
+        let ds1 = DataSheet::new("ds-primary", "Primary", TableArchetype::Column(t1)).unwrap();
+        let ds2 = DataSheet::new("ds-secondary", "Secondary", TableArchetype::Column(t2)).unwrap();
+        let mut doc = curvebook_doc::ProjectDocument::new("split-test").unwrap();
+        doc.data_sheets = vec![ds1, ds2];
+        doc.active_sheet_id = Some(SheetId::from("ds-primary"));
+        let mut app = UiApp::from_session(Session::from_document(doc));
+        app.split.enabled = true;
+        app.split.primary_sheet_id = Some(SheetId::from("ds-primary"));
+        app.split.secondary_sheet_id = Some(SheetId::from("ds-secondary"));
+        app.focus_widget_id = Some(String::from("secondary.grid.cell.0.0.0"));
+        app.grid.set_selected_coords_for_sheet(&SheetId::from("ds-secondary"), vec![GridCellCoord::new(0, 0, 0)]);
+        app
+    }
+
+    fn first_cell(app: &UiApp, sid: &str) -> Cell {
+        let ds = app.document().data_sheet(&SheetId::from(sid)).unwrap();
+        let TableArchetype::Column(t) = &ds.archetype else { panic!("expected column table") };
+        t.data_sets[0].cells[0][0].clone()
+    }
+
+    #[test]
+    fn hv463_split_pane_paste_and_toggle_exclude_target_secondary_sheet_and_respect_freeze() {
+        let mut app = two_sheet_split_app();
+        app.interaction.last_clipboard_text = Some(String::from("99.5"));
+        let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+
+        // Paste into focused secondary pane targets ds-secondary, not ds-primary.
+        let out = handle_key_down(&mut app, metrics, "v", KeyModifiers { meta: true, ..Default::default() }).unwrap();
+        assert!(out.handled);
+        assert_eq!(first_cell(&app, "ds-primary").active_number(), Some(10.0));
+        assert_eq!(first_cell(&app, "ds-secondary").active_number(), Some(99.5));
+
+        // Cmd+E toggles exclusion on secondary sheet.
+        let out_e = handle_key_down(&mut app, metrics, "e", KeyModifiers { meta: true, ..Default::default() }).unwrap();
+        assert!(out_e.handled);
+        assert!(!first_cell(&app, "ds-primary").excluded);
+        assert!(first_cell(&app, "ds-secondary").excluded);
+
+        // If secondary sheet is frozen, paste must NOT fall back to mutating the primary sheet.
+        let mut doc = app.document().clone();
+        doc.data_sheets[1].frozen = true;
+        let mut frozen_app = UiApp::from_session(Session::from_document(doc));
+        frozen_app.split.enabled = true;
+        frozen_app.split.primary_sheet_id = Some(SheetId::from("ds-primary"));
+        frozen_app.split.secondary_sheet_id = Some(SheetId::from("ds-secondary"));
+        frozen_app.focus_widget_id = Some(String::from("secondary.grid.cell.0.0.0"));
+        frozen_app.grid.tool.select_single(GridCellCoord::new(0, 0, 0));
+        frozen_app.interaction.last_clipboard_text = Some(String::from("777.0"));
+        let _ = handle_key_down(&mut frozen_app, metrics, "v", KeyModifiers { meta: true, ..Default::default() });
+        assert_eq!(first_cell(&frozen_app, "ds-primary").active_number(), Some(10.0));
+    }
+
+    #[test]
+    fn hv621_rebound_copy_and_exclude_shortcuts_follow_shortcut_registry() {
+        let mut app = two_sheet_split_app();
+        app.split.enabled = false;
+        app.focus_widget_id = Some(String::from("grid.cell.0.0.0"));
+        app.grid.set_selected_coords_for_sheet(&SheetId::from("ds-primary"), vec![GridCellCoord::new(0, 0, 0)]);
+        let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
+
+        // Rebind table.excludeCells away from Cmd+E -> Cmd+E must no longer toggle exclusion.
+        app.shortcuts.set_shortcut("table.excludeCells", "Cmd+Alt+F9").unwrap();
+        let _ = handle_key_down(&mut app, metrics, "e", KeyModifiers { meta: true, ..Default::default() });
+        assert!(!first_cell(&app, "ds-primary").excluded);
+
+        // Rebind edit.copy away from Cmd+C -> Cmd+C must no longer overwrite clipboard.
+        app.shortcuts.set_shortcut("edit.copy", "Cmd+Alt+F10").unwrap();
+        app.interaction.last_clipboard_text = Some(String::from("SENTINEL"));
+        let _ = handle_key_down(&mut app, metrics, "c", KeyModifiers { meta: true, ..Default::default() });
+        assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("SENTINEL"));
+    }
 }

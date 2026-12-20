@@ -707,16 +707,7 @@ pub fn validate_parts_of_whole_non_negative(table: &PartsOfWholeTable) -> Result
 /// Return the raw dataset/variable/cohort/group title at column `idx`, if present.
 #[must_use]
 pub fn column_title_at(arch: &TableArchetype, idx: usize) -> Option<&str> {
-    match arch {
-        TableArchetype::Xy(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(idx).map(|d| d.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(idx).map(|d| d.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(idx).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(idx).map(|g| g.title.as_str()),
-    }
+    arch.column_title(idx)
 }
 
 /// Return a non-empty column title for `col`, falling back to [`default_column_label`].

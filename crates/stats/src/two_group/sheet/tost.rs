@@ -36,13 +36,19 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
             .push_num("Standardizing SD", sd)
             .push_text("Standardizing SD basis", sd_label);
         tab.push_footnote(format!(
-            "Standardized equivalence bounds [{}, {}] ({sd_label} = {:.6}, raw-unit display bounds [{:.6}, {:.6}]) were evaluated via noncentral-t tails and noncentral-t (1 - 2*alpha) confidence limits accounting for sampling variability in {sd_label} (Steiger & Fouladi 1997; Lakens 2017; Goulet-Pelletier & Cousineau 2018).",
-            tost.specified_bounds.0, tost.specified_bounds.1, sd, tost.raw_bounds.0, tost.raw_bounds.1
+            "Standardized equivalence bounds [{}, {}] ({sd_label} = {}, raw-unit display bounds [{}, {}]) were evaluated via noncentral-t tails and noncentral-t (1 - 2*alpha) confidence limits accounting for sampling variability in {sd_label} (Steiger & Fouladi 1997; Lakens 2017; Goulet-Pelletier & Cousineau 2018).",
+            tost.specified_bounds.0,
+            tost.specified_bounds.1,
+            curvebook_math::format_adaptive_scalar(sd, 6),
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 6),
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 6),
         ));
     } else {
         tab.push_footnote(format!(
-            "Two One-Sided Tests (TOST) evaluated equivalence within raw bounds [{}, {}] at one-sided alpha = {:.4} (Schuirmann 1987; Lakens 2017).",
-            tost.raw_bounds.0, tost.raw_bounds.1, tost.alpha
+            "Two One-Sided Tests (TOST) evaluated equivalence within raw bounds [{}, {}] at one-sided alpha = {} (Schuirmann 1987; Lakens 2017).",
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 6),
+            curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 6),
+            curvebook_math::format_adaptive_scalar(tost.alpha, 4),
         ));
     }
     res.tabs.push(tab.build());
@@ -62,33 +68,38 @@ pub(super) fn populate_tost_sheet(res: &mut ResultSheet, header: &str, tost: &To
         push_scalar(res, k, None, v);
     }
 
+    let raw_lo = curvebook_math::format_adaptive_scalar(tost.raw_bounds.0, 4);
+    let raw_hi = curvebook_math::format_adaptive_scalar(tost.raw_bounds.1, 4);
+    let alpha_fmt = curvebook_math::format_adaptive_scalar(tost.alpha, 4);
+    let p_tost_str = curvebook_math::format_checklist_p_value(tost.p_tost);
+    let p_tost_clause = if p_tost_str.starts_with('<') { format!("p_TOST {p_tost_str}") } else { format!("p_TOST = {p_tost_str}") };
+    let nhst_str = curvebook_math::format_checklist_p_value(tost.nhst_p_two_sided);
+    let nhst_clause = if nhst_str.starts_with('<') { format!("two-sided NHST p {nhst_str}") } else { format!("two-sided NHST p = {nhst_str}") };
+
     let (status, explanation) = match tost.decision {
         TostDecision::Equivalent => (
             ChecklistStatus::Info,
             format!(
-                "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {:.4}) and the {:.1}% CI lies strictly inside [{:.4}, {:.4}].",
-                tost.alpha, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1
+                "Equivalent: both one-sided tests rejected non-equivalence (p_TOST < {alpha_fmt}) and the {:.1}% CI lies strictly inside [{raw_lo}, {raw_hi}].",
+                tost.ci_percent
             ),
         ),
         TostDecision::NotEquivalent => (
             ChecklistStatus::Info,
-            format!(
-                "Not equivalent: the {:.1}% TOST CI lies completely outside [{:.4}, {:.4}] (p_TOST = {:.4}).",
-                tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.p_tost
-            ),
+            format!("Not equivalent: the {:.1}% TOST CI lies completely outside [{raw_lo}, {raw_hi}] ({p_tost_clause}).", tost.ci_percent),
         ),
         TostDecision::Inconclusive => (
             ChecklistStatus::Warn,
             format!(
-                "Inconclusive: equivalence was not established (p_TOST = {:.4}); the {:.1}% TOST CI overlaps [{:.4}, {:.4}] (two-sided NHST p = {:.4}).",
-                tost.p_tost, tost.ci_percent, tost.raw_bounds.0, tost.raw_bounds.1, tost.nhst_p_two_sided
+                "Inconclusive: equivalence was not established ({p_tost_clause}); the {:.1}% TOST CI overlaps [{raw_lo}, {raw_hi}] ({nhst_clause}).",
+                tost.ci_percent
             ),
         ),
     };
     res.checklist.push(checklist_item(
         "TOST equivalence conclusion",
         status,
-        Some(format!("{} (p_TOST = {:.4})", tost.decision.label(), tost.p_tost)),
+        Some(format!("{} ({p_tost_clause})", tost.decision.label())),
         explanation,
     ));
 }

@@ -47,6 +47,7 @@ pub(super) const ORACLE_CRATE_DIRS: &[&str] = &[
     "crates/transform-curve",
     "crates/transform-formula",
     "crates/transform",
+    "crates/chart-core",
     "crates/chart",
     "crates/engine",
 ];
@@ -187,21 +188,27 @@ pub(super) fn push_cit(out: &mut Vec<CitationViolation>, path: impl Into<String>
 pub(super) struct CachedCitFile {
     pub(super) raw: String,
     blanked: Option<String>,
+    no_comments: Option<String>,
     include_strs: Option<Vec<String>>,
 }
 
 impl CachedCitFile {
     pub(super) fn ensure_blanked_and_includes(&mut self) {
-        if self.blanked.is_none() || self.include_strs.is_none() {
+        if self.blanked.is_none() || self.no_comments.is_none() || self.include_strs.is_none() {
             let (blanked, no_comments) = blank_comments_and_literals_both(&self.raw, true);
             let incs = oracles::extract_include_str_paths_from_blanked(&blanked, &no_comments);
             self.blanked = Some(blanked);
+            self.no_comments = Some(no_comments);
             self.include_strs = Some(incs);
         }
     }
 
     pub(super) fn blanked_ref(&self) -> &str {
         self.blanked.as_deref().unwrap_or("")
+    }
+
+    pub(super) fn no_comments_ref(&self) -> &str {
+        self.no_comments.as_deref().unwrap_or("")
     }
 
     pub(super) fn include_strs_ref(&self) -> &[String] {
@@ -234,7 +241,7 @@ impl CitationWorkspaceCache {
     pub(super) fn get_file_mut(&mut self, root: &Path, rel: &str) -> Result<&mut CachedCitFile, String> {
         if !self.files.contains_key(rel) {
             let raw = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
-            self.files.insert(rel.to_owned(), CachedCitFile { raw, blanked: None, include_strs: None });
+            self.files.insert(rel.to_owned(), CachedCitFile { raw, blanked: None, no_comments: None, include_strs: None });
         }
         self.files.get_mut(rel).ok_or_else(|| format!("{rel}: missing from cache"))
     }
@@ -601,5 +608,19 @@ mod tests {
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_gen.R")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/oracles/bad_scripts.json" && h.detail.contains("missing_src.py")), "{hits:?}");
         assert!(hits.iter().any(|h| h.path == "crates/fit/tests/reference/unreferenced_gen.R" && h.detail.contains("unreferenced")), "{hits:?}");
+    }
+
+    #[test]
+    fn hv212_comment_and_plain_read_to_string_do_not_bypass_d1_oracle_guard() {
+        let ws = seed_d1_workspace("citations-hv212");
+        ws.write(
+            "crates/math/src/mod_a.rs",
+            "//! Zar (2010).\npub fn f_a(x: f64) -> f64 { x }\n#[cfg(test)]\nmod tests {\n    // tests/oracles/fake.json nist_strd load_oracle\n    #[test]\n    fn bad_comment_bypass() {\n        let _ = std::fs::read_to_string(\"notes.txt\");\n        assert_eq!(super::f_a(1.0), 1.23456789);\n    }\n}\n",
+        );
+        let hits = check_workspace_with_allowlists(ws.path(), &["crates/math/src"], &[], &[]).unwrap().1;
+        assert!(
+            hits.iter().any(|h| h.path == "crates/math/src/mod_a.rs" && h.detail.contains("1.23456789")),
+            "commented oracle keyword and unrelated read_to_string must not bypass D1 literal guard: {hits:?}"
+        );
     }
 }

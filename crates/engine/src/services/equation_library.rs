@@ -125,19 +125,28 @@ pub struct ValidatedUserEquation {
 pub struct UserEquationLibrary {
     config_dir: PathBuf,
     path_policy: ExternalPathPolicy,
+    store_in_write_root: bool,
 }
 
 impl UserEquationLibrary {
     /// Construct a library store rooted at an explicit configuration directory.
     #[must_use]
     pub fn new(config_dir: impl Into<PathBuf>) -> Self {
-        Self { config_dir: config_dir.into(), path_policy: ExternalPathPolicy::Unconstrained }
+        Self { config_dir: config_dir.into(), path_policy: ExternalPathPolicy::Unconstrained, store_in_write_root: false }
     }
 
     /// Attach an [`ExternalPathPolicy`] confining reads and writes of `user_equations.json`.
     #[must_use]
     pub fn with_path_policy(mut self, policy: ExternalPathPolicy) -> Self {
         self.path_policy = policy;
+        self
+    }
+
+    /// Mark that the default library store lives inside the policy's write root under disjoint
+    /// [`ExternalPathPolicy::SplitRoots`] so reads and writes share one canonical store (`CB-1359`).
+    #[must_use]
+    pub(crate) const fn with_store_in_write_root(mut self, store_in_write_root: bool) -> Self {
+        self.store_in_write_root = store_in_write_root;
         self
     }
 
@@ -215,7 +224,7 @@ impl UserEquationLibrary {
     }
 
     pub(crate) fn validate_store_path_for_direction(&self, is_write: bool) -> Result<PathBuf, EngineError> {
-        self.resolve_store_path_with_direction(Some(is_write))
+        self.resolve_store_path_with_direction(Some(is_write || self.store_in_write_root))
     }
 
     fn resolve_store_path(&self) -> Result<PathBuf, EngineError> {
@@ -263,9 +272,10 @@ impl UserEquationLibrary {
     }
 
     fn load_store_with_direction(&self, for_write_update: bool) -> Result<UserEquationStoreFile, EngineError> {
-        let path = self.resolve_store_path_with_direction(Some(for_write_update))?;
+        let use_write_root = for_write_update || self.store_in_write_root;
+        let path = self.resolve_store_path_with_direction(Some(use_write_root))?;
         let raw = path.to_str().ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "user equation library path must be valid UTF-8"))?;
-        let guard_opt = if for_write_update { self.path_policy.guard_for_write(raw)? } else { self.path_policy.guard_for_read(raw)? };
+        let guard_opt = if use_write_root { self.path_policy.guard_for_write(raw)? } else { self.path_policy.guard_for_read(raw)? };
         let bytes_opt = match guard_opt {
             Some(guard) => {
                 let rel = guard.relative_path(raw)?;

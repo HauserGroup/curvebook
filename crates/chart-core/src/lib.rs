@@ -70,8 +70,9 @@ pub use raster_layer::{DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD, DEFAULT_RASTER_LA
 pub use scales::merge_and_dedupe_legend_entries;
 pub use scene::{
     AnnotationPrimitiveSpan, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, DirectLabelMeta, FillPaint, FillRule, LineCap, LineJoin,
-    Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RasterContentHash, RectPt, ScenePrimitive, SceneRasterImage,
-    SourceCellId, StrokePaint, TextAnchor, TextHitKind, TextHitTarget, preflight_check_scene, preflight_check_scene_for_raster,
+    Path2D, PathCmd, PlottedPointMeta, PointPt, PositionedText, PreflightIssue, RasterContentHash, RectPt, SceneInlayBounds, SceneInlayKind,
+    ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint, TextAnchor, TextHitKind, TextHitTarget, detect_inlay_overlaps,
+    preflight_check_scene, preflight_check_scene_for_raster,
 };
 pub use table_layout::{BorderOrientation, StrokePriority, TableBorderSegment, coalesce_table_borders, shrink_auto_columns};
 
@@ -509,21 +510,24 @@ where
     }
     let mut scene = ChartScene::new(graph.id.as_str(), graph.title.clone(), size.width, size.height, graph.spec.paper_fill);
 
-    scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
-        match graph.spec.kind {
-            GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
-            GraphKind::Column | GraphKind::Grouped => {
-                column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+    let legacy_v1_axes = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    scales::with_legacy_v1_axis_mode(legacy_v1_axes, || {
+        scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
+            match graph.spec.kind {
+                GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
+                GraphKind::Column | GraphKind::Grouped => {
+                    column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
+                }
+                GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
+                    survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
+                }
+                GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
+                GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
+                    on_multivariate(graph, doc, &mut scene, typography)?;
+                }
             }
-            GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
-                survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
-            }
-            GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
-            GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
-                on_multivariate(graph, doc, &mut scene, typography)?;
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     })?;
 
     if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)

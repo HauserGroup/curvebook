@@ -237,7 +237,7 @@ fn write_data_sheet_entries(ctx: &mut ExportCtx<'_>, ds: &DataSheet, sheet_uid: 
             "format": "text",
             "attributes": ["DS_ATTR_RT"],
             "title": encode_rich_text_value(row_factor_title),
-            "replicates": [build_replicate_json("string", None, row_count, &[], &[])]
+            "replicates": [build_replicate_json("string", None, row_count, &[])]
         });
         ctx.writer.add_file(&format!("data/sets/{uid}.json"), serde_json::to_vec_pretty(&rt_json)?)?;
         Some(uid)

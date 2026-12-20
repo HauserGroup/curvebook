@@ -56,7 +56,7 @@ jobs:
 
       - name: Install cargo-fuzz
         timeout-minutes: 10
-        run: cargo install --locked cargo-fuzz
+        run: cargo install --locked cargo-fuzz --version 0.13.2
 
       - name: Generate seed inputs
         timeout-minutes: 10

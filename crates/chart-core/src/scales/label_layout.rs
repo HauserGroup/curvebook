@@ -205,6 +205,7 @@ pub fn place_repelled_labels(
                 let obs_rect = RectPt::new(obs.x - obs_r, obs.y - obs_r, obs_r * 2.0, obs_r * 2.0);
                 let (ox, oy) = padded_overlap_axes(ra, obs_rect, 0.5);
                 if ox > 0.0 && oy > 0.0 {
+                    any_overlap = true;
                     let cax = ra.x + 0.5 * ra.width;
                     let cay = ra.y + 0.5 * ra.height;
                     if ox < oy {

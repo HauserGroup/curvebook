@@ -479,3 +479,123 @@ fn cb_1256_post_device_loss_edits_recheckpoint_or_prompt_before_close() -> Resul
     assert_ne!(snap_before_close, snap_after_close, "CB-1256: post-device-loss edit must be checkpointed before close");
     Ok(())
 }
+
+#[test]
+fn in_place_clean_archive_open_overwrites_stale_prior_project_snapshot() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_format::open_archive_bytes;
+
+    let tmp = TempDirGuard::new("hv389-stale-snapshot")?;
+    let recovery_root = tmp.path().join("recovery");
+    let proj_a_path = tmp.path().join("project_a.curvebook");
+    let proj_b_path = tmp.path().join("project_b.curvebook");
+
+    // Save Project B on disk first with a distinct sheet.
+    {
+        let mut s_b = Session::new();
+        let _ = s_b.execute("sheet.createData", json!({ "sheet_id": "sheet-b", "kind": "column", "cols": 1, "rows": 2 }))?;
+        let _ = s_b.execute("project.save", json!({ "path": proj_b_path.to_string_lossy() }))?;
+    }
+
+    let viewport = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: false,
+        recovery_root: Some(recovery_root),
+        initial_viewport: viewport,
+        ..DesktopHostConfig::default()
+    });
+    let wid = rt.open_window(None, viewport)?;
+    rt.window_mut(wid)?.execute_and_journal("sheet.createData", json!({ "sheet_id": "sheet-a", "kind": "column", "cols": 1, "rows": 2 }))?;
+    rt.window_mut(wid)?.execute_and_journal("project.save", json!({ "path": proj_a_path.to_string_lossy() }))?;
+    let recovery_dir = rt.window(wid)?.recovery_dir().ok_or("expected active recovery dir")?.to_path_buf();
+
+    // Open clean Project B in-place into the clean window that still holds Project A's journal.
+    let outcome = rt.handle_os_open_file(wid, proj_b_path.clone(), false)?;
+    assert_eq!(outcome.action, "file.dropped_loaded_in_window");
+    assert!(rt.window(wid)?.app().session().document().data_sheet(&curvebook_doc::SheetId::new("sheet-b")).is_some());
+
+    // Inspect the recovery snapshot on disk immediately (simulating a crash before any edit to
+    // Project B): it MUST contain Project B, never closed Project A (`HV-389`).
+    let snap_bytes = curvebook_format::JournalBackend::read_snapshot(&curvebook_format::DirectoryJournalBackend::open_dir(&recovery_dir)?)?
+        .ok_or("expected recovery snapshot after in-place open")?;
+    let (_, recovered_doc) = open_archive_bytes(&snap_bytes)?;
+    assert!(recovered_doc.data_sheet(&curvebook_doc::SheetId::new("sheet-b")).is_some(), "HV-389: snapshot.cbj must contain newly opened Project B");
+    assert!(
+        recovered_doc.data_sheet(&curvebook_doc::SheetId::new("sheet-a")).is_none(),
+        "HV-389: stale Project A snapshot must not survive in-place open of Project B"
+    );
+    Ok(())
+}
+
+#[test]
+fn dropping_cbplate_returns_unsupported_file_instead_of_zip_template_error() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("hv661-cbplate")?;
+    let plate_path = tmp.path().join("assay.cbplate");
+    std::fs::write(&plate_path, br#"{"schema_version":1,"rows":8,"cols":12}"#)?;
+
+    let viewport = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: viewport,
+        ..DesktopHostConfig::default()
+    });
+    let wid = rt.open_window(None, viewport)?;
+    let err = rt
+        .dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: plate_path.clone() })
+        .expect_err("HV-661: .cbplate must be rejected as unsupported project file");
+    assert!(
+        matches!(err, curvebook::desktop_host::DesktopHostError::UnsupportedFile { .. }),
+        "HV-661: expected UnsupportedFile for .cbplate, got {err:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn device_loss_close_bypass_checks_all_windows_before_closing_root_viewport() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook::gui_window::CurveBookNativeApp;
+
+    let viewport = ViewportMetrics::new(960.0, 640.0, 1.0);
+    let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+        in_window_menus: true,
+        new_instance: true,
+        recovery_root: None,
+        initial_viewport: viewport,
+        ..DesktopHostConfig::default()
+    });
+    let win_a = rt.open_window_with_session(Session::new(), viewport, false)?;
+    let win_b = rt.open_window_with_session(Session::new(), viewport, false)?;
+
+    // Device loss while BOTH windows are clean arms `device_lost_recovered`.
+    let lost_slot = Arc::new(curvebook_platform::sync::Mutex::new(Some(String::from("GPU device lost: reset"))));
+    let mut app = CurveBookNativeApp::new(rt, win_a, None).with_device_lost_slot(lost_slot, false);
+    let ctx = eframe::egui::Context::default();
+    app.step_logic(&ctx);
+    assert!(app.is_device_lost_recovered());
+
+    // Now edit window B (without a recovery journal), focus clean window A, and request root close.
+    app.runtime_mut()
+        .window_mut(win_b)?
+        .execute_and_journal("sheet.createData", json!({ "sheet_id": "ds-b-unsaved", "kind": "column", "cols": 1, "rows": 2 }))?;
+    assert!(app.runtime_mut().focus_window(win_a)?);
+
+    let mut raw = eframe::egui::RawInput {
+        screen_rect: Some(eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(960.0, 640.0))),
+        ..Default::default()
+    };
+    raw.viewports.entry(eframe::egui::ViewportId::ROOT).or_default().events.push(eframe::egui::ViewportEvent::Close);
+    let mut out = ctx.run_ui(raw, |ui| {
+        app.step_logic(ui.ctx());
+        app.step_ui(ui);
+    });
+    out.textures_delta.clear();
+
+    assert!(
+        out.viewport_output.get(&eframe::egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&eframe::egui::ViewportCommand::CancelClose)),
+        "CB-1368: root close must CancelClose when another window has unjournaled unsaved edits"
+    );
+    assert!(!app.is_device_lost_recovered(), "CB-1368: bypass flag must clear once an unjournaled dirty window is detected");
+    assert!(app.runtime_mut().window(win_b).is_ok(), "CB-1368: dirty window B must remain open");
+    Ok(())
+}

@@ -34,24 +34,34 @@ fn localized_selection_summary(locale: &str, selection: &ResolvedGridSelection) 
             }
             many => format!("{} {}", many.len(), tr(locale, "inspector.table.selected_cells_discontiguous")),
         },
-        ResolvedGridSelection::Ranges(ranges) => {
-            let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
-                return String::from(tr(locale, "inspector.table.no_cells_selected"));
-            };
-            let (r0, r1) = (first.start.row + 1, last.end.row + 1);
-            let (c0, c1) = (first.start.col + 1, last.end.col + 1);
-            let row_part = if r0 == r1 {
-                format!("{} {r0}", tr(locale, "inspector.drill_back.row"))
-            } else {
-                format!("{} {r0}\u{2013}{r1}", tr(locale, "welcome.field.rows"))
-            };
-            let col_part = if c0 == c1 {
-                format!("{} {c0}", tr(locale, "inspector.drill_back.col"))
-            } else {
-                format!("{} {c0}\u{2013}{c1}", tr(locale, "inspector.table.cols"))
-            };
-            format!("{row_part} \u{00b7} {col_part}")
-        }
+        ResolvedGridSelection::Ranges(ranges) => match ranges.as_slice() {
+            [] => String::from(tr(locale, "inspector.table.no_cells_selected")),
+            [only] => {
+                let r0 = only.start.row.min(only.end.row) + 1;
+                let r1 = only.start.row.max(only.end.row) + 1;
+                let c0 = only.start.col.min(only.end.col) + 1;
+                let c1 = only.start.col.max(only.end.col) + 1;
+                let row_part = if r0 == r1 {
+                    format!("{} {r0}", tr(locale, "inspector.drill_back.row"))
+                } else {
+                    format!("{} {r0}\u{2013}{r1}", tr(locale, "welcome.field.rows"))
+                };
+                let col_part = if c0 == c1 {
+                    format!("{} {c0}", tr(locale, "inspector.drill_back.col"))
+                } else {
+                    format!("{} {c0}\u{2013}{c1}", tr(locale, "inspector.table.cols"))
+                };
+                format!("{row_part} \u{00b7} {col_part}")
+            }
+            many => {
+                let total_cells = many.iter().fold(0usize, |acc, r| {
+                    let rows = r.start.row.abs_diff(r.end.row).saturating_add(1);
+                    let cols = r.start.col.abs_diff(r.end.col).saturating_add(1);
+                    acc.saturating_add(rows.saturating_mul(cols))
+                });
+                format!("{total_cells} {}", tr(locale, "inspector.table.selected_cells_discontiguous"))
+            }
+        },
     }
 }
 
@@ -124,16 +134,7 @@ fn active_selected_data_column_for_sheet(app: &UiApp, ds: &DataSheet) -> Option<
 }
 
 fn data_column_title_for_profile(ds: &DataSheet, col: usize) -> String {
-    let raw = match &ds.archetype {
-        TableArchetype::Column(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Xy(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map_or("", |v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col).map_or("", |g| g.title.as_str()),
-    };
+    let raw = crate::dialogs_canvas::data_column_title(ds, col).unwrap_or("");
     if raw.trim().is_empty() { default_column_label(col) } else { raw.to_owned() }
 }
 
@@ -832,5 +833,27 @@ fn render_subcolumn_mode_section(
                 });
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{CellCoord, SheetCellRange};
+
+    #[test]
+    fn localized_selection_summary_normalizes_single_and_counts_multi_ranges() {
+        let single_rev = ResolvedGridSelection::Ranges(vec![SheetCellRange {
+            start: CellCoord { row: 4, col: 3, subcol: 0 },
+            end: CellCoord { row: 1, col: 1, subcol: 0 },
+        }]);
+        assert_eq!(localized_selection_summary("en", &single_rev), "Rows 2\u{2013}5 \u{00b7} Cols 2\u{2013}4");
+
+        let multi_rev = ResolvedGridSelection::Ranges(vec![
+            SheetCellRange { start: CellCoord { row: 5, col: 2, subcol: 0 }, end: CellCoord { row: 7, col: 2, subcol: 0 } },
+            SheetCellRange { start: CellCoord { row: 1, col: 1, subcol: 0 }, end: CellCoord { row: 2, col: 1, subcol: 0 } },
+        ]);
+        let summary = localized_selection_summary("en", &multi_rev);
+        assert!(summary.starts_with("5 "), "expected 5 discontiguous cells, got {summary:?}");
     }
 }

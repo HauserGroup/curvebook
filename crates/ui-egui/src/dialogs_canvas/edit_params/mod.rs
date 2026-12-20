@@ -42,14 +42,6 @@ pub struct EditAnalysisParametersState {
     #[serde(default)]
     pub contingency_relative_risk_checked: bool,
     #[serde(default)]
-    pub contingency_or_ci_method: String,
-    #[serde(default)]
-    pub contingency_rr_ci_method: String,
-    #[serde(default)]
-    pub contingency_arr_ci_method: String,
-    #[serde(default)]
-    pub contingency_diag_ci_method: String,
-    #[serde(default)]
     pub graph_differences: bool,
     #[serde(default)]
     pub graph_ranks: bool,
@@ -85,8 +77,6 @@ pub struct EditAnalysisParametersState {
     pub diag_homoscedasticity: bool,
     #[serde(default)]
     pub diag_influence_leverage: bool,
-    #[serde(default = "default_true_flag")]
-    pub diag_assumption_checklist: bool,
     #[serde(default)]
     pub synced_diag_qq: Option<bool>,
     #[serde(default)]
@@ -122,10 +112,6 @@ impl Default for EditAnalysisParametersState {
             mv_corr: MvCorrelationOptions::default(),
             contingency_odds_ratio_checked: false,
             contingency_relative_risk_checked: false,
-            contingency_or_ci_method: String::from("Baptista-Pike"),
-            contingency_rr_ci_method: String::from("Koopman"),
-            contingency_arr_ci_method: String::from("Newcombe-Wilson"),
-            contingency_diag_ci_method: String::from("Wilson-Brown"),
             graph_differences: false,
             graph_ranks: false,
             welch_correction: false,
@@ -144,7 +130,6 @@ impl Default for EditAnalysisParametersState {
             diag_residuals_plot: true,
             diag_homoscedasticity: true,
             diag_influence_leverage: false,
-            diag_assumption_checklist: true,
             synced_diag_qq: None,
             synced_diag_residuals: None,
             synced_diag_homoscedasticity: None,

@@ -13,6 +13,8 @@
 //!   *ACM SIGPLAN Notices*, 25(6), 112–126. `doi:10.1145/93548.93559`.
 //! - Cole, T. J. (2015). Too many digits: the presentation of numerical data.
 //!   *Archives of Disease in Childhood*, 100(7), 608–609. `doi:10.1136/archdischild-2014-307149`.
+//! - Wasserstein, R. L., Schirm, A. L., & Lazar, N. A. (2019). Moving to a world beyond "p < 0.05".
+//!   *The American Statistician*, 73(sup1), 1–19. `doi:10.1080/00031305.2019.1583913`.
 
 use crate::{SafeClamp, normalize_zero};
 
@@ -268,6 +270,32 @@ pub fn format_adaptive_p_value(p: f64) -> String {
     }
 }
 
+/// Format a diagnostic checklist *P*-value to four fixed decimal places with a `< 0.0001` display
+/// floor (Cole 2015, *Arch. Dis. Child.* 100(7):608–609; Wasserstein et al. 2019; `SP1.5`).
+///
+/// Returns `"unavailable"` for non-finite inputs, `"< 0.0001"` for `0.0 <= p < 1e-4`, and
+/// `format!("{p:.4}")` otherwise.
+#[must_use]
+pub fn format_checklist_p_value(p: f64) -> String {
+    if !p.is_finite() {
+        String::from("unavailable")
+    } else if (0.0..1e-4).contains(&p) {
+        String::from("< 0.0001")
+    } else {
+        format!("{p:.4}")
+    }
+}
+
+/// Format a diagnostic or summary scalar adaptively to `sig_figs` significant digits (`1..=15`)
+/// for checklist and methods-report prose (Taylor 1997; Cole 2015).
+///
+/// Returns `"unavailable"` for non-finite values and delegates finite values to
+/// [`format_significant_digits`].
+#[must_use]
+pub fn format_adaptive_scalar(value: f64, sig_figs: u8) -> String {
+    if !value.is_finite() { String::from("unavailable") } else { format_significant_digits(value, sig_figs) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_exact_float, format_sig_figs_tex, format_sig_figs_trimmed, format_significant_digits, trim_decimal_trailing_zeros};
@@ -379,5 +407,31 @@ mod tests {
         assert_eq!(format_adaptive_p_value(-0.01), "NaN");
         assert_eq!(format_adaptive_p_value(1.01), "NaN");
         assert_eq!(format_adaptive_p_value(f64::INFINITY), "NaN");
+    }
+
+    #[test]
+    fn checklist_p_value_and_adaptive_scalar_handle_bounds_and_non_finite() {
+        use super::{format_adaptive_scalar, format_checklist_p_value};
+
+        assert_eq!(format_checklist_p_value(f64::NAN), "unavailable");
+        assert_eq!(format_checklist_p_value(f64::INFINITY), "unavailable");
+        assert_eq!(format_checklist_p_value(f64::NEG_INFINITY), "unavailable");
+        assert_eq!(format_checklist_p_value(0.0), "< 0.0001");
+        assert_eq!(format_checklist_p_value(-0.0), "< 0.0001");
+        assert_eq!(format_checklist_p_value(f64::from_bits(1)), "< 0.0001");
+        assert_eq!(format_checklist_p_value(9.9999e-5), "< 0.0001");
+        assert_eq!(format_checklist_p_value(1e-4), "0.0001");
+        assert_eq!(format_checklist_p_value(0.04234), "0.0423");
+        assert_eq!(format_checklist_p_value(1.0), "1.0000");
+
+        assert_eq!(format_adaptive_scalar(f64::NAN, 3), "unavailable");
+        assert_eq!(format_adaptive_scalar(f64::INFINITY, 3), "unavailable");
+        assert_eq!(format_adaptive_scalar(f64::NEG_INFINITY, 3), "unavailable");
+        assert_eq!(format_adaptive_scalar(0.0, 3), "0.00");
+        assert_eq!(format_adaptive_scalar(-0.0, 3), "0.00");
+        assert_eq!(format_adaptive_scalar(12.345, 4), "12.35");
+        assert_eq!(format_adaptive_scalar(1.234e-200, 3), "1.23e-200");
+        assert_eq!(format_adaptive_scalar(1.234e200, 3), "1.23e200");
+        assert_eq!(format_adaptive_scalar(f64::from_bits(1), 3), format_significant_digits(f64::from_bits(1), 3));
     }
 }

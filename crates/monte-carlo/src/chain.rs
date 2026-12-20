@@ -7,7 +7,7 @@ use curvebook_doc::{
     ResultSheet, ResultStatus, SheetId, TableArchetype,
 };
 
-use super::report::summarize_distribution;
+use super::report::{DistSummary, summarize_distribution};
 use super::{BuiltinSimSummary, MAX_MC_CHAIN_SHEETS, MonteCarloExecError, ResolvedTrackedScalar};
 
 pub(super) fn build_downstream_chain(
@@ -351,13 +351,17 @@ pub(super) fn is_fit_flagged_or_unconverged(rs: &ResultSheet) -> bool {
     false
 }
 
-pub(super) fn extract_tracked_values(scratch: &ProjectDocument, sim_ds: &DataSheet, tracked: &[ResolvedTrackedScalar]) -> Vec<Option<f64>> {
-    let mut sim_vals_cache: Option<Vec<f64>> = None;
+pub(super) fn extract_tracked_values(scratch: &ProjectDocument, sim_ds: Option<&DataSheet>, tracked: &[ResolvedTrackedScalar]) -> Vec<Option<f64>> {
+    let mut sim_summary_cache: Option<Option<DistSummary>> = None;
     let mut out = Vec::with_capacity(tracked.len());
     for ts in tracked {
         if let Some(kind) = ts.builtin_fallback {
-            let vals = sim_vals_cache.get_or_insert_with(|| collect_active_finite_numbers(sim_ds));
-            out.push(compute_builtin_summary(vals, kind));
+            let summary = sim_summary_cache.get_or_insert_with(|| {
+                let ds = sim_ds?;
+                let vals = collect_active_finite_numbers(ds);
+                summarize_distribution(&vals)
+            });
+            out.push(summary.as_ref().and_then(|stats| extract_builtin_summary(stats, kind)));
             continue;
         }
         let val = ts.target_sheet_id.as_ref().and_then(|sid| scratch.result_sheet(sid)).and_then(|rs| {
@@ -432,11 +436,7 @@ fn collect_columns_numbers(cols: &[DataSetColumn], out: &mut Vec<f64>) {
     }
 }
 
-fn compute_builtin_summary(vals: &[f64], kind: BuiltinSimSummary) -> Option<f64> {
-    if vals.is_empty() {
-        return None;
-    }
-    let stats = summarize_distribution(vals)?;
+fn extract_builtin_summary(stats: &DistSummary, kind: BuiltinSimSummary) -> Option<f64> {
     match kind {
         BuiltinSimSummary::Mean => Some(stats.mean),
         BuiltinSimSummary::Sd => stats.sd.or(Some(0.0)),

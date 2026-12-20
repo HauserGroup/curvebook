@@ -220,7 +220,7 @@ pub fn run_nested_analysis(sheet: &DataSheet, spec: &AnalysisSpec, nested_spec: 
     let ignored_total: usize = ignored_non_numeric.iter().map(|(_, c)| *c).sum();
     let unit_ns: Vec<usize> = selected_groups
         .iter()
-        .map(|&g_idx| nested.groups[g_idx].cells.iter().filter(|sub| sub.iter().any(|c| c.active_number().is_some())).count())
+        .map(|&g_idx| (0..nested.groups[g_idx].biological_unit_count()).filter(|&b| !nested.active_technical_replicates(g_idx, b).is_empty()).count())
         .collect();
     out.observation_accounting = Some(curvebook_stats_core::common::unpaired_observation_accounting(analyzed_total, ignored_total, excluded_total));
     append_ignored_text_checklist_and_footnote(&mut out, "nested ANOVA", &ignored_non_numeric);

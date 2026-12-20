@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use curvebook_doc::{
     Cell, CellCoord, CellExclusionNote, CellValue, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, DataSheet, GroupedTable,
-    MAX_DATA_SETS, MAX_ROWS, MultipleVariablesTable, PlateCellOrigin, SequenceProgression, SubcolumnMode, TableArchetype, TableKind, VariableColumn,
-    VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, validate_data_sets, validate_rows, validate_subcolumns, validate_title,
+    MAX_DATA_SETS, MAX_ROWS, MAX_TITLE_BYTES, MultipleVariablesTable, PlateCellOrigin, SequenceProgression, SubcolumnMode, TableArchetype, TableKind,
+    VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable, default_column_label, truncate_utf8_to_bytes, validate_data_sets,
+    validate_rows, validate_subcolumns, validate_title,
 };
 
 use curvebook_math::normalize_zero;
@@ -18,6 +19,7 @@ use curvebook_math::normalize_zero;
 use crate::error::TransformError;
 use crate::import::validate_cell_budget;
 use crate::mv_pivot::{CoordFilter, GroupedSubcolAlign, MvPivotOptions, MvPivotOutput, MvPivotPlan, execute_mv_pivot_filtered};
+use crate::ops::bounded_suffixed_str;
 use crate::sheet_helpers::{
     collect_tracked_source_coords, count_mv_row_occupied, is_occupied, mv_cell_level_token, mv_row_count, non_empty_or, parse_numeric_row_spacing,
     set_dataset_cell, set_mv_cell, set_x_cell, validate_title_slice,
@@ -586,8 +588,8 @@ fn convert_grouped_multi_rep_to_column(
             for r in 0..rows {
                 let row_lbl = grp.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty());
                 let title = match row_lbl {
-                    Some(lbl) => format!("{} - {lbl}", src_ds.title),
-                    None => format!("{} - Row {}", src_ds.title, r + 1),
+                    Some(lbl) => bounded_joined_title(&src_ds.title, " - ", lbl),
+                    None => bounded_suffixed_str(&src_ds.title, &format!(" - Row {}", r + 1), MAX_TITLE_BYTES),
                 };
                 validate_title(&title)?;
                 expanded_titles.push(title);
@@ -756,7 +758,7 @@ fn convert_xy_replicates_to_column(
     let mut expanded_titles = Vec::with_capacity(y_cols * n);
     for src_ds in &xy.data_sets {
         for s in 0..n {
-            let title = format!("{} (Y{})", src_ds.title, s + 1);
+            let title = bounded_suffixed_str(&src_ds.title, &format!(" (Y{})", s + 1), MAX_TITLE_BYTES);
             validate_title(&title)?;
             expanded_titles.push(title);
         }
@@ -1254,16 +1256,12 @@ fn pivot_mv_summary_to_grouped(
             message: String::from("MultipleVariables summary Grouped pivot requires at least one row factor level and one column factor level"),
         });
     }
-    let col_titles = col_levels.into_levels();
+    let col_titles: Vec<String> = col_levels.into_levels().into_iter().map(|s| truncate_utf8_to_bytes(&s, MAX_TITLE_BYTES).to_owned()).collect();
+    let bounded_rows: Vec<String> = row_levels.into_levels().into_iter().map(|s| truncate_utf8_to_bytes(&s, MAX_TITLE_BYTES).to_owned()).collect();
     let row_fac_title = row_fac_var.map_or("", |v| v.title.as_str());
     let col_fac_title = col_fac_var.map_or("", |v| v.title.as_str());
-    let mut grouped = build_grouped_shell(
-        mode,
-        row_levels.into_levels(),
-        &col_titles,
-        (row_fac_title, Some(col_fac_title)),
-        "MultipleVariables summary Grouped pivot",
-    )?;
+    let mut grouped =
+        build_grouped_shell(mode, bounded_rows, &col_titles, (row_fac_title, Some(col_fac_title)), "MultipleVariables summary Grouped pivot")?;
 
     acc.preserved += entries.len() * 2;
     for (ri, ci, old_r, triplet) in entries {
@@ -1316,12 +1314,18 @@ fn pivot_mv_one_factor_to_grouped(
         }
     }
 
+    if row_levels.is_empty() {
+        return Err(TransformError::InvalidInput {
+            message: String::from("MultipleVariables one-factor Grouped pivot requires at least one row factor level"),
+        });
+    }
     let max_reps = row_slot_count.values().copied().max().unwrap_or(1).max(1);
     let col_titles: Vec<String> = part.num_cols.iter().filter_map(|&nc| mv.variables.get(nc).map(|v| v.title.clone())).collect();
+    let bounded_rows: Vec<String> = row_levels.into_levels().into_iter().map(|s| truncate_utf8_to_bytes(&s, MAX_TITLE_BYTES).to_owned()).collect();
     let row_fac_title = row_fac_var.map_or("", |v| v.title.as_str());
     let mut grouped = build_grouped_shell(
         SubcolumnMode::RawReplicates(max_reps),
-        row_levels.into_levels(),
+        bounded_rows,
         &col_titles,
         (row_fac_title, None),
         "MultipleVariables one-factor Grouped pivot",
@@ -1560,12 +1564,24 @@ fn convert_xy_reps_to_mv(xy: &XyTable, rows: usize, n: usize, acc: &mut Conversi
     Ok(TableArchetype::MultipleVariables(mv))
 }
 
+fn bounded_joined_title(left: &str, sep: &str, right: &str) -> String {
+    if left.len().saturating_add(sep.len()).saturating_add(right.len()) <= MAX_TITLE_BYTES {
+        return format!("{left}{sep}{right}");
+    }
+    let min_right = right.len().min(MAX_TITLE_BYTES / 2);
+    let max_left = MAX_TITLE_BYTES.saturating_sub(sep.len()).saturating_sub(min_right);
+    let l_cap = truncate_utf8_to_bytes(left, max_left);
+    let rem_right = MAX_TITLE_BYTES.saturating_sub(l_cap.len()).saturating_sub(sep.len());
+    let r_cap = truncate_utf8_to_bytes(right, rem_right);
+    if l_cap.is_empty() { truncate_utf8_to_bytes(right, MAX_TITLE_BYTES).to_owned() } else { format!("{l_cap}{sep}{r_cap}") }
+}
+
 fn push_dataset_subcolumn_titles(data_sets: &[DataSetColumn], mode: SubcolumnMode, out: &mut Vec<String>) -> Result<(), TransformError> {
     let subs = mode.subcolumn_count();
     let labels = mode.subcolumn_labels();
     for src_ds in data_sets {
         for lbl in labels.iter().take(subs) {
-            let t = if subs == 1 { src_ds.title.clone() } else { format!("{} ({lbl})", src_ds.title) };
+            let t = if subs == 1 { src_ds.title.clone() } else { bounded_suffixed_str(&src_ds.title, &format!(" ({lbl})"), MAX_TITLE_BYTES) };
             validate_title(&t)?;
             out.push(t);
         }
@@ -1585,7 +1601,7 @@ fn collect_xy_wide_mv_titles(xy: &XyTable, x_subs: usize, total_vars: usize) -> 
             _ => vec![String::from("X")],
         };
         for x_lbl in x_labels.iter().take(x_subs) {
-            let t = if x_subs == 1 { x_base.clone() } else { format!("{x_base} ({x_lbl})") };
+            let t = if x_subs == 1 { x_base.clone() } else { bounded_suffixed_str(&x_base, &format!(" ({x_lbl})"), MAX_TITLE_BYTES) };
             validate_title(&t)?;
             var_titles.push(t);
         }

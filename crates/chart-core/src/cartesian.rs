@@ -719,11 +719,7 @@ pub(crate) fn emit_axis_end_scientific_multiplier(
     }
 }
 
-pub(crate) fn format_result_cell(cell: &ResultCell) -> String {
-    format_result_cell_with_sig_figs(cell, None)
-}
-
-pub(crate) fn format_result_cell_with_sig_figs(cell: &ResultCell, sig_figs: Option<u8>) -> String {
+pub(crate) fn format_result_cell_with_sig_figs(cell: &ResultCell, sig_figs: Option<u8>, show_significance_stars: bool) -> String {
     let fmt_num = |v: f64| match sig_figs {
         Some(d) => curvebook_doc::format_significant_digits(v, d),
         None => crate::scales::format_scalar_clean(v),
@@ -757,7 +753,7 @@ pub(crate) fn format_result_cell_with_sig_figs(cell: &ResultCell, sig_figs: Opti
             format!("[{}, {}]", fmt_b(lower, "-∞"), fmt_b(upper, "+∞"))
         }
         ResultCell::PValue { formatted, stars, .. } => {
-            if stars.trim().is_empty() {
+            if !show_significance_stars || stars.trim().is_empty() {
                 formatted.clone()
             } else {
                 format!("{formatted} {stars}")
@@ -786,7 +782,9 @@ pub(crate) fn extract_sheet_grid(doc: &ProjectDocument, source_sheet_id: &SheetI
             res.tabs.first()
         };
         if let Some(t) = tab {
-            let rows = t.rows.iter().map(|r| r.iter().map(format_result_cell).collect()).collect();
+            let sig_figs = res.analysis.kind.output_significant_digits();
+            let show_stars = res.analysis.show_significance_stars;
+            let rows = t.rows.iter().map(|r| r.iter().map(|c| format_result_cell_with_sig_figs(c, sig_figs, show_stars)).collect()).collect();
             return Some(SheetGrid { headers: t.column_headers.clone(), row_labels: t.row_labels.clone(), rows });
         }
         let finite_scalars: Vec<_> = res.scalars.iter().filter(|s| s.value.is_finite()).collect();
@@ -813,28 +811,31 @@ pub(crate) fn extract_sheet_grid(doc: &ProjectDocument, source_sheet_id: &SheetI
     None
 }
 
-fn trim_trailing_zeros(buf: &mut String) {
-    let trimmed_len = curvebook_math::trim_decimal_trailing_zeros(buf).len();
-    buf.truncate(trimmed_len);
-}
-
 fn extract_data_sheet_grid(ds: &DataSheet) -> SheetGrid {
+    const MAX_EMBEDDED_ROWS: usize = 20;
     let fmt_cell = |c: &curvebook_doc::Cell| -> String {
-        match &c.value {
-            curvebook_doc::CellValue::Empty => String::new(),
-            curvebook_doc::CellValue::Number(v) if v.is_finite() => {
-                let mut s = format!("{v:.4}");
-                trim_trailing_zeros(&mut s);
-                s
-            }
+        let base = match &c.value {
+            curvebook_doc::CellValue::Empty => return String::new(),
+            curvebook_doc::CellValue::Number(v) if v.is_finite() => crate::scales::format_scalar_clean(*v),
             curvebook_doc::CellValue::Number(_) => String::from("NaN"),
             curvebook_doc::CellValue::Text(t) => t.clone(),
+        };
+        if c.excluded { format!("{base}*") } else { base }
+    };
+    let fmt_subcol_header = |ds_title: &str, sub_titles: &[String], sc: usize, total_subs: usize| -> String {
+        if total_subs <= 1 {
+            return ds_title.to_owned();
+        }
+        if let Some(sub) = sub_titles.get(sc).filter(|s| !s.trim().is_empty()) {
+            format!("{ds_title}: {sub}")
+        } else {
+            format!("{ds_title}:{}", sc + 1)
         }
     };
     match &ds.archetype {
         TableArchetype::MultipleVariables(mv) => {
             let headers = mv.variables.iter().map(|v| v.title.clone()).collect();
-            let nrows = mv.row_count().min(20);
+            let nrows = mv.row_count().min(MAX_EMBEDDED_ROWS);
             let mut rows = Vec::with_capacity(nrows);
             let mut row_labels = Vec::with_capacity(nrows);
             for r in 0..nrows {
@@ -845,7 +846,7 @@ fn extract_data_sheet_grid(ds: &DataSheet) -> SheetGrid {
         }
         TableArchetype::Column(col) => {
             let headers = col.data_sets.iter().map(|d| d.title.clone()).collect();
-            let nrows = col.row_count().min(20);
+            let nrows = col.row_count().min(MAX_EMBEDDED_ROWS);
             let mut rows = Vec::with_capacity(nrows);
             let mut row_labels = Vec::with_capacity(nrows);
             for r in 0..nrows {
@@ -856,7 +857,7 @@ fn extract_data_sheet_grid(ds: &DataSheet) -> SheetGrid {
         }
         TableArchetype::Contingency(c) => {
             let headers = c.data_sets.iter().map(|d| d.title.clone()).collect();
-            let nrows = c.row_count().min(20);
+            let nrows = c.row_count().min(MAX_EMBEDDED_ROWS);
             let mut rows = Vec::with_capacity(nrows);
             let mut row_labels = Vec::with_capacity(nrows);
             for r in 0..nrows {
@@ -865,11 +866,117 @@ fn extract_data_sheet_grid(ds: &DataSheet) -> SheetGrid {
             }
             SheetGrid { headers, row_labels, rows }
         }
-        _ => SheetGrid {
-            headers: vec![String::from("Sheet")],
-            row_labels: vec![ds.title.clone()],
-            rows: vec![vec![format!("{} rows", ds.archetype.row_count())]],
-        },
+        TableArchetype::Xy(xy) => {
+            let y_subs = xy.y_subcolumn_mode.subcolumn_count().max(1);
+            let mut headers = Vec::with_capacity(1 + xy.data_sets.len().saturating_mul(y_subs));
+            headers.push(if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.clone() });
+            for d in &xy.data_sets {
+                for sc in 0..y_subs {
+                    headers.push(fmt_subcol_header(&d.title, &d.subcolumn_titles, sc, y_subs));
+                }
+            }
+            let nrows = xy.row_count().min(MAX_EMBEDDED_ROWS);
+            let mut rows = Vec::with_capacity(nrows);
+            let mut row_labels = Vec::with_capacity(nrows);
+            for r in 0..nrows {
+                row_labels.push(xy.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("{}", r + 1)));
+                let mut row_cells = Vec::with_capacity(headers.len());
+                let x_cell_str = if let Some(x_cell) = xy.x_cells.get(r).and_then(|s| s.first())
+                    && !matches!(x_cell.value, curvebook_doc::CellValue::Empty)
+                {
+                    fmt_cell(x_cell)
+                } else if let Some(xv) = xy.x_value_at(r) {
+                    let s = crate::scales::format_scalar_clean(xv);
+                    if xy.x_cells.get(r).and_then(|s| s.first()).is_some_and(|c| c.excluded) { format!("{s}*") } else { s }
+                } else {
+                    String::new()
+                };
+                row_cells.push(x_cell_str);
+                for d in &xy.data_sets {
+                    for sc in 0..y_subs {
+                        row_cells.push(d.cells.get(r).and_then(|s| s.get(sc)).map_or_else(String::new, fmt_cell));
+                    }
+                }
+                rows.push(row_cells);
+            }
+            SheetGrid { headers, row_labels, rows }
+        }
+        TableArchetype::Grouped(grp) => {
+            let n_subs = grp.subcolumn_mode.subcolumn_count().max(1);
+            let mut headers = Vec::with_capacity(grp.data_sets.len().saturating_mul(n_subs));
+            for d in &grp.data_sets {
+                for sc in 0..n_subs {
+                    headers.push(fmt_subcol_header(&d.title, &d.subcolumn_titles, sc, n_subs));
+                }
+            }
+            let nrows = grp.row_count().min(MAX_EMBEDDED_ROWS);
+            let mut rows = Vec::with_capacity(nrows);
+            let mut row_labels = Vec::with_capacity(nrows);
+            for r in 0..nrows {
+                row_labels.push(grp.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)));
+                let mut row_cells = Vec::with_capacity(headers.len());
+                for d in &grp.data_sets {
+                    for sc in 0..n_subs {
+                        row_cells.push(d.cells.get(r).and_then(|s| s.get(sc)).map_or_else(String::new, fmt_cell));
+                    }
+                }
+                rows.push(row_cells);
+            }
+            SheetGrid { headers, row_labels, rows }
+        }
+        TableArchetype::Nested(nes) => {
+            let mut headers = Vec::new();
+            for g in &nes.groups {
+                let n_units = g.biological_unit_count();
+                for u in 0..n_units {
+                    headers.push(fmt_subcol_header(&g.title, &g.subcolumn_titles, u, n_units));
+                }
+            }
+            let nrows = nes.row_count().min(MAX_EMBEDDED_ROWS);
+            let mut rows = Vec::with_capacity(nrows);
+            let mut row_labels = Vec::with_capacity(nrows);
+            for r in 0..nrows {
+                row_labels.push(nes.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("{}", r + 1)));
+                let mut row_cells = Vec::with_capacity(headers.len());
+                for g in &nes.groups {
+                    let n_units = g.biological_unit_count();
+                    for u in 0..n_units {
+                        row_cells.push(g.cells.get(r).and_then(|s| s.get(u)).map_or_else(String::new, fmt_cell));
+                    }
+                }
+                rows.push(row_cells);
+            }
+            SheetGrid { headers, row_labels, rows }
+        }
+        TableArchetype::Survival(surv) => {
+            let mut headers = Vec::with_capacity(1 + surv.cohorts.len());
+            headers.push(if surv.time_title.trim().is_empty() { String::from("Time") } else { surv.time_title.clone() });
+            headers.extend(surv.cohorts.iter().map(|c| c.title.clone()));
+            let nrows = surv.row_count().min(MAX_EMBEDDED_ROWS);
+            let mut rows = Vec::with_capacity(nrows);
+            let mut row_labels = Vec::with_capacity(nrows);
+            for r in 0..nrows {
+                row_labels.push(surv.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("{}", r + 1)));
+                let mut row_cells = Vec::with_capacity(headers.len());
+                row_cells.push(surv.times.get(r).map_or_else(String::new, fmt_cell));
+                for c in &surv.cohorts {
+                    row_cells.push(c.cells.get(r).and_then(|s| s.first()).map_or_else(String::new, fmt_cell));
+                }
+                rows.push(row_cells);
+            }
+            SheetGrid { headers, row_labels, rows }
+        }
+        TableArchetype::PartsOfWhole(pow) => {
+            let headers = pow.data_sets.iter().map(|d| d.title.clone()).collect();
+            let nrows = pow.row_count().min(MAX_EMBEDDED_ROWS);
+            let mut rows = Vec::with_capacity(nrows);
+            let mut row_labels = Vec::with_capacity(nrows);
+            for r in 0..nrows {
+                row_labels.push(pow.slice_labels.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Slice {}", r + 1)));
+                rows.push(pow.data_sets.iter().map(|d| d.cells.get(r).and_then(|s| s.first()).map_or_else(String::new, fmt_cell)).collect());
+            }
+            SheetGrid { headers, row_labels, rows }
+        }
     }
 }
 
@@ -882,17 +989,17 @@ mod tests {
     #[test]
     fn exact_integer_cells_ignore_sig_fig_rounding_while_floats_honor_it() {
         let n123 = ResultCell::Integer(123);
-        let disp_2 = format_result_cell_with_sig_figs(&n123, Some(2));
+        let disp_2 = format_result_cell_with_sig_figs(&n123, Some(2), false);
         assert_eq!(disp_2, "123");
         assert_ne!(disp_2, "120");
 
         let n1234 = ResultCell::Integer(1234);
-        let disp_3 = format_result_cell_with_sig_figs(&n1234, Some(3));
+        let disp_3 = format_result_cell_with_sig_figs(&n1234, Some(3), false);
         assert_eq!(disp_3, "1234");
         assert_ne!(disp_3, "1230");
 
         let mean = ResultCell::Number { value: 12.0, prefix: None, units: None };
-        assert_eq!(format_result_cell_with_sig_figs(&mean, Some(4)), "12.00");
+        assert_eq!(format_result_cell_with_sig_figs(&mean, Some(4), false), "12.00");
     }
 
     #[test]
@@ -924,5 +1031,92 @@ mod tests {
 
         let y2_x = super::clamp_y2_title_x(80.0, 100.0, 42.0, &curvebook_text::RichText::plain("Secondary Y"), 10.0, typo);
         assert!(y2_x <= 98.0, "Y2 title must clamp inside narrow 100 pt panel: {y2_x}");
+    }
+
+    #[test]
+    fn embedded_result_table_honors_show_significance_stars_flag() {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, ProjectDocument, ResultSheet, ResultStatus,
+            ResultTab, ResultTabKind, SheetId, TableArchetype,
+        };
+
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).expect("col");
+        let ds = DataSheet::new(SheetId::new("d-stars"), "Data", TableArchetype::Column(col)).expect("ds");
+        let mut spec = AnalysisSpec::new("r-stars", "d-stars", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec");
+        spec.show_significance_stars = false;
+        let mut res = ResultSheet::new(spec).expect("res");
+        res.status = ResultStatus::UpToDate;
+        res.tabs = vec![ResultTab {
+            id: String::from("t"),
+            title: String::from("T"),
+            kind: ResultTabKind::AnovaTable,
+            column_headers: vec![String::from("P")],
+            row_labels: vec![String::from("Row")],
+            rows: vec![vec![ResultCell::PValue { raw: 0.0004, formatted: String::from("0.0004"), stars: String::from("***") }]],
+            footnotes: Vec::new(),
+        }]
+        .into();
+
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("ds");
+        doc.add_result_sheet(res.clone()).expect("res");
+
+        let grid_off = super::extract_sheet_grid(&doc, &SheetId::new("r-stars"), None).expect("grid off");
+        assert_eq!(grid_off.rows[0][0], "0.0004");
+
+        let mut res_on = res;
+        res_on.id = SheetId::new("r-stars-on");
+        res_on.analysis.show_significance_stars = true;
+        doc.add_result_sheet(res_on).expect("res on");
+        let grid_on = super::extract_sheet_grid(&doc, &SheetId::new("r-stars-on"), None).expect("grid on");
+        assert_eq!(grid_on.rows[0][0], "0.0004 ***");
+    }
+
+    #[test]
+    fn embedded_data_sheet_grid_marks_excluded_preserves_small_values_and_extracts_all_archetypes() {
+        use curvebook_doc::{
+            Cell, DataSheet, GroupedTable, NestedTable, PartsOfWholeTable, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, XyTable,
+        };
+
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy");
+        xy.x_title = String::from("Conc");
+        xy.x_cells[0][0] = Cell::number(1e-9);
+        xy.x_cells[1][0] = Cell::number(2e-9);
+        xy.data_sets[0].title = String::from("Resp");
+        xy.data_sets[0].cells[0][0] = Cell::number(3e-6);
+        xy.data_sets[0].cells[1][0] = Cell { value: curvebook_doc::CellValue::Number(42.5), excluded: true };
+        let xy_ds = DataSheet::new(SheetId::new("xy"), "XY", TableArchetype::Xy(xy)).expect("xy ds");
+        let xy_grid = super::extract_data_sheet_grid(&xy_ds);
+        assert_eq!(xy_grid.headers, vec!["Conc", "Resp"]);
+        assert_ne!(xy_grid.rows[0][0], "0", "nanomolar value must not collapse to 0: {:?}", xy_grid.rows);
+        assert_ne!(xy_grid.rows[0][1], "0", "micromolar value must not collapse to 0: {:?}", xy_grid.rows);
+        assert_eq!(xy_grid.rows[1][1], "42.5*", "excluded cell must be distinctly marked");
+
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 1, 2).expect("grp");
+        grp.row_titles = vec![String::from("R1"), String::from("R2")];
+        grp.data_sets[0].title = String::from("Trt");
+        grp.data_sets[0].cells[0][0] = Cell::number(7.5);
+        let grp_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("g"), "G", TableArchetype::Grouped(grp)).expect("g"));
+        assert_eq!(grp_grid.rows[0][0], "7.5");
+        assert_eq!(grp_grid.row_labels[0], "R1");
+
+        let mut nes = NestedTable::new(1, 2, 2).expect("nes");
+        nes.groups[0].cells[0][0] = Cell::number(9.25);
+        let nes_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("n"), "N", TableArchetype::Nested(nes)).expect("n"));
+        assert_eq!(nes_grid.rows[0][0], "9.25");
+
+        let mut surv = SurvivalTable::new(1, 2).expect("surv");
+        surv.times[0] = Cell::number(14.0);
+        surv.cohorts[0].cells[0][0] = Cell::number(1.0);
+        let surv_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("s"), "S", TableArchetype::Survival(surv)).expect("s"));
+        assert_eq!(surv_grid.rows[0][0], "14");
+        assert_eq!(surv_grid.rows[0][1], "1");
+
+        let mut pow = PartsOfWholeTable::new(1, 2).expect("pow");
+        pow.slice_labels = vec![String::from("Alpha"), String::from("Beta")];
+        pow.data_sets[0].cells[0][0] = Cell::number(60.0);
+        let pow_grid = super::extract_data_sheet_grid(&DataSheet::new(SheetId::new("p"), "P", TableArchetype::PartsOfWhole(pow)).expect("p"));
+        assert_eq!(pow_grid.row_labels[0], "Alpha");
+        assert_eq!(pow_grid.rows[0][0], "60");
     }
 }

@@ -138,7 +138,17 @@ fn reconstruct_rejects_impossible_moments_and_overflows() -> Result<(), SummaryP
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let frac = SummarizedPoint::reconstruct(mode, &[Cell::number(10.0), Cell::number(2.0), Cell::number(2.5)]);
         assert!(matches!(frac, Err(SummaryPointError::SampleSizeBelowOne { n }) if (n - 2.5).abs() < 1e-12));
+
+        // Huge integer N above u32::MAX must be rejected rather than saturating downstream `as usize` (HV-225).
+        for huge_n in [(u32::MAX as f64) + 1.0, 5e9, 1e25] {
+            let err = SummarizedPoint::reconstruct(mode, &[Cell::number(10.0), Cell::number(0.0), Cell::number(huge_n)]);
+            assert!(matches!(err, Err(SummaryPointError::SampleSizeBelowOne { n }) if n == huge_n), "mode={mode:?} huge_n={huge_n}: {err:?}");
+        }
     }
+    // Boundary: u32::MAX with zero spread is exact and accepted.
+    let max_n = SummarizedPoint::reconstruct(SubcolumnMode::MeanSdN, &[Cell::number(10.0), Cell::number(0.0), Cell::number(u32::MAX as f64)])?
+        .ok_or(SummaryPointError::MissingSpread)?;
+    assert_eq!(max_n.n, u32::MAX as f64);
 
     let zero_cv_nz = SummarizedPoint::reconstruct(SubcolumnMode::MeanCvN, &[Cell::number(0.0), Cell::number(20.0), Cell::number(5.0)]);
     assert_eq!(zero_cv_nz, Err(SummaryPointError::MissingSpread));
@@ -885,4 +895,68 @@ fn result_sheet_clear_computed_outputs_preserves_annotations() {
     assert_eq!(rs.status, ResultStatus::UpToDate);
     assert_eq!(rs.color_tag, Some(Rgba8::rgb(10, 20, 30)));
     assert_eq!(rs.floating_notes.len(), 1);
+}
+
+#[test]
+fn analysis_spec_validate_structural_bounds_titles_selections_and_nested_specs() {
+    use curvebook_doc::{
+        AnalysisSpec, CovariateProfile, CoxTieMethod, DescriptiveSpec, DocError, GlmSpec, LinearRegressionSpec, MonteCarloSpec,
+        MonteCarloTrackedScalar, NonlinearFitSpec, RegressionCiMethod, SimpleLogisticSpec, SurvivalAnalysisSpec, SurvivalOtherValuePolicy,
+    };
+
+    let mut spec = AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    spec.auto_title = "a".repeat(curvebook_doc::MAX_TITLE_BYTES + 1);
+    assert!(matches!(spec.validate_structural(), Err(DocError::TitleTooLong { .. })));
+
+    let mut bad_sel = AnalysisSpec::new("res-2", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    bad_sel.selected_data_sets = (0..=curvebook_doc::MAX_DATA_SETS).collect();
+    assert!(matches!(bad_sel.validate_structural(), Err(DocError::TooManyDataSets { .. })));
+
+    // NonlinearFitSpec oversized custom_dsl and equation_id rejected.
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.custom_dsl = Some("x".repeat(65_537));
+    assert!(AnalysisSpec::new("res-nl", "ds-1", AnalysisKind::NonlinearRegression(Box::new(nl))).is_err());
+
+    // GlmSpec oversized reference level rejected.
+    let mut glm = GlmSpec::default();
+    glm.reference_levels.push((0, "r".repeat(curvebook_doc::MAX_TITLE_BYTES + 1)));
+    assert!(AnalysisSpec::new("res-glm", "ds-1", AnalysisKind::GeneralizedLinearModel(glm)).is_err());
+
+    // CoxProportionalHazards oversized covariate profile label rejected.
+    let cox = SurvivalAnalysisSpec::CoxProportionalHazards {
+        time_column: 0,
+        status_column: 1,
+        predictor_columns: vec![2],
+        reference_levels: Vec::new(),
+        tie_method: CoxTieMethod::Efron,
+        formula: None,
+        covariate_profiles: vec![CovariateProfile {
+            label: "p".repeat(curvebook_doc::MAX_TITLE_BYTES + 1),
+            numeric_values: Vec::new(),
+            categorical_values: Vec::new(),
+        }],
+        nested_comparison: None,
+        emit_cox_snell_residuals: false,
+        ci_method: RegressionCiMethod::Wald,
+        event_code: None,
+        censored_code: None,
+        treat_other_as: SurvivalOtherValuePolicy::default(),
+    };
+    assert!(AnalysisSpec::new("res-cox", "ds-1", AnalysisKind::Survival(cox)).is_err());
+
+    // MonteCarloSpec exceeding MAX_TRACKED_SCALARS rejected.
+    let mut mc = MonteCarloSpec::default();
+    for i in 0..=MonteCarloSpec::MAX_TRACKED_SCALARS {
+        mc.tracked_scalars.push(MonteCarloTrackedScalar {
+            label: format!("s{i}"),
+            result_sheet_id: None,
+            parameter_key: String::from("p"),
+            data_set_index: None,
+        });
+    }
+    assert!(AnalysisSpec::new("res-mc", "ds-1", AnalysisKind::MonteCarloSimulation(mc)).is_err());
+
+    // Shared plot-segment constants stay aligned across LinearRegressionSpec and SimpleLogisticSpec.
+    assert_eq!(LinearRegressionSpec::DEFAULT_PLOT_SEGMENTS, SimpleLogisticSpec::DEFAULT_PLOT_SEGMENTS);
+    assert_eq!(LinearRegressionSpec::MAX_PLOT_SEGMENTS, SimpleLogisticSpec::MAX_PLOT_SEGMENTS);
 }

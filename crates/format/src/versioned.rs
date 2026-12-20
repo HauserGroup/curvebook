@@ -107,6 +107,13 @@ impl PreferencesFile {
 
 /// Parse, migrate, and normalize a JSON string containing a [`PreferencesFile`], returning warnings.
 pub fn parse_preferences_json_with_warnings(raw: &str) -> Result<(PreferencesFile, Vec<String>), FormatError> {
+    if raw.len() > MAX_PREFERENCES_FILE_BYTES {
+        return Err(FormatError::FileTooLarge {
+            path: String::from("preferences.json"),
+            actual_bytes: Some(raw.len() as u64),
+            limit_bytes: MAX_PREFERENCES_FILE_BYTES,
+        });
+    }
     let value: serde_json::Value = serde_json::from_str(raw).map_err(|err| FormatError::json_context("preferences JSON", &err))?;
     let Some(obj) = value.as_object() else {
         return Err(FormatError::Json(String::from("preferences root payload must be a JSON object")));
@@ -371,4 +378,21 @@ pub fn normalize_batch_manifest_v1_with_warnings(manifest: &mut serde_json::Valu
 /// manifest in place without returning deprecation notices.
 pub fn normalize_batch_manifest_v1(manifest: &mut serde_json::Value) -> Result<(), FormatError> {
     normalize_batch_manifest_v1_with_warnings(manifest).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_PREFERENCES_FILE_BYTES, parse_preferences_json_with_warnings};
+    use crate::FormatError;
+
+    #[test]
+    fn parse_preferences_json_enforces_max_file_bytes_guard() {
+        let oversized = format!(r#"{{"version":1,"theme":"{}"}}"#, "a".repeat(MAX_PREFERENCES_FILE_BYTES));
+        assert!(oversized.len() > MAX_PREFERENCES_FILE_BYTES);
+        let err = parse_preferences_json_with_warnings(&oversized).unwrap_err();
+        assert!(
+            matches!(err, FormatError::FileTooLarge { limit_bytes, .. } if limit_bytes == MAX_PREFERENCES_FILE_BYTES),
+            "expected FileTooLarge, got {err:?}"
+        );
+    }
 }

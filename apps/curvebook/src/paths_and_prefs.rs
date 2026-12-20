@@ -53,6 +53,7 @@ fn configure_window_preferences_with_key(key: PreferenceBaselineKey, app: &mut U
     app.sync_views();
 }
 
+#[cfg(test)]
 pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
     persist_window_preferences_best_effort_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, app_paths, no_prefs);
 }
@@ -223,7 +224,7 @@ fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -
             fallback = Some(resolved.clone());
             Ok(resolved)
         };
-        let config_dir = if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME") {
+        let config_dir = if let Some(xdg) = nonempty_path("XDG_CONFIG_HOME").filter(|p| p.is_absolute()) {
             let uid = current_unix_uid()?;
             curvebook_platform::private_fs::verify_unix_dir(&xdg, uid, "XDG_CONFIG_HOME directory", false, 0o022).map_err(|err| err.to_string())?;
             xdg.join("curvebook")
@@ -236,7 +237,7 @@ fn resolve_platform_standard_dirs(env_get: &impl Fn(&str) -> Option<OsString>) -
                 .map_err(|err| err.to_string())?;
             dir
         };
-        let data_dir = if let Some(xdg) = nonempty_path("XDG_DATA_HOME") {
+        let data_dir = if let Some(xdg) = nonempty_path("XDG_DATA_HOME").filter(|p| p.is_absolute()) {
             let uid = current_unix_uid()?;
             curvebook_platform::private_fs::verify_unix_dir(&xdg, uid, "XDG_DATA_HOME directory", false, 0o022).map_err(|err| err.to_string())?;
             xdg.join("curvebook")
@@ -312,6 +313,7 @@ impl PreferenceBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PreferenceBaselineKey {
     WindowId(u64),
+    #[cfg(test)]
     DirectPtr(usize),
 }
 
@@ -510,4 +512,23 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
         .map_err(|err| format!("failed to write preferences `{}`: {err}", paths.preferences_file.display()))?;
     record_preference_baseline(key, app, paths);
     Ok(())
+}
+
+#[cfg(all(test, unix, not(target_os = "macos")))]
+mod xdg_tests {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    #[test]
+    fn resolve_platform_standard_dirs_ignores_relative_xdg_paths() {
+        let (cfg, data) = super::resolve_platform_standard_dirs(&|key| match key {
+            "XDG_CONFIG_HOME" => Some(OsString::from("relative/config")),
+            "XDG_DATA_HOME" => Some(OsString::from("./relative/data")),
+            "HOME" => Some(OsString::from("/opt/researcher")),
+            _ => None,
+        })
+        .expect("relative XDG vars should fall back to HOME");
+        assert_eq!(cfg, PathBuf::from("/opt/researcher/.config/curvebook"));
+        assert_eq!(data, PathBuf::from("/opt/researcher/.local/share/curvebook"));
+    }
 }

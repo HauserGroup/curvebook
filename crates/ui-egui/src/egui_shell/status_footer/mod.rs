@@ -272,11 +272,19 @@ fn render_footer_center_readout(
         if let Some((cx, cy)) = cursor_pt {
             readout_parts.push(format!("X: {cx:.1}, Y: {cy:.1} pt"));
         }
-        let summary_text = if readout_parts.is_empty() {
-            String::new()
-        } else {
+        let has_live_readout = !readout_parts.is_empty();
+        let summary_text = if has_live_readout {
             report.cursor_readout_shown = true;
             readout_parts.join("  •  ")
+        } else if app.canvas_dialogs.rulers_visible
+            && let Some([w_pt, h_pt]) = crate::egui_shell::canvas_view::focused_canvas_view(app, views).last_scene_size_pt
+        {
+            let focused_view = crate::egui_shell::canvas_view::focused_canvas_view(app, views);
+            let fit_tag =
+                if focused_view.fit_zoom_active { tr_or_fallback(locale, "status.zoom.fit", "Fit") } else { tr(locale, "status.zoom.manual") };
+            format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
+        } else {
+            String::new()
         };
         draw_footer_summary_label(
             ui,
@@ -286,7 +294,7 @@ fn render_footer_center_readout(
                 tooltip: &summary_text,
                 min_w: center_budget,
                 max_w: center_budget,
-                aligned_numerals: true,
+                aligned_numerals: has_live_readout,
                 clickable: false,
                 enabled: ctx_in.enabled,
                 widget_id: "status.summary",
@@ -304,10 +312,10 @@ fn render_footer_center_readout(
     {
         let stats = compute_cached_quick_stats_for_sheet(app, ctx_in.focused_sheet_id, &mut views.quick_stats_cache).clone();
         report.quick_stats_shown = stats.n > 0 || stats.selected_cells > 0;
-        let full_text = stats.format_telemetry(locale);
+        let full_text = stats.format_telemetry_with_preset(locale, &app.locale_preset);
         let mut text = match verbosity {
             QuickStatsVerbosity::Full => full_text.clone(),
-            QuickStatsVerbosity::Medium => stats.format_medium_telemetry(locale),
+            QuickStatsVerbosity::Medium => stats.format_medium_telemetry_with_preset(locale, &app.locale_preset),
             QuickStatsVerbosity::Minimal => stats.format_minimal_telemetry(locale),
         };
         let active_ds =
@@ -360,19 +368,10 @@ fn render_footer_center_readout(
         }
     } else if is_welcome {
         tr(locale, "status.welcome_hub").to_owned()
-    } else if let Some(sid) = ctx_in.focused_sheet_id {
-        let focused_view = crate::egui_shell::canvas_view::focused_canvas_view(app, views);
-        if let Some([w_pt, h_pt]) = focused_view.last_scene_size_pt
-            && (doc.graph_sheet(sid).is_some() || doc.layout_sheet(sid).is_some())
-        {
-            let fit_tag =
-                if focused_view.fit_zoom_active { tr_or_fallback(locale, "status.zoom.fit", "Fit") } else { tr(locale, "status.zoom.manual") };
-            format!("{w_pt:.0} × {h_pt:.0} pt · {fit_tag}")
-        } else {
-            // The active sheet title is already displayed in `status.sheet_switcher`; avoid
-            // duplicating it in the center telemetry slot on Result/Info sheets.
-            String::new()
-        }
+    } else if ctx_in.focused_sheet_id.is_some() {
+        // The active sheet title is already displayed in `status.sheet_switcher`; avoid
+        // duplicating it in the center telemetry slot on Result/Info sheets.
+        String::new()
     } else {
         String::from(tr_or_fallback(locale, "w6.view.status.ready", "Ready"))
     };
@@ -969,8 +968,12 @@ pub fn render_status_footer(
                         &warn_resp,
                         ctx_in.tokens,
                         meta,
-                        "status.figure_export_warning.context",
-                        StatusChipMenuPayloads { message: warning, recent_notices: None },
+                        StatusChipMenuSpec {
+                            widget_id: "status.figure_export_warning.context",
+                            enabled: ctx_in.enabled,
+                            message: warning,
+                            recent_notices: None,
+                        },
                         || intents.push(UiIntent::DismissFigureExportWarning),
                     );
                 }
@@ -1032,8 +1035,12 @@ pub fn render_status_footer(
                         &banner_resp,
                         ctx_in.tokens,
                         meta,
-                        "status.banner_notice.context",
-                        StatusChipMenuPayloads { message: &copy_payload, recent_notices: Some(&recent_copy_payload) },
+                        StatusChipMenuSpec {
+                            widget_id: "status.banner_notice.context",
+                            enabled: ctx_in.enabled,
+                            message: &copy_payload,
+                            recent_notices: Some(&recent_copy_payload),
+                        },
                         || intents.push(UiIntent::DismissStatusBanner),
                     );
                     if ui.available_width() > right_budget + 32.0 * s {
@@ -1117,7 +1124,9 @@ pub fn render_status_footer(
     report
 }
 
-struct StatusChipMenuPayloads<'a> {
+struct StatusChipMenuSpec<'a> {
+    widget_id: &'a str,
+    enabled: bool,
     message: &'a str,
     recent_notices: Option<&'a str>,
 }
@@ -1127,12 +1136,16 @@ fn render_status_chip_context_menu(
     chip_resp: &egui::Response,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    widget_id: &str,
-    payloads: StatusChipMenuPayloads<'_>,
+    spec: StatusChipMenuSpec<'_>,
     on_dismiss: impl FnOnce(),
 ) {
     use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+    let StatusChipMenuSpec { widget_id, enabled, message, recent_notices } = spec;
     let state_id = egui::Id::unique(("egui_shell.footer.chip_ctx", widget_id));
+    if !enabled {
+        ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
+        return;
+    }
     if chip_resp.secondary_clicked() {
         let anchor = chip_resp.interact_pointer_pos().unwrap_or_else(|| chip_resp.rect.center());
         ui.ctx().data_mut(|d| d.insert_temp(state_id, anchor));
@@ -1149,7 +1162,7 @@ fn render_status_chip_context_menu(
     let dismiss_wid = format!("{widget_id}.dismiss");
     let mut entries = Vec::with_capacity(3);
     entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_wid, copy_lbl)));
-    let recent_idx = if payloads.recent_notices.is_some() {
+    let recent_idx = if recent_notices.is_some() {
         let idx = entries.len();
         entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item(&copy_recent_wid, tr(tokens.locale, "status.notices.copy_recent"))));
         Some(idx)
@@ -1161,11 +1174,11 @@ fn render_status_chip_context_menu(
     let out = action_menu_popup(ui.ctx(), tokens, Some(meta), ActionMenuSpec::context(state_id, widget_id, "Status Actions", pointer), &entries);
     match out.clicked_entry {
         Some(0) => {
-            ui.ctx().copy_text(payloads.message.to_owned());
+            ui.ctx().copy_text(message.to_owned());
             ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));
         }
         Some(i) if recent_idx == Some(i) => {
-            if let Some(recent) = payloads.recent_notices {
+            if let Some(recent) = recent_notices {
                 ui.ctx().copy_text(recent.to_owned());
             }
             ui.ctx().data_mut(|d| d.remove::<egui::Pos2>(state_id));

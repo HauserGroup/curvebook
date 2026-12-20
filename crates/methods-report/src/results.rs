@@ -75,10 +75,16 @@ fn cell_p_alpha(tab: &ResultTab, header: &str, row_label: &str, default_alpha: f
     }
     let col_lower = header.to_ascii_lowercase();
     let row_lower = row_label.to_ascii_lowercase();
-    if tab.kind == ResultTabKind::MultipleComparisons && col_lower.contains("adjusted") {
+    let is_adjusted_col =
+        (col_lower.contains("adjusted") && !col_lower.contains("unadjusted")) || col_lower.contains("fdr") || col_lower.contains("q value");
+    if tab.kind == ResultTabKind::MultipleComparisons && is_adjusted_col {
         return thresh;
     }
-    if row_lower.contains("adjusted") || row_lower.contains("bky decision") {
+    let is_adjusted_row = (row_lower.contains("adjusted") && !row_lower.contains("unadjusted"))
+        || row_lower.contains("bky decision")
+        || row_lower.contains("fdr")
+        || row_lower.contains("q value");
+    if is_adjusted_row {
         return thresh;
     }
     default_alpha

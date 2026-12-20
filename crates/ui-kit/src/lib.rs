@@ -38,7 +38,7 @@ pub use frame_meta::{
 pub use layout::{
     LayoutMetrics, PaneEdge, ResponsiveShellLayout, SIDE_PANES, ShellLayoutInput, SidePaneId, SidePaneSpec, SplitOrientation, ViewportTier, pane_spec,
 };
-pub use memory_gc::{EguiMemoryGc, keep_alive_in_ctx};
+pub use memory_gc::{EguiMemoryGc, insert_temp_gc, keep_alive_in_ctx, keep_alive_temp};
 pub use modal_capture::{ModalCaptureReport, ModalCaptureSpec, finalize_egui_modal_response};
 pub use snap::{
     centered_singleline_text_y, elided_galley, paint_hline_snapped, paint_rect_snapped, paint_rect_stroke_snapped, paint_vline_snapped,

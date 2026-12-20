@@ -1,3 +1,5 @@
+use std::cell::Cell;
+
 use curvebook_doc::AxisSegment;
 use curvebook_math::{AxisScale, LogitDomain, SafeClamp};
 
@@ -5,6 +7,58 @@ use super::super::mapping::{scale_inverse, scale_transform};
 use super::super::ticks::{clean_zero, nice_linear_step};
 use super::super::{LOG_POSITIVE_FLOOR_DEFAULT, MIN_FINITE_AXIS_SPAN};
 use super::build::{linear_constant_pad, prob_auto_domain_max, prob_auto_domain_min, sample_default_domain};
+
+thread_local! {
+    static LEGACY_V1_AXIS_MODE: Cell<bool> = const { Cell::new(false) };
+}
+
+#[inline]
+pub(in crate::scales) fn legacy_v1_axis_mode() -> bool {
+    LEGACY_V1_AXIS_MODE.with(Cell::get)
+}
+
+pub(crate) fn with_legacy_v1_axis_mode<R>(legacy: bool, f: impl FnOnce() -> R) -> R {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            LEGACY_V1_AXIS_MODE.with(|c| c.set(self.0));
+        }
+    }
+    let prev = LEGACY_V1_AXIS_MODE.with(|c| c.replace(legacy));
+    let _guard = Guard(prev);
+    f()
+}
+
+/// Target major tick count for a linear axis segment spanning `span_pt` points.
+#[must_use]
+pub(in crate::scales) fn target_major_ticks_for_span(span_pt: f64) -> usize {
+    let span = if span_pt.is_finite() { span_pt.abs().max(1.0) } else { 1.0 };
+    ((span / 54.0).round() as usize).clamp_or_lo(3, 9)
+}
+
+/// Return the immediately smaller `{1, 2, 5} × 10^k` nice linear step below `step`.
+#[must_use]
+pub(in crate::scales) fn prev_nice_linear_step(step: f64) -> f64 {
+    if !step.is_finite() || step <= 0.0 {
+        return step;
+    }
+    let exp = step.log10().floor();
+    let base = 10.0_f64.powf(exp);
+    if !base.is_finite() || base <= 0.0 {
+        return step;
+    }
+    let frac = step / base;
+    let prev = if frac <= 1.25 {
+        0.5 * base
+    } else if frac <= 2.5 {
+        1.0 * base
+    } else if frac <= 6.0 {
+        2.0 * base
+    } else {
+        5.0 * base
+    };
+    if prev.is_finite() && prev > 0.0 { prev } else { step }
+}
 
 pub(super) fn log_auto_domain_min(raw_min: f64, scale: AxisScale) -> f64 {
     let candidate = match scale {
@@ -32,6 +86,10 @@ pub struct AutoRangeHeadroomPolicy {
     /// When `true`, strictly negative linear data (`raw_max < 0.0`, `raw_min < raw_max`) clamps
     /// its top-headroom padded upper bound at `0.0` instead of overshooting into positive space.
     pub clamp_negative_max_at_zero: bool,
+    /// When `true`, non-negative linear data (`raw_min >= 0.0`, `raw_min < raw_max`) with default
+    /// `autolimit_margin` (`None`) clamps its lower padded bound at `0.0` instead of overshooting
+    /// into negative space.
+    pub clamp_positive_min_at_zero: bool,
 }
 
 /// Canonical `R20.5` autoranging headroom policy for `curvebook-chart`.
@@ -40,6 +98,7 @@ pub const DEFAULT_AUTORANGE_HEADROOM: AutoRangeHeadroomPolicy = AutoRangeHeadroo
     default_xy_top_headroom_frac: 0.05,
     max_extra_headroom_frac: 1.0,
     clamp_negative_max_at_zero: true,
+    clamp_positive_min_at_zero: true,
 };
 
 /// Returns `true` when `seg` has at least one explicit manual bound (`auto_range == false` on
@@ -113,12 +172,18 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
             }
             let raw_span = raw_max - base;
             let eff_margin = lo_margin.unwrap_or(if !include_zero_if_linear || base < 0.0 { 0.06 } else { 0.0 });
+            let clamp_pos_to_zero = DEFAULT_AUTORANGE_HEADROOM.clamp_positive_min_at_zero
+                && !legacy_v1_axis_mode()
+                && raw_min >= 0.0
+                && raw_min < raw_max
+                && lo_margin.is_none();
             let (step, padded_base) = if raw_span.is_finite() {
                 let span = raw_span.max(base.abs() * 0.1);
                 let safe_span = if span.is_finite() && span > MIN_FINITE_AXIS_SPAN { span } else { 1.0 };
                 let adj = if eff_margin > 0.0 {
                     let b = base - eff_margin * safe_span;
-                    if b.is_finite() { b } else { base }
+                    let clamped = if clamp_pos_to_zero && b < 0.0 { 0.0 } else { b };
+                    if clamped.is_finite() { clamped } else { base }
                 } else {
                     base
                 };
@@ -129,7 +194,8 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
                 let full_step = if (2.0 * half_step).is_finite() { 2.0 * half_step } else { half_span };
                 let adj = if eff_margin > 0.0 {
                     let b = base - (2.0 * eff_margin) * half_span;
-                    if b.is_finite() { b } else { base }
+                    let clamped = if clamp_pos_to_zero && b < 0.0 { 0.0 } else { b };
+                    if clamped.is_finite() { clamped } else { base }
                 } else {
                     base
                 };
@@ -137,7 +203,7 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
             };
             let snapped = (padded_base / step).floor() * step;
             let out = if snapped.is_finite() { snapped } else { base };
-            if lo_margin == Some(0.0) && base >= 0.0 && out < 0.0 { 0.0 } else { clean_zero(out) }
+            if (lo_margin == Some(0.0) || clamp_pos_to_zero) && base >= 0.0 && out < 0.0 { 0.0 } else { clean_zero(out) }
         }
         AxisScale::Symlog10 { .. } | AxisScale::Asinh { .. } => {
             if include_zero_if_linear && raw_min >= 0.0 {
@@ -154,9 +220,11 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_min(raw_min, 1.0, scale),
         AxisScale::Reciprocal => {
             if raw_min > 0.0 {
-                raw_min * 0.85
+                let padded = raw_min * 0.85;
+                if padded > 0.0 { padded } else { raw_min }
             } else {
-                raw_min * 1.15
+                let padded = raw_min * 1.15;
+                if padded.is_finite() { padded } else { raw_min }
             }
         }
     }
@@ -207,9 +275,11 @@ pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headro
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_max(raw_max, 1.0, scale),
         AxisScale::Reciprocal => {
             if raw_max > 0.0 {
-                raw_max * 1.15
+                let padded = raw_max * 1.15;
+                if padded.is_finite() { padded } else { raw_max }
             } else {
-                raw_max * 0.85
+                let padded = raw_max * 0.85;
+                if padded < 0.0 { padded } else { raw_max }
             }
         }
     }
@@ -375,10 +445,13 @@ pub(super) fn extend_lower_bound(hi: f64, scale: AxisScale) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use curvebook_doc::AxisSegment;
+    use curvebook_doc::{AxisSegment, AxisSpec};
     use curvebook_math::AxisScale;
+    use proptest::prelude::*;
 
-    use super::{nice_log_bounds, segment_has_manual_limits};
+    use super::{nice_log_bounds, prev_nice_linear_step, sample_auto_domain_min, segment_has_manual_limits};
+    use crate::scales::segments::{AxisOrientation, ResolvedAxis};
+    use crate::scales::ticks::compute_segment_tick_values_with_step;
 
     #[test]
     fn segment_has_manual_limits_reflects_min_or_max_presence() {
@@ -409,5 +482,78 @@ mod tests {
 
         let (lo_fb, hi_fb) = nice_log_bounds(-5.0, -1.0, 10.0, AxisScale::Log10);
         assert!((lo_fb - 1.0).abs() < 1e-12 && (hi_fb - 10.0).abs() < 1e-12, "got ({lo_fb}, {hi_fb})");
+    }
+
+    #[test]
+    fn positive_dose_response_y_domain_clamps_to_zero_with_aligned_major_ticks() {
+        let spec = AxisSpec::linear("Normalized Signal (%)");
+        for span_pt in [180.0_f64, 224.0, 304.0] {
+            let mut w = Vec::new();
+            let resolved = ResolvedAxis::resolve_from_samples(&spec, AxisOrientation::Vertical, (span_pt, 0.0), &[2.68, 101.42], false, 0.05, &mut w);
+            let seg = &resolved.segments[0];
+            assert_eq!(seg.domain_min, 0.0, "span_pt={span_pt}: non-negative data must not push min below 0");
+            assert_eq!(seg.domain_max, 120.0, "span_pt={span_pt}: expected upper bound 120.0");
+            let (majors, _, step) = compute_segment_tick_values_with_step(seg, None, false, &mut w);
+            assert_eq!(step, Some(20.0), "span_pt={span_pt}: expected major step 20.0, got {step:?}");
+            assert_eq!(majors, vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0], "span_pt={span_pt}");
+        }
+        assert_eq!(prev_nice_linear_step(50.0), 20.0);
+        assert_eq!(prev_nice_linear_step(20.0), 10.0);
+        assert_eq!(prev_nice_linear_step(10.0), 5.0);
+    }
+
+    proptest! {
+        #[test]
+        fn prop_nonnegative_linear_data_never_autoranges_negative(
+            lo in 0.0_f64..1e6,
+            delta in 1e-4_f64..1e6,
+        ) {
+            let hi = lo + delta;
+            let dmin = sample_auto_domain_min(&[lo, hi], AxisScale::Linear, false, None);
+            prop_assert!(dmin.is_finite() && dmin >= 0.0 && dmin <= lo, "lo={lo}, hi={hi}, dmin={dmin}");
+        }
+
+        #[test]
+        fn prop_linear_autorange_ticks_avoid_unaligned_double_overhangs(
+            lo in -1e4_f64..1e4,
+            delta in 1e-2_f64..1e4,
+            span_pt in 120.0_f64..600.0,
+        ) {
+            let hi = lo + delta;
+            let spec = AxisSpec::linear("Y");
+            let mut w = Vec::new();
+            let resolved = ResolvedAxis::resolve_from_samples(
+                &spec,
+                AxisOrientation::Vertical,
+                (span_pt, 0.0),
+                &[lo, hi],
+                false,
+                0.05,
+                &mut w,
+            );
+            let seg = &resolved.segments[0];
+            let (majors, _, step_opt) = compute_segment_tick_values_with_step(seg, None, false, &mut w);
+            let step = step_opt.expect("linear step");
+            prop_assert!(majors.len() >= 2, "lo={lo}, hi={hi}, span_pt={span_pt}, majors={majors:?}");
+            let first = *majors.first().expect("first tick");
+            let last = *majors.last().expect("last tick");
+            let lo_gap = (first - seg.domain_min).max(0.0);
+            let hi_gap = (seg.domain_max - last).max(0.0);
+            // Neither end may overhang by a full step, and if prev_step fits <= 9 aligned ticks it must have been chosen.
+            prop_assert!(lo_gap < step * (1.0 + 1e-6), "lo overhang {lo_gap} >= step {step}");
+            prop_assert!(hi_gap < step * (1.0 + 1e-6), "hi overhang {hi_gap} >= step {step}");
+            if lo_gap > 1e-6 * step || hi_gap > 1e-6 * step {
+                let prev = prev_nice_linear_step(step);
+                let prev_lo_ok = ((seg.domain_min / prev) - (seg.domain_min / prev).round()).abs() <= 1e-6;
+                let prev_hi_ok = ((seg.domain_max / prev) - (seg.domain_max / prev).round()).abs() <= 1e-6;
+                let prev_count = ((seg.domain_max - seg.domain_min) / prev).round() + 1.0;
+                prop_assert!(
+                    !(prev_lo_ok && prev_hi_ok && prev_count <= 9.0),
+                    "unaligned overhang on [{}, {}] with step={step} when prev={prev} aligns with {prev_count} ticks",
+                    seg.domain_min,
+                    seg.domain_max,
+                );
+            }
+        }
     }
 }

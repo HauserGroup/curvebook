@@ -109,34 +109,14 @@ pub(crate) fn nudge_vertical_positions(anchors_y: &[f64], y_min: f64, y_max: f64
     Some(out)
 }
 
-/// Attempt to lay out and emit direct line-end series labels onto `scene`.
-///
-/// Returns `true` when all candidates fit without colliding or clipping and have been emitted into
-/// `scene.primitives` and `scene.direct_labels` (so the caller should suppress the redundant
-/// legend). Returns `false` when the graph should fall back to the standard legend (`F5.8`).
-fn relative_luminance(c: Rgba8) -> f64 {
-    fn channel(u: u8) -> f64 {
-        let s = f64::from(u) / 255.0;
-        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
-    }
-    0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
-}
-
-fn contrast_ratio(a: Rgba8, b: Rgba8) -> f64 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
-    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
-}
-
 /// Darken light series colours (such as yellow-amber) when painted as direct text labels on light
 /// paper so they meet WCAG AA (`>= 4.5:1`) while preserving their hue.
 fn ensure_direct_label_contrast(color: Rgba8, bg: Rgba8) -> Rgba8 {
     const MIN_CONTRAST: f64 = 4.5;
-    if contrast_ratio(color, bg) >= MIN_CONTRAST {
+    if color.contrast_ratio(bg) >= MIN_CONTRAST {
         return color;
     }
-    let bg_light = relative_luminance(bg) >= 0.5;
+    let bg_light = bg.relative_luminance() >= 0.5;
     let target = if bg_light { 0.0_f64 } else { 255.0_f64 };
     let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
     let mut best = color;
@@ -149,7 +129,7 @@ fn ensure_direct_label_contrast(color: Rgba8, bg: Rgba8) -> Rgba8 {
             (f64::from(color.b) + (target - f64::from(color.b)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
             color.a,
         );
-        if contrast_ratio(cand, bg) >= MIN_CONTRAST {
+        if cand.contrast_ratio(bg) >= MIN_CONTRAST {
             best = cand;
             hi = t;
         } else {
@@ -159,6 +139,11 @@ fn ensure_direct_label_contrast(color: Rgba8, bg: Rgba8) -> Rgba8 {
     best
 }
 
+/// Attempt to lay out and emit direct line-end series labels onto `scene`.
+///
+/// Returns `true` when all candidates fit without colliding or clipping and have been emitted into
+/// `scene.primitives` and `scene.direct_labels` (so the caller should suppress the redundant
+/// legend). Returns `false` when the graph should fall back to the standard legend (`F5.8`).
 pub(crate) fn try_place_and_render_direct_labels(
     scene: &mut ChartScene,
     spec: &GraphSpec,

@@ -83,3 +83,75 @@ fn power_curve_and_sensitivity_table_work_across_targets() {
     let r_res = solve_power(&r_pwr).unwrap();
     assert_eq!(r_res.n_per_group, 85);
 }
+
+#[test]
+fn one_sided_logrank_detectable_effect_handles_target_power_le_alpha() {
+    use super::SurvivalPowerMethod;
+
+    let alpha = 0.05;
+    for &method in &[SurvivalPowerMethod::Schoenfeld, SurvivalPowerMethod::Freedman] {
+        for &dir in &[OneSidedDirection::Greater, OneSidedDirection::Less] {
+            // Fixed events: target_power == alpha yields HR == 1.0.
+            let eq_req = PowerAnalysisRequest::log_rank_survival(1.5, alpha, alpha)
+                .with_survival_method(method)
+                .with_tail(TailMode::OneSided(dir))
+                .with_target(PowerSolveTarget::DetectableEffect)
+                .with_target_events(120.0);
+            let eq_res = solve_power(&eq_req).unwrap();
+            assert!((eq_res.effect_size - 1.0).abs() < 1e-12, "{method:?} {dir:?} power==alpha: hr={}", eq_res.effect_size);
+
+            // Fixed events: target_power < alpha yields opposite-side HR that round-trips to target_power.
+            let sub_power = 0.01;
+            let sub_req = PowerAnalysisRequest::log_rank_survival(1.5, alpha, sub_power)
+                .with_survival_method(method)
+                .with_tail(TailMode::OneSided(dir))
+                .with_target(PowerSolveTarget::DetectableEffect)
+                .with_target_events(120.0);
+            let sub_res = solve_power(&sub_req).unwrap();
+            match dir {
+                OneSidedDirection::Greater => assert!(sub_res.effect_size < 1.0, "{method:?} Greater sub-alpha must give HR < 1"),
+                OneSidedDirection::Less => assert!(sub_res.effect_size > 1.0, "{method:?} Less sub-alpha must give HR > 1"),
+            }
+            let rt_req = PowerAnalysisRequest::log_rank_survival(sub_res.effect_size, alpha, sub_power)
+                .with_survival_method(method)
+                .with_tail(TailMode::OneSided(dir))
+                .with_target(PowerSolveTarget::Power)
+                .with_target_events(120.0);
+            let rt_res = solve_power(&rt_req).unwrap();
+            assert!(
+                (rt_res.achieved_power - sub_power).abs() < 1e-9,
+                "{method:?} {dir:?} fixed-events round-trip: {} vs {sub_power}",
+                rt_res.achieved_power
+            );
+
+            // Single-arm event probability (D depends on HR): target_power < alpha brackets opposite side cleanly.
+            let arm_req = PowerAnalysisRequest::new(PowerTestFamily::LogRankSurvival)
+                .with_survival_method(method)
+                .with_tail(TailMode::OneSided(dir))
+                .with_target(PowerSolveTarget::DetectableEffect)
+                .with_alpha(alpha)
+                .with_target_power(sub_power)
+                .with_sample_size(200.0)
+                .with_effect(PowerEffectSpec::HazardRatio { hazard_ratio: 1.5, event_prob_group1: Some(0.5), event_prob_group2: None });
+            let arm_res = solve_power(&arm_req).unwrap();
+            let arm_rt = PowerAnalysisRequest::new(PowerTestFamily::LogRankSurvival)
+                .with_survival_method(method)
+                .with_tail(TailMode::OneSided(dir))
+                .with_target(PowerSolveTarget::Power)
+                .with_alpha(alpha)
+                .with_target_power(sub_power)
+                .with_sample_size(200.0)
+                .with_effect(PowerEffectSpec::HazardRatio {
+                    hazard_ratio: arm_res.effect_size,
+                    event_prob_group1: Some(0.5),
+                    event_prob_group2: None,
+                });
+            let arm_rt_res = solve_power(&arm_rt).unwrap();
+            assert!(
+                (arm_rt_res.achieved_power - sub_power).abs() < 1e-9,
+                "{method:?} {dir:?} single-arm round-trip: {} vs {sub_power}",
+                arm_rt_res.achieved_power
+            );
+        }
+    }
+}

@@ -138,29 +138,29 @@ pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOr
     let align = params.align.unwrap_or(true);
     let normalize_bounds = params.normalize_bounds.unwrap_or(true);
 
-    let layout = require_layout_sheet_mut(&mut ctx.session.doc, &id)?;
-    layout.spec.align_plot_origins = align;
-    if align && normalize_bounds {
-        align_live_graph_bounds(&mut layout.spec.items);
-    }
-
-    let aligned_rects: Vec<Value> = layout
-        .spec
-        .items
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, item)| match item {
-            LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, .. } => Some(json!({
-                "panel_index": idx,
-                "graph_sheet_id": graph_sheet_id.as_str(),
-                "x": bounds_pt.x,
-                "y": bounds_pt.y,
-                "width": bounds_pt.width,
-                "height": bounds_pt.height,
-            })),
-            LayoutItem::LiveTable { .. } | LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => None,
-        })
-        .collect();
+    let (aligned_rects, oob_warnings) = mutate_layout_sheet(&mut ctx.session.doc, &id, |_doc, candidate_spec| {
+        candidate_spec.align_plot_origins = align;
+        if align && normalize_bounds {
+            align_live_graph_bounds(&mut candidate_spec.items);
+        }
+        let aligned_rects: Vec<Value> = candidate_spec
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, item)| match item {
+                LayoutItem::LiveGraph { graph_sheet_id, bounds_pt, .. } => Some(json!({
+                    "panel_index": idx,
+                    "graph_sheet_id": graph_sheet_id.as_str(),
+                    "x": bounds_pt.x,
+                    "y": bounds_pt.y,
+                    "width": bounds_pt.width,
+                    "height": bounds_pt.height,
+                })),
+                LayoutItem::LiveTable { .. } | LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => None,
+            })
+            .collect();
+        Ok((aligned_rects, collect_layout_out_of_bounds_warnings(candidate_spec)))
+    })?;
 
     Ok(CommandOutcome::mutated(
         "layout.alignOrigins",
@@ -171,7 +171,8 @@ pub(crate) fn exec_layout_align_origins(ctx: &mut Ctx<'_>, params: LayoutAlignOr
             "aligned_panels": aligned_rects.len(),
             "panels": aligned_rects,
         }),
-    ))
+    )
+    .with_warnings(oob_warnings))
 }
 
 #[derive(Debug, Clone, Copy)]

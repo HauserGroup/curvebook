@@ -64,7 +64,7 @@ impl Session {
                     doc
                 }
                 Err(err) => {
-                    let _ = journal.release_lease();
+                    let _ = journal.release_or_restore_stale_lease(report.recovered_from_stale_lock.as_ref());
                     return Err(err.into());
                 }
             },
@@ -74,14 +74,14 @@ impl Session {
         let skipped = match replay_recovered_commands(&mut session, &report, skip_unreplayable) {
             Ok(warnings) => warnings,
             Err(err) => {
-                let _ = journal.release_lease();
+                let _ = journal.release_or_restore_stale_lease(report.recovered_from_stale_lock.as_ref());
                 return Err(err);
             }
         };
         if !skipped.is_empty() {
             report.warnings.extend(skipped);
             if let Err(err) = session.checkpoint_journal(&mut journal) {
-                let _ = journal.release_lease();
+                let _ = journal.release_or_restore_stale_lease(report.recovered_from_stale_lock.as_ref());
                 return Err(err);
             }
         }
@@ -301,17 +301,23 @@ impl Session {
             None => false,
         };
         self.doc = worker.doc;
-        self.file_path = worker.file_path;
-        self.file_fingerprint = worker.file_fingerprint;
-        self.dirty = worker.dirty;
+        // Detached-history workers only run background compute/analysis commands and never own
+        // file-save metadata; preserve the live session's `file_path`, `file_fingerprint`, and
+        // `clean_epoch` so a concurrent save while the worker ran is never clobbered (`CB-1369`).
+        let saved_concurrently = self.clean_epoch != worker.clean_epoch;
+        if mutated {
+            self.dirty = true;
+        }
         self.authorized_external_link_paths = worker.authorized_external_link_paths;
         self.baseline_verified = worker.baseline_verified;
         self.cached_cell_text_bytes = worker.cached_cell_text_bytes;
         self.mutation_epoch = worker.mutation_epoch;
-        self.clean_epoch = worker.clean_epoch;
         self.recalc_fingerprints = worker.recalc_fingerprints;
         if mutated {
-            while let Some(entry) = worker.undo_stack.pop_front() {
+            while let Some(mut entry) = worker.undo_stack.pop_front() {
+                if saved_concurrently {
+                    entry.sync_file_metadata(&self.file_path, &self.file_fingerprint);
+                }
                 self.push_undo_entry(entry);
             }
             self.redo_stack.clear();

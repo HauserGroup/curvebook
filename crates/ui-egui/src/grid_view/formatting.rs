@@ -295,17 +295,7 @@ fn group_header_meta(arch: &TableArchetype, col: usize) -> (String, Option<Varia
 }
 
 fn archetype_column_title(arch: &TableArchetype, col: usize) -> (String, Option<VariableRoleHeader>) {
-    let title = match arch {
-        TableArchetype::Xy(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Column(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map(|d| d.title.clone()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map(|d| d.title.clone()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.clone()),
-        TableArchetype::Nested(t) => t.groups.get(col).map(|g| g.title.clone()),
-    };
-    (title.unwrap_or_else(|| default_column_label(col)), None)
+    (arch.column_title(col).map_or_else(|| default_column_label(col), str::to_owned), None)
 }
 
 /// Return Tier-2 subcolumn header labels for group/data-set column `col` (`A:1..A:k` for `Nested`,
@@ -402,20 +392,18 @@ fn x_or_time_header_title(arch: &TableArchetype) -> Option<String> {
 }
 
 fn build_leading_row(sheet: &DataSheet, row: usize, decimal_sep: char) -> LeadingRowData {
-    let row_title = match &sheet.archetype {
-        TableArchetype::Xy(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Column(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Grouped(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Contingency(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Survival(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::PartsOfWhole(t) => t.slice_labels.get(row).cloned().unwrap_or_default(),
-        TableArchetype::MultipleVariables(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-        TableArchetype::Nested(t) => t.row_titles.get(row).cloned().unwrap_or_default(),
-    };
+    let row_title = sheet.archetype.row_title(row).unwrap_or_default().to_owned();
 
     let (x_or_time_display, x_excluded) = match &sheet.archetype {
         TableArchetype::Xy(t) => match &t.x_mode {
-            XColumnMode::GeneratedSequence { .. } => (t.x_value_at(row).map(|v| format_compact_f64(v, decimal_sep)), false),
+            XColumnMode::GeneratedSequence { .. } => {
+                if row < t.row_count() {
+                    let cell = t.materialized_x_cell_at(row);
+                    (Some(format_cell_value(&cell.value, decimal_sep)), cell.excluded)
+                } else {
+                    (None, false)
+                }
+            }
             _ => match t.x_cells.get(row).and_then(|subs| subs.first()) {
                 Some(cell) => (Some(format_cell_value(&cell.value, decimal_sep)), cell.excluded),
                 None => (None, false),
@@ -688,4 +676,24 @@ pub(crate) fn parse_x_cell_widget_id(wid: &str) -> Option<(usize, usize)> {
 pub fn grid_tr(locale: &str, key: &str, fallback: &'static str) -> &'static str {
     let canonical = crate::i18n::normalize_locale(locale);
     crate::i18n::try_tr(canonical, key).or_else(|| crate::i18n::try_tr("en", key)).unwrap_or(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{DataSheet, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+
+    use crate::grid_view::GridViewState;
+
+    #[test]
+    fn hv620_visible_frame_materializes_generated_sequence_x_values() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+        xy.x_mode = XColumnMode::GeneratedSequence { start: 10.0, step: 2.5, progression: SequenceProgression::Arithmetic };
+        let ds = DataSheet::new("ds-seq", "Seq", TableArchetype::Xy(xy)).unwrap();
+        let grid = GridViewState::default();
+        let frame = grid.visible_frame_for_sheet(&ds);
+        assert_eq!(frame.rows.len(), 4);
+        assert_eq!(frame.rows[0].leading.x_or_time_display.as_deref(), Some("10"));
+        assert_eq!(frame.rows[1].leading.x_or_time_display.as_deref(), Some("12.5"));
+        assert_eq!(frame.rows[2].leading.x_or_time_display.as_deref(), Some("15"));
+    }
 }

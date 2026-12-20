@@ -250,7 +250,7 @@ pub(super) fn render_graph_hud_overlays(
         show_floating_tooltip(
             ui.ctx(),
             ui.layer_id(),
-            Id::unique(("canvas_hover_card", gs.id.as_str())),
+            Id::unique(("canvas_hover_card", ctx_in.is_secondary_split, gs.id.as_str())),
             egui::PopupAnchor::Position(clamped_pos),
             tokens,
             TooltipSpec::new(&tip_title).with_summary(&tip_body),

@@ -477,3 +477,25 @@ fn mcp_legacy_initialize_sessions_omit_result_type() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn list_toolsets_accepts_json_null_for_optional_group_and_detail() -> TestResult {
+    let mut state = McpServerState::new();
+    let resp = dispatch_json_value(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": {
+                "name": "list_toolsets",
+                "arguments": { "group": null, "detail": null }
+            }
+        }),
+        &mut state,
+    )
+    .ok_or("missing list_toolsets response")?;
+    assert!(resp.get("error").is_none(), "list_toolsets with null optional params must not fail: {resp}");
+    assert_eq!(resp["result"]["isError"], json!(false), "list_toolsets with null optional params must succeed: {resp}");
+    assert!(resp["result"]["structuredContent"]["toolsets"].as_array().is_some_and(|a| !a.is_empty()));
+    Ok(())
+}

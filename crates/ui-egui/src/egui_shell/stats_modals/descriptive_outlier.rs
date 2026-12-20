@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DescriptiveMetricVisibility, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, OutlierSpec,
-    ProjectDocument, RowSummaryKind, SheetId, SubcolumnAggregation,
+    RowSummaryKind, SheetId, SubcolumnAggregation,
 };
 use curvebook_math::SafeClamp;
 use egui::Ui;
@@ -11,7 +11,6 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r8_subcolumn_aggregation, source_table_shape};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -219,16 +218,11 @@ pub(super) fn render_descriptive_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-pub(super) fn render_outlier_design(
-    ui: &mut Ui,
-    doc: &ProjectDocument,
-    spec: &AnalysisSpec,
-    out: &OutlierSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+pub(super) fn render_outlier_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, out: &OutlierSpec) {
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let tokens = rcx.tokens;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Outlier Algorithm",
         "Choose ROUT (false discovery rate Q for multiple outliers) or Grubbs (alpha for a single extreme value).",
@@ -253,7 +247,7 @@ pub(super) fn render_outlier_design(
     }
     match out {
         OutlierSpec::Rout { fdr_q_percent } => {
-            let q_val = format!("{fdr_q_percent:.2}%");
+            let q_val = crate::grid_view::localize_decimal_str(format!("{fdr_q_percent:.2}%"), locale_preset);
             let step = form.stepper_row(StepperRowSpec::new("edit.outlier.q", "Max Desired FDR Q (%)", &q_val));
             if step != 0 {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -264,7 +258,7 @@ pub(super) fn render_outlier_design(
             }
         }
         OutlierSpec::Grubbs { alpha, iterative } => {
-            let a_val = format!("{alpha:.3}");
+            let a_val = crate::grid_view::localize_decimal_str(format!("{alpha:.3}"), locale_preset);
             let step = form.stepper_row(StepperRowSpec::new("edit.outlier.alpha", "Significance Alpha", &a_val));
             if step != 0 {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -497,15 +491,14 @@ pub(super) fn render_frequency_distribution_design(
 
 pub(super) fn render_row_statistics_design(
     ui: &mut Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     spec: &AnalysisSpec,
     rs: &curvebook_doc::RowStatisticsSpec,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let locale = tokens.locale;
-    let mut form = FormCtx::modal(ui, tokens, meta);
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let locale = rcx.tokens.locale;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         tr(locale, "row_stats.section.summary"),
         "Choose the center and dispersion metric computed across replicates for each row.",
@@ -554,7 +547,7 @@ pub(super) fn render_row_statistics_design(
                 format!("{:.0}", rounded.round())
             } else {
                 let s = format!("{rounded:.4}");
-                s.trim_end_matches('0').trim_end_matches('.').to_owned()
+                crate::grid_view::localize_decimal_str(s.trim_end_matches('0').trim_end_matches('.').to_owned(), locale_preset)
             }
         };
         let val_text = format!("{}% ({}%–{}%)", fmt_pct(cur), fmt_pct(lo), fmt_pct(cur));

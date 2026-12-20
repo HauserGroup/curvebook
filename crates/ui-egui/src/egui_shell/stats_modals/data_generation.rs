@@ -411,13 +411,14 @@ fn render_simulate_dist_modal(
                     }
                     intents.push(UiIntent::UpdateSimulateDistributionsState(Box::new(next)));
                 }
+                let fmt2 = |v: f64| crate::grid_view::localize_decimal_str(format!("{v:.2}"), &app.locale_preset);
                 let (p1_lbl, p1_val, p2_opt) = match col.distribution {
-                    SimDistKind::Uniform => ("Minimum", format!("{:.2}", col.min), Some(("Maximum", format!("{:.2}", col.max)))),
-                    SimDistKind::Gaussian => ("Mean (μ)", format!("{:.2}", col.mean), Some(("SD (σ)", format!("{:.2}", col.sd)))),
-                    SimDistKind::LogNormal => ("Log Mean", format!("{:.2}", col.mean_log), Some(("Log SD", format!("{:.2}", col.sd_log)))),
-                    SimDistKind::Binomial => ("Trials (n)", col.trials.to_string(), Some(("Prob (p)", format!("{:.2}", col.p)))),
-                    SimDistKind::Poisson => ("Lambda (λ)", format!("{:.2}", col.lambda), None),
-                    SimDistKind::Exponential => ("Rate (λ)", format!("{:.2}", col.rate), None),
+                    SimDistKind::Uniform => ("Minimum", fmt2(col.min), Some(("Maximum", fmt2(col.max)))),
+                    SimDistKind::Gaussian => ("Mean (μ)", fmt2(col.mean), Some(("SD (σ)", fmt2(col.sd)))),
+                    SimDistKind::LogNormal => ("Log Mean", fmt2(col.mean_log), Some(("Log SD", fmt2(col.sd_log)))),
+                    SimDistKind::Binomial => ("Trials (n)", col.trials.to_string(), Some(("Prob (p)", fmt2(col.p)))),
+                    SimDistKind::Poisson => ("Lambda (λ)", fmt2(col.lambda), None),
+                    SimDistKind::Exponential => ("Rate (λ)", fmt2(col.rate), None),
                 };
                 let s1 = form.stepper_row(StepperRowSpec::new("sim_dist.p1", p1_lbl, &p1_val));
                 if s1 != 0 {

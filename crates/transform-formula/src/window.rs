@@ -191,11 +191,7 @@ fn eval_order_columns(
 }
 
 fn is_missing_for_order(v: &FormulaValue) -> bool {
-    match v {
-        FormulaValue::Number(x) => !x.is_finite(),
-        FormulaValue::Text(_) => false,
-        FormulaValue::Missing => true,
-    }
+    !v.is_valid()
 }
 
 fn cmp_formula_value_for_order(a: &FormulaValue, b: &FormulaValue, dir: SortDirection, nulls: NullsOrder) -> Ordering {
@@ -725,6 +721,61 @@ fn eval_window_cumulative(
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
+struct CumProdAgg {
+    count: usize,
+    has_zero: bool,
+    sign: i8,
+    log_abs: sum::NeumaierSum,
+    direct: Option<f64>,
+}
+
+impl CumProdAgg {
+    const fn empty() -> Self {
+        Self { count: 0, has_zero: false, sign: 1, log_abs: sum::NeumaierSum::new(), direct: Some(1.0) }
+    }
+
+    fn single(x: f64) -> Self {
+        if x == 0.0 {
+            Self { count: 1, has_zero: true, sign: 1, log_abs: sum::NeumaierSum::new(), direct: None }
+        } else {
+            let mut log_abs = sum::NeumaierSum::new();
+            log_abs.add(x.abs().ln());
+            Self { count: 1, has_zero: false, sign: if x < 0.0 { -1 } else { 1 }, log_abs, direct: x.is_normal().then_some(x) }
+        }
+    }
+
+    fn combine(a: Self, b: Self) -> Self {
+        if a.count == 0 {
+            return b;
+        }
+        if b.count == 0 {
+            return a;
+        }
+        let count = a.count + b.count;
+        if a.has_zero || b.has_zero {
+            return Self { count, has_zero: true, sign: 1, log_abs: sum::NeumaierSum::new(), direct: None };
+        }
+        let mut log_abs = a.log_abs;
+        log_abs.merge(b.log_abs);
+        let direct = a.direct.zip(b.direct).map(|(x, y)| x * y).filter(|p| p.is_normal());
+        Self { count, has_zero: false, sign: a.sign * b.sign, log_abs, direct }
+    }
+
+    fn finish(self) -> FormulaValue {
+        if self.count == 0 {
+            return FormulaValue::Missing;
+        }
+        if self.has_zero {
+            return FormulaValue::Number(0.0);
+        }
+        if let Some(p) = self.direct {
+            return FormulaValue::from_f64(p);
+        }
+        FormulaValue::from_f64(f64::from(self.sign) * self.log_abs.total().exp())
+    }
+}
+
 fn eval_framed_cumulative_partition(
     lower: &str,
     part: &[usize],
@@ -734,11 +785,7 @@ fn eval_framed_cumulative_partition(
     rt: &EvalRuntime<'_>,
 ) -> Result<(), TransformError> {
     if lower == "cumprod" {
-        let mut swag = SwagWindow::new(|a: Option<f64>, b: Option<f64>| match (a, b) {
-            (Some(x), Some(y)) => Some(x * y),
-            (Some(x), None) | (None, Some(x)) => Some(x),
-            (None, None) => None,
-        });
+        let mut swag = SwagWindow::new(CumProdAgg::combine);
         let (mut cur_lo, mut cur_hi) = (0_usize, 0_usize);
         for (pos, &r) in part.iter().enumerate() {
             rt.check_cancelled_periodic(pos)?;
@@ -746,12 +793,13 @@ fn eval_framed_cumulative_partition(
                 continue;
             };
             swag.advance_to(&mut cur_lo, &mut cur_hi, lo, hi + 1, |i| {
-                part.get(i).and_then(|&idx| vals.get(idx)).and_then(FormulaValue::as_finite_f64)
+                part.get(i).and_then(|&idx| vals.get(idx)).and_then(FormulaValue::as_finite_f64).map_or(CumProdAgg::empty(), CumProdAgg::single)
             });
-            if let Some(prod) = swag.query().flatten()
+            let agg = swag.query().unwrap_or_else(CumProdAgg::empty);
+            if agg.count > 0
                 && let Some(slot) = out.get_mut(r)
             {
-                *slot = FormulaValue::from_f64(prod);
+                *slot = agg.finish();
             }
         }
         return Ok(());
@@ -877,6 +925,11 @@ fn eval_window_rolling(
     let resolved_frame = window.and_then(|w| w.frame.as_ref()).map(|f| ResolvedFrame::resolve(f, ctx, rt)).transpose()?;
     let as_mean = lower != "rolling_sum";
     let (arg0, w) = match args {
+        [_, _] if resolved_frame.is_some() => {
+            return Err(TransformError::InvalidSpec {
+                message: format!("`{lower}` cannot specify both a width argument and an explicit window frame"),
+            });
+        }
         [a0, a1] => {
             let width = eval_nonneg_int_arg(a1, ctx, lower, rt)?;
             if width == 0 {
@@ -944,7 +997,7 @@ fn eval_cum_partition(
 ) -> Result<(), TransformError> {
     let mut acc = sum::NeumaierSum::new();
     let mut mean_est = 0.0_f64;
-    let mut prod = 1.0_f64;
+    let mut prod = CumProdAgg::empty();
     let mut count = 0_usize;
     for (pos, &r) in part.iter().enumerate() {
         rt.check_cancelled_periodic(pos)?;
@@ -957,8 +1010,8 @@ fn eval_cum_partition(
                 FormulaValue::from_f64(acc.total())
             }
             "cumprod" => {
-                prod *= x;
-                FormulaValue::from_f64(prod)
+                prod = CumProdAgg::combine(prod, CumProdAgg::single(x));
+                prod.finish()
             }
             _ => {
                 acc.add(x);

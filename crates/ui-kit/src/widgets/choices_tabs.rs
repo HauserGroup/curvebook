@@ -63,6 +63,14 @@ fn choice_row_inner(
 ) -> bool {
     let row_height = spec.row_height.max(tokens.metrics.min_hit_target_pt);
     let avail_w = ui.available_width().max(48.0);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    let row_bot = row_top + row_height;
+    if row_top > vis_clip.bottom() || row_bot < vis_clip.top() {
+        ui.allocate_space(Vec2::new(0.0, row_height));
+        return false;
+    }
+
     let scent_w = if term_def.is_some() { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs } else { 0.0 };
     let fg = if spec.enabled { tokens.text_primary } else { tokens.text_disabled };
     let indicator_size = 15.0_f32;
@@ -70,14 +78,6 @@ fn choice_row_inner(
     let (galley, ellipsized) =
         elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, (avail_w - lead_w - scent_w).max(16.0), false);
     let row_w = (lead_w + galley.size().x).min((avail_w - scent_w).max(lead_w + 16.0));
-    let total_w = (row_w + scent_w).min(avail_w);
-    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
-    let row_top = ui.cursor().top();
-    let row_bot = row_top + row_height;
-    if row_top > vis_clip.bottom() || row_bot < vis_clip.top() {
-        ui.allocate_space(Vec2::new(total_w, row_height));
-        return false;
-    }
 
     let paint_control = |target_ui: &mut Ui, meta: &mut FrameInspectMeta| -> (Rect, bool) {
         let (rect, resp) = target_ui.allocate_exact_size(Vec2::new(row_w, row_height), if spec.enabled { Sense::click() } else { Sense::hover() });
@@ -632,4 +632,46 @@ fn underline_tab_bar_inner(
         });
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::UiThemeMode;
+
+    #[test]
+    fn offscreen_choice_row_culls_before_text_layout_and_reserves_height() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::for_mode(UiThemeMode::Light);
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 200.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta { viewport_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 40.0)), ..Default::default() };
+        let mut delta_y = 0.0_f32;
+        let mut out = ctx.run_ui(raw, |ui| {
+            ui.add_space(100.0);
+            let before_y = ui.cursor().top();
+            let clicked = choice_row(
+                ui,
+                &tokens,
+                &mut meta,
+                ChoiceRowSpec {
+                    widget_id: "hv268.offscreen",
+                    label: "Offscreen choice label that should not shape",
+                    checked: false,
+                    is_radio: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    font_size: tokens.metrics.font_ui_body_pt,
+                    row_height: 28.0,
+                    z_layer: ZLayer::Workspace,
+                    value: json!(false),
+                    tooltip_mode: TooltipMode::Standard,
+                },
+            );
+            assert!(!clicked);
+            delta_y = ui.cursor().top() - before_y;
+        });
+        out.textures_delta.clear();
+        assert!(delta_y >= 28.0, "offscreen choice_row must reserve row height, got {delta_y}");
+        assert!(meta.entries.is_empty(), "offscreen choice_row must not record visible inspect entry");
+    }
 }

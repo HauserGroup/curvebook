@@ -3,7 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 use std::path::Path;
 
 use curvebook_doc::{
@@ -408,7 +408,12 @@ pub(super) fn save_archive_file_with_preview(
         ArchiveKind::Project => save_archive_bytes_with_preview(doc, ArchiveKind::Project, preview_png)?,
         ArchiveKind::Template => {
             let templated = super::strip_project_data_for_template(doc)?;
-            save_archive_bytes_with_preview(&templated, ArchiveKind::Template, preview_png)?
+            save_archive_bytes_with_options(
+                &templated,
+                ArchiveKind::Template,
+                ArchiveBuildOptions::zip_archive().with_skip_validation(),
+                preview_png,
+            )?
         }
     };
     ensure_existing_archive_not_newer(path)?;
@@ -459,6 +464,23 @@ fn classify_overwrite_preflight_zip_err(bytes: &[u8], zip_err: FormatError) -> R
     }
 }
 
+fn read_prefix_up_to<const N: usize>(reader: &mut dyn Read) -> ([u8; N], usize) {
+    let mut buf = [0_u8; N];
+    let mut filled = 0_usize;
+    while filled < N {
+        let Some(dst) = buf.get_mut(filled..) else {
+            break;
+        };
+        match reader.read(dst) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    (buf, filled)
+}
+
 /// Inspect raw bytes of an existing `.curvebook` or `.cbtemplate` archive and refuse if its
 /// `schema_version` exceeds [`CURRENT_SCHEMA_VERSION`].
 ///
@@ -468,30 +490,28 @@ pub fn ensure_existing_archive_not_newer_bytes(bytes: &[u8]) -> Result<(), Forma
     if bytes.is_empty() {
         return Ok(());
     }
-    // Peek `manifest.json` first (`CB-1195`): every archive emitted by CurveBook stamps
-    // `schema_version` in the tiny manifest, avoiding inflating and skip-parsing `document.json`.
-    let mut saw_manifest_version = false;
-    match ZipArchive::visit_named_entries_streaming(bytes, &[(MANIFEST_PATH, MAX_MANIFEST_BYTES)], MAX_ARCHIVE_UNCOMPRESSED_BYTES, |_name, reader| {
-        if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(reader))
-            && let Some(version) = peek.schema_version.map(clamp_peek_schema_version)
-        {
-            ensure_schema_version_supported(version)?;
-            saw_manifest_version = true;
-        }
-        Ok(())
-    }) {
-        Ok(()) if saw_manifest_version => return Ok(()),
-        Ok(()) => {}
-        Err(zip_err) => return classify_overwrite_preflight_zip_err(bytes, zip_err),
-    }
-
-    // Fallback when `manifest.json` is missing or unparsable: inspect `document.json`.
+    // Inspect both `manifest.json` and `document.json` in a single central-directory scan so a
+    // matching `manifest.json` cannot mask a newer `document.json` schema version or an
+    // unsupported compression codec on `document.json`. For `document.json`, peek the leading
+    // 512 bytes first (`CB-1195`) to avoid inflating large documents when `"schema_version"` is first.
     match ZipArchive::visit_named_entries_streaming(
         bytes,
-        &[(DOCUMENT_PATH, MAX_ARCHIVE_ENTRY_BYTES)],
+        &[(MANIFEST_PATH, MAX_MANIFEST_BYTES), (DOCUMENT_PATH, MAX_ARCHIVE_ENTRY_BYTES)],
         MAX_ARCHIVE_UNCOMPRESSED_BYTES,
-        |_name, reader| {
-            if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(reader))
+        |name, reader| {
+            if name == DOCUMENT_PATH {
+                let (prefix, len) = read_prefix_up_to::<512>(reader);
+                let slice = prefix.get(..len).unwrap_or(&[]);
+                if let Some(version) = peek_schema_version_prefix(slice) {
+                    return ensure_schema_version_supported(version);
+                }
+                let combined = Cursor::new(slice).chain(reader);
+                if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(combined))
+                    && let Some(version) = peek.schema_version.map(clamp_peek_schema_version)
+                {
+                    ensure_schema_version_supported(version)?;
+                }
+            } else if let Ok(peek) = serde_json::from_reader::<_, DocumentSchemaPeek>(BufReader::new(reader))
                 && let Some(version) = peek.schema_version.map(clamp_peek_schema_version)
             {
                 ensure_schema_version_supported(version)?;
@@ -527,8 +547,10 @@ struct ArchiveImageAssetRef<'a> {
     pixel_size: (u32, u32),
 }
 
+/// Borrowed serialization view of a [`ProjectDocument`] for native `.curvebook` `document.json`
+/// output, omitting binary image payloads stored as separate `assets/` ZIP entries.
 #[derive(serde::Serialize)]
-pub(super) struct ArchiveDocumentRef<'a> {
+pub struct ArchiveDocumentRef<'a> {
     schema_version: u32,
     title: &'a str,
     data_sheets: &'a [DataSheet],
@@ -551,7 +573,9 @@ pub(super) struct ArchiveDocumentRef<'a> {
 }
 
 impl<'a> ArchiveDocumentRef<'a> {
-    pub(super) fn from_doc(doc: &'a ProjectDocument) -> Self {
+    /// Construct a borrowed serialization view from `doc`.
+    #[must_use]
+    pub fn from_doc(doc: &'a ProjectDocument) -> Self {
         let ProjectDocument {
             schema_version: _,
             title,
@@ -718,8 +742,9 @@ pub(super) fn measure_compressed_archive_bytes(
         compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(csv_entry.bytes.as_ref(), level));
         check_compressed_archive_limit(compressed_total)?;
     }
+    // `BorrowedZipWriter` stores image assets uncompressed (`METHOD_STORED`), so count raw byte length directly.
     for asset in &doc.image_assets {
-        compressed_total = compressed_total.saturating_add(compressed_entry_payload_len_with_level(&asset.bytes, level));
+        compressed_total = compressed_total.saturating_add(asset.bytes.len() as u64);
         check_compressed_archive_limit(compressed_total)?;
     }
     Ok(compressed_total)
@@ -978,23 +1003,29 @@ pub(crate) struct ArchiveBuildOptions {
     pretty_doc_json: bool,
     include_csv_mirror: bool,
     compression: Compression,
+    skip_validation: bool,
 }
 
 impl ArchiveBuildOptions {
     pub(crate) fn zip_archive() -> Self {
         // Zipped `.curvebook`/`.cbtemplate` archives use compact `document.json` (`CB-1193`).
-        Self { pretty_doc_json: false, include_csv_mirror: true, compression: Compression::default() }
+        Self { pretty_doc_json: false, include_csv_mirror: true, compression: Compression::default(), skip_validation: false }
     }
 
     pub(crate) fn unpacked() -> Self {
         // Unpacked `.curvebook.d/` workspaces keep pretty `document.json` for clean Git diffs.
-        Self { pretty_doc_json: true, include_csv_mirror: true, compression: Compression::default() }
+        Self { pretty_doc_json: true, include_csv_mirror: true, compression: Compression::default(), skip_validation: false }
     }
 
     pub(crate) fn recovery_snapshot() -> Self {
         // Recovery journal snapshots omit the unread `sheets/*.csv` mirror and use fast deflate
         // with compact JSON (`CB-1193`, `CB-1199`).
-        Self { pretty_doc_json: false, include_csv_mirror: false, compression: Compression::fast() }
+        Self { pretty_doc_json: false, include_csv_mirror: false, compression: Compression::fast(), skip_validation: false }
+    }
+
+    pub(crate) const fn with_skip_validation(mut self) -> Self {
+        self.skip_validation = true;
+        self
     }
 }
 
@@ -1010,7 +1041,7 @@ pub(super) fn save_recovery_snapshot_bytes_inner(doc: &ProjectDocument) -> Resul
     save_archive_bytes_with_options(doc, ArchiveKind::Project, ArchiveBuildOptions::recovery_snapshot(), None)
 }
 
-fn save_archive_bytes_with_options(
+pub(super) fn save_archive_bytes_with_options(
     doc: &ProjectDocument,
     kind: ArchiveKind,
     opts: ArchiveBuildOptions,
@@ -1062,10 +1093,12 @@ fn build_archive_entries_with_options<'a>(
     opts: ArchiveBuildOptions,
     preview_png: Option<&'a [u8]>,
 ) -> Result<Vec<ArchiveEntry<'a>>, FormatError> {
-    ensure_schema_version_supported(doc.schema_version)?;
-    // Skip re-parsing immutable checkpoint `snapshot_json` payloads (`CB-1191`) and re-hashing
-    // content-addressed image assets (`CB-1196`); cheap structural checkpoint checks still run.
-    validate_project_document_with_flags(doc, false, false)?;
+    if !opts.skip_validation {
+        ensure_schema_version_supported(doc.schema_version)?;
+        // Skip re-parsing immutable checkpoint `snapshot_json` payloads (`CB-1191`) and re-hashing
+        // content-addressed image assets (`CB-1196`); cheap structural checkpoint checks still run.
+        validate_project_document_with_flags(doc, false, false)?;
+    }
 
     let preview_entry = match preview_png {
         Some(png) => {

@@ -12,7 +12,7 @@ use self::clipboard::{read_os_pasteboard_with, write_os_clipboard_bundle_with, w
 #[cfg(test)]
 use self::launcher::build_windows_url_opener_candidate;
 #[cfg(all(test, unix, not(target_os = "macos")))]
-use self::printing::{XdgPrintPortalAdapter, try_open_xdg_print_portal_with};
+use self::printing::{XdgPrintPortalAdapter, launch_xdg_print_portal_async_with, try_open_xdg_print_portal_with};
 #[cfg(test)]
 use self::printing::{
     build_windows_preview_candidate, os_print_candidates, parse_lpstat_printers, parse_windows_printers, sanitize_print_title,
@@ -35,8 +35,9 @@ pub use self::launcher::{
     open_allowlisted_external_url, open_github_issue_url, validate_external_url, validate_github_issue_url,
 };
 pub use self::printing::{
-    PrintSpoolOutput, discover_os_printers, open_os_print_preview_dialog, open_os_print_preview_dialog_titled, open_os_system_print_dialog_titled,
-    submit_os_print_job, submit_os_print_job_with_copies, submit_os_print_pdf_bytes, submit_os_print_pdf_bytes_with_copies,
+    PrintSpoolOutput, discover_os_printers, open_os_print_preview_dialog, open_os_print_preview_dialog_titled,
+    open_os_print_preview_dialog_titled_with_launch, open_os_system_print_dialog_titled, submit_os_print_job, submit_os_print_job_with_copies,
+    submit_os_print_pdf_bytes, submit_os_print_pdf_bytes_with_copies,
 };
 
 use std::time::Duration;

@@ -44,8 +44,7 @@ fn external_indexed_archive_dialect_imports_headerless_csv_without_losing_first_
         .sheet_title("tbl-uid-1", "Dose Curve")
         .register_analysis_uid("an-uid-1")
         .typed_sheet(
-            "tbl-uid-1",
-            "grid-uid-1",
+            ("tbl-uid-1", "grid-uid-1"),
             "xy",
             "y_sd_n",
             serde_json::json!({"xDataSet": "ds-x", "xDataSetFormat": "y_single"}),

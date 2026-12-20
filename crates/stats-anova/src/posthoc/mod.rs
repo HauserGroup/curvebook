@@ -31,6 +31,7 @@ mod families;
 mod tests;
 
 pub(crate) use factorial_families::{FactorialMultiplicityOpts, run_factorial_multiplicity_with_options};
+pub use families::executed_one_way_multiplicity_method;
 pub(crate) use families::{
     ContrastFamilyEval, collect_factor_pairs, compare_contrast_family, compare_independent_contrast_family, eval_scheffe_contrast_entries,
     mark_pair_significance, push_pairwise_outputs_with_footnote, zero_se_pair,
@@ -131,7 +132,7 @@ pub(crate) fn paired_diff_stats(diffs: &[f64]) -> Result<(f64, f64, f64), StatsE
     let m = SummaryMoments::from_slice(diffs)?;
     let n = diffs.len();
     let df = (n.saturating_sub(1)).max(1) as f64;
-    let se = if n >= 2 { ((m.css / df).max(0.0) / (n as f64)).sqrt() } else { 0.0 };
+    let se = if n >= 2 { m.sem()? } else { 0.0 };
     Ok((m.mean, se, df))
 }
 
@@ -325,24 +326,35 @@ impl OlsPostHocModel {
                     }
                 }
             }
+            let mut s_max = self.sd_resid;
+            for st in self.cell_stats.values() {
+                if st.count >= 2 && st.sd_unbiased.is_finite() {
+                    s_max = s_max.max(st.sd_unbiased);
+                }
+            }
+            if !s_max.is_finite() || s_max <= 0.0 {
+                return Ok(Some(ContrastEstimate { diff, se: 0.0, df: self.df_resid.max(1.0), ctrl_var_pair: None, cov_vectors: None }));
+            }
+            let ms_resid_rel = (self.sd_resid / s_max).powi(2);
             let mut terms = Vec::with_capacity(self.cell_stats.len() + 1);
             if singleton_weight > 0.0 && self.df_resid > 0.0 {
                 let mut df_pure = 0.0_f64;
-                let mut ss_pure = 0.0_f64;
+                let mut ss_pure_rel = 0.0_f64;
                 for (k_cell, st) in &self.cell_stats {
                     if st.count >= 2 {
                         let df_k = (st.count - 1) as f64;
+                        let r_k = st.sd_unbiased / s_max;
                         df_pure += df_k;
-                        ss_pure += df_k * st.var_unbiased;
+                        ss_pure_rel += df_k * r_k * r_k;
                         *cell_var_weights.entry(k_cell.clone()).or_insert(0.0) += singleton_weight * (df_k / self.df_resid);
                     }
                 }
                 let df_lof = (self.df_resid - df_pure).max(0.0);
-                let ss_lof = (self.ms_resid * self.df_resid - ss_pure).max(0.0);
+                let ss_lof_rel = (ms_resid_rel * self.df_resid - ss_pure_rel).max(0.0);
                 if df_pure <= 0.0 {
-                    terms.push((singleton_weight * self.ms_resid, self.df_resid));
-                } else if df_lof > 1e-9 && ss_lof > 0.0 {
-                    terms.push((singleton_weight * (ss_lof / self.df_resid), df_lof));
+                    terms.push((singleton_weight * ms_resid_rel, self.df_resid));
+                } else if df_lof > 1e-9 && ss_lof_rel > 0.0 {
+                    terms.push((singleton_weight * (ss_lof_rel / self.df_resid), df_lof));
                 }
             }
             for (k_cell, weight) in cell_var_weights {
@@ -350,18 +362,19 @@ impl OlsPostHocModel {
                     && let Some(st) = self.cell_stats.get(&k_cell)
                     && st.count >= 2
                 {
-                    terms.push((weight * st.var_unbiased, (st.count - 1) as f64));
+                    let r_k = st.sd_unbiased / s_max;
+                    terms.push((weight * r_k * r_k, (st.count - 1) as f64));
                 }
             }
-            let (se, df) = welch_satterthwaite_terms(&terms);
+            let (se_rel, df) = welch_satterthwaite_terms(&terms);
+            let se = s_max * se_rel;
             return Ok(Some(ContrastEstimate { diff, se, df, ctrl_var_pair: None, cov_vectors: None }));
         }
 
-        let cov_l_raw = self.cov_unscaled.matvec(&l)?;
-        let cov_l: Vec<f64> = cov_l_raw.into_iter().map(|v| v * self.ms_resid).collect();
-        let se = dot_slice(&l, &cov_l).max(0.0).sqrt();
+        let cov_l = self.cov_unscaled.matvec(&l)?;
+        let se = self.sd_resid * dot_slice(&l, &cov_l).max(0.0).sqrt();
         let ctrl_var_pair = if is_vec_estimable(&self.row_proj, &w_a)? && is_vec_estimable(&self.row_proj, &w_b)? {
-            Some(((self.ms_resid * quad_form(&w_a, &self.cov_unscaled)).max(0.0), (self.ms_resid * quad_form(&w_b, &self.cov_unscaled)).max(0.0)))
+            Some((quad_form(&w_a, &self.cov_unscaled).max(0.0), quad_form(&w_b, &self.cov_unscaled).max(0.0)))
         } else {
             None
         };
@@ -938,13 +951,11 @@ impl RemlContrastModel {
         let denom = dot_slice(&grad, &wg);
         let df = if v > 0.0 && denom > 1e-30 * v * v { (2.0 * v * v / denom).clamp_or_lo(1.0, self.n_minus_p) } else { self.n_minus_p };
 
-        let y2 = self.y_scale * self.y_scale;
-        let cov_l_raw = cov_mat.matvec(&l)?;
-        let cov_l: Vec<f64> = cov_l_raw.into_iter().map(|val| val * y2).collect();
+        let cov_l = cov_mat.matvec(&l)?;
         let ctrl_var_pair = if is_vec_estimable(&self.row_proj, wa_orig)? && is_vec_estimable(&self.row_proj, wb_orig)? {
             let wa = self.map_to_eff(wa_orig);
             let wb = self.map_to_eff(wb_orig);
-            Some(((quad_form(&wa, cov_mat) * y2).max(0.0), (quad_form(&wb, cov_mat) * y2).max(0.0)))
+            Some((quad_form(&wa, cov_mat).max(0.0), quad_form(&wb, cov_mat).max(0.0)))
         } else {
             None
         };

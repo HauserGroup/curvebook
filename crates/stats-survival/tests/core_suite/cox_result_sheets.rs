@@ -201,3 +201,107 @@ fn cox_ph_result_sheets_match_r_across_tie_methods_and_efron_baseline() {
     oracles.assert_assertion(cid, "efron.baseline_times", curve_times);
     oracles.assert_assertion(cid, "efron.baseline_surv", curve_s0);
 }
+
+#[test]
+fn cox_schoenfeld_checklist_formats_sub_1e4_p_value_without_equals_sign() {
+    // Construct strongly time-varying hazard ratios (X = +1 fails early, X = -1 fails late,
+    // repeated over 80 subjects) so the global Schoenfeld PH test has P < 1e-4.
+    let n = 80_usize;
+    let mut mv = MultipleVariablesTable::new(3, n).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[2].title = String::from("X");
+    for i in 0..n {
+        let t = (i + 1) as f64;
+        let x = if !(20..60).contains(&i) { 1.0 } else { -1.0 };
+        mv.variables[0].cells[i] = Cell::number(t);
+        mv.variables[1].cells[i] = Cell::number(1.0);
+        mv.variables[2].cells[i] = Cell::number(x);
+    }
+    let sheet = DataSheet::new(SheetId::new("cox-ph-p"), "Cox PH", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("cox-ph-p-res"),
+        sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: curvebook_doc::RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            reference_levels: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let res = run_analysis(&sheet, &spec).unwrap();
+    let p_val = res.lookup_scalar("Global Schoenfeld P", None).expect("Global Schoenfeld P");
+    assert!(p_val < 1e-4, "expected strongly violated PH test with P < 1e-4, got {p_val}");
+    let item = res.checklist.iter().find(|c| c.assumption == "Proportional hazards assumption (Schoenfeld)").expect("Schoenfeld checklist");
+    let metric = item.diagnostic_metric.as_deref().expect("metric");
+    assert!(metric.contains("P < 0.0001"), "expected 'P < 0.0001' without '=', got: {metric}");
+    assert!(!metric.contains("P = <"), "must never emit 'P = <', got: {metric}");
+    assert!(!metric.contains("0.0000"), "must never collapse sub-1e-4 P to 0.0000, got: {metric}");
+}
+
+#[test]
+fn cox_complete_case_omits_excluded_or_missing_predictor_row_before_status_validation() {
+    // Row 0 has an invalid survival status code (99) AND an excluded predictor cell;
+    // row 1 has an invalid survival status code (99) AND a missing predictor cell.
+    // Both rows must be listwise omitted rather than aborting with InvalidParameter("survival_status").
+    let mut mv = MultipleVariablesTable::new(3, 10).unwrap();
+    mv.variables[0].title = String::from("Time");
+    mv.variables[1].title = String::from("Status");
+    mv.variables[2].title = String::from("X");
+
+    mv.variables[0].cells[0] = Cell::number(1.0);
+    mv.variables[1].cells[0] = Cell::number(99.0);
+    let mut excl_cell = Cell::number(5.0);
+    excl_cell.excluded = true;
+    mv.variables[2].cells[0] = excl_cell;
+
+    mv.variables[0].cells[1] = Cell::number(2.0);
+    mv.variables[1].cells[1] = Cell::number(99.0);
+    mv.variables[2].cells[1] = Cell::empty();
+
+    let valid_rows =
+        [(3.0, 1.0, 0.2), (4.0, 0.0, 0.8), (5.0, 1.0, 1.5), (6.0, 1.0, 0.4), (7.0, 0.0, 2.0), (8.0, 1.0, 1.1), (9.0, 1.0, 2.4), (10.0, 0.0, 0.6)];
+    for (idx, &(t, st, x)) in valid_rows.iter().enumerate() {
+        mv.variables[0].cells[idx + 2] = Cell::number(t);
+        mv.variables[1].cells[idx + 2] = Cell::number(st);
+        mv.variables[2].cells[idx + 2] = Cell::number(x);
+    }
+
+    let sheet = DataSheet::new(SheetId::new("cox-excl-status"), "Cox PH", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("cox-excl-status-res"),
+        sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            tie_method: CoxTieMethod::Efron,
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: true,
+            ci_method: curvebook_doc::RegressionCiMethod::Wald,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::Exclude,
+            reference_levels: Vec::new(),
+        }),
+    )
+    .unwrap();
+    let res = run_analysis(&sheet, &spec).unwrap();
+    let acct = res.observation_accounting.as_ref().expect("accounting");
+    assert_eq!(acct.analyzed, 8);
+    // Cox-Snell tab emitted via partition_point lookup must have 8 rows with finite KM cumulative hazards.
+    let cs_tab = res.tabs.iter().find(|t| t.id == "cox-snell-residuals").expect("cox-snell-residuals tab");
+    assert_eq!(cs_tab.rows.len(), 8);
+}

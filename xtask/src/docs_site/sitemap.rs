@@ -763,6 +763,7 @@ pub fn assemble_site(root: &Path, meta: SiteMeta) -> Result<GeneratedSite, Strin
         ("docs/schemas/document.schema.json", "registry/formats.html"),
         ("docs/schemas/archive-manifest.schema.json", "registry/formats.html"),
         ("docs/schemas/journal-record.schema.json", "registry/formats.html"),
+        ("docs/schemas/plate-map.schema.json", "registry/formats.html"),
     ]);
     let mut az_entries = registries.az_entries;
     az_entries.extend(collect_glossary_az_entries(root));

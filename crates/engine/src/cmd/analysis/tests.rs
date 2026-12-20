@@ -48,12 +48,19 @@ fn runs_stats_generates_atomic_report_and_enforces_errors() {
     let out_dir = std::env::temp_dir().join(format!("cb_ana_test_{}", std::process::id()));
     let report_path = out_dir.join("methods.md");
     let rep = session
-        .execute("result.generateReport", json!({ "result_sheet_id": "t1", "format": "markdown", "path": report_path.to_string_lossy() }))
+        .execute(
+            "result.generateReport",
+            json!({ "result_sheet_id": "t1", "format": "markdown", "path": report_path.to_string_lossy(), "return_bytes": true }),
+        )
         .expect("report write must succeed");
     assert!(report_path.exists());
     assert_eq!(rep.payload["format"], json!("markdown"));
     assert_eq!(rep.payload["scope"], json!("full"));
     assert!(rep.payload["report"].as_str().unwrap_or_default().contains("Study Context and Data Provenance"));
+    let rep_disk_only = session
+        .execute("result.generateReport", json!({ "result_sheet_id": "t1", "format": "markdown", "path": report_path.to_string_lossy() }))
+        .expect("disk-only report write must succeed");
+    assert!(rep_disk_only.payload.get("report").is_none(), "omitting return_bytes with path must omit inline report text");
     let _ = std::fs::remove_dir_all(&out_dir);
 
     let methods_rep = session

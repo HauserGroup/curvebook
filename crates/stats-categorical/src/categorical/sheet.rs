@@ -22,11 +22,11 @@
 //!   Bulletin*, 76(5), 378-382. `doi:10.1037/h0031619`.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistStatus, ContingencyMethod, ContingencySpec, DataSheet, KappaWeighting, PValueFormat, ResultCell,
-    ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, ContingencyMethod, ContingencySpec, DataSheet, KappaWeighting, ObservationAccounting, PValueFormat,
+    ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::chi2_sf;
+use curvebook_math::{ConfidenceLevel, format_adaptive_scalar};
 
 use super::binomial::exact_binomial_test;
 use super::contingency::{
@@ -35,13 +35,84 @@ use super::contingency::{
 };
 use super::kappa::{cohens_kappa, fleiss_kappa};
 use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
-use super::types::{BarnardExactResult, ContingencyResult, KappaResult};
+use super::types::{BarnardExactResult, ContingencyResult, KappaResult, McNemarResult};
 use curvebook_stats_core::CancellableStatsError;
 use curvebook_stats_core::common::{
-    KvTabBuilder, TabBuilder, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell,
-    p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices, u64_count_cell,
+    KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet,
+    is_ignored_non_numeric_cell, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell,
+    try_resolve_selected_indices, u64_count_cell, unpaired_observation_accounting,
 };
 use curvebook_stats_core::error::StatsError;
+
+fn append_excluded_cells_checklist(out: &mut ResultSheet, excluded_cells: usize, contingency_zero_coercion: bool) {
+    if excluded_cells == 0 {
+        return;
+    }
+    if contingency_zero_coercion {
+        out.checklist.push(checklist_item(
+            "Excluded contingency cells",
+            ChecklistStatus::Warn,
+            Some(format!("{excluded_cells} excluded cell(s) treated as 0")),
+            "Excluded cells in a contingency table were treated as count 0 for hypothesis tests and effect sizes, altering table totals and test statistics.",
+        ));
+    } else {
+        out.checklist.push(checklist_item(
+            "Excluded cells",
+            ChecklistStatus::Info,
+            Some(format!("{excluded_cells} excluded")),
+            "Excluded cells were omitted from the analysis.",
+        ));
+    }
+}
+
+fn count_parts_of_whole_series_cells(pow: &curvebook_doc::PartsOfWholeTable, series_idx: usize) -> (usize, usize, Vec<(String, usize)>) {
+    let Some(ds) = pow.data_sets.get(series_idx) else {
+        return (0, 0, Vec::new());
+    };
+    let mut excluded = 0_usize;
+    let mut ignored = 0_usize;
+    for subs in &ds.cells {
+        if let Some(cell) = subs.first() {
+            if cell.excluded {
+                excluded += 1;
+            } else if is_ignored_non_numeric_cell(cell) {
+                ignored += 1;
+            }
+        }
+    }
+    let ignored_list = if ignored > 0 { vec![(ds.title.clone(), ignored)] } else { Vec::new() };
+    (excluded, ignored, ignored_list)
+}
+
+fn extract_contingency_matrix(
+    table: &curvebook_doc::ContingencyTable,
+    selected_cols: &[usize],
+) -> Result<(Vec<Vec<u64>>, ObservationAccounting), StatsError> {
+    let n_rows = table.row_count();
+    let n_cols = selected_cols.len();
+    let mut counts = vec![vec![0_u64; n_cols]; n_rows];
+    let mut analyzed_cells = 0_usize;
+    let mut excluded_cells = 0_usize;
+    let mut ignored_non_numeric_cells = 0_usize;
+    for (r, row_vec) in counts.iter_mut().enumerate() {
+        for (c_out, &c_src) in selected_cols.iter().enumerate() {
+            let cell = table.data_sets.get(c_src).and_then(|ds| ds.cell(r, 0));
+            if cell.is_some_and(|c| c.excluded) {
+                excluded_cells += 1;
+                row_vec[c_out] = 0;
+            } else if let Some(v) = table.count_at(r, c_src)? {
+                analyzed_cells += 1;
+                row_vec[c_out] = v;
+            } else {
+                if cell.is_some_and(is_ignored_non_numeric_cell) {
+                    ignored_non_numeric_cells += 1;
+                }
+                row_vec[c_out] = 0;
+            }
+        }
+    }
+    Ok((counts, unpaired_observation_accounting(analyzed_cells, ignored_non_numeric_cells, excluded_cells)))
+}
 
 fn validate_and_run_barnard_if_requested(counts: &[Vec<u64>], method: ContingencyMethod) -> Result<Option<BarnardExactResult>, StatsError> {
     let n_rows = counts.len();
@@ -119,23 +190,39 @@ fn resolve_contingency_primary(
             Ok(ContingencyPrimaryOutcome::plain("Likelihood-ratio G2", Some(res.g_squared), Some(res.df), res.g_squared_p))
         }
         ContingencyMethod::FisherExact => {
-            if res.total_count > super::contingency::FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL {
+            let is_2x2 = n_rows == 2 && n_cols == 2;
+            let (fallback_cap, cap_label) = if is_2x2 {
+                (super::contingency::FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL, "1,000,000")
+            } else {
+                (super::contingency::FISHER_RXC_MAX_TOTAL, "50,000")
+            };
+            let exceeds_total = res.total_count > fallback_cap;
+            let exceeds_cells = !is_2x2 && n_rows.saturating_mul(n_cols) > super::contingency::FISHER_RXC_MAX_CELLS;
+            if exceeds_total || exceeds_cells {
                 out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare);
-                let note = "Total count N exceeds 1,000,000; Fisher's exact test automatically fell back to asymptotic Pearson chi-square.";
-                out.checklist.push(checklist_item(
-                    "Fisher exact large-N fallback",
-                    ChecklistStatus::Info,
-                    Some(format!("N = {} > 1,000,000 -> Pearson chi-square (df = {})", res.total_count, res.df)),
-                    note,
-                ));
-                Ok(ContingencyPrimaryOutcome {
-                    name: "Pearson chi-square (Fisher large-N fallback)",
-                    stat: Some(res.chi_square),
-                    df: Some(res.df),
-                    p_value: res.chi_square_p,
-                    footnote: Some(note),
-                })
-            } else if n_rows == 2 && n_cols == 2 {
+                let (title, summary, note, name) = if exceeds_total {
+                    let note = if is_2x2 {
+                        "Total count N exceeds 1,000,000; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."
+                    } else {
+                        "Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."
+                    };
+                    (
+                        "Fisher exact large-N fallback",
+                        format!("N = {} > {cap_label} -> Pearson chi-square (df = {})", res.total_count, res.df),
+                        note,
+                        "Pearson chi-square (Fisher large-N fallback)",
+                    )
+                } else {
+                    (
+                        "Fisher exact large-table fallback",
+                        format!("{n_rows} x {n_cols} = {} cells > 4,096 -> Pearson chi-square (df = {})", n_rows.saturating_mul(n_cols), res.df),
+                        "Table cell count R x C exceeds 4,096; Fisher's exact test automatically fell back to asymptotic Pearson chi-square.",
+                        "Pearson chi-square (Fisher large-table fallback)",
+                    )
+                };
+                out.checklist.push(checklist_item(title, ChecklistStatus::Info, Some(summary), note));
+                Ok(ContingencyPrimaryOutcome { name, stat: Some(res.chi_square), df: Some(res.df), p_value: res.chi_square_p, footnote: Some(note) })
+            } else if is_2x2 {
                 let fp = res.fisher_exact_p.ok_or(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: res.total_count as f64 })?;
                 out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::ExactHypergeometric);
                 Ok(ContingencyPrimaryOutcome::plain("Fisher's exact test", None, None, fp))
@@ -223,8 +310,7 @@ fn append_reduced_margins_note(out: &mut ResultSheet, reduced: &ReducedContingen
     ));
 }
 
-fn append_mcnemar_outputs(out: &mut ResultSheet, b: u64, c: u64, confidence: ConfidenceLevel, p_fmt: PValueFormat) -> Result<(), StatsError> {
-    let mc = mcnemar_detailed(b, c, confidence)?;
+fn append_mcnemar_outputs(out: &mut ResultSheet, mc: &McNemarResult, confidence: ConfidenceLevel, p_fmt: PValueFormat) -> Result<(), StatsError> {
     push_scalar(out, "McNemar chi-square", None, mc.chi_square_yates);
     push_scalar(out, "McNemar exact P", None, mc.exact_p_value);
     if let Some(or_val) = mc.discordant_odds_ratio {
@@ -290,23 +376,22 @@ fn append_2x2_ratios_tab(
         (cont_spec.nnt_treatment_row, cont_spec.nnt_outcome_column, cont_spec.nnt_outcome_is_adverse),
         (row0_label, row1_label, col0_label),
     );
-    if let Some(or_val) = r2x2.odds_ratio {
-        push_scalar(out, "Odds ratio", None, or_val);
-    }
-    if let Some(rec_or_val) = r2x2.reciprocal_odds_ratio {
-        push_scalar(out, "Reciprocal odds ratio", None, rec_or_val);
-    }
-    if let Some(rr_val) = r2x2.relative_risk {
-        push_scalar(out, "Relative risk", None, rr_val);
-    }
-    push_scalar(out, "Risk difference", None, r2x2.risk_difference);
-    if let Some(nnt_v) = nnt_val {
-        push_scalar(out, "NNT", None, nnt_v);
-    }
-
     let mut tab = TabBuilder::new("contingency-ratios", "Effect sizes & diagnostic proportions", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers([String::from("Estimate"), format!("{}% CI", confidence.percent())]);
     if cont_spec.compute_odds_and_risk_ratios {
+        if let Some(or_val) = r2x2.odds_ratio {
+            push_scalar(out, "Odds ratio", None, or_val);
+        }
+        if let Some(rec_or_val) = r2x2.reciprocal_odds_ratio {
+            push_scalar(out, "Reciprocal odds ratio", None, rec_or_val);
+        }
+        if let Some(rr_val) = r2x2.relative_risk {
+            push_scalar(out, "Relative risk", None, rr_val);
+        }
+        push_scalar(out, "Risk difference", None, r2x2.risk_difference);
+        if let Some(nnt_v) = nnt_val {
+            push_scalar(out, "NNT", None, nnt_v);
+        }
         tab.push_row("Odds ratio (Baptista-Pike CI)", [opt_ratio_cell(r2x2.odds_ratio), opt_ci_cell(r2x2.or_baptista_pike_ci)])
             .push_row("Relative risk (Koopman CI)", [opt_ratio_cell(r2x2.relative_risk), opt_ci_cell(r2x2.rr_koopman_ci)])
             .push_row("Reciprocal of odds ratio (1/OR)", [opt_ratio_cell(r2x2.reciprocal_odds_ratio), opt_ci_cell(r2x2.reciprocal_or_ci)])
@@ -316,6 +401,14 @@ fn append_2x2_ratios_tab(
             .push_footnote(nnt_basis);
     }
     if cont_spec.compute_sensitivity_specificity {
+        if let Some(sens) = r2x2.sensitivity {
+            push_scalar(out, "Sensitivity", None, sens);
+        }
+        if let Some(spec_v) = r2x2.specificity {
+            push_scalar(out, "Specificity", None, spec_v);
+        }
+        push_scalar(out, "PPV", None, r2x2.ppv);
+        push_scalar(out, "NPV", None, r2x2.npv);
         tab.push_row("Sensitivity (Wilson CI)", [opt_num_cell(r2x2.sensitivity), opt_ci_cell(r2x2.sensitivity_wilson_ci)])
             .push_row("Specificity (Wilson CI)", [opt_num_cell(r2x2.specificity), opt_ci_cell(r2x2.specificity_wilson_ci)])
             .push_row("PPV (Wilson CI)", [num_cell(r2x2.ppv), ci_cell(r2x2.ppv_wilson_ci.0, r2x2.ppv_wilson_ci.1)])
@@ -373,7 +466,7 @@ fn run_contingency_analysis_inner(
         return match cont_spec.method {
             ContingencyMethod::ExactBinomial => Ok(run_exact_binomial_analysis(sheet, spec, cont_spec, out, confidence, p_fmt)?),
             ContingencyMethod::PearsonChiSquare { yates_continuity: false } | ContingencyMethod::LikelihoodRatioG2 => {
-                Ok(run_parts_of_whole_gof(pow, spec, cont_spec, &mut out, confidence, p_fmt)?)
+                Ok(run_parts_of_whole_gof(pow, spec, cont_spec, out, confidence, p_fmt)?)
             }
             ContingencyMethod::PearsonChiSquare { yates_continuity: true } => incompat("Yates' continuity-corrected chi-square"),
             ContingencyMethod::FisherExact => incompat("Fisher's exact test"),
@@ -394,13 +487,9 @@ fn run_contingency_analysis_inner(
         return Err(StatsError::EmptyInput.into());
     }
     let n_rows = table.row_count();
-    let n_cols = selected_cols.len();
-    let mut counts = vec![vec![0_u64; n_cols]; n_rows];
-    for (r, row_vec) in counts.iter_mut().enumerate() {
-        for (c_out, &c_src) in selected_cols.iter().enumerate() {
-            row_vec[c_out] = table.count_at(r, c_src)?.unwrap_or(0);
-        }
-    }
+    let (counts, accounting) = extract_contingency_matrix(table, &selected_cols)?;
+    out.observation_accounting = Some(accounting);
+    append_excluded_cells_checklist(&mut out, accounting.excluded_cells, true);
 
     match cont_spec.method {
         ContingencyMethod::CohenKappa { weighting } => {
@@ -410,7 +499,7 @@ fn run_contingency_analysis_inner(
             return Ok(run_fleiss_kappa_sheet(&counts, confidence, p_fmt, out)?);
         }
         ContingencyMethod::McNemarPaired => {
-            return Ok(run_mcnemar_sheet(&counts, cont_spec, confidence, p_fmt, out)?);
+            return Ok(run_mcnemar_sheet(table, &selected_cols, &counts, cont_spec, confidence, p_fmt, out)?);
         }
         _ => {}
     }
@@ -423,9 +512,16 @@ fn run_contingency_analysis_inner(
     push_scalar(&mut out, "Chi-square", None, res.chi_square);
     push_scalar(&mut out, "Chi-square P value", None, res.chi_square_p);
     push_scalar(&mut out, "G-squared", None, res.g_squared);
+    push_scalar(&mut out, "G-squared P value", None, res.g_squared_p);
     push_scalar(&mut out, "Cramer's V", None, res.cramers_v);
     if let Some(fp) = res.fisher_exact_p {
         push_scalar(&mut out, "Fisher's exact P", None, fp);
+    }
+    if let Some(ca_z) = res.cochran_armitage_z {
+        push_scalar(&mut out, "Cochran-Armitage Z", None, ca_z);
+    }
+    if let Some(ca_p) = res.cochran_armitage_p {
+        push_scalar(&mut out, "Cochran-Armitage P", None, ca_p);
     }
     if let Some(br) = &barnard_res {
         push_scalar(&mut out, "Barnard's exact P", None, br.p_value);
@@ -452,19 +548,8 @@ fn run_contingency_analysis_inner(
     append_reduced_margins_note(&mut out, &reduced);
 
     if reduced.n_rows == 2 && reduced.n_cols == 2 && (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) {
-        let r0_idx = reduced.active_rows[0];
-        let r1_idx = reduced.active_rows[1];
-        let c0_idx = selected_cols[reduced.active_cols[0]];
-        let row0_lbl =
-            table.row_titles.get(r0_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r0_idx + 1), ToOwned::to_owned);
-        let row1_lbl =
-            table.row_titles.get(r1_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r1_idx + 1), ToOwned::to_owned);
-        let col0_lbl = table
-            .data_sets
-            .get(c0_idx)
-            .map(|c| c.title.trim())
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
+        let (row0_lbl, row1_lbl, col0_lbl) =
+            resolve_2x2_orientation_labels(table, reduced.active_rows[0], reduced.active_rows[1], selected_cols[reduced.active_cols[0]]);
         append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 
@@ -485,10 +570,12 @@ fn run_contingency_analysis_inner(
     append_contingency_percentage_tabs(&mut out, &counts, &row_labels, &col_labels)?;
 
     if let Some(br) = &barnard_res {
+        let p_str = p_fmt.format_p(br.p_value);
+        let p_clause = if p_str.starts_with('<') || p_str.starts_with('>') { format!("max P {p_str}") } else { format!("max P = {p_str}") };
         out.checklist.push(checklist_item(
             "Barnard unconditional nuisance maximization",
             ChecklistStatus::Info,
-            Some(format!("max P = {:.4} at pi = {:.4}, Z_pooled = {:.4}", br.p_value, br.nuisance_pi, br.statistic)),
+            Some(format!("{p_clause} at pi = {:.4}, Z_pooled = {:.4}", br.nuisance_pi, br.statistic)),
             if br.used_asymptotic_fallback {
                 "Table total exceeded the exact unconditional grid cap; asymptotic pooled score P value was reported."
             } else {
@@ -502,7 +589,7 @@ fn run_contingency_analysis_inner(
     out.checklist.push(checklist_item(
         "Minimum expected cell count",
         if expected_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-        Some(format!("min E = {:.2}, {:.1}% cells < 5", res.min_expected_count, 100.0 * res.cells_lt5_fraction)),
+        Some(format!("min E = {}, {:.1}% cells < 5", format_adaptive_scalar(res.min_expected_count, 3), 100.0 * res.cells_lt5_fraction)),
         if expected_ok {
             "Expected cell counts satisfy Cochran's guidelines for asymptotic chi-square approximation."
         } else {
@@ -513,9 +600,24 @@ fn run_contingency_analysis_inner(
     Ok(out)
 }
 
+fn resolve_2x2_orientation_labels(table: &curvebook_doc::ContingencyTable, r0_idx: usize, r1_idx: usize, c0_idx: usize) -> (String, String, String) {
+    let row_lbl = |idx: usize| {
+        table.row_titles.get(idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", idx + 1), ToOwned::to_owned)
+    };
+    let col0_lbl = table
+        .data_sets
+        .get(c0_idx)
+        .map(|c| c.title.trim())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
+    (row_lbl(r0_idx), row_lbl(r1_idx), col0_lbl)
+}
+
 /// Dispatch McNemar's paired `2 x 2` test directly on the unreduced table so valid zero-margin
 /// paired tables are not rejected and asymmetric `>= 3 x 3` tables cannot be misaligned into `2 x 2`.
 fn run_mcnemar_sheet(
+    table: &curvebook_doc::ContingencyTable,
+    selected_cols: &[usize],
     counts: &[Vec<u64>],
     cont_spec: &ContingencySpec,
     confidence: ConfidenceLevel,
@@ -556,6 +658,7 @@ fn run_mcnemar_sheet(
         push_scalar(&mut out, "Chi-square", None, res.chi_square);
         push_scalar(&mut out, "Chi-square P value", None, res.chi_square_p);
         push_scalar(&mut out, "G-squared", None, res.g_squared);
+        push_scalar(&mut out, "G-squared P value", None, res.g_squared_p);
         push_scalar(&mut out, "Cramer's V", None, res.cramers_v);
         if let Some(fp) = res.fisher_exact_p {
             push_scalar(&mut out, "Fisher's exact P", None, fp);
@@ -584,10 +687,12 @@ fn run_mcnemar_sheet(
     }
     out.tabs.push(main_tab.build());
 
-    append_mcnemar_outputs(&mut out, counts[0][1], counts[1][0], confidence, p_fmt)?;
+    append_mcnemar_outputs(&mut out, &mc, confidence, p_fmt)?;
 
     if (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) && r_sums[0] > 0 && r_sums[1] > 0 {
-        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, "Row 1", "Row 2", "Column 1")?;
+        let c0_idx = selected_cols.first().copied().unwrap_or(0);
+        let (row0_lbl, row1_lbl, col0_lbl) = resolve_2x2_orientation_labels(table, 0, 1, c0_idx);
+        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 
     if let Some(res) = &aux_res {
@@ -595,7 +700,7 @@ fn run_mcnemar_sheet(
         out.checklist.push(checklist_item(
             "Minimum expected cell count",
             if expected_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("min E = {:.2}, {:.1}% cells < 5", res.min_expected_count, 100.0 * res.cells_lt5_fraction)),
+            Some(format!("min E = {}, {:.1}% cells < 5", format_adaptive_scalar(res.min_expected_count, 3), 100.0 * res.cells_lt5_fraction)),
             if expected_ok {
                 "Expected cell counts satisfy Cochran's guidelines for asymptotic chi-square approximation."
             } else {
@@ -770,7 +875,15 @@ pub(super) fn validate_integer_count(v: f64, name: &'static str) -> Result<u64, 
     Ok(v as u64)
 }
 
-fn extract_exact_binomial_counts(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<(u64, u64), StatsError> {
+struct ExactBinomialExtraction {
+    successes: u64,
+    total: u64,
+    accounting: ObservationAccounting,
+    from_contingency: bool,
+    ignored_non_numeric: Vec<(String, usize)>,
+}
+
+fn extract_exact_binomial_counts(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<ExactBinomialExtraction, StatsError> {
     match &sheet.archetype {
         TableArchetype::PartsOfWhole(pow) => {
             let series_idx = resolve_parts_of_whole_series_index(pow, &spec.selected_data_sets)?;
@@ -784,7 +897,14 @@ fn extract_exact_binomial_counts(sheet: &DataSheet, spec: &AnalysisSpec) -> Resu
             if n == 0 {
                 return Err(StatsError::EmptyInput);
             }
-            Ok((k, n))
+            let (excluded, ignored, ignored_non_numeric) = count_parts_of_whole_series_cells(pow, series_idx);
+            Ok(ExactBinomialExtraction {
+                successes: k,
+                total: n,
+                accounting: unpaired_observation_accounting(slices.len(), ignored, excluded),
+                from_contingency: false,
+                ignored_non_numeric,
+            })
         }
         TableArchetype::Contingency(table) => {
             table.validate_counts()?;
@@ -794,16 +914,16 @@ fn extract_exact_binomial_counts(sheet: &DataSheet, spec: &AnalysisSpec) -> Resu
             }
             let n_rows = table.row_count();
             let n_cols = selected_cols.len();
-            let (k, f) = match (n_rows, n_cols) {
-                (1, 2) => (table.count_at(0, selected_cols[0])?.unwrap_or(0), table.count_at(0, selected_cols[1])?.unwrap_or(0)),
-                (2, 1) => (table.count_at(0, selected_cols[0])?.unwrap_or(0), table.count_at(1, selected_cols[0])?.unwrap_or(0)),
-                _ => return Err(StatsError::DimensionMismatch { expected: 2, actual: n_rows * n_cols }),
-            };
+            if !matches!((n_rows, n_cols), (1, 2) | (2, 1)) {
+                return Err(StatsError::DimensionMismatch { expected: 2, actual: n_rows * n_cols });
+            }
+            let (counts, accounting) = extract_contingency_matrix(table, &selected_cols)?;
+            let (k, f) = if n_rows == 1 { (counts[0][0], counts[0][1]) } else { (counts[0][0], counts[1][0]) };
             let n = k.checked_add(f).ok_or(StatsError::InvalidParameter { name: "exact_binomial_total", value: f64::INFINITY })?;
             if n == 0 {
                 return Err(StatsError::EmptyInput);
             }
-            Ok((k, n))
+            Ok(ExactBinomialExtraction { successes: k, total: n, accounting, from_contingency: true, ignored_non_numeric: Vec::new() })
         }
         TableArchetype::Column(col_table) => {
             if !matches!(col_table.subcolumn_mode, SubcolumnMode::Single | SubcolumnMode::RawReplicates(1)) {
@@ -814,19 +934,37 @@ fn extract_exact_binomial_counts(sheet: &DataSheet, spec: &AnalysisSpec) -> Resu
                 return Err(StatsError::InvalidParameter { name: "selected_data_sets", value: indices.len() as f64 });
             }
             let &col_idx = indices.first().ok_or(StatsError::EmptyInput)?;
-            let values = col_table.active_column_values(col_idx);
-            if values.is_empty() {
-                return Err(StatsError::EmptyInput);
-            }
+            let ds = &col_table.data_sets[col_idx];
+            let mut analyzed = 0_usize;
+            let mut excluded = 0_usize;
+            let mut ignored = 0_usize;
             let mut k = 0_u64;
-            for v in &values {
-                if *v == 1.0 {
-                    k += 1;
-                } else if *v != 0.0 {
-                    return Err(StatsError::InvalidParameter { name: "binary_value", value: *v });
+            for subs in &ds.cells {
+                let Some(cell) = subs.first() else { continue };
+                if cell.excluded {
+                    excluded += 1;
+                } else if let Some(v) = cell.active_number() {
+                    if v == 1.0 {
+                        k += 1;
+                    } else if v != 0.0 {
+                        return Err(StatsError::InvalidParameter { name: "binary_value", value: v });
+                    }
+                    analyzed += 1;
+                } else if is_ignored_non_numeric_cell(cell) {
+                    ignored += 1;
                 }
             }
-            Ok((k, values.len() as u64))
+            if analyzed == 0 {
+                return Err(StatsError::EmptyInput);
+            }
+            let ignored_non_numeric = if ignored > 0 { vec![(ds.title.clone(), ignored)] } else { Vec::new() };
+            Ok(ExactBinomialExtraction {
+                successes: k,
+                total: analyzed as u64,
+                accounting: unpaired_observation_accounting(analyzed, ignored, excluded),
+                from_contingency: false,
+                ignored_non_numeric,
+            })
         }
         _ => Err(StatsError::IncompatibleTable { analysis: "exact binomial test", actual: sheet.archetype.kind() }),
     }
@@ -840,7 +978,9 @@ fn run_exact_binomial_analysis(
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
 ) -> Result<ResultSheet, StatsError> {
-    let (k, n) = extract_exact_binomial_counts(sheet, spec)?;
+    let extracted = extract_exact_binomial_counts(sheet, spec)?;
+    let (k, n) = (extracted.successes, extracted.total);
+    out.observation_accounting = Some(extracted.accounting);
     let p0 = cont_spec.null_proportion.unwrap_or(0.5);
     let res = exact_binomial_test(k, n, p0, confidence)?;
 
@@ -912,13 +1052,15 @@ fn run_exact_binomial_analysis(
     out.checklist.push(checklist_item(
         "Exact discrete binomial enumeration",
         ChecklistStatus::Info,
-        Some(format!("k = {k}, n = {n}, p0 = {p0:.4}, min(np0, nq0) = {min_expected:.2}")),
+        Some(format!("k = {k}, n = {n}, p0 = {}, min(np0, nq0) = {}", format_adaptive_scalar(p0, 4), format_adaptive_scalar(min_expected, 3))),
         if min_expected >= 5.0 {
             "Exact binomial probabilities were summed directly under Binomial(n, p0); normal-approximation conditions are also met."
         } else {
             "Small expected count min(np0, nq0) < 5 causes normal approximations to diverge from discrete binomial tails; exact binomial enumeration evaluates the discrete distribution directly."
         },
     ));
+    append_excluded_cells_checklist(&mut out, extracted.accounting.excluded_cells, extracted.from_contingency);
+    append_ignored_text_checklist_and_footnote(&mut out, "Exact binomial test", &extracted.ignored_non_numeric);
 
     Ok(out)
 }
@@ -927,12 +1069,13 @@ fn run_parts_of_whole_gof(
     pow: &curvebook_doc::PartsOfWholeTable,
     spec: &AnalysisSpec,
     cont_spec: &ContingencySpec,
-    out: &mut ResultSheet,
+    mut out: ResultSheet,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
 ) -> Result<ResultSheet, StatsError> {
     let series_idx = resolve_parts_of_whole_series_index(pow, &spec.selected_data_sets)?;
     let slices = pow.fractions_for_series(series_idx)?;
+    let (excluded_cells, ignored_cells, ignored_non_numeric) = count_parts_of_whole_series_cells(pow, series_idx);
     let k = slices.len();
     if k < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "parts-of-whole goodness-of-fit", required: 2, actual: k });
@@ -1006,11 +1149,11 @@ fn run_parts_of_whole_gof(
     let df = (active_categories - 1) as f64;
     let p_val = chi2_sf(chi2, df)?;
     let g2_p = chi2_sf(g2, df)?;
-    push_scalar(out, "Goodness-of-fit chi-square", None, chi2);
-    push_scalar(out, "Likelihood-ratio G-squared", None, g2);
-    push_scalar(out, "P value", None, if is_g2 { g2_p } else { p_val });
-    push_scalar(out, "Chi-square P value", None, p_val);
-    push_scalar(out, "G-squared P value", None, g2_p);
+    push_scalar(&mut out, "Goodness-of-fit chi-square", None, chi2);
+    push_scalar(&mut out, "Likelihood-ratio G-squared", None, g2);
+    push_scalar(&mut out, "P value", None, if is_g2 { g2_p } else { p_val });
+    push_scalar(&mut out, "Chi-square P value", None, p_val);
+    push_scalar(&mut out, "G-squared P value", None, g2_p);
 
     let title = match (is_g2, is_custom) {
         (true, true) => "Likelihood-ratio G2 goodness of fit (custom expected proportions)",
@@ -1036,13 +1179,16 @@ fn run_parts_of_whole_gof(
     out.checklist.push(checklist_item(
         "Minimum expected category count",
         if expected_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-        Some(format!("min E = {min_expected:.2}, {lt5_count}/{active_categories} categories < 5")),
+        Some(format!("min E = {}, {lt5_count}/{active_categories} categories < 5", format_adaptive_scalar(min_expected, 3))),
         if expected_ok {
             "Expected category counts satisfy guidelines for asymptotic chi-square goodness-of-fit approximation."
         } else {
             "Small expected category counts (< 5) reduce asymptotic accuracy of Pearson chi-square and G2 tests."
         },
     ));
+    out.observation_accounting = Some(unpaired_observation_accounting(k, ignored_cells, excluded_cells));
+    append_excluded_cells_checklist(&mut out, excluded_cells, false);
+    append_ignored_text_checklist_and_footnote(&mut out, "Goodness-of-fit test", &ignored_non_numeric);
 
-    Ok(out.clone())
+    Ok(out)
 }

@@ -910,3 +910,137 @@ fn cb_128_cb_129_cb_130_qq_parity_forest_ratio_log10_intercept_and_diagnostic_ti
     assert!(f_texts.iter().any(|t| t == "1"), "Log10 forest axis should include tick '1': {f_texts:?}");
     Ok(())
 }
+
+#[test]
+fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestResult {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, GlmFamily, GlmSpec, MultipleVariablesTable, OneWayAnovaSpec, ResultScalarEntry, ResultStatus, VariableRole,
+    };
+
+    // HV-525: Diagnostic stat badges format tiny P-values as `< 0.0001`, never `P = 0.0000`.
+    let mut mv = MultipleVariablesTable::new(2, 4)?;
+    mv.variables[0].title = String::from("X");
+    mv.variables[1].title = String::from("Y");
+    for r in 0..4 {
+        mv.variables[0].cells[r] = Cell::number((r + 1) as f64 * 1e-9);
+        mv.variables[1].cells[r] = Cell::number((r + 1) as f64 * 2e-9);
+    }
+    let ds_mv = DataSheet::new(SheetId::new("mv-nano"), "Nano", TableArchetype::MultipleVariables(mv))?;
+    let spec_homo = AnalysisSpec::new(SheetId::new("res-homo"), ds_mv.id.clone(), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default()))?;
+    let mut res = ResultSheet::new(spec_homo)?;
+    res.status = ResultStatus::UpToDate;
+    res.scalars.push(ResultScalarEntry { key: String::from("Heteroscedasticity Spearman rho"), value: 0.912, units: None, data_set_index: None });
+    res.scalars.push(ResultScalarEntry { key: String::from("Heteroscedasticity P"), value: 1e-6, units: None, data_set_index: None });
+    res.tabs.push(ResultTab {
+        id: String::from("glm-diagnostics"),
+        title: String::from("Diagnostics"),
+        column_headers: vec![String::from("Predicted"), String::from("Residual")],
+        row_labels: vec![String::from("1"), String::from("2"), String::from("3"), String::from("4")],
+        rows: (1..=4)
+            .map(|i| {
+                vec![
+                    ResultCell::Number { value: (i as f64) * 1e-9, prefix: None, units: None },
+                    ResultCell::Number { value: (i as f64) * 5e-10, prefix: None, units: None },
+                ]
+            })
+            .collect(),
+        footnotes: Vec::new(),
+        kind: ResultTabKind::MainSummary,
+    });
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds_mv.clone())?;
+    doc.add_result_sheet(res)?;
+    let gs_h = diag_graph_for_result("g-homo-nano", &ds_mv, SheetId::new("res-homo"), DiagnosticPlotKind::HomoscedasticityPlot)?;
+    let sc_h = compile_graph(&gs_h, &doc)?;
+    let h_texts = plain_texts(&sc_h);
+    assert!(
+        h_texts.iter().any(|t| t.contains("P < 0.0001")) && !h_texts.iter().any(|t| t.contains("P = 0.0000")),
+        "homoscedasticity badge must format tiny P as `P < 0.0001`: {h_texts:?}"
+    );
+
+    // HV-526: Direct MV dendrogram preserves numeric-coded Label IDs instead of falling back to "Obs 1".
+    let mut mv_dendro = MultipleVariablesTable::new(3, 3)?;
+    mv_dendro.variables[0].title = String::from("SampleID");
+    mv_dendro.variables[0].role = VariableRole::Label;
+    mv_dendro.variables[0].cells = vec![Cell::number(101.0), Cell::number(102.0), Cell::number(103.0)].into();
+    mv_dendro.variables[1].cells = vec![Cell::number(1.0), Cell::number(2.0), Cell::number(9.0)].into();
+    mv_dendro.variables[2].cells = vec![Cell::number(1.5), Cell::number(2.2), Cell::number(8.5)].into();
+    let ds_d = DataSheet::new(SheetId::new("mv-dendro"), "Dendro", TableArchetype::MultipleVariables(mv_dendro))?;
+    let mut doc_d = ProjectDocument::default();
+    doc_d.add_data_sheet(ds_d.clone())?;
+    let mut gs_d = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dendro-num"), &ds_d)?;
+    gs_d.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::Dendrogram);
+    gs_d.spec.multivariate = None;
+    let sc_d = compile_graph(&gs_d, &doc_d)?;
+    let d_texts = plain_texts(&sc_d);
+    assert!(d_texts.iter().any(|t| t == "101") && d_texts.iter().any(|t| t == "102"), "numeric Label IDs must appear on dendrogram: {d_texts:?}");
+
+    // HV-527: All-empty single-column MV ParameterCorrelationHeatmap must warn empty rather than fabricate r = 1.0.
+    let mut mv_empty = MultipleVariablesTable::new(1, 3)?;
+    mv_empty.variables[0].title = String::from("EmptyVar");
+    let ds_e = DataSheet::new(SheetId::new("mv-empty-corr"), "EmptyCorr", TableArchetype::MultipleVariables(mv_empty))?;
+    let mut doc_e = ProjectDocument::default();
+    doc_e.add_data_sheet(ds_e.clone())?;
+    let mut gs_e = GraphSheet::new_uninitialized_for_data(SheetId::new("g-empty-corr"), &ds_e)?;
+    gs_e.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::ParameterCorrelationHeatmap);
+    gs_e.spec.multivariate = None;
+    let sc_e = compile_graph(&gs_e, &doc_e)?;
+    assert!(
+        sc_e.warnings.iter().any(|w| w.code == "empty_correlation_heatmap"),
+        "all-empty 1-col MV correlation heatmap must emit empty_correlation_heatmap warning: {:?}",
+        sc_e.warnings
+    );
+
+    // HV-358: Small-scale Bland-Altman avoids `Bias: 0.00` collapse.
+    let mut xy_small = curvebook_doc::XyTable::new(SubcolumnMode::Single, 2, 4)?;
+    for r in 0..4 {
+        xy_small.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy_small.data_sets[0].cells[r][0] = Cell::number(1e-5 * (r as f64 + 1.0));
+        xy_small.data_sets[1].cells[r][0] = Cell::number(1e-5 * (r as f64 + 1.0) + 2e-6 * (r as f64 + 1.0));
+    }
+    let ds_ba = DataSheet::new(SheetId::new("xy-ba-small"), "BaSmall", TableArchetype::Xy(xy_small))?;
+    let mut doc_ba = ProjectDocument::default();
+    doc_ba.add_data_sheet(ds_ba.clone())?;
+    let mut gs_ba = GraphSheet::new_uninitialized_for_data(SheetId::new("g-ba-small"), &ds_ba)?;
+    gs_ba.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::BlandAltman);
+    let sc_ba = compile_graph(&gs_ba, &doc_ba)?;
+    let ba_texts = plain_texts(&sc_ba);
+    assert!(!ba_texts.iter().any(|t| t == "Bias: 0.00"), "small-scale Bland-Altman bias must not collapse to `Bias: 0.00`: {ba_texts:?}");
+
+    // HV-360: 90% CI forest plot with sub-cent effects labels `(90% CI)` and avoids `0.00 [0.00, 0.00]`.
+    let mut spec_f90 = AnalysisSpec::new(
+        SheetId::new("res-f90"),
+        ds_mv.id.clone(),
+        AnalysisKind::GeneralizedLinearModel(GlmSpec { family: GlmFamily::Linear, ..GlmSpec::default() }),
+    )?;
+    spec_f90.confidence_level = curvebook_math::ConfidenceLevel::from_percent(90.0)?;
+    let mut res_f90 = ResultSheet::new(spec_f90)?;
+    res_f90.status = ResultStatus::UpToDate;
+    res_f90.tabs.push(ResultTab {
+        id: String::from("params"),
+        title: String::from("Parameters"),
+        column_headers: vec![String::from("Estimate"), String::from("90% CI")],
+        row_labels: vec![String::from("Study A"), String::from("Study B")],
+        rows: vec![
+            vec![
+                ResultCell::Number { value: 2.5e-4, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(1.0e-4), upper: curvebook_doc::CiBound::Finite(4.0e-4) },
+            ],
+            vec![
+                ResultCell::Number { value: 3.5e-4, prefix: None, units: None },
+                ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(2.0e-4), upper: curvebook_doc::CiBound::Finite(5.0e-4) },
+            ],
+        ],
+        footnotes: Vec::new(),
+        kind: ResultTabKind::ParametersAndConfidenceIntervals,
+    });
+    let mut doc_f90 = ProjectDocument::default();
+    doc_f90.add_data_sheet(ds_mv.clone())?;
+    doc_f90.add_result_sheet(res_f90)?;
+    let gs_f90 = diag_graph_for_result("g-f90", &ds_mv, SheetId::new("res-f90"), DiagnosticPlotKind::ForestPlot)?;
+    let sc_f90 = compile_graph(&gs_f90, &doc_f90)?;
+    let f90_texts = plain_texts(&sc_f90);
+    assert!(f90_texts.iter().any(|t| t == "Effect Estimate (90% CI)"), "expected 90% CI X-axis title: {f90_texts:?}");
+    assert!(!f90_texts.iter().any(|t| t.contains("0.00 [0.00, 0.00]")), "small forest effects must not collapse to 0.00: {f90_texts:?}");
+    Ok(())
+}

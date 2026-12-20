@@ -361,6 +361,27 @@ fn format_exclusion_note_label(reason_tag: &str, note: &str) -> Option<String> {
 fn format_exclusion_reasons_sentence(ds: &DataSheet, res: &ResultSheet) -> String {
     let analyzed_cols = curvebook_doc::analyzed_column_indices(ds, &res.analysis);
     let mut group_parts = Vec::new();
+    match &ds.archetype {
+        TableArchetype::Xy(t) => {
+            let uses_x = curvebook_doc::analysis_uses_xy_x(&res.analysis.kind)
+                || matches!(&res.analysis.kind, curvebook_doc::AnalysisKind::BlandAltman(ba) if ba.xy_compare_x_vs_y.unwrap_or(t.data_sets.len() == 1));
+            if uses_x {
+                let x_excluded = t.x_cells.iter().flat_map(|r| r.iter()).filter(|c| c.excluded).count();
+                if x_excluded > 0 {
+                    let x_title = if t.x_title.trim().is_empty() { "X" } else { t.x_title.trim() };
+                    group_parts.push(format!("{x_title} ({x_excluded}: no reason recorded)"));
+                }
+            }
+        }
+        TableArchetype::Survival(t) => {
+            let time_excluded = t.times.iter().filter(|c| c.excluded).count();
+            if time_excluded > 0 {
+                let time_title = if t.time_title.trim().is_empty() { "Time" } else { t.time_title.trim() };
+                group_parts.push(format!("{time_title} ({time_excluded}: no reason recorded)"));
+            }
+        }
+        _ => {}
+    }
     for col_idx in analyzed_cols {
         let col_excluded = count_excluded_cells_in_col(ds, col_idx);
         if col_excluded == 0 {

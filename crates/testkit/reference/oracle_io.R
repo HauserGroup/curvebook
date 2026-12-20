@@ -21,14 +21,42 @@
   parse_str <- function() {
     pos <<- pos + 1L # opening '"'
     out <- character(0)
+    read_hex4 <- function() {
+      if (pos + 3L > n) stop("Truncated \\uXXXX escape in JSON string", call. = FALSE)
+      hex <- paste0(chars[pos:(pos + 3L)], collapse = "")
+      if (!grepl("^[0-9A-Fa-f]{4}$", hex)) {
+        stop(sprintf("Invalid \\uXXXX escape in JSON string: \\u%s", hex), call. = FALSE)
+      }
+      pos <<- pos + 4L
+      strtoi(hex, 16L)
+    }
     while (pos <= n) {
       ch <- chars[[pos]]
       pos <<- pos + 1L
       if (ch == "\"") return(paste0(out, collapse = ""))
       if (ch == "\\") {
+        if (pos > n) stop("Unterminated JSON string escape", call. = FALSE)
         esc <- chars[[pos]]
         pos <<- pos + 1L
-        out <- c(out, switch(esc, n = "\n", r = "\r", t = "\t", "\"" = "\"", "\\" = "\\", "/" = "/", esc))
+        if (esc == "u") {
+          cp <- read_hex4()
+          if (cp >= 0xD800L && cp <= 0xDBFFL) {
+            if (pos + 1L > n || chars[[pos]] != "\\" || chars[[pos + 1L]] != "u") {
+              stop(sprintf("Unpaired high surrogate \\u%04X in JSON string", cp), call. = FALSE)
+            }
+            pos <<- pos + 2L
+            low <- read_hex4()
+            if (low < 0xDC00L || low > 0xDFFFL) {
+              stop(sprintf("Invalid low surrogate \\u%04X following high surrogate \\u%04X in JSON string", low, cp), call. = FALSE)
+            }
+            cp <- 0x10000L + (cp - 0xD800L) * 1024L + (low - 0xDC00L)
+          } else if (cp >= 0xDC00L && cp <= 0xDFFFL) {
+            stop(sprintf("Unpaired low surrogate \\u%04X in JSON string", cp), call. = FALSE)
+          }
+          out <- c(out, intToUtf8(cp))
+        } else {
+          out <- c(out, switch(esc, n = "\n", r = "\r", t = "\t", b = "\b", f = "\f", "\"" = "\"", "\\" = "\\", "/" = "/", esc))
+        }
       } else {
         out <- c(out, ch)
       }

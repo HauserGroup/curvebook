@@ -7,6 +7,9 @@ use crate::TableKind;
 use crate::cell::{Cell, CellValue};
 use crate::error::{DocError, validate_cell_grid, validate_data_sets, validate_rows, validate_title};
 
+/// Hard ceiling on UTF-8 byte length of a [`VariableSource::Calculated`] formula expression (`64 KiB`).
+pub const MAX_CALCULATED_FORMULA_BYTES: usize = 65_536;
+
 // ============================================================================
 // 7. Multiple Variables Table
 // ============================================================================
@@ -310,7 +313,10 @@ fn take_digit_prefix<'a>(rest: &mut &'a str) -> &'a str {
     digits
 }
 
-fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
+/// Natural Unicode case-insensitive alphanumeric comparison (`"Group 2" < "Group 10"`,
+/// folding non-ASCII letters via `char::to_lowercase` with raw lexicographical tie-breaking).
+#[must_use]
+pub fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
     let mut ra = a;
     let mut rb = b;
     loop {
@@ -331,7 +337,7 @@ fn natural_case_insensitive_cmp(a: &str, b: &str) -> Ordering {
             (Some(ca), Some(cb)) => {
                 ra = ra.get(ca.len_utf8()..).unwrap_or("");
                 rb = rb.get(cb.len_utf8()..).unwrap_or("");
-                let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+                let ord = ca.to_lowercase().cmp(cb.to_lowercase());
                 if ord != Ordering::Equal {
                     return ord;
                 }
@@ -388,6 +394,17 @@ impl MultipleVariablesTable {
         validate_title_vec(TableKind::MultipleVariables, &self.row_titles, row_count, "row title count does not match table row count")?;
         for (col_idx, var) in self.variables.iter().enumerate() {
             validate_title(&var.title)?;
+            if let VariableSource::Calculated { formula } = &var.source
+                && formula.len() > MAX_CALCULATED_FORMULA_BYTES
+            {
+                return Err(DocError::TitleTooLong { byte_len: formula.len(), max: MAX_CALCULATED_FORMULA_BYTES });
+            }
+            if let LevelOrderKind::Explicit(levels) = &var.level_order.order {
+                validate_rows(levels.len())?;
+                for level in levels {
+                    validate_title(level)?;
+                }
+            }
             validate_display_decimals(TableKind::MultipleVariables, col_idx, var.display_decimals)?;
             validate_rows(var.cells.len())?;
             if var.cells.len() != row_count {

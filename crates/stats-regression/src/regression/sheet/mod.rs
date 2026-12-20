@@ -450,7 +450,7 @@ fn populate_linear_glm_sheet(
                 [
                     num_cell(res.ss_regression),
                     num_cell(res.df_model),
-                    num_cell(res.ss_regression / res.df_model.max(1.0)),
+                    if res.df_model > 0.0 { num_cell(res.ss_regression / res.df_model) } else { ResultCell::Empty },
                     num_cell(res.f_statistic),
                     p_cell_at_alpha(res.f_p_value, p_fmt, confidence.alpha()),
                 ],
@@ -658,7 +658,12 @@ fn residual_normality_checklist_item(residuals: &[f64], alpha: f64) -> curvebook
         Ok(res) => checklist_item(
             "Residual normality",
             if res.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("{} = {:.4}, P = {:.4}", res.test_name, res.statistic, res.p_value)),
+            Some(format!(
+                "{} = {}, {}",
+                res.test_name,
+                curvebook_math::format_adaptive_scalar(res.statistic, 4),
+                crate::format_checklist_p_clause("P", res.p_value)
+            )),
             if res.passed {
                 "No violation detected by the residual normality test. Small samples can give this check low power."
             } else {

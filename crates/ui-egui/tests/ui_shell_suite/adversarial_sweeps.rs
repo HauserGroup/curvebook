@@ -459,29 +459,41 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
     let ds_id = SheetId::try_new("ds-xy").map_err(|e| e.to_string())?;
     let gs_id = SheetId::try_new("gs-xy").map_err(|e| e.to_string())?;
 
-    type ModalSetup = (&'static str, Box<dyn FnOnce(&mut curvebook_ui_egui::UiApp)>);
+    type ModalSetup = (&'static str, bool, Box<dyn FnOnce(&mut curvebook_ui_egui::UiApp)>);
+    let ds_id_analyze = ds_id.clone();
+    let doc_analyze = doc.clone();
     let modal_setups: Vec<ModalSetup> = vec![
         (
             "exclude_with_reason",
+            true,
             Box::new(move |a| {
                 a.canvas_dialogs.open_exclude_with_reason(ds_id, vec![curvebook_tools::GridCellCoord::new(0, 0, 0)]);
             }),
         ),
         (
+            "analyze_picker",
+            true,
+            Box::new(move |a| {
+                let _ = a.canvas_dialogs.open_analyze_dialog(&doc_analyze, &ds_id_analyze);
+            }),
+        ),
+        (
             "export_figure",
+            false,
             Box::new(move |a| {
                 a.canvas_dialogs.open_export_figure_for_doc(&doc, &gs_id);
             }),
         ),
         (
             "find_replace",
+            true,
             Box::new(|a| {
                 a.egui_views.app_modals.find_replace_open = true;
             }),
         ),
     ];
 
-    for (name, open_fn) in modal_setups {
+    for (name, expects_textbox, open_fn) in modal_setups {
         let mut app = base.clone();
         open_fn(&mut app);
         let sheets_before = app.document().data_sheets.len() + app.document().graph_sheets.len() + app.document().result_sheets.len();
@@ -521,6 +533,9 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
             {
                 findings.push(format!("[kbd:{name}] typing in textbox unexpectedly dismissed modal!"));
             }
+        } else if expects_textbox {
+            findings.push(format!("[kbd:{name}] modal exposed no enabled textbox inside dialog_rect_pt"));
+            continue;
         }
 
         // Press Tab 8 times and check whether egui focus ever escapes outside dialog_rect_pt.
@@ -538,7 +553,7 @@ fn adversarial_keyboard_focus_trap_and_shortcut_leak() -> TestRes {
 
         // Escape must dismiss the modal cleanly.
         let _ = drv.press_key("Escape", KeyModifiers::default());
-        if drv.state().app.canvas_dialogs.active_dialog != ActiveDialog::None {
+        if drv.state().app.canvas_dialogs.active_dialog != ActiveDialog::None || drv.state().views.app_modals.find_replace_open {
             findings.push(format!("[kbd:{name}] Escape failed to dismiss modal"));
         }
     }
@@ -623,25 +638,30 @@ fn adversarial_downstream_graph_result_and_column_delete() -> TestRes {
         let mut session = build_example_session_with_mode(ExampleProjectId::PublicationFigureLayout, ExampleOpenMode::CompleteProject)
             .map_err(|e| e.to_string())?;
         let before_doc = serde_json::to_value(session.document()).map_err(|e| e.to_string())?;
-        if let Some(gid) = session.document().graph_sheets.first().map(|g| g.id.clone()) {
-            // Try non-cascade delete first
-            let non_cascade = session.execute("sheet.delete", json!({ "sheet_id": gid.as_str(), "cascade": false }));
-            if non_cascade.is_ok() {
-                // If non-cascade delete succeeded, check whether any layout item still points to the deleted graph!
+        let gid = session.document().graph_sheets.first().map(|g| g.id.clone()).ok_or("missing graph sheet")?;
+        // Non-cascade delete must be rejected with Conflict when a LayoutSheet references this graph.
+        match session.execute("sheet.delete", json!({ "sheet_id": gid.as_str(), "cascade": false })) {
+            Err(err) if err.code == curvebook_doc::ErrorCode::Conflict => {}
+            Err(err) => findings.push(format!("[pub_layout] non-cascade graph delete expected Conflict, got {:?}: {err}", err.code)),
+            Ok(_) => findings.push(format!("[pub_layout] non-cascade graph delete unexpectedly succeeded for `{}`", gid.as_str())),
+        }
+        // Cascade delete must succeed, leave zero dangling LiveGraph refs, render cleanly, and round-trip via undo.
+        match session.execute("sheet.delete", json!({ "sheet_id": gid.as_str(), "cascade": true })) {
+            Ok(_) => {
                 for l in &session.document().layout_sheets {
                     for item in &l.spec.items {
                         if let curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } = item
                             && graph_sheet_id == &gid
                         {
                             findings.push(format!(
-                                "[pub_layout] non-cascade graph delete left DANGLING LiveGraph ref `{}` in layout `{}`!",
+                                "[pub_layout] cascade graph delete left DANGLING LiveGraph ref `{}` in layout `{}`!",
                                 gid.as_str(),
                                 l.title
                             ));
                         }
                     }
                     if let Err(e) = session.render_sheet_scene(&l.id) {
-                        findings.push(format!("[pub_layout] after graph delete, layout `{}` failed render: {e}", l.title));
+                        findings.push(format!("[pub_layout] after cascade graph delete, layout `{}` failed render: {e}", l.title));
                     }
                 }
                 let _ = session.execute("edit.undo", json!({}));
@@ -649,9 +669,10 @@ fn adversarial_downstream_graph_result_and_column_delete() -> TestRes {
                 let mut diffs = Vec::new();
                 diff_json("", &before_doc, &after_undo, &mut diffs);
                 for d in diffs {
-                    findings.push(format!("[pub_layout] undo after graph delete mismatch: {d}"));
+                    findings.push(format!("[pub_layout] undo after cascade graph delete mismatch: {d}"));
                 }
             }
+            Err(e) => findings.push(format!("[pub_layout] cascade graph delete failed: {e}")),
         }
     }
 

@@ -615,16 +615,11 @@ fn collect_column_title_hooks(doc: &ProjectDocument, preset: &crate::LocalePrese
 }
 
 pub(crate) fn data_column_title(sheet: &DataSheet, col_idx: usize) -> Option<&str> {
-    match &sheet.archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col_idx).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col_idx).map(|g| g.title.as_str()),
-    }
+    sheet.archetype.column_title(col_idx)
+}
+
+pub(crate) fn data_row_title(arch: &TableArchetype, row_idx: usize) -> Option<&str> {
+    arch.row_title(row_idx)
 }
 
 /// Serialize a [`ResultSheet`] selection (or full active tab when `force_full` is true) into TSV

@@ -461,7 +461,7 @@ fn sync_newly_inserted_callout_edit(ui: &egui::Ui, ls: &LayoutSheet, is_secondar
             }
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(known_ids_key, current_ids));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), known_ids_key, current_ids);
 }
 
 fn handle_layout_canvas_deselect_and_delete(
@@ -672,7 +672,7 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     });
 
     let corner_sense = if enabled { Sense::click() } else { Sense::hover() };
-    let corner_resp = ui.interact(corner, Id::unique("canvas_ruler_unit_corner"), corner_sense);
+    let corner_resp = ui.interact(corner, Id::unique(("canvas_ruler_unit_corner", is_secondary_split)), corner_sense);
     let corner_resp = if enabled { corner_resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { corner_resp };
     if enabled && (corner_resp.clicked() || corner_resp.secondary_clicked()) {
         active_unit = active_unit.next();

@@ -69,6 +69,7 @@ pub mod param_spellings;
 pub mod plate;
 pub mod profile;
 pub mod project;
+mod project_checks;
 pub mod remap;
 pub mod result;
 pub mod result_builder;
@@ -106,13 +107,13 @@ pub use analysis::{
 };
 pub use archetypes::{
     CategoricalLevelSummary, CellCoord, ColumnDesignHint, ColumnTable, ContingencyTable, DataSetColumn, GroupedTable, LevelOrderKind, LevelOrderSpec,
-    MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SequenceProgression, SliceFraction, SurvivalObservation,
-    SurvivalStatus, SurvivalTable, TableArchetype, ThreeWayColumnGrouping, VariableColumn, VariableRole, VariableSource, XColumnMode, XyTable,
-    default_column_label,
+    MAX_CALCULATED_FORMULA_BYTES, MultipleVariablesTable, NestedGroupColumn, NestedTable, PartsOfWholeTable, SequenceProgression, SliceFraction,
+    SurvivalObservation, SurvivalStatus, SurvivalTable, TableArchetype, ThreeWayColumnGrouping, VariableColumn, VariableRole, VariableSource,
+    XColumnMode, XyTable, default_column_label, natural_case_insensitive_cmp,
 };
 pub use cell::{
     Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
-    parse_import_number, parse_numeric_text_cell, strip_thousands_grouping,
+    parse_import_number, parse_numeric_text_cell, strip_asterisk_exclusion, strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{
@@ -122,9 +123,9 @@ pub use delimited::{
     scan_delimited_borrowed,
 };
 pub use error::{
-    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_PROJECT_CELL_TEXT_BYTES, MAX_PROJECT_CELLS,
-    MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError, ValidationMode,
-    truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
+    CURRENT_SCHEMA_VERSION, ConfidenceLevel, DocError, MAX_DATA_SETS, MAX_DISPLAY_DECIMALS, MAX_IMPORT_CELLS, MAX_PROJECT_CELL_TEXT_BYTES,
+    MAX_PROJECT_CELLS, MAX_RESULT_TAB_CELLS, MAX_ROWS, MAX_SHEET_CELLS, MAX_SHEETS_PER_PROJECT, MAX_SUBCOLUMNS, MAX_TITLE_BYTES, SummaryPointError,
+    ValidationMode, truncate_utf8_to_bytes, validate_cell_grid, validate_confidence_level, validate_data_sets, validate_project_cells, validate_rows,
     validate_sheet_cells, validate_subcolumns, validate_title, validate_title_with_mode,
 };
 pub use figure_style::{
@@ -167,7 +168,10 @@ pub use profile::{
     ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, SheetColumnProfiles, profile_data_column, profile_data_sheet, profile_x_column,
     sheet_populated_row_count,
 };
-pub use project::{AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex};
+pub use project::{
+    AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex,
+    collect_graph_spec_deps, collect_layout_spec_deps,
+};
 pub use remap::{
     pin_unscoped_info_hooks_in_document, remap_analysis_kind_references, remap_document_sheet_ids, remap_document_sheet_references,
     remap_graph_spec_references, remap_inline_hook_tokens, remap_layout_spec_references,

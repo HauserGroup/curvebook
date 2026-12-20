@@ -83,7 +83,6 @@ struct PaletteCandidate<'a> {
     label: &'static str,
     menu_path: &'static str,
     default_shortcut: &'a str,
-    params_doc: String,
     summary: &'static str,
     beginner: &'static str,
     enabled: bool,
@@ -197,6 +196,7 @@ impl CommandPaletteState {
         spec: PaletteCandidate<'_>,
         search_menu: &str,
         menu_labels: Option<(&HashMap<&'static str, &'static str>, &str)>,
+        build_params_doc: impl FnOnce() -> String,
     ) -> Option<CommandPaletteEntry> {
         let q = self.query.trim();
         let shortcut = self.resolve_shortcut(shortcuts, spec.id, spec.default_shortcut);
@@ -209,7 +209,7 @@ impl CommandPaletteState {
             label: resolved_label,
             menu_path: spec.menu_path,
             shortcut,
-            params_doc: spec.params_doc,
+            params_doc: build_params_doc(),
             summary: spec.summary,
             beginner: spec.beginner,
             enabled: spec.enabled,
@@ -226,20 +226,20 @@ impl CommandPaletteState {
     ) -> Vec<CommandPaletteEntry> {
         let mut results = Vec::new();
         for spec in cmd::registry().specs() {
-            let schema = (spec.input_schema)();
-            let params_doc = format_schema_params_doc(&schema, spec.summary);
             let candidate = PaletteCandidate {
                 id: spec.id,
                 label: spec.label,
                 menu_path: spec.menu_path,
                 default_shortcut: spec.shortcut,
-                params_doc,
                 summary: spec.summary,
                 beginner: spec.beginner,
                 enabled: session.is_none_or(|s| (spec.enabled)(s) && crate::menus::tooltips::engine_command_ui_enabled(s.document(), spec.id)),
                 origin: CommandOrigin::Engine,
             };
-            if let Some(entry) = self.try_build_entry(shortcuts, candidate, spec.menu_path, menu_labels) {
+            if let Some(entry) = self.try_build_entry(shortcuts, candidate, spec.menu_path, menu_labels, || {
+                let schema = (spec.input_schema)();
+                format_schema_params_doc(&schema, spec.summary)
+            }) {
                 results.push(entry);
             }
         }
@@ -250,13 +250,12 @@ impl CommandPaletteState {
                 label: spec.label,
                 menu_path,
                 default_shortcut: spec.shortcut,
-                params_doc: spec.params_doc.to_owned(),
                 summary: spec.summary,
                 beginner: spec.beginner,
                 enabled: session.is_none_or(|s| ui_command_enabled_for_doc(s.document(), spec.id)),
                 origin: CommandOrigin::Ui,
             };
-            if let Some(entry) = self.try_build_entry(shortcuts, candidate, menu_path, menu_labels) {
+            if let Some(entry) = self.try_build_entry(shortcuts, candidate, menu_path, menu_labels, || spec.params_doc.to_owned()) {
                 results.push(entry);
             }
         }
