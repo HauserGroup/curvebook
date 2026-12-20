@@ -13,7 +13,7 @@
 //! - Golub, G. H., & Van Loan, C. F. (2013). *Matrix Computations* (4th ed., §8.6).
 
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, slice_norm2};
+use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, slice_norm2, subnormal_safe_rank_tol};
 use crate::linalg::qr::qr_col_pivoted;
 use crate::scale_pow2;
 use crate::sum::NeumaierSum;
@@ -334,7 +334,7 @@ impl Svd {
     #[must_use]
     pub fn default_tol(&self) -> f64 {
         let s0 = self.singular_values.first().copied().unwrap_or(0.0);
-        f64::EPSILON * (self.nrows.max(self.ncols) as f64) * s0
+        subnormal_safe_rank_tol(self.nrows.max(self.ncols), s0)
     }
 
     /// Numerical rank under [`Self::default_tol`].
@@ -533,5 +533,25 @@ mod tests {
         let ata_pinv = custom.ata_pseudoinverse(Some(0.0)).unwrap();
         assert!(ata_pinv.all_finite());
         assert_eq!(ata_pinv.entry(1, 1), 1.0);
+    }
+
+    #[test]
+    fn svd_default_tol_does_not_underflow_on_subnormal_rank_deficient_matrices() {
+        // Rank-1 subnormal matrix (~1e-315) with 1 ULP quantization residual: default_tol must stay
+        // strictly positive so 1-ULP noise does not inflate numerical rank or corrupt pseudoinverse.
+        let s = 1e-315_f64;
+        let a = DenseMatrix::from_row_major(2, 2, vec![s, 1.5 * s, 3.0 * s, 4.5 * s]).unwrap();
+        let dec = svd(&a).unwrap();
+        assert!(dec.default_tol() > 0.0, "subnormal default_tol underflowed to 0.0");
+        assert_eq!(dec.rank(), 1, "singular values: {:?}, tol={:e}", dec.singular_values, dec.default_tol());
+
+        // Full-rank subnormal diagonal matrix keeps full rank 2.
+        let full = DenseMatrix::from_row_major(2, 2, vec![s, 0.0, 0.0, s]).unwrap();
+        assert_eq!(svd(&full).unwrap().rank(), 2);
+
+        // Single-ULP non-zero matrix keeps rank 1 (tolerance stays strictly below s0).
+        let tiny = f64::from_bits(1);
+        let one_ulp = DenseMatrix::from_row_major(2, 2, vec![tiny, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(svd(&one_ulp).unwrap().rank(), 1);
     }
 }

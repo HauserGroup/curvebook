@@ -15,7 +15,7 @@
 
 use crate::SafeClamp;
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, MAX_MATRIX_ELEMENTS};
+use crate::linalg::matrix::{DenseMatrix, MAX_MATRIX_ELEMENTS, pow2_exp_for_max_abs, subnormal_safe_rank_tol};
 use crate::linalg::svd::svd;
 use crate::scale_pow2;
 use crate::sum::{NeumaierSum, sum_iter};
@@ -243,6 +243,14 @@ fn householder_factor_in_place(ws: HouseholderWorkspace<'_>, pivot_columns: bool
     let n = ws.factors.ncols();
     let k_max = m.min(n);
 
+    let scale_exp = pow2_exp_for_max_abs(ws.factors.max_abs());
+    let prescaled = scale_exp < 0;
+    if prescaled {
+        for v in ws.factors.as_mut_slice() {
+            *v = scale_pow2(*v, -scale_exp);
+        }
+    }
+
     ws.perm.clear();
     ws.perm.extend(0..n);
     ws.taus.clear();
@@ -274,13 +282,22 @@ fn householder_factor_in_place(ws: HouseholderWorkspace<'_>, pivot_columns: bool
         }
     }
 
+    if prescaled {
+        // Reflectors (strict lower triangle `v` and `taus`) are scale-invariant; only `R` unscales.
+        for r in 0..k_max {
+            for c in r..n {
+                ws.factors.set_in_bounds(r, c, scale_pow2(ws.factors.entry(r, c), scale_exp));
+            }
+        }
+    }
+
     let diag_raw = if pivot_columns {
         if k_max > 0 { ws.factors.entry(0, 0).abs() } else { 0.0 }
     } else {
         (0..k_max).fold(0.0_f64, |acc, k| acc.max(ws.factors.entry(k, k).abs()))
     };
     let diag_scale = if diag_raw.is_finite() { diag_raw } else { f64::MAX };
-    let default_tol = f64::EPSILON * (m.max(n) as f64) * diag_scale;
+    let default_tol = subnormal_safe_rank_tol(m.max(n), diag_scale);
     let rank = count_rank(ws.factors, k_max, default_tol, pivot_columns);
     (default_tol, rank)
 }
@@ -1279,121 +1296,3 @@ fn bjorck_refined_qr_solve(x_pow2: &DenseMatrix, y: &[f64], scales: &[ColScale],
 #[cfg(test)]
 #[path = "qr_tests.rs"]
 mod qr_tests;
-#[cfg(test)]
-mod tests {
-    use super::{parameter_dependencies, qr, qr_col_pivoted, solve_linear_least_squares};
-    use crate::linalg::matrix::DenseMatrix;
-
-    #[test]
-    fn qr_and_pivoted_qr_reconstruct_a_and_detect_collinearity() {
-        let a = DenseMatrix::from_row_major(
-            4,
-            3,
-            vec![
-                1.0, 2.0, 3.0, //
-                4.0, 5.0, 6.0, //
-                7.0, 8.0, 10.0, //
-                2.0, 1.0, 0.0,
-            ],
-        )
-        .unwrap();
-        let uqr = qr(&a).unwrap();
-        let q = uqr.thin_q().unwrap();
-        let r = uqr.r().unwrap();
-        let recon = q.matmul(&r).unwrap();
-        for i in 0..4 {
-            for j in 0..3 {
-                assert!((recon.entry(i, j) - a.entry(i, j)).abs() < 1e-14);
-            }
-        }
-
-        // Exact collinear column: col 2 == 2 * col 0 + col 1.
-        let sing = DenseMatrix::from_row_major(
-            5,
-            3,
-            vec![
-                1.0, 1.0, 3.0, //
-                2.0, 0.0, 4.0, //
-                3.0, -1.0, 5.0, //
-                4.0, 2.0, 10.0, //
-                5.0, 3.0, 13.0,
-            ],
-        )
-        .unwrap();
-        let pqr = qr_col_pivoted(&sing).unwrap();
-        assert_eq!(pqr.rank(), 2);
-        assert!(!pqr.is_full_rank());
-        assert_eq!(pqr.aliased_columns().len(), 1);
-
-        // Fallback least-squares must succeed without dividing by zero or panicking!
-        let y = [4.0, 4.0, 4.0, 12.0, 16.0];
-        let (sol, _cov) = solve_linear_least_squares(&sing, &y).unwrap();
-        assert_eq!(sol.rank, 2);
-        assert!(sol.rss < 1e-24);
-
-        let deps = parameter_dependencies(&a).unwrap();
-        assert_eq!(deps.len(), 3);
-        assert!(deps.iter().all(|&d| (0.0..1.0).contains(&d)));
-    }
-
-    #[test]
-    fn unpivoted_qr_handles_leading_zero_column_rank_and_refinement_stays_finite() {
-        let leading_zero = DenseMatrix::from_row_major(2, 2, vec![0.0, 1.0, 0.0, 2.0]).unwrap();
-        let uqr = qr(&leading_zero).unwrap();
-        assert_eq!(uqr.rank(), 1);
-        assert!(!uqr.is_full_rank());
-        assert_eq!(uqr.aliased_columns(), vec![0]);
-
-        let q = uqr.full_q().unwrap();
-        let r = uqr.r().unwrap();
-        let recon = q.matmul(&r).unwrap();
-        for i in 0..2 {
-            for j in 0..2 {
-                assert!((recon.entry(i, j) - leading_zero.entry(i, j)).abs() < 1e-14);
-            }
-        }
-        let basic = uqr.solve_basic(&[3.0, 6.0]).unwrap();
-        assert!(basic.iter().all(|v| v.is_finite()));
-        assert_eq!(basic[0], 0.0);
-
-        let pqr = qr_col_pivoted(&leading_zero).unwrap();
-        assert_eq!(pqr.rank(), 1);
-        assert_eq!(pqr.aliased_columns(), vec![0]);
-    }
-
-    #[test]
-    fn pivoted_qr_workspace_matches_qr_col_pivoted_across_reuses() {
-        let mut ws = super::PivotedQrWorkspace::with_capacity(8, 4);
-        let mut out = Vec::new();
-        let cases: &[(&[f64], usize, usize, &[f64])] = &[
-            // Full-rank Vandermonde-like system
-            (&[1.0, -1.0, 1.0, 1.0, -0.5, 0.25, 1.0, 0.0, 0.0, 1.0, 0.5, 0.25, 1.0, 1.0, 1.0], 5, 3, &[2.1, 1.2, 0.9, 1.4, 2.7]),
-            // Rank-deficient system
-            (&[1.0, 2.0, 3.0, 1.0, 4.0, 5.0, 1.0, 6.0, 7.0, 1.0, 8.0, 9.0], 4, 3, &[4.0, 6.0, 8.0, 10.0]),
-            // Larger dimensions exceeding initial capacity
-            (
-                &[
-                    1.0, 0.1, 0.01, 0.001, 1.0, 0.2, 0.04, 0.008, 1.0, 0.4, 0.16, 0.064, 1.0, 0.7, 0.49, 0.343, 1.0, 0.9, 0.81, 0.729, 1.0, 1.1,
-                    1.21, 1.331, 1.0, 1.5, 2.25, 3.375, 1.0, 2.0, 4.0, 8.0, 1.0, 2.5, 6.25, 15.625,
-                ],
-                9,
-                4,
-                &[1.0, 1.5, 2.3, 3.1, 4.0, 5.2, 7.8, 11.4, 17.0],
-            ),
-        ];
-        for &(data, m, n, b) in cases {
-            let mat = DenseMatrix::from_row_major(m, n, data.to_vec()).unwrap();
-            let pqr = qr_col_pivoted(&mat).unwrap();
-            let expected = pqr.solve_basic(b).unwrap();
-
-            super::qr_col_pivoted_into(m, n, data, &mut ws).unwrap();
-            assert_eq!(ws.rank(), pqr.rank());
-            assert_eq!(ws.permutation(), pqr.permutation());
-            ws.solve_basic_into(b, &mut out).unwrap();
-            assert_eq!(out.len(), expected.len());
-            for (&got, &exp) in out.iter().zip(expected.iter()) {
-                assert!((got - exp).abs() <= 1e-14, "got={got} vs exp={exp}");
-            }
-        }
-    }
-}

@@ -352,9 +352,12 @@ mod tests {
             matches!(hyp1f1(1e-321, 1000.0, 3000.0), Err(crate::error::MathError::NotConverged { .. })),
             "hyp1f1(1e-321, 1000, 3000) must reject premature subnormal underflow"
         );
+        // Factored ratios avoid premature intermediate `a * b` underflow on `2F1(1e-170, 1e-170; 1e-300; 0.5)`
+        // (exact value `1 + 1e-40 * ln(2)`), while genuine pre-peak term underflow still returns `Err`.
+        assert_eq!(hyp2f1(1e-170, 1e-170, 1e-300, 0.5).unwrap(), 1.0);
         assert!(
-            matches!(hyp2f1(1e-170, 1e-170, 1e-300, 0.5), Err(crate::error::MathError::NotConverged { .. })),
-            "hyp2f1(1e-170, 1e-170, 1e-300, 0.5) must reject premature subnormal underflow"
+            matches!(hyp2f1(1e-323, 1e-3, -10.5, 0.5), Err(crate::error::MathError::NotConverged { algorithm: "hyp2f1_series_underflow", .. })),
+            "hyp2f1(1e-323, 1e-3, -10.5, 0.5) must reject premature subnormal underflow"
         );
         // Subnormal underflow strictly past growth peak (future_bound < 0.9 / 1.0) legitimately converges to 1.0.
         assert_eq!(hyp1f1(1e-322, 10.0, 1.0).unwrap(), 1.0);
@@ -437,5 +440,34 @@ mod tests {
         let u_near_1 = confluent_u(0.5, 1.0 + 1e-20, 1.0).unwrap();
         let u_at_1 = confluent_u(0.5, 1.0, 1.0).unwrap();
         assert!(u_near_1.is_finite() && (u_near_1 - u_at_1).abs() <= 1e-12 * u_at_1.abs(), "u_near_1={u_near_1} vs u_at_1={u_at_1}");
+    }
+
+    #[test]
+    fn hypergeom_factored_series_avoids_large_parameter_product_overflow() {
+        // oracle: analytical DLMF §13.2.2 / §15.2.1 asymptotic limits:
+        // lim_{b -> inf} 1F1(r * b; b; x) = exp(r * x) and
+        // lim_{c -> inf} 2F1(p * c, q * c; c; u / c) = exp(p * q * u).
+        let got_1f1 = hyp1f1(1.1e308, 1.0e308, 0.5).unwrap();
+        let exp_1f1 = 0.55_f64.exp();
+        assert!(
+            got_1f1.is_finite() && (got_1f1 - exp_1f1).abs() <= 1e-12 * exp_1f1,
+            "hyp1f1(1.1e308, 1.0e308, 0.5): got={got_1f1:.15} vs exp(0.55)={exp_1f1:.15}"
+        );
+
+        let got_2f1 = hyp2f1(1e200, 1.5e200, 2e200, 1e-200).unwrap();
+        let exp_2f1 = 0.75_f64.exp();
+        assert!(
+            got_2f1.is_finite() && (got_2f1 - exp_2f1).abs() <= 1e-12 * exp_2f1,
+            "hyp2f1(1e200, 1.5e200, 2e200, 1e-200): got={got_2f1:.15} vs exp(0.75)={exp_2f1:.15}"
+        );
+
+        // Terminating polynomials with huge denominator parameter b / c ~ 1e308 must not overflow (b + k) * (k + 1).
+        let poly_1f1 = hyp1f1(-2.0, 1e308, 0.5e308).unwrap();
+        // 1F1(-2; b; x) = 1 - 2 (x/b) + (x/b)^2 * b / (b + 1) -> (1 - 0.5)^2 = 0.25.
+        assert!((poly_1f1 - 0.25).abs() < 1e-12, "poly_1f1={poly_1f1}");
+
+        let poly_2f1 = hyp2f1(-2.0, 0.75e308, 1.5e308, 0.5).unwrap();
+        // 2F1(-2, b; c; x) = 1 - 2 (b/c) x + (b/c) * ((b+1)/(c+1)) x^2 -> 1 - 0.5 + 0.0625 = 0.5625.
+        assert!((poly_2f1 - 0.5625).abs() < 1e-12, "poly_2f1={poly_2f1}");
     }
 }

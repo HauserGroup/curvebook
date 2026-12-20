@@ -177,3 +177,16 @@ fn binomial_ci_boundaries_symmetry_and_small_alpha_precision() {
     assert!(wilson_score_ci(f64::NAN, 10.0, 0.05).is_err());
     assert!(wilson_score_ci(5.0, f64::INFINITY, 0.05).is_err());
 }
+
+#[test]
+fn student_t_ln_pdf_avoids_ratio_overflow_for_large_t_and_tiny_df() {
+    // oracle: analytical log-density ln f(t; df) = -0.5*(df+1)*ln(1 + t^2/df) - 0.5*ln(df) - ln B(df/2, 1/2).
+    // When |t| / sqrt(df) > f64::MAX (e.g. t = 1e200, df = 1e-220), 1 + t^2/df = (t^2/df)*(1 + O(1e-620)).
+    let t = 1e200_f64;
+    let df = 1e-220_f64;
+    assert!((t.abs() / df.sqrt()).is_infinite());
+    let got = super::student_t_ln_pdf(t, df).unwrap();
+    let expected = -0.5 * (df + 1.0) * (2.0 * t.ln() - df.ln()) - 0.5 * df.ln() - crate::special::ln_beta(0.5 * df, 0.5).unwrap();
+    assert!(got.is_finite(), "student_t_ln_pdf must stay finite, got {got}");
+    assert!((got - expected).abs() <= 1e-12 * expected.abs(), "got={got} vs expected={expected}");
+}

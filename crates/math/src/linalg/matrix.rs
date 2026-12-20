@@ -376,6 +376,28 @@ pub(crate) fn pow2_exp_for_max_abs(max_abs: f64) -> i32 {
     (max_abs.log2().floor() as i32).clamp_or_lo(-1020, 1020)
 }
 
+/// Rank-deficiency threshold `eps * dim * scale` with a subnormal-safe floor.
+///
+/// For any normal `scale >= f64::MIN_POSITIVE`, this equals `f64::EPSILON * dim * scale`.
+/// When `scale` is positive subnormal, `f64::EPSILON * dim * scale` can underflow to `0.0`,
+/// letting `1 ULP` (`2^-1074`) subnormal rounding residuals pass `s > tol`; flooring at
+/// `dim * 2^-1074 = f64::EPSILON * dim * f64::MIN_POSITIVE` (capped strictly below `scale`)
+/// keeps rank detection consistent across normal and subnormal matrices.
+#[inline]
+pub(crate) fn subnormal_safe_rank_tol(dim: usize, scale: f64) -> f64 {
+    if scale <= 0.0 || !scale.is_finite() {
+        return 0.0;
+    }
+    let dim_f = dim as f64;
+    let raw = f64::EPSILON * dim_f * scale;
+    if raw > 0.0 {
+        raw
+    } else {
+        let floor = f64::EPSILON * dim_f * f64::MIN_POSITIVE;
+        if floor < scale { floor } else { 0.5 * scale }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DenseMatrix, MAX_MATRIX_ELEMENTS, slice_norm2};
