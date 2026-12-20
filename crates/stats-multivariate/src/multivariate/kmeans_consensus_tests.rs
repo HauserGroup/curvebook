@@ -70,3 +70,17 @@ fn run_macqueen_recovers_separated_two_cluster_partition_and_centroids() {
     assert!((centroids[c_low][0] - 0.0).abs() < 1e-12 && (centroids[c_low][1] - 0.0).abs() < 1e-12);
     assert!((centroids[c_high][0] - 10.0).abs() < 1e-12 && (centroids[c_high][1] - 10.0).abs() < 1e-12);
 }
+
+#[test]
+fn consensus_optimal_k_clamps_to_distance_equivalence_classes_for_collinear_rows() {
+    // HV-112: Six distinct rows lying on two proportional rays collapse to 2 equivalence classes
+    // under Cosine/Pearson; consensus_optimal_k must clamp eff_max/eval_max instead of failing.
+    let rows = vec![vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 6.0], vec![3.0, 6.0, 9.0], vec![3.0, 2.0, 1.0], vec![6.0, 4.0, 2.0], vec![9.0, 6.0, 3.0]];
+    for distance in [ClusterDistance::Cosine, ClusterDistance::Pearson] {
+        let (res, fits) = consensus_optimal_k_with_fits(&rows, 2, 5, distance, KMeansAlgorithm::Lloyd, 7)
+            .unwrap_or_else(|e| panic!("HV-112 {distance:?} proportional rows failed: {e:?}"));
+        assert_eq!(res.k_max, 2);
+        assert_eq!(res.optimal_k, 2);
+        assert_eq!(fits.len(), 1);
+    }
+}

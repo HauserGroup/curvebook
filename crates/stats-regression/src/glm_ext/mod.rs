@@ -281,12 +281,12 @@ pub(crate) fn accumulate_weighted_xtx(x: &DenseMatrix, weights: &[f64]) -> Resul
 
 /// Assemble GLM score gradient `X^T s` and symmetric Fisher information `X^T diag(w) X` using
 /// a per-row `(y_r, mu_r) -> (score, weight)` closure, optionally applying an L2 ridge penalty
-/// on non-intercept coordinates `1..p`.
+/// `(lambda, beta, penalize_from)` on coordinates `penalize_from..p`.
 pub(crate) fn accumulate_glm_grad_and_info<F>(
     x: &DenseMatrix,
     y: &[f64],
     mean: &[f64],
-    ridge: Option<(f64, &[f64])>,
+    ridge: Option<(f64, &[f64], usize)>,
     score_and_weight: F,
 ) -> Result<(Vec<f64>, DenseMatrix), StatsError>
 where
@@ -306,10 +306,10 @@ where
             }
         }
     }
-    if let Some((lambda, beta)) = ridge
+    if let Some((lambda, beta, penalize_from)) = ridge
         && lambda > 0.0
     {
-        for j in 1..p {
+        for j in penalize_from..p {
             grad[j] -= lambda * beta[j];
             info[j * p + j] += lambda;
         }

@@ -280,8 +280,9 @@ fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
 /// Compute Negative Binomial (NB2, log link) row-level influence diagnostics (leverage, Pearson
 /// and deviance residuals, standardized residuals, Cook's distance, and DFBETAs) at dispersion
 /// parameter `theta` (`Var(Y) = mu + mu^2 / theta`). The dispersion is treated as estimated, so
-/// DFBETAs use the leave-one-out Pearson dispersion. When `theta` is non-finite (Poisson limit),
-/// the Poisson row statistics are used with the same DFBETA scale.
+/// DFBETAs use the leave-one-out Pearson dispersion. When `theta == +Inf` (Poisson limit),
+/// the Poisson row statistics are used with the same DFBETA scale; `NaN`, `-Inf`, or `theta <= 0`
+/// returns [`StatsError::InvalidParameter`].
 pub fn compute_negbin_diagnostics(
     x: &DenseMatrix,
     y: &[f64],
@@ -289,10 +290,13 @@ pub fn compute_negbin_diagnostics(
     cov_canonical: &DenseMatrix,
     theta: f64,
 ) -> Result<GlmRowDiagnostics, StatsError> {
-    if !theta.is_finite() {
+    if theta.is_infinite() && theta.is_sign_positive() {
         return compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, poisson_row_stats);
     }
-    let th = theta.max(1e-12);
+    if !theta.is_finite() || theta <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "negbin_theta", value: theta });
+    }
+    let th = theta;
     compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| {
         let mu = mui.max(1e-12);
         let var_y = mu + (mu * mu) / th;

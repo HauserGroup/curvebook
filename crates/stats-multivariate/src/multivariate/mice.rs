@@ -12,7 +12,7 @@
 //! - Marsaglia, G., & Tsang, W. W. (2000). A simple method for generating gamma variables. *ACM
 //!   Transactions on Mathematical Software*, 26(3), 363-372.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
@@ -23,16 +23,11 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments, pearson_r};
 
 use super::types::{MultipleImputationConfig, MultipleImputationResult, RubinPooledEstimate};
 use curvebook_stats_core::common::{t_crit_two_sided, validate_finite_slice};
-use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError, is_cancelled};
 use curvebook_stats_regression::regression::multiple_linear_regression;
 
 /// Maximum total retained imputed cells (`m * n_rows * p`) allowed in MICE PMM (CB-789).
 const MAX_MICE_RETAINED_CELLS: usize = 5_000_000;
-
-#[inline]
-fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
-    flag.is_some_and(|f| f.load(Ordering::Relaxed))
-}
 
 /// Combine `m` scalar parameter estimates `estimates` (`Q_1..Q_m`) and corresponding
 /// within-imputation variances `variances` (`U_1..U_m`, i.e., `SE_k^2`) via Rubin's (1987)

@@ -97,3 +97,36 @@ fn compute_mean_silhouette_matches_closed_form_rousseeuw_formula() {
     let bad_rows = vec![vec![f64::NAN], vec![1.0], vec![2.0], vec![3.0]];
     assert!(compute_mean_silhouette(&bad_rows, &assignments, 2).is_err());
 }
+
+#[test]
+fn silhouette_ragged_dist_mat_dendrogram_bounds_and_in_place_median_regressions() {
+    // 1. HV-226: Ragged dist_mat returns 0.0 without out-of-bounds panic.
+    let ragged = vec![vec![0.0, 1.0, 2.0, 3.0], vec![1.0, 0.0], vec![2.0, 1.0, 0.0, 1.0], vec![3.0, 2.0, 1.0, 0.0]];
+    assert_eq!(compute_mean_silhouette_from_dist(&ragged, &[0, 0, 1, 1], 2), 0.0);
+
+    // 2. HV-227: isize::MIN and out-of-range negative leaf IDs (-4 for n = 3) are rejected cleanly without overflow or aliasing.
+    let bad_min = vec![
+        DendrogramMerge { left: isize::MIN, right: -1, distance: 1.0, cluster_size: 2 },
+        DendrogramMerge { left: 0, right: -2, distance: 2.0, cluster_size: 3 },
+    ];
+    assert!(matches!(cophenetic_distance_matrix(3, &bad_min), Err(StatsError::InvalidParameter { .. })));
+    assert!(matches!(cut_dendrogram(3, &bad_min, 2), Err(StatsError::InvalidParameter { .. })));
+    assert!(matches!(cut_dendrogram_at_height(3, &bad_min, 1.5), Err(StatsError::InvalidParameter { .. })));
+
+    let bad_alias = vec![
+        DendrogramMerge { left: -1, right: -2, distance: 1.0, cluster_size: 2 },
+        DendrogramMerge { left: -4, right: -3, distance: 2.0, cluster_size: 3 },
+    ];
+    assert!(matches!(cophenetic_distance_matrix(3, &bad_alias), Err(StatsError::InvalidParameter { .. })));
+    assert!(matches!(cut_dendrogram(3, &bad_alias, 1), Err(StatsError::InvalidParameter { .. })));
+    assert!(matches!(cut_dendrogram_at_height(3, &bad_alias, 3.0), Err(StatsError::InvalidParameter { .. })));
+
+    // 3. HV-259: In-place O(m) median matches exact odd/even medians without overflow near f64::MAX.
+    let mut odd = vec![9.0, 1.0, 5.0, 3.0, 7.0];
+    assert!((median_in_place(&mut odd) - 5.0).abs() < 1e-15);
+    let mut even = vec![10.0, 2.0, 8.0, 4.0];
+    assert!((median_in_place(&mut even) - 6.0).abs() < 1e-15);
+    let mut huge = vec![1e308, 1.2e308];
+    let med_huge = median_in_place(&mut huge);
+    assert!(med_huge.is_finite() && (med_huge - 1.1e308).abs() <= 1e294);
+}

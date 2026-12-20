@@ -842,3 +842,56 @@ fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearma
     );
     assert!(!p_notes.contains("2 of 3 exact test(s)"), "must not count asymptotic pair as exact: {p_notes}");
 }
+
+#[test]
+fn pca_extra_matrices_rejects_empty_and_horn_parallel_analysis_handles_tall_wide_and_extreme_scales() {
+    use curvebook_stats_multivariate::multivariate::{PcaResult, compute_pca_extra_matrices};
+
+    // 1. HV-228: 0 x 0 matrix must return EmptyInput without (n - 1) underflow panic.
+    let empty_mat = DenseMatrix::zeros(0, 0).unwrap();
+    let empty_pca = PcaResult {
+        n: 0,
+        p: 0,
+        standardized: true,
+        variable_labels: Vec::new(),
+        eigenvalues: Vec::new(),
+        variance_proportion: Vec::new(),
+        cumulative_proportion: Vec::new(),
+        kaiser_components: 0,
+        parallel_analysis_thresholds: None,
+        parallel_analysis_components: None,
+        loadings: Vec::new(),
+        scores: Vec::new(),
+        variable_contributions_pct: Vec::new(),
+    };
+    assert!(matches!(compute_pca_extra_matrices(&empty_mat, &empty_pca), Err(StatsError::EmptyInput)));
+
+    // 2. HV-262: Horn parallel analysis produces finite positive thresholds for both n > p (tall)
+    //    and p > n (wide), standardized and unstandardized, and scales covariantly with data units.
+    let tall_vals = vec![1.0, 2.0, 0.5, 2.1, 3.8, 1.1, 3.0, 6.2, 1.4, 4.2, 8.1, 2.1, 5.1, 9.9, 2.5, 6.0, 12.1, 3.2, 7.2, 14.0, 3.5, 8.0, 16.2, 4.1];
+    let tall = DenseMatrix::from_row_major(8, 3, tall_vals.clone()).unwrap();
+    let tall_labels = vec![String::from("A"), String::from("B"), String::from("C")];
+    let pa_std = pca_analysis(&tall, &tall_labels, true, Some(42)).unwrap();
+    let th_std = pa_std.parallel_analysis_thresholds.as_ref().expect("tall standardized PA thresholds");
+    assert_eq!(th_std.len(), 3);
+    assert!(th_std.iter().all(|v| v.is_finite() && *v > 0.0));
+    assert!(th_std[0] >= th_std[1] && th_std[1] >= th_std[2]);
+
+    let pa_cov = pca_analysis(&tall, &tall_labels, false, Some(42)).unwrap();
+    let th_cov = pa_cov.parallel_analysis_thresholds.as_ref().expect("tall unstandardized PA thresholds");
+    let tall_scaled = DenseMatrix::from_row_major(8, 3, tall_vals.iter().map(|&v| v * 1e-10).collect()).unwrap();
+    let pa_cov_sc = pca_analysis(&tall_scaled, &tall_labels, false, Some(42)).unwrap();
+    let th_cov_sc = pa_cov_sc.parallel_analysis_thresholds.as_ref().expect("scaled PA thresholds");
+    for (base_t, sc_t) in th_cov.iter().zip(th_cov_sc.iter()) {
+        assert_approx_eq(*sc_t * 1e20, *base_t, 1e-8, 1e-8, "HV-262 unstandardized PA threshold scale covariance");
+    }
+
+    // Wide matrix (n = 4, p = 6) exercises M M^T Gram path.
+    let wide_vals: Vec<f64> = (0..24).map(|i| ((i * 7 + 3) % 13) as f64 + 0.1 * (i as f64)).collect();
+    let wide = DenseMatrix::from_row_major(4, 6, wide_vals).unwrap();
+    let wide_labels: Vec<String> = (1..=6).map(|i| format!("V{i}")).collect();
+    let pa_wide = pca_analysis(&wide, &wide_labels, true, Some(99)).unwrap();
+    let th_wide = pa_wide.parallel_analysis_thresholds.as_ref().expect("wide PA thresholds");
+    assert_eq!(th_wide.len(), 4);
+    assert!(th_wide.iter().all(|v| v.is_finite() && *v >= 0.0));
+}

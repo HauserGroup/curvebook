@@ -280,3 +280,118 @@ fn kmeans_hartigan_wong_macqueen_consensus_and_wcss_checklist_preserve_sub_1e7_s
     let metric = item.diagnostic_metric.as_deref().expect("metric");
     assert!(!metric.contains("WCSS = 0.00,"), "small-scale WCSS must not collapse to 0.00: {metric}");
 }
+
+#[test]
+fn pairwise_complete_column_dendrogram_ratkowsky_and_femtomolar_consensus_indices() {
+    use super::common::{mv_num_sheet, run_kind};
+    use curvebook_doc::{AnalysisKind, ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, MultivariateSpec};
+    use curvebook_stats_multivariate::multivariate::consensus_optimal_k;
+
+    // 1. HV-114(a): Pairwise-complete Cosine/Pearson/Euclidean/Manhattan handle extreme scales without Inf/Inf -> 2.0 or overflow -> 1.0.
+    let big_cos_rows =
+        vec![vec![Some(1e200), Some(1e200), None], vec![Some(1e200), Some(1e200), Some(1e200)], vec![Some(-1e200), Some(1e200), Some(1e200)]];
+    let cos_merges = hierarchical_clustering_pairwise_complete(&big_cos_rows, 3, ClusterDistance::Cosine, ClusterLinkage::Single).unwrap().unwrap();
+    assert_approx_eq(cos_merges[0].distance, 0.0, 1e-12, 1e-12, "HV-114 identical [1e200, 1e200] Cosine distance must be 0.0 (not 2.0)");
+
+    let big_pear_rows =
+        vec![vec![Some(1e80), Some(2e80), Some(3e80)], vec![Some(2e80), Some(4e80), Some(6e80)], vec![Some(3e80), Some(2e80), Some(1e80)]];
+    let pear_merges =
+        hierarchical_clustering_pairwise_complete(&big_pear_rows, 3, ClusterDistance::Pearson, ClusterLinkage::Single).unwrap().unwrap();
+    assert_approx_eq(pear_merges[0].distance, 0.0, 1e-12, 1e-12, "HV-114 proportional 1e80 Pearson distance must be 0.0");
+
+    // 2. HV-114(b): Column hierarchical clustering on picomolar (1e-16) data does not collapse to flat zero dendrogram.
+    let col_a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let col_b = [1.1, 2.2, 2.9, 4.1, 5.0, 5.9];
+    let col_c = [6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+    let run_col_dendro = |scale: f64| -> Vec<f64> {
+        let a: Vec<f64> = col_a.iter().map(|&v| v * scale).collect();
+        let b: Vec<f64> = col_b.iter().map(|&v| v * scale).collect();
+        let c: Vec<f64> = col_c.iter().map(|&v| v * scale).collect();
+        let sh = mv_num_sheet("col-dendro", &[("A", &a), ("B", &b), ("C", &c)]);
+        let res = run_kind(
+            &sh,
+            AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+                k_means_k: None,
+                linkage: ClusterLinkage::Complete,
+                distance: ClusterDistance::Euclidean,
+                kmeans_algorithm: KMeansAlgorithm::Lloyd,
+                k_sweep_max: None,
+                consensus_optimal_k: false,
+                cluster_direction: ClusterDirection::Columns,
+                cut_height: None,
+                emit_anova_tab: false,
+            }),
+        )
+        .unwrap();
+        let tab = res.tabs.iter().find(|t| t.id == "hierarchical-dendrogram-columns").unwrap();
+        tab.rows.iter().map(|r| r[2].as_f64().unwrap()).collect()
+    };
+    let h_unit = run_col_dendro(1.0);
+    let h_pico = run_col_dendro(1e-16);
+    assert!(h_pico.iter().any(|&h| h > 1.0), "picomolar column dendrogram must not collapse to 0: {h_pico:?}");
+    for (u, p) in h_unit.iter().zip(h_pico.iter()) {
+        assert_approx_eq(*p, *u, 1e-10, 1e-10, "HV-114 picomolar column dendrogram height");
+    }
+
+    // 3. HV-217: Ratkowsky index stays scale-invariant at 1e160 and 1e-160 (never masks Inf/Inf to 0.0).
+    let (pts, labels) = validity_fixture_k3_unequal_lattice();
+    let dm_base = pairwise_distance_matrix(&pts, ClusterDistance::Euclidean).unwrap();
+    let base_idx = compute_kmeans_validity_indices(&pts, &dm_base, &labels, 3, &[]).unwrap();
+    let base_rat = base_idx.ratkowsky.expect("base Ratkowsky");
+    assert!(base_rat > 0.1);
+    for scale in [1e160_f64, 1e-160_f64] {
+        let pts_sc: Vec<Vec<f64>> = pts.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+        let dm_sc = pairwise_distance_matrix(&pts_sc, ClusterDistance::Euclidean).unwrap();
+        let idx_sc = compute_kmeans_validity_indices(&pts_sc, &dm_sc, &labels, 3, &[]).unwrap();
+        let rat_sc = idx_sc.ratkowsky.unwrap_or_else(|| panic!("HV-217 Ratkowsky at scale={scale:e}"));
+        assert_approx_eq(rat_sc, base_rat, 1e-10, 1e-10, &format!("HV-217 Ratkowsky scale={scale:e}"));
+    }
+
+    // 4. HV-380: All 9 scale-invariant validity indices stay populated and scale-invariant on femtomolar (1e-16) and 1e-31 data.
+    let base_pts: Vec<Vec<f64>> = vec![
+        vec![0.0, 0.0],
+        vec![0.2, -0.1],
+        vec![-0.1, 0.2],
+        vec![0.1, 0.1],
+        vec![10.0, 0.0],
+        vec![10.2, 0.1],
+        vec![9.8, -0.2],
+        vec![10.1, -0.1],
+        vec![0.0, 10.0],
+        vec![0.1, 10.2],
+        vec![-0.2, 9.8],
+        vec![-0.1, 10.1],
+    ];
+    let base_cons = consensus_optimal_k(&base_pts, 2, 4, ClusterDistance::Euclidean, KMeansAlgorithm::Lloyd, 17).unwrap();
+    let base_m3 = base_cons.metrics_by_k.iter().find(|m| m.k == 3).unwrap();
+    for scale in [1e-16_f64, 1e-31_f64] {
+        let scaled: Vec<Vec<f64>> = base_pts.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+        let cons = consensus_optimal_k(&scaled, 2, 4, ClusterDistance::Euclidean, KMeansAlgorithm::Lloyd, 17).unwrap();
+        assert_eq!(cons.optimal_k, 3, "HV-380 scale={scale:e} optimal_k must remain 3");
+        let m3 = cons.metrics_by_k.iter().find(|m| m.k == 3).unwrap();
+        for (name, got, exp) in [
+            ("Calinski-Harabasz", m3.calinski_harabasz, base_m3.calinski_harabasz),
+            ("Hartigan", m3.hartigan, base_m3.hartigan),
+            ("Krzanowski-Lai", m3.krzanowski_lai, base_m3.krzanowski_lai),
+            ("Davies-Bouldin", m3.davies_bouldin, base_m3.davies_bouldin),
+            ("Dunn", m3.dunn, base_m3.dunn),
+            ("C-index", m3.c_index, base_m3.c_index),
+            ("McClain-Rao", m3.mcclain, base_m3.mcclain),
+            ("Point-Biserial", m3.ptbiserial, base_m3.ptbiserial),
+            ("Ratkowsky", m3.ratkowsky, base_m3.ratkowsky),
+        ] {
+            let g = got.unwrap_or_else(|| panic!("HV-380 {name} collapsed to None at scale={scale:e}"));
+            let e = exp.unwrap_or_else(|| panic!("base {name} missing"));
+            assert_approx_eq(g, e, 1e-8, 1e-8, &format!("HV-380 {name} scale={scale:e}"));
+        }
+        let base_m2 = base_cons.metrics_by_k.iter().find(|m| m.k == 2).unwrap();
+        let m2 = cons.metrics_by_k.iter().find(|m| m.k == 2).unwrap();
+        assert_approx_eq(
+            m2.frey.expect("HV-380 Frey must remain Some"),
+            base_m2.frey.expect("base Frey"),
+            1e-8,
+            1e-8,
+            &format!("HV-380 Frey scale={scale:e}"),
+        );
+    }
+}
