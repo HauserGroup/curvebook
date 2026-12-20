@@ -29,7 +29,7 @@ fn counts_raw_colors_sizes_exemptions_tokens_mod_and_rust_lex_forms() {
     );
     let report = scan_sources(&[
         (String::from("crates/ui-egui/src/egui_shell/sample.rs"), widget.to_owned()),
-        (String::from("crates/ui-egui/src/theme.rs"), String::from("fn s() { let _ = Rgba8::rgb(1,2,3); }")),
+        (String::from("crates/ui-kit/src/theme.rs"), String::from("fn s() { let _ = Rgba8::rgb(1,2,3); }")),
         (String::from("crates/ui-egui/src/dialogs/tests.rs"), String::from("#[cfg(test)] fn f() { let _ = Rgba8::rgb(9,9,9); }")),
         (String::from(TOKENS_MOD_REL), tokens_src.to_owned()),
     ]);
