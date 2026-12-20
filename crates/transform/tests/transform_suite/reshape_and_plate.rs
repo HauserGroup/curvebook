@@ -808,8 +808,10 @@ fn r2_s04_08_title_length_validation_across_plate_tidy_and_convert() {
     let r_long = "R".repeat(2_500);
     let grp_sheet =
         grouped_sheet("grp_long", SubcolumnMode::RawReplicates(2), &[&r_long, "R2"], &[(&d_long, &[&[num(1.0), num(2.0)], &[num(3.0), num(4.0)]])]);
-    assert!(is_too_long(preview_datasheet_conversion(&grp_sheet, TargetArchetypeKind::Column).unwrap_err()));
-    assert!(is_too_long(convert_datasheet_archetype(&grp_sheet, TargetArchetypeKind::Column, true).unwrap_err()));
+    assert!(preview_datasheet_conversion(&grp_sheet, TargetArchetypeKind::Column).is_ok());
+    let (converted_grp, _) = convert_datasheet_archetype(&grp_sheet, TargetArchetypeKind::Column, true).unwrap();
+    assert!(converted_grp.validate().is_ok());
+    assert!(as_col(&converted_grp).data_sets.iter().all(|ds| ds.title.len() <= curvebook_doc::MAX_TITLE_BYTES));
 }
 
 #[test]
@@ -1155,5 +1157,24 @@ fn cb_118_plate_xy_preserves_unsubtracted_blank_and_control_readings_in_qc_note_
     assert!(body.contains("B01=2") && body.contains("B02=4") && body.contains("A01=99"), "missing blank/control trace: {body}");
     assert!(out.warnings.iter().any(|w| w.contains("Blank") && w.contains("QC note")), "{:?}", out.warnings);
     assert!(out.warnings.iter().any(|w| w.contains("PositiveControl") && w.contains("QC note")), "{:?}", out.warnings);
+    Ok(())
+}
+
+#[test]
+fn plate_kinetic_x_window_mean_uses_replicate_x_mean_not_subcolumn_zero_only() -> TestResult {
+    // HV-408: XWindowMean must use xy.x_summary_at(r) across RawReplicates X subcolumns, including when subcolumn 0 is empty/excluded.
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 3)?;
+    xy.data_sets[0].title = String::from("A01");
+    // Row 0: X = [empty, 10.0] -> mean 10.0 (inside [9.0, 11.0]); Y = 100.0
+    // Row 1: X = [8.0, 12.0]   -> mean 10.0 (inside [9.0, 11.0], though subcol 0 = 8.0 is outside); Y = 200.0
+    // Row 2: X = [excl(10.0), excl(10.0)] -> no active X (excluded); Y = 999.0
+    xy.x_cells = vec![vec![empty(), num(10.0)], vec![num(8.0), num(12.0)], vec![excl(10.0), excl(10.0)]].into();
+    xy.data_sets[0].cells = vec![vec![num(100.0)], vec![num(200.0)], vec![num(999.0)]].into();
+    let s = sheet("kinetic-x-rep", TableArchetype::Xy(xy));
+
+    let extracted = extract_wpc(&s, PlateKineticReducer::XWindowMean { x_min: 9.0, x_max: 11.0 })?;
+    // Mean of row 0 (100.0) and row 1 (200.0) = 150.0 (row 2 excluded X must be ignored).
+    let a01 = extracted.values[0].ok_or("expected finite A01 value")?;
+    assert!((a01 - 150.0).abs() < 1e-12, "expected 150.0, got {a01}");
     Ok(())
 }

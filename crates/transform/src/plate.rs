@@ -1317,7 +1317,7 @@ fn extract_plate_values_well_per_column(
             let Some(xy) = xy_opt else {
                 return Err(TransformError::IncompatibleTable { operation: "XWindowMean kinetic reducer", kind: sheet.kind() });
             };
-            let has_numeric_x = (0..row_count).any(|r| xy.x_value_at(r).is_some_and(f64::is_finite));
+            let has_numeric_x = (0..row_count).any(|r| xy.x_summary_at(r).ok().flatten().is_some_and(f64::is_finite));
             if !has_numeric_x {
                 return Err(TransformError::InvalidInput {
                     message: format!("XWindowMean requires finite numeric X coordinates in sheet `{}`", sheet.title),
@@ -1353,7 +1353,7 @@ fn reduce_dataset_column(
             let xy = xy_opt?;
             let mut vals = Vec::new();
             for r in 0..row_count {
-                if let Some(x) = xy.x_value_at(r)
+                if let Some(x) = xy.x_summary_at(r).ok().flatten()
                     && x.is_finite()
                     && x >= x_min
                     && x <= x_max

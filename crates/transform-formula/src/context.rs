@@ -158,10 +158,14 @@ impl FormulaValue {
         }
     }
 
-    /// True if value is non-missing.
+    /// True if value is non-missing (finite number or non-whitespace text).
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        !matches!(self, Self::Missing)
+        match self {
+            Self::Number(x) => x.is_finite(),
+            Self::Text(s) => !s.trim().is_empty(),
+            Self::Missing => false,
+        }
     }
 }
 
@@ -744,6 +748,63 @@ fn is_scalar_disallowed_column_ident(name: &str, ctx: &dyn FormulaContext) -> bo
     }
     ctx.resolve_scalar(trimmed).is_none()
         && (ctx.resolve_column_index(trimmed).is_some() || (trimmed.eq_ignore_ascii_case("x") && ctx.resolve_x_column().is_some()))
+}
+
+/// Return `true` if `expr` invokes any column-wide aggregate or window/series function
+/// whose output on one row depends on other rows in the column.
+#[must_use]
+pub fn expr_uses_column_or_window_ops(expr: &Expr) -> bool {
+    let mut stack = vec![expr];
+    while let Some(node) = stack.pop() {
+        match node {
+            Expr::Number(_) | Expr::Text(_) | Expr::Var(_) => {}
+            Expr::Unary { expr: inner, .. } => stack.push(inner),
+            Expr::Binary { left, right, .. } => {
+                stack.push(left);
+                stack.push(right);
+            }
+            Expr::WindowCall { .. } => return true,
+            Expr::Call { name, args } => {
+                let lower = name.to_ascii_lowercase();
+                let is_agg = matches!(
+                    lower.as_str(),
+                    "count"
+                        | "counta"
+                        | "sd"
+                        | "stdev"
+                        | "sem"
+                        | "stderr"
+                        | "var"
+                        | "median"
+                        | "min_col"
+                        | "col_min"
+                        | "max_col"
+                        | "col_max"
+                        | "geo_mean"
+                        | "iqr"
+                        | "percentile"
+                        | "quantile"
+                        | "countif"
+                        | "countaif"
+                        | "sumif"
+                        | "meanif"
+                        | "minif"
+                        | "maxif"
+                        | "stdevif"
+                        | "sdif"
+                        | "stderrif"
+                        | "semif"
+                ) || (args.len() == 1 && matches!(lower.as_str(), "sum" | "mean" | "min" | "max"));
+                if is_agg || is_window_or_series_function_name(&lower) {
+                    return true;
+                }
+                for arg in args {
+                    stack.push(arg);
+                }
+            }
+        }
+    }
+    false
 }
 
 fn is_window_or_series_function_name(name: &str) -> bool {

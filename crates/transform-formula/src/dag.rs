@@ -10,8 +10,8 @@ use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, TableArc
 use curvebook_transform_core::TransformError;
 
 use crate::eval::{
-    ColumnTitleIndex, FormulaContext, FormulaEvalBudget, FormulaValue, MultipleVariablesContext, estimate_formula_row_ops,
-    eval_column_expr_with_budget, is_builtin_constant,
+    ColumnTitleIndex, FormulaContext, FormulaEvalBudget, FormulaValue, MultipleVariablesContext, estimate_formula_row_ops, eval_column_expr_with_rng,
+    is_builtin_constant,
 };
 use crate::parser::{Expr, FrameBound, VarRef, parse_formula};
 
@@ -211,6 +211,7 @@ pub fn evaluate_calculated_variables_with_budget(
         }
 
         let mut staged: HashMap<usize, Vec<Cell>> = HashMap::with_capacity(order.len());
+        let mut rng_counter = 0_u64;
         for &col_idx in &order {
             if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
                 return Err(TransformError::Cancelled);
@@ -220,7 +221,7 @@ pub fn evaluate_calculated_variables_with_budget(
             };
             let evaluated = {
                 let ctx = StagedMultipleVariablesContext { table, info_sheet, title_index: &title_index, staged: &staged };
-                eval_column_expr_with_budget(expr, &ctx, cancelled, budget)?
+                eval_column_expr_with_rng(expr, &ctx, cancelled, budget, &mut rng_counter)?
             };
             if let Some(var) = table.variables.get(col_idx) {
                 let cells: Vec<Cell> = evaluated

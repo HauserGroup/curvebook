@@ -1361,7 +1361,6 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-transform-core",
  "proptest",
- "serde",
 ]
 
 [[package]]

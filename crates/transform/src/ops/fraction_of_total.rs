@@ -19,11 +19,12 @@ use curvebook_doc::error::MAX_SHEET_ID_BYTES;
 use curvebook_doc::{
     AnalysisSpec, Cell, ColumnDesignHint, DataSetColumn, DataSheet, FractionDenominator, FractionOfTotalSpec, MAX_TITLE_BYTES,
     MultipleVariablesTable, PartsOfWholeTable, ProportionCiMethod, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab,
-    ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole,
+    ResultTabKind, SubcolumnMode, TableArchetype, VariableColumn, VariableRole, validate_data_sets,
 };
 use curvebook_math::{dist, sum};
 
 use crate::error::TransformError;
+use crate::import::validate_cell_budget;
 use crate::ops::{TransformContext, bounded_suffixed_str, fallback_row_labels, resolve_selected_columns};
 use crate::sheet_helpers::{AnalyzableShellSpec, clone_analyzable_shell};
 
@@ -483,7 +484,13 @@ fn build_mv_fraction_archetype(
     with_ci: bool,
 ) -> Result<TableArchetype, TransformError> {
     let n_rows = grid.len();
-    let mut variables = Vec::with_capacity(col_titles.len() * if with_ci { 3 } else { 1 });
+    let var_count = col_titles
+        .len()
+        .checked_mul(if with_ci { 3 } else { 1 })
+        .ok_or_else(|| TransformError::InvalidSpec { message: String::from("fraction-of-total column count overflow") })?;
+    validate_data_sets(var_count)?;
+    validate_cell_budget(n_rows, var_count, 1, 0, "fraction-of-total analyzable sheet")?;
+    let mut variables = Vec::with_capacity(var_count);
     for (c, title) in col_titles.iter().enumerate() {
         let mut main_col = VariableColumn::new(title.clone(), n_rows)?;
         main_col.lock_role(VariableRole::Continuous);
@@ -495,9 +502,9 @@ fn build_mv_fraction_archetype(
         variables.push(main_col);
 
         if with_ci {
-            let mut lo_col = VariableColumn::new(format!("{title} (Lower CI)"), n_rows)?;
+            let mut lo_col = VariableColumn::new(bounded_suffixed_str(title, " (Lower CI)", MAX_TITLE_BYTES), n_rows)?;
             lo_col.lock_role(VariableRole::Continuous);
-            let mut hi_col = VariableColumn::new(format!("{title} (Upper CI)"), n_rows)?;
+            let mut hi_col = VariableColumn::new(bounded_suffixed_str(title, " (Upper CI)", MAX_TITLE_BYTES), n_rows)?;
             hi_col.lock_role(VariableRole::Continuous);
             for ((lo_cell, hi_cell), row) in lo_col.cells.iter_mut().zip(hi_col.cells.iter_mut()).zip(grid.iter()) {
                 if let Some((lo, hi)) = row.get(c).and_then(|fc| fc.ci) {

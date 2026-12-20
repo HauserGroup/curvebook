@@ -740,3 +740,83 @@ fn r17_12_extract_roles_exclusion_notes_plate_origins_and_convert_archetype_pari
     assert!(ext_xy.data_sheet.exclusion_notes.iter().any(|n| n.coord == CellCoord::new(0, 0, 0)));
     assert!(ext_xy.data_sheet.plate_well_origins.iter().any(|o| o.coord == CellCoord::new(1, 0, 1) && o.well == "H12"));
 }
+
+#[test]
+fn transpose_unlabelled_subcolumn_table_with_swap_titles_uses_default_column_labels() {
+    // HV-403: blank row_titles ("") must fall back to default_column_label ("A", "B", "C") when swap_titles == true.
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+    col.data_sets[0].cells = vec![vec![num(1.0)], vec![num(2.0)], vec![num(3.0)]].into();
+    col.data_sets[1].cells = vec![vec![num(4.0)], vec![num(5.0)], vec![num(6.0)]].into();
+    let s = sheet("col-unlabelled", TableArchetype::Column(col));
+    let out = curvebook_transform::execute_transpose(&s, true, &curvebook_transform::TransformContext::default()).unwrap();
+    let tr = as_col(&out.data_sheet);
+    let titles: Vec<&str> = tr.data_sets.iter().map(|ds| ds.title.as_str()).collect();
+    assert_eq!(titles, vec!["A", "B", "C"]);
+}
+
+#[test]
+fn pivot_tidy_to_column_propagates_x_excluded_asterisk_exclusions() {
+    // HV-404: asterisk-excluded x_col tokens ("5*") must mark pivoted Column cells excluded with note.
+    let headers = vec![String::from("X"), String::from("Group"), String::from("Rep"), String::from("Val")];
+    let rows = vec![
+        vec![String::from("1"), String::from("Ctrl"), String::from("R1"), String::from("10.0")],
+        vec![String::from("5*"), String::from("Ctrl"), String::from("R2"), String::from("20.0")],
+    ];
+    for rep_col in [None, Some(2)] {
+        let mapping = TidyColumnMapping { x_col: Some(0), group_col: 1, replicate_col: rep_col, value_col: 3, excluded_col: None };
+        let out = pivot_tidy_long_to_datasheet("Tidy Col Excl", &headers, &rows, &mapping, TargetArchetypeKind::Column, '.').unwrap();
+        let col = as_col(&out);
+        assert!(!col.data_sets[0].cells[0][0].excluded);
+        assert!(col.data_sets[0].cells[1][0].excluded, "rep_col={rep_col:?}: excluded X must mark Column cell excluded");
+        assert!(
+            out.exclusion_notes.iter().any(|n| n.coord == CellCoord::new(1, 0, 0) && n.reason_tag == "asterisk-excluded"),
+            "rep_col={rep_col:?}: missing asterisk-excluded note: {:?}",
+            out.exclusion_notes
+        );
+    }
+}
+
+#[test]
+fn subject_matched_mv_pivots_account_for_omitted_excluded_observations() {
+    // HV-405: mixed (active + excluded) and multi-excluded subject buckets must increment dropped_cells,
+    // mark schema_lossy, and emit a diagnostic warning.
+    use curvebook_transform::{GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, execute_mv_pivot};
+
+    let mv_col = mv_sheet_roles(
+        "mv-col-excl-drop",
+        &[
+            ("Subj", VariableRole::Label, &[txt("S1"), txt("S1"), txt("S2"), txt("S2")]),
+            ("Group", VariableRole::Categorical, &[txt("A"), txt("A"), txt("A"), txt("A")]),
+            ("Val", VariableRole::Continuous, &[num(10.0), excl(99.0), excl(5.0), excl(6.0)]),
+        ],
+    );
+    let col_out = execute_mv_pivot(
+        as_mv(&mv_col),
+        MvPivotPlan::Column { group_col: 1, response_col: 2, subject_col: Some(0), row_title_col: None },
+        &MvPivotOptions::default(),
+    )
+    .unwrap();
+    // S1xA omits 1 excluded obs (co-located with active 10.0); S2xA omits 1 extra excluded obs (retaining first).
+    assert!(col_out.schema_lossy);
+    assert_eq!(col_out.dropped_cells, 2);
+    assert!(col_out.warnings.iter().any(|w| w.contains("omitted 2 excluded")), "{:?}", col_out.warnings);
+
+    let mv_grp = mv_sheet_roles(
+        "mv-grp-excl-drop",
+        &[
+            ("Row", VariableRole::Categorical, &[txt("R1"), txt("R1"), txt("R2"), txt("R2")]),
+            ("Col", VariableRole::Categorical, &[txt("C1"), txt("C1"), txt("C1"), txt("C1")]),
+            ("Subj", VariableRole::Label, &[txt("S1"), txt("S1"), txt("S1"), txt("S1")]),
+            ("Val", VariableRole::Continuous, &[num(10.0), excl(99.0), excl(5.0), excl(6.0)]),
+        ],
+    );
+    let grp_out = execute_mv_pivot(
+        as_mv(&mv_grp),
+        MvPivotPlan::Grouped { row_factor_col: 0, col_factor_col: 1, response_col: 3, subcol_align: Some(GroupedSubcolAlign::Subject(2)) },
+        &MvPivotOptions::default(),
+    )
+    .unwrap();
+    assert!(grp_out.schema_lossy);
+    assert_eq!(grp_out.dropped_cells, 2);
+    assert!(grp_out.warnings.iter().any(|w| w.contains("omitted 2 excluded")), "{:?}", grp_out.warnings);
+}

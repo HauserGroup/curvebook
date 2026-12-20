@@ -683,14 +683,14 @@ fn fa_sec03_03_multi_info_sheet_dirty_scalar_and_import_filter_info() {
 fn fa_sec03_04_contingency_validation_after_math_norm_and_prune() {
     let s = contingency_sheet("cont", &[&[3.0, 2.0], &[4.0, 5.0]]);
     let ctx = TransformContext::default();
-    let results = [
+    for (label, res) in [
         ("negative math", execute_math_op(&s, &MathTransformOp::AddConstant(-10.0), ErrorPropagationMode::FirstOrderDeltaMethod, &ctx)),
         ("fractional norm", execute_normalize(&s, &NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::FixedValue(10.0), false, false, &ctx)),
-        ("odd-sum AverageBins", execute_prune(&s, PruneMethod::AverageBins(2), &ctx)),
-    ];
-    for (label, res) in results {
+    ] {
         assert!(matches!(res, Err(TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::Contingency, .. }))), "{label}: {res:?}");
     }
+    let prune = execute_prune(&s, PruneMethod::AverageBins(2), &ctx);
+    assert!(matches!(prune, Err(TransformError::IncompatibleTable { kind: TableKind::Contingency, .. })));
 }
 
 #[test]

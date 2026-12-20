@@ -379,6 +379,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         needs_literal_reparse: false,
         promote_first_row_header: false,
         promote_post_transpose_header: false,
+        decimal_separator: '.',
     };
     let s2_no_reparse = apply_stage2_filter(
         with_raw.grid.clone(),
@@ -400,6 +401,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         needs_literal_reparse: true,
         promote_first_row_header: false,
         promote_post_transpose_header: false,
+        decimal_separator: '.',
     };
     let s2_reparse =
         apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &Ifs::default(), &opts, &mut header_row, &mut row_headers, &ctx_reparse, None)
@@ -480,4 +482,57 @@ fn transform_dialect_handles_quote_as_delimiter_and_maps_syntax_errors() {
     for bad in ["a\"b,1", "\"a\"x,1", "\"unclosed"] {
         assert!(matches!(parse_delimited_text(bad, ',', '.', true), Err(TransformError::InvalidInput { .. })));
     }
+}
+
+#[test]
+fn import_filter_pattern_uses_unicode_case_and_locale_decimal_separator() {
+    // HV-204: comma-decimal CSV filter_pattern="3,5" matches 3.5, and non-ASCII "änderung" matches "Änderung".
+    let mut target = mv_dst("mv-de-filter", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let spec = ImportLinkSpec {
+        source: LinkSource::ExternalDelimitedFile { path: String::from("de.csv"), delimiter: ';', decimal_separator: ',' },
+        filter: Ifs { filter_pattern: Some(String::from("3,5")), ..Default::default() },
+        placement: Ips::default(),
+    };
+    let payload = ImportSourcePayload::DelimitedText { text: "A;3,5\nB;7,2\n", delimiter: ';', decimal_separator: ',' };
+    apply_import_link_pipeline(&mut target, &spec, payload, &ImportPipelineOptions::default(), None).unwrap();
+    assert_eq!(target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::excluded_number(3.5));
+    assert_eq!(target.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(7.2));
+
+    let mut target_u = mv_dst("mv-uni-filter", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let spec_u = clip(Ifs { filter_pattern: Some(String::from("änderung")), ..Default::default() }, Ips::default());
+    csv(&mut target_u, &spec_u, "Änderung,1\nKontrolle,2\n").unwrap();
+    assert_eq!(target_u.cell(Cc::new(0, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("Änderung")), excluded: true });
+    assert_eq!(target_u.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::text("Kontrolle"));
+}
+
+#[test]
+fn import_row_exclusion_predicate_supports_unicode_headers_aggregates_and_independent_rng() {
+    // HV-205 (import.rs) & HV-441:
+    // 1. Unicode case-insensitive column header lookup ("Änderung" matched by "[änderung]") + column aggregate `mean(...)`.
+    let mut target = mv_dst("mv-pred-agg", &[VariableRole::Continuous], 1);
+    let spec = clip(
+        Ifs { exclude_row_predicate: Some(String::from("[änderung] > mean([änderung])")), ..Default::default() },
+        Ips { propagate_title_header: true, ..Default::default() },
+    );
+    csv(&mut target, &spec, "Änderung\n10\n20\n30\n").unwrap();
+    // Mean is 20 -> only row 2 (30 > 20) excluded!
+    assert_eq!(target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::number(10.0));
+    assert_eq!(target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::number(20.0));
+    assert_eq!(target.cell(Cc::new(2, 0, 0)).unwrap(), &Cell::excluded_number(30.0));
+
+    // 2. `$row` and `$index` remain supported in vectorized ImportGridEnv.
+    let mut target_row = mv_dst("mv-pred-row", &[VariableRole::Continuous], 1);
+    let spec_row = clip(Ifs { exclude_row_predicate: Some(String::from("$row == 2 || $index == 0")), ..Default::default() }, Ips::default());
+    csv(&mut target_row, &spec_row, "1\n2\n3\n").unwrap();
+    assert!(target_row.cell(Cc::new(0, 0, 0)).unwrap().excluded);
+    assert!(target_row.cell(Cc::new(1, 0, 0)).unwrap().excluded);
+    assert!(!target_row.cell(Cc::new(2, 0, 0)).unwrap().excluded);
+
+    // 3. `gauss(0, 1) > 0` draws independent values across rows instead of resetting rng_counter = 0 per row.
+    let mut target_rng = mv_dst("mv-pred-rng", &[VariableRole::Continuous], 1);
+    let spec_rng = clip(Ifs { exclude_row_predicate: Some(String::from("gauss(0, 1) > 0")), ..Default::default() }, Ips::default());
+    let rows_csv: String = (1..=30).map(|i| format!("{i}\n")).collect();
+    csv(&mut target_rng, &spec_rng, &rows_csv).unwrap();
+    let excluded_cnt = (0..30).filter(|&r| target_rng.cell(Cc::new(r, 0, 0)).unwrap().excluded).count();
+    assert!(excluded_cnt > 0 && excluded_cnt < 30, "expected mixed independent gauss() draws, got {excluded_cnt}/30 excluded");
 }

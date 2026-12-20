@@ -562,6 +562,9 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
     let (pos_area, neg_area, raw_peaks) = integrate_segments_and_peaks(&clipped, resolved_baseline);
     let net_area = normalize_zero(pos_area - neg_area);
     let total_area = normalize_zero(pos_area + neg_area);
+    if !pos_area.is_finite() || !neg_area.is_finite() || !net_area.is_finite() || !total_area.is_finite() {
+        return Err(String::from("AUC integration overflowed to non-finite area"));
+    }
 
     let mut missing_se_x = Vec::new();
     let mut knot_weights = Vec::new();
@@ -584,6 +587,9 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
     }
 
     let standard_error = if opts.compute_bailer_se && missing_se_x.is_empty() { Some(normalize_zero(sum::scaled_norm2(&se_terms))) } else { None };
+    if standard_error.is_some_and(|se| !se.is_finite()) {
+        return Err(String::from("AUC Bailer standard error overflowed to non-finite value"));
+    }
 
     let qualifying: Vec<PeakSummary> = raw_peaks
         .into_iter()
@@ -595,6 +601,9 @@ fn compute_windowed_auc_on_knots(mut pts: Vec<CurvePoint>, opts: &AucWindowOptio
         })
         .collect();
     let total_peak_area = normalize_zero(sum::sum(&qualifying.iter().map(|p| p.area).collect::<Vec<_>>()));
+    if !total_peak_area.is_finite() {
+        return Err(String::from("AUC peak area overflowed to non-finite value"));
+    }
     let n_points = knot_weights.len();
 
     Ok(WindowedAucInternal {
@@ -678,7 +687,7 @@ fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64,
         let d1 = p1.y - baseline;
 
         if d0 >= 0.0 && d1 >= 0.0 {
-            let area = 0.5 * (d0 + d1) * dx;
+            let area = (0.5 * d0 + 0.5 * d1) * dx;
             pos_acc.add(area);
             if d0 > 0.0 || d1 > 0.0 {
                 let pk = active.get_or_insert_with(|| ActivePeak { start_x: p0.x, peak_x: p0.x, peak_y: p0.y, area_acc: sum::NeumaierSum::new() });
@@ -694,7 +703,7 @@ fn integrate_segments_and_peaks(pts: &[CurvePoint], baseline: f64) -> (f64, f64,
                 peaks.push(finish_peak(finished, p1.x, baseline));
             }
         } else if d0 <= 0.0 && d1 <= 0.0 {
-            neg_acc.add(-0.5 * (d0 + d1) * dx);
+            neg_acc.add(-(0.5 * d0 + 0.5 * d1) * dx);
             if let Some(finished) = active.take() {
                 peaks.push(finish_peak(finished, p0.x, baseline));
             }

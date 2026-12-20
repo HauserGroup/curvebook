@@ -265,8 +265,8 @@ fn row_scalar_for_column(arch: &TableArchetype, col: usize, row: usize) -> Optio
 }
 
 fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize, Vec<String>), TransformError> {
-    if matches!(arch, TableArchetype::Survival(_)) {
-        return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: TableKind::Survival });
+    if matches!(arch, TableArchetype::Survival(_) | TableArchetype::Contingency(_)) {
+        return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: arch.kind() });
     }
     let n = arch.row_count();
     let mut warnings = Vec::new();
@@ -333,12 +333,8 @@ fn average_bins_archetype(arch: &mut TableArchetype, k: usize) -> Result<(usize,
                 ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, t.subcolumn_mode, &ds.title, &mut warnings).into();
             }
         }
-        TableArchetype::Contingency(t) => {
-            t.row_titles = bin_titles(&t.row_titles, k);
-            for ds in &mut t.data_sets {
-                ds.cells = average_cell_grid_bins_with_mode(&ds.cells, k, SubcolumnMode::Single, &ds.title, &mut warnings).into();
-            }
-            t.validate_counts()?;
+        TableArchetype::Contingency(_) => {
+            return Err(TransformError::IncompatibleTable { operation: "PruneRows (AverageBins)", kind: TableKind::Contingency });
         }
         TableArchetype::PartsOfWhole(t) => {
             t.slice_labels = bin_titles(&t.slice_labels, k);

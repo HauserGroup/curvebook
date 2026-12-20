@@ -240,3 +240,55 @@ fn xy_reps_to_mv_preserves_shared_y_display_decimals_and_warns_when_mixed() {
     assert!(mixed_preview.lossy, "mixed Y display_decimals must be flagged lossy");
     assert!(mixed_preview.warnings.iter().any(|w| w.contains("display_decimals")));
 }
+
+#[test]
+fn archetype_convert_bounds_synthesized_and_mv_cell_titles_and_rejects_empty_one_factor() {
+    // HV-406:
+    // 1. XY with MAX_TITLE_BYTES titles converting to Column and wide MV must succeed with bounded titles.
+    use curvebook_doc::{MAX_TITLE_BYTES, MultipleVariablesTable, VariableRole, XColumnMode};
+
+    let long_title = "X".repeat(MAX_TITLE_BYTES);
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSdN }, SubcolumnMode::MeanSdN, 1, 2).unwrap();
+    xy.x_title = long_title.clone();
+    xy.data_sets[0].title = long_title.clone();
+    xy.x_cells = vec![th::nums(&[1.0, 0.1, 3.0]), th::nums(&[2.0, 0.2, 3.0])].into();
+    xy.data_sets[0].cells = vec![th::nums(&[10.0, 1.0, 3.0]), th::nums(&[20.0, 2.0, 3.0])].into();
+    let xy_sheet = DataSheet::new("xy-long-wide", "XY Long", TableArchetype::Xy(xy)).unwrap();
+    let (mv_out, _) = conv(&xy_sheet, K::MultipleVariables, true).unwrap();
+    assert!(mv_out.validate().is_ok());
+    assert!(th::as_mv(&mv_out).variables.iter().all(|v| v.title.len() <= MAX_TITLE_BYTES));
+
+    let mut xy_rep = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 2).unwrap();
+    xy_rep.data_sets[0].title = long_title.clone();
+    xy_rep.x_cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+    xy_rep.data_sets[0].cells = vec![th::nums(&[1.0, 2.0]), th::nums(&[3.0, 4.0])].into();
+    let xy_rep_sheet = DataSheet::new("xy-rep-long", "XY Rep Long", TableArchetype::Xy(xy_rep)).unwrap();
+    let (col_out, _) = conv(&xy_rep_sheet, K::Column, true).unwrap();
+    assert!(col_out.validate().is_ok());
+    assert!(th::as_col(&col_out).data_sets.iter().all(|ds| ds.title.len() <= MAX_TITLE_BYTES));
+
+    // 2. MV with > MAX_TITLE_BYTES cell token converting to Grouped (one-factor and summary) truncates titles cleanly.
+    let over_tok = "L".repeat(MAX_TITLE_BYTES + 200);
+    let mut mv_1f = MultipleVariablesTable::new(2, 2).unwrap();
+    mv_1f.variables[0].title = String::from("Factor");
+    mv_1f.variables[0].role = VariableRole::Categorical;
+    mv_1f.variables[0].cells = vec![Cell::text(over_tok.clone()), Cell::text("Short")].into();
+    mv_1f.variables[1].title = String::from("Val");
+    mv_1f.variables[1].role = VariableRole::Continuous;
+    mv_1f.variables[1].cells = vec![Cell::number(1.0), Cell::number(2.0)].into();
+    let s_1f = DataSheet::new("mv-1f-long", "MV 1F Long", TableArchetype::MultipleVariables(mv_1f)).unwrap();
+    let (grp_1f, _) = conv(&s_1f, K::Grouped, true).unwrap();
+    assert!(grp_1f.validate().is_ok());
+    assert!(th::as_grp(&grp_1f).row_titles.iter().all(|t| t.len() <= MAX_TITLE_BYTES));
+
+    // 3. One-factor MV whose factor column is all empty/excluded must return InvalidInput (not a 0-row GroupedTable).
+    let mut mv_empty_fac = MultipleVariablesTable::new(2, 2).unwrap();
+    mv_empty_fac.variables[0].title = String::from("Factor");
+    mv_empty_fac.variables[0].role = VariableRole::Categorical;
+    mv_empty_fac.variables[0].cells = vec![Cell::empty(), Cell { value: curvebook_doc::CellValue::Text(String::from("A")), excluded: true }].into();
+    mv_empty_fac.variables[1].title = String::from("Val");
+    mv_empty_fac.variables[1].role = VariableRole::Continuous;
+    mv_empty_fac.variables[1].cells = vec![Cell::number(1.0), Cell::number(2.0)].into();
+    let s_empty = DataSheet::new("mv-1f-empty", "MV 1F Empty", TableArchetype::MultipleVariables(mv_empty_fac)).unwrap();
+    assert!(matches!(conv(&s_empty, K::Grouped, true), Err(TransformError::InvalidInput { .. })));
+}

@@ -716,12 +716,40 @@ fn auc_bailer_se_and_tie_collapsing_are_scale_invariant_at_extreme_scales() {
 
 #[test]
 fn auc_guards_non_finite_cells_long_sheet_id_and_populates_observation_accounting() {
-    // HV-569: Overflowed AUC (+Inf / NaN net_area) must never leak non-finite numbers into ResultTab or analyzable_data.
-    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
-    xy.data_sets[0].title = String::from("Huge");
+    // HV-057 & HV-569:
+    // 1. Symmetric huge-magnitude Y that fits in f64 total_area avoids spurious (d0 + d1) overflow
+    //    and yields exact finite net_area = 0.0.
+    let safe_huge = compute_auc(&[(0.0, 0.9e308), (0.5, 0.9e308), (1.0, -0.9e308), (1.5, -0.9e308)], &AucOptions::default()).unwrap();
+    assert!(safe_huge.net_area.is_finite() && safe_huge.net_area == 0.0);
+    assert!(safe_huge.total_area.is_finite() && safe_huge.total_area > 0.0);
+
+    // 2. Genuine total_area overflow rejects with InvalidInput instead of returning NaN net_area.
+    assert!(matches!(
+        compute_auc(&[(0.0, 1e308), (1.0, 1e308), (2.0, -1e308), (3.0, -1e308)], &AucOptions::default()),
+        Err(TransformError::InvalidInput { .. })
+    ));
+
+    // 3. Overflowed solo series fails cleanly; paired with a valid sibling, zero non-finite values leak.
+    let mut solo_xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    solo_xy.data_sets[0].title = String::from("Huge");
     for (r, (x, y)) in [(0.0_f64, 1e200_f64), (1e200, 1e200), (2e200, -1e200)].into_iter().enumerate() {
+        solo_xy.set_x_cell(r, Cell::number(x)).unwrap();
+        solo_xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let solo_sheet = DataSheet::new("auc-huge-solo", "Huge", TableArchetype::Xy(solo_xy)).unwrap();
+    let solo_spec = AreaUnderCurveSpec::default();
+    assert!(matches!(
+        execute_area_under_curve(&solo_sheet, &auc_spec("auc-huge-solo", solo_spec.clone()).unwrap(), &solo_spec),
+        Err(TransformError::InvalidInput { .. })
+    ));
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    xy.data_sets[0].title = String::from("Normal");
+    xy.data_sets[1].title = String::from("Huge");
+    for (r, (x, y_norm, y_huge)) in [(0.0_f64, 1.0_f64, 1e200_f64), (1e200, 2.0, 1e200), (2e200, 1.0, -1e200)].into_iter().enumerate() {
         xy.set_x_cell(r, Cell::number(x)).unwrap();
-        xy.data_sets[0].cells[r][0] = Cell::number(y);
+        xy.data_sets[0].cells[r][0] = Cell::number(y_norm);
+        xy.data_sets[1].cells[r][0] = Cell::number(y_huge);
     }
     let huge_sheet = DataSheet::new("auc-huge", "Huge", TableArchetype::Xy(xy)).unwrap();
     let res = run_auc(&huge_sheet, AreaUnderCurveSpec::default());

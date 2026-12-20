@@ -122,7 +122,7 @@ fn transpose_subcolumn_datasets(
     }
 
     let new_col_titles: Vec<String> = if swap_titles {
-        (0..new_cols).map(|c| row_titles.get(c).cloned().unwrap_or_else(|| default_column_label(c))).collect()
+        (0..new_cols).map(|c| row_titles.get(c).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| default_column_label(c))).collect()
     } else {
         (0..new_cols).map(default_column_label).collect()
     };

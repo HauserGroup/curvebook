@@ -493,8 +493,8 @@ pub fn fit_smoothing_spline(points: &[(f64, f64)], weights: Option<&[f64]>, targ
 }
 
 fn fit_smoothing_linear_limit(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<SmoothingSplineFit, TransformError> {
-    let (intercept, slope) = weighted_ols_line(xs, ys, ws)?;
-    let fitted: Vec<f64> = xs.iter().map(|&x| intercept + slope * x).collect();
+    let (x_bar, y_bar, slope) = weighted_ols_line(xs, ys, ws)?;
+    let fitted: Vec<f64> = xs.iter().map(|&x| y_bar + slope * (x - x_bar)).collect();
     if fitted.iter().any(|v| !v.is_finite()) {
         return Err(TransformError::InvalidInput { message: String::from("smoothing spline linear limit overflowed to non-finite values") });
     }
@@ -1620,18 +1620,35 @@ impl ReinschSystem {
             }
         }
         step = 1.0;
+        let mut upper_fail: Option<f64> = None;
         for _ in 0..80 {
             if f_hi > 0.0 && hi < max_log_lambda {
-                let next_hi = (hi + step).min(max_log_lambda);
+                let limit = upper_fail.unwrap_or(max_log_lambda);
+                let next_hi = (hi + step).min(limit);
+                if next_hi <= hi {
+                    break;
+                }
                 match self.effective_df(next_hi.exp()) {
                     Ok(df_next) => {
+                        lo = hi;
+                        f_lo = f_hi;
                         hi = next_hi;
                         f_hi = df_next - target_df;
-                        step *= 1.5;
+                        if let Some(u) = upper_fail {
+                            step = 0.5 * (u - hi);
+                            if step <= 1e-6 {
+                                break;
+                            }
+                        } else {
+                            step *= 1.5;
+                        }
                     }
                     Err(_) => {
-                        // Extreme penalty conditioning reached; fall back cleanly to the linear limit.
-                        return Ok((f64::INFINITY, 2.0));
+                        upper_fail = Some(next_hi);
+                        step = 0.5 * (next_hi - hi);
+                        if step <= 1e-6 {
+                            break;
+                        }
                     }
                 }
             } else {
@@ -1718,12 +1735,16 @@ impl ReinschSystem {
     }
 }
 
-fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64), TransformError> {
+fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64, f64), TransformError> {
+    let max_w = ws.iter().copied().fold(0.0_f64, f64::max);
+    if !max_w.is_finite() || max_w <= 0.0 {
+        return Err(TransformError::InvalidInput { message: String::from("non-positive weights in smoothing spline linear limit") });
+    }
     let mut sw = sum::NeumaierSum::new();
     for &w in ws {
-        sw.add(w);
+        sw.add(w / max_w);
     }
-    let w_tot = sw.total();
+    let w_tot_scaled = sw.total();
     let max_x = xs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     let max_y = ys.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     let x_bar = if max_x == 0.0 {
@@ -1731,7 +1752,7 @@ fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64), T
     } else {
         let mut swx = sum::NeumaierSum::new();
         for (&x, &w) in xs.iter().zip(ws.iter()) {
-            swx.add((w / w_tot) * (x / max_x));
+            swx.add(((w / max_w) / w_tot_scaled) * (x / max_x));
         }
         max_x * swx.total()
     };
@@ -1740,7 +1761,7 @@ fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64), T
     } else {
         let mut swy = sum::NeumaierSum::new();
         for (&y, &w) in ys.iter().zip(ws.iter()) {
-            swy.add((w / w_tot) * (y / max_y));
+            swy.add(((w / max_w) / w_tot_scaled) * (y / max_y));
         }
         max_y * swy.total()
     };
@@ -1748,20 +1769,29 @@ fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64), T
     if !x_scale.is_finite() || x_scale <= 0.0 {
         return Err(TransformError::InvalidInput { message: String::from("zero X variance in smoothing spline linear limit") });
     }
+    let y_scale = ys.iter().map(|&y| (y - y_bar).abs()).fold(0.0_f64, f64::max);
+    if !y_scale.is_finite() {
+        return Err(TransformError::InvalidInput { message: String::from("non-finite Y spread in smoothing spline linear limit") });
+    }
     let mut sxx = sum::NeumaierSum::new();
     let mut sxy = sum::NeumaierSum::new();
     for ((&x, &y), &w) in xs.iter().zip(ys.iter()).zip(ws.iter()) {
+        let wn = (w / max_w) / w_tot_scaled;
         let u = (x - x_bar) / x_scale;
-        sxx.add(w * u * u);
-        sxy.add(w * u * (y - y_bar));
+        sxx.add(wn * u * u);
+        if y_scale > 0.0 {
+            sxy.add(wn * u * ((y - y_bar) / y_scale));
+        }
     }
     let denom = sxx.total();
     if !denom.is_finite() || denom <= 0.0 {
         return Err(TransformError::InvalidInput { message: String::from("zero X variance in smoothing spline linear limit") });
     }
-    let slope = (sxy.total() / denom) / x_scale;
-    let intercept = y_bar - slope * x_bar;
-    Ok((intercept, slope))
+    let slope = if y_scale == 0.0 { 0.0 } else { (sxy.total() / denom) * (y_scale / x_scale) };
+    if !slope.is_finite() {
+        return Err(TransformError::InvalidInput { message: String::from("non-finite slope in smoothing spline linear limit") });
+    }
+    Ok((x_bar, y_bar, slope))
 }
 
 fn weighted_rss(ys: &[f64], fitted: &[f64], ws: &[f64]) -> f64 {
@@ -2067,21 +2097,20 @@ fn update_bisquare_weights(ys: &[f64], fitted: &[f64], rob_weights: &mut [f64]) 
         return;
     }
     let mut sorted = abs_res.clone();
-    sorted.sort_by(f64::total_cmp);
+    sorted.sort_unstable_by(f64::total_cmp);
     let mid = sorted.len() / 2;
     let mad = if sorted.len().is_multiple_of(2) {
-        0.5 * (sorted.get(mid - 1).copied().unwrap_or(0.0) + sorted.get(mid).copied().unwrap_or(0.0))
+        0.5 * sorted.get(mid - 1).copied().unwrap_or(0.0) + 0.5 * sorted.get(mid).copied().unwrap_or(0.0)
     } else {
         sorted.get(mid).copied().unwrap_or(0.0)
     };
-    let scale = 6.0 * mad;
-    if scale <= 0.0 {
+    if !mad.is_finite() || mad <= 0.0 {
         rob_weights.fill(1.0);
         return;
     }
     for (w, r) in rob_weights.iter_mut().zip(abs_res) {
-        let u = r / scale;
-        *w = if u < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
+        let u = (r / mad) / 6.0;
+        *w = if u.is_finite() && u < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
     }
 }
 
@@ -2144,15 +2173,16 @@ fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64
         let left_slope = (y1 - y0) / (x1 - x0);
         solve_linear_tail_root(x0, y0, left_slope, y_target, x_lo, x_hi.min(x0), x_scale, out);
     }
-    for xw in xs.windows(2) {
-        let &[xa, xb] = xw else { continue };
+    for (xw, yw) in xs.windows(2).zip(ys.windows(2)) {
+        let (&[xa, xb], &[y_a0, y_b0]) = (xw, yw) else { continue };
         let seg_lo = xa.max(x_lo);
         let seg_hi = xb.min(x_hi);
         if seg_hi < seg_lo || xb <= xa {
             continue;
         }
-        let val_a = eval_piecewise_linear(xs, ys, seg_lo);
-        let val_b = eval_piecewise_linear(xs, ys, seg_hi);
+        let dx = xb - xa;
+        let val_a = if seg_lo == xa { y_a0 } else { y_a0 + ((seg_lo - xa) / dx) * (y_b0 - y_a0) };
+        let val_b = if seg_hi == xb { y_b0 } else { y_a0 + ((seg_hi - xa) / dx) * (y_b0 - y_a0) };
         let y_scale = val_a.abs().max(val_b.abs()).max(y_target.abs());
         let res_tol = 1e-12 * y_scale;
         let ya = val_a - y_target;
