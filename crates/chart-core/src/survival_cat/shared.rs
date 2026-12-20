@@ -287,8 +287,3 @@ pub(super) fn resolve_fresh_data_sheet_or_upstream<'a>(
 ) -> Option<&'a DataSheet> {
     crate::resolve_data_sheet_or_upstream_with_warnings(doc, id, Some(warnings))
 }
-
-pub(super) fn trim_trailing_zeros(buf: &mut String) {
-    let trimmed_len = curvebook_math::trim_decimal_trailing_zeros(buf).len();
-    buf.truncate(trimmed_len);
-}

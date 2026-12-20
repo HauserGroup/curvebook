@@ -141,14 +141,28 @@ fn emit_layout_text_callout(
 ) -> Result<(), ChartError> {
     let expanded = resolve_graph_text(markdown, doc, None);
     let (align, explicit_size, body) = curvebook_text::parse_text_box_directives(&expanded);
+    if !bounds_pt.x.is_finite()
+        || !bounds_pt.y.is_finite()
+        || !bounds_pt.width.is_finite()
+        || !bounds_pt.height.is_finite()
+        || bounds_pt.width < 0.0
+        || bounds_pt.height < 0.0
+    {
+        scene.warnings.push(ChartWarning::new(
+            "invalid_layout_text_callout_bounds",
+            format!("skipped layout text callout with invalid bounds ({}, {}, {}, {})", bounds_pt.x, bounds_pt.y, bounds_pt.width, bounds_pt.height),
+        ));
+        return Ok(());
+    }
     let bounds = RectPt::from(bounds_pt);
+    let has_clip = bounds.width > 0.0 && bounds.height > 0.0;
     let base_fs = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { 10.0 };
     let fs = explicit_size.unwrap_or(base_fs);
     let line_h = fs * 1.3;
     let rich_lines = parse_multiline_markup(body);
     check_layout_primitive_budget(
         scene.primitives.len().saturating_add(extra_table_work),
-        rich_lines.len().saturating_add(2),
+        rich_lines.len().saturating_add(if has_clip { 2 } else { 0 }),
         "layout text callout",
     )?;
     let (anchor_x, anchor) = match align {
@@ -156,7 +170,9 @@ fn emit_layout_text_callout(
         curvebook_text::TextBoxAlign::Center => (bounds.x + bounds.width * 0.5, TextAnchor::Middle),
         curvebook_text::TextBoxAlign::Right => (bounds.x + bounds.width, TextAnchor::End),
     };
-    scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
+    if has_clip {
+        scene.primitives.push(ScenePrimitive::PushClip { rect: bounds });
+    }
     for (line_idx, rich) in rich_lines.into_iter().enumerate() {
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich,
@@ -167,7 +183,9 @@ fn emit_layout_text_callout(
             color: Rgba8::BLACK,
         }));
     }
-    scene.primitives.push(ScenePrimitive::PopClip);
+    if has_clip {
+        scene.primitives.push(ScenePrimitive::PopClip);
+    }
     Ok(())
 }
 
@@ -380,8 +398,8 @@ pub(super) fn emit_layout_contents(
                     ctx.typography,
                 )?;
             }
-            LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, font_size_pt, .. }, bounds) => {
-                emit_layout_text_callout(scene, doc, markdown, curvebook_doc::RectPt::from(bounds), *font_size_pt, extra_table_work)?;
+            LayoutPaintOrder::Other(LayoutItem::TextCallout { markdown, bounds_pt, font_size_pt, .. }, _) => {
+                emit_layout_text_callout(scene, doc, markdown, *bounds_pt, *font_size_pt, extra_table_work)?;
             }
             LayoutPaintOrder::Other(LayoutItem::EmbeddedImage { asset_id, rotation_deg, crop, border, badge_override, .. }, bounds) => {
                 check_layout_primitive_budget(scene.primitives.len().saturating_add(extra_table_work), 3, "layout embedded image")?;
@@ -509,6 +527,7 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
         panel.cache_idx.and_then(|idx| compiled_graphs.get(idx)).and_then(|entry| entry.scene.as_ref())
     };
     let mut col_targets: Vec<Option<f64>> = vec![None; panels.len()];
+    let mut col_scales: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
         let Some(panel_i) = panels.get(i) else { continue };
         let Some(sub_i) = sub_scene_of(panel_i) else { continue };
@@ -525,13 +544,19 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
             }
             let avail_right = (panel_i.bounds.right() - max_origin_x).max(8.0);
             let span_right = (sub_i.width_pt - sub_i.plot_rect_pt.x).max(1.0);
-            if let Some(panel_mut) = panels.get_mut(i) {
-                panel_mut.scale = panel_mut.scale.min(avail_right / span_right).max(0.05);
+            if let Some(scale_slot) = col_scales.get_mut(i) {
+                *scale_slot = Some(panel_i.scale.min(avail_right / span_right).max(0.05));
             }
+        }
+    }
+    for (panel, new_scale) in panels.iter_mut().zip(col_scales) {
+        if let Some(s) = new_scale {
+            panel.scale = s;
         }
     }
 
     let mut row_targets: Vec<Option<f64>> = vec![None; panels.len()];
+    let mut row_scales: Vec<Option<f64>> = vec![None; panels.len()];
     for i in 0..panels.len() {
         let Some(panel_i) = panels.get(i) else { continue };
         let Some(sub_i) = sub_scene_of(panel_i) else { continue };
@@ -549,8 +574,8 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
                 }
                 let avail_bot = (panel_i.bounds.bottom() - max_origin_y).max(8.0);
                 let span_bot = (sub_i.height_pt - sub_i.plot_rect_pt.y).max(1.0);
-                if let Some(panel_mut) = panels.get_mut(i) {
-                    panel_mut.scale = panel_mut.scale.min(avail_bot / span_bot).max(0.05);
+                if let Some(scale_slot) = row_scales.get_mut(i) {
+                    *scale_slot = Some(panel_i.scale.min(avail_bot / span_bot).max(0.05));
                 }
             } else {
                 // Align Cartesian plot baselines (`plot_rect_pt.bottom()`, i.e. the X-axis origin)
@@ -564,6 +589,11 @@ fn align_placed_panel_origins(panels: &mut [PlacedPanel], compiled_graphs: &[Com
                     *slot = Some(min_origin_bottom);
                 }
             }
+        }
+    }
+    for (panel, new_scale) in panels.iter_mut().zip(row_scales) {
+        if let Some(s) = new_scale {
+            panel.scale = s;
         }
     }
 
@@ -870,7 +900,8 @@ fn transform_primitive(prim: &ScenePrimitive, tx: f64, ty: f64, s: f64) -> Scene
 
 /// Compute the axis-aligned bounding box in points of a cropped rectangle `vis`
 /// rotated by `rotation_deg` degrees clockwise around the center of `bounds`.
-fn rotated_cropped_aabb_pt(bounds: RectPt, vis: RectPt, rotation_deg: f64) -> RectPt {
+#[must_use]
+pub fn rotated_cropped_aabb_pt(bounds: RectPt, vis: RectPt, rotation_deg: f64) -> RectPt {
     let cx = bounds.x + 0.5 * bounds.width;
     let cy = bounds.y + 0.5 * bounds.height;
     let (sin_t, cos_t) = rotation_deg.to_radians().sin_cos();
@@ -1031,5 +1062,70 @@ mod tests {
             }
         }
         assert!(checked, "expected pairwise bracket label to be emitted");
+    }
+
+    #[test]
+    fn align_placed_panel_origins_uses_read_only_pass_and_text_callout_guards_bounds() {
+        // HV-302: two stacked panels in the same column where panel 0 clamps scale must still align to the exact same origin_x.
+        let mut s0 = crate::ChartScene::new("p0", "P0", 200.0, 120.0, None);
+        s0.plot_rect_pt = crate::RectPt::new(80.0, 20.0, 100.0, 80.0);
+        let mut s1 = crate::ChartScene::new("p1", "P1", 200.0, 120.0, None);
+        s1.plot_rect_pt = crate::RectPt::new(30.0, 20.0, 150.0, 80.0);
+        let compiled =
+            vec![super::CompiledGraphEntry { scene: Some(s0), warning: None }, super::CompiledGraphEntry { scene: Some(s1), warning: None }];
+        let mut panels = vec![
+            super::PlacedPanel {
+                panel_idx: 0,
+                row_idx: 0,
+                col_idx: 0,
+                bounds: crate::RectPt::new(10.0, 10.0, 160.0, 100.0),
+                badge: None,
+                badge_anchor_pt: None,
+                scale: 1.0,
+                tx: 10.0,
+                ty: 10.0,
+                cache_idx: Some(0),
+            },
+            super::PlacedPanel {
+                panel_idx: 1,
+                row_idx: 1,
+                col_idx: 0,
+                bounds: crate::RectPt::new(10.0, 120.0, 160.0, 100.0),
+                badge: None,
+                badge_anchor_pt: None,
+                scale: 1.0,
+                tx: 10.0,
+                ty: 120.0,
+                cache_idx: Some(1),
+            },
+        ];
+        super::align_placed_panel_origins(&mut panels, &compiled, false);
+        let origin_x0 = panels[0].tx + panels[0].scale * 80.0;
+        let origin_x1 = panels[1].tx + panels[1].scale * 30.0;
+        assert!((origin_x0 - origin_x1).abs() < 1e-9, "column siblings diverged: {origin_x0} vs {origin_x1}");
+
+        // HV-303: zero-sized TextCallout omits zero-area PushClip; non-finite/negative bounds warn and emit zero NaN clips.
+        let doc = ProjectDocument::default();
+        let mut layout = LayoutSheet::new(SheetId::new("l-co"), "Callouts", LayoutSpec::default()).expect("layout");
+        layout.spec.items.push(LayoutItem::TextCallout {
+            id: String::from("co-zero"),
+            markdown: String::from("VisibleZero"),
+            bounds_pt: DocRectPt::new(20.0, 20.0, 0.0, 0.0),
+            font_size_pt: 10.0,
+        });
+        layout.spec.items.push(LayoutItem::TextCallout {
+            id: String::from("co-bad"),
+            markdown: String::from("BadBounds"),
+            bounds_pt: DocRectPt { x: f64::NAN, y: 20.0, width: 40.0, height: 20.0 },
+            font_size_pt: 10.0,
+        });
+        let sc = super::compile_layout_scene(&layout, &doc).expect("compile");
+        assert!(sc.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text() == "VisibleZero")));
+        assert!(
+            !sc.primitives
+                .iter()
+                .any(|p| matches!(p, ScenePrimitive::PushClip { rect } if rect.width <= 0.0 || rect.height <= 0.0 || !rect.x.is_finite()))
+        );
+        assert!(sc.warnings.iter().any(|w| w.code == "invalid_layout_text_callout_bounds"));
     }
 }

@@ -2,7 +2,7 @@ use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimiti
 use curvebook_doc::{CropInsetsPt, ImageMimeKind};
 use curvebook_palette::Rgba8;
 
-use super::{MAX_PDF_OUTPUT_BYTES, PdfError, PdfExportOptions, PdfImageRegistry, fnv1a_64, render_pdf_page_refs_with_limits};
+use super::{MAX_PDF_OUTPUT_BYTES, PdfError, PdfExportOptions, PdfImageRegistry, render_pdf_page_refs_with_limits};
 
 #[test]
 fn aud11_06_raw_stream_budget_rejects_compression_bomb_before_flate() {
@@ -26,22 +26,25 @@ fn aud11_15_pdf_image_registry_verifies_byte_equality_on_hash_bucket_collision()
         asset_id: String::new(),
         media_type: ImageMimeKind::Png,
         pixel_size: (2, 2),
-        rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255],
+        rgba: curvebook_doc::SharedVec::from_vec(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]),
         bounds_pt: RectPt::new(0.0, 0.0, 20.0, 20.0),
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
         content_hash: Default::default(),
     };
-    let img_b = SceneRasterImage { rgba: vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], ..img_a.clone() };
+    let img_b = SceneRasterImage {
+        rgba: curvebook_doc::SharedVec::from_vec(vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]),
+        ..img_a.clone()
+    };
     let opts = PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() };
     let mut reg = PdfImageRegistry::default();
     let mut cum = 0usize;
 
     let idx_a = reg.register(&img_a, &opts, &mut cum, MAX_PDF_OUTPUT_BYTES).expect("register img_a");
     assert_eq!(idx_a, 0);
-    // Inject an adversarial hash-bucket collision: place `idx_a` into `img_b`'s FNV-1a bucket.
-    let colliding_key = (2u32, 2u32, fnv1a_64(&img_b.rgba));
+    // Inject an adversarial hash-bucket collision: place `idx_a` into `img_b`'s content_hash bucket.
+    let colliding_key = (2u32, 2u32, img_b.content_hash());
     reg.buckets.entry(colliding_key).or_default().push(idx_a);
 
     // Byte-equality verification must reject `idx_a` and register `img_b` as a distinct entry.
@@ -150,7 +153,7 @@ fn check_finite_rect_rejects_non_finite_raster_bounds_even_when_fully_cropped() 
             asset_id: String::from("img"),
             media_type: ImageMimeKind::Png,
             pixel_size: (1, 1),
-            rgba: vec![255, 0, 0, 255],
+            rgba: curvebook_doc::SharedVec::from_vec(vec![255, 0, 0, 255]),
             bounds_pt: rect,
             crop: CropInsetsPt { left_pt: 100.0, right_pt: 0.0, top_pt: 0.0, bottom_pt: 0.0 },
             rotation_deg: 0.0,
@@ -241,4 +244,62 @@ fn pdf_content_stream_trims_trailing_zeros_and_normalizes_negative_zero() {
     assert!(!raw.contains("-0 "), "must not emit negative zero in PDF stream:\n{raw}");
     assert!(!raw.contains(".000 m"), "must not emit trailing .000 on move coordinates:\n{raw}");
     assert!(!raw.contains("12.00 Tf"), "must not emit trailing .00 on integer font size:\n{raw}");
+}
+
+#[test]
+fn selectable_pdf_honors_serif_and_mono_font_families_via_outlined_actual_text() {
+    use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::{RichSpan, RichText};
+
+    use crate::{PdfExportOptions, PdfVersion, render_pdf};
+
+    let mut mono = RichSpan::plain("CODE");
+    mono.font_family = Some(String::from("Courier New"));
+    let mut serif = RichSpan::plain("SERIF");
+    serif.font_family = Some(String::from("Times New Roman"));
+    let mut scene = ChartScene::new("pdf-family", "Families", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::new(vec![mono, serif]),
+        anchor_pt: PointPt::new(10.0, 40.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let pdf = render_pdf(
+        &scene,
+        &PdfExportOptions { version: PdfVersion::Pdf17, compress_streams: false, outline_text: false, ..PdfExportOptions::default() },
+    )
+    .expect("render family pdf");
+    let raw = String::from_utf8_lossy(&pdf);
+    assert!(raw.contains("/ActualText <FEFF0043004F00440045>"), "mono span must preserve ActualText:\n{raw}");
+    assert!(raw.contains("/ActualText <FEFF00530045005200490046>"), "serif span must preserve ActualText:\n{raw}");
+    assert!(!raw.contains(" Tj\n"), "non-sans family spans must not fall back to primary sans Tj:\n{raw}");
+}
+
+#[test]
+fn multipage_pdf_downscales_selective_raster_layers_instead_of_erroring() {
+    use curvebook_chart::{ChartScene, FillPaint, Path2D, RasterLayer, RectPt, ScenePrimitive};
+    use curvebook_palette::Rgba8;
+
+    use crate::{PdfExportOptions, render_pdf_pages};
+
+    let mut small_pages = Vec::new();
+    for p in 0..2_usize {
+        let mut s = ChartScene::new(format!("sp-{p}"), format!("Small {p}"), 100.0, 100.0, Some(Rgba8::WHITE));
+        let start = s.primitives.len();
+        s.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(10.0, 10.0, 10.0, 10.0)),
+            fill: Some(FillPaint::solid(Rgba8::BLACK)),
+            stroke: None,
+            clip: None,
+        });
+        let end = s.primitives.len();
+        s.raster_layers.push(RasterLayer::new(format!("sl-{p}"), start, end, RectPt::new(0.0, 0.0, 40.0, 40.0), None, 72));
+        small_pages.push(s);
+    }
+    let pdf = render_pdf_pages(&small_pages, &PdfExportOptions::default()).expect("multipage selective raster pdf");
+    assert!(pdf.starts_with(b"%PDF-"));
 }

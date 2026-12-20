@@ -1138,6 +1138,7 @@ fn embedded_result_table_and_live_table_unified_features() {
     let ds = DataSheet::new(SheetId::new("d-1"), "Data", TableArchetype::Column(col)).expect("ds");
     let mut res =
         ResultSheet::new(AnalysisSpec::new("r-1", "d-1", AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).expect("spec")).expect("res");
+    res.analysis.show_significance_stars = true;
     res.status = ResultStatus::UpToDate;
     res.tabs = vec![ResultTab {
         id: String::from("anova"),

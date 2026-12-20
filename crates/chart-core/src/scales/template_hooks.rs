@@ -58,7 +58,12 @@ fn resolve_single_hook(token: &str, doc: &ProjectDocument, paired_info: Option<&
                     }
                     let ds_title = crate::equation_box::dataset_title_for_result(doc, res, 0)?;
                     let prefixed = format!("{ds_title}.{needle}");
-                    res.scalars.iter().find(|s| s.data_set_index.is_none() && s.key.trim().eq_ignore_ascii_case(&prefixed) && s.value.is_finite())
+                    res.scalars.iter().find(|s| {
+                        s.data_set_index.is_none()
+                            && s.key.trim().eq_ignore_ascii_case(&prefixed)
+                            && s.value.is_finite()
+                            && !crate::equation_box::is_unstable_masked_scalar(res, &s.key, Some(0), Some(doc))
+                    })
                 })
                 .map(|s| s.value)?;
             Some(format_scalar_clean(val))
@@ -96,7 +101,12 @@ fn resolve_single_hook(token: &str, doc: &ProjectDocument, paired_info: Option<&
                     }
                     let ds_title = crate::equation_box::dataset_title_for_result(doc, res, ds)?;
                     let prefixed = format!("{ds_title}.{needle}");
-                    res.scalars.iter().find(|s| s.data_set_index.is_none() && s.key.trim().eq_ignore_ascii_case(&prefixed) && s.value.is_finite())
+                    res.scalars.iter().find(|s| {
+                        s.data_set_index.is_none()
+                            && s.key.trim().eq_ignore_ascii_case(&prefixed)
+                            && s.value.is_finite()
+                            && !crate::equation_box::is_unstable_masked_scalar(res, &s.key, Some(ds), Some(doc))
+                    })
                 })
                 .map(|s| s.value)?;
             Some(format_scalar_clean(val))

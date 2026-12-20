@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use curvebook_doc::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
-    MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt,
+    MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, SharedVec,
 };
 use curvebook_text::parse_markup;
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -83,7 +83,7 @@ pub struct EmbeddedImageDrawSpec<'a> {
     pub badge_override: Option<&'a str>,
 }
 
-type CachedImageDecode = Result<((u32, u32), Vec<u8>), String>;
+type CachedImageDecode = Result<((u32, u32), SharedVec<u8>), String>;
 
 /// Per-scene decoded RGBA cache keyed by `asset_id` so repeated references decode once.
 #[derive(Debug, Default)]
@@ -170,13 +170,13 @@ pub fn emit_embedded_image_primitive_cached(
                 }
             } else {
                 c.decode_calls += 1;
-                let res = decode_asset_rgba8(asset);
+                let res: CachedImageDecode = decode_asset_rgba8(asset).map(|(dims, raw)| (dims, SharedVec::from_vec(raw)));
                 let out = res.clone();
                 c.entries.insert(asset.asset_id.clone(), res);
                 out
             }
         }
-        None => decode_asset_rgba8(asset),
+        None => decode_asset_rgba8(asset).map(|(dims, raw)| (dims, SharedVec::from_vec(raw))),
     };
 
     let ((w, h), rgba) = match decoded_res {
@@ -361,8 +361,10 @@ mod tests {
             emit_embedded_image_primitive_cached(&mut scene, &doc, &spec, Some(&mut budget), Some(&mut cache));
         }
         assert_eq!(cache.decode_calls(), 1, "repeated asset_id should decode exactly once per scene");
-        let raster_count = scene.primitives.iter().filter(|p| matches!(p, ScenePrimitive::RasterImage(_))).count();
-        assert_eq!(raster_count, 4);
+        let rasters: Vec<_> =
+            scene.primitives.iter().filter_map(|p| if let ScenePrimitive::RasterImage(img) = p { Some(img) } else { None }).collect();
+        assert_eq!(rasters.len(), 4);
+        assert!(rasters.windows(2).all(|w| w[0].rgba.ptr_eq(&w[1].rgba)), "cached rasters must share RGBA buffer in O(1)");
         assert_eq!(budget, 4 * 32 * 32);
         assert!(budget <= MAX_IMAGE_PIXELS);
     }

@@ -163,11 +163,7 @@ pub struct PreparedSharedLegend {
 
 fn parse_legend_rich(raw: &str, doc: &ProjectDocument, info_id: Option<&SheetId>) -> RichText {
     let expanded = resolve_template_hooks_with_info(raw, doc, info_id);
-    if expanded.contains('<') || expanded.contains('\\') || expanded.contains("^{") || expanded.contains("_{") {
-        parse_markup(&expanded)
-    } else {
-        RichText::plain(&expanded)
-    }
+    if expanded.contains(['<', '\\', '^', '_', '*', '&', '$']) { parse_markup(&expanded) } else { RichText::plain(&expanded) }
 }
 
 #[doc(hidden)]

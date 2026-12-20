@@ -1,31 +1,14 @@
 //! Kaplan-Meier number-at-risk table rendering beneath the plot frame.
 
+use curvebook_doc::{ResultCell, ResultSheet, ResultTab};
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
 use curvebook_text::{RichText, measure_text_pt_with_typography, parse_markup};
 
-use super::KmCurveData;
-use crate::scales::compute_segment_tick_values;
+use super::{KmCurveData, result_curve_label};
+use crate::scales::{compute_segment_tick_values, truncate_plain_to_width_pt};
 use crate::scene::{ChartScene, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
 use crate::xy::{SegmentedAxis, format_point_value};
-
-fn truncate_nar_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    if measure_text_pt_with_typography(&RichText::plain(label), font_pt, typography, None).width_pt <= max_w {
-        return label.to_owned();
-    }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if measure_text_pt_with_typography(&RichText::plain(&cand), font_pt, typography, None).width_pt <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { "…".to_owned() } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
-}
 
 pub(super) fn draw_number_at_risk_table(
     scene: &mut ChartScene,
@@ -61,7 +44,7 @@ pub(super) fn draw_number_at_risk_table(
             heading_font = (font_pt * (max_label_w / hw)).clamp_or_lo(4.5, font_pt);
         }
         if measure_text_pt_with_typography(&heading_rich, heading_font, typography, None).width_pt > max_label_w {
-            heading_rich = RichText::plain(truncate_nar_label("Number at risk", max_label_w, heading_font, typography));
+            heading_rich = RichText::plain(truncate_plain_to_width_pt("Number at risk", max_label_w, heading_font, typography));
         }
     }
     scene.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -98,7 +81,7 @@ pub(super) fn draw_number_at_risk_table(
     }
     for (idx, cohort) in cohorts.iter().enumerate() {
         let row_y = top_y + first_gap + (idx as f64) * row_step;
-        let fitted = truncate_nar_label(&cohort.label, max_label_w, font_pt, typography);
+        let fitted = truncate_plain_to_width_pt(&cohort.label, max_label_w, font_pt, typography);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: RichText::plain(fitted),
             anchor_pt: PointPt::new(label_right_x, row_y),
@@ -125,4 +108,96 @@ pub(super) fn draw_number_at_risk_table(
             }));
         }
     }
+}
+
+/// One parsed `NumberAtRisk` schedule row: `(time, at_risk_before, events)`.
+pub(super) type NarRow = (f64, usize, usize);
+
+fn parse_nar_row(row: &[ResultCell]) -> Option<(&str, NarRow)> {
+    let Some(ResultCell::Text(lbl)) = row.first() else { return None };
+    let row_t = row.get(1).and_then(ResultCell::as_f64)?;
+    let risk = row.get(2).and_then(ResultCell::as_f64)?;
+    let events = row.get(3).and_then(ResultCell::as_f64)?;
+    if !row_t.is_finite() || !risk.is_finite() || !events.is_finite() || risk < 0.0 || events < 0.0 {
+        return None;
+    }
+    Some((lbl.as_str(), (row_t, risk as usize, events as usize)))
+}
+
+pub(super) fn same_schedule_time(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Rows of the `NumberAtRisk` schedule tab belonging to fitted curve `curve_idx`.
+pub(super) fn cohort_nar_rows(tab: &ResultTab, res: &ResultSheet, curve_idx: usize, cohort_label: &str) -> Vec<NarRow> {
+    let Some(fc) = res.fitted_curves.get(curve_idx) else { return Vec::new() };
+    let offset: usize = res.fitted_curves.iter().take(curve_idx).map(|c| c.points.len().saturating_sub(1)).sum();
+    let n_steps = fc.points.len().saturating_sub(1);
+    if n_steps > 0
+        && let Some(slice) = offset.checked_add(n_steps).and_then(|end| tab.rows.get(offset..end))
+    {
+        let positional: Option<Vec<NarRow>> = slice
+            .iter()
+            .zip(fc.points.iter().skip(1))
+            .map(|(row, pt)| {
+                let (lbl, parsed) = parse_nar_row(row)?;
+                (lbl == cohort_label && same_schedule_time(parsed.0, pt.x)).then_some(parsed)
+            })
+            .collect();
+        if let Some(rows) = positional {
+            return rows;
+        }
+    }
+
+    let mut runs: Vec<Vec<NarRow>> = Vec::new();
+    let mut prev_matching = false;
+    for row in &tab.rows {
+        let Some((lbl, parsed)) = parse_nar_row(row) else { continue };
+        if lbl != cohort_label {
+            prev_matching = false;
+            continue;
+        }
+        let continues_run = prev_matching && runs.last().and_then(|r| r.last()).is_some_and(|&(t_prev, _, _)| parsed.0 > t_prev);
+        if continues_run {
+            if let Some(run) = runs.last_mut() {
+                run.push(parsed);
+            }
+        } else {
+            runs.push(vec![parsed]);
+        }
+        prev_matching = true;
+    }
+    let rank = res.fitted_curves.iter().enumerate().take(curve_idx).filter(|(j, c)| result_curve_label(res, c, *j) == cohort_label).count();
+    runs.into_iter().nth(rank).unwrap_or_default()
+}
+
+pub(super) fn nar_at_time(rows: &[NarRow], t: f64) -> Option<usize> {
+    rows.iter().find(|&&(row_t, _, _)| row_t >= t - 1e-9).map(|&(_, risk, _)| risk)
+}
+
+pub(super) fn extract_censored_from_nar_rows(rows: &[NarRow], col_idx: usize, out: &mut Vec<(f64, Option<usize>, usize)>) {
+    for (i, &(t_i, n_i, d_i)) in rows.iter().enumerate() {
+        let next_n = rows.get(i + 1).map_or(0, |&(_, n_next, _)| n_next);
+        if n_i > d_i.saturating_add(next_n) {
+            out.push((t_i, None, col_idx));
+        }
+    }
+}
+
+pub(super) fn greenwood_se_series_from_nar(nar_rows: &[NarRow]) -> Vec<(f64, f64)> {
+    let mut surv = 1.0_f64;
+    let mut greenwood_sum = 0.0_f64;
+    let mut out = Vec::with_capacity(nar_rows.len());
+    for &(t, n_at_risk, d_i) in nar_rows {
+        if d_i > 0 && n_at_risk > 0 {
+            let nf = n_at_risk as f64;
+            let df = d_i as f64;
+            surv *= (1.0 - df / nf).max(0.0);
+            if n_at_risk > d_i {
+                greenwood_sum += df / (nf * (nf - df));
+            }
+        }
+        out.push((t, surv * greenwood_sum.sqrt()));
+    }
+    out
 }

@@ -753,7 +753,8 @@ impl<'a> StreamCtx<'a, '_> {
         };
         let tagged = self.begin_actual_text_span(actual_text);
         for glyph in glyphs {
-            self.emit_single_outlined_glyph(glyph, state.base_color, span_size, &xform)?;
+            let glyph_size = effective_outlined_glyph_size_pt(glyph, span_size);
+            self.emit_single_outlined_glyph(glyph, state.base_color, glyph_size, &xform)?;
         }
         if tagged {
             self.end_actual_text_span();
@@ -807,7 +808,8 @@ impl<'a> StreamCtx<'a, '_> {
             let logical_line: String = line.spans.iter().map(|s| s.text.as_str()).collect();
             let tagged = self.begin_actual_text_span(&logical_line);
             for glyph in &outlines {
-                self.emit_single_outlined_glyph(glyph, text.color, text.font_size_pt, &xform)?;
+                let glyph_size = effective_outlined_glyph_size_pt(glyph, text.font_size_pt);
+                self.emit_single_outlined_glyph(glyph, text.color, glyph_size, &xform)?;
             }
             if tagged {
                 self.end_actual_text_span();
@@ -1041,5 +1043,98 @@ impl TextOutlineTransform {
         let y_scene = self.ay + u * self.sin_a + v * self.cos_a;
         let y_pdf = checked_pdf_scalar(self.page_h - y_scene, "outlined glyph y")?;
         Ok(PointPt::new(x_scene, y_pdf))
+    }
+}
+
+fn effective_outlined_glyph_size_pt(glyph: &PositionedGlyphOutline, fallback_size_pt: f64) -> f64 {
+    if glyph.font_size_pt.is_finite() && glyph.font_size_pt > 0.0 { glyph.font_size_pt } else { fallback_size_pt }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_contour_outlined_glyph_uses_scaled_glyph_font_size_with_fallback() {
+        let options = PdfExportOptions::default();
+        let typography = ExportTypography::default();
+        let embedded = EmbeddedPdfFonts::empty();
+        let mut usage = Vec::new();
+        let mut images = PdfImageRegistry::default();
+        let mut cumulative_stream_bytes = 0_usize;
+        let mut text_ctx = TextLayoutContext::default();
+        let mut ctx = StreamCtx {
+            buf: String::new(),
+            used: PageResourcesUsed::default(),
+            page_h: 100.0,
+            color_space: PdfColorSpace::Srgb,
+            outline_text: true,
+            options: &options,
+            embedded_fonts: &embedded,
+            doc_face_usage: &mut usage,
+            typography: &typography,
+            fallbacks: None,
+            images: &mut images,
+            cumulative_raw_stream_bytes: 0,
+            raw_stream_limit: 1024 * 1024,
+            cumulative_stream_bytes: &mut cumulative_stream_bytes,
+            max_output_bytes: 1024 * 1024,
+            text_ctx: &mut text_ctx,
+            path_group_open: false,
+            path_group_clip: None,
+            path_state: PdfPathGraphicsState::default(),
+        };
+        let mut state = SelectableTextState {
+            anchor_pt: PointPt::new(10.0, 40.0),
+            base_color: Rgba8::BLACK,
+            font_size_pt: 20.0,
+            cos_a: 1.0,
+            sin_a: 0.0,
+            active_alpha: 255,
+            active_color: Rgba8::BLACK,
+            active_font: None,
+            active_rise: 0.0,
+            active_bold_stroke: false,
+            active_bold_width: 0.0,
+            active_stroke_color: None,
+            active_italic_slant: false,
+            pen_u: 0.0,
+            line_v: 0.0,
+            in_text_block: false,
+            pending_underlines: Vec::new(),
+        };
+        let open_cmds = vec![GlyphOutlineCmd::MoveTo { x_pt: 0.0, y_pt: 0.0 }, GlyphOutlineCmd::LineTo { x_pt: 5.0, y_pt: 8.0 }];
+        let glyphs = vec![
+            PositionedGlyphOutline {
+                codepoint: '2',
+                origin_x_pt: 0.0,
+                origin_y_pt: 0.0,
+                advance_x_pt: 6.0,
+                color: None,
+                commands: open_cmds.clone(),
+                font_cache_id: 0,
+                glyph_id: 0,
+                font_size_pt: 12.0,
+                synthetic_slant: false,
+                underlined: false,
+            },
+            PositionedGlyphOutline {
+                codepoint: 'x',
+                origin_x_pt: 6.0,
+                origin_y_pt: 0.0,
+                advance_x_pt: 10.0,
+                color: None,
+                commands: open_cmds,
+                font_cache_id: 0,
+                glyph_id: 0,
+                font_size_pt: 0.0,
+                synthetic_slant: false,
+                underlined: false,
+            },
+        ];
+        ctx.emit_prepared_outlined_segment(&glyphs, "2x", 16.0, 20.0, &mut state).expect("emit prepared outlined segment");
+        // 12.0 * 0.08 = 0.96 w for the scaled superscript glyph; 20.0 * 0.08 = 1.6 w for the zero-size fallback.
+        assert!(ctx.buf.contains(" 0.96 w "), "expected scaled 12pt glyph stroke width 0.96 w:\n{}", ctx.buf);
+        assert!(ctx.buf.contains(" 1.6 w "), "expected fallback 20pt glyph stroke width 1.6 w:\n{}", ctx.buf);
     }
 }

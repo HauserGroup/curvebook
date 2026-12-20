@@ -21,7 +21,7 @@ use super::{find_matching_result_where_checked, has_blocked_matching_result, res
 use crate::scene::{
     ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor,
 };
-use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, path_line, path_move, solid_stroke};
+use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, layout_and_render_segmented_chrome, solid_stroke};
 use crate::xy::format_point_value;
 
 const MAX_AUTO_DENDRO_LEAVES: usize = 120;
@@ -142,7 +142,7 @@ fn extract_dendrogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
                     num_cols.iter().map(|&c| mv.variables.get(c)?.cells.get(r)?.active_number().filter(|v| v.is_finite())).collect();
                 if let Some(v) = vals {
                     let lbl = label_col
-                        .and_then(|lc| mv.variables.get(lc)?.cells.get(r)?.active_text().map(str::to_owned))
+                        .and_then(|lc| super::super::multivariate::cell_token(mv.variables.get(lc)?, r))
                         .or_else(|| mv.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned())
                         .unwrap_or_else(|| format!("Obs {}", r + 1));
                     r_vec.push(v);
@@ -209,7 +209,8 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
     let max_merge_dist =
         extracted.merges.iter().filter_map(|m| (m.distance.is_finite() && m.distance >= 0.0).then_some(m.distance)).fold(0.0_f64, f64::max);
     let cut_h = extracted.cut_height.filter(|h| h.is_finite() && *h >= 0.0);
-    let y_max = max_merge_dist.max(cut_h.unwrap_or(0.0)).max(1e-6) * 1.12;
+    let raw_top = max_merge_dist.max(cut_h.unwrap_or(0.0));
+    let y_max = if raw_top > 0.0 { raw_top * 1.12 } else { 1.0 };
 
     let frame_graph =
         apply_default_axis_titles(graph, extracted.axis_subject_label.clone(), format!("Merge Distance ({})", extracted.linkage_label), true);
@@ -286,16 +287,31 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
 
         let (_, px_l, _) = x_axis.map_clamped_to_nearest(x_l);
         let (_, px_r, _) = x_axis.map_clamped_to_nearest(x_r);
-        let (_, py_l, _) = y_axis.map_clamped_to_nearest(h_l);
-        let (_, py_r, _) = y_axis.map_clamped_to_nearest(h_r);
-        let (_, py_m, _) = y_axis.map_clamped_to_nearest(h_m);
 
-        let mut path = Path2D::new();
-        path_move(&mut path, PointPt::new(px_l, py_l));
-        path_line(&mut path, PointPt::new(px_l, py_m));
-        path_line(&mut path, PointPt::new(px_r, py_m));
-        path_line(&mut path, PointPt::new(px_r, py_r));
-        scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(r) });
+        // Emit vertical legs and top crossbar per axis segment so broken Y axes never paint across gaps (`HV-273`).
+        for (px, h_base) in [(px_l, h_l), (px_r, h_r)] {
+            for span in y_axis.map_interval(h_base, h_m) {
+                let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(px, span.start_pt), PointPt::new(px, span.end_pt)),
+                    fill: None,
+                    stroke: Some(stroke),
+                    clip: Some(seg_clip),
+                });
+            }
+        }
+        if let Some((y_seg_idx, py_m)) = y_axis.map_value(h_m) {
+            let y_clip = y_axis.segment_clip_rect(r, y_seg_idx);
+            for x_span in x_axis.map_interval(x_l, x_r) {
+                let x_clip = x_axis.segment_clip_rect(y_clip, x_span.segment_index);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(x_span.start_pt, py_m), PointPt::new(x_span.end_pt, py_m)),
+                    fill: None,
+                    stroke: Some(stroke),
+                    clip: Some(x_clip),
+                });
+            }
+        }
 
         let x_mid = 0.5 * (x_l + x_r);
         if let Some(slot) = merge_coords.get_mut(step) {
@@ -304,21 +320,22 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
         if let Some(slot) = merge_cluster.get_mut(step) {
             *slot = same_cl;
         }
-        let (_, px_mid, _) = x_axis.map_clamped_to_nearest(x_mid);
-        scene.plotted_points.push(PlottedPointMeta {
-            center_pt: PointPt::new(px_mid, py_m),
-            radius_pt: 3.5,
-            source_cell: SourceCellId { sheet_id: sheet_id.clone(), row: step, col: 2, subcol: 0 },
-            series_label: format!("Merge {}", step + 1),
-            value_summary: format!("distance={}, size={}", format_point_value(h_m), m.cluster_size),
-        });
+        if let (Some((_, px_mid)), Some((_, py_m))) = (x_axis.map_value(x_mid), y_axis.map_value(h_m)) {
+            scene.plotted_points.push(PlottedPointMeta {
+                center_pt: PointPt::new(px_mid, py_m),
+                radius_pt: 3.5,
+                source_cell: SourceCellId { sheet_id: sheet_id.clone(), row: step, col: 2, subcol: 0 },
+                series_label: format!("Merge {}", step + 1),
+                value_summary: format!("distance={}, size={}", format_point_value(h_m), m.cluster_size),
+            });
+        }
     }
 
     // Optional cut-height dashed horizontal reference line.
     if let Some(ch) = cut_h {
         let style = crate::resolve_figure_style(doc, &graph.spec);
         let accent = graph.spec.palette.color_at(1);
-        if let Some(py_cut) = emit_horizontal_ref_line(scene, &y_axis, ch, solid_stroke(accent, 1.1, LineDashStyle::Dashed)) {
+        if let Some(py_cut) = emit_horizontal_ref_line(scene, &x_axis, &y_axis, ch, solid_stroke(accent, 1.1, LineDashStyle::Dashed)) {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(format!("Cut h = {}", format_point_value(ch))),
                 anchor_pt: PointPt::new(r.right() - 4.0, (py_cut - 4.0).max(r.y + 10.0)),

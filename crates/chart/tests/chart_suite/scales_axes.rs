@@ -39,6 +39,7 @@ fn build_sample_doc_and_graph() -> (ProjectDocument, GraphSheet) {
         AnalysisSpec::new(SheetId::new("fit-1"), data.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).expect("analysis"),
     )
     .expect("result");
+    result.analysis.show_significance_stars = true;
     result.status = ResultStatus::UpToDate;
     result.scalars.push(ResultScalarEntry { key: String::from("IC50"), data_set_index: Some(0), value: 2.5, units: Some(String::from("nM")) });
     result.tabs.push(ResultTab {
@@ -1677,12 +1678,14 @@ fn axis_tick_directions_labels_and_transparent_paper_fill() {
         })
         .count();
     assert_eq!(x_ticks, 0, "TickDirection::None must suppress X ticks");
+    let (plot_x, max_y) = (s_inside_none.plot_rect_pt.x - 1.0, s_inside_none.height_pt - 15.0);
     let x_nums: Vec<String> = s_inside_none
         .primitives
         .iter()
         .filter_map(|p| match p {
-            ScenePrimitive::Text(t) if t.anchor_pt.y > x_bottom && t.anchor_pt.y < s_inside_none.height_pt - 15.0 && t.rich.plain_text() != "X" => {
-                Some(t.rich.plain_text())
+            ScenePrimitive::Text(t) if t.anchor_pt.x >= plot_x && t.anchor_pt.y > x_bottom && t.anchor_pt.y < max_y => {
+                let s = t.rich.plain_text();
+                (s != "X").then_some(s)
             }
             _ => None,
         })

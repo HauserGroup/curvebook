@@ -838,7 +838,7 @@ fn draw_raster_image_ignores_non_finite_origin_and_respects_fractional_clip() {
     use curvebook_chart::SceneRasterImage;
     use curvebook_doc::{CropInsetsPt, ImageMimeKind};
 
-    let solid_red = [220, 30, 30, 255].repeat(16);
+    let solid_red = curvebook_doc::SharedVec::from_vec([220, 30, 30, 255].repeat(16));
     let mut scene = ChartScene::new("img-nan", "Img NaN", 40.0, 40.0, Some(Rgba8::WHITE));
     for (x, y) in [(f64::NAN, 5.0), (5.0, f64::INFINITY), (f64::NEG_INFINITY, 5.0)] {
         scene.primitives.push(ScenePrimitive::RasterImage(SceneRasterImage {
@@ -886,7 +886,7 @@ fn make_raster_prim(asset_id: &str, width: u32, height: u32, rgba: Vec<u8>, boun
         asset_id: asset_id.to_owned(),
         media_type: ImageMimeKind::Png,
         pixel_size: (width, height),
-        rgba,
+        rgba: curvebook_doc::SharedVec::from_vec(rgba),
         bounds_pt,
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
@@ -1209,4 +1209,66 @@ fn thin_sigmoidal_cubic_stroke_has_zero_column_dropouts() {
         }
     }
     assert!(missing_cols.is_empty(), "0.5 px curved sigmoidal stroke had dropout gaps at x-columns: {missing_cols:?}");
+}
+
+#[test]
+fn render_raster_image_with_bounds_rejects_extreme_and_subnormal_bounds_without_painting() {
+    use curvebook_chart::SceneRasterImage;
+    use curvebook_doc::{CropInsetsPt, ImageMimeKind};
+
+    let solid_red = [220u8, 20, 20, 255].repeat(4);
+    let clip = super::ClipRectPx { min_x: 0.0, min_y: 0.0, max_x: 20.0, max_y: 20.0 };
+    let bad_bounds = [
+        RectPt { x: 1e308, y: 1e308, width: 1e308, height: 1e308 },
+        RectPt { x: 5.0, y: 5.0, width: 1e-320, height: 10.0 },
+        RectPt { x: 5.0, y: 5.0, width: 10.0, height: 1e-320 },
+        RectPt { x: f64::NAN, y: 0.0, width: 10.0, height: 10.0 },
+    ];
+    for bounds in bad_bounds {
+        let mut dst = super::RasterImage { width_px: 20, height_px: 20, dpi: 72, rgba: vec![255; 20 * 20 * 4] };
+        let prim = SceneRasterImage {
+            asset_id: String::from("bad-bounds"),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (2, 2),
+            rgba: solid_red.clone().into(),
+            bounds_pt: bounds,
+            crop: CropInsetsPt::default(),
+            rotation_deg: 15.0,
+            clip: None,
+            content_hash: Default::default(),
+        };
+        super::image::render_raster_image_with_bounds(&mut dst, &prim, bounds, 1.0, 1.0, clip);
+        assert!(dst.rgba.as_chunks::<4>().0.iter().all(|px| *px == [255, 255, 255, 255]), "degenerate bounds {bounds:?} must not paint pixels");
+    }
+}
+
+#[test]
+fn opaque_circle_batch_preserves_z_order_borders_and_larger_colocated_circles() {
+    let fill = Some(FillPaint::solid(Rgba8::rgb(220, 30, 30)));
+    let stroke = Some(StrokePaint::solid(Rgba8::BLACK, 2.0));
+
+    // 1. Overlapping circles (r = 12 px > stamped limit): circle 2's black border inside
+    //    circle 1's red interior must remain visible rather than erased by a 2-pass union.
+    let mut overlap = ChartScene::new("overlap-circles", "Overlap Circles", 80.0, 60.0, Some(Rgba8::WHITE));
+    overlap.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(30.0, 30.0, 12.0, true), fill, stroke, clip: None });
+    overlap.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(40.0, 30.0, 12.0, true), fill, stroke, clip: None });
+    let img = render_scene(&overlap, RenderTargetSpec { width_px: 80, height_px: 60, dpi: 72 }).expect("overlap render");
+    // Pixel (28, 30) is on circle 2's left stroke (distance 12 from x=40) inside circle 1's interior (distance 2 from x=30).
+    let border_idx = (30 * 80 + 28) * 4;
+    let border_px = &img.rgba[border_idx..border_idx + 4];
+    assert!(
+        border_px[0] < 80 && border_px[1] < 80 && border_px[2] < 80,
+        "overlapping second circle's black border must not be erased by first circle's fill; got {border_px:?}"
+    );
+
+    // 2. Co-located small (r = 2 px) then larger (r = 4.5 px) circles at the same center:
+    //    quantized dedup must include radius/width so the larger circle is not dropped.
+    let mut coloc = ChartScene::new("coloc-circles", "Colocated Circles", 40.0, 40.0, Some(Rgba8::WHITE));
+    coloc.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(20.0, 20.0, 2.0, true), fill, stroke, clip: None });
+    coloc.primitives.push(ScenePrimitive::Path { path: cubic_circle_path(20.0, 20.0, 4.5, true), fill, stroke, clip: None });
+    let coloc_img = render_scene(&coloc, RenderTargetSpec { width_px: 40, height_px: 40, dpi: 72 }).expect("coloc render");
+    // Pixel (24, 20) is at distance 4 from center: outside r=2+1=3, inside r=4.5+1=5.5.
+    let ring_idx = (20 * 40 + 24) * 4;
+    let ring_px = &coloc_img.rgba[ring_idx..ring_idx + 4];
+    assert_ne!(ring_px, &[255, 255, 255, 255], "larger co-located circle must not be dropped by dedup");
 }

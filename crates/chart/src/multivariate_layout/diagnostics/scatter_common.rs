@@ -6,9 +6,43 @@ use curvebook_text::RichText;
 
 use super::DiagPoint;
 use crate::markers::emit_marker;
+use crate::scales::segment_cell_rect;
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_frame, layout_and_render_segmented_chrome, path_line, path_move};
 use crate::xy::SegmentedAxis;
+
+/// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges on
+/// `UnifiedV1` while keeping saved `LegacyV1` figures bit-identical (`HV-073`, `F2.11`).
+pub(in crate::multivariate_layout) fn proportional_axis_pad(spec: &GraphSpec, min_v: f64, max_v: f64, frac: f64) -> f64 {
+    if matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
+        return (max_v - min_v).max(1.0) * frac;
+    }
+    let span = (max_v - min_v).abs();
+    if span.is_finite() && span > 0.0 {
+        span * frac
+    } else {
+        let anchor = min_v.abs().max(max_v.abs());
+        if anchor.is_finite() && anchor > 0.0 { anchor * frac } else { frac }
+    }
+}
+
+/// Format a diagnostic badge P-value using `curvebook_math::format::format_checklist_p_value` (`HV-525`).
+pub(super) fn format_diag_p_eq(p: f64) -> String {
+    let formatted = curvebook_math::format::format_checklist_p_value(p);
+    if formatted.starts_with('<') || formatted.starts_with('>') { format!("P {formatted}") } else { format!("P = {formatted}") }
+}
+
+/// Format a diagnostic readout (Bland–Altman bias/LoA, Forest plot CI) compactly: preserves `:.2`
+/// for `0` and normal-scale values (`0.01 <= |v| < 1e6`) while switching to 3 significant digits
+/// for sub-cent or huge magnitudes so small-scale assays never collapse to `0.00` (`HV-358`, `HV-360`).
+pub(super) fn format_diag_compact_value(v: f64) -> String {
+    if !v.is_finite() {
+        return v.to_string();
+    }
+    let clean = curvebook_math::normalize_zero(v);
+    let abs = clean.abs();
+    if abs == 0.0 || (0.01..1e6).contains(&abs) { format!("{clean:.2}") } else { curvebook_math::format::format_significant_digits(clean, 3) }
+}
 
 pub(super) fn emit_empty_diagnostic(scene: &mut ChartScene, code: &'static str, message: &'static str) -> Result<(), ChartError> {
     scene.warnings.push(ChartWarning::new(code, message));
@@ -115,27 +149,49 @@ pub(super) fn emit_diag_scatter_points(
     scene.record_scatter_layer_if_dense(spec, "diag-scatter", scatter_start, emitted_count, scene.plot_rect_pt, Some(scene.plot_rect_pt));
 }
 
-pub(super) fn emit_horizontal_ref_line(scene: &mut ChartScene, y_axis: &SegmentedAxis, y_val: f64, stroke: StrokePaint) -> Option<f64> {
-    let r = scene.plot_rect_pt;
-    let (_, yp) = y_axis.map_value(y_val)?;
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(PointPt::new(r.x, yp), PointPt::new(r.right(), yp)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(r),
-    });
+pub(super) fn emit_horizontal_ref_line(
+    scene: &mut ChartScene,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    y_val: f64,
+    stroke: StrokePaint,
+) -> Option<f64> {
+    let (y_seg_idx, yp) = y_axis.map_value(y_val)?;
+    let y_seg = y_axis.segments.get(y_seg_idx)?;
+    for seg_x in &x_axis.segments {
+        let x0 = seg_x.span_start_pt.min(seg_x.span_end_pt);
+        let x1 = seg_x.span_start_pt.max(seg_x.span_end_pt);
+        let cell_clip = segment_cell_rect(seg_x, y_seg);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(x0, yp), PointPt::new(x1, yp)),
+            fill: None,
+            stroke: Some(stroke),
+            clip: Some(cell_clip),
+        });
+    }
     Some(yp)
 }
 
-pub(super) fn emit_vertical_ref_line(scene: &mut ChartScene, x_axis: &SegmentedAxis, x_val: f64, stroke: StrokePaint) -> Option<f64> {
-    let r = scene.plot_rect_pt;
-    let (_, xp) = x_axis.map_value(x_val)?;
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(PointPt::new(xp, r.y), PointPt::new(xp, r.bottom())),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(r),
-    });
+pub(super) fn emit_vertical_ref_line(
+    scene: &mut ChartScene,
+    x_axis: &SegmentedAxis,
+    y_axis: &SegmentedAxis,
+    x_val: f64,
+    stroke: StrokePaint,
+) -> Option<f64> {
+    let (x_seg_idx, xp) = x_axis.map_value(x_val)?;
+    let x_seg = x_axis.segments.get(x_seg_idx)?;
+    for seg_y in &y_axis.segments {
+        let y0 = seg_y.span_start_pt.min(seg_y.span_end_pt);
+        let y1 = seg_y.span_start_pt.max(seg_y.span_end_pt);
+        let cell_clip = segment_cell_rect(x_seg, seg_y);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(xp, y0), PointPt::new(xp, y1)),
+            fill: None,
+            stroke: Some(stroke),
+            clip: Some(cell_clip),
+        });
+    }
     Some(xp)
 }
 
@@ -211,21 +267,40 @@ pub(super) fn emit_mapped_polyline(
     stroke: StrokePaint,
 ) {
     let mut path = Path2D::new();
-    let mut started = false;
+    let mut prev_cell: Option<(usize, usize)> = None;
+    let flush = |scene: &mut ChartScene, path: &mut Path2D, cell: Option<(usize, usize)>| {
+        if path.commands.len() >= 2
+            && let Some((sx, sy)) = cell
+            && let (Some(seg_x), Some(seg_y)) = (x_axis.segments.get(sx), y_axis.segments.get(sy))
+        {
+            scene.primitives.push(ScenePrimitive::Path {
+                path: std::mem::take(path),
+                fill: None,
+                stroke: Some(stroke),
+                clip: Some(segment_cell_rect(seg_x, seg_y)),
+            });
+        } else {
+            path.commands.clear();
+        }
+    };
+
     for (xv, yv) in coords {
-        if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(xv), y_axis.map_value(yv)) {
+        if let (Some((sx, px)), Some((sy, py))) = (x_axis.map_value(xv), y_axis.map_value(yv)) {
             let p = PointPt::new(px, py);
-            if !started {
+            let cell = (sx, sy);
+            if prev_cell != Some(cell) {
+                flush(scene, &mut path, prev_cell);
+                prev_cell = Some(cell);
                 path_move(&mut path, p);
-                started = true;
             } else {
                 path_line(&mut path, p);
             }
+        } else {
+            flush(scene, &mut path, prev_cell);
+            prev_cell = None;
         }
     }
-    if started {
-        scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke), clip: Some(scene.plot_rect_pt) });
-    }
+    flush(scene, &mut path, prev_cell);
 }
 
 pub(super) fn emit_vertical_whisker(scene: &mut ChartScene, cx: f64, y_lo_pt: f64, y_hi_pt: f64, cap_half: f64, stroke: StrokePaint, clip: RectPt) {

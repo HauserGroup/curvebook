@@ -12,7 +12,14 @@ use crate::scene::{ChartScene, ChartWarning, PointPt, PositionedText, ScenePrimi
 
 /// Minimum number of experimental (biological) units required to draw a unit-level
 /// box-and-whisker or violin distribution on a nested table (`R24.8`, `SP2.3`, `SP3.6`).
-pub(super) const NESTED_DISTRIBUTION_MIN_UNITS: usize = 5;
+pub(crate) const NESTED_DISTRIBUTION_MIN_UNITS: usize = 5;
+
+/// Count biological units in `group` that contain at least one active numeric value.
+pub(crate) fn nested_group_active_unit_count(group: &NestedGroupColumn) -> usize {
+    (0..group.biological_unit_count())
+        .filter(|&b| group.cells.iter().any(|row| row.get(b).and_then(curvebook_doc::Cell::active_number).is_some()))
+        .count()
+}
 
 /// Vertical bottom margin (in pt) reserved for the generated nested unit-count caption line.
 pub(super) const NESTED_CAPTION_EXTRA_BOTTOM_PT: f64 = 14.0;
@@ -287,12 +294,7 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
     let mut active_err_metric: Option<ErrorBarMetric> = None;
 
     for (g_idx, group) in table.groups.iter().enumerate() {
-        let mut n_units = 0_usize;
-        for b in 0..group.biological_unit_count() {
-            if group.cells.iter().any(|row| row.get(b).and_then(curvebook_doc::Cell::active_number).is_some()) {
-                n_units += 1;
-            }
-        }
+        let n_units = nested_group_active_unit_count(group);
         if n_units == 0 {
             continue;
         }
@@ -302,15 +304,17 @@ pub fn nested_graph_unit_summary(graph: &GraphSheet, table: &NestedTable) -> Opt
         let style = resolve_series_style(graph, g_idx, table.groups.len());
         let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
         let mut effective_err = style.y_error_bars;
-        let small_n_omitted = effective_err
-            .as_ref()
-            .is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1));
-        if small_n_omitted {
-            effective_err = None;
-        } else if n_units == 1 {
+        let mut small_n_omitted = false;
+        if n_units == 1 {
             if effective_err.is_some_and(|eb| is_inferential_error_bar(eb.metric)) {
                 single_unit_omitted_err = true;
             }
+            effective_err = None;
+        } else if effective_err
+            .as_ref()
+            .is_some_and(|eb| super::summary_bars::should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1))
+        {
+            small_n_omitted = true;
             effective_err = None;
         }
         match style.gdo {

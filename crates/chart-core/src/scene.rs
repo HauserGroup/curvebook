@@ -203,6 +203,45 @@ impl Path2D {
     pub fn tight_bounds_pt(&self) -> Option<RectPt> {
         crate::curve_geom::path_tight_bounds_pt(self)
     }
+
+    /// Axis-aligned control-point bounding box of all finite vertices in this path.
+    ///
+    /// Returns `None` if the path contains no finite vertices.
+    #[must_use]
+    pub fn bbox_pt(&self) -> Option<RectPt> {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut include = |p: PointPt| {
+            if p.x.is_finite() && p.y.is_finite() {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            }
+        };
+        for cmd in &self.commands {
+            match *cmd {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => include(p),
+                PathCmd::QuadTo { control, to } => {
+                    include(control);
+                    include(to);
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    include(c1);
+                    include(c2);
+                    include(to);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+            Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
+        } else {
+            None
+        }
+    }
 }
 
 /// Polygon winding rule used when rasterizing a filled [`ScenePrimitive::Path`].
@@ -354,7 +393,7 @@ pub struct SceneRasterImage {
     pub asset_id: String,
     pub media_type: curvebook_doc::ImageMimeKind,
     pub pixel_size: (u32, u32),
-    pub rgba: Vec<u8>,
+    pub rgba: curvebook_doc::SharedVec<u8>,
     pub bounds_pt: RectPt,
     #[serde(default)]
     pub crop: curvebook_doc::CropInsetsPt,
@@ -646,6 +685,24 @@ pub fn with_hover_meta_mode<R>(mode: HoverMetaMode, f: impl FnOnce() -> R) -> R 
     f()
 }
 
+/// Semantic category of an inlaid figure element tracked for overlap preflight checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SceneInlayKind {
+    Legend,
+    ModelEquation,
+    EmbeddedResultTable,
+    TextBox,
+    FitSummary,
+}
+
+/// Rendered bounding box of a single figure inlay recorded during scene compilation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneInlayBounds {
+    pub kind: SceneInlayKind,
+    pub label: String,
+    pub bounds_pt: RectPt,
+}
+
 /// Complete compiled figure or layout scene ready for SVG, PDF, raster, and canvas rendering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChartScene {
@@ -680,6 +737,14 @@ pub struct ChartScene {
     #[serde(skip)]
     #[doc(hidden)]
     pub legend_entries: Vec<crate::scales::LegendEntry>,
+    /// In-memory bounding boxes of rendered figure inlays (legend, equations, tables, text boxes,
+    /// fit summaries) used by preflight overlap checks.
+    #[serde(skip)]
+    pub inlay_bounds: Vec<SceneInlayBounds>,
+    /// In-memory primitive index ranges emitted by non-annotation inlays (legends, fit summaries)
+    /// so `detect_inlay_overlaps` never harvests an inlay's own swatches/borders as data curves.
+    #[serde(skip)]
+    pub(crate) inlay_primitive_spans: Vec<std::ops::Range<usize>>,
     /// Optional contiguous primitive ranges marked for selective rasterization in vector
     /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -721,6 +786,8 @@ impl ChartScene {
             direct_labels: Vec::new(),
             annotation_spans: Vec::new(),
             legend_entries: Vec::new(),
+            inlay_bounds: Vec::new(),
+            inlay_primitive_spans: Vec::new(),
             raster_layers: Vec::new(),
         }
     }
@@ -842,8 +909,8 @@ impl ChartScene {
 #[path = "scene_preflight.rs"]
 mod preflight;
 
-pub(crate) use preflight::text_primitive_bounds_pt;
-pub use preflight::{preflight_check_scene, preflight_check_scene_for_raster, preflight_check_scene_with_typography};
+pub use preflight::{detect_inlay_overlaps, preflight_check_scene, preflight_check_scene_for_raster, preflight_check_scene_with_typography};
+pub(crate) use preflight::{rendered_primitives_bounds_pt, text_primitive_bounds_pt};
 
 /// Hard ceiling on total emitted scene primitives within a compiled multi-panel layout.
 pub const MAX_LAYOUT_PRIMITIVES: usize = 500_000;

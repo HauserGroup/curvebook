@@ -763,6 +763,7 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
     if entries.is_empty() || bounds_pt.width <= 0.0 || bounds_pt.height <= 0.0 {
         return;
     }
+    let prim_start = scene.primitives.len();
     let fs = if font_size_pt.is_finite() && font_size_pt > 0.0 { font_size_pt } else { DEFAULT_FIGURE_TYPOGRAPHY.fit_summary_pt };
     let line_h = fs * CARD_LINE_HEIGHT_MULT;
 
@@ -859,4 +860,13 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
         scene.primitives.push(seg.to_scene_primitive());
     }
     scene.primitives.push(ScenePrimitive::PopClip);
+    let prim_end = scene.primitives.len();
+    if prim_end > prim_start {
+        scene.inlay_primitive_spans.push(prim_start..prim_end);
+    }
+    scene.inlay_bounds.push(crate::scene::SceneInlayBounds {
+        kind: crate::scene::SceneInlayKind::FitSummary,
+        label: String::from("FitSummary"),
+        bounds_pt,
+    });
 }

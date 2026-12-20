@@ -3,7 +3,7 @@
 
 mod brackets_cld;
 mod items;
-mod nested;
+pub(crate) mod nested;
 mod raincloud;
 mod summary_bars;
 

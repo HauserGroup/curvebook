@@ -14,6 +14,10 @@ fn placeholder_tokens_compare_as_multisets() {
     assert_ne!(super::placeholder_tokens("{n} of {n}"), super::placeholder_tokens("{n}"));
     assert_ne!(super::placeholder_tokens("in {name}"), super::placeholder_tokens("in {nom}"));
     assert!(super::placeholder_tokens("no tokens, { spaced }, {Upper}, unclosed {k").is_empty());
+    assert_eq!(super::placeholder_tokens("{foo {count}"), vec!["count"]);
+    assert_eq!(super::placeholder_tokens("{a {b {col1} and {x_2}"), vec!["col1", "x_2"]);
+    assert_eq!(super::placeholder_tokens("{{name}}"), vec!["name"]);
+    assert!(super::placeholder_tokens("{123} {1col}").is_empty());
 }
 
 #[test]
@@ -106,9 +110,11 @@ fn beta_active_locales_excludes_rtl_and_falls_back_saved_rtl_prefs_to_english() 
     assert!(BETA_ACTIVE_LOCALES.iter().all(|loc| !is_rtl_locale(loc)));
     assert_eq!(BETA_ACTIVE_LOCALES.iter().filter(|loc| is_draft_translation_locale(loc)).count(), 14);
 
-    for rtl_tag in ["ar", "ar-EG", "he", "he-IL", "iw", "iw-IL", "fa", "fa-IR", "ur", "ur-PK"] {
+    for rtl_tag in ["ar", "ar-EG", "ar-Latn", "ar_Latn", "he", "he-IL", "he-Latn", "iw", "iw-IL", "iw-Latn", "fa", "fa-IR", "ur", "ur-PK"] {
         assert!(!is_beta_active_locale(rtl_tag), "{rtl_tag} must not be Beta-active");
-        assert_eq!(normalize_beta_gui_locale(rtl_tag), "en", "{rtl_tag} prefs must fall back to English in Beta");
+        let resolved = normalize_beta_gui_locale(rtl_tag);
+        assert_eq!(resolved, "en", "{rtl_tag} prefs must fall back to English in Beta");
+        assert!(is_beta_active_locale(resolved));
     }
     for (input, expected) in
         [("en", "en"), ("de-DE", "de"), ("pt", "pt-BR"), ("zh-Hant-TW", "zh-TW"), ("ru-RU", "ru"), ("tr-TR", "tr"), ("xx-unknown", "en")]

@@ -1662,8 +1662,12 @@ fn resolve_embedded_grid(scene: &mut ChartScene, doc: &ProjectDocument, spec: &E
         };
         if let Some(t) = tab {
             let sig_figs = res.analysis.kind.output_significant_digits();
-            let rows =
-                t.rows.iter().map(|r| r.iter().map(|cell| crate::cartesian::format_result_cell_with_sig_figs(cell, sig_figs)).collect()).collect();
+            let show_stars = res.analysis.show_significance_stars;
+            let rows = t
+                .rows
+                .iter()
+                .map(|r| r.iter().map(|cell| crate::cartesian::format_result_cell_with_sig_figs(cell, sig_figs, show_stars)).collect())
+                .collect();
             return Some(crate::cartesian::SheetGrid { headers: t.column_headers.clone(), row_labels: t.row_labels.clone(), rows });
         }
         if !res.scalars.is_empty() {

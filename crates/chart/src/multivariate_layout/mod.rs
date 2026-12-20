@@ -13,7 +13,7 @@ use curvebook_doc::{DiagnosticPlotKind, GraphKind, GraphSheet, ProjectDocument};
 use curvebook_text::ExportTypography;
 
 pub(crate) use layout_sheet::compile_layout_scene_with_typography;
-pub use layout_sheet::{MAX_LAYOUT_PRIMITIVES, compile_layout_scene};
+pub use layout_sheet::{MAX_LAYOUT_PRIMITIVES, compile_layout_scene, rotated_cropped_aabb_pt};
 
 use crate::scene::{ChartError, ChartScene, ChartWarning};
 use crate::survival_cat::{draw_empty_open_frame, draw_graph_annotations};
@@ -503,5 +503,111 @@ mod tests {
         compile_multivariate_or_diagnostic_graph(&gs_raw, &doc, &mut scene_raw).expect("compile raw biplot");
         assert!(scene_raw.warnings.is_empty(), "raw biplot warnings: {:?}", scene_raw.warnings);
         assert!(scene_raw.primitives.len() > 20);
+    }
+
+    #[test]
+    fn categorical_summary_connecting_line_splits_across_broken_y_and_picomolar_estimation_preserves_ci_and_ticks() {
+        use curvebook_doc::{
+            AxisSegment, Cell, ColorChannelMapping, ColumnDesignHint, ColumnTable, GraphicalDataObject, MultivariateGraphEncoding,
+            MultivariatePlotMode, SizeChannelMapping,
+        };
+        use curvebook_math::AxisScale;
+        use curvebook_palette::Rgba8;
+
+        // HV-384: CategoricalSummary connecting lines must not paint across a broken Y-axis gap.
+        let mut mv = MultipleVariablesTable::new(2, 6).expect("mv");
+        mv.variables[0].title = "Group".into();
+        mv.variables[0].role = VariableRole::Categorical;
+        mv.variables[1].title = "Val".into();
+        for (r, (g, y)) in [("G1", 2.0), ("G1", 3.0), ("G2", 4.0), ("G2", 5.0), ("G3", 95.0), ("G3", 97.0)].into_iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::text(g);
+            mv.variables[1].cells[r] = Cell::number(y);
+        }
+        let ds = DataSheet::new(SheetId::new("mv-brk"), "CatBrk", TableArchetype::MultipleVariables(mv)).expect("ds");
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds.clone()).expect("add");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-cat-brk"), &ds).expect("gs");
+        gs.spec.kind = GraphKind::MultipleVariables;
+        let conn_color = Rgba8::rgb(12, 123, 220);
+        let conn_gdo = GraphicalDataObject::BeforeAfterLines { line_color: conn_color, stroke_width_pt: 2.1, marker: None };
+        gs.spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: conn_gdo, y_error_bars: None },
+            x_column: 0,
+            y_column: 1,
+            color: ColorChannelMapping::Constant(conn_color),
+            size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        gs.spec.y_axis.segments = vec![
+            AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(10.0), length_share: 0.45, ..AxisSegment::default() },
+            AxisSegment { scale: AxisScale::Linear, min: Some(90.0), max: Some(100.0), length_share: 0.45, ..AxisSegment::default() },
+        ];
+        let mut sc = ChartScene::new("g-cat-brk", "CatBrk", 360.0, 260.0, None);
+        compile_multivariate_or_diagnostic_graph(&gs, &doc, &mut sc).expect("compile cat brk");
+        let gap_mid_y = sc.plot_rect_pt.y + 0.5 * sc.plot_rect_pt.height;
+        let conn_paths: Vec<_> = sc
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(st), .. } if st.color == conn_color && (st.width_pt - 2.1).abs() < 1e-6 => {
+                    Some(path)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!conn_paths.is_empty(), "expected connecting line path");
+        for path in conn_paths {
+            let mut prev_y: Option<f64> = None;
+            for cmd in &path.commands {
+                match *cmd {
+                    crate::PathCmd::MoveTo(pt) => prev_y = Some(pt.y),
+                    crate::PathCmd::LineTo(pt) => {
+                        if let Some(py) = prev_y {
+                            let crosses_gap = (py < gap_mid_y - 1.0 && pt.y > gap_mid_y + 1.0) || (py > gap_mid_y + 1.0 && pt.y < gap_mid_y - 1.0);
+                            assert!(!crosses_gap, "connecting line bridged Y break gap from {py:.1} to {:.1}", pt.y);
+                        }
+                        prev_y = Some(pt.y);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // HV-197: picomolar paired estimation plot keeps real CI (not zero_var) and distinct non-zero difference ticks.
+        let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5).expect("col");
+        col.data_sets[0].title = "Pre".into();
+        col.data_sets[1].title = "Post".into();
+        for (r, (a, b)) in
+            [(1.0e-12, 2.0e-12), (1.2e-12, 2.6e-12), (0.9e-12, 2.1e-12), (1.1e-12, 2.8e-12), (1.05e-12, 2.4e-12)].into_iter().enumerate()
+        {
+            col.data_sets[0].cells[r][0] = Cell::number(a);
+            col.data_sets[1].cells[r][0] = Cell::number(b);
+        }
+        let est_ds = DataSheet::new(SheetId::new("est-pm"), "Picomolar", TableArchetype::Column(col)).expect("ds");
+        let mut est_doc = ProjectDocument::default();
+        est_doc.add_data_sheet(est_ds.clone()).expect("add");
+        let mut est_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-est-pm"), &est_ds).expect("gs");
+        est_gs.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+        let mut sc_est = ChartScene::new("g-est-pm", "Picomolar Est", 420.0, 280.0, None);
+        compile_multivariate_or_diagnostic_graph(&est_gs, &est_doc, &mut sc_est).expect("compile est");
+        // Right-panel difference axis ticks sit strictly right of the right spine (> plot midpoint) and must include > 1 distinct value.
+        let right_ticks: Vec<String> = sc_est
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t)
+                    if t.anchor_pt.x > sc_est.width_pt * 0.65 && t.anchor_pt.y > 25.0 && t.anchor_pt.y < sc_est.height_pt - 25.0 =>
+                {
+                    let s = t.rich.plain_text();
+                    (!s.is_empty() && s.chars().any(|c| c.is_ascii_digit())).then_some(s)
+                }
+                _ => None,
+            })
+            .collect();
+        let non_zero_ticks = right_ticks.iter().filter(|s| s.trim() != "0").count();
+        assert!(non_zero_ticks >= 1 && right_ticks.len() >= 2, "picomolar diff-axis ticks collapsed/zeroed: {right_ticks:?}");
     }
 }

@@ -1126,23 +1126,26 @@ fn render_xy_bars(
             seg.domain_min
         }
     });
-    let (_, raw_base_py, _) = y_axis.map_clamped_to_nearest(base_data);
-    let base_py = raw_base_py + dy_pt;
     let border = (border_width_pt.is_finite() && border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
 
     for &(pt, row, vx, vy) in summary_markers {
-        let y0 = base_py.min(pt.y);
-        let y1 = base_py.max(pt.y);
-        let bar_rect = RectPt::new(pt.x - 0.5 * bar_w_pt, y0, bar_w_pt, (y1 - y0).max(0.5));
-        crate::hatching::emit_patterned_rect(
-            &mut scene.primitives,
-            bar_rect,
-            fill_color,
-            fill_pattern,
-            border,
-            Some(clip),
-            crate::hatching::HatchMetrics::PLOT,
-        );
+        for span in y_axis.map_interval(base_data, vy) {
+            let p0 = span.start_pt + dy_pt;
+            let p1 = span.end_pt + dy_pt;
+            let y0 = p0.min(p1);
+            let y1 = p0.max(p1);
+            let seg_clip = if dy_pt == 0.0 { y_axis.segment_clip_rect(clip, span.segment_index) } else { clip };
+            let bar_rect = RectPt::new(pt.x - 0.5 * bar_w_pt, y0, bar_w_pt, (y1 - y0).max(0.5));
+            crate::hatching::emit_patterned_rect(
+                &mut scene.primitives,
+                bar_rect,
+                fill_color,
+                fill_pattern,
+                border,
+                Some(seg_clip),
+                crate::hatching::HatchMetrics::PLOT,
+            );
+        }
         push_xy_point_meta(scene, data, pt, bar_w_pt.min(8.0), (row, 0, vx, vy));
     }
 
