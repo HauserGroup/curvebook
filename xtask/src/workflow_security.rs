@@ -154,7 +154,7 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                 }
                 if let Some(&q) = bytes.get(j).filter(|&&b| b == b'\'' || b == b'"') {
                     j += 1;
-                    let mut key = String::new();
+                    let (mut key, mut closed_quote) = (String::new(), false);
                     while j < bytes.len() {
                         if bytes[j] == q {
                             if q == b'\'' && bytes.get(j + 1) == Some(&b'\'') {
@@ -163,6 +163,7 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                                 continue;
                             }
                             j += 1;
+                            closed_quote = true;
                             break;
                         }
                         if q == b'"' && bytes[j] == b'\\' && j + 1 < bytes.len() {
@@ -174,8 +175,16 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                         key.push(ch);
                         j += ch.len_utf8();
                     }
-                    if !key.eq_ignore_ascii_case("GITHUB_TOKEN") {
-                        out.push(if key.is_empty() { String::from("<dynamic>") } else { key });
+                    while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
+                        j += 1;
+                    }
+                    if closed_quote && bytes.get(j) == Some(&b']') {
+                        j += 1;
+                        if !key.eq_ignore_ascii_case("GITHUB_TOKEN") {
+                            out.push(if key.is_empty() { String::from("<dynamic>") } else { key });
+                        }
+                    } else {
+                        out.push(String::from("<dynamic>"));
                     }
                     i = j;
                     continue;
@@ -1085,6 +1094,10 @@ mod tests {
             (
                 "bracket-upper-dynamic",
                 "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ SECRETS[matrix.key] }}\n        run: echo x\n",
+            ),
+            (
+                "bracket-compound-github-token",
+                "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ secrets['GITHUB_TOKEN' && 'DEPLOY_TOKEN'] }}\n        run: echo x\n",
             ),
             (
                 "multiline-expr",
