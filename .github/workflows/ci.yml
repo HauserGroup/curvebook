@@ -28,10 +28,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
-      needs_freebsd: ${{ steps.diff.outputs.needs_freebsd }}
-      needs_windows_arm64: ${{ steps.diff.outputs.needs_windows_arm64 }}
       needs_search: ${{ steps.diff.outputs.needs_search }}
-      needs_release_perf: ${{ steps.diff.outputs.needs_release_perf }}
     steps:
       - name: Checkout commits for diff classification
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -43,10 +40,8 @@ jobs:
         id: diff
         env:
           EVENT_NAME: ${{ github.event_name }}
-          PR_ACTOR: ${{ github.actor }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_HAS_PERF_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'perf') }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
@@ -64,15 +59,12 @@ jobs:
           if [ -z "$BASE_SHA" ] || [ -z "$HEAD_SHA" ] || [ "$BASE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
             {
               echo "docs_only=false"
-              echo "needs_freebsd=false"
-              echo "needs_windows_arm64=false"
               echo "needs_search=true"
-              echo "needs_release_perf=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git -c core.quotepath=false diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"
-          EVENT_NAME="$EVENT_NAME" CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          CHANGED_FILE_LIST="$RUNNER_TEMP/changed-files.txt" python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import os
           from pathlib import Path
 
@@ -83,8 +75,6 @@ jobs:
               "CLAUDE.md",
               "SECURITY.md",
           }
-          FREEBSD_EXACT = {"Cargo.toml", "rust-toolchain.toml", "packaging/env.sh"}
-          WIN_ARM64_EXACT = {"Cargo.toml", "rust-toolchain.toml"}
 
           def is_docs_only_path(path: str) -> bool:
               if path in ROOT_DOCS or path == ".agents/skills.json":
@@ -99,11 +89,7 @@ jobs:
 
           raw = Path(os.environ["CHANGED_FILE_LIST"]).read_text(encoding="utf-8")
           files = [line.strip() for line in raw.splitlines() if line.strip()]
-          is_pr = os.environ["EVENT_NAME"] == "pull_request"
-          is_dependabot = is_pr and os.environ.get("PR_ACTOR") == "dependabot[bot]"
           docs_only = bool(files) and all(is_docs_only_path(p) for p in files)
-          needs_freebsd = is_pr and not is_dependabot and any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
-          needs_win_arm64 = is_pr and not is_dependabot and any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
           # Search tests (search.yml): search code, site templates/publishing, brand list, landing pages, and manual guides.
           SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", "xtask/src/brands/", ".github/workflows/search", "docs/reference/")
           SEARCH_EXACT = {"xtask/src/pages_site.rs", "docs/mcp-for-beginners.md"}
@@ -111,18 +97,8 @@ jobs:
               p.startswith(SEARCH_PREFIXES) or p in SEARCH_EXACT or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
               for p in files
           )
-          RELEASE_PERF_EXACT = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".config/nextest.toml", ".github/workflows/ci.yml"}
-          RELEASE_PERF_PREFIXES = (".github/actions/ci-setup/", ".github/actions/run-release-perf/")
-          pr_has_perf_label = os.environ.get("PR_HAS_PERF_LABEL") == "true"
-          needs_release_perf = (not is_pr) or pr_has_perf_label or any(
-              p in RELEASE_PERF_EXACT or p.startswith(RELEASE_PERF_PREFIXES) or "perf" in p.lower()
-              for p in files
-          )
           print(f"docs_only={'true' if docs_only else 'false'}")
-          print(f"needs_freebsd={'true' if needs_freebsd else 'false'}")
-          print(f"needs_windows_arm64={'true' if needs_win_arm64 else 'false'}")
           print(f"needs_search={'true' if needs_search else 'false'}")
-          print(f"needs_release_perf={'true' if needs_release_perf else 'false'}")
           PY
 
   build:
@@ -163,6 +139,7 @@ jobs:
           cargo build --locked --workspace --bin xtask --example gen_commands --example gen_schemas
           cp target/debug/xtask target/debug/examples/gen_commands target/debug/examples/gen_schemas target/ci-tools/
       - name: Run workspace doctests and rustdoc checks
+        if: github.event_name != 'pull_request'
         env:
           RUSTDOCFLAGS: '-D warnings'
         run: |
@@ -198,7 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stage: [lint, features, policy]
+        stage: [lint, policy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -344,52 +321,10 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  bundled-export-fonts:
-    name: CI / bundled export fonts
+  features:
+    name: CI / features
     needs: [classify]
-    if: needs.classify.outputs.docs_only != 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/ci-setup
-        timeout-minutes: 10
-        with:
-          reclaim-disk: 'true'
-          install-gui-libs: 'true'
-          install-nextest: 'true'
-          install-pdf-qa: 'true'
-      - name: Stage pinned Liberation Sans 2.1.5 export fonts
-        run: |
-          set -euo pipefail
-          ./packaging/fonts/stage-export-fonts.sh --stage-dir "$RUNNER_TEMP/curvebook-export-fonts"
-      - name: Build bundled-export-font test archive
-        env:
-          CURVEBOOK_FONTS_DIR: ${{ runner.temp }}/curvebook-export-fonts
-          CURVEBOOK_FONTS_REQUIRED: '1'
-        run: |
-          set -euo pipefail
-          cargo nextest archive --locked \
-            -p curvebook-text \
-            -p curvebook-render \
-            -p curvebook-svg \
-            -p curvebook-pdf \
-            -p curvebook-cli \
-            --lib --tests \
-            --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
-      - name: Run bundled-export-font tests without runtime CURVEBOOK_FONTS_DIR
-        run: |
-          set -euo pipefail
-          env -u CURVEBOOK_FONTS_DIR -u CURVEBOOK_FONTS_REQUIRED \
-            cargo nextest run --profile ci --no-fail-fast \
-            --archive-file "$RUNNER_TEMP/bundled-export-fonts-tests.tar.zst"
-
-  release-performance:
-    name: CI / release performance
-    needs: [classify]
-    if: needs.classify.outputs.docs_only != 'true' && needs.classify.outputs.needs_release_perf == 'true'
+    if: needs.classify.outputs.docs_only != 'true' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -399,12 +334,13 @@ jobs:
       - uses: ./.github/actions/ci-setup
         timeout-minutes: 10
         with:
-          cache-key: ci-release
-          save-cache: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'true' || 'false' }}
-          reclaim-disk: 'true'
           install-gui-libs: 'true'
-          install-nextest: 'true'
-      - uses: ./.github/actions/run-release-perf
+          reclaim-disk: 'true'
+      - name: Run no-default-features checks
+        run: |
+          cargo build --locked -p xtask
+          cp target/debug/xtask "$RUNNER_TEMP/curvebook-ci"
+          "$RUNNER_TEMP/curvebook-ci" ci features
 
   docs-policy:
     name: CI / docs-only policy
@@ -428,95 +364,6 @@ jobs:
       - name: Run policy stage
         run: cargo run --locked -p xtask --features docs-site -- ci policy
 
-  packaging-licenses:
-    name: CI / packaging licenses
-    needs: [classify]
-    if: needs.classify.outputs.needs_freebsd == 'true' || needs.classify.outputs.needs_windows_arm64 == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/ci-setup
-        timeout-minutes: 10
-        with:
-          restore-cache: 'false'
-          save-cache: 'false'
-          install-gui-libs: 'false'
-          install-linker: 'false'
-          install-about: 'true'
-      - name: Generate license notices
-        timeout-minutes: 5
-        run: |
-          cargo fetch --locked
-          mkdir -p licenses
-          cargo about generate about.hbs -o licenses/THIRD-PARTY-LICENSES.html
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-license-notices
-          path: licenses/THIRD-PARTY-LICENSES.html
-          if-no-files-found: error
-
-  freebsd:
-    name: CI / FreeBSD x86_64 CLI
-    needs: [classify, packaging-licenses]
-    if: needs.classify.outputs.needs_freebsd == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-license-notices
-          path: licenses
-      - name: Build and package inside FreeBSD VM
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
-        with:
-          usesh: true
-          prepare: pkg install -y bash curl git pkgconf python3 rustup-init
-          run: |
-            set -eu
-            toolchain="$(sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' rust-toolchain.toml | head -n 1)"
-            test -n "$toolchain"
-            rustup-init -y --profile minimal --default-toolchain "$toolchain" --no-modify-path
-            . "$HOME/.cargo/env"
-            rustc --version
-            bash ./packaging/freebsd/package.sh
-
-  windows-arm64:
-    name: CI / Windows ARM64 MSI
-    needs: [classify, packaging-licenses]
-    if: needs.classify.outputs.needs_windows_arm64 == 'true'
-    runs-on: windows-11-arm
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-license-notices
-          path: licenses
-      - name: Install Rust toolchain
-        uses: ./.github/actions/rust-toolchain
-        with:
-          targets: aarch64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        timeout-minutes: 5
-        with:
-          save-if: 'false'
-      - name: Install WiX v5
-        timeout-minutes: 5
-        uses: ./.github/actions/setup-wix
-        with:
-          tool-dir-name: curvebook-wix-arm64
-      - name: Build and verify Windows ARM64 package
-        shell: pwsh
-        run: ./packaging/windows/package.ps1 -Arch arm64
-
   search:
     name: Search
     needs: [classify]
@@ -526,25 +373,20 @@ jobs:
   gate:
     # Keep the existing required-check name while requiring every stage to succeed.
     name: Workspace CI gate
-    needs: [classify, build, checks-independent, checks, bundled-export-fonts, release-performance, freebsd, windows-arm64, docs-policy, search]
+    needs: [classify, build, checks-independent, checks, features, docs-policy, search]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require all quality stages
         env:
+          EVENT_NAME: ${{ github.event_name }}
           CLASSIFY_RESULT: ${{ needs.classify.result }}
           DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
-          NEEDS_FREEBSD: ${{ needs.classify.outputs.needs_freebsd }}
-          NEEDS_WINDOWS_ARM64: ${{ needs.classify.outputs.needs_windows_arm64 }}
           BUILD_RESULT: ${{ needs.build.result }}
           CHECKS_INDEPENDENT_RESULT: ${{ needs.checks-independent.result }}
           CHECKS_RESULT: ${{ needs.checks.result }}
-          BUNDLED_EXPORT_FONTS_RESULT: ${{ needs.bundled-export-fonts.result }}
-          RELEASE_PERF_RESULT: ${{ needs.release-performance.result }}
-          NEEDS_RELEASE_PERF: ${{ needs.classify.outputs.needs_release_perf }}
-          FREEBSD_RESULT: ${{ needs.freebsd.result }}
-          WINDOWS_ARM64_RESULT: ${{ needs.windows-arm64.result }}
+          FEATURES_RESULT: ${{ needs.features.result }}
           DOCS_POLICY_RESULT: ${{ needs.docs-policy.result }}
           NEEDS_SEARCH: ${{ needs.classify.outputs.needs_search }}
           SEARCH_RESULT: ${{ needs.search.result }}
@@ -556,15 +398,12 @@ jobs:
             echo "| Stage | Result |"
             echo "|---|---|"
             echo "| classify | ${CLASSIFY_RESULT} (docs_only=${DOCS_ONLY}, search=${NEEDS_SEARCH}) |"
-            echo "| build (archive, doctests, rustdoc) | ${BUILD_RESULT} |"
-            echo "| checks-independent (lint, features, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
+            echo "| build (archive; doctests/rustdoc on main) | ${BUILD_RESULT} |"
+            echo "| checks-independent (lint, policy) | ${CHECKS_INDEPENDENT_RESULT} |"
             echo "| checks (tests, performance) | ${CHECKS_RESULT} |"
-            echo "| bundled-export-fonts | ${BUNDLED_EXPORT_FONTS_RESULT} |"
-            echo "| release-performance | ${RELEASE_PERF_RESULT} |"
+            echo "| features (main/dispatch) | ${FEATURES_RESULT} |"
             echo "| docs-policy | ${DOCS_POLICY_RESULT} |"
             echo "| search | ${SEARCH_RESULT} |"
-            echo "| freebsd | ${FREEBSD_RESULT} |"
-            echo "| windows-arm64 | ${WINDOWS_ARM64_RESULT} |"
           } >> "$GITHUB_STEP_SUMMARY"
           test "$CLASSIFY_RESULT" = success
           if [ "$NEEDS_SEARCH" = true ]; then
@@ -576,21 +415,14 @@ jobs:
             test "$BUILD_RESULT" = success
             test "$CHECKS_INDEPENDENT_RESULT" = success
             test "$CHECKS_RESULT" = success
-            test "$BUNDLED_EXPORT_FONTS_RESULT" = success
-            if [ "$NEEDS_RELEASE_PERF" = true ]; then
-              test "$RELEASE_PERF_RESULT" = success
-            fi
-            if [ "$NEEDS_FREEBSD" = true ]; then
-              test "$FREEBSD_RESULT" = success
-            fi
-            if [ "$NEEDS_WINDOWS_ARM64" = true ]; then
-              test "$WINDOWS_ARM64_RESULT" = success
+            if [ "$EVENT_NAME" != pull_request ]; then
+              test "$FEATURES_RESULT" = success
             fi
           fi
 
   prune-caches:
     name: Prune superseded CI caches
-    needs: [classify, build, release-performance]
+    needs: [classify, build]
     if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.classify.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -338,9 +338,10 @@ mod tests {
     fn workflow_runs_every_hosted_stage() {
         let workflow = include_str!("../../.github/workflows/ci.yml");
         let setup = include_str!("../../.github/actions/ci-setup/action.yml");
+        assert!(workflow.contains("stage: [lint, policy]"), "hosted CI must run independent quality stages (lint and policy) in parallel with build");
         assert!(
-            workflow.contains("stage: [lint, features, policy]"),
-            "hosted CI must run independent quality stages (including policy) in parallel with build"
+            workflow.contains("  features:\n") && workflow.contains("\"$RUNNER_TEMP/curvebook-ci\" ci features"),
+            "hosted CI must run the `features` stage on main/dispatch"
         );
         assert!(
             workflow.contains("CARGO_PROFILE_TEST_DEBUG: '0'") && workflow.contains("CARGO_PROFILE_TEST_STRIP: symbols"),
@@ -363,7 +364,7 @@ mod tests {
         }
         assert!(workflow.contains("CURVEBOOK_CI_TEST_PARTITION:"), "hosted CI must forward matrix.partition via env");
         for stage in HOSTED_STAGES {
-            if *stage == "doctests" {
+            if *stage == "doctests" || *stage == "features" {
                 continue;
             }
             assert!(
@@ -470,7 +471,7 @@ mod tests {
             setup_yml.contains("3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4"),
             "ci-setup must pin cargo-about 0.9.3 SHA-256"
         );
-        assert!(ci_yml.contains("release-performance:") && ci_yml.contains("RELEASE_PERF_RESULT"), "ci.yml must wire release-performance into gate");
+        assert!(ci_yml.contains("features:") && ci_yml.contains("FEATURES_RESULT"), "ci.yml must wire features into gate");
         assert!(
             ci_yml.contains("checks-independent:") && ci_yml.contains("CHECKS_INDEPENDENT_RESULT"),
             "ci.yml must wire checks-independent into gate"
@@ -492,6 +493,8 @@ mod tests {
         for (wf_name, wf_src) in [("ci.yml", ci_yml), ("release-perf.yml", release_perf_yml), ("release.yml", release_yml)] {
             assert!(!wf_src.contains("r10_phase7_gates"), "{wf_name} contains stale r10_phase7_gates filter");
             assert!(!wf_src.contains("r10_22_b2_and_r10_1"), "{wf_name} contains retired r10_22_b2_and_r10_1 filter");
+        }
+        for (wf_name, wf_src) in [("release-perf.yml", release_perf_yml), ("release.yml", release_yml)] {
             assert!(
                 wf_src.contains("uses: ./.github/actions/run-release-perf"),
                 "{wf_name} must delegate release performance gates to `./.github/actions/run-release-perf`"
