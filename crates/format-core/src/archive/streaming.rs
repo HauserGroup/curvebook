@@ -1496,7 +1496,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for CurrentDocumentSeed<'_> {
                 }
                 // Same document-level checks as `ProjectDocument::deserialize_with_mode` (`CB-855`).
                 if self.0.validation_mode == ValidationMode::Normalize {
-                    super::validation::normalize_axis_link_groups_for_open(&mut doc, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
+                    doc.prune_dangling_axis_link_members_with_warnings(&mut self.0.warnings).map_err(serde::de::Error::custom)?;
                 }
                 doc.validate_axis_link_groups().map_err(serde::de::Error::custom)?;
                 doc.schema_version = CURRENT_SCHEMA_VERSION;

@@ -1246,4 +1246,30 @@ fn archive_open_normalize_prunes_dangling_axis_link_group_members_with_warning()
     let (opened, open_warnings) = super::open_project_bytes_with_warnings(&bytes).unwrap();
     assert!(opened.axis_link_groups.is_empty());
     assert!(open_warnings.iter().any(|w| w.contains("axis_link_groups")), "expected open warning, got {open_warnings:?}");
+
+    // Duplicate `axis_link_groups.id` must be rejected BEFORE dangling-member pruning on both paths.
+    let mut dup_doc = doc.clone();
+    dup_doc.axis_link_groups.push(AxisLinkGroup {
+        id: String::from("grp-1"),
+        name: String::from("Group 1 Duplicate"),
+        axis_slot: AxisSlot::Y,
+        members: vec![SheetId::new("missing-graph-2")],
+        manual_limits: None,
+    });
+    let mut dup_warnings = Vec::new();
+    let mut dup_copy = dup_doc.clone();
+    assert!(
+        super::validate_project_document_with_mode(&mut dup_copy, ValidationMode::Normalize, &mut dup_warnings).is_err(),
+        "validate_project_document_with_mode(Normalize) must reject duplicate axis_link_groups.id even when members are dangling"
+    );
+    let dup_json = serde_json::to_vec(&dup_doc).unwrap();
+    manifest_val["document_crc32"] = serde_json::json!(crc32fast::hash(&dup_json));
+    let mut dup_zw = ZipWriter::with_limits(super::native_archive_zip_limits());
+    dup_zw.add_file(MANIFEST_PATH, serde_json::to_vec(&manifest_val).unwrap()).unwrap();
+    dup_zw.add_file(DOCUMENT_PATH, dup_json).unwrap();
+    let dup_bytes = dup_zw.finish().unwrap();
+    assert!(
+        super::open_project_bytes_with_warnings(&dup_bytes).is_err(),
+        "open_project_bytes_with_warnings must reject duplicate axis_link_groups.id even when members are dangling"
+    );
 }

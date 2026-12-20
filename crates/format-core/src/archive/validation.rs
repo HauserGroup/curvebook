@@ -55,28 +55,6 @@ pub fn validate_project_document_with_mode(doc: &mut ProjectDocument, mode: Vali
     }
 }
 
-pub(super) fn normalize_axis_link_groups_for_open(doc: &mut ProjectDocument, warnings: &mut Vec<String>) -> Result<(), curvebook_doc::DocError> {
-    if doc.axis_link_groups.len() > curvebook_doc::MAX_AXIS_LINK_GROUPS {
-        return Err(curvebook_doc::DocError::InvalidGraphSpec {
-            field: "axis_link_groups",
-            reason: "axis_link_groups count exceeds MAX_AXIS_LINK_GROUPS",
-        });
-    }
-    for group in &doc.axis_link_groups {
-        group.validate()?;
-    }
-    let before_members: usize = doc.axis_link_groups.iter().map(|g| g.members.len()).sum();
-    let before_groups = doc.axis_link_groups.len();
-    doc.prune_dangling_axis_link_members();
-    let after_members: usize = doc.axis_link_groups.iter().map(|g| g.members.len()).sum();
-    let after_groups = doc.axis_link_groups.len();
-    if after_members < before_members || after_groups < before_groups {
-        let removed = before_members.saturating_sub(after_members);
-        warnings.push(format!("pruned {removed} dangling graph reference(s) from axis_link_groups"));
-    }
-    Ok(())
-}
-
 pub(super) fn validate_post_parse_document(
     doc: &mut ProjectDocument,
     validate_checkpoint_entries: bool,
@@ -131,7 +109,7 @@ pub(super) fn validate_post_parse_document(
             style.validate()?;
         }
         if mode == ValidationMode::Normalize {
-            normalize_axis_link_groups_for_open(doc, warnings)?;
+            doc.prune_dangling_axis_link_members_with_warnings(warnings)?;
         }
         doc.validate_axis_link_groups()?;
     }

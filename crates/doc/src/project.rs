@@ -490,7 +490,9 @@ impl ProjectDocument {
         self.axis_link_groups.retain(|g| !g.members.is_empty());
     }
 
-    fn prune_dangling_axis_link_members_with_warnings(&mut self, warnings: &mut Vec<String>) -> Result<(), DocError> {
+    /// Validate [`Self::axis_link_groups`] bounds, member invariants, and unique group IDs, then
+    /// prune any dangling graph-sheet references and record a warning if any were removed.
+    pub fn prune_dangling_axis_link_members_with_warnings(&mut self, warnings: &mut Vec<String>) -> Result<(), DocError> {
         if self.axis_link_groups.len() > MAX_AXIS_LINK_GROUPS {
             return Err(DocError::InvalidGraphSpec { field: "axis_link_groups", reason: "axis_link_groups count exceeds MAX_AXIS_LINK_GROUPS" });
         }
