@@ -11,8 +11,8 @@ use curvebook_math::linalg::{DenseMatrix, cholesky, solve_linear_least_squares, 
 use curvebook_math::sum::NeumaierSum;
 
 use super::logistic::{
-    build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, standardize_glm_design,
-    transform_cov_from_standardized, uncenter_beta,
+    build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, se_from_standardized_cov,
+    standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
 };
 use super::{GlmFitOpts, MultiplePoissonResult};
 use crate::glm_ext::{accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_poisson_cancellable};
@@ -227,11 +227,15 @@ pub(super) fn multiple_poisson_regression_with_options(
     let dev_null = (2.0 * half_dev_null_acc.total()).max(0.0);
     let dev_resid = (2.0 * hd_curr).max(0.0);
 
-    let info_weights: Vec<f64> = mus.iter().map(|&mur| mur.max(0.0)).collect();
+    let info_weights: Vec<f64> = mus.iter().map(|&mur| if mur.is_finite() && mur > 0.0 { mur } else { 0.0 }).collect();
     let mut pearson_acc = NeumaierSum::new();
     for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
-        let wr_dev = mur.max(1e-12);
-        pearson_acc.add((yr - wr_dev).powi(2) / wr_dev);
+        if mur.is_finite() && mur > 0.0 {
+            let diff = yr - mur;
+            pearson_acc.add(diff * (diff / mur));
+        } else if yr != 0.0 {
+            pearson_acc.add(f64::INFINITY);
+        }
     }
     let pearson_chi2 = pearson_acc.total();
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
@@ -241,28 +245,32 @@ pub(super) fn multiple_poisson_regression_with_options(
     let df_resid = (n - p) as f64;
     let dispersion = pearson_chi2 / df_resid.max(1.0);
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let (cov_effective, crit_val, use_student_t) = match dispersion_mode {
-        GlmDispersionMode::Canonical => (cov_canonical.clone(), z_crit, false),
+    let (cov_z_effective, cov_effective, crit_val, use_student_t) = match dispersion_mode {
+        GlmDispersionMode::Canonical => (cov_z.clone(), cov_canonical.clone(), z_crit, false),
         GlmDispersionMode::QuasiPoisson => {
             let phi = dispersion.max(0.0);
+            let mut scaled_z = vec![0.0_f64; p * p];
             let mut scaled = vec![0.0_f64; p * p];
             for j in 0..p {
                 for k in 0..p {
+                    scaled_z[j * p + k] = phi * cov_z.get(j, k).unwrap_or(0.0);
                     scaled[j * p + k] = phi * cov_canonical.get(j, k).unwrap_or(0.0);
                 }
             }
             let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid.max(1.0))?;
-            (DenseMatrix::from_row_major(p, p, scaled)?, t_crit, true)
+            (DenseMatrix::from_row_major(p, p, scaled_z)?, DenseMatrix::from_row_major(p, p, scaled)?, t_crit, true)
         }
         GlmDispersionMode::RobustSandwich => {
             let score_res: Vec<f64> = y_counts.iter().zip(mus.iter()).map(|(&y, &m)| y - m).collect();
             let hc1 = nf / df_resid.max(1.0);
-            (compute_glm_sandwich_cov(x, &score_res, &cov_canonical, hc1)?, z_crit, false)
+            let cov_z_sand = compute_glm_sandwich_cov(&z_mat, &score_res, &cov_z, hc1)?;
+            let cov_eff = transform_cov_from_standardized(&cov_z_sand, &means, &scales, has_const_intercept)?;
+            (cov_z_sand, cov_eff, z_crit, false)
         }
     };
 
     let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
-    let se_effective: Vec<f64> = (0..p).map(|j| cov_effective.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
+    let se_effective = se_from_standardized_cov(&cov_z_effective, &means, &scales, has_const_intercept);
 
     let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
         &beta,

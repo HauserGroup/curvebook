@@ -15,19 +15,28 @@ function Write-Warn([string] $Message) {
 }
 
 function Find-SignTool {
-  if ($env:SIGNTOOL) { return $env:SIGNTOOL }
-  $onPath = Get-Command signtool.exe -ErrorAction SilentlyContinue
-  if ($onPath) { return $onPath.Source }
+  param([string] $PreferredArch = '')
+  if (-not $PreferredArch -and $env:SIGNTOOL) { return $env:SIGNTOOL }
+  if (-not $PreferredArch) {
+    $onPath = Get-Command signtool.exe -ErrorAction SilentlyContinue
+    if ($onPath) { return $onPath.Source }
+  }
   $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
   $hostArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
-  $preferredArches = if ($hostArch -eq 'arm64') { @('arm64', 'x64') } else { @('x64') }
+  $preferredArches = if ($PreferredArch) {
+    @($PreferredArch.ToLowerInvariant())
+  } elseif ($hostArch -eq 'arm64') {
+    @('arm64', 'x64')
+  } else {
+    @('x64')
+  }
   foreach ($arch in $preferredArches) {
     $found = Get-ChildItem -Path $kits -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
       Where-Object { $_.FullName -match "\\$arch\\signtool\.exe$" } |
       Sort-Object FullName -Descending | Select-Object -First 1
     if ($found) { return $found.FullName }
   }
-  throw 'signtool.exe not found (install the Windows SDK)'
+  throw "signtool.exe not found for architectures ($($preferredArches -join ', ')) (install the Windows SDK)"
 }
 
 function Invoke-SignTool([string[]] $Arguments) {
@@ -137,9 +146,18 @@ try {
       throw "Microsoft.Trusted.Signing.Client $trustedSigningVersion checksum mismatch"
     }
     Expand-Archive -Path $pkg -DestinationPath (Join-Path $tmp 'client') -Force
-    $dlib = Get-ChildItem -Path (Join-Path $tmp 'client') -Recurse -Filter Azure.CodeSigning.Dlib.dll |
-      Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-    if (-not $dlib) { throw 'Azure.CodeSigning.Dlib.dll not found in Microsoft.Trusted.Signing.Client' }
+    $allDlibs = @(Get-ChildItem -Path (Join-Path $tmp 'client') -Recurse -Filter Azure.CodeSigning.Dlib.dll)
+    $signToolArch = if ($script:SignTool -match '\\arm64\\signtool\.exe$') { 'arm64' } else { 'x64' }
+    $dlib = $allDlibs | Where-Object { $_.FullName -match "\\$signToolArch\\" } | Select-Object -First 1
+    if (-not $dlib -and $signToolArch -eq 'arm64') {
+      # HV-029: if the NuGet package only ships x64 Azure.CodeSigning.Dlib.dll, pair it with x64 signtool.exe
+      # rather than loading an x64 DLL into an ARM64 signtool.exe process (ERROR_BAD_EXE_FORMAT).
+      $dlib = $allDlibs | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+      if ($dlib) {
+        $script:SignTool = Find-SignTool -PreferredArch 'x64'
+      }
+    }
+    if (-not $dlib) { throw "Azure.CodeSigning.Dlib.dll ($signToolArch) not found in Microsoft.Trusted.Signing.Client" }
     $metadata = Join-Path $tmp 'metadata.json'
     @{
       Endpoint               = $env:AZURE_SIGNING_ENDPOINT

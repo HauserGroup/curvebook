@@ -177,3 +177,76 @@ fn large_out_of_domain_burst_aggregates_warnings_per_column_and_caps_footnotes()
     assert!(out.warnings[1].contains("200 cells"), "{:?}", out.warnings);
     assert!(out.summary_tab.footnotes.len() <= crate::ops::MAX_SUMMARY_FOOTNOTES);
 }
+
+#[test]
+fn user_expr_column_excludes_excluded_cells_from_reductions_and_propagates_errors() {
+    // HV-018: (a) excluded cells must not contaminate column reductions like `y - mean(y)` on Single, RawReplicates, or MV.
+    let col = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::excluded_number(999.0)]];
+    let xy_s = th::xy_sheet("expr-excl-xy", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[col]);
+    let out_xy = delta(&xy_s, Op::UserExpression(String::from("y - mean(y)"))).unwrap();
+    let ds = &th::as_xy(&out_xy.data_sheet).data_sets[0];
+    th::assert_close(th::num(&ds.cells[0][0]), -5.0, 1e-12);
+    th::assert_close(th::num(&ds.cells[1][0]), 5.0, 1e-12);
+    assert!(ds.cells[2][0].excluded && ds.cells[2][0].value == CellValue::Empty);
+
+    let mv = th::mv_sheet("expr-excl-mv", &[("Y", None, vec![Cell::number(10.0), Cell::number(20.0), Cell::excluded_number(999.0)])]);
+    let out_mv = delta(&mv, Op::UserExpression(String::from("y - mean(y)"))).unwrap();
+    let mv_cells = &th::as_mv(&out_mv.data_sheet).variables[0].cells;
+    th::assert_close(th::num(&mv_cells[0]), -5.0, 1e-12);
+    th::assert_close(th::num(&mv_cells[1]), 5.0, 1e-12);
+    assert!(mv_cells[2].excluded);
+
+    // (b) Runtime errors (e.g. arity mismatch or unknown variable) must propagate as Err instead of blanking every cell.
+    assert!(delta(&xy_s, Op::UserExpression(String::from("sin(y, 2)"))).is_err());
+    assert!(delta(&xy_s, Op::UserExpression(String::from("nonexistent_var + 1"))).is_err());
+}
+
+#[test]
+fn pharmacology_presets_preserve_x_exclusions_and_use_x_replicate_mean() {
+    // HV-440: EadieHofstee, Scatchard, and HanesWoolf must use x_summary_at (not raw_x_value_at)
+    // and preserve row-level X exclusion flags without un-excluding excluded X points.
+    use curvebook_doc::{PharmacologyTransformPreset, XColumnMode};
+
+    let mut xy =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 3).unwrap();
+    // Row 0: X replicates [2.0, 6.0] -> mean 4.0, Y = 20.0
+    // Row 1: X replicates all excluded [10.0*, 10.0*], Y = 50.0 (active)
+    // Row 2: X replicates [empty, 8.0] -> mean 8.0, Y = 40.0
+    xy.x_cells = vec![
+        vec![Cell::number(2.0), Cell::number(6.0)],
+        vec![Cell::excluded_number(10.0), Cell::excluded_number(10.0)],
+        vec![Cell::empty(), Cell::number(8.0)],
+    ]
+    .into();
+    xy.data_sets[0].cells = vec![vec![Cell::number(20.0)], vec![Cell::number(50.0)], vec![Cell::number(40.0)]].into();
+    let sheet = DataSheet::new("pharma-x", "Pharma X", TableArchetype::Xy(xy)).unwrap();
+    let ctx = TransformContext::default();
+
+    let run_preset = |preset: PharmacologyTransformPreset| {
+        let opts = super::MathTransformOptions { pharmacology_preset: Some(preset), ..Default::default() };
+        super::execute_math_transform_with_options(&sheet, None, None, Epm::FirstOrderDeltaMethod, &opts, &ctx).unwrap()
+    };
+
+    // Eadie-Hofstee: X = Y / X_mean -> row 0: 20/4 = 5, row 1: Empty + excluded=true, row 2: 40/8 = 5.
+    let eh = run_preset(PharmacologyTransformPreset::EadieHofstee);
+    let eh_xy = th::as_xy(&eh.data_sheet);
+    th::assert_close(th::num(&eh_xy.x_cells[0][0]), 5.0, 1e-12);
+    assert!(eh_xy.x_cells[1][0].excluded && eh_xy.x_cells[1][0].value == CellValue::Empty);
+    th::assert_close(th::num(&eh_xy.x_cells[2][0]), 5.0, 1e-12);
+
+    // Scatchard: X = Bound (Y) with preserved X exclusion on row 1, Y = Y / X_mean (row 1 blanked because X excluded).
+    let sc = run_preset(PharmacologyTransformPreset::Scatchard);
+    let sc_xy = th::as_xy(&sc.data_sheet);
+    th::assert_close(th::num(&sc_xy.x_cells[0][0]), 20.0, 1e-12);
+    assert!(sc_xy.x_cells[1][0].excluded);
+    th::assert_close(th::num(&sc_xy.data_sets[0].cells[0][0]), 5.0, 1e-12);
+    assert_eq!(sc_xy.data_sets[0].cells[1][0].value, CellValue::Empty);
+    th::assert_close(th::num(&sc_xy.data_sets[0].cells[2][0]), 5.0, 1e-12);
+
+    // Hanes-Woolf: Y = X_mean / Y -> row 0: 4/20 = 0.2, row 1: Empty (excluded X not fed), row 2: 8/40 = 0.2.
+    let hw = run_preset(PharmacologyTransformPreset::HanesWoolf);
+    let hw_xy = th::as_xy(&hw.data_sheet);
+    th::assert_close(th::num(&hw_xy.data_sets[0].cells[0][0]), 0.2, 1e-12);
+    assert_eq!(hw_xy.data_sets[0].cells[1][0].value, CellValue::Empty);
+    th::assert_close(th::num(&hw_xy.data_sets[0].cells[2][0]), 0.2, 1e-12);
+}

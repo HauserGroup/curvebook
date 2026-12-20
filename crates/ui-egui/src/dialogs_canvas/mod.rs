@@ -60,11 +60,11 @@ pub use layout_export::{
 };
 pub use notices::{MAX_RECENT_NOTICES, NoticeKey, NoticeSeverity, StatusNotice, next_notice_event_id, notice_key_for_command};
 pub use print_dialog::PrintDialogState;
-pub(crate) use results_hooks::data_column_title;
 pub use results_hooks::{
     AvailableHookOption, ChangeDataAnalyzedState, ChecklistSeverityFilter, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,
     RetargetCandidate, copy_result_table_to_clipboard,
 };
+pub(crate) use results_hooks::{data_column_title, data_row_title};
 pub(crate) use workspace_dialogs::sanitize_diagnostics_only_text_for_shortcut;
 pub use workspace_dialogs::{
     AssumptionDiagnosticBanner, ConvertArchetypeDialogState, ExcludeWithReasonDialogState, FormatSelectedPointsState, RemediationKind,
@@ -696,13 +696,17 @@ impl CanvasDialogState {
 
     /// Refresh [`Self::preflight_issues`] directly from a compiled [`ChartScene`] (`QOL-8`, `FD12`).
     pub fn refresh_preflight(&mut self, scene: &ChartScene) {
+        self.refresh_preflight_with_typography(scene, curvebook_text::ExportTypography::global_default());
+    }
+
+    /// Refresh [`Self::preflight_issues`] using an explicit [`curvebook_text::ExportTypography`].
+    pub fn refresh_preflight_with_typography(&mut self, scene: &ChartScene, typography: &curvebook_text::ExportTypography) {
         self.preflight_issues = if self.export_figure.format.is_vector() {
             curvebook_chart::preflight_check_scene(scene)
         } else {
-            let typography = curvebook_text::ExportTypography::default();
             curvebook_chart::preflight_check_scene_for_raster(
                 scene,
-                &typography,
+                typography,
                 self.export_figure.width_px,
                 self.export_figure.height_px,
                 self.export_figure.dpi,

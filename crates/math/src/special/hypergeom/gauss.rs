@@ -133,11 +133,15 @@ fn hyp2f1_polynomial_scaled(deg: usize, other: f64, c: f64, x: f64, ln_pre: f64)
     for k in 0..deg {
         charge_math_work_step()?;
         let kf = k as f64;
-        let denom = (c + kf) * (kf + 1.0);
-        if denom == 0.0 {
+        let c_k = c + kf;
+        let kp1 = kf + 1.0;
+        if c_k == 0.0 {
             return Err(MathError::InvalidParameter { name: "c", value: c });
         }
-        term *= ((a + kf) * (other + kf) / denom) * x;
+        let a_k = a + kf;
+        let b_k = other + kf;
+        let (big, small) = if a_k.abs() >= b_k.abs() { (a_k, b_k) } else { (b_k, a_k) };
+        term *= (big / c_k) * (small * (x / kp1));
         if !term.is_finite() {
             return Err(MathError::DomainError { name: "x", value: x });
         }
@@ -219,8 +223,7 @@ fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f
         let kf = k as f64;
         let c_k = c + kf;
         let kp1 = kf + 1.0;
-        let denom = c_k * kp1;
-        if denom == 0.0 {
+        if c_k == 0.0 {
             return Err(MathError::InvalidParameter { name: "c", value: c });
         }
         // For c + k > 0, every subsequent |factor(j)| (j >= k) is uniformly bounded by:
@@ -228,13 +231,16 @@ fn hyp2f1_series_scaled(a: f64, b: f64, c: f64, x: f64, ln_pre: f64) -> Result<f
         let future_bound = if c_k > 0.0 {
             let a_abs = (a + kf).abs();
             let b_abs = (b + kf).abs();
-            let bound1 = (a_abs / c_k).max(1.0) * (b_abs / kp1).max(1.0) * ax;
-            let bound2 = (b_abs / c_k).max(1.0) * (a_abs / kp1).max(1.0) * ax;
+            let bound1 = (a_abs / c_k).max(1.0) * ((b_abs / kp1).max(1.0) * ax);
+            let bound2 = (b_abs / c_k).max(1.0) * ((a_abs / kp1).max(1.0) * ax);
             bound1.min(bound2)
         } else {
             f64::INFINITY
         };
-        term *= ((a + kf) * (b + kf) / denom) * x;
+        let a_k = a + kf;
+        let b_k = b + kf;
+        let (big, small) = if a_k.abs() >= b_k.abs() { (a_k, b_k) } else { (b_k, a_k) };
+        term *= (big / c_k) * (small * (x / kp1));
         if !term.is_finite() {
             return Ok(term);
         }

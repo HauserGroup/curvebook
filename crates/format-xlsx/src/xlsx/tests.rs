@@ -416,7 +416,7 @@ fn sparse_map_budget_rejects_before_exceeding_cap_and_allows_boundary_overwrites
         &mut merge_text,
     )
     .expect("anchor parses within budget");
-    let merge_err = expand_merged_cells_with_sparse_limit(&mut parsed_merge, None, max_bytes, &mut merge_text)
+    let merge_err = expand_merged_cells_with_sparse_limit(&mut parsed_merge, None, 0, max_bytes, &mut merge_text)
         .expect_err("merge expansion exceeding sparse budget must fail");
     assert!(
         matches!(merge_err, FormatError::Doc(DocError::TooManyCells { count, max }) if count == cap + 1 && max == cap),
@@ -499,7 +499,7 @@ fn small_cell_range_drops_out_of_range_cells_and_preserves_overlapping_merge_anc
     .expect("fill range");
     assert_eq!(parsed_fill.cells.len(), 1, "only overlapping merge anchor A6 should be materialized");
     assert_eq!(parsed_fill.cells.get(&(5, 0)), Some(&Cell::text("Anchor")));
-    expand_merged_cells(&mut parsed_fill, Some(mr_b6_c7), &mut tb_fill).expect("expand overlapping merge");
+    expand_merged_cells(&mut parsed_fill, Some(mr_b6_c7), 0, &mut tb_fill).expect("expand overlapping merge");
     assert_eq!(parsed_fill.cells.get(&(5, 1)), Some(&Cell::text("Anchor")));
 }
 
@@ -612,4 +612,152 @@ fn xlsx_nested_colon_grouping_and_subcolumn_suffix_stripping_match_csv() {
     let TableArchetype::Grouped(grp) = &grp_ds.archetype else { panic!("expected Grouped") };
     assert_eq!(grp.data_sets[0].title, "Control");
     assert_eq!(grp.data_sets[1].title, "Drug");
+}
+
+#[test]
+fn xlsx_all_hidden_sheets_fallback_emits_no_skipped_hidden_warnings() {
+    use curvebook_format_core::error::ImportWarningKind;
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="HiddenA" sheetId="1" state="hidden" r:id="rId1"/><sheet name="HiddenB" sheetId="2" state="veryHidden" r:id="rId2"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#;
+    let ws = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Val</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row></sheetData></worksheet>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/worksheets/sheet1.xml", ws),
+        ("xl/worksheets/sheet2.xml", ws),
+    ]);
+    let report = super::import_xlsx_bytes(&bytes).expect("all-hidden fallback imports all sheets");
+    assert_eq!(report.document.data_sheets.len(), 2);
+    assert!(
+        !report.warnings.iter().any(|w| w.kind == ImportWarningKind::IgnoredSection && w.message.contains("skipped hidden worksheet")),
+        "unexpected skipped-hidden warnings on all-hidden fallback: {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn xlsx_skipped_preamble_merge_does_not_widen_table_and_merged_date_propagates_warning() {
+    use curvebook_format_core::error::ImportWarningKind;
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    // Row 1 is a skipped preamble banner merged across A1:H1.
+    // Row 2 is headers (Start, End), Row 3 has a date-formatted cell merged across A3:B3.
+    let ws = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Assay: Banner</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Start</t></is></c><c r="B2" t="inlineStr"><is><t>End</t></is></c></row><row r="3"><c r="A3" s="1"><v>45000</v></c></row></sheetData><mergeCells count="2"><mergeCell ref="A1:H1"/><mergeCell ref="A3:B3"/></mergeCells></worksheet>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", ws),
+    ]);
+    let opts = super::XlsxImportOptions {
+        skip_rows: 1,
+        fill_merged_cells: true,
+        table_kind: Some(TableKind::Column),
+        ..super::XlsxImportOptions::default()
+    };
+    let report = super::import_xlsx_bytes_with_options(&bytes, &opts).expect("import with skipped banner");
+    let ds = report.document.data_sheets.first().expect("sheet");
+    let TableArchetype::Column(col) = &ds.archetype else { panic!("expected Column") };
+    assert_eq!(col.data_sets.len(), 2, "skipped preamble banner A1:H1 must not fabricate 6 phantom trailing columns");
+    let dt_warn = report
+        .warnings
+        .iter()
+        .find(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("Excel date/time column"))
+        .expect("date warning must be emitted");
+    assert!(
+        dt_warn.message.contains("Start") && dt_warn.message.contains("End"),
+        "expanded merged date column `End` must appear in date warning: {}",
+        dt_warn.message
+    );
+}
+
+#[test]
+fn xlsx_iso_date_t_d_cells_on_1904_workbook_emit_iso_text_warning_not_serial_shift() {
+    use curvebook_format_core::error::ImportWarningKind;
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookPr date1904="1"/><sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    let ws = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Stamp</t></is></c></row><row r="2"><c r="A2" t="d"><v>2026-04-15</v></c></row></sheetData></worksheet>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/worksheets/sheet1.xml", ws),
+    ]);
+    let report = super::import_xlsx_bytes(&bytes).expect("import iso dates");
+    let iso_warn = report
+        .warnings
+        .iter()
+        .find(|w| w.kind == ImportWarningKind::CoercedValue && w.message.contains("ISO-8601"))
+        .expect("expected ISO-8601 text date warning");
+    assert!(iso_warn.message.contains("Stamp"), "warning: {}", iso_warn.message);
+    assert!(
+        !report.warnings.iter().any(|w| w.message.contains("1462") || w.message.contains("numeric day/fraction serials")),
+        "ISO-8601 t=\"d\" text cells must not emit numeric serial or +1462 shift warnings: {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn xlsx_skip_rows_header_merges_do_not_warn_and_dollar_refs_and_custom_numfmt_overrides_work() {
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    // HV-087: parse_cell_ref accepts standard Excel `$`-anchored absolute A1 references and rejects malformed ones.
+    assert_eq!(super::worksheet::parse_cell_ref("$B$4", 0).unwrap(), (1, Some(3)));
+    assert_eq!(super::worksheet::parse_cell_ref("$B4", 0).unwrap(), (1, Some(3)));
+    assert_eq!(super::worksheet::parse_cell_ref("B$4", 0).unwrap(), (1, Some(3)));
+    assert_eq!(super::worksheet::parse_cell_ref("$B", 0).unwrap(), (1, None));
+    assert!(super::worksheet::parse_cell_ref("$$B4", 0).is_err());
+    assert!(super::worksheet::parse_cell_ref("B$$4", 0).is_err());
+    assert!(super::worksheet::parse_cell_ref("B$", 0).is_err());
+
+    // HV-286: `*` fill escape must not scan fill character as date token.
+    assert_eq!(super::styles::classify_custom_date_format("#,##0.00*y"), None);
+    assert_eq!(super::styles::classify_custom_date_format("0.00*m"), None);
+
+    // HV-086 + HV-087 + HV-286 end-to-end:
+    // - Row 1 has a merged title banner (`$A$1:$B$1`) skipped by `skip_rows: 1`.
+    // - Row 2 has a merged header (`$A$2:$B$2`), followed by numeric data in Row 3.
+    // - Style 1 overrides built-in date numFmtId 14 with numeric formatCode `"0.00*d"` -> must NOT be classified as date!
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="14" formatCode="0.00*d"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    let ws = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Banner</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>X</t></is></c><c r="B2" t="inlineStr"><is><t>Y</t></is></c></row><row r="3"><c r="A3" s="1"><v>45000</v></c><c r="B3" s="1"><v>12.5</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="$A$1:$B$1"/></mergeCells></worksheet>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", ws),
+    ]);
+    let opts = super::XlsxImportOptions {
+        skip_rows: 1,
+        header_rows: 1,
+        cell_range: Some(String::from("$A$1:$B$3")),
+        table_kind: Some(TableKind::Column),
+        ..super::XlsxImportOptions::default()
+    };
+    let report = super::import_xlsx_bytes_with_options(&bytes, &opts).expect("import with $ cell_range and skip_rows");
+    assert!(
+        !report.warnings.iter().any(|w| w.message.contains("merged range(s) in data rows")),
+        "skipped preamble merge must not trigger data-row merge warning: {:?}",
+        report.warnings
+    );
+    assert!(
+        !report.warnings.iter().any(|w| w.message.contains("Excel date/time column")),
+        "explicit numeric override for numFmtId 14 must not be classified as date: {:?}",
+        report.warnings
+    );
 }

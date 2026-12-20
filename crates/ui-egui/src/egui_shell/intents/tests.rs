@@ -208,7 +208,7 @@ fn shared_shell_executors_and_modal_commits_match_control_parity() -> Result<(),
     // 2. Modal commits route through dialog_actions with exact UiEventOutcome.action parity.
     let doc = app.document().clone();
     assert!(app.canvas_dialogs.open_create_graph(&doc, Some(&ds_id)));
-    let out_graph = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
+    let out_graph = commit_active_modal_dialog(&mut app)?;
     assert_eq!(out_graph.action, "dialog.create_graph_committed");
     assert_eq!(out_graph.command_id.as_deref(), Some("graph.create"));
     assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::None));
@@ -216,13 +216,13 @@ fn shared_shell_executors_and_modal_commits_match_control_parity() -> Result<(),
     let doc = app.document().clone();
     app.canvas_dialogs.open_checkpoints(&doc);
     app.canvas_dialogs.checkpoints.name_draft = String::from("CP-Parity");
-    let out_cp = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
+    let out_cp = commit_active_modal_dialog(&mut app)?;
     assert_eq!(out_cp.action, "dialog.checkpoint_created");
     assert_eq!(out_cp.command_id.as_deref(), Some("project.createCheckpoint"));
     assert_eq!(app.document().checkpoints.len(), 1);
 
     app.canvas_dialogs.active_dialog = ActiveDialog::About;
-    let out_about = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unused")))?;
+    let out_about = commit_active_modal_dialog(&mut app)?;
     assert_eq!(out_about.action, "dialog.closed");
     assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::None));
     Ok(())
@@ -365,5 +365,117 @@ fn incremental_wal_batch_classification_commit_and_journal_rollback() -> Result<
     assert_eq!(app.focus_widget_id, prev_focus);
     let ds = app.document().data_sheet(&curvebook_doc::SheetId::new("ds-1")).ok_or("missing ds-1")?;
     assert_eq!(ds.cell(curvebook_doc::CellCoord::new(2, 0, 0)).and_then(|c| c.active_number()), None);
+    Ok(())
+}
+
+#[test]
+fn single_pane_canvas_pan_clamps_stored_overshoot() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    app.split.enabled = false;
+    app.egui_views.canvas_view.last_max_pan_pt = Some([100.0, 80.0]);
+    let mut batch = PendingUiIntents::new();
+    batch.push(UiIntent::CanvasPanDelta { secondary: false, delta_x: 500.0, delta_y: -400.0 });
+    let _ = batch.commit_all_if_settled(&mut app, false);
+    assert_eq!(app.canvas_dialogs.pan_zoom.pan_pt, [100.0, -80.0]);
+    assert_eq!(app.canvas_dialogs.canvas.pan_pt.x, 100.0);
+    assert_eq!(app.canvas_dialogs.canvas.pan_pt.y, -80.0);
+
+    // Panning back immediately moves off the edge with zero dead-zone overshoot.
+    let mut back = PendingUiIntents::new();
+    back.push(UiIntent::CanvasPanDelta { secondary: false, delta_x: -10.0, delta_y: 15.0 });
+    let _ = back.commit_all_if_settled(&mut app, false);
+    assert_eq!(app.canvas_dialogs.pan_zoom.pan_pt, [90.0, -65.0]);
+    Ok(())
+}
+
+#[test]
+fn replace_all_preserves_excluded_cells_and_locale_decimal_separator() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    app.locale_preset = crate::i18n::LocalePreset::comma_semicolon("de");
+    let _ = app.execute_command("sheet.createData", json!({ "sheet_id": "ds-fr", "title": "FR", "kind": "column", "cols": 1, "rows": 2 }))?;
+    let _ = app.execute_command(
+        "table.setCells",
+        json!({
+            "sheet_id": "ds-fr",
+            "edits": [
+                { "row": 0, "col": 0, "value": 10.0, "excluded": true },
+                { "row": 1, "col": 0, "value": 10.0, "excluded": false }
+            ]
+        }),
+    )?;
+    let mut batch = PendingUiIntents::new();
+    batch.push(UiIntent::ExecuteFindReplace {
+        replace_all: true,
+        find_query: String::from("10"),
+        replace_with: String::from("3,5"),
+        match_case: false,
+        match_entire_cell: true,
+    });
+    let res = batch.commit_all_if_settled(&mut app, false);
+    assert_eq!(res.error_count(), 0);
+    let ds = app.document().data_sheet(&curvebook_doc::SheetId::new("ds-fr")).ok_or("missing ds-fr")?;
+    let c0 = ds.cell(curvebook_doc::CellCoord::new(0, 0, 0)).ok_or("c0")?;
+    let c1 = ds.cell(curvebook_doc::CellCoord::new(1, 0, 0)).ok_or("c1")?;
+    assert!(c0.excluded, "Replace All must preserve excluded flag");
+    assert_eq!(c0.value, curvebook_doc::CellValue::Number(3.5));
+    assert!(!c1.excluded);
+    assert_eq!(c1.value, curvebook_doc::CellValue::Number(3.5));
+    Ok(())
+}
+
+#[test]
+fn history_navigation_keeps_cursor_on_error_and_closes_overlays_on_success() -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = UiApp::new();
+    let _ = app.execute_command("sheet.createData", json!({ "sheet_id": "ds-1", "title": "One", "kind": "column", "cols": 1, "rows": 1 }))?;
+    let _ = app.execute_command("sheet.createData", json!({ "sheet_id": "ds-2", "title": "Two", "kind": "column", "cols": 1, "rows": 1 }))?;
+    app.egui_views.active_sheet_history = vec![curvebook_doc::SheetId::new("ds-1"), curvebook_doc::SheetId::new("ds-2")];
+    app.egui_views.history_cursor = 1;
+    app.nav.gallery.open = true;
+    app.nav.welcome.open = true;
+    app.egui_views.launcher_open = true;
+
+    // Back to existing ds-1 succeeds and clears overlays.
+    let mut back_ok = PendingUiIntents::new();
+    back_ok.push(UiIntent::HistoryBack);
+    let out_ok = back_ok.commit_all_if_settled(&mut app, false);
+    assert_eq!(out_ok.error_count(), 0);
+    assert_eq!(app.egui_views.history_cursor, 0);
+    assert!(!app.nav.gallery.open && !app.nav.welcome.open && !app.egui_views.launcher_open);
+
+    // Back to a missing/deleted sheet fails and keeps history cursor anchored on the current sheet (`ds-2`).
+    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "ds-2" }))?;
+    app.egui_views.active_sheet_history =
+        vec![curvebook_doc::SheetId::new("ds-1"), curvebook_doc::SheetId::new("ds-deleted"), curvebook_doc::SheetId::new("ds-2")];
+    app.egui_views.history_cursor = 2;
+    let mut back_err = PendingUiIntents::new();
+    back_err.push(UiIntent::HistoryBack);
+    let out_err = back_err.commit_all_if_settled(&mut app, false);
+    assert_eq!(out_err.error_count(), 1);
+    assert_eq!(app.egui_views.active_sheet_history.get(app.egui_views.history_cursor), Some(&curvebook_doc::SheetId::new("ds-2")));
+    Ok(())
+}
+
+#[test]
+fn atomic_batch_rolls_back_app_about_and_rejects_removed_export_figure_alias() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::control_io::{handle_control_line, host_routing::is_read_only_ui_command};
+
+    assert!(!is_read_only_ui_command("ui.export.figure"));
+    assert!(is_read_only_ui_command("ui.export.figure.open"));
+
+    let mut app = UiApp::new();
+    let line = serde_json::to_string(&json!({
+        "id": 1,
+        "method": "command.batch",
+        "params": {
+            "atomic": true,
+            "commands": [
+                { "command_id": "app.about", "params": {} },
+                { "command_id": "sheet.select", "params": { "sheet_id": "nonexistent-sheet" } }
+            ]
+        }
+    }))?;
+    let resp = handle_control_line(&mut app, &line);
+    assert!(resp.contains("\"rolled_back\":true"), "expected rolled_back:true in {resp}");
+    assert_eq!(app.canvas_dialogs.active_dialog, crate::dialogs_canvas::ActiveDialog::None);
     Ok(())
 }

@@ -101,9 +101,12 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
     ),
     row(
         &["ec50_shift_ratio_log"],
-        "LogEC50Shift = LogEC50Control + log10(EC50Ratio)\nY = Bottom + (Top - Bottom) / (1 + 10^((LogEC50Shift - X) * HillSlope))",
+        "<A> Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50Control - X) * HillSlope))\n<~A> LogEC50Shift = LogEC50Control + log10(EC50Ratio)\n<~A> Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50Shift - X) * HillSlope))",
     ),
-    row(&["ec50_shift_ratio_conc"], "Y = Bottom + (Top - Bottom) / (1 + (EC50Control * EC50Ratio / X)^HillSlope)"),
+    row(
+        &["ec50_shift_ratio_conc"],
+        "<A> Y = Bottom + (Top - Bottom) / (1 + (EC50Control / X)^HillSlope)\n<~A> Y = Bottom + (Top - Bottom) / (1 + (EC50Control * EC50Ratio / X)^HillSlope)",
+    ),
     row(
         &["allosteric_ec50_shift"],
         "Ratio = (1 + ModConc / 10^LogKB) / (1 + 10^Logalpha * ModConc / 10^LogKB)\nY = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 + log10(Ratio) - X) * HillSlope))",
@@ -156,7 +159,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
         "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + (X / \\mathrm{IC50})^{\\mathrm{HillSlope}}}",
     ),
     row(&["inhibitor_vs_response_normalized"], "Y = 100 / (1 + X / IC50)"),
-    row(&["inhibitor_vs_response_normalized_var"], "Y = 100 / (1 + (X / IC50)^HillSlope)"),
+    row(&["inhibitor_vs_response_normalized_var"], "Y = 100 / (1 + (IC50 / X)^HillSlope)"),
     row(
         &["absolute_ic50_4pl"],
         "Mid = 0.5 * (Control0 + Control100)\nY = Bottom + (Top - Bottom) / (1 + ((Top - Mid) / (Mid - Bottom)) * 10^((X - LogIC50) * HillSlope))",
@@ -280,7 +283,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
         Some("Y = YM * (Y0 / YM)^exp(-k * X)"),
         Some("Y = Y_M (Y_0 / Y_M)^{e^{-k X}}"),
     ),
-    row(&["beta_growth_then_decay"], "Y = IF(X <= te, Ym * (1 + (te - X) / (te - tm)) * (X / te)^(te / (te - tm)), Ym)"),
+    row(&["beta_growth_then_decay"], "Y = IF(X <= 0, 0, IF(X <= te, Ym * (1 + (te - X) / (te - tm)) * (X / te)^(te / (te - tm)), Ym))"),
     row(&["linear_quadratic_survival"], "Y = exp(-(Alpha * X + Beta * X^2))"),
     row(&["linear_quadratic_percent_surviving"], "Y = 100 * exp(-(Alpha * X + Beta * X^2))"),
     row(&["linear_quadratic_number_surviving"], "Y = Y0 * exp(-(Alpha * X + Beta * X^2))"),

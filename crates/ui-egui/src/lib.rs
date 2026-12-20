@@ -1424,7 +1424,10 @@ impl UiApp {
     ) -> Result<CommandOutcome, EngineError> {
         let BackgroundCommandCommit { updated_session, expected_mutation_seq, expected_session_id, command_id, params, outcome, prev_active } =
             commit;
-        if self.shell.mutation_seq.0 != expected_mutation_seq || self.session.session_id() != expected_session_id {
+        if self.shell.mutation_seq.0 != expected_mutation_seq
+            || self.session.session_id() != expected_session_id
+            || (!updated_session.is_detached_history() && self.session.clean_epoch() != updated_session.clean_epoch())
+        {
             return Err(EngineError::with_code(
                 curvebook_doc::ErrorCode::Conflict,
                 "Document changed while background operation was running; discarding stale result.",
@@ -1459,6 +1462,22 @@ impl UiApp {
     /// project switch, checkpoint restore, or undo/redo history jump.
     pub(crate) fn reset_ephemeral_project_state(&mut self) {
         self.egui_views.info_view.reset_project_drafts();
+        self.egui_views.column_grid.clear_ephemeral_state();
+        self.egui_views.center_stage.secondary_column_grid.clear_ephemeral_state();
+        let clear_canvas = |cv: &mut egui_shell::canvas_view::CanvasViewEguiState| {
+            cv.inline_text_session = None;
+            cv.inline_symbol_popover_open = false;
+            cv.editing_textbox = None;
+            cv.graph_context_menu = None;
+            cv.layout_context_menu = None;
+            cv.image_gesture = None;
+            cv.layout_drag = None;
+            cv.direct_label_drag = None;
+            cv.dragging_user_guide = None;
+            cv.annotation_drag_preview = None;
+        };
+        clear_canvas(&mut self.egui_views.canvas_view);
+        clear_canvas(&mut self.egui_views.center_stage.secondary_canvas_view);
         self.inline_editor = InlineEditorState::default();
         self.grid.tool.editing_buffer = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
@@ -1745,14 +1764,16 @@ impl UiApp {
         Ok(status)
     }
 
-    /// Spool the active `PrintDialogState` and stage a `<title>.pdf` preview via [`open_os_print_preview_dialog_titled`].
+    /// Spool the active `PrintDialogState` and stage a `<title>.pdf` preview via
+    /// [`os_integration::open_os_print_preview_dialog_titled_with_launch`].
     ///
     /// # Errors
     /// Returns [`UiError`] if spooling or staging fails.
     pub fn preview_print_dialog_spool(&mut self) -> Result<OsAdapterStatus, UiError> {
         let spool = self.execute_print_dialog_spool(false)?;
         let title = self.canvas_dialogs.print.job.title.as_deref().unwrap_or("curvebook-print");
-        let status = os_integration::open_os_print_preview_dialog_titled(&spool, title).map_err(UiError::InvalidParam)?;
+        let status = os_integration::open_os_print_preview_dialog_titled_with_launch(&spool, title, self.allow_live_os_print_dialog)
+            .map_err(UiError::InvalidParam)?;
         self.canvas_dialogs.print.last_status = Some(status.detail.clone());
         Ok(status)
     }
@@ -2038,3 +2059,95 @@ pub fn encode_egui_control_response(id: serde_json::Value, res: Result<serde_jso
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reset_ephemeral_tests {
+    use super::*;
+
+    #[test]
+    fn reset_ephemeral_project_state_clears_live_egui_inline_editors_and_menus() {
+        let mut app = UiApp::new();
+        let sid = SheetId::new("data-1");
+        let cell_buf = |txt: &str| egui_shell::data_grid::GridInlineEditBuffer {
+            target: egui_shell::data_grid::GridInlineEditTarget::ColumnTitle { col: 0 },
+            draft: String::from(txt),
+            focused_once: true,
+        };
+        app.egui_views.column_grid.inline_edit = Some(cell_buf("42"));
+        app.egui_views.center_stage.secondary_column_grid.inline_edit = Some(cell_buf("99"));
+        app.egui_views.canvas_view.inline_text_session =
+            Some(curvebook_tools::InlineTextSession::start(curvebook_tools::InlineTextTarget::GraphTitle { sheet_id: sid.clone() }, "Hi"));
+        app.egui_views.canvas_view.inline_symbol_popover_open = true;
+        app.egui_views.center_stage.secondary_canvas_view.inline_text_session =
+            Some(curvebook_tools::InlineTextSession::start(curvebook_tools::InlineTextTarget::GraphTitle { sheet_id: sid.clone() }, "Sec"));
+        app.egui_views.canvas_view.graph_context_menu = Some((sid.clone(), None, egui::Pos2::ZERO, [0.0, 0.0]));
+        app.egui_views.canvas_view.layout_context_menu = Some((sid, None, egui::Pos2::ZERO));
+
+        app.reset_ephemeral_project_state();
+
+        assert!(app.egui_views.column_grid.inline_edit.is_none());
+        assert!(app.egui_views.center_stage.secondary_column_grid.inline_edit.is_none());
+        assert!(app.egui_views.canvas_view.inline_text_session.is_none());
+        assert!(!app.egui_views.canvas_view.inline_symbol_popover_open);
+        assert!(app.egui_views.center_stage.secondary_canvas_view.inline_text_session.is_none());
+        assert!(app.egui_views.canvas_view.graph_context_menu.is_none());
+        assert!(app.egui_views.canvas_view.layout_context_menu.is_none());
+
+        // HV-264: cached multi-archetype `aux_edit` (X-cell inline editor) must also clear
+        // across both primary and secondary panes on reset even if the next project reuses the same SheetId.
+        let xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 2).unwrap();
+        let mut xy_doc = curvebook_doc::ProjectDocument::new("Aux Reset").unwrap();
+        let xy_id = SheetId::new("xy-aux-reset");
+        xy_doc.add_data_sheet(curvebook_doc::DataSheet::new(xy_id.clone(), "XY", curvebook_doc::TableArchetype::Xy(xy)).unwrap()).unwrap();
+        xy_doc.active_sheet_id = Some(xy_id.clone());
+        let mut xy_app = UiApp::from_session(curvebook_engine::Session::from_document(xy_doc));
+
+        let ctx = egui::Context::default();
+        egui_shell::data_grid::seed_aux_x_edit_for_test(&ctx, "primary", &xy_id, "42.5");
+        egui_shell::data_grid::seed_aux_x_edit_for_test(&ctx, "secondary", &xy_id, "99.5");
+        assert!(egui_shell::data_grid::has_aux_edit_for_test(&ctx, "primary", &xy_id));
+        assert!(egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
+
+        xy_app.reset_ephemeral_project_state();
+        assert_eq!(xy_app.egui_views.column_grid.aux_reset_epoch, 1);
+        assert_eq!(xy_app.egui_views.center_stage.secondary_column_grid.aux_reset_epoch, 1);
+
+        let tokens = egui_shell::Tokens::default();
+        let mut primary_state = std::mem::take(&mut xy_app.egui_views.column_grid);
+        let mut secondary_state = std::mem::take(&mut xy_app.egui_views.center_stage.secondary_column_grid);
+        let mut meta = egui_shell::FrameInspectMeta::default();
+        let mut intents = egui_shell::PendingUiIntents::default();
+        let output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 480.0))), ..Default::default() },
+            |ui| {
+                let left = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 480.0));
+                let right = egui::Rect::from_min_size(egui::pos2(400.0, 0.0), egui::vec2(400.0, 480.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                    let _ = egui_shell::data_grid::render_data_grid_for_sheet(
+                        ui,
+                        &xy_app,
+                        Some(&xy_id),
+                        &mut primary_state,
+                        egui_shell::data_grid::DataGridRenderContext::new(&tokens, false).with_pane_salt("primary"),
+                        &mut meta,
+                        &mut intents,
+                    );
+                });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                    let _ = egui_shell::data_grid::render_data_grid_for_sheet(
+                        ui,
+                        &xy_app,
+                        Some(&xy_id),
+                        &mut secondary_state,
+                        egui_shell::data_grid::DataGridRenderContext::new(&tokens, false).with_pane_salt("secondary"),
+                        &mut meta,
+                        &mut intents,
+                    );
+                });
+            },
+        );
+        output.drop_without_applying_deltas();
+        assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "primary", &xy_id));
+        assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
+    }
+}

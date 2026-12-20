@@ -22,8 +22,8 @@ use crate::error::FormatError;
 use crate::zip::{ZipLimits, sanitize_zip_path};
 
 pub use io::{
-    clamp_peek_schema_version, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes, platform_read_regular_file,
-    validate_archive_save_limits,
+    ArchiveDocumentRef, clamp_peek_schema_version, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes,
+    platform_read_regular_file, validate_archive_save_limits,
 };
 pub use migration::{VersionStep, migrate_document_json, upgrade};
 pub use streaming::{
@@ -45,9 +45,9 @@ pub use validation::{
 };
 
 use io::{
-    ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
-    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_bytes_with_preview, save_archive_file,
-    save_archive_file_with_preview, save_recovery_snapshot_bytes_inner,
+    ArchiveBuildOptions, ArchiveOpenOptions, ensure_schema_version_supported, open_archive_bytes_with_options, open_archive_file_with_options,
+    open_archive_file_with_options_and_fingerprint, save_archive_bytes, save_archive_bytes_with_options, save_archive_bytes_with_preview,
+    save_archive_file, save_archive_file_with_preview, save_recovery_snapshot_bytes_inner,
 };
 
 pub const MANIFEST_PATH: &str = "manifest.json";
@@ -190,7 +190,7 @@ pub fn save_template_bytes(doc: &ProjectDocument) -> Result<Vec<u8>, FormatError
 /// optional bounded `preview.png` entry.
 pub fn save_template_bytes_with_preview(doc: &ProjectDocument, preview_png: Option<&[u8]>) -> Result<Vec<u8>, FormatError> {
     let templated = strip_project_data_for_template(doc)?;
-    save_archive_bytes_with_preview(&templated, ArchiveKind::Template, preview_png)
+    save_archive_bytes_with_options(&templated, ArchiveKind::Template, ArchiveBuildOptions::zip_archive().with_skip_validation(), preview_png)
 }
 
 /// Load and validate a `.curvebook` project archive from raw bytes.
@@ -368,7 +368,7 @@ struct ManifestHeaderPeek {
     #[serde(default)]
     format: Option<String>,
     #[serde(default)]
-    schema_version: Option<u32>,
+    schema_version: Option<u64>,
 }
 
 fn reject_legacy_archive_magic(format: &str) -> Result<(), FormatError> {
@@ -394,7 +394,7 @@ pub(super) fn parse_and_validate_manifest(manifest_text: &str) -> Result<Archive
             reject_legacy_archive_magic(format)?;
         }
         if let Some(version) = peek.schema_version {
-            ensure_schema_version_supported(version)?;
+            ensure_schema_version_supported(clamp_peek_schema_version(version))?;
         }
     }
     let manifest: ArchiveManifest = serde_json::from_str(manifest_text).map_err(|err| FormatError::json_context(MANIFEST_PATH, &err))?;
@@ -528,7 +528,7 @@ pub(super) fn unique_sheet_csv_path(idx: usize, id: &SheetId, used_lower: &mut H
 /// Strip raw cell values, imported snapshots, origin metadata, and cached result tables to produce a clean reusable `.cbtemplate`.
 pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectDocument, FormatError> {
     ensure_schema_version_supported(doc.schema_version)?;
-    validate_project_document(doc)?;
+    validate_project_document_skip_checkpoints_and_image_assets(doc)?;
     let mut out = doc.clone();
     out.schema_version = CURRENT_SCHEMA_VERSION;
     out.checkpoints.clear();
@@ -715,5 +715,38 @@ mod guard_tests {
         reject_legacy_archive_magic(FORMAT_MAGIC).expect("current magic accepted");
         let err = reject_legacy_archive_magic(LEGACY_FORMAT_MAGIC).expect_err("legacy magic must be rejected");
         assert!(matches!(err, FormatError::UnsupportedFormat { .. }), "expected UnsupportedFormat, got {err:?}");
+    }
+
+    #[test]
+    fn manifest_header_peek_clamps_u64_future_schema_version_to_unsupported_error() {
+        let manifest =
+            r#"{"format":"curvebook-archive","schema_version":5000000000,"kind":"Project","title":"Future","document_crc32":0,"sheets":[]}"#;
+        let err = super::parse_and_validate_manifest(manifest).expect_err("schema_version > u32::MAX must fail");
+        assert!(
+            matches!(err, FormatError::UnsupportedSchemaVersion { version: u32::MAX, max_supported } if max_supported == curvebook_doc::CURRENT_SCHEMA_VERSION),
+            "expected UnsupportedSchemaVersion, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn template_save_skips_discarded_checkpoints_and_prunes_unreferenced_assets() {
+        let mut doc = curvebook_doc::ProjectDocument::new("Template Perf").expect("new doc");
+        doc.checkpoints.push(curvebook_doc::NamedCheckpoint {
+            id: String::from("cp-discarded"),
+            name: String::from("Discarded"),
+            note: String::new(),
+            created_utc: String::from("2026-01-01T00:00:00Z"),
+            snapshot_json: String::from("{not-valid-json-because-checkpoint-is-discarded}"),
+        });
+        doc.image_assets.push(curvebook_doc::ProjectImageAsset {
+            asset_id: String::from(VALID_ASSET_ID),
+            media_type: ImageMimeKind::Png,
+            pixel_size: (1, 1),
+            bytes: vec![0_u8; 4],
+        });
+        let bytes = super::save_template_bytes(&doc).expect("template save must ignore discarded checkpoint JSON and unreferenced corrupt assets");
+        let reopened = super::open_template_bytes(&bytes).expect("reopen template");
+        assert!(reopened.checkpoints.is_empty());
+        assert!(reopened.image_assets.is_empty());
     }
 }

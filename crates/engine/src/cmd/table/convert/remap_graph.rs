@@ -191,6 +191,51 @@ fn remap_graph_point_overrides_for_conversion(
     spec.point_overrides = kept_overrides;
 }
 
+fn remap_graph_comparisons_and_equations_for_conversion(
+    spec: &mut GraphSpec,
+    plan: &ConversionColPlan,
+    warnings: &mut Vec<String>,
+    graph_id: &SheetId,
+) {
+    let x_boundary_changed = plan.x_injected_at_col0 || plan.cols.iter().any(|c| matches!(c, ColMapTarget::MovedToX));
+    if x_boundary_changed || !plan.preserves_cell_shape {
+        return;
+    }
+
+    let mut kept_comparisons = Vec::with_capacity(spec.comparisons.len());
+    for mut cmp in std::mem::take(&mut spec.comparisons) {
+        match (plan.map_one(cmp.group_a, "graph comparison group_a"), plan.map_one(cmp.group_b, "graph comparison group_b")) {
+            (Ok(ga), Ok(gb)) => {
+                cmp.group_a = ga;
+                cmp.group_b = gb;
+                kept_comparisons.push(cmp);
+            }
+            (Err(reason), _) | (_, Err(reason)) => {
+                warnings.push(format!("Graph `{graph_id}` dropped comparison bracket: {reason}"));
+            }
+        }
+    }
+    spec.comparisons = kept_comparisons;
+
+    let mut kept_annotations = Vec::with_capacity(spec.annotations.len());
+    for mut ann in std::mem::take(&mut spec.annotations) {
+        if let curvebook_doc::GraphAnnotation::ModelEquation { ref mut data_set_index, .. } = ann {
+            match plan.map_one(*data_set_index, "graph model equation data_set_index") {
+                Ok(mapped) => {
+                    *data_set_index = mapped;
+                    kept_annotations.push(ann);
+                }
+                Err(reason) => {
+                    warnings.push(format!("Graph `{graph_id}` dropped model equation annotation: {reason}"));
+                }
+            }
+        } else {
+            kept_annotations.push(ann);
+        }
+    }
+    spec.annotations = kept_annotations;
+}
+
 pub(crate) fn remap_graph_spec_for_conversion(
     spec: &mut GraphSpec,
     target_sheet_id: &SheetId,
@@ -248,6 +293,10 @@ pub(crate) fn remap_graph_spec_for_conversion(
 
     if has_overrides {
         remap_graph_point_overrides_for_conversion(spec, target_sheet_id, &series_remaps, plan, converted_bounds, warnings, graph_id);
+    }
+
+    if spec.primary_source_sheet_id == *target_sheet_id {
+        remap_graph_comparisons_and_equations_for_conversion(spec, plan, warnings, graph_id);
     }
 
     if spec.primary_source_sheet_id == *target_sheet_id

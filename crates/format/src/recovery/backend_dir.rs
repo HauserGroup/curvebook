@@ -719,6 +719,20 @@ impl JournalBackend for DirectoryJournalBackend {
         }
     }
 
+    fn restore_evicted_lease(&mut self, owner_id: &str, stale: &JournalLockLease) -> Result<(), FormatError> {
+        stale.validate_version()?;
+        let _guard = self.acquire_eviction_guard_with_retry(owner_id, "concurrent journal lock contention during lease restore")?;
+        let Some(existing) = self.read_lease()? else {
+            return Ok(());
+        };
+        if existing.owner_id != owner_id {
+            return Err(FormatError::Io(format!("cannot restore evicted journal lock owned by `{}` from `{owner_id}`", existing.owner_id)));
+        }
+        let bytes = serde_json::to_vec(stale)?;
+        write_non_symlink_atomic(&self.lock_path(), &bytes)?;
+        Ok(())
+    }
+
     fn read_lease(&self) -> Result<Option<JournalLockLease>, FormatError> {
         match read_bounded_lock_bytes(&self.lock_path(), MAX_LOCKFILE_BYTES)? {
             BoundedLockRead::Missing => Ok(None),

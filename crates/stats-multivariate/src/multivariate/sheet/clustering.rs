@@ -116,7 +116,8 @@ pub(super) fn append_column_hierarchical_tabs(
     for col in &mut col_vecs {
         if let Ok(m) = SummaryMoments::from_slice(col) {
             if let Ok(sd) = m.sample_sd()
-                && sd > 1e-15
+                && sd.is_finite()
+                && sd > 0.0
             {
                 for v in col.iter_mut() {
                     *v = (*v - m.mean) / sd;

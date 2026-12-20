@@ -12,7 +12,7 @@
 //! - Marsaglia, G., & Tsang, W. W. (2000). A simple method for generating gamma variables. *ACM
 //!   Transactions on Mathematical Software*, 26(3), 363-372.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
@@ -23,16 +23,11 @@ use curvebook_math::sum::{NeumaierSum, SummaryMoments, pearson_r};
 
 use super::types::{MultipleImputationConfig, MultipleImputationResult, RubinPooledEstimate};
 use curvebook_stats_core::common::{t_crit_two_sided, validate_finite_slice};
-use curvebook_stats_core::error::{CancellableStatsError, StatsError};
+use curvebook_stats_core::error::{CancellableStatsError, StatsError, is_cancelled};
 use curvebook_stats_regression::regression::multiple_linear_regression;
 
 /// Maximum total retained imputed cells (`m * n_rows * p`) allowed in MICE PMM (CB-789).
 const MAX_MICE_RETAINED_CELLS: usize = 5_000_000;
-
-#[inline]
-fn is_cancelled(flag: Option<&AtomicBool>) -> bool {
-    flag.is_some_and(|f| f.load(Ordering::Relaxed))
-}
 
 /// Combine `m` scalar parameter estimates `estimates` (`Q_1..Q_m`) and corresponding
 /// within-imputation variances `variances` (`U_1..U_m`, i.e., `SE_k^2`) via Rubin's (1987)
@@ -403,7 +398,7 @@ fn impute_column_pmm(
         }
 
         // Break boundary ties fairly so discrete predictors draw across the tied donor pool.
-        let cutoff = pool[donors_k - 1].1 + 1.0e-12 * target_pred.abs().max(1.0);
+        let cutoff = pool[donors_k - 1].1 + 1.0e-12 * target_pred.abs().max(pool[donors_k - 1].1);
         while left > 0 {
             let (v, o) = obs_sorted[left - 1];
             let d = (v - target_pred).abs();
@@ -726,11 +721,22 @@ mod tests {
     }
 
     #[test]
-    fn is_cancelled_observes_atomic_cancel_flag() {
-        assert!(!is_cancelled(None));
-        let flag = AtomicBool::new(false);
-        assert!(!is_cancelled(Some(&flag)));
-        flag.store(true, Ordering::Relaxed);
-        assert!(is_cancelled(Some(&flag)));
+    fn mice_predictive_mean_matching_cancellable_honors_cancel_flag() {
+        let labels = vec![String::from("X"), String::from("Y")];
+        let cols = vec![
+            vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0)],
+            vec![Some(2.0), None, Some(6.0), Some(8.0), None, Some(12.0)],
+        ];
+        let cfg = MultipleImputationConfig {
+            imputations_m: 3,
+            max_iters: 5,
+            seed: 42,
+            response_col: None,
+            predictor_cols: Vec::new(),
+            confidence: ConfidenceLevel::DEFAULT_95,
+        };
+        let flag = AtomicBool::new(true);
+        let err = mice_predictive_mean_matching_cancellable(&labels, &cols, &cfg, Some(&flag)).expect_err("pre-set cancel flag must abort MICE");
+        assert!(matches!(err, CancellableStatsError::Cancelled));
     }
 }

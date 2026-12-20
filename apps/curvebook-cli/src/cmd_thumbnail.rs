@@ -8,14 +8,15 @@
 use std::path::Path;
 
 use curvebook_doc::ProjectDocument;
-use curvebook_engine::services::{compile_visual_scene_for_sheet, resolve_visual_sheet_by_name_or_id};
-use curvebook_format::thumbnail::{
-    DEFAULT_THUMBNAIL_SIZE, MAX_THUMBNAIL_ARCHIVE_BYTES, clamp_thumbnail_size, extract_embedded_preview_png_file, validate_regular_input_file,
+use curvebook_engine::services::{
+    LoadedProject, compile_visual_scene_for_sheet, load_project_from_bytes_with_xlsx_options, resolve_visual_sheet_by_name_or_id,
 };
+use curvebook_format::registry::FormatRegistry;
+use curvebook_format::thumbnail::{DEFAULT_THUMBNAIL_SIZE, MAX_THUMBNAIL_ARCHIVE_BYTES, clamp_thumbnail_size, extract_embedded_preview_png_file};
 use curvebook_render::{RenderTargetSpec, encode_png, render_scene};
 
 use crate::FlagCursor;
-use crate::cmd_convert::{load_project_from_path_with_xlsx_options, run_guarded_cli};
+use crate::cmd_convert::run_guarded_cli;
 use crate::error::CliError;
 
 /// Default maximum edge length (in pixels) for embedded `preview.png` thumbnails
@@ -115,6 +116,19 @@ pub fn render_embedded_preview_png_best_effort(doc: &ProjectDocument) -> Option<
     Some(png)
 }
 
+fn load_thumbnail_fallback_no_follow(in_path: &Path) -> Result<LoadedProject, CliError> {
+    let limit = FormatRegistry::default_registry()
+        .importer_for_path_with_dir_state(in_path, false, false)
+        .map_or(MAX_THUMBNAIL_ARCHIVE_BYTES, |importer| importer.max_input_bytes().min(MAX_THUMBNAIL_ARCHIVE_BYTES));
+    let Some(bytes) = curvebook_platform::fs::read_regular_file_bytes_no_symlink_if_exists(in_path, limit)? else {
+        return Err(CliError::from(curvebook_platform::PlatformError::Io {
+            context: format!("read `{}`", in_path.display()),
+            message: String::from("file not found"),
+        }));
+    };
+    Ok(load_project_from_bytes_with_xlsx_options(in_path, &bytes, true, None)?)
+}
+
 /// Execute `curvebook-cli thumbnail [--size <N>] <INPUT> <OUTPUT>`.
 pub fn run_thumbnail(args: &[String]) -> Result<(), CliError> {
     run_guarded_cli("cli.thumbnail", || {
@@ -122,17 +136,16 @@ pub fn run_thumbnail(args: &[String]) -> Result<(), CliError> {
         let in_path = Path::new(&parsed.input);
         let out_path = Path::new(&parsed.output);
 
-        // Enforce strict regular-file (no symlinks, directories, FIFOs) and archive-size caps up front.
-        let _ = validate_regular_input_file(in_path, MAX_THUMBNAIL_ARCHIVE_BYTES)?;
-
-        // Fast-path: extract and downscale embedded preview without loading the full project.
+        // Both fast-path extraction and fallback document loading open with `O_NOFOLLOW` /
+        // no-reparse checks and enforce `MAX_THUMBNAIL_ARCHIVE_BYTES`, eliminating TOCTOU
+        // check-then-open symlink swaps (`CB-1269`, `CB-1362`).
         let png_bytes = if !is_pzfx_path(in_path)
             && let Some(extracted) = extract_embedded_preview_png_file(in_path, parsed.size)?
         {
             extracted
         } else {
-            // Fallback: load project and render primary graph or layout via `curvebook-render`.
-            let (loaded, _bytes) = load_project_from_path_with_xlsx_options(in_path, true, None)?;
+            // Fallback: read bytes once via the no-follow reader and render primary graph/layout.
+            let loaded = load_thumbnail_fallback_no_follow(in_path)?;
             render_project_thumbnail_png(&loaded.doc, parsed.size)?
         };
 
@@ -241,7 +254,7 @@ mod tests {
         let (cw, ch) = png_dimensions(&extracted);
         assert!(cw <= 128 && ch <= 128 && cw.max(ch) == 128, "unexpected converted preview dims {cw}x{ch}");
 
-        // 5. Reject symlink input cleanly.
+        // 5. Reject symlink input cleanly on both fast path and fallback path (`CB-1269`, `CB-1362`).
         #[cfg(unix)]
         {
             let link_path = dir.join("symlink.curvebook");
@@ -250,6 +263,24 @@ mod tests {
             let sym_err = run_thumbnail(&[link_path.display().to_string(), sym_out.display().to_string()]).unwrap_err();
             assert_ne!(sym_err.exit_code(), 0);
             assert!(!sym_out.exists());
+
+            // Fallback no-follow loader itself rejects symlinks directly (no check-then-open race).
+            let pzfx_bytes = curvebook_format::export_pzfx_bytes(&doc).unwrap().bytes;
+            let pzfx_path = dir.join("study.pzfx");
+            std::fs::write(&pzfx_path, &pzfx_bytes).unwrap();
+            let pzfx_link = dir.join("symlink.pzfx");
+            std::os::unix::fs::symlink(&pzfx_path, &pzfx_link).unwrap();
+            let fb_err = super::load_thumbnail_fallback_no_follow(&pzfx_link).unwrap_err();
+            assert!(matches!(fb_err, CliError::PathEscape(_)), "expected PathEscape on symlink fallback, got {fb_err:?}");
+
+            let no_prev_link = dir.join("symlink_no_preview.curvebook");
+            std::os::unix::fs::symlink(&no_preview_path, &no_prev_link).unwrap();
+            let fb_cbk_err = super::load_thumbnail_fallback_no_follow(&no_prev_link).unwrap_err();
+            assert!(matches!(fb_cbk_err, CliError::PathEscape(_)), "expected PathEscape on no-preview symlink fallback, got {fb_cbk_err:?}");
+
+            // Valid regular `.pzfx` still loads cleanly via the no-follow fallback reader.
+            let loaded_pzfx = super::load_thumbnail_fallback_no_follow(&pzfx_path).unwrap();
+            assert_eq!(loaded_pzfx.format_tag, "pzfx");
         }
 
         let _ = std::fs::remove_dir_all(&dir);

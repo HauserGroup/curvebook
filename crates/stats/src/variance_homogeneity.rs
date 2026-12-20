@@ -164,10 +164,17 @@ pub fn run_levene_analysis(sheet: &DataSheet, spec: &AnalysisSpec, lt: &LeveneTe
         push_scalar(&mut res, "Mean abs deviation", Some(g.index), g.mean_abs_deviation);
     }
 
+    let p_display = p_fmt.format_p(out.test.p_value);
+    let p_clause = if p_display.starts_with('<') || p_display.starts_with('>') { format!("P {p_display}") } else { format!("P = {p_display}") };
     res.checklist.push(checklist_item(
         "Homogeneity of variances",
         if reject { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-        Some(format!("F({}, {}) = {:.4}, P = {:.4}", out.test.df_between, out.test.df_within, out.test.f_statistic, out.test.p_value)),
+        Some(format!(
+            "F({}, {}) = {}, {p_clause}",
+            out.test.df_between,
+            out.test.df_within,
+            curvebook_math::format_adaptive_scalar(out.test.f_statistic, 4)
+        )),
         if reject {
             "The variance test indicates differences in group spread at the chosen alpha."
         } else {

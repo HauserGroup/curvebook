@@ -787,19 +787,37 @@ fn ols_linear_baseline_for_col(arch: &TableArchetype, col: usize, row_count: usi
             ys.push(yv);
         }
     }
-    let (Ok(x_mean), Ok(y_mean)) = (sum::mean(&xs), sum::mean(&ys)) else {
+    if xs.is_empty() {
         return vec![None; row_count];
-    };
-    let mut sxx = sum::NeumaierSum::new();
-    let mut sxy = sum::NeumaierSum::new();
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        let dx = x - x_mean;
-        let dy = y - y_mean;
-        sxx.add(dx * dx);
-        sxy.add(dx * dy);
     }
-    let sxx_tot = sxx.total();
-    let slope = if sxx_tot > 0.0 && sxx_tot.is_finite() { sxy.total() / sxx_tot } else { 0.0 };
+    #[allow(clippy::cast_precision_loss)]
+    let nf = xs.len() as f64;
+    let mx_scale = xs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let my_scale = ys.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let x_mean = if mx_scale == 0.0 { 0.0 } else { mx_scale * (sum::sum_iter(xs.iter().map(|&x| x / mx_scale)) / nf) };
+    let y_mean = if my_scale == 0.0 { 0.0 } else { my_scale * (sum::sum_iter(ys.iter().map(|&y| y / my_scale)) / nf) };
+    if !x_mean.is_finite() || !y_mean.is_finite() {
+        return vec![None; row_count];
+    }
+    let x_scale = xs.iter().map(|&x| (x - x_mean).abs()).fold(0.0_f64, f64::max);
+    let y_scale = ys.iter().map(|&y| (y - y_mean).abs()).fold(0.0_f64, f64::max);
+    if !x_scale.is_finite() || !y_scale.is_finite() {
+        return vec![None; row_count];
+    }
+    let slope = if x_scale == 0.0 || y_scale == 0.0 {
+        0.0
+    } else {
+        let mut sxx = sum::NeumaierSum::new();
+        let mut sxy = sum::NeumaierSum::new();
+        for (&x, &y) in xs.iter().zip(ys.iter()) {
+            let u = (x - x_mean) / x_scale;
+            let v = (y - y_mean) / y_scale;
+            sxx.add(u * u);
+            sxy.add(u * v);
+        }
+        let sxx_tot = sxx.total();
+        if sxx_tot > 0.0 && sxx_tot.is_finite() { (sxy.total() / sxx_tot) * (y_scale / x_scale) } else { 0.0 }
+    };
     if !slope.is_finite() {
         return vec![None; row_count];
     }

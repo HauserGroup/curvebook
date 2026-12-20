@@ -69,11 +69,12 @@ pub(super) fn render_multi_archetype_grid(
     });
     let aux_id = Id::unique(("r15_4_multi_grid_aux", render_ctx.pane_salt, ds.id.as_str()));
     let mut aux: MultiGridAuxState = ui.ctx().data_mut(|d| d.get_temp::<MultiGridAuxState>(aux_id).unwrap_or_default());
-    if aux.sheet_id.as_ref() != Some(&ds.id) {
-        aux = MultiGridAuxState { sheet_id: Some(ds.id.clone()), ..MultiGridAuxState::default() };
+    if aux.sheet_id.as_ref() != Some(&ds.id) || aux.reset_epoch != state.aux_reset_epoch {
+        aux = MultiGridAuxState { sheet_id: Some(ds.id.clone()), reset_epoch: state.aux_reset_epoch, ..MultiGridAuxState::default() };
     }
     if prev_sheet.as_ref().is_some_and(|prev| prev != &ds.id) {
         state.inline_edit = None;
+        state.factor_title_edit = None;
         state.active_link_popover = None;
         state.context_menu = None;
     }
@@ -132,7 +133,7 @@ pub(super) fn render_multi_archetype_grid(
     let data_col_offset = 1 + usize::from(geom.row_title_w > 0.0);
     let total_a11y_rows = header_row_count + geom.row_count;
     let total_a11y_cols = data_col_offset + geom.total_flat_cols;
-    let factor_title_editing = is_factor_title_editing(ui.ctx(), &ds.id);
+    let factor_title_editing = is_factor_title_editing(state, &ds.id);
     let (body_out, link_outside_click) = ui
         .scope_builder(
             UiBuilder::new()
@@ -274,7 +275,7 @@ pub(super) fn render_multi_archetype_grid(
     let (v_sb, h_sb) = compute_multi_scrollbar_rects(ui, &geom, body_out.inner_rect);
     state.last_visible_rows = body_out.vis_rows.clone();
     state.last_visible_subcols = body_out.vis_all_flat.clone();
-    ui.ctx().data_mut(|d| d.insert_temp(aux_id, aux));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), aux_id, aux);
 
     DataGridFrameReport {
         grid_rect_pt: available,

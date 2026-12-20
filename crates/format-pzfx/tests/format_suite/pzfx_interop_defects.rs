@@ -374,3 +374,23 @@ fn pzfx_export_escapes_ambiguous_scientific_and_grouped_asterisk_text_cells() {
     assert_eq!(re_col.data_sets[0].cells[3][0], Cell::text("1,234*"));
     assert_eq!(re_col.data_sets[0].cells[4][0], Cell::excluded_number(1e5));
 }
+
+#[test]
+fn pzfx_reversed_asymmetric_error_subcolumns_swap_titles_alongside_values() {
+    let xml = pzfx_tables(
+        "<Table ID=\"t1\" TableType=\"XY\" XFormat=\"numbers\" YFormat=\"upper-lower-limits\" Subcolumns=\"3\">\
+         <Title>Asymmetric</Title>\
+         <XColumn><Title>X</Title><Subcolumn><d>1</d></Subcolumn></XColumn>\
+         <YColumn><Title>Y</Title>\
+         <Subcolumn><Title>Mean</Title><d>10</d></Subcolumn>\
+         <Subcolumn><Title>+Error</Title><d>15</d></Subcolumn>\
+         <Subcolumn><Title>-Error</Title><d>6</d></Subcolumn>\
+         </YColumn></Table>",
+    );
+    let rep = import_pzfx_str(&xml).unwrap();
+    let TableArchetype::Xy(xy) = &rep.document.data_sheets[0].archetype else { panic!("expected XY") };
+    assert_eq!(xy.data_sets[0].cells[0][0].active_number(), Some(10.0));
+    assert_eq!(xy.data_sets[0].cells[0][1].active_number(), Some(6.0));
+    assert_eq!(xy.data_sets[0].cells[0][2].active_number(), Some(15.0));
+    assert_eq!(xy.data_sets[0].subcolumn_titles, vec!["Mean", "-Error", "+Error"]);
+}

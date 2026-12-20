@@ -268,12 +268,19 @@ struct UnifiedQueryKey {
     locale: String,
     shortcuts: ShortcutRegistry,
     recents: SearchRecents,
+    has_pending_studio_edit: bool,
+    undo_depth: usize,
+    redo_depth: usize,
 }
 
 impl UnifiedQueryCache {
     /// Return cached results when the key is unchanged, otherwise run [`query_unified`] and cache it.
     pub fn query(&mut self, app: &UiApp, raw_query: &str, max_rows: usize, recents: &SearchRecents) -> Arc<Vec<UnifiedSearchItem>> {
-        let active_sheet = app.document().active_sheet_id.as_ref();
+        let doc = app.document();
+        let active_sheet = doc.active_sheet_id.as_ref();
+        let has_pending_studio_edit = app.egui_views.trailing_studio.has_effective_pending_edit(doc);
+        let undo_depth = app.session().undo_depth();
+        let redo_depth = app.session().redo_depth();
         let fresh = self.key.as_ref().is_some_and(|k| {
             k.max_rows == max_rows
                 && k.mutation_seq == app.mutation_seq()
@@ -282,6 +289,9 @@ impl UnifiedQueryCache {
                 && k.locale == app.locale
                 && k.shortcuts == app.shortcuts
                 && k.recents == *recents
+                && k.has_pending_studio_edit == has_pending_studio_edit
+                && k.undo_depth == undo_depth
+                && k.redo_depth == redo_depth
         });
         if !fresh {
             self.items = Arc::new(query_unified(app, raw_query, max_rows, recents));
@@ -294,6 +304,9 @@ impl UnifiedQueryCache {
                 locale: app.locale.clone(),
                 shortcuts: app.shortcuts.clone(),
                 recents: recents.clone(),
+                has_pending_studio_edit,
+                undo_depth,
+                redo_depth,
             });
         }
         Arc::clone(&self.items)
@@ -458,6 +471,13 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
     let doc = app.document();
     let mut out = Vec::with_capacity(max_rows);
     let mut seen_keys = HashSet::new();
+    let mut default_commands: Option<Vec<UnifiedSearchItem>> = None;
+    let has_recent_command = recents.items().iter().any(|e| matches!(e.action, UnifiedSearchAction::RunCommand { .. }));
+    if has_recent_command {
+        let mut cmds = Vec::new();
+        index_commands(app, "", &mut cmds);
+        default_commands = Some(cmds);
+    }
 
     for (idx, entry) in recents.items().iter().enumerate() {
         if out.len() >= max_rows {
@@ -471,24 +491,28 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
             continue;
         }
         let offset = i32::try_from(idx).unwrap_or(0);
+        let (title, subtitle, shortcut, completion_text) = resolve_live_recent_fields(app, entry, default_commands.as_deref().unwrap_or(&[]));
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Recent,
-            title: entry.title.clone(),
-            subtitle: entry.subtitle.clone(),
+            title,
+            subtitle,
             category_badge: UnifiedSearchKind::Recent.localized_badge(&app.locale).to_owned(),
-            shortcut: entry.shortcut.clone(),
+            shortcut,
             match_spans: Vec::new(),
             enabled: recent_action_is_enabled(app, &entry.action),
             score: 20_000_i32.saturating_sub(offset),
             action: entry.action.clone(),
-            completion_text: entry.completion_text.clone(),
+            completion_text,
         });
     }
 
     if out.len() < max_rows {
-        let mut default_commands = Vec::new();
-        index_commands(app, "", &mut default_commands);
-        for item in default_commands {
+        let cmds = default_commands.unwrap_or_else(|| {
+            let mut v = Vec::new();
+            index_commands(app, "", &mut v);
+            v
+        });
+        for item in cmds {
             if out.len() >= max_rows {
                 break;
             }
@@ -513,6 +537,111 @@ fn query_empty_default(app: &UiApp, max_rows: usize, recents: &SearchRecents) ->
 
     out.truncate(max_rows);
     out
+}
+
+fn live_sheet_title_and_subtitle(doc: &ProjectDocument, locale: &str, sheet_id: &SheetId) -> Option<(String, String)> {
+    if let Some(sheet) = doc.data_sheet(sheet_id) {
+        let data_sec = crate::i18n::tr(locale, "menu.data");
+        let kind_lbl = crate::i18n::table_kind_label(locale, sheet.kind());
+        let subtitle = crate::i18n::tr(locale, "palette.sheet.data_rows")
+            .replace("{section}", data_sec)
+            .replace("{kind}", kind_lbl)
+            .replace("{n}", &sheet.archetype.row_count().to_string());
+        return Some((sheet.title.clone(), subtitle));
+    }
+    if let Some(sheet) = doc.info_sheet(sheet_id) {
+        let info_sec = crate::i18n::tr(locale, "nav.info");
+        let subtitle =
+            crate::i18n::tr(locale, "palette.sheet.info_constants").replace("{section}", info_sec).replace("{n}", &sheet.constants.len().to_string());
+        return Some((sheet.title.clone(), subtitle));
+    }
+    if let Some(sheet) = doc.result_sheet(sheet_id) {
+        let res_sec = crate::i18n::tr(locale, "nav.results");
+        let subtitle =
+            crate::i18n::tr(locale, "palette.sheet.results_tabs").replace("{section}", res_sec).replace("{n}", &sheet.tabs.len().to_string());
+        return Some((sheet.title().to_owned(), subtitle));
+    }
+    if let Some(sheet) = doc.graph_sheet(sheet_id) {
+        let graph_sec = crate::i18n::tr(locale, "nav.graphs");
+        let subtitle = if sheet.initialized {
+            crate::i18n::tr(locale, "palette.sheet.graph_series").replace("{section}", graph_sec).replace("{n}", &sheet.spec.series.len().to_string())
+        } else {
+            crate::i18n::tr(locale, "palette.sheet.graph_uninit").replace("{section}", graph_sec)
+        };
+        return Some((sheet.title.clone(), subtitle));
+    }
+    if let Some(sheet) = doc.layout_sheet(sheet_id) {
+        let layout_sec = crate::i18n::tr(locale, "nav.layouts");
+        let subtitle = crate::i18n::tr(locale, "palette.sheet.layout_items")
+            .replace("{section}", layout_sec)
+            .replace("{n}", &sheet.spec.items.len().to_string());
+        return Some((sheet.title.clone(), subtitle));
+    }
+    None
+}
+
+fn resolve_live_recent_fields(app: &UiApp, entry: &RecentSearchEntry, live_commands: &[UnifiedSearchItem]) -> (String, String, String, String) {
+    let doc = app.document();
+    let locale = app.locale.as_str();
+    match &entry.action {
+        UnifiedSearchAction::ActivateSheet(id) => {
+            if let Some((title, subtitle)) = live_sheet_title_and_subtitle(doc, locale, id) {
+                return (title.clone(), subtitle, String::new(), title);
+            }
+        }
+        UnifiedSearchAction::JumpToColumn { sheet_id, col } => {
+            if let Some(sheet) = doc.data_sheet(sheet_id)
+                && *col < sheet.archetype.column_count()
+            {
+                let raw_title = data_column_title(sheet, *col).unwrap_or("");
+                let col_letter = curvebook_doc::default_column_label(*col);
+                let title = if raw_title.trim().is_empty() {
+                    crate::i18n::tr(locale, "palette.col.title").replace("{col}", &col_letter)
+                } else {
+                    raw_title.to_owned()
+                };
+                let subtitle = crate::i18n::tr(locale, "palette.col.subtitle").replace("{sheet}", &sheet.title).replace("{col}", &col_letter);
+                return (title.clone(), subtitle, String::new(), title);
+            }
+        }
+        UnifiedSearchAction::OpenAnalysis { catalog_id } => {
+            if let Some(spec) = ANALYSIS_CATALOG.iter().find(|e| e.id == *catalog_id) {
+                let loc_cat = crate::i18n::analysis_category_label(locale, spec.category());
+                let loc_title = crate::i18n::analysis_title(locale, spec.id, spec.label);
+                let loc_summary = crate::i18n::analysis_summary(locale, spec.id, spec.summary);
+                return (loc_title.to_owned(), format!("{loc_cat} · {loc_summary}"), String::new(), loc_title.to_owned());
+            }
+        }
+        UnifiedSearchAction::OpenEquation { equation_id } => {
+            if let Some(eq) = cached_builtin_equations().iter().find(|e| e.id == *equation_id) {
+                return (eq.name.clone(), format_equation_subtitle(locale, eq), String::new(), eq.name.clone());
+            }
+        }
+        UnifiedSearchAction::RunCommand { command_id, is_ui_command } => {
+            if let Some(live) =
+                live_commands.iter().find(|item| matches!(&item.action, UnifiedSearchAction::RunCommand { command_id: id, .. } if id == command_id))
+            {
+                return (live.title.clone(), live.subtitle.clone(), live.shortcut.clone(), live.completion_text.clone());
+            }
+            let title = crate::i18n::command_label(locale, command_id, &entry.title).to_owned();
+            let subtitle = if *is_ui_command {
+                crate::menus::UI_COMMANDS
+                    .iter()
+                    .find(|spec| spec.id == command_id.as_str())
+                    .map_or_else(|| entry.subtitle.clone(), |spec| crate::i18n::command_summary(locale, spec.id, spec.summary).to_owned())
+            } else if let Some(spec) = curvebook_engine::cmd::registry().get(command_id.as_str()) {
+                let loc_prefix = localize_menu_path_prefix(locale, spec.menu_path);
+                let loc_summary = crate::i18n::command_summary(locale, spec.id, spec.summary);
+                format_command_subtitle(&loc_prefix, loc_summary)
+            } else {
+                entry.subtitle.clone()
+            };
+            let shortcut = app.shortcuts.active_combo(command_id).unwrap_or("").to_owned();
+            return (title.clone(), subtitle, shortcut, title);
+        }
+        UnifiedSearchAction::EasterEgg(_) => {}
+    }
+    (entry.title.clone(), entry.subtitle.clone(), entry.shortcut.clone(), entry.completion_text.clone())
 }
 
 fn recent_action_is_valid(doc: &ProjectDocument, action: &UnifiedSearchAction) -> bool {
@@ -913,12 +1042,18 @@ pub(crate) fn localize_menu_path_prefix(locale: &str, raw_menu_path: &str) -> St
 
 fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let cmd_badge = UnifiedSearchKind::Command.localized_badge(&app.locale);
+    let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
     let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for entry in entries {
         let loc_prefix = localize_menu_path_prefix(&app.locale, entry.menu_path);
         let loc_summary = crate::i18n::command_summary(&app.locale, entry.id, entry.summary);
         let subtitle = format_command_subtitle(&loc_prefix, loc_summary);
         let match_spans = if query.is_empty() { Vec::new() } else { match_field(query, entry.label).map_or_else(Vec::new, |(_, spans)| spans) };
+        let enabled = match entry.id {
+            "edit.undo" => app.session().undo_depth() > 0 || has_pending_edit,
+            "edit.redo" => !has_pending_edit && app.session().redo_depth() > 0,
+            _ => entry.enabled,
+        };
         out.push(UnifiedSearchItem {
             kind: UnifiedSearchKind::Command,
             title: entry.label.to_owned(),
@@ -926,7 +1061,7 @@ fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
             category_badge: cmd_badge.to_owned(),
             shortcut: entry.shortcut,
             match_spans,
-            enabled: entry.enabled,
+            enabled,
             score: entry.score,
             action: UnifiedSearchAction::RunCommand {
                 command_id: entry.id.to_owned(),

@@ -108,6 +108,9 @@ pub(super) fn validate_post_parse_document(
         if let Some(style) = &doc.figure_style {
             style.validate()?;
         }
+        if mode == ValidationMode::Normalize {
+            doc.prune_dangling_axis_link_members_with_warnings(warnings)?;
+        }
         doc.validate_axis_link_groups()?;
     }
 

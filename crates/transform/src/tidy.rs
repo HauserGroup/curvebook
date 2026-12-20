@@ -390,7 +390,7 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
                 next_overflow_row = next_overflow_row.max(r + 1);
                 r
             };
-            placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
+            placed.insert((r, g, 0), apply_tidy_x_exclusion(rec));
         }
         let max_row = placed.keys().map(|(r, _, _)| r + 1).max().unwrap_or(0);
         max_row.max(1)
@@ -404,7 +404,7 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
                 return Err(DocError::TooManyRows { count: r + 1, max: MAX_ROWS }.into());
             }
             *count_slot += 1;
-            placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
+            placed.insert((r, g, 0), apply_tidy_x_exclusion(rec));
         }
         col_counts.into_iter().max().unwrap_or(0).max(1)
     };
@@ -481,7 +481,7 @@ fn pivot_tidy_to_xy(
     let x_row_excluded = |bits: u64| x_any_excluded_bits.contains(&bits) && !x_any_active_bits.contains(&bits);
 
     let mut x_vals: Vec<f64> = x_by_bits.into_values().collect();
-    x_vals.sort_by(f64::total_cmp);
+    x_vals.sort_unstable_by(f64::total_cmp);
     let x_row_by_bits: BTreeMap<u64, usize> = x_vals.iter().enumerate().map(|(r, &x)| (normalize_zero(x).to_bits(), r)).collect();
 
     let (use_named_reps, rep_slots) = build_replicate_slot_map(records, mapping.replicate_col.is_some(), decimal_sep)?;

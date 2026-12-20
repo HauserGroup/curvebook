@@ -1157,9 +1157,6 @@ fn evaluate_edit_params_button(
         if (cont.compute_odds_and_risk_ratios || cont.compute_sensitivity_specificity) && !(rows == 2 && cols == 2) {
             return r5_contingency_2x2_effect_sizes(rows, cols);
         }
-        if let Some(err) = edit.unsupported_contingency_ci_error() {
-            return ControlEnablement::disabled(err);
-        }
     }
     if let AnalysisKind::Survival(curvebook_doc::SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon, .. }) = &spec.kind {
         let saved_had_default_rmst = doc.result_sheet(&spec.id).is_some_and(|existing| {

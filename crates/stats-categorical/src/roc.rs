@@ -31,13 +31,14 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{norm_two_sided_isf, norm_two_sided_p};
+use curvebook_math::format_adaptive_scalar;
 use curvebook_math::roots::{RootOptions, brent_root};
 use serde::{Deserialize, Serialize};
 
 use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, build_tab, checklist_item, ci_cell, enforce_summary_mode_matrix, extract_numeric_columns,
     init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar, sanitize_result_sheet_floats, text_cell, try_resolve_selected_indices,
-    validate_finite_slice,
+    unpaired_observation_accounting, validate_finite_slice,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::exact_min_p;
@@ -333,9 +334,12 @@ pub fn roc_curve_analysis(controls: &[f64], cases: &[f64], ci_method: RocCiMetho
     controls_sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
 
     let max_val = cases_sorted[n1 - 1].0.max(controls_sorted[n0 - 1].0);
+    let step = 1.0_f64.max(max_val.abs() * 1e-12);
+    let sentinel = max_val + step;
+    let sentinel_cutoff = if sentinel.is_finite() { sentinel } else { f64::MAX };
     let mut points = Vec::with_capacity(n0 + n1 + 1);
     points.push(RocOperatingPoint {
-        cutoff: max_val + 1.0,
+        cutoff: sentinel_cutoff,
         sensitivity: 0.0,
         specificity: 1.0,
         one_minus_specificity: 0.0,
@@ -866,10 +870,13 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
             "AUC < 0.5 indicates lower values occur in the positive group or discrimination is below chance."
         },
     ));
+    let p_formatted = p_fmt.format_p(res.p_value_vs_05);
+    let p_clause =
+        if p_formatted.starts_with('<') || p_formatted.starts_with('>') { format!("P {p_formatted}") } else { format!("P = {p_formatted}") };
     out.checklist.push(checklist_item(
         "ROC significance test",
         ChecklistStatus::Info,
-        Some(format!("{} (P = {:.4})", res.p_value_method.label(), res.p_value_vs_05)),
+        Some(format!("{} ({p_clause})", res.p_value_method.label())),
         match res.p_value_method {
             RocPValueMethod::DeLongZTest => "Significance test against H0: AUC = 0.5 used the two-sided DeLong (1988) z-test.",
             RocPValueMethod::HanleyMcNeilZTest => "Significance test against H0: AUC = 0.5 used the two-sided Hanley-McNeil (1982) z-test.",
@@ -895,7 +902,7 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
         out.checklist.push(checklist_item(
             "Youden J cutpoint (exploratory)",
             ChecklistStatus::Info,
-            Some(format!("cutoff = {:.4}", res.optimal_cutoff.cutoff)),
+            Some(format!("cutoff = {}", format_adaptive_scalar(res.optimal_cutoff.cutoff, 4))),
             "The maximum Youden J cutpoint is data-driven (exploratory / post-selection) rather than externally pre-specified.",
         ));
     }
@@ -915,6 +922,19 @@ pub fn run_roc_analysis(sheet: &DataSheet, spec: &AnalysisSpec, roc_spec: &RocSp
             note,
         ));
     }
+
+    let analyzed_total = res.n_controls.saturating_add(res.n_cases);
+    let ignored_total = controls.non_numeric_count.saturating_add(cases.non_numeric_count);
+    let excluded_total = controls.excluded_count.saturating_add(cases.excluded_count);
+    if excluded_total > 0 {
+        out.checklist.push(checklist_item(
+            "Excluded cells",
+            ChecklistStatus::Info,
+            Some(format!("{excluded_total} excluded")),
+            "Excluded cells were omitted from ROC curve calculations.",
+        ));
+    }
+    out.observation_accounting = Some(unpaired_observation_accounting(analyzed_total, ignored_total, excluded_total));
 
     let ignored: Vec<(String, usize)> =
         [controls, cases].into_iter().filter(|c| c.non_numeric_count > 0).map(|c| (c.label.clone(), c.non_numeric_count)).collect();

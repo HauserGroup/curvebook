@@ -11,6 +11,7 @@ use crate::dsl::budget::{BudgetOverrideGuard, BudgetState, ScopedBudget, ScopedB
 std::thread_local! {
     static ACTIVE_IMPLICIT_BUDGET: RefCell<Option<BudgetState<1>>> = const { RefCell::new(None) };
     static IMPLICIT_BUDGET_CAP_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
+    static IMPLICIT_PROBES_SCRATCH: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
 }
 
 const IMPLICIT_BUDGET: ScopedBudget<1> = ScopedBudget::new(&ACTIVE_IMPLICIT_BUDGET, &IMPLICIT_BUDGET_CAP_OVERRIDE);
@@ -46,12 +47,12 @@ pub(in crate::dsl) fn consume_implicit_fit_vm_ops(ops: usize) -> bool {
     IMPLICIT_BUDGET.consume([ops])
 }
 
-pub(in crate::dsl) fn implicit_probes_and_scale(x: &[f64], params: &[f64]) -> (Vec<f64>, f64) {
+fn fill_implicit_probes_and_scale(x: &[f64], params: &[f64], pos_probes: &mut Vec<f64>) -> f64 {
     const MAGS: [f64; 34] = [
         1e-30, 1e-24, 1e-18, 1e-15, 1e-14, 1e-13, 1e-12, 1e-11, 1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.05, 0.1, 0.25, 0.5, 1.0,
         2.0, 5.0, 10.0, 100.0, 1e3, 1e4, 1e6, 1e9, 1e15, 1e18, 1e24, 1e30,
     ];
-    let mut pos_probes = Vec::with_capacity(64);
+    pos_probes.clear();
     pos_probes.extend_from_slice(&MAGS);
     let mut max_data_scale = 0.0_f64;
     for &v in x.iter().chain(params.iter()) {
@@ -68,7 +69,20 @@ pub(in crate::dsl) fn implicit_probes_and_scale(x: &[f64], params: &[f64]) -> (V
     }
     pos_probes.sort_by(f64::total_cmp);
     pos_probes.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * a.abs().max(b.abs()));
-    (pos_probes, max_data_scale.max(1e-12))
+    max_data_scale.max(1e-12)
+}
+
+pub(in crate::dsl) fn with_implicit_probes_and_scale<R>(x: &[f64], params: &[f64], f: impl FnOnce(&[f64], f64) -> R) -> R {
+    IMPLICIT_PROBES_SCRATCH.with(|cell| {
+        if let Ok(mut buf) = cell.try_borrow_mut() {
+            let scale = fill_implicit_probes_and_scale(x, params, &mut buf);
+            f(&buf, scale)
+        } else {
+            let mut buf = Vec::with_capacity(64);
+            let scale = fill_implicit_probes_and_scale(x, params, &mut buf);
+            f(&buf, scale)
+        }
+    })
 }
 
 pub(in crate::dsl) fn implicit_newton_fallback<F, B>(f: &F, brent_scaled: &B, best_starts: &[(f64, f64)], anchor_scale: f64) -> Option<f64>

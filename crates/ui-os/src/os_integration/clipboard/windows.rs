@@ -1,8 +1,9 @@
+#[cfg(target_os = "windows")]
 use super::super::{CandidateOutcome, OsAdapterStatus, OsCommandCandidate, ProcessBounds, StageDirGuard, run_candidate};
+#[cfg(target_os = "windows")]
 use super::{ClipboardBundle, build_cf_html_payload, stage_optional_file};
 
-pub(super) fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
-    const PS_WRITE_PASTEBOARD: &str = r#"param(
+pub(in crate::os_integration) const PS_WRITE_PASTEBOARD: &str = r#"param(
   [string]$EmfPath,
   [string]$PngPath,
   [string]$HtmlPath,
@@ -40,19 +41,32 @@ using System;
 using System.Runtime.InteropServices;
 public static class LcEmfClip {
   [DllImport("gdi32.dll")] public static extern IntPtr SetEnhMetaFileBits(uint cbBuffer, byte[] lpData);
+  [DllImport("gdi32.dll")] public static extern bool DeleteEnhMetaFile(IntPtr hemf);
   [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+  [DllImport("user32.dll")] public static extern bool EmptyClipboard();
   [DllImport("user32.dll")] public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
   [DllImport("user32.dll")] public static extern bool CloseClipboard();
 }
 "@
     Add-Type -TypeDefinition $src -ErrorAction Stop
     $hemf = [LcEmfClip]::SetEnhMetaFileBits([uint32]$emfBytes.Length, $emfBytes)
-    if ($hemf -ne [IntPtr]::Zero -and [LcEmfClip]::OpenClipboard([IntPtr]::Zero)) {
-      try {
-        [void][LcEmfClip]::SetClipboardData(14, $hemf)
-        $wrote++
-      } finally {
-        [void][LcEmfClip]::CloseClipboard()
+    if ($hemf -ne [IntPtr]::Zero) {
+      $transferred = $false
+      if ([LcEmfClip]::OpenClipboard([IntPtr]::Zero)) {
+        try {
+          if ($wrote -gt 0 -or [LcEmfClip]::EmptyClipboard()) {
+            $setHandle = [LcEmfClip]::SetClipboardData(14, $hemf)
+            if ($setHandle -ne [IntPtr]::Zero) {
+              $transferred = $true
+              $wrote++
+            }
+          }
+        } finally {
+          [void][LcEmfClip]::CloseClipboard()
+        }
+      }
+      if (-not $transferred) {
+        [void][LcEmfClip]::DeleteEnhMetaFile($hemf)
       }
     }
   }
@@ -60,6 +74,8 @@ public static class LcEmfClip {
 Write-Output $wrote
 "#;
 
+#[cfg(target_os = "windows")]
+pub(super) fn write_os_clipboard_bundle_platform(bundle: &ClipboardBundle, flavors: &[&str]) -> Result<OsAdapterStatus, String> {
     let stage_dir = StageDirGuard::create("pb-win")?;
     let emf_bytes = bundle.emf_bytes.as_deref().unwrap_or(&[]);
     let emf_arg = stage_optional_file(stage_dir.path(), "clip.emf", emf_bytes)?;

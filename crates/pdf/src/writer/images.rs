@@ -29,8 +29,6 @@ pub(super) struct PdfImageRegistry<'a> {
     pub(super) entries: Vec<PdfImageEntry<'a>>,
 }
 
-pub(super) use curvebook_chart::scene::fnv1a_64;
-
 fn fnv1a_64_salted(bytes: &[u8]) -> u64 {
     curvebook_chart::scene::fnv1a_64_step(0x9e37_79b9_7f4a_7c15, bytes)
 }
@@ -167,8 +165,8 @@ impl<'a> PdfImageRegistry<'a> {
         if raster.rgba.len() != expected_len {
             return Err(PdfError::InvalidScene { message: String::from("invalid raster image buffer for PDF XObject") });
         }
-        let rgba_hash1 = fnv1a_64(&raster.rgba);
-        let rgba_hash2 = fnv1a_64_salted(&raster.rgba);
+        let rgba_hash1 = raster.content_hash();
+        let rgba_hash2 = if borrowed_rgba.is_none() { fnv1a_64_salted(&raster.rgba) } else { 0 };
         let bucket_key = (w, h, rgba_hash1);
         if let Some(candidates) = self.buckets.get(&bucket_key) {
             for &idx in candidates {

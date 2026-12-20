@@ -244,6 +244,7 @@ where
     let mut not_hits_count = 0_usize;
 
     let mut scratch = scratch_template;
+    let has_builtin_fallback = tracked.iter().any(|ts| ts.builtin_fallback.is_some());
 
     for iter_idx in 0..mc.iterations {
         check_cancelled(cancelled)?;
@@ -270,8 +271,9 @@ where
         let mut iter_failed = false;
         let mut iter_flagged = false;
 
-        if !chain_ids.is_empty() {
-            inject_simulated_source(&mut scratch, source_id, sim_ds.clone());
+        let sim_ds_for_extract = if !chain_ids.is_empty() {
+            let saved = if has_builtin_fallback { Some(sim_ds.clone()) } else { None };
+            inject_simulated_source(&mut scratch, source_id, sim_ds);
             for cid in &chain_ids {
                 check_cancelled(cancelled)?;
                 match recompute_sheet(&mut scratch, cid, cancelled) {
@@ -296,7 +298,10 @@ where
                     iter_flagged = true;
                 }
             }
-        }
+            saved
+        } else {
+            Some(sim_ds)
+        };
 
         if iter_failed {
             failed_iters = failed_iters.saturating_add(1);
@@ -306,7 +311,7 @@ where
             continue;
         }
 
-        let extracted = extract_tracked_values(&scratch, &sim_ds, &tracked);
+        let extracted = extract_tracked_values(&scratch, sim_ds_for_extract.as_ref(), &tracked);
 
         if exclude_flagged && iter_flagged {
             excluded_flagged_iters = excluded_flagged_iters.saturating_add(1);
@@ -712,6 +717,27 @@ fn map_mc_transform_err(err: TransformError) -> MonteCarloExecError {
     }
 }
 
+fn run_upstream_transform(
+    doc: &ProjectDocument,
+    base_source_ds: &DataSheet,
+    spec: &AnalysisSpec,
+    cancelled: Option<&AtomicBool>,
+    label: &str,
+) -> Result<DataSheet, MonteCarloExecError> {
+    let info_opt = base_source_ds.info_sheet_id.as_ref().and_then(|id| doc.info_sheet(id));
+    let ctx = TransformContext {
+        info_sheet: info_opt,
+        info_sheets: &doc.info_sheets,
+        result_sheets: &doc.result_sheets,
+        data_sheets: &doc.data_sheets,
+        selected_data_sets: spec.selected_data_sets.clone(),
+        output_id: Some(spec.id.as_str().to_owned()),
+        output_title: Some(spec.effective_title().to_owned()),
+    };
+    let res = execute_analysis_transform_cancellable(base_source_ds, spec, &ctx, cancelled).map_err(map_mc_transform_err)?;
+    res.analyzable_data.ok_or_else(|| MonteCarloExecError::Domain(format!("{label} transform emitted no analyzable_data")))
+}
+
 fn generate_iteration_sheet(
     doc: &ProjectDocument,
     generator: &IterationGenerator,
@@ -725,36 +751,14 @@ fn generate_iteration_sheet(
             if let AnalysisKind::Transform(TransformAnalysisSpec::Simulate { ref mut seed, .. }) = spec.kind {
                 *seed = iter_seed;
             }
-            let info_opt = base_source_ds.info_sheet_id.as_ref().and_then(|id| doc.info_sheet(id));
-            let ctx = TransformContext {
-                info_sheet: info_opt,
-                info_sheets: &doc.info_sheets,
-                result_sheets: &doc.result_sheets,
-                data_sheets: &doc.data_sheets,
-                selected_data_sets: spec.selected_data_sets.clone(),
-                output_id: Some(spec.id.as_str().to_owned()),
-                output_title: Some(spec.effective_title().to_owned()),
-            };
-            let res = execute_analysis_transform_cancellable(base_source_ds, &spec, &ctx, cancelled).map_err(map_mc_transform_err)?;
-            res.analyzable_data.ok_or_else(|| MonteCarloExecError::Domain(String::from("simulation transform emitted no analyzable_data")))
+            run_upstream_transform(doc, base_source_ds, &spec, cancelled, "simulation")
         }
         IterationGenerator::UpstreamRandomSample { base_source_ds, template_spec } => {
             let mut spec = template_spec.clone();
             if let AnalysisKind::Transform(TransformAnalysisSpec::RandomSample { ref mut seed, .. }) = spec.kind {
                 *seed = iter_seed;
             }
-            let info_opt = base_source_ds.info_sheet_id.as_ref().and_then(|id| doc.info_sheet(id));
-            let ctx = TransformContext {
-                info_sheet: info_opt,
-                info_sheets: &doc.info_sheets,
-                result_sheets: &doc.result_sheets,
-                data_sheets: &doc.data_sheets,
-                selected_data_sets: spec.selected_data_sets.clone(),
-                output_id: Some(spec.id.as_str().to_owned()),
-                output_title: Some(spec.effective_title().to_owned()),
-            };
-            let res = execute_analysis_transform_cancellable(base_source_ds, &spec, &ctx, cancelled).map_err(map_mc_transform_err)?;
-            res.analyzable_data.ok_or_else(|| MonteCarloExecError::Domain(String::from("random_sample transform emitted no analyzable_data")))
+            run_upstream_transform(doc, base_source_ds, &spec, cancelled, "random_sample")
         }
         IterationGenerator::BootstrapDataSheet { template_ds, design } => bootstrap_resample_datasheet(template_ds, *design, iter_seed, cancelled),
     }

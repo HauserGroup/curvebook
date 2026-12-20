@@ -326,7 +326,7 @@ fn kruskal_wallis_spearman_and_roc_sheets_emit_unreachable_alpha_note() {
         "mixed Spearman matrix must not emit all-pairs unreachable note: {p_notes}"
     );
     assert!(
-        p_notes.contains("2 of 3 exact test(s) have a smallest attainable P value exceeding alpha"),
+        p_notes.contains("2 of 2 exact test(s) (out of 3 pairwise test(s); exact for n <= 9) have a smallest attainable P value exceeding alpha"),
         "expected partial unreachable note for 2 exact n=4 pairs out of 3: {p_notes}"
     );
 

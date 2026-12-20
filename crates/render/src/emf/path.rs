@@ -1,5 +1,4 @@
 use curvebook_chart::{FillPaint, FillRule, Path2D, PathCmd, PointPt, RectPt, StrokePaint};
-use curvebook_palette::Rgba8;
 
 use crate::rasterizer::RenderError;
 
@@ -36,7 +35,7 @@ impl EmfWriter {
             pushed_local_clip = true;
         }
 
-        let path_box = path_bbox_pt(path);
+        let path_box = path.bbox_pt();
         let mut transient_brush: Option<u32> = None;
         let has_fill = if let Some(fill_paint) = active_fill {
             let color = if fill_paint.color.a == u8::MAX {
@@ -63,7 +62,7 @@ impl EmfWriter {
 
         let mut transient_pen: Option<u32> = None;
         let has_stroke = if let Some(stroke_paint) = active_stroke {
-            let (h, cached) = self.acquire_pen(stroke_paint)?;
+            let (h, cached) = self.acquire_pen(stroke_paint, path_box)?;
             self.select_pen(h)?;
             if !cached {
                 transient_pen = Some(h);
@@ -109,23 +108,6 @@ impl EmfWriter {
         Ok(())
     }
 
-    fn effective_under_color(&self, path_box: Option<RectPt>) -> Rgba8 {
-        let mut under = self.bg_color;
-        let Some(b) = path_box else {
-            return under;
-        };
-        let cx = b.x + 0.5 * b.width;
-        let cy = b.y + 0.5 * b.height;
-        for &(layer_rect, layer_color) in &self.filled_layers {
-            let contains_center = cx >= layer_rect.x && cx <= layer_rect.right() && cy >= layer_rect.y && cy <= layer_rect.bottom();
-            let contained_within = b.x >= layer_rect.x && b.y >= layer_rect.y && b.right() <= layer_rect.right() && b.bottom() <= layer_rect.bottom();
-            if contains_center || contained_within {
-                under = layer_color;
-            }
-        }
-        under
-    }
-
     fn emit_path_geometry(&mut self, path: &Path2D, stroke_width_pt: Option<f64>) -> Result<Option<BoundsRect>, RenderError> {
         let mut dev_bounds = BoundsRect::empty();
         let mut cur_pt: Option<PointPt> = None;
@@ -155,7 +137,10 @@ impl EmfWriter {
 
         for cmd in &path.commands {
             match *cmd {
-                PathCmd::MoveTo(pt) if point_is_finite(pt) => {
+                PathCmd::MoveTo(pt) => {
+                    if !point_is_finite(pt) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite MoveTo vertex") });
+                    }
                     if !pending_beziers.is_empty() {
                         commit_moveto_if_pending(self, &mut began, &mut pending_moveto, &mut dev_bounds)?;
                         self.flush_polybezier_to(bezier_start.take(), &mut pending_beziers, &mut dev_bounds)?;
@@ -165,7 +150,10 @@ impl EmfWriter {
                     cur_pt = Some(pt);
                     subpath_start = Some(pt);
                 }
-                PathCmd::LineTo(to) if point_is_finite(to) => {
+                PathCmd::LineTo(to) => {
+                    if !point_is_finite(to) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite LineTo vertex") });
+                    }
                     if cur_pt.is_none() {
                         continue;
                     }
@@ -180,7 +168,10 @@ impl EmfWriter {
                     cur_pt = Some(to);
                     has_segments = true;
                 }
-                PathCmd::QuadTo { control, to } if point_is_finite(control) && point_is_finite(to) => {
+                PathCmd::QuadTo { control, to } => {
+                    if !point_is_finite(control) || !point_is_finite(to) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite QuadTo vertex") });
+                    }
                     let Some(p0) = cur_pt else {
                         continue;
                     };
@@ -198,7 +189,10 @@ impl EmfWriter {
                     }
                     cur_pt = Some(to);
                 }
-                PathCmd::CubicTo { c1, c2, to } if point_is_finite(c1) && point_is_finite(c2) && point_is_finite(to) => {
+                PathCmd::CubicTo { c1, c2, to } => {
+                    if !point_is_finite(c1) || !point_is_finite(c2) || !point_is_finite(to) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite CubicTo vertex") });
+                    }
                     let Some(p0) = cur_pt else {
                         continue;
                     };
@@ -225,7 +219,6 @@ impl EmfWriter {
                         has_segments = true;
                     }
                 }
-                _ => {}
             }
         }
 
@@ -291,55 +284,18 @@ impl EmfWriter {
     }
 }
 
-fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut push_pt = |p: PointPt| {
-        if p.x.is_finite() && p.y.is_finite() {
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
-        }
-    };
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => push_pt(p),
-            PathCmd::QuadTo { control, to } => {
-                push_pt(control);
-                push_pt(to);
-            }
-            PathCmd::CubicTo { c1, c2, to } => {
-                push_pt(c1);
-                push_pt(c2);
-                push_pt(to);
-            }
-            PathCmd::Close => {}
-        }
-    }
-    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
-        Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use curvebook_chart::{Path2D, PathCmd, PointPt, RectPt};
 
-    use super::path_bbox_pt;
-
     #[test]
     fn path_bbox_pt_computes_bounds_and_returns_none_when_empty_or_nonfinite() {
-        assert_eq!(path_bbox_pt(&Path2D::new()), None);
+        assert_eq!(Path2D::new().bbox_pt(), None);
 
         let mut nonfinite = Path2D::new();
         nonfinite.commands.push(PathCmd::MoveTo(PointPt::new(f64::NAN, 1.0)));
         nonfinite.commands.push(PathCmd::LineTo(PointPt::new(2.0, f64::INFINITY)));
-        assert_eq!(path_bbox_pt(&nonfinite), None);
+        assert_eq!(nonfinite.bbox_pt(), None);
 
         let mut path = Path2D::new();
         path.commands.push(PathCmd::MoveTo(PointPt::new(10.0, 20.0)));
@@ -348,7 +304,7 @@ mod tests {
         path.commands.push(PathCmd::CubicTo { c1: PointPt::new(45.0, 10.0), c2: PointPt::new(12.0, 60.0), to: PointPt::new(20.0, 30.0) });
         path.commands.push(PathCmd::Close);
 
-        let bbox = path_bbox_pt(&path).expect("finite path bbox");
+        let bbox = path.bbox_pt().expect("finite path bbox");
         assert_eq!(bbox, RectPt::new(5.0, 10.0, 40.0, 50.0));
     }
 }

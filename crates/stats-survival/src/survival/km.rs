@@ -254,6 +254,18 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
     if !a.tau.is_finite() || !b.tau.is_finite() || (a.tau - b.tau).abs() > 1e-12 * a.tau.abs().max(b.tau.abs()) {
         return Err(StatsError::InvalidParameter { name: "rmst_horizon", value: b.tau });
     }
+    if !a.rmst.is_finite() || a.rmst < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "rmst_a", value: a.rmst });
+    }
+    if !b.rmst.is_finite() || b.rmst < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "rmst_b", value: b.rmst });
+    }
+    if !a.se.is_finite() || a.se < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "rmst_se_a", value: a.se });
+    }
+    if !b.se.is_finite() || b.se < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "rmst_se_b", value: b.se });
+    }
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let diff = normalize_zero(a.rmst - b.rmst);
     let diff_se = normalize_zero(a.se.hypot(b.se));
@@ -276,6 +288,7 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
             let log_se = rel_a.hypot(rel_b);
             let lo = (log_r - z_crit * log_se).exp();
             let hi = (log_r + z_crit * log_se).exp();
+            let ratio_ci = (lo.is_finite() && hi.is_finite() && lo > 0.0).then_some((lo, hi));
             let p = if log_se > 0.0 {
                 norm_two_sided_p(log_r / log_se)
             } else if log_r.abs() <= 1e-15 {
@@ -283,7 +296,7 @@ pub fn compare_rmst_groups(a: &RmstGroupResult, b: &RmstGroupResult, confidence:
             } else {
                 0.0
             };
-            (Some(r), Some((lo, hi)), Some(p))
+            (Some(r), ratio_ci, Some(p))
         } else {
             (Some(0.0), None, None)
         }

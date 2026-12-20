@@ -322,5 +322,222 @@ fn excluded_cell_count_all_archetypes_and_analysis_scoped_resolution() -> Result
     assert_eq!(analyzed_column_indices(&col_ds, &ba_spec), vec![0, 2]);
     assert_eq!(count_excluded_cells_scoped(&col_ds, &ba_spec, &analyzed_column_indices(&col_ds, &ba_spec)), 2);
 
+    // 5. analysis_uses_xy_x includes Math { zero_x_substitute: Some(_) }, SelectAndTransform, and RowStatistics (HV-474).
+    let zero_sub_spec = AnalysisSpec::new(
+        "res-zero-sub",
+        "xy-ex",
+        AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: None,
+            error_propagation: curvebook_doc::ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: None,
+            interchange_xy: false,
+            zero_x_substitute: Some(1e-6),
+            asymmetric_ci_policy: curvebook_doc::AsymmetricCiTransformPolicy::default(),
+        }),
+    )?;
+    let select_tx_spec = AnalysisSpec::new(
+        "res-select-tx",
+        "xy-ex",
+        AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: curvebook_doc::TableKind::Xy,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: None,
+            row_title_column: None,
+            contingency_count_column: None,
+            include_variable_name_prefixes: false,
+            roles: None,
+        }),
+    )?;
+    let row_stats_spec = AnalysisSpec::new("res-row-stats", "xy-ex", AnalysisKind::RowStatistics(curvebook_doc::RowStatisticsSpec::default()))?;
+    for mut spec in [zero_sub_spec, select_tx_spec, row_stats_spec] {
+        spec.selected_data_sets = vec![0];
+        assert!(analysis_uses_xy_x(&spec.kind), "expected analysis_uses_xy_x == true for {:?}", spec.kind);
+        assert_eq!(count_excluded_cells_scoped(&xy_ds, &spec, &[0]), 2);
+    }
+
+    // 6. FactorialAnova & Ancova factor-level control indices are not table column indices (CB-1360).
+    let mut grp_cb = curvebook_doc::GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 2)?;
+    grp_cb.data_sets[0].cells[0][0] = Cell::excluded_number(1.0);
+    grp_cb.data_sets[1].cells[0][0] = Cell::number(2.0);
+    grp_cb.data_sets[2].cells[0][0] = Cell::number(3.0);
+    let grp_ds = DataSheet::new("grp-cb1360", "Grouped", TableArchetype::Grouped(grp_cb))?;
+    let mut fac_spec = AnalysisSpec::new(
+        "res-fac",
+        "grp-cb1360",
+        AnalysisKind::FactorialAnova(curvebook_doc::FactorialAnovaSpec {
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..curvebook_doc::MultiplicitySpec::default()
+            },
+            ..curvebook_doc::FactorialAnovaSpec::default()
+        }),
+    )?;
+    fac_spec.selected_data_sets = vec![1, 2];
+    let fac_cols = analyzed_column_indices(&grp_ds, &fac_spec);
+    assert_eq!(fac_cols, vec![1, 2], "FactorialAnova factor-level control 0 must not pull data set 0 into analyzed columns");
+    assert_eq!(count_excluded_cells_scoped(&grp_ds, &fac_spec, &fac_cols), 0);
+
+    let mut mv_cb = MultipleVariablesTable::new(4, 3)?;
+    mv_cb.variables[0].cells[0] = Cell::excluded_number(99.0);
+    let mv_ds = DataSheet::new("mv-cb1360", "MV", TableArchetype::MultipleVariables(mv_cb))?;
+    let ancova_spec = AnalysisSpec::new(
+        "res-ancova",
+        "mv-cb1360",
+        AnalysisKind::Ancova(curvebook_doc::AncovaSpec {
+            response_column: 1,
+            group_column: 2,
+            covariate_columns: vec![3],
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..curvebook_doc::MultiplicitySpec::default()
+            },
+            ..curvebook_doc::AncovaSpec::default()
+        }),
+    )?;
+    let ancova_cols = analyzed_column_indices(&mv_ds, &ancova_spec);
+    assert_eq!(ancova_cols, vec![1, 2, 3], "Ancova group-level control 0 must not pull variable column 0 into analyzed columns");
+    assert_eq!(count_excluded_cells_scoped(&mv_ds, &ancova_spec, &ancova_cols), 0);
+
+    // One-way ANOVA Dunnett control IS a column index and remains included.
+    let mut ow_spec = AnalysisSpec::new(
+        "res-ow",
+        "col-ex",
+        AnalysisKind::OneWayAnova(curvebook_doc::OneWayAnovaSpec {
+            multiplicity: curvebook_doc::MultiplicitySpec {
+                method: curvebook_doc::MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..curvebook_doc::MultiplicitySpec::default()
+            },
+            ..curvebook_doc::OneWayAnovaSpec::default()
+        }),
+    )?;
+    ow_spec.selected_data_sets = vec![1, 2];
+    assert_eq!(analyzed_column_indices(&col_ds, &ow_spec), vec![0, 1, 2]);
+
+    Ok(())
+}
+
+#[test]
+fn xy_table_presummarized_pairs_generated_validation_and_x_cell_audit() -> TestResult {
+    // 1. active_xy_pairs validates parametric pre-summarized Y rows via SummarizedPoint::reconstruct (HV-603).
+    for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
+        let mut xy = XyTable::new(mode, 1, 5)?;
+        for r in 0..5 {
+            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        // Row 0: valid parametric summary
+        xy.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(2.0), Cell::number(4.0)];
+        // Row 1: N = 0 (invalid)
+        xy.data_sets[0].cells[1] = vec![Cell::number(20.0), Cell::number(2.0), Cell::number(0.0)];
+        // Row 2: negative spread (invalid)
+        xy.data_sets[0].cells[2] = vec![Cell::number(30.0), Cell::number(-1.0), Cell::number(3.0)];
+        // Row 3: missing N (invalid)
+        xy.data_sets[0].cells[3] = vec![Cell::number(40.0), Cell::number(2.0), Cell::empty()];
+        // Row 4: missing spread (invalid)
+        xy.data_sets[0].cells[4] = vec![Cell::number(50.0), Cell::empty(), Cell::number(3.0)];
+        assert_eq!(xy.active_xy_pairs(0), vec![(1.0, 10.0)], "mode={mode:?} must omit malformed summary rows");
+    }
+
+    // 2. XyTable::validate rejects non-finite GeneratedSequence start/step, and materialized_x_cell_at preserves excluded on overflow (HV-604).
+    for (start, step) in [(f64::NAN, 1.0), (1.0, f64::INFINITY), (f64::NEG_INFINITY, 2.0)] {
+        let mut bad_xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
+        bad_xy.x_mode = XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic };
+        bad_xy.x_cells = vec![Vec::new(); 2].into();
+        let err = bad_xy.validate().unwrap_err();
+        assert!(matches!(err, curvebook_doc::DocError::InvalidCellValue { reason: "x_mode.generated_sequence", .. }), "{err:?}");
+    }
+
+    let mut geom_xy = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 1.0, step: 1e200, progression: SequenceProgression::Geometric },
+        SubcolumnMode::Single,
+        1,
+        4,
+    )?;
+    let mut ds_geom = DataSheet::new("xy-geom-ovf", "Geom Overflow", TableArchetype::Xy(geom_xy.clone()))?;
+    ds_geom.set_x_or_time_excluded(2, 0, true)?;
+    let TableArchetype::Xy(ref geom_after) = ds_geom.archetype else { panic!("expected Xy") };
+    assert_eq!(geom_after.raw_x_value_at(2), None);
+    assert_eq!(geom_after.materialized_x_cell_at(2), Cell { value: curvebook_doc::CellValue::Empty, excluded: true });
+    assert_eq!(geom_after.materialized_x_cell_at(3), Cell { value: curvebook_doc::CellValue::Empty, excluded: false });
+
+    // 3. x_cell_audit_at returns consistent (excluded, non_numeric, has_entry) across Numbers and GeneratedSequence.
+    assert_eq!(geom_after.x_cell_audit_at(0), (false, false, true)); // finite generated value
+    assert_eq!(geom_after.x_cell_audit_at(2), (true, false, true)); // excluded overflowed generated row
+    assert_eq!(geom_after.x_cell_audit_at(3), (false, false, false)); // unexcluded overflowed generated row
+    assert_eq!(geom_after.x_cell_audit_at(99), (false, false, false)); // out of bounds
+
+    // Stale text left in x_cells under GeneratedSequence must not report non_numeric.
+    geom_xy.x_cells = vec![vec![Cell::text("stale")], vec![Cell::excluded_text("stale")], vec![Cell::empty()], vec![Cell::empty()]].into();
+    assert_eq!(geom_xy.x_cell_audit_at(0), (false, false, true));
+    assert_eq!(geom_xy.x_cell_audit_at(1), (true, false, true));
+
+    let mut num_xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 5)?;
+    num_xy.x_cells[0] = vec![Cell::number(1.0), Cell::number(2.0)];
+    num_xy.x_cells[1] = vec![Cell::excluded_number(1.0), Cell::empty()];
+    num_xy.x_cells[2] = vec![Cell::text("bad"), Cell::number(2.0)];
+    num_xy.x_cells[3] = vec![Cell::empty(), Cell::empty()];
+    num_xy.x_cells[4] = vec![Cell::excluded_text("bad"), Cell::empty()];
+    assert_eq!(num_xy.x_cell_audit_at(0), (false, false, true));
+    assert_eq!(num_xy.x_cell_audit_at(1), (true, false, true));
+    assert_eq!(num_xy.x_cell_audit_at(2), (false, true, true));
+    assert_eq!(num_xy.x_cell_audit_at(3), (false, false, false));
+    assert_eq!(num_xy.x_cell_audit_at(4), (true, false, true));
+    assert_eq!(num_xy.x_cell_audit_at(5), (false, false, false));
+    Ok(())
+}
+
+#[test]
+fn pin_unscoped_info_hooks_pins_each_info_sheet_to_own_id_and_axis_validates_gap_and_ticks() -> TestResult {
+    use curvebook_doc::{AxisSegment, AxisSpec, DocError, FloatingNote, InfoSheet, NoteId, ProjectDocument, RectPt, SheetId};
+
+    // 1. pin_unscoped_info_hooks_with_id pins every InfoSheet's own notes to &info.id (HV-473).
+    let mut doc = ProjectDocument::new("Multi-Info Pin")?;
+    let mut info_a = InfoSheet::new_preseeded("info-a", "Info A")?;
+    info_a.notes_markdown = String::from("Dose={{info:Dose}}");
+    info_a.floating_notes.push(FloatingNote {
+        id: NoteId::new("n-a"),
+        fill_color: FloatingNote::DEFAULT_FILL,
+        bounds_pt: RectPt::new(0.0, 0.0, 100.0, 40.0),
+        minimized: false,
+        body_markdown: String::from("Note={{info:Batch}}"),
+    });
+    let mut info_b = InfoSheet::new_preseeded("info-b", "Info B")?;
+    info_b.notes_markdown = String::from("Dose={{info:Dose}}");
+    info_b.floating_notes.push(FloatingNote {
+        id: NoteId::new("n-b"),
+        fill_color: FloatingNote::DEFAULT_FILL,
+        bounds_pt: RectPt::new(0.0, 0.0, 100.0, 40.0),
+        minimized: false,
+        body_markdown: String::from("Note={{info:Batch}}"),
+    });
+    doc.add_info_sheet(info_a)?;
+    doc.add_info_sheet(info_b)?;
+
+    curvebook_doc::remap::pin_unscoped_info_hooks_with_id(&mut doc, &SheetId::new("sentinel-unresolved"));
+    assert_eq!(doc.info_sheets[0].notes_markdown, "Dose={{info:info-a:Dose}}");
+    assert_eq!(doc.info_sheets[0].floating_notes[0].body_markdown, "Note={{info:info-a:Batch}}");
+    assert_eq!(doc.info_sheets[1].notes_markdown, "Dose={{info:info-b:Dose}}");
+    assert_eq!(doc.info_sheets[1].floating_notes[0].body_markdown, "Note={{info:info-b:Batch}}");
+
+    // 2. AxisSpec rejects negative gap_width_pt and non-positive major_tick_interval (HV-605).
+    let mut ok_axis = AxisSpec::linear("X");
+    ok_axis.gap_width_pt = 0.0;
+    ok_axis.segments[0].major_tick_interval = Some(2.5);
+    ok_axis.validate()?;
+
+    let mut neg_gap = AxisSpec::linear("X");
+    neg_gap.gap_width_pt = -0.5;
+    assert!(matches!(neg_gap.validate(), Err(DocError::InvalidGraphSpec { field: "axis.gap_width_pt", .. })));
+
+    for bad_tick in [0.0, -1.0] {
+        let mut bad_axis = AxisSpec::linear("X");
+        bad_axis.segments[0] = AxisSegment { major_tick_interval: Some(bad_tick), ..AxisSegment::default() };
+        assert!(matches!(bad_axis.validate(), Err(DocError::InvalidGraphSpec { field: "axis.segments.major_tick_interval", .. })));
+    }
     Ok(())
 }

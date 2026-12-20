@@ -20,11 +20,35 @@ use curvebook_stats_core::primitives::regression::compute_vifs;
 // Multiple Linear Regression (OLS via QR/SVD)
 // ============================================================================
 
+fn compute_scaled_dw(weighted_residuals: &[f64], max_w_term_scale: f64) -> f64 {
+    let n = weighted_residuals.len();
+    let max_rw = weighted_residuals.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    if !max_rw.is_finite() {
+        return f64::NAN;
+    }
+    if max_rw == 0.0 {
+        return 2.0;
+    }
+    let mut dw_num_acc = NeumaierSum::new();
+    let mut dw_den_acc = NeumaierSum::new();
+    for (i, &ri) in weighted_residuals.iter().enumerate() {
+        let s = ri / max_rw;
+        dw_den_acc.add(s * s);
+        if i > 0 {
+            let d = s - weighted_residuals[i - 1] / max_rw;
+            dw_num_acc.add(d * d);
+        }
+    }
+    let dw_den = dw_den_acc.total().max(0.0);
+    let dw_num = dw_num_acc.total().max(0.0);
+    let floor_s = (n as f64) * (64.0 * f64::EPSILON * (max_w_term_scale / max_rw)).powi(2);
+    if dw_den > floor_s { (dw_num / dw_den).clamp_or_lo(0.0, 4.0) } else { 2.0 }
+}
+
 fn compute_ols_residuals_and_dw(x: &DenseMatrix, y: &[f64], coefficients: &[f64]) -> (Vec<f64>, Vec<f64>, f64, f64) {
     let n = y.len();
     let mut fitted = Vec::with_capacity(n);
     let mut residuals = Vec::with_capacity(n);
-    let mut dw_den_acc = NeumaierSum::new();
     let mut max_term_scale = 0.0_f64;
     for (r, &yr) in y.iter().enumerate() {
         max_term_scale = max_term_scale.max(yr.abs());
@@ -42,38 +66,30 @@ fn compute_ols_residuals_and_dw(x: &DenseMatrix, y: &[f64], coefficients: &[f64]
         let res_r = main.total() + err.total();
         fitted.push(yr - res_r);
         residuals.push(res_r);
-        dw_den_acc.add(res_r * res_r);
     }
 
     // Durbin & Watson (1950, Biometrika 37:409-428) autocorrelation statistic evaluated on the
     // self-consistent Dot2 residual vector, returning 2.0 on exact fits at the machine noise floor.
-    let mut dw_num_acc = NeumaierSum::new();
-    for i in 1..n {
-        let d = residuals[i] - residuals[i - 1];
-        dw_num_acc.add(d * d);
-    }
-    let dw_num = dw_num_acc.total().max(0.0);
-    let dw_den = dw_den_acc.total().max(0.0);
-    let exact_fit_floor = (n as f64) * (64.0 * f64::EPSILON * max_term_scale).powi(2);
-    let durbin_watson = if dw_den > exact_fit_floor { (dw_num / dw_den).clamp_or_lo(0.0, 4.0) } else { 2.0 };
-    (fitted, residuals, durbin_watson, exact_fit_floor)
+    let durbin_watson = compute_scaled_dw(&residuals, max_term_scale);
+    (fitted, residuals, durbin_watson, max_term_scale)
 }
 
 fn compute_wls_residuals_dw_and_tss(
     x: &DenseMatrix,
     y: &[f64],
     w_vec: &[f64],
-    sum_w: f64,
     coeffs: &[f64],
     has_intercept: bool,
-) -> (Vec<f64>, Vec<f64>, f64, f64, f64, f64) {
+) -> (Vec<f64>, Vec<f64>, f64, f64, f64, f64, f64) {
     let n = y.len();
     let mut fitted = Vec::with_capacity(n);
     let mut residuals = Vec::with_capacity(n);
+    let mut weighted_residuals = Vec::with_capacity(n);
     let mut wrss_acc = NeumaierSum::new();
-    let mut max_term_scale = 0.0_f64;
+    let mut max_w_term_scale = 0.0_f64;
     for (r, (&yr, &wr)) in y.iter().zip(w_vec.iter()).enumerate() {
-        max_term_scale = max_term_scale.max(yr.abs());
+        let sw = wr.sqrt();
+        let mut row_scale = yr.abs();
         let mut main = NeumaierSum::new();
         let mut err = NeumaierSum::new();
         main.add(yr);
@@ -81,48 +97,139 @@ fn compute_wls_residuals_dw_and_tss(
             let xrc = x.get(r, c).unwrap_or(0.0);
             let neg_x = -xrc;
             let prod = neg_x * b;
-            max_term_scale = max_term_scale.max(prod.abs());
+            row_scale = row_scale.max(prod.abs());
             main.add(prod);
             err.add(neg_x.mul_add(b, -prod));
         }
+        max_w_term_scale = max_w_term_scale.max(sw * row_scale);
         let res_r = main.total() + err.total();
         fitted.push(yr - res_r);
         residuals.push(res_r);
-        wrss_acc.add(wr * res_r * res_r);
+        let ri_w = sw * res_r;
+        weighted_residuals.push(ri_w);
+        wrss_acc.add(ri_w * ri_w);
     }
     let rss = wrss_acc.total().max(0.0);
-    let mut dw_num_acc = NeumaierSum::new();
-    let mut dw_den_acc = NeumaierSum::new();
-    for i in 0..n {
-        let ri_w = w_vec[i].sqrt() * residuals[i];
-        dw_den_acc.add(ri_w * ri_w);
-        if i > 0 {
-            let d = ri_w - w_vec[i - 1].sqrt() * residuals[i - 1];
-            dw_num_acc.add(d * d);
-        }
-    }
-    let exact_fit_floor = (n as f64) * (64.0 * f64::EPSILON * max_term_scale).powi(2);
-    let durbin_watson =
-        if dw_den_acc.total() > exact_fit_floor { (dw_num_acc.total().max(0.0) / dw_den_acc.total()).clamp_or_lo(0.0, 4.0) } else { 2.0 };
-    let ss_total = if has_intercept {
+    let durbin_watson = compute_scaled_dw(&weighted_residuals, max_w_term_scale);
+    let (ybar_w, ss_total) = if has_intercept {
+        let max_w = w_vec.iter().copied().fold(0.0_f64, f64::max);
         let mut wy_sum = NeumaierSum::new();
+        let mut w_norm_sum = NeumaierSum::new();
         for (&yr, &wr) in y.iter().zip(w_vec.iter()) {
-            wy_sum.add(wr * yr);
+            let wn = wr / max_w;
+            wy_sum.add(wn * yr);
+            w_norm_sum.add(wn);
         }
-        let ybar_w = wy_sum.total() / sum_w;
+        let ybar_w = wy_sum.total() / w_norm_sum.total();
         let mut tss = NeumaierSum::new();
         for (&yr, &wr) in y.iter().zip(w_vec.iter()) {
-            tss.add(wr * (yr - ybar_w).powi(2));
+            let d = wr.sqrt() * (yr - ybar_w);
+            tss.add(d * d);
         }
-        tss.total()
+        (ybar_w, tss.total())
     } else {
         let mut s2 = NeumaierSum::new();
         for (&yr, &wr) in y.iter().zip(w_vec.iter()) {
-            s2.add(wr * yr * yr);
+            let sy = wr.sqrt() * yr;
+            s2.add(sy * sy);
         }
-        s2.total()
+        (0.0, s2.total())
     };
-    (fitted, residuals, rss, durbin_watson, exact_fit_floor, ss_total)
+    (fitted, residuals, rss, durbin_watson, max_w_term_scale, ss_total, ybar_w)
+}
+
+struct LinearFitSummary {
+    ratio_scale: Option<f64>,
+    mse_r: f64,
+    ss_reg: f64,
+    residual_sd: f64,
+    exact_fit: bool,
+    df_model_f: f64,
+    r_squared: f64,
+    adj_r2: f64,
+    f_stat: f64,
+    f_p_val: f64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_linear_fit_summary(
+    y: &[f64],
+    residuals: &[f64],
+    w_vec: &[f64],
+    ybar_w: f64,
+    rss: f64,
+    ss_total: f64,
+    max_w_term_scale: f64,
+    rank: usize,
+    df_resid_f: f64,
+    has_intercept: bool,
+) -> Result<LinearFitSummary, StatsError> {
+    let n = y.len();
+    let mse = rss / df_resid_f;
+    let max_w_dev = y.iter().zip(w_vec.iter()).map(|(&yr, &wr)| (wr.sqrt() * (yr - ybar_w)).abs()).fold(0.0_f64, f64::max);
+    let max_w_res = residuals.iter().zip(w_vec.iter()).map(|(&rr, &wr)| (wr.sqrt() * rr).abs()).fold(0.0_f64, f64::max);
+    let need_scaled_ss =
+        !ss_total.is_finite() || !rss.is_finite() || (max_w_dev > 0.0 && !ss_total.is_normal()) || (max_w_res > 0.0 && !rss.is_normal());
+
+    let (ratio_scale, rss_r, ss_total_r, ss_reg_r, ss_reg, residual_sd, exact_fit) = if need_scaled_ss {
+        let scale = max_w_dev.max(max_w_res);
+        if scale > 0.0 && scale.is_finite() {
+            let mut rss_acc = NeumaierSum::new();
+            let mut sst_acc = NeumaierSum::new();
+            for ((&yr, &rr), &wr) in y.iter().zip(residuals.iter()).zip(w_vec.iter()) {
+                let sw = wr.sqrt();
+                let rs = (sw * rr) / scale;
+                let ds = (sw * (yr - ybar_w)) / scale;
+                rss_acc.add(rs * rs);
+                sst_acc.add(ds * ds);
+            }
+            let rss_s = rss_acc.total().max(0.0);
+            let ss_tot_s = sst_acc.total().max(0.0);
+            let ss_reg_s = (ss_tot_s - rss_s).max(0.0);
+            let ss_reg_raw = if ss_reg_s > 0.0 { scale * scale * ss_reg_s } else { 0.0 };
+            let rsd = scale * (rss_s / df_resid_f).sqrt();
+            let floor_s = (n as f64) * (64.0 * f64::EPSILON * (max_w_term_scale / scale)).powi(2);
+            (Some(scale), rss_s, ss_tot_s, ss_reg_s, ss_reg_raw, rsd, rss_s <= floor_s)
+        } else {
+            (None, f64::NAN, f64::NAN, f64::NAN, f64::NAN, f64::NAN, false)
+        }
+    } else {
+        let ss_reg_raw = (ss_total - rss).max(0.0);
+        let exact_fit_floor = (n as f64) * (64.0 * f64::EPSILON * max_w_term_scale).powi(2);
+        (None, rss, ss_total, ss_reg_raw, ss_reg_raw, mse.sqrt(), mse <= 0.0 || rss <= exact_fit_floor)
+    };
+
+    let df_model_f = if has_intercept { rank.saturating_sub(1) as f64 } else { rank as f64 };
+    let r_squared = if !rss_r.is_finite() || !ss_total_r.is_finite() {
+        f64::NAN
+    } else if ss_total_r > 0.0 {
+        (1.0 - rss_r / ss_total_r).clamp_or_lo(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let adj_r2 = if !r_squared.is_finite() {
+        f64::NAN
+    } else if ss_total_r > 0.0 && n > rank {
+        let denom_df = if has_intercept { (n - 1) as f64 } else { n as f64 };
+        let ms_tot = if denom_df > 0.0 { ss_total_r / denom_df } else { 0.0 };
+        if ms_tot > 0.0 { 1.0 - (rss_r / df_resid_f) / ms_tot } else { r_squared }
+    } else {
+        r_squared
+    };
+
+    let mse_r = rss_r / df_resid_f;
+    let (f_stat, f_p_val) = if !rss_r.is_finite() || !ss_total_r.is_finite() {
+        (f64::NAN, f64::NAN)
+    } else if df_model_f > 0.0 && mse_r > 0.0 {
+        let f = (ss_reg_r / df_model_f) / mse_r;
+        (f, f_sf(f, df_model_f, df_resid_f)?)
+    } else if df_model_f > 0.0 && ss_reg_r > 0.0 {
+        (f64::INFINITY, 0.0)
+    } else {
+        (0.0, 1.0)
+    };
+
+    Ok(LinearFitSummary { ratio_scale, mse_r, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val })
 }
 
 pub(crate) struct LinearRegressionCore {
@@ -156,7 +263,7 @@ pub(crate) fn solve_linear_regression_core(
     }
     validate_finite_slice(y)?;
 
-    let (w_vec, x_fit_owned, y_fit_owned, sum_ln_w, sum_w) = match weights {
+    let (w_vec, x_fit_owned, y_fit_owned, sum_ln_w) = match weights {
         Some(w) => {
             if w.len() != n {
                 return Err(StatsError::DimensionMismatch { expected: n, actual: w.len() });
@@ -169,20 +276,18 @@ pub(crate) fn solve_linear_regression_core(
             let mut xw_data = Vec::with_capacity(n * p);
             let mut yw = Vec::with_capacity(n);
             let mut sum_ln_w = NeumaierSum::new();
-            let mut sum_w = NeumaierSum::new();
             for (r, (&yr, &wr)) in y.iter().zip(w.iter()).enumerate() {
                 let sw = wr.sqrt();
                 yw.push(sw * yr);
                 sum_ln_w.add(wr.ln());
-                sum_w.add(wr);
                 for c in 0..p {
                     xw_data.push(sw * x.get(r, c).unwrap_or(0.0));
                 }
             }
             let xw = DenseMatrix::from_row_major(n, p, xw_data)?;
-            (w.to_vec(), Some(xw), Some(yw), sum_ln_w.total(), sum_w.total())
+            (w.to_vec(), Some(xw), Some(yw), sum_ln_w.total())
         }
-        None => (vec![1.0_f64; n], None, None, 0.0, n as f64),
+        None => (vec![1.0_f64; n], None, None, 0.0),
     };
     let x_fit = x_fit_owned.as_ref().unwrap_or(x);
     let y_fit = y_fit_owned.as_deref().unwrap_or(y);
@@ -195,45 +300,27 @@ pub(crate) fn solve_linear_regression_core(
     }
     let df_resid_f = df_resid as f64;
 
-    let (fitted, residuals, rss, durbin_watson, exact_fit_floor, ss_total) = if weights.is_some() {
-        compute_wls_residuals_dw_and_tss(x, y, &w_vec, sum_w, &sol.coefficients, has_intercept)
+    let (fitted, residuals, rss, durbin_watson, max_w_term_scale, ss_total, ybar_w) = if weights.is_some() {
+        compute_wls_residuals_dw_and_tss(x, y, &w_vec, &sol.coefficients, has_intercept)
     } else {
-        let rss = sol.rss.max(0.0);
+        let rss = if sol.rss.is_nan() { f64::NAN } else { sol.rss.max(0.0) };
         let ym = SummaryMoments::from_slice(y)?;
-        let ss_total = if has_intercept {
-            ym.css
+        let (ybar_w, ss_total) = if has_intercept {
+            (ym.mean, ym.css)
         } else {
             let mut s2 = NeumaierSum::new();
             for &yi in y {
                 s2.add(yi * yi);
             }
-            s2.total()
+            (0.0, s2.total())
         };
-        let (fitted, residuals, durbin_watson, exact_fit_floor) = compute_ols_residuals_and_dw(x, y, &sol.coefficients);
-        (fitted, residuals, rss, durbin_watson, exact_fit_floor, ss_total)
+        let (fitted, residuals, durbin_watson, max_term_scale) = compute_ols_residuals_and_dw(x, y, &sol.coefficients);
+        (fitted, residuals, rss, durbin_watson, max_term_scale, ss_total, ybar_w)
     };
 
     let mse = rss / df_resid_f;
-    let residual_sd = mse.sqrt();
-    let ss_reg = (ss_total - rss).max(0.0);
-    let df_model_f = if has_intercept { rank.saturating_sub(1) as f64 } else { rank as f64 };
-    let r_squared = if ss_total > 0.0 { (1.0 - rss / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let adj_r2 = if ss_total > 0.0 && n > rank {
-        let denom_df = if has_intercept { (n - 1) as f64 } else { n as f64 };
-        let ms_tot = if denom_df > 0.0 { ss_total / denom_df } else { 0.0 };
-        if ms_tot > 0.0 { 1.0 - (rss / df_resid_f) / ms_tot } else { r_squared }
-    } else {
-        r_squared
-    };
-
-    let (f_stat, f_p_val) = if df_model_f > 0.0 && mse > 0.0 {
-        let f = (ss_reg / df_model_f) / mse;
-        (f, f_sf(f, df_model_f, df_resid_f)?)
-    } else if df_model_f > 0.0 && ss_reg > 0.0 {
-        (f64::INFINITY, 0.0)
-    } else {
-        (0.0, 1.0)
-    };
+    let LinearFitSummary { ratio_scale, mse_r, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
+        compute_linear_fit_summary(y, &residuals, &w_vec, ybar_w, rss, ss_total, max_w_term_scale, rank, df_resid_f, has_intercept)?;
 
     let mut aliased_flags = vec![false; p];
     for &idx in &sol.aliased_columns {
@@ -272,15 +359,24 @@ pub(crate) fn solve_linear_regression_core(
         }
         let hc = (wr * h).clamp_or_lo(0.0, 0.999_999);
         leverage.push(hc);
-        let denom = p_eff * mse * (1.0 - hc).powi(2);
-        let cook = if denom > 0.0 { (wr * res * res * hc) / denom } else { 0.0 };
+        let cook = if let Some(scale) = ratio_scale {
+            let rs = (wr.sqrt() * res) / scale;
+            let denom = p_eff * mse_r * (1.0 - hc).powi(2);
+            if denom > 0.0 { (rs * rs * hc) / denom } else { 0.0 }
+        } else {
+            let denom = p_eff * mse * (1.0 - hc).powi(2);
+            if denom > 0.0 { (wr * res * res * hc) / denom } else { 0.0 }
+        };
         cooks_distance.push(cook);
     }
 
     let vifs = if compute_vif { compute_vifs(x, weights, has_intercept, &aliased_flags) } else { vec![None; p] };
     let t_crit = student_t_two_sided_isf(confidence.alpha(), df_resid_f)?;
-    let exact_fit = mse <= 0.0 || rss <= exact_fit_floor;
-    let raw_ses: Vec<f64> = (0..p).map(|j| cov_beta_mat.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
+    let raw_ses: Vec<f64> = if !use_sandwich && ratio_scale.is_some() && residual_sd.is_finite() {
+        (0..p).map(|j| residual_sd * cov_unscaled.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect()
+    } else {
+        (0..p).map(|j| cov_beta_mat.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect()
+    };
     let terms = build_linear_terms(
         &LinearTermsData {
             x_eval: x_fit,

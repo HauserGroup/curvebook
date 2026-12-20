@@ -1008,8 +1008,8 @@ fn complete_linear_regression_equation(session: &mut Session) -> Result<(), Engi
             "result_sheet_id": result_sheet_id,
             "data_set_index": 0,
             "mode": "substituted",
-            "bounds_pt": [56.0, 38.0, 130.0, 24.0],
-            "font_size_pt": 7.5,
+            "bounds_pt": [52.0, 28.0, 108.0, 24.0],
+            "font_size_pt": 7.0,
             "bordered": true,
         }),
     )?;

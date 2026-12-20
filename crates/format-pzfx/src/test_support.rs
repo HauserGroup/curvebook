@@ -1,8 +1,10 @@
-#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+//! Shared synthetic `.pzfx` XML test builders (`CB-1346`).
+//!
+//! Compiled only under `#[cfg(any(test, feature = "test-support"))]`.
 
 use std::fmt::Write as _;
 
-use curvebook_format_pzfx::PZFX_ROOT_ELEMENT;
+use crate::PZFX_ROOT_ELEMENT;
 
 fn render_col(tag: &str, attrs: &[(&str, &str)], title: Option<&str>, subcols: &[&[&str]]) -> String {
     let mut out = format!("<{tag}");
@@ -32,60 +34,76 @@ pub struct PzfxTableBuilder {
 }
 
 impl PzfxTableBuilder {
+    #[must_use]
     pub fn new(id: &str, table_type: &str) -> Self {
         Self::with_tag("Table", id, table_type)
     }
+    #[must_use]
     pub fn huge(id: &str, table_type: &str) -> Self {
         Self::with_tag("HugeTable", id, table_type)
     }
+    #[must_use]
     pub fn table1024(id: &str, table_type: &str) -> Self {
         Self::with_tag("Table1024", id, table_type)
     }
     fn with_tag(tag: &'static str, id: &str, tt: &str) -> Self {
         Self { tag, attrs: vec![("ID".into(), id.into()), ("TableType".into(), tt.into())], children: Vec::new() }
     }
+    #[must_use]
     pub fn attr(mut self, k: &str, v: &str) -> Self {
         self.attrs.push((k.into(), v.into()));
         self
     }
+    #[must_use]
     pub fn x_format(self, v: &str) -> Self {
         self.attr("XFormat", v)
     }
+    #[must_use]
     pub fn y_format(self, v: &str) -> Self {
         self.attr("YFormat", v)
     }
+    #[must_use]
     pub fn ev_format(self, v: &str) -> Self {
         self.attr("EVFormat", v)
     }
+    #[must_use]
     pub fn replicates(self, n: usize) -> Self {
         self.attr("Replicates", &n.to_string())
     }
+    #[must_use]
     pub fn ext_type(self, v: &str) -> Self {
         self.attr("ExtTableType", v)
     }
+    #[must_use]
     pub fn title(mut self, t: &str) -> Self {
         self.children.push(format!("<Title>{t}</Title>"));
         self
     }
+    #[must_use]
     pub fn raw_child(mut self, xml: impl Into<String>) -> Self {
         self.children.push(xml.into());
         self
     }
+    #[must_use]
     pub fn x_col(mut self, attrs: &[(&str, &str)], title: Option<&str>, subcols: &[&[&str]]) -> Self {
         self.children.push(render_col("XColumn", attrs, title, subcols));
         self
     }
+    #[must_use]
     pub fn x_single(self, title: Option<&str>, vals: &[&str]) -> Self {
         self.x_col(&[("Subcolumns", "1")], title, &[vals])
     }
+    #[must_use]
     pub fn y_col(mut self, attrs: &[(&str, &str)], title: Option<&str>, subcols: &[&[&str]]) -> Self {
         self.children.push(render_col("YColumn", attrs, title, subcols));
         self
     }
+    #[must_use]
     pub fn y_single(self, title: Option<&str>, vals: &[&str]) -> Self {
         self.y_col(&[("Subcolumns", "1")], title, &[vals])
     }
 
+    #[must_use]
     pub fn row_titles(mut self, title: Option<&str>, vals: &[&str]) -> Self {
         let mut s = String::from("<RowTitlesColumn>");
         if let Some(t) = title {
@@ -99,6 +117,7 @@ impl PzfxTableBuilder {
         self
     }
 
+    #[must_use]
     pub fn build(self) -> String {
         let mut out = format!("<{}", self.tag);
         for (k, v) in &self.attrs {
@@ -131,6 +150,7 @@ impl Default for PzfxXmlBuilder {
 }
 
 impl PzfxXmlBuilder {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             root_tag: "PrismFile".into(),
@@ -143,6 +163,7 @@ impl PzfxXmlBuilder {
         }
     }
 
+    #[must_use]
     pub fn vendor_root() -> Self {
         Self {
             root_tag: PZFX_ROOT_ELEMENT.into(),
@@ -152,35 +173,43 @@ impl PzfxXmlBuilder {
         }
     }
 
+    #[must_use]
     pub fn with_bom(mut self) -> Self {
         self.with_bom = true;
         self
     }
+    #[must_use]
     pub fn encoding(mut self, enc: &str) -> Self {
         self.encoding = enc.into();
         self
     }
+    #[must_use]
     pub fn root_attr(mut self, k: &str, v: &str) -> Self {
         self.root_attrs.push((k.into(), v.into()));
         self
     }
+    #[must_use]
     pub fn raw_child(mut self, xml: impl Into<String>) -> Self {
         self.children.push(xml.into());
         self
     }
+    #[must_use]
     pub fn table(mut self, t: PzfxTableBuilder) -> Self {
         self.tables.push(t.build());
         self
     }
+    #[must_use]
     pub fn info_sequence(mut self, sel: bool, refs: &[(&str, bool)]) -> Self {
         self.children.push(render_refs("InfoSequence", sel, refs));
         self
     }
+    #[must_use]
     pub fn table_sequence(mut self, sel: bool, refs: &[(&str, bool)]) -> Self {
         self.children.push(render_refs("TableSequence", sel, refs));
         self
     }
 
+    #[must_use]
     pub fn build(self) -> String {
         let mut out = if self.with_bom { String::from("\u{FEFF}") } else { String::new() };
         let _ = write!(out, "<?xml version=\"1.0\" encoding=\"{}\"?>\n<{}", self.encoding, self.root_tag);

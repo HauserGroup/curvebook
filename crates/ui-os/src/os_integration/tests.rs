@@ -484,6 +484,84 @@ fn xdg_print_portal_handles_success_cancellation_and_failure_responses() -> Resu
     Ok(())
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn xdg_print_portal_async_offloads_blocking_response_wait_and_cleans_stage_dir() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct BlockingMockPortal {
+        rx: mpsc::Receiver<Option<u32>>,
+        subscribed_before_print: bool,
+        print_called: bool,
+    }
+    impl super::XdgPrintPortalAdapter for BlockingMockPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_99")
+        }
+        fn subscribe_response(&mut self, _request_path: &str) -> bool {
+            self.subscribed_before_print = !self.print_called;
+            true
+        }
+        fn call_print(&mut self, _pdf_file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            assert!(self.subscribed_before_print, "must subscribe before Print call");
+            self.print_called = true;
+            Some(format!("/org/freedesktop/portal/desktop/request/1_99/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            self.rx.recv().ok().flatten()
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("curvebook-xdg-portal-async-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+    let mut stage_dir = Some(super::StageDirGuard::create_in(&root, "print-dialog")?);
+    let stage_path = stage_dir.as_ref().expect("stage dir").path().to_path_buf();
+    let pdf_path = stage_path.join("Assay-Figure.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+
+    let (tx, rx) = mpsc::channel();
+    let portal = BlockingMockPortal { rx, subscribed_before_print: false, print_called: false };
+    let started = Instant::now();
+    let launched = super::launch_xdg_print_portal_async_with(portal, &mut stage_dir, &pdf_path, "Assay Figure")?;
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(500), "HV-554: portal launch must not block UI thread (took {elapsed:?})");
+    let (status, handle) = launched.expect("expected async portal launch");
+    assert_eq!(status.availability, super::OsAdapterAvailability::Submitted);
+    assert_eq!(status.backend, "org.freedesktop.portal.Print");
+    assert!(stage_dir.is_none(), "stage dir ownership must transfer to background worker");
+    assert!(stage_path.exists(), "staged PDF directory must remain alive while portal dialog is open");
+
+    tx.send(Some(0)).map_err(|e| format!("send response: {e}"))?;
+    let worker_status = handle.join().map_err(|_| String::from("portal worker panicked"))?;
+    assert_eq!(worker_status.as_ref().map(|s| s.availability), Some(super::OsAdapterAvailability::Submitted));
+    assert!(!stage_path.exists(), "staged PDF directory must be removed once portal response completes");
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn print_preview_with_launch_false_stages_without_spawning_viewer() {
+    let bad_spool = PrintSpoolOutput { pdf_bytes: b"bad".to_vec(), page_count: 1, page_sizes_pt: vec![(612.0, 792.0)], scale_percent: 100.0 };
+    assert!(super::open_os_print_preview_dialog_titled_with_launch(&bad_spool, "Bad", false).is_err());
+
+    let valid_spool = PrintSpoolOutput {
+        pdf_bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec(),
+        page_count: 1,
+        page_sizes_pt: vec![(612.0, 792.0)],
+        scale_percent: 100.0,
+    };
+    if std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
+        let status = super::open_os_print_preview_dialog_titled_with_launch(&valid_spool, "Preview Figure", false)
+            .expect("stage preview with allow_live_launch=false");
+        assert_eq!(status.availability, OsAdapterAvailability::Unavailable);
+        assert_eq!(status.backend, "os-print-preview");
+        assert!(status.detail.contains("Preview-Figure.pdf"));
+    }
+}
+
 #[test]
 fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> Result<(), String> {
     let scene = ChartScene::new("flavor-test", "Flavor Selective", 120.0, 80.0, None);
@@ -517,11 +595,55 @@ fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         assert!(!platform.png_bytes.is_empty());
-        assert!(!platform.pdf_bytes.is_empty());
-        assert!(!platform.svg.is_empty());
+        assert!(platform.pdf_bytes.is_empty());
+        assert!(platform.svg.is_empty());
         assert!(platform.html.is_empty());
         assert!(platform.tiff_bytes.is_none());
         assert!(platform.emf_bytes.is_none());
     }
+
+    // HV-150: HTML-only bundle uses the raster PNG data URI without encoding discarded SVG.
+    let html_only = ClipboardBundle::from_scene_with_flavors(
+        &scene,
+        144,
+        super::ClipboardFlavors { pdf: false, svg: false, html: true, png: false, tiff: false, emf: false },
+    )?;
+    assert!(html_only.svg.is_empty());
+    assert!(html_only.png_bytes.is_empty());
+    assert!(html_only.html.contains("data:image/png;base64,"));
+    assert!(!html_only.html.contains("<svg"));
     Ok(())
+}
+
+#[test]
+fn windows_and_linux_clipboard_helpers_meet_hv149_hv275_hv276() {
+    // HV-149: Windows EMF clipboard script empties clipboard when EMF-only, checks SetClipboardData
+    // return handle, and frees HENHMETAFILE via DeleteEnhMetaFile when ownership is not transferred.
+    let ps_script = super::clipboard::windows::PS_WRITE_PASTEBOARD;
+    assert!(ps_script.contains("DeleteEnhMetaFile"));
+    assert!(ps_script.contains("EmptyClipboard"));
+    assert!(ps_script.contains("$setHandle = [LcEmfClip]::SetClipboardData(14, $hemf)"));
+    assert!(ps_script.contains("if (-not $transferred)"));
+
+    // HV-275: Windows text clipboard prefers UTF-8 PowerShell Set-Clipboard / Get-Clipboard -Raw.
+    let win_write = super::clipboard::windows_pasteboard_write_candidates();
+    assert_eq!(win_write.first().map(|c| c.program.as_str()), Some("powershell"));
+    let write_cmd = win_write[0].args.last().map(String::as_str).unwrap_or("");
+    assert!(write_cmd.contains("InputEncoding = [System.Text.Encoding]::UTF8"));
+    assert!(write_cmd.contains("Set-Clipboard"));
+    assert_eq!(win_write.get(1).map(|c| c.program.as_str()), Some("clip"));
+
+    let win_read = super::clipboard::windows_pasteboard_read_candidates();
+    assert_eq!(win_read.first().map(|c| c.program.as_str()), Some("powershell"));
+    let read_cmd = win_read[0].args.last().map(String::as_str).unwrap_or("");
+    assert!(read_cmd.contains("OutputEncoding = [System.Text.Encoding]::UTF8"));
+    assert!(read_cmd.contains("Get-Clipboard -Raw"));
+
+    // HV-276: Linux clipboard image candidates include PNG, JPEG, and TIFF for Wayland and X11.
+    let linux_img = super::clipboard::linux_clipboard_image_candidates(true, true);
+    let mimes: Vec<&str> = linux_img
+        .iter()
+        .filter_map(|c| c.args.windows(2).find_map(|w| if w[0] == "--type" || w[0] == "-t" { Some(w[1].as_str()) } else { None }))
+        .collect();
+    assert_eq!(mimes, vec!["image/png", "image/png", "image/jpeg", "image/jpeg", "image/tiff", "image/tiff"]);
 }

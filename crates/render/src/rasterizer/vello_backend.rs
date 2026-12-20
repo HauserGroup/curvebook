@@ -926,7 +926,8 @@ struct OpaqueCircleBatch {
     circles: Vec<BatchedCircle>,
     outer: BezPath,
     inner: BezPath,
-    seen_half_px: std::collections::HashSet<(i32, i32)>,
+    seen_half_px: std::collections::HashSet<(i32, i32, u32, u32)>,
+    last_quantized_size: Option<(u32, u32)>,
 }
 
 impl OpaqueCircleBatch {
@@ -944,9 +945,20 @@ impl OpaqueCircleBatch {
             let qx = (center.x * 2.0).round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
             #[allow(clippy::cast_possible_truncation)]
             let qy = (center.y * 2.0).round().clamp_or_lo(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
-            if !self.seen_half_px.insert((qx, qy)) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rq = (r_px * 16.0).round().clamp_or_lo(0.0, f64::from(u32::MAX)) as u32;
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let wq = (width_px * 16.0).round().clamp_or_lo(0.0, f64::from(u32::MAX)) as u32;
+            if self.last_quantized_size != Some((rq, wq)) {
+                self.seen_half_px.clear();
+                self.last_quantized_size = Some((rq, wq));
+            }
+            if !self.seen_half_px.insert((qx, qy, rq, wq)) {
                 return;
             }
+        } else {
+            self.seen_half_px.clear();
+            self.last_quantized_size = None;
         }
         self.circles.push(BatchedCircle { center, r_px, width_px });
     }
@@ -956,6 +968,7 @@ impl OpaqueCircleBatch {
             return;
         };
         self.seen_half_px.clear();
+        self.last_quantized_size = None;
         if self.circles.is_empty() {
             return;
         }
@@ -964,30 +977,42 @@ impl OpaqueCircleBatch {
             self.circles.clear();
             return;
         }
-        self.outer.truncate(0);
-        self.inner.truncate(0);
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_fill_rule(Fill::NonZero);
+        if fill_color == stroke_color {
+            self.outer.truncate(0);
+            for c in &self.circles {
+                append_circle_to(c.center, c.r_px + 0.5 * c.width_px, &mut self.outer);
+            }
+            self.circles.clear();
+            if !self.outer.is_empty() {
+                ctx.set_paint(rgba8_to_vello_color(stroke_color));
+                ctx.fill_path(&self.outer);
+                self.outer.truncate(0);
+            }
+            return;
+        }
+        let stroke_paint = rgba8_to_vello_color(stroke_color);
+        let fill_paint = rgba8_to_vello_color(fill_color);
         for c in &self.circles {
             let half_w = 0.5 * c.width_px;
+            self.outer.truncate(0);
             append_circle_to(c.center, c.r_px + half_w, &mut self.outer);
-            if fill_color != stroke_color {
-                let inner_r = c.r_px - half_w;
-                if inner_r > 0.05 {
-                    append_circle_to(c.center, inner_r, &mut self.inner);
+            if !self.outer.is_empty() {
+                ctx.set_paint(stroke_paint);
+                ctx.fill_path(&self.outer);
+            }
+            let inner_r = c.r_px - half_w;
+            if inner_r > 0.05 {
+                self.inner.truncate(0);
+                append_circle_to(c.center, inner_r, &mut self.inner);
+                if !self.inner.is_empty() {
+                    ctx.set_paint(fill_paint);
+                    ctx.fill_path(&self.inner);
                 }
             }
         }
         self.circles.clear();
-        if self.outer.is_empty() {
-            return;
-        }
-        ctx.set_transform(Affine::IDENTITY);
-        ctx.set_fill_rule(Fill::NonZero);
-        ctx.set_paint(rgba8_to_vello_color(stroke_color));
-        ctx.fill_path(&self.outer);
-        if !self.inner.is_empty() {
-            ctx.set_paint(rgba8_to_vello_color(fill_color));
-            ctx.fill_path(&self.inner);
-        }
         self.outer.truncate(0);
         self.inner.truncate(0);
     }
@@ -1455,7 +1480,7 @@ fn draw_raster_image(ctx: &mut RenderContext, prim: &SceneRasterImage, view: Aff
             * Affine::scale_non_uniform(bounds.width / f64::from(mip.width()), bounds.height / f64::from(mip.height()));
         (mip, scaled)
     } else {
-        let raw = Pixmap::from_parts(prim.rgba.clone(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
+        let raw = Pixmap::from_parts(prim.rgba.to_vec(), w_u16, h_u16, PixelMetadata::new(ImageAlphaType::Alpha, true));
         (Arc::new(raw), base_doc_from_src_px)
     };
 

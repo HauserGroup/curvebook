@@ -37,15 +37,18 @@ PLATFORM_SPEC = {
     "linux": ("linux", "curvebook-cli", {"x86_64", "aarch64"}),
 }
 
-DOC_FILES = (
-    "README.md",
-    "LICENSE",
+REQUIRED_DOC_FILES = (
     "LICENSE-MIT",
     "LICENSE-APACHE",
-    "COPYRIGHT",
     "NOTICE",
     "ATTRIBUTION.md",
     "ASSETS.md",
+)
+
+OPTIONAL_DOC_FILES = (
+    "README.md",
+    "LICENSE",
+    "COPYRIGHT",
 )
 
 
@@ -96,6 +99,12 @@ def main() -> int:
         default=None,
         help="Optional directory containing OFL-*.txt font licence notices to include under docs/",
     )
+    parser.add_argument(
+        "--licenses-html",
+        type=Path,
+        default=None,
+        help="Path to THIRD-PARTY-LICENSES.html (default: <repo>/licenses/THIRD-PARTY-LICENSES.html)",
+    )
     args = parser.parse_args()
 
     manifest_platform, bin_name, valid_arches = PLATFORM_SPEC[args.platform]
@@ -125,14 +134,28 @@ def main() -> int:
         (f"server/{bin_name}", binary_path.read_bytes(), True),
     ]
 
-    for doc_name in DOC_FILES:
+    for doc_name in REQUIRED_DOC_FILES:
+        doc_path = ROOT / doc_name
+        if not doc_path.is_file():
+            raise SystemExit(f"error: missing required legal/attribution document: {doc_path}")
+        entries.append((f"docs/{doc_name}", doc_path.read_bytes(), False))
+
+    for doc_name in OPTIONAL_DOC_FILES:
         doc_path = ROOT / doc_name
         if doc_path.is_file():
             entries.append((f"docs/{doc_name}", doc_path.read_bytes(), False))
 
-    licenses_html = ROOT / "licenses/THIRD-PARTY-LICENSES.html"
-    if licenses_html.is_file():
-        entries.append(("docs/licenses/THIRD-PARTY-LICENSES.html", licenses_html.read_bytes(), False))
+    licenses_html = (
+        args.licenses_html.resolve()
+        if args.licenses_html is not None
+        else ROOT / "licenses/THIRD-PARTY-LICENSES.html"
+    )
+    if not licenses_html.is_file() or licenses_html.stat().st_size == 0:
+        raise SystemExit(
+            f"error: missing required THIRD-PARTY-LICENSES.html at {licenses_html} "
+            "(run `cargo xtask licenses --html` first)"
+        )
+    entries.append(("docs/licenses/THIRD-PARTY-LICENSES.html", licenses_html.read_bytes(), False))
 
     if args.font_licenses_dir is not None:
         font_lic_dir = args.font_licenses_dir.resolve()

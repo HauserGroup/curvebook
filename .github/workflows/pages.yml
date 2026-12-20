@@ -46,7 +46,7 @@ on:
       - "crates/fit/src/**"
       - "crates/fit-models/src/**"
       - "crates/format/src/registry.rs"
-      - "crates/i18n/src/**"
+      - "crates/i18n/**"
       - "crates/mcp/src/**"
       - "crates/palette/src/**"
       - "crates/stats-power/src/**"

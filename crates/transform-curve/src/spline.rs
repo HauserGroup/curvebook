@@ -26,6 +26,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::sum;
 
+use crate::curve::compute_xy_observation_accounting;
 use curvebook_transform_core::TransformError;
 use curvebook_transform_core::check_cancelled;
 
@@ -480,19 +481,20 @@ pub fn fit_smoothing_spline(points: &[(f64, f64)], weights: Option<&[f64]>, targ
     }
 
     let reinsch = ReinschSystem::build(&xs, &ys, &ws)?;
-    let (lambda, achieved_df) = reinsch.solve_lambda_for_df(df_goal)?;
-    if !lambda.is_finite() {
+    let (lambda_u, achieved_df) = reinsch.solve_lambda_for_df(df_goal)?;
+    if !lambda_u.is_finite() {
         return fit_smoothing_linear_limit(&xs, &ys, &ws);
     }
-    let (g_vals, gammas) = reinsch.solve_for_lambda(lambda)?;
-    let model = build_cubic_from_values_and_second_derivs(&xs, &g_vals, &gammas)?;
+    let (g_vals, gammas_u) = reinsch.solve_for_lambda(lambda_u)?;
+    let model = build_cubic_from_values_and_second_derivs(&xs, &g_vals, &gammas_u, reinsch.x_span)?;
+    let lambda = ((lambda_u * reinsch.x_span) * reinsch.x_span) * reinsch.x_span;
     let rss = weighted_rss(&ys, &g_vals, &ws);
     Ok(SmoothingSplineFit { model, effective_df: achieved_df, lambda, weighted_rss: rss })
 }
 
 fn fit_smoothing_linear_limit(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<SmoothingSplineFit, TransformError> {
-    let (intercept, slope) = weighted_ols_line(xs, ys, ws)?;
-    let fitted: Vec<f64> = xs.iter().map(|&x| intercept + slope * x).collect();
+    let (x_bar, y_bar, slope) = weighted_ols_line(xs, ys, ws)?;
+    let fitted: Vec<f64> = xs.iter().map(|&x| y_bar + slope * (x - x_bar)).collect();
     if fitted.iter().any(|v| !v.is_finite()) {
         return Err(TransformError::InvalidInput { message: String::from("smoothing spline linear limit overflowed to non-finite values") });
     }
@@ -681,23 +683,16 @@ pub fn execute_spline_lowess_cancellable(
         let eval_x_max = spec.plot_x_max.unwrap_or(data_x_max);
         let sampled = sample_curve(&model, eval_x_min, eval_x_max, effective_segments)?;
 
-        let mut rss_acc = sum::NeumaierSum::new();
-        if let FittedCurveModel::Lowess { ys, fitted_y, .. } = &model
+        let (rss_scale, rss_sq_scaled) = if let FittedCurveModel::Lowess { ys, fitted_y, .. } = &model
             && ys.len() == fitted_y.len()
             && ys.len() == obs.len()
         {
-            for (&y, &fy) in ys.iter().zip(fitted_y.iter()) {
-                let r = y - fy;
-                rss_acc.add(r * r);
-            }
+            sum::scaled_sum_squares(ys.iter().zip(fitted_y.iter()).map(|(&y, &fy)| y - fy))
         } else {
-            for &(x, y) in &obs {
-                let r = y - model.eval(x);
-                rss_acc.add(r * r);
-            }
-        }
-        let rss = rss_acc.total().max(0.0);
-        let rmse = (rss / (n_obs as f64)).sqrt();
+            sum::scaled_sum_squares(obs.iter().map(|&(x, y)| y - model.eval(x)))
+        };
+        let rss = if rss_scale == 0.0 || !rss_scale.is_finite() { rss_scale } else { ((rss_sq_scaled * rss_scale) * rss_scale).max(0.0) };
+        let rmse = if rss_scale == 0.0 || !rss_scale.is_finite() { rss_scale } else { rss_scale * (rss_sq_scaled / (n_obs as f64)).sqrt() };
 
         sheet.fitted_curves.push(FittedCurveOverlay {
             data_set_index: ds_idx,
@@ -723,9 +718,15 @@ pub fn execute_spline_lowess_cancellable(
             value: effective_segments as f64,
             units: None,
         });
-        sheet.scalars.push(ResultScalarEntry { key: String::from("rss"), data_set_index: Some(ds_idx), value: rss, units: None });
-        sheet.scalars.push(ResultScalarEntry { key: String::from("rmse"), data_set_index: Some(ds_idx), value: rmse, units: None });
-        if let Some(df) = smoothing_df_opt {
+        if rss.is_finite() {
+            sheet.scalars.push(ResultScalarEntry { key: String::from("rss"), data_set_index: Some(ds_idx), value: rss, units: None });
+        }
+        if rmse.is_finite() {
+            sheet.scalars.push(ResultScalarEntry { key: String::from("rmse"), data_set_index: Some(ds_idx), value: rmse, units: None });
+        }
+        if let Some(df) = smoothing_df_opt
+            && df.is_finite()
+        {
             sheet.scalars.push(ResultScalarEntry { key: String::from("effective_df"), data_set_index: Some(ds_idx), value: df, units: None });
         }
         if let Some(lam) = smoothing_lambda_opt
@@ -800,6 +801,8 @@ pub fn execute_spline_lowess_cancellable(
         });
     }
 
+    let analyzed: usize = series_summaries.iter().map(|s| s.n_obs).sum();
+    sheet.observation_accounting = Some(compute_xy_observation_accounting(xy, &active_cols, analyzed, spec.interpolate_unknowns));
     Ok(sheet)
 }
 
@@ -1145,7 +1148,7 @@ fn append_interpolated_unknown_rows(
 }
 
 fn num_cell(value: f64) -> ResultCell {
-    ResultCell::Number { value, prefix: None, units: None }
+    if value.is_finite() { ResultCell::Number { value, prefix: None, units: None } } else { ResultCell::Empty }
 }
 
 // ============================================================================
@@ -1307,10 +1310,10 @@ fn build_natural_cubic_from_knots(xs: &[f64], ys: &[f64]) -> Result<FittedCurveM
         }
     }
     let interior_m = solve_tridiagonal(&sub, &diag, &sup, &rhs)?;
-    build_cubic_from_values_and_second_derivs(xs, ys, &interior_m)
+    build_cubic_from_values_and_second_derivs(xs, ys, &interior_m, 1.0)
 }
 
-fn build_cubic_from_values_and_second_derivs(xs: &[f64], vals: &[f64], interior_m: &[f64]) -> Result<FittedCurveModel, TransformError> {
+fn build_cubic_from_values_and_second_derivs(xs: &[f64], vals: &[f64], interior_m: &[f64], x_span: f64) -> Result<FittedCurveModel, TransformError> {
     let m = xs.len();
     let n_seg = m.saturating_sub(1);
     let mut full_m = Vec::with_capacity(m);
@@ -1319,24 +1322,29 @@ fn build_cubic_from_values_and_second_derivs(xs: &[f64], vals: &[f64], interior_
     full_m.push(0.0);
 
     let mut pieces = Vec::with_capacity(n_seg);
+    let mut last_right_slope = 0.0_f64;
     for ((xw, vw), mw) in xs.windows(2).zip(vals.windows(2)).zip(full_m.windows(2)) {
         let (&[x0, x1], &[v0, v1], &[m0, m1]) = (xw, vw, mw) else { continue };
         let hi = x1 - x0;
         if !hi.is_finite() || hi <= 0.0 {
             return Err(TransformError::InvalidInput { message: String::from("spline knots must be strictly increasing") });
         }
-        let delta = (v1 - v0) / hi;
-        let b = delta - (hi / 6.0) * (2.0 * m0 + m1);
-        let c = 0.5 * m0;
-        let d = (m1 - m0) / (6.0 * hi);
+        let hu = hi / x_span;
+        let delta_u = (v1 - v0) / hu;
+        let b_u = delta_u - (hu / 6.0) * (2.0 * m0 + m1);
+        let c_u = 0.5 * m0;
+        let d_u = (m1 - m0) / (6.0 * hu);
+        let b = b_u / x_span;
+        let c = (c_u / x_span) / x_span;
+        let d = ((d_u / x_span) / x_span) / x_span;
+        last_right_slope = ((3.0 * d_u * hu + 2.0 * c_u) * hu + b_u) / x_span;
         pieces.push(CubicPiece { x0, x1, a: v0, b, c, d });
     }
-    let (Some(first_piece), Some(last_piece), Some(&x_min), Some(&x_max)) = (pieces.first(), pieces.last(), xs.first(), xs.last()) else {
+    let (Some(first_piece), Some(&x_min), Some(&x_max)) = (pieces.first(), xs.first(), xs.last()) else {
         return Err(TransformError::InvalidInput { message: String::from("spline requires at least 2 distinct knots") });
     };
     let left_slope = first_piece.b;
-    let right_slope = last_piece.deriv(x_max);
-    validate_piecewise_cubic(pieces, left_slope, right_slope, x_min, x_max)
+    validate_piecewise_cubic(pieces, left_slope, last_right_slope, x_min, x_max)
 }
 
 fn solve_tridiagonal(sub: &[f64], diag: &[f64], sup: &[f64], rhs: &[f64]) -> Result<Vec<f64>, TransformError> {
@@ -1386,6 +1394,7 @@ fn solve_tridiagonal(sub: &[f64], diag: &[f64], sup: &[f64], rhs: &[f64]) -> Res
 /// Precomputed Reinsch (1967) tridiagonal `R` and pentadiagonal `B = Q^T W^{-1} Q` matrices.
 struct ReinschSystem {
     m: usize,
+    x_span: f64,
     ys: Vec<f64>,
     inv_w: Vec<f64>,
     q0: Vec<f64>,
@@ -1409,11 +1418,18 @@ impl ReinschSystem {
     fn build(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<Self, TransformError> {
         let m = xs.len();
         let k = m - 2;
+        let (Some(&x_min), Some(&x_max)) = (xs.first(), xs.last()) else {
+            return Err(TransformError::InvalidInput { message: String::from("smoothing spline requires at least 2 distinct finite X values") });
+        };
+        let x_span = x_max - x_min;
+        if !x_span.is_finite() || x_span <= 0.0 {
+            return Err(TransformError::InvalidInput { message: String::from("smoothing spline knots must have positive finite span") });
+        }
         let mut h = Vec::with_capacity(m - 1);
         for xw in xs.windows(2) {
             let &[x0, x1] = xw else { continue };
-            let hi = x1 - x0;
-            if hi <= 0.0 {
+            let hi = (x1 - x0) / x_span;
+            if !hi.is_finite() || hi <= 0.0 {
                 return Err(TransformError::InvalidInput { message: String::from("smoothing spline knots must be strictly increasing") });
             }
             h.push(hi);
@@ -1468,7 +1484,7 @@ impl ReinschSystem {
             });
         }
 
-        Ok(Self { m, ys: ys.to_vec(), inv_w, q0, q1, q2, r_diag, r_sup1, b_diag, b_sup1, b_sup2, qt_y })
+        Ok(Self { m, x_span, ys: ys.to_vec(), inv_w, q0, q1, q2, r_diag, r_sup1, b_diag, b_sup1, b_sup2, qt_y })
     }
 
     /// Factor `A(lambda) = R + lambda * B = L D L^T` where `L` is unit lower triangular with bandwidth 2.
@@ -1604,18 +1620,35 @@ impl ReinschSystem {
             }
         }
         step = 1.0;
+        let mut upper_fail: Option<f64> = None;
         for _ in 0..80 {
             if f_hi > 0.0 && hi < max_log_lambda {
-                let next_hi = (hi + step).min(max_log_lambda);
+                let limit = upper_fail.unwrap_or(max_log_lambda);
+                let next_hi = (hi + step).min(limit);
+                if next_hi <= hi {
+                    break;
+                }
                 match self.effective_df(next_hi.exp()) {
                     Ok(df_next) => {
+                        lo = hi;
+                        f_lo = f_hi;
                         hi = next_hi;
                         f_hi = df_next - target_df;
-                        step *= 1.5;
+                        if let Some(u) = upper_fail {
+                            step = 0.5 * (u - hi);
+                            if step <= 1e-6 {
+                                break;
+                            }
+                        } else {
+                            step *= 1.5;
+                        }
                     }
                     Err(_) => {
-                        // Extreme penalty conditioning reached; fall back cleanly to the linear limit.
-                        return Ok((f64::INFINITY, 2.0));
+                        upper_fail = Some(next_hi);
+                        step = 0.5 * (next_hi - hi);
+                        if step <= 1e-6 {
+                            break;
+                        }
                     }
                 }
             } else {
@@ -1702,32 +1735,63 @@ impl ReinschSystem {
     }
 }
 
-fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64), TransformError> {
-    let mut sw = sum::NeumaierSum::new();
-    let mut swx = sum::NeumaierSum::new();
-    let mut swy = sum::NeumaierSum::new();
-    for ((&x, &y), &w) in xs.iter().zip(ys.iter()).zip(ws.iter()) {
-        sw.add(w);
-        swx.add(w * x);
-        swy.add(w * y);
+fn weighted_ols_line(xs: &[f64], ys: &[f64], ws: &[f64]) -> Result<(f64, f64, f64), TransformError> {
+    let max_w = ws.iter().copied().fold(0.0_f64, f64::max);
+    if !max_w.is_finite() || max_w <= 0.0 {
+        return Err(TransformError::InvalidInput { message: String::from("non-positive weights in smoothing spline linear limit") });
     }
-    let w_tot = sw.total();
-    let x_bar = swx.total() / w_tot;
-    let y_bar = swy.total() / w_tot;
+    let mut sw = sum::NeumaierSum::new();
+    for &w in ws {
+        sw.add(w / max_w);
+    }
+    let w_tot_scaled = sw.total();
+    let max_x = xs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let max_y = ys.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+    let x_bar = if max_x == 0.0 {
+        0.0
+    } else {
+        let mut swx = sum::NeumaierSum::new();
+        for (&x, &w) in xs.iter().zip(ws.iter()) {
+            swx.add(((w / max_w) / w_tot_scaled) * (x / max_x));
+        }
+        max_x * swx.total()
+    };
+    let y_bar = if max_y == 0.0 {
+        0.0
+    } else {
+        let mut swy = sum::NeumaierSum::new();
+        for (&y, &w) in ys.iter().zip(ws.iter()) {
+            swy.add(((w / max_w) / w_tot_scaled) * (y / max_y));
+        }
+        max_y * swy.total()
+    };
+    let x_scale = xs.iter().map(|&x| (x - x_bar).abs()).fold(0.0_f64, f64::max);
+    if !x_scale.is_finite() || x_scale <= 0.0 {
+        return Err(TransformError::InvalidInput { message: String::from("zero X variance in smoothing spline linear limit") });
+    }
+    let y_scale = ys.iter().map(|&y| (y - y_bar).abs()).fold(0.0_f64, f64::max);
+    if !y_scale.is_finite() {
+        return Err(TransformError::InvalidInput { message: String::from("non-finite Y spread in smoothing spline linear limit") });
+    }
     let mut sxx = sum::NeumaierSum::new();
     let mut sxy = sum::NeumaierSum::new();
     for ((&x, &y), &w) in xs.iter().zip(ys.iter()).zip(ws.iter()) {
-        let dx = x - x_bar;
-        sxx.add(w * dx * dx);
-        sxy.add(w * dx * (y - y_bar));
+        let wn = (w / max_w) / w_tot_scaled;
+        let u = (x - x_bar) / x_scale;
+        sxx.add(wn * u * u);
+        if y_scale > 0.0 {
+            sxy.add(wn * u * ((y - y_bar) / y_scale));
+        }
     }
     let denom = sxx.total();
-    if denom <= 0.0 {
+    if !denom.is_finite() || denom <= 0.0 {
         return Err(TransformError::InvalidInput { message: String::from("zero X variance in smoothing spline linear limit") });
     }
-    let slope = sxy.total() / denom;
-    let intercept = y_bar - slope * x_bar;
-    Ok((intercept, slope))
+    let slope = if y_scale == 0.0 { 0.0 } else { (sxy.total() / denom) * (y_scale / x_scale) };
+    if !slope.is_finite() {
+        return Err(TransformError::InvalidInput { message: String::from("non-finite slope in smoothing spline linear limit") });
+    }
+    Ok((x_bar, y_bar, slope))
 }
 
 fn weighted_rss(ys: &[f64], fitted: &[f64], ws: &[f64]) -> f64 {
@@ -2033,21 +2097,20 @@ fn update_bisquare_weights(ys: &[f64], fitted: &[f64], rob_weights: &mut [f64]) 
         return;
     }
     let mut sorted = abs_res.clone();
-    sorted.sort_by(f64::total_cmp);
+    sorted.sort_unstable_by(f64::total_cmp);
     let mid = sorted.len() / 2;
     let mad = if sorted.len().is_multiple_of(2) {
-        0.5 * (sorted.get(mid - 1).copied().unwrap_or(0.0) + sorted.get(mid).copied().unwrap_or(0.0))
+        0.5 * sorted.get(mid - 1).copied().unwrap_or(0.0) + 0.5 * sorted.get(mid).copied().unwrap_or(0.0)
     } else {
         sorted.get(mid).copied().unwrap_or(0.0)
     };
-    let scale = 6.0 * mad;
-    if scale <= 0.0 {
+    if !mad.is_finite() || mad <= 0.0 {
         rob_weights.fill(1.0);
         return;
     }
     for (w, r) in rob_weights.iter_mut().zip(abs_res) {
-        let u = r / scale;
-        *w = if u < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
+        let u = (r / mad) / 6.0;
+        *w = if u.is_finite() && u < 1.0 { (1.0 - u * u).powi(2) } else { 0.0 };
     }
 }
 
@@ -2110,15 +2173,16 @@ fn solve_piecewise_linear_roots(xs: &[f64], ys: &[f64], y_target: f64, x_lo: f64
         let left_slope = (y1 - y0) / (x1 - x0);
         solve_linear_tail_root(x0, y0, left_slope, y_target, x_lo, x_hi.min(x0), x_scale, out);
     }
-    for xw in xs.windows(2) {
-        let &[xa, xb] = xw else { continue };
+    for (xw, yw) in xs.windows(2).zip(ys.windows(2)) {
+        let (&[xa, xb], &[y_a0, y_b0]) = (xw, yw) else { continue };
         let seg_lo = xa.max(x_lo);
         let seg_hi = xb.min(x_hi);
         if seg_hi < seg_lo || xb <= xa {
             continue;
         }
-        let val_a = eval_piecewise_linear(xs, ys, seg_lo);
-        let val_b = eval_piecewise_linear(xs, ys, seg_hi);
+        let dx = xb - xa;
+        let val_a = if seg_lo == xa { y_a0 } else { y_a0 + ((seg_lo - xa) / dx) * (y_b0 - y_a0) };
+        let val_b = if seg_hi == xb { y_b0 } else { y_a0 + ((seg_hi - xa) / dx) * (y_b0 - y_a0) };
         let y_scale = val_a.abs().max(val_b.abs()).max(y_target.abs());
         let res_tol = 1e-12 * y_scale;
         let ya = val_a - y_target;

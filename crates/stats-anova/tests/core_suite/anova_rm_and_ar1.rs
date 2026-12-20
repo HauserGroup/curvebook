@@ -852,3 +852,96 @@ fn cb114_rm_factorial_accounting_counts_matched_blocks() {
     assert_eq!(acc_3w.analyzed, 3, "3-way BothFactorsMatched counts 3 subject blocks, not 24 cells");
     assert_eq!(acc_3w.omitted_missing, 0);
 }
+
+#[test]
+fn three_way_rm_anova_populates_error_strata_and_stratum_partial_eta_cis() {
+    use curvebook_doc::{
+        Cell, CiBound, DataSheet, FactorialAnovaSpec, GroupedTable, ResultCell, SubcolumnMode, TableArchetype, ThreeWayColumnGrouping,
+    };
+    use curvebook_stats_anova::{RmSphericityCorrection, fit_rm_three_way_anova};
+
+    // 4 subjects x 2 Drug x 2 Dose x 2 Time = 32 observations with strong effects so partial eta^2 is large.
+    let s_count = 4_usize;
+    let mut subject_data = vec![vec![vec![vec![0.0_f64; 2]; 2]; 2]; s_count];
+    for s in 0..s_count {
+        for a in 0..2 {
+            for b in 0..2 {
+                for c in 0..2 {
+                    let subj_eff = (s as f64 - 1.5) * 2.5;
+                    let noise = (((s * 7 + a * 5 + b * 3 + c * 11) % 7) as f64 - 3.0) * 0.15;
+                    subject_data[s][a][b][c] =
+                        10.0 + subj_eff + 4.0 * (a as f64) + 3.0 * (b as f64) + 5.0 * (c as f64) + 1.5 * ((a * c) as f64) + noise;
+                }
+            }
+        }
+    }
+
+    // 1. Mixed 3-way RM ([false, true, true]): 4 error strata; SS and df partition total exactly.
+    let mixed = fit_rm_three_way_anova(&subject_data, ["Drug", "Dose", "Time"], [false, true, true], RmSphericityCorrection::None).unwrap();
+    assert_eq!(mixed.anova.error_strata.len(), 4, "expected 4 error strata for 2 within-subject factors");
+    let ss_terms: f64 = mixed.anova.terms.iter().map(|t| t.ss).sum();
+    let ss_err: f64 = mixed.anova.error_strata.iter().map(|s| s.ss).sum();
+    assert!((ss_terms + ss_err - mixed.anova.ss_total).abs() <= 1e-10 * mixed.anova.ss_total);
+    let df_terms: f64 = mixed.anova.terms.iter().map(|t| t.df).sum();
+    let df_err: f64 = mixed.anova.error_strata.iter().map(|s| s.df).sum();
+    assert!((df_terms + df_err - mixed.anova.df_total).abs() < 1e-12);
+
+    // 2. All-within 3-way RM ([true, true, true]): 8 error strata; SS and df partition total exactly.
+    let all_rm = fit_rm_three_way_anova(&subject_data, ["Drug", "Dose", "Time"], [true, true, true], RmSphericityCorrection::None).unwrap();
+    assert_eq!(all_rm.anova.error_strata.len(), 8, "expected 8 error strata for 3 within-subject factors");
+    let ss_terms_all: f64 = all_rm.anova.terms.iter().map(|t| t.ss).sum();
+    let ss_err_all: f64 = all_rm.anova.error_strata.iter().map(|s| s.ss).sum();
+    assert!((ss_terms_all + ss_err_all - all_rm.anova.ss_total).abs() <= 1e-10 * all_rm.anova.ss_total);
+
+    // 3. No within-subject factors ([false, false, false]): leaves error_strata empty (fixed-effects denominator).
+    let no_rm = fit_rm_three_way_anova(&subject_data, ["Drug", "Dose", "Time"], [false, false, false], RmSphericityCorrection::None).unwrap();
+    assert!(no_rm.anova.error_strata.is_empty());
+
+    // 4. End-to-end sheet builder: factorial-anova tab lists all 4 error strata and every partial_eta_squared_ci brackets the estimate.
+    let mut g3 = GroupedTable::new(SubcolumnMode::RawReplicates(s_count), 4, 2).unwrap();
+    g3.three_way_grouping = Some(ThreeWayColumnGrouping {
+        factor_1_name: "Drug".into(),
+        factor_1_levels: ["Veh".into(), "Act".into()],
+        factor_2_name: "Dose".into(),
+        factor_2_levels: ["Lo".into(), "Hi".into()],
+    });
+    g3.row_factor_title = "Time".into();
+    for a in 0..2 {
+        for b in 0..2 {
+            let col = a * 2 + b;
+            for c in 0..2 {
+                for s in 0..s_count {
+                    g3.data_sets[col].cells[c][s] = Cell::number(subject_data[s][a][b][c]);
+                }
+            }
+        }
+    }
+    let sheet = DataSheet::new("rm3-strata", "RM3 Strata", TableArchetype::Grouped(g3)).unwrap();
+    let rs = run_kind(
+        &sheet,
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            three_way: true,
+            three_way_rm_factors: Some([false, true, true]),
+            compute_effect_sizes: true,
+            ..FactorialAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    let tab = tab_by_id(&rs, "factorial-anova");
+    // 7 terms + 4 error strata + 1 Total = 12 rows.
+    assert_eq!(tab.rows.len(), 12, "row_labels={:?}", tab.row_labels);
+    assert!(tab.row_labels.iter().any(|l| l == "Subjects (Drug)"), "labels={:?}", tab.row_labels);
+    assert!(tab.row_labels.iter().any(|l| l == "Dose × Subjects"), "labels={:?}", tab.row_labels);
+    assert!(tab.row_labels.iter().any(|l| l == "Time × Subjects"), "labels={:?}", tab.row_labels);
+    assert!(tab.row_labels.iter().any(|l| l == "Residual (Dose × Time × Subjects)"), "labels={:?}", tab.row_labels);
+    for (idx, row) in tab.rows.iter().take(7).enumerate() {
+        let pe = row[5].as_f64().expect("partial eta^2");
+        if let ResultCell::ConfidenceInterval { lower: CiBound::Finite(lower), upper: CiBound::Finite(upper) } = row[6] {
+            assert!(
+                lower <= pe + 1e-12 && pe <= upper + 1e-12,
+                "term {} partial_eta2={pe} outside CI [{lower}, {upper}] (compressed by fixed_total_n)",
+                tab.row_labels[idx]
+            );
+        }
+    }
+}

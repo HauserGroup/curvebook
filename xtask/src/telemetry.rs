@@ -277,8 +277,8 @@ fn is_banned_dep_net_feature(pkg: &str, feature: &str) -> bool {
 
 #[must_use]
 pub fn is_banned_crate_name(raw: &str) -> bool {
-    const EXACT: &str = "reqwest ureq hyper surf isahc curl attohttpc minreq awc rama socket2";
-    const DASH: &str = "sentry opentelemetry tracing-opentelemetry";
+    const EXACT: &str = "surf isahc attohttpc minreq awc rama";
+    const DASH: &str = "sentry opentelemetry tracing-opentelemetry hyper reqwest ureq curl socket2 h2 h3 quinn tungstenite tokio-tungstenite";
     const PREFIX: &str = "posthog amplitude mixpanel segment bugsnag rollbar datadog newrelic honeycomb aptabase";
     let norm = norm_crate_ident(raw);
     !norm.is_empty()
@@ -646,7 +646,6 @@ fn check_non_loopback_host_or_ip(lit: &str) -> Option<String> {
     }
     (!clean.is_empty()
         && !clean.eq_ignore_ascii_case("localhost")
-        && clean.contains('.')
         && clean.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         && clean.bytes().any(|b| b.is_ascii_alphabetic()))
     .then(|| t.to_owned())

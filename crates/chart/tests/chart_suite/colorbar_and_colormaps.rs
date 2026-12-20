@@ -470,26 +470,50 @@ fn symlog10_colorbar_and_axis_place_ticks_at_identical_normalized_positions() ->
     let (bar_x, bar_y, bar_w, bar_h) = grad_rect;
     let bar_bottom = bar_y + bar_h;
 
-    // Collect numeric tick labels positioned to the right of the colorbar.
-    let axis_scale = curvebook_math::AxisScale::Symlog10 { linthresh };
-    let mut matched_ticks = 0usize;
+    // Collect rendered numeric Y-axis tick labels (left of the plot frame) and compare each
+    // matching rendered colorbar tick label's normalized vertical position directly against it
+    // (no mirrored layout formula or private offset constants).
+    let parse_tick_num = |s: &str| -> Option<f64> {
+        let trimmed = s.trim().replace('\u{2212}', "-");
+        if let Some(exp) = trimmed.strip_prefix("10") {
+            let exp_val: i32 = exp.parse().ok()?;
+            return Some(10.0_f64.powi(exp_val));
+        }
+        if let Some(exp) = trimmed.strip_prefix("-10") {
+            let exp_val: i32 = exp.parse().ok()?;
+            return Some(-10.0_f64.powi(exp_val));
+        }
+        trimmed.parse::<f64>().ok()
+    };
+    let mut y_axis_ticks: Vec<(f64, f64)> = Vec::new();
+    let mut colorbar_ticks: Vec<(f64, f64)> = Vec::new();
     for prim in &scene.primitives {
         if let ScenePrimitive::Text(t) = prim
-            && t.anchor_pt.x > bar_x + bar_w
-            && let Ok(val) = t.rich.plain_text().trim().replace('\u{2212}', "-").parse::<f64>()
+            && let Some(val) = parse_tick_num(&t.rich.plain_text())
         {
-            let t_axis = axis_scale.normalize_in_domain(val, lo, hi).expect("axis normalize_in_domain");
-            // Invert colorbar's baseline vertical offset `offset = 4 * tc * (2 - tc)` in `draw_colorbar`.
-            let expected_y = bar_bottom - t_axis * bar_h + 4.0 * t_axis * (2.0 - t_axis);
+            if t.anchor_pt.x < plot_r.x && t.anchor_pt.y >= plot_r.y - 10.0 && t.anchor_pt.y <= plot_r.bottom() + 10.0 {
+                let frac = (plot_r.bottom() - t.anchor_pt.y) / plot_r.height;
+                y_axis_ticks.push((val, frac));
+            } else if t.anchor_pt.x > bar_x + bar_w {
+                let frac = (bar_bottom - t.anchor_pt.y) / bar_h;
+                colorbar_ticks.push((val, frac));
+            }
+        }
+    }
+    assert!(y_axis_ticks.len() >= 3, "expected at least 3 rendered Y-axis symlog ticks, got {}", y_axis_ticks.len());
+    assert!(colorbar_ticks.len() >= 3, "expected at least 3 rendered colorbar symlog ticks, got {}", colorbar_ticks.len());
+    let mut matched_ticks = 0usize;
+    let baseline_tol = 6.0 / bar_h.min(plot_r.height);
+    for &(cb_val, cb_frac) in &colorbar_ticks {
+        if let Some(&(_, axis_frac)) = y_axis_ticks.iter().find(|&&(av, _)| (av - cb_val).abs() <= 1e-9 * cb_val.abs().max(1.0)) {
             assert!(
-                (t.anchor_pt.y - expected_y).abs() < 1e-6,
-                "colorbar tick {val}: rendered y={} != axis-derived expected y={expected_y}",
-                t.anchor_pt.y
+                (cb_frac - axis_frac).abs() <= baseline_tol,
+                "colorbar tick {cb_val}: normalized fraction {cb_frac:.4} diverged from rendered Y-axis fraction {axis_frac:.4} (tol {baseline_tol:.4})"
             );
             matched_ticks += 1;
         }
     }
-    assert!(matched_ticks >= 3, "expected at least 3 matched numeric colorbar ticks (including 0), got {matched_ticks}");
+    assert!(matched_ticks >= 3, "expected at least 3 shared ticks between rendered Y-axis and colorbar, got {matched_ticks}");
     Ok(())
 }
 

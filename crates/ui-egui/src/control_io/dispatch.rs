@@ -504,7 +504,8 @@ fn try_execute_pure_engine_atomic_batch(
         }
         steps.push(BatchCommandStep::new(cmd_id, extract_nested_params(item)));
     }
-    let owned_baseline_for_frame_overflow = outer_baseline.is_none().then(|| app.session.clone());
+    let any_mutating = steps.iter().any(|s| !super::host_routing::is_command_read_only(&s.command_id, Some(&s.params)));
+    let owned_baseline_for_frame_overflow = (outer_baseline.is_none() && any_mutating).then(|| app.session.clone());
     let cancelled = std::sync::atomic::AtomicBool::new(false);
     let rollback_pure = |app: &mut UiApp, owned: Option<Session>, outer: Option<&Session>, rolled_back: Option<&mut bool>| {
         if let Some(baseline) = owned {
@@ -702,9 +703,10 @@ fn handle_command_batch(
         let cmd_params = extract_nested_params(item);
         if rollback.active {
             let read_only = super::host_routing::is_command_read_only(&cmd_id, Some(&cmd_params));
-            // UI commands (dialog openers, inspectors) are document-read-only but still mutate UI shell state.
+            let base_cmd = cmd_id.split(':').next().unwrap_or(cmd_id.as_str());
+            // UI commands and dialog openers are document-read-only but still mutate UI shell state.
             let mutates_ui_shell = (cmd_id.starts_with("ui.") && !matches!(cmd_id.as_str(), "ui.state" | "ui.canvas.preflight"))
-                || cmd_id == "result.inspect_diagnostics";
+                || matches!(base_cmd, "result.inspect_diagnostics" | "app.about" | "app.cite" | "app.feedback" | "app.preferences" | "file.print");
             if !read_only {
                 rollback.any_non_read_only = true;
                 if outer_rollback.is_none() && rollback.baseline_session.is_none() {

@@ -93,13 +93,15 @@ fn test_4pl_fit_graph_overlay_styling_and_all_exports() {
 
     // 2. Export analysis results to JSON and tidy/tab CSV.
     let (json_path, csv_path) = (dir.child("fit_4pl.json"), dir.child("fit_4pl.csv"));
-    let exp_json = ok_cmd(&mut session, "analysis.exportJson", json!({ "sheet_id": "fit-4pl", "path": json_path.to_string_lossy() }));
+    let exp_json =
+        ok_cmd(&mut session, "analysis.exportJson", json!({ "sheet_id": "fit-4pl", "path": json_path.to_string_lossy(), "return_bytes": true }));
     assert!(!exp_json.mutated);
     let parsed_json: Value = serde_json::from_str(exp_json.payload["json"].as_str().unwrap()).unwrap();
     assert_eq!(parsed_json["id"], "fit-4pl");
     assert!(std::fs::read_to_string(&json_path).unwrap().contains("log_agonist_vs_response_4pl"));
 
-    let exp_csv = ok_cmd(&mut session, "analysis.exportCsv", json!({ "sheet_id": "fit-4pl", "path": csv_path.to_string_lossy() }));
+    let exp_csv =
+        ok_cmd(&mut session, "analysis.exportCsv", json!({ "sheet_id": "fit-4pl", "path": csv_path.to_string_lossy(), "return_bytes": true }));
     assert!(exp_csv.payload["csv"].as_str().unwrap().contains("fit-4pl"));
     assert!(std::fs::metadata(&csv_path).unwrap().len() > 20);
 

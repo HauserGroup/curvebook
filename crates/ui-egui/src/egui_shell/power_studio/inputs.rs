@@ -58,20 +58,22 @@ pub(super) fn render_pilot_stepper(
     }
 }
 
-pub(super) fn render_stage2_log_rank_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
-    let s_hr =
-        form.stepper_row(StepperRowSpec::new("power.pilot.hr", tr(form.tokens.locale, "pw.pilot.hr"), &format!("{:.2}", pw.survival_hazard_ratio)));
+pub(super) fn render_stage2_log_rank_inputs(
+    form: &mut FormCtx<'_>,
+    pw: &PowerWizardState,
+    preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
+    let hr_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.survival_hazard_ratio), preset);
+    let s_hr = form.stepper_row(StepperRowSpec::new("power.pilot.hr", tr(form.tokens.locale, "pw.pilot.hr"), &hr_str));
     if s_hr != 0 {
         edit_power_state(pw, intents, |next| {
             next.survival_hazard_ratio = (next.survival_hazard_ratio + f64::from(s_hr) * 0.05).clamp_or_lo(0.10, 5.0);
             next.sync_survival_proportions();
         });
     }
-    let s_ev = form.stepper_row(StepperRowSpec::new(
-        "power.pilot.evprob",
-        tr(form.tokens.locale, "pw.pilot.evprob"),
-        &format!("{:.2}", pw.survival_event_prob),
-    ));
+    let ev_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.survival_event_prob), preset);
+    let s_ev = form.stepper_row(StepperRowSpec::new("power.pilot.evprob", tr(form.tokens.locale, "pw.pilot.evprob"), &ev_str));
     if s_ev != 0 {
         edit_power_state(pw, intents, |next| {
             next.survival_event_prob = (next.survival_event_prob + f64::from(s_ev) * 0.05).clamp_or_lo(0.05, 0.95);
@@ -80,7 +82,12 @@ pub(super) fn render_stage2_log_rank_inputs(form: &mut FormCtx<'_>, pw: &PowerWi
     }
 }
 
-pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
+pub(super) fn render_stage2_paired_t_inputs(
+    form: &mut FormCtx<'_>,
+    pw: &PowerWizardState,
+    preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     if let Some(mode) = form.segmented_row([
         SegmentItem::new(
             "power.effect_mode.means_and_sd",
@@ -103,7 +110,7 @@ pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWi
         });
     }
     let locale = form.tokens.locale;
-    let mean_diff_str = format!("{:.2}", pw.mean_diff);
+    let mean_diff_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.mean_diff), preset);
     render_pilot_stepper(
         form,
         pw,
@@ -120,7 +127,7 @@ pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWi
         },
     );
     if pw.effect_mode == PowerEffectInputMode::PairedDiffDirect {
-        let paired_sd_str = format!("{:.2}", pw.paired_sd_diff);
+        let paired_sd_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.paired_sd_diff), preset);
         render_pilot_stepper(
             form,
             pw,
@@ -136,7 +143,7 @@ pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWi
             },
         );
     } else {
-        let sd_str = format!("{:.2}", pw.sd);
+        let sd_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.sd), preset);
         render_pilot_stepper(
             form,
             pw,
@@ -146,7 +153,7 @@ pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWi
                 next.sd = (next.sd + f64::from(d) * 0.5).max(0.05);
             },
         );
-        let corr_str = format!("{:.2}", pw.within_pair_correlation);
+        let corr_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.within_pair_correlation), preset);
         render_pilot_stepper(
             form,
             pw,
@@ -159,7 +166,12 @@ pub(super) fn render_stage2_paired_t_inputs(form: &mut FormCtx<'_>, pw: &PowerWi
     }
 }
 
-pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
+pub(super) fn render_stage2_anova_inputs(
+    form: &mut FormCtx<'_>,
+    pw: &PowerWizardState,
+    preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     let k = pw.anova_groups.clamp_or_lo(2, 24);
     let mut cur_means = pw.group_means.clone();
     if cur_means.len() > k {
@@ -175,7 +187,7 @@ pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizar
         for (g_idx, &g_val) in cur_means.iter().take(k).enumerate() {
             let pid = format!("power.pilot.group_{g_idx}");
             let lbl = format!("Group {} Mean", g_idx + 1);
-            let val = format!("{g_val:.2}");
+            let val = crate::grid_view::localize_decimal_str(format!("{g_val:.2}"), preset);
             render_pilot_stepper(
                 sub,
                 pw,
@@ -200,7 +212,7 @@ pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizar
     } else {
         render_group_rows(form, intents);
     }
-    let sd_str = format!("{:.2}", pw.sd);
+    let sd_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.sd), preset);
     render_pilot_stepper(
         form,
         pw,
@@ -217,7 +229,12 @@ pub(super) fn render_stage2_anova_inputs(form: &mut FormCtx<'_>, pw: &PowerWizar
     );
 }
 
-pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, pw: &PowerWizardState, intents: &mut PendingUiIntents) {
+pub(super) fn render_stage2_regression_inputs(
+    form: &mut FormCtx<'_>,
+    pw: &PowerWizardState,
+    preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     if let Some(mode) = form.segmented_row([
         SegmentItem::new(
             "power.effect_mode.slope",
@@ -236,7 +253,7 @@ pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, pw: &Power
     }
     let locale = form.tokens.locale;
     if pw.effect_mode == PowerEffectInputMode::RegressionRSquared {
-        let r2_str = format!("{:.3}", pw.r_squared);
+        let r2_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.r_squared), preset);
         render_pilot_stepper(
             form,
             pw,
@@ -248,7 +265,7 @@ pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, pw: &Power
         );
         return;
     }
-    let b1_str = format!("{:.2}", pw.beta1);
+    let b1_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.beta1), preset);
     render_pilot_stepper(
         form,
         pw,
@@ -259,7 +276,7 @@ pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, pw: &Power
             next.effect_mode = PowerEffectInputMode::RegressionSlope;
         },
     );
-    let sx_str = format!("{:.2}", pw.sigma_x);
+    let sx_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.sigma_x), preset);
     render_pilot_stepper(
         form,
         pw,
@@ -270,7 +287,7 @@ pub(super) fn render_stage2_regression_inputs(form: &mut FormCtx<'_>, pw: &Power
             next.effect_mode = PowerEffectInputMode::RegressionSlope;
         },
     );
-    let se_str = format!("{:.2}", pw.sigma_eps);
+    let se_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.sigma_eps), preset);
     render_pilot_stepper(
         form,
         pw,

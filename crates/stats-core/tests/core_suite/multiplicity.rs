@@ -158,11 +158,14 @@ fn multiplicity_zero_variance_and_nan_preservation() {
         MultiplicityProcedure::Bonferroni,
         MultiplicityProcedure::HolmSidak,
         MultiplicityProcedure::HolmBonferroni,
+        MultiplicityProcedure::Hochberg,
+        MultiplicityProcedure::Hommel,
         MultiplicityProcedure::Dunnett { control_column: 0 },
         MultiplicityProcedure::DunnettT3,
         MultiplicityProcedure::GamesHowell,
         MultiplicityProcedure::TamhaneT2,
         MultiplicityProcedure::FisherLsd,
+        MultiplicityProcedure::Scheffe,
         MultiplicityProcedure::NewmanKeuls,
         MultiplicityProcedure::BenjaminiHochbergFdr,
         MultiplicityProcedure::BenjaminiYekutieliFdr,
@@ -235,6 +238,68 @@ fn bky_sub_1e6_welch_posthoc_scaling_and_scalar_studentized_range_sf() {
         assert!(rh[0].df == 38.0 && (rh[0].se_diff - exp_se).abs() / exp_se < 1e-12);
         assert_close(compare_groups_with_procedure(&tiny, 0.0, 1.0, proc, 0.05, true).unwrap()[0].df, exp_df, 1e-10, "tiny Welch df");
     }
+    assert!(matches!(
+        compare_groups_with_procedure(
+            &[group_input(0, "A", 1.5, 1.0, 0.5), group_input(1, "B", 5.0, 2.0, 0.5)],
+            1.0,
+            4.0,
+            MultiplicityProcedure::GamesHowell,
+            0.05,
+            false
+        ),
+        Err(StatsError::InsufficientSampleSize { required: 2, .. })
+    ));
+
+    let d_lbl = [(0, "G1".into()), (1, "G2".into()), (2, "G3".into())];
+    let d_tuk = compare_dunn_ranks(
+        &d_lbl,
+        &[5, 5, 5],
+        &[3.0, 8.0, 13.0],
+        15,
+        0.0,
+        &MultiplicitySpec {
+            method: MultiplicityMethod::TukeyHsd,
+            threshold: 0.05,
+            report_confidence_intervals: false,
+            control_column: None,
+            selected_pairs: None,
+        },
+    )
+    .unwrap();
+    assert!(d_tuk.iter().any(|d| d.raw_p < 0.99 && d.adjusted_p_or_q > d.raw_p));
+    let d_dun = compare_dunn_ranks(
+        &d_lbl,
+        &[5, 5, 5],
+        &[3.0, 8.0, 13.0],
+        15,
+        0.0,
+        &MultiplicitySpec {
+            method: MultiplicityMethod::Dunnett { control_column: 0 },
+            threshold: 0.05,
+            report_confidence_intervals: false,
+            control_column: None,
+            selected_pairs: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(d_dun.len(), 2);
+    assert!(matches!(
+        compare_dunn_ranks(
+            &d_lbl,
+            &[5, 5, 5],
+            &[3.0, 8.0, 13.0],
+            15,
+            0.0,
+            &MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 3 },
+                threshold: 0.05,
+                report_confidence_intervals: false,
+                control_column: None,
+                selected_pairs: None,
+            }
+        ),
+        Err(StatsError::InvalidParameter { .. })
+    ));
 
     let g = vec![
         group_input(0, "G1", 10.0, 1.1, 6.0),
@@ -479,6 +544,63 @@ fn dunnett_and_dunn_control_column_lookup_errors_on_missing_and_respects_sparse_
     .unwrap();
     assert_eq!(ok_dunn.len(), 2);
     assert!(ok_dunn.iter().all(|r| r.group_b == 3));
+}
+
+#[test]
+fn count_subsets_sum_le_handles_large_usize_weights_without_overflow() {
+    let half_plus_one = usize::MAX / 2 + 1;
+    // Sum of two weights exceeds usize::MAX; cap = 10 < min_possible must yield 0.0 (not panic or wrap).
+    assert_eq!(curvebook_stats_core::common::count_subsets_sum_le(&[half_plus_one, half_plus_one], 2, 10, 10_000), Some(0.0));
+    assert_eq!(curvebook_stats_core::common::count_subsets_sum_le(&[usize::MAX - 1, usize::MAX], 2, usize::MAX, 10_000), Some(0.0));
+    // Exact finite small weights still count properly.
+    assert_eq!(curvebook_stats_core::common::count_subsets_sum_le(&[1, 2, 3, 4], 2, 5, 10_000), Some(4.0));
+}
+
+#[test]
+fn sidak_small_alpha_ci_avoids_cancellation_and_dunnett_matches_loadings() {
+    // 5 groups -> m = 10 pairs; small ci_alpha = 1e-10 tests cancellation-free Sidak alpha = -expm1(ln1p(-alpha) / m).
+    let groups = vec![
+        GroupComparisonInput { index: 0, label: "Ctrl".into(), mean: 10.0, sd: 1.5, n: 8.0 },
+        GroupComparisonInput { index: 1, label: "T1".into(), mean: 13.0, sd: 1.8, n: 8.0 },
+        GroupComparisonInput { index: 2, label: "T2".into(), mean: 15.0, sd: 1.4, n: 6.0 },
+        GroupComparisonInput { index: 3, label: "T3".into(), mean: 11.5, sd: 1.6, n: 10.0 },
+        GroupComparisonInput { index: 4, label: "T4".into(), mean: 14.2, sd: 1.7, n: 7.0 },
+    ];
+    let alpha_tiny = 1e-10_f64;
+    let m = 10.0_f64;
+    let expected_alpha_sidak = -((-alpha_tiny).ln_1p() / m).exp_m1();
+    let expected_tc = curvebook_math::dist::student_t_two_sided_isf(expected_alpha_sidak, 34.0).expect("tc");
+
+    let sidak_res = compare_groups_with_procedure(&groups, 2.5, 34.0, MultiplicityProcedure::Sidak, alpha_tiny, true).expect("sidak");
+    for pair in &sidak_res {
+        let (lo, hi) = pair.ci.expect("sidak CI");
+        let half = 0.5 * (hi - lo);
+        let expected_half = expected_tc * pair.se_diff;
+        assert!((half - expected_half).abs() <= 1e-12 * expected_half, "Sidak CI half-width mismatch: got {half}, want {expected_half}");
+    }
+
+    let t2_res = compare_groups_with_procedure(&groups, 2.5, 34.0, MultiplicityProcedure::TamhaneT2, alpha_tiny, true).expect("tamhane T2");
+    for pair in &t2_res {
+        let (lo, hi) = pair.ci.expect("T2 CI");
+        let expected_tc_pair = curvebook_math::dist::student_t_two_sided_isf(expected_alpha_sidak, pair.df).expect("tc pair");
+        let half = 0.5 * (hi - lo);
+        let expected_half = expected_tc_pair * pair.se_diff;
+        assert!((half - expected_half).abs() <= 1e-12 * expected_half, "Tamhane T2 CI half-width mismatch: got {half}, want {expected_half}");
+    }
+
+    // Dunnett with precomputed loadings matches dunnett_two_sided_p_loadings and dunnett_two_sided_crit_loadings.
+    let dun_res =
+        compare_groups_with_procedure(&groups, 2.5, 34.0, MultiplicityProcedure::Dunnett { control_column: 0 }, 0.05, true).expect("dunnett");
+    assert_eq!(dun_res.len(), 4);
+    let loadings = curvebook_math::dist::dunnett_loadings_from_sizes(8.0, &[8.0, 6.0, 10.0, 7.0]).expect("loadings");
+    let expected_dc = curvebook_math::dist::dunnett_two_sided_crit_loadings(0.05, 34.0, &loadings).expect("dc");
+    for pair in &dun_res {
+        let expected_p = curvebook_math::dist::dunnett_two_sided_p_loadings(pair.statistic.abs(), 34.0, &loadings).expect("p");
+        assert!((pair.adjusted_p_or_q - expected_p).abs() <= 1e-14);
+        let (lo, hi) = pair.ci.expect("dunnett CI");
+        let half = 0.5 * (hi - lo);
+        assert!((half - expected_dc * pair.se_diff).abs() <= 1e-12 * pair.se_diff);
+    }
 }
 
 proptest! {

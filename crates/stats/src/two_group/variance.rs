@@ -100,8 +100,20 @@ pub fn f_test_variances(a: &[f64], b: &[f64]) -> Result<VarianceFTestResult, Sta
 
 /// Variance-ratio *F* test (Zar 2010, ch. 8) from summary SDs; same convention as [`f_test_variances`].
 pub(super) fn f_test_from_summary(sd_a: f64, n_a: f64, sd_b: f64, n_b: f64) -> Result<VarianceFTestResult, StatsError> {
-    let df_a = (n_a - 1.0).max(1.0);
-    let df_b = (n_b - 1.0).max(1.0);
+    if !sd_a.is_finite() || sd_a < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "sd_a", value: sd_a });
+    }
+    if !sd_b.is_finite() || sd_b < 0.0 {
+        return Err(StatsError::InvalidParameter { name: "sd_b", value: sd_b });
+    }
+    if !n_a.is_finite() || n_a < 2.0 {
+        return Err(StatsError::InvalidParameter { name: "n_a", value: n_a });
+    }
+    if !n_b.is_finite() || n_b < 2.0 {
+        return Err(StatsError::InvalidParameter { name: "n_b", value: n_b });
+    }
+    let df_a = n_a - 1.0;
+    let df_b = n_b - 1.0;
     if sd_a == 0.0 && sd_b == 0.0 {
         return Ok(VarianceFTestResult { f_statistic: 1.0, df_num: df_a, df_den: df_b, p_value: 1.0 });
     }
@@ -137,4 +149,22 @@ pub(super) fn f_test_from_summary(sd_a: f64, n_a: f64, sd_b: f64, n_b: f64) -> R
 /// [`crate::variance_homogeneity`] instead rejects that case with [`StatsError::ZeroVariance`].
 pub fn levene_variance_test(groups: &[&[f64]], use_median: bool) -> Result<LeveneTestResult, StatsError> {
     Ok(levene_variance_core(groups, use_median)?.test)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::f_test_from_summary;
+    use crate::error::StatsError;
+
+    #[test]
+    fn f_test_from_summary_rejects_non_finite_negative_sd_and_small_n() {
+        assert!(matches!(f_test_from_summary(f64::NAN, 5.0, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "sd_a", .. })));
+        assert!(matches!(f_test_from_summary(1.0, 5.0, f64::NAN, 5.0), Err(StatsError::InvalidParameter { name: "sd_b", .. })));
+        assert!(matches!(f_test_from_summary(-1.0, 5.0, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "sd_a", .. })));
+        assert!(matches!(f_test_from_summary(1.0, 5.0, -0.5, 5.0), Err(StatsError::InvalidParameter { name: "sd_b", .. })));
+        assert!(matches!(f_test_from_summary(f64::INFINITY, 5.0, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "sd_a", .. })));
+        assert!(matches!(f_test_from_summary(1.0, 1.0, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "n_a", .. })));
+        assert!(matches!(f_test_from_summary(1.0, 5.0, 1.0, 1.5), Err(StatsError::InvalidParameter { name: "n_b", .. })));
+        assert!(matches!(f_test_from_summary(1.0, f64::NAN, 1.0, 5.0), Err(StatsError::InvalidParameter { name: "n_a", .. })));
+    }
 }

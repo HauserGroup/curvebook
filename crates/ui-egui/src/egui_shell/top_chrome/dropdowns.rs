@@ -79,6 +79,10 @@ pub(super) fn render_split_preset_popup(
         ),
     ];
 
+    if !input.enabled {
+        state.split_menu_open = false;
+        return;
+    }
     let out = action_menu_popup(
         ctx,
         tokens,
@@ -236,6 +240,10 @@ fn render_dropdown_options_popup(
     meta: &mut FrameInspectMeta,
     on_finish: impl FnOnce(Option<&DropdownOptionSpec>),
 ) {
+    if !input.enabled {
+        on_finish(None);
+        return;
+    }
     let wids: Vec<String> = items
         .iter()
         .enumerate()

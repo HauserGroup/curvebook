@@ -1,9 +1,7 @@
 //! Multiplicity adjustment, post-hoc pairwise comparisons, P-value stack oracles,
 //! linear-trend tests, and Piepho (2004) compact letter display (CLD) tests.
 
-use crate::common::{
-    assert_close, cell_num, cell_p, col_sheet, group_input, grouped_sheet_fill, run_kind, run_kind_sel, scalar, scalar_ds, tab_by_id,
-};
+use crate::common::{cell_num, cell_p, col_sheet, group_input, grouped_sheet_fill, run_kind, run_kind_sel, scalar, scalar_ds, tab_by_id};
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, Cell, CellValue, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, FactorialAnovaSpec, GroupedTable,
     MultipleRowTestsSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, PValueFormat,
@@ -17,11 +15,7 @@ use curvebook_stats::cld::{
     CldGroupInput, CldOptions, CldOrdering, CldPairwiseInput, CldResult, MAX_CLD_COLUMNS, column_letter_token, compute_cld, compute_cld_from_details,
     compute_cld_from_matrix, compute_cld_from_records, compute_cld_from_result_sheet,
 };
-use curvebook_stats::multiplicity::{
-    GroupComparisonInput, MultiplicityProcedure, adjust_benjamini_hochberg, adjust_benjamini_yekutieli, adjust_bonferroni, adjust_holm_bonferroni,
-    adjust_holm_sidak, adjust_p_values, adjust_sidak, adjust_two_stage_bky, compare_dunn_ranks, compare_groups_pairwise,
-    compare_groups_with_procedure, try_adjust_p_values,
-};
+use curvebook_stats::multiplicity::{GroupComparisonInput, MultiplicityProcedure, compare_groups_pairwise, compare_groups_with_procedure};
 use curvebook_stats::pvalue_stack::{analyze_pvalue_stack, validate_pvalue_threshold, validate_raw_pvalues};
 use curvebook_stats::two_group::multiple_row_t_tests;
 use curvebook_stats::{StatsError, run_analysis};
@@ -43,25 +37,22 @@ fn load_ancova_posthoc_oracles() -> CaseFile {
 }
 
 #[test]
-fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
-    // 1. BKY (2006) Def. 6 10 discoveries = 0.021 (#40).
+fn pvalue_stack_multiple_row_and_anova_multiplicity_integration() {
+    // 1. P-value stack BKY oracle (core BKY/p.adjust/zero-variance/Welch scaling tests live in curvebook-stats-core).
     let pub_oracles = load_published_posthoc_oracles();
     let bky_case = pub_oracles.case("bky_2006_def6_ten_discoveries").unwrap();
     let raw_bky = bky_case.input_f64_vec(&pub_oracles.file, "raw_p").unwrap();
-    let bky = adjust_two_stage_bky(&raw_bky, 0.05);
-    pub_oracles.assert_case(
-        "bky_2006_def6_ten_discoveries",
-        &[("discovery_count", bky.iter().filter(|&&q| q <= 0.05).count().into()), ("last_q", bky[9].into())],
-    );
-    assert_eq!(try_adjust_p_values(&raw_bky, MultiplicityProcedure::TwoStageBkyFdr, 0.05).unwrap(), (bky, true));
     let ps = analyze_pvalue_stack(&raw_bky, PValueStackMethod::TwoStageBky, 0.05).unwrap();
     pub_oracles.assert_case(
         "bky_2006_def6_ten_discoveries",
         &[("discovery_count", ps.discovery_count.into()), ("last_q", ps.rows[9].adjusted_p_or_q.into())],
     );
+    let q = 1e-7_f64;
+    let mut raw_small = vec![9.5e-8; 9];
+    raw_small.push(0.5);
+    assert_eq!(analyze_pvalue_stack(&raw_small, PValueStackMethod::TwoStageBky, q).unwrap().discovery_count, 0);
 
-    // 2. ANOVA-only procedure rejection in try_adjust_p_values & MultipleRowTTests (#81), legacy adjust_p_values fallback, Dunn FWER (R1-S02-04).
-    let raw3 = [0.01, 0.02, 0.04];
+    // 2. MultipleRowTTests rejects ANOVA-only procedures and accepts FWER/FDR procedures.
     let anova_procs = [
         MultiplicityProcedure::TukeyKramer,
         MultiplicityProcedure::NewmanKeuls,
@@ -75,7 +66,6 @@ fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
     let ra = vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.0]];
     let rb = vec![vec![2.0, 3.0, 4.0], vec![8.0, 9.0, 10.0]];
     for proc in anova_procs {
-        assert!(matches!(try_adjust_p_values(&raw3, proc, 0.05), Err(StatsError::IncompatibleAnalysisSpec { .. })));
         assert!(matches!(
             multiple_row_t_tests(&["R1".into(), "R2".into()], &ra, &rb, false, proc, 0.05),
             Err(StatsError::IncompatibleAnalysisSpec { .. })
@@ -136,61 +126,8 @@ fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
             .is_ok()
         );
     }
-    assert_close(adjust_p_values(&raw3, MultiplicityProcedure::TukeyKramer, 0.05).0[0], 0.03, 1e-12, "adjust_p_values Tukey->Bonf");
-    assert_close(adjust_p_values(&raw3, MultiplicityProcedure::TamhaneT2, 0.05).0[0], 1.0 - 0.99_f64.powi(3), 1e-12, "adjust_p_values T2->Sidak");
 
-    let d_lbl = [(0, "G1".into()), (1, "G2".into()), (2, "G3".into())];
-    let d_tuk = compare_dunn_ranks(
-        &d_lbl,
-        &[5, 5, 5],
-        &[3.0, 8.0, 13.0],
-        15,
-        0.0,
-        &MultiplicitySpec {
-            method: MultiplicityMethod::TukeyHsd,
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: None,
-        },
-    )
-    .unwrap();
-    assert!(d_tuk.iter().any(|d| d.raw_p < 0.99 && d.adjusted_p_or_q > d.raw_p));
-    let d_dun = compare_dunn_ranks(
-        &d_lbl,
-        &[5, 5, 5],
-        &[3.0, 8.0, 13.0],
-        15,
-        0.0,
-        &MultiplicitySpec {
-            method: MultiplicityMethod::Dunnett { control_column: 0 },
-            threshold: 0.05,
-            report_confidence_intervals: false,
-            control_column: None,
-            selected_pairs: None,
-        },
-    )
-    .unwrap();
-    assert_eq!(d_dun.len(), 2);
-    assert!(matches!(
-        compare_dunn_ranks(
-            &d_lbl,
-            &[5, 5, 5],
-            &[3.0, 8.0, 13.0],
-            15,
-            0.0,
-            &MultiplicitySpec {
-                method: MultiplicityMethod::Dunnett { control_column: 3 },
-                threshold: 0.05,
-                report_confidence_intervals: false,
-                control_column: None,
-                selected_pairs: None
-            }
-        ),
-        Err(StatsError::InvalidParameter { .. })
-    ));
-
-    // Selected datasets excluding Dunnett control_column returns InvalidParameter (S3 #1).
+    // 3. Selected datasets excluding Dunnett control_column returns InvalidParameter; Kruskal-Wallis falls back cleanly.
     let d_sh = col_sheet("d-ctrl", &[("0", &[1.0, 2.0, 3.0, 4.0]), ("1", &[5.0, 6.0, 7.0, 8.0]), ("2", &[9.0, 10.0, 11.0, 12.0])]);
     assert!(matches!(
         run_kind_sel(
@@ -209,60 +146,6 @@ fn audit_40_81_multiplicity_bky_anova_rejection_domains_and_nan_guards() {
         ),
         Err(StatsError::InvalidParameter { name: "control_column", .. })
     ));
-
-    // 3. Domain validation (FA-SEC05-10) & zero-variance post-hoc infinity (R1-S02-07).
-}
-#[test]
-fn audit_r1_s02_07_zero_variance_posthoc_and_bky_edge() {
-    let zg = vec![group_input(0, "G0", 4.0, 10.0, 0.0), group_input(1, "G1", 4.0, 12.0, 0.0), group_input(2, "G2", 4.0, 12.0, 0.0)];
-    for proc in [
-        MultiplicityProcedure::None,
-        MultiplicityProcedure::TukeyKramer,
-        MultiplicityProcedure::Sidak,
-        MultiplicityProcedure::Bonferroni,
-        MultiplicityProcedure::HolmSidak,
-        MultiplicityProcedure::HolmBonferroni,
-        MultiplicityProcedure::Dunnett { control_column: 0 },
-        MultiplicityProcedure::DunnettT3,
-        MultiplicityProcedure::GamesHowell,
-        MultiplicityProcedure::TamhaneT2,
-        MultiplicityProcedure::FisherLsd,
-        MultiplicityProcedure::NewmanKeuls,
-        MultiplicityProcedure::BenjaminiHochbergFdr,
-        MultiplicityProcedure::BenjaminiYekutieliFdr,
-        MultiplicityProcedure::TwoStageBkyFdr,
-    ] {
-        for r in compare_groups_with_procedure(&zg, 0.0, 9.0, proc, 0.05, true).unwrap() {
-            if r.mean_diff.abs() > 0.0 {
-                assert!(r.statistic.is_infinite() && r.raw_p == 0.0 && r.adjusted_p_or_q == 0.0 && r.significant);
-            } else {
-                assert_eq!(r.statistic, 0.0);
-                assert_eq!(r.raw_p, 1.0);
-                assert!(!r.significant);
-                if matches!(proc, MultiplicityProcedure::TwoStageBkyFdr) {
-                    assert_close(r.adjusted_p_or_q, 0.35, 1e-12, "BKY zero-var equal");
-                }
-            }
-        }
-    }
-
-    // 4. NaN / Inf preservation & family exclusion (RV-02).
-    let mixed = [0.01, f64::NAN, 0.04, f64::INFINITY, f64::NEG_INFINITY];
-    let fin = [0.01, 0.04];
-    for (got, want) in [
-        (adjust_bonferroni(&mixed), adjust_bonferroni(&fin)),
-        (adjust_sidak(&mixed), adjust_sidak(&fin)),
-        (adjust_holm_bonferroni(&mixed), adjust_holm_bonferroni(&fin)),
-        (adjust_holm_sidak(&mixed), adjust_holm_sidak(&fin)),
-        (adjust_benjamini_hochberg(&mixed), adjust_benjamini_hochberg(&fin)),
-        (adjust_benjamini_yekutieli(&mixed), adjust_benjamini_yekutieli(&fin)),
-        (adjust_two_stage_bky(&mixed, 0.05), adjust_two_stage_bky(&fin, 0.05)),
-    ] {
-        assert_approx_eq(got[0], want[0], 1e-15, 1e-12, "RV-02[0]");
-        assert_approx_eq(got[2], want[1], 1e-15, 1e-12, "RV-02[2]");
-        assert!(got[1].is_nan() && got[3].is_nan() && got[4].is_nan());
-    }
-    assert!(adjust_p_values(&[f64::NAN, f64::NAN], MultiplicityProcedure::HolmSidak, 0.05).0.iter().all(|v| v.is_nan()));
     assert!(
         scalar_ds(
             &run_kind(
@@ -290,55 +173,23 @@ fn audit_r1_s02_07_zero_variance_posthoc_and_bky_edge() {
     );
     let _ = (run_one_way_anova, run_nested_analysis);
 }
-#[test]
-fn multiplicity_aud05_08_09_bky_sub_1e6_and_welch_posthoc_scaling() {
-    // AUD-05-08 (Benjamini, Krieger & Yekutieli 2006 Def. 6): sub-1e-6 fdr_q oracle & invalid q -> NaN.
-    let q = 1e-7_f64;
-    let mut raw_p = vec![9.5e-8; 9];
-    let mut strong = vec![1e-9; 5];
-    raw_p.push(0.5);
-    strong.extend([0.5; 5]);
-    let exp_first = (10.0 * 9.5e-8 / 9.0) * (1.0 + q);
-    for &v in &adjust_two_stage_bky(&raw_p, q)[..9] {
-        assert_close(v, exp_first, 1e-18, "BKY q=1e-7");
-        assert!(v > q);
-    }
-    assert_eq!(analyze_pvalue_stack(&raw_p, PValueStackMethod::TwoStageBky, q).unwrap().discovery_count, 0);
-    for &v in &adjust_two_stage_bky(&strong, q)[..5] {
-        assert_close(v, 1e-9 * (1.0 + q), 1e-20, "BKY strong q=1e-7");
-        assert!(v <= q);
-    }
-    for bad_q in [0.0, -0.05, 1.0, 1.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let out = adjust_two_stage_bky(&raw_p, bad_q);
-        assert!(out.len() == raw_p.len() && out.iter().all(|v| v.is_nan()));
-    }
 
-    // AUD-05-09 (Games & Howell 1976; Welch 1947): unequal-variance post-hoc n>=2 guard & scaled Welch df.
-    let n1 = [group_input(0, "G1", 1.0, 10.0, 0.0), group_input(1, "G2", 1.0, 11.0, 0.0), group_input(2, "G3", 5.0, 12.0, 1.0)];
-    let huge = [group_input(0, "A", 20.0, 0.0, 1e100), group_input(1, "B", 20.0, 1e100, 1e100)];
-    let tiny = [group_input(0, "A", 20.0, 0.0, 1e-100), group_input(1, "B", 20.0, 1e-100, 1e-102)];
-    let exp_se = 1e100 * (2.0_f64 / 20.0).sqrt();
-    let exp_df = (1.0 + 1e-4_f64).powi(2) / (1.0 / 19.0 + 1e-8_f64 / 19.0);
-    for proc in [MultiplicityProcedure::GamesHowell, MultiplicityProcedure::TamhaneT2, MultiplicityProcedure::DunnettT3] {
-        assert!(matches!(
-            compare_groups_with_procedure(&n1, 1.0, 4.0, proc, 0.05, true),
-            Err(StatsError::InsufficientSampleSize { required: 2, actual: 1, .. })
-        ));
-        let rh = compare_groups_with_procedure(&huge, 0.0, 1.0, proc, 0.05, true).unwrap();
-        assert!(rh[0].df == 38.0 && (rh[0].se_diff - exp_se).abs() / exp_se < 1e-12);
-        assert_close(compare_groups_with_procedure(&tiny, 0.0, 1.0, proc, 0.05, true).unwrap()[0].df, exp_df, 1e-10, "tiny Welch df");
-    }
-    assert!(matches!(
-        compare_groups_with_procedure(
-            &[group_input(0, "A", 1.5, 1.0, 0.5), group_input(1, "B", 5.0, 2.0, 0.5)],
-            1.0,
-            4.0,
-            MultiplicityProcedure::GamesHowell,
-            0.05,
-            false
-        ),
-        Err(StatsError::InsufficientSampleSize { required: 2, .. })
-    ));
+#[test]
+fn pvalue_stack_populates_observation_accounting_and_separates_excluded_from_empty() {
+    let mut ct = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
+    ct.data_sets[0].title = String::from("Pvals");
+    ct.data_sets[0].cells[0][0] = Cell::number(0.01);
+    ct.data_sets[0].cells[1][0] = Cell { value: CellValue::Number(0.02), excluded: true };
+    ct.data_sets[0].cells[2][0] = Cell::empty();
+    ct.data_sets[0].cells[3][0] = Cell::text("label");
+    ct.data_sets[0].cells[4][0] = Cell::number(0.04);
+    let sheet = DataSheet::new("pv-acc", "PVal Accounting", TableArchetype::Column(ct)).unwrap();
+    let res = run_kind(&sheet, AnalysisKind::PValueStack(PValueStackSpec::default())).unwrap();
+    let acc = res.observation_accounting.as_ref().expect("pvalue stack must populate observation_accounting");
+    assert_eq!(acc.analyzed, 2);
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.ignored_non_numeric_cells, 1);
+    assert!(res.checklist.iter().any(|c| c.assumption == "Excluded values" && c.diagnostic_metric.as_deref() == Some("1 excluded cell(s)")));
 }
 #[test]
 fn issue_82_posttest_families_match_scalar_studentized_range_sf() {

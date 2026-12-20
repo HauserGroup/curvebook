@@ -268,7 +268,8 @@ fn resample_curve_for_x_segment(src: &[CurveSamplePoint], seg_x: &ResolvedSegmen
 pub(super) fn interpolate_curve_sample(src: &[CurveSamplePoint], x: f64, use_log_x: bool) -> Option<CurveSamplePoint> {
     let first = src.first()?;
     let last = src.last()?;
-    if x < first.x - 1e-12 || x > last.x + 1e-12 {
+    let domain_tol = (last.x - first.x).abs().max(first.x.abs()).max(last.x.abs()) * 1e-12;
+    if !x.is_finite() || x < first.x - domain_tol || x > last.x + domain_tol {
         return None;
     }
     let idx = src.partition_point(|p| p.x <= x);
@@ -282,10 +283,12 @@ pub(super) fn interpolate_curve_sample(src: &[CurveSamplePoint], x: f64, use_log
     let b = *src.get(idx)?;
     let w = if use_log_x && a.x > 0.0 && b.x > 0.0 && x > 0.0 {
         let span = b.x.ln() - a.x.ln();
-        if span.abs() > 1e-15 { ((x.ln() - a.x.ln()) / span).clamp_or_lo(0.0, 1.0) } else { 0.0 }
+        let ratio = (x.ln() - a.x.ln()) / span;
+        if span.abs() > 0.0 && ratio.is_finite() { ratio.clamp_or_lo(0.0, 1.0) } else { 0.0 }
     } else {
         let span = b.x - a.x;
-        if span.abs() > 1e-15 { ((x - a.x) / span).clamp_or_lo(0.0, 1.0) } else { 0.0 }
+        let ratio = (x - a.x) / span;
+        if span.abs() > 0.0 && ratio.is_finite() { ratio.clamp_or_lo(0.0, 1.0) } else { 0.0 }
     };
     let lerp = |va: f64, vb: f64| va + w * (vb - va);
     let lerp_opt = |oa: Option<f64>, ob: Option<f64>| match (oa, ob) {

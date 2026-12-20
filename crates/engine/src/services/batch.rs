@@ -179,10 +179,8 @@ fn has_non_empty_dest_path_param(params: &Value) -> bool {
 }
 
 fn is_optional_path_export_or_save_cmd(command_id: &str) -> bool {
-    matches!(
-        command_id,
-        "project.save" | "project.saveTemplate" | "table.exportCsv" | "analysis.exportJson" | "analysis.exportCsv" | "result.generateReport"
-    ) || command_id.starts_with("export.")
+    matches!(command_id, "project.saveTemplate" | "table.exportCsv" | "analysis.exportJson" | "analysis.exportCsv" | "result.generateReport")
+        || command_id.starts_with("export.")
         || command_id.contains(".export")
 }
 
@@ -191,6 +189,9 @@ fn is_optional_path_export_or_save_cmd(command_id: &str) -> bool {
 pub fn command_step_writes_filesystem(command_id: &str, params: &Value) -> bool {
     if command_id == "ui.screenshot" {
         return has_non_empty_dest_path_param(params);
+    }
+    if command_id == "project.save" {
+        return has_non_empty_dest_path_param(params) || !params.get("return_bytes").and_then(Value::as_bool).unwrap_or(false);
     }
     if command_id == "fit.cloneBuiltinEquation" {
         return params.get("save").and_then(Value::as_bool).unwrap_or(true);

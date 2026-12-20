@@ -577,7 +577,7 @@ fn aud_07_09_and_10_13_15_17_18_22_31_43_44_and_13_16_17_graph_and_app_modals() 
     let __doc_snap = bapp.document().clone();
     bapp.canvas_dialogs.open_format_selected_points_with_subcols(&__doc_snap, &SheetId::new("g-a"), Vec::new());
     bapp.canvas_dialogs.format_points.hidden = Some(true);
-    assert!(commit_active_modal_dialog(&mut bapp, |_, _| Ok(Default::default()))?.handled);
+    assert!(commit_active_modal_dialog(&mut bapp)?.handled);
     assert!(!bapp.document().graph_sheet(&SheetId::new("g-a")).ok_or("g-a")?.spec.point_overrides.is_empty());
 
     // 2. AUD-10-15/44/17/18/22/43: Preferences shortcut capture, About/Feedback clipboard, REML compare_against_control, Manage Variables 64-undo + staging + frozen, ImportProjectMode & ExportFigure EMF failure/success.

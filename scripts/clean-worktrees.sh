@@ -116,7 +116,7 @@ for wt in "$WT_ROOT_REAL"/*; do
     continue
   fi
 
-  branch="$(git -C "$wt_real" rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'detached')"
+  branch="$(git -C "$wt_real" symbolic-ref --short -q HEAD 2>/dev/null || printf 'detached')"
   status_rc=0
   dirty="$(git -C "$wt_real" status --porcelain 2>/dev/null)" || status_rc=$?
   merged=0

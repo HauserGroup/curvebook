@@ -116,7 +116,7 @@ impl RunBudget {
     }
 
     #[cfg(test)]
-    fn with_parts(deadline: Instant, cancelled: Arc<AtomicBool>, max_result_bytes: usize) -> Self {
+    pub(crate) fn with_parts(deadline: Instant, cancelled: Arc<AtomicBool>, max_result_bytes: usize) -> Self {
         Self { deadline, cancelled, max_result_bytes }
     }
 
@@ -136,7 +136,7 @@ impl RunBudget {
         DeadlineWatchdog { _stop: stop_tx, _thread: spawned.ok() }
     }
 
-    pub(super) fn check(&self) -> Result<(), CliError> {
+    pub(crate) fn check(&self) -> Result<(), CliError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(CliError::Engine(EngineError::with_code(ErrorCode::Cancelled, "CLI run/batch execution was cancelled").with_retryable(true)));
         }
@@ -374,31 +374,35 @@ fn parse_runner_args(args: &[String], usage: &str) -> Result<RunnerArgs, CliErro
     let mut source_path = None;
     let mut workdir = None;
     let mut json = false;
+    let mut after_double_dash = false;
     let mut idx = 0;
 
     while idx < args.len() {
         let Some(arg) = args.get(idx) else {
             break;
         };
-        if arg == "--json" {
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+        } else if !after_double_dash && arg == "--json" {
             json = true;
             idx += 1;
-        } else if arg == "--workdir" {
+        } else if !after_double_dash && arg == "--workdir" {
             idx += 1;
             let dir = args.get(idx).ok_or_else(|| CliError::Usage(String::from("--workdir requires a directory path")))?;
             workdir = Some(dir.clone());
             idx += 1;
-        } else if let Some(dir) = arg.strip_prefix("--workdir=") {
+        } else if !after_double_dash && let Some(dir) = arg.strip_prefix("--workdir=") {
             workdir = Some(dir.to_owned());
             idx += 1;
-        } else if arg == "-" {
+        } else if !after_double_dash && arg == "-" {
             if source_path.is_none() {
                 source_path = Some(arg.clone());
                 idx += 1;
             } else {
                 return Err(CliError::Usage(String::from(usage)));
             }
-        } else if arg.starts_with('-') {
+        } else if !after_double_dash && arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown flag `{arg}`\n\n{usage}")));
         } else if source_path.is_none() {
             source_path = Some(arg.clone());

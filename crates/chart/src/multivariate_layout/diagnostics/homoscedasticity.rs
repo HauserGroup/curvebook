@@ -13,7 +13,7 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use super::super::multivariate::cell_token;
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_diag_stat_badge,
-    emit_empty_diagnostic, layout_diag_xy_frame,
+    emit_empty_diagnostic, emit_segmented_line_pairs, format_diag_p_eq, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
     DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources,
@@ -21,7 +21,7 @@ use super::{
     is_ds_pre_summarized, ols_diag_points, resolve_analysis_source_data_sheet, resolve_source_data_sheet_checked, result_cell_num,
     warn_pre_summarized_summary_only,
 };
-use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, RectPt, ScenePrimitive, SourceCellId};
+use crate::scene::{ChartError, ChartScene, ChartWarning, SourceCellId};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke};
 
 struct HomoscedasticityExtracted {
@@ -70,14 +70,14 @@ fn resolve_homoscedasticity_badge(res: &ResultSheet) -> Option<String> {
     let rho = res.scalars.iter().find(|s| s.key == "Heteroscedasticity Spearman rho" && s.value.is_finite()).map(|s| s.value);
     let p = res.scalars.iter().find(|s| s.key == "Heteroscedasticity P" && s.value.is_finite()).map(|s| s.value);
     if let (Some(r), Some(pv)) = (rho, p) {
-        return Some(format!("Spearman \u{03c1} = {r:.3}, P = {pv:.4}"));
+        return Some(format!("Spearman \u{03c1} = {r:.3}, {}", format_diag_p_eq(pv)));
     }
     if let Some(tab) = res.tabs.iter().find(|t| t.id == "variance-homogeneity")
         && let Some(row) = tab.rows.first()
         && let Some(ResultCell::PValue { raw, .. }) = row.get(3)
         && raw.is_finite()
     {
-        return Some(format!("Brown-Forsythe P = {raw:.4}"));
+        return Some(format!("Brown-Forsythe {}", format_diag_p_eq(*raw)));
     }
     None
 }
@@ -101,7 +101,7 @@ pub(in crate::multivariate_layout) fn compile_homoscedasticity_plot(
 
     let ((x_min, x_max), (_, raw_y_max)) = diag_points_xy_extents(&pts);
     let y_max = raw_y_max.max(0.0);
-    let x_pad = (x_max - x_min).max(1.0) * 0.08;
+    let x_pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.08);
     let y_top = if y_max > 0.0 { y_max * 1.15 } else { 1.0 };
 
     let frame_graph = apply_default_axis_titles(graph, extracted.x_label, extracted.y_label, true);
@@ -109,7 +109,7 @@ pub(in crate::multivariate_layout) fn compile_homoscedasticity_plot(
         layout_diag_xy_frame(scene, &frame_graph, doc, (x_min - x_pad, x_max + x_pad), (0.0, y_top), PlotMarginConfig::default(), typography);
     let r = scene.plot_rect_pt;
 
-    emit_homoscedasticity_reference_line(scene, &pts, &x_axis, &y_axis, r);
+    emit_homoscedasticity_reference_line(scene, &pts, &x_axis, &y_axis);
 
     emit_diag_scatter_points(
         scene,
@@ -135,52 +135,52 @@ fn emit_homoscedasticity_reference_line(
     pts: &[DiagPoint],
     x_axis: &crate::xy::SegmentedAxis,
     y_axis: &crate::xy::SegmentedAxis,
-    r: RectPt,
 ) {
     let n = pts.len() as f64;
     let mx = pts.iter().map(|p| p.x).sum::<f64>() / n;
     let my = pts.iter().map(|p| p.y).sum::<f64>() / n;
     let sxx = pts.iter().map(|p| (p.x - mx) * (p.x - mx)).sum::<f64>();
     let sxy = pts.iter().map(|p| (p.x - mx) * (p.y - my)).sum::<f64>();
-    let (slope, intercept) = if pts.len() >= 2 && sxx > 1e-12 {
+    let x_scale = pts.iter().map(|p| p.x.abs()).fold(0.0_f64, f64::max);
+    let (slope, intercept) = if pts.len() >= 2 && sxx > 0.0 && sxx > (x_scale * x_scale) * 1e-24 {
         let b1 = sxy / sxx;
         (b1, my - b1 * mx)
     } else {
         (0.0, my)
     };
     let ref_stroke = solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed);
-    for seg_x in &x_axis.segments {
-        let sx0 = seg_x.domain_min.min(seg_x.domain_max);
-        let sx1 = seg_x.domain_min.max(seg_x.domain_max);
-        let raw_y0 = intercept + slope * sx0;
-        let raw_y1 = intercept + slope * sx1;
-        if raw_y0 < 0.0 && raw_y1 < 0.0 {
-            continue;
+    emit_segmented_line_pairs(scene, x_axis, y_axis, ref_stroke, |sx0, sx1, sy_lo, sy_hi| {
+        let y_clip_lo = sy_lo.max(0.0);
+        if sy_hi < y_clip_lo {
+            return None;
         }
-        let (cx0, sy0, cx1, sy1) = if raw_y0 < 0.0 && slope > 0.0 {
-            ((-intercept / slope).clamp_or_lo(sx0, sx1), 0.0, sx1, raw_y1)
-        } else if raw_y1 < 0.0 && slope < 0.0 {
-            (sx0, raw_y0, (-intercept / slope).clamp_or_lo(sx0, sx1), 0.0)
+        let y0 = intercept + slope * sx0;
+        let y1 = intercept + slope * sx1;
+        let dy = y1 - y0;
+        let (t0, t1) = if dy == 0.0 {
+            if y0 < y_clip_lo || y0 > sy_hi {
+                return None;
+            }
+            (0.0, 1.0)
         } else {
-            (sx0, raw_y0.max(0.0), sx1, raw_y1.max(0.0))
+            let ta = (y_clip_lo - y0) / dy;
+            let tb = (sy_hi - y0) / dy;
+            let lo = ta.min(tb).max(0.0);
+            let hi = ta.max(tb).min(1.0);
+            if !lo.is_finite() || !hi.is_finite() || hi < lo {
+                return None;
+            }
+            (lo, hi)
         };
-        if (cx1 - cx0).abs() <= 1e-12 && (sy1 - sy0).abs() <= 1e-12 {
-            continue;
+        let cx0 = sx0 + t0 * (sx1 - sx0);
+        let cx1 = sx0 + t1 * (sx1 - sx0);
+        let cy0 = (y0 + t0 * dy).clamp_or_lo(y_clip_lo, sy_hi);
+        let cy1 = (y0 + t1 * dy).clamp_or_lo(y_clip_lo, sy_hi);
+        if cx0 == cx1 && cy0 == cy1 {
+            return None;
         }
-        if let (Some(px0), Some(px1), Some((_, py0)), Some((_, py1))) = (
-            seg_x.mapping().map_value(cx0, seg_x.span_start_pt, seg_x.span_end_pt),
-            seg_x.mapping().map_value(cx1, seg_x.span_start_pt, seg_x.span_end_pt),
-            y_axis.map_value(sy0),
-            y_axis.map_value(sy1),
-        ) {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(px0, py0), PointPt::new(px1, py1)),
-                fill: None,
-                stroke: Some(ref_stroke),
-                clip: Some(r),
-            });
-        }
-    }
+        Some((cx0, cx1, cy0, cy1))
+    });
 }
 
 fn extract_homoscedasticity_points(graph: &GraphSheet, doc: &ProjectDocument, warnings: &mut Vec<ChartWarning>) -> HomoscedasticityExtracted {

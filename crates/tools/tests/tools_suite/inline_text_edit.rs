@@ -261,3 +261,16 @@ fn inline_text_session_cluster_cursor_moves_and_deletes_combining_marks_atomical
     assert_eq!(session.buffer.text(), " + y\u{0302}");
     assert_eq!(session.caret, 0);
 }
+
+#[test]
+fn inline_text_insert_collapses_crlf_without_doubling_newlines() {
+    let box_target = InlineTextTarget::TextBoxAnnotation { sheet_id: SheetId::new("g-crlf"), annotation_index: 0 };
+    let mut multi = InlineTextSession::start_at_caret(box_target, "", 0);
+    multi.insert_text("Line 1\r\nLine 2\r\n\r\nLine 3\rLine 4\nLine 5");
+    assert_eq!(multi.plain_text(), "Line 1\nLine 2\n\nLine 3\nLine 4\nLine 5");
+
+    let title_target = InlineTextTarget::GraphTitle { sheet_id: SheetId::new("g-crlf") };
+    let mut single = InlineTextSession::start_at_caret(title_target, "", 0);
+    single.insert_text("Part A\r\nPart B\rPart C\nPart D");
+    assert_eq!(single.plain_text(), "Part APart BPart CPart D");
+}

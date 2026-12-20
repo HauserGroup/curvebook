@@ -264,6 +264,7 @@ pub struct ImportWizardEguiState {
     pub wizard: ImportWizardPipelineDraft,
     pub plate: PlateReshapeDraft,
     pub tidy: TidyReshapeDraft,
+    pub reshape_initialized_for_open: bool,
 }
 
 pub(super) struct ImportModalCtx<'a, 'm> {
@@ -297,13 +298,20 @@ pub fn render_import_or_convert_modal(
     let is_convert = matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. });
     if !is_wizard {
         wizard_stages::clear_wizard_preview_cache(ctx);
-    }
-    if !is_wizard && !is_reshape && !is_convert {
         state.wizard.initialized_for_open = false;
         state.wizard.unstack_error = None;
         state.wizard.parse_error = None;
         state.wizard.pending_commit = None;
+    }
+    if !is_reshape {
+        state.reshape_initialized_for_open = false;
+    }
+    if !is_wizard && !is_reshape && !is_convert {
         return ModalCaptureReport::default();
+    }
+    if is_reshape && !state.reshape_initialized_for_open {
+        sync_reshape_drafts_from_app(app, state);
+        state.reshape_initialized_for_open = true;
     }
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if is_wizard {
@@ -488,6 +496,11 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
         }
     }
 
+    sync_reshape_drafts_from_app(app, state);
+    (wiz, wiz_dirty)
+}
+
+fn sync_reshape_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) {
     let ir = &app.grid.import_reshape;
     let t = &mut state.tidy;
     t.title_draft = ir.title.clone();
@@ -522,12 +535,11 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     p.pos_ctrl_labels_draft = ir.plate_positive_control_labels.join(", ");
     p.cbplate_path_draft = ir.plate_template_path.clone();
     p.source_row_draft = ir.plate_source_row_index.to_string();
-    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| format!("{v}"));
-    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| format!("{v}"));
+    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| crate::grid_view::format_localized_draft_f64(v, &app.locale_preset));
+    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| crate::grid_view::format_localized_draft_f64(v, &app.locale_preset));
     p.source_val_col_draft = ir.plate_source_value_column.clone();
     p.layout_sheet_draft = ir.plate_layout_sheet_id.clone();
     p.x_grid_sheet_draft = ir.plate_x_grid_sheet_id.clone();
-    (wiz, wiz_dirty)
 }
 
 fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard: bool, is_reshape: bool) {
@@ -666,3 +678,56 @@ pub(super) fn attach_modal_disabled_tooltip(resp: &egui::Response, tokens: &Toke
 }
 
 pub(super) use super::ui_kit::choice_pill;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hv106_direct_import_reshape_open_syncs_and_resets_drafts() {
+        let mut app = UiApp::new();
+        app.grid.import.open = false;
+        app.canvas_dialogs.active_dialog = ActiveDialog::ImportReshape;
+        app.grid.import_reshape.mode = ImportReshapeMode::TidyLongPivot;
+        app.grid.import_reshape.title = String::from("First Tidy");
+        app.grid.import_reshape.group_col = String::from("Treatment");
+        app.grid.import_reshape.value_col = String::from("Response");
+        app.grid.import_reshape.tidy_csv = String::from("Treatment,Response\nCtrl,1.0\n");
+        app.grid.import_reshape.plate_values = vec![Some(1.5), None, Some(3.0)];
+
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 680.0));
+        let mut state = ImportWizardEguiState::default();
+        let mut meta = FrameInspectMeta { viewport_rect: viewport, ..Default::default() };
+        let mut intents = PendingUiIntents::default();
+
+        let mut out1 = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+            let _ = render_import_or_convert_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out1.textures_delta.clear();
+        assert!(state.reshape_initialized_for_open);
+        assert_eq!(state.tidy.group_col_draft, "Treatment");
+        assert_eq!(state.tidy.value_col_draft, "Response");
+        assert_eq!(state.tidy.tidy_csv_draft, "Treatment,Response\nCtrl,1.0\n");
+        assert_eq!(state.plate.values_draft, "1.5, NA, 3");
+
+        // Close modal, mutate backing state, and reopen: drafts must refresh cleanly.
+        app.canvas_dialogs.active_dialog = ActiveDialog::None;
+        let mut out2 = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+            let _ = render_import_or_convert_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out2.textures_delta.clear();
+        assert!(!state.reshape_initialized_for_open);
+
+        app.grid.import_reshape.group_col = String::from("Arm");
+        app.grid.import_reshape.tidy_csv = String::from("Arm,Response\nDrug,4.2\n");
+        app.canvas_dialogs.active_dialog = ActiveDialog::ImportReshape;
+        let mut out3 = ctx.run_ui(egui::RawInput { screen_rect: Some(viewport), ..Default::default() }, |ui| {
+            let _ = render_import_or_convert_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out3.textures_delta.clear();
+        assert_eq!(state.tidy.group_col_draft, "Arm");
+        assert_eq!(state.tidy.tidy_csv_draft, "Arm,Response\nDrug,4.2\n");
+    }
+}

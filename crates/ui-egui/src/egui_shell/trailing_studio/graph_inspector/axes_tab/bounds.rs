@@ -154,10 +154,8 @@ fn compute_auto_axis_bounds(doc: &ProjectDocument, gs: &GraphSheet, target: u8, 
         } else {
             match seg.scale {
                 GraphAxisScale::Linear | GraphAxisScale::Symlog10 { .. } | GraphAxisScale::Asinh { .. } => (lo - 1.0, hi + 1.0),
-                GraphAxisScale::Reciprocal if lo < 0.0 => ((lo * 2.0).min(lo - 1.0), (hi * 0.5).min(-1e-6)),
-                GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln | GraphAxisScale::Reciprocal => {
-                    ((lo * 0.5).max(1e-6), (hi * 2.0).max(lo + 1.0))
-                }
+                GraphAxisScale::Reciprocal if lo < 0.0 => (lo * 2.0, hi * 0.5),
+                GraphAxisScale::Log10 | GraphAxisScale::Log2 | GraphAxisScale::Ln | GraphAxisScale::Reciprocal => (lo * 0.5, hi * 2.0),
                 GraphAxisScale::Logit(LogitDomain::Percent) | GraphAxisScale::Probit => ((lo * 0.5).max(0.1), (hi + (100.0 - hi) * 0.5).min(99.9)),
                 GraphAxisScale::Logit(LogitDomain::Proportion) => ((lo * 0.5).max(0.001), (hi + (1.0 - hi) * 0.5).min(0.999)),
             }
@@ -273,4 +271,37 @@ pub(super) fn render_axes_bounds_controls(
             Ok(())
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{AxisSegment, Cell, GraphAxisScale, GraphSheet, GraphSpec, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, XyTable};
+
+    use super::compute_auto_axis_bounds;
+
+    #[test]
+    fn hv317_single_value_log_and_reciprocal_auto_bounds_stay_positive_around_tiny_data() {
+        let mut doc = ProjectDocument::new("hv317").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 1).unwrap();
+        xy.x_cells[0][0] = Cell::number(1.0e-9);
+        xy.data_sets[0].cells[0][0] = Cell::number(1.0e-9);
+        let ds = curvebook_doc::DataSheet::new("ds-1", "Data", TableArchetype::Xy(xy)).unwrap();
+        let gs = GraphSheet {
+            id: SheetId::from("gs-1"),
+            title: String::from("G"),
+            initialized: true,
+            spec: GraphSpec::default_for_data_sheet(&ds),
+            floating_notes: Vec::new(),
+            color_tag: None,
+            origin: None,
+        };
+        doc.data_sheets.push(ds);
+        doc.graph_sheets.push(gs);
+
+        for scale in [GraphAxisScale::Log10, GraphAxisScale::Log2, GraphAxisScale::Ln, GraphAxisScale::Reciprocal] {
+            let seg = AxisSegment { scale, ..AxisSegment::default() };
+            let (lo, hi) = compute_auto_axis_bounds(&doc, &doc.graph_sheets[0], 1, &seg);
+            assert!(lo > 0.0 && lo < 1.0e-9 && hi > 1.0e-9 && hi < 1.0e-8, "scale={scale:?}: ({lo}, {hi})");
+        }
+    }
 }

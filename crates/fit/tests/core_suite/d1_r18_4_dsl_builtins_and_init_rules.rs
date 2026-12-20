@@ -250,9 +250,11 @@ fn aud_03_17_18_19_44_45_47_special_fn_oracles_is_defined_and_variadics() {
     //   2F1(-20, 1; 1; 0.99)  = (1 - 0.99)^20  = 1.0000000000000177e-40 (exact rational at 0.99_f64)
     assert_approx_eq(eval_dsl("Y = hyp1f1(-2, 1, 2 - sqrt(2))", &[0.0]).unwrap(), 1.367_161_731_532_384_6e-16, 0.0, 1e-13, "hyp1f1(-2,1,2-sqrt(2))");
     assert_approx_eq(eval_dsl("Y = hyp2f1(-20, 1, 1, 0.99)", &[0.0]).unwrap(), (1.0 - 0.99_f64).powi(20), 0.0, 1e-13, "hyp2f1(-20,1,1,0.99)");
+    // Rescaled hyp2f1_series_scaled evaluates 2F1(1e-170, 1e-170; 1e-300; 0.5) = 1 + 0.5e-40 + ... = 1.0 accurately without numerator underflow.
+    assert_approx_eq(eval_dsl("Y = hyp2f1(1e-170, 1e-170, 1e-300, 0.5)", &[0.0]).unwrap(), 1.0, 1e-15, 1e-15, "hyp2f1(1e-170,1e-170,1e-300,0.5)");
     assert_eval_none(&[
         "Y = hyp1f1(1e-321, 1000, 3000)",
-        "Y = hyp2f1(1e-170, 1e-170, 1e-300, 0.5)",
+        "Y = hyp2f1(5e-324, 5e-324, -0.5, 0.5)",
         "Y = besselk(2000, 800)",
         "Y = lngamma(0)",
         "Y = lngamma(-1)",

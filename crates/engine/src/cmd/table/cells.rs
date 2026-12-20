@@ -189,6 +189,21 @@ pub(crate) fn prepare_fast_set_cell_typed(doc: &ProjectDocument, p: &SetCellPara
         .result_sheets
         .iter()
         .any(|res| matches!(res.status, curvebook_doc::ResultStatus::Dirty) || doc.upstream_dependencies(&res.id).contains(&sheet_id));
+    // Pivot `SelectAndTransform` recalculations can mutate `doc.graph_sheets` via
+    // `remap_pivot_dataset_order`, which `SingleCellDelta` does not snapshot/restore.
+    if has_dependents
+        && doc.result_sheets.iter().any(|res| {
+            matches!(
+                &res.analysis.kind,
+                curvebook_doc::AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::SelectAndTransform {
+                    roles: Some(roles),
+                    ..
+                }) if !roles.is_empty()
+            )
+        })
+    {
+        return Ok(None);
+    }
     let old_text_bytes = cell_text_bytes(existing_cell);
     let new_text_bytes = cell_text_bytes(&cell);
     Ok(Some(FastSetCellPrep { sheet_id, coord, cell, old_text_bytes, new_text_bytes, has_dependents }))

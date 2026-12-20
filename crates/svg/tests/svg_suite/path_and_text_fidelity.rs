@@ -479,3 +479,40 @@ fn cb_746_outlined_svg_text_renders_valid_paths_within_budget() {
     validate_svg_structure(&svg).expect("valid svg");
     assert!(svg.contains("<path d=\""), "outlined text must emit glyph path elements");
 }
+
+#[test]
+fn interleaved_push_clip_and_push_group_closes_clip_at_pop_clip() {
+    use curvebook_chart::{FillPaint, Path2D, RectPt};
+
+    let mut scene = ChartScene::new("svg-interleaved", "Interleaved", 200.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(10.0, 10.0, 50.0, 50.0) });
+    scene.primitives.push(ScenePrimitive::PushGroup { id: String::from("series-a") });
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(12.0, 12.0, 10.0, 10.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(200, 0, 0))),
+        stroke: None,
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::PopClip);
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(120.0, 12.0, 10.0, 10.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(0, 0, 200))),
+        stroke: None,
+        clip: None,
+    });
+    scene.primitives.push(ScenePrimitive::PopGroup);
+
+    let svg = render_svg(&scene, &SvgExportOptions { pretty: true, ..SvgExportOptions::default() }).expect("render interleaved svg");
+    validate_svg_structure(&svg).expect("valid svg xml");
+
+    // First path (red) must sit inside clip-path, while second path (blue) must appear AFTER clip-path closes.
+    let clip_open = svg.find("clip-path=\"url(#").expect("clip-path open");
+    let red_pos = svg.find("#C80000").expect("red path");
+    let blue_pos = svg.find("#0000C8").expect("blue path");
+    assert!(clip_open < red_pos && red_pos < blue_pos);
+    let between = svg.get(red_pos..blue_pos).expect("slice between red and blue");
+    assert!(
+        between.matches("</g>").count() >= 2,
+        "PopClip inside PushGroup must close inner group and clip group before reopening group for unclipped blue path:\n{svg}"
+    );
+}

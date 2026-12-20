@@ -316,7 +316,7 @@ fn normalize_structural_path_template(path: &str) -> String {
                 out.push(low);
             } else {
                 let ext = lower_ext(seg);
-                let stem = seg.strip_suffix(&format!(".{ext}")).unwrap_or(seg);
+                let stem = if ext.is_empty() { low.as_str() } else { low.strip_suffix(&format!(".{ext}")).unwrap_or(low.as_str()) };
                 let stem_tpl = if looks_like_uid(stem) {
                     "<uid>"
                 } else if stem.bytes().all(|b| b.is_ascii_digit()) && !stem.is_empty() {
@@ -399,7 +399,9 @@ fn inspect_archive_json_and_csv(
     }
 
     // Inspect remaining JSON entries (capped by read_budget).
-    let mut data_table_probes: Vec<ArchiveTableProbe> = Vec::new();
+    // Pass 1: parse JSON entries and collect all `preferredResultSheet` IDs before classifying roles
+    // so ZIP central-directory entry order cannot misclassify preferred result sheets.
+    let mut parsed_json_entries: Vec<(String, Value)> = Vec::new();
     for &entry in entries {
         if !entry.normalized_name.to_ascii_lowercase().ends_with(".json") {
             continue;
@@ -410,30 +412,37 @@ fn inspect_archive_json_and_csv(
         let Ok(raw) = read_lazy_entry(bytes, entry, MAX_ZIP_JSON_BYTES, read_budget) else {
             continue;
         };
-        let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
+        let clean = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+        let Ok(val) = serde_json::from_slice::<Value>(clean) else {
             continue;
         };
-        extract_version_fields(&entry.normalized_name, &val, obs);
-        let role = classify_json_entry_role(&entry.normalized_name, &val, &id_to_role, &analysis_preferred_results);
+        if let Some(pref) = val.as_object().and_then(|obj| obj.get("preferredResultSheet")).and_then(Value::as_str) {
+            analysis_preferred_results.insert(pref.to_owned());
+            bump_key(&mut obs.analysis_result_shapes, "has_preferredResultSheet");
+        }
+        parsed_json_entries.push((entry.normalized_name.clone(), val));
+    }
+
+    // Pass 2: classify roles and record observation summaries.
+    let mut data_table_probes: Vec<ArchiveTableProbe> = Vec::new();
+    for (entry_name, val) in parsed_json_entries {
+        extract_version_fields(&entry_name, &val, obs);
+        let role = classify_json_entry_role(&entry_name, &val, &id_to_role, &analysis_preferred_results);
         let key_set = obs.role_json_keys.entry(role.clone()).or_default();
         collect_json_key_paths(&val, "", 0, 3, key_set);
         if key_set.iter().any(|k| k.to_ascii_lowercase().contains("exclu")) {
             obs.has_exclusions_key = true;
         }
         if let Some(obj) = val.as_object() {
-            if let Some(pref) = obj.get("preferredResultSheet").and_then(Value::as_str) {
-                analysis_preferred_results.insert(pref.to_owned());
-                bump_key(&mut obs.analysis_result_shapes, "has_preferredResultSheet");
-            }
-            if obj.get("parameters").is_some() || obj.get("analysisParameters").is_some() || file_name_ci(&entry.normalized_name, "parameters.json") {
+            if obj.get("parameters").is_some() || obj.get("analysisParameters").is_some() || file_name_ci(&entry_name, "parameters.json") {
                 obs.has_analysis_params_json = true;
             }
-            if obj.get("results").is_some() || file_name_ci(&entry.normalized_name, "results.json") {
+            if obj.get("results").is_some() || file_name_ci(&entry_name, "results.json") {
                 bump_key(&mut obs.analysis_result_shapes, "has_results_json");
             }
             if let Some(ac) = obj.get("analysisClass").and_then(Value::as_str)
                 && !ac.is_empty()
-                && file_name_ci(&entry.normalized_name, "sheet.json")
+                && file_name_ci(&entry_name, "sheet.json")
             {
                 bump_key(&mut obs.analysis_classes, ac);
             }
@@ -443,7 +452,7 @@ fn inspect_archive_json_and_csv(
                 observe_archive_table_obj(obj, obs, &mut data_table_probes);
             }
         }
-        cache.json_entries.insert(entry.normalized_name.clone(), val);
+        cache.json_entries.insert(entry_name, val);
     }
 
     let mut csv_by_id: HashMap<&str, &LazyZipEntry> = HashMap::new();
@@ -471,9 +480,10 @@ fn inspect_archive_json_and_csv(
         let Ok(raw_csv) = read_lazy_entry(bytes, ce, MAX_ZIP_CSV_PROBE_BYTES, read_budget) else {
             continue;
         };
-        let Ok(csv_text) = String::from_utf8(raw_csv) else {
+        let Ok(raw_csv_text) = String::from_utf8(raw_csv) else {
             continue;
         };
+        let csv_text = if let Some(stripped) = raw_csv_text.strip_prefix('\u{FEFF}') { stripped.to_owned() } else { raw_csv_text };
         probe_archive_csv(&csv_text, &probe.data_format, probe.has_x, probe.has_row_titles, obs);
         cache.csv_entries.insert(ce.normalized_name.clone(), csv_text);
     }

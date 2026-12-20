@@ -193,7 +193,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
 
     let zero_beta = vec![0.0_f64; p];
     let (ll_null, grad_null, info_null) = cox_eval(&ordered, &clusters, &zero_beta, tie_method, p)?;
-    let score_chi2 = solve_quad_form(&info_null, &grad_null, p).unwrap_or(0.0);
+    let score_chi2 = solve_quad_form(&info_null, &grad_null, p).unwrap_or(f64::NAN);
 
     let mut beta_std = vec![0.0_f64; p];
     let mut ll_curr = ll_null;
@@ -280,7 +280,7 @@ pub fn cox_ph_regression_with_schoenfeld_transform(
     } else {
         (f64::NAN, f64::NAN)
     };
-    let score_p = chi2_sf(score_chi2, df)?;
+    let score_p = if score_chi2.is_finite() { chi2_sf(score_chi2, df)? } else { f64::NAN };
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let (schoenfeld_rhos, schoenfeld_ps, global_sch_chi2) =
@@ -1128,16 +1128,10 @@ fn schoenfeld_schur_score_tests(
             }
         }
     } else {
-        for row_idx in 0..p {
-            for col_idx in 0..p {
-                let mut quad = 0.0_f64;
-                for m in 0..p {
-                    for l in 0..p {
-                        quad += i_tb[row_idx * p + m] * cov_beta.get(m, l).unwrap_or(0.0) * i_tb[l * p + col_idx];
-                    }
-                }
-                i_score[row_idx * p + col_idx] -= quad;
-            }
+        let i_tb_mat = DenseMatrix::from_row_major(p, p, i_tb)?;
+        let quad = i_tb_mat.matmul(cov_beta)?.matmul(&i_tb_mat)?;
+        for (dst, &q) in i_score.iter_mut().zip(quad.as_slice()) {
+            *dst -= q;
         }
     }
     for j in 0..p {

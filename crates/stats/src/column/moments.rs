@@ -320,7 +320,7 @@ pub(crate) fn summarize_column_with_sorted(
     let median_ci = exact_binomial_median_ci_sorted(sorted, confidence).ok();
 
     let cv_percent = match sd {
-        Some(s) if moments.mean != 0.0 => Some(100.0 * s / moments.mean.abs()),
+        Some(s) if moments.mean != 0.0 => Some(100.0 * s / moments.mean.abs()).filter(|v| v.is_finite()),
         _ => None,
     };
 
@@ -508,15 +508,15 @@ fn compute_skewness_kurtosis(values: &[f64], mean: f64, sd: Option<f64>) -> (Opt
         sum4.add(z2 * z2);
     }
     let nf = n as f64;
-    let skew = (nf / ((nf - 1.0) * (nf - 2.0))) * sum3.total();
+    let skew = Some((nf / ((nf - 1.0) * (nf - 2.0))) * sum3.total()).filter(|v| v.is_finite());
     let kurt = if n >= 4 {
         let term1 = (nf * (nf + 1.0)) / ((nf - 1.0) * (nf - 2.0) * (nf - 3.0)) * sum4.total();
         let term2 = 3.0 * (nf - 1.0) * (nf - 1.0) / ((nf - 2.0) * (nf - 3.0));
-        Some(term1 - term2)
+        Some(term1 - term2).filter(|v| v.is_finite())
     } else {
         None
     };
-    (Some(skew), kurt)
+    (skew, kurt)
 }
 
 // ============================================================================

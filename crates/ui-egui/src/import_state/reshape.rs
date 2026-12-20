@@ -197,6 +197,9 @@ impl ImportReshapeState {
         let mut effective = preset.clone();
         if self.decimal_separator == ',' || self.decimal_separator == '.' {
             effective.decimal_separator = self.decimal_separator;
+            if effective.thousands_separator == Some(effective.decimal_separator) {
+                effective.thousands_separator = None;
+            }
         }
         parse_plate_values_text_with_locale(raw, &effective)
     }
@@ -229,6 +232,9 @@ impl ImportReshapeState {
                     PlateValuesSourceMode::PasteGrid => {
                         if self.plate_values.len() != expected_wells {
                             return Err(format!("expected {expected_wells} well values for {geom_label}, got {}", self.plate_values.len()));
+                        }
+                        if let Some((idx, _)) = self.plate_values.iter().enumerate().find(|(_, v)| v.is_some_and(|x| !x.is_finite())) {
+                            return Err(format!("plate value at well index {} must be finite", idx + 1));
                         }
                         params.insert(String::from("values"), json!(self.plate_values));
                     }

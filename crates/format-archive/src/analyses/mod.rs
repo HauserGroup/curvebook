@@ -23,7 +23,41 @@ pub use registry::{
 pub use transform_cache::{
     CachedTransformTable, compare_recomputed_transform_against_cached_table, count_analyzable_finite_cells, load_cached_transform_table,
 };
-pub use translate::{check_control_in_selection, check_source_sheet_option_compatibility, translate_analysis_parameters};
+pub use translate::{check_control_in_selection, translate_analysis_parameters};
+
+fn source_sheet_max_y_subcolumns(source_ds: &curvebook_doc::DataSheet) -> usize {
+    match &source_ds.archetype {
+        curvebook_doc::TableArchetype::Xy(t) => t.y_subcolumn_mode.subcolumn_count(),
+        curvebook_doc::TableArchetype::Column(t) => t.subcolumn_mode.subcolumn_count(),
+        curvebook_doc::TableArchetype::Grouped(t) => t.subcolumn_mode.subcolumn_count(),
+        curvebook_doc::TableArchetype::Nested(t) => t.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(1),
+        curvebook_doc::TableArchetype::Contingency(_)
+        | curvebook_doc::TableArchetype::Survival(_)
+        | curvebook_doc::TableArchetype::PartsOfWhole(_)
+        | curvebook_doc::TableArchetype::MultipleVariables(_) => 1,
+    }
+}
+
+/// Validate analysis options whose translation depends on the resolved source [`DataSheet`](curvebook_doc::DataSheet)
+/// layout (for example, replicate aggregation modes on multi-subcolumn tables).
+pub fn check_source_sheet_option_compatibility(
+    foreign_class: &str,
+    params_json: &serde_json::Value,
+    source_ds: &curvebook_doc::DataSheet,
+) -> Result<(), String> {
+    if foreign_class.trim().eq_ignore_ascii_case("IDENTIFY_OUTLIERS") {
+        let content = params_json.get("content").and_then(serde_json::Value::as_object).or_else(|| params_json.as_object());
+        let handle_reps = content
+            .and_then(|c| c.get("data"))
+            .and_then(serde_json::Value::as_object)
+            .and_then(|d| d.get("handleReplicatesAs"))
+            .and_then(serde_json::Value::as_str);
+        if matches!(handle_reps, None | Some("AVERAGE")) && source_sheet_max_y_subcolumns(source_ds) > 1 {
+            return Err(String::from("outlier detection with row-averaged replicates on a multi-subcolumn table is not yet translated"));
+        }
+    }
+    Ok(())
+}
 
 /// Maximum number of cached result tabs imported per analysis sheet.
 const MAX_TABS_PER_ANALYSIS: usize = 32;

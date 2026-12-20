@@ -297,13 +297,13 @@ fn shift_outbound_live_links_on_insert_column(doc: &mut ProjectDocument, source_
     }
 }
 
-struct PendingMvInsertFormulaRewrites {
+pub(super) struct PendingMvInsertFormulaRewrites {
     calc_var_rewrites: Vec<(usize, String)>,
     result_filter_rewrites: Vec<(usize, String)>,
     result_derived_rewrites: Vec<(usize, usize, String)>,
 }
 
-fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_id: &SheetId, rewrites: PendingMvInsertFormulaRewrites) {
+pub(super) fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_id: &SheetId, rewrites: PendingMvInsertFormulaRewrites) {
     if let Some(ds) = doc.data_sheet_mut(sheet_id)
         && let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
     {
@@ -381,7 +381,7 @@ pub(super) fn validate_mv_insert_column_no_role_conflict(
     Ok(())
 }
 
-fn plan_mv_formula_rewrites_on_insert_column(
+pub(super) fn plan_mv_formula_rewrites_on_insert_column(
     doc: &ProjectDocument,
     sheet_id: &SheetId,
     mv: &MultipleVariablesTable,
@@ -689,19 +689,12 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             }
             validate_project_cells(other_cells, next_sheet_slots)?;
 
-            let src_title = match &ds.archetype {
-                TableArchetype::Xy(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Column(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Grouped(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Contingency(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::PartsOfWhole(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Survival(t) => t.cohorts.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::MultipleVariables(mv) => mv.variables.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Nested(t) => t.groups.get(src_col).map(|g| g.title.as_str()),
-            }
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| default_column_label(src_col), str::to_owned);
+            let src_title = ds
+                .archetype
+                .column_title(src_col)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| default_column_label(src_col), str::to_owned);
 
             let title = if let Some(req) = requested_title {
                 req
@@ -793,7 +786,7 @@ fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existin
         g.spec.primary_source_sheet_id == *id
             && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
             && g.spec.series.len() == existing_cols
-            && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i)
     });
     if !has_matching {
         return;
@@ -808,7 +801,7 @@ fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existin
         if g.spec.primary_source_sheet_id == *id
             && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
             && g.spec.series.len() == existing_cols
-            && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i)
         {
             g.spec.series.extend(new_series.iter().cloned());
         }

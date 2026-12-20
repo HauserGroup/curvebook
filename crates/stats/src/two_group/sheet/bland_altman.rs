@@ -240,6 +240,18 @@ pub fn run_multiple_row_t_tests_analysis(sheet: &DataSheet, spec: &AnalysisSpec,
             String::from(adj_p_hdr),
             String::from("Significant"),
         ])
+    } else if mr.nonparametric {
+        let contrast_hdr = if mr.paired { "Hodges-Lehmann pseudomedian (A - B)" } else { "Hodges-Lehmann shift (A - B)" };
+        TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
+            format!("Median ({lbl_a})"),
+            format!("Median ({lbl_b})"),
+            String::from(contrast_hdr),
+            String::from("Statistic"),
+            String::from("df"),
+            String::from("Raw P"),
+            String::from(adj_p_hdr),
+            String::from("Significant"),
+        ])
     } else {
         TabBuilder::new("multiple-row-comparisons", "Multiple Row-Wise Comparisons", ResultTabKind::MultipleComparisons).headers([
             format!("Mean ({lbl_a})"),
@@ -848,8 +860,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     }
     if mr.paired && mr.nonparametric {
         let out = wilcoxon_matched_pairs(ra, rb, true, conf, true)?;
-        let ma = SummaryMoments::from_slice(ra)?.mean;
-        let mb = SummaryMoments::from_slice(rb)?.mean;
+        let ma = super::super::sample_median_unsorted(ra);
+        let mb = super::super::sample_median_unsorted(rb);
         return Ok(SingleRowOutcome {
             loc_a: ma,
             loc_b: mb,
@@ -878,8 +890,8 @@ fn run_single_row_comparison(ra: &[f64], rb: &[f64], mr: &MultipleRowTestsSpec, 
     }
     if mr.nonparametric {
         let out = mann_whitney_u(ra, rb, true, conf)?;
-        let ma = SummaryMoments::from_slice(ra)?.mean;
-        let mb = SummaryMoments::from_slice(rb)?.mean;
+        let ma = super::super::sample_median_unsorted(ra);
+        let mb = super::super::sample_median_unsorted(rb);
         return Ok(SingleRowOutcome {
             loc_a: ma,
             loc_b: mb,

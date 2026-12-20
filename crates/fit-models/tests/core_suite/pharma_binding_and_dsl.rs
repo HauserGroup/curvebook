@@ -178,3 +178,21 @@ fn aud_03_16_ligand_depletion_overflow_huge_ns_and_tight_binding() {
     assert_approx_eq(spec_dep.eval(&[1e5], &[1e5, 1e-11, 0.0], 0).unwrap(), y_tb_exact, 1e-10, 1e-12, "Swillens specific tight-binding");
     assert_approx_eq(spec_dep.eval(&[1e5], &[3200.0, 2500.0, 1e150], 0).unwrap(), 1.28e-145, 1e-156, 1e-12, "Swillens specific huge NS");
 }
+
+#[test]
+fn allosteric_modulator_competition_handles_extreme_negative_log_alpha_and_hill_neg_slope_inf() {
+    // HV-004: Ehlert (1988) allosteric competition smooth limit y -> 0.0 when log_u > 100, log_au > 100, log_alpha < -300.
+    let allo_comp = get_builtin_model("allosteric_modulator_competition").unwrap();
+    assert_eq!(allo_comp.eval(&[500.0], &[100.0, 0.0, -350.0, 1.0, 1.0], 0), Some(0.0));
+    // When HotKdNM is tiny enough that log10(HotKdNM) - log_alpha <= 300, evaluate finite K_app accurately.
+    let y_mid = allo_comp.eval(&[500.0], &[100.0, 0.0, -350.0, 1e50, 1e-300], 0).unwrap();
+    // K_app = 1e-300 * 10^350 = 1e50 == HotNM, so Y = 100 * (1e50 + 1e-300) / (2e50) = 50.
+    assert_approx_eq(y_mid, 50.0, 1e-12, 1e-12, "allosteric competition finite K_app at log_alpha=-350");
+
+    // HV-252: eval_hill_binding returns Some(scale) when (c / kd)^h overflows to +Inf for h < 0.
+    for id in ["allosteric_sigmoidal_kinetics", "one_site_specific_hill"] {
+        let model = get_builtin_model(id).unwrap();
+        assert_eq!(model.eval(&[1e-200], &[42.0, 1.0, -2.0], 0), Some(42.0), "{id} negative Hill slope +Inf ratio");
+        assert_eq!(model.eval(&[1e200], &[42.0, 1.0, 2.0], 0), Some(42.0), "{id} positive Hill slope +Inf ratio");
+    }
+}

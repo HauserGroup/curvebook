@@ -77,7 +77,10 @@ pub(super) fn render_preferences_modal(
         }
     }
 
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
+
     // Optional live key-capture when armed on Keyboard Shortcuts tab.
+    let mut captured_this_frame = false;
     if state.preferences.active_category == PreferencesCategory::KeyboardShortcuts
         && state.preferences.shortcut_capture_armed
         && let Some(combo) = capture_keyboard_combo(ctx)
@@ -85,6 +88,7 @@ pub(super) fn render_preferences_modal(
         state.preferences.shortcut_combo_draft = combo;
         state.preferences.shortcut_capture_armed = false;
         state.preferences.shortcut_conflict_error = None;
+        captured_this_frame = true;
     }
 
     let footer_h = if inner_w < 460.0 { 68.0 } else { 42.0 };
@@ -179,7 +183,9 @@ pub(super) fn render_preferences_modal(
         },
     );
 
-    if !state.preferences.shortcut_capture_armed
+    if !wants_kb_before
+        && !captured_this_frame
+        && !state.preferences.shortcut_capture_armed
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
@@ -631,19 +637,26 @@ fn render_prefs_shortcuts(
     }
 
     ui.separator();
-    let needle = state.preferences.shortcut_search.trim().to_ascii_lowercase();
-    let matching: Vec<&ShortcutBinding> = active_shortcuts
+    let needle = state.preferences.shortcut_search.trim().to_lowercase();
+    let matching: Vec<(&ShortcutBinding, String, String)> = active_shortcuts
         .bindings()
-        .filter(|binding| {
+        .filter_map(|binding| {
             if state.preferences.shortcuts_ui_only && !binding.is_ui {
-                return false;
+                return None;
             }
-            if needle.is_empty() {
-                return true;
+            let localized_label = crate::i18n::command_label(locale, &binding.command_id, &binding.label).to_owned();
+            let display_combo =
+                if binding.active_combo.is_empty() { String::new() } else { crate::menus::format_shortcut_for_platform(&binding.active_combo) };
+            if !needle.is_empty()
+                && !binding.command_id.to_lowercase().contains(&needle)
+                && !binding.label.to_lowercase().contains(&needle)
+                && !localized_label.to_lowercase().contains(&needle)
+                && !binding.active_combo.to_lowercase().contains(&needle)
+                && !display_combo.to_lowercase().contains(&needle)
+            {
+                return None;
             }
-            binding.command_id.to_ascii_lowercase().contains(&needle)
-                || binding.label.to_ascii_lowercase().contains(&needle)
-                || binding.active_combo.to_ascii_lowercase().contains(&needle)
+            Some((binding, localized_label, display_combo))
         })
         .collect();
 
@@ -658,13 +671,13 @@ fn render_prefs_shortcuts(
             ui.set_width(list_w);
             ui.set_max_width(list_w);
             for idx in row_range {
-                let Some(&binding) = matching.get(idx) else {
+                let Some((binding, localized_label, display_combo)) = matching.get(idx) else {
                     continue;
                 };
                 let selected = state.preferences.selected_shortcut_command.as_deref() == Some(binding.command_id.as_str());
-                let combo_txt = if binding.active_combo.is_empty() { "(Unbound)" } else { binding.active_combo.as_str() };
+                let combo_txt = if display_combo.is_empty() { "(Unbound)" } else { display_combo.as_str() };
                 let custom_tag = if binding.is_customized() { " *" } else { "" };
-                let row_lbl = format!("{} [{}] — {combo_txt}{custom_tag}", binding.label, binding.command_id);
+                let row_lbl = format!("{localized_label} [{}] — {combo_txt}{custom_tag}", binding.command_id);
                 let btn = crate::egui_shell::ui_kit::egui_button(
                     ui,
                     egui::RichText::new(&row_lbl).small(),
@@ -808,7 +821,7 @@ fn validate_and_queue_shortcut(
 }
 
 fn capture_keyboard_combo(ctx: &Context) -> Option<String> {
-    ctx.input(|input| {
+    let captured = ctx.input(|input| {
         for ev in &input.events {
             if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
                 if *key == Key::Escape && modifiers.is_none() {
@@ -829,10 +842,102 @@ fn capture_keyboard_combo(ctx: &Context) -> Option<String> {
                         parts.push("Shift");
                     }
                     parts.push(key_name);
-                    return Some(parts.join("+"));
+                    return Some((*modifiers, *key, parts.join("+")));
                 }
             }
         }
         None
-    })
+    });
+    if let Some((modifiers, key, combo)) = captured {
+        let _ = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, modifiers, key);
+        Some(combo)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capturing_enter_shortcut_does_not_save_and_close_preferences_same_frame() {
+        let app = UiApp::new();
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        state.preferences.active_category = PreferencesCategory::KeyboardShortcuts;
+        state.preferences.shortcut_capture_armed = true;
+
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+            events: vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut intents);
+        });
+        out.textures_delta.clear();
+
+        assert!(!state.preferences.shortcut_capture_armed);
+        assert_eq!(state.preferences.shortcut_combo_draft, "Enter");
+        assert!(
+            !intents.intents().iter().any(|i| matches!(i, UiIntent::ClosePreferences { .. })),
+            "capturing Enter must not close Preferences on the same frame"
+        );
+    }
+
+    #[test]
+    fn enter_in_preferences_search_textbox_does_not_submit_modal() {
+        let app = UiApp::new();
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        state.preferences.active_category = PreferencesCategory::KeyboardShortcuts;
+
+        let raw0 = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw0, |ui| {
+            let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+
+        let search_id = meta0.entries.iter().find(|e| e.widget_id == "prefs.shortcuts.search").expect("search box").egui_id;
+        ctx.memory_mut(|m| m.request_focus(search_id));
+
+        let mut out1 = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() },
+            |ui| {
+                let _ =
+                    render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+            },
+        );
+        out1.textures_delta.clear();
+
+        let mut intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_preferences_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            },
+        );
+        out2.textures_delta.clear();
+
+        assert!(
+            !intents.intents().iter().any(|i| matches!(i, UiIntent::ClosePreferences { save: true })),
+            "pressing Enter inside Preferences search textbox must not submit and close Preferences"
+        );
+    }
 }

@@ -141,10 +141,11 @@ pub fn is_beta_active_locale(locale: &str) -> bool {
 /// full RTL GUI support lands in CurveBook `1.0` (`R15.1`).
 #[must_use]
 pub fn normalize_beta_gui_locale(locale: &str) -> &'static str {
-    if is_rtl_locale(locale) {
+    let norm = normalize_locale(locale);
+    if is_rtl_locale(locale) || !BETA_ACTIVE_LOCALES.contains(&norm) {
         return "en";
     }
-    normalize_locale(locale)
+    norm
 }
 
 fn exact_locale_index(locale: &str) -> Option<usize> {
@@ -642,9 +643,18 @@ fn has_hebrew(s: &str) -> bool {
     s.chars().any(|c| ('\u{0590}'..='\u{05FF}').contains(&c))
 }
 
-/// Named `{token}` placeholders (ASCII lowercase and `_`) in `text`, sorted so that two strings
-/// can be compared as multisets. Call sites fill these with `str::replace`, so a translation
-/// that drops, renames, or duplicates a token would silently show raw braces or lose the value.
+fn is_placeholder_ident(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first == b'_') && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Named `{token}` placeholders (starting with ASCII lowercase or `_`, followed by ASCII
+/// lowercase, digits, or `_`) in `text`, sorted so that two strings can be compared as multisets.
+/// Call sites fill these with `str::replace`, so a translation that drops, renames, or duplicates
+/// a token would silently show raw braces or lose the value.
 fn placeholder_tokens(text: &str) -> Vec<&str> {
     let mut tokens = Vec::new();
     let mut rest = text;
@@ -652,8 +662,9 @@ fn placeholder_tokens(text: &str) -> Vec<&str> {
         let Some((inner, after_close)) = after_open.split_once('}') else {
             break;
         };
-        if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
-            tokens.push(inner);
+        let candidate = inner.rsplit_once('{').map_or(inner, |(_, tail)| tail);
+        if is_placeholder_ident(candidate) {
+            tokens.push(candidate);
         }
         rest = after_close;
     }

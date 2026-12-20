@@ -1,4 +1,4 @@
-"""Regression tests for oracle drift checking and R oracle loader (CB-202, CB-204, CB-209, CB-210)."""
+"""Regression tests for oracle drift checking and R oracle loader (CB-202, CB-204, CB-209, CB-210, HV-647, HV-649)."""
 
 from __future__ import annotations
 
@@ -231,6 +231,187 @@ if (file.exists(cox_path)) {
                 any("did not write declared target file" in f and target_rel in f for f in failures),
                 f"expected unwritten target failure, got: {failures}",
             )
+
+    def test_hv647_ulp_non_finite_lre_validation_and_64bit_int_drift(self) -> None:
+        # (a) Valid `ulp` and `non_finite` comparators are accepted; invalid forms are rejected.
+        self.assertTrue(drift.is_valid_comparator({"kind": "non_finite"}))
+        self.assertFalse(drift.is_valid_comparator({"kind": "non_finite", "extra": 1}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "ulp", "max_ulps": 0}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "ulp", "max_ulps": 4}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "ulp", "max_ulps": (1 << 64) - 1}))
+        for bad_ulp in [
+            {"kind": "ulp"},
+            {"kind": "ulp", "max_ulps": -1},
+            {"kind": "ulp", "max_ulps": True},
+            {"kind": "ulp", "max_ulps": 1.5},
+            {"kind": "ulp", "max_ulps": 1 << 64},
+            {"kind": "ulp", "max_ulps": 2, "extra": 0},
+        ]:
+            self.assertFalse(drift.is_valid_comparator(bad_ulp), f"expected invalid ulp comparator: {bad_ulp!r}")
+
+        self.assertEqual(drift.drift_tolerances({"kind": "non_finite"}, 1e-11, 1e-9), (True, 0.0, 0.0))
+        self.assertEqual(drift.drift_tolerances({"kind": "ulp", "max_ulps": 0}, 1e-11, 1e-9), (True, 0.0, 0.0))
+        is_exact, atol, rtol = drift.drift_tolerances({"kind": "ulp", "max_ulps": 4}, 1e-11, 1e-9)
+        self.assertFalse(is_exact)
+        self.assertEqual(atol, 1e-11)
+        self.assertEqual(rtol, 1e-9)
+
+        # End-to-end compare_case_files with `non_finite` and `ulp` comparators.
+        nf_base = {
+            "crates/demo/tests/oracles/nf.json": _make_doc(
+                expected={"non_finite": "NaN"},
+                comparator={"kind": "non_finite"},
+            )
+        }
+        nf_same = copy.deepcopy(nf_base)
+        self.assertEqual(
+            drift.compare_case_files(nf_base, nf_same, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL).failures,
+            [],
+        )
+        nf_changed = {
+            "crates/demo/tests/oracles/nf.json": _make_doc(
+                expected={"non_finite": "+Inf"},
+                comparator={"kind": "non_finite"},
+            )
+        }
+        nf_report = drift.compare_case_files(nf_base, nf_changed, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+        self.assertTrue(
+            any("non-finite mismatch" in f for f in nf_report.failures),
+            f"expected non-finite mismatch, got: {nf_report.failures}",
+        )
+
+        ulp_base = {
+            "crates/demo/tests/oracles/u.json": _make_doc(
+                expected=1.0,
+                comparator={"kind": "ulp", "max_ulps": 2},
+            )
+        }
+        ulp_same = copy.deepcopy(ulp_base)
+        self.assertEqual(
+            drift.compare_case_files(ulp_base, ulp_same, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL).failures,
+            [],
+        )
+
+        # (b) `lre` requires finite min_digits >= 0.0.
+        self.assertTrue(drift.is_valid_comparator({"kind": "lre", "min_digits": 0.0}))
+        self.assertTrue(drift.is_valid_comparator({"kind": "lre", "min_digits": 12.5}))
+        for bad_lre in [
+            {"kind": "lre", "min_digits": -0.1},
+            {"kind": "lre", "min_digits": -5},
+            {"kind": "lre", "min_digits": float("nan")},
+            {"kind": "lre", "min_digits": float("inf")},
+            {"kind": "lre", "min_digits": True},
+        ]:
+            self.assertFalse(drift.is_valid_comparator(bad_lre), f"expected invalid lre comparator: {bad_lre!r}")
+
+        bad_lre_doc = {
+            "crates/demo/tests/oracles/lre.json": _make_doc(
+                expected=1.0,
+                comparator={"kind": "lre", "min_digits": -2.0},
+            )
+        }
+        bad_lre_report = drift.compare_case_files(
+            bad_lre_doc, copy.deepcopy(bad_lre_doc), drift.DEFAULT_ATOL, drift.DEFAULT_RTOL
+        )
+        self.assertTrue(
+            any("invalid committed comparator" in f for f in bad_lre_report.failures),
+            f"expected invalid comparator failure for negative lre min_digits, got: {bad_lre_report.failures}",
+        )
+
+        # (c) Exact 64-bit integer drift beyond 2**53 must be detected before float() conversion.
+        for big_a, big_b in [
+            (1 << 53, (1 << 53) + 1),
+            ((1 << 54) + 1, (1 << 54) + 2),
+        ]:
+            self.assertEqual(float(big_a), float(big_b))  # confirm float() loses precision here
+            int_base = {
+                "crates/demo/tests/oracles/i64.json": _make_doc(
+                    expected=big_a,
+                    comparator={"kind": "exact"},
+                )
+            }
+            int_same = copy.deepcopy(int_base)
+            self.assertEqual(
+                drift.compare_case_files(int_base, int_same, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL).failures,
+                [],
+            )
+            int_drift = {
+                "crates/demo/tests/oracles/i64.json": _make_doc(
+                    expected=big_b,
+                    comparator={"kind": "exact"},
+                )
+            }
+            int_report = drift.compare_case_files(int_base, int_drift, drift.DEFAULT_ATOL, drift.DEFAULT_RTOL)
+            self.assertTrue(
+                any("exact numeric mismatch" in f for f in int_report.failures),
+                f"expected 64-bit exact int drift failure for {big_a} vs {big_b}, got: {int_report.failures}",
+            )
+        # Booleans must never be treated as ints (isinstance(True, int) is True in Python).
+        bool_vs_int_failures: list[str] = []
+        drift.compare_values("flag", True, 1, True, 0.0, 0.0, drift.FileJitter(), bool_vs_int_failures)
+        self.assertTrue(
+            any("bool mismatch" in f for f in bool_vs_int_failures),
+            f"expected bool mismatch for True vs 1, got: {bool_vs_int_failures}",
+        )
+
+    def test_hv649_base_r_parser_decodes_unicode_surrogates_and_bf_escapes(self) -> None:
+        rscript = shutil.which("Rscript")
+        if rscript is None:
+            self.skipTest("Rscript not installed")
+        oracle_io_r = REF_DIR / "oracle_io.R"
+        sample_json = r'{"bmp": "caf\u00e9 \u03b1\u2264\u03b2", "surrogate": "\uD83D\uDE00\uD835\uDC00", "ctrl": "a\bb\fc"}'
+        bad_cases = [
+            r'"\u123"',
+            r'"\u12ZZ"',
+            r'"\uD83D"',
+            r'"\uD83Dabc"',
+            r'"\uD83D\u0041"',
+            r'"\uDE00"',
+        ]
+        r_code = r"""
+args <- commandArgs(trailingOnly = TRUE)
+source(args[[1]])
+sample_json <- args[[2]]
+bad_cases <- args[-(1:2)]
+
+# Confirm raw JSON escape sequences reached R undecoded.
+bs <- intToUtf8(92L)
+stopifnot(grepl(paste0(bs, "u00e9"), sample_json, fixed = TRUE))
+stopifnot(grepl(paste0(bs, "uD83D", bs, "uDE00"), sample_json, fixed = TRUE))
+stopifnot(grepl(paste0(bs, "b"), sample_json, fixed = TRUE))
+stopifnot(grepl(paste0(bs, "f"), sample_json, fixed = TRUE))
+
+# 1. Valid BMP \uXXXX, UTF-16 surrogate pairs, and \b / \f escapes.
+parsed <- .oracle_parse_json(sample_json)
+expected_bmp <- paste0("caf", intToUtf8(0x00E9L), " ", intToUtf8(0x03B1L), intToUtf8(0x2264L), intToUtf8(0x03B2L))
+expected_surrogate <- paste0(intToUtf8(0x1F600L), intToUtf8(0x1D400L))
+stopifnot(identical(parsed$bmp, expected_bmp))
+stopifnot(identical(parsed$surrogate, expected_surrogate))
+stopifnot(identical(parsed$ctrl, paste0("a", intToUtf8(8L), "b", intToUtf8(12L), "c")))
+
+if (requireNamespace("jsonlite", quietly = TRUE)) {
+  jl <- jsonlite::fromJSON(sample_json, simplifyVector = FALSE)
+  stopifnot(identical(parsed$bmp, jl$bmp))
+  stopifnot(identical(parsed$surrogate, jl$surrogate))
+  stopifnot(identical(parsed$ctrl, jl$ctrl))
+}
+
+# 2. Malformed hex and unpaired/invalid surrogates must fail cleanly.
+for (bad in bad_cases) {
+  errored <- tryCatch({
+    .oracle_parse_json(bad)
+    FALSE
+  }, error = function(e) TRUE)
+  stopifnot(errored)
+}
+"""
+        res = subprocess.run(
+            [rscript, "-e", r_code, str(oracle_io_r), sample_json, *bad_cases],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, f"Rscript HV-649 check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
 
 
 if __name__ == "__main__":

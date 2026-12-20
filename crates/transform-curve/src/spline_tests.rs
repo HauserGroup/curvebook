@@ -169,3 +169,68 @@ fn lowess_and_execute_spline_lowess_respect_cooperative_cancellation() {
     let analysis = AnalysisSpec::new("an-lowess-cancel", sheet.id.clone(), AnalysisKind::FitSplineLowess(spec.clone())).unwrap();
     assert!(matches!(super::execute_spline_lowess_cancellable(&sheet, &analysis, &spec, Some(&flag)), Err(TransformError::Cancelled)));
 }
+
+#[test]
+fn smoothing_linear_limit_shifted_and_extreme_x_preserves_precision() {
+    // HV-058: shifted X (timestamp-like 1e12 + offset) must not suffer intercept cancellation.
+    let base = 1e12_f64;
+    let pts: Vec<(f64, f64)> = [0.0, 1.0, 2.0, 3.0, 4.0].into_iter().map(|t| (base + t, 5.0 + 2.5 * t)).collect();
+    let fit = fit_smoothing_spline(&pts, None, Some(2.0)).unwrap();
+    for &(x, y_exp) in &pts {
+        th::assert_close(fit.model.eval(x), y_exp, 1e-10);
+    }
+
+    // Extreme-scale X where unscaled dx * dx overflows must not collapse slope to 0.0.
+    let big = [(0.0, 0.0), (1e200, 1e200), (2e200, 2e200)];
+    let fit_big = fit_smoothing_spline(&big, None, Some(2.0)).unwrap();
+    assert!((fit_big.model.eval(1e200) - 1e200).abs() <= 1e-12 * 1e200);
+    assert!((fit_big.model.eval(2e200) - 2e200).abs() <= 1e-12 * 2e200);
+}
+
+#[test]
+fn reinsch_df_bracket_backs_off_instead_of_snapping_to_linear_limit() {
+    // HV-059: unevenly spaced knots with huge spacing ratio where exponential upper step can
+    // overshoot into ill-conditioned lambda must back off and achieve the requested intermediate df.
+    let pts = [(0.0, 0.0), (1e-5, 0.2), (2e-5, 0.1), (3e-5, 0.4), (1.0, 2.5), (2.0, 1.2), (3.0, 3.8), (4.0, 2.0), (5.0, 4.5)];
+    let target_df = 3.5;
+    let fit = fit_smoothing_spline(&pts, None, Some(target_df)).unwrap();
+    assert!(fit.lambda.is_finite(), "intermediate df={target_df} must not collapse to linear limit (lambda=Inf)");
+    assert!((fit.effective_df - target_df).abs() < 1e-3, "expected df ~ {target_df}, got {}", fit.effective_df);
+}
+
+#[test]
+fn piecewise_linear_inverse_finds_knot_interior_and_clipped_roots() {
+    // HV-062: direct segment zipping finds exact knot roots, interior crossings, and clipped bounds.
+    let model = fit_point_to_point(&[(0.0, 0.0), (1.0, 2.0), (2.0, 0.0), (4.0, 4.0)]).unwrap();
+    let roots = model.solve_inverse(1.0, 0.0, 4.0);
+    assert_eq!(roots.len(), 3, "got {roots:?}");
+    th::assert_close(roots[0], 0.5, 1e-12);
+    th::assert_close(roots[1], 1.5, 1e-12);
+    th::assert_close(roots[2], 2.5, 1e-12);
+
+    let knot_roots = model.solve_inverse(2.0, 0.0, 4.0);
+    assert_eq!(knot_roots.len(), 2, "got {knot_roots:?}");
+    th::assert_close(knot_roots[0], 1.0, 1e-12);
+    th::assert_close(knot_roots[1], 3.0, 1e-12);
+
+    let clipped = model.solve_inverse(1.0, 1.25, 2.75);
+    assert_eq!(clipped.len(), 2, "got {clipped:?}");
+    th::assert_close(clipped[0], 1.5, 1e-12);
+    th::assert_close(clipped[1], 2.5, 1e-12);
+}
+
+#[test]
+fn lowess_bisquare_weights_downweight_outliers_when_6_times_mad_overflows() {
+    // HV-309: when mad > f64::MAX / 6.0, 6.0 * mad overflows to +Inf; (r / mad) / 6.0 must still downweight outliers.
+    let ys = [0.0, 0.3e308, 0.3e308, 0.3e308, 1.7e308];
+    let fitted = [0.0; 5];
+    let mut weights = [1.0; 5];
+    super::update_bisquare_weights(&ys, &fitted, &mut weights);
+    // u_outlier = (1.7e308 / 0.3e308) / 6.0 = 17/18 ~ 0.9444 -> w = (1 - u^2)^2 ~ 0.0117 << 1.0.
+    assert!(weights[4] < 0.05 && weights[4] > 0.0, "expected strong downweight, got {}", weights[4]);
+    // Residual above 6*mad (even overflowing to +Inf via y - fitted) must receive exact 0.0 weight.
+    let ys_inf = [0.0, 0.3e308, 0.3e308, 0.3e308, 1.5e308];
+    let fitted_inf = [0.0, 0.0, 0.0, 0.0, -1.5e308];
+    super::update_bisquare_weights(&ys_inf, &fitted_inf, &mut weights);
+    assert_eq!(weights[4], 0.0);
+}

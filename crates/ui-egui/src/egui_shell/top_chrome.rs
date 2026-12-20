@@ -408,47 +408,54 @@ pub fn render_top_chrome(
     }
 
     let popup_ctx = Tier1PopupsInput { app, tokens, enabled, search_recents: ctx_in.search_recents };
-    if state.search_dropdown_open
-        && enabled
-        && let Some(anchor) = tier1_anchors.search_capsule
-    {
-        render_inline_search_dropdown(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-    }
-    if state.split_menu_open
-        && let Some(anchor) = tier1_anchors.split.or(state.gallery_anchor)
-    {
-        render_split_preset_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-    }
-    if state.palette_gallery_open && enabled {
-        let anchor = tier1_anchors.palette_gallery.or(state.gallery_anchor);
-        if let Some(anchor) = anchor {
-            render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-        } else {
-            state.palette_gallery_open = false;
-        }
-    }
-    if state.graph_type_gallery_open && enabled {
-        let anchor = tier1_anchors.graph_type_gallery.or(state.gallery_anchor);
-        if let Some(anchor) = anchor {
-            render_graph_type_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
-        } else {
-            state.graph_type_gallery_open = false;
-            state.graph_type_hover_option_id = None;
-        }
-    }
-    if state.overflow_menu_open
-        && let Some(anchor) = tier2_overflow.anchor
-        && !tier2_overflow.items.is_empty()
-    {
-        render_tier2_overflow_popup(ui.ctx(), &popup_ctx, state, &tier2_overflow.items, anchor, meta, intents);
-    }
-    if let Some(ref dd) = active_dropdown
-        && let Some(anchor) = tier1_anchors.dropdown_trigger
-        && state.open_dropdown_id.as_deref() == Some(dd.id.as_str())
-    {
-        render_toolbar_dropdown_popup(ui.ctx(), &popup_ctx, state, dd, anchor, meta, intents);
-    } else if !enabled {
+    if !enabled {
+        state.split_menu_open = false;
+        state.overflow_menu_open = false;
         state.open_dropdown_id = None;
+        state.search_dropdown_open = false;
+        state.palette_gallery_open = false;
+        state.graph_type_gallery_open = false;
+        state.graph_type_hover_option_id = None;
+    } else {
+        if state.search_dropdown_open
+            && let Some(anchor) = tier1_anchors.search_capsule
+        {
+            render_inline_search_dropdown(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+        }
+        if state.split_menu_open
+            && let Some(anchor) = tier1_anchors.split.or(state.gallery_anchor)
+        {
+            render_split_preset_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+        }
+        if state.palette_gallery_open {
+            let anchor = tier1_anchors.palette_gallery.or(state.gallery_anchor);
+            if let Some(anchor) = anchor {
+                render_palette_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+            } else {
+                state.palette_gallery_open = false;
+            }
+        }
+        if state.graph_type_gallery_open {
+            let anchor = tier1_anchors.graph_type_gallery.or(state.gallery_anchor);
+            if let Some(anchor) = anchor {
+                render_graph_type_gallery_popup(ui.ctx(), &popup_ctx, state, anchor, meta, intents);
+            } else {
+                state.graph_type_gallery_open = false;
+                state.graph_type_hover_option_id = None;
+            }
+        }
+        if state.overflow_menu_open
+            && let Some(anchor) = tier2_overflow.anchor
+            && !tier2_overflow.items.is_empty()
+        {
+            render_tier2_overflow_popup(ui.ctx(), &popup_ctx, state, &tier2_overflow.items, anchor, meta, intents);
+        }
+        if let Some(ref dd) = active_dropdown
+            && let Some(anchor) = tier1_anchors.dropdown_trigger
+            && state.open_dropdown_id.as_deref() == Some(dd.id.as_str())
+        {
+            render_toolbar_dropdown_popup(ui.ctx(), &popup_ctx, state, dd, anchor, meta, intents);
+        }
     }
 
     report.menu_popup_open = state.active_in_window_menu.is_some()

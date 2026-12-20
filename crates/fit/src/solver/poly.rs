@@ -17,7 +17,7 @@
 use curvebook_doc::{CiBound, FitMethod, IdentifiabilityMode};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, sym_eigen};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, scaled_norm2};
 
 use crate::diagnostics::CovarianceDiagnostics;
 use crate::solver::fit::FinalizedUncertainty;
@@ -359,16 +359,11 @@ impl CenteredPolyContext {
         let mut corr_mat = vec![vec![0.0_f64; p]; p];
 
         for i in 0..p {
-            let mut diag_sum = NeumaierSum::new();
-            for r in 0..p {
-                diag_sum.add(a[i][r] * a[i][r]);
-            }
-            let var_i = diag_sum.total().max(0.0);
-            let se_i = var_i.sqrt();
+            let se_i = scaled_norm2(&a[i]);
             if !se_i.is_finite() {
                 return None;
             }
-            cov_mat[i][i] = var_i;
+            cov_mat[i][i] = se_i * se_i;
             se[i] = se_i;
             if t_crit.is_finite() {
                 sym_lo[i] = raw_theta[i] - t_crit * se_i;
@@ -379,15 +374,30 @@ impl CenteredPolyContext {
         for i in 0..p {
             corr_mat[i][i] = if se[i] > 0.0 { 1.0 } else { f64::NAN };
             for j in (i + 1)..p {
+                let rho = if se[i] > 0.0 && se[j] > 0.0 {
+                    let mut corr_dot = NeumaierSum::new();
+                    for r in 0..p {
+                        corr_dot.add((a[i][r] / se[i]) * (a[j][r] / se[j]));
+                    }
+                    let val = corr_dot.total();
+                    if val.is_finite() { val.clamp_or_lo(-1.0, 1.0) } else { f64::NAN }
+                } else {
+                    f64::NAN
+                };
                 let mut dot = NeumaierSum::new();
                 for r in 0..p {
                     dot.add(a[i][r] * a[j][r]);
                 }
-                let cov_ij = dot.total();
+                let raw_cov_ij = dot.total();
+                let cov_ij = if raw_cov_ij.is_finite() {
+                    raw_cov_ij
+                } else if rho.is_finite() {
+                    (se[i] * rho) * se[j]
+                } else {
+                    raw_cov_ij
+                };
                 cov_mat[i][j] = cov_ij;
                 cov_mat[j][i] = cov_ij;
-                let denom = se[i] * se[j];
-                let rho = if denom > 0.0 { (cov_ij / denom).clamp_or_lo(-1.0, 1.0) } else { f64::NAN };
                 corr_mat[i][j] = rho;
                 corr_mat[j][i] = rho;
             }
@@ -465,5 +475,52 @@ mod tests {
 
         let huge_model = make_centered_model(4, 0.0, 1.0);
         assert!(!huge_model.grad(&[1e100], &[1.0, 1.0, 1.0, 1.0, 1.0], 0, &mut [0.0; 5]));
+    }
+
+    #[test]
+    fn transformed_covariance_preserves_finite_se_and_corr_at_extreme_offset() {
+        // HV-341: large offset where |a[0][r]| > 1e154 must still yield finite SEs, CIs, and correlations.
+        let mu_x = 1e55_f64;
+        let s_x = 1.0_f64;
+        let model = make_centered_model(3, mu_x, s_x);
+        let basis_m = model.basis_matrix().expect("basis_m");
+        assert!(basis_m[0][3].abs() > 1e160, "expected |M[0][3]| > 1e160, got {:e}", basis_m[0][3]);
+        let ctx = CenteredPolyContext { model, basis_m };
+        let mut cov_u = DenseMatrix::zeros(4, 4).expect("cov_u");
+        for i in 0..4 {
+            cov_u.set(i, i, 1.0).expect("set diag");
+        }
+        let raw_theta = [0.0; 4];
+        let c_unc = FinalizedUncertainty {
+            cov: CovarianceDiagnostics {
+                standard_errors: vec![1.0; 4],
+                symmetric_ci_lower: vec![-2.0; 4],
+                symmetric_ci_upper: vec![2.0; 4],
+                covariance_matrix: vec![vec![0.0; 4]; 4],
+                correlation_matrix: vec![vec![0.0; 4]; 4],
+                dependencies: vec![0.0; 4],
+                numerical_rank: 4,
+                ambiguous: false,
+            },
+            cov_unscaled: Some(cov_u.clone()),
+            sigma_w: 1.0,
+            t_crit: 2.0,
+            hougaard: vec![0.0; 4],
+            profile_cis: vec![(CiBound::Finite(-2.0), CiBound::Finite(2.0)); 4],
+            identifiability: crate::solver::identifiability::Assessment::default(),
+        };
+        let cov = ctx.transformed_covariance(&raw_theta, &cov_u, &c_unc).expect("finite transformed covariance");
+        for i in 0..4 {
+            assert!(cov.standard_errors[i].is_finite() && cov.standard_errors[i] > 0.0, "se[{i}]={}", cov.standard_errors[i]);
+            assert!(cov.symmetric_ci_lower[i].is_finite() && cov.symmetric_ci_upper[i].is_finite());
+            assert_eq!(cov.correlation_matrix[i][i], 1.0);
+            for j in 0..4 {
+                assert!(
+                    cov.correlation_matrix[i][j].is_finite() && (-1.0..=1.0).contains(&cov.correlation_matrix[i][j]),
+                    "corr[{i}][{j}]={}",
+                    cov.correlation_matrix[i][j]
+                );
+            }
+        }
     }
 }

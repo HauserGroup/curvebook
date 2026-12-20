@@ -285,17 +285,13 @@ pub fn active_graph_type_option_id(gs: &GraphSheet) -> &'static str {
     }
 }
 
-fn resolve_primary_source_data_sheet<'a>(doc: &'a ProjectDocument, id: &SheetId) -> Option<&'a DataSheet> {
-    doc.data_sheet(id).or_else(|| doc.result_sheet(id).and_then(|rs| rs.analyzable_data.as_ref()))
-}
-
 impl ChangeGraphTypeState {
     fn effective_source_table_kind(&self, doc: Option<&ProjectDocument>) -> Option<TableKind> {
         self.source_table_kind.or_else(|| {
             let d = doc?;
             let gid = self.graph_sheet_id.as_ref()?;
             let gs = d.graph_sheet(gid)?;
-            resolve_primary_source_data_sheet(d, &gs.spec.primary_source_sheet_id).map(DataSheet::kind)
+            d.resolve_source_data_sheet(&gs.spec.primary_source_sheet_id).map(DataSheet::kind)
         })
     }
 
@@ -316,7 +312,7 @@ impl ChangeGraphTypeState {
     /// Synchronize chooser state when opening or first visiting `graph`.
     pub fn open_for_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
         self.graph_sheet_id = Some(graph.id.clone());
-        let src = resolve_primary_source_data_sheet(doc, &graph.spec.primary_source_sheet_id);
+        let src = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id);
         self.source_table_kind = src.map(DataSheet::kind);
         self.column_design_hint = src.and_then(|ds| match &ds.archetype {
             TableArchetype::Column(c) => Some(c.design_hint),
@@ -324,6 +320,17 @@ impl ChangeGraphTypeState {
         });
 
         self.selected_option_id = String::from(active_graph_type_option_id(graph));
+        self.summary_measure = graph
+            .spec
+            .series
+            .iter()
+            .find_map(|s| match s.gdo {
+                GraphicalDataObject::BarWithReplicates { summary, .. } | GraphicalDataObject::AlignedDotPlot { summary, .. } => Some(summary),
+                GraphicalDataObject::FloatingBar { summary, .. } => summary,
+                _ => None,
+            })
+            .unwrap_or(SummaryMeasure::Mean);
+        self.error_bar_metric = graph.spec.series.iter().find_map(|s| s.y_error_bars.as_ref().map(|eb| eb.metric)).unwrap_or(ErrorBarMetric::Sd);
         if let Some((metric, staircase, err_disp)) = graph.spec.series.iter().find_map(|s| match s.gdo {
             GraphicalDataObject::KaplanMeierStep { display_metric, staircase, error_display, show_greenwood_ci, .. } => {
                 let effective_err = error_display.or_else(|| show_greenwood_ci.then_some(ErrorBarMetric::ConfidenceInterval95));
@@ -437,5 +444,65 @@ mod tests {
         state.open_for_graph(&gs, &doc);
         assert_eq!(state.selected_option_id, "col.box_whisker");
         assert_eq!(state.source_table_kind, Some(TableKind::Column));
+    }
+
+    #[test]
+    fn open_for_graph_syncs_summary_and_error_bars_and_follows_chained_results() {
+        let mut doc = ProjectDocument::new("Chained").expect("doc");
+        let ds_id = SheetId::try_new("d-col").expect("id");
+        let ds =
+            DataSheet::new(ds_id.clone(), "Col", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).expect("col")))
+                .expect("ds");
+        doc.data_sheets.push(ds.clone());
+
+        let rs1_spec =
+            AnalysisSpec::new("r-1", ds_id.clone(), AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: false }))
+                .expect("spec1");
+        let mut rs1 = ResultSheet::new(rs1_spec).expect("rs1");
+        rs1.status = curvebook_doc::ResultStatus::UpToDate;
+        let rs1_id = rs1.id.clone();
+        doc.result_sheets.push(rs1);
+
+        let rs2_spec =
+            AnalysisSpec::new("r-2", rs1_id, AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: false }))
+                .expect("spec2");
+        let mut rs2 = ResultSheet::new(rs2_spec).expect("rs2");
+        rs2.status = curvebook_doc::ResultStatus::UpToDate;
+        let rs2_id = rs2.id.clone();
+        doc.result_sheets.push(rs2);
+
+        let mut gs = GraphSheet::new_uninitialized_for_data("g-chain", &ds).expect("gs");
+        gs.spec.primary_source_sheet_id = rs2_id;
+        gs.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+            summary: SummaryMeasure::Median,
+            fill_color: curvebook_palette::Rgba8::WHITE,
+            border_color: curvebook_palette::Rgba8::BLACK,
+            border_width_pt: 1.0,
+            replicate_overlay: None,
+        };
+        gs.spec.series[0].y_error_bars =
+            Some(curvebook_doc::ErrorBarSpec { metric: ErrorBarMetric::InterquartileRange, ..curvebook_doc::ErrorBarSpec::default() });
+
+        let mut state = ChangeGraphTypeState::default();
+        state.open_for_graph(&gs, &doc);
+        assert_eq!(state.source_table_kind, Some(TableKind::Column));
+        assert_eq!(state.summary_measure, SummaryMeasure::Median);
+        assert_eq!(state.error_bar_metric, ErrorBarMetric::InterquartileRange);
+
+        // Reopening on a graph without bar summary/error bars resets both to defaults.
+        let mut fresh = GraphSheet::new_uninitialized_for_data("g-xy", &ds).expect("fresh");
+        fresh.spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
+            whiskers: curvebook_doc::WhiskerMethod::Tukey1_5Iqr,
+            fill_color: curvebook_palette::Rgba8::WHITE,
+            stroke_color: curvebook_palette::Rgba8::BLACK,
+            show_all_points: false,
+            show_outliers: true,
+        };
+        for s in &mut fresh.spec.series {
+            s.y_error_bars = None;
+        }
+        state.open_for_graph(&fresh, &doc);
+        assert_eq!(state.summary_measure, SummaryMeasure::Mean);
+        assert_eq!(state.error_bar_metric, ErrorBarMetric::Sd);
     }
 }

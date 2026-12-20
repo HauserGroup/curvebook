@@ -31,7 +31,7 @@ use curvebook_math::rng::DeterministicRng;
 use curvebook_math::sum::pearson_r;
 
 use super::types::{DendrogramMerge, KMeansResult, LinkageMethod};
-use curvebook_stats_core::common::{quantile_sorted, validate_finite_slice};
+use curvebook_stats_core::common::validate_finite_slice;
 use curvebook_stats_core::error::StatsError;
 
 pub(super) fn count_distinct_rows(rows: &[Vec<f64>]) -> usize {
@@ -189,12 +189,29 @@ impl CentroidUpdateScratch {
                     for (j, slot) in cent.iter_mut().enumerate() {
                         self.col_buf.clear();
                         self.col_buf.extend(members.iter().map(|&idx| rows[idx][j]));
-                        self.col_buf.sort_by(f64::total_cmp);
-                        *slot = quantile_sorted(&self.col_buf, 0.5).unwrap_or(0.0);
+                        *slot = median_in_place(&mut self.col_buf);
                     }
                 }
             }
         }
+    }
+}
+
+#[inline]
+fn median_in_place(buf: &mut [f64]) -> f64 {
+    let m = buf.len();
+    if m == 0 {
+        return 0.0;
+    }
+    let mid = m / 2;
+    let (_, hi, _) = buf.select_nth_unstable_by(mid, f64::total_cmp);
+    let hi_val = *hi;
+    if m % 2 == 1 {
+        hi_val
+    } else {
+        let lo_val = buf[..mid].iter().copied().max_by(f64::total_cmp).unwrap_or(hi_val);
+        let diff = hi_val - lo_val;
+        if diff.is_finite() { lo_val + 0.5 * diff } else { 0.5 * lo_val + 0.5 * hi_val }
     }
 }
 
@@ -206,10 +223,11 @@ fn recompute_cluster_centroid(rows: &[Vec<f64>], assignments: &[usize], c_idx: u
     match distance {
         ClusterDistance::Manhattan => {
             let mut cent = vec![0.0_f64; d];
+            let mut col = Vec::with_capacity(members.len());
             for (j, slot) in cent.iter_mut().enumerate() {
-                let mut col: Vec<f64> = members.iter().map(|r| r[j]).collect();
-                col.sort_by(f64::total_cmp);
-                *slot = quantile_sorted(&col, 0.5).unwrap_or(0.0);
+                col.clear();
+                col.extend(members.iter().map(|r| r[j]));
+                *slot = median_in_place(&mut col);
             }
             cent
         }
@@ -584,7 +602,7 @@ fn compute_mean_silhouette(rows: &[Vec<f64>], assignments: &[usize], k: usize) -
 #[must_use]
 pub fn compute_mean_silhouette_from_dist(dist_mat: &[Vec<f64>], assignments: &[usize], k: usize) -> f64 {
     let n = dist_mat.len();
-    if k < 2 || n <= k || assignments.len() != n {
+    if k < 2 || n <= k || assignments.len() != n || dist_mat.iter().any(|row| row.len() != n) {
         return 0.0;
     }
     let mut sum_s = 0.0_f64;
@@ -1002,20 +1020,20 @@ pub fn hierarchical_clustering_pairwise_complete(
     hierarchical_clustering_from_dist(&dist_mat, linkage).map(Some)
 }
 
-fn resolve_node_members(node_id: isize, leaf_n: usize, merged_members: &[Vec<usize>]) -> Result<&[usize], StatsError> {
+fn resolve_merge_slot(node_id: isize, leaf_n: usize, current_nodes: usize, param: &'static str) -> Result<usize, StatsError> {
     if node_id < 0 {
-        let leaf = (-node_id - 1) as usize;
-        if leaf >= leaf_n {
-            return Err(StatsError::InvalidParameter { name: "dendrogram_node", value: node_id as f64 });
-        }
-        Ok(&merged_members[leaf])
+        let leaf = node_id.unsigned_abs().checked_sub(1).ok_or(StatsError::InvalidParameter { name: param, value: node_id as f64 })?;
+        if leaf < leaf_n && leaf < current_nodes { Ok(leaf) } else { Err(StatsError::InvalidParameter { name: param, value: node_id as f64 }) }
     } else {
         let step_idx = node_id as usize;
-        merged_members
-            .get(leaf_n + step_idx)
-            .map(Vec::as_slice)
-            .ok_or(StatsError::InvalidParameter { name: "dendrogram_merge_step", value: node_id as f64 })
+        leaf_n.checked_add(step_idx).filter(|&slot| slot < current_nodes).ok_or(StatsError::InvalidParameter { name: param, value: node_id as f64 })
     }
+}
+
+fn resolve_node_members(node_id: isize, leaf_n: usize, merged_members: &[Vec<usize>]) -> Result<&[usize], StatsError> {
+    let param = if node_id < 0 { "dendrogram_node" } else { "dendrogram_merge_step" };
+    let slot = resolve_merge_slot(node_id, leaf_n, merged_members.len(), param)?;
+    merged_members.get(slot).map(Vec::as_slice).ok_or(StatsError::InvalidParameter { name: param, value: node_id as f64 })
 }
 
 /// Compute the symmetric `n x n` cophenetic distance matrix from a dendrogram merge schedule.
@@ -1079,12 +1097,9 @@ pub fn cut_dendrogram(n: usize, merges: &[DendrogramMerge], k: usize) -> Result<
     let mut node_members: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
     let mut active_roots: Vec<bool> = vec![true; n + merges.len()];
     let n_merges = n - k;
-    for (step, merge) in merges.iter().take(n_merges).enumerate() {
-        let left_slot = if merge.left < 0 { (-merge.left - 1) as usize } else { n + (merge.left as usize) };
-        let right_slot = if merge.right < 0 { (-merge.right - 1) as usize } else { n + (merge.right as usize) };
-        if left_slot >= node_members.len() || right_slot >= node_members.len() {
-            return Err(StatsError::InvalidParameter { name: "dendrogram_merge_ref", value: step as f64 });
-        }
+    for merge in merges.iter().take(n_merges) {
+        let left_slot = resolve_merge_slot(merge.left, n, node_members.len(), "dendrogram_merge_ref")?;
+        let right_slot = resolve_merge_slot(merge.right, n, node_members.len(), "dendrogram_merge_ref")?;
         let mut combined = node_members[left_slot].clone();
         combined.extend_from_slice(&node_members[right_slot]);
         active_roots[left_slot] = false;
@@ -1119,11 +1134,8 @@ pub fn cut_dendrogram_at_height(n: usize, merges: &[DendrogramMerge], cut_height
     let mut active_roots: Vec<bool> = vec![true; n + merges.len()];
     let mut subtree_max_height: Vec<f64> = vec![0.0; n + merges.len()];
     for (step, merge) in merges.iter().enumerate() {
-        let left_slot = if merge.left < 0 { (-merge.left - 1) as usize } else { n + (merge.left as usize) };
-        let right_slot = if merge.right < 0 { (-merge.right - 1) as usize } else { n + (merge.right as usize) };
-        if left_slot >= node_members.len() || right_slot >= node_members.len() {
-            return Err(StatsError::InvalidParameter { name: "dendrogram_merge_ref", value: step as f64 });
-        }
+        let left_slot = resolve_merge_slot(merge.left, n, node_members.len(), "dendrogram_merge_ref")?;
+        let right_slot = resolve_merge_slot(merge.right, n, node_members.len(), "dendrogram_merge_ref")?;
         let mut combined = node_members[left_slot].clone();
         combined.extend_from_slice(&node_members[right_slot]);
         // Monotonic upper-envelope cut guards against Centroid/Median linkage height inversions:

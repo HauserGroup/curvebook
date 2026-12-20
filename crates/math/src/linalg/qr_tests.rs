@@ -94,3 +94,148 @@ fn pivoted_qr_workspace_with_capacity_clamps_extreme_dimensions() {
         assert!((out[1] - 4.0).abs() < 1e-14);
     }
 }
+
+#[test]
+fn qr_and_pivoted_qr_reconstruct_a_and_detect_collinearity() {
+    use super::{parameter_dependencies, qr, qr_col_pivoted, solve_linear_least_squares};
+    use crate::linalg::matrix::DenseMatrix;
+
+    let a = DenseMatrix::from_row_major(
+        4,
+        3,
+        vec![
+            1.0, 2.0, 3.0, //
+            4.0, 5.0, 6.0, //
+            7.0, 8.0, 10.0, //
+            2.0, 1.0, 0.0,
+        ],
+    )
+    .unwrap();
+    let uqr = qr(&a).unwrap();
+    let q = uqr.thin_q().unwrap();
+    let r = uqr.r().unwrap();
+    let recon = q.matmul(&r).unwrap();
+    for i in 0..4 {
+        for j in 0..3 {
+            assert!((recon.entry(i, j) - a.entry(i, j)).abs() < 1e-14);
+        }
+    }
+
+    // Exact collinear column: col 2 == 2 * col 0 + col 1.
+    let sing = DenseMatrix::from_row_major(
+        5,
+        3,
+        vec![
+            1.0, 1.0, 3.0, //
+            2.0, 0.0, 4.0, //
+            3.0, -1.0, 5.0, //
+            4.0, 2.0, 10.0, //
+            5.0, 3.0, 13.0,
+        ],
+    )
+    .unwrap();
+    let pqr = qr_col_pivoted(&sing).unwrap();
+    assert_eq!(pqr.rank(), 2);
+    assert!(!pqr.is_full_rank());
+    assert_eq!(pqr.aliased_columns().len(), 1);
+
+    // Fallback least-squares must succeed without dividing by zero or panicking!
+    let y = [4.0, 4.0, 4.0, 12.0, 16.0];
+    let (sol, _cov) = solve_linear_least_squares(&sing, &y).unwrap();
+    assert_eq!(sol.rank, 2);
+    assert!(sol.rss < 1e-24);
+
+    let deps = parameter_dependencies(&a).unwrap();
+    assert_eq!(deps.len(), 3);
+    assert!(deps.iter().all(|&d| (0.0..1.0).contains(&d)));
+}
+
+#[test]
+fn unpivoted_qr_handles_leading_zero_column_rank_and_refinement_stays_finite() {
+    use super::{qr, qr_col_pivoted};
+    use crate::linalg::matrix::DenseMatrix;
+
+    let leading_zero = DenseMatrix::from_row_major(2, 2, vec![0.0, 1.0, 0.0, 2.0]).unwrap();
+    let uqr = qr(&leading_zero).unwrap();
+    assert_eq!(uqr.rank(), 1);
+    assert!(!uqr.is_full_rank());
+    assert_eq!(uqr.aliased_columns(), vec![0]);
+
+    let q = uqr.full_q().unwrap();
+    let r = uqr.r().unwrap();
+    let recon = q.matmul(&r).unwrap();
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((recon.entry(i, j) - leading_zero.entry(i, j)).abs() < 1e-14);
+        }
+    }
+    let basic = uqr.solve_basic(&[3.0, 6.0]).unwrap();
+    assert!(basic.iter().all(|v| v.is_finite()));
+    assert_eq!(basic[0], 0.0);
+
+    let pqr = qr_col_pivoted(&leading_zero).unwrap();
+    assert_eq!(pqr.rank(), 1);
+    assert_eq!(pqr.aliased_columns(), vec![0]);
+}
+
+#[test]
+fn pivoted_qr_workspace_matches_qr_col_pivoted_across_reuses() {
+    use super::qr_col_pivoted;
+    use crate::linalg::matrix::DenseMatrix;
+
+    let mut ws = super::PivotedQrWorkspace::with_capacity(8, 4);
+    let mut out = Vec::new();
+    let cases: &[(&[f64], usize, usize, &[f64])] = &[
+        // Full-rank Vandermonde-like system
+        (&[1.0, -1.0, 1.0, 1.0, -0.5, 0.25, 1.0, 0.0, 0.0, 1.0, 0.5, 0.25, 1.0, 1.0, 1.0], 5, 3, &[2.1, 1.2, 0.9, 1.4, 2.7]),
+        // Rank-deficient system
+        (&[1.0, 2.0, 3.0, 1.0, 4.0, 5.0, 1.0, 6.0, 7.0, 1.0, 8.0, 9.0], 4, 3, &[4.0, 6.0, 8.0, 10.0]),
+        // Larger dimensions exceeding initial capacity
+        (
+            &[
+                1.0, 0.1, 0.01, 0.001, 1.0, 0.2, 0.04, 0.008, 1.0, 0.4, 0.16, 0.064, 1.0, 0.7, 0.49, 0.343, 1.0, 0.9, 0.81, 0.729, 1.0, 1.1, 1.21,
+                1.331, 1.0, 1.5, 2.25, 3.375, 1.0, 2.0, 4.0, 8.0, 1.0, 2.5, 6.25, 15.625,
+            ],
+            9,
+            4,
+            &[1.0, 1.5, 2.3, 3.1, 4.0, 5.2, 7.8, 11.4, 17.0],
+        ),
+    ];
+    for &(data, m, n, b) in cases {
+        let mat = DenseMatrix::from_row_major(m, n, data.to_vec()).unwrap();
+        let pqr = qr_col_pivoted(&mat).unwrap();
+        let expected = pqr.solve_basic(b).unwrap();
+
+        super::qr_col_pivoted_into(m, n, data, &mut ws).unwrap();
+        assert_eq!(ws.rank(), pqr.rank());
+        assert_eq!(ws.permutation(), pqr.permutation());
+        ws.solve_basic_into(b, &mut out).unwrap();
+        assert_eq!(out.len(), expected.len());
+        for (&got, &exp) in out.iter().zip(expected.iter()) {
+            assert!((got - exp).abs() <= 1e-14, "got={got} vs exp={exp}");
+        }
+    }
+}
+
+#[test]
+fn qr_rank_and_default_tol_handle_subnormal_matrices_without_underflow() {
+    use super::{qr, qr_col_pivoted};
+    use crate::linalg::matrix::DenseMatrix;
+
+    let s = 1e-315_f64;
+    let rank1 = DenseMatrix::from_row_major(2, 2, vec![s, 1.5 * s, 3.0 * s, 4.5 * s]).unwrap();
+    let pqr = qr_col_pivoted(&rank1).unwrap();
+    assert!(pqr.default_tol() > 0.0, "pivoted QR subnormal default_tol underflowed to 0.0");
+    assert_eq!(pqr.rank(), 1);
+
+    let uqr = qr(&rank1).unwrap();
+    assert!(uqr.default_tol() > 0.0, "unpivoted QR subnormal default_tol underflowed to 0.0");
+    assert_eq!(uqr.rank(), 1);
+
+    let full = DenseMatrix::from_row_major(2, 2, vec![s, 0.0, 0.0, s]).unwrap();
+    assert_eq!(qr_col_pivoted(&full).unwrap().rank(), 2);
+
+    let tiny = f64::from_bits(1);
+    let one_ulp = DenseMatrix::from_row_major(2, 2, vec![tiny, 0.0, 0.0, 0.0]).unwrap();
+    assert_eq!(qr_col_pivoted(&one_ulp).unwrap().rank(), 1);
+}

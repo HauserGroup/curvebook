@@ -101,15 +101,15 @@ impl Default for RemoveBaselineDraft {
 /// Transient UI state for `Normalize`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizeDraft {
-    pub zero_idx: usize,
-    pub hundred_idx: usize,
+    pub zero_idx: Option<usize>,
+    pub hundred_idx: Option<usize>,
     pub percent: bool,
     pub per_dataset: bool,
 }
 
 impl Default for NormalizeDraft {
     fn default() -> Self {
-        Self { zero_idx: 0, hundred_idx: 0, percent: true, per_dataset: true }
+        Self { zero_idx: Some(0), hundred_idx: Some(0), percent: true, per_dataset: true }
     }
 }
 
@@ -135,6 +135,7 @@ pub struct MvFilterDraft {
     pub filter_rows: Vec<MvFilterPredicateRow>,
     pub derived_title_draft: String,
     pub derived_cols: Vec<(String, String)>,
+    pub(super) validation_cache: Option<(String, String, Option<String>)>,
 }
 
 /// Transient UI state for `Transpose` and `PruneRows`.

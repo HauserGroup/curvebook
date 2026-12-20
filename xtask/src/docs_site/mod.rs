@@ -373,19 +373,18 @@ fn build_manual_into(
     let generated_root = manual_dir.join(crate::pages_site::MANUAL_ROOT_SUBDIR);
     reject_symlink_path(&generated_root)?;
     let sitemap = seo::write_sitemap_into(root, Some(manual_dir), &generated_root)?;
-    llms::write_llms_files_into(root, &generated_root)?;
-    let read_root = |name: &str| std::fs::read_to_string(generated_root.join(name)).map_err(|e| format!("read {name}: {e}"));
+    let llms = llms::write_llms_files_into(root, &generated_root, Some(clean_ver))?;
     Ok(BuiltManual {
         site,
         minor_dir,
         is_newest,
         generated_root: BuiltManualFiles {
             sitemap,
-            llms_txt: read_root("llms.txt")?,
-            llms_full: read_root("llms-full.txt")?,
-            agents_md: read_root("agents.md")?,
-            skill_md: read_root("skill.md")?,
-            mcp_server_card: read_root(llms::MCP_SERVER_CARD_REL_PATH)?,
+            llms_txt: llms.llms_txt,
+            llms_full: llms.llms_full,
+            agents_md: llms.agents_md,
+            skill_md: llms.skill_md,
+            mcp_server_card: llms.mcp_server_card,
         },
     })
 }

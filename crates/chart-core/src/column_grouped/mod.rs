@@ -3,7 +3,7 @@
 
 mod brackets_cld;
 mod items;
-mod nested;
+pub(crate) mod nested;
 mod raincloud;
 mod summary_bars;
 
@@ -250,11 +250,30 @@ fn configure_vertical_plot_rect(
 struct OrientedAxisDomains<'a> {
     is_horizontal: bool,
     has_y2: bool,
+    has_categorical_ticks: bool,
     cat_vals: &'a [f64],
     val_vals: &'a [f64],
     y2_vals: &'a [f64],
     include_zero: bool,
     headroom: f64,
+}
+
+fn build_category_axis(
+    spec: &AxisSpec,
+    orientation: crate::scales::AxisOrientation,
+    px_start: f64,
+    px_end: f64,
+    cat_vals: &[f64],
+    has_categorical_ticks: bool,
+) -> SegmentedAxis {
+    // Categorical axes use synthetic `[0.0, N]` slot bounds padded symmetrically on both sides;
+    // do not let numeric-data `clamp_positive_min_at_zero` clip the left pad to `0.0` while
+    // padding the right side (which shifts clusters asymmetrically left).
+    if has_categorical_ticks {
+        crate::scales::with_legacy_v1_axis_mode(true, || SegmentedAxis::build(spec, orientation, px_start, px_end, cat_vals, false, 0.0))
+    } else {
+        SegmentedAxis::build(spec, orientation, px_start, px_end, cat_vals, false, 0.0)
+    }
 }
 
 fn build_oriented_axes(
@@ -272,16 +291,28 @@ fn build_oriented_axes(
             domains.include_zero,
             domains.headroom,
         );
-        let y_axis =
-            SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, false, 0.0);
+        let y_axis = build_category_axis(
+            &graph.spec.y_axis,
+            crate::scales::AxisOrientation::Vertical,
+            r.bottom(),
+            r.y,
+            domains.cat_vals,
+            domains.has_categorical_ticks,
+        );
         let y2_axis = domains.has_y2.then(|| {
             let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
-            SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, false, 0.0)
+            build_category_axis(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, domains.has_categorical_ticks)
         });
         (x_axis, y_axis, y2_axis)
     } else {
-        let x_axis =
-            SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), domains.cat_vals, false, 0.0);
+        let x_axis = build_category_axis(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            r.x,
+            r.right(),
+            domains.cat_vals,
+            domains.has_categorical_ticks,
+        );
         let y_axis = SegmentedAxis::build(
             &graph.spec.y_axis,
             crate::scales::AxisOrientation::Vertical,
@@ -500,7 +531,16 @@ pub fn compile_column_or_grouped_graph_with_typography(
     let (x_axis, y_axis, y2_axis) = build_oriented_axes(
         graph,
         r,
-        &OrientedAxisDomains { is_horizontal, has_y2, cat_vals: &cat_vals, val_vals: &val_vals, y2_vals: &y2_vals, include_zero, headroom },
+        &OrientedAxisDomains {
+            is_horizontal,
+            has_y2,
+            has_categorical_ticks: !tick_positions.is_empty(),
+            cat_vals: &cat_vals,
+            val_vals: &val_vals,
+            y2_vals: &y2_vals,
+            include_zero,
+            headroom,
+        },
     );
 
     let cat_ticks_opt = (!tick_positions.is_empty()).then_some(tick_positions.as_slice());

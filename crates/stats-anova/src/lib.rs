@@ -132,6 +132,7 @@ pub use nonparametric::{KruskalWallisPMethod, friedman_test, kruskal_wallis_test
 pub use one_way::{
     ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, trimmed_means_one_way_anova, unequal_variance_one_way_anova,
 };
+pub use posthoc::executed_one_way_multiplicity_method;
 pub use reml::{
     fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_multi_vc_reml, fit_multi_vc_reml_with_df_method,
     fit_multi_vc_reml_with_policy, fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy,
@@ -168,4 +169,45 @@ pub fn run_anova_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<Resu
     };
     common::finalize_result_sheet(&mut out, &spec.kind);
     Ok(out)
+}
+
+/// Format a checklist *P*-value clause (`"P = 0.0423"` or `"P < 0.0001"`), omitting `=` whenever
+/// [`curvebook_math::format_checklist_p_value`] returns a `< ...` bound.
+pub(crate) fn format_checklist_p_clause(label: &str, p: f64) -> String {
+    let val = curvebook_math::format_checklist_p_value(p);
+    if val.starts_with('<') || val.starts_with('>') { format!("{label} {val}") } else { format!("{label} = {val}") }
+}
+
+/// Format an optional finite Mauchly *P*-value clause (`"P = n/a"` when non-finite, `"P < 0.0001"`
+/// for sub-`1e-4`, `"P = 0.1234"` otherwise; compact form uses `"P=..."` / `"P < ..."`).
+pub(crate) fn format_mauchly_p_clause(label: &str, p: f64, compact: bool) -> String {
+    if !p.is_finite() {
+        return if compact { format!("{label}=n/a") } else { format!("{label} = n/a") };
+    }
+    let val = curvebook_math::format_checklist_p_value(p);
+    if val.starts_with('<') || val.starts_with('>') {
+        format!("{label} {val}")
+    } else if compact {
+        format!("{label}={val}")
+    } else {
+        format!("{label} = {val}")
+    }
+}
+
+#[cfg(test)]
+mod checklist_p_format_tests {
+    use super::{format_checklist_p_clause, format_mauchly_p_clause};
+
+    #[test]
+    fn checklist_p_clauses_omit_equals_for_less_than_floor() {
+        assert_eq!(format_checklist_p_clause("P", 1e-6), "P < 0.0001");
+        assert_eq!(format_checklist_p_clause("p", 0.0), "p < 0.0001");
+        assert_eq!(format_checklist_p_clause("P", 0.0423), "P = 0.0423");
+        assert_eq!(format_mauchly_p_clause("P", 1e-6, true), "P < 0.0001");
+        assert_eq!(format_mauchly_p_clause("P", 0.25, true), "P=0.2500");
+        assert_eq!(format_mauchly_p_clause("P", f64::NAN, true), "P=n/a");
+        assert_eq!(format_mauchly_p_clause("Mauchly P", 1e-6, false), "Mauchly P < 0.0001");
+        assert_eq!(format_mauchly_p_clause("Mauchly P", 0.25, false), "Mauchly P = 0.2500");
+        assert_eq!(format_mauchly_p_clause("Mauchly P", f64::NAN, false), "Mauchly P = n/a");
+    }
 }

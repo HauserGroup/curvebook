@@ -261,8 +261,9 @@ fn closing_window_error_output(err: &str) -> LiveControlFrameOutput {
     LiveControlFrameOutput { response_bytes, quit: true, close_connection: true, auth_succeeded: None }
 }
 
-/// UI-thread callback invoked after each live-control request executes.
-pub type LiveControlPostHook = Box<dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
+/// UI-thread callback invoked after each live-control request executes, carrying the active
+/// window's stable `preference_baseline_id` (`HV-235`).
+pub type LiveControlPostHook = Box<dyn FnMut(u64, &UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
 
 /// One inbound control request queued for execution on the live UI thread.
 pub struct LiveControlRequest {
@@ -287,5 +288,39 @@ impl LiveControlChannel {
     pub fn with_post_hook(mut self, hook: LiveControlPostHook) -> Self {
         self.post_hook = Some(hook);
         self
+    }
+}
+
+pub(super) fn live_request_blocked_by_background_task(method: &str, params: &Value) -> bool {
+    match method {
+        "command_batch" => true,
+        "command" | "ui.invoke_menu" => params
+            .get("command_id")
+            .or_else(|| params.get("id"))
+            .and_then(Value::as_str)
+            .is_some_and(crate::desktop_host::command_may_mutate_for_background_guard),
+        _ => false,
+    }
+}
+
+impl crate::gui_window::CurveBookNativeApp {
+    pub(crate) fn fail_deferred_live_requests(&mut self, reason: &str) {
+        if let Some(pending) = self.live.pending_live_action.take() {
+            let _ = pending.req.reply_tx.send(Err(String::from(reason)));
+        }
+        for deferred in self.live.deferred_live_requests.drain(..) {
+            let _ = deferred.req.reply_tx.send(Err(String::from(reason)));
+        }
+    }
+
+    pub(crate) fn drain_pending_control_on_exit(&mut self) {
+        self.fail_deferred_live_requests("desktop window is closing");
+        let Some(ctrl) = self.live.live_control.take() else {
+            return;
+        };
+        ctrl.shutdown.store(true, Ordering::Release);
+        while let Ok(req) = ctrl.request_rx.try_recv() {
+            let _ = req.reply_tx.send(Err(String::from("desktop window is closing")));
+        }
     }
 }

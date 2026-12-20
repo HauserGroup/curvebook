@@ -21,7 +21,7 @@ fn gap_spinner_state(ui: &egui::Ui, key: (&str, &str)) -> ScrubUnitFieldState {
 }
 
 fn save_gap_spinner_state(ui: &egui::Ui, key: (&str, &str), st: ScrubUnitFieldState) {
-    ui.ctx().data_mut(|d| d.insert_temp(Id::unique(key), st));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), Id::unique(key), st);
 }
 
 pub(super) fn render_protrusion_grid_and_shared_legend_controls(

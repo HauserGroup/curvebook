@@ -67,8 +67,11 @@ fn is_test_or_bench(rel: &str) -> bool {
     rel.contains("/tests/") || rel.ends_with("/tests.rs") || rel.ends_with("tests.rs") || rel.contains("/benches/")
 }
 
-fn is_generated_rust(src: &str) -> bool {
-    src.lines().take(5).any(|line| line.contains("@generated") || line.contains("Do not edit by hand"))
+/// Canonical generated Rust paths exempt from [`SRC_MAX_LINES`] when carrying a generated header (HV-633).
+const GENERATED_RUST_ALLOWLIST: &[&str] = &["crates/mcp/src/ui_catalog.rs"];
+
+fn is_generated_rust(rel: &str, src: &str) -> bool {
+    GENERATED_RUST_ALLOWLIST.contains(&rel) && src.lines().take(5).any(|line| line.contains("@generated") || line.contains("Do not edit by hand"))
 }
 
 /// Parse a `path\tmax_lines` TSV baseline table, ignoring `#` comments and blank lines.
@@ -100,7 +103,7 @@ pub(super) fn check_file_sizes_cached(root: &Path, cache: &mut WorkspaceRsCache,
         let Some(cached) = cache.get_mut(root, &rel) else {
             continue;
         };
-        if is_generated_rust(&cached.src) {
+        if is_generated_rust(&rel, &cached.src) {
             continue;
         }
         let lines = cached.src.lines().count();

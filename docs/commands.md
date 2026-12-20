@@ -651,7 +651,7 @@ Registered commands: 139
 - **Menu:** `File/Export/Results (CSV)`
 - **Summary:** Export a specific tab or tidy combined CSV representation of a result sheet and optionally save it atomically.
 - **Beginner note:** Exports result tables to CSV/TSV text with configurable delimiter and decimal separator.
-- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `sheet_id*` (string), `tab_id` (string|null), `tab_index` (integer|null)
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `neutralize_formulas` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `tab_id` (string|null), `tab_index` (integer|null)
 
 ### `analysis.exportJson` — Export Results (JSON)
 
@@ -659,7 +659,7 @@ Registered commands: 139
 - **Menu:** `File/Export/Results (JSON)`
 - **Summary:** Serialize a result sheet (tables, scalars, parameters, checklist) to JSON and optionally save it atomically.
 - **Beginner note:** Exports an analysis result sheet as structured JSON text or saves it to a `.json` file.
-- **Parameters:** `path` (string|null), `pretty` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `path` (string|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string)
 
 ### `analysis.retargetData` — Change Data Analyzed
 
@@ -748,7 +748,7 @@ Registered commands: 139
 - **Menu:** `File/Export/Methods Report`
 - **Summary:** Generate a publication-ready statistical methods prose report in `plain`, `markdown`, or `latex`, optionally saving to disk.
 - **Beginner note:** Creates a narrative methods paragraph describing the statistical test, sample sizes, and options used.
-- **Parameters:** `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `scope` (string|null)
+- **Parameters:** `format` (string|null), `path` (string|null), `result_sheet_id*` (string), `return_bytes` (boolean|null), `scope` (string|null)
 
 ### `stats.pvalueStack` — Multiple Testing p-Value Adjustment
 
@@ -756,7 +756,7 @@ Registered commands: 139
 - **Menu:** `Analyze/Multiple Testing p-Value Adjustment`
 - **Summary:** Adjust a column stack of raw P values across 9 FWER/FDR multiplicity procedures and report discoveries.
 - **Beginner note:** Adjusts a column of P values using Bonferroni, Holm, Hochberg, Hommel, Šídák, Holm-Šídák, Benjamini-Hochberg, BKY two-stage, or Benjamini-Yekutieli (short aliases: `bonferroni`, `holm`, `hochberg`, `hommel`, `BH`, `fdr`, `BY`).
-- **Parameters:** `column` (integer|null), `method` (string|null), `overwrite` (boolean|null), `p_value_format` (any), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `source_sheet_id*` (string), `threshold` (number|null), `title` (string|null)
+- **Parameters:** `allow_failed` (boolean|null), `column` (integer|null), `method` (string|null), `overwrite` (boolean|null), `p_value_format` (any), `selected_data_sets` (array|null), `sheet_id` (string|null), `show_significance_stars` (boolean|null), `source_sheet_id*` (string), `threshold` (number|null), `title` (string|null)
 
 ### `stats.run` — Run Statistical Test
 

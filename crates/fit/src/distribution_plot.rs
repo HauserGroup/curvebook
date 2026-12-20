@@ -428,12 +428,17 @@ fn default_continuous_range(family: TheoreticalDistributionFamily, p: &[f64]) ->
     }
 }
 
-fn checked_discrete_range(
+fn checked_discrete_range<FMin, FMax>(
     plot_x_min: Option<f64>,
     plot_x_max: Option<f64>,
-    default_max: impl FnOnce() -> Result<u64, FitError>,
+    default_min: FMin,
+    default_max: FMax,
     upper_cap: Option<u64>,
-) -> Result<(u64, u64, usize), FitError> {
+) -> Result<(u64, u64, usize), FitError>
+where
+    FMin: FnOnce() -> u64,
+    FMax: FnOnce() -> Result<u64, FitError>,
+{
     let k_min = match plot_x_min {
         Some(v) => {
             if !v.is_finite() || v > MAX_EXACT_DISCRETE_K_F64 {
@@ -444,7 +449,7 @@ fn checked_discrete_range(
             }
             v.ceil().max(0.0) as u64
         }
-        None => 0,
+        None => default_min(),
     };
     let k_max = match plot_x_max {
         Some(v) => {
@@ -509,7 +514,7 @@ pub fn evaluate_theoretical_distribution(
             TheoreticalDistributionFamily::Binomial => {
                 let n = resolved_parameters[0] as u64;
                 let p = resolved_parameters[1];
-                let (k_min, k_max, count) = checked_discrete_range(plot_x_min, plot_x_max, || Ok(n), Some(n))?;
+                let (k_min, k_max, count) = checked_discrete_range(plot_x_min, plot_x_max, || 0, || Ok(n), Some(n))?;
                 let mut xs = Vec::with_capacity(count);
                 let mut ys = Vec::with_capacity(count);
                 let mut cdfs = Vec::with_capacity(count);
@@ -528,6 +533,13 @@ pub fn evaluate_theoretical_distribution(
                 let (k_min, k_max, count) = checked_discrete_range(
                     plot_x_min,
                     plot_x_max,
+                    || {
+                        if plot_x_max.is_none() && lambda > 100.0 {
+                            (lambda - 6.0 * lambda.sqrt()).floor().clamp_or_lo(0.0, MAX_EXACT_DISCRETE_K_F64) as u64
+                        } else {
+                            0
+                        }
+                    },
                     || {
                         let raw = (lambda + 6.0 * lambda.sqrt()).ceil().max(14.0);
                         if !raw.is_finite() || raw > MAX_EXACT_DISCRETE_K_F64 {
@@ -843,5 +855,38 @@ mod tests {
         };
         let p_plot = evaluate_theoretical_distribution(&p_spec, &HookContext::default(), None, None, 10).expect("poisson plot");
         assert!((p_plot.shaded_regions[0].area - expected_p4).abs() < 1e-12);
+    }
+
+    #[test]
+    fn poisson_default_range_centers_on_large_lambda_without_grid_overflow() {
+        // HV-521: Poisson(lambda > 98,115) with default bounds must center on lambda +/- 6*sqrt(lambda).
+        for lambda in [200_000.0_f64, 1_000_000.0_f64] {
+            let spec = TheoreticalDistributionSpec {
+                family: TheoreticalDistributionFamily::Poisson,
+                parameters: vec![lambda],
+                parameter_hooks: Vec::new(),
+                cumulative: false,
+                tail_shade: DistributionTailShade::None,
+            };
+            let plot = evaluate_theoretical_distribution(&spec, &HookContext::default(), None, None, 100).expect("large lambda poisson");
+            let expected_min = (lambda - 6.0 * lambda.sqrt()).floor();
+            let expected_max = (lambda + 6.0 * lambda.sqrt()).ceil();
+            assert_eq!(plot.x.first().copied(), Some(expected_min));
+            assert_eq!(plot.x.last().copied(), Some(expected_max));
+            let pmf_sum: f64 = plot.y.iter().sum();
+            assert!((pmf_sum - 1.0).abs() < 1e-7, "lambda={lambda} pmf_sum={pmf_sum}");
+        }
+
+        // Explicit plot_x_max with default plot_x_min still starts at 0 without inverting bounds.
+        let tail_spec = TheoreticalDistributionSpec {
+            family: TheoreticalDistributionFamily::Poisson,
+            parameters: vec![200_000.0],
+            parameter_hooks: Vec::new(),
+            cumulative: false,
+            tail_shade: DistributionTailShade::None,
+        };
+        let tail_plot = evaluate_theoretical_distribution(&tail_spec, &HookContext::default(), None, Some(500.0), 100).expect("explicit upper bound");
+        assert_eq!(tail_plot.x.first().copied(), Some(0.0));
+        assert_eq!(tail_plot.x.last().copied(), Some(500.0));
     }
 }

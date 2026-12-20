@@ -929,11 +929,10 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
                 if let Some(tok) = find_forbidden_guide_id(line) {
                     violations.push(format!("{}:{}: forbidden internal ID `{tok}` in user guide", guide.repo_path, idx + 1));
                 }
-                if tier1_target.is_none()
-                    && let Some(repo_pat) = find_repo_internal_path(line)
-                {
+                if let Some(repo_pat) = find_repo_internal_path(line) {
+                    let tier_desc = if tier1_target.is_some() { "Tier 1 scientist guide" } else { "Tier 2 user reference" };
                     violations.push(format!(
-                        "{}:{}: Tier 2 user reference contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)",
+                        "{}:{}: {tier_desc} contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)",
                         guide.repo_path,
                         idx + 1
                     ));
@@ -973,15 +972,14 @@ pub fn check_guide_readability(root: &Path) -> Result<(), String> {
         check_audience_banner(&repo_path, &raw, tier1_target.is_some(), &mut violations);
         if let Some(target) = tier1_target {
             enforce_tier1_ceilings(&repo_path, Some(stats.words), stats.avg_sentence, stats.code_per_100w, stats.rs_refs, target, &mut violations);
-        } else {
-            if stats.rs_refs > 0 {
-                violations.push(format!("{repo_path}: Tier 2 user reference contains {} `.rs` source reference(s)", stats.rs_refs));
-            }
-            if let Some(repo_pat) = stats.repo_internal_path {
-                violations.push(format!(
-                    "{repo_path}: Tier 2 user reference contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)"
-                ));
-            }
+        } else if stats.rs_refs > 0 {
+            violations.push(format!("{repo_path}: Tier 2 user reference contains {} `.rs` source reference(s)", stats.rs_refs));
+        }
+        if let Some(repo_pat) = stats.repo_internal_path {
+            let tier_desc = if tier1_target.is_some() { "Tier 1 landing page" } else { "Tier 2 user reference" };
+            violations.push(format!(
+                "{repo_path}: {tier_desc} contains repo-internal path `{repo_pat}` (keep crate/workspace paths in Tier 3 evidence docs)"
+            ));
         }
     }
     if let Some(first) = violations.first() {

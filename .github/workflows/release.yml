@@ -348,7 +348,9 @@ jobs:
             target/aarch64-apple-darwin/release/curvebook \
             target/aarch64-apple-darwin/release/curvebook-cli \
             target/x86_64-apple-darwin/release/curvebook \
-            target/x86_64-apple-darwin/release/curvebook-cli
+            target/x86_64-apple-darwin/release/curvebook-cli \
+            target/export-fonts-stage/fonts/manifest.txt \
+            target/export-fonts-stage/fonts/LiberationSans/OFL.txt
           sha="$(shasum -a 256 dist/macos-unsigned/macos-binaries.tar | awk '{print $1}')"
           printf 'payload_sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
       - name: Upload unsigned macOS binaries
@@ -444,6 +446,8 @@ jobs:
           expected_members="$(printf '%s\n' \
             'target/aarch64-apple-darwin/release/curvebook' \
             'target/aarch64-apple-darwin/release/curvebook-cli' \
+            'target/export-fonts-stage/fonts/LiberationSans/OFL.txt' \
+            'target/export-fonts-stage/fonts/manifest.txt' \
             'target/x86_64-apple-darwin/release/curvebook' \
             'target/x86_64-apple-darwin/release/curvebook-cli' | sort)"
           actual_members="$(tar -tf "$archive" | sort)"
@@ -517,6 +521,7 @@ jobs:
             exit 1
           fi
           MACOS_KEYCHAIN="$kc" MACOS_SIGN_IDENTITY="$identity" \
+            CURVEBOOK_FONTS_DIR="$PWD/target/export-fonts-stage" \
             ./packaging/macos/package.sh --arch universal --require-signing --skip-build
           cleanup_keychain
           # verify.sh runs the shipped curvebook-cli, so keep signing credentials out of its environment.
@@ -553,15 +558,16 @@ jobs:
           path: dist/scan-report-macos-universal.json
           if-no-files-found: error
 
-  windows:
-    name: Windows (${{ matrix.arch }} build)
+  windows-x64:
+    name: Windows (x64 build)
     needs: [git-sources, credits, licenses]
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x64, arm64]
-    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-latest' }}
+    runs-on: windows-latest
     timeout-minutes: 60
+    outputs:
+      curvebook_sha256: ${{ steps.stage_unsigned.outputs.curvebook_sha256 }}
+      cli_sha256: ${{ steps.stage_unsigned.outputs.cli_sha256 }}
+      ofl_sha256: ${{ steps.stage_unsigned.outputs.ofl_sha256 }}
+      manifest_sha256: ${{ steps.stage_unsigned.outputs.manifest_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -577,7 +583,7 @@ jobs:
       - name: Install Rust toolchain
         uses: ./.github/actions/rust-toolchain
         with:
-          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+          targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         timeout-minutes: 5
         with:
@@ -586,34 +592,33 @@ jobs:
         shell: pwsh
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          ./packaging/windows/package.ps1 -Arch $env:MATRIX_ARCH -BuildOnly
-      - name: Stage unsigned Windows binaries for signing
+          ./packaging/windows/package.ps1 -Arch x64 -BuildOnly
+      - name: Stage unsigned Windows binaries and font licence for signing
+        id: stage_unsigned
         if: needs.git-sources.outputs.allow_signing == 'true'
         shell: pwsh
-        env:
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          $target = switch ($env:MATRIX_ARCH) { 'x64' { 'x86_64-pc-windows-msvc' } 'arm64' { 'aarch64-pc-windows-msvc' } default { throw "unsupported arch $env:MATRIX_ARCH" } }
-          $stage = "dist/windows-unsigned/$env:MATRIX_ARCH"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          $sums = @()
-          foreach ($bin in 'curvebook.exe', 'curvebook-cli.exe') {
-            $src = "target/$target/release/$bin"
-            $dst = "$stage/$bin"
-            Copy-Item -Force $src $dst
-            $hash = (Get-FileHash -Algorithm SHA256 $dst).Hash.ToLowerInvariant()
-            $sums += "$hash  $bin"
-          }
-          Set-Content -Path "$stage/SHA256SUMS.txt" -Value ($sums -join "`n") -NoNewline
-          Add-Content -Path "$stage/SHA256SUMS.txt" -Value ""
+          $stage = 'dist/windows-unsigned/x64'
+          New-Item -ItemType Directory -Force -Path "$stage/export-fonts/fonts/LiberationSans" | Out-Null
+          Copy-Item -Force 'target/x86_64-pc-windows-msvc/release/curvebook.exe' "$stage/curvebook.exe"
+          Copy-Item -Force 'target/x86_64-pc-windows-msvc/release/curvebook-cli.exe' "$stage/curvebook-cli.exe"
+          Copy-Item -Force 'target/export-fonts-stage/fonts/manifest.txt' "$stage/export-fonts/fonts/manifest.txt"
+          Copy-Item -Force 'target/export-fonts-stage/fonts/LiberationSans/OFL.txt' "$stage/export-fonts/fonts/LiberationSans/OFL.txt"
+          $cbSha = (Get-FileHash -Algorithm SHA256 "$stage/curvebook.exe").Hash.ToLowerInvariant()
+          $cliSha = (Get-FileHash -Algorithm SHA256 "$stage/curvebook-cli.exe").Hash.ToLowerInvariant()
+          $oflSha = (Get-FileHash -Algorithm SHA256 "$stage/export-fonts/fonts/LiberationSans/OFL.txt").Hash.ToLowerInvariant()
+          $manSha = (Get-FileHash -Algorithm SHA256 "$stage/export-fonts/fonts/manifest.txt").Hash.ToLowerInvariant()
+          "curvebook_sha256=$cbSha" >> $env:GITHUB_OUTPUT
+          "cli_sha256=$cliSha" >> $env:GITHUB_OUTPUT
+          "ofl_sha256=$oflSha" >> $env:GITHUB_OUTPUT
+          "manifest_sha256=$manSha" >> $env:GITHUB_OUTPUT
       - name: Upload unsigned Windows binaries
         if: needs.git-sources.outputs.allow_signing == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-unsigned-${{ matrix.arch }}
-          path: dist/windows-unsigned/${{ matrix.arch }}/*
+          name: windows-unsigned-x64
+          path: dist/windows-unsigned/x64
           if-no-files-found: error
       - name: Install WiX v5
         if: needs.git-sources.outputs.allow_signing != 'true'
@@ -624,42 +629,145 @@ jobs:
         shell: pwsh
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
-          MATRIX_ARCH: ${{ matrix.arch }}
+          CURVEBOOK_FONTS_DIR: ${{ github.workspace }}/target/export-fonts-stage
         run: |
-          ./packaging/windows/package.ps1 -Arch $env:MATRIX_ARCH -SkipBuild
+          ./packaging/windows/package.ps1 -Arch x64 -SkipBuild
       - name: Package Windows MCP bundle (.mcpb)
         if: needs.git-sources.outputs.allow_signing != 'true'
         shell: pwsh
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
           $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
           & $py ./packaging/mcpb/package.py `
             --platform windows `
-            --arch $env:MATRIX_ARCH `
-            --binary "target/windows-package/$env:MATRIX_ARCH/curvebook-cli.exe" `
-            --font-licenses-dir "target/windows-package/$env:MATRIX_ARCH/docs"
+            --arch x64 `
+            --binary 'target/windows-package/x64/curvebook-cli.exe' `
+            --font-licenses-dir 'target/windows-package/x64/docs'
           if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
       - name: Scan Windows release assets
         if: needs.git-sources.outputs.allow_signing != 'true'
         shell: pwsh
-        env:
-          MATRIX_ARCH: ${{ matrix.arch }}
         run: |
-          cargo run --locked -p xtask -- release-scan --no-checksums --report "dist/scan-report-windows-$env:MATRIX_ARCH.json" dist/release
+          cargo run --locked -p xtask -- release-scan --no-checksums --report 'dist/scan-report-windows-x64.json' dist/release
           if ($LASTEXITCODE -ne 0) { throw 'Windows release-scan failed' }
       - if: needs.git-sources.outputs.allow_signing != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-windows-${{ matrix.arch }}
+          name: release-windows-x64
           path: dist/release/*
           if-no-files-found: error
       - if: needs.git-sources.outputs.allow_signing != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scan-report-windows-${{ matrix.arch }}
-          path: dist/scan-report-windows-*.json
+          name: scan-report-windows-x64
+          path: dist/scan-report-windows-x64.json
+          if-no-files-found: error
+
+  windows-arm64:
+    name: Windows (arm64 build)
+    needs: [git-sources, credits, licenses]
+    runs-on: windows-11-arm
+    timeout-minutes: 60
+    outputs:
+      curvebook_sha256: ${{ steps.stage_unsigned.outputs.curvebook_sha256 }}
+      cli_sha256: ${{ steps.stage_unsigned.outputs.cli_sha256 }}
+      ofl_sha256: ${{ steps.stage_unsigned.outputs.ofl_sha256 }}
+      manifest_sha256: ${{ steps.stage_unsigned.outputs.manifest_sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: contributors-json
+          path: contributors
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party-licenses
+          path: licenses
+      - name: Install Rust toolchain
+        uses: ./.github/actions/rust-toolchain
+        with:
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
+        with:
+          save-if: ${{ github.event_name != 'schedule' }}
+      - name: Build Windows binaries
+        shell: pwsh
+        env:
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+        run: |
+          ./packaging/windows/package.ps1 -Arch arm64 -BuildOnly
+      - name: Stage unsigned Windows binaries and font licence for signing
+        id: stage_unsigned
+        if: needs.git-sources.outputs.allow_signing == 'true'
+        shell: pwsh
+        run: |
+          $stage = 'dist/windows-unsigned/arm64'
+          New-Item -ItemType Directory -Force -Path "$stage/export-fonts/fonts/LiberationSans" | Out-Null
+          Copy-Item -Force 'target/aarch64-pc-windows-msvc/release/curvebook.exe' "$stage/curvebook.exe"
+          Copy-Item -Force 'target/aarch64-pc-windows-msvc/release/curvebook-cli.exe' "$stage/curvebook-cli.exe"
+          Copy-Item -Force 'target/export-fonts-stage/fonts/manifest.txt' "$stage/export-fonts/fonts/manifest.txt"
+          Copy-Item -Force 'target/export-fonts-stage/fonts/LiberationSans/OFL.txt' "$stage/export-fonts/fonts/LiberationSans/OFL.txt"
+          $cbSha = (Get-FileHash -Algorithm SHA256 "$stage/curvebook.exe").Hash.ToLowerInvariant()
+          $cliSha = (Get-FileHash -Algorithm SHA256 "$stage/curvebook-cli.exe").Hash.ToLowerInvariant()
+          $oflSha = (Get-FileHash -Algorithm SHA256 "$stage/export-fonts/fonts/LiberationSans/OFL.txt").Hash.ToLowerInvariant()
+          $manSha = (Get-FileHash -Algorithm SHA256 "$stage/export-fonts/fonts/manifest.txt").Hash.ToLowerInvariant()
+          "curvebook_sha256=$cbSha" >> $env:GITHUB_OUTPUT
+          "cli_sha256=$cliSha" >> $env:GITHUB_OUTPUT
+          "ofl_sha256=$oflSha" >> $env:GITHUB_OUTPUT
+          "manifest_sha256=$manSha" >> $env:GITHUB_OUTPUT
+      - name: Upload unsigned Windows binaries
+        if: needs.git-sources.outputs.allow_signing == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-arm64
+          path: dist/windows-unsigned/arm64
+          if-no-files-found: error
+      - name: Install WiX v5
+        if: needs.git-sources.outputs.allow_signing != 'true'
+        timeout-minutes: 5
+        uses: ./.github/actions/setup-wix
+      - name: Package unsigned Windows MSI
+        if: needs.git-sources.outputs.allow_signing != 'true'
+        shell: pwsh
+        env:
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+          CURVEBOOK_FONTS_DIR: ${{ github.workspace }}/target/export-fonts-stage
+        run: |
+          ./packaging/windows/package.ps1 -Arch arm64 -SkipBuild
+      - name: Package Windows MCP bundle (.mcpb)
+        if: needs.git-sources.outputs.allow_signing != 'true'
+        shell: pwsh
+        env:
+          CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+        run: |
+          $py = if (Get-Command python3 -ErrorAction SilentlyContinue) { 'python3' } else { 'python' }
+          & $py ./packaging/mcpb/package.py `
+            --platform windows `
+            --arch arm64 `
+            --binary 'target/windows-package/arm64/curvebook-cli.exe' `
+            --font-licenses-dir 'target/windows-package/arm64/docs'
+          if ($LASTEXITCODE -ne 0) { throw 'Windows .mcpb packaging failed' }
+      - name: Scan Windows release assets
+        if: needs.git-sources.outputs.allow_signing != 'true'
+        shell: pwsh
+        run: |
+          cargo run --locked -p xtask -- release-scan --no-checksums --report 'dist/scan-report-windows-arm64.json' dist/release
+          if ($LASTEXITCODE -ne 0) { throw 'Windows release-scan failed' }
+      - if: needs.git-sources.outputs.allow_signing != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-arm64
+          path: dist/release/*
+          if-no-files-found: error
+      - if: needs.git-sources.outputs.allow_signing != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scan-report-windows-arm64
+          path: dist/scan-report-windows-arm64.json
           if-no-files-found: error
 
   jsign-tool:
@@ -726,7 +834,7 @@ jobs:
       github.event_name != 'schedule' &&
       needs.git-sources.outputs.allow_signing == 'true' &&
       (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.alpha))
-    needs: [git-sources, credits, licenses, windows, jsign-tool]
+    needs: [git-sources, credits, licenses, windows-x64, windows-arm64, jsign-tool]
     environment: release
     outputs:
       signed: ${{ steps.sign-package.outputs.signed }}
@@ -759,29 +867,31 @@ jobs:
         shell: pwsh
         env:
           MATRIX_ARCH: ${{ matrix.arch }}
+          EXPECTED_CURVEBOOK_SHA256: ${{ matrix.arch == 'x64' && needs.windows-x64.outputs.curvebook_sha256 || needs.windows-arm64.outputs.curvebook_sha256 }}
+          EXPECTED_CLI_SHA256: ${{ matrix.arch == 'x64' && needs.windows-x64.outputs.cli_sha256 || needs.windows-arm64.outputs.cli_sha256 }}
+          EXPECTED_OFL_SHA256: ${{ matrix.arch == 'x64' && needs.windows-x64.outputs.ofl_sha256 || needs.windows-arm64.outputs.ofl_sha256 }}
+          EXPECTED_MANIFEST_SHA256: ${{ matrix.arch == 'x64' && needs.windows-x64.outputs.manifest_sha256 || needs.windows-arm64.outputs.manifest_sha256 }}
         run: |
           $target = switch ($env:MATRIX_ARCH) { 'x64' { 'x86_64-pc-windows-msvc' } 'arm64' { 'aarch64-pc-windows-msvc' } default { throw "unsupported arch $env:MATRIX_ARCH" } }
           $stage = "dist/windows-unsigned/$env:MATRIX_ARCH"
-          $sumsPath = "$stage/SHA256SUMS.txt"
-          if (-not (Test-Path $sumsPath)) { throw "missing $sumsPath" }
-          $expected = @{}
-          foreach ($line in Get-Content $sumsPath) {
-            if (-not $line.Trim()) { continue }
-            if ($line -notmatch '^([0-9a-f]{64})  (curvebook\.exe|curvebook-cli\.exe)$') {
-              throw "invalid SHA256SUMS entry: $line"
+          $checks = @(
+            @{ Rel = 'curvebook.exe'; Expected = $env:EXPECTED_CURVEBOOK_SHA256; Dest = "target/$target/release/curvebook.exe" },
+            @{ Rel = 'curvebook-cli.exe'; Expected = $env:EXPECTED_CLI_SHA256; Dest = "target/$target/release/curvebook-cli.exe" },
+            @{ Rel = 'export-fonts/fonts/manifest.txt'; Expected = $env:EXPECTED_MANIFEST_SHA256; Dest = 'target/export-fonts-stage/fonts/manifest.txt' },
+            @{ Rel = 'export-fonts/fonts/LiberationSans/OFL.txt'; Expected = $env:EXPECTED_OFL_SHA256; Dest = 'target/export-fonts-stage/fonts/LiberationSans/OFL.txt' }
+          )
+          foreach ($item in $checks) {
+            if ($item.Expected -notmatch '^[0-9a-f]{64}$') {
+              throw "missing or invalid out-of-band SHA-256 for $($item.Rel): '$($item.Expected)'"
             }
-            $expected[$Matches[2]] = $Matches[1]
-          }
-          if ($expected.Count -ne 2) { throw "expected 2 binaries in $sumsPath, found $($expected.Count)" }
-          $dest = "target/$target/release"
-          New-Item -ItemType Directory -Force -Path $dest | Out-Null
-          foreach ($bin in 'curvebook.exe', 'curvebook-cli.exe') {
-            $file = "$stage/$bin"
-            $actual = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
-            if ($actual -ne $expected[$bin]) {
-              throw "SHA-256 mismatch for ${bin}: expected $($expected[$bin]), got $actual"
+            $src = Join-Path $stage $item.Rel
+            if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "missing staged file $src" }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $src).Hash.ToLowerInvariant()
+            if ($actual -ne $item.Expected) {
+              throw "SHA-256 mismatch for $($item.Rel): expected $($item.Expected), got $actual"
             }
-            Copy-Item -Force $file "$dest/$bin"
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $item.Dest) | Out-Null
+            Copy-Item -Force -LiteralPath $src -Destination $item.Dest
           }
       - name: Install WiX v5
         timeout-minutes: 5
@@ -839,6 +949,7 @@ jobs:
         shell: pwsh
         env:
           CURVEBOOK_VERSION: ${{ needs.git-sources.outputs.version }}
+          CURVEBOOK_FONTS_DIR: ${{ github.workspace }}/target/export-fonts-stage
           MATRIX_ARCH: ${{ matrix.arch }}
           JSIGN_JAR: ${{ steps.verify-jsign.outputs.jar }}
           WINDOWS_SIGNING_ENABLED: ${{ github.event_name != 'schedule' && !inputs.alpha && vars.WINDOWS_SIGNING_ENABLED || '' }}
@@ -1008,10 +1119,11 @@ jobs:
     if: >-
       always() &&
       needs.git-sources.result == 'success' &&
-      needs.windows.result == 'success' &&
+      needs.windows-x64.result == 'success' &&
+      needs.windows-arm64.result == 'success' &&
       ((needs.git-sources.outputs.allow_signing == 'true' && needs.windows-sign.result == 'success') ||
        (needs.git-sources.outputs.allow_signing != 'true' && needs.windows-sign.result == 'skipped'))
-    needs: [git-sources, windows, windows-sign]
+    needs: [git-sources, windows-x64, windows-arm64, windows-sign]
     strategy:
       fail-fast: false
       matrix:
@@ -1048,14 +1160,15 @@ jobs:
       (github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) &&
       needs.linux.result == 'success' &&
       needs.macos.result == 'success' &&
-      needs.windows.result == 'success' &&
+      needs.windows-x64.result == 'success' &&
+      needs.windows-arm64.result == 'success' &&
       needs.freebsd.result == 'success' &&
       needs.smoke-linux.result == 'success' &&
       needs.smoke-macos.result == 'success' &&
       needs.smoke-windows.result == 'success' &&
       ((needs.git-sources.outputs.allow_signing == 'true' && needs.macos-sign.result == 'success' && needs.windows-sign.result == 'success') ||
        (needs.git-sources.outputs.allow_signing != 'true' && needs.macos-sign.result == 'skipped' && needs.windows-sign.result == 'skipped'))
-    needs: [git-sources, linux, macos, macos-sign, windows, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]
+    needs: [git-sources, linux, macos, macos-sign, windows-x64, windows-arm64, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 30

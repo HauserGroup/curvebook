@@ -366,4 +366,30 @@ fn result_sheets_emit_trimmed_rows_and_preserve_default_descriptive_output() {
     let anova_res = run_analysis(&ds, &anova_analysis).unwrap();
     assert!(anova_res.tabs.iter().any(|t| t.id == "trimmed-means-anova"));
     assert!(anova_res.tabs.iter().any(|t| t.id == "trimmed-group-summaries"));
+
+    // HV-119: One-sided unpaired and paired Yuen t test sheets label CIs as one-sided and append directional-CI footnote.
+    for (method, tab_id) in [(TwoGroupMethod::YuenT, "yuen-t"), (TwoGroupMethod::PairedYuenT, "paired-yuen-t")] {
+        for alt in [AlternativeHypothesis::Greater, AlternativeHypothesis::Less] {
+            let spec = AnalysisSpec::new(
+                "r-yuen-1s",
+                "d1",
+                AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, alternative: Some(alt), trim_proportion: 0.20, ..TwoGroupSpec::default() }),
+            )
+            .unwrap();
+            let res = run_analysis(&ds, &spec).unwrap();
+            let tab = res.tabs.iter().find(|t| t.id == tab_id).expect("yuen tab");
+            assert!(
+                tab.row_labels.iter().any(|l| l.starts_with("One-sided 95% CI")),
+                "{method:?} {alt:?} missing One-sided CI label: {:?}",
+                tab.row_labels
+            );
+            assert!(
+                tab.footnotes
+                    .iter()
+                    .any(|f| f.contains("Evaluated for the pre-specified directional alternative") && f.contains("excludes 0 iff P < alpha")),
+                "{method:?} {alt:?} missing directional-CI footnote: {:?}",
+                tab.footnotes
+            );
+        }
+    }
 }

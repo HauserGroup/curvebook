@@ -4,4 +4,5 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod archive_import_export;
 mod external_archive_interop;

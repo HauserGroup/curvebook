@@ -90,12 +90,8 @@ impl<'de> Visitor<'de> for WholeU64Visitor {
 
     fn visit_f64<E: DeError>(self, value: f64) -> Result<Self::Value, E> {
         // Exact IEEE-754 whole-integer conversion up to 2^53 - 1 so `300.0` parses identically to `300`.
-        const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
-        if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_SAFE_INT_F64 {
-            return Err(E::custom(format!("expected finite non-negative whole integer, got {value}")));
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let parsed = value as u64;
+        let parsed = crate::cmd::analysis::whole_f64_to_u64(value)
+            .ok_or_else(|| E::custom(format!("expected finite non-negative whole integer, got {value}")))?;
         self.visit_u64(parsed)
     }
 }
@@ -297,7 +293,7 @@ pub struct ExportJpgParams {
     #[schemars(range(min = 1))]
     pub dpi: Option<u16>,
     /// JPEG quality (`1..=100`, default 92).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_u8")]
     #[schemars(range(min = 1, max = 100))]
     pub quality: Option<u8>,
     /// Convert raster output to grayscale (`sRGB` when `false` or omitted).

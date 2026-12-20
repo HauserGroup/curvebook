@@ -454,41 +454,25 @@ pub(super) fn render_bottom_banner(
     let stripe = Rect::from_min_max(rect.min, pos2((rect.left() + 3.0).min(rect.right()), rect.bottom()));
     ui.painter().rect_filled(stripe, CornerRadius::ZERO, border);
 
-    let (sheet_id, wid_prefix, summary, why_text): (&SheetId, &str, String, Option<String>) = match kind {
+    let summary = bottom_banner_summary_text(app, kind);
+    let (sheet_id, wid_prefix, why_text): (&SheetId, &str, Option<String>) = match kind {
         BottomBannerKind::ResultDiagnostic { sheet_id, banner } => {
-            let quiet_summary = quiet_result_note_text(&banner.summary, "Assumption check");
             let why = if banner.limitation_note.is_empty() {
                 banner.diagnostic_metric.clone()
             } else {
-                Some(quiet_result_note_text(&banner.limitation_note, &quiet_summary))
+                Some(quiet_result_note_text(&banner.limitation_note, &summary))
             };
-            (sheet_id, "result.diagnostic_banner", quiet_summary, why)
+            (sheet_id, "result.diagnostic_banner", why)
         }
-        BottomBannerKind::GraphClipping { sheet_id, count, notices, .. } => {
-            let unconverged_count = notices.iter().filter(|n| n.code == "unconverged_fitted_curve").count();
-            let banner_summary = if unconverged_count > 0 && unconverged_count == notices.len() {
-                if unconverged_count == 1 {
-                    tr(locale, "banner.fit_unconverged_one").to_owned()
-                } else {
-                    format!("{}: {unconverged_count}", tr(locale, "banner.fit_unconverged_many"))
-                }
-            } else if unconverged_count > 0 {
-                format!("{count} {}", tr(locale, "banner.chart_fit_notices"))
-            } else {
-                format!("{count} {}", tr(locale, "banner.chart_clipping_notices"))
-            };
+        BottomBannerKind::GraphClipping { sheet_id, notices, .. } => {
             let why = match notices.as_slice() {
                 [] => None,
                 [single] => Some(single.message.clone()),
                 many => Some(many.iter().map(|n| format!("• {}", n.message)).collect::<Vec<_>>().join("\n")),
             };
-            (sheet_id, "canvas.clipping_banner", banner_summary, why)
+            (sheet_id, "canvas.clipping_banner", why)
         }
         BottomBannerKind::GraphAdvisory { sheet_id, advisories } => {
-            let banner_summary = match advisories.as_slice() {
-                [single] => format!("{}: {}", tr(locale, "banner.chart_advisory_one"), single.message),
-                many => format!("{} {}", many.len(), tr(locale, "banner.chart_advisory_notices")),
-            };
             let format_adv = |a: &GraphAdvisoryNotice| match &a.suggestion {
                 Some(s) => format!("{}\n→ {s}", a.message),
                 None => a.message.clone(),
@@ -498,17 +482,12 @@ pub(super) fn render_bottom_banner(
                 [single] => Some(format_adv(single)),
                 many => Some(many.iter().map(|a| format!("• {}", format_adv(a))).collect::<Vec<_>>().join("\n")),
             };
-            (sheet_id, "canvas.advisory_banner", banner_summary, why)
+            (sheet_id, "canvas.advisory_banner", why)
         }
-        BottomBannerKind::DataLinkedRegion { sheet_id, region_count, .. } => (
-            sheet_id,
-            "canvas.linked_banner",
-            format!("{region_count} {}", tr(locale, "banner.live_linked_readonly")),
-            Some(tr(locale, "banner.live_linked_hint").to_owned()),
-        ),
-        BottomBannerKind::ProjectReopenRollup { sheet_id, rollup } => {
-            (sheet_id, "project.reopen_banner", rollup.format_summary(locale), Some(rollup.format_details(locale)))
+        BottomBannerKind::DataLinkedRegion { sheet_id, .. } => {
+            (sheet_id, "canvas.linked_banner", Some(tr(locale, "banner.live_linked_hint").to_owned()))
         }
+        BottomBannerKind::ProjectReopenRollup { sheet_id, rollup } => (sheet_id, "project.reopen_banner", Some(rollup.format_details(locale))),
     };
 
     let inner = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 3.0), pos2(rect.right() - 8.0, rect.bottom() - 3.0));

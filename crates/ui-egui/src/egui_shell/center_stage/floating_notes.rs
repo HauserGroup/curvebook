@@ -19,28 +19,19 @@ pub(super) fn collect_visible_floating_notes<'a>(
     note_pinned: &BTreeMap<(SheetId, String), bool>,
 ) -> Vec<VisibleFloatingNote<'a>> {
     let mut visible = Vec::new();
+    let has_pinned = note_pinned.values().any(|&p| p);
     if let Some(active_id) = active_sheet_id {
         for note in active_sheet_floating_notes(doc, active_id) {
-            let key = (active_id.clone(), note.id.as_str().to_owned());
-            let pinned = note_pinned.get(&key).copied().unwrap_or(false);
+            let pinned = has_pinned && note_pinned.iter().any(|((sid, nid), &p)| p && sid == active_id && nid == note.id.as_str());
             visible.push(VisibleFloatingNote { sheet_id: active_id.clone(), note, pinned });
         }
     }
-    let all_sheets = doc
-        .data_sheets
-        .iter()
-        .map(|s| (&s.id, s.floating_notes.as_slice()))
-        .chain(doc.info_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())))
-        .chain(doc.result_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())))
-        .chain(doc.graph_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())))
-        .chain(doc.layout_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())));
-    for (owner_id, notes) in all_sheets {
-        if active_sheet_id == Some(owner_id) {
-            continue;
-        }
-        for note in notes {
-            let key = (owner_id.clone(), note.id.as_str().to_owned());
-            if note_pinned.get(&key).copied().unwrap_or(false) {
+    if has_pinned {
+        for ((owner_id, note_id), &is_pinned) in note_pinned {
+            if !is_pinned || active_sheet_id == Some(owner_id) {
+                continue;
+            }
+            if let Some(note) = active_sheet_floating_notes(doc, owner_id).iter().find(|n| n.id.as_str() == note_id.as_str()) {
                 visible.push(VisibleFloatingNote { sheet_id: owner_id.clone(), note, pinned: true });
             }
         }
@@ -287,6 +278,7 @@ struct FloatingNoteCardCtx<'a> {
     key: &'a (SheetId, String),
     sheet_frozen: bool,
     locale: &'a str,
+    locale_preset: &'a crate::i18n::LocalePreset,
     tokens: &'a Tokens,
     enabled: bool,
     can_mutate: bool,
@@ -634,7 +626,10 @@ fn render_floating_note_body_and_resize(
     if cx.is_editing {
         render_floating_note_inline_editor(area_ui, views, cx, body_rect, meta, intents);
     } else {
-        let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| resolve_stage_hook(cx.doc, tok));
+        let owning_info = cx.doc.info_sheet(cx.sheet_id);
+        let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| {
+            crate::egui_shell::info_view::resolve_hook_preview(cx.doc, owning_info, cx.locale_preset, tok)
+        });
         let mut body_job = egui::text::LayoutJob::single_section(
             expanded,
             egui::TextFormat {
@@ -806,6 +801,7 @@ pub(super) fn render_floating_notes_overlay(
             key: &key,
             sheet_frozen,
             locale,
+            locale_preset: &app.locale_preset,
             tokens,
             enabled,
             can_mutate,
@@ -887,26 +883,74 @@ pub(super) fn active_sheet_floating_notes<'a>(doc: &'a ProjectDocument, id: &She
     }
 }
 
-fn resolve_stage_hook(doc: &ProjectDocument, token: &str) -> Option<String> {
-    let trimmed = token.trim();
-    if let Some(rest) = trimmed.strip_prefix("info:") {
-        let mut parts = rest.splitn(2, ':');
-        let first = parts.next()?.trim();
-        if let Some(second) = parts.next() {
-            return doc.info_sheet(&SheetId::new(first)).and_then(|s| s.get_constant(second)).map(|c| c.value.display_text());
-        }
-        return doc.info_sheets.first().and_then(|s| s.get_constant(first)).map(|c| c.value.display_text());
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ConstantValue, InfoConstant, InfoSheet, ProjectDocument, ResultScalarEntry, ResultSheet, ResultStatus,
+    };
+
+    use crate::egui_shell::info_view::resolve_hook_preview;
+    use crate::i18n::LocalePreset;
+
+    #[test]
+    fn hv423_558_shared_hook_preview_localizes_small_values_and_resolves_secondary_info_sheets() {
+        let mut doc = ProjectDocument::new("hooks").unwrap();
+        let info1 = InfoSheet::new_preseeded("info-1", "Info 1").unwrap();
+        let mut info2 = InfoSheet::new_preseeded("info-2", "Info 2").unwrap();
+        info2.constants.push(InfoConstant::new("Dose", ConstantValue::Number(2.5e-6), None).unwrap());
+
+        let mut rs = ResultSheet::new(AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+        rs.status = ResultStatus::UpToDate;
+        rs.scalars.push(ResultScalarEntry { key: String::from("IC50"), data_set_index: None, value: 1.23e-6, units: None });
+        doc.info_sheets = vec![info1, info2];
+        doc.result_sheets = vec![rs];
+
+        let de = LocalePreset::comma_semicolon("de");
+        // Resolves secondary info sheet constant (not just info_sheets[0]) with German comma decimal.
+        let info_out = resolve_hook_preview(&doc, Some(&doc.info_sheets[1]), &de, "info:Dose").expect("info hook");
+        assert_eq!(info_out, "0,0000025");
+
+        // Resolves small result value (< 5e-5) without collapsing to 0.0000 and with German comma decimal.
+        let res_out = resolve_hook_preview(&doc, None, &de, "result:res-1:IC50").expect("result hook");
+        assert!(res_out.contains("1,23") && res_out.contains('e'), "expected localized scientific notation in `{res_out}`");
     }
-    if let Some(rest) = trimmed.strip_prefix("result:") {
-        let parts: Vec<&str> = rest.split(':').map(str::trim).collect();
-        if let [sid, key] = parts.as_slice() {
-            return doc.result_sheet(&SheetId::new(*sid)).and_then(|rs| rs.lookup_scalar(key, None)).map(|v| format!("{v:.4}"));
-        }
-        if let [sid, ds, key] = parts.as_slice()
-            && let Ok(idx) = ds.parse::<usize>()
-        {
-            return doc.result_sheet(&SheetId::new(*sid)).and_then(|rs| rs.lookup_scalar(key, Some(idx))).map(|v| format!("{v:.4}"));
-        }
+
+    #[test]
+    fn collect_visible_floating_notes_skips_other_sheets_when_unpinned_and_includes_cross_sheet_pinned() {
+        use std::collections::BTreeMap;
+
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, FloatingNote, RectPt, SheetId, TableArchetype};
+
+        use super::collect_visible_floating_notes;
+
+        let mut doc = ProjectDocument::new("notes").unwrap();
+        let mut ds1 = DataSheet::new(
+            SheetId::new("ds-1"),
+            "Data 1",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap()),
+        )
+        .unwrap();
+        ds1.floating_notes.push(FloatingNote::new("n1", RectPt::new(0.0, 0.0, 100.0, 80.0), "local"));
+        let mut ds2 = DataSheet::new(
+            SheetId::new("ds-2"),
+            "Data 2",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap()),
+        )
+        .unwrap();
+        ds2.floating_notes.push(FloatingNote::new("n2", RectPt::new(0.0, 0.0, 100.0, 80.0), "remote"));
+        doc.data_sheets = vec![ds1, ds2];
+
+        let mut pinned = BTreeMap::new();
+        let unpinned_vis = collect_visible_floating_notes(&doc, Some(&SheetId::new("ds-1")), &pinned);
+        assert_eq!(unpinned_vis.len(), 1);
+        assert_eq!(unpinned_vis[0].note.id.as_str(), "n1");
+        assert!(!unpinned_vis[0].pinned);
+
+        pinned.insert((SheetId::new("ds-2"), String::from("n2")), true);
+        let pinned_vis = collect_visible_floating_notes(&doc, Some(&SheetId::new("ds-1")), &pinned);
+        assert_eq!(pinned_vis.len(), 2);
+        assert!(!pinned_vis[0].pinned);
+        assert!(pinned_vis[1].pinned);
+        assert_eq!(pinned_vis[1].sheet_id.as_str(), "ds-2");
     }
-    None
 }

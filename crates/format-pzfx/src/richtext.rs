@@ -214,12 +214,12 @@ fn convert_pzfx_rich_text_inner(el: &XmlElement, build_markup_when_unformatted: 
         let escape_stars = star_count >= 2;
         let escape_dollars = dollar_count >= 2;
         let mut buf = String::with_capacity(conv.plain.len());
+        let last_content_idx = conv.tokens.iter().rposition(|t| matches!(t, RtToken::Open(_) | RtToken::Text(_)));
         for (idx, token) in conv.tokens.iter().enumerate() {
             match token {
                 RtToken::Open(tag) | RtToken::Close(tag) => buf.push_str(tag),
                 RtToken::Text(text) => {
-                    let has_following =
-                        conv.tokens.get(idx + 1..).is_some_and(|rest| rest.iter().any(|next| matches!(next, RtToken::Open(_) | RtToken::Text(_))));
+                    let has_following = last_content_idx.is_some_and(|last| last > idx);
                     push_escaped_markup_text(&mut buf, text, escape_stars, escape_dollars, has_following);
                 }
             }
@@ -536,7 +536,8 @@ pub(crate) fn write_pzfx_markup_element_with_breaks(
 /// Write a `.pzfx` `<FloatingNote>` body using corpus-conformant `<Font>` + `<BR/>` line breaks
 /// and optional `<B>` / `<I>` / `<SUP>` / `<SUB>` inline runs.
 pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) -> Result<(), FormatError> {
-    if !body.contains('\n') && tokenize_balanced_inline_markup(body).is_none() {
+    let tokens = tokenize_balanced_inline_markup(body);
+    if !body.contains('\n') && tokens.is_none() {
         writer.start_inline_element("Font", &[])?;
         writer.text(body)?;
         writer.end_element()?;
@@ -544,14 +545,19 @@ pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) 
     }
     writer.start_inline_element("Font", &[])?;
     writer.text("")?;
-    write_inline_tokens_or_lines(writer, body)?;
+    write_inline_tokens_or_lines_with(writer, body, tokens.as_deref())?;
     writer.end_element()
 }
 
 fn write_inline_tokens_or_lines(writer: &mut XmlWriter, body: &str) -> Result<(), FormatError> {
-    if let Some(tokens) = tokenize_balanced_inline_markup(body) {
+    let tokens = tokenize_balanced_inline_markup(body);
+    write_inline_tokens_or_lines_with(writer, body, tokens.as_deref())
+}
+
+fn write_inline_tokens_or_lines_with(writer: &mut XmlWriter, body: &str, tokens: Option<&[MarkupToken]>) -> Result<(), FormatError> {
+    if let Some(tokens) = tokens {
         let mut open_tags: Vec<&'static str> = Vec::new();
-        for token in &tokens {
+        for token in tokens {
             match token {
                 MarkupToken::Open(name) => {
                     open_tags.push(*name);
@@ -1008,5 +1014,19 @@ mod tests {
         assert_eq!(xml, "<Title><B>Alert</B> v2</Title>");
         let parsed = parse_xml(&xml).unwrap();
         assert_eq!(convert_pzfx_rich_text(&parsed).markup, "<b>Alert</b> v2");
+    }
+
+    #[test]
+    fn convert_pzfx_rich_text_linear_pass_preserves_trailing_escape_with_many_runs() {
+        let mut xml = String::from("<d>");
+        for i in 0..500 {
+            xml.push_str(&format!("x^<B>r{i}</B> "));
+        }
+        xml.push_str("tail^</d>");
+        let parsed = parse_xml(&xml).unwrap();
+        let converted = convert_pzfx_rich_text(&parsed);
+        assert!(converted.has_formatting);
+        assert!(converted.markup.starts_with(r"x\^<b>r0</b> "), "unexpected prefix: {}", converted.markup.get(..32).unwrap_or(""));
+        assert!(converted.markup.ends_with("tail^"), "trailing ^ with no following token must stay unescaped");
     }
 }

@@ -152,24 +152,23 @@ fn render_optional_study_fields_section(
 
 pub(super) fn render_stat_diagnostics_tab(
     ui: &mut Ui,
-    _app: &UiApp,
+    app: &UiApp,
     spec: &curvebook_doc::AnalysisSpec,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = app.locale.as_str();
     let mut form = FormCtx::modal(ui, tokens, meta);
-    form.section_title_with_tooltip(
-        "Diagnostic Plots & Residual Checks",
-        "Inspect residual, Q-Q, and assumption checks to verify model fit and detect influential points.",
-    );
+    let section_title = tr(locale, "stat_params.tab.diagnostics");
+    let qq_label = tr(locale, "stat_params.label.qq_diagnostics");
+    let residuals_label = tr(locale, "stat_params.label.residuals_table");
+    let auto_note = format!("{residuals_label} · {qq_label}");
+    form.section_title_with_tooltip(section_title, &auto_note);
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(t) => {
             let diag_en = r4_two_group_diagnostics(t.method);
-            let note = diag_en
-                .disabled_reason
-                .as_deref()
-                .unwrap_or("Q-Q residual plots and Shapiro-Wilk normality diagnostics are generated automatically on ResultSheet tabs.");
+            let note = diag_en.disabled_reason.as_deref().unwrap_or(&auto_note);
             let resp = form.ui.add(egui::Label::new(egui::RichText::new(note).small().color(form.tokens.text_muted)).wrap());
             form.record_response(
                 &resp,

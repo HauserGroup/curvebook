@@ -20,11 +20,12 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use curvebook_platform::ControlAuth;
-use curvebook_ui_egui::control_io::{LoopbackListener, LoopbackStream};
+use curvebook_ui_egui::control_io::{ControlLineReadStatus, LoopbackListener, LoopbackStream, read_bounded_control_line_with_deadlines};
 use serde::{Deserialize, Serialize};
 
 /// Persisted schema version for `<data_dir>/instance.json`.
@@ -41,6 +42,11 @@ pub const MAX_HANDOFF_PATHS: usize = 128;
 const MAX_HANDOFF_REPLY_BYTES: usize = 1024;
 /// Connect, read, and write timeout for secondary-to-primary handoff (`1 s`).
 pub const HANDOFF_IO_TIMEOUT: Duration = Duration::from_secs(1);
+/// Short socket poll timeout inside `handle_handoff_connection` so total deadlines and shutdown
+/// signals interrupt slow-loris peers promptly (`HV-234`).
+const HANDOFF_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+/// Maximum time `PrimaryInstanceGuard::drop` waits for the handoff thread to join (`HV-234`).
+const HANDOFF_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 
 /// Persisted owner-only instance descriptor in `<data_dir>/instance.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,28 +175,40 @@ fn write_reply(stream: &mut LoopbackStream, reply: &HandoffReply) {
     }
 }
 
-fn handle_handoff_connection<F>(mut stream: LoopbackStream, auth: &ControlAuth, on_paths: &F)
+fn handle_handoff_connection<F>(mut stream: LoopbackStream, auth: &ControlAuth, on_paths: &F, stop_flag: &AtomicBool)
 where
     F: Fn(Vec<PathBuf>) + Send + Sync + 'static,
 {
-    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+    let _ = stream.set_timeouts(HANDOFF_POLL_TIMEOUT);
 
     let Ok(read_stream) = stream.try_clone() else {
+        let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
         write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
         return;
     };
-    let mut raw = Vec::new();
-    let limit = u64::try_from(MAX_HANDOFF_PAYLOAD_BYTES).unwrap_or(65_536).saturating_add(1);
-    let mut reader = BufReader::new(read_stream.take(limit));
-    if reader.read_until(b'\n', &mut raw).is_err() {
-        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
-        return;
-    }
+    let mut reader = BufReader::new(read_stream);
+    let raw =
+        match read_bounded_control_line_with_deadlines(&mut reader, MAX_HANDOFF_PAYLOAD_BYTES, HANDOFF_IO_TIMEOUT, HANDOFF_IO_TIMEOUT, stop_flag) {
+            Ok(ControlLineReadStatus::Line(bytes)) => bytes,
+            Ok(ControlLineReadStatus::Eof | ControlLineReadStatus::Shutdown) => return,
+            Ok(ControlLineReadStatus::Oversized) => {
+                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+                write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("payload_too_large")) });
+                return;
+            }
+            Ok(ControlLineReadStatus::IdleTimeout) => {
+                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+                write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_timeout")) });
+                return;
+            }
+            Err(_) => {
+                let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
+                write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("read_failed")) });
+                return;
+            }
+        };
+    let _ = stream.set_timeouts(HANDOFF_IO_TIMEOUT);
     if raw.is_empty() {
-        return;
-    }
-    if raw.len() > MAX_HANDOFF_PAYLOAD_BYTES {
-        write_reply(&mut stream, &HandoffReply { ok: false, error: Some(String::from("payload_too_large")) });
         return;
     }
 
@@ -286,6 +304,14 @@ where
     }
 }
 
+struct ThreadExitSignal(mpsc::Sender<()>);
+
+impl Drop for ThreadExitSignal {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
 /// Active loopback single-instance listener guard; stops the listener thread and removes its own
 /// `instance.json` cleanly on [`Drop`].
 pub struct PrimaryInstanceGuard {
@@ -294,6 +320,7 @@ pub struct PrimaryInstanceGuard {
     pid: u32,
     instance_path: PathBuf,
     stop_flag: Arc<AtomicBool>,
+    done_rx: Option<mpsc::Receiver<()>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -335,14 +362,20 @@ impl PrimaryInstanceGuard {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop_flag);
         let token_copy = auth.as_str().to_owned();
+        let (done_tx, done_rx) = mpsc::channel();
         let join = std::thread::Builder::new()
             .name(String::from("curvebook-single-instance"))
             .spawn(move || {
-                run_accept_loop_with(&thread_stop, || listener.accept_stream(), |stream| handle_handoff_connection(stream, &auth, &on_paths));
+                let _exit_signal = ThreadExitSignal(done_tx);
+                run_accept_loop_with(
+                    &thread_stop,
+                    || listener.accept_stream(),
+                    |stream| handle_handoff_connection(stream, &auth, &on_paths, &thread_stop),
+                );
             })
             .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
 
-        Ok(Self { port, token: token_copy, pid, instance_path, stop_flag, join: Some(join) })
+        Ok(Self { port, token: token_copy, pid, instance_path, stop_flag, done_rx: Some(done_rx), join: Some(join) })
     }
 
     /// Loopback port bound by this primary instance.
@@ -357,7 +390,10 @@ impl Drop for PrimaryInstanceGuard {
         self.stop_flag.store(true, Ordering::Release);
         let _ = LoopbackStream::connect(self.port, Duration::from_millis(100));
         if let Some(handle) = self.join.take() {
-            let _ = handle.join();
+            let exited = self.done_rx.take().is_some_and(|rx| rx.recv_timeout(HANDOFF_SHUTDOWN_WAIT).is_ok());
+            if exited {
+                let _ = handle.join();
+            }
         }
         // Only remove instance.json if it still points to this process and token.
         if let Some(current) = load_instance_descriptor(&self.instance_path)
@@ -489,5 +525,52 @@ mod tests {
     fn cb_1275_accept_loop_treats_ebadf_as_fatal() {
         let err = std::io::Error::from_raw_os_error(9);
         assert_eq!(classify_accept_error(&err), AcceptErrorAction::Break);
+    }
+
+    #[test]
+    fn hv_234_slow_loris_peer_hits_deadline_and_drop_returns_promptly() {
+        let dir = fresh_private_dir("slowloris");
+        let (tx, rx) = mpsc::channel();
+        let guard = PrimaryInstanceGuard::start_with_handler(&dir, move |paths| {
+            let _ = tx.send(paths);
+        })
+        .expect("start primary");
+        let port = guard.port();
+
+        // 1. Slow-loris peer trickling 1 byte every 120 ms must hit total HANDOFF_IO_TIMEOUT (~1s)
+        // instead of holding the accept loop indefinitely, allowing subsequent valid handoffs.
+        let mut slow_peer = LoopbackStream::connect(port, Duration::from_secs(1)).expect("connect slow peer");
+        let _ = slow_peer.set_timeouts(Duration::from_secs(2));
+        let slow_thread = std::thread::spawn(move || {
+            for _ in 0..16 {
+                if slow_peer.write_all(b"{").is_err() {
+                    break;
+                }
+                let _ = slow_peer.flush();
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let mut reply = String::new();
+            let _ = BufReader::new(slow_peer).read_line(&mut reply);
+            reply
+        });
+        let reply = slow_thread.join().expect("slow peer thread");
+        assert!(reply.contains("read_timeout") || reply.contains("read_failed") || reply.is_empty(), "unexpected slow-loris reply: {reply:?}");
+
+        // Legitimate handoff succeeds right after slow-loris peer is evicted.
+        assert!(try_handoff_to_primary(&dir, &[PathBuf::from("/lab/after_slowloris.curvebook")]));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).expect("recv"), vec![PathBuf::from("/lab/after_slowloris.curvebook")]);
+
+        // 2. Stalled peer connected during Drop must not hang shutdown.
+        let mut stalled = LoopbackStream::connect(port, Duration::from_secs(1)).expect("connect stalled peer");
+        let _ = stalled.write_all(b"{\"partial\":");
+        let _ = stalled.flush();
+        std::thread::sleep(Duration::from_millis(30));
+
+        let drop_started = std::time::Instant::now();
+        drop(guard);
+        let drop_elapsed = drop_started.elapsed();
+        drop(stalled);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(drop_elapsed < Duration::from_millis(700), "HV-234: PrimaryInstanceGuard::drop hung on stalled peer ({drop_elapsed:?})");
     }
 }

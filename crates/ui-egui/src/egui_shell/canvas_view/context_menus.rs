@@ -114,7 +114,12 @@ pub(super) fn render_graph_context_menu(
         ui.ctx(),
         ov.tokens,
         Some(meta),
-        ActionMenuSpec::context(Id::unique(("graph_ctx_menu", gs.id.as_str())), "popup.canvas.graph_ctx", "Graph Actions", anchor),
+        ActionMenuSpec::context(
+            Id::unique(("graph_ctx_menu", ov.is_secondary_split, gs.id.as_str())),
+            "popup.canvas.graph_ctx",
+            "Graph Actions",
+            anchor,
+        ),
         &entries,
     );
 
@@ -188,16 +193,29 @@ pub(super) fn render_layout_context_menu_popup(
     let mut actions: Vec<Option<LayoutCtxAction<'_>>> = Vec::new();
 
     if let Some(panel_idx) = opt_panel_idx {
-        for (wid, lbl, action_str) in [
-            ("canvas.layout_ctx.front", "Bring to Front", "bring_to_front"),
-            ("canvas.layout_ctx.forward", "Bring Forward", "bring_forward"),
-            ("canvas.layout_ctx.backward", "Send Backward", "send_backward"),
-            ("canvas.layout_ctx.back", "Send to Back", "send_to_back"),
+        let item_count = ls.spec.items.len();
+        let can_forward = item_count > 1 && panel_idx + 1 < item_count;
+        let can_backward = item_count > 1 && panel_idx > 0;
+        for (wid, lbl_key, action_str, can_move) in [
+            ("canvas.layout_ctx.front", "cmd.ui.layout.bringToFront", "bring_to_front", can_forward),
+            ("canvas.layout_ctx.forward", "cmd.ui.layout.bringForward", "bring_forward", can_forward),
+            ("canvas.layout_ctx.backward", "cmd.ui.layout.sendBackward", "send_backward", can_backward),
+            ("canvas.layout_ctx.back", "cmd.ui.layout.sendToBack", "send_to_back", can_backward),
         ] {
             entries.push(ActionMenuEntry::Item(
-                ActionMenuItem::menu_item(wid, lbl).command_id(Some("layout.reorderPanel")).value(Some(json!(action_str))),
+                ActionMenuItem::menu_item(wid, tr(locale, lbl_key))
+                    .command_id(Some("layout.reorderPanel"))
+                    .value(Some(json!(action_str)))
+                    .enabled(can_move)
+                    .disabled_reason((!can_move).then_some(if item_count <= 1 {
+                        "only one panel in layout"
+                    } else if action_str.starts_with("bring") {
+                        "panel is already at front"
+                    } else {
+                        "panel is already at back"
+                    })),
             ));
-            actions.push(Some(LayoutCtxAction::Reorder(panel_idx, action_str)));
+            actions.push(can_move.then_some(LayoutCtxAction::Reorder(panel_idx, action_str)));
         }
         entries.push(ActionMenuEntry::Separator);
         actions.push(None);
@@ -226,7 +244,8 @@ pub(super) fn render_layout_context_menu_popup(
             actions.push(Some(LayoutCtxAction::FormatImage(panel_idx)));
         }
         entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("canvas.layout_ctx.remove_panel", "Remove").command_id(Some("layout.removePanel")),
+            ActionMenuItem::menu_item("canvas.layout_ctx.remove_panel", tr(locale, "inspector.info.remove_constant"))
+                .command_id(Some("layout.removePanel")),
         ));
         actions.push(Some(LayoutCtxAction::RemovePanel(panel_idx)));
         entries.push(ActionMenuEntry::Separator);
@@ -250,12 +269,12 @@ pub(super) fn render_layout_context_menu_popup(
 
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
-    entries.push(ActionMenuEntry::Header("Add Graph Panel"));
+    entries.push(ActionMenuEntry::Header(tr(locale, "inspector.layout.add_graph_panel")));
     actions.push(None);
 
     if add_panel_strings.is_empty() {
         entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("canvas.layout_ctx.add_panel.empty", "No Graph Sheets")
+            ActionMenuItem::menu_item("canvas.layout_ctx.add_panel.empty", tr(locale, "inspector.layout.no_graph_sheets"))
                 .command_id(Some("layout.addPanel"))
                 .enabled(false)
                 .disabled_reason(Some("Create a graph sheet first")),
@@ -272,7 +291,12 @@ pub(super) fn render_layout_context_menu_popup(
         ui.ctx(),
         ov.tokens,
         Some(meta),
-        ActionMenuSpec::context(Id::unique(("layout_panel_ctx_menu", ls.id.as_str())), "popup.canvas.layout_ctx", "Layout Actions", anchor),
+        ActionMenuSpec::context(
+            Id::unique(("layout_panel_ctx_menu", ov.is_secondary_split, ls.id.as_str())),
+            "popup.canvas.layout_ctx",
+            "Layout Actions",
+            anchor,
+        ),
         &entries,
     );
 
@@ -281,15 +305,23 @@ pub(super) fn render_layout_context_menu_popup(
     {
         match *action {
             LayoutCtxAction::Reorder(panel_idx, action_str) => {
-                intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
-                super::a11y_spatial::announce_layout_panel(
-                    &mut state.live_announcements,
-                    ov.app.document(),
-                    &ov.app.locale,
-                    ls,
-                    panel_idx,
-                    super::a11y_spatial::format_canvas_reordered,
-                );
+                let item_count = ls.spec.items.len();
+                let valid = if action_str.starts_with("bring") {
+                    item_count > 1 && panel_idx + 1 < item_count
+                } else {
+                    item_count > 1 && panel_idx > 0 && panel_idx < item_count
+                };
+                if valid {
+                    intents.push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx, "action": action_str }));
+                    super::a11y_spatial::announce_layout_panel(
+                        &mut state.live_announcements,
+                        ov.app.document(),
+                        &ov.app.locale,
+                        ls,
+                        panel_idx,
+                        super::a11y_spatial::format_canvas_reordered,
+                    );
+                }
             }
             LayoutCtxAction::RemovePanel(panel_idx) => {
                 if state.selected_panel_index == Some(panel_idx) {

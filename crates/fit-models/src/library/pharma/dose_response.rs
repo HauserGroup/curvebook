@@ -5,7 +5,8 @@
 //! and Sebaugh (2011).
 
 use super::{
-    constant_rule, estimate_curve_is_falling, estimate_positive_x_midpoint, positive_x_range, safe_pow10, sigmoid_from_conc, sigmoid_from_log_x,
+    constant_rule, estimate_curve_is_falling, estimate_positive_x_midpoint, positive_or_default, positive_x_range, safe_pow10, sigmoid_from_conc,
+    sigmoid_from_log_x,
 };
 use crate::library::{
     ModelMeta, ParametricModel, all_finite_params, data_x_min_max, data_y_min_max, estimate_x_at_ymid, push_finite_scalar, safe_exp,
@@ -194,17 +195,8 @@ impl ParametricModel for LinearDoseResponse {
         if c50 <= 0.0 {
             return None;
         }
-        if c == 0.0 {
-            return Some(if self.is_inhibition { top } else { bottom });
-        }
-        let ratio = (c / c50).powf(hill);
-        if ratio.is_nan() {
-            return None;
-        }
-        if ratio.is_infinite() {
-            return Some(if self.is_inhibition { bottom } else { top });
-        }
-        let frac = if self.is_inhibition { 1.0 / (1.0 + ratio) } else { ratio / (1.0 + ratio) };
+        let eff_hill = if self.is_inhibition { -hill } else { hill };
+        let frac = sigmoid_from_conc(c, c50, eff_hill)?;
         let y = bottom + (top - bottom) * frac;
         y.is_finite().then_some(y)
     }
@@ -252,34 +244,42 @@ impl ParametricModel for LinearDoseResponse {
         if c50 <= 0.0 {
             return false;
         }
+        let eff_hill = if self.is_inhibition { -hill } else { hill };
         if c == 0.0 {
-            out[0] = if self.is_inhibition { 0.0 } else { 1.0 };
-            out[1] = if self.is_inhibition { 1.0 } else { 0.0 };
+            let frac = if eff_hill > 0.0 {
+                0.0
+            } else if eff_hill < 0.0 {
+                1.0
+            } else {
+                0.5
+            };
+            out[0] = 1.0 - frac;
+            out[1] = frac;
             out[2] = 0.0;
             if self.variable_slope {
                 out[3] = 0.0;
             }
             return true;
         }
-        let ratio = (c / c50).powf(hill);
-        if ratio.is_nan() {
+        let ln_diff = c.ln() - c50.ln();
+        let log_ratio = eff_hill * (-ln_diff);
+        if !log_ratio.is_finite() {
             return false;
         }
-        if ratio.is_infinite() {
-            out[0] = if self.is_inhibition { 1.0 } else { 0.0 };
-            out[1] = if self.is_inhibition { 0.0 } else { 1.0 };
-            out[2] = 0.0;
-            if self.variable_slope {
-                out[3] = 0.0;
-            }
-            return true;
-        }
-        let frac = if self.is_inhibition { 1.0 / (1.0 + ratio) } else { ratio / (1.0 + ratio) };
-        let du_d_ln = if ratio <= 1.0 {
-            (ratio / (1.0 + ratio)) / (1.0 + ratio)
+        let (frac, du_d_ln) = if log_ratio > 700.0 {
+            (0.0, 0.0)
+        } else if log_ratio < -700.0 {
+            (1.0, 0.0)
         } else {
-            let inv = 1.0 / ratio;
-            (inv / (1.0 + inv)) / (1.0 + inv)
+            let p = log_ratio.exp();
+            let s = 1.0 / (1.0 + p);
+            let ds = if p <= 1.0 {
+                p * s * s
+            } else {
+                let inv = 1.0 / p;
+                (inv / (1.0 + inv)) / (1.0 + inv)
+            };
+            (s, ds)
         };
         let span = top - bottom;
         let sign = if self.is_inhibition { -1.0 } else { 1.0 };
@@ -287,7 +287,7 @@ impl ParametricModel for LinearDoseResponse {
         out[1] = frac;
         out[2] = span * sign * du_d_ln * (-hill / c50);
         if self.variable_slope {
-            out[3] = span * sign * du_d_ln * (c / c50).ln();
+            out[3] = span * sign * du_d_ln * ln_diff;
         }
         out[..p_len].iter().all(|v| v.is_finite())
     }
@@ -415,12 +415,8 @@ impl ParametricModel for RichardsFivePl {
             return None;
         }
         let u = if self.log_x {
-            if hill.abs() < 1e-12 {
-                return None;
-            }
             let log10_term = five_pl_log10_asym_term(s)?;
-            let log_xb = mid + log10_term / hill;
-            (log_xb - x0) * hill * core::f64::consts::LN_10
+            (log10_term + (mid - x0) * hill) * core::f64::consts::LN_10
         } else {
             if x0 < 0.0 || mid <= 0.0 {
                 return None;
@@ -495,17 +491,18 @@ impl ParametricModel for RichardsFivePl {
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let s_val = ctx.val("S", "S");
+        let s_den = ctx.denom("S", "S");
         let bot = ctx.val("Bottom", "\\text{Bottom}");
         let top = ctx.val("Top", "\\text{Top}");
         if self.log_x {
             Some(format!(
-                "Y = {bot} + \\frac{{{top} - {bot}}}{{(1 + (2^{{1 / {s_val}}} - 1) \\cdot 10^{{({} - X) \\cdot {}}})^{{{s_val}}}}}",
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{(1 + (2^{{1 / {s_den}}} - 1) \\cdot 10^{{({} - X) \\cdot {}}})^{{{s_val}}}}}",
                 ctx.val("LogEC50", "\\log\\text{EC}_{50}"),
                 ctx.factor("HillSlope", "\\text{HillSlope}"),
             ))
         } else {
             Some(format!(
-                "Y = {bot} + \\frac{{{top} - {bot}}}{{(1 + (2^{{1 / {s_val}}} - 1) \\cdot ({} / X)^{{{}}})^{{{s_val}}}}}",
+                "Y = {bot} + \\frac{{{top} - {bot}}}{{(1 + (2^{{1 / {s_den}}} - 1) \\cdot ({} / X)^{{{}}})^{{{s_val}}}}}",
                 ctx.val("EC50", "\\text{EC}_{50}"),
                 ctx.val("HillSlope", "\\text{HillSlope}"),
             ))
@@ -541,7 +538,7 @@ impl ParametricModel for BellShapedDoseResponse {
         let (ymin, ymax) = data_y_min_max(points);
         if self.log_x {
             let (xmin, xmax) = data_x_min_max(points);
-            let span = (xmax - xmin).max(1.0);
+            let span = positive_or_default(xmax - xmin, 1.0);
             vec![ymin, ymin, ymax, xmin + 0.3 * span, xmin + 0.7 * span, 1.0, 1.0]
         } else {
             let (x_lo, x_hi) = positive_x_range(points);
@@ -560,12 +557,21 @@ impl ParametricModel for BellShapedDoseResponse {
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
-        if !self.log_x && params.len() >= 5 {
-            if params[3].is_finite() && params[3] > 0.0 {
-                push_finite_scalar(&mut out, "LogEC50_1", params[3].log10());
-            }
-            if params[4].is_finite() && params[4] > 0.0 {
-                push_finite_scalar(&mut out, "LogEC50_2", params[4].log10());
+        if params.len() >= 5 {
+            if self.log_x {
+                if let Some(ec50_1) = safe_pow10(params[3]) {
+                    push_finite_scalar(&mut out, "EC50_1", ec50_1);
+                }
+                if let Some(ec50_2) = safe_pow10(params[4]) {
+                    push_finite_scalar(&mut out, "EC50_2", ec50_2);
+                }
+            } else {
+                if params[3].is_finite() && params[3] > 0.0 {
+                    push_finite_scalar(&mut out, "LogEC50_1", params[3].log10());
+                }
+                if params[4].is_finite() && params[4] > 0.0 {
+                    push_finite_scalar(&mut out, "LogEC50_2", params[4].log10());
+                }
             }
         }
         out
@@ -623,7 +629,7 @@ impl ParametricModel for BiphasicDoseResponse {
         let slope = if estimate_curve_is_falling(points) { -1.0 } else { 1.0 };
         if self.log_x {
             let (xmin, xmax) = data_x_min_max(points);
-            let span = (xmax - xmin).max(1.0);
+            let span = positive_or_default(xmax - xmin, 1.0);
             vec![ymin, ymax, 0.5, xmin + 0.3 * span, xmin + 0.7 * span, slope, slope]
         } else {
             let (x_lo, x_hi) = positive_x_range(points);
@@ -639,12 +645,21 @@ impl ParametricModel for BiphasicDoseResponse {
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
-        if !self.log_x && params.len() >= 5 {
-            if params[3].is_finite() && params[3] > 0.0 {
-                push_finite_scalar(&mut out, "LogEC50_1", params[3].log10());
-            }
-            if params[4].is_finite() && params[4] > 0.0 {
-                push_finite_scalar(&mut out, "LogEC50_2", params[4].log10());
+        if params.len() >= 5 {
+            if self.log_x {
+                if let Some(ec50_1) = safe_pow10(params[3]) {
+                    push_finite_scalar(&mut out, "EC50_1", ec50_1);
+                }
+                if let Some(ec50_2) = safe_pow10(params[4]) {
+                    push_finite_scalar(&mut out, "EC50_2", ec50_2);
+                }
+            } else {
+                if params[3].is_finite() && params[3] > 0.0 {
+                    push_finite_scalar(&mut out, "LogEC50_1", params[3].log10());
+                }
+                if params[4].is_finite() && params[4] > 0.0 {
+                    push_finite_scalar(&mut out, "LogEC50_2", params[4].log10());
+                }
             }
             if params[0].is_finite() && params[1].is_finite() {
                 push_finite_scalar(&mut out, "Span", params[1] - params[0]);
@@ -725,12 +740,23 @@ impl ParametricModel for DoseResponseEcF {
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
-        if !self.log_x && params.len() >= 5 {
-            let [bottom, top, ecf, hill, f_pct] = [params[0], params[1], params[2], params[3], params[4]];
-            if ecf.is_finite() && ecf > 0.0 {
-                push_finite_scalar(&mut out, "LogECF", ecf.log10());
-                if f_pct > 0.0 && f_pct < 100.0 && hill.abs() > 1e-12 {
-                    let ec50 = ecf * ((100.0 - f_pct) / f_pct).powf(1.0 / hill);
+        if params.len() >= 5 {
+            let [bottom, top, mid_f, hill, f_pct] = [params[0], params[1], params[2], params[3], params[4]];
+            if self.log_x {
+                if let Some(ecf) = safe_pow10(mid_f) {
+                    push_finite_scalar(&mut out, "ECF", ecf);
+                }
+                if mid_f.is_finite() && f_pct.is_finite() && f_pct > 0.0 && f_pct < 100.0 && hill.is_finite() && hill.abs() > 1e-12 {
+                    let log_ec50 = mid_f + ((100.0 - f_pct) / f_pct).log10() / hill;
+                    push_finite_scalar(&mut out, "LogEC50", log_ec50);
+                    if let Some(ec50) = safe_pow10(log_ec50) {
+                        push_finite_scalar(&mut out, "EC50", ec50);
+                    }
+                }
+            } else if mid_f.is_finite() && mid_f > 0.0 {
+                push_finite_scalar(&mut out, "LogECF", mid_f.log10());
+                if f_pct.is_finite() && f_pct > 0.0 && f_pct < 100.0 && hill.is_finite() && hill.abs() > 1e-12 {
+                    let ec50 = mid_f * ((100.0 - f_pct) / f_pct).powf(1.0 / hill);
                     if ec50 > 0.0 {
                         push_finite_scalar(&mut out, "EC50", ec50);
                     }
@@ -780,7 +806,7 @@ impl ParametricModel for AbsoluteIc50 {
         }
         let (bottom, top, abs_mid, hill, control0, control100) = (params[0], params[1], params[2], params[3], params[4], params[5]);
         let fifty = 0.5 * (control0 + control100);
-        if !fifty.is_finite() || top <= fifty || bottom >= fifty || (top - bottom).abs() < 1e-15 || hill.abs() < 1e-12 {
+        if !fifty.is_finite() || top <= fifty || bottom >= fifty || hill.abs() < 1e-12 {
             return None;
         }
         let sig = if self.log_x {
@@ -817,13 +843,39 @@ impl ParametricModel for AbsoluteIc50 {
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
-        if !self.log_x && params.len() >= 6 {
-            let [bottom, top, abs_ic50, hill, control0, control100] = [params[0], params[1], params[2], params[3], params[4], params[5]];
-            if abs_ic50.is_finite() && abs_ic50 > 0.0 {
-                push_finite_scalar(&mut out, "LogIC50", abs_ic50.log10());
-                let fifty = 0.5 * (control0 + control100);
-                if fifty.is_finite() && top > fifty && bottom < fifty && hill.abs() > 1e-12 {
-                    let rel = abs_ic50 * ((fifty - bottom) / (top - fifty)).powf(1.0 / hill);
+        if params.len() >= 6 {
+            let [bottom, top, abs_mid, hill, control0, control100] = [params[0], params[1], params[2], params[3], params[4], params[5]];
+            let fifty = 0.5 * control0 + 0.5 * control100;
+            if self.log_x {
+                if let Some(ic50) = safe_pow10(abs_mid) {
+                    push_finite_scalar(&mut out, "IC50", ic50);
+                }
+                if abs_mid.is_finite()
+                    && fifty.is_finite()
+                    && top.is_finite()
+                    && bottom.is_finite()
+                    && top > fifty
+                    && bottom < fifty
+                    && hill.is_finite()
+                    && hill.abs() > 1e-12
+                {
+                    let log_rel = abs_mid - ((top - fifty) / (fifty - bottom)).log10() / hill;
+                    push_finite_scalar(&mut out, "LogRelativeIC50", log_rel);
+                    if let Some(rel) = safe_pow10(log_rel) {
+                        push_finite_scalar(&mut out, "RelativeIC50", rel);
+                    }
+                }
+            } else if abs_mid.is_finite() && abs_mid > 0.0 {
+                push_finite_scalar(&mut out, "LogIC50", abs_mid.log10());
+                if fifty.is_finite()
+                    && top.is_finite()
+                    && bottom.is_finite()
+                    && top > fifty
+                    && bottom < fifty
+                    && hill.is_finite()
+                    && hill.abs() > 1e-12
+                {
+                    let rel = abs_mid * ((fifty - bottom) / (top - fifty)).powf(1.0 / hill);
                     if rel > 0.0 {
                         push_finite_scalar(&mut out, "RelativeIC50", rel);
                     }

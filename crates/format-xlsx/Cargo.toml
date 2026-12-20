@@ -18,5 +18,6 @@ curvebook-format-core = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+curvebook-format-core = { path = "../format-core", features = ["test-support"] }
 curvebook-testkit = { workspace = true }
 proptest = { workspace = true }

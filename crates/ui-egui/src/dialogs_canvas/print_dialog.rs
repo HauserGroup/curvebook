@@ -58,7 +58,6 @@ impl PrintDialogState {
         self.submit_to_os = false;
         self.discovered_printers = discovered_printers;
         if let Some(sel) = &self.selected_printer
-            && !self.discovered_printers.is_empty()
             && !self.discovered_printers.iter().any(|p| p == sel)
         {
             self.selected_printer = self.discovered_printers.first().cloned();
@@ -85,5 +84,18 @@ impl PrintDialogState {
         if scale_percent.is_finite() {
             self.job.scale_percent = scale_percent.clamp_or_lo(10.0, 400.0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_for_document_clears_stale_printer_when_no_printers_discovered() {
+        let doc = ProjectDocument::new("Print").expect("doc");
+        let mut st = PrintDialogState { selected_printer: Some(String::from("Old_USB_Printer")), ..PrintDialogState::default() };
+        st.open_for_document(&doc, None, Vec::new());
+        assert_eq!(st.selected_printer, None);
     }
 }

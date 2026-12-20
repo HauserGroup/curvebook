@@ -223,10 +223,10 @@ pub(super) fn render_stage2_effect(
     }
 
     form.ui.add_space(6.0);
-    let _ = app;
+    let preset = &app.locale_preset;
     let eff = pw.derived_standardized_effect().unwrap_or(pw.standardized_effect);
     if pw.effect_mode == PowerEffectInputMode::Standardized {
-        let eff_str = format!("{:.3}", pw.standardized_effect);
+        let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.standardized_effect), preset);
         render_pilot_stepper(
             &mut form,
             pw,
@@ -239,7 +239,7 @@ pub(super) fn render_stage2_effect(
     } else {
         match pw.family {
             PowerTestFamily::TwoSampleUnpairedT | PowerTestFamily::OneSampleT => {
-                let md_str = format!("{:.2}", pw.mean_diff);
+                let md_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.mean_diff), preset);
                 render_pilot_stepper(
                     &mut form,
                     pw,
@@ -255,7 +255,7 @@ pub(super) fn render_stage2_effect(
                         next.pilot_mean2 = next.pilot_mean1 + next.mean_diff;
                     },
                 );
-                let sd_str = format!("{:.2}", pw.sd);
+                let sd_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.sd), preset);
                 render_pilot_stepper(
                     &mut form,
                     pw,
@@ -271,12 +271,12 @@ pub(super) fn render_stage2_effect(
                     },
                 );
             }
-            PowerTestFamily::TwoSamplePairedT => render_stage2_paired_t_inputs(&mut form, pw, intents),
-            PowerTestFamily::OneWayAnova => render_stage2_anova_inputs(&mut form, pw, intents),
-            PowerTestFamily::LogRankSurvival => render_stage2_log_rank_inputs(&mut form, pw, intents),
-            PowerTestFamily::TwoProportions if pw.survival_log_rank => render_stage2_log_rank_inputs(&mut form, pw, intents),
+            PowerTestFamily::TwoSamplePairedT => render_stage2_paired_t_inputs(&mut form, pw, preset, intents),
+            PowerTestFamily::OneWayAnova => render_stage2_anova_inputs(&mut form, pw, preset, intents),
+            PowerTestFamily::LogRankSurvival => render_stage2_log_rank_inputs(&mut form, pw, preset, intents),
+            PowerTestFamily::TwoProportions if pw.survival_log_rank => render_stage2_log_rank_inputs(&mut form, pw, preset, intents),
             PowerTestFamily::TwoProportions => {
-                let p1_str = format!("{:.2}", pw.p1);
+                let p1_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.p1), preset);
                 render_pilot_stepper(
                     &mut form,
                     pw,
@@ -286,7 +286,7 @@ pub(super) fn render_stage2_effect(
                         next.p1 = (next.p1 + f64::from(d) * 0.05).clamp_or_lo(0.02, 0.98);
                     },
                 );
-                let p2_str = format!("{:.2}", pw.p2);
+                let p2_str = crate::grid_view::localize_decimal_str(format!("{:.2}", pw.p2), preset);
                 render_pilot_stepper(
                     &mut form,
                     pw,
@@ -297,10 +297,10 @@ pub(super) fn render_stage2_effect(
                     },
                 );
             }
-            PowerTestFamily::SimpleLinearRegression => render_stage2_regression_inputs(&mut form, pw, intents),
+            PowerTestFamily::SimpleLinearRegression => render_stage2_regression_inputs(&mut form, pw, preset, intents),
             PowerTestFamily::Correlation | PowerTestFamily::ChiSquare => {
                 let hi = if pw.family == PowerTestFamily::Correlation { 0.95 } else { 5.0 };
-                let eff_str = format!("{:.3}", pw.standardized_effect);
+                let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.standardized_effect), preset);
                 render_pilot_stepper(
                     &mut form,
                     pw,
@@ -320,13 +320,14 @@ pub(super) fn render_stage2_effect(
     }
 
     form.ui.add_space(6.0);
+    let derived_eff_str = crate::grid_view::localize_decimal_str(format!("{eff:.3}"), preset);
     render_clipped_text(
         form.ui,
         form.meta,
         ClippedTextSpec {
             widget_id: "power.effect.derived_summary",
             role: "status",
-            text: &format!("Derived Standardized {}: {eff:.3}", pw.family.default_effect_label()),
+            text: &format!("Derived Standardized {}: {derived_eff_str}", pw.family.default_effect_label()),
             font_size: 12.0,
             color: tokens.text_strong,
             z_layer: ZLayer::ModalDialog,

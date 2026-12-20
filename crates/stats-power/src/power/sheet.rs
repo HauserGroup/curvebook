@@ -6,7 +6,7 @@ use curvebook_doc::{
     AnalysisSpec, Cell, ChecklistStatus, DataSheet, ResultCell, ResultSheet, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XColumnMode,
     XyTable,
 };
-use curvebook_math::SafeClamp;
+use curvebook_math::{SafeClamp, format_sig_figs_trimmed};
 
 use super::context::{
     PowerEval, ResolvedContext, ResolvedEffect, build_context, f64_to_checked_usize, is_welch_request, survival_arm_event_probs,
@@ -159,7 +159,7 @@ fn build_convention_notes(ctx: &ResolvedContext) -> Vec<String> {
         PowerTestFamily::TwoSampleUnpairedT => {
             let alloc_desc = match ctx.fixed_n2 {
                 Some(n2_fix) => format!("fixed n2 = {n2_fix:.1}"),
-                None => format!("n2/n1 = {:.3}", ctx.allocation_ratio),
+                None => format!("n2/n1 = {}", format_sig_figs_trimmed(ctx.allocation_ratio, 4)),
             };
             if matches!(&ctx.effect, ResolvedEffect::UnpairedT { welch_sds: Some(_), .. }) {
                 notes.push(format!("Unpaired Welch t-test using exact unconditional power (Jan & Shieh 2011; {alloc_desc})."));
@@ -211,7 +211,7 @@ fn build_convention_notes(ctx: &ResolvedContext) -> Vec<String> {
             };
             let alloc_desc = match ctx.fixed_n2 {
                 Some(n2_fix) => format!("fixed n2 = {n2_fix:.1}"),
-                None => format!("n2/n1 = {:.3}", ctx.allocation_ratio),
+                None => format!("n2/n1 = {}", format_sig_figs_trimmed(ctx.allocation_ratio, 4)),
             };
             notes.push(format!("Two-arm log-rank survival test via {method_str} formula ({alloc_desc})."));
         }
@@ -409,7 +409,7 @@ fn design_se_and_df(ctx: &ResolvedContext, n1: f64, n2_opt: Option<f64>) -> Resu
     match (ctx.family, &ctx.effect) {
         (PowerTestFamily::TwoSampleUnpairedT, ResolvedEffect::UnpairedT { welch_sds: Some((_, sd1, sd2)), .. }) => {
             let n2 = n2_opt.or(ctx.fixed_n2).unwrap_or(ctx.allocation_ratio * n1);
-            let se = (sd1 * sd1 / n1 + sd2 * sd2 / n2).sqrt();
+            let se = (*sd1 / n1.sqrt()).hypot(*sd2 / n2.sqrt());
             let df = welch_satterthwaite_df(n1, n2, *sd1, *sd2)?;
             Ok((se, df))
         }
@@ -492,8 +492,8 @@ fn resolved_effect_to_spec(res: &PowerAnalysisResult, effect: &ResolvedEffect) -
         ResolvedEffect::UnpairedT { welch_sds: Some((mean_diff, sd1, sd2)), .. } => {
             PowerEffectSpec::MeanDiffAndSd { mean_diff: *mean_diff, sd: *sd1, sd_group2: Some(*sd2), within_pair_correlation: None }
         }
-        ResolvedEffect::TwoProportions { .. } => match res.implied_p2 {
-            Some(p2) => PowerEffectSpec::TwoProportions { p1: derive_p1_from_p2_and_h(p2, res.effect_size), p2 },
+        ResolvedEffect::TwoProportions { p1, .. } => match res.implied_p2 {
+            Some(p2) => PowerEffectSpec::TwoProportions { p1: p1.unwrap_or_else(|| derive_p1_from_p2_and_h(p2, res.effect_size)), p2 },
             None => PowerEffectSpec::Standardized(res.effect_size),
         },
         ResolvedEffect::LinearRegression { f2, sign, slope_scale } => {
@@ -898,10 +898,19 @@ pub fn run_power_analysis(_sheet: &DataSheet, spec: &AnalysisSpec, doc_power: &c
         }
     }
 
+    let power_str = if !solved.achieved_power.is_finite() {
+        String::from("power = unavailable")
+    } else if solved.achieved_power < 1e-4 {
+        String::from("power < 0.0001")
+    } else if solved.achieved_power > 0.9999 {
+        String::from("power > 0.9999")
+    } else {
+        format!("power = {:.4}", solved.achieved_power)
+    };
     res.checklist.push(checklist_item(
         "Power & sample-size calculation",
         ChecklistStatus::Info,
-        Some(format!("n1 = {}, total N = {}, power = {:.4}", solved.n_per_group, solved.total_n, solved.achieved_power)),
+        Some(format!("n1 = {}, total N = {}, {power_str}", solved.n_per_group, solved.total_n)),
         solved.notes.join(" "),
     ));
     sanitize_result_sheet_floats(&mut res)?;
@@ -1063,5 +1072,23 @@ mod tests {
         // Extreme positive/negative h saturate cleanly to [0, 1].
         assert_eq!(derive_p1_from_p2_and_h(0.5, 10.0), 1.0);
         assert_eq!(derive_p1_from_p2_and_h(0.5, -10.0), 0.0);
+    }
+
+    #[test]
+    fn resolved_effect_to_spec_preserves_stored_p1_without_arcsine_roundtrip_drift() {
+        let p1_exact = 0.3_f64;
+        let p2_exact = 0.7_f64;
+        let h = 2.0 * (p1_exact.sqrt().asin() - p2_exact.sqrt().asin());
+        let effect = ResolvedEffect::TwoProportions { p1: Some(p1_exact), p2: Some(p2_exact), h };
+        let req = super::super::PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
+            .with_effect(super::super::PowerEffectSpec::TwoProportions { p1: p1_exact, p2: p2_exact });
+        let res = super::solve_power(&req).unwrap();
+        match super::resolved_effect_to_spec(&res, &effect) {
+            super::super::PowerEffectSpec::TwoProportions { p1, p2 } => {
+                assert_eq!(p1.to_bits(), p1_exact.to_bits(), "stored p1 must be preserved bit-for-bit");
+                assert_eq!(p2.to_bits(), p2_exact.to_bits());
+            }
+            other => panic!("expected TwoProportions spec, got {other:?}"),
+        }
     }
 }

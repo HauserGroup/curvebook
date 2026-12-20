@@ -9,19 +9,21 @@
 
 pub mod multivariate_layout;
 
+pub use multivariate_layout::rotated_cropped_aabb_pt;
+
 pub use curvebook_chart_core::{
     AnnotationPrimitiveSpan, BorderOrientation, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, CompileOptions,
     DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD, DEFAULT_FIGURE_TYPOGRAPHY, DEFAULT_RASTER_LAYER_DPI, DirectLabelMeta, EXCLUDED_POINT_STROKE_COLOR,
     FigureTypography, FillPaint, FillRule, FitSummaryEntry, FitSummaryMetric, FitSummaryPlacement, FitSummarySpec, InsetCorner, LineCap, LineJoin,
     MarkerSizingMode, Path2D, PathCmd, PlacementCandidateScore, PlacementEvaluation, PlacementStrategy, PlottedPointMeta, PointPt, PositionedText,
-    PreflightIssue, RasterContentHash, RasterLayer, RectPt, ResolvedFigureStyle, ScenePrimitive, SceneRasterImage, SourceCellId, StrokePaint,
-    StrokePriority, TableBorderSegment, TextAnchor, TextHitKind, TextHitTarget, UNIFIED_V1_STYLE, apply_point_override, build_marker_path,
-    build_marker_path_with_mode, coalesce_table_borders, emit_marker, emit_marker_with_mode, evaluate_fit_summary_placement,
-    excluded_point_marker_style, extract_fit_summary_entries, fit_summary_column_widths, infer_nested_replicate_noun, infer_nested_unit_noun,
-    legacy_figure_style_for_family, marker_effective_radius, measure_fit_summary_card, merge_and_dedupe_legend_entries, nested_graph_unit_summary,
-    pluralize_nested_noun, preflight_check_scene, preflight_check_scene_for_raster, render_fit_summary_card, resolve_data_sheet,
-    resolve_data_sheet_or_upstream, resolve_data_sheet_or_upstream_with_warnings, resolve_figure_style, resolve_layout_figure_style,
-    select_point_override, shrink_auto_columns,
+    PreflightIssue, RasterContentHash, RasterLayer, RectPt, ResolvedFigureStyle, SceneInlayBounds, SceneInlayKind, ScenePrimitive, SceneRasterImage,
+    SourceCellId, StrokePaint, StrokePriority, TableBorderSegment, TextAnchor, TextHitKind, TextHitTarget, UNIFIED_V1_STYLE, apply_point_override,
+    build_marker_path, build_marker_path_with_mode, coalesce_table_borders, detect_inlay_overlaps, emit_marker, emit_marker_with_mode,
+    evaluate_fit_summary_placement, excluded_point_marker_style, extract_fit_summary_entries, fit_summary_column_widths, infer_nested_replicate_noun,
+    infer_nested_unit_noun, legacy_figure_style_for_family, marker_effective_radius, measure_fit_summary_card, merge_and_dedupe_legend_entries,
+    nested_graph_unit_summary, pluralize_nested_noun, preflight_check_scene, preflight_check_scene_for_raster, render_fit_summary_card,
+    resolve_data_sheet, resolve_data_sheet_or_upstream, resolve_data_sheet_or_upstream_with_warnings, resolve_figure_style,
+    resolve_layout_figure_style, select_point_override, shrink_auto_columns,
 };
 pub(crate) use curvebook_chart_core::{PointOverrideIndex, clamp_f64_safe, hatching, override_series_index_for_col, should_draw_excluded_points};
 pub use curvebook_chart_core::{
@@ -84,7 +86,7 @@ pub fn compile_graph_for_export(
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] or [`ChartError::ResourceLimit`] when layout parameters are invalid.
 pub fn compile_layout_for_export(layout: &LayoutSheet, doc: &ProjectDocument, typography: &ExportTypography) -> Result<ChartScene, ChartError> {
-    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || multivariate_layout::compile_layout_scene_with_typography(layout, doc, typography))
+    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || compile_layout_with_typography(layout, doc, typography))
 }
 
 pub(crate) fn compile_graph_internal(
@@ -208,5 +210,18 @@ mod tests {
         let t_right = find_title(&right).expect("right title");
         assert_eq!(t_right.anchor, TextAnchor::End);
         assert!((t_right.anchor_pt.x - right.plot_rect_pt.right()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn compile_layout_for_export_rejects_invalid_page_dimensions() {
+        let doc = ProjectDocument::default();
+        let typo = curvebook_text::ExportTypography::bundled_only();
+        for (w, h) in [(0.0, 100.0), (100.0, -5.0), (f64::NAN, 100.0), (100.0, f64::INFINITY)] {
+            let mut layout = LayoutSheet::new(SheetId::new("l-bad"), "Bad", LayoutSpec::default()).expect("layout");
+            layout.spec.width = w;
+            layout.spec.height = h;
+            let err = super::compile_layout_for_export(&layout, &doc, typo).expect_err("invalid page size must fail");
+            assert!(matches!(err, super::ChartError::InvalidSpec { .. }), "expected InvalidSpec for ({w}, {h}), got {err:?}");
+        }
     }
 }

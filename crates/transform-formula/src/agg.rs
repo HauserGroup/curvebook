@@ -181,23 +181,27 @@ fn compute_agg_over_rows(
                     if nums.is_empty() || nums.iter().any(|&v| v <= 0.0) {
                         FormulaValue::Missing
                     } else {
-                        let logs: Vec<f64> = nums.iter().map(|v| v.ln()).collect();
-                        FormulaValue::from_f64((sum::sum(&logs) / (logs.len() as f64)).exp())
+                        let mut log_acc = sum::NeumaierSum::new();
+                        for &v in &nums {
+                            log_acc.add(v.ln());
+                        }
+                        #[allow(clippy::cast_precision_loss)]
+                        FormulaValue::from_f64((log_acc.total() / (nums.len() as f64)).exp())
                     }
                 }
                 AggOp::Median => {
-                    nums.sort_by(f64::total_cmp);
+                    nums.sort_unstable_by(f64::total_cmp);
                     formula_percentile(&nums, 50.0, QuantileMethod::Type6)
                 }
                 AggOp::Iqr(method) => {
-                    nums.sort_by(f64::total_cmp);
+                    nums.sort_unstable_by(f64::total_cmp);
                     match (formula_percentile(&nums, 75.0, *method).as_finite_f64(), formula_percentile(&nums, 25.0, *method).as_finite_f64()) {
                         (Some(q3), Some(q1)) => FormulaValue::from_f64(q3 - q1),
                         _ => FormulaValue::Missing,
                     }
                 }
                 AggOp::Percentile { p_pct, method } => {
-                    nums.sort_by(f64::total_cmp);
+                    nums.sort_unstable_by(f64::total_cmp);
                     formula_percentile(&nums, *p_pct, *method)
                 }
                 AggOp::Count | AggOp::CountA | AggOp::CountIf { .. } | AggOp::CountAIf => FormulaValue::Missing,
@@ -479,7 +483,7 @@ impl MomentsAgg {
         }
         let count = a.count + b.count;
         let mut s = a.sum;
-        s.add(b.sum.total());
+        s.merge(b.sum);
         #[allow(clippy::cast_precision_loss)]
         let na = a.count as f64;
         #[allow(clippy::cast_precision_loss)]
@@ -573,7 +577,7 @@ impl GeoMeanAgg {
 
     fn combine(a: Self, b: Self) -> Self {
         let mut s = a.log_sum;
-        s.add(b.log_sum.total());
+        s.merge(b.log_sum);
         Self { count: a.count + b.count, has_non_pos: a.has_non_pos || b.has_non_pos, log_sum: s }
     }
 
@@ -599,7 +603,7 @@ struct OrderStatWindow {
 impl OrderStatWindow {
     fn from_values(active: &[Option<f64>]) -> (Self, Vec<Option<usize>>) {
         let mut unique: Vec<f64> = active.iter().copied().flatten().collect();
-        unique.sort_by(f64::total_cmp);
+        unique.sort_unstable_by(f64::total_cmp);
         unique.dedup();
         let ranks: Vec<Option<usize>> = active.iter().map(|opt| opt.map(|x| unique.partition_point(|&v| v < x))).collect();
         let len = unique.len();

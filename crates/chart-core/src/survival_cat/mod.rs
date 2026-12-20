@@ -220,4 +220,166 @@ mod tests {
         ];
         assert!(super::survival::compute_km_steps_guarded("Bad", &all_non_finite).is_none());
     }
+
+    #[test]
+    fn km_broken_y_ci_ribbon_greenwood_se_and_small_donut_total_render_accurately() {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, AxisSegment, CurveSamplePoint, ErrorBarMetric, FittedCurveOverlay, ResultCell, ResultSheet, ResultStatus,
+            ResultTab, ResultTabKind, SurvivalAnalysisSpec,
+        };
+        use curvebook_math::{AxisScale, ConfidenceLevel};
+
+        // HV-272: KM shaded CI ribbon on broken Y axis stays strictly inside each Y segment clip.
+        let mut surv = SurvivalTable::new(1, 6).expect("surv");
+        surv.cohorts[0].title = String::from("Cohort");
+        for (r, t) in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0].into_iter().enumerate() {
+            surv.times[r] = curvebook_doc::Cell::number(t);
+            surv.cohorts[0].cells[r][0] = curvebook_doc::Cell::number(1.0);
+        }
+        let ds = DataSheet::new(SheetId::new("surv-brk"), "OS", TableArchetype::Survival(surv)).expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-brk"), &ds).expect("gs");
+        gs.spec.y_axis.segments = vec![
+            AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(40.0), length_share: 0.45, ..AxisSegment::default() },
+            AxisSegment { scale: AxisScale::Linear, min: Some(60.0), max: Some(100.0), length_share: 0.45, ..AxisSegment::default() },
+        ];
+        if let GraphicalDataObject::KaplanMeierStep { show_greenwood_ci, ci_dashed, .. } = &mut gs.spec.series[0].gdo {
+            *show_greenwood_ci = true;
+            *ci_dashed = false;
+        }
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add");
+        let mut sc_km = ChartScene::new("g-brk", "OS", 420.0, 300.0, None);
+        compile_survival_or_categorical_graph(&gs, &doc, &mut sc_km).expect("compile broken km");
+        let gap_mid_y = sc_km.plot_rect_pt.y + 0.5 * sc_km.plot_rect_pt.height;
+        let ribbons: Vec<_> = sc_km
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: Some(f), stroke: None, clip: Some(c) } if f.color.a == 46 => Some((path, *c)),
+                _ => None,
+            })
+            .collect();
+        assert!(!ribbons.is_empty(), "expected shaded CI ribbon polygons");
+        for (path, clip) in &ribbons {
+            assert!(clip.bottom() <= gap_mid_y + 1.0 || clip.y >= gap_mid_y - 1.0, "KM CI ribbon clip spanned Y break gap: {clip:?}");
+            if let Some(bb) = path.bbox_pt() {
+                assert!(bb.bottom() <= gap_mid_y + 1.0 || bb.y >= gap_mid_y - 1.0, "KM CI ribbon polygon spanned Y break gap: {bb:?}");
+            }
+        }
+
+        // HV-361: KM ResultSheet with 99% CI and SEM error bars computes Greenwood SE from NAR schedule & confidence_level (not / 1.96).
+        let mut spec = AnalysisSpec::new(
+            "res-km99",
+            "surv-brk",
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+                log_rank_mantel_cox: false,
+                gehan_breslow_wilcoxon: false,
+                trend_test: false,
+                asymmetrical_greenwood_ci: true,
+                multiplicity: curvebook_doc::MultiplicitySpec::default(),
+                mv_time_column: None,
+                mv_status_column: None,
+                mv_group_column: None,
+                event_code: None,
+                censored_code: None,
+                treat_other_as: curvebook_doc::SurvivalOtherValuePolicy::default(),
+                ratio_median_ci: false,
+                mv_status_columns: Vec::new(),
+                mv_group_columns: Vec::new(),
+                compute_rmst: false,
+                rmst_horizon: None,
+            }),
+        )
+        .expect("spec");
+        spec.confidence_level = ConfidenceLevel::PERCENT_99;
+        let mut res = ResultSheet::new(spec).expect("res");
+        res.status = ResultStatus::UpToDate;
+        // n=4, d=1 at t=2 => S=0.75, Greenwood SE = 0.75 * sqrt(1 / (4*3)) = 0.21650635...
+        let expected_se = 0.75 * (1.0_f64 / 12.0).sqrt();
+        // Deliberately store a wide 99% log-log-like CI so dividing by 2*1.96 would give a very different number.
+        res.fitted_curves.push(FittedCurveOverlay {
+            data_set_index: 0,
+            equation_id: String::from("Kaplan-Meier:0"),
+            converged: true,
+            ambiguous: false,
+            points: vec![
+                CurveSamplePoint { x: 0.0, y: 1.0, ci_lower: Some(1.0), ci_upper: Some(1.0), pred_lower: None, pred_upper: None },
+                CurveSamplePoint { x: 2.0, y: 0.75, ci_lower: Some(0.10), ci_upper: Some(0.99), pred_lower: None, pred_upper: None },
+            ],
+        });
+        res.tabs.push(ResultTab {
+            id: String::from("nar"),
+            title: String::from("Number at risk"),
+            kind: ResultTabKind::NumberAtRisk,
+            column_headers: vec![String::from("Cohort"), String::from("Time"), String::from("At risk"), String::from("Events")],
+            row_labels: vec![String::from("1")],
+            rows: vec![vec![
+                ResultCell::Text(String::from("Cohort 1")),
+                ResultCell::Number { value: 2.0, prefix: None, units: None },
+                ResultCell::Integer(4),
+                ResultCell::Integer(1),
+            ]],
+            footnotes: Vec::new(),
+        });
+        let mut res_doc = ProjectDocument::default();
+        res_doc.add_result_sheet(res.clone()).expect("add res");
+        let mut res_gs = gs.clone();
+        res_gs.id = SheetId::new("g-km99");
+        res_gs.spec.primary_source_sheet_id = SheetId::new("res-km99");
+        res_gs.spec.y_axis.segments = vec![AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(100.0), ..AxisSegment::default() }];
+        res_gs.spec.series[0].gdo = GraphicalDataObject::KaplanMeierStep {
+            line_color: curvebook_palette::Rgba8::rgb(0, 114, 178),
+            stroke_width_pt: 1.8,
+            show_censored_ticks: false,
+            show_greenwood_ci: false,
+            ci_dashed: false,
+            display_metric: curvebook_doc::SurvivalDisplayMetric::PercentSurvival,
+            staircase: true,
+            error_display: Some(ErrorBarMetric::Sem),
+        };
+        res_gs.spec.series[0].y_error_bars = None;
+        res_gs.initialized = true;
+        let mut sc_se = ChartScene::new("g-km99", "KM99", 420.0, 300.0, None);
+        compile_survival_or_categorical_graph(&res_gs, &res_doc, &mut sc_se).expect("compile km99");
+        // Verify vertical SE bar half-height corresponds to expected_se * 100%, not (0.99-0.10)/(2*1.96)*100%.
+        let plot_h = sc_se.plot_rect_pt.height;
+        let expected_bar_h = 2.0 * expected_se * plot_h;
+        let wrong_95_bar_h = 2.0 * ((0.99 - 0.10) / (2.0 * 1.959_963_984_540_054)) * plot_h;
+        let vert_heights: Vec<f64> = sc_se
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: Some(_) } if path.commands.len() == 2 => {
+                    path.bbox_pt().filter(|b| b.width < 1e-3 && b.height > 5.0).map(|b| b.height)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(
+            vert_heights.iter().any(|&h| (h - expected_bar_h).abs() < 3.0 && (h - wrong_95_bar_h).abs() > 3.0),
+            "expected Greenwood SE bar height ~{expected_bar_h:.2} (not 95%-z {wrong_95_bar_h:.2}), got {vert_heights:?}"
+        );
+
+        // HV-382: donut center total < 0.005 formats cleanly instead of collapsing to "Total: 0".
+        let mut pow = PartsOfWholeTable::new(1, 2).expect("pow");
+        pow.slice_labels = vec![String::from("A"), String::from("B")];
+        pow.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(0.001);
+        pow.data_sets[0].cells[1][0] = curvebook_doc::Cell::number(0.002);
+        let pow_ds = DataSheet::new(SheetId::new("pow-tiny"), "Tiny", TableArchetype::PartsOfWhole(pow)).expect("pow ds");
+        let mut pow_doc = ProjectDocument::default();
+        pow_doc.add_data_sheet(pow_ds.clone()).expect("add");
+        let pow_gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-pow-tiny"), &pow_ds).expect("pow gs");
+        let mut sc_pow = ChartScene::new("g-pow-tiny", "Tiny Donut", 360.0, 260.0, None);
+        compile_survival_or_categorical_graph(&pow_gs, &pow_doc, &mut sc_pow).expect("compile tiny donut");
+        let center_text = sc_pow
+            .primitives
+            .iter()
+            .find_map(|p| match p {
+                ScenePrimitive::Text(t) if t.rich.plain_text().starts_with("Total:") => Some(t.rich.plain_text()),
+                _ => None,
+            })
+            .expect("expected donut center total");
+        assert_ne!(center_text, "Total: 0", "small donut total must not collapse to 0");
+        assert!(center_text.contains("0.003"), "expected 0.003 in center total, got '{center_text}'");
+    }
 }

@@ -2026,37 +2026,44 @@ fn overwrite_guard_fails_closed_on_encrypted_zip_and_typed_zip64_and_lease_conte
     Ok(())
 }
 
-/// `CB-855`: the streaming document loader applies `validate_axis_link_groups`, like
-/// `ProjectDocument::deserialize_with_mode`, so a stored group with inverted manual limits or a missing
-/// member graph is rejected on open instead of loading.
+/// `CB-855` / `HV-179`: the streaming document loader applies `validate_axis_link_groups`, like
+/// `ProjectDocument::deserialize_with_mode`, so a stored group with inverted manual limits is
+/// rejected on open, while a dangling member graph is pruned under `ValidationMode::Normalize`
+/// (and rejected under strict deserialization).
 #[test]
 fn streaming_open_rejects_invalid_axis_link_groups() -> TestResult {
     use curvebook_doc::{AxisLinkGroup, AxisSlot, SheetId};
     use curvebook_format::VirtualWorkspaceFolder;
 
     let doc = sample_column_project("Axis Links");
-    let bad_groups = [
-        AxisLinkGroup { id: "g".to_owned(), name: "G".to_owned(), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: Some((2.0, 1.0)) },
-        AxisLinkGroup {
-            id: "g".to_owned(),
-            name: "G".to_owned(),
-            axis_slot: AxisSlot::Y,
-            members: vec![SheetId::new("no-such-graph")],
-            manual_limits: None,
-        },
-    ];
-    for group in bad_groups {
-        let mut folder = VirtualWorkspaceFolder::new("links.curvebook.d");
+    let build_folder = |name: &str, group: &AxisLinkGroup| -> Result<(VirtualWorkspaceFolder, Vec<u8>), Box<dyn std::error::Error>> {
+        let mut folder = VirtualWorkspaceFolder::new(name);
         folder.save_unpacked_snapshot(&doc)?;
         let mut document: serde_json::Value = serde_json::from_slice(folder.read_file("document.json").ok_or("missing document")?)?;
-        document["axis_link_groups"] = json!([serde_json::to_value(&group)?]);
+        document["axis_link_groups"] = json!([serde_json::to_value(group)?]);
         let bytes = serde_json::to_vec(&document)?;
         let crc = crc32fast::hash(&bytes);
-        folder.write_file("document.json", bytes)?;
+        folder.write_file("document.json", bytes.clone())?;
         let mut manifest: serde_json::Value = serde_json::from_slice(folder.read_file("manifest.json").ok_or("missing manifest")?)?;
         manifest["document_crc32"] = json!(crc);
         folder.write_file("manifest.json", serde_json::to_vec(&manifest)?)?;
-        assert!(folder.open_unpacked_snapshot().is_err(), "invalid axis link group {group:?} must be rejected on open");
-    }
+        Ok((folder, bytes))
+    };
+
+    let invalid_limits =
+        AxisLinkGroup { id: "g".to_owned(), name: "G".to_owned(), axis_slot: AxisSlot::Y, members: Vec::new(), manual_limits: Some((2.0, 1.0)) };
+    let (folder, _) = build_folder("links.curvebook.d", &invalid_limits)?;
+    assert!(folder.open_unpacked_snapshot().is_err(), "invalid axis link group {invalid_limits:?} must be rejected on open");
+
+    let dangling_member = AxisLinkGroup {
+        id: "g".to_owned(),
+        name: "G".to_owned(),
+        axis_slot: AxisSlot::Y,
+        members: vec![SheetId::new("no-such-graph")],
+        manual_limits: None,
+    };
+    let (folder2, bytes2) = build_folder("links-dangling.curvebook.d", &dangling_member)?;
+    assert!(serde_json::from_slice::<ProjectDocument>(&bytes2).is_err(), "strict deserialization must still reject dangling member");
+    assert!(folder2.open_unpacked_snapshot()?.axis_link_groups.is_empty(), "Normalize open must prune dangling axis_link_groups member");
     Ok(())
 }

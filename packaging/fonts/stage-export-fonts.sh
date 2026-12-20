@@ -106,10 +106,10 @@ else
       echo "error: curl is required to download $LIBERATION_ARCHIVE (or pass --archive <path>)" >&2
       exit 1
     fi
-    tmp_dl="$CACHE_DIR/.${LIBERATION_ARCHIVE}.$$.tmp"
+    tmp_dl="$(mktemp "$CACHE_DIR/.${LIBERATION_ARCHIVE}.tmp.XXXXXX")"
     trap 'rm -f "${tmp_dl:-}"' EXIT
     echo "==> downloading $LIBERATION_ARCHIVE (Liberation Sans $LIBERATION_VERSION)"
-    curl -fsSL --proto '=https' --proto-redir '=https' --retry 5 --retry-delay 2 \
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 120 --retry 5 --retry-delay 2 \
       -o "$tmp_dl" "$LIBERATION_URL"
     verify_sha256 "$tmp_dl" "$LIBERATION_SHA256"
     mv -f "$tmp_dl" "$ARCHIVE_PATH"
@@ -118,8 +118,12 @@ else
 fi
 
 WORK_DIR="$(mktemp -d)"
+tmp_manifest=""
 cleanup() {
   rm -rf "$WORK_DIR"
+  if [[ -n "$tmp_manifest" ]]; then
+    rm -f "$tmp_manifest"
+  fi
 }
 trap cleanup EXIT
 
@@ -227,7 +231,7 @@ done
 cp "$LICENSE_FILE" "$DEST_FONT_DIR/OFL.txt"
 
 MANIFEST="$STAGE_DIR/fonts/manifest.txt"
-tmp_manifest="$STAGE_DIR/fonts/.manifest.txt.$$.tmp"
+tmp_manifest="$(mktemp "$STAGE_DIR/fonts/.manifest.txt.tmp.XXXXXX")"
 if [[ -f "$MANIFEST" ]]; then
   grep -v '^export LiberationSans/' "$MANIFEST" >"$tmp_manifest" || true
 else
@@ -237,5 +241,6 @@ for face in "${FACES[@]}"; do
   printf 'export LiberationSans/%s\n' "$face" >>"$tmp_manifest"
 done
 mv -f "$tmp_manifest" "$MANIFEST"
+tmp_manifest=""
 
 echo "==> staged export fonts (Liberation Sans $LIBERATION_VERSION, SIL OFL 1.1) at $STAGE_DIR"

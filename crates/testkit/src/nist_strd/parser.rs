@@ -608,10 +608,24 @@ fn expand_linear_design_row(
     }
     // Single-predictor polynomial model: [1, x, x^2, ..., x^d] (or [x, x^2, ..., x^p] without intercept).
     if let &[x] = raw_x {
-        let mut row = Vec::with_capacity(target_p);
         let start_pow = i32::from(!has_intercept);
+        if let Some(last_k) = target_p.checked_sub(1) {
+            let _ = i32::try_from(last_k)
+                .ok()
+                .and_then(|ki| start_pow.checked_add(ki))
+                .ok_or_else(|| StrdParseError::InvalidNumber { context: "linear polynomial power", token: last_k.to_string() })?;
+        }
+        let mut row = Vec::with_capacity(target_p);
         for k in 0..target_p {
-            row.push(x.powi(start_pow + (k as i32)));
+            let exp = i32::try_from(k)
+                .ok()
+                .and_then(|ki| start_pow.checked_add(ki))
+                .ok_or_else(|| StrdParseError::InvalidNumber { context: "linear polynomial power", token: k.to_string() })?;
+            let term = x.powi(exp);
+            if !term.is_finite() {
+                return Err(StrdParseError::InvalidNumber { context: "linear polynomial term", token: format!("{x}^{exp}") });
+            }
+            row.push(term);
         }
         return Ok(row);
     }
@@ -719,8 +733,8 @@ fn extract_nonlinear_param_numbers(parts: &[&str]) -> Option<[f64; 4]> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_STRD_BYTES, MAX_STRD_ROWS, NistDifficulty, StrdParseError, anova_groups_cover_range, parse_anova_dat, parse_linear_regression_dat,
-        parse_nonlinear_dat, parse_univariate_dat,
+        MAX_STRD_BYTES, MAX_STRD_ROWS, NistDifficulty, StrdParseError, anova_groups_cover_range, expand_linear_design_row, parse_anova_dat,
+        parse_linear_regression_dat, parse_nonlinear_dat, parse_univariate_dat,
     };
 
     #[test]
@@ -936,5 +950,43 @@ Data:
  1.0 2.0
 ";
         assert!(matches!(parse_nonlinear_dat(bad_nl), Err(StrdParseError::MissingField("Residual Sum of Squares"))));
+    }
+
+    #[test]
+    fn expand_linear_design_row_rejects_polynomial_overflow_and_exponent_wrap() {
+        // Large x whose square overflows f64 to +Inf must fail with InvalidNumber (HV-190).
+        let overflow_dat = "\
+Dataset Name: PolyOverflow
+Level of Difficulty: Lower
+Certified Regression Statistics:
+  B0   1.0   0.0
+  B1   1.0   0.0
+  B2   1.0   0.0
+Residual Standard Deviation   0.0
+R-Squared                     1.0
+Model       2   1.0   0.5   1.0
+Residual    1   0.0   0.0
+Data:
+  1.0   1e200
+";
+        assert!(matches!(parse_linear_regression_dat(overflow_dat), Err(StrdParseError::InvalidNumber { context: "linear polynomial term", .. })));
+
+        // Negative large x overflowing to -Inf on odd power must also fail.
+        assert!(matches!(
+            expand_linear_design_row(&[-1e150], true, 4, 1, "1.0 -1e150"),
+            Err(StrdParseError::InvalidNumber { context: "linear polynomial term", .. })
+        ));
+
+        // Exponent overflow when start_pow + k exceeds i32::MAX must fail cleanly without allocating.
+        let over_no_intercept = (i32::MAX as usize).saturating_add(1);
+        assert!(matches!(
+            expand_linear_design_row(&[1.0], false, over_no_intercept, 1, "1.0 1.0"),
+            Err(StrdParseError::InvalidNumber { context: "linear polynomial power", .. })
+        ));
+        let over_with_intercept = (i32::MAX as usize).saturating_add(2);
+        assert!(matches!(
+            expand_linear_design_row(&[1.0], true, over_with_intercept, 1, "1.0 1.0"),
+            Err(StrdParseError::InvalidNumber { context: "linear polynomial power", .. })
+        ));
     }
 }

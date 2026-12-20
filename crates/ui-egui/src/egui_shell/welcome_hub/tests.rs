@@ -480,3 +480,113 @@ fn welcome_open_file_renders_and_dispatches_recent_files_and_folders() {
     assert!(driver.state().recent_items().is_empty());
     assert!(driver.frame_meta().find_by_widget_id("welcome.open.recent_empty").is_some());
 }
+
+#[test]
+fn hv109_offscreen_recent_cards_and_clone_backdrop_have_no_unnamed_interactive_a11y_nodes_and_gate_enabled() {
+    let mut app = UiApp::new();
+    for i in 0..6 {
+        app.record_recent_file(&format!("/lab/exp_{i}/assay_{i}.curvebook"));
+    }
+
+    // 1. Short viewport pushes lower recent cards offscreen: zero unnamed interactive AccessKit nodes.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::for_mode(crate::UiThemeMode::Light);
+    let short_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 260.0));
+    let mut st = WelcomeHubEguiState { left_mode: WelcomeLeftMode::OpenFile, ..Default::default() };
+    let mut meta = FrameInspectMeta { viewport_rect: short_vp, ..Default::default() };
+    let mut intents = PendingUiIntents::default();
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(short_vp), ..Default::default() }, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let _ = render_welcome_hub(ui, &app, &mut st, &tokens, true, &mut meta, &mut intents);
+        });
+    });
+    out.textures_delta.clear();
+    if let Some(update) = out.platform_output.accesskit_update.as_ref() {
+        for (_, node) in &update.nodes {
+            let interactive = matches!(node.role(), egui::accesskit::Role::Button | egui::accesskit::Role::GenericContainer)
+                && node.supports_action(egui::accesskit::Action::Click);
+            if interactive {
+                assert!(node.label().is_some_and(|l| !l.trim().is_empty()), "unexpected unnamed interactive AccessKit node: role={:?}", node.role());
+            }
+        }
+    }
+
+    // 2. Clone Options submodal backdrop has an AccessKit label and ignores clicks when enabled == false.
+    let ctx2 = egui::Context::default();
+    ctx2.enable_accesskit();
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 620.0));
+    let mut clone_st = WelcomeHubEguiState { left_mode: WelcomeLeftMode::ClonePipeline, clone_options_open: true, ..Default::default() };
+    let mut raw_click = egui::RawInput { screen_rect: Some(vp), ..Default::default() };
+    raw_click.events.push(egui::Event::PointerMoved(Pos2::new(4.0, 4.0)));
+    raw_click.events.push(egui::Event::PointerButton {
+        pos: Pos2::new(4.0, 4.0),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    raw_click.events.push(egui::Event::PointerButton {
+        pos: Pos2::new(4.0, 4.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut meta2 = FrameInspectMeta { viewport_rect: vp, ..Default::default() };
+    let mut intents2 = PendingUiIntents::default();
+    let mut out2_warm = ctx2.run_ui(egui::RawInput { screen_rect: Some(vp), ..Default::default() }, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let _ = render_welcome_hub(ui, &app, &mut clone_st, &tokens, false, &mut meta2, &mut intents2);
+        });
+    });
+    out2_warm.textures_delta.clear();
+    let mut out2 = ctx2.run_ui(raw_click, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let _ = render_welcome_hub(ui, &app, &mut clone_st, &tokens, false, &mut meta2, &mut intents2);
+        });
+    });
+    out2.textures_delta.clear();
+    assert!(clone_st.clone_options_open, "backdrop click must not dismiss Clone Options while enabled == false");
+    if let Some(update) = out2.platform_output.accesskit_update.as_ref() {
+        assert!(
+            update.nodes.iter().any(|(_, n)| n.label() == Some("Clone Options Backdrop")),
+            "Clone Options Backdrop AccessKit label must be present"
+        );
+    }
+}
+
+#[test]
+fn hv110_welcome_open_file_rejects_out_of_workdir_directory_before_probing() {
+    let base = std::env::temp_dir().join(format!("cb_hv110_welcome_{}", std::process::id()));
+    let allowed = base.join("allowed");
+    let forbidden = base.join("forbidden");
+    std::fs::create_dir_all(&allowed).expect("create allowed");
+    std::fs::create_dir_all(&forbidden).expect("create forbidden");
+
+    let mut app = UiApp::new();
+    let policy = curvebook_engine::ExternalPathPolicy::workdir(&allowed).expect("workdir policy");
+    app.session_mut().set_path_policy(policy);
+
+    let mut state = WelcomeHubEguiState {
+        left_mode: WelcomeLeftMode::OpenFile,
+        open_file_path_draft: forbidden.to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    let mut intents = PendingUiIntents::default();
+    hero_recent::dispatch_welcome_primary_action(&app, &mut state, 1, &mut intents);
+
+    assert!(state.open_file_error.is_some(), "out-of-workdir directory must be rejected with a policy error");
+    assert!(intents.is_empty(), "out-of-workdir directory must not emit OpenProjectFile");
+
+    // In-workdir ordinary directory still emits OpenProjectFile with resolved initial_directory.
+    let inside_dir = allowed.join("subdir");
+    std::fs::create_dir_all(&inside_dir).expect("create subdir");
+    state.open_file_path_draft = inside_dir.to_string_lossy().into_owned();
+    hero_recent::dispatch_welcome_primary_action(&app, &mut state, 2, &mut intents);
+    assert!(state.open_file_error.is_none(), "in-workdir directory should succeed: {:?}", state.open_file_error);
+    assert!(
+        intents.intents().iter().any(|it| matches!(it, UiIntent::OpenProjectFile { initial_directory: Some(_) })),
+        "in-workdir directory must emit OpenProjectFile"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

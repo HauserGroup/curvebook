@@ -80,6 +80,18 @@ pub(super) const fn is_valid_xml_char(ch: char) -> bool {
     matches!(ch as u32, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10_FFFF)
 }
 
+pub(super) fn escaped_xml_len(raw: &str) -> usize {
+    raw.chars().filter(|&ch| is_valid_xml_char(ch)).fold(0_usize, |acc, ch| {
+        let add = match ch {
+            '&' => 5,
+            '<' | '>' => 4,
+            '"' | '\'' => 6,
+            _ => ch.len_utf8(),
+        };
+        acc.saturating_add(add)
+    })
+}
+
 pub(super) fn escape_xml(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     for ch in raw.chars() {

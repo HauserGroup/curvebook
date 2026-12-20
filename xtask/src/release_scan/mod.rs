@@ -211,6 +211,9 @@ fn parse_args(args: &[String]) -> Result<ScanOptions, String> {
     let (mut saw_require, mut saw_no_checksums, mut it) = (false, false, args.iter());
     let set_uniq = |slot: &mut Option<PathBuf>, flag: &str, v: Option<&String>| {
         let val = v.ok_or_else(|| format!("missing value after `{flag}`\n\n{USAGE}"))?;
+        if val.trim().is_empty() || val.starts_with('-') {
+            return Err(format!("invalid value `{val}` after `{flag}`\n\n{USAGE}"));
+        }
         if slot.replace(PathBuf::from(val)).is_some() { Err(format!("duplicate `{flag}` argument\n\n{USAGE}")) } else { Ok(()) }
     };
     while let Some(arg) = it.next().map(String::as_str) {

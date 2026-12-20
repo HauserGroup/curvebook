@@ -1,5 +1,6 @@
 use super::*;
 use curvebook_doc::{Cell, VariableColumn, VariableRole, VariableSource};
+use curvebook_testkit::oracle::CaseFile;
 
 #[test]
 fn cif_pointwise_ci_matches_wald_and_choudhury_log_log_and_handles_boundaries() {
@@ -9,18 +10,20 @@ fn cif_pointwise_ci_matches_wald_and_choudhury_log_log_and_handles_boundaries() 
     assert!((w_hi - 0.448).abs() < 1e-14, "w_hi={w_hi}");
     assert!(w_lo > 0.0 && w_lo < 0.35 && 0.35 < w_hi && w_hi < 1.0);
 
-    // Complementary log-log interval (Choudhury 2002): strictly in (0, 1) and contains point estimate.
-    let cif = 0.4;
-    let se = 0.06;
-    let z = 1.96;
-    let (ll_lo, ll_hi) = cif_pointwise_ci(cif, se, z, true);
-    let one_minus = 1.0 - cif;
-    let se_ll = se / (one_minus * (-one_minus.ln()));
-    let exp_lo = 1.0 - one_minus.powf((-z * se_ll).exp());
-    let exp_hi = 1.0 - one_minus.powf((z * se_ll).exp());
-    assert!((ll_lo - exp_lo).abs() < 1e-14, "ll_lo={ll_lo}, exp_lo={exp_lo}");
-    assert!((ll_hi - exp_hi).abs() < 1e-14, "ll_hi={ll_hi}, exp_hi={exp_hi}");
-    assert!(ll_lo > 0.0 && ll_lo < cif && cif < ll_hi && ll_hi < 1.0);
+    // Complementary log-log interval (Choudhury 2002): verified against independent R 4.6.1
+    // `survival::survfit(..., conf.type = "log-log")` oracles on `S = 1 - I`.
+    let oracles =
+        CaseFile::from_json_str("crates/stats-survival/tests/oracles/cif_loglog_ci.json", include_str!("../tests/oracles/cif_loglog_ci.json"))
+            .expect("valid R 4.6.1 CIF log-log CI oracle file");
+    for case_id in ["cif_loglog_pointwise_04_006", "cif_loglog_survfit_n10"] {
+        let case = oracles.case(case_id).expect("expected oracle case");
+        let cif = case.input_f64(&oracles.file, "cif").expect("cif");
+        let se = case.input_f64(&oracles.file, "se").expect("se");
+        let z = case.input_f64(&oracles.file, "z").expect("z");
+        let (ll_lo, ll_hi) = cif_pointwise_ci(cif, se, z, true);
+        oracles.assert_case(case_id, &[("ci_lower", ll_lo.into()), ("ci_upper", ll_hi.into())]);
+        assert!(ll_lo > 0.0 && ll_lo < cif && cif < ll_hi && ll_hi < 1.0);
+    }
 
     // Near-zero CIF: Wald clamps at 0.0 while log-log stays strictly positive.
     let (near_w_lo, _) = cif_pointwise_ci(0.02, 0.05, 1.96, false);
@@ -59,4 +62,13 @@ fn mv_column_is_numeric_candidate_rejects_categorical_and_label_columns() {
     assert!(!mv_column_is_numeric_candidate(&make_col(VariableRole::Categorical, vec![Cell::number(1.0)])));
     assert!(!mv_column_is_numeric_candidate(&make_col(VariableRole::Label, vec![Cell::text("ID1")])));
     assert!(!mv_column_is_numeric_candidate(&make_col(VariableRole::Label, vec![])));
+}
+
+#[test]
+fn gray_k_sample_test_rejects_excessive_covariance_work() {
+    let obs: Vec<CompetingRiskObservation> =
+        (1..=35).map(|j| CompetingRiskObservation { time: j as f64, status: CompetingRiskStatus::PrimaryEvent }).collect();
+    let groups: Vec<_> = (0..200_usize).map(|g| (format!("G{g}"), obs.clone())).collect();
+    let err = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).expect_err("oversized k^3 * m must be rejected");
+    assert!(matches!(err, StatsError::InvalidParameter { name: "gray_covariance_work", .. }));
 }

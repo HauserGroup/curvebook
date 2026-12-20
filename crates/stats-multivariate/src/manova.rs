@@ -136,9 +136,16 @@ pub struct ManovaResult {
 /// Hotelling–Lawley trace (Hotelling 1951; Lawley 1938; Pillai 1955), and Roy's largest root
 /// (Roy 1953).
 ///
-type ManovaSscpBundle = (Vec<usize>, Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f64>>);
+struct ManovaSscpData {
+    group_counts: Vec<usize>,
+    group_means: Vec<Vec<f64>>,
+    h_sscp: Vec<Vec<f64>>,
+    e_sscp: Vec<Vec<f64>>,
+    h_norm: Vec<Vec<f64>>,
+    e_norm: Vec<Vec<f64>>,
+}
 
-fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<usize>>, ordered_labels: &[String], p: usize) -> ManovaSscpBundle {
+fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<usize>>, ordered_labels: &[String], p: usize) -> ManovaSscpData {
     let n_obs = observations.len();
     let g = ordered_labels.len();
 
@@ -153,9 +160,7 @@ fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<u
 
     let mut group_counts = Vec::with_capacity(g);
     let mut group_means = Vec::with_capacity(g);
-    let mut h_acc = vec![vec![NeumaierSum::new(); p]; p];
-    let mut e_acc = vec![vec![NeumaierSum::new(); p]; p];
-
+    let mut scales = vec![0.0_f64; p];
     for lbl in ordered_labels {
         let rows = &grouped[lbl.as_str()];
         let n_i = rows.len();
@@ -167,57 +172,97 @@ fn compute_manova_sscp(observations: &[Vec<f64>], grouped: &BTreeMap<&str, Vec<u
                 sum.add(observations[r][j]);
             }
             mean_i[j] = sum.total() / (n_i as f64);
+            scales[j] = scales[j].max((mean_i[j] - grand_mean[j]).abs());
         }
-        let n_if = n_i as f64;
+        for &r in rows {
+            let row = &observations[r];
+            for j in 0..p {
+                scales[j] = scales[j].max((row[j] - mean_i[j]).abs());
+            }
+        }
+        group_means.push(mean_i);
+    }
+
+    let mut h_acc = vec![vec![NeumaierSum::new(); p]; p];
+    let mut e_acc = vec![vec![NeumaierSum::new(); p]; p];
+    for (g_idx, lbl) in ordered_labels.iter().enumerate() {
+        let rows = &grouped[lbl.as_str()];
+        let n_if = rows.len() as f64;
+        let mean_i = &group_means[g_idx];
         for a in 0..p {
-            let da = mean_i[a] - grand_mean[a];
+            let sa = scales[a];
+            if sa <= 0.0 || !sa.is_finite() {
+                continue;
+            }
+            let da = (mean_i[a] - grand_mean[a]) / sa;
             for b in a..p {
-                let db = mean_i[b] - grand_mean[b];
+                let sb = scales[b];
+                if sb <= 0.0 || !sb.is_finite() {
+                    continue;
+                }
+                let db = (mean_i[b] - grand_mean[b]) / sb;
                 h_acc[a][b].add(n_if * da * db);
             }
         }
         for &r in rows {
             let row = &observations[r];
             for a in 0..p {
-                let da = row[a] - mean_i[a];
+                let sa = scales[a];
+                if sa <= 0.0 || !sa.is_finite() {
+                    continue;
+                }
+                let da = (row[a] - mean_i[a]) / sa;
                 for b in a..p {
-                    let db = row[b] - mean_i[b];
+                    let sb = scales[b];
+                    if sb <= 0.0 || !sb.is_finite() {
+                        continue;
+                    }
+                    let db = (row[b] - mean_i[b]) / sb;
                     e_acc[a][b].add(da * db);
                 }
             }
         }
-        group_means.push(mean_i);
     }
 
+    let mut h_norm = vec![vec![0.0_f64; p]; p];
+    let mut e_norm = vec![vec![0.0_f64; p]; p];
     let mut h_sscp = vec![vec![0.0_f64; p]; p];
     let mut e_sscp = vec![vec![0.0_f64; p]; p];
     for a in 0..p {
+        let sa = scales[a];
         for b in a..p {
-            let hv = h_acc[a][b].total();
-            let ev = e_acc[a][b].total();
+            let sb = scales[b];
+            let hn = h_acc[a][b].total();
+            let en = e_acc[a][b].total();
+            h_norm[a][b] = hn;
+            h_norm[b][a] = hn;
+            e_norm[a][b] = en;
+            e_norm[b][a] = en;
+            let hv = (hn * sa) * sb;
+            let ev = (en * sa) * sb;
             h_sscp[a][b] = hv;
             h_sscp[b][a] = hv;
             e_sscp[a][b] = ev;
             e_sscp[b][a] = ev;
         }
     }
-    (group_counts, group_means, h_sscp, e_sscp)
+    ManovaSscpData { group_counts, group_means, h_sscp, e_sscp, h_norm, e_norm }
 }
 
 fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: usize) -> Result<Vec<f64>, StatsError> {
     // Symmetrically scale H and E by D = diag(1 / sqrt(E_ii)): E^{-1} H = D (D E D)^{-1} (D H D) D^{-1}
     // preserves all generalized eigenvalues identically while eliminating artificial ill-conditioning
     // from mixed response measurement units (e.g. meters vs nanometers).
-    let mut inv_sqrt_diag = vec![0.0_f64; p];
+    let mut sqrt_diag = vec![0.0_f64; p];
     for i in 0..p {
         let diag = e_sscp[i][i];
         if !diag.is_finite() || diag <= 0.0 {
             return Err(StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" });
         }
-        inv_sqrt_diag[i] = 1.0 / diag.sqrt();
+        sqrt_diag[i] = diag.sqrt();
     }
     let e_scaled =
-        DenseMatrix::from_fn(p, p, |r, c| if r == c { 1.0 } else { (e_sscp[r][c] * inv_sqrt_diag[r] * inv_sqrt_diag[c]).clamp_or_lo(-1.0, 1.0) })?;
+        DenseMatrix::from_fn(p, p, |r, c| if r == c { 1.0 } else { (e_sscp[r][c] / (sqrt_diag[r] * sqrt_diag[c])).clamp_or_lo(-1.0, 1.0) })?;
     let chol = cholesky(&e_scaled).map_err(|_| StatsError::ZeroVariance { context: "MANOVA error SSCP matrix E" })?;
     let l_mat = chol.l();
     let diag_max = (0..p).map(|i| l_mat.get(i, i).unwrap_or(0.0)).fold(0.0_f64, f64::max);
@@ -228,7 +273,7 @@ fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: u
 
     let mut z_cols = vec![vec![0.0_f64; p]; p];
     for col in 0..p {
-        let h_col: Vec<f64> = (0..p).map(|row| h_sscp[row][col] * inv_sqrt_diag[row] * inv_sqrt_diag[col]).collect();
+        let h_col: Vec<f64> = (0..p).map(|row| h_sscp[row][col] / (sqrt_diag[row] * sqrt_diag[col])).collect();
         z_cols[col] = forward_solve_lower(l_mat, &h_col)?;
     }
     let mut s_rows = vec![vec![0.0_f64; p]; p];
@@ -251,29 +296,27 @@ fn manova_generalized_eigenvalues(h_sscp: &[Vec<f64>], e_sscp: &[Vec<f64>], p: u
     Ok(eigenvalues)
 }
 
-fn compute_univariate_anovas(
-    response_names: &[String],
-    h_sscp: &[Vec<f64>],
-    e_sscp: &[Vec<f64>],
-    df_h: f64,
-    df_e: f64,
-) -> Result<Vec<UnivariateAnovaRow>, StatsError> {
+fn compute_univariate_anovas(response_names: &[String], sscp: &ManovaSscpData, df_h: f64, df_e: f64) -> Result<Vec<UnivariateAnovaRow>, StatsError> {
     let mut univariate = Vec::with_capacity(response_names.len());
     for (j, name) in response_names.iter().enumerate() {
-        let ss_b = h_sscp[j][j].max(0.0);
-        let ss_w = e_sscp[j][j].max(0.0);
+        let ss_b = sscp.h_sscp[j][j].max(0.0);
+        let ss_w = sscp.e_sscp[j][j].max(0.0);
         let ms_b = ss_b / df_h;
         let ms_w = ss_w / df_e;
-        let (f_stat, p_val) = if ms_w > 0.0 {
-            let f = ms_b / ms_w;
+        let ss_bn = sscp.h_norm[j][j].max(0.0);
+        let ss_wn = sscp.e_norm[j][j].max(0.0);
+        let ms_bn = ss_bn / df_h;
+        let ms_wn = ss_wn / df_e;
+        let (f_stat, p_val) = if ms_wn > 0.0 {
+            let f = ms_bn / ms_wn;
             (f, f_sf(f, df_h, df_e)?)
-        } else if ms_b > 0.0 {
+        } else if ms_bn > 0.0 {
             (f64::INFINITY, 0.0)
         } else {
             (0.0, 1.0)
         };
-        let ss_tot = ss_b + ss_w;
-        let eta_squared = if ss_tot > 0.0 { (ss_b / ss_tot).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+        let ss_tot_n = ss_bn + ss_wn;
+        let eta_squared = if ss_tot_n > 0.0 { (ss_bn / ss_tot_n).clamp_or_lo(0.0, 1.0) } else { 0.0 };
         univariate.push(UnivariateAnovaRow {
             variable_name: name.clone(),
             ss_between: ss_b,
@@ -370,8 +413,8 @@ pub fn one_way_manova(
 
     let df_h = df_h_usize as f64;
     let df_e = df_e_usize as f64;
-    let (group_counts, group_means, h_sscp, e_sscp) = compute_manova_sscp(observations, &grouped, &ordered_labels, p);
-    let eigenvalues = manova_generalized_eigenvalues(&h_sscp, &e_sscp, p)?;
+    let sscp = compute_manova_sscp(observations, &grouped, &ordered_labels, p);
+    let eigenvalues = manova_generalized_eigenvalues(&sscp.h_norm, &sscp.e_norm, p)?;
 
     let s_usize = p.min(df_h_usize);
     let s = s_usize as f64;
@@ -384,7 +427,7 @@ pub fn one_way_manova(
     let wilks = compute_wilks(active_eigs, p_f, df_h, df_e)?;
     let hotelling_lawley = compute_hotelling_lawley(active_eigs, s, m, n)?;
     let roy = compute_roy(active_eigs, p_f, df_h, df_e)?;
-    let univariate = compute_univariate_anovas(response_names, &h_sscp, &e_sscp, df_h, df_e)?;
+    let univariate = compute_univariate_anovas(response_names, &sscp, df_h, df_e)?;
 
     Ok(ManovaResult {
         n_observations: n_obs,
@@ -393,11 +436,11 @@ pub fn one_way_manova(
         df_hypothesis: df_h,
         df_error: df_e,
         group_labels: ordered_labels,
-        group_counts,
-        group_means,
+        group_counts: sscp.group_counts,
+        group_means: sscp.group_means,
         response_names: response_names.to_vec(),
-        h_sscp,
-        e_sscp,
+        h_sscp: sscp.h_sscp,
+        e_sscp: sscp.e_sscp,
         eigenvalues,
         pillai,
         wilks,
@@ -516,6 +559,34 @@ fn compute_roy(eigs: &[f64], p: f64, df_h: f64, df_e: f64) -> Result<ManovaTestR
 fn column_is_numeric(col: &VariableColumn) -> bool {
     matches!(col.role, VariableRole::Continuous | VariableRole::Calculated)
         || (col.role != VariableRole::Label && col.cells.iter().any(|c| c.active_number().is_some()))
+}
+
+fn format_manova_multivariate_row(test: &ManovaTestResult, p_fmt: curvebook_doc::PValueFormat, alpha: f64) -> [ResultCell; 6] {
+    let den_valid = test.den_df.is_finite() && test.den_df > 0.0;
+    let f_inf = den_valid && test.approx_f.is_infinite() && test.approx_f.is_sign_positive();
+    let f_defined = den_valid && (test.approx_f.is_finite() || f_inf);
+    let note = if !den_valid || !f_defined {
+        "F-approximation undefined (insufficient error df)"
+    } else if f_inf {
+        if test.name.starts_with("Roy") && !test.is_exact { "Upper bound on F (complete separation)" } else { "Complete separation (F = ∞)" }
+    } else if test.name.starts_with("Roy") && !test.is_exact {
+        "Upper bound on F"
+    } else if test.is_exact {
+        "Exact F"
+    } else {
+        "Approximate F"
+    };
+    let f_cell = if !den_valid {
+        ResultCell::Empty
+    } else if f_inf {
+        ResultCell::Text(String::from("∞"))
+    } else if test.approx_f.is_finite() {
+        num_cell(test.approx_f)
+    } else {
+        ResultCell::Empty
+    };
+    let p_cell = if f_defined && test.p_value.is_finite() { p_cell_at_alpha(test.p_value, p_fmt, alpha) } else { ResultCell::Empty };
+    [num_cell(test.statistic), f_cell, num_cell(test.num_df), opt_num_cell(den_valid.then_some(test.den_df)), p_cell, text_cell(note)]
 }
 
 /// Execute one-way MANOVA against a `MultipleVariables` [`DataSheet`].
@@ -648,8 +719,11 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
     ] {
         push_scalar(&mut out, stat_label, None, test.statistic);
         push_scalar(&mut out, format!("{prefix} num df"), None, test.num_df);
-        if test.den_df.is_finite() && test.den_df > 0.0 && test.approx_f.is_finite() {
-            push_scalar(&mut out, format!("{prefix} F"), None, test.approx_f);
+        let den_valid = test.den_df.is_finite() && test.den_df > 0.0;
+        if den_valid {
+            if test.approx_f.is_finite() {
+                push_scalar(&mut out, format!("{prefix} F"), None, test.approx_f);
+            }
             push_scalar(&mut out, format!("{prefix} den df"), None, test.den_df);
             if test.p_value.is_finite() {
                 push_scalar(&mut out, format!("{prefix} P"), None, test.p_value);
@@ -673,28 +747,7 @@ pub fn run_manova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, manova_spec: 
         "Notes",
     ]);
     for test in [&res.pillai, &res.wilks, &res.hotelling_lawley, &res.roy] {
-        let f_defined = test.approx_f.is_finite() && test.den_df.is_finite() && test.den_df > 0.0;
-        let note = if !f_defined {
-            "F-approximation undefined (insufficient error df)"
-        } else if test.name.starts_with("Roy") && !test.is_exact {
-            "Upper bound on F"
-        } else if test.is_exact {
-            "Exact F"
-        } else {
-            "Approximate F"
-        };
-        let p_cell = if f_defined && test.p_value.is_finite() { p_cell_at_alpha(test.p_value, p_fmt, alpha) } else { ResultCell::Empty };
-        mv_tab.push_row(
-            test.name.clone(),
-            [
-                num_cell(test.statistic),
-                opt_num_cell(f_defined.then_some(test.approx_f)),
-                num_cell(test.num_df),
-                opt_num_cell(f_defined.then_some(test.den_df)),
-                p_cell,
-                text_cell(note),
-            ],
-        );
+        mv_tab.push_row(test.name.clone(), format_manova_multivariate_row(test, p_fmt, alpha));
     }
     let mut mv_tab = mv_tab.build();
     mv_tab.footnotes.push(format!(

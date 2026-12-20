@@ -22,8 +22,7 @@ mod tests;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId,
-    StudyIntent, TableArchetype,
+    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, StudyIntent,
 };
 use curvebook_math::{SafeClamp, format_exact_float};
 
@@ -194,7 +193,7 @@ pub fn build_methods_report_blocks(
         return Err(MethodsReportError::EmptyResultId);
     }
     let res = doc.result_sheet(result_sheet_id).ok_or_else(|| MethodsReportError::ResultSheetNotFound(result_sheet_id.clone()))?;
-    let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| resolve_source_data_sheet(doc, sid));
+    let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| doc.resolve_source_data_sheet(sid));
     let blocks = match scope {
         ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software),
         ReportScope::FullReport => build_report_blocks(doc, res, source_ds, software),
@@ -217,25 +216,6 @@ pub fn generate_methods_report_for_software(
 ) -> Result<String, MethodsReportError> {
     let blocks = build_methods_report_blocks(doc, result_sheet_id, scope, software)?;
     Ok(render_blocks(&blocks, format))
-}
-
-fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &SheetId) -> Option<&'a DataSheet> {
-    let mut cursor = source_id;
-    let mut visited = std::collections::HashSet::new();
-    while visited.insert(cursor) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return Some(ds);
-        }
-        let res = doc.result_sheet(cursor)?;
-        if matches!(res.status, ResultStatus::Failed { .. }) {
-            return None;
-        }
-        if let Some(ref analyzable) = res.analyzable_data {
-            return Some(analyzable);
-        }
-        cursor = res.analysis.source_sheet_id.as_ref()?;
-    }
-    None
 }
 
 // ---------------------------------------------------------------------------
@@ -531,7 +511,7 @@ fn describe_upstream_normalisation_provenance(doc: &ProjectDocument, res: &Resul
         let Some(up) = doc.result_sheet(sid) else {
             break;
         };
-        let origin_ds = up.analysis.source_sheet_id.as_ref().and_then(|osid| resolve_source_data_sheet(doc, osid));
+        let origin_ds = up.analysis.source_sheet_id.as_ref().and_then(|osid| doc.resolve_source_data_sheet(osid));
         let origin_label = origin_ds.map_or_else(|| String::from("upstream table"), |d| format!("'{}'", d.title));
         match &up.analysis.kind {
             AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, .. }) => {
@@ -696,7 +676,14 @@ fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -
         if !linked {
             continue;
         }
-        let (error_bars, whiskers) = curvebook_chart::scales::collect_graph_dispersion_labels(&gs.spec, doc);
+        let (mut error_bars, whiskers) = curvebook_chart::scales::collect_graph_dispersion_labels(&gs.spec, doc);
+        if !error_bars.is_empty()
+            && gs.spec.kind != curvebook_doc::GraphKind::Survival
+            && let Ok(scene) = curvebook_chart::compile_graph(gs, doc)
+            && !scene.primitives.iter().any(|p| matches!(p, curvebook_chart::ScenePrimitive::PushGroup { id } if id == "error-bars"))
+        {
+            error_bars.clear();
+        }
         if error_bars.is_empty() && whiskers.is_empty() {
             continue;
         }
@@ -903,6 +890,58 @@ fn build_analysis_lead_runs(
             }
             runs
         }
+        AnalysisKind::PValueStack(ps) => {
+            let is_fdr = matches!(
+                ps.method,
+                curvebook_doc::PValueStackMethod::BenjaminiHochberg
+                    | curvebook_doc::PValueStackMethod::TwoStageBky
+                    | curvebook_doc::PValueStackMethod::BenjaminiYekutieli
+            );
+            let thresh = format_exact_float(eff_alpha);
+            if spec.show_significance_stars && full_report {
+                let (t2_raw, t3_raw, t4_raw) = PValueFormat::star_thresholds(eff_alpha);
+                let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
+                let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
+                let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
+                let (sym, tex_sym, metric_sym, desc) = if is_fdr {
+                    ("Q", "Q", "q", "false discovery rate threshold ")
+                } else {
+                    ("alpha", "\\alpha", "p", "nominal significance threshold ")
+                };
+                let mut star_legend = format!(
+                    "ns for {metric_sym} > {thresh}, * for {metric_sym} <= {thresh}, ** for {metric_sym} <= {t2}, *** for {metric_sym} <= {t3}"
+                );
+                if spec.p_value_format.star_ceiling() >= 4 {
+                    let _ = write!(star_legend, ", **** for {metric_sym} <= {t4}");
+                }
+                vec![
+                    plain(format!("Analyses were conducted in {software_tag} with {desc}")),
+                    math_pm(format!("{sym} = {thresh}"), format!("{tex_sym} = {thresh}")),
+                    plain(format!(" (significance stars at {sym} = {thresh}: {star_legend}), using stored P-value formatting rule ")),
+                    plain(p_format_label(spec.p_value_format)),
+                    plain(format!(".{summary_fmt_note}")),
+                ]
+            } else if spec.show_significance_stars {
+                let (sym, tex_sym, desc) = if is_fdr {
+                    ("Q", "Q", "a false discovery rate threshold of ")
+                } else {
+                    ("alpha", "\\alpha", "a nominal significance threshold of ")
+                };
+                vec![
+                    plain(format!("Statistical analyses were performed in {software_tag} with {desc}")),
+                    math_pm(format!("{sym} = {thresh}"), format!("{tex_sym} = {thresh}")),
+                    plain("."),
+                ]
+            } else if full_report {
+                vec![
+                    plain(format!("Analyses were conducted in {software_tag} reporting adjusted P values, using stored P-value formatting rule ")),
+                    plain(p_format_label(spec.p_value_format)),
+                    plain(format!(".{summary_fmt_note}")),
+                ]
+            } else {
+                vec![plain(format!("Statistical analyses were performed in {software_tag} reporting adjusted P values."))]
+            }
+        }
         _ if spec.show_significance_stars && full_report => {
             let alpha = format_exact_float(eff_alpha);
             let (t2_raw, t3_raw, t4_raw) = PValueFormat::star_thresholds(eff_alpha);
@@ -961,20 +1000,7 @@ pub(crate) fn selected_column_labels(ds: &DataSheet, selected: &[usize]) -> Vec<
 }
 
 pub(crate) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
-    let Some(ds) = source_ds else {
-        return format!("Column {}", col_idx + 1);
-    };
-    let raw = match &ds.archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col_idx).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col_idx).map(|g| g.title.as_str()),
-    };
-    match raw {
+    match source_ds.and_then(|ds| ds.archetype.column_title(col_idx)) {
         Some(t) if !t.trim().is_empty() => t.to_owned(),
         _ => format!("Column {}", col_idx + 1),
     }

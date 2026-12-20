@@ -328,7 +328,11 @@ pub(super) fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult
         let ph_ok = cox.global_schoenfeld_p >= alpha;
         (
             if ph_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("Global chi2 = {:.3}, P = {:.4}", cox.global_schoenfeld_chi2, cox.global_schoenfeld_p)),
+            Some(format!(
+                "Global chi2 = {}, {}",
+                curvebook_math::format_adaptive_scalar(cox.global_schoenfeld_chi2, 4),
+                crate::format_checklist_p_clause("P", cox.global_schoenfeld_p)
+            )),
             if ph_ok {
                 "No violation detected by the global Schoenfeld test. With few events, the test can have low power."
             } else {
@@ -579,10 +583,6 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
                 continue;
             };
-            let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
-                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
-                continue;
-            };
             let mut row_preds = Vec::with_capacity(pred_cols.len());
             let mut ok = true;
             for (pos, &pc) in pred_cols.iter().enumerate() {
@@ -596,11 +596,15 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 };
                 row_preds.push(Some(pred));
             }
-            if ok {
-                retained_rows.push(RetainedCoxRow { row_num: r + 1, time: t, event: matches!(status, SurvivalStatus::Event), preds: row_preds });
-            } else {
+            if !ok {
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                continue;
             }
+            let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
+                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
+                continue;
+            };
+            retained_rows.push(RetainedCoxRow { row_num: r + 1, time: t, event: matches!(status, SurvivalStatus::Event), preds: row_preds });
         }
     }
 

@@ -231,3 +231,79 @@ fn analyze_picker_search_aliases_all_resolve_in_catalog() {
     assert_eq!(search_alias_entry_ids("t-test"), &["stats.two_group"]);
     assert_eq!(search_alias_entry_ids("ec50"), &["fit.nonlinear"]);
 }
+
+#[test]
+fn roc_prespecified_cutpoint_renders_validation_error_when_invalid() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, RocSpec};
+
+    let mut doc = ProjectDocument::new("ROC Cutpoint Err").unwrap();
+    let col =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap())).unwrap();
+    doc.add_data_sheet(col).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let spec = AnalysisSpec::new("res-roc", "col-1", AnalysisKind::RocCurve(RocSpec::default())).unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-roc") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let mut out0 = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out0.textures_delta.clear();
+
+    state.numeric_field_errors.insert(String::from("edit.roc.prespecified_cutpoint"), String::from("Enter a finite cutpoint"));
+    let mut meta = FrameInspectMeta::default();
+    let mut out1 = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+    });
+    out1.textures_delta.clear();
+    let painted_error = out1.shapes.iter().any(|cs| match &cs.shape {
+        egui::epaint::Shape::Text(t) => t.galley.text().contains("Enter a finite cutpoint"),
+        _ => false,
+    });
+    assert!(painted_error, "ROC prespecified cutpoint error text must render when numeric_field_errors is populated");
+}
+
+#[test]
+fn linear_regression_drafts_format_with_comma_decimal_locale() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{LinearRegressionSpec, SubcolumnMode, XyTable};
+
+    let mut doc = ProjectDocument::new("LinReg Locale").unwrap();
+    let xy = DataSheet::new("xy-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).unwrap())).unwrap();
+    doc.add_data_sheet(xy).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.locale = String::from("de");
+    app.locale_preset = crate::i18n::LocalePreset::for_locale("de");
+    let lin = LinearRegressionSpec {
+        x_range_filter: Some((Some(0.5), Some(12.25))),
+        plot_x_min: Some(-1.5),
+        plot_x_max: Some(15.75),
+        ..Default::default()
+    };
+    let spec = AnalysisSpec::new("res-lin", "xy-1", AnalysisKind::LinearRegression(lin)).unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-lin") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out.textures_delta.clear();
+
+    assert_eq!(state.lin_x_min_draft, "0,5");
+    assert_eq!(state.lin_x_max_draft, "12,25");
+    assert_eq!(state.lin_plot_min_draft, "-1,5");
+    assert_eq!(state.lin_plot_max_draft, "15,75");
+}

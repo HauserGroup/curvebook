@@ -17,7 +17,7 @@ use super::helpers::{okabe_swatch, parse_rgba8};
 use crate::EngineError;
 use crate::cmd::analysis::de_present_opt;
 use crate::cmd::graph_presets::default_gdo_for_kind;
-use crate::cmd::helpers::{bad_input, de_some, deserialize_patch, parse_serde_enum, parse_sheet_id};
+use crate::cmd::helpers::{bad_input, bad_input_ptr, de_some, deserialize_patch, parse_serde_enum, parse_sheet_id};
 use crate::cmd::params::{deserialize_strict, parse_finite_f64};
 
 #[derive(Debug, Default, Deserialize)]
@@ -231,6 +231,8 @@ pub(super) struct SeriesPatch {
     palette_slot: Option<Option<usize>>,
     #[serde(default, deserialize_with = "de_some")]
     fill_pattern: Option<Value>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    direct_label_offset_pt: Option<Option<(f64, f64)>>,
 }
 
 pub(super) fn parse_series_patch(val: &Value, allow_slot_keys: bool) -> Result<SeriesPatch, EngineError> {
@@ -264,6 +266,14 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: Palett
     }
     if let Some(ref label_opt) = patch.legend_label {
         series.legend_label = label_opt.clone();
+    }
+    if let Some(offset_opt) = patch.direct_label_offset_pt {
+        if let Some((dx, dy)) = offset_opt
+            && (!dx.is_finite() || !dy.is_finite())
+        {
+            return Err(bad_input_ptr("/direct_label_offset_pt", "`direct_label_offset_pt` coordinates must be finite numbers"));
+        }
+        series.direct_label_offset_pt = offset_opt;
     }
     if let Some(ref gdo_val) = patch.gdo {
         series.gdo = deserialize_strict(gdo_val, "/gdo").map_err(|err| {

@@ -94,17 +94,12 @@ fn audit_security_categorical_overflow_hang_and_dos_guards() {
 #[test]
 fn audit_security_mcnemar_contingency_and_proportion_overflow_guards() {
     let conf = ConfidenceLevel::DEFAULT_95;
-    // 3. McNemar overflow/cap guards + O(1) symmetric + exact accuracy.
+    // 3. McNemar overflow guards + O(1) reg_beta evaluation at arbitrary valid counts + exact accuracy.
     assert!(matches!(mcnemar_test(u64::MAX, 1), Err(StatsError::InvalidParameter { name: "mcnemar_discordant_total", .. })));
     assert!(matches!(mcnemar_detailed(u64::MAX, 1, conf), Err(StatsError::InvalidParameter { name: "mcnemar_discordant_total", .. })));
-    assert!(matches!(
-        run_with_timeout(Duration::from_secs(2), || mcnemar_test(1_000_000_000, 1_000_000_000)),
-        Err(StatsError::InvalidParameter { name: "mcnemar_max_total", .. })
-    ));
-    assert!(matches!(
-        run_with_timeout(Duration::from_secs(2), move || mcnemar_detailed(3_000_000, 3_000_000, conf)),
-        Err(StatsError::InvalidParameter { name: "mcnemar_max_total", .. })
-    ));
+    assert_eq!(run_with_timeout(Duration::from_secs(2), || mcnemar_test(1_000_000_000, 1_000_000_000)).unwrap(), (0.0, 1.0));
+    let huge_mc = run_with_timeout(Duration::from_secs(2), move || mcnemar_detailed(3_000_000, 3_000_000, conf)).unwrap();
+    assert_close(huge_mc.exact_p_value, 1.0, 1e-12, "O(1) large symmetric McNemar exact P");
     assert_eq!(mcnemar_test(2_000_000, 2_000_000).unwrap(), (0.0, 1.0));
     let (mc_chi2, mc_p) = mcnemar_test(18, 5).unwrap();
     assert_close(mc_chi2, 144.0 / 23.0, 1e-12, "McNemar chi2");
@@ -126,13 +121,13 @@ fn audit_security_contingency_ratios_kappa_and_binomial_overflow_guards() {
     let r_huge = run_with_timeout(Duration::from_secs(2), move || analyze_contingency(&huge, false, conf).unwrap());
     assert_eq!(
         (r_huge.total_count, r_huge.chi_square, r_huge.chi_square_p, r_huge.fisher_exact_p, r_huge.mcnemar_exact_p),
-        (4_000_000_000_000, 0.0, 1.0, None, None)
+        (4_000_000_000_000, 0.0, 1.0, None, Some(1.0))
     );
 
     for (rows, method) in [
         (&[&[1_u64 << 63, 1_u64 << 63][..], &[0, 5], &[0, 0]][..], ContingencyMethod::PearsonChiSquare { yates_continuity: false }),
         (&[&[1_u64 << 63, 1_u64 << 63][..], &[0, 5]][..], ContingencyMethod::FisherExact),
-        (&[&[0_u64, 10_000_000][..], &[10_000_000, 0]][..], ContingencyMethod::McNemarPaired),
+        (&[&[0_u64, u64::MAX][..], &[1, 0]][..], ContingencyMethod::McNemarPaired),
         (&[&[1_u64 << 63, 1_u64 << 63][..]][..], ContingencyMethod::ExactBinomial),
         (&[&[3_000_000_u64, 3_000_000][..]][..], ContingencyMethod::ExactBinomial),
         (&[&[1_u64 << 63, 1_u64 << 63][..], &[0, 5]][..], ContingencyMethod::BarnardExact),
@@ -261,7 +256,6 @@ fn audit_22_contingency_method_df_yates_label_and_no_silent_fallback() {
         (&[&[5_u64, 10, 15][..], &[12, 8, 5]][..], ContingencyMethod::BarnardExact),
         (&[&[1_500_u64, 1_500][..], &[1_500, 1_500]][..], ContingencyMethod::BarnardExact),
         (&[&[1_600_u64, 1_400][..], &[1_400, 1_600]][..], ContingencyMethod::BarnardExact),
-        (&[&[10_000_u64, 10_000, 10_000][..], &[10_000, 10_000, 10_000], &[1_000, 1_000, 1_000]][..], ContingencyMethod::FisherExact),
     ] {
         assert!(matches!(run_kind(&contingency_sheet("bad-ct", rows), ct_kind(method)), Err(StatsError::InvalidParameter { .. })));
     }
@@ -934,4 +928,219 @@ fn contingency_selected_data_sets_skips_unselected_column() {
         scalar(&run_kind_sel(&ct_full, AnalysisKind::Contingency(ContingencySpec::default()), vec![0, 2]).unwrap(), "Chi-square"),
         scalar(&run_kind(&ct_ref, AnalysisKind::Contingency(ContingencySpec::default())).unwrap(), "Chi-square")
     );
+}
+
+#[test]
+fn categorical_sheet_accounting_and_excluded_cell_warnings() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, PartsOfWholeTable, TableArchetype};
+
+    // 1. All 6 ResultSheet builders populate observation_accounting and warn when excluded contingency cells are coerced to 0.
+    let mut ct = ContingencyTable::new(2, 2).unwrap();
+    ct.data_sets[0].cells[0][0] = Cell::number(15.0);
+    ct.data_sets[1].cells[0][0] = Cell::excluded_number(99.0);
+    ct.data_sets[0].cells[1][0] = Cell::number(8.0);
+    ct.data_sets[1].cells[1][0] = Cell::number(20.0);
+    let ds_ct = DataSheet::new(SheetId::new("ct-excl"), "CT Excl", TableArchetype::Contingency(ct)).unwrap();
+    for method in [
+        ContingencyMethod::PearsonChiSquare { yates_continuity: false },
+        ContingencyMethod::McNemarPaired,
+        ContingencyMethod::CohenKappa { weighting: KappaWeighting::Unweighted },
+    ] {
+        let rs = run_kind(&ds_ct, ct_kind(method)).unwrap();
+        let acc = rs.observation_accounting.as_ref().expect("contingency builder must populate observation_accounting");
+        assert_eq!((acc.analyzed, acc.excluded_cells, acc.ignored_non_numeric_cells), (3, 1, 0));
+        let warn = rs.checklist.iter().find(|c| c.assumption == "Excluded contingency cells").expect("excluded contingency warning");
+        assert_eq!(warn.status, ChecklistStatus::Warn);
+    }
+
+    // Fleiss' kappa (each row must sum to equal rater count m = 4; exclude a zero-effect cell in row 1 col 2).
+    let mut fk_ct = ContingencyTable::new(3, 2).unwrap();
+    for (r, row) in [[4.0, 0.0, 0.0], [2.0, 2.0, 0.0]].iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            fk_ct.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    fk_ct.data_sets[2].cells[1][0] = Cell::excluded_number(7.0);
+    let ds_fk = DataSheet::new(SheetId::new("fk-excl"), "FK Excl", TableArchetype::Contingency(fk_ct)).unwrap();
+    let rs_fk = run_kind(&ds_fk, ct_kind(ContingencyMethod::FleissKappa)).unwrap();
+    let acc_fk = rs_fk.observation_accounting.as_ref().expect("Fleiss kappa accounting");
+    assert_eq!((acc_fk.analyzed, acc_fk.excluded_cells), (5, 1));
+    assert!(rs_fk.checklist.iter().any(|c| c.assumption == "Excluded contingency cells" && c.status == ChecklistStatus::Warn));
+
+    // Exact binomial on Contingency (1x2 with excluded cell), PartsOfWhole (with excluded + text), and Column (binary with excluded + text).
+    let mut eb_ct = ContingencyTable::new(2, 1).unwrap();
+    eb_ct.data_sets[0].cells[0][0] = Cell::number(10.0);
+    eb_ct.data_sets[1].cells[0][0] = Cell::excluded_number(5.0);
+    let ds_eb_ct = DataSheet::new(SheetId::new("eb-ct"), "EB CT", TableArchetype::Contingency(eb_ct)).unwrap();
+    let rs_eb_ct = run_kind(&ds_eb_ct, ct_kind(ContingencyMethod::ExactBinomial)).unwrap();
+    let acc_eb_ct = rs_eb_ct.observation_accounting.as_ref().expect("exact binomial contingency accounting");
+    assert_eq!((acc_eb_ct.analyzed, acc_eb_ct.excluded_cells), (1, 1));
+    assert!(rs_eb_ct.checklist.iter().any(|c| c.assumption == "Excluded contingency cells" && c.status == ChecklistStatus::Warn));
+
+    let mut pow = PartsOfWholeTable::new(1, 4).unwrap();
+    pow.slice_labels = vec!["A".into(), "B".into(), "Excl".into(), "Note".into()];
+    pow.data_sets[0].cells[0][0] = Cell::number(12.0);
+    pow.data_sets[0].cells[1][0] = Cell::number(8.0);
+    pow.data_sets[0].cells[2][0] = Cell::excluded_number(4.0);
+    pow.data_sets[0].cells[3][0] = Cell::text("ignored");
+    let ds_pow = DataSheet::new(SheetId::new("pow-acc"), "PoW Acc", TableArchetype::PartsOfWhole(pow)).unwrap();
+    let rs_eb_pow = run_kind(&ds_pow, ct_kind(ContingencyMethod::ExactBinomial)).unwrap();
+    let acc_eb_pow = rs_eb_pow.observation_accounting.as_ref().expect("exact binomial PoW accounting");
+    assert_eq!((acc_eb_pow.analyzed, acc_eb_pow.excluded_cells, acc_eb_pow.ignored_non_numeric_cells), (2, 1, 1));
+    assert!(rs_eb_pow.checklist.iter().any(|c| c.assumption == "Excluded cells"));
+
+    let rs_gof = run_kind(&ds_pow, ct_kind(ContingencyMethod::PearsonChiSquare { yates_continuity: false })).unwrap();
+    let acc_gof = rs_gof.observation_accounting.as_ref().expect("PoW GOF accounting");
+    assert_eq!((acc_gof.analyzed, acc_gof.excluded_cells, acc_gof.ignored_non_numeric_cells), (2, 1, 1));
+    assert!(rs_gof.checklist.iter().any(|c| c.assumption == "Excluded cells"));
+
+    let mut bin_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
+    bin_col.data_sets[0].cells[0][0] = Cell::number(1.0);
+    bin_col.data_sets[0].cells[1][0] = Cell::number(0.0);
+    bin_col.data_sets[0].cells[2][0] = Cell::number(1.0);
+    bin_col.data_sets[0].cells[3][0] = Cell::excluded_number(0.0);
+    bin_col.data_sets[0].cells[4][0] = Cell::text("NA");
+    let ds_col = DataSheet::new(SheetId::new("eb-col"), "EB Col", TableArchetype::Column(bin_col)).unwrap();
+    let rs_eb_col = run_kind(&ds_col, ct_kind(ContingencyMethod::ExactBinomial)).unwrap();
+    let acc_eb_col = rs_eb_col.observation_accounting.as_ref().expect("exact binomial binary column accounting");
+    assert_eq!((acc_eb_col.analyzed, acc_eb_col.excluded_cells, acc_eb_col.ignored_non_numeric_cells), (3, 1, 1));
+}
+
+#[test]
+fn categorical_scalars_barnard_p_mcnemar_reg_beta_and_rxc_fallback() {
+    use curvebook_doc::RuntimePValueMethod;
+
+    // 1. Scalar gating in append_2x2_ratios_tab & G-squared P / Cochran-Armitage scalars.
+    let s2x2 = contingency_sheet("s2x2-sc", &[&[18, 2], &[4, 16]]);
+    let diag_only = run_kind(
+        &s2x2,
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::FisherExact,
+            compute_odds_and_risk_ratios: false,
+            compute_sensitivity_specificity: true,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert_eq!(scalar_opt(&diag_only, "Odds ratio", None), None);
+    assert_eq!(scalar_opt(&diag_only, "Reciprocal odds ratio", None), None);
+    assert_eq!(scalar_opt(&diag_only, "Relative risk", None), None);
+    assert_eq!(scalar_opt(&diag_only, "Risk difference", None), None);
+    assert_eq!(scalar_opt(&diag_only, "NNT", None), None);
+    assert_close(scalar(&diag_only, "Sensitivity"), 18.0 / 22.0, 1e-12, "Sensitivity scalar");
+    assert_close(scalar(&diag_only, "Specificity"), 16.0 / 18.0, 1e-12, "Specificity scalar");
+    assert_close(scalar(&diag_only, "PPV"), 18.0 / 20.0, 1e-12, "PPV scalar");
+    assert_close(scalar(&diag_only, "NPV"), 16.0 / 20.0, 1e-12, "NPV scalar");
+    assert!(scalar_opt(&diag_only, "G-squared P value", None).is_some());
+
+    let ratios_only = run_kind(
+        &s2x2,
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::LikelihoodRatioG2,
+            compute_odds_and_risk_ratios: true,
+            compute_sensitivity_specificity: false,
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    assert!(scalar_opt(&ratios_only, "Odds ratio", None).is_some());
+    assert_eq!(scalar_opt(&ratios_only, "Sensitivity", None), None);
+    assert_eq!(scalar_opt(&ratios_only, "Specificity", None), None);
+    assert_eq!(scalar_opt(&ratios_only, "PPV", None), None);
+    assert_eq!(scalar_opt(&ratios_only, "NPV", None), None);
+
+    let ca_sh = contingency_sheet("ca-sc", &[&[2, 18], &[8, 12], &[16, 4]]);
+    let ca_rs = run_kind(&ca_sh, ct_kind(ContingencyMethod::CochranArmitageTrend)).unwrap();
+    assert!(scalar_opt(&ca_rs, "G-squared P value", None).is_some());
+    assert!(scalar_opt(&ca_rs, "Cochran-Armitage Z", None).is_some());
+    assert!(scalar_opt(&ca_rs, "Cochran-Armitage P", None).is_some());
+
+    // 3. Barnard exact tiny P-value checklist uses adaptive formatting (< 0.0001, never 0.0000).
+    let barnard_extreme = run_kind(&contingency_sheet("br-ext", &[&[40, 0], &[0, 40]]), ct_kind(ContingencyMethod::BarnardExact)).unwrap();
+    let br_item =
+        barnard_extreme.checklist.iter().find(|c| c.assumption == "Barnard unconditional nuisance maximization").expect("Barnard checklist item");
+    let br_metric = br_item.diagnostic_metric.as_deref().unwrap_or("");
+    assert!(br_metric.contains("max P < 0.0001"), "tiny Barnard P must not collapse to 0.0000: {br_metric}");
+
+    // 4. O(1) reg_beta McNemar edge cases and large discordant counts.
+    assert_eq!(mcnemar_test(0, 0).unwrap(), (0.0, 1.0));
+    let (chi2_zero, p_zero) = mcnemar_test(0, 10).unwrap();
+    assert_close(chi2_zero, 81.0 / 10.0, 1e-12, "McNemar (0,10) chi2");
+    assert_close(p_zero, 2.0 / 1024.0, 1e-12, "McNemar (0,10) exact P = 2 * 2^-10");
+    let (chi2_big, p_big) = run_with_timeout(Duration::from_secs(2), || mcnemar_test(5_001_000, 4_999_000)).unwrap();
+    assert_close(chi2_big, 1999.0_f64.powi(2) / 10_000_000.0, 1e-12, "McNemar large-N chi2");
+    assert!((0.0..1.0).contains(&p_big));
+    let p_norm_approx = 2.0 * norm_sf(2000.0 / (10_000_000.0_f64).sqrt());
+    assert_close(p_big, p_norm_approx, 1e-3, "McNemar large-N exact P agrees with normal approx");
+
+    // 5. CB-1354: R x C Fisher exact boundary at N = 50,000 (Monte Carlo) vs N = 50,001 (chi-square fallback).
+    let rxc_at_cap = contingency_sheet("rxc-50k", &[&[6_000, 6_000, 6_000], &[6_000, 6_000, 6_000], &[5_000, 5_000, 4_000]]);
+    let rs_50k = run_kind(&rxc_at_cap, ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert!(matches!(rs_50k.p_value_method, Some(RuntimePValueMethod::MonteCarloPermutation { .. })));
+
+    let rxc_over_cap = contingency_sheet("rxc-50k1", &[&[6_000, 6_000, 6_000], &[6_000, 6_000, 6_000], &[5_000, 5_000, 4_001]]);
+    let rs_50k1 = run_kind(&rxc_over_cap, ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert_eq!(rs_50k1.p_value_method, Some(RuntimePValueMethod::AsymptoticChiSquare));
+    let main_50k1 = tab_by_id(&rs_50k1, "contingency-main");
+    assert_eq!(main_50k1.row_labels[0], "Pearson chi-square (Fisher large-N fallback)");
+    assert!(main_50k1.footnotes.iter().any(|f| f.contains("50,000")));
+    assert!(rs_50k1.checklist.iter().any(|c| c.assumption == "Fisher exact large-N fallback"));
+
+    // 2x2 table with N = 60,000 stays ExactHypergeometric (threshold is 1,000,000 for 2x2).
+    let s2x2_60k = contingency_sheet("ct-2x2-60k", &[&[15_000, 15_000], &[15_000, 15_000]]);
+    let rs_2x2_60k = run_kind(&s2x2_60k, ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert_eq!(rs_2x2_60k.p_value_method, Some(RuntimePValueMethod::ExactHypergeometric));
+}
+
+#[test]
+fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
+    use curvebook_doc::{Cell, ContingencyTable, DataSheet, RuntimePValueMethod, TableArchetype};
+    use curvebook_stats_categorical::categorical::exact_binomial_test;
+
+    // 1. HV-092: 65x65 table (4,225 cells > 4,096) with N = 4,225 (<= 50,000) falls back to Pearson chi-square.
+    let row_data = vec![1_u64; 65];
+    let rows_ref: Vec<&[u64]> = (0..65).map(|_| row_data.as_slice()).collect();
+    let big_cells = contingency_sheet("rxc-65x65", &rows_ref);
+    let rs_cells = run_kind(&big_cells, ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert_eq!(rs_cells.p_value_method, Some(RuntimePValueMethod::AsymptoticChiSquare));
+    let main_cells = tab_by_id(&rs_cells, "contingency-main");
+    assert_eq!(main_cells.row_labels[0], "Pearson chi-square (Fisher large-table fallback)");
+    assert!(main_cells.footnotes.iter().any(|f| f.contains("4,096")));
+    assert!(rs_cells.checklist.iter().any(|c| c.assumption == "Fisher exact large-table fallback"));
+
+    // 2. HV-093: Exact binomial Sterne tie tolerance in log space includes symmetric mirror outcome at large n.
+    let bin_sym = exact_binomial_test(249_500, 500_000, 0.5, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_close(bin_sym.p_value_sterne, bin_sym.p_value_doubled_tail, 1e-12, "large-n symmetric Sterne P must include mirror outcome");
+
+    // 3. HV-094: McNemar 2x2 ratios tab uses actual table row/column titles rather than hardcoded Row 1/Row 2/Column 1.
+    let mut table = ContingencyTable::new(2, 2).unwrap();
+    table.row_titles = vec![String::from("Before Drug"), String::from("After Drug")];
+    table.data_sets[0].title = String::from("Positive");
+    table.data_sets[1].title = String::from("Negative");
+    table.data_sets[0].cells[0][0] = Cell::number(30.0);
+    table.data_sets[1].cells[0][0] = Cell::number(18.0);
+    table.data_sets[0].cells[1][0] = Cell::number(6.0);
+    table.data_sets[1].cells[1][0] = Cell::number(46.0);
+    let mc_sheet = DataSheet::new(SheetId::new("mcnemar-labels"), "McNemar Labels", TableArchetype::Contingency(table)).unwrap();
+    let mc_kind = AnalysisKind::Contingency(ContingencySpec {
+        method: ContingencyMethod::McNemarPaired,
+        compute_odds_and_risk_ratios: true,
+        compute_sensitivity_specificity: false,
+        compute_phi_and_cramers_v: true,
+        expected_proportions: None,
+        null_proportion: None,
+        nnt_treatment_row: None,
+        nnt_outcome_column: None,
+        nnt_outcome_is_adverse: None,
+    });
+    let mc_res = run_kind(&mc_sheet, mc_kind).unwrap();
+    let ratios_tab = tab_by_id(&mc_res, "contingency-ratios");
+    let has_custom_labels = ratios_tab.footnotes.iter().any(|f| f.contains("Before Drug") && f.contains("After Drug") && f.contains("Positive"))
+        || ratios_tab
+            .rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .any(|c| matches!(c, ResultCell::Text(s) if s.contains("Before Drug") || s.contains("Positive")));
+    assert!(has_custom_labels, "McNemar 2x2 ratios tab must use table row/column titles: footnotes={:?}", ratios_tab.footnotes);
+    assert!(!ratios_tab.footnotes.iter().any(|f| f.contains("Row 1") || f.contains("Column 1")));
 }

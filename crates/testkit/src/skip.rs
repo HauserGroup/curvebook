@@ -51,7 +51,8 @@ impl Requirement {
     #[must_use]
     #[track_caller]
     pub fn is_required(self) -> bool {
-        (self.required_in_ci && running_in_ci()) || env_requires(self.var)
+        let env_req = env_requires(self.var);
+        (self.required_in_ci && running_in_ci()) || env_req
     }
 
     /// Skip the current test because `reason` holds, or fail it if the resource is required.
@@ -120,7 +121,10 @@ pub fn record_skip(test: &str, reason: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_requirement;
+    use std::ffi::OsStr;
+    use std::process::Command;
+
+    use super::{Requirement, parse_requirement};
 
     #[test]
     fn a_requirement_value_is_skip_require_or_an_error_never_a_silent_skip() {
@@ -132,5 +136,56 @@ mod tests {
             let err = parse_requirement("CURVEBOOK_REQUIRE_X", Some(typo));
             assert!(err.as_ref().is_err_and(|m| m.contains("CURVEBOOK_REQUIRE_X") && m.contains("use 1")), "{typo:?} -> {err:?}");
         }
+    }
+
+    #[test]
+    fn is_required_validates_env_typo_even_when_ci_is_set() {
+        const CHILD_MODE_ENV: &str = "CURVEBOOK_SKIP_HV648_CHILD_MODE";
+        const REQ_VAR: &str = "CURVEBOOK_REQUIRE_HV648_TEST";
+
+        if let Some(mode) = std::env::var_os(CHILD_MODE_ENV) {
+            let req = Requirement::also_in_ci(REQ_VAR);
+            if mode == OsStr::new("typo_in_ci") {
+                let outcome = std::panic::catch_unwind(|| req.is_required());
+                let payload = outcome.expect_err("invalid CURVEBOOK_REQUIRE_* must panic even when CI=1");
+                let msg = payload.downcast_ref::<String>().map(String::as_str).or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("");
+                assert!(msg.contains(REQ_VAR) && msg.contains("is not a valid value"), "unexpected panic message: {msg:?}");
+            } else if mode == OsStr::new("valid_zero_in_ci") {
+                assert!(req.is_required(), "CI=1 with valid 0 must still require when required_in_ci=true");
+            } else {
+                panic!("unknown child test mode: {mode:?}");
+            }
+            return;
+        }
+
+        let exe = std::env::current_exe().expect("current test executable");
+
+        let typo_out = Command::new(&exe)
+            .env(CHILD_MODE_ENV, "typo_in_ci")
+            .env("CI", "1")
+            .env(REQ_VAR, "true")
+            .args(["--exact", "skip::tests::is_required_validates_env_typo_even_when_ci_is_set"])
+            .output()
+            .expect("spawn child test for typo_in_ci");
+        assert!(
+            typo_out.status.success(),
+            "typo_in_ci child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&typo_out.stdout),
+            String::from_utf8_lossy(&typo_out.stderr)
+        );
+
+        let valid_out = Command::new(&exe)
+            .env(CHILD_MODE_ENV, "valid_zero_in_ci")
+            .env("CI", "1")
+            .env(REQ_VAR, "0")
+            .args(["--exact", "skip::tests::is_required_validates_env_typo_even_when_ci_is_set"])
+            .output()
+            .expect("spawn child test for valid_zero_in_ci");
+        assert!(
+            valid_out.status.success(),
+            "valid_zero_in_ci child failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&valid_out.stdout),
+            String::from_utf8_lossy(&valid_out.stderr)
+        );
     }
 }

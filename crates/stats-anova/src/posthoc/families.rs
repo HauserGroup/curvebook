@@ -36,19 +36,45 @@ pub(crate) fn push_pairwise_outputs_with_footnote(
     out.pairwise_comparisons.extend(details.iter().map(PairwiseComparisonDetail::to_record));
 }
 
+/// Resolve the multiplicity procedure that actually executes for a [`curvebook_doc::OneWayAnovaSpec`],
+/// accounting for runtime fallbacks: rank tests -> Dunn's rank-sum test (Dunn 1964),
+/// Welch/Brown–Forsythe pooled-range -> Games–Howell (Games & Howell 1976), and Yuen trimmed-means
+/// Studentized-range/Dunnett -> Dunnett's T3 Studentized maximum modulus (Yuen 1974; Dunnett 1980;
+/// Wilcox 2017).
+#[must_use]
+pub fn executed_one_way_multiplicity_method(spec: &curvebook_doc::OneWayAnovaSpec) -> MultiplicityMethod {
+    let requested = spec.multiplicity.method;
+    match spec.method {
+        curvebook_doc::OneWayMethod::KruskalWallis | curvebook_doc::OneWayMethod::Friedman
+            if !matches!(requested, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum) && !requested.is_fdr() =>
+        {
+            MultiplicityMethod::DunnRankSum
+        }
+        m if m.uses_welch_unequal_variances()
+            && matches!(requested, MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan) =>
+        {
+            MultiplicityMethod::GamesHowell
+        }
+        curvebook_doc::OneWayMethod::TrimmedMeansAnova
+            if matches!(
+                requested,
+                MultiplicityMethod::TukeyHsd
+                    | MultiplicityMethod::GamesHowell
+                    | MultiplicityMethod::Dunnett { .. }
+                    | MultiplicityMethod::NewmanKeuls
+                    | MultiplicityMethod::Duncan
+            ) =>
+        {
+            MultiplicityMethod::DunnettT3
+        }
+        _ => requested,
+    }
+}
+
 fn effective_multiplicity_spec_for_tab(kind: &curvebook_doc::AnalysisKind) -> Option<MultiplicitySpec> {
     let mut spec = kind.multiplicity_spec()?.clone();
     if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
-        if matches!(a.method, curvebook_doc::OneWayMethod::KruskalWallis | curvebook_doc::OneWayMethod::Friedman)
-            && !matches!(spec.method, MultiplicityMethod::None | MultiplicityMethod::DunnRankSum)
-            && !spec.method.is_fdr()
-        {
-            spec.method = MultiplicityMethod::DunnRankSum;
-        } else if a.method.uses_welch_unequal_variances()
-            && matches!(spec.method, MultiplicityMethod::TukeyHsd | MultiplicityMethod::NewmanKeuls | MultiplicityMethod::Duncan)
-        {
-            spec.method = MultiplicityMethod::GamesHowell;
-        }
+        spec.method = executed_one_way_multiplicity_method(a);
     }
     Some(spec)
 }
@@ -343,10 +369,14 @@ pub(crate) fn compare_independent_contrast_family_with_memo(
         _ => {
             let eff_proc = if matches!(proc_req, MultiplicityProcedure::TamhaneT2) { MultiplicityProcedure::Sidak } else { proc_req };
             let (adj_p, is_fdr) = try_adjust_p_values(&raw_p, eff_proc, threshold)?;
-            let per_alpha = match eff_proc {
-                MultiplicityProcedure::Bonferroni => Some(ci_alpha / (m as f64)),
-                MultiplicityProcedure::Sidak => Some(1.0 - (1.0 - ci_alpha).powf(1.0 / (m as f64))),
-                _ => None,
+            let per_alpha = if report_ci {
+                match eff_proc {
+                    MultiplicityProcedure::Bonferroni => Some(ci_alpha / (m as f64)),
+                    MultiplicityProcedure::Sidak => Some(-((-ci_alpha).ln_1p() / (m as f64)).exp_m1()),
+                    _ => None,
+                }
+            } else {
+                None
             };
             let mut out = Vec::with_capacity(m);
             for (idx, e) in entries.iter().enumerate() {
@@ -521,17 +551,22 @@ pub(crate) fn factor_loadings_from_cov_vectors(pairs: &[(usize, usize, ContrastE
     if !pairs.iter().all(|(_, _, e)| e.se > 0.0 && e.cov_vectors.is_some()) {
         return None;
     }
+    let mut sds = Vec::with_capacity(m);
+    for a in 0..m {
+        let (la, cov_la) = pairs[a].2.cov_vectors.as_ref()?;
+        let va = dot_slice(la, cov_la);
+        if !va.is_finite() || va <= 0.0 {
+            return None;
+        }
+        sds.push(va.sqrt());
+    }
     let mut rhos = vec![vec![0.0_f64; m]; m];
     let mut max_abs_rho = 0.0_f64;
     for a in 0..m {
         let (la, _) = pairs[a].2.cov_vectors.as_ref()?;
         for b in (a + 1)..m {
             let (_, cov_lb) = pairs[b].2.cov_vectors.as_ref()?;
-            let denom = pairs[a].2.se * pairs[b].2.se;
-            if denom <= 0.0 {
-                return None;
-            }
-            let r = dot_slice(la, cov_lb) / denom;
+            let r = (dot_slice(la, cov_lb) / sds[a]) / sds[b];
             if !r.is_finite() {
                 return None;
             }
@@ -585,7 +620,10 @@ pub(crate) fn resolve_dunnett_loadings(pairs: &[(usize, usize, ContrastEstimate)
         return Some(loadings);
     }
     let first_vc = pairs.first().and_then(|(_, _, e)| e.ctrl_var_pair.map(|(_, vc)| vc))?;
-    if pairs.iter().all(|(_, _, e)| matches!(e.ctrl_var_pair, Some((vt, vc)) if vt + vc > 0.0 && (vc - first_vc).abs() <= 1e-9 * first_vc.max(1.0))) {
+    if pairs
+        .iter()
+        .all(|(_, _, e)| matches!(e.ctrl_var_pair, Some((vt, vc)) if vt + vc > 0.0 && (vc - first_vc).abs() <= 1e-9 * first_vc.abs().max(vc.abs())))
+    {
         return Some(
             pairs
                 .iter()

@@ -32,7 +32,20 @@ pub(super) fn symlog_or_asinh_major_minor(
         }
         let exp_majors = explicit_symlog_decade_ticks(lo, hi, thresh, req);
         if exp_majors.len() >= 2 {
-            let minors = if (req - 1.0).abs() <= 1e-9 && (auto_log_minor_ticks || seg.minor_ticks_per_interval > 0) {
+            let allow_auto_minors = auto_log_minor_ticks && seg.auto_log_minor_ticks;
+            let decade_count = symlog_exponent_bounds(lo, hi, thresh).map_or(i32::MAX, |(k_base, k_neg_max, k_pos_max, eps)| {
+                let base_decade = 10.0_f64.powi(k_base);
+                let eff_pos = if hi >= base_decade - eps { k_pos_max } else { k_base - 1 };
+                let eff_neg = if lo <= -base_decade + eps { k_neg_max } else { k_base - 1 };
+                let pos = if eff_pos >= k_base { eff_pos - k_base + 1 } else { 0 };
+                let neg = if eff_neg >= k_base { eff_neg - k_base + 1 } else { 0 };
+                pos + neg
+            });
+            let minors = if matches!(seg.scale, AxisScale::Symlog10 { .. })
+                && (req - 1.0).abs() <= 1e-9
+                && (allow_auto_minors || seg.minor_ticks_per_interval > 0)
+                && decade_count <= 12
+            {
                 compute_symlog_decade_minors(lo, hi, thresh, &exp_majors)
             } else {
                 Vec::new()
@@ -191,6 +204,9 @@ fn symlog_exponent_bounds(lo: f64, hi: f64, thresh: f64) -> Option<(i32, i32, i3
 }
 
 fn explicit_symlog_decade_ticks(lo: f64, hi: f64, thresh: f64, exp_step: f64) -> Vec<f64> {
+    if !exp_step.is_finite() || exp_step < 0.5 || exp_step > 300.0 {
+        return Vec::new();
+    }
     #[allow(clippy::cast_possible_truncation)]
     let stride = (exp_step.round() as i32).max(1);
     let Some((k_base, k_neg_max, k_pos_max, eps)) = symlog_exponent_bounds(lo, hi, thresh) else {

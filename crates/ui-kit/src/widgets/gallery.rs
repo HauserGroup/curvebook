@@ -211,12 +211,12 @@ fn render_gallery_card(
 ) -> (Id, bool, bool) {
     let m = tokens.metrics;
     let card_id = grid_ui.make_persistent_id(("egui_shell.gallery.card", spec.gallery_id, item.widget_id));
+    if !ui_rect_visible(grid_ui, card_rect) {
+        return (card_id, false, false);
+    }
     let mut resp = grid_ui.interact(card_rect, card_id, if item.enabled { Sense::click() } else { Sense::hover() });
     resp = if item.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
     let focus_id = resp.id;
-    if !ui_rect_visible(grid_ui, card_rect) {
-        return (focus_id, false, false);
-    }
 
     let hovered = item.enabled && resp.hovered();
     let pressed = item.enabled && resp.is_pointer_button_down_on();
@@ -548,4 +548,72 @@ pub fn popover_gallery(
         output.dismissed = true;
     }
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::UiThemeMode;
+
+    #[test]
+    fn offscreen_gallery_card_does_not_emit_unnamed_accesskit_node() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let tokens = Tokens::for_mode(UiThemeMode::Light);
+        let spec = GalleryWellSpec {
+            gallery_id: "hv070_gallery",
+            card_size: Vec2::new(80.0, 60.0),
+            card_gap: 8.0,
+            well_padding: Vec2::splat(8.0),
+            max_columns: Some(1),
+            outer_radius_pt: 8,
+            well_height: None,
+            z_layer: ZLayer::Workspace,
+            action_rank: None,
+            more: None,
+            more_width: None,
+        };
+        let items = [
+            GalleryItemSpec {
+                widget_id: "card.visible",
+                accessible_name: "Visible Card",
+                caption: Some("Visible"),
+                tooltip: None,
+                command_id: None,
+                value: None,
+                selected: true,
+                enabled: true,
+                disabled_reason: None,
+            },
+            GalleryItemSpec {
+                widget_id: "card.offscreen",
+                accessible_name: "Offscreen Card",
+                caption: Some("Offscreen"),
+                tooltip: None,
+                command_id: None,
+                value: None,
+                selected: false,
+                enabled: true,
+                disabled_reason: None,
+            },
+        ];
+
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 90.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut output = ctx.run_ui(raw, |ui| {
+            ui.set_clip_rect(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 80.0)));
+            let _ = render_gallery_well(ui, &tokens, Some(&mut meta), &spec, &items, |_p, _r, _i, _s| {});
+        });
+        output.textures_delta.clear();
+
+        let update = output.platform_output.accesskit_update.as_ref().expect("accesskit update");
+        for (_id, node) in &update.nodes {
+            if matches!(node.role(), egui::accesskit::Role::Button | egui::accesskit::Role::GenericContainer)
+                && node.supports_action(egui::accesskit::Action::Click)
+            {
+                let label = node.label().unwrap_or("");
+                assert!(!label.is_empty(), "offscreen gallery card must not emit an unnamed clickable AccessKit node");
+            }
+        }
+    }
 }

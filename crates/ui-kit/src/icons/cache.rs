@@ -1,8 +1,11 @@
 //! Pixel-snapped `egui::Context` icon & thumbnail texture cache and painting helpers (`V6.7`, `V8.2`).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use curvebook_math::SafeClamp;
+use curvebook_platform::sync::RwLock;
 use egui::{Color32, ColorImage, Context, Id, Painter, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 
 use super::catalog::{IconId, IconWeight, thumbnail_spec};
@@ -26,28 +29,58 @@ struct IconCacheKey {
     phys_h: u16,
 }
 
-#[derive(Clone, Default)]
+struct IconCacheEntry {
+    handle: TextureHandle,
+    last_used: AtomicU64,
+}
+
+#[derive(Default)]
 struct IconTextureCache {
-    map: BTreeMap<IconCacheKey, TextureHandle>,
-    lru_order: Vec<IconCacheKey>,
+    map: BTreeMap<IconCacheKey, IconCacheEntry>,
+    access_clock: AtomicU64,
 }
 
 impl IconTextureCache {
+    fn next_tick(&self) -> u64 {
+        self.access_clock.fetch_add(1, Ordering::Relaxed).saturating_add(1)
+    }
+
     fn get(&self, key: IconCacheKey) -> Option<TextureHandle> {
-        self.map.get(&key).cloned()
+        let entry = self.map.get(&key)?;
+        entry.last_used.store(self.next_tick(), Ordering::Relaxed);
+        Some(entry.handle.clone())
     }
 
     fn insert(&mut self, key: IconCacheKey, handle: TextureHandle) {
-        if self.map.contains_key(&key) {
-            self.lru_order.retain(|k| *k != key);
-        } else if self.map.len() >= MAX_CACHED_ICON_TEXTURES
-            && let Some(oldest) = self.lru_order.first().copied()
-        {
-            let _ = self.lru_order.remove(0);
-            let _ = self.map.remove(&oldest);
+        let tick = self.next_tick();
+        if let Some(existing) = self.map.get_mut(&key) {
+            existing.handle = handle;
+            existing.last_used.store(tick, Ordering::Relaxed);
+            return;
         }
-        self.lru_order.push(key);
-        let _ = self.map.insert(key, handle);
+        if self.map.len() >= MAX_CACHED_ICON_TEXTURES
+            && let Some(lru_key) = self.map.iter().min_by_key(|(_, entry)| entry.last_used.load(Ordering::Relaxed)).map(|(k, _)| *k)
+        {
+            let _ = self.map.remove(&lru_key);
+        }
+        let _ = self.map.insert(key, IconCacheEntry { handle, last_used: AtomicU64::new(tick) });
+    }
+}
+
+/// Cheaply cloneable handle stored in `egui::Context` temporary storage so cache hits only take
+/// read locks (`ctx.data` + `RwLock::read`) and never clone the map or contend on `ctx.data_mut`.
+#[derive(Clone, Default)]
+struct SharedIconTextureCache(Arc<RwLock<IconTextureCache>>);
+
+impl SharedIconTextureCache {
+    fn get(&self, key: IconCacheKey) -> Option<TextureHandle> {
+        self.0.read().ok().and_then(|guard| guard.get(key))
+    }
+
+    fn insert(&self, key: IconCacheKey, handle: TextureHandle) {
+        if let Ok(mut guard) = self.0.write() {
+            guard.insert(key, handle);
+        }
     }
 }
 
@@ -93,7 +126,8 @@ fn get_or_insert_cached_texture(
 ) -> Result<TextureHandle, SvgIconError> {
     let cache_id = icon_cache_id();
 
-    if let Some(tex) = ctx.data_mut(|d| d.get_temp_mut_or_default::<IconTextureCache>(cache_id).get(key)) {
+    let existing_cache = ctx.data(|d| d.get_temp::<SharedIconTextureCache>(cache_id));
+    if let Some(tex) = existing_cache.as_ref().and_then(|cache| cache.get(key)) {
         return Ok(tex);
     }
 
@@ -105,9 +139,8 @@ fn get_or_insert_cached_texture(
         mipmap_mode: None,
     };
     let tex = ctx.load_texture(tex_name(), img, options);
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<IconTextureCache>(cache_id).insert(key, tex.clone());
-    });
+    let cache = existing_cache.unwrap_or_else(|| ctx.data_mut(|d| d.get_temp_mut_or_default::<SharedIconTextureCache>(cache_id).clone()));
+    cache.insert(key, tex.clone());
     Ok(tex)
 }
 
@@ -275,4 +308,40 @@ pub fn paint_thumbnail(painter: &Painter, rect: Rect, kind: crate::thumbnail_gly
 #[cfg(test)]
 pub(crate) fn texture_id_for_icon(ctx: &Context, id: IconId, weight: IconWeight, phys_w: u16, phys_h: u16) -> Result<egui::TextureId, SvgIconError> {
     icon_texture(ctx, id, weight, phys_w, phys_h).map(|tex| tex.id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_key(n: u16) -> IconCacheKey {
+        IconCacheKey { target: IconCacheTarget::Icon(IconId::ALL[0], IconWeight::Regular), palette: None, phys_w: n, phys_h: 16 }
+    }
+
+    #[test]
+    fn icon_texture_cache_evicts_lru_not_fifo() {
+        let ctx = Context::default();
+        let make_handle = |idx: u16| ctx.load_texture(format!("test-icon-{idx}"), ColorImage::filled([1, 1], Color32::WHITE), TextureOptions::LINEAR);
+
+        let mut cache = IconTextureCache::default();
+        let hot_key = test_key(1);
+        let cold_key = test_key(2);
+        cache.insert(hot_key, make_handle(1));
+        cache.insert(cold_key, make_handle(2));
+        for i in 3..=(MAX_CACHED_ICON_TEXTURES as u16) {
+            cache.insert(test_key(i), make_handle(i));
+        }
+        assert_eq!(cache.map.len(), MAX_CACHED_ICON_TEXTURES);
+
+        // Touch the first-inserted entry so it becomes most-recently used; the untouched second
+        // entry (`cold_key`) must now be the eviction victim instead of `hot_key`.
+        assert!(cache.get(hot_key).is_some());
+        let overflow_key = test_key((MAX_CACHED_ICON_TEXTURES as u16) + 1);
+        cache.insert(overflow_key, make_handle((MAX_CACHED_ICON_TEXTURES as u16) + 1));
+
+        assert_eq!(cache.map.len(), MAX_CACHED_ICON_TEXTURES);
+        assert!(cache.get(hot_key).is_some(), "hot recently-used icon must survive LRU eviction");
+        assert!(cache.get(cold_key).is_none(), "least-recently-used icon must be evicted");
+        assert!(cache.get(overflow_key).is_some());
+    }
 }

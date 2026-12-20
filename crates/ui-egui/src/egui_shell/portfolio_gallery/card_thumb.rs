@@ -21,8 +21,10 @@ pub(super) struct GalleryCardSpec<'a> {
 struct GalleryCardDrawCtx<'a> {
     locale: &'a str,
     card: &'a PortfolioCard,
+    selected: bool,
     card_rect: Rect,
     tokens: &'a Tokens,
+    enabled: bool,
 }
 
 fn paint_ellipsized_card_line(painter: &egui::Painter, clip: Rect, pos: Pos2, max_width: f32, text: String, font_size: f32, color: Color32) {
@@ -39,8 +41,11 @@ fn render_gallery_card_label_area(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let GalleryCardDrawCtx { locale, card, card_rect, tokens } = draw;
-    let renaming_this = views.center_stage.gallery_renaming.as_ref().is_some_and(|r| r.sheet_id == card.sheet_id);
+    let GalleryCardDrawCtx { locale, card, card_rect, tokens, enabled, .. } = draw;
+    if !enabled {
+        views.center_stage.gallery_renaming = None;
+    }
+    let renaming_this = enabled && views.center_stage.gallery_renaming.as_ref().is_some_and(|r| r.sheet_id == card.sheet_id);
     let text_clip = card_rect.shrink(4.0).intersect(ui.clip_rect());
     if renaming_this && let Some(ref mut ren) = views.center_stage.gallery_renaming {
         let edit_rect =
@@ -129,7 +134,7 @@ fn render_gallery_card_checkbox(
     enabled: bool,
     meta: &mut FrameInspectMeta,
 ) -> Option<egui::Response> {
-    let GalleryCardDrawCtx { locale, card, tokens, .. } = draw;
+    let GalleryCardDrawCtx { locale, card, selected, tokens, .. } = draw;
     if is_rect_clipped_out(chk_rect, ui.clip_rect()) {
         return None;
     }
@@ -138,12 +143,12 @@ fn render_gallery_card_checkbox(
         ui.make_persistent_id(("gallery_card_chk", card.sheet_id.as_str())),
         if enabled { Sense::click() } else { Sense::hover() },
     );
-    if card.selected || card_hovered || r.hovered() {
+    if selected || card_hovered || r.hovered() {
         let box_rect = Rect::from_center_size(chk_rect.center(), Vec2::splat(16.0));
-        let box_fill = if card.selected { tokens.accent_strong } else { tokens.panel_bg };
-        let box_stroke = if card.selected { tokens.accent } else { tokens.border };
+        let box_fill = if selected { tokens.accent_strong } else { tokens.panel_bg };
+        let box_stroke = if selected { tokens.accent } else { tokens.border };
         ui.painter().rect(box_rect, CornerRadius::same(3), box_fill, Stroke::new(1.2, box_stroke), StrokeKind::Inside);
-        if card.selected {
+        if selected {
             let p1 = pos2(box_rect.left() + 3.5, box_rect.center().y);
             let p2 = pos2(box_rect.left() + 6.8, box_rect.bottom() - 4.0);
             let p3 = pos2(box_rect.right() - 3.5, box_rect.top() + 4.0);
@@ -154,7 +159,7 @@ fn render_gallery_card_checkbox(
     let chk_wid = format!("gallery.card.select.{}", card.sheet_id.as_str());
     let chk_lbl = format!("{}: {}", tr_or_fallback(locale, "gallery.select_card", "Select"), card.title);
     let chk_a11y = chk_lbl.clone();
-    let chk_selected = card.selected;
+    let chk_selected = selected;
     r.widget_info(move || egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, chk_selected, chk_a11y.clone()));
     meta.record_response(
         ui,
@@ -164,7 +169,7 @@ fn render_gallery_card_checkbox(
             role: "checkbox",
             label: &chk_lbl,
             command_id: None,
-            value: Some(json!(card.selected)),
+            value: Some(json!(selected)),
             enabled,
             disabled_reason: None,
             z_layer: ZLayer::Workspace,
@@ -186,9 +191,10 @@ pub(super) fn render_gallery_card(
     let GalleryCardSpec { card, visible_ids, selected_ids_snapshot, views, size, tokens, enabled } = spec;
     let locale = app.locale.as_str();
     let (card_rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+    let selected = selected_ids_snapshot.contains(&card.sheet_id);
     let is_focused = views.center_stage.gallery_focused_id.as_ref() == Some(&card.sheet_id);
 
-    let bg = if card.selected {
+    let bg = if selected {
         tokens.selection_unemphasized_bg
     } else if card.active {
         tokens.active_bg
@@ -197,7 +203,7 @@ pub(super) fn render_gallery_card(
     } else {
         tokens.panel_bg
     };
-    let (border_w, border_col) = if card.selected {
+    let (border_w, border_col) = if selected {
         (2.0, tokens.accent)
     } else if card.active {
         (1.5, tokens.text_strong)
@@ -219,7 +225,7 @@ pub(super) fn render_gallery_card(
         pos2(card_rect.right() - thumb_inset, card_rect.bottom() - 34.0),
     );
     paint_gallery_thumbnail(ui, app, doc, card, thumb_rect, tokens, synchronous_raster);
-    let draw = GalleryCardDrawCtx { locale, card, card_rect, tokens };
+    let draw = GalleryCardDrawCtx { locale, card, selected, card_rect, tokens, enabled };
     render_gallery_card_label_area(ui, draw, views, meta, intents);
 
     let wid = format!("gallery.card.{}", card.sheet_id.as_str());

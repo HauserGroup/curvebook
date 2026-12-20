@@ -50,7 +50,7 @@ jobs:
         with:
           prefix-key: v0-rust-renders
           shared-key: ${{ runner.os }}-${{ runner.arch }}
-          save-if: 'true'
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Render screenshots at 1.0x and 2.0x
         shell: bash
         run: |

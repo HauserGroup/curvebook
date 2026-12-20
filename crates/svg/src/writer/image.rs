@@ -36,7 +36,7 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
         let clip_id = ctx.clips.id(idx)?;
         let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
         ctx.push_newline();
-        ctx.clip_depth += 1;
+        ctx.inline_indent += 1;
     }
 
     let rotated = raster.rotation_deg.abs() > 1e-9;
@@ -47,7 +47,7 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
         ctx.push_indent(0);
         let _ = write!(ctx.body, "<g transform=\"rotate({deg_s} {cx_s} {cy_s})\">");
         ctx.push_newline();
-        ctx.clip_depth += 1;
+        ctx.inline_indent += 1;
     }
 
     let is_cropped = raster.crop.left_pt > 0.0 || raster.crop.right_pt > 0.0 || raster.crop.top_pt > 0.0 || raster.crop.bottom_pt > 0.0;
@@ -68,13 +68,13 @@ pub(super) fn write_raster_image_element<'a>(ctx: &mut SvgRenderCtx<'a>, raster:
     ctx.push_newline();
 
     if rotated {
-        ctx.clip_depth -= 1;
+        ctx.inline_indent -= 1;
         ctx.push_indent(0);
         ctx.body.push_str("</g>");
         ctx.push_newline();
     }
     if outer_clip_idx.is_some() {
-        ctx.clip_depth -= 1;
+        ctx.inline_indent -= 1;
         ctx.push_indent(0);
         ctx.body.push_str("</g>");
         ctx.push_newline();

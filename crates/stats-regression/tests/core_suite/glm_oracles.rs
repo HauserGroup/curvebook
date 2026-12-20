@@ -1033,3 +1033,150 @@ fn cb178_formula_terms_support_ln_log10_and_validate_predictor_columns() {
         assert!(matches!(run_analysis(&nonpos_ds, &bad_val_spec), Err(StatsError::InvalidParameter { .. })));
     }
 }
+
+#[test]
+fn glm_noint_separation_wls_floor_negbin_theta_noint_scale_and_robust_sandwich() {
+    use curvebook_doc::{AnalysisSpec, GlmDispersionMode, GlmWeightSpec};
+    use curvebook_math::ConfidenceLevel;
+    use curvebook_math::linalg::DenseMatrix;
+    use curvebook_stats_regression::glm_ext::compute_negbin_diagnostics;
+    use curvebook_stats_regression::regression::{multiple_linear_regression, multiple_logistic_regression};
+
+    // 1. HV-096: No-intercept logistic separation penalizes predictor 0 (p = 1 converges; p = 2 is column-order symmetric).
+    let x_sep1 = DenseMatrix::from_row_major(8, 1, vec![-4.0, -3.0, -2.0, -1.0, 1.0, 2.0, 3.0, 4.0]).unwrap();
+    let y_sep = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let fit_sep1 = multiple_logistic_regression(&x_sep1, &y_sep, &[String::from("X0")], false, ConfidenceLevel::default()).unwrap();
+    assert!(fit_sep1.separation_detected, "1-predictor no-intercept separated fit must detect separation");
+    assert!(
+        fit_sep1.terms[0].beta.is_finite() && fit_sep1.terms[0].beta.abs() < 25.0,
+        "1-predictor no-intercept separated beta[0] must be ridge-stabilized, got {}",
+        fit_sep1.terms[0].beta
+    );
+
+    let x_sep2_ab =
+        DenseMatrix::from_row_major(8, 2, vec![-3.0, -1.0, -2.0, -2.0, -1.0, -3.0, -0.5, -1.5, 0.5, 1.5, 1.0, 3.0, 2.0, 2.0, 3.0, 1.0]).unwrap();
+    let x_sep2_ba =
+        DenseMatrix::from_row_major(8, 2, vec![-1.0, -3.0, -2.0, -2.0, -3.0, -1.0, -1.5, -0.5, 1.5, 0.5, 3.0, 1.0, 2.0, 2.0, 1.0, 3.0]).unwrap();
+    let fit_ab =
+        multiple_logistic_regression(&x_sep2_ab, &y_sep, &[String::from("A"), String::from("B")], false, ConfidenceLevel::default()).unwrap();
+    let fit_ba =
+        multiple_logistic_regression(&x_sep2_ba, &y_sep, &[String::from("B"), String::from("A")], false, ConfidenceLevel::default()).unwrap();
+    assert!(fit_ab.separation_detected && fit_ba.separation_detected);
+    assert_approx_eq(fit_ab.terms[0].beta, fit_ba.terms[1].beta, 1e-8, 1e-8, "HV-096 symmetric beta[0] vs beta[1]");
+    assert_approx_eq(fit_ab.terms[1].beta, fit_ba.terms[0].beta, 1e-8, 1e-8, "HV-096 symmetric beta[1] vs beta[0]");
+
+    // 2. HV-097: WLS exact_fit_floor scales by observation weights (small weights 1/y^2 ~ 1e-24 don't falsely trigger exact_fit; large weights 1e12 detect true exact_fit).
+    let x_wls = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let y_noisy_big: Vec<f64> = x_wls.iter().enumerate().map(|(i, &xi)| 1e12 * (2.0 + 0.5 * xi + if i % 2 == 0 { 0.3 } else { -0.3 })).collect();
+    let w_tiny: Vec<f64> = y_noisy_big.iter().map(|&yi| 1.0 / (yi * yi)).collect();
+    let ds_tiny_w = mv_num_sheet("hv097-tiny-w", &[("Y", &y_noisy_big), ("X", &x_wls), ("W", &w_tiny)]);
+    let spec_tiny_w = AnalysisSpec::new(
+        "hv097-tiny-an",
+        ds_tiny_w.id.clone(),
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            weights: GlmWeightSpec::Column(2),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let res_tiny_w = run_analysis(&ds_tiny_w, &spec_tiny_w).unwrap();
+    let dw_tiny = res_tiny_w.lookup_scalar("Durbin-Watson", None).unwrap();
+    // Alternating +-0.3 residuals have strong negative autocorrelation (DW near 3.5..4.0), never falsely 2.0!
+    assert!(dw_tiny > 2.5, "noisy WLS with tiny 1/y^2 weights must not collapse DW to exact-fit 2.0, got {dw_tiny}");
+    let params_tiny = tab_by_id(&res_tiny_w, "glm-linear-params");
+    assert!(cell_num(&params_tiny.rows[1][1]) > 0.0, "noisy WLS slope SE must be positive");
+
+    let y_exact: Vec<f64> = x_wls.iter().map(|&xi| 3.0 + 1.5 * xi).collect();
+    let w_huge = vec![1e12; x_wls.len()];
+    let ds_huge_w = mv_num_sheet("hv097-huge-w", &[("Y", &y_exact), ("X", &x_wls), ("W", &w_huge)]);
+    let spec_huge_w = AnalysisSpec::new(
+        "hv097-huge-an",
+        ds_huge_w.id.clone(),
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![1],
+            weights: GlmWeightSpec::Column(2),
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let res_huge_w = run_analysis(&ds_huge_w, &spec_huge_w).unwrap();
+    let dw_huge = res_huge_w.lookup_scalar("Durbin-Watson", None).unwrap();
+    assert_approx_eq(dw_huge, 2.0, 1e-12, 1e-12, "exact WLS with large 1e12 weights must detect exact fit (DW = 2.0)");
+
+    // 3. HV-100: compute_negbin_diagnostics rejects NaN, -Inf, 0.0, and negative theta; accepts +Inf as Poisson limit.
+    let x_nb = DenseMatrix::from_row_major(4, 2, vec![1.0, 0.0, 1.0, 1.0, 1.0, 2.0, 1.0, 3.0]).unwrap();
+    let y_nb = [1.0, 2.0, 4.0, 7.0];
+    let mu_nb = [1.2, 2.1, 3.9, 6.8];
+    let cov_nb = DenseMatrix::from_row_major(2, 2, vec![0.2, -0.05, -0.05, 0.05]).unwrap();
+    for bad_theta in [f64::NAN, f64::NEG_INFINITY, 0.0, -2.5] {
+        let err = compute_negbin_diagnostics(&x_nb, &y_nb, &mu_nb, &cov_nb, bad_theta).expect_err(&format!("theta={bad_theta} must be rejected"));
+        assert!(matches!(err, StatsError::InvalidParameter { name: "negbin_theta", .. }));
+    }
+    assert!(compute_negbin_diagnostics(&x_nb, &y_nb, &mu_nb, &cov_nb, f64::INFINITY).is_ok());
+
+    // 4. HV-216: No-intercept linear regression preserves R^2, F, p, and DW at extreme scales (1e160, 1e-160).
+    let x_noint = DenseMatrix::from_row_major(6, 1, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+    let y_noint = [2.1, 3.8, 6.2, 7.9, 10.3, 11.8];
+    let base_noint = multiple_linear_regression(&x_noint, &y_noint, &[String::from("X")], false, false, ConfidenceLevel::default()).unwrap();
+    for scale in [1e160_f64, 1e-160_f64] {
+        let y_sc: Vec<f64> = y_noint.iter().map(|&v| v * scale).collect();
+        let sc = multiple_linear_regression(&x_noint, &y_sc, &[String::from("X")], false, false, ConfidenceLevel::default()).unwrap();
+        assert_approx_eq(sc.r_squared, base_noint.r_squared, 1e-10, 1e-10, &format!("HV-216 R^2 scale={scale:e}"));
+        assert_approx_eq(sc.adjusted_r_squared, base_noint.adjusted_r_squared, 1e-10, 1e-10, &format!("HV-216 adj R^2 scale={scale:e}"));
+        assert_approx_eq(sc.f_statistic, base_noint.f_statistic, 1e-9, 1e-9, &format!("HV-216 F scale={scale:e}"));
+        assert_approx_eq(sc.f_p_value, base_noint.f_p_value, 1e-10, 1e-10, &format!("HV-216 p scale={scale:e}"));
+        assert_approx_eq(sc.durbin_watson, base_noint.durbin_watson, 1e-10, 1e-10, &format!("HV-216 DW scale={scale:e}"));
+        assert!(sc.terms[0].se.is_finite() && sc.terms[0].se > 0.0);
+    }
+
+    // 5. HV-375: RobustSandwich SEs in Logistic, Poisson, and Negative Binomial GLMs stay invariant under shifts (+1e9) and extreme scaling (1e160, 1e-160).
+    let x_glm = [-2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
+    let y_bin = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0];
+    let y_cnt = [1.0, 2.0, 1.0, 3.0, 2.0, 5.0, 4.0, 8.0, 11.0, 9.0, 16.0, 22.0];
+    let y_nb_cnt = [1.0, 0.0, 5.0, 1.0, 9.0, 2.0, 14.0, 3.0, 25.0, 8.0, 40.0, 15.0];
+
+    for (family, tab_id, y_vals) in [
+        (GlmFamily::Logistic, "glm-logistic-params", y_bin.as_slice()),
+        (GlmFamily::Poisson, "glm-poisson-params", y_cnt.as_slice()),
+        (GlmFamily::NegativeBinomial, "glm-negbin-params", y_nb_cnt.as_slice()),
+    ] {
+        let run_sand = |x_tr: &[f64]| -> (f64, f64) {
+            let ds = mv_num_sheet("hv375-sand", &[("Y", y_vals), ("X", x_tr)]);
+            let spec = AnalysisSpec::new(
+                "hv375-an",
+                ds.id.clone(),
+                AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                    family,
+                    response_column: 0,
+                    predictor_columns: vec![1],
+                    dispersion_mode: GlmDispersionMode::RobustSandwich,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+            let res = run_analysis(&ds, &spec).unwrap();
+            let tab = tab_by_id(&res, tab_id);
+            (cell_num(&tab.rows[1][0]), cell_num(&tab.rows[1][1]))
+        };
+        let (base_b, base_se) = run_sand(&x_glm);
+        assert!(base_se.is_finite() && base_se > 0.0);
+
+        let x_shifted: Vec<f64> = x_glm.iter().map(|&v| v + 1e9).collect();
+        let (sh_b, sh_se) = run_sand(&x_shifted);
+        assert_approx_eq(sh_b, base_b, 1e-6, 1e-6, &format!("HV-375 {family:?} shifted beta"));
+        assert_approx_eq(sh_se, base_se, 1e-6, 1e-6, &format!("HV-375 {family:?} shifted sandwich SE"));
+
+        for scale in [1e160_f64, 1e-160_f64] {
+            let x_sc: Vec<f64> = x_glm.iter().map(|&v| v * scale).collect();
+            let (sc_b, sc_se) = run_sand(&x_sc);
+            assert!(sc_se.is_finite() && sc_se > 0.0, "HV-375 {family:?} scale={scale:e} sandwich SE collapsed: {sc_se}");
+            assert_approx_eq(sc_b * scale, base_b, 1e-6, 1e-6, &format!("HV-375 {family:?} scale={scale:e} beta"));
+            assert_approx_eq(sc_se * scale, base_se, 1e-6, 1e-6, &format!("HV-375 {family:?} scale={scale:e} sandwich SE"));
+        }
+    }
+}

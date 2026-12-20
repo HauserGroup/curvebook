@@ -34,6 +34,7 @@ pub(super) fn localized_planned_power_label(locale: &str, res: &PowerAnalysisRes
 pub(super) fn render_live_sidebar(
     ui: &mut Ui,
     pw: &PowerWizardState,
+    preset: &crate::i18n::LocalePreset,
     state: &mut PowerStudioEguiState,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -114,9 +115,9 @@ pub(super) fn render_live_sidebar(
         for (lbl, val) in [
             (tr(locale, "pw.readout.required_n_group"), res.n_per_group.to_string()),
             (tr(locale, "pw.readout.total_n"), res.total_n.to_string()),
-            (planned_power_lbl.as_str(), format!("{:.1}%", res.achieved_power * 100.0)),
-            (tr(locale, "pw.readout.std_effect"), format!("{:.3}", res.effect_size)),
-            (tr(locale, "pw.readout.critical_threshold"), format!("{:.3}", res.critical_value)),
+            (planned_power_lbl.as_str(), crate::grid_view::localize_decimal_str(format!("{:.1}%", res.achieved_power * 100.0), preset)),
+            (tr(locale, "pw.readout.std_effect"), crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset)),
+            (tr(locale, "pw.readout.critical_threshold"), crate::grid_view::localize_decimal_str(format!("{:.3}", res.critical_value), preset)),
         ] {
             form.ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(lbl).small().color(tokens.text_muted));

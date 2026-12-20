@@ -8,11 +8,14 @@ use curvebook_stats::common::quartiles_hinge;
 
 use super::items::{
     ItemRenderFlags, PresumIntervalCfg, ReplicateDotCtx, build_kde_profile, compute_box_whiskers, emit_clipped_domain_warning,
-    emit_replicate_dots_oriented, oriented_pt, oriented_span_rect, render_presummarized_range_box, render_presummarized_summary_interval,
+    emit_replicate_dots_oriented, render_presummarized_range_box, render_presummarized_summary_interval,
+};
+use super::summary_bars::{
+    SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_patterned_violin_contour, emit_segmented_box_and_whiskers,
+    emit_segmented_violin_contours, maybe_warn_violin_tails_clamped,
 };
 use super::{CategorySlotItem, ExtractedKind, RawObs, SlotGeom, raw_values, sorted_finite_obs};
-use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
-use crate::scene::{ChartScene, ChartWarning, Path2D, PointPt, ScenePrimitive, StrokePaint};
+use crate::scene::{ChartScene, ChartWarning, StrokePaint};
 use crate::xy::SegmentedAxis;
 
 /// Orientation-parameterized raincloud configuration shared across column, grouped, and
@@ -131,52 +134,26 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
 
     // 1. Half-violin ("cloud") in `[+0.10, +1.00] * dir * half_w`.
     let (profile, unclipped_bounds) = build_kde_profile(&sorted, cfg.clip_to_observed_range, val_axis, cfg.cached_unclipped_kde);
-    if !cfg.clip_to_observed_range
-        && !val_axis.segments.is_empty()
-        && let Some((kde_lo, kde_hi)) = unclipped_bounds
-    {
-        let axis_min = val_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
-        let axis_max = val_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
-        if (kde_lo < axis_min - 1e-6 || kde_hi > axis_max + 1e-6) && !scene.warnings.iter().any(|w| w.code == "violin_tails_clamped") {
-            scene.warnings.push(ChartWarning::new(
-                "violin_tails_clamped",
-                format!("raincloud KDE tails [{kde_lo:.3}, {kde_hi:.3}] extend beyond axis range [{axis_min:.3}, {axis_max:.3}] and were clamped"),
-            ));
-        }
+    if !cfg.clip_to_observed_range {
+        maybe_warn_violin_tails_clamped(&mut scene.warnings, val_axis, unclipped_bounds, "raincloud");
     }
     if profile.len() >= 2 {
         let violin_base = cx + dir * 0.10 * half_w;
         let violin_span = dir * 0.90 * half_w;
-        let mut outer_pts: Vec<PointPt> = Vec::with_capacity(profile.len());
-        let mut base_pts: Vec<PointPt> = Vec::with_capacity(profile.len());
-        for &(yv, norm_d) in profile.as_ref() {
-            if let Some((_, pv)) = val_axis.map_value(yv) {
-                let dx = norm_d * violin_span;
-                outer_pts.push(oriented_pt(violin_base, is_horizontal, dx, pv));
-                base_pts.push(oriented_pt(violin_base, is_horizontal, 0.0, pv));
-                extent_pt = if is_horizontal { extent_pt.max(pv) } else { extent_pt.min(pv) };
-            }
-        }
-        if outer_pts.len() >= 2 {
-            let cloud_path = if cfg.legacy_v1 {
-                let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
-                contour.extend_from_slice(&outer_pts);
-                for &bp in base_pts.iter().rev() {
-                    contour.push(bp);
-                }
-                Path2D::polygon(&contour)
-            } else {
-                crate::curve_geom::build_fitted_violin_path(&outer_pts, &base_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
-            };
-            emit_patterned_path(
-                &mut scene.primitives,
-                cloud_path,
-                cfg.fill_color,
-                cfg.fill_pattern,
-                Some(StrokePaint::solid(stroke_color, 1.0)),
-                Some(clip),
-                HatchMetrics::PLOT,
-            );
+        let contour_cfg = SegmentedViolinContourCfg {
+            profile: profile.as_ref(),
+            base_coord_pt: violin_base,
+            left_scale: 0.0,
+            right_scale: violin_span,
+            val_axis,
+            is_horizontal,
+            legacy_v1: cfg.legacy_v1,
+            clip,
+        };
+        if let Some(cloud_ext) = emit_segmented_violin_contours(scene, &contour_cfg, |scene, path, seg_clip| {
+            emit_patterned_violin_contour(scene, path, cfg.fill_color, cfg.fill_pattern, stroke_color, seg_clip);
+        }) {
+            extent_pt = if is_horizontal { extent_pt.max(cloud_ext) } else { extent_pt.min(cloud_ext) };
         }
     }
 
@@ -184,58 +161,35 @@ pub fn render_raincloud_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: 
     let box_cx = cx - dir * 0.07 * half_w;
     let box_w = 0.22 * half_w;
     let (w_lo, w_hi, _) = compute_box_whiskers(&sorted, q1, q3, cfg.whiskers);
-    let (_, py_q1, c_q1) = val_axis.map_clamped_to_nearest(q1);
-    let (_, py_med, c_med) = val_axis.map_clamped_to_nearest(median);
-    let (_, py_q3, c_q3) = val_axis.map_clamped_to_nearest(q3);
-    let (_, py_wlo, c_wlo) = val_axis.map_clamped_to_nearest(w_lo);
-    let (_, py_whi, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
+    let (_, _, c_q1) = val_axis.map_clamped_to_nearest(q1);
+    let (_, _, c_med) = val_axis.map_clamped_to_nearest(median);
+    let (_, _, c_q3) = val_axis.map_clamped_to_nearest(q3);
+    let (_, _, c_wlo) = val_axis.map_clamped_to_nearest(w_lo);
+    let (_, _, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
     if c_q1 || c_med || c_q3 || c_wlo || c_whi {
         emit_clipped_domain_warning(&mut scene.warnings, val_axis, &[q1, median, q3, w_lo, w_hi]);
     }
-    let whisker_stroke = StrokePaint::solid(stroke_color, 0.9);
-    let cap_half = box_w * 0.36;
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(box_cx, is_horizontal, 0.0, py_q1), oriented_pt(box_cx, is_horizontal, 0.0, py_wlo)),
-        fill: None,
-        stroke: Some(whisker_stroke),
-        clip: Some(clip),
-    });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(box_cx, is_horizontal, -cap_half, py_wlo), oriented_pt(box_cx, is_horizontal, cap_half, py_wlo)),
-        fill: None,
-        stroke: Some(whisker_stroke),
-        clip: Some(clip),
-    });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(box_cx, is_horizontal, 0.0, py_q3), oriented_pt(box_cx, is_horizontal, 0.0, py_whi)),
-        fill: None,
-        stroke: Some(whisker_stroke),
-        clip: Some(clip),
-    });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(box_cx, is_horizontal, -cap_half, py_whi), oriented_pt(box_cx, is_horizontal, cap_half, py_whi)),
-        fill: None,
-        stroke: Some(whisker_stroke),
-        clip: Some(clip),
-    });
-
-    let box_rect = oriented_span_rect(box_cx, is_horizontal, 0.5 * box_w, py_q1, py_q3);
-    emit_patterned_rect(
-        &mut scene.primitives,
-        box_rect,
-        cfg.fill_color,
-        cfg.fill_pattern,
-        Some(StrokePaint::solid(stroke_color, 1.0)),
-        Some(clip),
-        HatchMetrics::PLOT,
+    let box_ext = emit_segmented_box_and_whiskers(
+        scene,
+        w_lo,
+        q1,
+        median,
+        q3,
+        w_hi,
+        &SegmentedBoxWhiskerCfg {
+            cx: box_cx,
+            box_w,
+            cap_half: box_w * 0.36,
+            val_axis,
+            is_horizontal,
+            fill_color: cfg.fill_color,
+            fill_pattern: cfg.fill_pattern,
+            whisker_stroke: StrokePaint::solid(stroke_color, 0.9),
+            box_stroke: StrokePaint::solid(stroke_color, 1.0),
+            median_stroke: StrokePaint::solid(stroke_color, 1.6),
+        },
     );
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(box_cx, is_horizontal, -0.5 * box_w, py_med), oriented_pt(box_cx, is_horizontal, 0.5 * box_w, py_med)),
-        fill: None,
-        stroke: Some(StrokePaint::solid(stroke_color, 1.6)),
-        clip: Some(clip),
-    });
-    extent_pt = if is_horizontal { extent_pt.max(py_whi).max(box_rect.right()) } else { extent_pt.min(py_whi).min(box_rect.y) };
+    extent_pt = if is_horizontal { extent_pt.max(box_ext) } else { extent_pt.min(box_ext) };
 
     // 3. Deterministic beeswarm/aligned raw points ("rain") in `[-1.00, -0.24] * dir * half_w`.
     let dots_cx = cx - dir * 0.62 * half_w;

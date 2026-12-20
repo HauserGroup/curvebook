@@ -15,9 +15,13 @@ use curvebook_math::quantile_type6_sorted;
 use curvebook_palette::{FillPattern, LineDashStyle, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::common::quartiles_hinge;
 
-use super::summary_bars::{emit_center_crossbar, render_floating_bar_item_oriented, resolve_summary_and_eb};
+use super::summary_bars::{
+    SegmentedBoxWhiskerCfg, SegmentedViolinContourCfg, emit_center_crossbar, emit_patterned_violin_contour, emit_segmented_box_and_whiskers,
+    emit_segmented_violin_contours, emit_solid_violin_contour, maybe_warn_violin_tails_clamped, render_floating_bar_item_oriented,
+    resolve_summary_and_eb,
+};
 use super::{CategorySlotItem, ConnectorAxes, ExtractedKind, RawObs, RenderedSlotBound, SlotGeom, StackAccum, raw_values, sorted_finite_obs};
-use crate::hatching::{HatchMetrics, emit_patterned_path, emit_patterned_rect};
+use crate::hatching::{HatchMetrics, emit_patterned_rect};
 use crate::markers::emit_marker;
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, SourceCellId, StrokePaint};
 use crate::xy::{AxisErrorTarget, SegmentedAxis, emit_directional_error_bar, format_point_value, is_log_like, stroke_with_dash};
@@ -46,37 +50,60 @@ struct BaTrajectoryCtx<'a> {
 
 fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_>, traj: &[BaObsPoint<'_>], ext_per_slot: &mut [f64]) {
     let mut pts: Vec<(usize, usize, usize, &CategorySlotItem, PointPt, f64)> = Vec::with_capacity(traj.len());
+    // Emit per-segment trajectories so pairing lines never bridge across broken-axis gaps or unmapped points (`HV-479`).
+    let mut run_cmds: Vec<PathCmd> = Vec::new();
+    let mut run_key: Option<(bool, usize)> = None;
+    let flush_run = |scene: &mut ChartScene, cmds: &mut Vec<PathCmd>, key: Option<(bool, usize)>| {
+        if cmds.len() >= 2 {
+            let seg_clip = key.map_or(ctx.clip, |(is_y2, val_seg)| {
+                let axis = if !ctx.is_horizontal && is_y2 { ctx.axes.y2.unwrap_or(ctx.axes.y) } else { ctx.axes.y };
+                axis.segment_clip_rect(ctx.clip, val_seg)
+            });
+            scene.primitives.push(ScenePrimitive::Path {
+                path: Path2D { commands: std::mem::take(cmds) },
+                fill: None,
+                stroke: Some(ctx.stroke),
+                clip: Some(seg_clip),
+            });
+        } else {
+            cmds.clear();
+        }
+    };
+
     for obs in traj {
         let item = obs.item;
-        let target_val = if !ctx.is_horizontal && item.bind_to_right_y2 { ctx.axes.y2.unwrap_or(ctx.axes.y) } else { ctx.axes.y };
+        let is_y2 = !ctx.is_horizontal && item.bind_to_right_y2;
+        let target_val = if is_y2 { ctx.axes.y2.unwrap_or(ctx.axes.y) } else { ctx.axes.y };
         let mapped = if ctx.is_horizontal {
             match (target_val.map_value(obs.val), ctx.axes.x.map_value(item.x_pos)) {
-                (Some((_, px)), Some((_, py))) => Some(PointPt::new(px, py)),
+                (Some((val_seg, px)), Some((_, py))) => Some((val_seg, PointPt::new(px, py))),
                 _ => None,
             }
         } else {
             match (ctx.axes.x.map_value(item.x_pos), target_val.map_value(obs.val)) {
-                (Some((_, px)), Some((_, py))) => Some(PointPt::new(px, py)),
+                (Some((_, px)), Some((val_seg, py))) => Some((val_seg, PointPt::new(px, py))),
                 _ => None,
             }
         };
-        if let Some(pt) = mapped {
+        if let Some((val_seg, pt)) = mapped {
             if let Some(ext) = ext_per_slot.get_mut(obs.slot_idx) {
                 *ext = if ctx.is_horizontal { ext.max(pt.x) } else { ext.min(pt.y) };
             }
+            let key = (is_y2, val_seg);
+            if run_key != Some(key) {
+                flush_run(scene, &mut run_cmds, run_key);
+                run_key = Some(key);
+                run_cmds.push(PathCmd::MoveTo(pt));
+            } else {
+                run_cmds.push(PathCmd::LineTo(pt));
+            }
             pts.push((obs.col_index, obs.row, obs.subcol, item, pt, obs.val));
+        } else {
+            flush_run(scene, &mut run_cmds, run_key);
+            run_key = None;
         }
     }
-    if let [first, rest @ ..] = pts.as_slice()
-        && !rest.is_empty()
-    {
-        let mut cmds = Vec::with_capacity(pts.len());
-        cmds.push(PathCmd::MoveTo(first.4));
-        for &(_, _, _, _, p, _) in rest {
-            cmds.push(PathCmd::LineTo(p));
-        }
-        scene.primitives.push(ScenePrimitive::Path { path: Path2D { commands: cmds }, fill: None, stroke: Some(ctx.stroke), clip: Some(ctx.clip) });
-    }
+    flush_run(scene, &mut run_cmds, run_key);
     for &(data_col, row, subcol, item, p, val) in &pts {
         let item_marker = match &item.gdo {
             GraphicalDataObject::BeforeAfterLines { marker, .. } => *marker,
@@ -357,7 +384,6 @@ fn render_bar_item_oriented(
         (b, center)
     };
 
-    let (_, base_pv, _) = val_axis.map_clamped_to_nearest(base_data);
     let (_, tip_pv, tip_clipped) = val_axis.map_clamped_to_nearest(tip_data);
     if tip_clipped && val_axis.segments.iter().any(|s| is_log_like(s.scale)) && tip_data <= 0.0 {
         scene.warnings.push(ChartWarning::new("non_positive_on_log_axis", format!("bar value {tip_data} omitted on log axis")));
@@ -373,27 +399,35 @@ fn render_bar_item_oriented(
         scene.warnings.push(ChartWarning::new("axis_break_gap_skipped", format!("bar value {tip_data} falls inside broken-axis gap")));
     }
 
-    let v0 = base_pv.min(tip_pv);
-    let v1 = base_pv.max(tip_pv);
-    let bar_rect = if is_horizontal {
-        RectPt::new(v0, cx - 0.5 * bar_w_pt, (v1 - v0).max(0.5), bar_w_pt)
-    } else {
-        RectPt::new(cx - 0.5 * bar_w_pt, v0, bar_w_pt, (v1 - v0).max(0.5))
-    };
+    let mut extent_pt = tip_pv;
     if small_n_points_only {
-        emit_center_crossbar(scene, cx, tip_pv, bar_w_pt, is_horizontal, clip);
+        if let Some((seg_idx, pv)) = val_axis.map_value(tip_data) {
+            let seg_clip = val_axis.segment_clip_rect(clip, seg_idx);
+            emit_center_crossbar(scene, cx, pv, bar_w_pt, is_horizontal, seg_clip);
+            extent_pt = pv;
+        }
     } else {
         let border = (border_width_pt > 0.0).then(|| StrokePaint::solid(border_color, border_width_pt));
-        emit_patterned_rect(&mut scene.primitives, bar_rect, fill_color, item.fill_pattern, border, Some(clip), HatchMetrics::PLOT);
+        let mut any_span = false;
+        for span in val_axis.map_interval(base_data, tip_data) {
+            let seg_clip = val_axis.segment_clip_rect(clip, span.segment_index);
+            let v0 = span.start_pt.min(span.end_pt);
+            let v1 = span.start_pt.max(span.end_pt);
+            let bar_rect = if is_horizontal {
+                RectPt::new(v0, cx - 0.5 * bar_w_pt, (v1 - v0).max(0.5), bar_w_pt)
+            } else {
+                RectPt::new(cx - 0.5 * bar_w_pt, v0, bar_w_pt, (v1 - v0).max(0.5))
+            };
+            emit_patterned_rect(&mut scene.primitives, bar_rect, fill_color, item.fill_pattern, border, Some(seg_clip), HatchMetrics::PLOT);
+            let ext = if is_horizontal { v1 } else { v0 };
+            extent_pt = if any_span {
+                if is_horizontal { extent_pt.max(ext) } else { extent_pt.min(ext) }
+            } else {
+                any_span = true;
+                ext
+            };
+        }
     }
-
-    let mut extent_pt = if small_n_points_only {
-        tip_pv
-    } else if is_horizontal {
-        v1
-    } else {
-        v0
-    };
     if let Some(eb) = active_eb {
         let mut eb_use = *eb;
         let shifted_lo = tip_data - (center - err_lo);
@@ -547,7 +581,7 @@ pub(super) fn render_presummarized_summary_interval(
     let lo = if lower.is_finite() && upper.is_finite() { lower.min(upper) } else { center };
     let hi = if lower.is_finite() && upper.is_finite() { lower.max(upper) } else { center };
 
-    let (_, py_lo, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
+    let (_, _, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
     let (_, py_center, c_center) = cfg.val_axis.map_clamped_to_nearest(center);
     let (_, py_hi, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_center || c_hi {
@@ -556,20 +590,30 @@ pub(super) fn render_presummarized_summary_interval(
 
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.2);
     let cap_half = (cfg.slot.width_pt * 0.22).max(2.5);
-    if (py_hi - py_lo).abs() > 0.25 {
-        scene.primitives.push(ScenePrimitive::Path {
-            path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, py_lo), oriented_pt(cx, is_horizontal, 0.0, py_hi)),
-            fill: None,
-            stroke: Some(stroke),
-            clip: Some(clip),
-        });
-        for end_pv in [py_lo, py_hi] {
+    let mut extent_pt = if is_horizontal { py_hi.max(py_center) } else { py_hi.min(py_center) };
+    for span in cfg.val_axis.map_interval(lo, hi) {
+        if (span.end_pt - span.start_pt).abs() > 0.25 {
+            let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
             scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(oriented_pt(cx, is_horizontal, -cap_half, end_pv), oriented_pt(cx, is_horizontal, cap_half, end_pv)),
+                path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, span.start_pt), oriented_pt(cx, is_horizontal, 0.0, span.end_pt)),
                 fill: None,
                 stroke: Some(stroke),
-                clip: Some(clip),
+                clip: Some(seg_clip),
             });
+            extent_pt = if is_horizontal { extent_pt.max(span.start_pt).max(span.end_pt) } else { extent_pt.min(span.start_pt).min(span.end_pt) };
+        }
+    }
+    if hi > lo {
+        for end_val in [lo, hi] {
+            if let Some((seg_idx, end_pv)) = cfg.val_axis.map_value(end_val) {
+                let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(oriented_pt(cx, is_horizontal, -cap_half, end_pv), oriented_pt(cx, is_horizontal, cap_half, end_pv)),
+                    fill: None,
+                    stroke: Some(stroke),
+                    clip: Some(seg_clip),
+                });
+            }
         }
     }
 
@@ -586,14 +630,17 @@ pub(super) fn render_presummarized_summary_interval(
     } else {
         Some(base_marker)
     };
-    if let Some(marker) = resolved {
-        let pt = oriented_pt(cx, is_horizontal, 0.0, py_center);
-        emit_marker(&mut scene.primitives, pt, &marker, Some(clip));
+    if let Some(marker) = resolved
+        && let Some((seg_idx, pv_c)) = cfg.val_axis.map_value(center)
+    {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
+        let pt = oriented_pt(cx, is_horizontal, 0.0, pv_c);
+        emit_marker(&mut scene.primitives, pt, &marker, Some(seg_clip));
         let obs = RawObs { value: center, source: source.clone() };
         push_col_point_meta(scene, pt, marker.size_pt, &obs, cfg.series_label);
     }
 
-    Some(if is_horizontal { py_hi.max(py_center) } else { py_hi.min(py_center) })
+    Some(extent_pt)
 }
 
 /// Render an honest `[lower, upper]` filled range bar with a center rule for non-parametric
@@ -613,22 +660,40 @@ pub(super) fn render_presummarized_range_box(
     let box_w = cfg.slot.width_pt * 0.72;
     let is_horizontal = cfg.is_horizontal;
     let (lo, hi) = (lower.min(upper), lower.max(upper));
-    let (_, py_lo, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
-    let (_, py_center, c_center) = cfg.val_axis.map_clamped_to_nearest(center);
-    let (_, py_hi, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
+    let (_, _, c_lo) = cfg.val_axis.map_clamped_to_nearest(lo);
+    let (_, _, c_center) = cfg.val_axis.map_clamped_to_nearest(center);
+    let (_, _, c_hi) = cfg.val_axis.map_clamped_to_nearest(hi);
     if c_lo || c_center || c_hi {
         emit_clipped_domain_warning(&mut scene.warnings, cfg.val_axis, &[lo, center, hi]);
     }
     let stroke = StrokePaint::solid(cfg.stroke_color, 1.1);
-    let box_rect = oriented_span_rect(cx, is_horizontal, 0.5 * box_w, py_lo, py_hi);
-    emit_patterned_rect(&mut scene.primitives, box_rect, cfg.fill_color, cfg.fill_pattern, Some(stroke), Some(clip), HatchMetrics::PLOT);
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * box_w, py_center), oriented_pt(cx, is_horizontal, 0.5 * box_w, py_center)),
-        fill: None,
-        stroke: Some(StrokePaint::solid(cfg.stroke_color, 1.75)),
-        clip: Some(clip),
-    });
-    Some(if is_horizontal { box_rect.right() } else { box_rect.y })
+    let mut extent_pt: Option<f64> = None;
+    for span in cfg.val_axis.map_interval(lo, hi) {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, span.segment_index);
+        let box_rect = oriented_span_rect(cx, is_horizontal, 0.5 * box_w, span.start_pt, span.end_pt);
+        emit_patterned_rect(&mut scene.primitives, box_rect, cfg.fill_color, cfg.fill_pattern, Some(stroke), Some(seg_clip), HatchMetrics::PLOT);
+        let ext = if is_horizontal { box_rect.right() } else { box_rect.y };
+        extent_pt = Some(match extent_pt {
+            Some(prev) => {
+                if is_horizontal {
+                    prev.max(ext)
+                } else {
+                    prev.min(ext)
+                }
+            }
+            None => ext,
+        });
+    }
+    if let Some((seg_idx, pv_center)) = cfg.val_axis.map_value(center) {
+        let seg_clip = cfg.val_axis.segment_clip_rect(clip, seg_idx);
+        scene.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * box_w, pv_center), oriented_pt(cx, is_horizontal, 0.5 * box_w, pv_center)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(cfg.stroke_color, 1.75)),
+            clip: Some(seg_clip),
+        });
+    }
+    extent_pt
 }
 
 pub(super) fn emit_clipped_domain_warning(warnings: &mut Vec<ChartWarning>, axis: &SegmentedAxis, vals: &[f64]) {
@@ -760,55 +825,36 @@ pub fn render_box_whisker_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg
     let (q1, median, q3) = quartiles_hinge(&sorted)?;
     let (w_lo, w_hi, outlier_indices) = compute_box_whiskers(&sorted, q1, q3, cfg.whiskers);
 
-    let (_, py_q1, c_q1) = val_axis.map_clamped_to_nearest(q1);
-    let (_, py_med, c_med) = val_axis.map_clamped_to_nearest(median);
-    let (_, py_q3, c_q3) = val_axis.map_clamped_to_nearest(q3);
-    let (_, py_wlo, c_wlo) = val_axis.map_clamped_to_nearest(w_lo);
-    let (_, py_whi, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
+    let (_, _, c_q1) = val_axis.map_clamped_to_nearest(q1);
+    let (_, _, c_med) = val_axis.map_clamped_to_nearest(median);
+    let (_, _, c_q3) = val_axis.map_clamped_to_nearest(q3);
+    let (_, _, c_wlo) = val_axis.map_clamped_to_nearest(w_lo);
+    let (_, _, c_whi) = val_axis.map_clamped_to_nearest(w_hi);
     if c_q1 || c_med || c_q3 || c_wlo || c_whi {
         emit_clipped_domain_warning(&mut scene.warnings, val_axis, &[q1, median, q3, w_lo, w_hi]);
     }
 
-    let cap_half = box_w * 0.28;
     let stroke = StrokePaint::solid(stroke_color, 1.1);
-
-    // Lower & upper whisker stems and caps
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, py_q1), oriented_pt(cx, is_horizontal, 0.0, py_wlo)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(cx, is_horizontal, -cap_half, py_wlo), oriented_pt(cx, is_horizontal, cap_half, py_wlo)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(cx, is_horizontal, 0.0, py_q3), oriented_pt(cx, is_horizontal, 0.0, py_whi)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(cx, is_horizontal, -cap_half, py_whi), oriented_pt(cx, is_horizontal, cap_half, py_whi)),
-        fill: None,
-        stroke: Some(stroke),
-        clip: Some(clip),
-    });
-
-    // Interquartile box & median line
-    let box_rect = oriented_span_rect(cx, is_horizontal, 0.5 * box_w, py_q1, py_q3);
-    emit_patterned_rect(&mut scene.primitives, box_rect, cfg.fill_color, cfg.fill_pattern, Some(stroke), Some(clip), HatchMetrics::PLOT);
-    scene.primitives.push(ScenePrimitive::Path {
-        path: Path2D::line(oriented_pt(cx, is_horizontal, -0.5 * box_w, py_med), oriented_pt(cx, is_horizontal, 0.5 * box_w, py_med)),
-        fill: None,
-        stroke: Some(StrokePaint::solid(stroke_color, 1.75)),
-        clip: Some(clip),
-    });
-
-    let mut extent_pt = if is_horizontal { py_whi.max(box_rect.right()) } else { py_whi.min(box_rect.y) };
+    let mut extent_pt = emit_segmented_box_and_whiskers(
+        scene,
+        w_lo,
+        q1,
+        median,
+        q3,
+        w_hi,
+        &SegmentedBoxWhiskerCfg {
+            cx,
+            box_w,
+            cap_half: box_w * 0.28,
+            val_axis,
+            is_horizontal,
+            fill_color: cfg.fill_color,
+            fill_pattern: cfg.fill_pattern,
+            whisker_stroke: stroke,
+            box_stroke: stroke,
+            median_stroke: StrokePaint::solid(stroke_color, 1.75),
+        },
+    );
     let dot_style = MarkerStyle {
         shape: MarkerShape::Circle,
         fill_mode: curvebook_palette::MarkerFillMode::Filled,
@@ -878,7 +924,9 @@ pub(super) fn compute_box_whiskers(sorted: &[f64], q1: f64, q3: f64, method: Whi
 fn percentile_whiskers(sorted: &[f64], p_lo: f64, p_hi: f64) -> (f64, f64, Vec<usize>) {
     let w_lo = quantile_type6_sorted(sorted, p_lo).unwrap_or(0.0);
     let w_hi = quantile_type6_sorted(sorted, p_hi).unwrap_or(w_lo);
-    let outliers = sorted.iter().enumerate().filter_map(|(idx, &v)| (v < w_lo - 1e-12 || v > w_hi + 1e-12).then_some(idx)).collect();
+    let scale = (w_hi - w_lo).abs().max(w_lo.abs()).max(w_hi.abs());
+    let tol = scale * 1e-12;
+    let outliers = sorted.iter().enumerate().filter_map(|(idx, &v)| (v < w_lo - tol || v > w_hi + tol).then_some(idx)).collect();
     (w_lo, w_hi, outliers)
 }
 
@@ -988,18 +1036,8 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
     let (q1, median, q3) = quartiles_hinge(&sorted)?;
 
     let (profile, unclipped_bounds) = build_kde_profile(&sorted, cfg.clip_to_observed_range, val_axis, cfg.cached_unclipped_kde);
-    if !cfg.clip_to_observed_range
-        && !val_axis.segments.is_empty()
-        && let Some((kde_lo, kde_hi)) = unclipped_bounds
-    {
-        let axis_min = val_axis.segments.iter().map(|s| s.domain_min.min(s.domain_max)).fold(f64::INFINITY, f64::min);
-        let axis_max = val_axis.segments.iter().map(|s| s.domain_min.max(s.domain_max)).fold(f64::NEG_INFINITY, f64::max);
-        if (kde_lo < axis_min - 1e-6 || kde_hi > axis_max + 1e-6) && !scene.warnings.iter().any(|w| w.code == "violin_tails_clamped") {
-            scene.warnings.push(ChartWarning::new(
-                "violin_tails_clamped",
-                format!("violin KDE tails [{kde_lo:.3}, {kde_hi:.3}] extend beyond axis range [{axis_min:.3}, {axis_max:.3}] and were clamped",),
-            ));
-        }
+    if !cfg.clip_to_observed_range {
+        maybe_warn_violin_tails_clamped(&mut scene.warnings, val_axis, unclipped_bounds, "violin");
     }
     if profile.len() < 2 {
         let (_, py, clipped) = val_axis.map_clamped_to_nearest(median);
@@ -1015,37 +1053,20 @@ pub fn render_violin_obs(scene: &mut ChartScene, sorted_obs: &[RawObs], cfg: &Vi
         return Some(py);
     }
 
-    let mut right_pts: Vec<PointPt> = Vec::with_capacity(profile.len());
-    let mut left_pts: Vec<PointPt> = Vec::with_capacity(profile.len());
-    let mut extent_pt = if is_horizontal { clip.x } else { clip.bottom() };
-    for &(yv, norm_d) in profile.as_ref() {
-        if let Some((_, pv)) = val_axis.map_value(yv) {
-            let dx = norm_d * half_max_w;
-            right_pts.push(oriented_pt(cx, is_horizontal, dx, pv));
-            left_pts.push(oriented_pt(cx, is_horizontal, if cfg.half_violin_with_points { 0.0 } else { -dx }, pv));
-            extent_pt = if is_horizontal { extent_pt.max(pv) } else { extent_pt.min(pv) };
-        }
-    }
-
-    if right_pts.len() >= 2 {
-        let path = if cfg.legacy_v1 {
-            let mut contour = Vec::with_capacity(right_pts.len() + left_pts.len());
-            contour.extend_from_slice(&right_pts);
-            contour.extend(left_pts.iter().rev().copied());
-            Path2D::polygon(&contour)
-        } else {
-            crate::curve_geom::build_fitted_violin_path(&right_pts, &left_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
-        };
-        emit_patterned_path(
-            &mut scene.primitives,
-            path,
-            cfg.fill_color,
-            cfg.fill_pattern,
-            Some(StrokePaint::solid(stroke_color, 1.0)),
-            Some(clip),
-            HatchMetrics::PLOT,
-        );
-    }
+    let contour_cfg = SegmentedViolinContourCfg {
+        profile: profile.as_ref(),
+        base_coord_pt: cx,
+        left_scale: if cfg.half_violin_with_points { 0.0 } else { -half_max_w },
+        right_scale: half_max_w,
+        val_axis,
+        is_horizontal,
+        legacy_v1: cfg.legacy_v1,
+        clip,
+    };
+    let mut extent_pt = emit_segmented_violin_contours(scene, &contour_cfg, |scene, path, seg_clip| {
+        emit_patterned_violin_contour(scene, path, cfg.fill_color, cfg.fill_pattern, stroke_color, seg_clip);
+    })
+    .unwrap_or_else(|| if is_horizontal { clip.x } else { clip.bottom() });
 
     if cfg.show_median_and_quartiles {
         for (val, width, dash) in [(median, 1.75, LineDashStyle::Solid), (q1, 0.9, LineDashStyle::Dashed), (q3, 0.9, LineDashStyle::Dashed)] {
@@ -1108,26 +1129,19 @@ pub struct HalfViolinSpec<'a> {
 
 #[doc(hidden)]
 pub fn emit_half_violin_polygon(scene: &mut ChartScene, spec: &HalfViolinSpec<'_>) {
-    let mut outer_pts: Vec<PointPt> = Vec::with_capacity(spec.profile.len());
-    let mut base_pts: Vec<PointPt> = Vec::with_capacity(spec.profile.len());
-    for &(yv, norm_d) in spec.profile {
-        if let Some((_, pv)) = spec.val_axis.map_value(yv) {
-            let dx = norm_d * spec.signed_max_width_pt;
-            outer_pts.push(oriented_pt(spec.base_coord_pt, spec.is_horizontal, dx, pv));
-            base_pts.push(oriented_pt(spec.base_coord_pt, spec.is_horizontal, 0.0, pv));
-        }
-    }
-    if outer_pts.len() >= 2 {
-        let path = if spec.legacy_v1 {
-            let mut contour = Vec::with_capacity(outer_pts.len() + base_pts.len());
-            contour.extend_from_slice(&outer_pts);
-            contour.extend(base_pts.iter().rev().copied());
-            Path2D::polygon(&contour)
-        } else {
-            crate::curve_geom::build_fitted_violin_path(&outer_pts, &base_pts, crate::curve_geom::DEFAULT_CURVE_FIT_TOLERANCE_PT)
-        };
-        scene.primitives.push(ScenePrimitive::Path { path, fill: Some(spec.fill), stroke: spec.stroke, clip: Some(spec.clip) });
-    }
+    let contour_cfg = SegmentedViolinContourCfg {
+        profile: spec.profile,
+        base_coord_pt: spec.base_coord_pt,
+        left_scale: 0.0,
+        right_scale: spec.signed_max_width_pt,
+        val_axis: spec.val_axis,
+        is_horizontal: spec.is_horizontal,
+        legacy_v1: spec.legacy_v1,
+        clip: spec.clip,
+    };
+    let _ = emit_segmented_violin_contours(scene, &contour_cfg, |scene, path, seg_clip| {
+        emit_solid_violin_contour(scene, path, spec.fill, spec.stroke, seg_clip);
+    });
 }
 
 type KdeProfileWithBounds<'a> = (std::borrow::Cow<'a, [(f64, f64)]>, Option<(f64, f64)>);
@@ -1187,7 +1201,7 @@ pub(super) fn build_kde_profile<'a>(
         return (std::borrow::Cow::Owned(curve.points), unclipped_bounds);
     }
     // Fallback band when observations are constant within the clamped domain.
-    let pad = (min_v.abs() * 0.05).max(0.1);
+    let pad = if min_v != 0.0 { min_v.abs() * 0.05 } else { 0.1 };
     let mut lo = if clip_to_observed { min_v } else { min_v - 2.0 * pad };
     let mut hi = if clip_to_observed { max_v } else { max_v + 2.0 * pad };
     if let Some((c_lo, c_hi)) = domain_clamp {
@@ -1213,7 +1227,9 @@ fn interpolate_profile_width(profile: &[(f64, f64)], target_y: f64) -> f64 {
         return profile.last().map_or(0.5, |p| p.1);
     };
     let span = y1 - y0;
-    let w = if span.abs() > 1e-12 { crate::clamp_f64_safe((target_y - y0) / span, 0.0, 1.0) } else { 0.0 };
+    let scale = y0.abs().max(y1.abs());
+    let tol = scale * 1e-12;
+    let w = if span.abs() > tol && span != 0.0 { crate::clamp_f64_safe((target_y - y0) / span, 0.0, 1.0) } else { 0.0 };
     d0 + w * (d1 - d0)
 }
 

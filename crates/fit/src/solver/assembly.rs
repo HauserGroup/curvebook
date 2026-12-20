@@ -11,6 +11,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
 use crate::solver::curves::{CurveOverlayContext, InterpolateCtx, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
 use crate::solver::inference::compute_r_squared;
+use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, SolverConfig};
@@ -40,10 +41,12 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
         if slot.is_shared {
             notes.push(ParameterNote::SharedGlobal);
         }
-        if slot.lower.is_some_and(|l| (est - l).abs() <= 1e-9 * est.abs().max(1.0)) || rel_bound_hits.get(idx).copied().unwrap_or(false) {
+        if slot.lower.is_some_and(|l| (est - l).abs() <= 1e-9 * est.abs().max(l.abs()).max(f64::MIN_POSITIVE))
+            || rel_bound_hits.get(idx).copied().unwrap_or(false)
+        {
             notes.push(ParameterNote::HitLowerBound);
         }
-        if slot.upper.is_some_and(|u| (u - est).abs() <= 1e-9 * est.abs().max(1.0)) {
+        if slot.upper.is_some_and(|u| (u - est).abs() <= 1e-9 * est.abs().max(u.abs()).max(f64::MIN_POSITIVE)) {
             notes.push(ParameterNote::HitUpperBound);
         }
         if !report_all {
@@ -216,7 +219,7 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
     };
     // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
     let mut sample_xs = [p_lo, p_lo + 0.25 * (p_hi - p_lo), 0.5 * (p_lo + p_hi), p_lo + 0.75 * (p_hi - p_lo), p_hi];
-    sample_xs.sort_by(f64::total_cmp);
+    sample_xs.sort_unstable_by(f64::total_cmp);
     let mut sample_ys = [0.0_f64; 5];
     for (dst, &sx) in sample_ys.iter_mut().zip(sample_xs.iter()) {
         let Some(sy) = eval_at(sx) else {
@@ -584,16 +587,28 @@ pub(in crate::solver) fn assemble_dataset_results(
             None
         };
 
-        let mut ds_w_ss_acc = NeumaierSum::new();
-        let mut ds_ss_within = NeumaierSum::new();
-        for i in 0..obs.len() {
-            if obs[i].ds_local_idx == ds_local_idx {
-                let wr = lm_out.weighted_res[i];
-                ds_w_ss_acc.add(wr * wr);
-                ds_ss_within.add(obs[i].ss_within);
+        let ds_weighted_ss = if cfg.solver.method == FitMethod::PoissonDeviance {
+            let mut ds_obs_sub = Vec::new();
+            let mut ds_yh_sub = Vec::new();
+            for (rec, &yh) in obs.iter().zip(lm_out.y_hat.iter()) {
+                if rec.ds_local_idx == ds_local_idx {
+                    ds_obs_sub.push(rec.clone());
+                    ds_yh_sub.push(yh);
+                }
             }
-        }
-        let ds_weighted_ss = ds_w_ss_acc.total() + if cfg.solver.method == FitMethod::PoissonDeviance { 0.0 } else { ds_ss_within.total() };
+            poisson_deviance(&ds_obs_sub, &ds_yh_sub).unwrap_or(f64::NAN)
+        } else {
+            let mut ds_w_ss_acc = NeumaierSum::new();
+            let mut ds_ss_within = NeumaierSum::new();
+            for i in 0..obs.len() {
+                if obs[i].ds_local_idx == ds_local_idx {
+                    let wr = lm_out.weighted_res[i];
+                    ds_w_ss_acc.add(wr * wr);
+                    ds_ss_within.add(obs[i].ss_within);
+                }
+            }
+            ds_w_ss_acc.total() + ds_ss_within.total()
+        };
 
         ds_results.push(FittedDatasetResult {
             data_set_index: ds.data_set_index,

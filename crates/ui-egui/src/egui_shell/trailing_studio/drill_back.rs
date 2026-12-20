@@ -1,7 +1,7 @@
 //! Data Point Drill-Back studio surface.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use curvebook_doc::{GraphSheet, SourceCellId};
 use curvebook_tools::GridCellCoord;
@@ -17,7 +17,7 @@ use super::{TrailingStudioContext, TrailingStudioEguiState};
 
 #[derive(Clone)]
 struct CachedDrillBackIndex {
-    scene_ptr: usize,
+    scene: Weak<curvebook_chart::ChartScene>,
     cell_map: Arc<HashMap<SourceCellId, usize>>,
 }
 
@@ -27,11 +27,13 @@ fn lookup_drilled_point<'a>(
     scene: &'a Arc<curvebook_chart::ChartScene>,
     brushed: &SourceCellId,
 ) -> Option<&'a curvebook_chart::PlottedPointMeta> {
-    let scene_ptr = Arc::as_ptr(scene) as usize;
+    let scene_weak = Arc::downgrade(scene);
     let cache_id = egui::Id::unique(("cb_drill_back_cell_index", sheet_id.as_str()));
+    crate::egui_shell::keep_alive_temp::<CachedDrillBackIndex>(ctx, cache_id);
     let cell_map = ctx.data_mut(|d| {
         if let Some(cached) = d.get_temp::<CachedDrillBackIndex>(cache_id)
-            && cached.scene_ptr == scene_ptr
+            && cached.scene.strong_count() > 0
+            && Weak::ptr_eq(&cached.scene, &scene_weak)
         {
             return Arc::clone(&cached.cell_map);
         }
@@ -40,7 +42,7 @@ fn lookup_drilled_point<'a>(
             map.entry(pt.source_cell.clone()).or_insert(idx);
         }
         let arc = Arc::new(map);
-        d.insert_temp(cache_id, CachedDrillBackIndex { scene_ptr, cell_map: Arc::clone(&arc) });
+        d.insert_temp(cache_id, CachedDrillBackIndex { scene: scene_weak, cell_map: Arc::clone(&arc) });
         arc
     });
     let &idx = cell_map.get(brushed)?;
@@ -98,8 +100,7 @@ pub(super) fn render_data_point_drill_back_studio(
     let currently_excluded = cell_opt.is_some_and(|c| c.excluded);
     let raw_val = cell_opt.map_or(String::from("—"), |c| match &c.value {
         curvebook_doc::CellValue::Empty => String::from(tr(locale, "inspector.drill_back.empty_cell")),
-        curvebook_doc::CellValue::Number(v) => format!("{v:.6}"),
-        curvebook_doc::CellValue::Text(t) => t.clone(),
+        curvebook_doc::CellValue::Number(_) | curvebook_doc::CellValue::Text(_) => crate::grid_view::format_cell_display(c, &app.locale_preset),
     });
 
     ui.add_space(4.0);
@@ -130,8 +131,9 @@ pub(super) fn render_data_point_drill_back_studio(
                     egui::RichText::new(format!("{}: {}", tr(locale, "inspector.graph.series"), pt.series_label)).size(body).color(tokens.text_muted),
                 );
                 ui.label(egui::RichText::new(pt.value_summary.as_str()).size(body).color(tokens.text_primary));
+                let coords = crate::grid_view::localize_decimal_str(format!("({:.1}, {:.1})", pt.center_pt.x, pt.center_pt.y), &app.locale_preset);
                 ui.label(
-                    egui::RichText::new(format!("{}: ({:.1}, {:.1}) pt", tr(locale, "inspector.graph.tab.canvas"), pt.center_pt.x, pt.center_pt.y))
+                    egui::RichText::new(format!("{}: {coords} pt", tr(locale, "inspector.graph.tab.canvas")))
                         .size(tokens.metrics.font_ui_small_pt)
                         .color(tokens.text_muted),
                 );
@@ -254,5 +256,54 @@ pub(super) fn render_data_point_drill_back_studio(
             sheet_id: Some(brushed.sheet_id.clone()),
             coord: GridCellCoord::new(brushed.row, brushed.col, brushed.subcol),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use curvebook_chart::{ChartScene, PlottedPointMeta, PointPt};
+    use curvebook_doc::{SheetId, SourceCellId};
+
+    use super::{CachedDrillBackIndex, lookup_drilled_point};
+
+    fn scene_with_point(x: f64, y: f64, cell: SourceCellId) -> Arc<ChartScene> {
+        let mut scene = ChartScene::new("gs-aba", "ABA", 360.0, 260.0, None);
+        scene.plotted_points.push(PlottedPointMeta {
+            center_pt: PointPt::new(x, y),
+            radius_pt: 3.0,
+            source_cell: cell,
+            series_label: String::from("S1"),
+            value_summary: format!("{y}"),
+        });
+        Arc::new(scene)
+    }
+
+    #[test]
+    fn hv296_drill_back_cache_uses_weak_scene_identity_and_gc_evicts_when_omitted() {
+        let ctx = egui::Context::default();
+        crate::egui_shell::EguiMemoryGc::ensure_registered(&ctx);
+        let sheet = SheetId::from("gs-aba");
+        let cell_a = SourceCellId { sheet_id: SheetId::from("ds-1"), row: 0, col: 0, subcol: 0 };
+        let cell_b = SourceCellId { sheet_id: SheetId::from("ds-1"), row: 1, col: 0, subcol: 0 };
+        let cache_id = egui::Id::unique(("cb_drill_back_cell_index", sheet.as_str()));
+
+        // Frame 1: populate cache for scene 1, then drop scene 1 and allocate scene 2.
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let s1 = scene_with_point(1.0, 2.0, cell_a.clone());
+            assert_eq!(lookup_drilled_point(ui.ctx(), &sheet, &s1, &cell_a).map(|p| p.center_pt.y), Some(2.0));
+            drop(s1);
+            let s2 = scene_with_point(3.0, 9.0, cell_b.clone());
+            assert_eq!(lookup_drilled_point(ui.ctx(), &sheet, &s2, &cell_b).map(|p| p.center_pt.y), Some(9.0));
+            assert!(lookup_drilled_point(ui.ctx(), &sheet, &s2, &cell_a).is_none());
+        });
+        out1.textures_delta.clear();
+        assert!(ctx.data(|d| d.get_temp::<CachedDrillBackIndex>(cache_id)).is_some());
+
+        // Frame 2: omit lookup -> EguiMemoryGc sweeps CachedDrillBackIndex at end of frame 2.
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |_ui| {});
+        out2.textures_delta.clear();
+        assert!(ctx.data(|d| d.get_temp::<CachedDrillBackIndex>(cache_id)).is_none());
     }
 }

@@ -3,7 +3,8 @@
 use std::collections::HashSet;
 
 use curvebook_doc::{ErrorCode, NamedCheckpoint, ProjectDocument, validate_title};
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, migrate_document_json, sanitize_circular_hooks, validate_project_document};
+use curvebook_format::archive::open_project_json_bytes_with_warnings;
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, sanitize_circular_hooks, validate_project_document, validate_project_document_skip_checkpoints};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -207,28 +208,23 @@ pub(crate) fn exec_project_restore_checkpoint(ctx: &mut Ctx<'_>, parsed: Checkpo
             format!("checkpoint `{}` snapshot exceeds maximum allowed archive size", cp.id),
         ));
     }
-    let raw_val: Value = serde_json::from_str(&cp.snapshot_json)
-        .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("corrupt checkpoint `{}` snapshot: {err}", cp.id)))?;
-    let from_version = match raw_val.get("schema_version") {
-        Some(v) => u32::try_from(
-            v.as_u64()
-                .ok_or_else(|| EngineError::with_code(ErrorCode::CorruptData, format!("checkpoint `{}` has invalid `schema_version`", cp.id)))?,
-        )
-        .map_err(|_| EngineError::with_code(ErrorCode::UnsupportedVersion, format!("checkpoint `{}` `schema_version` overflow", cp.id)))?,
-        None => 0,
-    };
-    let migrated_val = migrate_document_json(raw_val, from_version)?;
-    let mut restored: ProjectDocument = serde_json::from_value(migrated_val)
-        .map_err(|err| EngineError::with_code(ErrorCode::CorruptData, format!("corrupt checkpoint `{}` snapshot: {err}", cp.id)))?;
+    let (mut restored, mut warnings) = open_project_json_bytes_with_warnings(cp.snapshot_json.as_bytes())?;
     restored.checkpoints.clear();
     let sanitized_cycles = sanitize_circular_hooks(&mut restored);
-    let mut warnings = restored.clear_dangling_selection_ids();
+    warnings.extend(restored.clear_dangling_selection_ids());
     warnings.extend(normalize_loaded_document(&mut restored));
     if !sanitized_cycles.is_empty() {
         warnings.push(format!("cleared {} circular inline hook(s) while restoring checkpoint `{}`", sanitized_cycles.len(), cp.id));
     }
+    let normalized_snapshot =
+        if warnings.is_empty() { None } else { serde_json::to_string(&restored).ok().filter(|s| s.len() <= MAX_ARCHIVE_FILE_BYTES) };
     restored.checkpoints.clone_from(&ctx.session.doc.checkpoints);
-    validate_project_document(&restored)?;
+    if let Some(updated_snap) = normalized_snapshot
+        && let Some(slot) = restored.checkpoints.get_mut(idx)
+    {
+        slot.snapshot_json = updated_snap;
+    }
+    validate_project_document_skip_checkpoints(&restored)?;
     ctx.session.doc = restored;
 
     Ok(CommandOutcome::mutated(

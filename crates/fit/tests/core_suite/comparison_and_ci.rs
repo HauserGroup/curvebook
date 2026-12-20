@@ -371,10 +371,9 @@ fn audit_87_compare_models_filters_primary_only_parameter_rules_for_alt_model() 
     let rob_cfg = SolverConfig { method: FitMethod::RobustCauchy, ..cfg.clone() };
     let primary_rob = fit_with(m4.as_ref(), &datasets, &rob_cfg);
     let checked_rob = compare_models_checked(&primary_rob, m3.as_ref(), &datasets, &hooks, &rob_cfg, &comp_spec).unwrap();
-    assert_eq!(
-        (checked_rob.inference_availability, checked_rob.alternative_fit.equation_id.as_str(), checked_rob.alternative_fit.k_free),
-        (InferenceAvailability::NotApplicableInRobustMode, "log_agonist_vs_response_3pl", 4)
-    );
+    let a = &checked_rob.alternative_fit;
+    assert_eq!(checked_rob.inference_availability, InferenceAvailability::NotApplicableInRobustMode);
+    assert_eq!((a.equation_id.as_str(), a.parameters.len(), a.n_obs - a.k_free), ("log_agonist_vs_response_3pl", 4, a.df));
 
     assert!(matches!(fit_nonlinear(m3.as_ref(), &datasets, &hooks, &cfg), Err(FitError::InvalidParameter { name: "parameter_rules", .. })));
     assert!(matches!(

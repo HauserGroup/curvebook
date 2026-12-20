@@ -87,7 +87,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 p_fmt,
                 confidence,
             )?;
-            append_one_way_checklist(&mut out, &res, &group_inputs, &raw_slices_owned, false, confidence.alpha());
+            append_one_way_checklist(&mut out, &res, &raw_slices_owned, false, confidence.alpha());
         }
         OneWayMethod::WelchAnova => emit_unequal_var_one_way(
             UnequalVarOneWayCtx {
@@ -259,7 +259,7 @@ pub fn run_one_way_anova(sheet: &DataSheet, spec: &AnalysisSpec, anova_spec: &On
                 confidence,
             )?;
             augment_pairwise_tabs_with_lognormal_ratios(&mut out, confidence);
-            append_one_way_checklist(&mut out, &res, &group_inputs, &raw_slices_owned, false, confidence.alpha());
+            append_one_way_checklist(&mut out, &res, &raw_slices_owned, false, confidence.alpha());
         }
         OneWayMethod::LognormalWelch => emit_unequal_var_one_way(
             UnequalVarOneWayCtx {
@@ -500,7 +500,7 @@ fn emit_unequal_var_one_way(ctx: UnequalVarOneWayCtx<'_>, is_lognormal: bool, in
     if is_lognormal {
         augment_pairwise_tabs_with_lognormal_ratios(out, confidence);
     }
-    append_one_way_checklist(out, &base, group_inputs, raw_slices_owned, true, confidence.alpha());
+    append_one_way_checklist(out, &base, raw_slices_owned, true, confidence.alpha());
     Ok(())
 }
 

@@ -1155,13 +1155,17 @@ fn collect_dataset_subcolumn_titles(cols: &[DataSetColumn], subcol_count: usize)
     if cols.is_empty() || subcol_count == 0 {
         return (false, Vec::new());
     }
-    let any_custom = cols.iter().any(|c| c.subcolumn_titles.iter().any(|t| !t.is_empty()));
+    let any_custom = cols.iter().any(|c| c.subcolumn_titles.iter().take(subcol_count).any(|t| !t.is_empty()));
     if !any_custom {
         return (false, Vec::new());
     }
     let normalized: Vec<Vec<String>> = cols
         .iter()
-        .map(|c| if c.subcolumn_titles.len() == subcol_count { c.subcolumn_titles.clone() } else { vec![String::new(); subcol_count] })
+        .map(|c| {
+            let mut row: Vec<String> = c.subcolumn_titles.iter().take(subcol_count).cloned().collect();
+            row.resize(subcol_count, String::new());
+            row
+        })
         .collect();
     if let Some(first) = normalized.first()
         && normalized.iter().all(|row| row == first)
@@ -1861,10 +1865,8 @@ fn constant_values_equal(a: &ConstantValue, b: &ConstantValue) -> bool {
 }
 
 fn floats_close(a: f64, b: f64) -> bool {
-    let a = if a == 0.0 { 0.0 } else { a };
-    let b = if b == 0.0 { 0.0 } else { b };
-    let tol = 1e-12 * a.abs().max(b.abs()).max(1.0);
-    (a - b).abs() <= tol
+    let (a, b) = (if a == 0.0 { 0.0 } else { a }, if b == 0.0 { 0.0 } else { b });
+    a == b || (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
 }
 
 /// Inspect the structural features emitted by a `.pzfx` XML payload for conformance auditing
@@ -1893,80 +1895,5 @@ fn walk_feature_counts(el: &curvebook_format_core::xml::XmlElement, is_root: boo
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::import::import_pzfx_bytes;
-
-    #[test]
-    fn coverage_table_never_overclaims_conformant_below_threshold() {
-        let mut seen = BTreeSet::new();
-        for row in PZFX_FEATURE_CORPUS_COVERAGE {
-            assert!(seen.insert(row.feature), "duplicate coverage row `{}`", row.feature);
-            if row.status == PzfxFeatureCoverageStatus::Conformant {
-                assert!(
-                    row.corpus_files >= 3 && row.corpus_sources >= 2,
-                    "row `{}` marked Conformant with ({}, {})",
-                    row.feature,
-                    row.corpus_files,
-                    row.corpus_sources
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn export_emits_required_features_and_zero_excluded_creator_attributes() {
-        let mut doc = ProjectDocument::new("Deterministic Study").unwrap();
-        let mut xy = curvebook_doc::XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
-        xy.x_title = String::from("Dose");
-        xy.x_display_decimals = Some(1);
-        xy.x_cells[0][0] = Cell::number(1.0);
-        xy.x_cells[1][0] = Cell::number(10.0);
-        xy.data_sets[0].title = String::from("Response");
-        xy.data_sets[0].display_decimals = Some(3);
-        xy.data_sets[0].cells[0][0] = Cell::number(12.5);
-        xy.data_sets[0].cells[0][1] = Cell::number(0.8);
-        xy.data_sets[0].cells[1][0] = Cell::excluded_number(99.0);
-        xy.data_sets[0].cells[1][1] = Cell::number(1.2);
-        doc.add_data_sheet(DataSheet::new("data-1", "Curve", TableArchetype::Xy(xy)).unwrap()).unwrap();
-
-        let rep1 = export_pzfx_bytes(&doc).unwrap();
-        let rep2 = export_pzfx_bytes(&doc).unwrap();
-        assert_eq!(rep1.bytes, rep2.bytes, "export must be byte-identical");
-        assert!(rep1.warnings.is_empty(), "expected zero warnings for conformant subset: {:?}", rep1.warnings);
-
-        let xml = std::str::from_utf8(&rep1.bytes).unwrap();
-        let feats = collect_emitted_pzfx_features(xml);
-        for required in [
-            "attr:<Root>@PrismXMLVersion",
-            "elem:<Root>/Created",
-            "elem:<Root>/InfoSequence",
-            "elem:<Root>/TableSequence",
-            "elem:TableSequence/Ref",
-            "attr:Ref@ID",
-            "attr:Ref@Selected",
-            "attr:YColumn@Width",
-            "attr:YColumn@Decimals",
-            "attr:YColumn@Subcolumns",
-            "elem:YColumn/Title",
-            "elem:YColumn/Subcolumn",
-            "elem:Subcolumn/d",
-        ] {
-            assert!(feats.contains_key(required), "missing required feature `{required}` in {feats:?}");
-        }
-        for excluded in [
-            "attr:OriginalVersion@CreatedByProgram",
-            "attr:OriginalVersion@Login",
-            "attr:OriginalVersion@DateTime",
-            "elem:<Root>/Template",
-            "elem:<Root>/Title",
-        ] {
-            assert!(!feats.contains_key(excluded), "emitted forbidden feature `{excluded}`");
-        }
-
-        let reimported = import_pzfx_bytes(&rep1.bytes).unwrap();
-        assert!(reimported.warnings.is_empty(), "reimport warnings: {:?}", reimported.warnings);
-        let diff = compare_pzfx_data_layer(&doc, &reimported.document);
-        assert!(diff.is_identical(), "round-trip diff: {diff:?}");
-    }
-}
+#[path = "export_tests.rs"]
+mod tests;

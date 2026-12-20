@@ -145,18 +145,17 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
         (_, true) => "froze data sheet",
         (_, false) => "unfroze data sheet",
     };
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         command_id,
         message,
         json!({
             "sheet_id": id.as_str(),
             "section": format!("{section:?}"),
             "frozen": frozen,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(link_warnings))
+    );
+    recalc.attach_to_outcome(&mut outcome, link_warnings);
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -256,56 +255,73 @@ fn move_item_to_index<T>(items: &mut Vec<T>, id: &SheetId, target_index: usize, 
 
 pub(crate) fn exec_sheet_reorder(ctx: &mut Ctx<'_>, parsed: ReorderSheetParams) -> Result<CommandOutcome, EngineError> {
     let section_raw = parsed.folder.as_deref().or(parsed.section.as_deref());
+    let prev_first_info = ctx.session.doc.info_sheets.first().map(|i| i.id.clone());
 
-    if let Some(ref order_strs) = parsed.order {
+    let mut outcome = if let Some(ref order_strs) = parsed.order {
         let raw_folder = section_raw.ok_or_else(|| bad_input("`sheet.reorder` with `order` requires `section` or `folder`"))?;
         let folder = parse_sheet_folder_str(raw_folder)?;
         let ordered = reorder_by_explicit_order(&mut ctx.session.doc, folder, order_strs)?;
         let section = folder.section();
         let ordered_strs: Vec<&str> = ordered.iter().map(SheetId::as_str).collect();
-        return Ok(CommandOutcome::mutated(
-            "sheet.reorder",
-            "reordered section sheets",
-            json!({ "section": format!("{section:?}"), "order": ordered_strs }),
-        ));
-    }
-
-    if parsed.sheet_id.is_none() && (parsed.folder.is_some() || parsed.from_index.is_some()) {
+        CommandOutcome::mutated("sheet.reorder", "reordered section sheets", json!({ "section": format!("{section:?}"), "order": ordered_strs }))
+    } else if parsed.sheet_id.is_none() && (parsed.folder.is_some() || parsed.from_index.is_some()) {
         let raw_folder = section_raw.ok_or_else(|| bad_input("`sheet.reorder` missing `folder`"))?;
         let folder = parse_sheet_folder_str(raw_folder)?;
         let from_index = parsed.from_index.ok_or_else(|| bad_input("`sheet.reorder` requires `from_index`"))?;
         let to_index = parsed.to_index.or(parsed.index).ok_or_else(|| bad_input("`sheet.reorder` requires `to_index`"))?;
         ctx.session.doc.reorder_sheet(folder, from_index, to_index)?;
-        return Ok(CommandOutcome::mutated(
+        CommandOutcome::mutated(
             "sheet.reorder",
             "reordered sheet",
             json!({ "folder": format!("{folder:?}"), "from_index": from_index, "to_index": to_index }),
-        ));
-    }
+        )
+    } else {
+        let raw_sheet =
+            parsed.sheet_id.as_deref().ok_or_else(|| bad_input("`sheet.reorder` requires `sheet_id` or (`folder`, `from_index`, `to_index`)"))?;
+        let id = parse_sheet_id(raw_sheet)?;
+        let target_index = parsed.index.or(parsed.to_index).ok_or_else(|| bad_input("`sheet.reorder` requires `index` or `to_index`"))?;
+        let section = ctx
+            .session
+            .doc
+            .sheet_section(&id)
+            .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
 
-    let raw_sheet =
-        parsed.sheet_id.as_deref().ok_or_else(|| bad_input("`sheet.reorder` requires `sheet_id` or (`folder`, `from_index`, `to_index`)"))?;
-    let id = parse_sheet_id(raw_sheet)?;
-    let target_index = parsed.index.or(parsed.to_index).ok_or_else(|| bad_input("`sheet.reorder` requires `index` or `to_index`"))?;
-    let section = ctx
-        .session
-        .doc
-        .sheet_section(&id)
-        .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{}` not found", id.as_str())))?;
-
-    if let Some(raw_folder) = section_raw {
-        let expected_section = parse_sheet_folder_str(raw_folder)?.section();
-        if expected_section != section {
-            return Err(bad_input(format!("sheet `{}` belongs to `{section:?}`, not `{expected_section:?}`", id.as_str())));
+        if let Some(raw_folder) = section_raw {
+            let expected_section = parse_sheet_folder_str(raw_folder)?.section();
+            if expected_section != section {
+                return Err(bad_input(format!("sheet `{}` belongs to `{section:?}`, not `{expected_section:?}`", id.as_str())));
+            }
         }
+
+        move_sheet_id_to_index(&mut ctx.session.doc, &id, section, target_index)?;
+        CommandOutcome::mutated(
+            "sheet.reorder",
+            "reordered sheet",
+            json!({ "sheet_id": id.as_str(), "section": format!("{section:?}"), "index": target_index }),
+        )
+    };
+
+    let next_first_info = ctx.session.doc.info_sheets.first().map(|i| i.id.clone());
+    if prev_first_info != next_first_info {
+        let mut seeds = Vec::with_capacity(2);
+        if let Some(id) = prev_first_info {
+            seeds.push(id);
+        }
+        if let Some(id) = next_first_info {
+            seeds.push(id);
+        }
+        let session = &mut *ctx.session;
+        let (recalc, link_warnings) = crate::cmd::project::recalculate_dirty_with_links_and_warnings(
+            &mut session.doc,
+            &seeds,
+            None,
+            Some(ctx.cancelled),
+            &mut session.recalc_fingerprints,
+        )?;
+        recalc.attach_to_outcome(&mut outcome, link_warnings);
     }
 
-    move_sheet_id_to_index(&mut ctx.session.doc, &id, section, target_index)?;
-    Ok(CommandOutcome::mutated(
-        "sheet.reorder",
-        "reordered sheet",
-        json!({ "sheet_id": id.as_str(), "section": format!("{section:?}"), "index": target_index }),
-    ))
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

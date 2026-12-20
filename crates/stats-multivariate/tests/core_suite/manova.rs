@@ -212,3 +212,88 @@ fn manova_scaling_accounting_and_hl_boundary_regressions() {
     assert_eq!(acc.omitted_non_numeric, 1);
     assert_eq!(acc.ignored_non_numeric_cells, 1);
 }
+
+#[test]
+fn manova_extreme_scale_invariance_and_perfect_separation_reporting() {
+    // 1. HV-378: Responses scaled by 1e-160 and 1e160 must not falsely return ZeroVariance and
+    //    must preserve Pillai, Wilks, Hotelling-Lawley, Roy, and univariate F/P/eta^2.
+    let groups: Vec<String> = ["A", "A", "A", "A", "B", "B", "B", "B", "C", "C", "C", "C"].into_iter().map(String::from).collect();
+    let base_obs: Vec<Vec<f64>> = vec![
+        vec![1.0, 2.0],
+        vec![1.2, 2.5],
+        vec![0.8, 1.8],
+        vec![1.1, 2.1],
+        vec![4.0, 5.0],
+        vec![4.3, 4.7],
+        vec![3.8, 5.3],
+        vec![4.1, 4.9],
+        vec![7.0, 1.0],
+        vec![7.4, 1.3],
+        vec![6.7, 0.8],
+        vec![7.1, 1.1],
+    ];
+    let names = vec![String::from("Y1"), String::from("Y2")];
+    let base = one_way_manova(&groups, &base_obs, &names, None).unwrap();
+    for scale in [1e-160_f64, 1e160_f64] {
+        let obs_sc: Vec<Vec<f64>> = base_obs.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+        let sc = one_way_manova(&groups, &obs_sc, &names, None).unwrap_or_else(|e| panic!("scale={scale:e} failed: {e:?}"));
+        crate::common::assert_close(sc.pillai.statistic, base.pillai.statistic, 1e-10, "HV-378 Pillai");
+        crate::common::assert_close(sc.wilks.statistic, base.wilks.statistic, 1e-10, "HV-378 Wilks");
+        crate::common::assert_close(sc.hotelling_lawley.statistic, base.hotelling_lawley.statistic, 1e-10, "HV-378 HL");
+        crate::common::assert_close(sc.roy.statistic, base.roy.statistic, 1e-10, "HV-378 Roy");
+        for j in 0..2 {
+            crate::common::assert_close(sc.univariate[j].f_statistic, base.univariate[j].f_statistic, 1e-9, "HV-378 univariate F");
+            crate::common::assert_close(sc.univariate[j].eta_squared, base.univariate[j].eta_squared, 1e-10, "HV-378 univariate eta^2");
+        }
+    }
+
+    // 2. HV-115: Extreme separation (approx_f = +Inf, p = 0, den_df > 0) publishes P = 0 and den_df,
+    //    renders "∞" for Approx. F, and never falsely claims "insufficient error df".
+    let mut mv = MultipleVariablesTable::new(3, 12).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[0].lock_role(VariableRole::Categorical);
+    mv.variables[1].title = String::from("Y1");
+    mv.variables[2].title = String::from("Y2");
+    let sep_rows: [(&str, f64, f64); 12] = [
+        ("A", 0.0, 0.0),
+        ("A", 1e-12, 0.0),
+        ("A", 0.0, 1e-12),
+        ("A", -1e-12, 1e-12),
+        ("B", 1e6, 0.0),
+        ("B", 1e6 + 1e-12, 0.0),
+        ("B", 1e6, 1e-12),
+        ("B", 1e6 - 1e-12, 1e-12),
+        ("C", 0.0, 1e6),
+        ("C", 1e-12, 1e6),
+        ("C", 0.0, 1e6 + 1e-12),
+        ("C", -1e-12, 1e6 + 1e-12),
+    ];
+    for (r, &(g, a, b)) in sep_rows.iter().enumerate() {
+        mv.variables[0].cells[r] = Cell::text(g);
+        mv.variables[1].cells[r] = Cell::number(a);
+        mv.variables[2].cells[r] = Cell::number(b);
+    }
+    let ds = DataSheet::new(SheetId::new("mv-sep-hv115"), "MANOVA Sep", TableArchetype::MultipleVariables(mv)).unwrap();
+    let spec = AnalysisSpec::new(
+        SheetId::new("res-sep-hv115"),
+        ds.id.clone(),
+        AnalysisKind::Manova(ManovaSpec { group_column: Some(0), response_columns: vec![1, 2] }),
+    )
+    .unwrap();
+    let rs = run_analysis(&ds, &spec).expect("extreme separation MANOVA must succeed");
+    assert!(rs.scalars.iter().any(|s| s.key == "Pillai P" && s.value == 0.0), "Pillai P = 0.0 must be published: {:?}", rs.scalars);
+    assert!(rs.scalars.iter().any(|s| s.key == "Pillai den df" && s.value > 0.0), "Pillai den df must be published");
+    let mv_tab = rs.tabs.iter().find(|t| t.id == "manova-multivariate").unwrap();
+    let pillai_row = &mv_tab.rows[0];
+    assert!(
+        matches!(&pillai_row[1], curvebook_doc::ResultCell::Text(s) if s == "∞"),
+        "expected ∞ cell for Pillai Approx. F, got {:?}",
+        pillai_row[1]
+    );
+    assert!(matches!(&pillai_row[4], curvebook_doc::ResultCell::PValue { raw, .. } if *raw == 0.0), "expected PValue(0.0), got {:?}", pillai_row[4]);
+    assert!(
+        matches!(&pillai_row[5], curvebook_doc::ResultCell::Text(s) if !s.contains("insufficient error df")),
+        "must not claim insufficient error df: {:?}",
+        pillai_row[5]
+    );
+}

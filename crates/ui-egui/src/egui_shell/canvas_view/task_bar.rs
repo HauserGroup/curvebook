@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::egui_shell::ui_kit::{ButtonRole, egui_button};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::CanvasViewEguiState;
@@ -110,7 +111,16 @@ struct BarAction {
 #[derive(Clone)]
 enum TaskBarActionKind {
     Engine(&'static str, serde_json::Value),
+    DuplicateLayoutPanel { panel_idx: usize },
+    DeleteLayoutPanel { panel_idx: usize },
+    ReorderGraphAnnotation { ann_idx: usize, delta: isize },
+    DuplicateGraphAnnotation { ann_idx: usize },
     RemoveGraphAnnotation { sheet_id: SheetId, removed_idx: usize },
+}
+
+enum TaskBarTarget<'a> {
+    Layout(&'a LayoutSheet),
+    Graph { gs: &'a GraphSheet, scene_w_pt: f64, scene_h_pt: f64 },
 }
 
 /// Render the contextual floating task bar for the selected layout panel (when one is selected
@@ -135,21 +145,22 @@ pub(super) fn render_layout_task_bar(
     let bounds = active_gesture_bounds(state, &ls.id, true, sel_idx, layout_item_bounds_doc(item));
     let anchor = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, bounds);
     let item_count = ls.spec.items.len();
+    let locale = ov.tokens.locale;
 
     let mut actions = Vec::new();
     if item_count >= 2 {
         actions.push(BarAction {
             slug: "align",
-            label: "Align",
-            tooltip: "Align plot origins across layout panels",
+            label: tr(locale, "toolbar.align"),
+            tooltip: tr(locale, "inspector.layout.align_origins"),
             toggled: ls.spec.align_plot_origins,
             enabled: true,
             action: TaskBarActionKind::Engine("layout.alignOrigins", json!({ "sheet_id": ls.id.as_str(), "align": !ls.spec.align_plot_origins })),
         });
         actions.push(BarAction {
             slug: "forward",
-            label: "Fwd",
-            tooltip: "Bring panel forward",
+            label: tr(locale, "inspector.layout.zorder_forward"),
+            tooltip: tr(locale, "cmd.ui.layout.bringForward"),
             toggled: false,
             enabled: sel_idx + 1 < item_count,
             action: TaskBarActionKind::Engine(
@@ -159,8 +170,8 @@ pub(super) fn render_layout_task_bar(
         });
         actions.push(BarAction {
             slug: "backward",
-            label: "Back",
-            tooltip: "Send panel backward",
+            label: tr(locale, "inspector.layout.zorder_backward"),
+            tooltip: tr(locale, "cmd.ui.layout.sendBackward"),
             toggled: false,
             enabled: sel_idx > 0,
             action: TaskBarActionKind::Engine(
@@ -172,8 +183,8 @@ pub(super) fn render_layout_task_bar(
     if let LayoutItem::EmbeddedImage { lock_aspect_ratio, .. } = item {
         actions.push(BarAction {
             slug: "lock_aspect",
-            label: if *lock_aspect_ratio { "Lock ✓" } else { "Lock" },
-            tooltip: "Toggle aspect-ratio lock",
+            label: tr(locale, "r13.image.lock_aspect"),
+            tooltip: tr(locale, "export.lock_aspect_ratio"),
             toggled: *lock_aspect_ratio,
             enabled: true,
             action: TaskBarActionKind::Engine(
@@ -182,29 +193,31 @@ pub(super) fn render_layout_task_bar(
             ),
         });
     }
-    let mut dup_items = ls.spec.items.clone();
-    let mut cloned = item.clone();
-    let page = ls.spec.page_size_pt();
-    offset_layout_item(&mut cloned, 12.0, 12.0, page.width, page.height);
-    dup_items.push(cloned);
     actions.push(BarAction {
         slug: "duplicate",
-        label: "Dup",
-        tooltip: "Duplicate selected panel",
+        label: tr(locale, "gallery.batch.duplicate"),
+        tooltip: tr(locale, "gallery.batch.duplicate"),
         toggled: false,
         enabled: true,
-        action: TaskBarActionKind::Engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": dup_items } })),
+        action: TaskBarActionKind::DuplicateLayoutPanel { panel_idx: sel_idx },
     });
     actions.push(BarAction {
         slug: "delete",
-        label: "Del",
-        tooltip: "Delete selected panel",
+        label: tr(locale, "gallery.batch.delete"),
+        tooltip: tr(locale, "cmd.layout.removePanel"),
         toggled: false,
         enabled: true,
-        action: TaskBarActionKind::Engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": sel_idx })),
+        action: TaskBarActionKind::DeleteLayoutPanel { panel_idx: sel_idx },
     });
 
-    render_floating_bar_shell(ui, ov, &FloatingBarSpec { sheet_id: &ls.id, is_layout: true, anchor, actions: &actions }, state, meta, intents);
+    render_floating_bar_shell(
+        ui,
+        ov,
+        &FloatingBarSpec { sheet_id: &ls.id, target: TaskBarTarget::Layout(ls), anchor, actions: &actions },
+        state,
+        meta,
+        intents,
+    );
 }
 
 /// Render the contextual floating task bar for the selected graph annotation (when one is
@@ -253,39 +266,32 @@ pub(super) fn render_graph_task_bar(
     };
     let anchor = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, bounds);
     let count = gs.spec.annotations.len();
+    let locale = ov.tokens.locale;
 
     let mut actions = Vec::new();
     if count >= 2 {
-        let mut fwd = gs.spec.annotations.clone();
-        if sel_idx + 1 < fwd.len() {
-            fwd.swap(sel_idx, sel_idx + 1);
-        }
         actions.push(BarAction {
             slug: "forward",
-            label: "Fwd",
-            tooltip: "Bring annotation forward",
+            label: tr(locale, "inspector.layout.zorder_forward"),
+            tooltip: tr(locale, "cmd.ui.layout.bringForward"),
             toggled: false,
             enabled: sel_idx + 1 < count,
-            action: TaskBarActionKind::Engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": fwd } })),
+            action: TaskBarActionKind::ReorderGraphAnnotation { ann_idx: sel_idx, delta: 1 },
         });
-        let mut back = gs.spec.annotations.clone();
-        if sel_idx > 0 && sel_idx < back.len() {
-            back.swap(sel_idx, sel_idx - 1);
-        }
         actions.push(BarAction {
             slug: "backward",
-            label: "Back",
-            tooltip: "Send annotation backward",
+            label: tr(locale, "inspector.layout.zorder_backward"),
+            tooltip: tr(locale, "cmd.ui.layout.sendBackward"),
             toggled: false,
             enabled: sel_idx > 0,
-            action: TaskBarActionKind::Engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": back } })),
+            action: TaskBarActionKind::ReorderGraphAnnotation { ann_idx: sel_idx, delta: -1 },
         });
     }
     if let GraphAnnotation::EmbeddedImage { lock_aspect_ratio, .. } = ann {
         actions.push(BarAction {
             slug: "lock_aspect",
-            label: if *lock_aspect_ratio { "Lock ✓" } else { "Lock" },
-            tooltip: "Toggle aspect-ratio lock",
+            label: tr(locale, "r13.image.lock_aspect"),
+            tooltip: tr(locale, "export.lock_aspect_ratio"),
             toggled: *lock_aspect_ratio,
             enabled: true,
             action: TaskBarActionKind::Engine(
@@ -294,35 +300,106 @@ pub(super) fn render_graph_task_bar(
             ),
         });
     }
-    let mut dup_anns = gs.spec.annotations.clone();
-    let mut cloned = ann.clone();
-    offset_graph_annotation(&mut cloned, 12.0, 12.0, scene.width_pt, scene.height_pt);
-    dup_anns.push(cloned);
     actions.push(BarAction {
         slug: "duplicate",
-        label: "Dup",
-        tooltip: "Duplicate selected annotation",
+        label: tr(locale, "gallery.batch.duplicate"),
+        tooltip: tr(locale, "gallery.batch.duplicate"),
         toggled: false,
         enabled: true,
-        action: TaskBarActionKind::Engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": dup_anns } })),
+        action: TaskBarActionKind::DuplicateGraphAnnotation { ann_idx: sel_idx },
     });
     actions.push(BarAction {
         slug: "delete",
-        label: "Del",
-        tooltip: "Delete selected annotation",
+        label: tr(locale, "gallery.batch.delete"),
+        tooltip: tr(locale, "gallery.batch.delete"),
         toggled: false,
         enabled: true,
         action: TaskBarActionKind::RemoveGraphAnnotation { sheet_id: gs.id.clone(), removed_idx: sel_idx },
     });
 
-    render_floating_bar_shell(ui, ov, &FloatingBarSpec { sheet_id: &gs.id, is_layout: false, anchor, actions: &actions }, state, meta, intents);
+    render_floating_bar_shell(
+        ui,
+        ov,
+        &FloatingBarSpec {
+            sheet_id: &gs.id,
+            target: TaskBarTarget::Graph { gs, scene_w_pt: scene.width_pt, scene_h_pt: scene.height_pt },
+            anchor,
+            actions: &actions,
+        },
+        state,
+        meta,
+        intents,
+    );
 }
 
 struct FloatingBarSpec<'a> {
     sheet_id: &'a SheetId,
-    is_layout: bool,
+    target: TaskBarTarget<'a>,
     anchor: Rect,
     actions: &'a [BarAction],
+}
+
+fn dispatch_task_bar_action(action: &TaskBarActionKind, target: &TaskBarTarget<'_>, state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
+    match action {
+        TaskBarActionKind::Engine(cmd, params) => {
+            intents.push_engine(*cmd, params.clone());
+        }
+        TaskBarActionKind::DuplicateLayoutPanel { panel_idx } => {
+            if let TaskBarTarget::Layout(ls) = *target
+                && let Some(item) = ls.spec.items.get(*panel_idx)
+            {
+                let mut dup_items = ls.spec.items.clone();
+                let mut cloned = item.clone();
+                let page = ls.spec.page_size_pt();
+                offset_layout_item(&mut cloned, 12.0, 12.0, page.width, page.height);
+                dup_items.push(cloned);
+                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": dup_items } }));
+            }
+        }
+        TaskBarActionKind::DeleteLayoutPanel { panel_idx } => {
+            if let TaskBarTarget::Layout(ls) = *target {
+                if state.selected_panel_index == Some(*panel_idx) {
+                    state.selected_panel_index = None;
+                } else if let Some(sel) = state.selected_panel_index
+                    && sel > *panel_idx
+                {
+                    state.selected_panel_index = Some(sel - 1);
+                }
+                if state.editing_textbox.as_ref().is_some_and(|e| e.sheet_id == ls.id && e.annotation_index == *panel_idx) {
+                    state.editing_textbox = None;
+                }
+                intents.push_engine("layout.removePanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": *panel_idx }));
+            }
+        }
+        TaskBarActionKind::ReorderGraphAnnotation { ann_idx, delta } => {
+            if let TaskBarTarget::Graph { gs, .. } = *target {
+                let target_idx = if *delta > 0 { ann_idx.checked_add(1) } else { ann_idx.checked_sub(1) };
+                if let Some(next_idx) = target_idx
+                    && *ann_idx < gs.spec.annotations.len()
+                    && next_idx < gs.spec.annotations.len()
+                {
+                    let mut reordered = gs.spec.annotations.clone();
+                    reordered.swap(*ann_idx, next_idx);
+                    state.selected_graph_annotation = Some(next_idx);
+                    intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": reordered } }));
+                }
+            }
+        }
+        TaskBarActionKind::DuplicateGraphAnnotation { ann_idx } => {
+            if let TaskBarTarget::Graph { gs, scene_w_pt, scene_h_pt } = *target
+                && let Some(ann) = gs.spec.annotations.get(*ann_idx)
+            {
+                let mut dup_anns = gs.spec.annotations.clone();
+                let mut cloned = ann.clone();
+                offset_graph_annotation(&mut cloned, 12.0, 12.0, scene_w_pt, scene_h_pt);
+                dup_anns.push(cloned);
+                intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": dup_anns } }));
+            }
+        }
+        TaskBarActionKind::RemoveGraphAnnotation { sheet_id, removed_idx } => {
+            intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: sheet_id.clone(), removed_idx: *removed_idx });
+        }
+    }
 }
 
 fn render_floating_bar_shell(
@@ -333,16 +410,39 @@ fn render_floating_bar_shell(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FloatingBarSpec { sheet_id, is_layout, anchor, actions } = *spec;
+    let FloatingBarSpec { sheet_id, ref target, anchor, actions } = *spec;
+    let is_layout = matches!(target, TaskBarTarget::Layout(_));
     if actions.is_empty() || ov.mat_rect.width() < 120.0 || ov.mat_rect.height() < 64.0 {
         return;
     }
     let max_bar_w = (ov.mat_rect.width() - BAR_MARGIN_PX * 2.0).max(80.0);
-    let est_w = 24.0 + (actions.len() as f32) * 52.0 + BAR_PAD_X_PX * 2.0;
-    let wrapped = est_w > max_bar_w;
-    let rows = if wrapped { (est_w / max_bar_w).ceil().clamp_or_lo(2.0, 3.0) } else { 1.0 };
-    let bar_h = (rows * BAR_HEIGHT_PX).min((ov.mat_rect.height() - BAR_MARGIN_PX * 2.0).max(BAR_HEIGHT_PX));
-    let bar_size = vec2(est_w.min(max_bar_w), bar_h);
+    let max_inner_w = (max_bar_w - BAR_PAD_X_PX * 2.0).max(60.0);
+    let btn_pad = ui.spacing().button_padding;
+    let spacing_x = 4.0_f32;
+    let spacing_y = 3.0_f32;
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let mut row_w = 12.0_f32; // drag grip width
+    let mut max_row_w = row_w;
+    let mut rows = 1_usize;
+    let mut row_h = (BAR_HEIGHT_PX - 6.0).max(16.0);
+    for a in actions {
+        let galley = ui.painter().layout_no_wrap(a.label.to_owned(), font_id.clone(), ov.tokens.text_primary);
+        let bw = (galley.size().x + btn_pad.x * 2.0 + 4.0).ceil();
+        let bh = (galley.size().y + btn_pad.y * 2.0 + 2.0).ceil();
+        row_h = row_h.max(bh);
+        if row_w > 0.0 && row_w + spacing_x + bw > max_inner_w {
+            max_row_w = max_row_w.max(row_w);
+            rows += 1;
+            row_w = bw;
+        } else {
+            row_w += spacing_x + bw;
+        }
+    }
+    max_row_w = max_row_w.max(row_w);
+    let bar_w = (max_row_w + BAR_PAD_X_PX * 2.0 + 4.0).min(max_bar_w);
+    let needed_h = (rows as f32) * row_h + ((rows.saturating_sub(1)) as f32) * spacing_y + 8.0;
+    let bar_h = needed_h.max(BAR_HEIGHT_PX).min((ov.mat_rect.height() - BAR_MARGIN_PX * 2.0).max(BAR_HEIGHT_PX));
+    let bar_size = vec2(bar_w, bar_h);
     let place = state.task_bar_place.for_key(sheet_id, is_layout);
     let bar_rect = compute_task_bar_rect(anchor, bar_size, ov.mat_rect, vec2(place.offset_px[0], place.offset_px[1]));
     let tokens: &Tokens = ov.tokens;
@@ -396,7 +496,11 @@ fn render_floating_bar_shell(
                         label: act.label,
                         command_id: match &act.action {
                             TaskBarActionKind::Engine(cmd, _) => Some(*cmd),
-                            TaskBarActionKind::RemoveGraphAnnotation { .. } => Some("graph.setSpec"),
+                            TaskBarActionKind::DuplicateLayoutPanel { .. } => Some("layout.setSpec"),
+                            TaskBarActionKind::DeleteLayoutPanel { .. } => Some("layout.removePanel"),
+                            TaskBarActionKind::ReorderGraphAnnotation { .. }
+                            | TaskBarActionKind::DuplicateGraphAnnotation { .. }
+                            | TaskBarActionKind::RemoveGraphAnnotation { .. } => Some("graph.setSpec"),
                         },
                         value: Some(json!({ "toggled": act.toggled })),
                         enabled: act.enabled,
@@ -407,14 +511,7 @@ fn render_floating_bar_shell(
                     },
                 );
                 if act.enabled && resp.clicked() {
-                    match &act.action {
-                        TaskBarActionKind::Engine(cmd, params) => {
-                            intents.push_engine(*cmd, params.clone());
-                        }
-                        TaskBarActionKind::RemoveGraphAnnotation { sheet_id, removed_idx } => {
-                            intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: sheet_id.clone(), removed_idx: *removed_idx });
-                        }
-                    }
+                    dispatch_task_bar_action(&act.action, target, state, intents);
                 }
             }
         });
@@ -461,5 +558,52 @@ fn offset_graph_annotation(ann: &mut GraphAnnotation, dx: f64, dy: f64, scene_w:
             *start_pt = ns;
             *end_pt = ne;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, JournalWidthPreset, LayoutSpec, TableArchetype};
+
+    #[test]
+    fn task_bar_reorder_annotation_and_delete_panel_update_selection() {
+        let ds = DataSheet::new("d-1", "D", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col")))
+            .expect("ds");
+        let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).expect("gs");
+        gs.spec.annotations.push(GraphAnnotation::TextBox {
+            bounds_pt: DocRectPt::new(10.0, 10.0, 80.0, 20.0),
+            markdown: String::from("First"),
+            bordered: false,
+        });
+        gs.spec.annotations.push(GraphAnnotation::TextBox {
+            bounds_pt: DocRectPt::new(30.0, 30.0, 80.0, 20.0),
+            markdown: String::from("Second"),
+            bordered: false,
+        });
+        let mut state = CanvasViewEguiState { selected_graph_annotation: Some(0), ..CanvasViewEguiState::default() };
+        let mut intents = PendingUiIntents::default();
+        dispatch_task_bar_action(
+            &TaskBarActionKind::ReorderGraphAnnotation { ann_idx: 0, delta: 1 },
+            &TaskBarTarget::Graph { gs: &gs, scene_w_pt: 400.0, scene_h_pt: 300.0 },
+            &mut state,
+            &mut intents,
+        );
+        assert_eq!(state.selected_graph_annotation, Some(1));
+        assert_eq!(intents.len(), 1);
+
+        let mut lspec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        lspec.items.push(LayoutItem::TextCallout {
+            id: String::from("c-1"),
+            markdown: String::from("A"),
+            bounds_pt: DocRectPt::new(10.0, 10.0, 60.0, 20.0),
+            font_size_pt: 10.0,
+        });
+        let ls = LayoutSheet::new(SheetId::new("lay-1"), "Lay", lspec).expect("ls");
+        state.selected_panel_index = Some(0);
+        let mut lay_intents = PendingUiIntents::default();
+        dispatch_task_bar_action(&TaskBarActionKind::DeleteLayoutPanel { panel_idx: 0 }, &TaskBarTarget::Layout(&ls), &mut state, &mut lay_intents);
+        assert_eq!(state.selected_panel_index, None);
+        assert_eq!(lay_intents.len(), 1);
     }
 }

@@ -131,7 +131,7 @@ pub(super) struct FitModelTabCtx<'a> {
 }
 
 pub(super) fn render_fit_model_tab(
-    ctx: &Context,
+    _ctx: &Context,
     ui: &mut Ui,
     model_ctx: FitModelTabCtx<'_>,
     state: &mut FitModalEguiState,
@@ -250,8 +250,7 @@ pub(super) fn render_fit_model_tab(
             }
         }
     } else {
-        let cat_filter_key = Id::unique("fit_modal.category_filter");
-        let mut active_cat: Option<EquationCategory> = ctx.data(|d| d.get_temp(cat_filter_key)).flatten();
+        let mut active_cat = state.active_category_filter;
 
         let search_hint = format!("Search {builtin_count} equations (EC50, Michaelis, exponential, NIST)");
         form.horizontal(|row| {
@@ -353,19 +352,19 @@ pub(super) fn render_fit_model_tab(
         });
         if let Some(picked_cat) = next_cat_pick {
             active_cat = picked_cat;
-            ctx.data_mut(|d| d.insert_temp(cat_filter_key, active_cat));
+            state.active_category_filter = active_cat;
         }
 
         form.ui.add_space(4.0);
-        let q = state.model_search.trim().to_ascii_lowercase();
+        let q = state.model_search.trim().to_lowercase();
         let matches: Vec<&EquationCatalogEntry> = builtin_catalog()
             .iter()
             .filter(|e| {
                 active_cat.is_none_or(|c| e.category == c)
                     && (q.is_empty()
-                        || e.id.to_ascii_lowercase().contains(&q)
-                        || e.name.to_ascii_lowercase().contains(&q)
-                        || eq_category_label(e.category).to_ascii_lowercase().contains(&q))
+                        || e.id.to_lowercase().contains(&q)
+                        || e.name.to_lowercase().contains(&q)
+                        || eq_category_label(e.category).to_lowercase().contains(&q))
             })
             .collect();
         form.ui.label(
@@ -406,9 +405,8 @@ pub(super) fn render_fit_model_tab(
                     ui.set_width(inner_w);
                     ui.set_max_width(inner_w);
                     ui.spacing_mut().item_spacing.y = row_gap;
-                    let scroll_key = Id::unique("fit.eq.last_scrolled_id");
-                    let last_scrolled: Option<String> = ctx.data(|d| d.get_temp(scroll_key));
-                    let should_scroll_selected = nl.custom_dsl.is_none() && last_scrolled.as_deref() != Some(nl.equation_id.as_str());
+                    let should_scroll_selected =
+                        nl.custom_dsl.is_none() && state.last_scrolled_equation_id.as_deref() != Some(nl.equation_id.as_str());
                     let mut list_form = FormCtx::modal(ui, tokens, meta);
                     for entry in matches {
                         let selected = nl.custom_dsl.is_none() && nl.equation_id == entry.id;
@@ -418,7 +416,7 @@ pub(super) fn render_fit_model_tab(
                         if selected && should_scroll_selected {
                             let row_rect = egui::Rect::from_min_size(egui::pos2(list_form.ui.min_rect().left(), row_top), Vec2::new(inner_w, row_h));
                             list_form.ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
-                            ctx.data_mut(|d| d.insert_temp(scroll_key, nl.equation_id.clone()));
+                            state.last_scrolled_equation_id = Some(nl.equation_id.clone());
                         }
                         if clicked {
                             edit_fit_draft(spec, intents, |fit| {

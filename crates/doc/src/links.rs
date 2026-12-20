@@ -527,11 +527,7 @@ impl DataSheet {
         if let Some(info_id) = &self.info_sheet_id {
             info_id.validate_non_empty_bounded()?;
         }
-        for region in &self.linked_regions {
-            if let Some(src_id) = region.spec.source.upstream_sheet_id() {
-                src_id.validate_non_empty_bounded()?;
-            }
-        }
+        crate::project_checks::validate_linked_regions(&self.linked_regions)?;
         self.archetype.validate()?;
         if !self.plate_well_origins.is_empty() {
             let mut seen = BTreeSet::new();
@@ -909,9 +905,11 @@ impl DataSheet {
         Err(DocError::CellOutOfBounds { row, col: 0, subcol })
     }
 
-    /// Attach a live [`LinkedDataRegion`] to this sheet (enforces freeze state).
-    pub fn add_linked_region(&mut self, region: LinkedDataRegion) -> Result<(), DocError> {
+    /// Attach a live [`LinkedDataRegion`] to this sheet (enforces freeze state and keeps sparse
+    /// [`LinkedDataRegion::owned_cells`] sorted for binary-search queries).
+    pub fn add_linked_region(&mut self, mut region: LinkedDataRegion) -> Result<(), DocError> {
         self.ensure_mutable()?;
+        region.sort_owned_cells();
         self.linked_regions.push(region);
         Ok(())
     }

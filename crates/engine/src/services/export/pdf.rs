@@ -35,37 +35,48 @@ pub(super) fn export_pdf_artifact(
 ) -> Result<ExportedArtifact, EngineError> {
     let PdfExportParams { options, all_graphs, sheet_ids } = *params;
     if let Some(ids) = sheet_ids {
+        if ids.is_empty() {
+            return Err(EngineError::with_code(ErrorCode::BadInput, "PDF export `sheet_ids` must not be empty")
+                .with_remediation("Provide at least one GraphSheet or LayoutSheet ID in `sheet_ids`."));
+        }
         if ids.len() > MAX_PDF_PAGES {
             return Err(EngineError::with_code(ErrorCode::ResourceLimit, format!("PDF page count {} exceeds maximum {MAX_PDF_PAGES}", ids.len()))
                 .with_remediation("Export fewer pages or split into multiple PDF files.")
                 .with_details(json!({ "page_count": ids.len(), "max_pages": MAX_PDF_PAGES })));
         }
+        let mut occurrence_counts: BTreeMap<&SheetId, usize> = BTreeMap::new();
+        for sid in ids {
+            let entry = occurrence_counts.entry(sid).or_insert(0);
+            *entry = entry.saturating_add(1);
+        }
         let mut compiled_by_id: BTreeMap<SheetId, ChartScene> = BTreeMap::new();
+        let mut total_primitives: usize = 0;
         for sid in ids {
             check_cancelled(cancelled, context)?;
             if !compiled_by_id.contains_key(sid) {
-                compiled_by_id.insert(sid.clone(), compile_visual_scene_for_export_with_typography(doc, sid, typography)?);
+                let scene = compile_visual_scene_for_export_with_typography(doc, sid, typography)?;
+                let count = occurrence_counts.get(sid).copied().unwrap_or(1);
+                total_primitives = total_primitives.saturating_add(scene.primitives.len().saturating_mul(count));
+                if total_primitives > MAX_PDF_TOTAL_PRIMITIVES {
+                    return Err(EngineError::with_code(
+                        ErrorCode::ResourceLimit,
+                        format!("PDF primitive count {total_primitives} exceeds maximum {MAX_PDF_TOTAL_PRIMITIVES}"),
+                    )
+                    .with_remediation("Reduce chart complexity or split the PDF export into fewer pages.")
+                    .with_details(json!({
+                        "primitive_count": total_primitives,
+                        "max_primitives": MAX_PDF_TOTAL_PRIMITIVES,
+                        "page_count": ids.len(),
+                    })));
+                }
+                compiled_by_id.insert(sid.clone(), scene);
             }
         }
         let mut page_refs: Vec<&ChartScene> = Vec::with_capacity(ids.len());
-        let mut total_primitives: usize = 0;
         for sid in ids {
             let scene = compiled_by_id
                 .get(sid)
                 .ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, format!("compiled scene missing for `{sid}`")))?;
-            total_primitives = total_primitives.saturating_add(scene.primitives.len());
-            if total_primitives > MAX_PDF_TOTAL_PRIMITIVES {
-                return Err(EngineError::with_code(
-                    ErrorCode::ResourceLimit,
-                    format!("PDF primitive count {total_primitives} exceeds maximum {MAX_PDF_TOTAL_PRIMITIVES}"),
-                )
-                .with_remediation("Reduce chart complexity or split the PDF export into fewer pages.")
-                .with_details(json!({
-                    "primitive_count": total_primitives,
-                    "max_primitives": MAX_PDF_TOTAL_PRIMITIVES,
-                    "page_count": ids.len(),
-                })));
-            }
             page_refs.push(scene);
         }
         let w = page_refs.first().map(|s| s.width_pt);

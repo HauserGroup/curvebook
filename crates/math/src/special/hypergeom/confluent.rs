@@ -77,11 +77,11 @@ fn hyp1f1_polynomial_scaled(deg: usize, b: f64, x: f64, ln_pre: f64) -> Result<f
     for k in 0..deg {
         charge_math_work_step()?;
         let kf = k as f64;
-        let denom = (b + kf) * (kf + 1.0);
-        if denom == 0.0 {
+        let b_k = b + kf;
+        if b_k == 0.0 {
             return Err(MathError::InvalidParameter { name: "b", value: b });
         }
-        term *= ((a + kf) / denom) * x;
+        term *= ((a + kf) / b_k) * (x / (kf + 1.0));
         if !term.is_finite() {
             return Err(MathError::DomainError { name: "x", value: x });
         }
@@ -126,8 +126,7 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
         charge_math_work_step()?;
         let kf = k as f64;
         let b_k = b + kf;
-        let denom = b_k * (kf + 1.0);
-        if denom == 0.0 {
+        if b_k == 0.0 {
             return Err(MathError::InvalidParameter { name: "b", value: b });
         }
         // For b + k > 0, every subsequent |factor(j)| (j >= k) is uniformly bounded above by:
@@ -140,7 +139,7 @@ fn hyp1f1_series_scaled(a: f64, b: f64, x: f64, ln_pre: f64) -> Result<f64, Math
         } else {
             f64::INFINITY
         };
-        term *= ((a + kf) / denom) * x;
+        term *= ((a + kf) / b_k) * (x / (kf + 1.0));
         if !term.is_finite() {
             return Ok(term);
         }

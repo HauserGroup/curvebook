@@ -14,6 +14,7 @@ pub mod eval;
 pub mod parser;
 mod window;
 
+pub use context::expr_uses_column_or_window_ops;
 pub use curvebook_transform_core::TransformError;
 pub use dag::{
     DependencyTarget, evaluate_calculated_variables, evaluate_calculated_variables_cancellable, evaluate_calculated_variables_with_budget,

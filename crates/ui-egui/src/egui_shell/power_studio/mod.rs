@@ -122,7 +122,7 @@ pub fn render_power_studio_modal(
     let pw = &app.canvas_dialogs.power_wizard;
     let locale = normalize_locale(&app.locale);
     let title = tr(locale, "w6.view.modal.power_and_sample_size");
-    let solved_summary = format_power_banner(pw);
+    let solved_summary = format_power_banner(pw, &app.locale_preset);
 
     let can_next = if is_edit_mode {
         if pw.stage.next().is_some() && pw.can_advance().is_ok() {
@@ -212,7 +212,7 @@ pub fn render_power_studio_modal(
                                     let inner_side_w = (scroll_w - 12.0).max(100.0);
                                     ui.set_width(inner_side_w);
                                     ui.set_max_width(inner_side_w);
-                                    render_live_sidebar(ui, pw, state, tokens, meta, intents);
+                                    render_live_sidebar(ui, pw, &app.locale_preset, state, tokens, meta, intents);
                                 });
                         });
                 });
@@ -319,6 +319,13 @@ pub fn render_power_studio_modal(
         },
     );
 
+    let can_enter_submit = if is_edit_mode {
+        can_ok_edit.enabled
+    } else if pw.stage == PowerWizardStage::Results {
+        can_create.enabled
+    } else {
+        can_next.enabled
+    };
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         reset_results_transient_state(state);
         if is_edit_mode {
@@ -326,21 +333,18 @@ pub fn render_power_studio_modal(
         } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
         }
-    } else if !wants_kb_before
+    } else if can_enter_submit
+        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         if is_edit_mode {
-            if can_ok_edit.enabled {
-                reset_results_transient_state(state);
-                intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-            }
+            reset_results_transient_state(state);
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         } else if pw.stage == PowerWizardStage::Results {
-            if can_create.enabled {
-                reset_results_transient_state(state);
-                intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
-            }
-        } else if can_next.enabled {
+            reset_results_transient_state(state);
+            intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
+        } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
         }
     }
@@ -348,15 +352,15 @@ pub fn render_power_studio_modal(
     capture
 }
 
-fn format_power_banner(pw: &PowerWizardState) -> String {
+fn format_power_banner(pw: &PowerWizardState, preset: &crate::i18n::LocalePreset) -> String {
     if let Some(res) = &pw.result {
+        let pwr_str = crate::grid_view::localize_decimal_str(format!("{:.1}", res.achieved_power * 100.0), preset);
+        let eff_str = crate::grid_view::localize_decimal_str(format!("{:.3}", res.effect_size), preset);
         let mut s = format!(
-            "{}  |  N/group = {} (Total N = {})  |  Power = {:.1}%  |  Effect = {:.3}",
+            "{}  |  N/group = {} (Total N = {})  |  Power = {pwr_str}%  |  Effect = {eff_str}",
             res.family.label(),
             res.n_per_group,
-            res.total_n,
-            res.achieved_power * 100.0,
-            res.effect_size
+            res.total_n
         );
         if let Some(n2) = res.n_group2
             && n2 != res.n_per_group
@@ -367,7 +371,8 @@ fn format_power_banner(pw: &PowerWizardState) -> String {
     } else if let Some(err) = pw.validation_error.as_deref() {
         format!("{}  |  Error: {err}", pw.family.label())
     } else {
-        format!("{}  |  α = {:.3}  |  Target Power = {:.0}%", pw.family.label(), pw.alpha, pw.target_power * 100.0)
+        let alpha_str = crate::grid_view::localize_decimal_str(format!("{:.3}", pw.alpha), preset);
+        format!("{}  |  α = {alpha_str}  |  Target Power = {:.0}%", pw.family.label(), pw.target_power * 100.0)
     }
 }
 

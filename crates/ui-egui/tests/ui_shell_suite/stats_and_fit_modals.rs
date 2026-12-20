@@ -1396,11 +1396,8 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     );
     dcg.click_widget_id("edit.contingency.ci.baptista_pike")?;
     let okn = dcg.frame_meta().find_by_widget_id("modal.ok").ok_or("ok")?;
-    assert!(
-        okn.enabled
-            && dcg.state().app.canvas_dialogs.edit_params.contingency_or_ci_method == "Baptista-Pike"
-            && dcg.frame_meta().find_by_widget_id("edit.contingency.ci.error").is_none()
-    );
+    let or_ci = dcg.frame_meta().find_by_widget_id("edit.contingency.ci.baptista_pike").ok_or("missing OR CI indicator")?;
+    assert!(okn.enabled && or_ci.label == "OR CI: Baptista-Pike");
     Ok(())
 }
 
@@ -3615,16 +3612,15 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
         driver.click_widget_id(wid)?;
     }
     assert_eq!(driver.state().last_intent_error, None);
-    let ep = &driver.state().app.canvas_dialogs.edit_params;
-    assert_eq!(
-        (
-            ep.contingency_or_ci_method.as_str(),
-            ep.contingency_rr_ci_method.as_str(),
-            ep.contingency_arr_ci_method.as_str(),
-            ep.contingency_diag_ci_method.as_str()
-        ),
-        ("Baptista-Pike", "Koopman", "Newcombe-Wilson", "Wilson-Brown")
-    );
+    for (wid, expected_label) in [
+        ("edit.contingency.ci.baptista_pike", "OR CI: Baptista-Pike"),
+        ("edit.contingency.ci.koopman", "RR CI: Koopman"),
+        ("edit.contingency.ci.newcombe_wilson", "ARR CI: Newcombe-Wilson"),
+        ("edit.contingency.ci.wilson_brown", "Diag CI: Wilson-Brown"),
+    ] {
+        let node = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing {wid}"))?;
+        assert_eq!(node.label, expected_label);
+    }
     assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| n.enabled));
 
     // 3x2 disables 2x2 ratio/diag toggles and CI selectors.
@@ -4271,7 +4267,7 @@ fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_
     assert!(!ok_en.enabled);
     assert!(ok_en.disabled_reason.as_deref().is_some_and(|r| r.contains("analyzed columns")));
 
-    let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::new())).unwrap_err();
+    let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap_err();
     assert!(err.contains("analyzed columns"));
     assert_eq!(app.document().result_sheets.len(), 0);
 }

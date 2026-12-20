@@ -5,7 +5,7 @@
 //! al. (1989), Swillens (1995), Wang (1995), Christopoulos & Kenakin (2002), Motulsky &
 //! Christopoulos (2004), and Hulme & Trevethick (2010).
 
-use super::{estimate_positive_x_midpoint, safe_pow10, shared_global_rule, sigmoid_from_log_x};
+use super::{estimate_positive_x_midpoint, positive_or_default, safe_pow10, shared_global_rule, sigmoid_from_log_x};
 use crate::library::{
     ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, data_x_min_max, data_y_min_max, estimate_x_at_ymid, push_finite_scalar, safe_exp,
 };
@@ -48,7 +48,7 @@ pub(super) fn eval_hill_binding(c: f64, scale: f64, kd: f64, h: f64) -> Option<f
         }
     };
     if !ratio.is_finite() {
-        return (ratio.is_infinite() && h > 0.0).then_some(scale);
+        return (ratio.is_infinite() && ratio.is_sign_positive()).then_some(scale);
     }
     if ratio == 0.0 {
         return Some(0.0);
@@ -135,9 +135,9 @@ impl ParametricModel for OneSiteBinding {
         if self.with_hill {
             vec![ymax, kd, 1.0]
         } else if self.with_ns {
-            vec![(ymax - ymin).max(1.0), kd, 0.0, ymin]
+            vec![positive_or_default(ymax - ymin, 1.0), kd, 0.0, ymin]
         } else {
-            vec![ymax.max(1.0), kd]
+            vec![positive_or_default(ymax, 1.0), kd]
         }
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -218,7 +218,7 @@ impl ParametricModel for TwoSiteBinding {
         vec![0.5 * ymax, 0.2 * kd, 0.5 * ymax, 5.0 * kd]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        if self.with_grad_and_bounds { vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)] } else { vec![(None, None); 4] }
+        vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let (b1, b1_tex, k1, k1_tex, b2, b2_tex, k2, k2_tex) = if self.with_grad_and_bounds {
@@ -264,6 +264,9 @@ impl ParametricModel for CompetitionOneSiteKi {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         vec![ymax, ymin, estimate_x_at_ymid(points), 1.0, 1.0]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (None, None), (None, None), (Some(0.0), None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
@@ -378,7 +381,7 @@ impl ParametricModel for DissociationOnePhase {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let span = (xmax - xmin).max(1.0);
+        let span = positive_or_default(xmax - xmin, 1.0);
         vec![ymax, ymin, 1.0 / span]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
@@ -455,8 +458,8 @@ impl ParametricModel for AssociationOneConc {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
-        let kobs_est = 2.0 / (xmax - xmin).max(1.0);
-        vec![1e6, ymax.max(1.0), 0.01_f64.min(0.5 * kobs_est), 10.0]
+        let kobs_est = 2.0 / positive_or_default(xmax - xmin, 1.0);
+        vec![1e6, positive_or_default(ymax, 1.0), 0.01_f64.min(0.5 * kobs_est), 10.0]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         vec![(Some(1e-12), None), (Some(0.0), None), (Some(0.0), None), (Some(0.0), None)]
@@ -686,7 +689,7 @@ impl ParametricModel for OneSiteTotalAndNsGlobal {
         let (_, xmax) = data_x_min_max(primary);
         let kd = estimate_positive_x_midpoint(primary, 1e-30);
         let (ns, bg) = estimate_global_ns_and_bg(primary, &ds1);
-        let bmax = (ymax - bg - ns * xmax).max(ymax - ymin).max(1.0);
+        let bmax = positive_or_default((ymax - bg - ns * xmax).max(ymax - ymin), 1.0);
         vec![bmax, kd, ns, bg]
     }
 
@@ -698,13 +701,12 @@ impl ParametricModel for OneSiteTotalAndNsGlobal {
         vec![shared_global_rule("Bmax"), shared_global_rule("Kd"), shared_global_rule("NS"), shared_global_rule("Background")]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
-            ctx.val("Bmax", "B_{\\max}"),
-            ctx.val("Kd", "K_d"),
-            ctx.val("NS", "\\text{NS}"),
-            ctx.val("Background", "\\text{Background}"),
-        ))
+        let ns = ctx.val("NS", "\\text{NS}");
+        let bg = ctx.val("Background", "\\text{Background}");
+        if ctx.data_set_index().is_some_and(|ds| ds > 0) {
+            return Some(format!("Y = {ns} \\cdot X + {bg}"));
+        }
+        Some(format!("Y = \\frac{{{} \\cdot X}}{{{} + X}} + {ns} \\cdot X + {bg}", ctx.val("Bmax", "B_{\\max}"), ctx.val("Kd", "K_d")))
     }
 }
 
@@ -776,20 +778,13 @@ impl ParametricModel for TwoSiteTotalAndNsGlobal {
         let (ymin, ymax) = data_y_min_max(primary);
         let (_, xmax) = data_x_min_max(primary);
         let (ns, bg) = estimate_global_ns_and_bg(primary, &ds1);
-        let spec_pts: Vec<DataPoint> = primary
-            .iter()
-            .map(|p| {
-                let mut q = p.clone();
-                q.y = p.y - (ns * p.x0() + bg);
-                q
-            })
-            .collect();
+        let spec_pts: Vec<DataPoint> = primary.iter().map(|p| DataPoint::xy(p.x0(), p.y - (ns * p.x0() + bg))).collect();
         let (_, spec_ymax) = data_y_min_max(&spec_pts);
-        let bmax_tot = spec_ymax.max(ymax - bg - ns * xmax).max(ymax - ymin).max(1.0);
+        let bmax_tot = positive_or_default(spec_ymax.max(ymax - bg - ns * xmax).max(ymax - ymin), 1.0);
         let raw_kd = estimate_x_at_ymid(&spec_pts);
-        let kd_mid = if raw_kd.is_finite() && raw_kd > 0.0 { raw_kd } else { 0.2 * xmax.max(1e-9) };
-        let kd_hi = (0.2 * kd_mid).max(1e-12);
-        let kd_lo = (5.0 * kd_mid).max(1e-12);
+        let kd_mid = positive_or_default(raw_kd, 0.2 * positive_or_default(xmax, 1e-9));
+        let kd_hi = positive_or_default(0.2 * kd_mid, 1e-12);
+        let kd_lo = positive_or_default(5.0 * kd_mid, 1e-12);
         vec![0.5 * bmax_tot, kd_hi, 0.5 * bmax_tot, kd_lo, ns, bg]
     }
 
@@ -808,14 +803,17 @@ impl ParametricModel for TwoSiteTotalAndNsGlobal {
         ]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
+        let ns = ctx.val("NS", "\\text{NS}");
+        let bg = ctx.val("Background", "\\text{Background}");
+        if ctx.data_set_index().is_some_and(|ds| ds > 0) {
+            return Some(format!("Y = {ns} \\cdot X + {bg}"));
+        }
         Some(format!(
-            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}} + {} \\cdot X + {}",
+            "Y = \\frac{{{} \\cdot X}}{{{} + X}} + \\frac{{{} \\cdot X}}{{{} + X}} + {ns} \\cdot X + {bg}",
             ctx.val("BmaxHi", "B_{\\max,\\text{Hi}}"),
             ctx.val("KdHi", "K_{d,\\text{Hi}}"),
             ctx.val("BmaxLo", "B_{\\max,\\text{Lo}}"),
             ctx.val("KdLo", "K_{d,\\text{Lo}}"),
-            ctx.val("NS", "\\text{NS}"),
-            ctx.val("Background", "\\text{Background}"),
         ))
     }
 }
@@ -916,7 +914,7 @@ impl ParametricModel for OneSiteSpecificLigandDepletion {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let kd = estimate_positive_x_midpoint(points, 1e-30);
-        vec![ymax.max(1.0), kd, 0.0]
+        vec![positive_or_default(ymax, 1.0), kd, 0.0]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1195,7 +1193,7 @@ impl ParametricModel for AllostericModulatorSaturation {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         let kd = estimate_positive_x_midpoint(points, 1e-30);
-        vec![ymax.max(1.0), kd, 1.0, 1e-6, 0.0]
+        vec![positive_or_default(ymax, 1.0), kd, 1.0, 1e-6, 0.0]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1270,7 +1268,7 @@ impl ParametricModel for HomologousOneSiteCompetition {
         let ic50 = safe_pow10(x_mid).unwrap_or(1e-9).max(1e-18);
         let hot = 0.5 * ic50;
         let kd = 0.5 * ic50;
-        let bmax = 2.0 * (ymax - ymin).max(1.0);
+        let bmax = 2.0 * positive_or_default(ymax - ymin, 1.0);
         vec![bmax, kd, ymin, hot]
     }
 
@@ -1333,7 +1331,7 @@ impl ParametricModel for MotulskyMahanKinetics {
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        vec![ymax.max(1.0), 1e6, 0.1, 1e6, 0.1, 1e-8, 1e-8]
+        vec![positive_or_default(ymax, 1.0), 1e6, 0.1, 1e6, 0.1, 1e-8, 1e-8]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1347,19 +1345,24 @@ impl ParametricModel for MotulskyMahanKinetics {
         if ctx.substituted()
             && let (Some(k1), Some(kr1), Some(k2), Some(kr2), Some(lv), Some(iv)) =
                 (ctx.find("kon1"), ctx.find("koff1"), ctx.find("kon2"), ctx.find("koff2"), ctx.find("L"), ctx.find("I"))
+            && [k1, kr1, k2, lv, iv].into_iter().all(|v| v >= 0.0)
+            && kr2 > 0.0
         {
             let ka = k1 * lv + kr1;
             let kb = k2 * iv + kr2;
-            let disc = ((ka - kb) * (ka - kb) + 4.0 * k1 * k2 * lv * iv).max(0.0).sqrt();
-            let kf = 0.5 * (ka + kb + disc);
-            let ks = 0.5 * (ka + kb - disc);
-            if (kf - ks).abs() > 1e-18 && kf.abs() > 1e-18 && ks.abs() > 1e-18 {
-                let kf_s = ctx.num(kf);
-                let ks_s = ctx.num(ks);
-                let ks_f = ctx.factor_num(ks);
-                return Some(format!(
-                    "Y = \\frac{{{bmax} \\cdot {kon1} \\cdot {l}}}{{{kf_s} - {ks_s}}} \\cdot (\\frac{{{koff2} \\cdot ({kf_s} - {ks_s})}}{{{kf_s} \\cdot {ks_f}}} + \\frac{{{koff2} - {kf_s}}}{{{kf_s}}} \\cdot \\exp(-{kf_s} \\cdot X) - \\frac{{{koff2} - {ks_s}}}{{{ks_s}}} \\cdot \\exp(-{ks_s} \\cdot X))"
-                ));
+            let s = (ka - kb).hypot(2.0 * (k1 * lv).sqrt() * (k2 * iv).sqrt());
+            let kf = 0.5 * (ka + kb + s);
+            let kf_ks = k1 * lv * kr2 + kr1 * k2 * iv + kr1 * kr2;
+            if s.is_finite() && s > 0.0 && kf.is_finite() && kf > 0.0 && kf_ks.is_finite() && kf_ks > 0.0 {
+                let ks = kf_ks / kf;
+                if ks.is_finite() && ks > 0.0 && kf > ks {
+                    let kf_s = ctx.num(kf);
+                    let ks_s = ctx.num(ks);
+                    let ks_f = ctx.factor_num(ks);
+                    return Some(format!(
+                        "Y = \\frac{{{bmax} \\cdot {kon1} \\cdot {l}}}{{{kf_s} - {ks_s}}} \\cdot (\\frac{{{koff2} \\cdot ({kf_s} - {ks_s})}}{{{kf_s} \\cdot {ks_f}}} + \\frac{{{koff2} - {kf_s}}}{{{kf_s}}} \\cdot \\exp(-{kf_s} \\cdot X) - \\frac{{{koff2} - {ks_s}}}{{{ks_s}}} \\cdot \\exp(-{ks_s} \\cdot X))"
+                    ));
+                }
             }
         }
         Some(format!(
@@ -1433,9 +1436,9 @@ impl ParametricModel for OneSiteTotalLigandDepletion {
         let (_, xmax) = data_x_min_max(points);
         let spec_act = 2000.0;
         let vol = 0.5;
-        let kd_guess = (estimate_x_at_ymid(points).abs().max(1.0) / (vol * 1000.0 * spec_act)).max(1e-4);
+        let kd_guess = positive_or_default(estimate_x_at_ymid(points).abs() / (vol * 1000.0 * spec_act), 1e-4);
         let ns_guess = if xmax > 0.0 { (0.05 * ymax / xmax).clamp_or_lo(0.0, 0.5) } else { 0.01 };
-        vec![ymax.max(1.0), kd_guess, ns_guess, spec_act, vol]
+        vec![positive_or_default(ymax, 1.0), kd_guess, ns_guess, spec_act, vol]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -1564,10 +1567,29 @@ impl ParametricModel for AllostericModulatorCompetition {
         if hot_nm < 0.0 || hot_kd_nm <= 0.0 {
             return None;
         }
+        let eval_with_k_app = |k_app: f64| -> Option<f64> {
+            let denom = hot_nm + k_app;
+            if !denom.is_finite() || denom <= 0.0 {
+                return None;
+            }
+            let y = y0 * (hot_nm + hot_kd_nm) / denom;
+            y.is_finite().then_some(y)
+        };
+        let eval_overflow_factor = |log_f: f64| -> Option<f64> {
+            let log_k_app = hot_kd_nm.log10() + log_f;
+            if log_k_app > 300.0 { Some(0.0) } else { eval_with_k_app(safe_pow10(log_k_app)?) }
+        };
         let log_u = x0 - log_kb;
         let log_au = log_u + log_alpha;
         let factor = if log_u > 100.0 && log_au > 100.0 {
-            if -log_alpha < -300.0 { 0.0 } else { safe_pow10(-log_alpha)? }
+            let log_f = -log_alpha;
+            if log_f < -300.0 {
+                0.0
+            } else if log_f > 300.0 {
+                return eval_overflow_factor(log_f);
+            } else {
+                safe_pow10(log_f)?
+            }
         } else if log_u < -100.0 && log_au < -100.0 {
             1.0
         } else if log_au > 300.0 {
@@ -1581,9 +1603,6 @@ impl ParametricModel for AllostericModulatorCompetition {
             let log_f = log_num - log_au;
             if log_f < -300.0 { 0.0 } else { safe_pow10(log_f)? }
         } else if log_u > 300.0 {
-            // `log_au <= 100.0` here, so `(1 + 10^{log_u}) / (1 + 10^{log_au}) >= 10^{200}`:
-            // compute `log10(factor)` directly and return the smooth `y -> 0.0` asymptotic limit
-            // when `k_app = hot_kd_nm * factor` overflows `f64`.
             let log_den = if log_au > 20.0 {
                 log_au
             } else if log_au < -20.0 {
@@ -1592,21 +1611,7 @@ impl ParametricModel for AllostericModulatorCompetition {
                 10.0_f64.powf(log_au).ln_1p() / core::f64::consts::LN_10
             };
             let log_f = log_u - log_den;
-            if log_f <= 300.0 {
-                safe_pow10(log_f)?
-            } else {
-                let log_k_app = hot_kd_nm.log10() + log_f;
-                if log_k_app > 300.0 {
-                    return Some(0.0);
-                }
-                let k_app = safe_pow10(log_k_app)?;
-                let denom = hot_nm + k_app;
-                if !denom.is_finite() || denom <= 0.0 {
-                    return None;
-                }
-                let y = y0 * (hot_nm + hot_kd_nm) / denom;
-                return y.is_finite().then_some(y);
-            }
+            if log_f <= 300.0 { safe_pow10(log_f)? } else { return eval_overflow_factor(log_f) }
         } else {
             let u = if log_u < -300.0 { 0.0 } else { safe_pow10(log_u)? };
             let au = if log_au < -300.0 { 0.0 } else { safe_pow10(log_au)? };
@@ -1615,18 +1620,12 @@ impl ParametricModel for AllostericModulatorCompetition {
         if !factor.is_finite() {
             return None;
         }
-        let k_app = hot_kd_nm * factor;
-        let denom = hot_nm + k_app;
-        if !denom.is_finite() || denom <= 0.0 {
-            return None;
-        }
-        let y = y0 * (hot_nm + hot_kd_nm) / denom;
-        y.is_finite().then_some(y)
+        eval_with_k_app(hot_kd_nm * factor)
     }
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        vec![ymax.max(1.0), estimate_x_at_ymid(points), -0.5, 1.0, 1.0]
+        vec![positive_or_default(ymax, 1.0), estimate_x_at_ymid(points), -0.5, 1.0, 1.0]
     }
 
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {

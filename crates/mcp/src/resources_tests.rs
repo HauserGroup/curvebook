@@ -154,3 +154,19 @@ fn validate_filtered_result_floats_accepts_all_finite_fields_and_rejects_each_no
         assert_rejected(&s, "cell_details[0].raw_value", "non-finite cell_details.raw_value");
     }
 }
+
+#[test]
+fn headless_sheet_uri_missing_tab_id_returns_not_found() {
+    let mut doc = curvebook_doc::ProjectDocument::new("Tab Lookup").expect("valid doc");
+    doc.result_sheets.push(populated_finite_result_sheet());
+
+    assert!(super::read_resource(&doc, "sheet://res-1?tab_id=summary").is_ok());
+    let err = super::read_resource(&doc, "sheet://res-1?tab_id=typo").expect_err("HV-488: missing tab_id must return NotFound");
+    match err {
+        ResourceError::NotFound(msg) => {
+            assert!(msg.contains("typo"), "expected missing tab_id in message: {msg}");
+            assert!(msg.contains("summary"), "expected available tab_ids in message: {msg}");
+        }
+        other => panic!("expected ResourceError::NotFound, got {other:?}"),
+    }
+}

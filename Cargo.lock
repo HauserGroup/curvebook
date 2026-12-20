@@ -953,14 +953,12 @@ dependencies = [
  "curvebook-format-core",
  "curvebook-format-pzfx",
  "curvebook-format-xlsx",
- "curvebook-math",
  "curvebook-palette",
  "curvebook-platform",
  "curvebook-testkit",
  "flate2",
  "image",
  "proptest",
- "quick-xml 0.42.0",
  "serde",
  "serde_json",
 ]
@@ -969,15 +967,13 @@ dependencies = [
 name = "curvebook-format-archive"
 version = "0.2.0"
 dependencies = [
- "crc32fast",
  "curvebook-doc",
+ "curvebook-format-archive",
  "curvebook-format-core",
  "curvebook-format-pzfx",
  "curvebook-math",
  "curvebook-palette",
  "curvebook-testkit",
- "flate2",
- "image",
  "serde",
  "serde_json",
 ]
@@ -1005,9 +1001,9 @@ version = "0.2.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-format-core",
+ "curvebook-format-pzfx",
  "curvebook-palette",
  "curvebook-testkit",
- "image",
  "proptest",
  "serde",
 ]
@@ -1338,7 +1334,6 @@ dependencies = [
  "curvebook-math",
  "curvebook-testkit",
  "proptest",
- "serde",
 ]
 
 [[package]]
@@ -1362,7 +1357,6 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-transform-core",
  "proptest",
- "serde",
 ]
 
 [[package]]

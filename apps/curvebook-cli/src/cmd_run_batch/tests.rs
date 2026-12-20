@@ -480,3 +480,27 @@ fn batch_info_set_note_uses_single_info_sheet_default() {
     assert_eq!(executed.commands_executed, 1);
     assert_eq!(session.document().info_sheets[0].notes_markdown, "Batch note content");
 }
+
+#[test]
+fn parse_runner_args_supports_posix_double_dash_separator() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let usage = "usage: curvebook-cli batch <manifest> [--workdir <dir>] [--json]";
+
+    let p1 = super::parse_runner_args(&args(&["--workdir", "/tmp/ws", "--", "-manifest.json"]), usage).unwrap();
+    assert_eq!(p1.source_path, "-manifest.json");
+    assert_eq!(p1.workdir.as_deref(), Some("/tmp/ws"));
+    assert!(!p1.json);
+
+    let p2 = super::parse_runner_args(&args(&["--", "--json"]), usage).unwrap();
+    assert_eq!(p2.source_path, "--json");
+    assert!(!p2.json);
+
+    let p3 = super::parse_runner_args(&args(&["--json", "--", "-script.jsonl"]), usage).unwrap();
+    assert_eq!(p3.source_path, "-script.jsonl");
+    assert!(p3.json);
+
+    let stdin = super::parse_runner_args(&args(&["-"]), usage).unwrap();
+    assert_eq!(stdin.source_path, "-");
+
+    assert!(super::parse_runner_args(&args(&["-manifest.json"]), usage).is_err());
+}

@@ -317,13 +317,27 @@ fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<
 }
 
 pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, intents: &mut PendingUiIntents) {
-    let reml_active = is_reml_mixed_effects_active(rc.ep, rc.doc);
-    let sph_en = r1b_sphericity_correction(rc.ep.paired_or_matched, reml_active);
-    let reml_en = r1_sphericity_or_reml_control(rc.ep.paired_or_matched);
-    let gg_checked = !matches!(
+    let parametric_rm = rc.ep.paired_or_matched && rc.ep.assume_gaussian;
+    let reml_active = parametric_rm && is_reml_mixed_effects_active(rc.ep, rc.doc);
+    let nonparam_rm_reason = "Sphericity correction and Mixed-Effects REML apply only to parametric RM ANOVA (not nonparametric Friedman test).";
+    let sph_en = if rc.ep.paired_or_matched && !rc.ep.assume_gaussian {
+        ControlEnablement::disabled(nonparam_rm_reason)
+    } else {
+        r1b_sphericity_correction(parametric_rm, reml_active)
+    };
+    let reml_en = if rc.ep.paired_or_matched && !rc.ep.assume_gaussian {
+        ControlEnablement::disabled(nonparam_rm_reason)
+    } else {
+        r1_sphericity_or_reml_control(parametric_rm)
+    };
+    let gg_checked = matches!(
+        rc.anova.method,
+        OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
+    );
+    let assume_sph_checked = matches!(
         rc.anova.method,
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-    );
+    ) && !reml_active;
 
     form.section_title_with_tooltip(
         "Repeated-Measures Sphericity & Mixed-Effects REML",
@@ -338,13 +352,13 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
     }
-    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", !gg_checked && !reml_active, &sph_en) && gg_checked {
+    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && gg_checked {
         intents.push(UiIntent::StatParams(StatParamsIntent::ToggleGeisserGreenhouse));
     }
     if form.modal_checkbox_with_definition(
         "edit.rm.mixed_effects_reml",
         tr(rc.locale, "stat_params.rm.mixed_effects_reml"),
-        rc.anova.mixed_effects_reml,
+        parametric_rm && rc.anova.mixed_effects_reml,
         &reml_en,
         anova_term_definition(rc.locale, AnovaTerm::MixedEffectsReml),
     ) {

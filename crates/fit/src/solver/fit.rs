@@ -264,7 +264,9 @@ pub(in crate::solver) fn fit_plot_function_only(
                 }
             }
         }
-        ds_dfs.push((ds_ss, (ds_y_vals.len() as f64) - k_eff_d));
+        let ds_n = ds_y_vals.len();
+        let ds_df = (ds_n as f64) - k_eff_d;
+        ds_dfs.push((ds_ss, ds_df));
         let overlay = build_curve_overlay(&CurveOverlayContext {
             model,
             layout: &layout,
@@ -299,11 +301,11 @@ pub(in crate::solver) fn fit_plot_function_only(
             identifiability: FitIdentifiability::NotAssessed,
             ambiguous: false,
             iterations: 0,
-            n_obs: ds.points.len(),
-            k_free: 0,
-            df: ds.points.len(),
-            effective_k_free: Some(0.0),
-            effective_df: Some(ds.points.len() as f64),
+            n_obs: ds_n,
+            k_free: k_eff_d.max(0.0).round() as usize,
+            df: ds_df.max(0.0).round() as usize,
+            effective_k_free: Some(k_eff_d.max(0.0)),
+            effective_df: Some(ds_df.max(0.0)),
             weighted_ss: ds_ss,
             aic_c: None,
             bic: None,
@@ -568,8 +570,7 @@ fn apply_greedy_hessian_reduction(
     config: &SolverConfig,
     cov: &mut CovarianceDiagnostics,
 ) -> Result<identifiability::GreedyHessianReduction, FitError> {
-    let h = identifiability::assemble_objective_hessian(j_mat, is_poisson)?;
-    let red = identifiability::greedy_hessian_reduction(&h, identifiability::hessian_kappa_threshold())?;
+    let red = identifiability::greedy_hessian_reduction_from_jacobian(j_mat, identifiability::hessian_kappa_threshold())?;
     if !red.unstable_indices.is_empty() && !red.stable_indices.is_empty() {
         let j_stable = identifiability::submatrix_columns(j_mat, &red.stable_indices)?;
         let theta_stable: Vec<f64> = red.stable_indices.iter().map(|&i| theta[i]).collect();

@@ -628,8 +628,9 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
     let n_subcols = xy.y_subcolumn_mode.subcolumn_count().max(1);
     let is_gen_seq = matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. });
     let active_end = (0..xy.row_count()).rfind(|&r| {
-        (!is_gen_seq && xy.x_cells.get(r).is_some_and(|s| s.iter().any(|c| cell_has_entry(Some(c)))))
-            || ds.cells.get(r).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
+        let x_active =
+            if is_gen_seq { xy.x_cell_audit_at(r).0 } else { xy.x_cells.get(r).is_some_and(|s| s.iter().any(|c| cell_has_entry(Some(c)))) };
+        x_active || ds.cells.get(r).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
     });
     let mut x_vals = Vec::new();
     let mut y_vec = Vec::new();
@@ -643,20 +644,29 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
 
     if let Some(end_row) = active_end {
         for r in 0..=end_row {
-            let x_subs = if is_gen_seq { &[][..] } else { xy.x_cells.get(r).map(Vec::as_slice).unwrap_or(&[]) };
             let mut x_has_excluded = false;
             let mut x_has_non_num = false;
-            for xc in x_subs {
-                if xc.excluded {
+            let x_explicit = if is_gen_seq {
+                let (excl, _, _) = xy.x_cell_audit_at(r);
+                if excl {
                     x_has_excluded = true;
                     accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
                 }
-                if is_ignored_non_numeric_cell(xc) {
-                    x_non_num += 1;
-                    x_has_non_num = true;
+                false
+            } else {
+                let x_subs = xy.x_cells.get(r).map(Vec::as_slice).unwrap_or(&[]);
+                for xc in x_subs {
+                    if xc.excluded {
+                        x_has_excluded = true;
+                        accounting.excluded_cells = accounting.excluded_cells.saturating_add(1);
+                    }
+                    if is_ignored_non_numeric_cell(xc) {
+                        x_non_num += 1;
+                        x_has_non_num = true;
+                    }
                 }
-            }
-            let x_explicit = !is_gen_seq && x_subs.iter().any(|c| cell_has_entry(Some(c)));
+                x_subs.iter().any(|c| cell_has_entry(Some(c)))
+            };
             let xv_opt = xy.x_summary_at(r)?;
             let row_len = ds.cells.get(r).map_or(0, Vec::len);
             let all_y_blank = (0..row_len).all(|sub| cell_is_blank_unexcluded(ds.cell(r, sub)));
@@ -683,7 +693,7 @@ fn build_xy_glm_design(xy: &curvebook_doc::XyTable, selected: &[usize], glm_spec
                     row_labels.push(lbl);
                     x_vals.push(xv);
                     y_vec.push(yv);
-                } else if y_explicit || (sub == 0 && x_explicit) {
+                } else if y_explicit || (sub == 0 && (x_explicit || x_has_excluded)) {
                     skipped_rows += 1;
                     record_omitted_row_reason(
                         &mut accounting,

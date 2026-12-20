@@ -52,6 +52,21 @@ fn percent_decode_file_url_path(encoded: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+fn normalize_decoded_file_url_path(decoded: String, is_windows: bool) -> PathBuf {
+    if is_windows {
+        let bytes = decoded.as_bytes();
+        if bytes.len() >= 3
+            && bytes.first() == Some(&b'/')
+            && bytes.get(1).is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(2) == Some(&b':')
+            && let Some(stripped) = decoded.strip_prefix('/')
+        {
+            return PathBuf::from(stripped);
+        }
+    }
+    PathBuf::from(decoded)
+}
+
 /// Parse an OS open-file payload (either a `file://` URL from macOS `application:openURLs:` or a
 /// direct filesystem path from `application:openFile:`) into a validated [`PathBuf`].
 ///
@@ -78,7 +93,7 @@ pub fn parse_os_open_file_url(raw: &str) -> Option<PathBuf> {
         if decoded.is_empty() || decoded.contains('\0') {
             return None;
         }
-        return Some(PathBuf::from(decoded));
+        return Some(normalize_decoded_file_url_path(decoded, cfg!(windows)));
     }
     if raw.contains("://") {
         return None;
@@ -278,6 +293,23 @@ mod tests {
         assert_eq!(parse_os_open_file_url("/lab/projects/a\0b.curvebook"), None);
         assert_eq!(parse_os_open_file_url("file:///lab/projects/bad%ZZ.curvebook"), None);
         assert_eq!(parse_os_open_file_url("file:///lab/projects/truncated%2"), None);
+    }
+
+    #[test]
+    fn windows_drive_file_url_strips_leading_slash_only_on_windows() {
+        assert_eq!(
+            normalize_decoded_file_url_path(String::from("/C:/Lab/Projects/proj.curvebook"), true),
+            PathBuf::from("C:/Lab/Projects/proj.curvebook")
+        );
+        assert_eq!(normalize_decoded_file_url_path(String::from("/d:/Data/test.curvebook"), true), PathBuf::from("d:/Data/test.curvebook"));
+        assert_eq!(
+            normalize_decoded_file_url_path(String::from("/C:/Lab/Projects/proj.curvebook"), false),
+            PathBuf::from("/C:/Lab/Projects/proj.curvebook")
+        );
+        assert_eq!(
+            normalize_decoded_file_url_path(String::from("/lab/projects/test.curvebook"), true),
+            PathBuf::from("/lab/projects/test.curvebook")
+        );
     }
 
     #[test]

@@ -16,7 +16,88 @@ use super::helpers::{
     SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, studio_action_grid,
     studio_chip, studio_full_button, studio_segmented_patch_row_with_reason, studio_subheader_with_tooltip,
 };
-use super::{MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
+use super::{MvFormulaStudioState, MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
+
+/// Cache key for memoized MV formula operand highlights, syntax validation, and cycle checks (`HV-049`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MvFormulaEvalCacheKey {
+    pub sheet_id: curvebook_doc::SheetId,
+    pub mutation_seq: u64,
+    pub active_col: usize,
+    pub creating_new_col: bool,
+    pub formula: String,
+    pub locale: String,
+}
+
+/// Memoized MV formula evaluation bundle stored on [`MvFormulaStudioState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MvFormulaEvalCache {
+    pub key: MvFormulaEvalCacheKey,
+    pub operand_highlights: Vec<MvOperandHighlight>,
+    pub syntax_status: Result<String, String>,
+    pub formula_status: Result<String, String>,
+}
+
+struct MvFormulaEvalCtx<'a> {
+    ds: &'a DataSheet,
+    mv: &'a MultipleVariablesTable,
+    mutation_seq: u64,
+    active_col: usize,
+    creating_new_col: bool,
+    locale: &'a str,
+}
+
+fn ensure_mv_formula_eval(mv_state: &mut MvFormulaStudioState, eval_ctx: &MvFormulaEvalCtx<'_>, formula: &str) {
+    let hit = mv_state.eval_cache.as_ref().is_some_and(|c| {
+        c.key.sheet_id == eval_ctx.ds.id
+            && c.key.mutation_seq == eval_ctx.mutation_seq
+            && c.key.active_col == eval_ctx.active_col
+            && c.key.creating_new_col == eval_ctx.creating_new_col
+            && c.key.formula == formula
+            && c.key.locale == eval_ctx.locale
+    });
+    if hit {
+        if let Some(cached) = mv_state.eval_cache.as_ref()
+            && mv_state.operand_highlights != cached.operand_highlights
+        {
+            mv_state.operand_highlights.clone_from(&cached.operand_highlights);
+        }
+        return;
+    }
+    let operand_highlights = resolve_formula_operand_highlights(&eval_ctx.mv.variables, formula);
+    let valid_msg = || {
+        format!(
+            "{} • {}: {}",
+            tr(eval_ctx.locale, "inspector.mv.formula_valid"),
+            tr(eval_ctx.locale, "inspector.mv.operand_highlights"),
+            operand_highlights.len()
+        )
+    };
+    let syntax_status = if formula.trim().is_empty() {
+        Ok(tr(eval_ctx.locale, "inspector.mv.formula_empty_hint").to_owned())
+    } else {
+        parse_formula(formula).map(|_| valid_msg()).map_err(|e| e.to_string())
+    };
+    let formula_status = if formula.trim().is_empty() || eval_ctx.creating_new_col {
+        syntax_status.clone()
+    } else {
+        validate_no_formula_cycle(eval_ctx.mv, eval_ctx.active_col, formula).map(|()| valid_msg()).map_err(|e| e.to_string())
+    };
+    mv_state.operand_highlights.clone_from(&operand_highlights);
+    mv_state.eval_cache = Some(MvFormulaEvalCache {
+        key: MvFormulaEvalCacheKey {
+            sheet_id: eval_ctx.ds.id.clone(),
+            mutation_seq: eval_ctx.mutation_seq,
+            active_col: eval_ctx.active_col,
+            creating_new_col: eval_ctx.creating_new_col,
+            formula: formula.to_owned(),
+            locale: eval_ctx.locale.to_owned(),
+        },
+        operand_highlights,
+        syntax_status,
+        formula_status,
+    });
+}
 
 /// Extract colored column operand highlights from an MV formula expression in deterministic palette order.
 #[must_use]
@@ -532,13 +613,14 @@ pub(super) fn render_mv_formula_studio(
 
     // Keep live colored operand column outline highlights synced with the active formula!
     let effective_formula = if !state.mv.formula_draft.trim().is_empty() {
-        state.mv.formula_draft.as_str()
+        state.mv.formula_draft.clone()
     } else if let Some(VariableSource::Calculated { formula }) = mv.variables.get(active_col).map(|v| &v.source) {
-        formula.as_str()
+        formula.clone()
     } else {
-        ""
+        String::new()
     };
-    state.mv.operand_highlights = resolve_formula_operand_highlights(&mv.variables, effective_formula);
+    let init_eval_ctx = MvFormulaEvalCtx { ds, mv, mutation_seq, active_col, creating_new_col: active_col == col_count, locale };
+    ensure_mv_formula_eval(&mut state.mv, &init_eval_ctx, &effective_formula);
 
     // Variable selector row
     render_mv_variable_selector(ui, ds, mv, active_col, state, ctx_in, meta);
@@ -617,29 +699,16 @@ pub(super) fn render_mv_formula_studio(
                 .disabled_reason(edit_disabled_reason),
         );
 
-        // Recompute operand highlights after user edit inside same frame
-        state.mv.operand_highlights = resolve_formula_operand_highlights(&mv.variables, &state.mv.formula_draft);
-
-        // Live validation + cycle badge
-        let valid_msg = || {
-            format!(
-                "{} • {}: {}",
-                tr(locale, "inspector.mv.formula_valid"),
-                tr(locale, "inspector.mv.operand_highlights"),
-                state.mv.operand_highlights.len()
-            )
-        };
-        let syntax_status = if state.mv.formula_draft.trim().is_empty() {
-            Ok(tr(locale, "inspector.mv.formula_empty_hint").to_owned())
+        // Memoized operand highlights, syntax validation, and cycle check (`HV-049`).
+        let draft_snapshot = state.mv.formula_draft.clone();
+        let eval_ctx = MvFormulaEvalCtx { ds, mv, mutation_seq, active_col, creating_new_col, locale };
+        ensure_mv_formula_eval(&mut state.mv, &eval_ctx, &draft_snapshot);
+        let (syntax_ok, formula_ok) = if let Some(cached) = state.mv.eval_cache.as_ref() {
+            render_mv_formula_status_line(ui, tokens, draft_snapshot.trim().is_empty(), &cached.formula_status);
+            (cached.syntax_status.is_ok(), cached.formula_status.is_ok())
         } else {
-            parse_formula(&state.mv.formula_draft).map(|_| valid_msg()).map_err(|e| e.to_string())
+            (false, false)
         };
-        let formula_status = if state.mv.formula_draft.trim().is_empty() || creating_new_col {
-            syntax_status.clone()
-        } else {
-            validate_no_formula_cycle(mv, active_col, &state.mv.formula_draft).map(|()| valid_msg()).map_err(|e| e.to_string())
-        };
-        render_mv_formula_status_line(ui, tokens, state.mv.formula_draft.trim().is_empty(), &formula_status);
 
         // Colored operand column outline chips
         if !state.mv.operand_highlights.is_empty() {
@@ -671,7 +740,7 @@ pub(super) fn render_mv_formula_studio(
         let is_entered_col = mv.variables.get(active_col).is_some_and(|v| matches!(v.source, VariableSource::Entered));
         let is_calculated_col =
             !creating_new_col && mv.variables.get(active_col).is_some_and(|v| matches!(v.source, VariableSource::Calculated { .. }));
-        let can_apply = editable && !state.mv.formula_draft.trim().is_empty() && formula_status.is_ok();
+        let can_apply = editable && !state.mv.formula_draft.trim().is_empty() && formula_ok;
         let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some(tr(locale, "studio.disabled.mv_enter_formula_apply")));
         let apply_label = if creating_new_col { tr(locale, "inspector.mv.add_calculated_col") } else { tr(locale, "inspector.mv.apply_formula") };
         ui.add_space(tokens.metrics.space_xxs);
@@ -744,7 +813,7 @@ pub(super) fn render_mv_formula_studio(
         // Always provide a safe create-new-column path when an Entered column is focused so users
         // never overwrite entered data in-place or hit self-cycle errors (`AUD-09-18`).
         if is_entered_col {
-            let can_add_new = editable && !state.mv.formula_draft.trim().is_empty() && syntax_status.is_ok();
+            let can_add_new = editable && !state.mv.formula_draft.trim().is_empty() && syntax_ok;
             let add_reason = frozen_reason.or_else(|| (!can_add_new).then_some(tr(locale, "studio.disabled.mv_enter_formula_add")));
             if studio_full_button(
                 ui,
@@ -959,5 +1028,39 @@ fn render_mv_role_and_levels_tab(
             map.insert(state.mv.recode_from.trim().to_owned(), json!(state.mv.recode_to.trim()));
             intents.push_engine("table.recodeLevels", json!({ "sheet_id": ds.id.as_str(), "col": active_col, "mappings": map }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{SheetId, TableArchetype};
+
+    #[test]
+    fn mv_formula_eval_cache_hits_on_same_key_and_invalidates_on_changes() {
+        let mut mv = MultipleVariablesTable::new(2, 3).unwrap();
+        mv.variables[0].title = String::from("Dose");
+        mv.variables[1].title = String::from("Response");
+        let ds = DataSheet::new(SheetId::try_new("mv-1").unwrap(), "MV", TableArchetype::MultipleVariables(mv.clone())).unwrap();
+        let mut state = MvFormulaStudioState::default();
+
+        let ctx0 = MvFormulaEvalCtx { ds: &ds, mv: &mv, mutation_seq: 1, active_col: 1, creating_new_col: false, locale: "en" };
+        ensure_mv_formula_eval(&mut state, &ctx0, "= [Dose] * 2");
+        let first = state.eval_cache.clone().expect("cache populated");
+        assert!(first.syntax_status.is_ok());
+        assert!(first.formula_status.is_ok());
+        assert_eq!(first.operand_highlights.len(), 1);
+        assert_eq!(state.operand_highlights, first.operand_highlights);
+
+        // Same key reuses cached statuses without altering the cached key.
+        ensure_mv_formula_eval(&mut state, &ctx0, "= [Dose] * 2");
+        assert_eq!(state.eval_cache.as_ref(), Some(&first));
+
+        // Self-referencing formula on active_col 1 fails cycle check, while creating_new_col succeeds.
+        ensure_mv_formula_eval(&mut state, &ctx0, "= [Response] + 1");
+        assert!(state.eval_cache.as_ref().expect("cycle cache").formula_status.is_err());
+        let ctx_new = MvFormulaEvalCtx { creating_new_col: true, ..ctx0 };
+        ensure_mv_formula_eval(&mut state, &ctx_new, "= [Response] + 1");
+        assert!(state.eval_cache.as_ref().expect("new col cache").formula_status.is_ok());
     }
 }

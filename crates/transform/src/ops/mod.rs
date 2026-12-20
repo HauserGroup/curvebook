@@ -331,29 +331,42 @@ fn append_lineweaver_burk_diagnostics(sheet: &mut ResultSheet, selected_data_set
         }
         let n = xs.len();
         let (slope, intercept, r_sq, app_vmax, app_km) = if n >= 2 {
+            let mx_scale = xs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+            let my_scale = ys.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
             let nf = n as f64;
-            let mx = curvebook_math::sum::sum(&xs) / nf;
-            let my = curvebook_math::sum::sum(&ys) / nf;
-            let mut sxx = curvebook_math::sum::NeumaierSum::new();
-            let mut sxy = curvebook_math::sum::NeumaierSum::new();
-            let mut syy = curvebook_math::sum::NeumaierSum::new();
-            for (&x, &y) in xs.iter().zip(ys.iter()) {
-                let dx = x - mx;
-                let dy = y - my;
-                sxx.add(dx * dx);
-                sxy.add(dx * dy);
-                syy.add(dy * dy);
-            }
-            let sxx_v = sxx.total();
-            let sxy_v = sxy.total();
-            let syy_v = syy.total();
-            if sxx_v > 0.0 && sxx_v.is_finite() {
-                let b = sxy_v / sxx_v;
-                let a = my - b * mx;
-                let r2 = if syy_v > 0.0 { ((sxy_v * sxy_v) / (sxx_v * syy_v)).clamp_or_lo(0.0, 1.0) } else { 1.0 };
-                let vmax = if a.is_finite() && a.abs() > 1e-15 { Some(1.0 / a) } else { None };
-                let km = if a.is_finite() && a.abs() > 1e-15 && b.is_finite() { Some(b / a) } else { None };
-                (Some(b), Some(a), Some(r2), vmax, km)
+            let mx = if mx_scale == 0.0 { 0.0 } else { mx_scale * (curvebook_math::sum::sum_iter(xs.iter().map(|&x| x / mx_scale)) / nf) };
+            let my = if my_scale == 0.0 { 0.0 } else { my_scale * (curvebook_math::sum::sum_iter(ys.iter().map(|&y| y / my_scale)) / nf) };
+            let x_scale = xs.iter().map(|&x| (x - mx).abs()).fold(0.0_f64, f64::max);
+            let y_scale = ys.iter().map(|&y| (y - my).abs()).fold(0.0_f64, f64::max);
+            if x_scale > 0.0 && x_scale.is_finite() && y_scale.is_finite() {
+                let mut sxx = curvebook_math::sum::NeumaierSum::new();
+                let mut sxy = curvebook_math::sum::NeumaierSum::new();
+                let mut syy = curvebook_math::sum::NeumaierSum::new();
+                for (&x, &y) in xs.iter().zip(ys.iter()) {
+                    let u = (x - mx) / x_scale;
+                    let v = if y_scale > 0.0 { (y - my) / y_scale } else { 0.0 };
+                    sxx.add(u * u);
+                    sxy.add(u * v);
+                    syy.add(v * v);
+                }
+                let sxx_v = sxx.total();
+                let sxy_v = sxy.total();
+                let syy_v = syy.total();
+                if sxx_v > 0.0 && sxx_v.is_finite() {
+                    let b = if y_scale == 0.0 { 0.0 } else { (sxy_v / sxx_v) * (y_scale / x_scale) };
+                    let a = my - b * mx;
+                    let r2 = if y_scale == 0.0 || syy_v <= 0.0 {
+                        1.0
+                    } else {
+                        let r = sxy_v / (sxx_v.sqrt() * syy_v.sqrt());
+                        (r * r).clamp_or_lo(0.0, 1.0)
+                    };
+                    let vmax = (a.is_finite() && a != 0.0).then(|| 1.0 / a).filter(|v| v.is_finite());
+                    let km = (a.is_finite() && a != 0.0 && b.is_finite()).then(|| b / a).filter(|v| v.is_finite());
+                    (b.is_finite().then_some(b), a.is_finite().then_some(a), Some(r2), vmax, km)
+                } else {
+                    (None, None, None, None, None)
+                }
             } else {
                 (None, None, None, None, None)
             }
@@ -476,6 +489,65 @@ mod tests {
         assert!((rs.lookup_scalar("Lineweaver-Burk R squared", Some(0)).ok_or("r2")? - 1.0).abs() < 1e-12);
         assert!(rs.tabs.iter().any(|t| t.id == "lineweaver-burk-summary"));
         assert!(rs.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("distortion")));
+        Ok(())
+    }
+
+    #[test]
+    fn lineweaver_burk_diagnostics_handle_high_vmax_and_extreme_substrate_scale() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, Cell, ErrorPropagationMode, PharmacologyTransformPreset, SheetId, SubcolumnMode, TransformAnalysisSpec,
+            XyTable,
+        };
+
+        // HV-200 (a): High-velocity kinetics (Vmax = 1e18 -> intercept a = 1e-18 < 1e-15) must report finite Vmax & Km.
+        let mut xy_hi = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+        for (r, s) in [1.0_f64, 2.0, 4.0, 8.0].into_iter().enumerate() {
+            xy_hi.set_x_cell(r, Cell::number(s))?;
+            xy_hi.data_sets[0].cells[r][0] = Cell::number(1e18 * s / (2.0 + s));
+        }
+        let sh_hi = DataSheet::new(SheetId::new("xy-lb-hi"), "High Vmax", TableArchetype::Xy(xy_hi))?;
+        let spec_hi = AnalysisSpec::new(
+            SheetId::new("res-lb-hi"),
+            SheetId::new("xy-lb-hi"),
+            AnalysisKind::Transform(TransformAnalysisSpec::Math {
+                x_transform: None,
+                y_transform: None,
+                error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+                pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
+                interchange_xy: false,
+                zero_x_substitute: None,
+                asymmetric_ci_policy: Default::default(),
+            }),
+        )?;
+        let rs_hi = super::execute_analysis_transform(&sh_hi, &spec_hi, &TransformContext::default())?;
+        let vmax = rs_hi.lookup_scalar("Apparent Vmax", Some(0)).ok_or("missing Vmax for 1e18")?;
+        let km = rs_hi.lookup_scalar("Apparent Km", Some(0)).ok_or("missing Km for 1e18")?;
+        assert!((vmax - 1e18).abs() <= 1e-10 * 1e18, "got vmax={vmax:e}");
+        assert!((km - 2.0).abs() <= 1e-10, "got km={km:e}");
+
+        // HV-200 (b): Tiny substrate S ~ 1e-160 (1/S ~ 1e160 -> unscaled dx*dx overflows) must yield R^2 = 1.0, not 0.0.
+        let mut xy_tiny = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+        for (r, s) in [1e-160_f64, 2e-160, 4e-160, 8e-160].into_iter().enumerate() {
+            xy_tiny.set_x_cell(r, Cell::number(s))?;
+            xy_tiny.data_sets[0].cells[r][0] = Cell::number(100.0 * s / (2e-160 + s));
+        }
+        let sh_tiny = DataSheet::new(SheetId::new("xy-lb-tiny"), "Tiny S", TableArchetype::Xy(xy_tiny))?;
+        let spec_tiny = AnalysisSpec::new(
+            SheetId::new("res-lb-tiny"),
+            SheetId::new("xy-lb-tiny"),
+            AnalysisKind::Transform(TransformAnalysisSpec::Math {
+                x_transform: None,
+                y_transform: None,
+                error_propagation: ErrorPropagationMode::FirstOrderDeltaMethod,
+                pharmacology_preset: Some(PharmacologyTransformPreset::LineweaverBurk),
+                interchange_xy: false,
+                zero_x_substitute: None,
+                asymmetric_ci_policy: Default::default(),
+            }),
+        )?;
+        let rs_tiny = super::execute_analysis_transform(&sh_tiny, &spec_tiny, &TransformContext::default())?;
+        let r2 = rs_tiny.lookup_scalar("Lineweaver-Burk R squared", Some(0)).ok_or("missing r2")?;
+        assert!((r2 - 1.0).abs() < 1e-12, "expected R^2 = 1.0 at S~1e-160, got {r2}");
         Ok(())
     }
 }

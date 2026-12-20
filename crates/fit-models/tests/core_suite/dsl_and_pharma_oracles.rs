@@ -86,3 +86,24 @@ fn pharma_model_resolver_and_pkb_ci_conversion_match_analytical_identities() {
     assert_approx_eq(hi, 1e-6, 1e-18, 1e-12, "Kb upper from lower pKb");
     assert_eq!(kb_ci_from_pkb_ci(CiBound::Open, CiBound::Unavailable), (CiBound::Unavailable, CiBound::Open));
 }
+
+#[test]
+fn rk45_and_dsl_ode_integrate_picosecond_kinetics_below_legacy_step_floor() {
+    // HV-196: picosecond span = 1e-12 with steep/oscillatory dynamics requiring substeps << 1e-13.
+    // oracle: analytical solution y(t) = exp(-k * t) with k = 1e13, t_end = 1e-12 -> exp(-10).
+    let span = 1e-12_f64;
+    let k = 1e13_f64;
+    let expected = (-k * span).exp();
+    let rk = integrate_rk45(0.0, span, 1.0, |_t, y| Some(-k * y)).expect("RK45 picosecond exponential must converge");
+    assert_approx_eq(rk, expected, 1e-9, 1e-5, "RK45 picosecond exp(-10)");
+
+    // Oscillatory picosecond ODE y'(t) = omega * cos(omega * t), y(0) = 0 -> y(t) = sin(omega * t)
+    // with omega = 5e13 (period ~1.26e-13, requiring substeps ~1e-14 << 1e-13).
+    let omega = 5e13_f64;
+    let osc_rk = integrate_rk45(0.0, span, 0.0, |t, _y| Some(omega * (omega * t).cos())).expect("RK45 picosecond oscillation must converge");
+    assert_approx_eq(osc_rk, (omega * span).sin(), 1e-6, 1e-6, "RK45 picosecond sin(50)");
+
+    let dsl_ode = CompiledDslModel::compile("pico_ode", "Y0 = 1\ndY/dX = -w * sin(w * X)").expect("valid picosecond ODE");
+    let osc_dsl = dsl_ode.eval(&[span], &[omega], 0).expect("DSL ODE frontier must integrate picosecond oscillation");
+    assert_approx_eq(osc_dsl, (omega * span).cos(), 1e-6, 1e-6, "DSL ODE picosecond cos(50)");
+}

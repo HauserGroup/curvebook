@@ -199,7 +199,7 @@ pub(crate) fn check_search_metadata_with_built(
                 llms_full: build_llms_full_txt(root)?,
                 agents_md: build_agents_md(root)?,
                 skill_md: build_skill_md(root)?,
-                mcp_server_card: build_mcp_server_card_json(root)?,
+                mcp_server_card: build_mcp_server_card_json(root, None)?,
             };
             &owned
         }
@@ -364,7 +364,7 @@ mod tests {
         let out_dir = root.join("target/docs-manual/_root");
         write_sitemap_into(root.path(), None, &out_dir).unwrap();
         write_not_found_page(root.path()).unwrap();
-        write_llms_files_into(root.path(), &out_dir).unwrap();
+        write_llms_files_into(root.path(), &out_dir, None).unwrap();
         assert!(check_search_metadata_with_manual(root.path(), None).is_ok());
 
         let base = valid_landing("privacy.html");

@@ -187,3 +187,52 @@ fn nested_graph_unit_summary_omits_small_n_default_bar_and_95ci() -> TestResult 
     );
     Ok(())
 }
+
+#[test]
+fn nested_single_unit_bar_with_replicates_and_low_n_box_whisker_disclosures_are_honest() -> TestResult {
+    // CB-1335: n = 1 nested bar with replicate_overlay: Some(_) draws a bar (not points-only),
+    // so caption must state bars + inferential error bars omitted for n = 1.
+    let mut nested1 = NestedTable::new(1, 1, 2)?;
+    nested1.groups[0].title = String::from("Ctrl");
+    nested1.groups[0].subcolumn_titles = vec![String::from("Donor 1")];
+    nested1.groups[0].cells[0][0] = Cell::number(10.0);
+    nested1.groups[0].cells[1][0] = Cell::number(12.0);
+    let ds1 = DataSheet::new(SheetId::new("ds-n1-rep"), "N1Rep", TableArchetype::Nested(nested1.clone()))?;
+    let mut gs1 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-n1-rep"), &ds1)?;
+    gs1.spec.series[0].gdo = GraphicalDataObject::BarWithReplicates {
+        summary: SummaryMeasure::Mean,
+        fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+        border_color: Rgba8::BLACK,
+        border_width_pt: 1.0,
+        replicate_overlay: Some(ReplicateOverlayStyle::DeterministicBeeswarm),
+    };
+    gs1.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+    let summary1 = nested_graph_unit_summary(&gs1, &nested1).expect("n=1 summary");
+    assert!(
+        summary1.contains("bars show unit means") && summary1.contains("inferential error bars omitted for n = 1"),
+        "n = 1 bar with replicate overlay must honestly disclose drawn bar: `{summary1}`"
+    );
+
+    // CB-1338: Nested box-and-whisker with < 5 units falls back to points, so dispersion labels must omit whiskers.
+    let mut nested3 = NestedTable::new(1, 3, 2)?;
+    nested3.groups[0].title = String::from("Ctrl");
+    for b in 0..3 {
+        nested3.groups[0].cells[0][b] = Cell::number(5.0 + b as f64);
+        nested3.groups[0].cells[1][b] = Cell::number(6.0 + b as f64);
+    }
+    let ds3 = DataSheet::new(SheetId::new("ds-n3-box"), "N3Box", TableArchetype::Nested(nested3))?;
+    let mut gs3 = GraphSheet::new_uninitialized_for_data(SheetId::new("g-n3-box"), &ds3)?;
+    gs3.spec.series[0].gdo = GraphicalDataObject::BoxAndWhisker {
+        whiskers: curvebook_doc::WhiskerMethod::Tukey1_5Iqr,
+        fill_color: Rgba8::rgba(0x44, 0x77, 0xAA, 0xFF),
+        stroke_color: Rgba8::BLACK,
+        show_outliers: true,
+        show_all_points: false,
+    };
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds3)?;
+    doc.add_graph_sheet(gs3.clone())?;
+    let (_, whiskers) = curvebook_chart::scales::collect_graph_dispersion_labels(&gs3.spec, &doc);
+    assert!(whiskers.is_empty(), "nested box plot falling back to points (n < 5) must not disclose whiskers: {whiskers:?}");
+    Ok(())
+}

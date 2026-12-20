@@ -7,7 +7,7 @@ use curvebook_doc::{
 };
 use serde_json::{Value, json};
 
-use super::analysis::{merge_json_struct, parse_u64_json_value};
+use super::analysis::{json_object_has_all_keys, merge_json_struct, parse_u64_json_value, strip_null_default_keys};
 use super::export::compile_scene_for_sheet;
 use super::graph::{parse_canvas_resize_mode, parse_figure_canvas_preset, parse_rgba8, safe_scale_ratio, scale_finite, scale_rect_pt};
 use super::helpers::{bad_input, bad_input_ptr, next_unique_sheet_id, parse_sheet_id, require_layout_sheet, require_layout_sheet_mut};
@@ -194,7 +194,44 @@ pub(crate) fn exec_layout_set_spec(ctx: &mut Ctx<'_>, params: LayoutSetSpecParam
             {
                 return Err(DocError::TooManyLayoutItems { count: items_arr.len(), max: MAX_LAYOUT_ITEMS }.into());
             }
-            let merged = merge_json_struct(spec, spec_val)?;
+            const FULL_LAYOUT_SPEC_KEYS: &[&str] =
+                &["width", "height", "unit", "orientation", "grid_template", "align_plot_origins", "panel_badges", "background_fill", "items"];
+            const FULL_PROTRUSION_GRID_KEYS: &[&str] =
+                &["enabled", "col_gap_pt", "row_gap_pt", "page_margins_pt", "default_tell_width", "default_tell_height", "tight_fit"];
+            const FULL_SHARED_LEGEND_KEYS: &[&str] = &["enabled", "merge", "unique", "position", "bordered", "tell_size"];
+            const LAYOUT_NULL_RESET_KEYS: &[&str] = &[
+                "row_gutter_pt",
+                "col_gutter_pt",
+                "style_profile",
+                "share_linked_grid_labels",
+                "row_labels",
+                "col_labels",
+                "keep_own_axis_label_panel_ids",
+                "protrusion_grid",
+                "shared_legend",
+            ];
+
+            let merged = if json_object_has_all_keys(spec_val, FULL_LAYOUT_SPEC_KEYS) {
+                spec_val.clone()
+            } else {
+                let mut m = merge_json_struct(spec, spec_val)?;
+                if let Some(m_obj) = m.as_object_mut() {
+                    if let Some(pg_patch) = spec_val.get("protrusion_grid") {
+                        if json_object_has_all_keys(pg_patch, FULL_PROTRUSION_GRID_KEYS) {
+                            m_obj.insert(String::from("protrusion_grid"), pg_patch.clone());
+                        } else if let Some(merged_pg) = m_obj.get_mut("protrusion_grid") {
+                            strip_null_default_keys(merged_pg, &["placements"]);
+                        }
+                    }
+                    if let Some(sl_patch) = spec_val.get("shared_legend")
+                        && json_object_has_all_keys(sl_patch, FULL_SHARED_LEGEND_KEYS)
+                    {
+                        m_obj.insert(String::from("shared_legend"), sl_patch.clone());
+                    }
+                }
+                strip_null_default_keys(&mut m, LAYOUT_NULL_RESET_KEYS);
+                m
+            };
             *spec = deserialize_strict::<LayoutSpec>(&merged, "/spec").map_err(|mut err| {
                 let mut mapped = bad_input(format!("invalid layout `spec`: {err}"))
                     .with_remediation("Supply fields matching LayoutSpec or use shorthand fields without `spec`.");
@@ -280,6 +317,24 @@ fn resize_layout_spec(spec: &mut LayoutSpec, preset: FigureCanvasPreset, mode: C
             }
         }
     }
+    if let Some((x, y)) = spec.shared_legend.explicit_position_pt {
+        spec.shared_legend.explicit_position_pt = Some((
+            scale_finite(x, sx, "layout.shared_legend.explicit_position_pt.x")?,
+            scale_finite(y, sy, "layout.shared_legend.explicit_position_pt.y")?,
+        ));
+    }
+    if mode == CanvasResizeMode::ProportionalScale {
+        spec.protrusion_grid.col_gap_pt = scale_finite(spec.protrusion_grid.col_gap_pt, sx, "layout.protrusion_grid.col_gap_pt")?;
+        spec.protrusion_grid.row_gap_pt = scale_finite(spec.protrusion_grid.row_gap_pt, sy, "layout.protrusion_grid.row_gap_pt")?;
+        spec.protrusion_grid.page_margins_pt.left =
+            scale_finite(spec.protrusion_grid.page_margins_pt.left, sx, "layout.protrusion_grid.page_margins_pt.left")?;
+        spec.protrusion_grid.page_margins_pt.right =
+            scale_finite(spec.protrusion_grid.page_margins_pt.right, sx, "layout.protrusion_grid.page_margins_pt.right")?;
+        spec.protrusion_grid.page_margins_pt.top =
+            scale_finite(spec.protrusion_grid.page_margins_pt.top, sy, "layout.protrusion_grid.page_margins_pt.top")?;
+        spec.protrusion_grid.page_margins_pt.bottom =
+            scale_finite(spec.protrusion_grid.page_margins_pt.bottom, sy, "layout.protrusion_grid.page_margins_pt.bottom")?;
+    }
     Ok(())
 }
 
@@ -289,6 +344,7 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
         spec.width = fresh.width;
         spec.height = fresh.height;
         spec.unit = fresh.unit;
+        spec.orientation = fresh.orientation;
     }
     if let Some(ref unit_val) = fields.unit {
         spec.unit = parse_physical_unit(unit_val)?;
@@ -311,6 +367,8 @@ fn apply_layout_spec_fields(spec: &mut LayoutSpec, fields: &LayoutSpecFieldsPara
                 std::mem::swap(&mut spec.width, &mut spec.height);
             }
         }
+    } else if fields.width.is_some() || fields.height.is_some() {
+        spec.orientation = if spec.width >= spec.height { PageOrientation::Landscape } else { PageOrientation::Portrait };
     }
     match &fields.grid_template {
         None => {}

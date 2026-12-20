@@ -995,3 +995,23 @@ fn pzfx_roundtrip_preserves_literal_extended_curvebook_tags_without_accumulating
     assert_eq!(re2.data_sets[0].title, re1.data_sets[0].title);
     assert_eq!(re2.data_sets[1].title, re1.data_sets[1].title);
 }
+
+#[test]
+fn pzfx_compare_data_layer_detects_sub_1e12_femtomolar_corruption() {
+    // HV-533: zeroing a femtomolar value (< 1e-12) must be detected by `compare_pzfx_data_layer`.
+    let mut doc = ProjectDocument::new("Femtomolar Scale").unwrap();
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 1, 1).unwrap();
+    grp.data_sets[0].cells[0] = vec![Cell::number(1e-14), Cell::number(2e-14)];
+    doc.add_data_sheet(DataSheet::new("g-femto", "Femto", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+
+    let exported = export_pzfx_bytes(&doc).unwrap();
+    let re = import_pzfx_bytes(&exported.bytes).unwrap();
+    assert!(compare_pzfx_data_layer(&doc, &re.document).is_identical());
+
+    let mut corrupted = re.document.clone();
+    if let TableArchetype::Grouped(ref mut g) = corrupted.data_sheets[0].archetype {
+        g.data_sets[0].cells[0][0] = Cell::number(0.0);
+    }
+    let diff = compare_pzfx_data_layer(&doc, &corrupted);
+    assert!(!diff.is_identical(), "zeroing 1e-14 value must fail data-layer comparison");
+}

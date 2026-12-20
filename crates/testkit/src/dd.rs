@@ -64,14 +64,29 @@ impl DoubleDouble {
 
     #[must_use]
     pub fn sqrt(self) -> Self {
-        if self.hi <= 0.0 && self.lo <= 0.0 {
+        if self.hi.is_nan() || self.lo.is_nan() {
+            return Self { hi: f64::NAN, lo: f64::NAN };
+        }
+        if !self.hi.is_finite() || !self.lo.is_finite() {
+            let sum = self.hi + self.lo;
+            return if sum.is_infinite() && sum.is_sign_positive() { Self::from_f64(f64::INFINITY) } else { Self { hi: f64::NAN, lo: f64::NAN } };
+        }
+        let (hi, lo) = two_sum(self.hi, self.lo);
+        if hi == 0.0 && lo == 0.0 {
             return Self::ZERO;
         }
-        let x0 = self.hi.sqrt();
+        if hi < 0.0 || (hi == 0.0 && lo < 0.0) {
+            return Self { hi: f64::NAN, lo: f64::NAN };
+        }
+        if !hi.is_finite() {
+            return Self::from_f64(f64::INFINITY);
+        }
+        let norm = Self { hi, lo };
+        let x0 = norm.hi.sqrt();
         let approx = Self::from_f64(x0);
-        // Two Newton refinements reach full 106-bit accuracy: y_{k+1} = 0.5 * (y_k + self / y_k).
-        let y1 = (approx + self / approx) * Self::from_f64(0.5);
-        (y1 + self / y1) * Self::from_f64(0.5)
+        // Two Newton refinements reach full 106-bit accuracy: y_{k+1} = 0.5 * (y_k + norm / y_k).
+        let y1 = (approx + norm / approx) * Self::from_f64(0.5);
+        (y1 + norm / y1) * Self::from_f64(0.5)
     }
 
     #[must_use]
@@ -198,4 +213,43 @@ pub fn oracle_univariate_f64(values: &[f64]) -> (f64, f64, f64) {
     }
     let r1 = if css.hi > 0.0 { (auto_num / css).to_f64() } else { f64::NAN };
     (mean.to_f64(), sd, r1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DoubleDouble;
+
+    #[test]
+    fn double_double_sqrt_handles_zero_negative_non_canonical_lo_and_non_finite() {
+        assert_eq!(DoubleDouble::ZERO.sqrt(), DoubleDouble::ZERO);
+        assert_eq!(DoubleDouble { hi: -0.0, lo: -0.0 }.sqrt(), DoubleDouble::ZERO);
+
+        // Negative values must yield NaN rather than silently returning 0.0 (HV-189).
+        assert!(DoubleDouble::from_f64(-4.0).sqrt().to_f64().is_nan());
+        assert!(DoubleDouble { hi: -4.0, lo: -1e-20 }.sqrt().to_f64().is_nan());
+        assert!(DoubleDouble { hi: 0.0, lo: -1e-300 }.sqrt().to_f64().is_nan());
+        assert!(DoubleDouble::from_f64(f64::NEG_INFINITY).sqrt().to_f64().is_nan());
+        assert!(DoubleDouble::from_f64(f64::NAN).sqrt().to_f64().is_nan());
+        assert!(DoubleDouble { hi: 1.0, lo: f64::NAN }.sqrt().to_f64().is_nan());
+
+        // Positive lo with hi == 0.0 must not divide by zero (HV-189).
+        let small = DoubleDouble { hi: 0.0, lo: 1e-300 }.sqrt();
+        assert!(small.to_f64().is_finite());
+        assert!((small.to_f64() - 1e-150).abs() <= 1e-165, "got {}", small.to_f64());
+
+        let subnormal = DoubleDouble { hi: 0.0, lo: 5e-324 }.sqrt();
+        assert!(subnormal.to_f64().is_finite());
+        assert!((subnormal.to_f64() - 5e-324_f64.sqrt()).abs() <= 1e-175);
+
+        let exact = DoubleDouble { hi: 0.0, lo: 9.0 }.sqrt();
+        assert_eq!(exact.to_f64(), 3.0);
+
+        // +Inf maps to +Inf.
+        assert_eq!(DoubleDouble::from_f64(f64::INFINITY).sqrt().to_f64(), f64::INFINITY);
+
+        // High-precision check: sqrt(2)^2 == 2 to ~106 bits.
+        let s2 = DoubleDouble::from_f64(2.0).sqrt();
+        let err = (s2.sqr() - DoubleDouble::from_f64(2.0)).abs().to_f64();
+        assert!(err < 1e-30, "sqrt(2)^2 residual too large: {err:e}");
+    }
 }

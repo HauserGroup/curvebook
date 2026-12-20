@@ -175,7 +175,7 @@ fn r16_20_desktop_picker_and_headless_set_kind_parity_undo_and_rejection() -> Te
         let mut preview_spec = spec_before.clone();
         assert!(app.canvas_dialogs.change_graph_type.apply_to_spec(&mut preview_spec));
 
-        let commit_out = commit_active_modal_dialog(&mut app, |_, _| Err(String::from("unexpected palette callback")))?;
+        let commit_out = commit_active_modal_dialog(&mut app)?;
         assert_eq!(commit_out.command_id.as_deref(), Some("graph.setKind"));
 
         // Execute headless `graph.setKind` with equivalent preset parameters.

@@ -56,6 +56,14 @@ fn push_unique_str(out: &mut Vec<&'static str>, value: &'static str) {
     }
 }
 
+fn nested_series_emits_distribution(graph: &GraphSpec, nested: &curvebook_doc::NestedTable, series_idx: usize) -> bool {
+    nested.groups.iter().enumerate().any(|(g_idx, group)| {
+        let owner_idx = graph.series.iter().position(|s| s.data_set_index == g_idx).unwrap_or(0);
+        owner_idx == series_idx
+            && crate::column_grouped::nested::nested_group_active_unit_count(group) >= crate::column_grouped::nested::NESTED_DISTRIBUTION_MIN_UNITS
+    })
+}
+
 /// Collect deduplicated active error-bar and whisker labels for `graph` (`F4.5`).
 #[must_use]
 pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -64,7 +72,7 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
 
     match graph.kind {
         GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival => {
-            for series in &graph.series {
+            for (s_idx, series) in graph.series.iter().enumerate() {
                 if !series.show_raw_data {
                     continue;
                 }
@@ -77,7 +85,13 @@ pub fn collect_graph_dispersion_labels(graph: &GraphSpec, doc: &ProjectDocument)
                 });
                 match &series.gdo {
                     GraphicalDataObject::BoxAndWhisker { whiskers: method, .. } | GraphicalDataObject::Raincloud { whiskers: method, .. } => {
-                        push_unique_str(&mut whiskers, whisker_method_label(*method));
+                        let emits_whiskers = match ds.map(|d| &d.archetype) {
+                            Some(TableArchetype::Nested(nested)) => nested_series_emits_distribution(graph, nested, s_idx),
+                            _ => true,
+                        };
+                        if emits_whiskers {
+                            push_unique_str(&mut whiskers, whisker_method_label(*method));
+                        }
                     }
                     GraphicalDataObject::KaplanMeierStep { show_greenwood_ci, error_display, .. } => {
                         if let Some(metric) = error_display {

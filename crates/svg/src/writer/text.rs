@@ -7,7 +7,9 @@ use curvebook_text::{
     outline_rich_text_with_typography_and_ctx, record_fallback_event, script_baseline_offset_pt, strip_invisible_chars,
 };
 
-use super::format::{escape_xml, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar};
+use super::format::{
+    escape_xml, escaped_xml_len, format_opacity, format_pt, format_scalar, format_style_scalar, is_formatted_zero, write_opacity, write_scalar,
+};
 use super::path::CompactPathWriter;
 use super::{MAX_SVG_GLYPH_USES, MAX_SVG_PATH_COMMANDS, OutlinedGlyphKey, SvgError, SvgRenderCtx};
 
@@ -71,6 +73,9 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             if clean_text.is_empty() {
                 continue;
             }
+            let fam_bytes = span.font_family.as_deref().map_or(0, |f| if f.is_empty() { 0 } else { escaped_xml_len(f).saturating_add(16) });
+            let min_span_bytes = escaped_xml_len(&clean_text).saturating_add(fam_bytes).saturating_add(15);
+            ctx.check_output_budget(min_span_bytes)?;
             if span.color.unwrap_or(text.color).a > 0 {
                 ctx.record_style(span.weight, span.slope);
                 if ctx.options.embed_fonts && !ctx.options.outline_text && ctx.typography.has_primary_face() {
@@ -140,6 +145,7 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             }
             let escaped_text = escape_xml(&clean_text);
             let _ = write!(ctx.body, ">{escaped_text}</tspan>");
+            ctx.check_output_budget(0)?;
         }
     }
 

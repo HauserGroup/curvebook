@@ -26,6 +26,9 @@ pub const MAX_EMF_PRIMITIVES: usize = 500_000;
 /// Hard ceiling on emitted EMF byte length (320 MiB, accommodating a full `MAX_RASTER_PIXELS` DIB).
 pub const MAX_EMF_OUTPUT_BYTES: usize = 320 * 1024 * 1024;
 
+/// Hard ceiling on nested `PushClip` depth in EMF output (matching raster `MAX_RASTER_CLIP_DEPTH`).
+pub const MAX_EMF_CLIP_DEPTH: usize = 64;
+
 /// Maximum buffered cubic control points before flushing an `EMR_POLYBEZIERTO` chunk
 /// (3,072 points = 1,024 cubic segments = ~24 KiB record), keeping pre-budget memory bounded.
 const MAX_EMF_BEZIER_CHUNK_POINTS: usize = 3 * 1024;
@@ -371,6 +374,23 @@ impl EmfWriter {
         }
     }
 
+    pub(super) fn effective_under_color(&self, target_box: Option<RectPt>) -> Rgba8 {
+        let mut under = self.bg_color;
+        let Some(b) = target_box else {
+            return under;
+        };
+        let cx = b.x + 0.5 * b.width;
+        let cy = b.y + 0.5 * b.height;
+        for &(layer_rect, layer_color) in &self.filled_layers {
+            let contains_center = cx >= layer_rect.x && cx <= layer_rect.right() && cy >= layer_rect.y && cy <= layer_rect.bottom();
+            let contained_within = b.x >= layer_rect.x && b.y >= layer_rect.y && b.right() <= layer_rect.right() && b.bottom() <= layer_rect.bottom();
+            if contains_center || contained_within {
+                under = layer_color;
+            }
+        }
+        under
+    }
+
     pub(super) fn set_polyfill_mode(&mut self, mode: u32) -> Result<(), RenderError> {
         if self.active_dc.polyfill_mode != mode {
             self.emit_u32_record(EMR_SETPOLYFILLMODE, &[mode])?;
@@ -380,6 +400,9 @@ impl EmfWriter {
     }
 
     fn push_clip(&mut self, rect: RectPt) -> Result<(), RenderError> {
+        if self.clip_depth >= MAX_EMF_CLIP_DEPTH {
+            return Err(RenderError::InvalidTarget { message: format!("EMF clip nesting depth exceeds maximum {MAX_EMF_CLIP_DEPTH}") });
+        }
         let logical_rect = if rect_is_finite(rect) { rect_to_logical(rect) } else { [0, 0, 0, 0] };
         self.emit_empty_record(EMR_SAVEDC)?;
         self.saved_dc_states.push(self.active_dc);

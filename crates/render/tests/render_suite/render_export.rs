@@ -1070,11 +1070,13 @@ fn selective_raster_layer_area_clamp_never_rounds_above_max_raster_pixels() {
 #[test]
 fn selective_raster_layers_enforce_layer_count_and_cumulative_pixel_budgets() {
     use curvebook_chart::RasterLayer;
-    use curvebook_render::resolve_selective_raster_layers;
+    use curvebook_render::{MAX_SELECTIVE_RASTER_LAYERS, MAX_SELECTIVE_RASTER_TOTAL_PIXELS, resolve_selective_raster_layers};
     use curvebook_text::ExportTypography;
 
     // 2 huge non-overlapping layers each within MAX_RASTER_PIXELS (e.g. 8000x8000 = 64M px each -> 128M total).
-    let mut scene = ChartScene::new("cb1325", "LayerBudget", 1000.0, 1000.0, Some(Rgba8::WHITE));
+    // CB-1339: exceeding cumulative pixel budget must downscale every layer's DPI to stay within budget
+    // rather than failing valid dense exports with a hard error.
+    let mut scene = ChartScene::new("cb1339", "LayerBudget", 1000.0, 1000.0, Some(Rgba8::WHITE));
     for i in 0..2_usize {
         let start = scene.primitives.len();
         scene.primitives.push(ScenePrimitive::Path {
@@ -1086,9 +1088,32 @@ fn selective_raster_layers_enforce_layer_count_and_cumulative_pixel_budgets() {
         let end = scene.primitives.len();
         scene.raster_layers.push(RasterLayer::new(format!("l-{i}"), start, end, RectPt::new(0.0, 0.0, 960.0, 960.0), None, 600));
     }
-    let res = resolve_selective_raster_layers(&scene, None, ExportTypography::global_default());
+    let resolved = resolve_selective_raster_layers(&scene, None, ExportTypography::global_default())
+        .expect("cumulative pixel overflow must downscale gracefully");
+    assert_eq!(resolved.len(), 2);
+    let total_px: u64 = resolved.iter().map(|l| u64::from(l.image.pixel_size.0) * u64::from(l.image.pixel_size.1)).sum();
     assert!(
-        matches!(res, Err(curvebook_render::RenderError::InvalidTarget { .. })),
-        "cumulative selective raster layer pixels exceeding budget must fail"
+        total_px <= MAX_SELECTIVE_RASTER_TOTAL_PIXELS,
+        "downscaled cumulative pixels {total_px} must stay <= {MAX_SELECTIVE_RASTER_TOTAL_PIXELS}"
+    );
+    assert!(resolved[0].image.pixel_size.0 < 8000, "each layer must be downscaled below its unscaled 8000px width");
+
+    // Layer-count cap remains a hard error.
+    let mut too_many = ChartScene::new("cb1339-cap", "LayerCountCap", 200.0, 200.0, Some(Rgba8::WHITE));
+    for i in 0..=MAX_SELECTIVE_RASTER_LAYERS {
+        let start = too_many.primitives.len();
+        too_many.primitives.push(ScenePrimitive::Path {
+            path: Path2D::rect(RectPt::new(1.0, 1.0, 2.0, 2.0)),
+            fill: Some(FillPaint::solid(Rgba8::BLACK)),
+            stroke: None,
+            clip: None,
+        });
+        let end = too_many.primitives.len();
+        too_many.raster_layers.push(RasterLayer::new(format!("cap-{i}"), start, end, RectPt::new(0.0, 0.0, 20.0, 20.0), None, 72));
+    }
+    let cap_res = resolve_selective_raster_layers(&too_many, None, ExportTypography::global_default());
+    assert!(
+        matches!(cap_res, Err(curvebook_render::RenderError::InvalidTarget { .. })),
+        "exceeding MAX_SELECTIVE_RASTER_LAYERS must still return InvalidTarget"
     );
 }

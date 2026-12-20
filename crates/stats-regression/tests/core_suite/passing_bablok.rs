@@ -203,3 +203,55 @@ fn passing_bablok_execute_and_run_analysis_across_all_archetypes() {
     assert_approx_eq(scalar_by_key(&res_mv, "N"), xs.len() as f64, 1e-12, 1e-12, "excluded row skipped");
     assert_approx_eq(scalar_by_key(&res_mv, "Slope"), 2.0, 0.05, 0.05, "MV col 1 vs 2 slope");
 }
+
+#[test]
+fn passing_bablok_cusum_scale_invariance_generated_seq_accounting_and_checklist_format() {
+    use curvebook_doc::{DataSheet, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+
+    // HV-612: Strongly nonlinear quadratic curve at unit scale vs picomolar (1e-12) and 1e-160 scales.
+    // Removing `1.0 +` tolerance floors preserves exact CUSUM H, z_H, and P across scales.
+    let n = 100_usize;
+    let x_unit: Vec<f64> = (1..=n).map(|i| i as f64).collect();
+    let y_unit: Vec<f64> = x_unit.iter().map(|&x| x * x).collect();
+    let base = passing_bablok_regression(&x_unit, &y_unit, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(!base.linearity_passed && base.cusum_p_value < 1e-4, "unit quadratic must fail CUSUM linearity: p={}", base.cusum_p_value);
+
+    for scale in [1e-12_f64, 1e-160_f64] {
+        let xs: Vec<f64> = x_unit.iter().map(|&v| v * scale).collect();
+        let ys: Vec<f64> = y_unit.iter().map(|&v| v * scale).collect();
+        let scaled = passing_bablok_regression(&xs, &ys, ConfidenceLevel::DEFAULT_95).unwrap();
+        assert!(!scaled.linearity_passed, "scale={scale:e} nonlinear data must fail CUSUM linearity");
+        assert_approx_eq(scaled.cusum_h, base.cusum_h, 1e-10, 1e-10, "CUSUM H scale invariance");
+        assert_approx_eq(scaled.cusum_statistic, base.cusum_statistic, 1e-10, 1e-10, "CUSUM z_H scale invariance");
+        assert_approx_eq(scaled.cusum_p_value, base.cusum_p_value, 1e-10, 1e-10, "CUSUM P scale invariance");
+    }
+
+    // HV-612 huge-slope hypot check: y scaled by 1e160 vs unit x has slope ~ 1e160 and stays finite.
+    let y_huge: Vec<f64> = y_unit.iter().map(|&v| v * 1e160).collect();
+    let huge = passing_bablok_regression(&x_unit, &y_huge, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(huge.cusum_h.is_finite() && huge.cusum_p_value.is_finite() && !huge.linearity_passed);
+
+    // HV-613 & HV-615: GeneratedSequence excluded X accounting and adaptive checklist formatting.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n + 1).unwrap();
+    xy.x_mode = XColumnMode::GeneratedSequence { start: 1e-12, step: 1e-12, progression: SequenceProgression::Arithmetic };
+    for r in 0..n {
+        xy.data_sets[0].cells[r][0] = Cell::number(((r + 1) as f64).powi(2) * 1e-12);
+    }
+    xy.x_cells[n][0].excluded = true;
+    xy.data_sets[0].cells[n][0] = Cell::number(1e-9);
+    let ds = DataSheet::new(SheetId::new("pb-gen"), "PB Gen", TableArchetype::Xy(xy)).unwrap();
+    let res = run_kind(&ds, AnalysisKind::PassingBablok(PassingBablokSpec { x_column: 0, y_column: 1 })).unwrap();
+    let acc = res.observation_accounting.as_ref().expect("accounting");
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_missing, 0);
+
+    let cusum_item = res.checklist.iter().find(|c| c.assumption.contains("CUSUM")).expect("CUSUM checklist");
+    let cusum_metric = cusum_item.diagnostic_metric.as_deref().expect("metric");
+    assert!(cusum_metric.contains("P < 0.0001"), "expected 'P < 0.0001', got: {cusum_metric}");
+    assert!(!cusum_metric.contains("P = <"), "must never emit 'P = <', got: {cusum_metric}");
+
+    let eq_item = res.checklist.iter().find(|c| c.assumption.contains("Method equivalence")).expect("equivalence checklist");
+    let eq_metric = eq_item.diagnostic_metric.as_deref().expect("metric");
+    assert!(!eq_metric.contains("intercept = 0.0000"), "small-scale intercept must not collapse to 0.0000: {eq_metric}");
+}

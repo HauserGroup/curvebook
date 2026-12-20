@@ -1094,19 +1094,21 @@ pub(super) fn render_selected_image_handles(
             state.active_snap_guides.clear();
             match commit {
                 RectHandleCommit::Image { is_layout, .. } => {
-                    let cmd = if is_layout { "layout.updateImage" } else { "graph.updateImage" };
-                    let idx_key = if is_layout { "item_index" } else { "annotation_index" };
-                    intents.push_engine(
-                        cmd,
-                        json!({
-                            "sheet_id": sheet_id.as_str(),
-                            idx_key: target_idx,
-                            "bounds_pt": [b.x, b.y, b.width, b.height],
-                        }),
-                    );
-                    let wid = if is_layout { format!("canvas.layout_panel.{target_idx}") } else { format!("canvas.graph_ann.{target_idx}") };
-                    let msg = a11y_spatial::format_canvas_resized(&ov.app.locale, "Embedded Image", b.width, b.height);
-                    state.live_announcements.push_polite("canvas", msg, Some(wid));
+                    if b != orig_b {
+                        let cmd = if is_layout { "layout.updateImage" } else { "graph.updateImage" };
+                        let idx_key = if is_layout { "item_index" } else { "annotation_index" };
+                        intents.push_engine(
+                            cmd,
+                            json!({
+                                "sheet_id": sheet_id.as_str(),
+                                idx_key: target_idx,
+                                "bounds_pt": [b.x, b.y, b.width, b.height],
+                            }),
+                        );
+                        let wid = if is_layout { format!("canvas.layout_panel.{target_idx}") } else { format!("canvas.graph_ann.{target_idx}") };
+                        let msg = a11y_spatial::format_canvas_resized(&ov.app.locale, "Embedded Image", b.width, b.height);
+                        state.live_announcements.push_polite("canvas", msg, Some(wid));
+                    }
                 }
                 RectHandleCommit::GraphAnnotation { gs, kind } => {
                     if b != orig_b {
@@ -1189,17 +1191,19 @@ pub(super) fn render_selected_image_handles(
                 paint_hover_hud_card(ov.painter, pos + vec2(12.0, -18.0), &readout, ov.tokens);
             }
             if rot_resp.drag_stopped_by(egui::PointerButton::Primary) {
-                commit_rot = Some(g.current_rotation_deg);
+                commit_rot = Some((g.initial_rotation_deg, g.current_rotation_deg));
             }
         }
-        if let Some(next_rot) = commit_rot {
+        if let Some((orig_rot, next_rot)) = commit_rot {
             state.image_gesture = None;
-            let cmd = if is_layout { "layout.updateImage" } else { "graph.updateImage" };
-            let idx_key = if is_layout { "item_index" } else { "annotation_index" };
-            intents.push_engine(cmd, json!({ "sheet_id": sheet_id.as_str(), idx_key: target_idx, "rotation_deg": next_rot }));
-            let wid = if is_layout { format!("canvas.layout_panel.{target_idx}") } else { format!("canvas.graph_ann.{target_idx}") };
-            let msg = a11y_spatial::format_canvas_rotated(&ov.app.locale, "Embedded Image", next_rot);
-            state.live_announcements.push_polite("canvas", msg, Some(wid));
+            if (next_rot - orig_rot).abs() > 1e-6 {
+                let cmd = if is_layout { "layout.updateImage" } else { "graph.updateImage" };
+                let idx_key = if is_layout { "item_index" } else { "annotation_index" };
+                intents.push_engine(cmd, json!({ "sheet_id": sheet_id.as_str(), idx_key: target_idx, "rotation_deg": next_rot }));
+                let wid = if is_layout { format!("canvas.layout_panel.{target_idx}") } else { format!("canvas.graph_ann.{target_idx}") };
+                let msg = a11y_spatial::format_canvas_rotated(&ov.app.locale, "Embedded Image", next_rot);
+                state.live_announcements.push_polite("canvas", msg, Some(wid));
+            }
         }
     }
 }

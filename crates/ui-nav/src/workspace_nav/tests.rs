@@ -152,3 +152,118 @@ fn cuc_11_imported_stale_and_empty_histogram_status_badges() {
     assert!(result_is_warning_or_stale(doc.result_sheets.first().expect("r1")));
     assert!(!graph_is_warning_or_stale(&doc, doc.graph_sheets.first().expect("g-hist")));
 }
+
+#[test]
+fn hv606_607_608_frozen_stale_imported_badge_ancestor_expand_and_unicode_sort() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ResultStatus};
+
+    let mut doc = ProjectDocument::new("hv-nav-suite").unwrap();
+    let d1 = DataSheet::new(SheetId::from("d1"), "Über", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 2).unwrap())).unwrap();
+    let d2 = DataSheet::new(SheetId::from("d2"), "alpha", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 2).unwrap())).unwrap();
+    let mut r_frozen_stale =
+        ResultSheet::new(AnalysisSpec::new("r-fs", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    r_frozen_stale.status = ResultStatus::FrozenStale;
+    r_frozen_stale.frozen = true;
+
+    let mut r_imported =
+        ResultSheet::new(AnalysisSpec::new("r-imp", "d2", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    r_imported.status = ResultStatus::Imported;
+
+    let mut r_frozen_fresh =
+        ResultSheet::new(AnalysisSpec::new("r-frz", "d2", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    r_frozen_fresh.status = ResultStatus::UpToDate;
+    r_frozen_fresh.frozen = true;
+
+    let d3 = DataSheet::new(SheetId::from("d3"), "äpfel", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 2, 2).unwrap())).unwrap();
+
+    let mut g_dep = GraphSheet {
+        id: SheetId::from("g-dep"),
+        title: String::from("Dependent Graph"),
+        initialized: true,
+        spec: GraphSpec::default_for_data_sheet(&d1),
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    g_dep.spec.series[0].source_sheet_id = SheetId::from("r-fs");
+
+    doc.data_sheets.extend([d1, d2, d3]);
+    doc.result_sheets.extend([r_frozen_stale, r_imported, r_frozen_fresh]);
+    doc.graph_sheets.push(g_dep);
+    doc.active_sheet_id = Some(SheetId::from("r-fs"));
+
+    let mut nav = WorkspaceNavState { nesting_mode: NavigatorNestingMode::NestedResultsUnderData, ..WorkspaceNavState::default() };
+    nav.sync_from_document(&doc);
+
+    // HV-606: FrozenStale is dirty & propagates to dependent graph; fresh Imported has Imported badge; fresh frozen has Frozen badge.
+    let fs_entry = nav.all_entries.iter().find(|e| e.sheet_id.as_str() == "r-fs").unwrap();
+    assert!(fs_entry.is_dirty, "FrozenStale must set is_dirty");
+    assert!(fs_entry.is_frozen);
+    assert!(graph_is_warning_or_stale(&doc, doc.graph_sheets.first().unwrap()), "graph referencing FrozenStale result must be stale");
+
+    let imp_entry = nav.all_entries.iter().find(|e| e.sheet_id.as_str() == "r-imp").unwrap();
+    assert!(imp_entry.badges.iter().any(|b| b.kind == NavigatorBadgeKind::Imported));
+    assert!(!imp_entry.is_dirty);
+
+    let frz_entry = nav.all_entries.iter().find(|e| e.sheet_id.as_str() == "r-frz").unwrap();
+    assert!(frz_entry.is_frozen);
+    assert!(frz_entry.badges.iter().any(|b| b.kind == NavigatorBadgeKind::Frozen));
+
+    // HV-607: expand_ancestors_for_sheet removes only the target's ancestors, preserving unrelated collapsed parents.
+    nav.nested_collapsed_parents.insert(SheetId::from("d1"));
+    nav.nested_collapsed_parents.insert(SheetId::from("d2"));
+    nav.expand_ancestors_for_sheet(&SheetId::from("r-fs"));
+    assert!(!nav.nested_collapsed_parents.contains(&SheetId::from("d1")));
+    assert!(nav.nested_collapsed_parents.contains(&SheetId::from("d2")));
+
+    // HV-608: collect_current_family_ids traverses upstream from dependent sheet when family_nodes is empty.
+    nav.family_nodes.clear();
+    let fam = nav.collect_current_family_ids(&doc);
+    assert!(fam.contains(&SheetId::from("r-fs")));
+    assert!(fam.contains(&SheetId::from("d1")));
+    assert!(fam.contains(&SheetId::from("g-dep")));
+
+    // HV-608: Unicode case-insensitive portfolio card sort (`alpha` < `äpfel` < `Über`).
+    nav.gallery.open = true;
+    nav.gallery.filter_folder = Some(SheetFolderKind::Data);
+    nav.gallery.sort_order = GallerySortOrder::NameAsc;
+    nav.sync_from_document(&doc);
+    let titles: Vec<&str> = nav.gallery.cards.iter().map(|c| c.title.as_str()).collect();
+    assert_eq!(titles, vec!["alpha", "äpfel", "Über"]);
+}
+
+#[test]
+fn portfolio_current_family_filter_uses_family_anchor_sheet_id() {
+    let mut doc = ProjectDocument::new("Family Anchor Test").unwrap();
+    let d1 =
+        DataSheet::new(SheetId::from("d1"), "Data 1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).unwrap())).unwrap();
+    let r_sib = ResultSheet::new(AnalysisSpec::new("r1", "d1", AnalysisKind::OneWayAnova(Default::default())).unwrap()).unwrap();
+    let g_sib = GraphSheet {
+        id: SheetId::from("g1"),
+        title: String::from("Graph Sibling"),
+        initialized: true,
+        spec: GraphSpec::default_for_data_sheet(&d1),
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let d_other =
+        DataSheet::new(SheetId::from("d2"), "Unrelated Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).unwrap()))
+            .unwrap();
+    doc.data_sheets.push(d1);
+    doc.data_sheets.push(d_other);
+    doc.result_sheets.push(r_sib);
+    doc.graph_sheets.push(g_sib);
+    // Simulate clicking sibling graph `g1` in the Family pane while anchor stays pinned on `d1`.
+    doc.family_anchor_sheet_id = Some(SheetId::from("d1"));
+    doc.active_sheet_id = Some(SheetId::from("g1"));
+
+    let mut nav = WorkspaceNavState::default();
+    nav.sync_from_document(&doc);
+    let cards = nav.build_gallery_cards_with(&doc, "", GallerySortOrder::NavigatorOrder, true);
+    let card_ids: BTreeSet<&str> = cards.iter().map(|c| c.sheet_id.as_str()).collect();
+    assert!(card_ids.contains("d1"), "anchor data sheet must be present");
+    assert!(card_ids.contains("g1"), "active graph sheet must be present");
+    assert!(card_ids.contains("r1"), "sibling result sheet under family anchor must remain visible");
+    assert!(!card_ids.contains("d2"), "unrelated sheet must be filtered out");
+}

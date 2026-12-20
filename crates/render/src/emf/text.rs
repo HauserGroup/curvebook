@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
-use curvebook_chart::{PointPt, PositionedText};
+use curvebook_chart::{PointPt, PositionedText, RectPt};
 use curvebook_palette::Rgba8;
 use curvebook_text::{
-    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, char_advance_pt_with_typography, effective_span_scale,
+    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanScript, effective_span_scale,
     measure_text_pt_with_typography,
     metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
     script_baseline_offset_pt,
@@ -57,8 +57,15 @@ impl EmfWriter {
                 if raw_color.a > 0 && span_size_pt > 0.0 {
                     let x_pt = text.anchor_pt.x + cursor_x * cos_a - baseline_dy * sin_a;
                     let y_pt = text.anchor_pt.y + cursor_x * sin_a + baseline_dy * cos_a;
-                    let color = blend_over_bg(raw_color, self.bg_color);
-                    self.emit_text_span(span, PointPt::new(x_pt, y_pt), span_size_pt, rad, escapement_tenths, color, typography)?;
+                    let origin = PointPt::new(x_pt, y_pt);
+                    let color = if raw_color.a == u8::MAX {
+                        raw_color
+                    } else {
+                        let span_box = text_span_bbox_pt(origin, span_w, span_size_pt, sin_a, cos_a);
+                        let under_color = self.effective_under_color(span_box);
+                        blend_over_bg(raw_color, under_color)
+                    };
+                    self.emit_text_span(span, origin, span_size_pt, rad, escapement_tenths, color, typography)?;
                 }
                 cursor_x += span_w;
             }
@@ -99,13 +106,30 @@ impl EmfWriter {
         let mut utf16_units: Vec<u16> = Vec::with_capacity(needed_units);
         let mut dx_logical: Vec<u32> = Vec::with_capacity(needed_units);
         let mut total_adv_pt = 0.0_f64;
+        let mut single_char = RichText::new(vec![RichSpan {
+            text: String::with_capacity(4),
+            weight: span.weight,
+            slope: span.slope,
+            script: SpanScript::default(),
+            underline: false,
+            scale: 1.0,
+            color: None,
+            font_family: span.font_family.clone(),
+        }]);
+        let mut measure_char_adv = |ch: char| -> f64 {
+            if let Some(s) = single_char.spans.first_mut() {
+                s.text.clear();
+                s.text.push(ch);
+            }
+            measure_text_pt_with_typography(&single_char, size_pt, typography, None).width_pt.max(0.0)
+        };
 
         for ch in span.text.chars() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
             if ch == '\t' {
-                let space_adv_pt = char_advance_pt_with_typography(' ', size_pt, span.weight, span.slope, typography).max(0.0);
+                let space_adv_pt = measure_char_adv(' ');
                 let space_adv_log = scale_logical(space_adv_pt).max(0) as u32;
                 for _ in 0..4 {
                     utf16_units.push(u16::from(b' '));
@@ -114,8 +138,8 @@ impl EmfWriter {
                 total_adv_pt += 4.0 * space_adv_pt;
                 continue;
             }
-            let adv_pt = char_advance_pt_with_typography(ch, size_pt, span.weight, span.slope, typography);
-            let adv_log = scale_logical(adv_pt.max(0.0)).max(0) as u32;
+            let adv_pt = measure_char_adv(ch);
+            let adv_log = scale_logical(adv_pt).max(0) as u32;
             let mut u16_buf = [0u16; 2];
             let encoded = ch.encode_utf16(&mut u16_buf);
             if let Some(&first) = encoded.first() {
@@ -126,7 +150,7 @@ impl EmfWriter {
                 utf16_units.push(second);
                 dx_logical.push(0);
             }
-            total_adv_pt += adv_pt.max(0.0);
+            total_adv_pt += adv_pt;
         }
 
         let family = normalize_emf_font_family(span.font_family.as_deref());
@@ -187,4 +211,26 @@ impl EmfWriter {
         }
         Ok(())
     }
+}
+
+fn text_span_bbox_pt(origin_pt: PointPt, span_w: f64, size_pt: f64, sin_a: f64, cos_a: f64) -> Option<RectPt> {
+    let adv = if span_w.is_finite() && span_w > 0.0 { span_w } else { 0.0 };
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for u in [0.0_f64, adv] {
+        for v in [-size_pt, 0.25 * size_pt] {
+            let px = origin_pt.x + u * cos_a - v * sin_a;
+            let py = origin_pt.y + u * sin_a + v * cos_a;
+            if !px.is_finite() || !py.is_finite() {
+                return None;
+            }
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+    }
+    Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
 }

@@ -133,13 +133,30 @@ impl ImportState {
         let delim = if self.delimiter == '\0' { String::from("\t") } else { self.delimiter.to_string() };
         let dec = if self.decimal_separator == ',' { "," } else { "." };
         let header_rows = self.header_rows;
+        let split_col = self.effective_split_by_column();
+        let mut filter = self.filter.clone();
+        if split_col.is_none()
+            && let Some(rm) = self.effective_row_match()
+        {
+            filter.row_match = Some(rm);
+        }
+        if self.skip_rows > 0 {
+            filter.row_window = Some(match filter.row_window {
+                Some((r0, r1)) => (r0.max(self.skip_rows), r1.max(self.skip_rows)),
+                None => (self.skip_rows, usize::MAX / 2),
+            });
+        }
         map.insert(String::from("title"), json!(default_title));
         map.insert(String::from("delimiter"), json!(delim));
         map.insert(String::from("decimal_separator"), json!(dec));
         map.insert(String::from("has_header"), json!(header_rows > 0 || self.placement.propagate_title_header));
         map.insert(String::from("header_rows"), json!(header_rows));
-        map.insert(String::from("filter"), json!(self.filter));
-        if let Some(col) = self.effective_split_by_column() {
+        map.insert(String::from("has_row_titles"), json!(self.has_row_titles));
+        if let Some(kind) = self.target_kind {
+            map.insert(String::from("archetype"), json!(kind.as_wire_name()));
+        }
+        map.insert(String::from("filter"), json!(filter));
+        if let Some(col) = split_col {
             map.insert(String::from("split_by_column"), json!(col));
         }
         if self.extract_preamble_info {

@@ -175,3 +175,18 @@ fn scan_mv_fit_column_audit_counts_excluded_and_non_numeric_across_roles() {
     assert_eq!(accounting.ignored_non_numeric_cells, 3);
     assert_eq!(ignored, vec![(String::from("Dose"), 1), (String::from("RespA"), 2)]);
 }
+
+#[test]
+fn grouped_extraction_filters_non_finite_row_numeric_spacing_to_title_or_index() {
+    // HV-027: NaN / ±Inf entries in `row_numeric_spacing` must fall back to row titles or row index.
+    let mut g = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 4).unwrap();
+    g.row_numeric_spacing = Some(vec![Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(42.5)]);
+    g.row_titles = vec!["10 mg".to_owned(), "control".to_owned(), "20 mg".to_owned(), "99 mg".to_owned()];
+    for (row, y) in [1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        g.data_sets[0].cells[row][0] = Cell::number(y);
+    }
+    let sheet = DataSheet::new(SheetId::new("grp-spacing"), "Grouped Spacing", TableArchetype::Grouped(g)).unwrap();
+    let series = extract_datasets_from_sheet(&sheet, &[]).unwrap();
+    let xs: Vec<f64> = series[0].points.iter().map(|p| p.x0()).collect();
+    assert_eq!(xs, vec![10.0, 1.0, 20.0, 42.5]);
+}

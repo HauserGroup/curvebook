@@ -5,11 +5,11 @@ name: Packaging lint
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "scripts/**", "assets/app-icon/**"]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "assets/app-icon/**"]
+    paths: [".github/workflows/packaging-lint.yml", "packaging/**", "scripts/**", "assets/app-icon/**"]
   workflow_dispatch:
 
 permissions:
@@ -33,11 +33,11 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: shellcheck desktop-file-utils appstream
-      - name: ShellCheck packaging scripts
+      - name: ShellCheck packaging and utility scripts
         run: |
           set -euo pipefail
           shopt -s globstar nullglob
-          shellcheck -x packaging/**/*.sh
+          shellcheck -x packaging/**/*.sh scripts/*.sh
       - name: Validate Linux desktop and AppStream metadata
         run: |
           set -euo pipefail

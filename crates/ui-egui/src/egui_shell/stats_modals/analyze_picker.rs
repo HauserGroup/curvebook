@@ -122,7 +122,8 @@ pub fn render_analyze_sheet_modal(
                         intents.push_ui("ui.analyze.open", json!({ "sheet_id": next_id.as_str() }));
                     }
                 }
-                let clear_w = 74.0;
+                let clear_lbl = tr(locale, "gallery.clear_selection");
+                let clear_w = 88.0;
                 let edit_w = (row.ui.available_width() - clear_w - tokens.metrics.space_md).max(120.0);
                 let search_id = Id::unique("analyze.search.input");
                 let search_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
@@ -149,7 +150,7 @@ pub fn render_analyze_sheet_modal(
                 );
 
                 let clear_en = if state.analyze_query_draft.trim().is_empty() {
-                    ControlEnablement::disabled("Search box is empty")
+                    ControlEnablement::disabled(tr(locale, "nav.search_clear"))
                 } else {
                     ControlEnablement::enabled()
                 };
@@ -159,7 +160,7 @@ pub fn render_analyze_sheet_modal(
                     row.meta,
                     ModalActionButtonSpec {
                         widget_id: "analyze.search.clear",
-                        label: "Clear",
+                        label: clear_lbl,
                         primary: false,
                         selected: false,
                         enablement: &clear_en,
@@ -197,36 +198,7 @@ pub fn render_analyze_sheet_modal(
         },
         |ui, _state, meta, intents| {
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        ModalActionButtonSpec {
-                            widget_id: "modal.ok",
-                            label: tr(locale, "btn.ok"),
-                            primary: true,
-                            selected: false,
-                            enablement: &ok_en,
-                        },
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        ModalActionButtonSpec {
-                            widget_id: "modal.cancel",
-                            label: tr(locale, "btn.cancel"),
-                            primary: false,
-                            selected: false,
-                            enablement: &ControlEnablement::enabled(),
-                        },
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                });
+                render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
             });
         },
     );
@@ -234,10 +206,44 @@ pub fn render_analyze_sheet_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) && ok_en.enabled {
+    } else if ok_en.enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
+}
+
+fn render_ok_cancel_footer(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    locale: &str,
+    ok_en: &ControlEnablement,
+    intents: &mut PendingUiIntents,
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: ok_en },
+        ) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        }
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec {
+                widget_id: "modal.cancel",
+                label: tr(locale, "btn.cancel"),
+                primary: false,
+                selected: false,
+                enablement: &ControlEnablement::enabled(),
+            },
+        ) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
+    });
 }
 
 fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
@@ -760,7 +766,12 @@ fn render_analyze_log_x_scale_warning(
     }
 }
 
-fn render_analyze_outlier_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, intents: &mut PendingUiIntents) {
+fn render_analyze_outlier_options(
+    form: &mut FormCtx<'_>,
+    az: &AnalyzeDialogState,
+    locale_preset: &crate::i18n::LocalePreset,
+    intents: &mut PendingUiIntents,
+) {
     form.ui.add_space(6.0);
     form.section_title("Outlier Identification Mode");
     let is_grubbs = az.outlier_method == "grubbs";
@@ -773,7 +784,8 @@ fn render_analyze_outlier_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogStat
     ) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetOutlierMethod { method: String::from(method) }));
     }
-    let val_text = if is_grubbs { format!("{:.3}", az.outlier_alpha) } else { format!("{:.1}%", az.outlier_fdr_q_percent) };
+    let raw_val = if is_grubbs { format!("{:.3}", az.outlier_alpha) } else { format!("{:.1}%", az.outlier_fdr_q_percent) };
+    let val_text = crate::grid_view::localize_decimal_str(raw_val, locale_preset);
     let step = form.stepper_row(StepperRowSpec::new(
         "analyze.outlier.param",
         if is_grubbs { "Significance Alpha" } else { "Max Desired FDR Q (%)" },
@@ -846,7 +858,7 @@ fn render_analyze_entry_specific_options(
     let en = ControlEnablement::enabled();
     render_analyze_dose_response_scale_section(form, app, state, az, locale, intents);
     if matches!(az.selected_entry_id.as_deref(), Some("stats.outliers" | "outliers")) {
-        render_analyze_outlier_options(form, az, intents);
+        render_analyze_outlier_options(form, az, &app.locale_preset, intents);
     }
     if matches!(az.selected_entry_id.as_deref(), Some("stats.corr_matrix" | "correlation" | "correlation_matrix")) {
         render_analyze_corr_options(form, az, intents);
@@ -907,10 +919,11 @@ fn render_analyze_entry_specific_options(
                 .value(Some(json!(cur_method_lbl))),
         );
 
+        let thresh_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", az.pvalue_stack_threshold), &app.locale_preset);
         let thresh_step = form.stepper_row(StepperRowSpec::new(
             "analyze.pvalue_stack.threshold",
             if az.pvalue_stack_method.is_fdr() { "Desired FDR Q" } else { "FWER Alpha" },
-            &format!("{:.3}", az.pvalue_stack_threshold),
+            &thresh_txt,
         ));
         if thresh_step != 0 {
             let next_t = (az.pvalue_stack_threshold + if thresh_step > 0 { 0.01 } else { -0.01 }).clamp_or_lo(0.001, 0.50);
@@ -1004,36 +1017,7 @@ pub fn render_duplicate_analysis_modal(
             }
         },
         |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.ok",
-                        label: tr(locale, "btn.ok"),
-                        primary: true,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        primary: false,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
+            render_ok_cancel_footer(ui, tokens, meta, locale, &ControlEnablement::enabled(), intents);
         },
     );
 
@@ -1153,30 +1137,7 @@ pub fn render_change_data_analyzed_modal(
             }
         },
         |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: &ok_en },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        primary: false,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
+            render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
         },
     );
 

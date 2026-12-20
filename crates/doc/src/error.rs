@@ -31,6 +31,10 @@ pub const MAX_SHEETS_PER_PROJECT: usize = 500;
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single data table sheet.
 pub const MAX_SHEET_CELLS: usize = 30_000_000;
 
+/// Hard ceiling on total cells imported from a single external tabular source (delimited text,
+/// spreadsheet, clipboard paste, or structured import) prior to table construction.
+pub const MAX_IMPORT_CELLS: usize = 10_000_000;
+
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single [`crate::ResultTab`].
 ///
 /// Set well below the 20M streamed JSON sequence budget in `curvebook-format` so one pathological
@@ -166,7 +170,7 @@ pub enum SummaryPointError {
     MissingSpread,
     /// Mean value was entered, but sample size `N` is missing or non-numeric.
     MissingSampleSize,
-    /// Sample size `N` is `< 1.0`, non-finite, or non-integer.
+    /// Sample size `N` is `< 1.0`, `> u32::MAX`, non-finite, or non-integer.
     SampleSizeBelowOne {
         /// Invalid sample size `N` read from the third subcolumn.
         n: f64,
@@ -186,7 +190,9 @@ impl fmt::Display for SummaryPointError {
             }
             Self::MissingSpread => f.write_str("pre-summarized point is missing its SD/SEM/%CV spread value"),
             Self::MissingSampleSize => f.write_str("pre-summarized point is missing sample size N"),
-            Self::SampleSizeBelowOne { n } => write!(f, "pre-summarized sample size N must be an integer >= 1, got {n}"),
+            Self::SampleSizeBelowOne { n } => {
+                write!(f, "pre-summarized sample size N must be an integer >= 1 and <= {}, got {n}", u32::MAX)
+            }
             Self::NegativeSpread { spread } => write!(f, "pre-summarized spread must be >= 0, got {spread}"),
         }
     }

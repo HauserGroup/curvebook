@@ -1,9 +1,11 @@
 //! Advisory file-locked build slot allocator for concurrent `cargo xtask ci quick` runs.
 //!
 //! When `CARGO_TARGET_DIR` is not already set by the caller, acquires an advisory lock on
-//! `<slot_root>/cb-slot-1.lock` .. `<slot_root>/cb-slot-<N>.lock` using safe
+//! `<lock_root>/cb-slot-1.lock` .. `<lock_root>/cb-slot-<N>.lock` using safe
 //! `std::fs::File::try_lock()` inside a per-user private `0o700` directory on Unix
-//! (`$XDG_RUNTIME_DIR/curvebook-slots` or `/tmp/cb-slots-<uid>`) and yields the corresponding
+//! (keeping lock files in `$XDG_RUNTIME_DIR/curvebook-slots` when available, while placing
+//! multi-GB Cargo target directories under a disk-backed per-user `0o700` root:
+//! `$XDG_CACHE_HOME/curvebook-slots` or `/tmp/cb-slots-<uid>`) and yields the corresponding
 //! `cb-slot-<k>` target directory until the guard is dropped.
 
 use std::ffi::OsStr;
@@ -27,45 +29,61 @@ pub struct BuildSlotGuard {
     lock_file: Option<File>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SlotRoots {
+    lock_dir: PathBuf,
+    target_root: PathBuf,
+}
+
 impl BuildSlotGuard {
     /// Acquire a free build slot from `1..=slot_count`, or return a no-op guard if
     /// `CARGO_TARGET_DIR` is already set in the environment.
     pub fn acquire(slot_count: usize) -> Result<Self, String> {
         let env_override = std::env::var_os("CARGO_TARGET_DIR");
-        Self::acquire_with_env_override_and_root(env_override.as_deref(), slot_count, default_slot_root)
+        Self::acquire_with_env_override_and_roots(env_override.as_deref(), slot_count, default_slot_roots)
     }
 
     #[cfg(test)]
     fn acquire_with_env_override(existing_target_dir: Option<&OsStr>, base_dir: &Path, slot_count: usize) -> Result<Self, String> {
-        Self::acquire_with_env_override_and_root(existing_target_dir, slot_count, || Ok(base_dir.to_path_buf()))
+        Self::acquire_with_env_override_and_roots(existing_target_dir, slot_count, || {
+            Ok(SlotRoots { lock_dir: base_dir.to_path_buf(), target_root: base_dir.to_path_buf() })
+        })
     }
 
-    fn acquire_with_env_override_and_root(
+    fn acquire_with_env_override_and_roots(
         existing_target_dir: Option<&OsStr>,
         slot_count: usize,
-        resolve_root: impl FnOnce() -> Result<PathBuf, String>,
+        resolve_roots: impl FnOnce() -> Result<SlotRoots, String>,
     ) -> Result<Self, String> {
         if existing_target_dir.is_some_and(|v| !v.is_empty()) {
             return Ok(Self { target_dir: None, lock_file: None });
         }
-        let base_dir = resolve_root()?;
-        Self::acquire_in(&base_dir, slot_count)
+        let roots = resolve_roots()?;
+        Self::acquire_in_roots(&roots.lock_dir, &roots.target_root, slot_count)
     }
 
     /// Acquire a free build slot inside `base_dir` (`cb-slot-1.lock` .. `cb-slot-<slot_count>.lock`).
     /// If all slots are busy, polls across `1..=slot_count` until any slot becomes free.
+    #[cfg(test)]
     pub fn acquire_in(base_dir: &Path, slot_count: usize) -> Result<Self, String> {
+        Self::acquire_in_roots(base_dir, base_dir, slot_count)
+    }
+
+    fn acquire_in_roots(lock_dir: &Path, target_root: &Path, slot_count: usize) -> Result<Self, String> {
         if slot_count == 0 {
             return Err(String::from("build slot count must be at least 1"));
         }
-        ensure_slot_base_dir(base_dir)?;
+        ensure_slot_base_dir(lock_dir)?;
+        if target_root != lock_dir {
+            ensure_slot_base_dir(target_root)?;
+        }
 
         let mut busy: Vec<(usize, PathBuf, File)> = Vec::with_capacity(slot_count);
         for slot in 1..=slot_count {
-            let lock_path = slot_lock_path(base_dir, slot);
+            let lock_path = slot_lock_path(lock_dir, slot);
             let file = open_lock_file(&lock_path)?;
             match file.try_lock() {
-                Ok(()) => return finish_slot_guard(base_dir, slot, file),
+                Ok(()) => return finish_slot_guard(target_root, slot, file),
                 Err(TryLockError::WouldBlock) => busy.push((slot, lock_path, file)),
                 Err(TryLockError::Error(e)) => {
                     return Err(format!("failed to try-lock `{}`: {e}", lock_path.display()));
@@ -73,7 +91,7 @@ impl BuildSlotGuard {
             }
         }
 
-        eprintln!("xtask: all {slot_count} build slots ({}/cb-slot-1..{slot_count}) are busy; waiting for a free slot...", base_dir.display());
+        eprintln!("xtask: all {slot_count} build slots ({}/cb-slot-1..{slot_count}) are busy; waiting for a free slot...", target_root.display());
         loop {
             std::thread::sleep(SLOT_POLL_INTERVAL);
             for idx in 0..busy.len() {
@@ -81,7 +99,7 @@ impl BuildSlotGuard {
                 match file.try_lock() {
                     Ok(()) => {
                         let (slot, _, file) = busy.swap_remove(idx);
-                        return finish_slot_guard(base_dir, slot, file);
+                        return finish_slot_guard(target_root, slot, file);
                     }
                     Err(TryLockError::WouldBlock) => continue,
                     Err(TryLockError::Error(e)) => {
@@ -170,31 +188,56 @@ fn ensure_slot_target_dir(target_dir: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn resolve_unix_slot_root_with_env(env_get: &impl Fn(&str) -> Option<std::ffi::OsString>, temp_dir: &Path) -> Result<PathBuf, String> {
+fn resolve_unix_slot_roots_with_env(env_get: &impl Fn(&str) -> Option<std::ffi::OsString>, temp_dir: &Path) -> Result<SlotRoots, String> {
     let uid = curvebook_platform::private_fs::current_unix_uid().map_err(|e| format!("failed to resolve current UID for build slots: {e}"))?;
-    if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+    // Place multi-GB Cargo target directories on a disk-backed per-user root (never $XDG_RUNTIME_DIR tmpfs; CB-1370).
+    let target_root = if let Some(raw_xdg_cache) = env_get("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        let cache_dir = PathBuf::from(raw_xdg_cache);
+        if curvebook_platform::private_fs::verify_unix_dir(&cache_dir, uid, "XDG_CACHE_HOME", true, 0o002).is_ok() {
+            let dir = cache_dir.join("curvebook-slots");
+            curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user build slot target directory")
+                .map_err(|e| format!("unsafe build slot directory `{}`: {e}", dir.display()))?;
+            dir
+        } else {
+            let dir = temp_dir.join(format!("cb-slots-{uid}"));
+            curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user build slot target directory")
+                .map_err(|e| format!("unsafe build slot directory `{}`: {e}", dir.display()))?;
+            dir
+        }
+    } else {
+        let dir = temp_dir.join(format!("cb-slots-{uid}"));
+        curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user build slot target directory")
+            .map_err(|e| format!("unsafe build slot directory `{}`: {e}", dir.display()))?;
+        dir
+    };
+
+    // Keep advisory lock files in $XDG_RUNTIME_DIR when private and valid, else colocate with target_root.
+    let lock_dir = if let Some(raw_xdg_rt) = env_get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
         let rt_dir = PathBuf::from(raw_xdg_rt);
         if curvebook_platform::private_fs::verify_unix_dir(&rt_dir, uid, "XDG_RUNTIME_DIR", true, 0o077).is_ok() {
             let dir = rt_dir.join("curvebook-slots");
-            curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user build slot directory")
-                .map_err(|e| format!("unsafe build slot directory `{}`: {e}", dir.display()))?;
-            return Ok(dir);
+            curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user build slot lock directory")
+                .map_err(|e| format!("unsafe build slot lock directory `{}`: {e}", dir.display()))?;
+            dir
+        } else {
+            target_root.clone()
         }
-    }
-    let dir = temp_dir.join(format!("cb-slots-{uid}"));
-    curvebook_platform::private_fs::ensure_unix_strict_private_dir(&dir, uid, "per-user build slot directory")
-        .map_err(|e| format!("unsafe build slot directory `{}`: {e}", dir.display()))?;
-    Ok(dir)
+    } else {
+        target_root.clone()
+    };
+
+    Ok(SlotRoots { lock_dir, target_root })
 }
 
-fn default_slot_root() -> Result<PathBuf, String> {
+fn default_slot_roots() -> Result<SlotRoots, String> {
     #[cfg(unix)]
     {
-        resolve_unix_slot_root_with_env(&|key| std::env::var_os(key), Path::new("/tmp"))
+        resolve_unix_slot_roots_with_env(&|key| std::env::var_os(key), Path::new("/tmp"))
     }
     #[cfg(not(unix))]
     {
-        Ok(std::env::temp_dir())
+        let root = std::env::temp_dir();
+        Ok(SlotRoots { lock_dir: root.clone(), target_root: root })
     }
 }
 
@@ -382,26 +425,53 @@ mod tests {
         let xdg = dir.join("xdg-runtime");
         std::fs::create_dir_all(&xdg).unwrap();
         std::fs::set_permissions(&xdg, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let xdg_cache = dir.join("xdg-cache");
+        std::fs::create_dir_all(&xdg_cache).unwrap();
+        std::fs::set_permissions(&xdg_cache, std::fs::Permissions::from_mode(0o755)).unwrap();
         let tmp_fallback = dir.join("tmp-fallback");
         std::fs::create_dir_all(&tmp_fallback).unwrap();
-        let resolved_xdg =
-            super::resolve_unix_slot_root_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg.as_os_str().to_os_string()), &tmp_fallback)
-                .expect("valid XDG_RUNTIME_DIR slot root");
-        assert_eq!(resolved_xdg, xdg.join("curvebook-slots"));
-        assert_eq!(std::fs::symlink_metadata(&resolved_xdg).unwrap().permissions().mode() & 0o777, 0o700);
+        let uid = curvebook_platform::private_fs::current_unix_uid().unwrap();
 
-        // Permissive XDG_RUNTIME_DIR falls back to per-UID private directory under temp_dir.
+        // CB-1370: XDG_RUNTIME_DIR holds lock files only; target directories never land on XDG_RUNTIME_DIR tmpfs.
+        let resolved_xdg =
+            super::resolve_unix_slot_roots_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg.as_os_str().to_os_string()), &tmp_fallback)
+                .expect("valid XDG_RUNTIME_DIR slot roots");
+        assert_eq!(resolved_xdg.lock_dir, xdg.join("curvebook-slots"));
+        assert_eq!(resolved_xdg.target_root, tmp_fallback.join(format!("cb-slots-{uid}")));
+        assert_eq!(std::fs::symlink_metadata(&resolved_xdg.lock_dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::symlink_metadata(&resolved_xdg.target_root).unwrap().permissions().mode() & 0o777, 0o700);
+
+        // When XDG_CACHE_HOME is set, target directories live under $XDG_CACHE_HOME/curvebook-slots (0700).
+        let resolved_cache = super::resolve_unix_slot_roots_with_env(
+            &|k| match k {
+                "XDG_RUNTIME_DIR" => Some(xdg.as_os_str().to_os_string()),
+                "XDG_CACHE_HOME" => Some(xdg_cache.as_os_str().to_os_string()),
+                _ => None,
+            },
+            &tmp_fallback,
+        )
+        .expect("XDG_CACHE_HOME target root");
+        assert_eq!(resolved_cache.lock_dir, xdg.join("curvebook-slots"));
+        assert_eq!(resolved_cache.target_root, xdg_cache.join("curvebook-slots"));
+        assert_eq!(std::fs::symlink_metadata(&resolved_cache.target_root).unwrap().permissions().mode() & 0o777, 0o700);
+        let guard = BuildSlotGuard::acquire_in_roots(&resolved_cache.lock_dir, &resolved_cache.target_root, 1).expect("split-root acquire");
+        assert_eq!(guard.target_dir(), Some(resolved_cache.target_root.join("cb-slot-1").as_path()));
+        assert!(resolved_cache.lock_dir.join("cb-slot-1.lock").is_file());
+        assert!(!resolved_cache.lock_dir.join("cb-slot-1").exists());
+        drop(guard);
+
+        // Permissive XDG_RUNTIME_DIR falls back to per-UID private directory under temp_dir for both lock and target.
         std::fs::set_permissions(&xdg, std::fs::Permissions::from_mode(0o755)).unwrap();
         let resolved_tmp =
-            super::resolve_unix_slot_root_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg.as_os_str().to_os_string()), &tmp_fallback)
+            super::resolve_unix_slot_roots_with_env(&|k| (k == "XDG_RUNTIME_DIR").then(|| xdg.as_os_str().to_os_string()), &tmp_fallback)
                 .expect("fallback slot root");
-        let uid = curvebook_platform::private_fs::current_unix_uid().unwrap();
-        assert_eq!(resolved_tmp, tmp_fallback.join(format!("cb-slots-{uid}")));
-        assert_eq!(std::fs::symlink_metadata(&resolved_tmp).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(resolved_tmp.lock_dir, tmp_fallback.join(format!("cb-slots-{uid}")));
+        assert_eq!(resolved_tmp.target_root, tmp_fallback.join(format!("cb-slots-{uid}")));
+        assert_eq!(std::fs::symlink_metadata(&resolved_tmp.target_root).unwrap().permissions().mode() & 0o777, 0o700);
 
         // Pre-existing permissive cb-slots-<uid> must be rejected rather than used.
-        std::fs::set_permissions(&resolved_tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let err3 = super::resolve_unix_slot_root_with_env(&|_| None, &tmp_fallback).expect_err("0755 slot root must be rejected");
+        std::fs::set_permissions(&resolved_tmp.target_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err3 = super::resolve_unix_slot_roots_with_env(&|_| None, &tmp_fallback).expect_err("0755 slot root must be rejected");
         assert!(err3.contains("0700"), "unexpected error: {err3}");
     }
 }

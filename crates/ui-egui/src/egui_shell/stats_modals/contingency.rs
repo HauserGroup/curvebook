@@ -130,10 +130,10 @@ pub(super) fn render_contingency_design(
     let diag_ci_en = r6_contingency_ci_selector(rows, cols, c.compute_sensitivity_specificity, "Wilson-Brown");
     form.horizontal_wrapped(|row| {
         for (widget_id, label, en) in [
-            ("edit.contingency.ci.baptista_pike", format!("OR CI: {}", ep.contingency_or_ci_method), or_ci_en),
-            ("edit.contingency.ci.koopman", format!("RR CI: {}", ep.contingency_rr_ci_method), rr_ci_en),
-            ("edit.contingency.ci.newcombe_wilson", format!("ARR CI: {}", ep.contingency_arr_ci_method), arr_ci_en),
-            ("edit.contingency.ci.wilson_brown", format!("Diag CI: {}", ep.contingency_diag_ci_method), diag_ci_en),
+            ("edit.contingency.ci.baptista_pike", "OR CI: Baptista-Pike", or_ci_en),
+            ("edit.contingency.ci.koopman", "RR CI: Koopman", rr_ci_en),
+            ("edit.contingency.ci.newcombe_wilson", "ARR CI: Newcombe-Wilson", arr_ci_en),
+            ("edit.contingency.ci.wilson_brown", "Diag CI: Wilson-Brown", diag_ci_en),
         ] {
             let text_color = if en.enabled { row.tokens.text_primary } else { row.tokens.text_disabled };
             let bg = if en.enabled { row.tokens.panel_bg } else { row.tokens.surface_recessed };
@@ -144,7 +144,7 @@ pub(super) fn render_contingency_design(
                 .corner_radius(egui::CornerRadius::same(4))
                 .inner_margin(egui::Vec2::new(8.0, 4.0))
                 .show(row.ui, |ui| {
-                    ui.label(egui::RichText::new(&label).size(row.tokens.metrics.font_ui_small_pt).color(text_color));
+                    ui.label(egui::RichText::new(label).size(row.tokens.metrics.font_ui_small_pt).color(text_color));
                 });
             let tip = en.disabled_reason.as_deref().unwrap_or("Read-only indicator: computed automatically by the engine for 2×2 tables.");
             let resp = inner.response.on_hover_ui(|ui| {
@@ -152,15 +152,10 @@ pub(super) fn render_contingency_design(
             });
             row.record_response(
                 &resp,
-                FrameInspectEntryInput::new(widget_id, "status", &label).enabled(en.enabled).disabled_reason(en.disabled_reason.as_deref()),
+                FrameInspectEntryInput::new(widget_id, "status", label).enabled(en.enabled).disabled_reason(en.disabled_reason.as_deref()),
             );
         }
     });
-    if let Some(err) = ep.unsupported_contingency_ci_error() {
-        form.ui.add_space(4.0);
-        let resp = form.ui.add(egui::Label::new(egui::RichText::new(&err).small().color(form.tokens.error)).wrap().selectable(true));
-        form.record_visible(&resp, FrameInspectEntryInput::new("edit.contingency.ci.error", "alert", &err));
-    }
 }
 
 pub(super) fn render_cmh_design(

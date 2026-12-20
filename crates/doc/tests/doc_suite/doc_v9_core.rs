@@ -766,3 +766,155 @@ fn subcolumn_roles_and_semantic_reinterpretation_matrix() {
     assert!(SubcolumnMode::MeanLowHigh.has_semantic_reinterpretation_to(SubcolumnMode::UpperLowerLimits));
     assert!(SubcolumnMode::MeanSdN.has_semantic_reinterpretation_to(SubcolumnMode::MeanCvN));
 }
+
+#[test]
+fn resolve_source_data_sheet_and_spec_deps_exports_work() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AxisLinkGroup, AxisSlot, DescriptiveSpec, ErrorCode, GraphSheet, GraphSpec, InfoSheet, LayoutItem, LayoutSpec,
+        MAX_IMPORT_CELLS, ProjectDocument, RectPt, ResultSheet, ResultStatus, SheetId, collect_graph_spec_deps, collect_layout_spec_deps,
+    };
+
+    assert_eq!(MAX_IMPORT_CELLS, 10_000_000);
+
+    let mut doc = ProjectDocument::new("Exports").unwrap();
+    let ds = DataSheet::new("ds-1", "Data 1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap())).unwrap();
+    doc.add_data_sheet(ds.clone()).unwrap();
+    doc.add_info_sheet(InfoSheet::new_preseeded("info-1", "Info").unwrap()).unwrap();
+
+    // Result sheet with analyzable_data resolves to analyzable_data; Failed returns None; cyclic returns None.
+    let mut rs_tx =
+        ResultSheet::new(AnalysisSpec::new("res-tx", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    rs_tx.status = ResultStatus::UpToDate;
+    let derived =
+        DataSheet::new("derived-1", "Derived", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap()))
+            .unwrap();
+    rs_tx.analyzable_data = Some(derived);
+    doc.add_result_sheet(rs_tx).unwrap();
+
+    let mut rs_chain =
+        ResultSheet::new(AnalysisSpec::new("res-chain", "res-tx", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    rs_chain.status = ResultStatus::UpToDate;
+    doc.add_result_sheet(rs_chain).unwrap();
+
+    let mut rs_failed =
+        ResultSheet::new(AnalysisSpec::new("res-fail", "ds-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    rs_failed.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("boom") };
+    doc.add_result_sheet(rs_failed).unwrap();
+
+    assert_eq!(doc.resolve_source_data_sheet(&SheetId::new("ds-1")).map(|d| d.id.as_str()), Some("ds-1"));
+    assert_eq!(doc.resolve_source_data_sheet(&SheetId::new("res-tx")).map(|d| d.id.as_str()), Some("derived-1"));
+    assert_eq!(doc.resolve_source_data_sheet(&SheetId::new("res-chain")).map(|d| d.id.as_str()), Some("derived-1"));
+    assert!(doc.resolve_source_data_sheet(&SheetId::new("res-fail")).is_none());
+
+    // Self-cycle on result_sheets safely returns None.
+    let mut cyclic =
+        ResultSheet::new(AnalysisSpec::new("res-cyc", "res-cyc", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+    cyclic.status = ResultStatus::UpToDate;
+    assert!(ProjectDocument::resolve_source_data_sheet_slices(&[], &[cyclic], &SheetId::new("res-cyc")).is_none());
+
+    // collect_graph_spec_deps and collect_layout_spec_deps include inline hook fallbacks.
+    let mut gspec = GraphSpec::default_for_data_sheet(&ds);
+    gspec.title = String::from("Dose {{info:Dose}}");
+    let info_id = SheetId::new("info-1");
+    let gdeps = collect_graph_spec_deps(&gspec, Some(&info_id));
+    assert!(gdeps.contains(&SheetId::new("ds-1")));
+    assert!(gdeps.contains(&info_id));
+
+    let mut lspec = LayoutSpec::from_preset(curvebook_doc::JournalWidthPreset::SingleColumn85Mm);
+    lspec.items.push(LayoutItem::TextCallout {
+        id: String::from("t1"),
+        markdown: String::from("Val {{info:Dose}}"),
+        bounds_pt: RectPt::new(0.0, 0.0, 50.0, 20.0),
+        font_size_pt: 10.0,
+    });
+    let ldeps = collect_layout_spec_deps(&lspec, Some(&info_id));
+    assert_eq!(ldeps, vec![info_id]);
+
+    // HV-179: deserialize_with_mode(Normalize) prunes dangling axis_link_groups with warning.
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
+    gs.spec = gspec;
+    doc.add_graph_sheet(gs).unwrap();
+    doc.axis_link_groups.push(AxisLinkGroup {
+        id: String::from("alg-1"),
+        name: String::from("Link Y"),
+        axis_slot: AxisSlot::Y,
+        members: vec![SheetId::new("g-1"), SheetId::new("g-missing")],
+        manual_limits: None,
+    });
+    let json = serde_json::to_string(&doc).unwrap();
+    assert!(serde_json::from_str::<ProjectDocument>(&json).is_err(), "strict deserialize must reject dangling axis link member");
+    let mut de = serde_json::Deserializer::from_str(&json);
+    let mut warnings = Vec::new();
+    let norm = ProjectDocument::deserialize_with_mode(&mut de, curvebook_doc::ValidationMode::Normalize, &mut warnings).unwrap();
+    assert_eq!(norm.axis_link_groups[0].members, vec![SheetId::new("g-1")]);
+    assert!(warnings.iter().any(|w| w.contains("axis_link_groups")));
+
+    // Invalid axis_link_group metadata (inverted manual_limits) must still be rejected in Normalize mode even with empty/dangling members.
+    let mut bad_limits_doc = doc;
+    bad_limits_doc.axis_link_groups = vec![AxisLinkGroup {
+        id: String::from("alg-bad"),
+        name: String::from("Bad Limits"),
+        axis_slot: AxisSlot::Y,
+        members: Vec::new(),
+        manual_limits: Some((2.0, 1.0)),
+    }];
+    let bad_json = serde_json::to_string(&bad_limits_doc).unwrap();
+    let mut bad_de = serde_json::Deserializer::from_str(&bad_json);
+    assert!(ProjectDocument::deserialize_with_mode(&mut bad_de, curvebook_doc::ValidationMode::Normalize, &mut Vec::new()).is_err());
+    assert!(bad_limits_doc.validate_with_mode(curvebook_doc::ValidationMode::Normalize, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn ragged_allocated_slots_checkpoints_mv_validation_unicode_sort_and_cell_has_entry() {
+    use curvebook_doc::{
+        LegacyLinkRef, LevelOrderKind, MAX_CALCULATED_FORMULA_BYTES, MultipleVariablesTable, NamedCheckpoint, NestedTable, ProjectDocument, SheetId,
+        VariableSource, natural_case_insensitive_cmp,
+    };
+    use std::cmp::Ordering;
+
+    // HV-021: ragged XyTable and NestedTable with empty row 0 still report actual cell slots.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    xy.x_cells = vec![Vec::new(), vec![Cell::number(1.0); 5]].into();
+    assert_eq!(TableArchetype::Xy(xy).allocated_cell_slots(), 7);
+
+    let mut nested = NestedTable::new(1, 1, 2).unwrap();
+    nested.groups[0].cells = vec![Vec::new(), vec![Cell::number(2.0); 4]].into();
+    assert_eq!(TableArchetype::Nested(nested).allocated_cell_slots(), 4);
+
+    // HV-180: checkpoints and legacy_unverified_links validated.
+    let mut doc = ProjectDocument::new("CP Validation").unwrap();
+    doc.checkpoints.push(NamedCheckpoint {
+        id: String::from("cp-1"),
+        name: String::from("n1"),
+        note: String::new(),
+        created_utc: String::from("2026-01-01T00:00:00Z"),
+        snapshot_json: String::from("{}"),
+    });
+    doc.checkpoints.push(doc.checkpoints[0].clone());
+    assert!(doc.validate().is_err(), "duplicate checkpoint ids must fail validate");
+    let dup_json = serde_json::to_string(&doc).unwrap();
+    assert!(serde_json::from_str::<ProjectDocument>(&dup_json).is_err(), "duplicate checkpoint ids must fail strict deserialize");
+
+    doc.checkpoints.pop();
+    doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: SheetId::new("ds-1"), region_id: String::from("   ") });
+    assert!(matches!(doc.validate_structural_limits(), Err(curvebook_doc::DocError::EmptyIdentifier)));
+
+    // HV-192: MultipleVariablesTable bounds calculated formula length and explicit levels.
+    let mut mv = MultipleVariablesTable::new(1, 2).unwrap();
+    mv.variables[0].source = VariableSource::Calculated { formula: "a".repeat(MAX_CALCULATED_FORMULA_BYTES + 1) };
+    assert!(matches!(mv.validate(), Err(curvebook_doc::DocError::TitleTooLong { .. })));
+
+    let mut mv2 = MultipleVariablesTable::new(1, 2).unwrap();
+    mv2.variables[0].level_order.order = LevelOrderKind::Explicit(vec!["x".repeat(curvebook_doc::MAX_TITLE_BYTES + 1)]);
+    assert!(matches!(mv2.validate(), Err(curvebook_doc::DocError::TitleTooLong { .. })));
+
+    // HV-207: Unicode case-insensitive natural ordering (ASCII-only folding would sort 'ä' > 'Ä' regardless of number).
+    assert_eq!(natural_case_insensitive_cmp("é2", "É10"), Ordering::Less);
+    assert_eq!(natural_case_insensitive_cmp("ä2", "Ä10"), Ordering::Less);
+    assert_eq!(natural_case_insensitive_cmp("Österreich", "österreich"), Ordering::Less);
+
+    // HV-281: Cell::has_entry.
+    assert!(!Cell::empty().has_entry());
+    assert!(Cell::number(1.0).has_entry());
+    assert!(Cell { value: curvebook_doc::CellValue::Empty, excluded: true }.has_entry());
+}

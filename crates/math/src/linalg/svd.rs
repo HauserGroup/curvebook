@@ -13,7 +13,7 @@
 //! - Golub, G. H., & Van Loan, C. F. (2013). *Matrix Computations* (4th ed., §8.6).
 
 use crate::error::MathError;
-use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, slice_norm2};
+use crate::linalg::matrix::{DenseMatrix, pow2_exp_for_max_abs, slice_norm2, subnormal_safe_rank_tol};
 use crate::linalg::qr::qr_col_pivoted;
 use crate::scale_pow2;
 use crate::sum::NeumaierSum;
@@ -334,7 +334,7 @@ impl Svd {
     #[must_use]
     pub fn default_tol(&self) -> f64 {
         let s0 = self.singular_values.first().copied().unwrap_or(0.0);
-        f64::EPSILON * (self.nrows.max(self.ncols) as f64) * s0
+        subnormal_safe_rank_tol(self.nrows.max(self.ncols), s0)
     }
 
     /// Numerical rank under [`Self::default_tol`].
@@ -368,8 +368,10 @@ impl Svd {
         for (j, &s) in self.singular_values.iter().enumerate() {
             if s > thresh {
                 let inv_s = 1.0 / s;
+                let use_inv = inv_s.is_finite();
                 for r in 0..self.ncols {
-                    v_scaled.set_in_bounds(r, j, self.v.entry(r, j) * inv_s);
+                    let v = self.v.entry(r, j);
+                    v_scaled.set_in_bounds(r, j, if use_inv { v * inv_s } else { v / s });
                 }
             }
         }
@@ -496,5 +498,60 @@ mod tests {
 
         // Dimension mismatch must return DimensionMismatch.
         assert!(matches!(s.solve_least_squares(&[1.0, 2.0], None), Err(crate::error::MathError::DimensionMismatch { expected: 4, actual: 2 })));
+    }
+
+    #[test]
+    fn svd_v_scaled_guards_subnormal_singular_values_against_zero_times_inf_nan() {
+        // Subnormal singular value s = 1e-315 overflows `1.0 / s` to `+Inf`; exact 0.0 entries
+        // of V must remain 0.0 (never 0.0 * +Inf = NaN) and subnormal entries divide cleanly.
+        let a = DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, 1e-315]).unwrap();
+        let s = svd(&a).unwrap();
+        let vs = s.v_scaled(Some(0.0)).unwrap();
+        assert_eq!(vs.entry(0, 0), 1.0);
+        assert_eq!(vs.entry(1, 0), 0.0);
+        assert_eq!(vs.entry(0, 1), 0.0);
+        assert_eq!(vs.entry(1, 1), f64::INFINITY);
+
+        // Constructed SVD with subnormal singular value and subnormal V entry where `v / s = 1.0`.
+        let tiny = f64::from_bits(1); // 5e-324
+        let custom = super::Svd {
+            nrows: 2,
+            ncols: 2,
+            u: DenseMatrix::identity(2).unwrap(),
+            singular_values: vec![1.0, tiny],
+            v: DenseMatrix::from_row_major(2, 2, vec![1.0, 0.0, 0.0, tiny]).unwrap(),
+        };
+        let vs_tiny = custom.v_scaled(Some(0.0)).unwrap();
+        assert_eq!(vs_tiny.entry(0, 1), 0.0);
+        assert_eq!(vs_tiny.entry(1, 1), 1.0);
+        let pinv = custom.pseudoinverse(Some(0.0)).unwrap();
+        assert!(pinv.all_finite());
+        assert_eq!(pinv.entry(0, 0), 1.0);
+        assert_eq!(pinv.entry(0, 1), 0.0);
+        assert_eq!(pinv.entry(1, 0), 0.0);
+        assert_eq!(pinv.entry(1, 1), 1.0);
+        let ata_pinv = custom.ata_pseudoinverse(Some(0.0)).unwrap();
+        assert!(ata_pinv.all_finite());
+        assert_eq!(ata_pinv.entry(1, 1), 1.0);
+    }
+
+    #[test]
+    fn svd_default_tol_does_not_underflow_on_subnormal_rank_deficient_matrices() {
+        // Rank-1 subnormal matrix (~1e-315) with 1 ULP quantization residual: default_tol must stay
+        // strictly positive so 1-ULP noise does not inflate numerical rank or corrupt pseudoinverse.
+        let s = 1e-315_f64;
+        let a = DenseMatrix::from_row_major(2, 2, vec![s, 1.5 * s, 3.0 * s, 4.5 * s]).unwrap();
+        let dec = svd(&a).unwrap();
+        assert!(dec.default_tol() > 0.0, "subnormal default_tol underflowed to 0.0");
+        assert_eq!(dec.rank(), 1, "singular values: {:?}, tol={:e}", dec.singular_values, dec.default_tol());
+
+        // Full-rank subnormal diagonal matrix keeps full rank 2.
+        let full = DenseMatrix::from_row_major(2, 2, vec![s, 0.0, 0.0, s]).unwrap();
+        assert_eq!(svd(&full).unwrap().rank(), 2);
+
+        // Single-ULP non-zero matrix keeps rank 1 (tolerance stays strictly below s0).
+        let tiny = f64::from_bits(1);
+        let one_ulp = DenseMatrix::from_row_major(2, 2, vec![tiny, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(svd(&one_ulp).unwrap().rank(), 1);
     }
 }

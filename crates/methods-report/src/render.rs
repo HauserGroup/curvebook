@@ -183,14 +183,31 @@ fn push_md_run(dst: &mut String, ch: char, count: usize, escape: bool) {
     }
 }
 
-fn is_plain_ascii_md_safe(text: &str) -> bool {
+fn is_plain_ascii_md_safe(text: &str, at_line_start: bool) -> bool {
+    if at_line_start && text.trim_start_matches(' ').as_bytes().first().is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
     text.bytes().all(|b| {
         (0x20..0x7f).contains(&b) && !matches!(b, b'*' | b'_' | b'~' | b'\\' | b'`' | b'|' | b'<' | b'>' | b'&' | b'#' | b'-' | b'+' | b'[' | b']')
     })
 }
 
+fn ordered_list_marker_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut end = start;
+    while chars.get(end).is_some_and(char::is_ascii_digit) {
+        end += 1;
+        if end - start > 9 {
+            return None;
+        }
+    }
+    if end == start {
+        return None;
+    }
+    if matches!(chars.get(end), Some('.' | ')')) && chars.get(end + 1).is_none_or(|c| c.is_whitespace()) { Some(end) } else { None }
+}
+
 pub(super) fn append_md_text(dst: &mut String, text: &str, escape_pipes: bool, at_line_start: bool) {
-    if is_plain_ascii_md_safe(text) {
+    if is_plain_ascii_md_safe(text, at_line_start) {
         dst.push_str(text);
         return;
     }
@@ -239,6 +256,21 @@ pub(super) fn append_md_text(dst: &mut String, text: &str, escape_pipes: bool, a
             '&' if is_html_entity_start(&chars, i) => dst.push_str("\\&"),
             '#' | '-' | '+' if line_start => {
                 dst.push('\\');
+                dst.push(ch);
+            }
+            '0'..='9' if line_start => {
+                if let Some(delim_idx) = ordered_list_marker_end(&chars, i) {
+                    for &d in chars.get(i..delim_idx).unwrap_or(&[]) {
+                        dst.push(d);
+                    }
+                    dst.push('\\');
+                    if let Some(&delim) = chars.get(delim_idx) {
+                        dst.push(delim);
+                    }
+                    line_start = false;
+                    i = delim_idx + 1;
+                    continue;
+                }
                 dst.push(ch);
             }
             '[' if find_link_bracket_close(&chars, i, line_start).is_some() => {

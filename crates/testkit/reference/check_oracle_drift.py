@@ -18,7 +18,7 @@ Failure conditions:
 - Numeric drift exceeding the explicit drift tolerance:
     abs_err > allowed_abs + allowed_rel * max(|old|, |new|)
   where `allowed_abs` and `allowed_rel` combine a floor (`atol=1e-11`, `rtol=1e-9`)
-  with `0.1 * comparator_tol` for non-exact comparators (`abs`, `rel`, `approx`, `lre`).
+  with `0.1 * comparator_tol` for non-exact comparators (`abs`, `rel`, `approx`, `lre`, `ulp`).
 
 Sub-tolerance floating-point jitter (e.g. BLAS/LAPACK or cross-platform optimizer
 noise) is reported separately as informational output without failing the check.
@@ -210,6 +210,10 @@ def run_generators(
     return failures
 
 
+def is_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
 def is_number(val: Any) -> bool:
     return isinstance(val, (int, float)) and not isinstance(val, bool)
 
@@ -226,12 +230,16 @@ def is_valid_comparator(comparator: Any) -> bool:
     if not isinstance(comparator, dict):
         return False
     kind = comparator.get("kind")
-    if kind == "exact":
-        return True
+    if kind in ("exact", "non_finite"):
+        return set(comparator.keys()) == {"kind"}
     if kind in ("abs", "rel"):
+        if set(comparator.keys()) != {"kind", "tol"}:
+            return False
         tol = comparator.get("tol")
         return is_number(tol) and math.isfinite(float(tol)) and float(tol) >= 0.0
     if kind == "approx":
+        if set(comparator.keys()) != {"kind", "abs_tol", "rel_tol"}:
+            return False
         abs_tol = comparator.get("abs_tol")
         rel_tol = comparator.get("rel_tol")
         return (
@@ -243,8 +251,19 @@ def is_valid_comparator(comparator: Any) -> bool:
             and float(rel_tol) >= 0.0
         )
     if kind == "lre":
+        if set(comparator.keys()) != {"kind", "min_digits"}:
+            return False
         min_digits = comparator.get("min_digits")
-        return is_number(min_digits) and math.isfinite(float(min_digits))
+        return (
+            is_number(min_digits)
+            and math.isfinite(float(min_digits))
+            and float(min_digits) >= 0.0
+        )
+    if kind == "ulp":
+        if set(comparator.keys()) != {"kind", "max_ulps"}:
+            return False
+        max_ulps = comparator.get("max_ulps")
+        return is_int(max_ulps) and 0 <= max_ulps <= (1 << 64) - 1
     return False
 
 
@@ -263,6 +282,8 @@ def comparators_equivalent(old_comp: Any, new_comp: Any, max_ulps: int = 2) -> b
         return old_comp is new_comp
     if isinstance(old_comp, bool) or isinstance(new_comp, bool):
         return type(old_comp) is type(new_comp) and old_comp == new_comp
+    if is_int(old_comp) and is_int(new_comp):
+        return old_comp == new_comp
     if is_number(old_comp) and is_number(new_comp):
         return numbers_within_ulp(float(old_comp), float(new_comp), max_ulps=max_ulps)
     if isinstance(old_comp, dict) and isinstance(new_comp, dict):
@@ -299,6 +320,10 @@ def compare_metadata_values(
     if is_non_finite_tag(old) or is_non_finite_tag(new):
         if old != new:
             failures.append(f"{label}: non-finite mismatch (old={old!r}, new={new!r})")
+        return
+    if is_int(old) and is_int(new):
+        if old != new:
+            failures.append(f"{label}: numeric mismatch (old={old!r}, new={new!r})")
         return
     if is_number(old) and is_number(new):
         old_f = float(old)
@@ -340,7 +365,7 @@ def drift_tolerances(
     if not isinstance(comparator, dict):
         return (True, 0.0, 0.0)
     kind = comparator.get("kind")
-    if kind == "exact":
+    if kind in ("exact", "non_finite"):
         return (True, 0.0, 0.0)
     if kind == "abs":
         tol = float(comparator.get("tol", 0.0))
@@ -359,6 +384,12 @@ def drift_tolerances(
     if kind == "lre":
         min_digits = float(comparator.get("min_digits", 15.0))
         rel_tol = 10.0 ** (-min_digits)
+        return (False, base_atol, max(base_rtol, COMPARATOR_FRACTION * rel_tol))
+    if kind == "ulp":
+        max_ulps = int(comparator.get("max_ulps", 0))
+        if max_ulps == 0:
+            return (True, 0.0, 0.0)
+        rel_tol = max_ulps * sys.float_info.epsilon
         return (False, base_atol, max(base_rtol, COMPARATOR_FRACTION * rel_tol))
     return (True, 0.0, 0.0)
 
@@ -389,6 +420,10 @@ def compare_values(
         return
 
     if is_number(old) and is_number(new):
+        if is_exact and is_int(old) and is_int(new):
+            if old != new:
+                failures.append(f"{label}: exact numeric mismatch (old={old!r}, new={new!r})")
+            return
         old_f = float(old)
         new_f = float(new)
         if not (math.isfinite(old_f) and math.isfinite(new_f)):
@@ -396,10 +431,10 @@ def compare_values(
                 failures.append(f"{label}: non-finite float mismatch (old={old_f!r}, new={new_f!r})")
             return
         if is_exact:
-            if old_f != new_f:
+            if old != new:
                 failures.append(f"{label}: exact numeric mismatch (old={old!r}, new={new!r})")
             return
-        abs_err = abs(new_f - old_f)
+        abs_err = float(abs(new - old)) if (is_int(old) and is_int(new)) else abs(new_f - old_f)
         max_mag = max(abs(old_f), abs(new_f))
         rel_err = (abs_err / max_mag) if max_mag > 0.0 else 0.0
         limit = allowed_abs + allowed_rel * max_mag

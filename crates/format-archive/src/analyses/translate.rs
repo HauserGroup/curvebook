@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, HashSet};
 use curvebook_math::SafeClamp;
 
 use curvebook_doc::{
-    AnalysisKind, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, ConfidenceLevel, ConvergenceStrictness, DataSheet, DescriptiveSpec,
+    AnalysisKind, AreaUnderCurveSpec, AsymmetricCiTransformPolicy, AucBaseline, ConfidenceLevel, ConvergenceStrictness, DescriptiveSpec,
     ErrorPropagationMode, FactorialAnovaSpec, FactorialComparisonFamilyMode, FitMethod, IdentifiabilityMode, MathTransformPreset,
     ModelComparisonMethod, ModelComparisonQuestion, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec,
     OneWayMethod, OutlierHandling, OutlierSpec, ParameterRule, ParameterScope, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ReplicateFitMode,
-    RmSphericityCorrection, SubcolumnAggregation, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec,
-    WeightingScheme, WeightingSource, validate_confidence_level,
+    RmSphericityCorrection, SubcolumnAggregation, SurvivalAnalysisSpec, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme,
+    WeightingSource, validate_confidence_level,
 };
 
 use super::crosswalk::TranslatedAnalysis;
@@ -387,10 +387,14 @@ fn parse_multiplicity(post_tests: Option<&JsonMap>, is_two_way: bool, blocking: 
     let Some(pt) = post_tests else {
         return parsed;
     };
-    if matches!(get_str(Some(pt), "type"), None | Some("NO_TESTS")) {
+    let Some(pt_type) = get_str(Some(pt), "type").filter(|&t| t != "NO_TESTS") else {
         return parsed;
-    }
-    let pairwise = get_obj(Some(pt), "pairwiseTests");
+    };
+    let Some(pairwise_obj) = get_obj(Some(pt), "pairwiseTests") else {
+        blocking.push(format!("unmapped postTests type `{pt_type}`"));
+        return parsed;
+    };
+    let pairwise = Some(pairwise_obj);
     let mc = get_obj(pairwise, "multipleComparisons");
     let mc_type = get_str(mc, "type");
     let design_obj = get_obj(pairwise, "pairwiseDesign");
@@ -1629,32 +1633,13 @@ fn translate_outliers(content: Option<&JsonMap>, blocking: &mut Vec<String>) -> 
     AnalysisKind::OutlierDetection(spec)
 }
 
-fn source_sheet_max_y_subcolumns(source_ds: &DataSheet) -> usize {
-    match &source_ds.archetype {
-        TableArchetype::Xy(t) => t.y_subcolumn_mode.subcolumn_count(),
-        TableArchetype::Column(t) => t.subcolumn_mode.subcolumn_count(),
-        TableArchetype::Grouped(t) => t.subcolumn_mode.subcolumn_count(),
-        TableArchetype::Nested(t) => t.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(1),
-        TableArchetype::Contingency(_) | TableArchetype::Survival(_) | TableArchetype::PartsOfWhole(_) | TableArchetype::MultipleVariables(_) => 1,
-    }
-}
-
-/// Validate analysis options whose translation depends on the resolved source [`DataSheet`] layout
-/// (for example, replicate aggregation modes on multi-subcolumn tables).
-pub fn check_source_sheet_option_compatibility(foreign_class: &str, params_json: &serde_json::Value, source_ds: &DataSheet) -> Result<(), String> {
-    if foreign_class.trim().eq_ignore_ascii_case("IDENTIFY_OUTLIERS") {
-        let content = params_json.get("content").and_then(serde_json::Value::as_object).or_else(|| params_json.as_object());
-        let handle_reps = get_str(get_obj(content, "data"), "handleReplicatesAs");
-        if matches!(handle_reps, None | Some("AVERAGE")) && source_sheet_max_y_subcolumns(source_ds) > 1 {
-            return Err(String::from("outlier detection with row-averaged replicates on a multi-subcolumn table is not yet translated"));
-        }
-    }
-    Ok(())
-}
-
 fn translate_survival(content: Option<&JsonMap>, _blocking: &mut Vec<String>) -> AnalysisKind {
     let calc = get_obj(content, "calc");
-    let log_rank_mantel_cox = get_bool(calc, "logrankTest").unwrap_or(false) || get_bool(calc, "twoGroupsLogrankTest").unwrap_or(true);
+    let log_rank_mantel_cox = match (get_bool(calc, "logrankTest"), get_bool(calc, "twoGroupsLogrankTest")) {
+        (Some(a), Some(b)) => a || b,
+        (Some(a), None) | (None, Some(a)) => a,
+        (None, None) => true,
+    };
     let gehan_breslow_wilcoxon =
         get_bool(calc, "gehanBreslowWilcoxonTest").unwrap_or(false) || get_bool(calc, "twoGroupsGehanBreslowWilcoxonTest").unwrap_or(false);
     let trend_test = get_bool(calc, "logrankTestForTrend").unwrap_or(false);

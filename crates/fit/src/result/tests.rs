@@ -976,3 +976,316 @@ fn single_dataset_presummarized_poisson_gof_matches_grouped_means_label_and_foot
         gof.footnotes
     );
 }
+
+#[test]
+fn partial_independent_k_free_plot_only_counts_and_poisson_row_means_range_accounting() {
+    use curvebook_doc::{FitMethod, ReplicateFitMode};
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries};
+
+    // HV-493 & HV-517(a): partial independent convergence pools k_free and ObservationAccounting.analyzed.
+    let mut table = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    table.data_sets[0].title = "Good".to_owned();
+    table.data_sets[1].title = "Broken".to_owned();
+    let mut sheet = DataSheet::new("xy-partial-ind", "Partial", TableArchetype::Xy(table)).unwrap();
+    for (r, x) in [1.0, 2.0, 3.0, 4.0, 5.0].into_iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 * x + 1.0)).unwrap();
+    }
+    // Dataset 1 has only 1 point -> InsufficientData while dataset 0 converges.
+    sheet.set_cell(CellCoord::new(0, 1, 0), Cell::number(5.0)).unwrap();
+
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.profile_likelihood_ci = false;
+    let spec = AnalysisSpec::new("fit-partial-ind", "xy-partial-ind", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    let acc = res.observation_accounting.as_ref().expect("observation_accounting");
+    assert_eq!(acc.analyzed, 5, "failed dataset's points must not inflate ObservationAccounting::analyzed");
+
+    let model = get_builtin_model("straight_line").unwrap();
+    let ds_good = DatasetSeries {
+        data_set_index: 0,
+        label: "Good".to_owned(),
+        points: (1..=5).map(|i| DataPoint::xy(i as f64, 2.0 * (i as f64) + 1.0)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let ds_bad = DatasetSeries {
+        data_set_index: 1,
+        label: "Broken".to_owned(),
+        points: vec![DataPoint::xy(1.0, 5.0)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let fit = crate::solver::fit_nonlinear(
+        model.as_ref(),
+        &[ds_good, ds_bad],
+        &HookContext::default(),
+        &crate::solver::SolverConfig { compute_profile_ci: false, compute_bands: false, ..crate::solver::SolverConfig::default() },
+    )
+    .unwrap();
+    assert_eq!(fit.n_obs, 5);
+    assert_eq!(fit.k_free, 2, "pooled k_free must exclude failed dataset's parameters");
+    assert_eq!(fit.n_obs - fit.k_free, fit.df);
+
+    // HV-495: plot_function_only with an out-of-domain point keeps per-dataset n_obs/k_free/df consistent.
+    let log_model =
+        curvebook_fit_models::dsl::CompiledDslModel::compile("plot_only_log", "Y = A * log(X) + B\n[InitialValues]\nA = 2\nB = 1").unwrap();
+    let ds_dom = DatasetSeries {
+        data_set_index: 0,
+        label: "Dom".to_owned(),
+        points: vec![DataPoint::xy(-1.0, 0.0), DataPoint::xy(1.0, 1.0), DataPoint::xy(2.0, 2.5), DataPoint::xy(4.0, 3.8)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let fit_plot = crate::solver::fit_nonlinear(
+        &log_model,
+        &[ds_dom],
+        &HookContext::default(),
+        &crate::solver::SolverConfig {
+            plot_function_only: true,
+            compute_profile_ci: false,
+            compute_bands: false,
+            ..crate::solver::SolverConfig::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(fit_plot.n_obs, 3);
+    assert_eq!(fit_plot.k_free, 2);
+    assert_eq!(fit_plot.df, 1);
+    let ds0 = &fit_plot.datasets[0];
+    assert_eq!(ds0.n_obs, 3);
+    assert_eq!(ds0.y_hat.len(), 3);
+    assert_eq!(ds0.k_free, 2);
+    assert_eq!(ds0.df, 1);
+    assert_eq!(ds0.effective_k_free, Some(2.0));
+    assert_eq!(ds0.effective_df, Some(1.0));
+
+    // HV-517(b): PoissonDeviance + RowMeansOnly + x_range_filter preserves replicate count in omitted_out_of_range.
+    let mut rep_xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 5).unwrap();
+    rep_xy.data_sets[0].title = "Counts".to_owned();
+    let mut rep_sheet = DataSheet::new("xy-pois-rm", "PoisRM", TableArchetype::Xy(rep_xy)).unwrap();
+    for (r, x) in [1.0, 2.0, 3.0, 4.0, 10.0].into_iter().enumerate() {
+        rep_sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        for s in 0..3 {
+            rep_sheet.set_cell(CellCoord::new(r, 0, s), Cell::number(2.0 * x + 5.0 + (s as f64))).unwrap();
+        }
+    }
+    let mut nl_pois = NonlinearFitSpec::new("straight_line");
+    nl_pois.method = FitMethod::PoissonDeviance;
+    nl_pois.replicate_fit_mode = ReplicateFitMode::RowMeansOnly;
+    nl_pois.x_range_filter = Some((Some(1.0), Some(5.0)));
+    nl_pois.profile_likelihood_ci = false;
+    let spec_pois = AnalysisSpec::new("fit-pois-rm", "xy-pois-rm", AnalysisKind::NonlinearRegression(Box::new(nl_pois))).unwrap();
+    let res_pois = execute_analysis(&spec_pois, &rep_sheet, &HookContext::default()).unwrap();
+    let acc_pois = res_pois.observation_accounting.as_ref().expect("poisson accounting");
+    assert_eq!(acc_pois.omitted_out_of_range, 3, "row of 3 replicates excluded by range must count as 3 in Poisson RowMeansOnly");
+    assert_eq!(acc_pois.analyzed, 12);
+}
+
+#[test]
+fn residuals_qq_ranks_weighted_residuals_and_maps_nan_to_empty() {
+    use curvebook_doc::WeightingScheme;
+
+    // HV-518(a): under 1/Y^2 weighting, Q-Q normal quantiles must rank weighted residuals, not raw residuals.
+    let mut table = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    table.data_sets[0].title = "Hetero".to_owned();
+    let mut sheet = DataSheet::new("xy-qq-w", "Hetero", TableArchetype::Xy(table)).unwrap();
+    for (r, (x, y)) in [(1.0, 1.4), (2.0, 2.0), (3.0, 3.0), (10.0, 10.5), (50.0, 50.0), (100.0, 99.0)].into_iter().enumerate() {
+        sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(y)).unwrap();
+    }
+    let mut nl = NonlinearFitSpec::new("straight_line");
+    nl.weighting = WeightingScheme::RelativeSquare;
+    nl.profile_likelihood_ci = false;
+    let spec = AnalysisSpec::new("fit-qq-w", "xy-qq-w", AnalysisKind::NonlinearRegression(Box::new(nl))).unwrap();
+    let res = execute_analysis(&spec, &sheet, &HookContext::default()).unwrap();
+    let tab = res.tabs.iter().find(|t| t.id == "nonlinear_residuals").expect("residuals tab");
+    let mut pairs: Vec<(f64, f64)> = tab
+        .rows
+        .iter()
+        .map(|row| match (&row[2], &row[4]) {
+            (ResultCell::Number { value: wr, .. }, ResultCell::Number { value: qq, .. }) => (*wr, *qq),
+            other => panic!("expected numeric weighted residual and qq, got {other:?}"),
+        })
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for w in pairs.windows(2) {
+        assert!(w[0].1 <= w[1].1, "Q-Q quantiles must be non-decreasing in weighted residual: {pairs:?}");
+    }
+
+    // HV-518(b): NaN residual must yield ResultCell::Empty (not a finite top normal quantile).
+    let model = curvebook_fit_models::library::get_builtin_model("straight_line").unwrap();
+    let ds = curvebook_fit_models::types::DatasetSeries {
+        data_set_index: 0,
+        label: "A".to_owned(),
+        points: vec![
+            curvebook_fit_models::types::DataPoint::xy(1.0, 2.1),
+            curvebook_fit_models::types::DataPoint::xy(2.0, 3.9),
+            curvebook_fit_models::types::DataPoint::xy(3.0, 6.2),
+            curvebook_fit_models::types::DataPoint::xy(4.0, 7.8),
+        ],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let mut fit = crate::solver::fit_nonlinear(
+        model.as_ref(),
+        &[ds],
+        &HookContext::default(),
+        &crate::solver::SolverConfig { compute_profile_ci: false, compute_bands: false, ..crate::solver::SolverConfig::default() },
+    )
+    .unwrap();
+    fit.datasets[0].residuals[1] = f64::NAN;
+    fit.datasets[0].weighted_residuals[1] = f64::NAN;
+    let mut out = curvebook_doc::ResultSheet::new(spec).unwrap();
+    super::aux_tabs::append_nonlinear_residuals_tab(&mut out, &fit);
+    let rtab = out.tabs.iter().find(|t| t.id == "nonlinear_residuals").expect("residuals tab");
+    assert_eq!(rtab.rows[1][4], ResultCell::Empty, "NaN residual must not receive a finite Q-Q quantile");
+    assert!(matches!(rtab.rows[0][4], ResultCell::Number { value: v, .. } if v.is_finite()));
+}
+
+#[test]
+fn adaptive_scalar_p_value_formatting_and_dataset_display_names() {
+    // HV-519: nanomolar fit footnotes must not collapse to 0.000000 and checklist P-values must never emit "p = < 0.0001".
+    assert_eq!(super::format_p_eq_or_lt(1e-8), "p < 0.0001");
+    assert_eq!(super::format_p_eq_or_lt(0.0423), "p = 0.0423");
+    assert!(!super::format_p_eq_or_lt(0.0).contains("p = <"));
+
+    let mut nano_xy = XyTable::new(SubcolumnMode::Single, 1, 8).unwrap();
+    nano_xy.data_sets[0].title = "Nano".to_owned();
+    let mut nano_sheet = DataSheet::new("xy-nano-fmt", "Nano", TableArchetype::Xy(nano_xy)).unwrap();
+    let noise = [1e-10, -2e-10, 1.5e-10, -1e-10, 2e-10, -1.5e-10, 0.5e-10, -0.5e-10];
+    for (r, &e) in noise.iter().enumerate() {
+        let x = (r + 1) as f64;
+        nano_sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        nano_sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number((1.0 + 2.0 * x) * 1e-9 + e)).unwrap();
+    }
+    let mut nl_nano = NonlinearFitSpec::new("straight_line");
+    nl_nano.profile_likelihood_ci = false;
+    let spec_nano = AnalysisSpec::new("fit-nano-fmt", "xy-nano-fmt", AnalysisKind::NonlinearRegression(Box::new(nl_nano))).unwrap();
+    let res_nano = execute_analysis(&spec_nano, &nano_sheet, &HookContext::default()).unwrap();
+    let ptab = res_nano.tabs.iter().find(|t| t.id == "nonlinear_parameters").expect("params tab");
+    assert!(ptab.footnotes.iter().all(|f| !f.contains("0.000000")), "nanomolar fit footnote collapsed to 0.000000: {:?}", ptab.footnotes);
+
+    // HV-520: blank and duplicate dataset titles resolve via dataset_display_names in GOF, Residuals, Interpolated, and Checklist.
+    let mut dup_xy = XyTable::new(SubcolumnMode::Single, 3, 6).unwrap();
+    dup_xy.data_sets[0].title = String::new();
+    dup_xy.data_sets[1].title = "Rep".to_owned();
+    dup_xy.data_sets[2].title = "Rep".to_owned();
+    let mut dup_sheet = DataSheet::new("xy-dup-lbl", "Dup", TableArchetype::Xy(dup_xy)).unwrap();
+    for r in 0..5 {
+        let x = (r + 1) as f64;
+        dup_sheet.set_x_or_time_cell(r, 0, Cell::number(x)).unwrap();
+        dup_sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(2.0 * x + 1.0)).unwrap();
+        dup_sheet.set_cell(CellCoord::new(r, 1, 0), Cell::number(2.0 * x + 2.0)).unwrap();
+        dup_sheet.set_cell(CellCoord::new(r, 2, 0), Cell::number(2.0 * x + 3.0)).unwrap();
+    }
+    // Row 5: unknown Y for interpolation.
+    dup_sheet.set_cell(CellCoord::new(5, 0, 0), Cell::number(7.0)).unwrap();
+    let mut nl_dup = NonlinearFitSpec::new("straight_line");
+    nl_dup.profile_likelihood_ci = false;
+    nl_dup.interpolate_unknowns = true;
+    nl_dup.parameter_rules.push(curvebook_doc::ParameterRule {
+        name: "Slope".to_owned(),
+        scope: curvebook_doc::ParameterScope::SharedGlobal,
+        initial_override: None,
+        lower_bound: None,
+        upper_bound: None,
+    });
+    let spec_dup = AnalysisSpec::new("fit-dup-lbl", "xy-dup-lbl", AnalysisKind::NonlinearRegression(Box::new(nl_dup))).unwrap();
+    let res_dup = execute_analysis(&spec_dup, &dup_sheet, &HookContext::default()).unwrap();
+
+    let gof = res_dup.tabs.iter().find(|t| t.id == "nonlinear_gof").expect("gof tab");
+    assert!(gof.row_labels.iter().all(|l| !l.contains("()")), "blank label leaked into GOF: {:?}", gof.row_labels);
+    assert!(gof.row_labels.iter().any(|l| l.contains("DS1")), "expected DS1 in GOF runs labels: {:?}", gof.row_labels);
+
+    let rtab = res_dup.tabs.iter().find(|t| t.id == "nonlinear_residuals").expect("residuals tab");
+    assert!(rtab.row_labels.iter().all(|l| !l.starts_with(" #")), "blank label leaked into Residuals: {:?}", rtab.row_labels);
+    assert!(rtab.row_labels.iter().any(|l| l.starts_with("DS1 #")), "expected DS1 #1 in Residuals");
+
+    let itab = res_dup.tabs.iter().find(|t| t.id == "nonlinear_interpolated").expect("interpolated tab");
+    assert!(itab.row_labels.iter().any(|l| l.starts_with("DS1 ")), "expected DS1 in Interpolated tab: {:?}", itab.row_labels);
+
+    assert!(res_dup.checklist.iter().all(|c| !c.assumption.contains("()")), "blank label leaked into checklist: {:?}", res_dup.checklist);
+}
+
+#[test]
+fn weighted_objective_detection_and_cleaned_data_row_counts_handle_small_ss_and_generated_x() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CellCoord, DataSheet, GroupedTable, NonlinearFitSpec, ResultSheet, SequenceProgression, SubcolumnMode,
+        TableArchetype, XColumnMode, XyTable,
+    };
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use super::aux_tabs::append_cleaned_data_tab_and_analyzable_sheet;
+    use super::tabs::nonlinear_uses_weighted_objective;
+
+    // HV-154: Sub-micromolar explicit weights (rss ~ 1e-18, weighted_ss ~ 4e-18) must report as weighted.
+    let mut nl_w = NonlinearFitSpec::new("straight_line");
+    nl_w.profile_likelihood_ci = false;
+    let mut fit_dummy = crate::solver::fit_nonlinear(
+        get_builtin_model("straight_line").unwrap().as_ref(),
+        &[DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: (1..=5)
+                .map(|i| {
+                    let mut p = DataPoint::xy(i as f64, (1.0 + 2.0 * i as f64) * 1e-9 + if i % 2 == 0 { 1e-10 } else { -1e-10 });
+                    p.explicit_weight = Some(4.0);
+                    p
+                })
+                .collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }],
+        &HookContext::default(),
+        &crate::solver::SolverConfig { compute_profile_ci: false, compute_bands: false, curve_overlay_segments: 0, ..Default::default() },
+    )
+    .unwrap();
+    assert!(fit_dummy.rss < 1e-15 && fit_dummy.weighted_ss > fit_dummy.rss);
+    assert!(nonlinear_uses_weighted_objective(&fit_dummy, &nl_w));
+    fit_dummy.weighted_ss = fit_dummy.rss;
+    assert!(!nonlinear_uses_weighted_objective(&fit_dummy, &nl_w));
+
+    // HV-343: GeneratedSequence Xy table (x_cells empty) and Grouped table with empty row_titles
+    // must still populate all `row_count()` rows in the `cleaned_data` tab.
+    let mut xy_gen = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy_gen.x_mode = XColumnMode::GeneratedSequence { start: 0.0, step: 2.0, progression: SequenceProgression::Arithmetic };
+    let mut sheet_gen = DataSheet::new("xy-hv343", "GenX", TableArchetype::Xy(xy_gen)).unwrap();
+    for r in 0..5 {
+        sheet_gen.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64 * 10.0)).unwrap();
+    }
+    if let TableArchetype::Xy(xy) = &mut sheet_gen.archetype {
+        xy.x_cells.clear();
+    }
+    let spec_xy = AnalysisSpec::new("res-hv343-xy", "xy-hv343", AnalysisKind::NonlinearRegression(Box::new(nl_w.clone()))).unwrap();
+    let mut rs_xy = ResultSheet::new(spec_xy).unwrap();
+    append_cleaned_data_tab_and_analyzable_sheet(&mut rs_xy, &sheet_gen, &[]);
+    let cleaned_xy = rs_xy.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");
+    assert_eq!(cleaned_xy.rows.len(), 5, "GeneratedSequence Xy cleaned_data must have all 5 rows");
+
+    let grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 1, 4).unwrap();
+    let mut sheet_grp = DataSheet::new("grp-hv343", "NoTitles", TableArchetype::Grouped(grp)).unwrap();
+    for r in 0..4 {
+        sheet_grp.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
+    }
+    if let TableArchetype::Grouped(g) = &mut sheet_grp.archetype {
+        g.row_titles.clear();
+    }
+    let spec_grp = AnalysisSpec::new("res-hv343-grp", "grp-hv343", AnalysisKind::NonlinearRegression(Box::new(nl_w))).unwrap();
+    let mut rs_grp = ResultSheet::new(spec_grp).unwrap();
+    append_cleaned_data_tab_and_analyzable_sheet(&mut rs_grp, &sheet_grp, &[]);
+    let cleaned_grp = rs_grp.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");
+    assert_eq!(cleaned_grp.rows.len(), 4, "Grouped table with empty row_titles must have all 4 rows");
+}

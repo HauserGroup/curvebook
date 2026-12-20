@@ -175,15 +175,17 @@ fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, C
     }))
 }
 
-fn dispatch_ui_copy_troubleshooting_info(_app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+fn dispatch_ui_copy_troubleshooting_info(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
     let summary = format!(
         "CurveBook Troubleshooting Info (privacy-clean)\nversion: {}\nos: {}\narch: {}\n",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
+    let copied = app.write_clipboard_text(&summary).is_ok_and(|status| status.available);
+    app.interaction.last_clipboard_text = Some(summary.clone());
     Ok(json!({
-        "copied": true,
+        "copied": copied,
         "summary": summary,
     }))
 }
@@ -218,4 +220,21 @@ pub(super) fn dispatch_ui_command_detailed_with_caller(
     };
     require_params_object_or_null(params, command_id).map_err(ControlCallError::from)?;
     handler(app, params).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::{UiApp, dispatch_ui_command};
+
+    #[test]
+    fn hv643_copy_troubleshooting_info_writes_summary_to_clipboard_state() {
+        let mut app = UiApp::new();
+        assert!(app.interaction.last_clipboard_text.is_none());
+        let val = dispatch_ui_command(&mut app, "help.copy_troubleshooting_info", &json!({})).expect("dispatch ok").expect("known command");
+        let summary = val["summary"].as_str().expect("summary string");
+        assert!(!summary.is_empty());
+        assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some(summary));
+    }
 }

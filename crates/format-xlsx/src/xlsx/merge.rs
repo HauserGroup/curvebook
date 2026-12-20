@@ -1,6 +1,6 @@
 //! OOXML `<mergeCell>` fast-slice discovery, overlapping anchor collection, A1 range parsing, and merge expansion.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use curvebook_doc::{CellValue, DocError, MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, validate_rows};
 use quick_xml::Reader;
@@ -9,6 +9,7 @@ use quick_xml::events::Event;
 use curvebook_format_core::csv::MAX_IMPORT_CELLS;
 use curvebook_format_core::error::FormatError;
 
+use super::styles::XlsxDateFormatKind;
 use super::worksheet::{enter_depth, parse_cell_ref, parse_merge_cell_element, reader_offset, reserve_text_bytes};
 use super::{MAX_MERGED_RANGES_PER_SHEET, MAX_XLSX_SPARSE_MAP_BYTES, MergeRange, ParsedWorksheet};
 
@@ -247,24 +248,35 @@ pub(super) fn parse_a1_cell_range(raw: &str) -> Result<MergeRange, FormatError> 
 pub(super) fn expand_merged_cells(
     ws: &mut ParsedWorksheet,
     parsed_range: Option<MergeRange>,
+    skip_rows: usize,
     cumulative_text_bytes: &mut usize,
 ) -> Result<(), FormatError> {
-    expand_merged_cells_with_sparse_limit(ws, parsed_range, MAX_XLSX_SPARSE_MAP_BYTES, cumulative_text_bytes)
+    expand_merged_cells_with_sparse_limit(ws, parsed_range, skip_rows, MAX_XLSX_SPARSE_MAP_BYTES, cumulative_text_bytes)
 }
 
 pub(super) fn expand_merged_cells_with_sparse_limit(
     ws: &mut ParsedWorksheet,
     parsed_range: Option<MergeRange>,
+    skip_rows: usize,
     max_sparse_bytes: usize,
     cumulative_text_bytes: &mut usize,
 ) -> Result<(), FormatError> {
     let merges = ws.merges.clone();
+    let anchor_date_kinds: HashMap<(usize, usize), XlsxDateFormatKind> =
+        if ws.date_time_cells.is_empty() { HashMap::new() } else { ws.date_time_cells.iter().map(|&(r, c, dk)| ((r, c), dk)).collect() };
     let max_cols = MAX_DATA_SETS.saturating_mul(MAX_SUBCOLUMNS).saturating_add(4);
     let mut added = 0_usize;
     for m in merges {
         if let Some(mr) = parsed_range
             && !m.intersects(mr)
         {
+            continue;
+        }
+        let min_row = match parsed_range {
+            Some(mr) => mr.r1.saturating_add(skip_rows),
+            None => skip_rows,
+        };
+        if m.r2 < min_row {
             continue;
         }
         let Some(anchor) = ws.cells.get(&(m.r1, m.c1)).cloned() else {
@@ -274,9 +286,12 @@ pub(super) fn expand_merged_cells_with_sparse_limit(
             continue;
         }
         let (r_start, r_end, c_start, c_end) = match parsed_range {
-            Some(mr) => (m.r1.max(mr.r1), m.r2.min(mr.r2), m.c1.max(mr.c1), m.c2.min(mr.c2)),
-            None => (m.r1, m.r2, m.c1, m.c2),
+            Some(mr) => (m.r1.max(min_row), m.r2.min(mr.r2), m.c1.max(mr.c1), m.c2.min(mr.c2)),
+            None => (m.r1.max(min_row), m.r2, m.c1, m.c2),
         };
+        if r_start > r_end {
+            continue;
+        }
         if parsed_range.is_none() {
             if r_end >= MAX_ROWS {
                 return Err(FormatError::Doc(DocError::TooManyRows { count: r_end + 1, max: MAX_ROWS }));
@@ -298,6 +313,7 @@ pub(super) fn expand_merged_cells_with_sparse_limit(
             CellValue::Text(s) => s.len(),
             CellValue::Empty | CellValue::Number(_) => 0,
         };
+        let anchor_date_kind = anchor_date_kinds.get(&(m.r1, m.c1)).copied();
         for r in r_start..=r_end {
             for c in c_start..=c_end {
                 if (r, c) == (m.r1, m.c1) || ws.cells.contains_key(&(r, c)) {
@@ -306,7 +322,10 @@ pub(super) fn expand_merged_cells_with_sparse_limit(
                 if text_len > 0 {
                     reserve_text_bytes(cumulative_text_bytes, text_len, "expanded merged cells")?;
                 }
-                let _ = ws.insert_sparse_cell((r, c), anchor.clone(), max_sparse_bytes)?;
+                let is_new = ws.insert_sparse_cell((r, c), anchor.clone(), max_sparse_bytes)?;
+                if is_new && let Some(dk) = anchor_date_kind {
+                    ws.date_time_cells.push((r, c, dk));
+                }
             }
         }
         ws.max_row = Some(ws.max_row.map_or(r_end, |cur| cur.max(r_end)));

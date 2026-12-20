@@ -6,17 +6,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::SheetSection;
 
-use crate::archetypes::{DataSetColumn, TableArchetype, XColumnMode};
+use crate::archetypes::{DataSetColumn, TableArchetype};
 use crate::cell::{Cell, CellValue};
 use crate::error::{CURRENT_SCHEMA_VERSION, DocError, MAX_PROJECT_CELL_TEXT_BYTES, MAX_SHEETS_PER_PROJECT, validate_title};
 use crate::figure_style::FigureStyle;
-use crate::graph::{GraphAnnotation, GraphSheet};
-use crate::ids::{FloatingNote, HookSource, SheetId};
+use crate::graph::{GraphAnnotation, GraphSheet, GraphSpec};
+use crate::ids::{HookSource, SheetId};
 use crate::image::{MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset};
-use crate::info::{ConstantValue, InfoSheet};
-use crate::layout::{LayoutItem, LayoutSheet};
+use crate::info::InfoSheet;
+use crate::layout::{LayoutItem, LayoutSheet, LayoutSpec};
 use crate::links::DataSheet;
-use crate::result::{CiBound, ResultCell, ResultSheet};
+use crate::project_checks::{
+    first_non_finite_archetype_float, first_non_finite_info_float, first_non_finite_notes_float, first_non_finite_result_float,
+    normalize_checkpoints_metadata, validate_checkpoints_structural, validate_checkpoints_unique_ids, validate_legacy_unverified_links,
+};
+use crate::result::{ResultCell, ResultSheet, ResultStatus};
 
 /// Navigator sheet folder targeted by sheet-ordering operations such as [`ProjectDocument::reorder_sheet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -71,6 +75,16 @@ pub struct LegacyLinkRef {
     /// Linked region identifier within `DataSheet::linked_regions`.
     pub region_id: String,
 }
+
+/// Maximum number of [`NamedCheckpoint`] entries allowed in a single [`ProjectDocument`].
+pub const MAX_PROJECT_CHECKPOINTS: usize = 64;
+
+/// Maximum cumulative UTF-8 byte length of [`NamedCheckpoint::snapshot_json`] payloads in a single
+/// [`ProjectDocument`] (`128 MiB`).
+pub const MAX_PROJECT_CHECKPOINT_BYTES: usize = 128 * 1024 * 1024;
+
+/// Maximum number of [`LegacyLinkRef`] entries allowed in [`ProjectDocument::legacy_unverified_links`].
+pub const MAX_LEGACY_UNVERIFIED_LINKS: usize = 4_096;
 
 /// Maximum number of [`AxisLinkGroup`] entries allowed in a single [`ProjectDocument`].
 pub const MAX_AXIS_LINK_GROUPS: usize = 256;
@@ -266,11 +280,12 @@ impl ProjectDocument {
     }
 
     /// Total UTF-8 byte length of variable-size cell text summed across all `data_sheets` and
-    /// `result_sheets`, enforced against [`MAX_PROJECT_CELL_TEXT_BYTES`].
+    /// `result_sheets` (including `exclusion_notes` and `plate_well_origins`), enforced against
+    /// [`MAX_PROJECT_CELL_TEXT_BYTES`].
     pub fn total_cell_text_bytes(&self) -> Result<usize, DocError> {
         let mut total = 0usize;
         for ds in &self.data_sheets {
-            total = total.saturating_add(archetype_cell_text_bytes(&ds.archetype));
+            total = total.saturating_add(data_sheet_cell_text_bytes(ds));
         }
         for rs in &self.result_sheets {
             total = total.saturating_add(result_sheet_cell_text_bytes(rs));
@@ -305,6 +320,8 @@ impl ProjectDocument {
         if total_image_bytes > MAX_PROJECT_IMAGE_ASSET_BYTES {
             return Err(DocError::ImageAssetsTooLarge { total_bytes: total_image_bytes, max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES });
         }
+        validate_checkpoints_structural(&self.checkpoints)?;
+        validate_legacy_unverified_links(&self.legacy_unverified_links, false)?;
         let mut seen = std::collections::BTreeSet::new();
         for id in self
             .data_sheets
@@ -406,6 +423,8 @@ impl ProjectDocument {
         if let Some(style) = &self.figure_style {
             style.validate()?;
         }
+        validate_checkpoints_unique_ids(&self.checkpoints, true)?;
+        validate_legacy_unverified_links(&self.legacy_unverified_links, true)?;
         self.validate_axis_link_groups()?;
         Ok(())
     }
@@ -471,13 +490,39 @@ impl ProjectDocument {
         self.axis_link_groups.retain(|g| !g.members.is_empty());
     }
 
+    /// Validate [`Self::axis_link_groups`] bounds, member invariants, and unique group IDs, then
+    /// prune any dangling graph-sheet references and record a warning if any were removed.
+    pub fn prune_dangling_axis_link_members_with_warnings(&mut self, warnings: &mut Vec<String>) -> Result<(), DocError> {
+        if self.axis_link_groups.len() > MAX_AXIS_LINK_GROUPS {
+            return Err(DocError::InvalidGraphSpec { field: "axis_link_groups", reason: "axis_link_groups count exceeds MAX_AXIS_LINK_GROUPS" });
+        }
+        let mut seen_ids = HashSet::with_capacity(self.axis_link_groups.len());
+        for group in &self.axis_link_groups {
+            group.validate()?;
+            if !seen_ids.insert(group.id.as_str()) {
+                return Err(DocError::InvalidGraphSpec { field: "axis_link_groups.id", reason: "duplicate axis link group id" });
+            }
+        }
+        let before_members: usize = self.axis_link_groups.iter().map(|g| g.members.len()).sum();
+        let before_groups = self.axis_link_groups.len();
+        self.prune_dangling_axis_link_members();
+        let after_members: usize = self.axis_link_groups.iter().map(|g| g.members.len()).sum();
+        let after_groups = self.axis_link_groups.len();
+        if after_members < before_members || after_groups < before_groups {
+            let removed = before_members.saturating_sub(after_members);
+            warnings.push(format!("pruned {removed} dangling graph reference(s) from axis_link_groups"));
+        }
+        Ok(())
+    }
+
     /// Normalize recoverable metadata across the project and child sheets when `mode == ValidationMode::Normalize`,
     /// then run [`Self::validate`].
     pub fn validate_with_mode(&mut self, mode: crate::error::ValidationMode, warnings: &mut Vec<String>) -> Result<(), DocError> {
         if mode == crate::error::ValidationMode::Normalize {
             crate::error::validate_title_with_mode(&mut self.title, "project title", mode, warnings)?;
             warnings.extend(self.clear_dangling_selection_ids());
-            self.prune_dangling_axis_link_members();
+            self.prune_dangling_axis_link_members_with_warnings(warnings)?;
+            normalize_checkpoints_metadata(&mut self.checkpoints, warnings)?;
             for ds in &mut self.data_sheets {
                 ds.validate_with_mode(mode, warnings)?;
                 ds.validate_finite_metadata_with_mode(mode, warnings)?;
@@ -515,7 +560,7 @@ impl ProjectDocument {
         self.ensure_can_insert(&sheet.id)?;
         let existing_cells = self.total_allocated_cells()?;
         crate::error::validate_project_cells(existing_cells, sheet.archetype.allocated_cell_slots())?;
-        let next_text = self.total_cell_text_bytes()?.saturating_add(archetype_cell_text_bytes(&sheet.archetype));
+        let next_text = self.total_cell_text_bytes()?.saturating_add(data_sheet_cell_text_bytes(&sheet));
         if next_text > MAX_PROJECT_CELL_TEXT_BYTES {
             return Err(DocError::ProjectCellTextTooLarge { total_bytes: next_text, max_bytes: MAX_PROJECT_CELL_TEXT_BYTES });
         }
@@ -690,6 +735,43 @@ impl ProjectDocument {
         SheetIndex::new(self)
     }
 
+    /// Resolve a source sheet ID (`DataSheet` or `ResultSheet`) from raw slices to its backing
+    /// [`DataSheet`], checking a non-failed result sheet's `analyzable_data` before walking
+    /// upstream sources and stopping with `None` if any traversed result sheet has
+    /// [`ResultStatus::Failed`].
+    #[must_use]
+    pub fn resolve_source_data_sheet_slices<'a>(
+        data_sheets: &'a [DataSheet],
+        result_sheets: &'a [ResultSheet],
+        source_id: &SheetId,
+    ) -> Option<&'a DataSheet> {
+        let mut cursor = source_id;
+        let mut visited = HashSet::new();
+        while visited.insert(cursor) {
+            if let Some(ds) = data_sheets.iter().find(|d| &d.id == cursor) {
+                return Some(ds);
+            }
+            let res = result_sheets.iter().find(|r| &r.id == cursor)?;
+            if matches!(res.status, ResultStatus::Failed { .. }) {
+                return None;
+            }
+            if let Some(ref analyzable) = res.analyzable_data {
+                return Some(analyzable);
+            }
+            let next_src = res.analysis.source_sheet_id.as_ref()?;
+            cursor = next_src;
+        }
+        None
+    }
+
+    /// Resolve a graph or analysis source sheet ID (`DataSheet` or `ResultSheet`) to its backing
+    /// [`DataSheet`], checking a non-failed result sheet's `analyzable_data` before walking
+    /// upstream sources and stopping with `None` on [`ResultStatus::Failed`].
+    #[must_use]
+    pub fn resolve_source_data_sheet(&self, source_id: &SheetId) -> Option<&DataSheet> {
+        Self::resolve_source_data_sheet_slices(&self.data_sheets, &self.result_sheets, source_id)
+    }
+
     /// Resolve the paired [`InfoSheet`] ID for a `DataSheet` or (chained) `ResultSheet` source,
     /// without falling back to the project's first info sheet.
     #[must_use]
@@ -862,6 +944,10 @@ impl ProjectDocument {
         if let Some(style) = &doc.figure_style {
             style.validate().map_err(serde::de::Error::custom)?;
         }
+        if mode == crate::error::ValidationMode::Normalize {
+            doc.prune_dangling_axis_link_members_with_warnings(warnings).map_err(serde::de::Error::custom)?;
+            normalize_checkpoints_metadata(&mut doc.checkpoints, warnings).map_err(serde::de::Error::custom)?;
+        }
         doc.validate_axis_link_groups().map_err(serde::de::Error::custom)?;
         if mode == crate::error::ValidationMode::Normalize {
             crate::error::validate_title_with_mode(&mut doc.title, "project title", mode, warnings).map_err(serde::de::Error::custom)?;
@@ -883,6 +969,9 @@ impl ProjectDocument {
             ls.validate_with_mode(mode, warnings).map_err(serde::de::Error::custom)?;
         }
         doc.validate_structural_limits().map_err(serde::de::Error::custom)?;
+        if mode == crate::error::ValidationMode::Strict {
+            validate_checkpoints_unique_ids(&doc.checkpoints, false).map_err(serde::de::Error::custom)?;
+        }
         Ok(doc)
     }
 }
@@ -1147,24 +1236,24 @@ where
     }
 }
 
-fn collect_graph_sheet_deps<'a, F>(gs: &'a GraphSheet, default_info: Option<&'a SheetId>, mut resolve_paired: F, deps: &mut Vec<SheetId>)
+fn collect_graph_spec_deps_into<'a, F>(spec: &'a GraphSpec, mut resolve_fallback_info: F, deps: &mut Vec<SheetId>)
 where
-    F: FnMut(&'a SheetId) -> Option<&'a SheetId>,
+    F: FnMut() -> Option<&'a SheetId>,
 {
-    deps.push(gs.spec.primary_source_sheet_id.clone());
-    for series in &gs.spec.series {
+    deps.push(spec.primary_source_sheet_id.clone());
+    for series in &spec.series {
         deps.push(series.source_sheet_id.clone());
         if let Some(ov) = &series.regression_overlay {
             deps.push(ov.result_sheet_id.clone());
         }
     }
-    for cmp in &gs.spec.comparisons {
+    for cmp in &spec.comparisons {
         deps.push(cmp.result_sheet_id.clone());
     }
-    if let Some(cld) = &gs.spec.compact_letter_display {
+    if let Some(cld) = &spec.compact_letter_display {
         deps.push(cld.result_sheet_id.clone());
     }
-    for ann in &gs.spec.annotations {
+    for ann in &spec.annotations {
         match ann {
             GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } | GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
                 deps.push(result_sheet_id.clone());
@@ -1175,27 +1264,56 @@ where
             | GraphAnnotation::EmbeddedImage { .. } => {}
         }
     }
-    let hooks = gs.spec.inline_hooks();
+    let hooks = spec.inline_hooks();
     if !hooks.is_empty() {
         let needs_fallback = hooks.iter().any(|h| matches!(h, HookSource::InfoConstant { info_sheet_id: None, .. }));
-        let paired_info = if needs_fallback { resolve_paired(&gs.spec.primary_source_sheet_id).or(default_info) } else { None };
+        let fallback_info = if needs_fallback { resolve_fallback_info() } else { None };
         for hook in &hooks {
-            push_hook_dep(deps, hook, paired_info);
+            push_hook_dep(deps, hook, fallback_info);
         }
     }
 }
 
-fn collect_layout_sheet_deps(ls: &LayoutSheet, default_info: Option<&SheetId>, deps: &mut Vec<SheetId>) {
-    for item in &ls.spec.items {
+/// Collect direct upstream [`SheetId`] dependencies referenced by a [`GraphSpec`], resolving
+/// unscoped info-constant hooks against `fallback_info` when provided.
+#[must_use]
+pub fn collect_graph_spec_deps(spec: &GraphSpec, fallback_info: Option<&SheetId>) -> Vec<SheetId> {
+    let mut deps = Vec::new();
+    collect_graph_spec_deps_into(spec, || fallback_info, &mut deps);
+    deps
+}
+
+fn collect_graph_sheet_deps<'a, F>(gs: &'a GraphSheet, default_info: Option<&'a SheetId>, mut resolve_paired: F, deps: &mut Vec<SheetId>)
+where
+    F: FnMut(&'a SheetId) -> Option<&'a SheetId>,
+{
+    collect_graph_spec_deps_into(&gs.spec, || resolve_paired(&gs.spec.primary_source_sheet_id).or(default_info), deps);
+}
+
+fn collect_layout_spec_deps_into(spec: &LayoutSpec, default_info: Option<&SheetId>, deps: &mut Vec<SheetId>) {
+    for item in &spec.items {
         match item {
             LayoutItem::LiveGraph { graph_sheet_id, .. } => deps.push(graph_sheet_id.clone()),
             LayoutItem::LiveTable { source_sheet_id, .. } => deps.push(source_sheet_id.clone()),
             LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => {}
         }
     }
-    for hook in ls.spec.inline_hooks() {
+    for hook in spec.inline_hooks() {
         push_hook_dep(deps, &hook, default_info);
     }
+}
+
+/// Collect direct upstream [`SheetId`] dependencies referenced by a [`LayoutSpec`], resolving
+/// unscoped info-constant hooks against `default_info` when provided.
+#[must_use]
+pub fn collect_layout_spec_deps(spec: &LayoutSpec, default_info: Option<&SheetId>) -> Vec<SheetId> {
+    let mut deps = Vec::new();
+    collect_layout_spec_deps_into(spec, default_info, &mut deps);
+    deps
+}
+
+fn collect_layout_sheet_deps(ls: &LayoutSheet, default_info: Option<&SheetId>, deps: &mut Vec<SheetId>) {
+    collect_layout_spec_deps_into(&ls.spec, default_info, deps);
 }
 
 fn push_hook_dep(deps: &mut Vec<SheetId>, hook: &HookSource, fallback_info: Option<&SheetId>) {
@@ -1250,187 +1368,6 @@ fn dfs_find_cycle<'a>(
     None
 }
 
-fn first_non_finite_notes_float(notes: &[FloatingNote], sheet_id: &str) -> Option<String> {
-    for (idx, note) in notes.iter().enumerate() {
-        let b = note.bounds_pt;
-        if !b.x.is_finite() || !b.y.is_finite() || !b.width.is_finite() || !b.height.is_finite() {
-            return Some(format!("{sheet_id}.floating_notes[{idx}].bounds_pt"));
-        }
-    }
-    None
-}
-
-fn first_non_finite_cell_rows(rows: &[Vec<Cell>], ctx: &str) -> Option<String> {
-    for (r, row) in rows.iter().enumerate() {
-        for (s, cell) in row.iter().enumerate() {
-            if let CellValue::Number(v) = cell.value
-                && !v.is_finite()
-            {
-                return Some(format!("{ctx}[{r}][{s}]"));
-            }
-        }
-    }
-    None
-}
-
-fn first_non_finite_dataset_columns(cols: &[DataSetColumn], ctx: &str) -> Option<String> {
-    for (c, col) in cols.iter().enumerate() {
-        if let Some(loc) = first_non_finite_cell_rows(&col.cells, &format!("{ctx}.col[{c}]")) {
-            return Some(loc);
-        }
-    }
-    None
-}
-
-fn first_non_finite_archetype_float(arch: &TableArchetype, ctx: &str) -> Option<String> {
-    match arch {
-        TableArchetype::Xy(t) => {
-            if let XColumnMode::GeneratedSequence { start, step, .. } = t.x_mode
-                && (!start.is_finite() || !step.is_finite())
-            {
-                return Some(format!("{ctx}.x_mode"));
-            }
-            first_non_finite_cell_rows(&t.x_cells, &format!("{ctx}.x_cells")).or_else(|| first_non_finite_dataset_columns(&t.data_sets, ctx))
-        }
-        TableArchetype::Column(t) => first_non_finite_dataset_columns(&t.data_sets, ctx),
-        TableArchetype::Grouped(t) => {
-            if let Some(loc) = first_non_finite_dataset_columns(&t.data_sets, ctx) {
-                return Some(loc);
-            }
-            if let Some(spacing) = &t.row_numeric_spacing {
-                for (row, maybe_v) in spacing.iter().enumerate() {
-                    if maybe_v.is_some_and(|v| !v.is_finite()) {
-                        return Some(format!("{ctx}.row_numeric_spacing[{row}]"));
-                    }
-                }
-            }
-            None
-        }
-        TableArchetype::Contingency(t) => first_non_finite_dataset_columns(&t.data_sets, ctx),
-        TableArchetype::Survival(t) => {
-            for (r, cell) in t.times.iter().enumerate() {
-                if let CellValue::Number(v) = cell.value
-                    && !v.is_finite()
-                {
-                    return Some(format!("{ctx}.times[{r}]"));
-                }
-            }
-            first_non_finite_dataset_columns(&t.cohorts, ctx)
-        }
-        TableArchetype::PartsOfWhole(t) => first_non_finite_dataset_columns(&t.data_sets, ctx),
-        TableArchetype::MultipleVariables(t) => {
-            for (c, var) in t.variables.iter().enumerate() {
-                for (r, cell) in var.cells.iter().enumerate() {
-                    if let CellValue::Number(v) = cell.value
-                        && !v.is_finite()
-                    {
-                        return Some(format!("{ctx}.var[{c}][{r}]"));
-                    }
-                }
-            }
-            None
-        }
-        TableArchetype::Nested(t) => {
-            for (g_idx, grp) in t.groups.iter().enumerate() {
-                if let Some(loc) = first_non_finite_cell_rows(&grp.cells, &format!("{ctx}.group[{g_idx}]")) {
-                    return Some(loc);
-                }
-            }
-            None
-        }
-    }
-}
-
-fn first_non_finite_info_float(info: &InfoSheet) -> Option<String> {
-    for (idx, c) in info.constants.iter().enumerate() {
-        if let ConstantValue::Number(v) = c.value
-            && !v.is_finite()
-        {
-            return Some(format!("{}.constants[{idx}]", info.id));
-        }
-    }
-    first_non_finite_notes_float(&info.floating_notes, info.id.as_str())
-}
-
-fn result_cell_is_finite(cell: &ResultCell) -> bool {
-    match cell {
-        ResultCell::Number { value, .. } => value.is_finite(),
-        ResultCell::PValue { raw, .. } => raw.is_finite(),
-        ResultCell::ConfidenceInterval { lower, upper } => {
-            let bound_ok = |b: CiBound| match b {
-                CiBound::Open | CiBound::Unavailable => true,
-                CiBound::Finite(v) => v.is_finite(),
-            };
-            bound_ok(*lower) && bound_ok(*upper)
-        }
-        ResultCell::Empty | ResultCell::Integer(_) | ResultCell::Text(_) | ResultCell::Boolean(_) => true,
-    }
-}
-
-fn first_non_finite_result_tabs_and_curves(res: &ResultSheet) -> Option<String> {
-    for (tab_idx, tab) in res.tabs.iter().enumerate() {
-        for (r, row) in tab.rows.iter().enumerate() {
-            for (c, cell) in row.iter().enumerate() {
-                if !result_cell_is_finite(cell) {
-                    return Some(format!("{}.tabs[{tab_idx}].rows[{r}][{c}]", res.id));
-                }
-            }
-        }
-    }
-    for (idx, cmp) in res.pairwise_comparisons.iter().enumerate() {
-        if cmp.estimate_diff.is_some_and(|v| !v.is_finite()) || !cmp.raw_p_or_q.is_finite() {
-            return Some(format!("{}.pairwise_comparisons[{idx}]", res.id));
-        }
-    }
-    for (c_idx, curve) in res.fitted_curves.iter().enumerate() {
-        for (p_idx, pt) in curve.points.iter().enumerate() {
-            if [Some(pt.x), Some(pt.y), pt.ci_lower, pt.ci_upper, pt.pred_lower, pt.pred_upper].into_iter().flatten().any(|v| !v.is_finite()) {
-                return Some(format!("{}.fitted_curves[{c_idx}].points[{p_idx}]", res.id));
-            }
-        }
-    }
-    for (idx, detail) in res.cell_details.iter().enumerate() {
-        if detail.raw_value.is_some_and(|v| !v.is_finite()) {
-            return Some(format!("{}.cell_details[{idx}].raw_value", res.id));
-        }
-    }
-    for (idx, dist) in res.bootstrap_distributions.iter().enumerate() {
-        if [dist.estimate, dist.lower, dist.upper, dist.bootstrap_se, dist.confidence_percent, dist.support_min, dist.support_max]
-            .into_iter()
-            .any(|v| !v.is_finite())
-        {
-            return Some(format!("{}.bootstrap_distributions[{idx}]", res.id));
-        }
-        for (p_idx, &(x, d)) in dist.density_points.iter().enumerate() {
-            if !x.is_finite() || !d.is_finite() {
-                return Some(format!("{}.bootstrap_distributions[{idx}].density_points[{p_idx}]", res.id));
-            }
-        }
-    }
-    None
-}
-
-fn first_non_finite_result_float(res: &ResultSheet) -> Option<String> {
-    for (idx, s) in res.scalars.iter().enumerate() {
-        if !s.value.is_finite() {
-            return Some(format!("{}.scalars[{idx}]", res.id));
-        }
-    }
-    if let Some(loc) = first_non_finite_result_tabs_and_curves(res) {
-        return Some(loc);
-    }
-    if let Some(data) = &res.analyzable_data
-        && let Some(loc) = first_non_finite_archetype_float(&data.archetype, res.id.as_str())
-            .or_else(|| first_non_finite_notes_float(&data.floating_notes, res.id.as_str()))
-    {
-        return Some(loc);
-    }
-    if let Some(field) = res.analysis.first_non_finite_float() {
-        return Some(format!("{}.{field}", res.id.as_str()));
-    }
-    first_non_finite_notes_float(&res.floating_notes, res.id.as_str())
-}
-
 fn cell_text_len(cell: &Cell) -> usize {
     match &cell.value {
         CellValue::Text(s) => s.len(),
@@ -1473,8 +1410,19 @@ fn result_cell_text_len(cell: &ResultCell) -> usize {
     }
 }
 
+fn data_sheet_cell_text_bytes(ds: &DataSheet) -> usize {
+    let mut total = archetype_cell_text_bytes(&ds.archetype);
+    for note in &ds.exclusion_notes {
+        total = total.saturating_add(note.reason_tag.len()).saturating_add(note.note.len()).saturating_add(note.timestamp_utc.len());
+    }
+    for origin in &ds.plate_well_origins {
+        total = total.saturating_add(origin.well.len());
+    }
+    total
+}
+
 fn result_sheet_cell_text_bytes(rs: &ResultSheet) -> usize {
-    let mut total = rs.analyzable_data.as_ref().map_or(0usize, |ds| archetype_cell_text_bytes(&ds.archetype));
+    let mut total = rs.analyzable_data.as_ref().map_or(0usize, data_sheet_cell_text_bytes);
     for tab in &rs.tabs {
         for row in &tab.rows {
             for cell in row {

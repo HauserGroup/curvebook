@@ -12,7 +12,7 @@ use curvebook_text::{ExportTypography, RichSpan, RichText, SpanSlope, SpanWeight
 use super::layout::{BoxOp, LayoutBox, LayoutCtx, MathStyle, layout_nodes, layout_single_node};
 use super::parser::{DelimKind, MathNode, parse_math_nodes};
 use super::{DEFAULT_FONT_SIZE_PT, ModelEquationParams, ResolvedEquation, resolve_model_equation};
-use crate::scene::{ChartScene, FillPaint, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
+use crate::scene::{ChartScene, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint, TextAnchor};
 
 /// Compile and append primitives for a `GraphAnnotation::ModelEquation` into `scene`.
 pub fn render_model_equation_annotation(scene: &mut ChartScene, doc: &ProjectDocument, params: &ModelEquationParams<'_>) {
@@ -65,41 +65,6 @@ pub(crate) fn render_tex_equation_box_with_typography(
     let _ = render_tex_box(scene, RectPt::from(bounds_pt), tex, sanitize_font_size(font_size_pt), bordered, typography);
 }
 
-fn path_bbox_pt(path: &Path2D) -> Option<RectPt> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut include = |p: PointPt| {
-        if p.x.is_finite() && p.y.is_finite() {
-            min_x = min_x.min(p.x);
-            min_y = min_y.min(p.y);
-            max_x = max_x.max(p.x);
-            max_y = max_y.max(p.y);
-        }
-    };
-    for cmd in &path.commands {
-        match *cmd {
-            PathCmd::MoveTo(p) | PathCmd::LineTo(p) => include(p),
-            PathCmd::QuadTo { control, to } => {
-                include(control);
-                include(to);
-            }
-            PathCmd::CubicTo { c1, c2, to } => {
-                include(c1);
-                include(c2);
-                include(to);
-            }
-            PathCmd::Close => {}
-        }
-    }
-    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
-        Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
-    } else {
-        None
-    }
-}
-
 /// Resolve the effective hit-test bounding box for a [`curvebook_doc::GraphAnnotation::ModelEquation`].
 ///
 /// When either `bounds_pt.width` or `bounds_pt.height` is non-positive (auto-sized equation box),
@@ -120,17 +85,19 @@ pub(crate) fn resolve_model_equation_hit_bounds_with_typography(
 ) -> Option<RectPt> {
     let b = RectPt::from(bounds_pt);
     if b.width > 0.0 && b.height > 0.0 {
-        return Some(b);
+        return Some(clamp_eq_box_to_canvas(b, b.width, b.height, scene.width_pt, scene.height_pt));
     }
     let safe_font = sanitize_font_size(font_size_pt);
     let (pad_x, pad_y) = sanitize_padding(safe_font);
     let matches_fixed = |r: RectPt| -> bool {
-        (r.x - b.x).abs() <= 0.5
-            && (r.y - b.y).abs() <= 0.5
-            && r.width > 0.0
-            && r.height > 0.0
-            && (b.width <= 0.0 || (r.width - b.width).abs() <= 0.5)
-            && (b.height <= 0.0 || (r.height - b.height).abs() <= 0.5)
+        if r.width <= 0.0 || r.height <= 0.0 {
+            return false;
+        }
+        let expected = clamp_eq_box_to_canvas(b, r.width, r.height, scene.width_pt, scene.height_pt);
+        (r.x - expected.x).abs() <= 0.5
+            && (r.y - expected.y).abs() <= 0.5
+            && (r.width - expected.width).abs() <= 0.5
+            && (r.height - expected.height).abs() <= 0.5
     };
 
     for prim in scene.primitives.iter().rev() {
@@ -140,7 +107,7 @@ pub(crate) fn resolve_model_equation_hit_bounds_with_typography(
                 if bordered && fill.color == Rgba8::WHITE && stroke.color == Rgba8::BLACK && (stroke.width_pt - 0.8).abs() <= 1e-2 =>
             {
                 if path.commands.len() == 5
-                    && let Some(r) = path_bbox_pt(path)
+                    && let Some(r) = path.bbox_pt()
                     && matches_fixed(r)
                 {
                     return Some(r);
@@ -152,58 +119,134 @@ pub(crate) fn resolve_model_equation_hit_bounds_with_typography(
 
     let min_font = 0.45 * safe_font;
     let max_font = safe_font + 0.05;
-    let max_start_y = if b.height > 0.0 { b.y + b.height + pad_y } else { b.y + pad_y + 3.0 * safe_font };
-    let is_eq_text = |t: &PositionedText| -> bool {
-        t.anchor == TextAnchor::Start
-            && t.rotation_deg.abs() <= 1e-6
-            && (min_font..=max_font).contains(&t.font_size_pt)
-            && t.anchor_pt.x >= b.x + pad_x - 0.5
-            && t.anchor_pt.y >= b.y + pad_y * 0.4
-    };
-    let start_i = scene.primitives.iter().position(|prim| match prim {
-        ScenePrimitive::Text(t) => is_eq_text(t) && t.anchor_pt.x <= b.x + pad_x + 4.0 * safe_font && t.anchor_pt.y <= max_start_y,
-        _ => false,
-    })?;
+    let scan_from_origin = |ox: f64, oy: f64| -> Option<RectPt> {
+        let max_start_y = if b.height > 0.0 { oy + b.height + pad_y } else { oy + pad_y + 3.0 * safe_font };
+        let is_eq_text = |t: &PositionedText| -> bool {
+            t.anchor == TextAnchor::Start
+                && t.rotation_deg.abs() <= 1e-6
+                && (min_font..=max_font).contains(&t.font_size_pt)
+                && t.anchor_pt.x >= ox + pad_x - 0.5
+                && t.anchor_pt.y >= oy + pad_y * 0.4
+        };
+        let start_i = scene.primitives.iter().position(|prim| match prim {
+            ScenePrimitive::Text(t) => is_eq_text(t) && t.anchor_pt.x <= ox + pad_x + 4.0 * safe_font && t.anchor_pt.y <= max_start_y,
+            _ => false,
+        })?;
 
-    let mut max_x = b.x + pad_x;
-    let mut max_y = b.y + pad_y;
-    let scan_from = if let Some(prev_i) = start_i.checked_sub(1)
-        && matches!(
-            scene.primitives.get(prev_i),
-            Some(ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None })
-                if path_bbox_pt(path).is_some_and(|r| r.x >= b.x + pad_x - 0.5 && r.y >= b.y)
-        ) {
-        prev_i
-    } else {
-        start_i
-    };
+        let mut max_x = ox + pad_x;
+        let mut max_y = oy + pad_y;
+        let scan_from = if let Some(prev_i) = start_i.checked_sub(1)
+            && matches!(
+                scene.primitives.get(prev_i),
+                Some(ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None })
+                    if path.bbox_pt().is_some_and(|r| r.x >= ox + pad_x - 0.5 && r.y >= oy)
+            ) {
+            prev_i
+        } else {
+            start_i
+        };
 
-    for prim in scene.primitives.get(scan_from..).unwrap_or_default() {
-        match prim {
-            ScenePrimitive::Text(t) if is_eq_text(t) => {
-                if let Some(tb) = crate::scene::text_primitive_bounds_pt(t, typography) {
-                    max_x = max_x.max(tb.right());
-                    max_y = max_y.max(tb.bottom());
-                } else {
-                    max_x = max_x.max(t.anchor_pt.x);
-                    max_y = max_y.max(t.anchor_pt.y);
+        for prim in scene.primitives.get(scan_from..).unwrap_or_default() {
+            match prim {
+                ScenePrimitive::Text(t) if is_eq_text(t) => {
+                    if let Some(tb) = crate::scene::text_primitive_bounds_pt(t, typography) {
+                        max_x = max_x.max(tb.right());
+                        max_y = max_y.max(tb.bottom());
+                    } else {
+                        max_x = max_x.max(t.anchor_pt.x);
+                        max_y = max_y.max(t.anchor_pt.y);
+                    }
                 }
-            }
-            ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } => {
-                let Some(pb) = path_bbox_pt(path) else { break };
-                if pb.x < b.x + pad_x - 0.5 || pb.y < b.y {
-                    break;
+                ScenePrimitive::Path { path, fill: None, stroke: Some(_), clip: None } => {
+                    let Some(pb) = path.bbox_pt() else { break };
+                    if pb.x < ox + pad_x - 0.5 || pb.y < oy {
+                        break;
+                    }
+                    max_x = max_x.max(pb.right());
+                    max_y = max_y.max(pb.bottom());
                 }
-                max_x = max_x.max(pb.right());
-                max_y = max_y.max(pb.bottom());
+                _ => break,
             }
-            _ => break,
         }
+
+        let box_w = if b.width > 0.0 { b.width } else { (max_x + pad_x - ox).max(2.0 * pad_x) };
+        let box_h = if b.height > 0.0 { b.height } else { (max_y + pad_y - oy).max(2.0 * pad_y) };
+        Some(clamp_eq_box_to_canvas(b, box_w, box_h, scene.width_pt, scene.height_pt))
+    };
+
+    let clamped_min_x = b.x.max(2.0);
+    let clamped_min_y = b.y.max(2.0);
+    if let Some(found) = scan_from_origin(clamped_min_x, clamped_min_y) {
+        return Some(found);
     }
 
-    let box_w = if b.width > 0.0 { b.width } else { (max_x + pad_x - b.x).max(2.0 * pad_x) };
-    let box_h = if b.height > 0.0 { b.height } else { (max_y + pad_y - b.y).max(2.0 * pad_y) };
-    Some(RectPt::new(b.x, b.y, box_w, box_h))
+    // Fallback for right/bottom edge-clamped borderless auto-sized boxes whose origin shifted inward.
+    let mut i = scene.primitives.len();
+    while i > 0 {
+        i -= 1;
+        let Some(ScenePrimitive::Text(t)) = scene.primitives.get(i) else { continue };
+        if t.anchor != TextAnchor::Start || t.rotation_deg.abs() > 1e-6 || !(min_font..=max_font).contains(&t.font_size_pt) {
+            continue;
+        }
+        // Walk back to the beginning of this contiguous equation primitive run.
+        let mut run_start = i;
+        while run_start > 0 {
+            let prev = scene.primitives.get(run_start - 1);
+            let is_member = match prev {
+                Some(ScenePrimitive::Text(pt)) => {
+                    pt.anchor == TextAnchor::Start && pt.rotation_deg.abs() <= 1e-6 && (min_font..=max_font).contains(&pt.font_size_pt)
+                }
+                Some(ScenePrimitive::Path { fill: None, stroke: Some(_), clip: None, .. }) => true,
+                _ => false,
+            };
+            if is_member {
+                run_start -= 1;
+            } else {
+                break;
+            }
+        }
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for prim in scene.primitives.get(run_start..=i).unwrap_or_default() {
+            match prim {
+                ScenePrimitive::Text(pt) => {
+                    min_x = min_x.min(pt.anchor_pt.x);
+                    if let Some(tb) = crate::scene::text_primitive_bounds_pt(pt, typography) {
+                        min_y = min_y.min(tb.y);
+                        max_x = max_x.max(tb.right());
+                        max_y = max_y.max(tb.bottom());
+                    } else {
+                        min_y = min_y.min(pt.anchor_pt.y - pt.font_size_pt * 0.8);
+                        max_x = max_x.max(pt.anchor_pt.x);
+                        max_y = max_y.max(pt.anchor_pt.y);
+                    }
+                }
+                ScenePrimitive::Path { path, .. } => {
+                    if let Some(pb) = path.bbox_pt() {
+                        min_x = min_x.min(pb.x);
+                        min_y = min_y.min(pb.y);
+                        max_x = max_x.max(pb.right());
+                        max_y = max_y.max(pb.bottom());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+            let cand_x = min_x - pad_x;
+            let cand_y = min_y - pad_y;
+            let cand_w = if b.width > 0.0 { b.width } else { (max_x + pad_x - cand_x).max(2.0 * pad_x) };
+            let cand_h = if b.height > 0.0 { b.height } else { (max_y + pad_y - cand_y).max(2.0 * pad_y) };
+            let expected = clamp_eq_box_to_canvas(b, cand_w, cand_h, scene.width_pt, scene.height_pt);
+            if (cand_x - expected.x).abs() <= 2.5 && (cand_y - expected.y).abs() <= 4.5 {
+                return Some(expected);
+            }
+        }
+        i = run_start;
+    }
+    None
 }
 
 fn sanitize_font_size(font_size_pt: f64) -> f64 {
@@ -300,11 +343,15 @@ fn layout_tex_at_font(
     font_size: f64,
     wrap_width_pt: Option<f64>,
     typography: &ExportTypography,
+    text_ctx: &std::cell::RefCell<curvebook_text::TextLayoutContext>,
 ) -> (Vec<LayoutBox>, f64, f64, f64, f64, f64) {
-    let ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0, typography };
+    let ctx = LayoutCtx { style: MathStyle::Display, base_font: font_size, color: Rgba8::BLACK, depth: 0, typography, text_ctx };
     let (pad_x, pad_y) = sanitize_padding(font_size);
-    let lines = if let Some(max_w) = wrap_width_pt { wrap_math_nodes(nodes, ctx, (max_w - 2.0 * pad_x).max(1.0)) } else { vec![nodes.to_vec()] };
-    let measured_lines: Vec<LayoutBox> = lines.iter().map(|line| layout_nodes(line, ctx)).collect();
+    let measured_lines = if let Some(max_w) = wrap_width_pt {
+        layout_wrapped_math_lines(nodes, ctx, (max_w - 2.0 * pad_x).max(1.0))
+    } else {
+        vec![layout_nodes(nodes, ctx)]
+    };
     let line_gap = (font_size * 0.35).clamp_or_lo(2.0, 6.0);
     let max_row_w = measured_lines.iter().map(|r| r.width).fold(0.0_f64, f64::max);
     let total_h: f64 = measured_lines.iter().map(|r| r.height + r.depth).sum::<f64>() + (measured_lines.len().saturating_sub(1) as f64) * line_gap;
@@ -324,15 +371,17 @@ fn render_tex_box(
         return None;
     }
 
+    let text_ctx = std::cell::RefCell::new(curvebook_text::TextLayoutContext::new());
     let max_canvas_w = (scene.width_pt - 4.0).max(1.0);
     let initial_wrap_w = if bounds.width > 0.0 { Some(bounds.width.min(max_canvas_w)) } else { None };
     let mut eff_font = font_size;
     let (mut measured_lines, mut pad_x, mut pad_y, mut line_gap, mut max_row_w, mut total_h) =
-        layout_tex_at_font(&nodes, eff_font, initial_wrap_w, typography);
+        layout_tex_at_font(&nodes, eff_font, initial_wrap_w, typography, &text_ctx);
 
     // If auto-sized exceeds canvas width, re-wrap to canvas width before clamping.
     if bounds.width <= 0.0 && max_row_w + 2.0 * pad_x > max_canvas_w + 0.5 {
-        (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h) = layout_tex_at_font(&nodes, eff_font, Some(max_canvas_w), typography);
+        (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h) =
+            layout_tex_at_font(&nodes, eff_font, Some(max_canvas_w), typography, &text_ctx);
     }
 
     let box_rect = clamp_eq_box_to_canvas(bounds, max_row_w + 2.0 * pad_x, total_h + 2.0 * pad_y, scene.width_pt, scene.height_pt);
@@ -353,7 +402,8 @@ fn render_tex_box(
             break;
         }
         eff_font = next_font;
-        (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h) = layout_tex_at_font(&nodes, eff_font, Some(box_rect.width), typography);
+        (measured_lines, pad_x, pad_y, line_gap, max_row_w, total_h) =
+            layout_tex_at_font(&nodes, eff_font, Some(box_rect.width), typography, &text_ctx);
     }
 
     if bordered {
@@ -383,31 +433,31 @@ fn render_tex_box(
 // Line Wrapping & ScenePrimitive Emission
 // ---------------------------------------------------------------------------
 
-fn wrap_math_nodes(nodes: &[MathNode], ctx: LayoutCtx<'_>, max_width: f64) -> Vec<Vec<MathNode>> {
+fn layout_wrapped_math_lines(nodes: &[MathNode], ctx: LayoutCtx<'_>, max_width: f64) -> Vec<LayoutBox> {
     let whole = layout_nodes(nodes, ctx);
     if whole.width <= max_width {
-        return vec![nodes.to_vec()];
+        return vec![whole];
     }
 
+    let d = ctx.dimens();
     let flat = flatten_for_wrap(nodes, ctx);
-    let mut lines: Vec<Vec<MathNode>> = Vec::new();
-    let mut current: Vec<MathNode> = Vec::new();
+    let mut lines: Vec<LayoutBox> = Vec::new();
+    let mut current: Vec<LayoutBox> = Vec::new();
     let mut current_w = 0.0_f64;
-    let mut pending_spaces: Vec<MathNode> = Vec::new();
+    let mut pending_spaces: Vec<LayoutBox> = Vec::new();
     let mut pending_w = 0.0_f64;
 
     for token in flat {
+        let token_box = layout_single_node(&token, ctx);
+        let tw = token_box.width;
         if let MathNode::Space { .. } = token {
-            let sw = layout_single_node(&token, ctx).width;
-            pending_w += sw;
-            pending_spaces.push(token);
+            pending_w += tw;
+            pending_spaces.push(token_box);
             continue;
         }
-        let tw = layout_single_node(&token, ctx).width;
         let stick_prev = matches!(token, MathNode::ThinSpace);
         if !stick_prev && !current.is_empty() && current_w + pending_w + tw > max_width {
-            lines.push(current);
-            current = Vec::new();
+            lines.push(LayoutBox::from_horizontal(std::mem::take(&mut current), d.em));
             current_w = 0.0;
             pending_spaces.clear();
             pending_w = 0.0;
@@ -416,14 +466,14 @@ fn wrap_math_nodes(nodes: &[MathNode], ctx: LayoutCtx<'_>, max_width: f64) -> Ve
             current_w += pending_w;
             pending_w = 0.0;
         }
-        current.push(token);
+        current.push(token_box);
         current_w += tw;
     }
 
     if !current.is_empty() {
-        lines.push(current);
+        lines.push(LayoutBox::from_horizontal(current, d.em));
     }
-    if lines.is_empty() { vec![nodes.to_vec()] } else { lines }
+    if lines.is_empty() { vec![whole] } else { lines }
 }
 
 fn flatten_for_wrap(nodes: &[MathNode], ctx: LayoutCtx<'_>) -> Vec<MathNode> {

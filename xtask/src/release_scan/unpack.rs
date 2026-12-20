@@ -141,20 +141,39 @@ pub(super) fn unpack_appimage(
         ));
     };
     if off > 0 {
+        let runtime_label = format!("{asset_name}#runtime");
+        let runtime_bytes = &header_bytes[..off];
         violations.extend(
-            crate::cleanroom::scan_compliance_bytes(&format!("{asset_name}#runtime"), &header_bytes[..off])
+            crate::cleanroom::scan_compliance_bytes(&runtime_label, runtime_bytes)
                 .into_iter()
                 .map(|h| format!("{}:{}: [cleanroom] matched `{}`", h.path, h.line, h.signature)),
         );
+        let brand_hits = crate::brands::scan_binary_runtime_bytes(&runtime_label, runtime_bytes);
+        violations.extend(brand_hits.into_iter().map(|h| format!("{}:{}: [brands] `{}`", h.path, h.line, h.brand)));
     }
     let (dest, off_s) = (stage_dir.join("squashfs-root"), off.to_string());
     let (dest_s, app_s) = (dest.to_string_lossy(), appimage_path.to_string_lossy());
+    let mut list_cmd = build_cmd(tools, &tools.unsquashfs_bin).arg("-ll");
+    if off > 0 {
+        list_cmd = list_cmd.args(["-o", off_s.as_str()]);
+    }
+    let list_out = match list_cmd.arg(app_s.as_ref()).run() {
+        Ok(out) if out.success => out.stdout,
+        Ok(out) => {
+            let detail = format!("exit {:?}: {}", out.status_code, String::from_utf8_lossy(&out.stderr).trim());
+            return Err(format!("`{asset_name}`: cannot list `.AppImage` SquashFS payload (unsquashfs -ll: {detail})"));
+        }
+        Err(err) => {
+            return Err(format!("`{asset_name}`: cannot list `.AppImage` SquashFS payload (unsquashfs -ll: {err})"));
+        }
+    };
+    let regular_files = validate_squashfs_listing(asset_name, &String::from_utf8_lossy(&list_out))?;
     let mut cmd = build_cmd(tools, &tools.unsquashfs_bin).arg("-no-progress");
     if off > 0 {
         cmd = cmd.args(["-o", off_s.as_str()]);
     }
     let detail = match cmd.args(["-d", dest_s.as_ref(), app_s.as_ref()]).run() {
-        Ok(out) if out.success => return Ok(()),
+        Ok(out) if out.success => return verify_unpacked_regular_file_count(asset_name, &dest, regular_files),
         Ok(out) => format!("exit {:?}: {}", out.status_code, String::from_utf8_lossy(&out.stderr).trim()),
         Err(err) => err.to_string(),
     };
@@ -277,13 +296,39 @@ fn build_cmd(tools: &ToolConfig, program: &str) -> ProcessCommand {
 }
 
 pub(super) fn validate_verbose_archive_listing(asset_name: &str, listing: &str) -> Result<usize, String> {
+    validate_listing_with_policy(asset_name, listing, false)
+}
+
+pub(super) fn validate_squashfs_listing(asset_name: &str, listing: &str) -> Result<usize, String> {
+    validate_listing_with_policy(asset_name, listing, true)
+}
+
+fn is_unsquashfs_banner_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with("Parallel unsquashfs:") || trimmed.starts_with("Filesystem on ") {
+        return true;
+    }
+    if let Some((first, rest)) = trimmed.split_once(' ')
+        && !first.is_empty()
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && (rest.starts_with("inodes (") || rest.starts_with("inode ("))
+    {
+        return true;
+    }
+    false
+}
+
+fn validate_listing_with_policy(asset_name: &str, listing: &str, allow_squashfs_symlinks: bool) -> Result<usize, String> {
     let (mut seen_folded, mut total_entries, mut regular_files, mut total_bytes) = (BTreeSet::new(), 0usize, 0usize, 0u64);
     for line in listing.lines().map(|l| l.trim_end_matches('\r')).filter(|l| !l.trim().is_empty()) {
+        if allow_squashfs_symlinks && is_unsquashfs_banner_line(line) {
+            continue;
+        }
         total_entries += 1;
         if total_entries > MAX_ARCHIVE_ENTRIES {
             return Err(format!("`{asset_name}`: archive entry count exceeds cap {MAX_ARCHIVE_ENTRIES}"));
         }
-        let (is_regular, size_bytes, path) = parse_verbose_listing_entry(asset_name, line)?;
+        let (is_regular, size_bytes, path) = parse_verbose_listing_entry(asset_name, line, allow_squashfs_symlinks)?;
         if size_bytes > MAX_ARCHIVE_ENTRY_BYTES {
             return Err(format!("`{asset_name}`: archive member `{path}` size {size_bytes} exceeds per-entry cap {MAX_ARCHIVE_ENTRY_BYTES}"));
         }
@@ -305,7 +350,7 @@ pub(super) fn validate_verbose_archive_listing(asset_name: &str, listing: &str) 
     if total_entries == 0 { Err(format!("`{asset_name}`: archive contains zero entries")) } else { Ok(regular_files) }
 }
 
-fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str) -> Result<(bool, u64, &'a str), String> {
+fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str, allow_symlinks: bool) -> Result<(bool, u64, &'a str), String> {
     let (b, mut tokens, mut i) = (line.as_bytes(), Vec::new(), 0usize);
     while i < b.len() {
         while i < b.len() && b[i].is_ascii_whitespace() {
@@ -326,9 +371,10 @@ fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str) -> Result<(b
     if mb.len() < 10 || !mb[1..10].iter().all(|c| matches!(c, b'r' | b'w' | b'x' | b'-' | b's' | b'S' | b't' | b'T')) {
         return Err(format!("`{asset_name}`: unexpected archive listing format `{line}`"));
     }
-    let is_regular = match mb[0] {
-        b'-' => true,
-        b'd' => false,
+    let (is_regular, is_symlink) = match mb[0] {
+        b'-' => (true, false),
+        b'd' => (false, false),
+        b'l' if allow_symlinks => (false, true),
         b'l' => return Err(format!("`{asset_name}`: symbolic link archive member rejected: `{line}`")),
         b'h' => return Err(format!("`{asset_name}`: hard link archive member rejected: `{line}`")),
         _ => return Err(format!("`{asset_name}`: special/unsupported archive member rejected: `{line}`")),
@@ -336,6 +382,10 @@ fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str) -> Result<(b
     let (sz, path_off) =
         locate_listing_path_anchor(&tokens).ok_or_else(|| format!("`{asset_name}`: cannot locate archive member path in listing `{line}`"))?;
     let rest = line.get(path_off..).ok_or_else(|| format!("`{asset_name}`: invalid path slice in `{line}`"))?;
+    if is_symlink {
+        let link_path = rest.split_once(" -> ").map_or(rest, |(lhs, _)| lhs);
+        return Ok((false, sz, link_path));
+    }
     for (needle, kind) in [(" -> ", "symbolic"), (" link to ", "hard")] {
         if rest.contains(needle) {
             return Err(format!("`{asset_name}`: {kind} link archive member rejected: `{line}`"));

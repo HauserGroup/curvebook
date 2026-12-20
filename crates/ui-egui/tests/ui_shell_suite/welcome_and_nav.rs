@@ -25,7 +25,7 @@ use curvebook_ui_egui::egui_shell::leading_dock::{LeadingDockEguiState, Navigato
 use curvebook_ui_egui::egui_shell::welcome_hub::{
     WelcomeArchetypeChoice, WelcomeHubEguiState, WelcomeLeftMode, build_sample_creation_intent, render_welcome_hub,
 };
-use curvebook_ui_egui::egui_shell::{ContingencyCiTarget, FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use curvebook_ui_egui::grid_view::{ImportOriginKind, format_cell_display};
 use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
 use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton as UiPointerButton, ViewportMetrics};
@@ -1148,10 +1148,8 @@ fn fa_sec13_11_live_egui_shell_enables_newcombe_wilson_when_odds_ratio_active() 
         let tree = inspect_ui_tree(&app, Some("dialog"), false);
         let node = tree.find_widget("edit.contingency.ci.newcombe_wilson").ok_or("missing edit.contingency.ci.newcombe_wilson")?;
         assert_eq!(node.enabled, expect_enabled, "disable_ratios={disable_ratios}: {node:?}");
-        let mut intents = PendingUiIntents::new();
-        intents.push(UiIntent::StatParams(StatParamsIntent::CycleContingencyCi { which: ContingencyCiTarget::AttributableRisk }));
-        let batch = intents.commit_all_if_settled(&mut app, false);
-        assert_eq!(batch.results.first().is_some_and(Result::is_ok), expect_enabled);
+        assert_eq!(node.label, "ARR CI: Newcombe-Wilson");
+        assert_eq!(node.role, "status");
     }
     Ok(())
 }

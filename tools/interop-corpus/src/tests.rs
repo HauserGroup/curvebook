@@ -878,3 +878,90 @@ fn hardens_xml_error_subclasses_csv_shape_checks_and_verified_design_gates() {
     assert_eq!(decoded, "\u{2026}");
     assert!(!decoded.trim().is_empty(), "0x85 must not decode to U+0085 NEXT LINE whitespace");
 }
+
+#[test]
+fn archive_observation_handles_uppercase_exts_entry_order_boms_case_keys_and_doctype_subsets() {
+    use curvebook_format::VERIFIED_ANALYSIS_DESIGNS;
+
+    // HV-052, HV-053, HV-054: uppercase extension template normalization, preferredResultSheet
+    // appearing after its target result JSON in ZIP order, and UTF-8 BOMs on JSON/CSV entries.
+    let mut zw = TestZipWriter::new();
+    let doc = r#"{"formatVersion":"1","minFormatVersion":"1","sheets":{"data":["11111111-1111-1111-1111-111111111111"],"analyses":["22222222-2222-2222-2222-222222222222"]},"sheetAttributesMap":{"11111111-1111-1111-1111-111111111111":{"title":"Data 1"}}}"#;
+    zw.add_file("document.json", doc.as_bytes().to_vec()).unwrap();
+    // Uppercase extensions for UID and numeric filenames (HV-052).
+    zw.add_file("images/A1B2C3D4.PNG", b"\x89PNG".to_vec()).unwrap();
+    zw.add_file("data/12345.CSV", b"1,2\n".to_vec()).unwrap();
+    // Preferred result JSON placed BEFORE the analysis sheet.json referencing it (HV-053) with UTF-8 BOM (HV-054).
+    let pref_uid = "33333333-3333-3333-3333-333333333333";
+    let mut pref_bytes = vec![0xEF, 0xBB, 0xBF];
+    pref_bytes.extend_from_slice(br#"{"uid":"33333333-3333-3333-3333-333333333333","results":{"p":0.04}}"#);
+    zw.add_file(&format!("data/results/{pref_uid}/results.json"), pref_bytes).unwrap();
+    // Analysis sheet.json with lowercase analysisClass (HV-055) and UTF-8 BOM (HV-054).
+    let canonical_class = VERIFIED_ANALYSIS_DESIGNS[0].foreign_class;
+    let lowered_class = canonical_class.to_ascii_lowercase();
+    assert_ne!(lowered_class, canonical_class, "test requires mixed-case foreign_class");
+    let mut analysis_bytes = vec![0xEF, 0xBB, 0xBF];
+    analysis_bytes.extend_from_slice(
+        format!(r#"{{"uid":"22222222-2222-2222-2222-222222222222","analysisClass":"{lowered_class}","preferredResultSheet":"{pref_uid}"}}"#)
+            .as_bytes(),
+    );
+    zw.add_file("data/analyses/22222222-2222-2222-2222-222222222222/sheet.json", analysis_bytes).unwrap();
+    // Data sheet.json and CSV with UTF-8 BOM (HV-054).
+    let mut sheet_bytes = vec![0xEF, 0xBB, 0xBF];
+    sheet_bytes.extend_from_slice(
+        br#"{"uid":"11111111-1111-1111-1111-111111111111","table":{"uid":"44444444-4444-4444-4444-444444444444","dataFormat":"y_single","dataSets":["55555555-5555-5555-5555-555555555555"]}}"#,
+    );
+    zw.add_file("data/sheets/11111111-1111-1111-1111-111111111111/sheet.json", sheet_bytes).unwrap();
+    let mut ds_bytes = vec![0xEF, 0xBB, 0xBF];
+    ds_bytes.extend_from_slice(br#"{"uid":"55555555-5555-5555-5555-555555555555","title":"A"}"#);
+    zw.add_file("data/sets/55555555-5555-5555-5555-555555555555.json", ds_bytes).unwrap();
+    let mut csv_bytes = vec![0xEF, 0xBB, 0xBF];
+    csv_bytes.extend_from_slice(b"10\n20\n");
+    zw.add_file("data/tables/44444444-4444-4444-4444-444444444444/data.csv", csv_bytes).unwrap();
+    let archive_bytes = zw.finish().unwrap();
+
+    let (obs, cache) = super::observe::observe_archive_bytes_with_cache(&archive_bytes, "id", "unix:0", "s", "r", "CC0-1.0");
+    let cache = cache.expect("expected observed archive cache");
+    assert!(obs.path_templates.contains_key("images/<uid>.png"), "HV-052 failed: {:?}", obs.path_templates);
+    assert!(obs.path_templates.contains_key("data/<num>.csv"), "HV-052 failed: {:?}", obs.path_templates);
+    assert!(obs.role_json_keys.contains_key("preferred_result_json"), "HV-053 failed: {:?}", obs.role_json_keys);
+    assert_eq!(
+        cache.csv_entries.get("data/tables/44444444-4444-4444-4444-444444444444/data.csv").map(String::as_str),
+        Some("10\n20\n"),
+        "HV-054 failed to strip CSV BOM"
+    );
+
+    // HV-055: diagnostics must key under canonical `foreign_class`, not the raw lowercase variant.
+    let mut pipeline = super::EnginePipelineSummary { enabled: true, ..Default::default() };
+    let mut durations = Vec::new();
+    let mut reexported = Vec::new();
+    super::conformance::run_engine_pipeline_for_file(
+        super::conformance::PipelineFileInput {
+            fmt: super::InteropFormat::ZipArchive,
+            bytes: &archive_bytes,
+            observed_cache: Some(&cache),
+            record_id: "rec-hv055",
+            known_corrupt: false,
+        },
+        &mut super::conformance::PipelineRunOutputs {
+            pipeline: &mut pipeline,
+            durations_ms: &mut durations,
+            reexported_pzfx_candidates: &mut reexported,
+        },
+    );
+    assert!(
+        pipeline.archive_analysis_diagnostics.contains_key(canonical_class),
+        "HV-055 failed: keys = {:?}",
+        pipeline.archive_analysis_diagnostics.keys().collect::<Vec<_>>()
+    );
+    assert!(!pipeline.archive_analysis_diagnostics.contains_key(&lowered_class));
+
+    // HV-056: DOCTYPE with internal subset containing inner `<!ENTITY ...>` must not leak `]>`.
+    let doctype_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+        <!DOCTYPE PrismFile [<!ENTITY e \"v\"> <!-- ]> comment -->]>\
+        <PrismFile PrismXMLVersion=\"6.00\"><Table ID=\"T0\" TableType=\"Column\"><Title>Ok</Title></Table></PrismFile>";
+    let pzfx_obs = observe_pzfx_bytes(doctype_xml.as_bytes(), "id", "unix:0", "s", "r", "CC0-1.0").unwrap();
+    assert!(pzfx_obs.has_doctype);
+    assert_eq!(pzfx_obs.parse_error_class, None);
+    assert_eq!(pzfx_obs.root_shape, "bare_root");
+}

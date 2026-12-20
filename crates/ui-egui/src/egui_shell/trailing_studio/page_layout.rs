@@ -149,7 +149,7 @@ fn grid_preset_items(ctx: &egui::Context, app: &UiApp, layout: &LayoutSheet, gri
                 Some((old.id().to_owned(), ReflowBounds { original, arranged }))
             })
             .collect();
-        ctx.data_mut(|d| d.insert_temp(key, GridPreReflowSnapshot { grid: original_grid, panels }));
+        crate::egui_shell::insert_temp_gc(ctx, key, GridPreReflowSnapshot { grid: original_grid, panels });
     }
     items
 }
@@ -190,13 +190,10 @@ pub(super) fn render_page_layout_composer_studio(
         curvebook_doc::PhysicalUnit::Points => "pt",
     };
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("curvebook.trailing_studio.layout_dpi"), state.layout.dpi));
+    crate::egui_shell::keep_alive_temp::<GridPreReflowSnapshot>(ui.ctx(), egui::Id::unique(("curvebook.page_layout.grid_snapshot", ls.id.as_str())));
 
-    ui.label(
-        egui::RichText::new(format!("{:.1} × {:.1} {unit_str}", spec.width, spec.height))
-            .size(tokens.metrics.font_ui_small_pt)
-            .strong()
-            .color(tokens.text_strong),
-    );
+    let dims_label = crate::grid_view::localize_decimal_str(format!("{:.1} × {:.1} {unit_str}", spec.width, spec.height), &app.locale_preset);
+    ui.label(egui::RichText::new(dims_label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_strong));
 
     // Hoist Add Graph Panel to the top of Page Layout Composer so it is immediately reachable (#13).
     let _ = render_layout_add_panel_controls(ui, app, ls, ctx_in, meta, intents);
@@ -665,12 +662,20 @@ struct DimTextDraft {
 
 struct PanelDimRowSpec<'a> {
     vis_clip: egui::Rect,
+    layout_id: &'a str,
     short_label: &'a str,
     a11y_label: &'static str,
     widget_id: &'a str,
     payload_key: &'a str,
     target_panel_idx: usize,
     enabled: bool,
+}
+
+fn panel_dim_stepper_ids(layout_id: &str, target_panel_idx: usize, widget_id: &str) -> (egui::Id, egui::Id) {
+    (
+        egui::Id::unique(("page_layout.dim_stepper.draft", layout_id, target_panel_idx, widget_id)),
+        egui::Id::unique(("page_layout.dim_stepper.edit", layout_id, target_panel_idx, widget_id)),
+    )
 }
 
 struct StepperCapSpec<'a> {
@@ -701,7 +706,7 @@ fn render_panel_dim_drag_row(
     let spin_size = Vec2::new(48.0, row_h);
     let step_btn_size = Vec2::new(24.0, row_h);
     let step_pt = 5.0_f64;
-    let draft_key = egui::Id::unique(("page_layout.dim_stepper.draft", widget_id));
+    let (draft_key, edit_id) = panel_dim_stepper_ids(spec.layout_id, target_panel_idx, widget_id);
     let dec_wid = format!("{widget_id}.dec");
     let inc_wid = format!("{widget_id}.inc");
 
@@ -743,10 +748,12 @@ fn render_panel_dim_drag_row(
         let (dragged, drag_stopped, editing, lost_focus, cancelled) = if let Some(mut draft) = existing_draft
             && enabled
         {
-            let edit_id = egui::Id::unique(("page_layout.dim_stepper.edit", widget_id));
             let was_just_opened = draft.needs_focus;
-            let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
-            let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
+            let has_edit_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
+            let escape_pressed =
+                !was_just_opened && has_edit_focus && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+            let enter_pressed =
+                !was_just_opened && has_edit_focus && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
 
             let (box_rect, _) = ui.allocate_exact_size(spin_size, egui::Sense::hover());
             let radius = egui::CornerRadius::same(tokens.metrics.radius_sm);
@@ -822,7 +829,7 @@ fn render_panel_dim_drag_row(
                 if let Some(v) = parsed {
                     *value = v.clamp_or_lo(24.0, 2000.0);
                 }
-                ui.ctx().data_mut(|d| d.insert_temp(draft_key, draft));
+                crate::egui_shell::insert_temp_gc(ui.ctx(), draft_key, draft);
                 (false, false, true, false, false)
             }
         } else {
@@ -889,9 +896,7 @@ fn render_panel_dim_drag_row(
                 } else if resp.drag_stopped() {
                     is_drag_stopped = true;
                 } else if resp.clicked() {
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(draft_key, DimTextDraft { text: format!("{:.0}", *value), needs_focus: true });
-                    });
+                    crate::egui_shell::insert_temp_gc(ui.ctx(), draft_key, DimTextDraft { text: format!("{:.0}", *value), needs_focus: true });
                     started_edit = true;
                     ui.ctx().request_repaint();
                 }
@@ -1038,6 +1043,7 @@ fn render_selected_panel_bounds_controls(
                 &app.locale_preset,
                 &PanelDimRowSpec {
                     vis_clip,
+                    layout_id: ls.id.as_str(),
                     short_label: "W",
                     a11y_label: tr(locale, "inspector.layout.panel_width"),
                     widget_id: "inspector.layout.panel.width_pt",
@@ -1053,6 +1059,7 @@ fn render_selected_panel_bounds_controls(
                 &app.locale_preset,
                 &PanelDimRowSpec {
                     vis_clip,
+                    layout_id: ls.id.as_str(),
                     short_label: "H",
                     a11y_label: tr(locale, "inspector.layout.panel_height"),
                     widget_id: "inspector.layout.panel.height_pt",
@@ -1068,7 +1075,6 @@ fn render_selected_panel_bounds_controls(
 
     // Preview live during drag/edit and commit a single `layout.setSpec` on drag release, Enter, or
     // focus loss so multi-frame drags produce 1 undo entry and 1 recovery checkpoint (`GAP-07-06`).
-    let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let w_clamped = w_pt.clamp_or_lo(24.0, 2000.0);
     let h_clamped = h_pt.clamp_or_lo(24.0, 2000.0);
     let w_dragging = enabled && w_sized.as_ref().is_some_and(|r| r.dragged);
@@ -1095,7 +1101,9 @@ fn render_selected_panel_bounds_controls(
     let instant_w = enabled && w_sized.as_ref().is_some_and(|r| r.changed) && !w_dragging && !w_editing;
     let instant_h = enabled && h_sized.as_ref().is_some_and(|r| r.changed) && !h_dragging && !h_editing;
 
-    if w_cancelled || h_cancelled || (escape_pressed && (w_finished || h_finished)) {
+    let escape_cancelled =
+        (w_finished || h_finished) && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+    if w_cancelled || h_cancelled || escape_cancelled {
         set_studio_panel_size_preview(ui.ctx(), None);
         if !will_discard {
             state.layout.panel_size_draft = None;
@@ -1174,3 +1182,7 @@ fn render_layout_media_controls(
         intents,
     );
 }
+
+#[cfg(test)]
+#[path = "page_layout_tests.rs"]
+mod tests;
