@@ -89,7 +89,23 @@ pub fn format_sp8_6_family_footnote(
     parts.join(" ")
 }
 
-pub(super) fn build_multiplicity_tab_with_options(
+/// Convert pairwise details into a [`curvebook_doc::ResultTab`] and attach
+/// [`curvebook_doc::PairwiseComparisonRecord`] entries (emitting an informational note if `m == 1`).
+///
+/// Omits the dichotomous `"Significant"` column and P-value summary stars by default; use
+/// [`build_multiplicity_tab_with_options`] when the caller has opted into significance stars.
+pub fn build_multiplicity_tab(
+    details: &[PairwiseComparisonDetail],
+    title: &str,
+    p_fmt: curvebook_doc::PValueFormat,
+    confidence: ConfidenceLevel,
+) -> ResultTab {
+    build_multiplicity_tab_with_options(details, title, p_fmt, confidence, false)
+}
+
+/// Convert pairwise details into a [`curvebook_doc::ResultTab`], gating the dichotomous
+/// `"Significant"` column and P-value summary stars on `show_significance_stars`.
+pub fn build_multiplicity_tab_with_options(
     details: &[PairwiseComparisonDetail],
     title: &str,
     p_fmt: curvebook_doc::PValueFormat,
@@ -99,7 +115,9 @@ pub(super) fn build_multiplicity_tab_with_options(
     build_multiplicity_tab_with_spec(details, title, p_fmt, confidence, show_significance_stars, None)
 }
 
-pub(super) fn build_multiplicity_tab_with_spec(
+/// Convert pairwise details into a [`curvebook_doc::ResultTab`] using `spec` for family footnotes
+/// and CI-coverage headers, gating the `"Significant"` column and stars on `show_significance_stars`.
+pub fn build_multiplicity_tab_with_spec(
     details: &[PairwiseComparisonDetail],
     title: &str,
     p_fmt: curvebook_doc::PValueFormat,
