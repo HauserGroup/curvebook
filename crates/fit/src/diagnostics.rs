@@ -909,7 +909,7 @@ where
         return CiBound::Open;
     }
     let target_rise = (ctx.ss_crit - ctx.ss_min).max(0.0);
-    let scale = target_rise.max(1e-12 * ctx.ss_crit.max(1.0));
+    let scale = target_rise.max(1e-12 * ctx.ss_crit.abs());
     if (verified.objective - ctx.ss_crit).abs() > 1e-3 * scale {
         return CiBound::Open;
     }
@@ -1005,7 +1005,7 @@ where
 {
     let k = ctx.k;
     let target_rise = (ctx.ss_crit - ctx.ss_min).max(0.0);
-    let mono_tol = 1e-4 * target_rise.max(1e-12 * ctx.ss_min.max(1.0));
+    let mono_tol = 1e-4 * target_rise.max(1e-12 * ctx.ss_min.abs());
     let mut prev_val = ctx.theta_hat[k];
     let mut prev_diff = ctx.ss_min - ctx.ss_crit;
     let mut prev_warm = ctx.theta_hat.to_vec();

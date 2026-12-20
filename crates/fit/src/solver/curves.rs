@@ -79,10 +79,19 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
     let x_lo_opt = ctx.solver.plot_x_min.filter(|v| v.is_finite()).or(if data_x_min.is_finite() { Some(data_x_min) } else { None });
     let x_hi_opt = ctx.solver.plot_x_max.filter(|v| v.is_finite()).or(if data_x_max.is_finite() { Some(data_x_max) } else { None });
     let (x_min, x_max) = match (x_lo_opt, x_hi_opt) {
-        (Some(lo), Some(hi)) if (hi - lo).abs() >= 1e-15 => (lo.min(hi), lo.max(hi)),
-        (Some(lo), Some(_)) => (lo - 1.0, lo + 1.0),
-        (Some(lo), None) => (lo, lo + 2.0),
-        (None, Some(hi)) => (hi - 2.0, hi),
+        (Some(lo), Some(hi)) if hi != lo => (lo.min(hi), lo.max(hi)),
+        (Some(lo), Some(_)) => {
+            let pad = if lo != 0.0 { lo.abs() * 0.1 } else { 1.0 };
+            if (lo - pad).is_finite() && (lo + pad).is_finite() { (lo - pad, lo + pad) } else { (lo, lo) }
+        }
+        (Some(lo), None) => {
+            let pad = if lo != 0.0 { lo.abs() * 0.2 } else { 2.0 };
+            if (lo + pad).is_finite() { (lo, lo + pad) } else { (lo, lo) }
+        }
+        (None, Some(hi)) => {
+            let pad = if hi != 0.0 { hi.abs() * 0.2 } else { 2.0 };
+            if (hi - pad).is_finite() { (hi - pad, hi) } else { (hi, hi) }
+        }
         (None, None) => (-1.0, 1.0),
     };
 
@@ -436,9 +445,10 @@ pub(in crate::solver) fn plateau_tag_for_target(
     }
     let y_lo = ya.min(yb);
     let y_hi = ya.max(yb);
-    if y_target > y_hi + 1e-12 {
+    let tol = 1e-12 * y_lo.abs().max(y_hi.abs()).max(f64::MIN_POSITIVE);
+    if y_target > y_hi + tol {
         Some("AboveTopPlateau")
-    } else if y_target < y_lo - 1e-12 {
+    } else if y_target < y_lo - tol {
         Some("BelowBottomPlateau")
     } else {
         None

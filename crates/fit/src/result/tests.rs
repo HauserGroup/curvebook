@@ -1216,3 +1216,76 @@ fn adaptive_scalar_p_value_formatting_and_dataset_display_names() {
 
     assert!(res_dup.checklist.iter().all(|c| !c.assumption.contains("()")), "blank label leaked into checklist: {:?}", res_dup.checklist);
 }
+
+#[test]
+fn weighted_objective_detection_and_cleaned_data_row_counts_handle_small_ss_and_generated_x() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CellCoord, DataSheet, GroupedTable, NonlinearFitSpec, ResultSheet, SequenceProgression, SubcolumnMode,
+        TableArchetype, XColumnMode, XyTable,
+    };
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use super::aux_tabs::append_cleaned_data_tab_and_analyzable_sheet;
+    use super::tabs::nonlinear_uses_weighted_objective;
+
+    // HV-154: Sub-micromolar explicit weights (rss ~ 1e-18, weighted_ss ~ 4e-18) must report as weighted.
+    let mut nl_w = NonlinearFitSpec::new("straight_line");
+    nl_w.profile_likelihood_ci = false;
+    let mut fit_dummy = crate::solver::fit_nonlinear(
+        get_builtin_model("straight_line").unwrap().as_ref(),
+        &[DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: (1..=5)
+                .map(|i| {
+                    let mut p = DataPoint::xy(i as f64, (1.0 + 2.0 * i as f64) * 1e-9 + if i % 2 == 0 { 1e-10 } else { -1e-10 });
+                    p.explicit_weight = Some(4.0);
+                    p
+                })
+                .collect(),
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }],
+        &HookContext::default(),
+        &crate::solver::SolverConfig { compute_profile_ci: false, compute_bands: false, curve_overlay_segments: 0, ..Default::default() },
+    )
+    .unwrap();
+    assert!(fit_dummy.rss < 1e-15 && fit_dummy.weighted_ss > fit_dummy.rss);
+    assert!(nonlinear_uses_weighted_objective(&fit_dummy, &nl_w));
+    fit_dummy.weighted_ss = fit_dummy.rss;
+    assert!(!nonlinear_uses_weighted_objective(&fit_dummy, &nl_w));
+
+    // HV-343: GeneratedSequence Xy table (x_cells empty) and Grouped table with empty row_titles
+    // must still populate all `row_count()` rows in the `cleaned_data` tab.
+    let mut xy_gen = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy_gen.x_mode = XColumnMode::GeneratedSequence { start: 0.0, step: 2.0, progression: SequenceProgression::Arithmetic };
+    let mut sheet_gen = DataSheet::new("xy-hv343", "GenX", TableArchetype::Xy(xy_gen)).unwrap();
+    for r in 0..5 {
+        sheet_gen.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64 * 10.0)).unwrap();
+    }
+    if let TableArchetype::Xy(xy) = &mut sheet_gen.archetype {
+        xy.x_cells.clear();
+    }
+    let spec_xy = AnalysisSpec::new("res-hv343-xy", "xy-hv343", AnalysisKind::NonlinearRegression(Box::new(nl_w.clone()))).unwrap();
+    let mut rs_xy = ResultSheet::new(spec_xy).unwrap();
+    append_cleaned_data_tab_and_analyzable_sheet(&mut rs_xy, &sheet_gen, &[]);
+    let cleaned_xy = rs_xy.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");
+    assert_eq!(cleaned_xy.rows.len(), 5, "GeneratedSequence Xy cleaned_data must have all 5 rows");
+
+    let grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 1, 4).unwrap();
+    let mut sheet_grp = DataSheet::new("grp-hv343", "NoTitles", TableArchetype::Grouped(grp)).unwrap();
+    for r in 0..4 {
+        sheet_grp.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
+    }
+    if let TableArchetype::Grouped(g) = &mut sheet_grp.archetype {
+        g.row_titles.clear();
+    }
+    let spec_grp = AnalysisSpec::new("res-hv343-grp", "grp-hv343", AnalysisKind::NonlinearRegression(Box::new(nl_w))).unwrap();
+    let mut rs_grp = ResultSheet::new(spec_grp).unwrap();
+    append_cleaned_data_tab_and_analyzable_sheet(&mut rs_grp, &sheet_grp, &[]);
+    let cleaned_grp = rs_grp.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");
+    assert_eq!(cleaned_grp.rows.len(), 4, "Grouped table with empty row_titles must have all 4 rows");
+}

@@ -11,9 +11,9 @@ use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{PoissonStepHalvingSpec, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::{ObsRecord, ParameterLayout, SolverEvalCtx, is_cancelled, project_theta};
 use crate::solver::lm::{
-    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order,
-    eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
-    update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
+    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrLoopScratch, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order,
+    eval_residuals_into_with_domain_ordered, eval_residuals_with_domain_ordered, project_tr_trial, scaled_l2_norm, stalled_lm_status,
+    update_lm_diag_and_projected_grad, update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
 };
 use curvebook_fit_models::error::FitStatus;
 
@@ -102,6 +102,8 @@ where
     let sweep_order = compute_sweep_order(obs);
     let sweep_ref = sweep_order.as_deref();
     let mut lm_ws = LmDampWorkspace::new(obs.len(), sub_k).ok()?;
+    let mut tr_scratch = TrLoopScratch::new(obs.len(), sub_k, layout.n_datasets * layout.p_model);
+    let eval_ctx = SolverEvalCtx::new(model, layout, obs, cancelled);
 
     scatter(&sub_theta, work);
     let (mut w_res, mut y_hat, mut ss_curr) =
@@ -141,23 +143,31 @@ where
             };
             lam = lam_u;
             let ctx = LmStepContext { j_mat: &j_sub, w_res: &w_res, diag: &diag, theta: &sub_theta };
-            let Ok((trial, actual_step, p_norm)) = project_tr_trial(&ctx, rel_layout, &step, sub_bounds, delta, &mut lam) else {
+            let Ok((p_norm, pred_num_raw, r_dot_jp)) = project_tr_trial(&ctx, rel_layout, &step, sub_bounds, delta, &mut lam, &mut tr_scratch) else {
                 break;
             };
             if iter == 0 && p_norm > 0.0 {
                 delta = delta.min(p_norm);
             }
 
-            let pred_num = quadratic_pred_num(&j_sub, &w_res, &actual_step).max(0.0);
+            let pred_num = pred_num_raw.max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            scatter(&trial, work);
-            let trial_eval = eval_residuals_with_domain_ordered(model, layout, obs, work, require_positive_mean, sweep_ref, cancelled);
-            let act_red = match &trial_eval {
-                Some((_, _, ss_t)) if *ss_t < ss_curr => 1.0 - *ss_t / ss_curr,
+            scatter(&tr_scratch.trial, work);
+            let trial_ss = eval_residuals_into_with_domain_ordered(
+                eval_ctx,
+                work,
+                require_positive_mean,
+                sweep_ref,
+                &mut tr_scratch.flat_params,
+                &mut tr_scratch.trial_y_hat,
+                &mut tr_scratch.trial_w_res,
+            );
+            let act_red = match trial_ss {
+                Some(ss_t) if ss_t < ss_curr => 1.0 - ss_t / ss_curr,
                 _ => -1.0,
             };
-            let rho = if pred_red > 0.0 && trial_eval.is_some() {
+            let rho = if pred_red > 0.0 && trial_ss.is_some() {
                 act_red / pred_red
             } else if act_red > 0.0 {
                 1.0
@@ -165,16 +175,15 @@ where
                 -1.0
             };
 
-            let ss_trial_val = trial_eval.as_ref().map(|(_, _, ss_t)| *ss_t);
-            let outcome = TrStepOutcome { actual_step: &actual_step, p_norm, ss_curr, ss_trial: ss_trial_val, rho };
+            let outcome = TrStepOutcome { p_norm, ss_curr, ss_trial: trial_ss, rho, r_dot_jp };
             update_tr_radius_more(&ctx, &outcome, &mut delta, &mut lam);
 
             if rho >= 1e-4
-                && let Some((r_t, y_t, ss_t)) = trial_eval
+                && let Some(ss_t) = trial_ss
             {
-                sub_theta = trial;
-                w_res = r_t;
-                y_hat = y_t;
+                sub_theta.copy_from_slice(&tr_scratch.trial);
+                std::mem::swap(&mut w_res, &mut tr_scratch.trial_w_res);
+                std::mem::swap(&mut y_hat, &mut tr_scratch.trial_y_hat);
                 ss_curr = ss_t;
                 iter += 1;
                 accepted = true;

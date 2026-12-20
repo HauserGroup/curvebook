@@ -586,7 +586,7 @@ impl ParameterLayout {
         for j in 0..self.free_slots.len() {
             if !self.rel_parents[j].is_empty()
                 && let Some(lb) = ub[j].0
-                && (u[j] - lb).abs() <= 1e-9 * lb.abs().max(1.0)
+                && (u[j] - lb).abs() <= 1e-9 * u[j].abs().max(lb.abs()).max(f64::MIN_POSITIVE)
             {
                 hits[j] = true;
             }

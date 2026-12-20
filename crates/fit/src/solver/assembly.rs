@@ -41,10 +41,12 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
         if slot.is_shared {
             notes.push(ParameterNote::SharedGlobal);
         }
-        if slot.lower.is_some_and(|l| (est - l).abs() <= 1e-9 * est.abs().max(1.0)) || rel_bound_hits.get(idx).copied().unwrap_or(false) {
+        if slot.lower.is_some_and(|l| (est - l).abs() <= 1e-9 * est.abs().max(l.abs()).max(f64::MIN_POSITIVE))
+            || rel_bound_hits.get(idx).copied().unwrap_or(false)
+        {
             notes.push(ParameterNote::HitLowerBound);
         }
-        if slot.upper.is_some_and(|u| (u - est).abs() <= 1e-9 * est.abs().max(1.0)) {
+        if slot.upper.is_some_and(|u| (u - est).abs() <= 1e-9 * est.abs().max(u.abs()).max(f64::MIN_POSITIVE)) {
             notes.push(ParameterNote::HitUpperBound);
         }
         if !report_all {
