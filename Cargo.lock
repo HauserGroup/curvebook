@@ -1292,7 +1292,7 @@ dependencies = [
  "curvebook-math",
  "curvebook-palette",
  "curvebook-testkit",
- "harfrust",
+ "harfrust 0.16.2",
  "proptest",
  "read-fonts 0.47.0",
  "serde",
@@ -1696,7 +1696,7 @@ dependencies = [
  "ecolor",
  "emath",
  "font-types",
- "harfrust",
+ "harfrust 0.15.0",
  "log",
  "nohash-hasher",
  "parking_lot",
@@ -2145,6 +2145,19 @@ dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
  "read-fonts 0.46.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "read-fonts 0.47.0",
  "smallvec",
  "yoke",
 ]
