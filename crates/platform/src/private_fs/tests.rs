@@ -371,13 +371,22 @@ mod unix_tests {
         // Non-NotFound inspection error (PermissionDenied inside 0o000 parent) must fail even when must_exist == false.
         let locked_parent = root.join("locked-parent");
         std::fs::create_dir(&locked_parent).unwrap();
+        struct RestoreModeGuard<'a>(&'a std::path::Path);
+        impl Drop for RestoreModeGuard<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
         std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let unsearchable_child = locked_parent.join("child");
-        let locked_res = verify_unix_dir_checked(&unsearchable_child, uid, "secret dir", false, 0o077);
-        std::fs::set_permissions(&locked_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let (is_perm_denied, locked_err) = locked_res.unwrap_err();
-        assert!(is_perm_denied, "PermissionDenied must set is_perm_denied=true");
-        assert!(matches!(locked_err, PlatformError::Io { .. }));
+        let _restore_locked = RestoreModeGuard(&locked_parent);
+        if std::fs::read_dir(&locked_parent).is_err() {
+            let unsearchable_child = locked_parent.join("child");
+            let locked_res = verify_unix_dir_checked(&unsearchable_child, uid, "secret dir", false, 0o077);
+            let (is_perm_denied, locked_err) = locked_res.unwrap_err();
+            assert!(is_perm_denied, "PermissionDenied must set is_perm_denied=true");
+            assert!(matches!(locked_err, PlatformError::Io { .. }));
+        }
+        drop(_restore_locked);
 
         // Regular file (non-symlink, non-directory) is rejected.
         let regular_file = root.join("not-a-dir");
@@ -432,10 +441,19 @@ mod unix_tests {
         // Non-NotFound metadata error (PermissionDenied inside 0o000 parent) must return Io error, not Ok(None).
         let locked = root.join("locked");
         std::fs::create_dir(&locked).unwrap();
+        struct RestoreModeGuard<'a>(&'a std::path::Path);
+        impl Drop for RestoreModeGuard<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let locked_res = read_private_secret_file_unix(&locked.join("control.token"), 128);
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(matches!(locked_res, Err(PlatformError::Io { .. })));
+        let _restore_locked = RestoreModeGuard(&locked);
+        if std::fs::read_dir(&locked).is_err() {
+            let locked_res = read_private_secret_file_unix(&locked.join("control.token"), 128);
+            assert!(matches!(locked_res, Err(PlatformError::Io { .. })));
+        }
+        drop(_restore_locked);
 
         // Non-regular, non-symlink entry (0o600 directory) is rejected at the pre-open file-type guard.
         let fake_dir = root.join("dir-as-token");

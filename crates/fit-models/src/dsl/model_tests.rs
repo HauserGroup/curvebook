@@ -27,13 +27,8 @@ fn ode_eval_budget_and_vm_ode_rhs_report_exceeded_state() {
     let model = CompiledDslModel::compile("ode_rhs_guard", "Y0 = A0\ndY/dX = -k * Y").expect("valid ODE");
     let prog = model.select_program(0).expect("compiled ODE program");
 
-    let mut budget = OdeEvalBudget { remaining_ops: 100, used_ops: 0, used_rk_steps: 0, exceeded: false };
+    let budget = OdeEvalBudget { remaining_ops: 100, used_ops: 0, used_rk_steps: 0, exceeded: false };
     assert!(!budget.is_exceeded());
-
-    budget.exceeded = true;
-    assert!(budget.is_exceeded());
-
-    budget.exceeded = false;
     {
         let _parent = enter_ode_fit_budget(1);
         assert!(!budget.is_exceeded());

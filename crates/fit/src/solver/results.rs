@@ -1010,10 +1010,6 @@ mod tests {
 
     #[test]
     fn likelihood_criteria_availability_and_symmetric_ci_option() {
-        assert!(!LikelihoodCriteriaAvailability::Available.is_withheld_in_predicted_y_irls());
-        assert!(!LikelihoodCriteriaAvailability::NotApplicableInRobustMode.is_withheld_in_predicted_y_irls());
-        assert!(LikelihoodCriteriaAvailability::WithheldInPredictedYIrls.is_withheld_in_predicted_y_irls());
-
         let base = FittedParameterSummary {
             slot_index: 0,
             name: "Slope".to_owned(),

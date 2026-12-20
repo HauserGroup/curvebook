@@ -20,7 +20,7 @@ const UI_SRC_PREFIX: &str = "crates/ui-egui/src/";
 const UI_KIT_SRC_PREFIX: &str = "crates/ui-kit/src/";
 const CHART_SRC_PREFIX: &str = "crates/chart/src/";
 const CHART_CORE_SRC_PREFIX: &str = "crates/chart-core/src/";
-const CHART_EXEMPT_FILES: &str = "crates/chart-core/src/figure_style.rs crates/chart-core/src/fit_summary.rs crates/chart-core/src/scene.rs";
+const CHART_EXEMPT_FILES: &str = "";
 const TOKENS_MOD_REL: &str = "crates/ui-kit/src/tokens.rs";
 const TOOLTIPS_MOD_REL: &str = "crates/ui-kit/src/widgets/tooltips.rs";
 const UI_KIT_DIR_PREFIX: &str = "crates/ui-kit/src/widgets/";
@@ -30,8 +30,8 @@ const POPUP_EXEMPT_MARKER: &str = concat!("popup-size-", "exempt:");
 const BARE_POPUP_EXEMPT_MARKER: &str = concat!("popup-size-", "exempt");
 const BLUE_EXEMPT_MARKER: &str = concat!("blue-text-", "exempt:");
 const BARE_BLUE_EXEMPT_MARKER: &str = concat!("blue-text-", "exempt");
-const POPUP_PRIMITIVE_FILES: &str = "crates/ui-egui/src/egui_shell/widgets.rs crates/ui-kit/src/widgets/action_menu.rs";
-const EXEMPT_FILES: &str = "crates/ui-kit/src/theme.rs crates/ui-egui/src/theme.rs crates/ui-egui/src/egui_shell/brand.rs crates/ui-egui/src/egui_shell/rasterizer.rs crates/ui-egui/src/egui_shell/driver.rs";
+const POPUP_PRIMITIVE_FILES: &str = "crates/ui-kit/src/widgets/action_menu.rs";
+const EXEMPT_FILES: &str = "crates/ui-kit/src/theme.rs crates/ui-egui/src/egui_shell/brand.rs";
 const COLOR32_CTORS: &str = "from_rgb from_rgba_unmultiplied from_rgba_premultiplied from_gray from_black_alpha from_white_alpha from_rgb_additive from_rgba_unmultiplied_const from_hex";
 const COLOR32_CONSTS: &str = "WHITE BLACK RED GREEN BLUE YELLOW CYAN MAGENTA GRAY LIGHT_GRAY DARK_GRAY LIGHT_RED DARK_RED LIGHT_GREEN DARK_GREEN LIGHT_BLUE DARK_BLUE LIGHT_YELLOW GOLD BROWN KHAKI ORANGE PURPLE PLACEHOLDER";
 const RGBA8_CTORS: &str = "rgb rgba";
@@ -58,6 +58,7 @@ pub struct DesignTokenScanReport {
     pub per_file_chart_literals: BTreeMap<String, usize>,
     pub raw_hover_tooltips: usize,
     pub per_file_hover_tooltips: BTreeMap<String, usize>,
+    pub stale_whole_file_exemptions: Vec<String>,
 }
 
 pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
@@ -79,7 +80,8 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
             sources.push((rel.clone(), fs::read_to_string(root.join(&rel)).map_err(|e| format!("read {rel}: {e}"))?));
         }
     }
-    let report = scan_sources(&sources);
+    let mut report = scan_sources(&sources);
+    check_stale_whole_file_exemptions(&sources, &mut report.stale_whole_file_exemptions);
     if verbose {
         report.per_file_colors.iter().for_each(|(f, n)| println!("  raw-color  {n:>4}  {f}"));
         report.per_file_sizes.iter().for_each(|(f, n)| println!("  raw-size   {n:>4}  {f}"));
@@ -188,6 +190,7 @@ pub fn enforce_ceilings(report: &DesignTokenScanReport, max_colors: usize, max_s
         ("stale popup-size exemption comment(s)", &report.stale_popup_exemptions),
         ("malformed blue-text exemption comment(s)", &report.invalid_blue_exemptions),
         ("stale blue-text exemption comment(s)", &report.stale_blue_exemptions),
+        ("stale whole-file exemption entry/entries", &report.stale_whole_file_exemptions),
     ] {
         if !list.is_empty() {
             errors.push(format!("{label}:\n  {}", list.join("\n  ")));
@@ -1018,6 +1021,55 @@ fn find_unauthorized_blue_text(
             continue;
         }
         i += 1;
+    }
+}
+
+#[must_use]
+fn check_file_has_exempted_construct(rel: &str, content: &str, list_kind: &str) -> bool {
+    let blanked = blank_comments_and_literals(content);
+    let (mut prod_bytes, mut raw_bytes) = (blanked.as_bytes().to_vec(), content.as_bytes().to_vec());
+    mask_cfg_test_items(blanked.as_bytes(), &mut [&mut prod_bytes, &mut raw_bytes]);
+    let prod_code = String::from_utf8(prod_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let raw_prod = String::from_utf8(raw_bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let line_starts: Vec<usize> =
+        std::iter::once(0).chain(prod_code.as_bytes().iter().enumerate().filter_map(|(i, &b)| (b == b'\n').then_some(i + 1))).collect();
+    let toks = tokenize_blanked_code(&prod_code);
+    let mut dummy_exempt = ExemptSet::default();
+    match list_kind {
+        "EXEMPT_FILES" => {
+            let (c, t) = count_color_calls(&prod_code, &raw_prod, &toks, &line_starts, &mut dummy_exempt, false);
+            let s = count_raw_size_calls(&prod_code, &toks, &line_starts, &mut dummy_exempt);
+            let mut fonts = Vec::new();
+            find_raw_font_sizes(rel, &prod_code, &toks, &line_starts, &mut dummy_exempt, &mut fonts);
+            let mut blue = Vec::new();
+            find_unauthorized_blue_text(rel, &prod_code, &toks, &line_starts, &mut dummy_exempt, None, &mut blue);
+            c + t + s > 0 || !fonts.is_empty() || !blue.is_empty()
+        }
+        "POPUP_PRIMITIVE_FILES" => {
+            let mut popups = Vec::new();
+            find_unconstrained_area_popups(rel, &prod_code, &toks, &line_starts, &mut dummy_exempt, &mut popups);
+            !popups.is_empty() || prod_code.contains("Area::new")
+        }
+        "CHART_EXEMPT_FILES" => count_chart_style_literals(&prod_code, &toks, &line_starts, &mut dummy_exempt) > 0,
+        _ => true,
+    }
+}
+
+pub fn check_stale_whole_file_exemptions(sources: &[(String, String)], out: &mut Vec<String>) {
+    let by_path: HashMap<&str, &str> = sources.iter().map(|(rel, content)| (rel.as_str(), content.as_str())).collect();
+    for (list_name, list) in
+        [("EXEMPT_FILES", EXEMPT_FILES), ("POPUP_PRIMITIVE_FILES", POPUP_PRIMITIVE_FILES), ("CHART_EXEMPT_FILES", CHART_EXEMPT_FILES)]
+    {
+        for entry in list.split_whitespace() {
+            match by_path.get(entry) {
+                None => out.push(format!("{entry}: missing file listed in `{list_name}`; remove it")),
+                Some(content) => {
+                    if !check_file_has_exempted_construct(entry, content, list_name) {
+                        out.push(format!("{entry}: stale `{list_name}` entry (file no longer needs this exemption); remove it"));
+                    }
+                }
+            }
+        }
     }
 }
 

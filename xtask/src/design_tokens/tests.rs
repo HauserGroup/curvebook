@@ -1,4 +1,7 @@
-use super::{DesignTokenScanReport, MAX_RAW_HOVER_TOOLTIPS, TOKENS_MOD_REL, TOOLTIPS_MOD_REL, enforce_ceilings, scan_sources};
+use super::{
+    DesignTokenScanReport, MAX_RAW_HOVER_TOOLTIPS, TOKENS_MOD_REL, TOOLTIPS_MOD_REL, check_stale_whole_file_exemptions, enforce_ceilings,
+    scan_sources,
+};
 
 #[test]
 fn counts_raw_colors_sizes_exemptions_tokens_mod_and_rust_lex_forms() {
@@ -73,7 +76,8 @@ fn r20_16_flags_unconstrained_area_set_min_width_and_adhoc_menu_areas() {
         (String::from("crates/ui-kit/src/widgets/action_menu.rs"), bad_min_width.to_owned()),
         (String::from("crates/ui-egui/src/egui_shell/widgets.rs"), bad_min_width.to_owned()),
     ]);
-    assert_eq!((report.unconstrained_area_popups.len(), report.invalid_popup_exemptions.len()), (5, 1));
+    // 6 hits: the 5 bad_* files plus removed `egui_shell/widgets.rs` (only `action_menu.rs` remains exempt).
+    assert_eq!((report.unconstrained_area_popups.len(), report.invalid_popup_exemptions.len()), (6, 1));
     assert!(report.stale_popup_exemptions.is_empty(), "{:?}", report.stale_popup_exemptions);
     assert!(report.unconstrained_area_popups.iter().any(|h| h.contains("bad_nested.rs")), "{report:?}");
     assert!(!report.unconstrained_area_popups.iter().any(|h| h.contains("ok_shadowed.rs")), "{report:?}");
@@ -283,4 +287,21 @@ fn stale_exemption_comments_are_flagged_while_active_exemptions_pass() {
     for needle in ["stale design-token exemption comment(s)", "stale popup-size exemption comment(s)", "stale blue-text exemption comment(s)"] {
         assert!(err.contains(needle), "missing `{needle}` in: {err}");
     }
+}
+
+#[test]
+fn stale_whole_file_exemptions_flag_missing_and_clean_entries() {
+    let mut stale = Vec::new();
+    check_stale_whole_file_exemptions(&[(String::from("crates/ui-kit/src/theme.rs"), String::from("pub fn clean() {}\n"))], &mut stale);
+    assert!(
+        stale.iter().any(|s| s.contains("crates/ui-kit/src/theme.rs") && s.contains("stale `EXEMPT_FILES`")),
+        "expected stale EXEMPT_FILES entry: {stale:?}"
+    );
+    assert!(
+        stale.iter().any(|s| s.contains("crates/ui-kit/src/widgets/action_menu.rs") && s.contains("missing file")),
+        "expected missing POPUP_PRIMITIVE_FILES entry: {stale:?}"
+    );
+    let report = DesignTokenScanReport { stale_whole_file_exemptions: stale, ..Default::default() };
+    let err = enforce_ceilings(&report, 100, 100).unwrap_err();
+    assert!(err.contains("stale whole-file exemption entry/entries"), "missing error heading: {err}");
 }
