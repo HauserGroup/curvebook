@@ -256,7 +256,9 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.push(plain(" Post-hoc pairwise comparisons were not computed for the Friedman rank test."));
             }
         }
-        OneWayMethod::TrimmedMeansAnova => {}
+        OneWayMethod::TrimmedMeansAnova => {
+            append_trimmed_means_posthoc_runs(runs, s, res, source_ds, has_ci);
+        }
     }
 }
 
@@ -450,6 +452,30 @@ pub(crate) fn append_welch_posthoc_runs(
             append_control_clause(runs, mult, source_ds);
         }
         _ => {}
+    }
+}
+
+fn append_trimmed_means_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res: &ResultSheet, source_ds: Option<&DataSheet>, has_ci: bool) {
+    runs.push(plain(" "));
+    let mult = &s.multiplicity;
+    match mult.method {
+        MultiplicityMethod::None => {
+            runs.push(plain("Post-hoc pairwise comparisons were not requested (none computed)."));
+        }
+        MultiplicityMethod::DunnRankSum | MultiplicityMethod::LinearTrend => {
+            if matches!(res.status, ResultStatus::Failed { .. }) {
+                runs.push(plain("The requested post-hoc procedure is incompatible with trimmed-means one-way ANOVA."));
+            } else {
+                runs.push(plain("Post-hoc pairwise comparisons were not computed."));
+            }
+        }
+        _ => {
+            let eff_method = curvebook_stats::anova::executed_one_way_multiplicity_method(s);
+            let eff_mult = MultiplicitySpec { method: eff_method, ..mult.clone() };
+            runs.push(plain("Pairwise Yuen trimmed-mean contrasts with Welch-type degrees of freedom (Yuen 1974; Wilcox 2017) were evaluated: "));
+            runs.extend(describe_multiplicity_runs(&eff_mult, has_ci));
+            append_control_clause(runs, mult, source_ds);
+        }
     }
 }
 
@@ -661,22 +687,7 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         {
             append_mv_factorial_control_clause(&mut runs, s, mv);
         } else if let Some(ctrl_idx) = s.multiplicity.effective_control_column() {
-            match s.control_factor {
-                Some(0) => {
-                    let ctrl_lbl = match source_ds.map(|ds| &ds.archetype) {
-                        Some(TableArchetype::Grouped(g)) => {
-                            g.row_titles.get(ctrl_idx).filter(|t| !t.trim().is_empty()).cloned().unwrap_or_else(|| format!("Row {}", ctrl_idx + 1))
-                        }
-                        _ => format!("Level {}", ctrl_idx + 1),
-                    };
-                    push_labeled_code(&mut runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, ".");
-                }
-                Some(1) => {
-                    push_labeled_code(&mut runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), ".")
-                }
-                Some(f) => runs.push(plain(format!(" Control level index {} targeted factor {}.", ctrl_idx, f + 1))),
-                None => {}
-            }
+            append_grouped_factorial_control_clause(&mut runs, s.control_factor, ctrl_idx, source_ds);
         } else if let Some(pairs) = s.multiplicity.selected_pairs.as_deref() {
             let factor_desc = match s.control_factor {
                 Some(0) => "row-factor",
@@ -687,6 +698,38 @@ pub(crate) fn describe_factorial_anova(s: &FactorialAnovaSpec, res: &ResultSheet
         }
     }
     para(runs)
+}
+
+fn append_grouped_factorial_control_clause(runs: &mut Vec<TextRun>, control_factor: Option<usize>, ctrl_idx: usize, source_ds: Option<&DataSheet>) {
+    let resolved_factor = match control_factor {
+        Some(f) => Some(f),
+        None => match source_ds.map(|ds| &ds.archetype) {
+            Some(TableArchetype::Grouped(g)) => {
+                if g.row_count() >= 2 && ctrl_idx < g.row_count() {
+                    Some(0)
+                } else if g.data_sets.len() >= 2 && ctrl_idx < g.data_sets.len() {
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        },
+    };
+    match resolved_factor {
+        Some(0) => {
+            let ctrl_lbl = match source_ds.map(|ds| &ds.archetype) {
+                Some(TableArchetype::Grouped(g)) => {
+                    g.row_titles.get(ctrl_idx).filter(|t| !t.trim().is_empty()).cloned().unwrap_or_else(|| format!("Row {}", ctrl_idx + 1))
+                }
+                _ => format!("Level {}", ctrl_idx + 1),
+            };
+            push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, ".");
+        }
+        Some(1) => push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), "."),
+        Some(f) => runs.push(plain(format!(" Control level index {} targeted factor {}.", ctrl_idx, f + 1))),
+        None => {}
+    }
 }
 
 fn append_mv_factorial_control_clause(runs: &mut Vec<TextRun>, s: &FactorialAnovaSpec, mv: &curvebook_doc::MultipleVariablesTable) {

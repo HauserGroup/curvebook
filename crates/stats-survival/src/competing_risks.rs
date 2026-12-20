@@ -823,12 +823,17 @@ fn extract_cr_survival_groups(
     Ok(CrExtraction { groups, omitted_rows, ignored_non_numeric, accounting, code_substitution_note })
 }
 
-fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &CompetingRisksSpec) -> Result<CrExtraction, StatsError> {
+fn extract_cr_mv_groups(
+    mv: &curvebook_doc::MultipleVariablesTable,
+    selected: &[usize],
+    cr_spec: &CompetingRisksSpec,
+) -> Result<CrExtraction, StatsError> {
     let n_vars = mv.variables.len();
     if n_vars < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "competing-risks columns (time + status)", required: 2, actual: n_vars });
     }
-    let numeric_cols: Vec<usize> = (0..n_vars).filter(|&i| mv_column_is_numeric_candidate(&mv.variables[i])).collect();
+    let selected_pool = try_resolve_selected_indices(selected, n_vars)?;
+    let numeric_cols: Vec<usize> = selected_pool.iter().copied().filter(|&i| mv_column_is_numeric_candidate(&mv.variables[i])).collect();
     let time_col = match cr_spec.time_column {
         Some(idx) if idx < n_vars => idx,
         Some(idx) => return Err(StatsError::InvalidParameter { name: "time_column", value: idx as f64 }),
@@ -852,9 +857,7 @@ fn extract_cr_mv_groups(mv: &curvebook_doc::MultipleVariablesTable, cr_spec: &Co
     let group_col = match cr_spec.group_column {
         Some(idx) if idx < n_vars && idx != time_col && idx != status_col => Some(idx),
         Some(idx) => return Err(StatsError::InvalidParameter { name: "group_column", value: idx as f64 }),
-        None => {
-            mv.variables.iter().enumerate().find(|&(i, v)| i != time_col && i != status_col && v.role == VariableRole::Categorical).map(|(i, _)| i)
-        }
+        None => selected_pool.iter().copied().find(|&i| i != time_col && i != status_col && mv.variables[i].role == VariableRole::Categorical),
     };
 
     let mut map: BTreeMap<String, Vec<CompetingRiskObservation>> = BTreeMap::new();
@@ -1012,8 +1015,12 @@ fn append_gray_results(out: &mut ResultSheet, gp: &GrayTestResult, gc: &GrayTest
         "Gray's K-sample test (primary event CIF)",
         ChecklistStatus::Info,
         Some(if gp.chi_square.is_finite() {
-            let p_str = if gp.p_value < 1e-4 { format!("{:.3e}", gp.p_value) } else { format!("{:.4}", gp.p_value) };
-            format!("chi2 = {:.4}, df = {:.0}, P = {p_str}", gp.chi_square, gp.df)
+            format!(
+                "chi2 = {}, df = {:.0}, {}",
+                curvebook_math::format_adaptive_scalar(gp.chi_square, 4),
+                gp.df,
+                crate::format_checklist_p_clause("P", gp.p_value)
+            )
         } else {
             String::from("Non-estimable")
         }),
@@ -1041,7 +1048,7 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
 
     let mut extraction = match &sheet.archetype {
         TableArchetype::Survival(table) => extract_cr_survival_groups(table, &spec.selected_data_sets, cr_spec)?,
-        TableArchetype::MultipleVariables(mv) => extract_cr_mv_groups(mv, cr_spec)?,
+        TableArchetype::MultipleVariables(mv) => extract_cr_mv_groups(mv, &spec.selected_data_sets, cr_spec)?,
         other => {
             return Err(StatsError::IncompatibleTable { analysis: "competing-risks cumulative incidence", actual: other.kind() });
         }
@@ -1196,18 +1203,6 @@ pub fn run_competing_risks_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cr_s
     curvebook_stats_core::assumptions::append_survival_assumptions_and_small_n(&mut out.checklist, &cr_ns, "per group", &cr_times);
     sanitize_result_sheet_floats(&mut out)?;
     Ok(out)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn gray_k_sample_test_rejects_excessive_covariance_work() {
-        let obs: Vec<CompetingRiskObservation> =
-            (1..=35).map(|j| CompetingRiskObservation { time: j as f64, status: CompetingRiskStatus::PrimaryEvent }).collect();
-        let groups: Vec<_> = (0..200_usize).map(|g| (format!("G{g}"), obs.clone())).collect();
-        let err = gray_k_sample_test(&groups, CompetingRiskStatus::PrimaryEvent, 0.0).expect_err("oversized k^3 * m must be rejected");
-        assert!(matches!(err, StatsError::InvalidParameter { name: "gray_covariance_work", .. }));
-    }
 }
 
 #[cfg(test)]

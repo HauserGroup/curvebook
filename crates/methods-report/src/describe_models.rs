@@ -104,9 +104,13 @@ fn append_chi_square_adequacy(runs: &mut Vec<TextRun>) {
 
 pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, source_ds: Option<&DataSheet>, res: &ResultSheet) -> Vec<ReportBlock> {
     if matches!(source_ds.map(|ds| &ds.archetype), Some(TableArchetype::PartsOfWhole(_)))
-        && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. })
+        && matches!(s.method, ContingencyMethod::PearsonChiSquare { .. } | ContingencyMethod::LikelihoodRatioG2)
     {
-        let mut runs = vec![plain("Part-of-whole frequencies were evaluated using a one-way chi-square goodness-of-fit test.")];
+        let gof_name = match s.method {
+            ContingencyMethod::LikelihoodRatioG2 => "one-way likelihood-ratio G-squared goodness-of-fit test",
+            _ => "one-way chi-square goodness-of-fit test",
+        };
+        let mut runs = vec![plain(format!("Part-of-whole frequencies were evaluated using a {gof_name}."))];
         if let Some(props) = &s.expected_proportions {
             let formatted: Vec<String> = props.iter().map(|&p| format_exact_float(p)).collect();
             runs.push(plain(format!(" Expected counts were parameterized from custom ratios ({}, normalized to unit sum).", formatted.join(", "))));
@@ -162,13 +166,6 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
     };
 
     let mut runs = vec![plain(format!("Categorical counts were evaluated using {test_desc}."))];
-    if let Some(props) = &s.expected_proportions {
-        let formatted: Vec<String> = props.iter().map(|&p| format_exact_float(p)).collect();
-        runs.push(plain(format!(
-            " One-way goodness-of-fit expected counts were parameterized from custom ratios ({}, normalized to unit sum).",
-            formatted.join(", ")
-        )));
-    }
     let is_2x2 = contingency_table_is_2x2(spec, source_ds, res);
     if s.compute_odds_and_risk_ratios && is_2x2 {
         runs.push(plain(
@@ -343,24 +340,21 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
     }
 }
 
-fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, thresh: &str, include_dunnett: bool) {
+fn append_survival_scoped_adjustment(runs: &mut Vec<TextRun>, mult: &MultiplicitySpec, thresh: &str) {
     match mult.method {
         MultiplicityMethod::FisherLsd => {
             runs.push(plain(" reported unadjusted Fisher's LSD P values without familywise error control."));
         }
-        MultiplicityMethod::DunnRankSum | MultiplicityMethod::DunnettT3 => {
-            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
-        }
-        MultiplicityMethod::Dunnett { .. } if include_dunnett => {
-            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
+        m if m.is_pairwise_adjustment() => {
+            let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
+            runs.push(plain(": "));
+            runs.extend(describe_multiplicity_runs(&eff_spec, false));
         }
         MultiplicityMethod::TamhaneT2 => {
             runs.extend(multiplicity_adjustment_clause(" used Sidak FWER adjustment at ", false, thresh, "."));
         }
         _ => {
-            let eff_spec = MultiplicitySpec { report_confidence_intervals: false, ..mult.clone() };
-            runs.push(plain(": "));
-            runs.extend(describe_multiplicity_runs(&eff_spec, false));
+            runs.extend(multiplicity_adjustment_clause(" used Bonferroni FWER adjustment at ", false, thresh, "."));
         }
     }
 }
@@ -370,12 +364,12 @@ pub(super) fn describe_survival_pairwise_runs(mult: &MultiplicitySpec, source_ds
     let mut runs = vec![plain(" For "), math_pm(">= 3", "\\ge 3"), plain(" cohorts, ")];
     if let Some(pairs) = mult.selected_pairs.as_deref() {
         runs.push(plain(format!("pairwise log-rank comparisons across {} selected cohort pair(s)", pairs.len())));
-        append_survival_scoped_adjustment(&mut runs, mult, &thresh, false);
+        append_survival_scoped_adjustment(&mut runs, mult, &thresh);
         return runs;
     }
     if let Some(control_column) = mult.effective_control_column() {
         push_labeled_code(&mut runs, "pairwise log-rank comparisons against control cohort ", column_title_at(source_ds, control_column), "");
-        append_survival_scoped_adjustment(&mut runs, mult, &thresh, true);
+        append_survival_scoped_adjustment(&mut runs, mult, &thresh);
         return runs;
     }
     match mult.method {

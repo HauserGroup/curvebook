@@ -328,7 +328,11 @@ pub(super) fn append_cox_ph_diagnostics(out: &mut ResultSheet, cox: &CoxPhResult
         let ph_ok = cox.global_schoenfeld_p >= alpha;
         (
             if ph_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("Global chi2 = {:.3}, P = {:.4}", cox.global_schoenfeld_chi2, cox.global_schoenfeld_p)),
+            Some(format!(
+                "Global chi2 = {}, {}",
+                curvebook_math::format_adaptive_scalar(cox.global_schoenfeld_chi2, 4),
+                crate::format_checklist_p_clause("P", cox.global_schoenfeld_p)
+            )),
             if ph_ok {
                 "No violation detected by the global Schoenfeld test. With few events, the test can have low power."
             } else {

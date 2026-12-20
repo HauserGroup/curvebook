@@ -248,7 +248,7 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     assert_approx_eq(scalar(&r0, "Comparable pairs"), 0.0, 1e-12, 1e-12, "0 pairs");
     assert!(matches!(tab_by_id(&r0, "cox-ph").kind, ResultTabKind::ParametersAndConfidenceIntervals));
 
-    // 2. Monotone separation & collinearity -> converged=false, NaN SE/CI, Empty/Open cells (R1-S02-05).
+    // 2. Monotone separation & collinearity -> converged=false, NaN SE/CI, Empty/Unavailable cells (R1-S02-05, HV-476).
     let sep: Vec<_> = (1..=6).map(|i| CoxSubject { time: i as f64, event: i <= 3, x: vec![(7 - i) as f64] }).collect();
     let fs = cox_ph_regression(&sep, &["X".into()], CoxTieMethod::Breslow, conf).unwrap();
     assert!(!fs.converged && fs.covariates[0].se.is_nan() && fs.covariates[0].hr_ci.0.is_nan() && fs.likelihood_ratio_p.is_finite());
@@ -267,7 +267,7 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     let ct = tab_by_id(&r_sep, "cox-ph");
     assert!(
         matches!(ct.rows[0][1], ResultCell::Empty)
-            && matches!(ct.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Open })
+            && matches!(ct.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable })
     );
 
     // 3. Schoenfeld PH non-estimable when events < 3 or all events tied (RV-32) + time == 0 ok / < 0 err (FA-SEC06-11).
