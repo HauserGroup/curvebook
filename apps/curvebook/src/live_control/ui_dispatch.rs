@@ -17,7 +17,7 @@ use crate::desktop_host::{ControlFrameKind, LiveControlFrameOutput, classify_con
 use crate::gui_window::CurveBookNativeApp;
 
 pub(crate) struct DeferredLiveRequest {
-    req: LiveControlRequest,
+    pub(super) req: LiveControlRequest,
     scroll_attempted: bool,
 }
 
@@ -43,7 +43,7 @@ pub(crate) enum PendingLiveUiActionKind {
 }
 
 pub(crate) struct PendingLiveUiAction {
-    req: LiveControlRequest,
+    pub(super) req: LiveControlRequest,
     request_id: serde_json::Value,
     method: String,
     kind: PendingLiveUiActionKind,
@@ -187,6 +187,19 @@ impl CurveBookNativeApp {
                     parsed.id,
                     curvebook_doc::ErrorCode::Conflict,
                     "cannot invoke menu command while unsaved changes dialog is open",
+                );
+                continue;
+            }
+            if self.has_active_background_task_on(self.active_window_id())
+                && is_request_authorized(&req)
+                && let Some(parsed) = parse_control_request_from_bytes(&req.raw_bytes)
+                && super::live_request_blocked_by_background_task(&parsed.method, &parsed.params)
+            {
+                let _ = Self::send_live_engine_error(
+                    req,
+                    parsed.id,
+                    curvebook_doc::ErrorCode::Conflict,
+                    "a background operation is still running; wait for it to finish or cancel it before modifying or saving this project",
                 );
                 continue;
             }
@@ -1197,26 +1210,6 @@ impl CurveBookNativeApp {
                 self.invoke_live_post_hook(post_hook, "ui.switch_tab", baseline, false);
                 Self::send_live_engine_err_val(deferred.req, parsed.id, err)
             }
-        }
-    }
-
-    pub(crate) fn fail_deferred_live_requests(&mut self, reason: &str) {
-        if let Some(pending) = self.live.pending_live_action.take() {
-            let _ = pending.req.reply_tx.send(Err(String::from(reason)));
-        }
-        for deferred in self.live.deferred_live_requests.drain(..) {
-            let _ = deferred.req.reply_tx.send(Err(String::from(reason)));
-        }
-    }
-
-    pub(crate) fn drain_pending_control_on_exit(&mut self) {
-        self.fail_deferred_live_requests("desktop window is closing");
-        let Some(ctrl) = self.live.live_control.take() else {
-            return;
-        };
-        ctrl.shutdown.store(true, Ordering::Release);
-        while let Ok(req) = ctrl.request_rx.try_recv() {
-            let _ = req.reply_tx.send(Err(String::from("desktop window is closing")));
         }
     }
 }

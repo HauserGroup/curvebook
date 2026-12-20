@@ -182,7 +182,7 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
                 import_command_id: Some("project.open"),
             })
         }
-        FormatKind::Template => {
+        FormatKind::Template if desc.id == "cbtemplate" => {
             let bytes = curvebook_platform::fs::read_regular_file_bytes(path, MAX_ARCHIVE_FILE_BYTES)
                 .map_err(|err| DesktopHostError::InvalidInput(format!("failed to read `{}`: {err}", path.display())))?;
             let (mut doc, loader_warnings) = instantiate_template_bytes_with_warnings(&bytes, None)
@@ -223,10 +223,12 @@ pub(super) fn classify_and_load_path(path: &Path) -> Result<LoadedPathPayload, D
             let is_tsv = path.extension().and_then(|e| e.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("tsv"));
             Ok(LoadedPathPayload::DelimitedTable { importer_id: desc.id, title: file_stem_title(path), is_tsv })
         }
-        FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => Err(DesktopHostError::UnsupportedFile {
-            path: path.to_path_buf(),
-            reason: format!("format `{}` cannot be opened directly as a CurveBook project", desc.id),
-        }),
+        FormatKind::Template | FormatKind::ResultTable | FormatKind::FigureVector | FormatKind::FigureRaster => {
+            Err(DesktopHostError::UnsupportedFile {
+                path: path.to_path_buf(),
+                reason: format!("format `{}` cannot be opened directly as a CurveBook project", desc.id),
+            })
+        }
     }
 }
 

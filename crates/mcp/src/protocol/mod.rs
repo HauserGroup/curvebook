@@ -764,7 +764,7 @@ fn handle_tasks_result(id: Value, params: &Value, state: &mut McpServerState) ->
     let registry = state.task_registry();
     match registry.get_task_result(task_id, state) {
         Ok(result) => JsonRpcResponse::ok(id, result),
-        Err((code, msg)) => JsonRpcResponse::err(id, code, msg, None),
+        Err((code, msg, data)) => JsonRpcResponse::err(id, code, msg, data),
     }
 }
 

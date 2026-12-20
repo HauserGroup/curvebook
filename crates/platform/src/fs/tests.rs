@@ -801,3 +801,49 @@ fn open_regular_file_bounded_no_follow_rejects_symlinks_non_regular_and_oversize
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn is_pid_alive_falls_through_to_kill_probe_when_proc_hides_pid() {
+    let mut kill_called = false;
+    // Simulate Linux `/proc` mounted with `hidepid=1`/`hidepid=2`: `/proc/<pid>` is absent,
+    // while `kill -0` returns `EPERM` -> `Some(true)` for another user's live process.
+    let res = super::sweep::is_pid_alive_with_probes(
+        42_424,
+        100,
+        |_| false,
+        |pid| {
+            kill_called = true;
+            assert_eq!(pid, 42_424);
+            Some(true)
+        },
+    );
+    assert!(kill_called, "HV-556: missing /proc/<pid> must fall through to kill -0 probe");
+    assert_eq!(res, Some(true));
+
+    // Positive `/proc/<pid>` visibility short-circuits without invoking `kill`.
+    let res_visible = super::sweep::is_pid_alive_with_probes(42_424, 100, |_| true, |_| panic!("kill probe should not run when /proc/<pid> exists"));
+    assert_eq!(res_visible, Some(true));
+
+    // When both `/proc` and `kill -0` report ESRCH, returns `Some(false)`.
+    let res_dead = super::sweep::is_pid_alive_with_probes(42_424, 100, |_| false, |_| Some(false));
+    assert_eq!(res_dead, Some(false));
+}
+
+#[test]
+fn windows_non_surrogate_reparse_classification_distinguishes_placeholders_from_symlinks() {
+    use crate::private_fs::{FILE_ATTRIBUTE_REPARSE_POINT, is_windows_non_surrogate_reparse_attrs};
+
+    // Normal regular file (no reparse attribute): open with FILE_FLAG_OPEN_REPARSE_POINT.
+    assert!(!is_windows_non_surrogate_reparse_attrs(0x0020, false));
+    assert!(super::read::should_open_windows_reparse_point_raw(0x0020, false));
+
+    // Cloud-file placeholder / deduplicated file (reparse point, NOT a name surrogate):
+    // must NOT be opened with FILE_FLAG_OPEN_REPARSE_POINT so the filter driver hydrates data.
+    assert!(is_windows_non_surrogate_reparse_attrs(FILE_ATTRIBUTE_REPARSE_POINT | 0x0020, false));
+    assert!(!super::read::should_open_windows_reparse_point_raw(FILE_ATTRIBUTE_REPARSE_POINT | 0x0020, false));
+
+    // Name-surrogate reparse point (symlink / mount point / junction): rejected by `is_symlink()`.
+    assert!(!is_windows_non_surrogate_reparse_attrs(FILE_ATTRIBUTE_REPARSE_POINT, true));
+    assert!(super::read::should_open_windows_reparse_point_raw(FILE_ATTRIBUTE_REPARSE_POINT, true));
+}

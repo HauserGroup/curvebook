@@ -484,6 +484,84 @@ fn xdg_print_portal_handles_success_cancellation_and_failure_responses() -> Resu
     Ok(())
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn xdg_print_portal_async_offloads_blocking_response_wait_and_cleans_stage_dir() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct BlockingMockPortal {
+        rx: mpsc::Receiver<Option<u32>>,
+        subscribed_before_print: bool,
+        print_called: bool,
+    }
+    impl super::XdgPrintPortalAdapter for BlockingMockPortal {
+        fn sender_segment(&self) -> String {
+            String::from("1_99")
+        }
+        fn subscribe_response(&mut self, _request_path: &str) -> bool {
+            self.subscribed_before_print = !self.print_called;
+            true
+        }
+        fn call_print(&mut self, _pdf_file: &std::fs::File, _title: &str, handle_token: &str) -> Option<String> {
+            assert!(self.subscribed_before_print, "must subscribe before Print call");
+            self.print_called = true;
+            Some(format!("/org/freedesktop/portal/desktop/request/1_99/{handle_token}"))
+        }
+        fn await_response(&mut self, _actual_handle_path: &str, _predicted_path: &str) -> Option<u32> {
+            self.rx.recv().ok().flatten()
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("curvebook-xdg-portal-async-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| format!("create root: {e}"))?;
+    let mut stage_dir = Some(super::StageDirGuard::create_in(&root, "print-dialog")?);
+    let stage_path = stage_dir.as_ref().expect("stage dir").path().to_path_buf();
+    let pdf_path = stage_path.join("Assay-Figure.pdf");
+    std::fs::write(&pdf_path, b"%PDF-1.4\n%%EOF\n").map_err(|e| format!("write pdf: {e}"))?;
+
+    let (tx, rx) = mpsc::channel();
+    let portal = BlockingMockPortal { rx, subscribed_before_print: false, print_called: false };
+    let started = Instant::now();
+    let launched = super::launch_xdg_print_portal_async_with(portal, &mut stage_dir, &pdf_path, "Assay Figure")?;
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_millis(500), "HV-554: portal launch must not block UI thread (took {elapsed:?})");
+    let (status, handle) = launched.expect("expected async portal launch");
+    assert_eq!(status.availability, super::OsAdapterAvailability::Submitted);
+    assert_eq!(status.backend, "org.freedesktop.portal.Print");
+    assert!(stage_dir.is_none(), "stage dir ownership must transfer to background worker");
+    assert!(stage_path.exists(), "staged PDF directory must remain alive while portal dialog is open");
+
+    tx.send(Some(0)).map_err(|e| format!("send response: {e}"))?;
+    let worker_status = handle.join().map_err(|_| String::from("portal worker panicked"))?;
+    assert_eq!(worker_status.as_ref().map(|s| s.availability), Some(super::OsAdapterAvailability::Submitted));
+    assert!(!stage_path.exists(), "staged PDF directory must be removed once portal response completes");
+
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn print_preview_with_launch_false_stages_without_spawning_viewer() {
+    let bad_spool = PrintSpoolOutput { pdf_bytes: b"bad".to_vec(), page_count: 1, page_sizes_pt: vec![(612.0, 792.0)], scale_percent: 100.0 };
+    assert!(super::open_os_print_preview_dialog_titled_with_launch(&bad_spool, "Bad", false).is_err());
+
+    let valid_spool = PrintSpoolOutput {
+        pdf_bytes: b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n".to_vec(),
+        page_count: 1,
+        page_sizes_pt: vec![(612.0, 792.0)],
+        scale_percent: 100.0,
+    };
+    if std::env::var_os("CURVEBOOK_ALLOW_OS_GUI_DIALOG").is_none() {
+        let status = super::open_os_print_preview_dialog_titled_with_launch(&valid_spool, "Preview Figure", false)
+            .expect("stage preview with allow_live_launch=false");
+        assert_eq!(status.availability, OsAdapterAvailability::Unavailable);
+        assert_eq!(status.backend, "os-print-preview");
+        assert!(status.detail.contains("Preview-Figure.pdf"));
+    }
+}
+
 #[test]
 fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> Result<(), String> {
     let scene = ChartScene::new("flavor-test", "Flavor Selective", 120.0, 80.0, None);

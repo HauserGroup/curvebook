@@ -88,13 +88,27 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
         }));
     }
 
-    // In standalone append mode for `.prism`/`.pzfx`/`.xlsx`, delegate directly to `table.import*`
-    // via `path` so the archive is parsed ONCE with zero base64 amplification (`AUD-13-14`).
+    // In live-attach mode, send `.prism`/`.pzfx`/`.xlsx` directly by path without pre-parsing
+    // locally, and for `.csv`/`.tsv` read raw bytes once without a discarded DataSheet parse (`HV-489`).
     let is_live_attached = state.control_port().is_some();
     let result = if let Some(port) = state.control_port()
         && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate")
     {
         apply_native_project_live(state, port, &resolved_path, format_id, title_override.as_deref(), append)?
+    } else if let Some(port) = state.control_port()
+        && matches!(format_id, "prism" | "pzfx" | "xlsx")
+    {
+        apply_report_import_live(state, port, &resolved_path, format_id, title_override.as_deref(), &import_opts, append)?
+    } else if matches!(format_id, "csv" | "tsv") {
+        let raw_bytes = match policy.read_binary_file(&resolved_str, "file", importer.max_input_bytes()) {
+            Ok(bytes) => bytes,
+            Err(err) => return Ok(errors::result_from_engine_error(&err)),
+        };
+        if let Some(port) = state.control_port() {
+            apply_csv_import_live(state, port, &resolved_path, format_id, &raw_bytes, &import_opts, append)?
+        } else {
+            apply_csv_import(state, &resolved_path, format_id, raw_bytes, &import_opts, append)?
+        }
     } else if !is_live_attached && append && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate") {
         apply_project_merge_append_via_path(state, &resolved_path, format_id)?
     } else if !is_live_attached && matches!(format_id, "curvebook" | "curvebook.d") {
@@ -102,21 +116,13 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     } else if !is_live_attached && append && matches!(format_id, "prism" | "pzfx" | "xlsx") {
         apply_report_import_append_via_path(state, &resolved_path, format_id, &import_opts)?
     } else {
-        let (payload, raw_bytes) = match import_registered_path_with_policy(&policy, importer, &resolved_str, &import_opts) {
+        let (payload, _raw_bytes) = match import_registered_path_with_policy(&policy, importer, &resolved_str, &import_opts) {
             Ok(res) => res,
             Err(err) => return Ok(errors::result_from_engine_error(&err)),
         };
         apply_imported_payload(
             state,
-            ImportedPayloadApplyCtx {
-                resolved_path: &resolved_path,
-                format_id,
-                payload,
-                raw_bytes,
-                title_override: title_override.as_deref(),
-                import_opts: &import_opts,
-                append,
-            },
+            ImportedPayloadApplyCtx { resolved_path: &resolved_path, format_id, payload, title_override: title_override.as_deref(), append },
         )?
     };
     emit_warning_log_from_result(state, "curvebook.import", "open_file", Some(format_id), &result);
@@ -386,17 +392,15 @@ struct ImportedPayloadApplyCtx<'a> {
     resolved_path: &'a Path,
     format_id: &'a str,
     payload: ImportPayload,
-    raw_bytes: Option<Vec<u8>>,
     title_override: Option<&'a str>,
-    import_opts: &'a ImportOptions,
     append: bool,
 }
 
 fn apply_imported_payload(state: &mut McpServerState, ctx: ImportedPayloadApplyCtx<'_>) -> Result<ToolCallResult, ToolCallError> {
-    if let Some(port) = state.control_port() {
-        return apply_imported_payload_live(state, port, ctx);
+    let ImportedPayloadApplyCtx { resolved_path, format_id, payload, title_override, append } = ctx;
+    if state.control_port().is_some() {
+        return Ok(errors::result_from_code(ErrorCode::UnsupportedFormat, format!("unexpected live payload for importer '{format_id}'")));
     }
-    let ImportedPayloadApplyCtx { resolved_path, format_id, payload, raw_bytes, title_override, import_opts, append } = ctx;
 
     match (format_id, payload) {
         ("curvebook" | "curvebook.d" | "cbtemplate", ImportPayload::Document(_) | ImportPayload::Report(_)) if append => {
@@ -448,12 +452,6 @@ fn apply_imported_payload(state: &mut McpServerState, ctx: ImportedPayloadApplyC
                 }
             };
             apply_report_import_direct(state, resolved_path, format_id, doc, warnings)
-        }
-        ("csv" | "tsv", ImportPayload::DataSheet(_)) => {
-            let Some(bytes) = raw_bytes else {
-                return Ok(errors::result_from_code(ErrorCode::InternalError, format!("missing buffered bytes for '{format_id}'")));
-            };
-            apply_csv_import(state, resolved_path, format_id, bytes, import_opts, append)
         }
         _ => Ok(errors::result_from_code(ErrorCode::UnsupportedFormat, format!("unexpected payload returned by importer '{format_id}'"))),
     }
@@ -550,95 +548,93 @@ fn extract_live_import_warnings(send_res: &Value, append: bool) -> Option<Value>
     candidate.filter(|v| v.is_array()).cloned()
 }
 
-fn apply_imported_payload_live(state: &mut McpServerState, port: u16, ctx: ImportedPayloadApplyCtx<'_>) -> Result<ToolCallResult, ToolCallError> {
-    let ImportedPayloadApplyCtx { resolved_path, format_id, payload, raw_bytes, title_override, import_opts, append } = ctx;
-    match (format_id, payload) {
-        ("prism" | "pzfx" | "xlsx", ImportPayload::Report(report)) => {
-            let cmd_id = report_import_command_id(format_id);
-            let preserve_xlsx_title = !append && format_id == "xlsx" && title_override.is_some();
-            let effective_merge = append || preserve_xlsx_title;
-            let import_params =
-                match build_live_report_import_params(Some(resolved_path), raw_bytes.as_deref(), format_id, import_opts, effective_merge) {
-                    Ok(p) => p,
-                    Err(err) => return Ok(live_attach_import_error(err)),
-                };
-            let send_res = if append {
-                state.send_live_control("engine.execute", json!({ "command_id": cmd_id, "params": import_params }))
-            } else {
-                let file_new_params = if preserve_xlsx_title && let Some(explicit_title) = import_opts.xlsx.as_ref().and_then(|x| x.title.as_deref())
-                {
-                    json!({ "title": explicit_title })
-                } else {
-                    json!({})
-                };
-                state.send_live_control(
-                    "command.batch",
-                    json!({
-                        "atomic": true,
-                        "commands": [
-                            { "command": "file.new", "params": file_new_params },
-                            { "command": cmd_id, "params": import_params },
-                        ]
-                    }),
-                )
-            };
-            let send_val = match send_res {
-                Ok(v) => v,
-                Err(err) => return Ok(live_attach_import_error(err)),
-            };
-            let warnings = match extract_live_import_warnings(&send_val, append) {
-                Some(live_warnings) => live_warnings,
-                None => match serde_json::to_value(&report.warnings) {
-                    Ok(v) => v,
-                    Err(err) => {
-                        return Ok(errors::result_from_code(ErrorCode::InternalError, format!("failed to serialize import warnings: {err}")));
-                    }
-                },
-            };
-            let snap = state.send_live_control("doc.inspect", json!({})).ok();
-            let title = snap.as_ref().and_then(|v| v.get("title")).and_then(Value::as_str).unwrap_or("");
-            let sheet_count = snap.as_ref().and_then(|v| v.pointer("/counts/total")).and_then(Value::as_u64).unwrap_or(0);
-            ToolCallResult::ok_json(&json!({
-                "opened": true,
-                "mode": "live_attach",
-                "control_port": port,
-                "format": format_id,
-                "path": resolved_path.display().to_string(),
-                "title": title,
-                "total_sheet_count": sheet_count,
-                "warnings": warnings,
-            }))
-        }
-        ("csv" | "tsv", ImportPayload::DataSheet(_)) => {
-            let Some(bytes) = raw_bytes else {
-                return Ok(errors::result_from_code(ErrorCode::InternalError, format!("missing buffered bytes for '{format_id}'")));
-            };
-            let (live_method, live_payload) = match build_live_csv_control_envelope(resolved_path, format_id, &bytes, import_opts, append) {
-                Ok(pair) => pair,
-                Err(err_res) => return Ok(err_res),
-            };
-            if let Err(err) = state.send_live_control(live_method, live_payload) {
-                return Ok(live_attach_import_error(err));
-            }
-            let inspect = match state.send_live_control("doc.inspect", json!({ "sheet_id": import_opts.sheet_id.as_str() })) {
-                Ok(v) => v,
-                Err(err) => return Ok(live_attach_import_error(err)),
-            };
-            ToolCallResult::ok_json(&json!({
-                "opened": true,
-                "mode": "live_attach",
-                "control_port": port,
-                "format": format_id,
-                "path": resolved_path.display().to_string(),
-                "sheet_id": import_opts.sheet_id.as_str(),
-                "title": inspect.get("title").and_then(Value::as_str).unwrap_or(&import_opts.title),
-                "table_kind": inspect.get("kind").and_then(Value::as_str).unwrap_or(import_opts.table_kind.label()),
-                "rows": inspect.get("rows").and_then(Value::as_u64).unwrap_or(0),
-                "columns": inspect.get("cols").and_then(Value::as_u64).unwrap_or(0),
-            }))
-        }
-        _ => Ok(errors::result_from_code(ErrorCode::UnsupportedFormat, format!("unexpected payload returned by importer '{format_id}'"))),
+fn apply_report_import_live(
+    state: &mut McpServerState,
+    port: u16,
+    resolved_path: &Path,
+    format_id: &str,
+    title_override: Option<&str>,
+    import_opts: &ImportOptions,
+    append: bool,
+) -> Result<ToolCallResult, ToolCallError> {
+    let cmd_id = report_import_command_id(format_id);
+    let preserve_xlsx_title = !append && format_id == "xlsx" && title_override.is_some();
+    let effective_merge = append || preserve_xlsx_title;
+    let import_params = match build_live_report_import_params(Some(resolved_path), None, format_id, import_opts, effective_merge) {
+        Ok(p) => p,
+        Err(err) => return Ok(live_attach_import_error(err)),
+    };
+    let send_res = if append {
+        state.send_live_control("engine.execute", json!({ "command_id": cmd_id, "params": import_params }))
+    } else {
+        let file_new_params = if preserve_xlsx_title && let Some(explicit_title) = import_opts.xlsx.as_ref().and_then(|x| x.title.as_deref()) {
+            json!({ "title": explicit_title })
+        } else {
+            json!({})
+        };
+        state.send_live_control(
+            "command.batch",
+            json!({
+                "atomic": true,
+                "commands": [
+                    { "command": "file.new", "params": file_new_params },
+                    { "command": cmd_id, "params": import_params },
+                ]
+            }),
+        )
+    };
+    let send_val = match send_res {
+        Ok(v) => v,
+        Err(err) => return Ok(live_attach_import_error(err)),
+    };
+    let warnings = extract_live_import_warnings(&send_val, append).unwrap_or_else(|| json!([]));
+    let snap = state.send_live_control("doc.inspect", json!({})).ok();
+    let title = snap.as_ref().and_then(|v| v.get("title")).and_then(Value::as_str).unwrap_or("");
+    let sheet_count = snap.as_ref().and_then(|v| v.pointer("/counts/total")).and_then(Value::as_u64).unwrap_or(0);
+    ToolCallResult::ok_json(&json!({
+        "opened": true,
+        "mode": "live_attach",
+        "control_port": port,
+        "format": format_id,
+        "path": resolved_path.display().to_string(),
+        "title": title,
+        "total_sheet_count": sheet_count,
+        "warnings": warnings,
+    }))
+}
+
+fn apply_csv_import_live(
+    state: &mut McpServerState,
+    port: u16,
+    resolved_path: &Path,
+    format_id: &str,
+    raw_bytes: &[u8],
+    import_opts: &ImportOptions,
+    append: bool,
+) -> Result<ToolCallResult, ToolCallError> {
+    let (live_method, live_payload) = match build_live_csv_control_envelope(resolved_path, format_id, raw_bytes, import_opts, append) {
+        Ok(pair) => pair,
+        Err(err_res) => return Ok(err_res),
+    };
+    if let Err(err) = state.send_live_control(live_method, live_payload) {
+        return Ok(live_attach_import_error(err));
     }
+    let inspect = match state.send_live_control("doc.inspect", json!({ "sheet_id": import_opts.sheet_id.as_str() })) {
+        Ok(v) => v,
+        Err(err) => return Ok(live_attach_import_error(err)),
+    };
+    ToolCallResult::ok_json(&json!({
+        "opened": true,
+        "mode": "live_attach",
+        "control_port": port,
+        "format": format_id,
+        "path": resolved_path.display().to_string(),
+        "sheet_id": import_opts.sheet_id.as_str(),
+        "title": inspect.get("title").and_then(Value::as_str).unwrap_or(&import_opts.title),
+        "table_kind": inspect.get("kind").and_then(Value::as_str).unwrap_or(import_opts.table_kind.label()),
+        "rows": inspect.get("rows").and_then(Value::as_u64).unwrap_or(0),
+        "columns": inspect.get("cols").and_then(Value::as_u64).unwrap_or(0),
+    }))
 }
 
 const LIVE_CSV_ENVELOPE_OVERHEAD_BYTES: usize = 4096;

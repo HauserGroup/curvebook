@@ -1424,7 +1424,10 @@ impl UiApp {
     ) -> Result<CommandOutcome, EngineError> {
         let BackgroundCommandCommit { updated_session, expected_mutation_seq, expected_session_id, command_id, params, outcome, prev_active } =
             commit;
-        if self.shell.mutation_seq.0 != expected_mutation_seq || self.session.session_id() != expected_session_id {
+        if self.shell.mutation_seq.0 != expected_mutation_seq
+            || self.session.session_id() != expected_session_id
+            || (!updated_session.is_detached_history() && self.session.clean_epoch() != updated_session.clean_epoch())
+        {
             return Err(EngineError::with_code(
                 curvebook_doc::ErrorCode::Conflict,
                 "Document changed while background operation was running; discarding stale result.",
@@ -1745,14 +1748,16 @@ impl UiApp {
         Ok(status)
     }
 
-    /// Spool the active `PrintDialogState` and stage a `<title>.pdf` preview via [`open_os_print_preview_dialog_titled`].
+    /// Spool the active `PrintDialogState` and stage a `<title>.pdf` preview via
+    /// [`os_integration::open_os_print_preview_dialog_titled_with_launch`].
     ///
     /// # Errors
     /// Returns [`UiError`] if spooling or staging fails.
     pub fn preview_print_dialog_spool(&mut self) -> Result<OsAdapterStatus, UiError> {
         let spool = self.execute_print_dialog_spool(false)?;
         let title = self.canvas_dialogs.print.job.title.as_deref().unwrap_or("curvebook-print");
-        let status = os_integration::open_os_print_preview_dialog_titled(&spool, title).map_err(UiError::InvalidParam)?;
+        let status = os_integration::open_os_print_preview_dialog_titled_with_launch(&spool, title, self.allow_live_os_print_dialog)
+            .map_err(UiError::InvalidParam)?;
         self.canvas_dialogs.print.last_status = Some(status.detail.clone());
         Ok(status)
     }

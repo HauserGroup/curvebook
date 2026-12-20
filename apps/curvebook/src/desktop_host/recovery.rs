@@ -341,12 +341,13 @@ pub fn open_fresh_journal_for_seeded_session(
         &SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot: false },
         session,
     )
+    .map(|(dir, journal, _deferred)| (dir, journal))
 }
 
 pub(super) fn open_fresh_journal_for_seeded_session_with_options(
     spec: &SeededJournalOpenSpec<'_>,
     session: &Session,
-) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
+) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>, bool), DesktopHostError> {
     let SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot } = *spec;
     let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
         Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
@@ -379,7 +380,10 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
     };
 
     let clean_archive = clean_native_archive_path(session);
-    if !(defer_clean_native_snapshot && clean_archive.is_some()) {
+    // Only defer snapshot seeding on a snapshot-free directory; if a prior session left a
+    // snapshot behind in this directory, overwrite it now so it cannot resurrect (`HV-389`).
+    let did_defer = defer_clean_native_snapshot && clean_archive.is_some() && !final_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).exists();
+    if !did_defer {
         // For clean native `.curvebook` opens, reuse the already-compressed archive bytes directly
         // instead of re-serializing the full `ProjectDocument` (`CB-1210`).
         let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| std::fs::read(p).ok()) {
@@ -395,7 +399,7 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
     if let Some(file_path) = session.file_path() {
         let _ = final_journal.set_document_path(Some(canonicalize_document_path_string(file_path)), now_epoch_ms);
     }
-    Ok((final_dir, final_journal))
+    Ok((final_dir, final_journal, did_defer))
 }
 
 pub(super) fn validate_path_with_policy(policy: &ExternalPathPolicy, path: &Path) -> Result<PathBuf, DesktopHostError> {

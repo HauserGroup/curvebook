@@ -49,7 +49,9 @@ fn has_non_null_field(params: &serde_json::Value, key: &str) -> bool {
 pub(crate) fn should_bypass_native_file_picker(command_id: &str, params: &serde_json::Value) -> bool {
     match command_id {
         "project.merge" => has_non_null_field(params, "bytes_base64"),
-        "project.exportPzfx" | "project.exportPrism" => has_non_null_field(params, "path") || has_non_null_field(params, "return_bytes"),
+        "project.exportPzfx" | "project.exportPrism" => {
+            has_non_null_field(params, "path") || params.get("return_bytes").and_then(serde_json::Value::as_bool) == Some(true)
+        }
         "project.instantiateTemplate" => {
             has_non_null_field(params, "bytes_base64") || (has_non_null_field(params, "path") && !has_non_null_field(params, "new_window"))
         }
@@ -477,6 +479,22 @@ mod tests {
         ] {
             assert!(should_bypass_native_file_picker(cmd, &json!({ "path": "/tmp/out.bin" })), "`{cmd}` must bypass picker when path is set");
             assert!(!should_bypass_native_file_picker(cmd, &json!({})), "`{cmd}` must open picker when path is omitted");
+        }
+    }
+
+    #[test]
+    fn pzfx_and_prism_export_bypass_picker_only_when_return_bytes_is_true_or_path_present() {
+        for cmd in ["project.exportPzfx", "project.exportPrism"] {
+            assert!(!should_bypass_native_file_picker(cmd, &json!({})), "`{cmd}` without path/return_bytes must open picker");
+            assert!(
+                !should_bypass_native_file_picker(cmd, &json!({ "return_bytes": false })),
+                "HV-662: `{cmd}` with return_bytes=false and no path must open picker"
+            );
+            assert!(should_bypass_native_file_picker(cmd, &json!({ "return_bytes": true })), "`{cmd}` with return_bytes=true must bypass picker");
+            assert!(
+                should_bypass_native_file_picker(cmd, &json!({ "path": "/tmp/out.pzfx", "return_bytes": false })),
+                "`{cmd}` with explicit path must bypass picker"
+            );
         }
     }
 }

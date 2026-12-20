@@ -201,8 +201,22 @@ impl HangBeacon {
         }
     }
 
+    fn refresh_active_frame_start(&self, now_mono_ms: u64) {
+        let now = now_mono_ms.max(1);
+        let _ = self.frame_start_mono_ms.try_update(Ordering::AcqRel, Ordering::Acquire, |start| (start > 0 && now > start).then_some(now));
+    }
+
     /// Explicitly pause or resume hang detection (for minimized/occluded/idle windows).
     pub fn set_paused(&self, paused: bool) {
+        self.set_paused_at(paused, self.monotonic_ms());
+    }
+
+    /// Explicitly pause or resume hang detection at an explicit monotonic millisecond offset (`HV-663`).
+    pub fn set_paused_at(&self, paused: bool, mono_ms: u64) {
+        if !paused && self.paused.load(Ordering::Acquire) {
+            // Refresh before unpausing so the watchdog never sees unpaused + stale pre-pause start.
+            self.refresh_active_frame_start(mono_ms);
+        }
         self.paused.store(paused, Ordering::Release);
     }
 
@@ -388,7 +402,15 @@ pub struct HangPauseGuard {
 
 impl Drop for HangPauseGuard {
     fn drop(&mut self) {
-        let _ = self.beacon.pause_depth.try_update(Ordering::AcqRel, Ordering::Acquire, |v| Some(v.saturating_sub(1)));
+        // Refresh active `frame_start_mono_ms` when transitioning `pause_depth` 1 -> 0 so paused
+        // OS file-dialog time is never charged as an active UI hang (`HV-663`).
+        if self.beacon.pause_depth.load(Ordering::Acquire) == 1 {
+            self.beacon.refresh_active_frame_start(self.beacon.monotonic_ms());
+        }
+        let prev = self.beacon.pause_depth.try_update(Ordering::AcqRel, Ordering::Acquire, |v| Some(v.saturating_sub(1)));
+        if prev == Ok(1) {
+            self.beacon.refresh_active_frame_start(self.beacon.monotonic_ms());
+        }
     }
 }
 
@@ -899,5 +921,34 @@ mod tests {
         assert!(logs_dir.join("hang-report.1.txt").is_file());
 
         let _ = std::fs::remove_dir_all(&logs_dir);
+    }
+
+    #[test]
+    fn pause_guard_drop_and_unpause_refresh_active_frame_start_without_charging_dialog_time() {
+        let beacon = Arc::new(HangBeacon::new());
+        // Simulate a frame that started long before a blocking OS file dialog closed.
+        beacon.enter_phase_at(HangPhase::Ui, 1);
+        std::thread::sleep(Duration::from_millis(25));
+        let guard = beacon.pause_guard();
+        assert!(beacon.is_paused());
+        assert_eq!(beacon.elapsed_stall_ms(beacon.monotonic_ms()), None);
+        drop(guard);
+
+        let now = beacon.monotonic_ms();
+        let (phase, stall_ms) = beacon.elapsed_stall_ms(now).expect("active frame after pause guard drop");
+        assert_eq!(phase, HangPhase::Ui);
+        assert!(stall_ms < 20, "HV-663: paused dialog duration must not count as active stall (got {stall_ms}ms)");
+
+        // Explicit set_paused(true) -> set_paused_at(false, t) refreshes active frame start to `t`.
+        beacon.enter_phase_at(HangPhase::Logic, 100);
+        beacon.set_paused(true);
+        beacon.set_paused_at(false, 5_000);
+        assert_eq!(beacon.elapsed_stall_ms(5_050), Some((HangPhase::Logic, 50)));
+
+        // When idle (`frame_start_mono_ms == 0`), unpausing must NOT fabricate an active frame.
+        beacon.end_frame_at(5_100);
+        beacon.set_paused(true);
+        beacon.set_paused_at(false, 9_000);
+        assert_eq!(beacon.elapsed_stall_ms(9_500), None);
     }
 }

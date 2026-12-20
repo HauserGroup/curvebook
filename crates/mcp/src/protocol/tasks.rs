@@ -371,9 +371,9 @@ impl TaskRegistry {
         }))
     }
 
-    /// Inspect a task via `tasks/get`, committing its updated headless [`Session`] on the first
-    /// `completed` poll when the server's session generation is still unchanged.
-    pub(crate) fn get_task(&self, task_id: &str, state: &mut McpServerState) -> Result<Value, (i64, String)> {
+    /// Single-sourced lookup, session-commit, and generation-conflict resolution shared by
+    /// `tasks/get` and `tasks/result` (`CB-1364`).
+    fn resolve_and_commit_task(&self, task_id: &str, state: &mut McpServerState) -> Result<ResolvedTaskState, (i64, String)> {
         enum PendingCommit {
             None,
             Install { session: Box<Session>, sheet_inventory_changed: bool },
@@ -381,7 +381,7 @@ impl TaskRegistry {
 
         let current_generation = state.session_mutation_generation();
         let now = Instant::now();
-        let (response, commit) = {
+        let (resolved, commit) = {
             let Ok(mut guard) = self.inner.lock() else {
                 return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
             };
@@ -393,13 +393,10 @@ impl TaskRegistry {
             let mut conflict_failure: Option<(String, StructuredErrorPayload)> = None;
             let mut commit = PendingCommit::None;
 
-            let resp = match &mut entry.outcome {
-                TaskOutcome::Working => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Working.as_str(),
-                    "ttlMs": entry.ttl_ms,
-                    "pollIntervalMs": entry.poll_interval_ms,
-                }),
+            let state_snapshot = match &mut entry.outcome {
+                TaskOutcome::Working => {
+                    ResolvedTaskState::Working { id: entry.id.clone(), ttl_ms: entry.ttl_ms, poll_interval_ms: entry.poll_interval_ms }
+                }
                 TaskOutcome::Completed { result, updated_session, sheet_inventory_changed } => {
                     if let Some(session) = updated_session.take() {
                         if current_generation == entry.base_session_generation {
@@ -409,38 +406,22 @@ impl TaskRegistry {
                         }
                     }
                     if let Some((ref message, ref payload)) = conflict_failure {
-                        json!({
-                            "taskId": entry.id,
-                            "status": TaskStatus::Failed.as_str(),
-                            "statusMessage": message,
-                            "error": payload.to_value(),
-                        })
+                        ResolvedTaskState::Failed { id: entry.id.clone(), message: message.clone(), error_payload: payload.clone() }
                     } else {
-                        json!({
-                            "taskId": entry.id,
-                            "status": TaskStatus::Completed.as_str(),
-                            "result": result.clone().into_value(),
-                        })
+                        ResolvedTaskState::Completed { id: entry.id.clone(), result: result.clone().into_value() }
                     }
                 }
-                TaskOutcome::Cancelled { message } => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Cancelled.as_str(),
-                    "statusMessage": message,
-                }),
-                TaskOutcome::Failed { message, error_payload } => json!({
-                    "taskId": entry.id,
-                    "status": TaskStatus::Failed.as_str(),
-                    "statusMessage": message,
-                    "error": error_payload.to_value(),
-                }),
+                TaskOutcome::Cancelled { message } => ResolvedTaskState::Cancelled { id: entry.id.clone(), message: message.clone() },
+                TaskOutcome::Failed { message, error_payload } => {
+                    ResolvedTaskState::Failed { id: entry.id.clone(), message: message.clone(), error_payload: error_payload.clone() }
+                }
             };
 
             if let Some((message, error_payload)) = conflict_failure {
                 entry.outcome = TaskOutcome::Failed { message, error_payload };
             }
 
-            (resp, commit)
+            (state_snapshot, commit)
         };
 
         if let PendingCommit::Install { session, sheet_inventory_changed } = commit {
@@ -450,7 +431,37 @@ impl TaskRegistry {
             }
         }
 
-        Ok(response)
+        Ok(resolved)
+    }
+
+    /// Inspect a task via `tasks/get`, committing its updated headless [`Session`] on the first
+    /// `completed` poll when the server's session generation is still unchanged.
+    pub(crate) fn get_task(&self, task_id: &str, state: &mut McpServerState) -> Result<Value, (i64, String)> {
+        let resolved = self.resolve_and_commit_task(task_id, state)?;
+        Ok(match resolved {
+            ResolvedTaskState::Working { id, ttl_ms, poll_interval_ms } => json!({
+                "taskId": id,
+                "status": TaskStatus::Working.as_str(),
+                "ttlMs": ttl_ms,
+                "pollIntervalMs": poll_interval_ms,
+            }),
+            ResolvedTaskState::Completed { id, result } => json!({
+                "taskId": id,
+                "status": TaskStatus::Completed.as_str(),
+                "result": result,
+            }),
+            ResolvedTaskState::Cancelled { id, message } => json!({
+                "taskId": id,
+                "status": TaskStatus::Cancelled.as_str(),
+                "statusMessage": message,
+            }),
+            ResolvedTaskState::Failed { id, message, error_payload } => json!({
+                "taskId": id,
+                "status": TaskStatus::Failed.as_str(),
+                "statusMessage": message,
+                "error": error_payload.to_value(),
+            }),
+        })
     }
 
     /// Cooperatively cancel a task via `tasks/cancel`, returning an empty acknowledgement `{}`.
@@ -511,63 +522,25 @@ impl TaskRegistry {
     }
 
     /// Return the underlying tool result payload for a completed task via `tasks/result`,
-    /// committing its updated headless [`Session`] if it has not been committed yet.
-    pub(crate) fn get_task_result(&self, task_id: &str, state: &mut McpServerState) -> Result<Value, (i64, String)> {
-        enum PendingCommit {
-            None,
-            Install { session: Box<Session>, sheet_inventory_changed: bool },
-        }
-
-        let current_generation = state.session_mutation_generation();
-        let now = Instant::now();
-        let (outcome_res, commit) = {
-            let Ok(mut guard) = self.inner.lock() else {
-                return Err((ERR_INTERNAL_ERROR, String::from("task registry lock unavailable")));
-            };
-            guard.prune_expired(now);
-            let Some(entry) = guard.tasks.iter_mut().find(|entry| entry.id == task_id) else {
-                return Err((ERR_INVALID_PARAMS, format!("unknown or expired taskId: {task_id}")));
-            };
-
-            let mut conflict_failure: Option<(String, StructuredErrorPayload)> = None;
-            let mut commit = PendingCommit::None;
-
-            let res = match &mut entry.outcome {
-                TaskOutcome::Working => Err((ERR_INVALID_PARAMS, format!("taskId {task_id} is still working; poll tasks/get until completed"))),
-                TaskOutcome::Completed { result, updated_session, sheet_inventory_changed } => {
-                    if let Some(session) = updated_session.take() {
-                        if current_generation == entry.base_session_generation {
-                            commit = PendingCommit::Install { session, sheet_inventory_changed: *sheet_inventory_changed };
-                        } else {
-                            conflict_failure = Some(conflict_failure_parts());
-                        }
-                    }
-                    if let Some((ref message, _)) = conflict_failure {
-                        Err((ERR_INTERNAL_ERROR, message.clone()))
-                    } else {
-                        Ok(result.clone().into_value())
-                    }
-                }
-                TaskOutcome::Cancelled { message } => Err((ERR_INVALID_PARAMS, format!("taskId {task_id} was cancelled: {message}"))),
-                TaskOutcome::Failed { message, .. } => Err((ERR_INTERNAL_ERROR, message.clone())),
-            };
-
-            if let Some((message, error_payload)) = conflict_failure {
-                entry.outcome = TaskOutcome::Failed { message, error_payload };
+    /// committing its updated headless [`Session`] if it has not been committed yet (`CB-1364`).
+    pub(crate) fn get_task_result(&self, task_id: &str, state: &mut McpServerState) -> Result<Value, (i64, String, Option<Value>)> {
+        let resolved = self.resolve_and_commit_task(task_id, state).map_err(|(code, msg)| (code, msg, None))?;
+        match resolved {
+            ResolvedTaskState::Working { .. } => {
+                Err((ERR_INVALID_PARAMS, format!("taskId {task_id} is still working; poll tasks/get until completed"), None))
             }
-
-            (res, commit)
-        };
-
-        if let PendingCommit::Install { session, sheet_inventory_changed } = commit {
-            state.install_session(*session);
-            if sheet_inventory_changed {
-                state.queue_resources_list_changed();
-            }
+            ResolvedTaskState::Completed { result, .. } => Ok(result),
+            ResolvedTaskState::Cancelled { message, .. } => Err((ERR_INVALID_PARAMS, format!("taskId {task_id} was cancelled: {message}"), None)),
+            ResolvedTaskState::Failed { message, error_payload, .. } => Err((ERR_INTERNAL_ERROR, message, Some(error_payload.to_value()))),
         }
-
-        outcome_res
     }
+}
+
+enum ResolvedTaskState {
+    Working { id: String, ttl_ms: u64, poll_interval_ms: u64 },
+    Completed { id: String, result: Value },
+    Cancelled { id: String, message: String },
+    Failed { id: String, message: String, error_payload: StructuredErrorPayload },
 }
 
 /// Detect whether a `tools/call` request opted into the `io.modelcontextprotocol/tasks` extension
@@ -647,13 +620,42 @@ pub(crate) fn is_task_eligible_tool(tool_name: &str, arguments: &Value) -> bool 
 /// or a step it cannot classify, runs synchronously instead (`CB-1112`). Malformed batches are not
 /// task-eligible either, so the synchronous path reports their validation errors.
 fn is_task_eligible_batch(arguments: &Value) -> bool {
-    let Some(commands) = arguments.get("commands").and_then(Value::as_array) else {
+    let Some(obj) = arguments.as_object() else {
         return false;
     };
+    // Mirror `CommandBatchArgs` (`#[serde(deny_unknown_fields)]`) so malformed batches take the
+    // synchronous validation path and return immediate JSON-RPC `InvalidParams` (`HV-664`).
+    if obj.keys().any(|k| !matches!(k.as_str(), "commands" | "atomic")) {
+        return false;
+    }
+    if let Some(atomic) = obj.get("atomic")
+        && !(atomic.is_null() || atomic.is_boolean())
+    {
+        return false;
+    }
+    let Some(commands) = obj.get("commands").and_then(Value::as_array) else {
+        return false;
+    };
+    if commands.len() > crate::tools::MAX_BATCH_COMMANDS {
+        return false;
+    }
     commands.iter().all(|step| {
-        step.get("command_id")
+        let Some(step_obj) = step.as_object() else {
+            return false;
+        };
+        if step_obj.keys().any(|k| !matches!(k.as_str(), "command_id" | "params")) {
+            return false;
+        }
+        if let Some(params) = step_obj.get("params")
+            && !(params.is_null() || params.is_object())
+        {
+            return false;
+        }
+        step_obj
+            .get("command_id")
             .and_then(Value::as_str)
             .map(str::trim)
+            .filter(|id| !id.is_empty())
             .and_then(|id| registry().get(id))
             .is_some_and(|spec| !has_irreversible_side_effect(spec.effects))
     })
@@ -733,5 +735,68 @@ mod tests {
         inner.finish_task("task-1", evicted_session_failure_outcome(), now + Duration::from_secs(60));
         assert_eq!(inner.active_count(), MAX_CONCURRENT_TASKS - 1);
         assert!(inner.evict_one_terminal(), "the finished worker's record can be evicted");
+    }
+
+    #[test]
+    fn is_task_eligible_batch_rejects_malformed_shapes_and_oversized_batches() {
+        assert!(is_task_eligible_batch(&json!({
+            "atomic": true,
+            "commands": [{ "command_id": "sheet.createData", "params": { "title": "A" } }]
+        })));
+        // Unknown top-level key (`HV-664`)
+        assert!(!is_task_eligible_batch(&json!({
+            "commands": [{ "command_id": "sheet.createData" }],
+            "extra": 1
+        })));
+        // Non-bool `atomic`
+        assert!(!is_task_eligible_batch(&json!({
+            "atomic": "yes",
+            "commands": [{ "command_id": "sheet.createData" }]
+        })));
+        // Unknown step key
+        assert!(!is_task_eligible_batch(&json!({
+            "commands": [{ "command_id": "sheet.createData", "bogus": true }]
+        })));
+        // Non-object `params`
+        assert!(!is_task_eligible_batch(&json!({
+            "commands": [{ "command_id": "sheet.createData", "params": [1, 2, 3] }]
+        })));
+        // Exceeds MAX_BATCH_COMMANDS
+        let oversized: Vec<Value> = (0..=crate::tools::MAX_BATCH_COMMANDS).map(|_| json!({ "command_id": "sheet.createData" })).collect();
+        assert!(!is_task_eligible_batch(&json!({ "commands": oversized })));
+    }
+
+    #[test]
+    fn get_task_result_returns_typed_conflict_payload_on_session_divergence() {
+        let mut state = McpServerState::new();
+        let registry = state.task_registry();
+        let now = Instant::now();
+        {
+            let mut inner = registry.inner.lock().expect("registry lock");
+            inner.tasks.push_back(TaskRecord {
+                id: String::from("task-conflict"),
+                created_at: now,
+                completed_at: Some(now),
+                ttl: Duration::from_secs(60),
+                ttl_ms: 60_000,
+                poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+                base_session_generation: 0,
+                cancel_token: Arc::new(AtomicBool::new(false)),
+                outcome: TaskOutcome::Completed {
+                    result: crate::tools::ToolCallResult::ok_json(&json!({ "ok": true })).expect("tool result"),
+                    updated_session: Some(Box::new(Session::new())),
+                    sheet_inventory_changed: false,
+                },
+            });
+        }
+        // Advance session mutation generation to trigger a conflict on commit.
+        state.install_session(Session::new());
+
+        let (code, msg, data) = registry.get_task_result("task-conflict", &mut state).expect_err("diverged commit must fail");
+        assert_eq!(code, ERR_INTERNAL_ERROR);
+        assert!(msg.contains("modified"), "unexpected conflict message: {msg}");
+        let payload = data.expect("CB-1364: tasks/result must include structured conflict error payload");
+        assert_eq!(payload["code"], "conflict");
+        assert_eq!(payload["retryable"], true);
     }
 }

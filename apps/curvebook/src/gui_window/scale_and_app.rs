@@ -951,16 +951,11 @@ pub fn run_native_desktop_with_control_and_presentation(
     ));
     let active_rung = gpu_sentinel.active_rung();
 
+    // Early `SoftwareGl` re-exec already ran in `main` before instance/control guards were created;
+    // never `execve` here while live guards exist (which would skip Drop and leave stale files; `CB-1372`).
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if super::gpu_startup::should_reexec_for_software_gl(active_rung, &|key| std::env::var_os(key)) {
-        crate::startup_log::log_line("wgpu.sentinel", "re-execing with LIBGL_ALWAYS_SOFTWARE=1 for SoftwareGl fallback rung");
-        drop(gpu_sentinel);
-        drop(pending_runtime);
-        let Err(err) = curvebook_platform::reexec_current_exe_with_env(&[("LIBGL_ALWAYS_SOFTWARE", "1"), ("CURVEBOOK_SOFTWARE_GL_REEXEC", "1")]);
-        return Err(NativeDesktopLaunchError {
-            message: format!("failed to re-exec CurveBook with LIBGL_ALWAYS_SOFTWARE=1: {err}"),
-            dialog_shown: false,
-        });
+        crate::startup_log::log_line("wgpu.sentinel", "SoftwareGl rung observed after instance guards became live; skipping late re-exec");
     }
 
     let surface_repaint_ctx = Arc::new(curvebook_platform::sync::Mutex::new(None));

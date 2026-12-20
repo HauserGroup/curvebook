@@ -203,16 +203,24 @@ fn os_font_directories() -> Vec<PathBuf> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-            dirs.push(PathBuf::from(data_home).join("fonts"));
-        } else if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-            let home_dir = PathBuf::from(home);
-            dirs.push(home_dir.join(".local/share/fonts"));
-            dirs.push(home_dir.join(".fonts"));
-        }
-        dirs.push(PathBuf::from("/usr/local/share/fonts"));
-        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.extend(linux_os_font_directories_with_env(&|k| std::env::var_os(k)));
     }
+    dirs
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn linux_os_font_directories_with_env(env_get: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // Per the XDG Base Directory Specification, relative `XDG_DATA_HOME` paths must be ignored (`HV-557`).
+    if let Some(data_home) = env_get("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        dirs.push(data_home.join("fonts"));
+    } else if let Some(home) = env_get("HOME").filter(|v| !v.is_empty()) {
+        let home_dir = PathBuf::from(home);
+        dirs.push(home_dir.join(".local/share/fonts"));
+        dirs.push(home_dir.join(".fonts"));
+    }
+    dirs.push(PathBuf::from("/usr/local/share/fonts"));
+    dirs.push(PathBuf::from("/usr/share/fonts"));
     dirs
 }
 
@@ -414,5 +422,28 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(out, vec![target], "relevant font sorting after >cap irrelevant files must still be discovered");
+    }
+
+    #[test]
+    fn linux_font_dirs_ignore_relative_xdg_data_home_and_accept_absolute() {
+        use std::ffi::OsString;
+
+        let rel_dirs = super::linux_os_font_directories_with_env(&|k| match k {
+            "XDG_DATA_HOME" => Some(OsString::from("relative/xdg-data")),
+            "HOME" => Some(OsString::from("/opt/scientist")),
+            _ => None,
+        });
+        assert!(
+            rel_dirs.contains(&PathBuf::from("/opt/scientist/.local/share/fonts")),
+            "HV-557: relative XDG_DATA_HOME must fall back to $HOME/.local/share/fonts: {rel_dirs:?}"
+        );
+        assert!(!rel_dirs.iter().any(|p| p.starts_with("relative")), "HV-557: relative XDG_DATA_HOME must never be included: {rel_dirs:?}");
+
+        let abs_dirs = super::linux_os_font_directories_with_env(&|k| match k {
+            "XDG_DATA_HOME" => Some(OsString::from("/opt/xdg/share")),
+            "HOME" => Some(OsString::from("/opt/scientist")),
+            _ => None,
+        });
+        assert_eq!(abs_dirs.first(), Some(&PathBuf::from("/opt/xdg/share/fonts")));
     }
 }

@@ -789,14 +789,22 @@ impl CurveBookNativeApp {
             return;
         }
         if self.graphics.device_lost_recovered {
-            if self.flush_pending_studio_edit(window_id).is_err() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                return;
+            // Confirming close closes the root viewport holding EVERY logical window, so flush
+            // and verify recovery across all windows before bypassing unsaved prompts (`CB-1368`).
+            let all_window_ids = self.runtime.window_ids();
+            for id in &all_window_ids {
+                if self.flush_pending_studio_edit(*id).is_err() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    return;
+                }
             }
-            let still_recovered = self.runtime.window_mut(window_id).is_ok_and(|win| {
-                !win.has_unsaved_changes() || win.is_journal_checkpoint_current() || matches!(win.checkpoint_recovery_journal(), Ok(true))
-            });
-            if still_recovered {
+            let all_recovered = !all_window_ids.is_empty()
+                && all_window_ids.iter().all(|id| {
+                    self.runtime.window_mut(*id).is_ok_and(|win| {
+                        !win.has_unsaved_changes() || win.is_journal_checkpoint_current() || matches!(win.checkpoint_recovery_journal(), Ok(true))
+                    })
+                });
+            if all_recovered {
                 self.lifecycle.close_dialog_open = false;
                 self.lifecycle.quit_in_progress = false;
                 self.lifecycle.close_confirmed = true;
