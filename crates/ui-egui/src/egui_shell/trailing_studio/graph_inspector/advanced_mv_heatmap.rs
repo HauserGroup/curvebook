@@ -112,11 +112,11 @@ pub(super) fn render_heatmap_advanced(
         ColorRamp::Custom { .. } => false,
     };
 
-    let sync_key = (gs.id.clone(), app.mutation_seq());
+    let sync_key = (gs.id.clone(), app.mutation_seq(), app.locale_preset.decimal_separator);
     let min_id = Id::unique(("inspector_hm_min", gs.id.as_str()));
     let max_id = Id::unique(("inspector_hm_max", gs.id.as_str()));
     let inputs_focused = ui.ctx().memory(|m| m.has_focus(min_id) || m.has_focus(max_id));
-    let sheet_changed = state.graph_inspector.heatmap_synced_key.as_ref().is_none_or(|(sid, _)| sid != &gs.id);
+    let sheet_changed = state.graph_inspector.heatmap_synced_key.as_ref().is_none_or(|(sid, _, _)| sid != &gs.id);
     if sheet_changed {
         state.graph_inspector.heatmap_range_error = None;
     }
@@ -550,8 +550,8 @@ pub(super) fn render_mv_advanced(
     let min_id = Id::unique(("inspector_mv_clamp_min", gs.id.as_str()));
     let max_id = Id::unique(("inspector_mv_clamp_max", gs.id.as_str()));
     let clamp_focused = ui.ctx().memory(|m| m.has_focus(min_id) || m.has_focus(max_id));
-    let sync_key = (gs.id.clone(), app.mutation_seq());
-    let sheet_changed = state.graph_inspector.mv_synced_key.as_ref().is_none_or(|(sid, _)| sid != &gs.id);
+    let sync_key = (gs.id.clone(), app.mutation_seq(), app.locale_preset.decimal_separator);
+    let sheet_changed = state.graph_inspector.mv_synced_key.as_ref().is_none_or(|(sid, _, _)| sid != &gs.id);
     if sheet_changed {
         state.graph_inspector.mv_clamp_error = None;
     }

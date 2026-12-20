@@ -461,7 +461,7 @@ fn sync_newly_inserted_callout_edit(ui: &egui::Ui, ls: &LayoutSheet, is_secondar
             }
         }
     }
-    ui.ctx().data_mut(|d| d.insert_temp(known_ids_key, current_ids));
+    crate::egui_shell::insert_temp_gc(ui.ctx(), known_ids_key, current_ids);
 }
 
 fn handle_layout_canvas_deselect_and_delete(

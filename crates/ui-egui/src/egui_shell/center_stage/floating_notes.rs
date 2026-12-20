@@ -287,6 +287,7 @@ struct FloatingNoteCardCtx<'a> {
     key: &'a (SheetId, String),
     sheet_frozen: bool,
     locale: &'a str,
+    locale_preset: &'a crate::i18n::LocalePreset,
     tokens: &'a Tokens,
     enabled: bool,
     can_mutate: bool,
@@ -634,7 +635,10 @@ fn render_floating_note_body_and_resize(
     if cx.is_editing {
         render_floating_note_inline_editor(area_ui, views, cx, body_rect, meta, intents);
     } else {
-        let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| resolve_stage_hook(cx.doc, tok));
+        let owning_info = cx.doc.info_sheet(cx.sheet_id);
+        let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| {
+            crate::egui_shell::info_view::resolve_hook_preview(cx.doc, owning_info, cx.locale_preset, tok)
+        });
         let mut body_job = egui::text::LayoutJob::single_section(
             expanded,
             egui::TextFormat {
@@ -806,6 +810,7 @@ pub(super) fn render_floating_notes_overlay(
             key: &key,
             sheet_frozen,
             locale,
+            locale_preset: &app.locale_preset,
             tokens,
             enabled,
             can_mutate,
@@ -887,26 +892,35 @@ pub(super) fn active_sheet_floating_notes<'a>(doc: &'a ProjectDocument, id: &She
     }
 }
 
-fn resolve_stage_hook(doc: &ProjectDocument, token: &str) -> Option<String> {
-    let trimmed = token.trim();
-    if let Some(rest) = trimmed.strip_prefix("info:") {
-        let mut parts = rest.splitn(2, ':');
-        let first = parts.next()?.trim();
-        if let Some(second) = parts.next() {
-            return doc.info_sheet(&SheetId::new(first)).and_then(|s| s.get_constant(second)).map(|c| c.value.display_text());
-        }
-        return doc.info_sheets.first().and_then(|s| s.get_constant(first)).map(|c| c.value.display_text());
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ConstantValue, InfoConstant, InfoSheet, ProjectDocument, ResultScalarEntry, ResultSheet, ResultStatus,
+    };
+
+    use crate::egui_shell::info_view::resolve_hook_preview;
+    use crate::i18n::LocalePreset;
+
+    #[test]
+    fn hv423_558_shared_hook_preview_localizes_small_values_and_resolves_secondary_info_sheets() {
+        let mut doc = ProjectDocument::new("hooks").unwrap();
+        let info1 = InfoSheet::new_preseeded("info-1", "Info 1").unwrap();
+        let mut info2 = InfoSheet::new_preseeded("info-2", "Info 2").unwrap();
+        info2.constants.push(InfoConstant::new("Dose", ConstantValue::Number(2.5e-6), None).unwrap());
+
+        let mut rs = ResultSheet::new(AnalysisSpec::new("res-1", "ds-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+        rs.status = ResultStatus::UpToDate;
+        rs.scalars.push(ResultScalarEntry { key: String::from("IC50"), data_set_index: None, value: 1.23e-6, units: None });
+        doc.info_sheets = vec![info1, info2];
+        doc.result_sheets = vec![rs];
+
+        let de = LocalePreset::comma_semicolon("de");
+        // Resolves secondary info sheet constant (not just info_sheets[0]) with German comma decimal.
+        let info_out = resolve_hook_preview(&doc, Some(&doc.info_sheets[1]), &de, "info:Dose").expect("info hook");
+        assert_eq!(info_out, "0,0000025");
+
+        // Resolves small result value (< 5e-5) without collapsing to 0.0000 and with German comma decimal.
+        let res_out = resolve_hook_preview(&doc, None, &de, "result:res-1:IC50").expect("result hook");
+        assert!(res_out.contains("1,23") && res_out.contains('e'), "expected localized scientific notation in `{res_out}`");
     }
-    if let Some(rest) = trimmed.strip_prefix("result:") {
-        let parts: Vec<&str> = rest.split(':').map(str::trim).collect();
-        if let [sid, key] = parts.as_slice() {
-            return doc.result_sheet(&SheetId::new(*sid)).and_then(|rs| rs.lookup_scalar(key, None)).map(|v| format!("{v:.4}"));
-        }
-        if let [sid, ds, key] = parts.as_slice()
-            && let Ok(idx) = ds.parse::<usize>()
-        {
-            return doc.result_sheet(&SheetId::new(*sid)).and_then(|rs| rs.lookup_scalar(key, Some(idx))).map(|v| format!("{v:.4}"));
-        }
-    }
-    None
 }

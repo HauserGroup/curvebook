@@ -755,8 +755,17 @@ fn handle_f6_split_and_note_focus(
     }
 
     // Standalone `render_center_stage` fallback when outer `inspect_bridge` shortcut handler wasn't run.
-    let (f6_pressed, shift_held) = ui.ctx().input(|i| (i.key_pressed(Key::F6), i.modifiers.shift));
-    if !f6_pressed || found_cycle {
+    if found_cycle {
+        return;
+    }
+    let (f6_pressed, shift_held) = if crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::SHIFT, Key::F6) {
+        (true, true)
+    } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ui.ctx(), true, egui::Modifiers::NONE, Key::F6) {
+        (true, false)
+    } else {
+        (false, false)
+    };
+    if !f6_pressed {
         return;
     }
 

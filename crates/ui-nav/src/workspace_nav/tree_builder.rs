@@ -46,12 +46,12 @@ pub(super) fn graph_is_warning_or_stale_indexed(index: &curvebook_doc::SheetInde
     }
     let missing_source =
         index.data_sheet(&gs.spec.primary_source_sheet_id).is_none() && index.result_sheet(&gs.spec.primary_source_sheet_id).is_none();
+    let is_stale_result = |r: &ResultSheet| {
+        matches!(r.status, ResultStatus::Dirty | ResultStatus::Failed { .. } | ResultStatus::ImportedStale | ResultStatus::FrozenStale)
+    };
     let stale_overlay = gs.spec.series.iter().any(|s| {
-        s.regression_overlay.as_ref().is_some_and(|ro| {
-            index
-                .result_sheet(&ro.result_sheet_id)
-                .is_none_or(|r| matches!(r.status, ResultStatus::Dirty | ResultStatus::Failed { .. } | ResultStatus::ImportedStale))
-        })
+        s.regression_overlay.as_ref().is_some_and(|ro| index.result_sheet(&ro.result_sheet_id).is_none_or(is_stale_result))
+            || index.result_sheet(&s.source_sheet_id).is_some_and(is_stale_result)
     });
     missing_source
         || stale_overlay
@@ -101,20 +101,20 @@ pub(super) fn sort_portfolio_cards(cards: &mut [PortfolioCard], sort_order: Gall
     match sort_order {
         GallerySortOrder::NavigatorOrder => cards.sort_by_key(|c| c.navigator_index),
         GallerySortOrder::NameAsc => {
-            cards.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()).then(a.navigator_index.cmp(&b.navigator_index)))
+            cards.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(a.navigator_index.cmp(&b.navigator_index)))
         }
         GallerySortOrder::Type => cards.sort_by(|a, b| {
             type_folder_rank(a.folder)
                 .cmp(&type_folder_rank(b.folder))
-                .then_with(|| a.badge_label.to_ascii_lowercase().cmp(&b.badge_label.to_ascii_lowercase()))
-                .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+                .then_with(|| a.badge_label.to_lowercase().cmp(&b.badge_label.to_lowercase()))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                 .then(a.navigator_index.cmp(&b.navigator_index))
         }),
         GallerySortOrder::SeriesOrRows => {
             cards.sort_by(|a, b| {
                 b.metric_count
                     .cmp(&a.metric_count)
-                    .then_with(|| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()))
+                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
                     .then(a.navigator_index.cmp(&b.navigator_index))
             });
         }
@@ -537,8 +537,12 @@ fn build_result_entry(
 ) -> NavigatorEntry {
     let is_up = up_set.contains(&s.id);
     let is_down = down_set.contains(&s.id);
-    let is_dirty = matches!(s.status, ResultStatus::Dirty | ResultStatus::ImportedStale | ResultStatus::Failed { .. });
+    let is_frozen = s.frozen || s.analyzable_data.as_ref().is_some_and(|ds| ds.frozen);
+    let is_dirty = matches!(s.status, ResultStatus::Dirty | ResultStatus::ImportedStale | ResultStatus::FrozenStale | ResultStatus::Failed { .. });
     let mut badges = Vec::new();
+    if is_frozen && !matches!(s.status, ResultStatus::FrozenStale) {
+        badges.push(NavigatorBadge::new(NavigatorBadgeKind::Frozen, NavigatorBadgeColor::Charcoal, "Frozen"));
+    }
     match &s.status {
         ResultStatus::Dirty => {
             badges.push(NavigatorBadge::new(NavigatorBadgeKind::Dirty, NavigatorBadgeColor::Red, "Dirty"));
@@ -547,7 +551,7 @@ fn build_result_entry(
             badges.push(NavigatorBadge::new(NavigatorBadgeKind::Failed, NavigatorBadgeColor::Red, "Failed"));
         }
         ResultStatus::Imported => {
-            badges.push(NavigatorBadge::new(NavigatorBadgeKind::Dirty, NavigatorBadgeColor::Blue, "Imported"));
+            badges.push(NavigatorBadge::new(NavigatorBadgeKind::Imported, NavigatorBadgeColor::Blue, "Imported"));
         }
         ResultStatus::ImportedStale => {
             badges.push(NavigatorBadge::new(NavigatorBadgeKind::Dirty, NavigatorBadgeColor::Red, "Imported (stale)"));
@@ -568,7 +572,7 @@ fn build_result_entry(
         is_bold: active == Some(&s.id) || is_up || is_down,
         is_upstream_dependency: is_up,
         is_downstream_dependent: is_down,
-        is_frozen: s.frozen,
+        is_frozen,
         is_dirty,
         archetype_label: None,
         parent_sheet_id: None,

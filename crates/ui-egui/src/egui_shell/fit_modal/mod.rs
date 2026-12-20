@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ProjectDocument, SheetId, TableArchetype};
-use curvebook_fit::{EquationCatalogEntry, list_builtin_equations};
+use curvebook_fit::{EquationCatalogEntry, EquationCategory, list_builtin_equations};
 use egui::{Context, Key, Modifiers, Stroke, Vec2};
 
 use crate::UiApp;
@@ -206,6 +206,8 @@ pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, so
 pub struct FitModalEguiState {
     pub active_tab: FitModalTab,
     pub model_search: String,
+    pub active_category_filter: Option<EquationCategory>,
+    pub last_scrolled_equation_id: Option<String>,
     pub custom_equation_draft: String,
     pub custom_dsl_enabled: bool,
     pub hook_search_draft: String,
@@ -235,6 +237,8 @@ pub struct FitModalEguiState {
 pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.open_session_sheet_id = None;
     state.model_search.clear();
+    state.active_category_filter = None;
+    state.last_scrolled_equation_id = None;
     state.hook_search_draft.clear();
     state.custom_dsl_enabled = false;
     state.custom_equation_draft.clear();

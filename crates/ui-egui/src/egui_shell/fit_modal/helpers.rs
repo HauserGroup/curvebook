@@ -134,6 +134,8 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
         state.show_method_reference = false;
         state.method_reference_focus = None;
         state.model_search.clear();
+        state.active_category_filter = None;
+        state.last_scrolled_equation_id = None;
         state.hook_search_draft.clear();
         state.active_tab = FitModalTab::from_slug(&ep.active_tab).unwrap_or(FitModalTab::Model);
         let mut applied_holder: Option<AnalysisSpec> = None;

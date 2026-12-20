@@ -1,17 +1,16 @@
 //! Typed executors for `StatParamsIntent` and `AnalyzePickerIntent` (retiring pre-R15 `views/*` custom dispatch).
 
 use curvebook_doc::{
-    AnalysisKind, ContingencySpec, MultiplicityMethod, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, SurvivalAnalysisSpec, TwoGroupMethod,
+    AnalysisKind, MultiplicityMethod, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance, SurvivalAnalysisSpec, TwoGroupMethod,
 };
 use curvebook_engine::EngineError;
 use curvebook_math::SafeClamp;
 
-use super::{AnalyzePickerIntent, ContingencyCiTarget, DiagToggleFlag, StatParamsIntent, UiIntentOutcome};
+use super::{AnalyzePickerIntent, StatParamsIntent, UiIntentOutcome};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, DuplicateChoice, EditAnalysisParametersState};
 use crate::modal_predicates::{
-    r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r3_control_column_picker, r4_two_group_diagnostics, r6_contingency_ci_selector,
-    r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner, source_table_shape,
+    r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r3_control_column_picker, r7_correlation_heatmap_toggle, r9_pvalue_precision_spinner,
 };
 
 fn conflict(msg: impl Into<String>) -> EngineError {
@@ -151,7 +150,6 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
             app.canvas_dialogs.edit_params.set_study_intent(intent);
         }
         StatParamsIntent::StepTwoGroupHypothetical { delta } => step_hypothetical_value(app, delta),
-        StatParamsIntent::CycleContingencyCi { which } => cycle_contingency_ci(app, which)?,
         StatParamsIntent::ToggleCorrAllPairs => {
             let next = !app.canvas_dialogs.edit_params.mv_corr.correlation_all_pairs;
             app.canvas_dialogs.edit_params.set_correlation_all_pairs(next);
@@ -173,7 +171,6 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::ToggleCurveCalculusGraph => {
             app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph = !app.canvas_dialogs.edit_params.mv_corr.curve_calculus_create_graph;
         }
-        StatParamsIntent::ToggleDiag { flag } => toggle_diag_flag(app, flag)?,
     }
     Ok(UiIntentOutcome::ShellUpdated)
 }
@@ -443,74 +440,6 @@ fn step_hypothetical_value(app: &mut UiApp, delta: f64) {
     if changed {
         spec.update_kind(updated);
     }
-}
-
-fn cycle_contingency_ci(app: &mut UiApp, which: ContingencyCiTarget) -> Result<(), EngineError> {
-    let doc = app.document();
-    let ep = &app.canvas_dialogs.edit_params;
-    let (rows, cols, _) = source_table_shape(doc, ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()));
-    let cont = match ep.draft.as_ref().map(|d| &d.kind) {
-        Some(AnalysisKind::Contingency(c)) => c.clone(),
-        _ => ContingencySpec::default(),
-    };
-    let (checked, label) = match which {
-        ContingencyCiTarget::OddsRatio => (ep.contingency_odds_ratio_checked || cont.compute_odds_and_risk_ratios, "Baptista-Pike"),
-        ContingencyCiTarget::RelativeRisk => (ep.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Koopman"),
-        ContingencyCiTarget::AttributableRisk => {
-            (ep.contingency_odds_ratio_checked || ep.contingency_relative_risk_checked || cont.compute_odds_and_risk_ratios, "Newcombe-Wilson")
-        }
-        ContingencyCiTarget::Diagnostic => (cont.compute_sensitivity_specificity, "Wilson-Brown"),
-    };
-    let gate = r6_contingency_ci_selector(rows, cols, checked, label);
-    if !gate.enabled {
-        return Err(conflict(gate.disabled_reason.unwrap_or_default()));
-    }
-    let ep = &mut app.canvas_dialogs.edit_params;
-    // Engine currently computes only the canonical 2x2 CI estimator per slot;
-    // keep the indicator pinned to the supported method so dispatching this
-    // intent can never block OK/Apply with an unsupported CI method.
-    match which {
-        ContingencyCiTarget::OddsRatio => {
-            ep.contingency_or_ci_method = String::from("Baptista-Pike");
-        }
-        ContingencyCiTarget::RelativeRisk => {
-            ep.contingency_rr_ci_method = String::from("Koopman");
-        }
-        ContingencyCiTarget::AttributableRisk => {
-            ep.contingency_arr_ci_method = String::from("Newcombe-Wilson");
-        }
-        ContingencyCiTarget::Diagnostic => {
-            ep.contingency_diag_ci_method = String::from("Wilson-Brown");
-        }
-    }
-    Ok(())
-}
-
-fn toggle_diag_flag(app: &mut UiApp, flag: DiagToggleFlag) -> Result<(), EngineError> {
-    if let Some(AnalysisKind::TwoGroupComparison(t)) = app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
-        let gate = r4_two_group_diagnostics(t.method);
-        if !gate.enabled {
-            return Err(conflict(gate.disabled_reason.unwrap_or_default()));
-        }
-    }
-    match flag {
-        DiagToggleFlag::QqPlot => app.canvas_dialogs.edit_params.diag_qq_plot = !app.canvas_dialogs.edit_params.diag_qq_plot,
-        DiagToggleFlag::Residuals => app.canvas_dialogs.edit_params.diag_residuals_plot = !app.canvas_dialogs.edit_params.diag_residuals_plot,
-        DiagToggleFlag::Homoscedasticity => {
-            app.canvas_dialogs.edit_params.diag_homoscedasticity = !app.canvas_dialogs.edit_params.diag_homoscedasticity;
-        }
-        DiagToggleFlag::Checklist => {
-            app.canvas_dialogs.edit_params.diag_assumption_checklist = !app.canvas_dialogs.edit_params.diag_assumption_checklist;
-        }
-        DiagToggleFlag::Influence => {
-            if let Some(AnalysisKind::GeneralizedLinearModel(g)) = app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
-                let next_vif = !g.compute_vif;
-                app.canvas_dialogs.edit_params.set_glm_compute_vif(next_vif);
-            }
-            app.canvas_dialogs.edit_params.diag_influence_leverage = !app.canvas_dialogs.edit_params.diag_influence_leverage;
-        }
-    }
-    Ok(())
 }
 
 fn parse_mult_method(raw: &str, ctrl: usize) -> Result<MultiplicityMethod, EngineError> {

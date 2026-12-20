@@ -327,7 +327,7 @@ pub(super) fn render_series_color_picker(
         return;
     }
 
-    let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let esc_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
     let clicked_outside = !trig_clicked
         && ui.input(|i| i.pointer.any_pressed())
         && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area_resp.rect.contains(p) && !trig_resp.rect.contains(p));

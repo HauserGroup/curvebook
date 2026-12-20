@@ -92,7 +92,7 @@ fn sync_methods_options_from_app(app: &UiApp, state: &mut TrailingStudioEguiStat
     );
 }
 
-fn resolve_methods_paragraph(doc: &ProjectDocument, app: &UiApp, rs: &ResultSheet, state: &mut TrailingStudioEguiState) -> String {
+fn resolve_methods_paragraph<'a>(doc: &ProjectDocument, app: &UiApp, rs: &ResultSheet, state: &'a mut TrailingStudioEguiState) -> &'a str {
     let fmt_str = canonical_format_slug(&state.results.methods_format);
     let scope_str = canonical_scope_slug(&state.results.methods_scope);
     let cache_hit = state
@@ -100,17 +100,15 @@ fn resolve_methods_paragraph(doc: &ProjectDocument, app: &UiApp, rs: &ResultShee
         .methods_cache_key
         .as_ref()
         .is_some_and(|(sid, seq, fmt, scope)| sid == &rs.id && *seq == app.mutation_seq() && fmt == fmt_str && scope == scope_str);
-    if cache_hit && !state.results.methods_cached_text.is_empty() {
-        return state.results.methods_cached_text.clone();
+    if !cache_hit || state.results.methods_cached_text.is_empty() {
+        let report_fmt = ReportFormat::from_name(fmt_str).unwrap_or(ReportFormat::Markdown);
+        let report_scope = ReportScope::from_name(scope_str).unwrap_or(ReportScope::Methods);
+        let generated = generate_methods_report_with_scope(doc, &rs.id, report_fmt, report_scope)
+            .unwrap_or_else(|_| format!("Unable to generate methods report for `{}`.", rs.title()));
+        state.results.methods_cache_key = Some((rs.id.clone(), app.mutation_seq(), String::from(fmt_str), String::from(scope_str)));
+        state.results.methods_cached_text = generated;
     }
-
-    let report_fmt = ReportFormat::from_name(fmt_str).unwrap_or(ReportFormat::Markdown);
-    let report_scope = ReportScope::from_name(scope_str).unwrap_or(ReportScope::Methods);
-    let generated = generate_methods_report_with_scope(doc, &rs.id, report_fmt, report_scope)
-        .unwrap_or_else(|_| format!("Unable to generate methods report for `{}`.", rs.title()));
-    state.results.methods_cache_key = Some((rs.id.clone(), app.mutation_seq(), String::from(fmt_str), String::from(scope_str)));
-    state.results.methods_cached_text = generated.clone();
-    generated
+    state.results.methods_cached_text.as_str()
 }
 
 pub(super) fn render_results_interpret_studio(
@@ -386,7 +384,7 @@ pub(super) fn render_results_interpret_studio(
                                         paint_icon_at(r.painter(), c_rect.center(), 13.0, IconId::Copy, IconWeight::Regular, fg);
                                     }
                                     let copy_lbl = tr(locale, "results.methods_copy");
-                                    let acc_lbl = copy_lbl.to_owned();
+                                    let acc_lbl = format!("{copy_lbl}: {}", item.assumption);
                                     let en = ctx_in.enabled;
                                     c_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
                                     let copy_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
@@ -655,8 +653,8 @@ fn render_methods_tab(
     });
 
     ui.add_space(4.0);
-    let report = resolve_methods_paragraph(doc, app, rs, state);
-    if state.results.last_copied_methods && state.results.last_copied_methods_text != report {
+    let _ = resolve_methods_paragraph(doc, app, rs, state);
+    if state.results.last_copied_methods && state.results.last_copied_methods_text != state.results.methods_cached_text {
         state.results.last_copied_methods = false;
     }
 
@@ -701,7 +699,7 @@ fn render_methods_tab(
                 .with_command_id(Some("ui.result.copyMethodsReport")),
         ) {
             state.results.last_copied_methods = true;
-            state.results.last_copied_methods_text = report.clone();
+            state.results.last_copied_methods_text = state.results.methods_cached_text.clone();
             if !app.is_human_path_only() {
                 ui.ctx().copy_text(state.results.last_copied_methods_text.clone());
             }
@@ -756,7 +754,8 @@ fn render_methods_tab(
         ui,
         |ui| {
             let preview_w = ui.available_width().max(80.0);
-            let mut preview_str = report.as_str();
+            let report = state.results.methods_cached_text.as_str();
+            let mut preview_str = report;
             let preview_resp = ui.add(
                 crate::egui_shell::ui_kit::multiline_text_edit(&mut preview_str)
                     .id_salt((

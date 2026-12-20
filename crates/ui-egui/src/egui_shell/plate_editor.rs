@@ -126,25 +126,39 @@ fn blend_tint(base: Color32, tint: Color32, alpha: f32) -> Color32 {
     base.lerp_to_gamma(tint, alpha.clamp_or_lo(0.0, 1.0))
 }
 
-fn compact_well_tag(role: &PlateWellRole, well_label: &str) -> String {
+fn format_plate_dilution_compact(value: f64, preset: &crate::i18n::LocalePreset) -> String {
+    if !value.is_finite() {
+        return String::from("—");
+    }
+    let abs = value.abs();
+    let raw = if abs != 0.0 && !(1e-2..1e4).contains(&abs) { format!("{value:.1e}") } else { format!("{value:.3}") };
+    crate::grid_view::localize_decimal_str(raw, preset)
+}
+
+fn compact_well_tag(role: &PlateWellRole, well_label: &str, preset: &crate::i18n::LocalePreset) -> String {
     match role {
         PlateWellRole::Excluded => format!("{well_label}\n×"),
         PlateWellRole::Blank => format!("{well_label}\nBLK"),
         PlateWellRole::PositiveControl => format!("{well_label}\nPOS"),
         PlateWellRole::Treatment { group_name, dilution_x, .. } => {
             let short_g: String = group_name.chars().take(5).collect();
-            if *dilution_x == 0.0 { format!("{well_label}\n{short_g}") } else { format!("{short_g}\n{dilution_x:.3}") }
+            if *dilution_x == 0.0 {
+                format!("{well_label}\n{short_g}")
+            } else {
+                format!("{short_g}\n{}", format_plate_dilution_compact(*dilution_x, preset))
+            }
         }
     }
 }
 
-fn role_tooltip(role: &PlateWellRole, well_label: &str) -> String {
+fn role_tooltip(role: &PlateWellRole, well_label: &str, preset: &crate::i18n::LocalePreset) -> String {
     match role {
         PlateWellRole::Excluded => format!("{well_label}: Excluded"),
         PlateWellRole::Blank => format!("{well_label}: Blank"),
         PlateWellRole::PositiveControl => format!("{well_label}: Positive Control"),
         PlateWellRole::Treatment { group_name, dilution_x, replicate } => {
-            format!("{well_label}: {group_name} (X = {dilution_x}, rep {})", replicate + 1)
+            let x_disp = crate::grid_view::localize_decimal_str(curvebook_math::format::format_adaptive_scalar(*dilution_x, 4), preset);
+            format!("{well_label}: {group_name} (X = {x_disp}, rep {})", replicate + 1)
         }
     }
 }
@@ -738,6 +752,7 @@ fn render_plate_interactive_grid_section(
     avail_w: f32,
 ) {
     let tokens = rcx.tokens;
+    let locale_preset = &rcx.app.locale_preset;
     let meta = &mut *rcx.meta;
     let rows = geom.rows();
     let cols = geom.cols();
@@ -843,7 +858,7 @@ fn render_plate_interactive_grid_section(
                         };
                         grid_ui.painter().rect_filled(rect, CornerRadius::same(3), fill);
                         grid_ui.painter().rect_stroke(rect, CornerRadius::same(3), border, StrokeKind::Inside);
-                        let tag = compact_well_tag(role, &well_label);
+                        let tag = compact_well_tag(role, &well_label, locale_preset);
                         grid_ui.painter().with_clip_rect(rect.shrink(1.0)).text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
@@ -854,7 +869,7 @@ fn render_plate_interactive_grid_section(
                     }
 
                     if visible && resp.hovered() {
-                        let _ = ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(&role_tooltip(role, &well_label)));
+                        let _ = ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(&role_tooltip(role, &well_label, locale_preset)));
                     }
                     if resp.is_pointer_button_down_on() && grid_ui.input(|i| i.pointer.primary_pressed()) {
                         if shift_down && state.sel_anchor.is_some() {
@@ -881,7 +896,7 @@ fn render_plate_interactive_grid_section(
 
                     if visible {
                         let wid = format!("import_plate.well.{well_label}");
-                        let tip_val = role_tooltip(role, &well_label);
+                        let tip_val = role_tooltip(role, &well_label, locale_preset);
                         FormCtx::modal(grid_ui, tokens, meta).record_modal(&resp, &wid, "gridcell", &well_label, Some(tip_val), true);
                     }
                 }

@@ -138,7 +138,6 @@ impl ShortcutRegistry {
         }
         let select_col_default = if cfg!(target_os = "macos") { "Ctrl+Alt+Space" } else { "Ctrl+Space" };
         for (id, label, shortcut) in [
-            ("file.save_as", "Save As\u{2026}", "Cmd+Shift+S"),
             ("app.preferences", "Settings", "Cmd+,"),
             ("window.close", "Close Window", "Cmd+W"),
             ("app.quit", "Quit", "Cmd+Q"),

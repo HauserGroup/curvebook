@@ -109,10 +109,6 @@ fn cached_missing_counts(state: &mut ManageVarsModalEguiState, sheet: ManageVars
     counts
 }
 
-fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
-    !needle_lower.is_empty() && haystack.as_bytes().windows(needle_lower.len()).any(|w| w.eq_ignore_ascii_case(needle_lower))
-}
-
 fn cached_ordered_levels(
     state: &mut ManageVarsModalEguiState,
     sheet: ManageVarsSheetCtx<'_>,
@@ -523,13 +519,12 @@ fn render_master_pane(
     ui.add_space(4.0);
 
     let missing_counts = cached_missing_counts(state, sheet);
-    let q_low = state.search_query.trim().to_ascii_lowercase();
-    let q_bytes = q_low.as_bytes();
+    let q_low = state.search_query.trim().to_lowercase();
     let filtered_indices: Vec<usize> = mv
         .variables
         .iter()
         .enumerate()
-        .filter(|(_, var)| state.filter.matches(var) && (q_bytes.is_empty() || contains_ascii_ci(&var.title, q_bytes)))
+        .filter(|(_, var)| state.filter.matches(var) && (q_low.is_empty() || var.title.to_lowercase().contains(&q_low)))
         .map(|(idx, _)| idx)
         .collect();
 
@@ -1094,7 +1089,11 @@ fn render_levels_inspector(
                 crate::egui_shell::ui_kit::egui_button(edit_row, mr_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
             );
             FormCtx::modal(edit_row, tokens, meta).record_modal_button(&mr, &format!("mv_formula.vars.level_merge.{idx}"), mr_lbl, can_recode);
-            if mr.clicked() || (er.lost_focus() && er.ctx.input(|i| i.key_pressed(egui::Key::Enter)) && can_recode) {
+            if mr.clicked()
+                || (er.lost_focus()
+                    && can_recode
+                    && crate::egui_shell::ui_kit::consume_key_if_ctx(&er.ctx, true, egui::Modifiers::NONE, egui::Key::Enter))
+            {
                 intents.push_exec(curvebook_engine::EngineCommand::TableRecodeLevels(curvebook_engine::cmd::table::RecodeLevelsParams {
                     sheet_id: ds.id.as_str().to_owned(),
                     col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),

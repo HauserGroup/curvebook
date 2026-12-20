@@ -136,10 +136,13 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         None => format!("Row {} Actions", row + 1),
     };
     let paste_transpose_lbl = tr(mctx.locale, "grid.ctx.paste_transpose");
-    let exclude_sc = crate::menus::format_shortcut_for_platform("Cmd+E");
-    let cut_sc = crate::menus::format_shortcut_for_platform("Cmd+X");
-    let copy_sc = crate::menus::format_shortcut_for_platform("Cmd+C");
-    let paste_sc = crate::menus::format_shortcut_for_platform("Cmd+V");
+    let shortcut_hint = |cmd_id: &str| -> Option<String> {
+        mctx.app.shortcuts.active_combo(cmd_id).filter(|s| !s.is_empty()).map(crate::menus::format_shortcut_for_platform)
+    };
+    let exclude_sc = shortcut_hint("table.excludeCells");
+    let cut_sc = shortcut_hint("edit.cut");
+    let copy_sc = shortcut_hint("edit.copy");
+    let paste_sc = shortcut_hint("edit.paste");
 
     let mut entries: Vec<ActionMenuEntry<'_>> = Vec::with_capacity(18);
     let mut entry_wids: Vec<Option<(&'static str, bool)>> = Vec::with_capacity(18);
@@ -204,7 +207,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         "grid.ctx.exclude",
         ActionMenuItem::menu_item("grid.ctx.exclude", "Exclude Selected")
             .command_id(Some("table.excludeCells"))
-            .shortcut(Some(&exclude_sc))
+            .shortcut(exclude_sc.as_deref())
             .enabled(!ds.frozen)
             .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
     );
@@ -226,7 +229,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         "grid.ctx.cut",
         ActionMenuItem::menu_item("grid.ctx.cut", "Cut Selection")
             .command_id(Some("edit.cut"))
-            .shortcut(Some(&cut_sc))
+            .shortcut(cut_sc.as_deref())
             .enabled(!ds.frozen)
             .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
     );
@@ -234,7 +237,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         &mut entries,
         &mut entry_wids,
         "grid.ctx.copy",
-        ActionMenuItem::menu_item("grid.ctx.copy", "Copy Selection").command_id(Some("edit.copy")).shortcut(Some(&copy_sc)),
+        ActionMenuItem::menu_item("grid.ctx.copy", "Copy Selection").command_id(Some("edit.copy")).shortcut(copy_sc.as_deref()),
     );
     push_item(
         &mut entries,
@@ -242,7 +245,7 @@ pub(super) fn render_row_context_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>
         "grid.ctx.paste",
         ActionMenuItem::menu_item("grid.ctx.paste", "Paste Here")
             .command_id(Some("edit.paste"))
-            .shortcut(Some(&paste_sc))
+            .shortcut(paste_sc.as_deref())
             .enabled(!ds.frozen)
             .disabled_reason(ds.frozen.then_some("Data sheet is frozen (read-only).")),
     );

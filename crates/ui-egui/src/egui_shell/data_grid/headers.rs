@@ -26,8 +26,9 @@ enum FactorTitleTarget {
     RowFactor,
 }
 
-#[derive(Clone, Debug)]
-struct FactorTitleEditBuffer {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FactorTitleEditBuffer {
+    sheet_id: SheetId,
     target: FactorTitleTarget,
     original: String,
     draft: String,
@@ -35,12 +36,8 @@ struct FactorTitleEditBuffer {
     suppress_loss_once: bool,
 }
 
-fn factor_title_edit_key(sheet_id: &SheetId) -> egui::Id {
-    egui::Id::unique(("r10_27_factor_title_edit", sheet_id.as_str()))
-}
-
-pub(super) fn is_factor_title_editing(ctx: &egui::Context, sheet_id: &SheetId) -> bool {
-    ctx.data(|d| d.get_temp::<Option<FactorTitleEditBuffer>>(factor_title_edit_key(sheet_id)).flatten().is_some())
+pub(super) fn is_factor_title_editing(state: &super::ColumnGridEguiState, sheet_id: &SheetId) -> bool {
+    state.factor_title_edit.as_ref().is_some_and(|e| e.sheet_id == *sheet_id)
 }
 
 fn factor_te_id(ui: &Ui, sheet_id: &SheetId, widget_id: &str) -> egui::Id {
@@ -65,9 +62,15 @@ fn begin_factor_title_edit(
 ) {
     fstate.state.inline_edit = None;
     fstate.aux.aux_edit = None;
-    let buf = FactorTitleEditBuffer { target, original: current.to_owned(), draft: current.to_owned(), just_focused: true, suppress_loss_once: true };
-    let key = factor_title_edit_key(sheet_id);
-    ui.ctx().data_mut(|d| d.insert_temp(key, Some(buf)));
+    let buf = FactorTitleEditBuffer {
+        sheet_id: sheet_id.clone(),
+        target,
+        original: current.to_owned(),
+        draft: current.to_owned(),
+        just_focused: true,
+        suppress_loss_once: true,
+    };
+    fstate.state.factor_title_edit = Some(buf);
     let te_id = factor_te_id(ui, sheet_id, widget_id);
     ui.memory_mut(|m| m.request_focus(te_id));
     ui.ctx().request_repaint();
@@ -75,8 +78,7 @@ fn begin_factor_title_edit(
 
 fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut MultiGridFrameState<'_>, rect: Rect, widget_id: &str, hint: &str) {
     let ds = mctx.ds;
-    let key = factor_title_edit_key(&ds.id);
-    let Some(mut edit) = ui.ctx().data_mut(|d| d.get_temp::<Option<FactorTitleEditBuffer>>(key).flatten()) else {
+    let Some(mut edit) = fstate.state.factor_title_edit.take().filter(|e| e.sheet_id == ds.id) else {
         return;
     };
     let te_id = factor_te_id(ui, &ds.id, widget_id);
@@ -85,6 +87,8 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
         te = te.hint_text(hint);
     }
     let resp = super::super::ui_kit::input_border_scope(ui, mctx.tokens, |ui| ui.put(rect, te));
+    let ak_label = if !hint.is_empty() { hint.to_owned() } else { String::from("Factor title") };
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_label.clone()));
     let will_discard = ui.ctx().will_discard();
     if edit.just_focused {
         resp.request_focus();
@@ -113,7 +117,7 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
     );
 
     if will_discard {
-        ui.ctx().data_mut(|d| d.insert_temp(key, Some(edit)));
+        fstate.state.factor_title_edit = Some(edit);
         return;
     }
 
@@ -125,7 +129,6 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
 
     if esc {
         let _ = crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape);
-        ui.ctx().data_mut(|d| d.remove_temp::<Option<FactorTitleEditBuffer>>(key));
         ui.memory_mut(|m| m.surrender_focus(te_id));
         return;
     }
@@ -144,11 +147,10 @@ fn render_factor_title_editor(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: &mut
         if trimmed != edit.original.trim() {
             fstate.intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), field: trimmed }));
         }
-        ui.ctx().data_mut(|d| d.remove_temp::<Option<FactorTitleEditBuffer>>(key));
         ui.memory_mut(|m| m.surrender_focus(te_id));
         return;
     }
-    ui.ctx().data_mut(|d| d.insert_temp(key, Some(edit)));
+    fstate.state.factor_title_edit = Some(edit);
 }
 
 /// Tooltip design-hint tag for a [`curvebook_doc::ColumnTable`] (`AUD-13-24`).
@@ -289,11 +291,7 @@ pub(super) fn render_multi_corner(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fstate: 
     let row_factor = current_row_factor_title(&ds.archetype).map(str::to_owned);
     let row_factor_editable = !blocked && !ds.frozen && !geom.row_titles_collapsed && row_factor.is_some();
     let editing_row_factor = row_factor_editable
-        && ui.ctx().data(|d| {
-            d.get_temp::<Option<FactorTitleEditBuffer>>(factor_title_edit_key(&ds.id))
-                .flatten()
-                .is_some_and(|e| e.target == FactorTitleTarget::RowFactor)
-        });
+        && fstate.state.factor_title_edit.as_ref().is_some_and(|e| e.sheet_id == ds.id && e.target == FactorTitleTarget::RowFactor);
     if editing_row_factor {
         render_factor_title_editor(ui, mctx, fstate, rt_hdr_r, "grid.row_titles.band", "Row factor");
     } else {

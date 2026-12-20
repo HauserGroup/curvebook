@@ -148,11 +148,39 @@ pub(super) fn render_failed_result_banner(
     );
 
     bar_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |btns| {
+        render_failed_result_actions(btns, FailedBannerActionsSpec { rs, fail_msg: &fail_msg, tokens, enabled, edit_first: true }, meta, intents);
+    });
+}
+
+struct FailedBannerActionsSpec<'a> {
+    rs: &'a ResultSheet,
+    fail_msg: &'a str,
+    tokens: &'a Tokens,
+    enabled: bool,
+    edit_first: bool,
+}
+
+fn render_failed_result_actions(ui: &mut egui::Ui, spec: FailedBannerActionsSpec<'_>, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+    let FailedBannerActionsSpec { rs, fail_msg, tokens, enabled, edit_first } = spec;
+    let render_edit = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
         let edit_lbl = tr(tokens.locale, "results.edit_params");
-        let edit_btn =
-            btns.add_enabled(enabled, egui_button(btns, RichText::new(edit_lbl).size(tokens.metrics.font_ui_body_pt), ButtonRole::Ghost, false));
+        let is_imported = rs.is_imported();
+        let edit_enabled = enabled && !is_imported;
+        let disabled_reason = if !enabled {
+            Some("modal dialog is active")
+        } else if is_imported {
+            Some("Imported result snapshots cannot be edited.")
+        } else {
+            None
+        };
+        let mut edit_btn =
+            ui.add_enabled(edit_enabled, egui_button(ui, RichText::new(edit_lbl).size(tokens.metrics.font_ui_body_pt), ButtonRole::Ghost, false));
+        if let Some(reason) = disabled_reason {
+            edit_btn = show_tooltip(&edit_btn, tokens, TooltipSpec::new(edit_lbl).with_disabled_reason(reason));
+            ui.ctx().accesskit_node_builder(edit_btn.id, |node| node.set_description(reason.to_owned()));
+        }
         meta.record_response(
-            btns,
+            ui,
             &edit_btn,
             FrameInspectEntryInput {
                 widget_id: "result.failed.edit_params",
@@ -160,21 +188,23 @@ pub(super) fn render_failed_result_banner(
                 label: edit_lbl,
                 command_id: Some("ui.editParams.open"),
                 value: None,
-                enabled,
-                disabled_reason: (!enabled).then_some("modal dialog is active"),
+                enabled: edit_enabled,
+                disabled_reason,
                 z_layer: ZLayer::Workspace,
                 ellipsized: false,
                 full_label: None,
             },
         );
-        if edit_btn.clicked() && enabled {
+        if edit_btn.clicked() && edit_enabled {
             intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
         }
+    };
+    let render_copy = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta| {
         let copy_lbl = tr(tokens.locale, "results.methods_copy");
         let copy_btn =
-            btns.add_enabled(enabled, egui_button(btns, RichText::new(copy_lbl).size(tokens.metrics.font_ui_body_pt), ButtonRole::Ghost, false));
+            ui.add_enabled(enabled, egui_button(ui, RichText::new(copy_lbl).size(tokens.metrics.font_ui_body_pt), ButtonRole::Ghost, false));
         meta.record_response(
-            btns,
+            ui,
             &copy_btn,
             FrameInspectEntryInput {
                 widget_id: "result.failed.copy",
@@ -190,9 +220,16 @@ pub(super) fn render_failed_result_banner(
             },
         );
         if copy_btn.clicked() && enabled {
-            btns.ctx().copy_text(fail_msg.clone());
+            ui.ctx().copy_text(fail_msg.to_owned());
         }
-    });
+    };
+    if edit_first {
+        render_edit(ui, meta, intents);
+        render_copy(ui, meta);
+    } else {
+        render_copy(ui, meta);
+        render_edit(ui, meta, intents);
+    }
 }
 
 pub(super) fn render_empty_or_failed_result_body(
@@ -227,48 +264,12 @@ pub(super) fn render_empty_or_failed_result_body(
                         full_label: None,
                     },
                 );
-                let copy_lbl = tr(tokens.locale, "results.methods_copy");
-                let copy_btn = ui.add_enabled(enabled, egui_button(ui, copy_lbl, ButtonRole::Ghost, false));
-                meta.record_response(
+                render_failed_result_actions(
                     ui,
-                    &copy_btn,
-                    FrameInspectEntryInput {
-                        widget_id: "result.failed.copy",
-                        role: "button",
-                        label: copy_lbl,
-                        command_id: None,
-                        value: None,
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
+                    FailedBannerActionsSpec { rs, fail_msg: &fail_msg, tokens, enabled, edit_first: false },
+                    meta,
+                    intents,
                 );
-                if copy_btn.clicked() && enabled {
-                    ui.ctx().copy_text(fail_msg);
-                }
-                let edit_lbl = tr(tokens.locale, "results.edit_params");
-                let btn = ui.add_enabled(enabled, egui_button(ui, edit_lbl, ButtonRole::Ghost, false));
-                meta.record_response(
-                    ui,
-                    &btn,
-                    FrameInspectEntryInput {
-                        widget_id: "result.failed.edit_params",
-                        role: "button",
-                        label: edit_lbl,
-                        command_id: Some("ui.editParams.open"),
-                        value: None,
-                        enabled,
-                        disabled_reason: (!enabled).then_some("modal dialog is active"),
-                        z_layer: ZLayer::Workspace,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
-                if btn.clicked() && enabled {
-                    intents.push_ui("ui.editParams.open", json!({ "sheet_id": rs.id.as_str() }));
-                }
             }
             ResultStatus::Dirty => {
                 ui.colored_label(tokens.text_muted, tr_or_fallback(tokens.locale, "w6.view.results.status_pending", "Status: Recalculation pending"));

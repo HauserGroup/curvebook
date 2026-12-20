@@ -87,12 +87,29 @@ pub fn keep_alive_in_ctx(ctx: &egui::Context, id: egui::Id, cleanup: impl FnOnce
     });
 }
 
+/// Keep an existing temporary `T` entry in `ctx` alive for the current frame, scheduling
+/// automatic removal via [`EguiMemoryGc`] if omitted on the following frame.
+pub fn keep_alive_temp<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: egui::Id) {
+    keep_alive_in_ctx(ctx, id, move |c| {
+        c.data_mut(|d| {
+            d.remove::<T>(id);
+        });
+    });
+}
+
+/// Insert `val` into `ctx`'s temporary per-ID storage and register a [`EguiMemoryGc`] cleanup
+/// closure that removes `id` if it is not kept alive on the next frame.
+pub fn insert_temp_gc<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, id: egui::Id, val: T) {
+    ctx.data_mut(|d| d.insert_temp(id, val));
+    keep_alive_temp::<T>(ctx, id);
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{EguiMemoryGc, keep_alive_in_ctx};
+    use super::{EguiMemoryGc, insert_temp_gc, keep_alive_in_ctx, keep_alive_temp};
     use crate::tokens::Tokens;
 
     fn run_frame(ctx: &egui::Context, f: impl FnMut(&mut egui::Ui)) {
@@ -224,5 +241,30 @@ mod tests {
             tokens.apply_theme_to_ctx(ui.ctx());
         });
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn insert_temp_gc_and_keep_alive_temp_evict_non_default_values_on_omission() {
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        struct NonDefaultCache(u64);
+
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("gc_insert_temp_gc_test");
+
+        // Frame 1: insert via insert_temp_gc (no Default impl required).
+        run_frame(&ctx, |ui| {
+            insert_temp_gc(ui.ctx(), id, NonDefaultCache(99));
+        });
+        assert_eq!(ctx.data(|d| d.get_temp::<NonDefaultCache>(id)), Some(NonDefaultCache(99)));
+
+        // Frame 2: keep alive without reinserting -> value survives.
+        run_frame(&ctx, |ui| {
+            keep_alive_temp::<NonDefaultCache>(ui.ctx(), id);
+        });
+        assert_eq!(ctx.data(|d| d.get_temp::<NonDefaultCache>(id)), Some(NonDefaultCache(99)));
+
+        // Frame 3: omit -> evicted at end of frame 3.
+        run_frame(&ctx, |_ui| {});
+        assert_eq!(ctx.data(|d| d.get_temp::<NonDefaultCache>(id)), None);
     }
 }

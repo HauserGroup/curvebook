@@ -51,7 +51,16 @@ fn resolve_palette_ui_route(app: &UiApp, command_id: &str) -> Option<PaletteComm
             crate::SpreadsheetImportRequest::choose_file(crate::SpreadsheetImportTrigger::CommandPalette),
         ))),
         "ui.sheet.find" => {
-            let searchable = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
+            let split_target = if app.split.enabled {
+                let (prim, sec) = app.split.resolve_sheets(doc);
+                let sec_focused = app.focus_widget_id.as_deref().is_some_and(|f| f.starts_with("secondary."))
+                    || app.egui_views.center_stage.focused_split_pane == crate::egui_shell::center_stage::SplitPaneSlot::Secondary;
+                if sec_focused { sec.or(prim) } else { prim.or(sec) }
+            } else {
+                None
+            };
+            let target_id = split_target.as_ref().or(doc.active_sheet_id.as_ref());
+            let searchable = target_id.is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
             searchable.then(|| PaletteCommandRoute::UiCommand { command_id: String::from("ui.sheet.find"), params: json!({}) })
         }
         _ => Some(PaletteCommandRoute::UiCommand { command_id: command_id.to_owned(), params: json!({}) }),

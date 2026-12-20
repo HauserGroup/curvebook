@@ -415,7 +415,14 @@ fn build_leading_row(sheet: &DataSheet, row: usize, decimal_sep: char) -> Leadin
 
     let (x_or_time_display, x_excluded) = match &sheet.archetype {
         TableArchetype::Xy(t) => match &t.x_mode {
-            XColumnMode::GeneratedSequence { .. } => (t.x_value_at(row).map(|v| format_compact_f64(v, decimal_sep)), false),
+            XColumnMode::GeneratedSequence { .. } => {
+                if row < t.row_count() {
+                    let cell = t.materialized_x_cell_at(row);
+                    (Some(format_cell_value(&cell.value, decimal_sep)), cell.excluded)
+                } else {
+                    (None, false)
+                }
+            }
             _ => match t.x_cells.get(row).and_then(|subs| subs.first()) {
                 Some(cell) => (Some(format_cell_value(&cell.value, decimal_sep)), cell.excluded),
                 None => (None, false),
@@ -688,4 +695,24 @@ pub(crate) fn parse_x_cell_widget_id(wid: &str) -> Option<(usize, usize)> {
 pub fn grid_tr(locale: &str, key: &str, fallback: &'static str) -> &'static str {
     let canonical = crate::i18n::normalize_locale(locale);
     crate::i18n::try_tr(canonical, key).or_else(|| crate::i18n::try_tr("en", key)).unwrap_or(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{DataSheet, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+
+    use crate::grid_view::GridViewState;
+
+    #[test]
+    fn hv620_visible_frame_materializes_generated_sequence_x_values() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
+        xy.x_mode = XColumnMode::GeneratedSequence { start: 10.0, step: 2.5, progression: SequenceProgression::Arithmetic };
+        let ds = DataSheet::new("ds-seq", "Seq", TableArchetype::Xy(xy)).unwrap();
+        let grid = GridViewState::default();
+        let frame = grid.visible_frame_for_sheet(&ds);
+        assert_eq!(frame.rows.len(), 4);
+        assert_eq!(frame.rows[0].leading.x_or_time_display.as_deref(), Some("10"));
+        assert_eq!(frame.rows[1].leading.x_or_time_display.as_deref(), Some("12.5"));
+        assert_eq!(frame.rows[2].leading.x_or_time_display.as_deref(), Some("15"));
+    }
 }

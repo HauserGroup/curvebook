@@ -196,11 +196,13 @@ pub(super) fn render_curve_calculus_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_spline_lowess_design(
     ui: &mut Ui,
     doc: &ProjectDocument,
     spec: &AnalysisSpec,
     sp: &SplineLowessSpec,
+    locale_preset: &crate::i18n::LocalePreset,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -240,7 +242,11 @@ pub(super) fn render_spline_lowess_design(
         form.ui.add_space(4.0);
         let using_df = sp.smoothing_df.is_some();
         let knots_val = sp.smoothing_df.map(|df| df.round().clamp_or_lo(2.0, 50.0) as usize).or(sp.smoothing_knots).unwrap_or(5);
-        let value_text = if let Some(df) = sp.smoothing_df { format!("{df:.1}") } else { format!("{knots_val}") };
+        let value_text = if let Some(df) = sp.smoothing_df {
+            crate::grid_view::localize_decimal_str(format!("{df:.1}"), locale_preset)
+        } else {
+            format!("{knots_val}")
+        };
         let knot_lbl = if using_df { "Smoothing df" } else { "Smoothing knots" };
         let knot_step = form.stepper_row(StepperRowSpec::new("edit.spline.knots", knot_lbl, &value_text));
         if knot_step != 0 {
