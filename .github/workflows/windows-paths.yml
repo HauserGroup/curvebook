@@ -12,6 +12,7 @@ on:
       - rust-toolchain.toml
       - 'crates/platform/**'
       - 'crates/format/src/**'
+      - 'crates/format-*/src/**'
       - 'crates/engine/src/**'
       - apps/curvebook/src/os_open_file.rs
       - apps/curvebook/src/paths_and_prefs.rs

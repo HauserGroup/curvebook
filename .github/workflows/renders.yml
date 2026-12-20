@@ -8,6 +8,9 @@ on:
       - ".github/workflows/renders.yml"
       - "apps/curvebook/**"
       - "crates/ui-egui/**"
+      - "crates/ui-kit/**"
+      - "crates/ui-nav/**"
+      - "crates/ui-os/**"
 
 permissions:
   contents: read

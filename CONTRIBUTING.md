@@ -24,7 +24,7 @@ Before writing code or opening a pull request, read [AGENTS.md](AGENTS.md) and [
 
 1. **Independent implementation and original design:** Never inspect the binaries, memory, or bundled assets of proprietary commercial statistical or curve-fitting applications or copy their code, wording, assets, or distinctive visual design. The [limited local JPG reference policy](docs/clean-room.md#limited-local-jpg-reference-policy) permits high-level workflow, information-hierarchy, and functional-organization observations from the designated existing frames, and its familiarity allowance permits matching where commands and regions are placed (never how they look); its provenance, handling, review, and verification restrictions apply. Never depend on or translate copyleft (`GPL-*`, `AGPL-*`, `LGPL-*`) code. Write everything in CurveBook's own words (`cargo xtask cleanroom` and `cargo xtask brands` verify this). Lowercase `.pzfx files` and `.prism files` naming is specifically allowed over clean-room and branding principles and should be preferred across user-facing documentation and GUI labels where appropriate, while bare or capitalised competitor product names and vendor-authored prose or sample files stay forbidden. See [docs/clean-room.md](docs/clean-room.md) for the full policy.
 2. **Never crash:** Workspace clippy lints deny `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `unreachable`, and `unsafe_code`. Handle malformed files, empty selections, degenerate numerical inputs, and RPC/MCP calls via typed `Result` / `Option` errors and bounds-checked slices.
-3. **Statistical rigor & `D1` oracles:** Every routine in `crates/math`, `crates/stats`, `crates/fit`, and `crates/transform` must cite a peer-reviewed reference, document degenerate/edge cases, and validate against verified published/oracle datasets (such as NIST StRD) rather than unverified approximations.
+3. **Statistical rigor & `D1` oracles:** Every routine in `crates/math`, `crates/stats*`, `crates/fit*`, `crates/monte-carlo`, and `crates/transform*` must cite a peer-reviewed reference, document degenerate/edge cases, and validate against verified published/oracle datasets (such as NIST StRD) rather than unverified approximations.
 4. **Assets & zero bundled fonts:** Every asset added to the repository needs a row in [ASSETS.md](ASSETS.md) (and [ATTRIBUTION.md](ATTRIBUTION.md) if third-party). Never commit `.ttf`, `.otf`, `.woff`, or `.woff2` files (`cargo xtask assets`).
 5. **No `chrono` crate & no hardcoded prose counts:** Do not add `chrono` to `Cargo.toml` or hand-roll calendar math; use `std::time::SystemTime::UNIX_EPOCH` / `curvebook-platform` timestamps (see [AGENTS.md](AGENTS.md)). Never hardcode volatile counts (commands, tests, lines) in prose outside machine-checked/generated files (`docs/STATUS.md`, `docs/commands.md`).
 6. **Permissive licences only:** New dependencies must conform to the allowlist in [docs/licences.md](docs/licences.md).
@@ -112,24 +112,24 @@ Trusted auditors review one slice of the codebase at a time and file an **Audit 
 | Slice | Name | Paths |
 |---|---|---|
 | 1 | Math & text | `crates/math`, `crates/text` |
-| 2 | Stats: ANOVA | `crates/stats/src/{anova, manova.rs, multiplicity.rs}` |
-| 3 | Stats: group tests & regression | `crates/stats/src/{two_group, column.rs, regression.rs, glm_ext.rs, simple_logistic.rs, frequency.rs, power.rs}` |
-| 4 | Stats: multivariate, categorical & survival | rest of `crates/stats` |
-| 5 | Fit: solver & results | `crates/fit/src/{solver, solver.rs, linear.rs, diagnostics.rs, result.rs}` |
-| 6 | Fit: model library & formulas | rest of `crates/fit` |
-| 7 | Transform | `crates/transform` |
+| 2 | Stats: ANOVA | `crates/stats-anova` |
+| 3 | Stats: group tests & regression | `crates/{stats, stats-core, stats-regression, stats-power}` |
+| 4 | Stats: multivariate, categorical & survival | `crates/{stats-multivariate, stats-categorical, stats-survival}` |
+| 5 | Fit: solver & results | `crates/fit`, `crates/monte-carlo` |
+| 6 | Fit: model library & formulas | `crates/fit-models` |
+| 7 | Transform | `crates/{transform, transform-core, transform-curve, transform-formula}` |
 | 8 | Document model | `crates/doc` |
-| 9 | File formats (incl. .pzfx and .prism files) | `crates/format` |
+| 9 | File formats (incl. .pzfx and .prism files) | `crates/{format, format-core, format-pzfx, format-archive, format-xlsx}` |
 | 10 | Engine commands | `crates/engine/src/cmd` |
-| 11 | Engine core | rest of `crates/engine` |
-| 12 | Charts | `crates/chart` |
+| 11 | Engine core | rest of `crates/engine`, `crates/methods-report` |
+| 12 | Charts | `crates/chart`, `crates/chart-core` |
 | 13 | Rendering & platform | `crates/{render, svg, pdf, palette, platform}`, `apps/curvebook` |
 | 14 | MCP & CLI | `crates/{mcp, tools}`, `apps/curvebook-cli` |
-| 15 | GUI: analysis dialogs | `crates/ui-egui/src/egui_shell/{stats_modals, graph_modals, transform_modals.rs, fit_modal.rs, stat_anova_modal.rs, power_studio.rs, app_modals.rs, dialog_actions.rs}` |
-| 16 | GUI: data & results | `crates/ui-egui/src/egui_shell/{data_grid, results_view.rs, canvas_view.rs, inspect_bridge.rs, center_stage.rs, import_wizard.rs}` |
-| 17 | GUI: workspace layout | `crates/ui-egui/src/egui_shell/{trailing_studio, leading_dock.rs, welcome_hub.rs, top_chrome.rs, status_footer.rs, portfolio_gallery.rs}` |
+| 15 | GUI: analysis dialogs | `crates/ui-egui/src/egui_shell/{stats_modals, graph_modals, transform_modals, fit_modal, stat_anova_modal, power_studio, app_modals, dialog_actions.rs}` |
+| 16 | GUI: data & results | `crates/ui-egui/src/egui_shell/{data_grid, results_view, canvas_view, inspect_bridge, center_stage, import_wizard}` |
+| 17 | GUI: workspace layout | `crates/ui-egui/src/egui_shell/{trailing_studio, leading_dock, welcome_hub, top_chrome, top_chrome.rs, status_footer, portfolio_gallery}` |
 | 18 | GUI: shell plumbing | rest of `crates/ui-egui/src/egui_shell` |
-| 19 | GUI: outside the shell | rest of `crates/ui-egui` |
+| 19 | GUI: outside the shell | rest of `crates/ui-egui`, `crates/{ui-kit, ui-nav, ui-os, i18n}` |
 | 20 | Tooling & CI | `xtask`, `crates/testkit`, `.github`, `packaging` |
 
 When folders are reorganized, update this table and the slice list in [`audit_report.yml`](.github/ISSUE_TEMPLATE/audit_report.yml) together.
