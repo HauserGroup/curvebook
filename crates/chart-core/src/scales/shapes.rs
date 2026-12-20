@@ -151,7 +151,8 @@ pub(super) fn render_shape_annotation(
 }
 
 fn rounded_rect_path(r: RectPt) -> Path2D {
-    let rad = crate::clamp_f64_safe(r.width.min(r.height) * 0.15, 1.0, 8.0);
+    let max_rad = crate::clamp_f64_safe(0.5 * r.width.min(r.height), 0.0, 8.0);
+    let rad = crate::clamp_f64_safe(r.width.min(r.height) * 0.15, 0.0, max_rad);
     let x0 = r.x;
     let x1 = r.right();
     let y0 = r.y;

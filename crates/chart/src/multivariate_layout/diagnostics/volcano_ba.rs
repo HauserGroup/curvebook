@@ -18,7 +18,7 @@ use curvebook_text::RichText;
 use super::super::multivariate::cell_token;
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_empty_diagnostic,
-    emit_horizontal_ref_line, emit_vertical_ref_line, layout_diag_xy_frame,
+    emit_horizontal_ref_line, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
     DiagPoint, active_xy_pairs_with_sources, find_header_col, find_matching_result_checked, find_matching_result_where,
@@ -276,15 +276,13 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let (x_min, x_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.diag.x), b.max(p.diag.x)));
     let (y_min, y_max) = pts.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p.diag.y), b.max(p.diag.y)));
     let raw_x_abs = x_min.abs().max(x_max.abs());
-    let x_abs = match fc_cuts_opt {
-        Some((fc_neg, fc_pos)) => raw_x_abs.max(fc_neg.abs()).max(fc_pos.abs()).max(1.0) * 1.1,
-        None => {
-            if raw_x_abs > 1e-12 {
-                raw_x_abs * 1.1
-            } else {
-                1.0
-            }
-        }
+    let x_abs = if let Some((fc_neg, fc_pos)) = fc_cuts_opt {
+        let base = raw_x_abs.max(fc_neg.abs()).max(fc_pos.abs());
+        if base > 0.0 { base * 1.1 } else { 1.1 }
+    } else if raw_x_abs > 0.0 {
+        raw_x_abs * 1.1
+    } else {
+        1.0
     };
 
     let default_x_title = if is_difference_units { "Difference (A - B)" } else { "log2 Fold Change" };
@@ -369,14 +367,14 @@ pub(in crate::multivariate_layout) fn compile_volcano(
     let crosshair_stroke = solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed);
     if let Some((fc_neg, fc_pos)) = fc_cuts_opt {
         for xv in [fc_neg, fc_pos] {
-            emit_vertical_ref_line(scene, &x_axis, xv, crosshair_stroke);
+            emit_vertical_ref_line(scene, &x_axis, &y_axis, xv, crosshair_stroke);
         }
     } else if !has_user_x_thresholds {
-        emit_vertical_ref_line(scene, &x_axis, 0.0, crosshair_stroke);
+        emit_vertical_ref_line(scene, &x_axis, &y_axis, 0.0, crosshair_stroke);
     }
-    emit_horizontal_ref_line(scene, &y_axis, p_thresh, crosshair_stroke);
+    emit_horizontal_ref_line(scene, &x_axis, &y_axis, p_thresh, crosshair_stroke);
     if let Some(ceil_y) = y_ceil {
-        emit_horizontal_ref_line(scene, &y_axis, ceil_y, solid_stroke(Rgba8::rgba(120, 128, 140, 165), 0.75, LineDashStyle::Dotted));
+        emit_horizontal_ref_line(scene, &x_axis, &y_axis, ceil_y, solid_stroke(Rgba8::rgba(120, 128, 140, 165), 0.75, LineDashStyle::Dotted));
     }
 
     for &idx in &vector_indices {
@@ -1018,8 +1016,8 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
     let y_min = raw_y_min.min(loa_lo);
     let y_max = raw_y_max.max(loa_hi);
 
-    let x_pad = (x_max - x_min).max(1.0) * 0.1;
-    let y_pad = (y_max - y_min).max(1.0) * 0.14;
+    let x_pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.1);
+    let y_pad = proportional_axis_pad(&graph.spec, y_min, y_max, 0.14);
     let frame_graph = apply_default_axis_titles(
         graph,
         "Average of Methods",
@@ -1052,12 +1050,12 @@ pub(in crate::multivariate_layout) fn compile_bland_altman(
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let ref_specs = [
-        (bias, solid_stroke(Rgba8::rgb(0, 114, 178), 1.4, LineDashStyle::Solid), format!("Bias: {bias:.2}")),
+        (bias, solid_stroke(Rgba8::rgb(0, 114, 178), 1.4, LineDashStyle::Solid), format!("Bias: {}", format_diag_compact_value(bias))),
         (loa_hi, solid_stroke(Rgba8::rgb(213, 94, 0), 1.2, LineDashStyle::Dashed), loa_hi_label),
         (loa_lo, solid_stroke(Rgba8::rgb(213, 94, 0), 1.2, LineDashStyle::Dashed), loa_lo_label),
     ];
     for (val, stroke, label) in ref_specs {
-        if let Some(yp) = emit_horizontal_ref_line(scene, &y_axis, val, stroke) {
+        if let Some(yp) = emit_horizontal_ref_line(scene, &x_axis, &y_axis, val, stroke) {
             scene.primitives.push(ScenePrimitive::Text(PositionedText {
                 rich: RichText::plain(label),
                 anchor_pt: PointPt::new(r.right() - 4.0, (yp - 3.5).max(r.y + 8.0)),
@@ -1113,23 +1111,22 @@ fn format_bland_altman_loa_labels(
     z_expected: f64,
     force_nonparametric: bool,
 ) -> (String, String) {
+    let (hi_s, lo_s) = (format_diag_compact_value(loa_hi), format_diag_compact_value(loa_lo));
     if !force_nonparametric {
-        if let Some(sd) = sd_bias_opt.filter(|s| s.is_finite() && *s > 1e-12) {
-            let k_hi = (loa_hi - bias) / sd;
-            let k_lo = (bias - loa_lo) / sd;
+        if let Some(sd) = sd_bias_opt.filter(|s| s.is_finite() && *s > 0.0) {
+            let (k_hi, k_lo) = ((loa_hi - bias) / sd, (bias - loa_lo) / sd);
             if k_hi.is_finite() && k_lo.is_finite() && k_hi > 0.0 && k_lo > 0.0 && (k_hi - k_lo).abs() <= 1e-2 {
                 let k = 0.5 * (k_hi + k_lo);
-                return (format!("+{k:.2} SD: {loa_hi:.2}"), format!("-{k:.2} SD: {loa_lo:.2}"));
+                return (format!("+{k:.2} SD: {hi_s}"), format!("-{k:.2} SD: {lo_s}"));
             }
         } else {
-            let d_hi = loa_hi - bias;
-            let d_lo = bias - loa_lo;
-            if d_hi.is_finite() && d_lo.is_finite() && d_hi > 0.0 && d_lo > 0.0 && (d_hi - d_lo).abs() <= 1e-6 * bias.abs().max(d_hi).max(1.0) {
-                return (format!("+{z_expected:.2} SD: {loa_hi:.2}"), format!("-{z_expected:.2} SD: {loa_lo:.2}"));
+            let (d_hi, d_lo) = (loa_hi - bias, bias - loa_lo);
+            if d_hi.is_finite() && d_lo.is_finite() && d_hi > 0.0 && d_lo > 0.0 && (d_hi - d_lo).abs() <= 1e-6 * bias.abs().max(d_hi) {
+                return (format!("+{z_expected:.2} SD: {hi_s}"), format!("-{z_expected:.2} SD: {lo_s}"));
             }
         }
     }
-    (format!("Upper LoA: {loa_hi:.2}"), format!("Lower LoA: {loa_lo:.2}"))
+    (format!("Upper LoA: {hi_s}"), format!("Lower LoA: {lo_s}"))
 }
 
 fn is_nonparametric_bland_altman(res: &ResultSheet) -> bool {

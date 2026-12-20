@@ -5,20 +5,19 @@
 //! clusters in a data set via the gap statistic. *Journal of the Royal Statistical Society:
 //! Series B (Statistical Methodology)*, 63(2), 411–423.
 
-use curvebook_doc::{GraphSheet, KMeansAlgorithm, ProjectDocument, ResultSheet, ResultTab, TableArchetype, VariableRole};
+use curvebook_doc::{ErrorBarSpec, GraphSheet, KMeansAlgorithm, ProjectDocument, ResultSheet, ResultTab, TableArchetype, VariableRole};
 use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, Rgba8};
 use curvebook_stats::multivariate::compute_gap_statistic;
 use curvebook_text::RichText;
 
 use super::scatter_common::{
-    apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, emit_vertical_whisker,
-    layout_diag_xy_frame,
+    apply_default_axis_titles, diag_circle_marker, emit_empty_diagnostic, emit_mapped_polyline, emit_vertical_ref_line, layout_diag_xy_frame,
 };
 use super::{find_header_col, find_matching_result_where_checked, has_blocked_matching_result, resolve_source_data_sheet_checked, result_cell_num};
 use crate::markers::emit_marker;
 use crate::scene::{ChartError, ChartScene, ChartWarning, PlottedPointMeta, PointPt, PositionedText, ScenePrimitive, SourceCellId, TextAnchor};
 use crate::survival_cat::{PlotMarginConfig, solid_stroke};
-use crate::xy::format_point_value;
+use crate::xy::{AxisErrorTarget, emit_directional_error_bar, format_point_value};
 
 fn is_k_header(h: &str) -> bool {
     h.contains("cluster") || h == "k" || h.ends_with("(k)")
@@ -124,7 +123,7 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
 
     // 1. Optimal-k vertical dashed marker line + inside-plot callout.
     if let Some(k_opt) = optimal_k
-        && let Some(x_opt_pt) = emit_vertical_ref_line(scene, &x_axis, k_opt, solid_stroke(accent, 1.1, LineDashStyle::Dashed))
+        && let Some(x_opt_pt) = emit_vertical_ref_line(scene, &x_axis, &y_axis, k_opt, solid_stroke(accent, 1.1, LineDashStyle::Dashed))
     {
         let k_text = if (k_opt - k_opt.round()).abs() <= 1e-9 { format!("k* = {}", k_opt.round() as i64) } else { format!("k* = {k_opt:.2}") };
         let place_left = x_opt_pt > r.x + r.width * 0.72;
@@ -151,19 +150,26 @@ pub(in crate::multivariate_layout) fn compile_gap_statistic_plot(
 
     // 3. ± s_k error bars + point markers (highlighting optimal k).
     let sheet_id = graph.spec.primary_source_sheet_id.clone();
-    let err_stroke = solid_stroke(primary, 1.0, LineDashStyle::Solid);
-    let cap_half = 3.2;
+    let style = crate::resolve_figure_style(doc, &graph.spec);
+    let base_eb = ErrorBarSpec { stroke_width_pt: 1.0, cap_width_pt: 6.4, color: Some(primary), ..ErrorBarSpec::default() };
+    let opt_eb = ErrorBarSpec { stroke_width_pt: 1.15, cap_width_pt: 6.4, color: Some(accent), ..ErrorBarSpec::default() };
     for (idx, pt) in pts.iter().enumerate() {
-        let (Some((_, px)), Some((_, py))) = (x_axis.map_value(pt.k), y_axis.map_value(pt.gap)) else {
+        let (Some((_, px)), Some((y_seg_idx, py))) = (x_axis.map_value(pt.k), y_axis.map_value(pt.gap)) else {
             continue;
         };
         let is_opt = optimal_k.is_some_and(|ok| (pt.k - ok).abs() <= 1e-6);
 
         if pt.se > 0.0 {
-            let (_, py_lo, _) = y_axis.map_clamped_to_nearest(pt.gap - pt.se);
-            let (_, py_hi, _) = y_axis.map_clamped_to_nearest(pt.gap + pt.se);
-            let stroke = if is_opt { solid_stroke(accent, 1.15, LineDashStyle::Solid) } else { err_stroke };
-            emit_vertical_whisker(scene, px, py_lo, py_hi, cap_half, stroke, r);
+            let seg_clip = y_axis.segment_clip_rect(r, y_seg_idx);
+            let eb_spec = if is_opt { &opt_eb } else { &base_eb };
+            emit_directional_error_bar(
+                scene,
+                px,
+                pt.gap,
+                pt.gap - pt.se,
+                pt.gap + pt.se,
+                AxisErrorTarget { axis: &y_axis, is_vertical: true, spec: eb_spec, default_color: primary, clip: seg_clip, style: &style },
+            );
         }
 
         let marker = if is_opt {

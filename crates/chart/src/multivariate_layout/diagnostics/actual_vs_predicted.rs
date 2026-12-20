@@ -9,7 +9,7 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, emit_diag_scatter_points, emit_diag_stat_badge, emit_empty_diagnostic,
-    emit_segmented_line_pairs, layout_diag_xy_frame,
+    emit_mapped_polyline, emit_segmented_line_pairs, format_diag_p_eq, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
     DiagPoint, GLM_DIAG_TAB_IDS, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, extract_filtered_tab_diag_points,
@@ -18,8 +18,8 @@ use super::{
 };
 use crate::markers::{MarkerSizingMode, emit_marker};
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
-use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PlottedPointMeta, PointPt, ScenePrimitive, SourceCellId};
-use crate::survival_cat::{PlotMarginConfig, path_line, path_move, solid_stroke};
+use crate::scene::{ChartError, ChartScene, ChartWarning, PlottedPointMeta, PointPt, SourceCellId};
+use crate::survival_cat::{PlotMarginConfig, solid_stroke};
 use crate::xy::format_point_value;
 
 struct ActualVsPredExtracted {
@@ -78,7 +78,7 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
     let (x_bounds, y_bounds) = if extracted.is_probability_scale && lo >= -1e-6 && hi <= 1.0 + 1e-6 {
         ((-0.04, 1.04), (-0.04, 1.04))
     } else {
-        let pad = (hi - lo).max(1.0) * 0.08;
+        let pad = proportional_axis_pad(&graph.spec, lo, hi, 0.08);
         ((lo - pad, hi + pad), (lo - pad, hi + pad))
     };
 
@@ -131,29 +131,20 @@ pub(in crate::multivariate_layout) fn compile_actual_vs_predicted_plot(
     if !cal_bins.is_empty() {
         let mut sorted_bins = cal_bins;
         sorted_bins.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-        let mut line_path = Path2D::new();
-        let mut started = false;
-        let mut mapped_bins = Vec::with_capacity(sorted_bins.len());
-        for (exp_r, obs_r, lbl) in sorted_bins {
-            if let (Some((_, px)), Some((_, py))) = (x_axis.map_value(exp_r), y_axis.map_value(obs_r)) {
-                let pt = PointPt::new(px, py);
-                if !started {
-                    path_move(&mut line_path, pt);
-                    started = true;
-                } else {
-                    path_line(&mut line_path, pt);
-                }
-                mapped_bins.push((pt, exp_r, obs_r, lbl));
-            }
-        }
-        if mapped_bins.len() >= 2 {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: line_path,
-                fill: None,
-                stroke: Some(solid_stroke(cal_color, 1.6, LineDashStyle::Solid)),
-                clip: Some(r),
-            });
-        }
+        emit_mapped_polyline(
+            scene,
+            &x_axis,
+            &y_axis,
+            sorted_bins.iter().map(|&(exp_r, obs_r, _)| (exp_r, obs_r)),
+            solid_stroke(cal_color, 1.6, LineDashStyle::Solid),
+        );
+        let mapped_bins: Vec<_> = sorted_bins
+            .into_iter()
+            .filter_map(|(exp_r, obs_r, lbl)| match (x_axis.map_value(exp_r), y_axis.map_value(obs_r)) {
+                (Some((_, px)), Some((_, py))) => Some((PointPt::new(px, py), exp_r, obs_r, lbl)),
+                _ => None,
+            })
+            .collect();
         let bin_marker = MarkerStyle {
             shape: MarkerShape::Diamond,
             fill_mode: MarkerFillMode::Filled,
@@ -288,8 +279,11 @@ fn extract_actual_vs_pred(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
             AnalysisKind::GeneralizedLinearModel(GlmSpec { family: GlmFamily::Logistic, .. }) | AnalysisKind::SimpleLogisticRegression(_)
         );
         let calibration_bins = res.tabs.iter().find(|t| t.id == "glm-logistic-calibration").map(extract_calibration_bins).unwrap_or_default();
-        let hl_badge =
-            res.scalars.iter().find(|s| s.key == "Hosmer-Lemeshow P" && s.value.is_finite()).map(|s| format!("Hosmer-Lemeshow P = {:.4}", s.value));
+        let hl_badge = res
+            .scalars
+            .iter()
+            .find(|s| s.key == "Hosmer-Lemeshow P" && s.value.is_finite())
+            .map(|s| format!("Hosmer-Lemeshow {}", format_diag_p_eq(s.value)));
 
         let row_tab = find_preferred_diag_tab(
             res,

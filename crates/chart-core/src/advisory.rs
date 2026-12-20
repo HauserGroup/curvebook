@@ -130,7 +130,14 @@ fn check_too_many_colors(spec: &GraphSpec, doc: &ProjectDocument) -> Option<Char
             if distinct_colors.len() <= 1 {
                 return None;
             }
-            (spec.series.len(), spec.palette)
+            let palette_len = spec.palette.descriptor().swatches.len();
+            // Count distinct colours unless every swatch in a <=8-colour palette was exhausted and wrapped (`HV-618`).
+            let count = if palette_len <= 8 && distinct_colors.len() >= palette_len && spec.series.len() > palette_len {
+                spec.series.len()
+            } else {
+                distinct_colors.len()
+            };
+            (count, spec.palette)
         }
         GraphKind::Diagnostic(_) => return None,
     };

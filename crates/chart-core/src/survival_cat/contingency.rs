@@ -64,7 +64,12 @@ pub(super) fn compile_contingency(
     }
 
     let data_max = if let Some(scale_top) = proportion_scale {
-        if is_stacked { scale_top } else { values.iter().flat_map(|r| r.iter()).copied().fold(0.0_f64, f64::max).max(1.0) }
+        if is_stacked {
+            scale_top
+        } else {
+            let obs_max = values.iter().flat_map(|r| r.iter()).copied().fold(0.0_f64, f64::max);
+            if obs_max > 0.0 { obs_max } else { 1.0 }
+        }
     } else if is_stacked {
         values.iter().map(|r| r.iter().sum::<f64>()).fold(0.0_f64, f64::max).max(1.0)
     } else {
@@ -95,7 +100,6 @@ pub(super) fn compile_contingency(
 
     let r = scene.plot_rect_pt;
     let bar_border = solid_stroke(Rgba8::BLACK, 0.75, LineDashStyle::Solid);
-    let y_base_pt = y_axis.map_value(0.0).map_or(r.bottom(), |(_, pt)| crate::clamp_f64_safe(pt, r.y, r.bottom()));
     let mut warned_log_clip = false;
 
     for (cat_idx, row_vals) in values.iter().enumerate() {
@@ -116,39 +120,34 @@ pub(super) fn compile_contingency(
                     continue;
                 }
                 let top_val = acc + val;
-                let Some((_, y_top)) = y_axis.map_value(top_val) else {
+                let spans = y_axis.map_interval(acc, top_val);
+                if spans.is_empty() {
                     acc = top_val;
                     continue;
-                };
-                let y_bot = match y_axis.map_value(acc) {
-                    Some((_, yb)) => yb,
-                    None if acc <= 0.0 => {
-                        if !warned_log_clip {
-                            scene.warnings.push(ChartWarning::new(
-                                "log_axis_floor_clip",
-                                "clipped stacked contingency base count 0.0 to lower axis floor on positive-domain Y axis",
-                            ));
-                            warned_log_clip = true;
-                        }
-                        y_base_pt
-                    }
-                    None => {
-                        acc = top_val;
-                        continue;
-                    }
-                };
-                let rect = RectPt::new(center_x - bar_w * 0.5, y_top.min(y_bot), bar_w, (y_bot - y_top).abs().max(0.5));
+                }
+                if acc <= 0.0 && y_axis.map_value(acc).is_none() && !warned_log_clip {
+                    scene.warnings.push(ChartWarning::new(
+                        "log_axis_floor_clip",
+                        "clipped stacked contingency base count 0.0 to lower axis floor on positive-domain Y axis",
+                    ));
+                    warned_log_clip = true;
+                }
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
                 let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
-                crate::hatching::emit_patterned_rect(
-                    &mut scene.primitives,
-                    rect,
-                    color,
-                    pattern,
-                    Some(bar_border),
-                    Some(r),
-                    crate::hatching::HatchMetrics::PLOT,
-                );
+                for span in spans {
+                    let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
+                    let rect =
+                        RectPt::new(center_x - bar_w * 0.5, span.start_pt.min(span.end_pt), bar_w, (span.end_pt - span.start_pt).abs().max(0.5));
+                    crate::hatching::emit_patterned_rect(
+                        &mut scene.primitives,
+                        rect,
+                        color,
+                        pattern,
+                        Some(bar_border),
+                        Some(seg_clip),
+                        crate::hatching::HatchMetrics::PLOT,
+                    );
+                }
                 acc = top_val;
             }
         } else if is_superimposed {
@@ -156,24 +155,30 @@ pub(super) fn compile_contingency(
             let mut order: Vec<(usize, f64)> = row_vals.iter().copied().enumerate().collect();
             order.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()).then_with(|| a.0.cmp(&b.0)));
             for (rank, &(s_idx, val)) in order.iter().enumerate() {
-                let Some((_, y_top)) = y_axis.map_value(val) else { continue };
+                if !val.is_finite() {
+                    continue;
+                }
                 let narrow = (1.0 - 0.12 * (rank as f64).min(4.0)).max(0.35);
                 let bar_w = match contingency_bar_width_override(&graph.spec, s_idx) {
                     Some(ov) => ov * narrow,
                     None => (default_base_w * narrow).max(4.0),
                 };
-                let rect = RectPt::new(center_x - bar_w * 0.5, y_top.min(y_base_pt), bar_w, (y_base_pt - y_top).abs().max(0.5));
                 let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
                 let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
-                crate::hatching::emit_patterned_rect(
-                    &mut scene.primitives,
-                    rect,
-                    color,
-                    pattern,
-                    Some(bar_border),
-                    Some(r),
-                    crate::hatching::HatchMetrics::PLOT,
-                );
+                for span in y_axis.map_interval(0.0, val) {
+                    let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
+                    let rect =
+                        RectPt::new(center_x - bar_w * 0.5, span.start_pt.min(span.end_pt), bar_w, (span.end_pt - span.start_pt).abs().max(0.5));
+                    crate::hatching::emit_patterned_rect(
+                        &mut scene.primitives,
+                        rect,
+                        color,
+                        pattern,
+                        Some(bar_border),
+                        Some(seg_clip),
+                        crate::hatching::HatchMetrics::PLOT,
+                    );
+                }
             }
         } else {
             let n_s = mat.series_labels.len().max(1);
@@ -182,17 +187,21 @@ pub(super) fn compile_contingency(
             let placements = crate::scales::position::dodge_contingency_bars(center_x, slot_w, n_s, group_ratio, &overrides);
             for (s_idx, &val) in row_vals.iter().enumerate() {
                 let Some(&(x_left, drawn_w)) = placements.get(s_idx) else { continue };
-                if let Some((_, y_top)) = y_axis.map_value(val) {
-                    let rect = RectPt::new(x_left, y_top.min(y_base_pt), drawn_w, (y_base_pt - y_top).abs().max(0.5));
-                    let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
-                    let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
+                if !val.is_finite() {
+                    continue;
+                }
+                let color = mat.series_colors.get(s_idx).copied().unwrap_or_else(|| graph.spec.palette.color_at(s_idx));
+                let pattern = mat.series_patterns.get(s_idx).copied().unwrap_or(FillPattern::Solid);
+                for span in y_axis.map_interval(0.0, val) {
+                    let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);
+                    let rect = RectPt::new(x_left, span.start_pt.min(span.end_pt), drawn_w, (span.end_pt - span.start_pt).abs().max(0.5));
                     crate::hatching::emit_patterned_rect(
                         &mut scene.primitives,
                         rect,
                         color,
                         pattern,
                         Some(bar_border),
-                        Some(r),
+                        Some(seg_clip),
                         crate::hatching::HatchMetrics::PLOT,
                     );
                 }

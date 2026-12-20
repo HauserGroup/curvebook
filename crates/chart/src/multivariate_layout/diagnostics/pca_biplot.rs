@@ -456,8 +456,8 @@ pub(in crate::multivariate_layout) fn compile_pca_biplot(
 
     // 1. Subtle dashed origin crosshairs (PC1 = 0, PC2 = 0).
     let origin_stroke = solid_stroke(Rgba8::rgba(130, 138, 150, 140), 0.75, LineDashStyle::Dashed);
-    emit_vertical_ref_line(scene, &x_axis, 0.0, origin_stroke);
-    emit_horizontal_ref_line(scene, &y_axis, 0.0, origin_stroke);
+    emit_vertical_ref_line(scene, &x_axis, &y_axis, 0.0, origin_stroke);
+    emit_horizontal_ref_line(scene, &x_axis, &y_axis, 0.0, origin_stroke);
 
     // 2. Observation score scatter markers.
     let style = crate::resolve_figure_style(doc, &graph.spec);

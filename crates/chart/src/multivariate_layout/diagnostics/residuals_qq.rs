@@ -7,7 +7,7 @@ use curvebook_stats::common::quartiles_hinge;
 
 use super::scatter_common::{
     DiagScatterStyle, apply_default_axis_titles, diag_circle_marker, diag_points_xy_extents, emit_diag_scatter_points, emit_empty_diagnostic,
-    emit_horizontal_ref_line, emit_segmented_linear_ref_line, layout_diag_xy_frame,
+    emit_horizontal_ref_line, emit_segmented_linear_ref_line, layout_diag_xy_frame, proportional_axis_pad,
 };
 use super::{
     DiagPoint, active_mv_xy_pairs_with_sources, active_xy_pairs_with_sources, collect_ds_active_values_with_sources, extract_residuals_tab_points,
@@ -33,8 +33,8 @@ pub(in crate::multivariate_layout) fn compile_residual_plot(
 
     let ((x_min, x_max), (raw_y_min, raw_y_max)) = diag_points_xy_extents(&pts);
     let (y_min, y_max) = (raw_y_min.min(0.0), raw_y_max.max(0.0));
-    let x_pad = (x_max - x_min).max(1.0) * 0.08;
-    let y_pad = (y_max - y_min).max(1.0) * 0.12;
+    let x_pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.08);
+    let y_pad = proportional_axis_pad(&graph.spec, y_min, y_max, 0.12);
     let frame_graph = apply_default_axis_titles(graph, "Fitted Value", "Residual", false);
 
     let (x_axis, y_axis) = layout_diag_xy_frame(
@@ -47,7 +47,7 @@ pub(in crate::multivariate_layout) fn compile_residual_plot(
         typography,
     );
 
-    emit_horizontal_ref_line(scene, &y_axis, 0.0, solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed));
+    emit_horizontal_ref_line(scene, &x_axis, &y_axis, 0.0, solid_stroke(Rgba8::rgb(110, 118, 128), 1.0, LineDashStyle::Dashed));
 
     emit_diag_scatter_points(
         scene,
@@ -142,8 +142,8 @@ fn compile_qq_plot(
 
     pts.sort_by(|a, b| a.x.total_cmp(&b.x).then_with(|| a.y.total_cmp(&b.y)));
     let ((x_min, x_max), (y_min, y_max)) = diag_points_xy_extents(&pts);
-    let x_pad = (x_max - x_min).max(1.0) * 0.1;
-    let y_pad = (y_max - y_min).max(1.0) * 0.1;
+    let x_pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.1);
+    let y_pad = proportional_axis_pad(&graph.spec, y_min, y_max, 0.1);
     let frame_graph = apply_default_axis_titles(graph, cfg.default_x_title, cfg.default_y_title, true);
 
     let (x_axis, y_axis) = layout_diag_xy_frame(

@@ -469,8 +469,8 @@ fn compile_bubble_scatter(
 
     let (x_min, x_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
     let (y_min, y_max) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
-    let x_pad = if x_is_cat { 0.5 } else { (x_max - x_min).max(1.0) * 0.08 };
-    let y_pad = (y_max - y_min).max(1.0) * 0.08;
+    let x_pad = if x_is_cat { 0.5 } else { super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, x_min, x_max, 0.08) };
+    let y_pad = super::diagnostics::scatter_common::proportional_axis_pad(&graph.spec, y_min, y_max, 0.08);
     let has_colorbar = color_spec_opt.is_some();
     let x_cats_opt = x_is_cat.then(|| x_levels.iter().enumerate().map(|(i, lbl)| (i as f64, lbl.clone())).collect::<Vec<_>>());
     let info_id = doc.paired_info_sheet_id(&graph.spec.primary_source_sheet_id);
@@ -513,7 +513,7 @@ fn compile_bubble_scatter(
         let (lo, hi) = resolve_continuous_color_domain(&points, domain_clamp, &spec.ramp, spec.scale, spec.center, &mut scene.warnings);
         spec.with_domain(lo, hi)
     });
-    let max_abs_s = points.iter().map(|p| p.size_scalar.unwrap_or(1.0).abs()).fold(0.0_f64, f64::max);
+    let max_abs_s = points.iter().filter_map(|p| p.size_scalar.map(f64::abs)).fold(0.0_f64, f64::max);
 
     let mut grouped_screen: Vec<Vec<(f64, f64)>> = vec![Vec::new(); cat_levels.len().max(1)];
     let mut mapped_points = Vec::with_capacity(points.len());
@@ -654,7 +654,11 @@ fn bubble_radius_pt(size: SizeChannelMapping, scalar: f64, max_abs_s: f64) -> f6
         SizeChannelMapping::Variable { min_radius_pt, max_radius_pt, .. } => {
             let lo = min_radius_pt.min(max_radius_pt).max(1.2);
             let hi = max_radius_pt.max(min_radius_pt).max(lo);
-            if max_abs_s <= 1e-12 { 0.5 * (lo + hi) } else { crate::clamp_f64_safe(hi * (scalar.abs() / max_abs_s).sqrt(), lo, hi) }
+            if !max_abs_s.is_finite() || max_abs_s <= 0.0 {
+                0.5 * (lo + hi)
+            } else {
+                crate::clamp_f64_safe(hi * (scalar.abs() / max_abs_s).sqrt(), lo, hi)
+            }
         }
     }
 }

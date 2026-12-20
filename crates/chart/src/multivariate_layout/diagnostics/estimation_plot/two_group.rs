@@ -120,12 +120,18 @@ pub(super) fn compile_gardner_altman(
         y_max = 1.0;
     }
     let y_bounds = if use_log_y || data.effect_mode == EffectMode::GeometricMeanRatio {
-        let lo = (y_min / 1.15).max(1e-30);
+        let lo = (y_min / 1.15).max(f64::MIN_POSITIVE);
         let hi = (y_max * 1.15).max(lo * 1.25);
         (lo, hi)
     } else {
         let raw_span = y_max - y_min;
-        let y_pad = if raw_span > 1e-12 { raw_span * 0.12 } else { y_min.abs().max(1.0) * 0.15 };
+        let y_pad = if raw_span > 0.0 {
+            raw_span * 0.12
+        } else if y_min != 0.0 {
+            y_min.abs() * 0.15
+        } else {
+            0.15
+        };
         (y_min - y_pad, y_max + y_pad)
     };
 
@@ -335,7 +341,7 @@ fn render_floating_difference_axis(
         .first()
         .map_or((data.group_a.mean - 1.0, data.group_a.mean + 1.0), |s| (s.domain_min.min(s.domain_max), s.domain_min.max(s.domain_max)));
     let (max_diff_lo, max_diff_hi) = if is_ratio {
-        let lo = (dom_lo / data.group_a.mean).max(1e-12);
+        let lo = (dom_lo / data.group_a.mean).max(f64::MIN_POSITIVE);
         let hi = (dom_hi / data.group_a.mean).max(lo * 1.01);
         (lo, hi)
     } else {
@@ -358,11 +364,18 @@ fn render_floating_difference_axis(
         d_hi = (d_hi * 1.12).min(max_diff_hi);
     } else {
         let d_span = (d_hi - d_lo).abs();
-        let d_pad = if d_span > 1e-12 { d_span * 0.12 } else { (max_diff_hi - max_diff_lo).abs().max(1.0) * 0.12 };
+        let max_diff_span = (max_diff_hi - max_diff_lo).abs();
+        let d_pad = if d_span > 0.0 {
+            d_span * 0.12
+        } else if max_diff_span > 0.0 {
+            max_diff_span * 0.12
+        } else {
+            0.12
+        };
         d_lo = (d_lo - d_pad).max(max_diff_lo);
         d_hi = (d_hi + d_pad).min(max_diff_hi);
     }
-    if d_hi <= d_lo + 1e-12 {
+    if d_hi <= d_lo {
         d_lo = max_diff_lo;
         d_hi = max_diff_hi;
     }
@@ -805,8 +818,15 @@ fn extract_estimation_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: 
 
     if diff_ci.is_none() {
         if !warnings.iter().any(|w| w.code == "estimation_bootstrap_degenerate") {
-            let zero_var_groups = obs_a.windows(2).all(|w| matches!(w, [a, b] if (a.value - b.value).abs() <= 1e-12))
-                && obs_b.windows(2).all(|w| matches!(w, [a, b] if (a.value - b.value).abs() <= 1e-12));
+            let is_const = |obs: &[ObsPoint]| {
+                obs.windows(2).all(|w| {
+                    matches!(w, [a, b] if {
+                        let scale = a.value.abs().max(b.value.abs());
+                        (a.value - b.value).abs() <= scale * 1e-12
+                    })
+                })
+            };
+            let zero_var_groups = is_const(&obs_a) && is_const(&obs_b);
             if zero_var_groups {
                 warnings.push(ChartWarning::new("estimation_bootstrap_degenerate", "zero-variance groups: confidence interval omitted"));
             }

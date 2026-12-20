@@ -515,6 +515,29 @@ impl ResolvedAxis {
         out
     }
 
+    /// Build the sub-rectangle of `plot_rect` confined to `segment_index` along this axis's
+    /// orientation, so broken-axis bars, boxes, whiskers, and violins cannot paint across gaps.
+    #[must_use]
+    pub fn segment_clip_rect(&self, plot_rect: RectPt, segment_index: usize) -> RectPt {
+        let Some(seg) = self.segments.get(segment_index) else {
+            return plot_rect;
+        };
+        let lo = seg.span_start_pt.min(seg.span_end_pt);
+        let hi = seg.span_start_pt.max(seg.span_end_pt);
+        match self.orientation {
+            AxisOrientation::Horizontal => {
+                let x0 = lo.max(plot_rect.x);
+                let x1 = hi.min(plot_rect.right());
+                RectPt::new(x0, plot_rect.y, (x1 - x0).max(0.0), plot_rect.height)
+            }
+            AxisOrientation::Vertical => {
+                let y0 = lo.max(plot_rect.y);
+                let y1 = hi.min(plot_rect.bottom());
+                RectPt::new(plot_rect.x, y0, plot_rect.width, (y1 - y0).max(0.0))
+            }
+        }
+    }
+
     /// Map a data point and error-bar bounds `[lower, upper]` across all matching segments,
     /// clamping non-positive log lower bounds to the positive floor with diagnostics.
     #[must_use]

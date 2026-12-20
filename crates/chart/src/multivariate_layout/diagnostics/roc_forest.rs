@@ -11,7 +11,9 @@ use curvebook_stats::roc::{RocCiMethod, roc_curve_analysis};
 use curvebook_text::{RichText, parse_markup};
 
 use super::super::multivariate::{cell_token, column_categorical_levels};
-use super::scatter_common::{apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, layout_diag_xy_frame};
+use super::scatter_common::{
+    apply_default_axis_titles, emit_empty_diagnostic, emit_vertical_ref_line, format_diag_compact_value, layout_diag_xy_frame, proportional_axis_pad,
+};
 use super::{
     find_header_col, find_matching_result_where_checked, has_blocked_matching_result, raw_matching_results, resolve_source_data_sheet_checked,
     result_cell_num,
@@ -320,7 +322,9 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     {
         seg.scale = AxisScale::Log10;
     }
-    let default_x_title = if is_ratio { "Effect Ratio (95% CI)" } else { "Effect Estimate (95% CI)" };
+    let ci_pct_raw = format!("{:.2}", extracted.confidence.percent());
+    let ci_pct = curvebook_math::format::trim_decimal_trailing_zeros(&ci_pct_raw);
+    let default_x_title = if is_ratio { format!("Effect Ratio ({ci_pct}% CI)") } else { format!("Effect Estimate ({ci_pct}% CI)") };
     let working_graph = apply_default_axis_titles(&working_graph, default_x_title, "", true);
     let graph = &working_graph;
 
@@ -349,7 +353,12 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let x_bounds = forest_x_bounds(&entries, graph, ref_x, is_log);
 
     let style = crate::resolve_figure_style(doc, &graph.spec);
-    let ci_labels: Vec<String> = entries.iter().map(|e| format!("{:.2} [{:.2}, {:.2}]", e.estimate, e.lower, e.upper)).collect();
+    let ci_labels: Vec<String> = entries
+        .iter()
+        .map(|e| {
+            format!("{} [{}, {}]", format_diag_compact_value(e.estimate), format_diag_compact_value(e.lower), format_diag_compact_value(e.upper))
+        })
+        .collect();
     let max_ci_w = ci_labels.iter().map(|s| text_metrics(s, style.dense_pt, typography).width_pt).fold(0.0_f64, f64::max);
     let max_lbl_w = entries
         .iter()
@@ -364,7 +373,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
         })
         .fold(0.0_f64, f64::max);
     let empty_cat_y: [(f64, String); 0] = [];
-    let (x_axis, _, _) = layout_and_render_segmented_chrome(
+    let (x_axis, y_axis, _) = layout_and_render_segmented_chrome(
         scene,
         graph,
         doc,
@@ -393,7 +402,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
     let user_has_ref_line = graph.spec.x_axis.additional_ticks.iter().any(|t| t.draw_gridline && (t.value - ref_x).abs() <= 1e-9)
         || graph.spec.x_axis.thresholds.iter().any(|t| (t.value - ref_x).abs() <= 1e-9);
     if !user_has_ref_line {
-        emit_vertical_ref_line(scene, &x_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
+        emit_vertical_ref_line(scene, &x_axis, &y_axis, ref_x, solid_stroke(Rgba8::rgb(120, 126, 134), 1.0, LineDashStyle::Dashed));
     }
 
     let row_h = r.height / (entries.len() as f64);
@@ -447,45 +456,83 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
             color: Rgba8::rgb(35, 35, 35),
         }));
 
-        let map_x_or_clamp = |v: f64| -> (f64, bool) {
-            x_axis.map_value(v).map_or_else(
-                || {
-                    let (_, p, c) = x_axis.map_clamped_to_nearest(v);
-                    (p, c)
-                },
-                |(_, p)| (p, false),
-            )
-        };
-        let (x_lo_pt, clip_lo) = map_x_or_clamp(entry.lower);
-        let (x_hi_pt, clip_hi) = map_x_or_clamp(entry.upper);
-        let x_est_opt = x_axis.map_value(entry.estimate).map(|(_, p)| p);
-        if (clip_lo && is_log && entry.lower <= 0.0)
-            || (clip_hi && is_log && entry.upper <= 0.0)
-            || (x_est_opt.is_none() && is_log && entry.estimate <= 0.0)
-        {
+        let x_est_opt = x_axis.map_value(entry.estimate);
+        if is_log && (entry.lower <= 0.0 || entry.upper <= 0.0 || entry.estimate <= 0.0) {
             scene.warnings.push(ChartWarning::new(
                 "log_axis_floor_clip",
                 format!("clipped non-positive forest interval for '{}' to log axis floor", entry.label),
             ));
         }
+        if is_log && entry.upper <= 0.0 {
+            continue;
+        }
 
         if entry.is_pooled {
-            let x_est_pt = x_est_opt.unwrap_or_else(|| x_axis.map_clamped_to_nearest(entry.estimate).1);
             let dh = crate::clamp_f64_safe(row_h * 0.28, 3.5, 7.0);
-            scene.primitives.push(ScenePrimitive::Path {
-                path: polygon_path(&[(x_lo_pt, cy), (x_est_pt, cy - dh), (x_hi_pt, cy), (x_est_pt, cy + dh)]),
-                fill: Some(FillPaint::solid(pooled_col)),
-                stroke: Some(solid_stroke(Rgba8::BLACK, 0.8, LineDashStyle::Solid)),
-                clip: Some(r),
-            });
+            let diamond_half_h = |xv: f64| -> f64 {
+                if xv <= entry.lower || xv >= entry.upper {
+                    0.0
+                } else if xv <= entry.estimate {
+                    let denom = entry.estimate - entry.lower;
+                    if denom > 0.0 { dh * ((xv - entry.lower) / denom) } else { dh }
+                } else {
+                    let denom = entry.upper - entry.estimate;
+                    if denom > 0.0 { dh * ((entry.upper - xv) / denom) } else { dh }
+                }
+            };
+            for seg in &x_axis.segments {
+                let seg_lo = seg.domain_min.min(seg.domain_max);
+                let seg_hi = seg.domain_min.max(seg.domain_max);
+                if entry.upper < seg_lo || entry.lower > seg_hi {
+                    continue;
+                }
+                let a = entry.lower.max(seg_lo);
+                let b = entry.upper.min(seg_hi);
+                let (Some(px_a), Some(px_b)) =
+                    (seg.mapping().map_value(a, seg.span_start_pt, seg.span_end_pt), seg.mapping().map_value(b, seg.span_start_pt, seg.span_end_pt))
+                else {
+                    continue;
+                };
+                let ha = diamond_half_h(a);
+                let hb = diamond_half_h(b);
+                let mut upper_pts = Vec::with_capacity(3);
+                let mut lower_pts = Vec::with_capacity(3);
+                upper_pts.push((px_a, cy - ha));
+                if ha > 0.0 {
+                    lower_pts.push((px_a, cy + ha));
+                }
+                if entry.estimate > a
+                    && entry.estimate < b
+                    && let Some(px_m) = seg.mapping().map_value(entry.estimate, seg.span_start_pt, seg.span_end_pt)
+                {
+                    upper_pts.push((px_m, cy - dh));
+                    lower_pts.push((px_m, cy + dh));
+                }
+                upper_pts.push((px_b, cy - hb));
+                if hb > 0.0 {
+                    lower_pts.push((px_b, cy + hb));
+                }
+                upper_pts.extend(lower_pts.into_iter().rev());
+                let seg_clip = x_axis.segment_clip_rect(r, seg.segment_index);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: polygon_path(&upper_pts),
+                    fill: Some(FillPaint::solid(pooled_col)),
+                    stroke: Some(solid_stroke(Rgba8::BLACK, 0.8, LineDashStyle::Solid)),
+                    clip: Some(seg_clip),
+                });
+            }
         } else {
-            scene.primitives.push(ScenePrimitive::Path {
-                path: Path2D::line(PointPt::new(x_lo_pt, cy), PointPt::new(x_hi_pt, cy)),
-                fill: None,
-                stroke: Some(solid_stroke(primary_col, 1.2, LineDashStyle::Solid)),
-                clip: Some(r),
-            });
-            if let Some(x_est_pt) = x_est_opt {
+            for span in x_axis.map_interval(entry.lower, entry.upper) {
+                let seg_clip = x_axis.segment_clip_rect(r, span.segment_index);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: Path2D::line(PointPt::new(span.start_pt, cy), PointPt::new(span.end_pt, cy)),
+                    fill: None,
+                    stroke: Some(solid_stroke(primary_col, 1.2, LineDashStyle::Solid)),
+                    clip: Some(seg_clip),
+                });
+            }
+            if let Some((seg_idx, x_est_pt)) = x_est_opt {
+                let seg_clip = x_axis.segment_clip_rect(r, seg_idx);
                 emit_marker(
                     &mut scene.primitives,
                     PointPt::new(x_est_pt, cy),
@@ -497,7 +544,7 @@ pub(in crate::multivariate_layout) fn compile_forest_plot(
                         stroke_color: Rgba8::BLACK,
                         stroke_width_pt: 0.6,
                     },
-                    Some(r),
+                    Some(seg_clip),
                 );
             }
         }
@@ -546,7 +593,7 @@ fn forest_x_bounds(entries: &[ForestEntry], graph: &GraphSheet, ref_x: f64, is_l
     if is_log {
         (x_min * 0.8, x_max * 1.25)
     } else {
-        let pad = (x_max - x_min).max(1.0) * 0.1;
+        let pad = proportional_axis_pad(&graph.spec, x_min, x_max, 0.1);
         (x_min - pad, x_max + pad)
     }
 }
@@ -848,7 +895,7 @@ fn compute_pooled_forest_entry(
         }
         let (y, half_width) =
             if on_log_scale { (e.estimate.ln(), 0.5 * (e.upper.ln() - e.lower.ln())) } else { (e.estimate, 0.5 * (e.upper - e.lower)) };
-        if !y.is_finite() || !half_width.is_finite() || half_width <= 1e-12 {
+        if !y.is_finite() || !half_width.is_finite() || half_width <= 0.0 {
             warnings.push(ChartWarning::new(
                 "pooled_diamond_degenerate_ci",
                 format!("omitted pooled fixed-effect diamond: entry '{}' has zero-width or non-finite CI", e.label),

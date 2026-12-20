@@ -119,6 +119,7 @@ fn extract_parts_of_whole_slices(graph: &GraphSheet, doc: &ProjectDocument, warn
             let mut total = 0.0;
             for (r, subs) in col_data.cells.iter().enumerate() {
                 if let Some(val) = subs.first().and_then(|c| c.active_number())
+                    && val.is_finite()
                     && val >= 0.0
                 {
                     total += val;

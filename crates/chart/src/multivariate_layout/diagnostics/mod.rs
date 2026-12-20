@@ -12,7 +12,7 @@ mod pca_biplot;
 mod residual_vs_row;
 mod residuals_qq;
 mod roc_forest;
-mod scatter_common;
+pub(super) mod scatter_common;
 mod volcano_ba;
 
 use curvebook_doc::{
