@@ -44,4 +44,5 @@ pub use egui::{Event, Key, Modifiers, Pos2, Rect, Shape, Vec2, pos2, vec2};
 pub use serde_json::{Value, json};
 
 pub use crate::common::*;
+pub use crate::fixtures::*;
 pub use crate::helpers::*;

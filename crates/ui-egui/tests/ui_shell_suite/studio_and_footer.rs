@@ -33,57 +33,8 @@ use curvebook_ui_egui::{AssumptionDiagnosticBanner, is_desktop_host_routed_comma
 use crate::helpers::select_sheet_driver as select_sheet;
 
 // ---------------------------------------------------------------------------
-// Shared suite helpers
+// File-local Studio & Inspector helpers (shared helpers live in `fixtures.rs`)
 // ---------------------------------------------------------------------------
-
-fn exec_batch(app: &mut UiApp, cmds: &[(&str, Value)]) -> TestRes {
-    for (cmd, params) in cmds {
-        exec(app, cmd, params.clone())?;
-    }
-    Ok(())
-}
-
-fn edit_doc(app: &mut UiApp, f: impl FnOnce(&mut ProjectDocument) -> TestRes) -> TestRes {
-    let mut doc = app.document().clone();
-    f(&mut doc)?;
-    *app.session_mut() = Session::from_document(doc);
-    Ok(())
-}
-
-fn click_seq<S>(driver: &mut EguiHumanPathDriver<'_, S>, wids: &[&str]) -> TestRes {
-    for &wid in wids {
-        driver.click_widget_id(wid)?;
-    }
-    Ok(())
-}
-
-fn undo_settled(driver: &mut EguiHumanPathDriver<'_, ShellTestState>) -> TestRes {
-    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
-    driver.run_settled();
-    Ok(())
-}
-
-fn open_app(f: ShellFixture, inspector: bool) -> UiApp {
-    let mut app = f.into_app();
-    (app.nav.welcome.open, app.egui_views.launcher_open, app.nav.inspector_open) = (false, false, inspector);
-    app
-}
-
-fn graph_sheet<'a>(app: &'a UiApp, id: &str) -> Result<&'a GraphSheet, String> {
-    app.document().graph_sheet(&SheetId::new(id)).ok_or_else(|| format!("missing graph `{id}`"))
-}
-
-fn data_sheet<'a>(app: &'a UiApp, id: &str) -> Result<&'a DataSheet, String> {
-    app.document().data_sheet(&SheetId::new(id)).ok_or_else(|| format!("missing data `{id}`"))
-}
-
-fn layout_spec<'a>(app: &'a UiApp, id: &str) -> Result<&'a LayoutSpec, String> {
-    app.document().layout_sheet(&SheetId::new(id)).map(|l| &l.spec).ok_or_else(|| format!("missing layout `{id}`"))
-}
-
-fn info_const<'a>(app: &'a UiApp, sid: &str, name: &str) -> Option<&'a ConstantValue> {
-    app.document().info_sheet(&SheetId::new(sid)).and_then(|s| s.get_constant(name)).map(|c| &c.value)
-}
 
 fn ts<'a>(d: &'a EguiHumanPathDriver<'_, ShellTestState>) -> &'a TrailingStudioEguiState {
     &d.state().views.trailing_studio
@@ -97,31 +48,8 @@ fn ds<'a>(d: &'a EguiHumanPathDriver<'_, ShellTestState>, id: &str) -> Result<&'
     data_sheet(&d.state().app, id)
 }
 
-fn active_sheet_str(app: &UiApp) -> Option<&str> {
-    app.document().active_sheet_id.as_ref().map(SheetId::as_str)
-}
-
-fn full_widget_label<S>(d: &EguiHumanPathDriver<'_, S>, wid: &str) -> Result<String, String> {
-    let e = d.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}`"))?;
-    Ok(e.full_label.clone().unwrap_or_else(|| e.label.clone()))
-}
-
-fn has_engine_cmd(intents: &PendingUiIntents, cmd: &str, pred: impl Fn(&Value) -> bool) -> bool {
-    intents.intents().iter().any(|i| matches!(i, UiIntent::EngineCommand { command_id, params } if command_id == cmd && pred(params)))
-}
-
-fn has_ui_cmd(intents: &PendingUiIntents, cmd: &str, pred: impl Fn(&Value) -> bool) -> bool {
-    intents.intents().iter().any(|i| matches!(i, UiIntent::UiCommand { command_id, params } if command_id == cmd && pred(params)))
-}
-
-fn bar_gdo() -> GraphicalDataObject {
-    GraphicalDataObject::BarWithReplicates {
-        summary: SummaryMeasure::Mean,
-        fill_color: Rgba8::rgb(40, 120, 220),
-        border_color: Rgba8::BLACK,
-        border_width_pt: 1.0,
-        replicate_overlay: None,
-    }
+fn workspace_driver(w: f64, h: f64) -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
+    Ok(make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(w, h, 1.0), Tokens::default()))
 }
 
 fn set_scrub_field(drv: &mut EguiHumanPathDriver<'_, ShellTestState>, wid: &str, right_offset_pt: f32, text: &str) -> TestRes {
@@ -224,16 +152,6 @@ fn click_trailing_studio_panel(app: &UiApp, graph_tab: GraphStudioTab, selected_
     }
     drv.click_widget_id(wid)?;
     Ok(drv.state().1.clone())
-}
-
-fn checklist_item(assumption: &str, status: ChecklistStatus, metric: &str, explanation: &str) -> ChecklistItem {
-    ChecklistItem {
-        assumption: assumption.to_owned(),
-        status,
-        diagnostic_metric: Some(metric.to_owned()),
-        explanation: explanation.to_owned(),
-        remediation: None,
-    }
 }
 
 fn panel_bounds(app: &UiApp, layout_id: &str, idx: usize) -> Result<RectPt, String> {
@@ -505,8 +423,7 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
 #[test]
 #[allow(clippy::cognitive_complexity)]
 fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestRes {
-    let mut driver =
-        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 800.0, 1.0), Tokens::default());
+    let mut driver = workspace_driver(1440.0, 800.0)?;
 
     // 1. MultipleVariablesFormula
     assert_eq!(resolve_studio_surface(&driver.state().app), StudioContextSurface::MultipleVariablesFormula);
@@ -555,7 +472,7 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     driver.click_widget_id("inspector.info.save_const")?;
     assert_eq!(info_const(&driver.state().app, "info-1", "VehicleMass").and_then(ConstantValue::as_finite_f64), Some(25.0));
     driver.click_widget_id("inspector.info.ref.0")?;
-    assert_ne!(active_sheet_str(&driver.state().app), Some("info-1"));
+    assert_ne!(active_sheet_id_str(&driver.state().app), Some("info-1"));
 
     // 4. ResultsInterpret
     select_sheet(&mut driver, "res-anova")?;
@@ -605,7 +522,7 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
     driver.state_mut().app.brush_from_grid_cell(&SheetId::new("col-1"), GridCellCoord::new(2, 1, 0));
     driver.run_settled();
     driver.click_widget_id("inspector.drill_back.jump")?;
-    assert_eq!((active_sheet_str(&driver.state().app), driver.state().app.grid.tool.active), (Some("col-1"), Some(GridCellCoord::new(2, 1, 0))));
+    assert_eq!((active_sheet_id_str(&driver.state().app), driver.state().app.grid.tool.active), (Some("col-1"), Some(GridCellCoord::new(2, 1, 0))));
 
     // 7. PageLayoutComposer
     driver.state_mut().app.clear_brush();
@@ -644,8 +561,7 @@ fn studio_resolves_all_seven_context_surfaces_and_commits_each_domain() -> TestR
 
 #[test]
 fn shortcut_cmd_shift_i_and_responsive_auto_collapse_breakpoints() -> TestRes {
-    let mut driver =
-        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    let mut driver = workspace_driver(1440.0, 600.0)?;
     let widths = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(f32, f32), String> {
         Ok((d.state().leading_rect_pt.ok_or("leading")?.width(), d.state().trailing_rect_pt.ok_or("trailing")?.width()))
     };
@@ -666,8 +582,7 @@ fn shortcut_cmd_shift_i_and_responsive_auto_collapse_breakpoints() -> TestRes {
 
 #[test]
 fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gates() -> TestRes {
-    let mut driver =
-        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    let mut driver = workspace_driver(1440.0, 600.0)?;
     assert!((driver.state().footer_rect_pt.ok_or("footer rect")?.height() - 26.0).abs() < 1.0);
     edit_doc(&mut driver.state_mut().app, |doc| {
         doc.active_sheet_id = None;
@@ -719,7 +634,7 @@ fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gate
     select_nav_kind_filter(&mut driver, "nav.chip.layouts")?;
     driver.click_widget_id("nav.sheet.layout-1")?;
     select_nav_kind_filter(&mut driver, "nav.chip.all")?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("layout-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("layout-1"));
     assert!(has_widget(&driver, "status.rulers") && has_widget(&driver, "status.zoom.in") && !has_widget(&driver, "status.section.gallery"));
     assert!(has_widget(&driver, "status.gallery"));
     click_seq(&mut driver, &["status.gallery"])?;
@@ -727,15 +642,15 @@ fn status_footer_history_sections_switcher_links_cursor_cvd_rulers_and_zoom_gate
     click_seq(&mut driver, &["status.gallery"])?;
     assert!(!driver.state().app.nav.gallery.open);
     driver.click_widget_id("status.history.back")?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("graph-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("graph-1"));
     driver.click_widget_id("status.history.forward")?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("layout-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("layout-1"));
     assert!(has_widget(&driver, "status.sheet_switcher"));
     click_seq(&mut driver, &["nav.collapse_rail", "status.sheet_switcher", "status.sheet_switcher.item.col-1"])?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("col-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("col-1"));
     click_seq(&mut driver, &["status.link_indicator", "status.link_indicator.item.0"])?;
     // #49: status.preview_filter is hidden at rest (Normal) and shown as an active indicator when non-Normal.
-    assert!(active_sheet_str(&driver.state().app) == Some("mv-1") && !has_widget(&driver, "status.preview_filter"));
+    assert!(active_sheet_id_str(&driver.state().app) == Some("mv-1") && !has_widget(&driver, "status.preview_filter"));
     driver.state_mut().app.preview_filter = curvebook_palette::CanvasPreviewFilter::Deuteranopia;
     driver.run_settled();
     assert!(has_widget(&driver, "status.preview_filter"));
@@ -1722,7 +1637,7 @@ fn fa_sec17_02_info_notes_dirty_flushed_on_switch_and_hook_jump() -> TestRes {
     let mut hook_drv = run_info(app.clone(), info_state.clone(), "info-1");
     hook_drv.click_widget_id(&format!("info.hook_badge.{conc_idx}"))?;
     assert_eq!(hook_drv.state().0.document().info_sheet(&SheetId::new("info-1")).ok_or("info-1")?.notes_markdown, "Protocol draft before jump");
-    assert_eq!(active_sheet_str(&hook_drv.state().0), Some("g-hook"));
+    assert_eq!(active_sheet_id_str(&hook_drv.state().0), Some("g-hook"));
     (info_state.notes_draft, info_state.notes_dirty) = (Some((SheetId::new("info-1"), "Protocol draft before tab switch".into())), true);
     exec(&mut app, "sheet.select", json!({ "sheet_id": "info-2" }))?;
     let sw_drv = run_info(app, info_state, "info-2");
@@ -2364,64 +2279,81 @@ fn r15_gui_22_comma_decimal_locale_in_info_studio_ticks_and_heatmap() -> TestRes
 }
 
 #[test]
-fn r15_gui_24_format_axes_resyncs_on_reopen_and_preserves_newer_frame_preset() -> TestRes {
-    let (app, _, graph_id, _) = seed_wave_b_workspace()?;
-    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
-    open_axes_inspector(&mut driver, &graph_id)?;
-    inspector_click(&mut driver, "inspector.graph.frame.PlainBoxed")?;
-    assert_eq!(gs(&driver, graph_id.as_str())?.spec.frame_preset, FramePreset::PlainBoxed);
-    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
-    sync_app_to_driver(&mut driver);
-    assert_eq!(gs(&driver, graph_id.as_str())?.spec.frame_preset, FramePreset::OpenL);
-    exec(&mut driver.state_mut().app, "graph.setAxes", json!({ "sheet_id": graph_id.as_str(), "frame_preset": "OffsetRangeTufte" }))?;
-    open_axes_inspector(&mut driver, &graph_id)?;
-    assert_eq!(gs(&driver, graph_id.as_str())?.spec.frame_preset, FramePreset::OffsetRangeTufte);
-    inspector_click(&mut driver, "inspector.graph.frame.OriginCrossing")?;
-    assert_eq!(gs(&driver, graph_id.as_str())?.spec.frame_preset, FramePreset::OriginCrossing);
-    Ok(())
-}
-
-#[test]
-fn r15_gui_15_format_axes_auto_bounds_and_validation_feedback() -> TestRes {
-    let (app, _, graph_id, _) = seed_wave_b_workspace()?;
-    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
-    open_axes_inspector(&mut driver, &graph_id)?;
-    assert!(ts(&driver).graph_inspector.axis_min_draft.is_empty() && ts(&driver).graph_inspector.axis_max_draft.is_empty());
-    let y_bounds = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(Option<f64>, Option<f64>), String> {
-        let s = &gs(d, graph_id.as_str())?.spec.y_axis.segments[0];
-        Ok((s.min, s.max))
-    };
-    inspector_set_textbox(&mut driver, "inspector.graph.axes.min", "150")?;
-    driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(!has_widget(&driver, "inspector.graph.axes.bounds_error") && y_bounds(&driver)? == (Some(150.0), None));
-    inspector_set_textbox(&mut driver, "inspector.graph.axes.max", "100")?;
-    scroll_inspector_to(&mut driver, "inspector.graph.axes.bounds_error")?;
-    assert!(has_widget(&driver, "inspector.graph.axes.bounds_error"));
-    driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert_eq!(y_bounds(&driver)?, (Some(150.0), None));
-    inspector_set_textbox(&mut driver, "inspector.graph.axes.max", "1e12")?;
-    driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(!has_widget(&driver, "inspector.graph.axes.bounds_error") && y_bounds(&driver)? == (Some(150.0), Some(1.0e12)));
-    Ok(())
-}
-
-#[test]
-fn r15_gui_28_additional_ticks_staged_until_ok_and_discarded_on_cancel() -> TestRes {
-    let (app, _, graph_id, _) = seed_wave_b_workspace()?;
-    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
-    open_axes_inspector(&mut driver, &graph_id)?;
-    inspector_click(&mut driver, "inspector.graph.axes.advanced_toggle")?;
-    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.value", "42.5")?;
-    inspector_set_textbox(&mut driver, "inspector.graph.axes.add_tick.label", "PendingTick")?;
-    assert!(gs(&driver, graph_id.as_str())?.spec.y_axis.additional_ticks.is_empty());
-    inspector_click(&mut driver, "inspector.graph.axes.add_tick.save")?;
-    let ticks = &gs(&driver, graph_id.as_str())?.spec.y_axis.additional_ticks;
-    assert!(ticks.len() == 1 && (ticks[0].value - 42.5).abs() < 1e-6 && ticks[0].label.as_deref() == Some("PendingTick"));
-    inspector_click(&mut driver, "inspector.graph.axes.add_tick.delete.0")?;
-    assert!(gs(&driver, graph_id.as_str())?.spec.y_axis.additional_ticks.is_empty());
-    exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
-    sync_app_to_driver(&mut driver);
-    assert_eq!(gs(&driver, graph_id.as_str())?.spec.y_axis.additional_ticks.len(), 1);
+fn r15_gui_format_axes_resync_auto_bounds_and_additional_ticks() -> TestRes {
+    struct Case {
+        name: &'static str,
+        run: fn(&mut EguiHumanPathDriver<'static, ShellTestState>, &SheetId) -> TestRes,
+    }
+    fn resync_frame_preset(driver: &mut EguiHumanPathDriver<'static, ShellTestState>, graph_id: &SheetId) -> TestRes {
+        inspector_click(driver, "inspector.graph.frame.PlainBoxed")?;
+        assert_eq!(gs(driver, graph_id.as_str())?.spec.frame_preset, FramePreset::PlainBoxed, "resync_frame_preset: PlainBoxed");
+        exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
+        sync_app_to_driver(driver);
+        assert_eq!(gs(driver, graph_id.as_str())?.spec.frame_preset, FramePreset::OpenL, "resync_frame_preset: undo OpenL");
+        exec(&mut driver.state_mut().app, "graph.setAxes", json!({ "sheet_id": graph_id.as_str(), "frame_preset": "OffsetRangeTufte" }))?;
+        open_axes_inspector(driver, graph_id)?;
+        assert_eq!(gs(driver, graph_id.as_str())?.spec.frame_preset, FramePreset::OffsetRangeTufte, "resync_frame_preset: OffsetRangeTufte");
+        inspector_click(driver, "inspector.graph.frame.OriginCrossing")?;
+        assert_eq!(gs(driver, graph_id.as_str())?.spec.frame_preset, FramePreset::OriginCrossing, "resync_frame_preset: OriginCrossing");
+        Ok(())
+    }
+    fn auto_bounds_validation(driver: &mut EguiHumanPathDriver<'static, ShellTestState>, graph_id: &SheetId) -> TestRes {
+        assert!(
+            ts(driver).graph_inspector.axis_min_draft.is_empty() && ts(driver).graph_inspector.axis_max_draft.is_empty(),
+            "auto_bounds_validation: empty drafts"
+        );
+        let y_bounds = |d: &EguiHumanPathDriver<'_, ShellTestState>| -> Result<(Option<f64>, Option<f64>), String> {
+            let s = &gs(d, graph_id.as_str())?.spec.y_axis.segments[0];
+            Ok((s.min, s.max))
+        };
+        inspector_set_textbox(driver, "inspector.graph.axes.min", "150")?;
+        driver.press_egui_key(Key::Enter, Modifiers::NONE);
+        assert!(
+            !has_widget(driver, "inspector.graph.axes.bounds_error") && y_bounds(driver)? == (Some(150.0), None),
+            "auto_bounds_validation: min=150"
+        );
+        inspector_set_textbox(driver, "inspector.graph.axes.max", "100")?;
+        scroll_inspector_to(driver, "inspector.graph.axes.bounds_error")?;
+        assert!(has_widget(driver, "inspector.graph.axes.bounds_error"), "auto_bounds_validation: max<min error");
+        driver.press_egui_key(Key::Enter, Modifiers::NONE);
+        assert_eq!(y_bounds(driver)?, (Some(150.0), None), "auto_bounds_validation: blocked invalid max");
+        inspector_set_textbox(driver, "inspector.graph.axes.max", "1e12")?;
+        driver.press_egui_key(Key::Enter, Modifiers::NONE);
+        assert!(
+            !has_widget(driver, "inspector.graph.axes.bounds_error") && y_bounds(driver)? == (Some(150.0), Some(1.0e12)),
+            "auto_bounds_validation: max=1e12"
+        );
+        Ok(())
+    }
+    fn additional_ticks_staging(driver: &mut EguiHumanPathDriver<'static, ShellTestState>, graph_id: &SheetId) -> TestRes {
+        inspector_click(driver, "inspector.graph.axes.advanced_toggle")?;
+        inspector_set_textbox(driver, "inspector.graph.axes.add_tick.value", "42.5")?;
+        inspector_set_textbox(driver, "inspector.graph.axes.add_tick.label", "PendingTick")?;
+        assert!(gs(driver, graph_id.as_str())?.spec.y_axis.additional_ticks.is_empty(), "additional_ticks_staging: staged before save");
+        inspector_click(driver, "inspector.graph.axes.add_tick.save")?;
+        let ticks = &gs(driver, graph_id.as_str())?.spec.y_axis.additional_ticks;
+        assert!(
+            ticks.len() == 1 && (ticks[0].value - 42.5).abs() < 1e-6 && ticks[0].label.as_deref() == Some("PendingTick"),
+            "additional_ticks_staging: saved"
+        );
+        inspector_click(driver, "inspector.graph.axes.add_tick.delete.0")?;
+        assert!(gs(driver, graph_id.as_str())?.spec.y_axis.additional_ticks.is_empty(), "additional_ticks_staging: deleted");
+        exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
+        sync_app_to_driver(driver);
+        assert_eq!(gs(driver, graph_id.as_str())?.spec.y_axis.additional_ticks.len(), 1, "additional_ticks_staging: undo delete");
+        Ok(())
+    }
+    const CASES: &[Case] = &[
+        Case { name: "r15_gui_24_resync_frame_preset", run: resync_frame_preset },
+        Case { name: "r15_gui_15_auto_bounds_validation", run: auto_bounds_validation },
+        Case { name: "r15_gui_28_additional_ticks_staging", run: additional_ticks_staging },
+    ];
+    for case in CASES {
+        let (app, _, graph_id, _) = seed_wave_b_workspace()?;
+        let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 760.0, 1.0));
+        open_axes_inspector(&mut driver, &graph_id)?;
+        (case.run)(&mut driver, &graph_id).map_err(|e| format!("{}: {e}", case.name))?;
+    }
     Ok(())
 }
 
@@ -2919,7 +2851,7 @@ fn gwf15_layout_add_graph_panel_studio_ctx_corner_resize_and_zorder() -> TestRes
     )?;
     app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_driver(app, 1440.0, 820.0);
-    assert_eq!(active_sheet_str(&driver.state().app), Some("lay-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("lay-1"));
     crate::helpers::scroll_inspector_to(&mut driver, "studio.layout.add_panel.0")?;
     assert_eq!(
         driver.frame_meta().find_by_widget_id("studio.layout.add_panel.0").ok_or("missing studio.layout.add_panel.0")?.command_id.as_deref(),
@@ -3106,89 +3038,103 @@ fn seed_r13_10_document() -> Result<UiApp, String> {
 }
 
 #[test]
-fn gwf01_orientation_in_format_graph_and_graph_inspector() -> TestRes {
-    let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
-    let gid = SheetId::new("g-grp");
-    open_graph_inspector_human(&mut drv, &gid, "data")?;
-    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.orientation.horizontal")?;
-    drv.click_widget_id("inspector.graph.orientation.horizontal")?;
-    assert!(drv.state().last_intent_error.is_none() && gs(&drv, "g-grp")?.spec.orientation == CartesianOrientation::Horizontal);
-    assert_widgets(&drv, &["inspector.graph.orientation.horizontal", "inspector.graph.orientation.vertical"])?;
-    drv.click_widget_id("inspector.graph.orientation.vertical")?;
-    assert_eq!(gs(&drv, "g-grp")?.spec.orientation, CartesianOrientation::Vertical);
-    Ok(())
-}
-
-#[test]
-fn gwf02_show_symbols_replicate_lines_and_retopologize_preserve() -> TestRes {
-    let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
-    open_graph_inspector_human(&mut drv, &SheetId::new("g-xy"), "data")?;
-    ensure_inspector_advanced(&mut drv, "data")?;
-    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.replicate_lines.individual_trajectories")?;
-    assert_widgets(
-        &drv,
-        &[
-            "inspector.graph.show_symbols",
-            "inspector.graph.replicate_lines.summary_center",
-            "inspector.graph.replicate_lines.individual_trajectories",
-        ],
-    )?;
-    click_all_inspector(&mut drv, &["inspector.graph.show_symbols", "inspector.graph.replicate_lines.individual_trajectories"])?;
-    let assert_scatter = |app: &UiApp, expect_marker: bool| -> TestRes {
-        match &graph_sheet(app, "g-xy")?.spec.series[0].gdo {
-            GraphicalDataObject::ScatterAndLine { marker, replicate_lines, .. } => {
-                assert_eq!((marker.is_some(), *replicate_lines), (expect_marker, ReplicateLineMode::IndividualReplicateTrajectories));
-                Ok(())
-            }
-            other => Err(format!("expected ScatterAndLine, got {other:?}")),
-        }
-    };
-    assert_scatter(&drv.state().app, false)?;
-    click_studio_inspector(&mut drv, "inspector.graph.show_symbols")?;
-    assert_scatter(&drv.state().app, true)?;
-    click_studio_inspector(&mut drv, "inspector.graph.shape.Square")?;
-    assert_scatter(&drv.state().app, true)
-}
-
-#[test]
-fn gwf17_series_select_right_y2_and_horizontal_nudge() -> TestRes {
-    let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
-    open_graph_inspector_human(&mut drv, &SheetId::new("g-xy"), "data")?;
-    ensure_inspector_advanced(&mut drv, "data")?;
-    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.series_offset_x")?;
-    assert_widgets(&drv, &["inspector.graph.series_axis.left_y", "inspector.graph.series_axis.right_y2", "inspector.graph.series_offset_x"])?;
-    click_all_inspector(&mut drv, &["inspector.graph.series.1", "inspector.graph.series_axis.right_y2"])?;
-    assert_eq!(ts(&drv).graph_series_index, 1);
-    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.series_offset_x")?;
-    set_scrub_field(&mut drv, "inspector.graph.series_offset_x", 24.0, "0.25")?;
-    let g = gs(&drv, "g-xy")?;
-    assert!(!g.spec.series[0].bind_to_right_y2 && g.spec.series[1].bind_to_right_y2 && (g.spec.series[1].offset.x_data - 0.25).abs() < 1e-6);
-    Ok(())
-}
-
-#[test]
-fn wf64_bar_border_apply_globally_and_wf63_forest_pooled_diamond() -> TestRes {
-    let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
-    open_graph_inspector_human(&mut drv, &SheetId::new("g-col"), "data")?;
-    ensure_inspector_advanced(&mut drv, "data")?;
-    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.bar_border_width_pt")?;
-    assert_widgets(&drv, &["inspector.graph.bar_border_width_pt"])?;
-    click_studio_inspector(&mut drv, "inspector.graph.apply_all")?;
-    scroll_inspector_for_studio_test(&mut drv, "inspector.graph.bar_border_width_pt")?;
-    set_scrub_field(&mut drv, "inspector.graph.bar_border_width_pt", 56.0, "0.5")?;
-    for (idx, s) in gs(&drv, "g-col")?.spec.series.iter().enumerate() {
-        match s.gdo {
-            GraphicalDataObject::BarWithReplicates { border_width_pt, .. } => assert!((border_width_pt - 0.5).abs() < 1e-6, "series {idx}"),
-            ref other => return Err(format!("expected BarWithReplicates on series {idx}, got {other:?}")),
-        }
+fn r13_10_format_graph_inspector_controls() -> TestRes {
+    struct Case {
+        name: &'static str,
+        graph_id: &'static str,
+        open_advanced: bool,
+        run: fn(&mut EguiHumanPathDriver<'static, ShellTestState>, &str) -> TestRes,
     }
-    let gs_f = gs(&drv, "g-forest")?;
-    assert_eq!(gs_f.spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot));
-    let initial_pooled = gs_f.spec.forest_show_pooled_diamond;
-    open_graph_inspector_human(&mut drv, &SheetId::new("g-forest"), "data")?;
-    ensure_inspector_advanced(&mut drv, "data")?;
-    click_studio_inspector(&mut drv, "inspector.graph.forest_show_pooled_diamond")?;
-    assert_eq!(gs(&drv, "g-forest")?.spec.forest_show_pooled_diamond, !initial_pooled);
+    fn orientation(drv: &mut EguiHumanPathDriver<'static, ShellTestState>, name: &str) -> TestRes {
+        scroll_inspector_for_studio_test(drv, "inspector.graph.orientation.horizontal")?;
+        drv.click_widget_id("inspector.graph.orientation.horizontal")?;
+        assert!(
+            drv.state().last_intent_error.is_none() && gs(drv, "g-grp")?.spec.orientation == CartesianOrientation::Horizontal,
+            "{name}: horizontal"
+        );
+        assert_present(drv, &["inspector.graph.orientation.horizontal", "inspector.graph.orientation.vertical"], name);
+        drv.click_widget_id("inspector.graph.orientation.vertical")?;
+        assert_eq!(gs(drv, "g-grp")?.spec.orientation, CartesianOrientation::Vertical, "{name}: vertical");
+        Ok(())
+    }
+    fn symbols_and_replicate_lines(drv: &mut EguiHumanPathDriver<'static, ShellTestState>, name: &str) -> TestRes {
+        scroll_inspector_for_studio_test(drv, "inspector.graph.replicate_lines.individual_trajectories")?;
+        assert_present(
+            drv,
+            &[
+                "inspector.graph.show_symbols",
+                "inspector.graph.replicate_lines.summary_center",
+                "inspector.graph.replicate_lines.individual_trajectories",
+            ],
+            name,
+        );
+        click_all_inspector(drv, &["inspector.graph.show_symbols", "inspector.graph.replicate_lines.individual_trajectories"])?;
+        let assert_scatter = |app: &UiApp, expect_marker: bool| -> TestRes {
+            match &graph_sheet(app, "g-xy")?.spec.series[0].gdo {
+                GraphicalDataObject::ScatterAndLine { marker, replicate_lines, .. } => {
+                    assert_eq!((marker.is_some(), *replicate_lines), (expect_marker, ReplicateLineMode::IndividualReplicateTrajectories), "{name}");
+                    Ok(())
+                }
+                other => Err(format!("{name}: expected ScatterAndLine, got {other:?}")),
+            }
+        };
+        assert_scatter(&drv.state().app, false)?;
+        click_studio_inspector(drv, "inspector.graph.show_symbols")?;
+        assert_scatter(&drv.state().app, true)?;
+        click_studio_inspector(drv, "inspector.graph.shape.Square")?;
+        assert_scatter(&drv.state().app, true)
+    }
+    fn series_y2_and_nudge(drv: &mut EguiHumanPathDriver<'static, ShellTestState>, name: &str) -> TestRes {
+        scroll_inspector_for_studio_test(drv, "inspector.graph.series_offset_x")?;
+        assert_present(drv, &["inspector.graph.series_axis.left_y", "inspector.graph.series_axis.right_y2", "inspector.graph.series_offset_x"], name);
+        click_all_inspector(drv, &["inspector.graph.series.1", "inspector.graph.series_axis.right_y2"])?;
+        assert_eq!(ts(drv).graph_series_index, 1, "{name}: series index");
+        scroll_inspector_for_studio_test(drv, "inspector.graph.series_offset_x")?;
+        set_scrub_field(drv, "inspector.graph.series_offset_x", 24.0, "0.25")?;
+        let g = gs(drv, "g-xy")?;
+        assert!(
+            !g.spec.series[0].bind_to_right_y2 && g.spec.series[1].bind_to_right_y2 && (g.spec.series[1].offset.x_data - 0.25).abs() < 1e-6,
+            "{name}: y2 + nudge"
+        );
+        Ok(())
+    }
+    fn bar_border_and_forest_pooled(drv: &mut EguiHumanPathDriver<'static, ShellTestState>, name: &str) -> TestRes {
+        scroll_inspector_for_studio_test(drv, "inspector.graph.bar_border_width_pt")?;
+        assert!(has_widget(drv, "inspector.graph.bar_border_width_pt"), "{name}: bar_border_width_pt");
+        click_studio_inspector(drv, "inspector.graph.apply_all")?;
+        scroll_inspector_for_studio_test(drv, "inspector.graph.bar_border_width_pt")?;
+        set_scrub_field(drv, "inspector.graph.bar_border_width_pt", 56.0, "0.5")?;
+        for (idx, s) in gs(drv, "g-col")?.spec.series.iter().enumerate() {
+            match s.gdo {
+                GraphicalDataObject::BarWithReplicates { border_width_pt, .. } => {
+                    assert!((border_width_pt - 0.5).abs() < 1e-6, "{name}: series {idx}")
+                }
+                ref other => return Err(format!("{name}: expected BarWithReplicates on series {idx}, got {other:?}")),
+            }
+        }
+        let gs_f = gs(drv, "g-forest")?;
+        assert_eq!(gs_f.spec.kind, GraphKind::Diagnostic(DiagnosticPlotKind::ForestPlot), "{name}: forest kind");
+        let initial_pooled = gs_f.spec.forest_show_pooled_diamond;
+        open_graph_inspector_human(drv, &SheetId::new("g-forest"), "data")?;
+        ensure_inspector_advanced(drv, "data")?;
+        click_studio_inspector(drv, "inspector.graph.forest_show_pooled_diamond")?;
+        assert_eq!(gs(drv, "g-forest")?.spec.forest_show_pooled_diamond, !initial_pooled, "{name}: pooled diamond toggle");
+        Ok(())
+    }
+    const CASES: &[Case] = &[
+        Case { name: "gwf01_orientation", graph_id: "g-grp", open_advanced: false, run: orientation },
+        Case { name: "gwf02_symbols_and_replicate_lines", graph_id: "g-xy", open_advanced: true, run: symbols_and_replicate_lines },
+        Case { name: "gwf17_series_y2_and_nudge", graph_id: "g-xy", open_advanced: true, run: series_y2_and_nudge },
+        Case { name: "wf64_wf63_bar_border_and_forest_pooled", graph_id: "g-col", open_advanced: true, run: bar_border_and_forest_pooled },
+    ];
+    for case in CASES {
+        let mut drv = make_sync_driver(seed_r13_10_document()?, 1280.0, 800.0);
+        open_graph_inspector_human(&mut drv, &SheetId::new(case.graph_id), "data")?;
+        if case.open_advanced {
+            ensure_inspector_advanced(&mut drv, "data")?;
+        }
+        (case.run)(&mut drv, case.name)?;
+    }
     Ok(())
 }
 
@@ -3604,8 +3550,7 @@ fn r29_3_footer_fixed_slots_no_layout_jumps_and_mcp_sheet_select_assigns_focused
 
     // Part A: V4.12 fixed slots — changing cursor coordinates, hover readouts, and zoom percentages
     // never shift neighboring footer controls.
-    let mut driver =
-        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    let mut driver = workspace_driver(1440.0, 600.0)?;
     select_nav_kind_filter(&mut driver, "nav.chip.graphs")?;
     driver.click_widget_id("nav.sheet.graph-1")?;
     select_nav_kind_filter(&mut driver, "nav.chip.all")?;
@@ -3687,8 +3632,7 @@ fn r29_3_footer_fixed_slots_no_layout_jumps_and_mcp_sheet_select_assigns_focused
 
     // Part B: I3.6 — MCP/control `sheet.select` assigns a sheet in neither split pane to the
     // focused pane and updates footer controls to follow that focused pane.
-    let mut split_drv =
-        make_shell_driver_with_state(ShellTestState::new(seed_full_workspace_app()?), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
+    let mut split_drv = workspace_driver(1440.0, 600.0)?;
     select_sheet(&mut split_drv, "col-1")?;
     click_seq(&mut split_drv, &["toolbar.split", "toolbar.split.preset.data_graph", "nav.collapse_rail", "inspector.collapse_rail"])?;
     split_drv.click_widget_id("canvas.split.viewport")?;
@@ -3929,7 +3873,7 @@ fn r31_4_footer_eleven_slot_order_toggles_and_permanent_sheet_selector() -> Test
         prev_y = r.min.y;
     }
     driver.click_widget_id("status.sheet_switcher.item.info-1")?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("info-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("info-1"));
     Ok(())
 }
 
@@ -3938,124 +3882,130 @@ fn r31_4_kind_button_mru_recall_and_split_non_duplication() -> TestRes {
     let mut app = seed_full_workspace_app()?;
     exec(&mut app, "graph.create", json!({ "sheet_id": "graph-2", "data_sheet_id": "mv-1", "title": "PK Graph" }))?;
     app.sync_views();
-
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
 
-    // #6 Option A removed the 5 redundant `status.kind.*` buttons from the footer, keeping the
-    // single all-sheets `status.sheet_switcher` dropdown alongside `< > ⊞`.
-    for removed in ["status.kind.data", "status.kind.info", "status.kind.results", "status.kind.graphs", "status.kind.layouts"] {
-        assert!(!has_widget(&driver, removed), "footer must omit `{removed}` (#6)");
+    assert_absent(
+        &driver,
+        &["status.kind.data", "status.kind.info", "status.kind.results", "status.kind.graphs", "status.kind.layouts"],
+        "footer omits kind buttons (#6)",
+    );
+    for sid in ["res-anova", "col-1", "graph-2"] {
+        click_seq(&mut driver, &["status.sheet_switcher", &format!("status.sheet_switcher.item.{sid}")])?;
+        assert_eq!(active_sheet_id_str(&driver.state().app), Some(sid));
     }
 
-    // Switching sheets via `status.sheet_switcher` works across all kinds.
-    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.res-anova"])?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("res-anova"));
-    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.col-1"])?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("col-1"));
-    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.graph-2"])?;
-    assert_eq!(active_sheet_str(&driver.state().app), Some("graph-2"));
-
-    // Open Split Comparison (`Primary = mv-1` focused, `Secondary = graph-2`).
     select_sheet(&mut driver, "mv-1")?;
     click_seq(&mut driver, &["toolbar.split", "toolbar.split.preset.data_graph"])?;
     {
         let st = driver.state_mut();
-        st.app.split.primary_sheet_id = Some(SheetId::new("mv-1"));
-        st.app.split.secondary_sheet_id = Some(SheetId::new("graph-2"));
+        (st.app.split.primary_sheet_id, st.app.split.secondary_sheet_id) = (Some(SheetId::new("mv-1")), Some(SheetId::new("graph-2")));
         st.views.center_stage.focused_split_pane = SplitPaneSlot::Primary;
         exec(&mut st.app, "sheet.select", json!({ "sheet_id": "mv-1" }))?;
     }
     driver.run_settled();
 
-    // Selecting `graph-2` (already open in Secondary) via `status.sheet_switcher` focuses Secondary without duplicating it.
-    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.graph-2"])?;
-    assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
-    assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some("mv-1"));
-    assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some("graph-2"));
-
-    // Selecting `res-anova` (not in either pane) while Secondary is focused replaces Secondary only.
-    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.res-anova"])?;
-    assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Secondary);
-    assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some("mv-1"));
-    assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some("res-anova"));
-
-    // Selecting `mv-1` (already open in Primary) switches focus back to Primary without duplicating it.
-    click_seq(&mut driver, &["status.sheet_switcher", "status.sheet_switcher.item.mv-1"])?;
-    assert_eq!(driver.state().views.center_stage.focused_split_pane, SplitPaneSlot::Primary);
-    assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some("mv-1"));
-    assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some("res-anova"));
+    struct SplitCase {
+        name: &'static str,
+        pick: &'static str,
+        focused: SplitPaneSlot,
+        primary: &'static str,
+        secondary: &'static str,
+    }
+    const CASES: &[SplitCase] = &[
+        SplitCase { name: "focus_existing_secondary", pick: "graph-2", focused: SplitPaneSlot::Secondary, primary: "mv-1", secondary: "graph-2" },
+        SplitCase {
+            name: "replace_focused_secondary",
+            pick: "res-anova",
+            focused: SplitPaneSlot::Secondary,
+            primary: "mv-1",
+            secondary: "res-anova",
+        },
+        SplitCase { name: "focus_existing_primary", pick: "mv-1", focused: SplitPaneSlot::Primary, primary: "mv-1", secondary: "res-anova" },
+    ];
+    for case in CASES {
+        click_seq(&mut driver, &["status.sheet_switcher", &format!("status.sheet_switcher.item.{}", case.pick)])?;
+        assert_eq!(driver.state().views.center_stage.focused_split_pane, case.focused, "{}: focused pane", case.name);
+        assert_eq!(driver.state().app.split.primary_sheet_id.as_ref().map(SheetId::as_str), Some(case.primary), "{}: primary", case.name);
+        assert_eq!(driver.state().app.split.secondary_sheet_id.as_ref().map(SheetId::as_str), Some(case.secondary), "{}: secondary", case.name);
+    }
     Ok(())
 }
 
 #[test]
 fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
-    // Part A: Graph sheet with link provenance across 1280 -> 960 -> 640 pt.
     let mut app = seed_full_workspace_app()?;
     exec(&mut app, "sheet.select", json!({ "sheet_id": "graph-1" }))?;
     app.sync_views();
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
 
-    // 1280 pt: all active footer controls visible (#6 removed status.kind.*; #49 hides resting status.preview_filter).
-    assert_widgets(
-        &driver,
-        &[
-            "status.history.back",
-            "status.history.forward",
-            "status.gallery",
-            "status.sheet_switcher",
-            "status.link_indicator",
-            "status.summary",
-            "status.rulers",
-            "status.zoom.out",
-            "status.zoom.reset",
-            "status.zoom.in",
-            "status.zoom.fit",
-        ],
-    )?;
-    assert!(!has_widget(&driver, "status.preview_filter"));
-    assert!(!has_widget(&driver, "status.kind.data"));
-    assert_clean_frame(&driver, "r31_4_graph_1280")?;
+    struct BpCase {
+        name: &'static str,
+        w: f64,
+        h: f64,
+        present: &'static [&'static str],
+        absent: &'static [&'static str],
+    }
+    const CASES: &[BpCase] = &[
+        BpCase {
+            name: "r31_4_graph_1280",
+            w: 1280.0,
+            h: 800.0,
+            present: &[
+                "status.history.back",
+                "status.history.forward",
+                "status.gallery",
+                "status.sheet_switcher",
+                "status.link_indicator",
+                "status.summary",
+                "status.rulers",
+                "status.zoom.out",
+                "status.zoom.reset",
+                "status.zoom.in",
+                "status.zoom.fit",
+            ],
+            absent: &["status.preview_filter", "status.kind.data"],
+        },
+        BpCase {
+            name: "r31_4_graph_960",
+            w: 960.0,
+            h: 720.0,
+            present: &[
+                "status.history.back",
+                "status.history.forward",
+                "status.gallery",
+                "status.sheet_switcher",
+                "status.link_indicator",
+                "status.summary",
+                "status.zoom.out",
+                "status.zoom.reset",
+                "status.zoom.in",
+                "status.zoom.fit",
+            ],
+            absent: &["status.preview_filter", "status.kind.data", "status.kind.menu"],
+        },
+        BpCase {
+            name: "r31_4_graph_640",
+            w: 640.0,
+            h: 420.0,
+            present: &[
+                "status.history.back",
+                "status.history.forward",
+                "status.sheet_switcher",
+                "status.link_indicator",
+                "status.summary",
+                "status.zoom.reset",
+                "status.zoom.fit",
+            ],
+            absent: &["status.preview_filter", "status.kind.menu"],
+        },
+    ];
+    for case in CASES {
+        driver.set_viewport(ViewportMetrics::new(case.w, case.h, 1.0));
+        assert_present(&driver, case.present, case.name);
+        assert_absent(&driver, case.absent, case.name);
+        assert_clean_frame(&driver, case.name)?;
+    }
 
-    // 960 pt: Rulers, Gallery, full Zoom, and Sheet selector remain clean; Preview stays hidden at rest.
-    driver.set_viewport(ViewportMetrics::new(960.0, 720.0, 1.0));
-    assert!(!has_widget(&driver, "status.preview_filter"));
-    assert!(!has_widget(&driver, "status.kind.data") && !has_widget(&driver, "status.kind.menu"));
-    assert_widgets(
-        &driver,
-        &[
-            "status.history.back",
-            "status.history.forward",
-            "status.gallery",
-            "status.sheet_switcher",
-            "status.link_indicator",
-            "status.summary",
-            "status.zoom.out",
-            "status.zoom.reset",
-            "status.zoom.in",
-            "status.zoom.fit",
-        ],
-    )?;
-    assert_clean_frame(&driver, "r31_4_graph_960")?;
-
-    // 640 pt: Back/Forward, Sheet selector, Link status, Summary, and Zoom readout stay visible and clean.
-    driver.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
-    assert!(!has_widget(&driver, "status.preview_filter"));
-    assert!(!has_widget(&driver, "status.kind.menu"));
-    assert_widgets(
-        &driver,
-        &[
-            "status.history.back",
-            "status.history.forward",
-            "status.sheet_switcher",
-            "status.link_indicator",
-            "status.summary",
-            "status.zoom.reset",
-            "status.zoom.fit",
-        ],
-    )?;
-    assert_clean_frame(&driver, "r31_4_graph_640")?;
-
-    // Part B: Quick-Stats collapse progression on Data sheet with link (`col-1`): Full (1280) -> Medium (960) -> Minimal (640).
     let mut data_app = seed_full_workspace_app()?;
     exec(&mut data_app, "sheet.select", json!({ "sheet_id": "col-1" }))?;
     data_app.grid.select_single_for_sheet(&SheetId::new("col-1"), GridCellCoord::new(0, 0, 0));
@@ -4075,65 +4025,53 @@ fn r31_4_responsive_footer_collapse_order_at_1280_960_and_640() -> TestRes {
     data_drv.set_viewport(ViewportMetrics::new(640.0, 420.0, 1.0));
     let s640 = widget_label(&data_drv, "status.summary")?;
     assert!(s640.starts_with("N=5") && !s640.contains("SEM="), "got `{s640}`");
-    assert_clean_frame(&data_drv, "r31_4_data_640")?;
-    Ok(())
+    assert_clean_frame(&data_drv, "r31_4_data_640")
 }
 
 #[test]
 fn footer_quick_stats_clears_when_switching_to_unselected_sheet() -> TestRes {
     let mut app = UiApp::new();
-    exec(
+    exec_batch(
         &mut app,
-        "sheet.createData",
-        json!({ "sheet_id": "qs-a", "title": "A", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+        &[
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "qs-a", "title": "A", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+            ),
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "qs-b", "title": "B", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+            ),
+            ("table.setCells", json!({ "sheet_id": "qs-a", "edits": [{ "row": 0, "col": 0, "value": 1.0 }] })),
+            ("table.setCells", json!({ "sheet_id": "qs-b", "edits": [{ "row": 0, "col": 0, "value": 999.0 }] })),
+            ("sheet.select", json!({ "sheet_id": "qs-a" })),
+        ],
     )?;
-    exec(
-        &mut app,
-        "sheet.createData",
-        json!({ "sheet_id": "qs-b", "title": "B", "kind": "column", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
-    )?;
-    exec(&mut app, "table.setCells", json!({ "sheet_id": "qs-a", "edits": [{ "row": 0, "col": 0, "value": 1.0 }] }))?;
-    exec(&mut app, "table.setCells", json!({ "sheet_id": "qs-b", "edits": [{ "row": 0, "col": 0, "value": 999.0 }] }))?;
-
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "qs-a" }))?;
     app.grid.select_single_for_sheet(&SheetId::new("qs-a"), GridCellCoord::new(0, 0, 0));
 
     let mut cache = QuickStatsCache::default();
     let stats_a =
         curvebook_ui_egui::egui_shell::status_footer::compute_cached_quick_stats_for_sheet(&app, Some(&SheetId::new("qs-a")), &mut cache).clone();
-    assert_eq!(stats_a.n, 1);
-    assert!((stats_a.mean.unwrap_or(0.0) - 1.0).abs() < 1e-9);
+    assert!(stats_a.n == 1 && (stats_a.mean.unwrap_or(0.0) - 1.0).abs() < 1e-9);
 
-    // Switch to sheet B without selecting a cell there: footer Quick Stats must NOT read B[0,0]=999.
     exec(&mut app, "sheet.select", json!({ "sheet_id": "qs-b" }))?;
     let stats_b =
         curvebook_ui_egui::egui_shell::status_footer::compute_cached_quick_stats_for_sheet(&app, Some(&SheetId::new("qs-b")), &mut cache).clone();
-    assert_eq!(stats_b.n, 0, "switching to unselected sheet must clear footer quick stats");
-    assert_eq!(stats_b.selected_cells, 0);
-    assert!(stats_b.mean.is_none());
+    assert!(stats_b.n == 0 && stats_b.selected_cells == 0 && stats_b.mean.is_none(), "switching to unselected sheet must clear footer quick stats");
     Ok(())
 }
 
 #[test]
 fn footer_zoom_presets_match_readout_on_graph_and_gallery() -> TestRes {
-    let mut app = seed_full_workspace_app()?;
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "graph-1" }))?;
-    app.sync_views();
-    let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1440.0, 600.0, 1.0), Tokens::default());
-
-    // Choose 100% and 200% presets on a graph whose initial Fit scale != 1.0; readout must match exact preset.
-    click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.100"])?;
-    assert_eq!(widget_label(&driver, "status.zoom.reset")?, "100%");
-    click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.200"])?;
-    assert_eq!(widget_label(&driver, "status.zoom.reset")?, "200%");
-
-    // Open Gallery and open zoom menu: unreachable 50% and 200% presets must not be offered,
-    // while reachable 75% and 150% presets apply and display their exact percentages.
+    let mut driver = workspace_driver(1440.0, 600.0)?;
+    select_sheet(&mut driver, "graph-1")?;
+    for (menu_item, expected) in [("status.zoom.menu.100", "100%"), ("status.zoom.menu.200", "200%")] {
+        click_seq(&mut driver, &["status.zoom.reset", menu_item])?;
+        assert_eq!(widget_label(&driver, "status.zoom.reset")?, expected);
+    }
     click_seq(&mut driver, &["status.gallery", "status.zoom.reset"])?;
-    assert!(!has_widget(&driver, "status.zoom.menu.50"), "Gallery must omit unreachable 50% preset");
-    assert!(!has_widget(&driver, "status.zoom.menu.200"), "Gallery must omit unreachable 200% preset");
-    assert!(has_widget(&driver, "status.zoom.menu.75"));
-    assert!(has_widget(&driver, "status.zoom.menu.150"));
+    assert_absent(&driver, &["status.zoom.menu.50", "status.zoom.menu.200"], "Gallery unreachable zoom presets");
+    assert_present(&driver, &["status.zoom.menu.75", "status.zoom.menu.150"], "Gallery reachable zoom presets");
     driver.click_widget_id("status.zoom.menu.75")?;
     assert_eq!(widget_label(&driver, "status.zoom.reset")?, "75%");
     click_seq(&mut driver, &["status.zoom.reset", "status.zoom.menu.150"])?;
@@ -4144,92 +4082,70 @@ fn footer_zoom_presets_match_readout_on_graph_and_gallery() -> TestRes {
 #[test]
 fn pca_loadings_tab_exposes_new_graph_from_tab_action() -> TestRes {
     use curvebook_ui_egui::egui_shell::results_view::ResultTabCategory;
-
     let mut app = UiApp::new();
-    exec(
+    exec_batch(
         &mut app,
-        "sheet.createData",
-        json!({ "sheet_id": "mv-pca", "title": "PCA Data", "kind": "multiple_variables", "cols": 3, "rows": 5, "auto_graph": false, "auto_info": false }),
+        &[
+            (
+                "sheet.createData",
+                json!({ "sheet_id": "mv-pca", "title": "PCA Data", "kind": "multiple_variables", "cols": 3, "rows": 5, "auto_graph": false, "auto_info": false }),
+            ),
+            (
+                "table.setCells",
+                json!({ "sheet_id": "mv-pca", "rows": [[1.0, 2.0, 5.0], [2.0, 4.1, 4.0], [3.0, 5.9, 3.0], [4.0, 8.0, 2.0], [5.0, 10.1, 1.0]] }),
+            ),
+            ("analysis.run", json!({ "source_sheet_id": "mv-pca", "sheet_id": "res-pca", "kind": "pca" })),
+        ],
     )?;
-    exec(
-        &mut app,
-        "table.setCells",
-        json!({
-            "sheet_id": "mv-pca",
-            "edits": [
-                { "row": 0, "col": 0, "value": 1.0 }, { "row": 0, "col": 1, "value": 2.0 }, { "row": 0, "col": 2, "value": 5.0 },
-                { "row": 1, "col": 0, "value": 2.0 }, { "row": 1, "col": 1, "value": 4.1 }, { "row": 1, "col": 2, "value": 4.0 },
-                { "row": 2, "col": 0, "value": 3.0 }, { "row": 2, "col": 1, "value": 5.9 }, { "row": 2, "col": 2, "value": 3.0 },
-                { "row": 3, "col": 0, "value": 4.0 }, { "row": 3, "col": 1, "value": 8.0 }, { "row": 3, "col": 2, "value": 2.0 },
-                { "row": 4, "col": 0, "value": 5.0 }, { "row": 4, "col": 1, "value": 10.1 }, { "row": 4, "col": 2, "value": 1.0 },
-            ]
-        }),
-    )?;
-    exec(&mut app, "analysis.run", json!({ "source_sheet_id": "mv-pca", "sheet_id": "res-pca", "kind": "pca" }))?;
-    let rs = app.document().result_sheet(&SheetId::new("res-pca")).ok_or("missing res-pca")?;
-    let loadings_idx = rs.tabs.iter().position(|t| t.id == "pca-loadings").ok_or("missing pca-loadings tab")?;
-    let scores_idx = rs.tabs.iter().position(|t| t.id == "pca-scores").ok_or("missing pca-scores tab")?;
-    assert_eq!(ResultTabCategory::for_tab(&rs.tabs[scores_idx]), ResultTabCategory::PlotReadyMatrix);
-    assert_eq!(ResultTabCategory::for_tab(&rs.tabs[loadings_idx]), ResultTabCategory::PlotReadyMatrix);
-
+    let rs = result_sheet(&app, &SheetId::new("res-pca"))?;
+    for tab_id in ["pca-scores", "pca-loadings"] {
+        let idx = rs.tabs.iter().position(|t| t.id == tab_id).ok_or_else(|| format!("missing {tab_id} tab"))?;
+        assert_eq!(ResultTabCategory::for_tab(&rs.tabs[idx]), ResultTabCategory::PlotReadyMatrix);
+    }
     app.nav.welcome.open = false;
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "res-pca" }))?;
-    app.sync_views();
+    select_sheet_app_synced(&mut app, "res-pca")?;
     let mut driver = make_shell_driver_with_state(ShellTestState::new(app), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
     driver.click_widget_id("result.tab.pca-loadings")?;
     assert!(has_widget(&driver, "result.new_graph_from_tab"), "PCA loadings tab must expose New Graph from Tab action");
     let graphs_before = driver.state().app.document().graph_sheets.len();
     driver.click_widget_id("result.new_graph_from_tab")?;
-    assert_eq!(
-        driver.state().app.document().graph_sheets.len(),
-        graphs_before + 1,
-        "clicking New Graph from Tab on PCA loadings must create a linked graph"
-    );
+    assert_eq!(driver.state().app.document().graph_sheets.len(), graphs_before + 1);
     Ok(())
 }
 
 #[test]
 fn copy_results_table_and_layout_paste_both_omit_collapsed_rows() -> TestRes {
     let mut doc = ProjectDocument::default();
-    let ds = DataSheet::new(
-        "d-col",
-        "Data",
-        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(|e| e.to_string())?),
+    doc.add_data_sheet(
+        DataSheet::new("d-col", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(err_str)?))
+            .map_err(err_str)?,
     )
-    .map_err(|e| e.to_string())?;
-    doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
-    let mut spec =
-        AnalysisSpec::new("Summary", SheetId::new("d-col"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(|e| e.to_string())?;
-    spec.id = SheetId::new("res-collapse");
-    let mut rs = ResultSheet::new(spec).map_err(|e| e.to_string())?;
-    let tab = curvebook_doc::ResultTab {
-        id: String::from("main"),
-        title: String::from("Summary"),
-        kind: curvebook_doc::ResultTabKind::MainSummary,
-        column_headers: vec![String::from("Value")],
-        row_labels: vec![String::from("Section A"), String::from("A1_VISIBLE"), String::from("Section B"), String::from("B1_HIDDEN")],
-        rows: vec![
-            vec![curvebook_doc::ResultCell::Empty],
-            vec![curvebook_doc::ResultCell::Number { value: 111.0, prefix: None, units: None }],
-            vec![curvebook_doc::ResultCell::Empty],
-            vec![curvebook_doc::ResultCell::Number { value: 991.0, prefix: None, units: None }],
+    .map_err(err_str)?;
+    let mut rs = make_result_sheet("res-collapse", "d-col", Some("Summary"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    let tab = make_result_tab(
+        "main",
+        "Summary",
+        ResultTabKind::MainSummary,
+        &["Value"],
+        &["Section A", "A1_VISIBLE", "Section B", "B1_HIDDEN"],
+        vec![
+            vec![ResultCell::Empty],
+            vec![ResultCell::Number { value: 111.0, prefix: None, units: None }],
+            vec![ResultCell::Empty],
+            vec![ResultCell::Number { value: 991.0, prefix: None, units: None }],
         ],
-        footnotes: Vec::new(),
-    };
+    );
     let collapse_key = curvebook_ui_egui::egui_shell::results_view::ResultVisibleRows::section_key(&SheetId::new("res-collapse"), &tab, 2);
     rs.tabs.push(tab);
-    doc.add_result_sheet(rs).map_err(|e| e.to_string())?;
+    doc.add_result_sheet(rs).map_err(err_str)?;
 
-    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut app = app_from_doc(doc);
     app.egui_views.results_view.collapsed_sections.insert(collapse_key);
-    let outcome = curvebook_ui_egui::dialogs_canvas::copy_result_table_to_clipboard(&mut app, "res-collapse", true);
-    assert!(outcome.handled);
+    assert!(copy_result_table_to_clipboard(&mut app, "res-collapse", true).handled);
     let tsv = app.interaction.last_clipboard_text.as_deref().unwrap_or("");
     assert!(tsv.contains("A1_VISIBLE") && !tsv.contains("B1_HIDDEN"), "TSV must omit collapsed row: {tsv}");
-    let copied = app.interaction.last_copied_result_table.as_ref().ok_or("missing copied result table")?;
-    let selected_rows = copied.selected_rows.as_ref().ok_or("full-table copy with collapsed sections must populate selected_rows")?;
-    assert!(!selected_rows.contains(&3), "selected_rows must omit collapsed row index 3: {selected_rows:?}");
-    assert!(selected_rows.contains(&1), "selected_rows must include visible row index 1: {selected_rows:?}");
+    let selected_rows = app.interaction.last_copied_result_table.as_ref().and_then(|c| c.selected_rows.as_ref()).ok_or("missing selected_rows")?;
+    assert!(!selected_rows.contains(&3) && selected_rows.contains(&1), "unexpected selected_rows: {selected_rows:?}");
     Ok(())
 }
 

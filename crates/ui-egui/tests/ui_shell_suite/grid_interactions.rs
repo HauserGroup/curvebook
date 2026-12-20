@@ -42,7 +42,7 @@ use curvebook_ui_egui::interaction::{TextFieldEditState, UiInputEvent, VirtualWo
 use curvebook_ui_egui::modal_predicates::{evaluate_dialog_button_for_app, evaluate_dialog_widget};
 use curvebook_ui_egui::os_integration::{ClipboardBundle, OsAdapterStatus, PlatformClipboardAdapter};
 use curvebook_ui_egui::workspace_nav::WorkspaceNavState;
-use curvebook_ui_egui::{ImportReshapeMode, ImportWarningItem, PointerButton, handle_control_line};
+use curvebook_ui_egui::{ImportReshapeMode, ImportWarningItem, handle_control_line};
 use egui::epaint::{ClippedShape, Shape};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -51,86 +51,9 @@ use crate::common::select_sheet_and_settle as select_sheet;
 use crate::human_wf_common::workflow_run::{LiveEditExpectation, LiveEditTarget, ReferenceSpec, WorkflowRun};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
 
-fn err_s(e: impl std::fmt::Display) -> String {
-    e.to_string()
-}
-
-fn cmd_mod() -> Modifiers {
-    Modifiers { command: true, mac_cmd: true, ..Modifiers::NONE }
-}
-
-fn cmd_key() -> KeyModifiers {
-    KeyModifiers { meta: true, ..Default::default() }
-}
-
-fn ds<'a>(app: &'a UiApp, id: &str) -> Result<&'a DataSheet, String> {
-    app.document().data_sheet(&SheetId::from(id)).ok_or_else(|| format!("missing data sheet `{id}`"))
-}
-
-fn col_tbl<'a>(app: &'a UiApp, id: &str) -> Result<&'a ColumnTable, String> {
-    match &ds(app, id)?.archetype {
-        TableArchetype::Column(c) => Ok(c),
-        other => Err(format!("expected Column on `{id}`, got {other:?}")),
-    }
-}
-
-fn xy_tbl<'a>(app: &'a UiApp, id: &str) -> Result<&'a XyTable, String> {
-    match &ds(app, id)?.archetype {
-        TableArchetype::Xy(xy) => Ok(xy),
-        other => Err(format!("expected Xy on `{id}`, got {other:?}")),
-    }
-}
-
-fn mv_tbl<'a>(app: &'a UiApp, id: &str) -> Result<&'a MultipleVariablesTable, String> {
-    match &ds(app, id)?.archetype {
-        TableArchetype::MultipleVariables(mv) => Ok(mv),
-        other => Err(format!("expected MV on `{id}`, got {other:?}")),
-    }
-}
-
-fn has_wid<S>(d: &EguiHumanPathDriver<'_, S>, w: &str) -> bool {
-    d.frame_meta().find_by_widget_id(w).is_some()
-}
-
-fn wid_enabled<S>(d: &EguiHumanPathDriver<'_, S>, w: &str) -> Result<bool, String> {
-    Ok(d.frame_meta().find_by_widget_id(w).ok_or_else(|| format!("missing {w}"))?.enabled)
-}
-
-fn wid_label<S>(d: &EguiHumanPathDriver<'_, S>, w: &str) -> Result<String, String> {
-    Ok(d.frame_meta().find_by_widget_id(w).ok_or_else(|| format!("missing {w}"))?.label.clone())
-}
-
-fn wid_rect<S>(d: &EguiHumanPathDriver<'_, S>, w: &str) -> Result<egui::Rect, String> {
-    Ok(d.frame_meta().find_by_widget_id(w).ok_or_else(|| format!("missing {w}"))?.clipped_rect)
-}
-
-fn cell_excl(s: &DataSheet, r: usize, c: usize) -> bool {
-    s.cell(CellCoord::new(r, c, 0)).is_some_and(|cell| cell.excluded)
-}
-
-fn cell_empty(s: &DataSheet, r: usize, c: usize) -> bool {
-    s.cell(CellCoord::new(r, c, 0)).is_some_and(Cell::is_empty)
-}
-
-fn push_ui_commit(app: &mut UiApp, cmd: &str, params: Value) -> TestRes {
-    let mut intents = PendingUiIntents::new();
-    intents.push_ui(cmd, params);
-    intents.commit_if_settled(app, false).map_err(err_s)?;
-    Ok(())
-}
-
 fn col_sheet(id: &str, title: &str, cols: usize, rows: usize) -> Result<DataSheet, String> {
-    DataSheet::new(id, title, TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols, rows).map_err(err_s)?))
-        .map_err(err_s)
-}
-
-fn app_from(doc: ProjectDocument) -> UiApp {
-    UiApp::from_session(Session::from_document(doc))
-}
-
-fn select_s(app: &mut UiApp, id: &str) -> TestRes {
-    exec(app, "sheet.select", json!({ "sheet_id": id }))?;
-    Ok(())
+    DataSheet::new(id, title, TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols, rows).map_err(err_str)?))
+        .map_err(err_str)
 }
 
 fn undo(app: &mut UiApp) -> TestRes {
@@ -144,7 +67,7 @@ fn create_data(app: &mut UiApp, id: &str, kind: &str, cols: usize, rows: usize) 
 }
 
 fn run_analysis(app: &mut UiApp, src: &SheetId, kind: &AnalysisKind) -> Result<SheetId, String> {
-    let r = exec(app, "analysis.run", json!({ "source_sheet_id": src.as_str(), "kind": serde_json::to_value(kind).map_err(err_s)? }))?;
+    let r = exec(app, "analysis.run", json!({ "source_sheet_id": src.as_str(), "kind": serde_json::to_value(kind).map_err(err_str)? }))?;
     Ok(SheetId::new(r.payload["sheet_id"].as_str().ok_or("missing result sheet_id")?))
 }
 
@@ -171,13 +94,6 @@ fn math_spec(y_transform: Option<MathTransformPreset>, error_propagation: ErrorP
     })
 }
 
-fn click_all<S>(driver: &mut EguiHumanPathDriver<'_, S>, wids: &[&str]) -> TestRes {
-    for &wid in wids {
-        driver.click_widget_id(wid)?;
-    }
-    Ok(())
-}
-
 fn click_ws<S>(driver: &mut EguiHumanPathDriver<'_, S>, wids: &str) -> TestRes {
     for wid in wids.split_whitespace() {
         driver.click_widget_id(wid)?;
@@ -185,21 +101,16 @@ fn click_ws<S>(driver: &mut EguiHumanPathDriver<'_, S>, wids: &str) -> TestRes {
     Ok(())
 }
 
-fn right_click<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
-    let pos = widget_center(driver, wid)?;
-    driver.click_at_button(pos, PointerButton::Secondary, KeyModifiers::default())
-}
-
 fn assert_widgets<S>(driver: &EguiHumanPathDriver<'_, S>, wids: &[&str]) -> TestRes {
     for &wid in wids {
-        ensure(has_wid(driver, wid), format!("missing widget `{wid}`"))?;
+        ensure(has_widget(driver, wid), format!("missing widget `{wid}`"))?;
     }
     Ok(())
 }
 
 fn assert_ws<S>(driver: &EguiHumanPathDriver<'_, S>, wids: &str) -> TestRes {
     for wid in wids.split_whitespace() {
-        ensure(has_wid(driver, wid), format!("missing widget `{wid}`"))?;
+        ensure(has_widget(driver, wid), format!("missing widget `{wid}`"))?;
     }
     Ok(())
 }
@@ -237,7 +148,7 @@ fn h_clicks(h: &mut EguiWfHarness, wids: &[&str]) -> TestRes {
 }
 
 fn new_shell_app(doc: ProjectDocument) -> UiApp {
-    let mut app = app_from(doc);
+    let mut app = app_from_doc(doc);
     app.nav.welcome.open = false;
     app.egui_views.launcher_open = false;
     app.sync_views();
@@ -246,11 +157,11 @@ fn new_shell_app(doc: ProjectDocument) -> UiApp {
 
 fn add_init_graph(doc: &mut ProjectDocument, ds_id: &SheetId, gid: &str, kind: GraphKind) -> Result<SheetId, String> {
     let sheet = doc.data_sheet(ds_id).ok_or_else(|| format!("missing `{ds_id}`"))?.clone();
-    let id = SheetId::try_new(gid).map_err(err_s)?;
-    let mut gs = GraphSheet::new_uninitialized_for_data(id.clone(), &sheet).map_err(err_s)?;
+    let id = SheetId::try_new(gid).map_err(err_str)?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(id.clone(), &sheet).map_err(err_str)?;
     gs.initialized = true;
     gs.spec.kind = kind;
-    doc.add_graph_sheet(gs).map_err(err_s)?;
+    doc.add_graph_sheet(gs).map_err(err_str)?;
     Ok(id)
 }
 
@@ -261,14 +172,14 @@ fn build_mv_sheet(
     rows: usize,
     fill: impl FnOnce(&mut MultipleVariablesTable),
 ) -> Result<DataSheet, String> {
-    let mut mv = MultipleVariablesTable::new(cols.len(), rows).map_err(err_s)?;
+    let mut mv = MultipleVariablesTable::new(cols.len(), rows).map_err(err_str)?;
     for (c, &(col_title, role)) in cols.iter().enumerate() {
         mv.variables[c].title = col_title.to_owned();
         mv.variables[c].role = role;
         mv.variables[c].role_inferred = false;
     }
     fill(&mut mv);
-    DataSheet::new(SheetId::try_new(id).map_err(err_s)?, title, TableArchetype::MultipleVariables(mv)).map_err(err_s)
+    DataSheet::new(SheetId::try_new(id).map_err(err_str)?, title, TableArchetype::MultipleVariables(mv)).map_err(err_str)
 }
 
 fn linked_region(id: &str, src_sheet: &str, src_range: SheetCellRange, target_range: SheetCellRange, summary: &str) -> LinkedDataRegion {
@@ -418,7 +329,7 @@ fn capture_grid_shapes(state: &mut GridHarnessState, width: f32, height: f32) ->
 
 fn build_column_doc(cols: usize, rows: usize, mode: SubcolumnMode) -> Result<ProjectDocument, String> {
     let mut doc = ProjectDocument::default();
-    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, mode, cols, rows).map_err(err_s)?;
+    let mut col = ColumnTable::new_with_subcolumns(ColumnDesignHint::UnpairedReplicates, mode, cols, rows).map_err(err_str)?;
     let subs = mode.subcolumn_count();
     for c in 0..cols {
         col.data_sets[c].title = format!("Group {}", c + 1);
@@ -431,8 +342,8 @@ fn build_column_doc(cols: usize, rows: usize, mode: SubcolumnMode) -> Result<Pro
             }
         }
     }
-    doc.add_data_sheet(DataSheet::new("col-main", "Column Assay", TableArchetype::Column(col)).map_err(err_s)?).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("col-main")).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("col-main", "Column Assay", TableArchetype::Column(col)).map_err(err_str)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("col-main")).map_err(err_str)?;
     Ok(doc)
 }
 
@@ -443,7 +354,7 @@ fn build_column_driver(
     w: f64,
     h: f64,
 ) -> Result<EguiHumanPathDriver<'static, GridHarnessState>, String> {
-    Ok(make_grid_driver(app_from(build_column_doc(cols, rows, mode)?), w, h, Tokens::default(), false))
+    Ok(make_grid_driver(app_from_doc(build_column_doc(cols, rows, mode)?), w, h, Tokens::default(), false))
 }
 
 fn make_xy_app(id: &str, title: &str, xs: &[f64], rows: &[&[f64]]) -> Result<UiApp, String> {
@@ -457,7 +368,7 @@ fn make_xy_app(id: &str, title: &str, xs: &[f64], rows: &[&[f64]]) -> Result<UiA
 }
 
 fn main_cell<'a>(driver: &'a EguiHumanPathDriver<'_, GridHarnessState>, row: usize, col: usize) -> Result<&'a Cell, String> {
-    ds(&driver.state().app, "col-main")?.cell(CellCoord::new(row, col, 0)).ok_or_else(|| format!("missing cell ({row},{col})"))
+    data_sheet(&driver.state().app, "col-main")?.cell(CellCoord::new(row, col, 0)).ok_or_else(|| format!("missing cell ({row},{col})"))
 }
 
 fn dbl_click_set_draft(driver: &mut EguiHumanPathDriver<'_, GridHarnessState>, wid: &str, draft: &str) -> TestRes {
@@ -490,28 +401,28 @@ fn has_strikethrough_italic_text(shapes: &[ClippedShape], needle: &str) -> bool 
 fn frozen_two_tier_headers_pane_trigger_and_row_titles_toggle() -> TestRes {
     let mut driver = build_column_driver(18, 80, SubcolumnMode::Single, 1280.0, 800.0)?;
     assert_clean_parity(&driver, "initial column grid")?;
-    assert!(!has_wid(&driver, "grid.corner.archetype"));
-    assert!(!has_wid(&driver, "grid.col_super.0"));
-    assert!(!has_wid(&driver, "grid.subcol_title.0.0"));
-    assert!(!has_wid(&driver, "grid.row_titles.toggle"));
+    assert!(!has_widget(&driver, "grid.corner.archetype"));
+    assert!(!has_widget(&driver, "grid.col_super.0"));
+    assert!(!has_widget(&driver, "grid.subcol_title.0.0"));
+    assert!(!has_widget(&driver, "grid.row_titles.toggle"));
     let col0 = driver.frame_meta().find_by_widget_id("grid.col_title.0").ok_or("missing grid.col_title.0")?;
     assert!(col0.label == "Group 1" && (col0.clipped_rect.height() - 24.0).abs() < 0.1);
-    assert!((wid_rect(&driver, "grid.row_titles.band")?.width() - 112.0).abs() < 0.5);
-    right_click(&mut driver, "grid.col_title.0")?;
+    assert!((widget_rect(&driver, "grid.row_titles.band")?.width() - 112.0).abs() < 0.5);
+    rclick_wid(&mut driver, "grid.col_title.0")?;
     driver.click_widget_id("grid.col_hdr.toggle_row_titles")?;
-    assert!(driver.state().grid.row_titles_collapsed && has_wid(&driver, "grid.row_title_collapsed.0"));
-    right_click(&mut driver, "grid.col_title.0")?;
+    assert!(driver.state().grid.row_titles_collapsed && has_widget(&driver, "grid.row_title_collapsed.0"));
+    rclick_wid(&mut driver, "grid.col_title.0")?;
     driver.click_widget_id("grid.col_hdr.toggle_row_titles")?;
-    assert!(!driver.state().grid.row_titles_collapsed && (wid_rect(&driver, "grid.row_titles.band")?.width() - 112.0).abs() < 0.5);
+    assert!(!driver.state().grid.row_titles_collapsed && (widget_rect(&driver, "grid.row_titles.band")?.width() - 112.0).abs() < 0.5);
     let (cell0_pos, col0_top, row0_left) =
-        (widget_center(&driver, "grid.cell.2.1.0")?, wid_rect(&driver, "grid.col_title.0")?.top(), wid_rect(&driver, "grid.row_num.0")?.left());
+        (widget_center(&driver, "grid.cell.2.1.0")?, widget_rect(&driver, "grid.col_title.0")?.top(), widget_rect(&driver, "grid.row_num.0")?.left());
     driver.wheel_at(cell0_pos, egui::vec2(-500.0, -720.0))?;
     assert!(
         driver.state().grid.scroll_offset_pt.y > 200.0
             && driver.state().grid.scroll_offset_pt.x > 100.0
-            && has_wid(&driver, "grid.cell.35.6.0")
-            && (wid_rect(&driver, "grid.col_title.6")?.top() - col0_top).abs() < 0.5
-            && (wid_rect(&driver, "grid.row_num.35")?.left() - row0_left).abs() < 0.5
+            && has_widget(&driver, "grid.cell.35.6.0")
+            && (widget_rect(&driver, "grid.col_title.6")?.top() - col0_top).abs() < 0.5
+            && (widget_rect(&driver, "grid.row_num.35")?.left() - row0_left).abs() < 0.5
     );
     for (mode, expected) in [
         (SubcolumnMode::MeanSdN, ["Mean", "SD", "N"]),
@@ -520,7 +431,7 @@ fn frozen_two_tier_headers_pane_trigger_and_row_titles_toggle() -> TestRes {
     ] {
         let sub_drv = build_column_driver(3, 6, mode, 1024.0, 600.0)?;
         for (sub_idx, label) in expected.iter().enumerate() {
-            assert_eq!(wid_label(&sub_drv, &format!("grid.subcol_title.0.{sub_idx}"))?, *label);
+            assert_eq!(widget_label(&sub_drv, &format!("grid.subcol_title.0.{sub_idx}"))?, *label);
         }
     }
     Ok(())
@@ -570,7 +481,7 @@ fn buffered_single_commit_edit_undo_journal_and_request_discard_safety() -> Test
         dbl_click_set_draft(&mut driver, wid, draft)?;
         driver.press_key("Enter", KeyModifiers::default())?;
     }
-    let col_t = col_tbl(&driver.state().app, "col-main")?;
+    let col_t = col_table(&driver.state().app, "col-main")?;
     assert_eq!((col_t.data_sets[0].title.as_str(), col_t.row_titles[0].as_str()), ("Vehicle Control", "Mouse A1"));
     let undo_before_discard = driver.state().app.session().undo_depth();
     dbl_click_set_draft(&mut driver, "grid.cell.0.0.0", "777.0")?;
@@ -590,13 +501,13 @@ fn excluded_cell_styling_reason_tooltip_and_cmd_e_shortcut() -> TestRes {
     doc.data_sheet_mut(&SheetId::from("col-main"))
         .ok_or("missing col-main")?
         .set_excluded_with_reason(CellCoord::new(1, 0, 0), "rout_outlier", "Pipetting bubble", "2026-11-19T12:00:00Z")
-        .map_err(err_s)?;
-    let mut driver = make_grid_driver(app_from(doc), 1024.0, 640.0, Tokens::default(), false);
+        .map_err(err_str)?;
+    let mut driver = make_grid_driver(app_from_doc(doc), 1024.0, 640.0, Tokens::default(), false);
     assert!(has_strikethrough_italic_text(&capture_grid_shapes(driver.state_mut(), 1024.0, 640.0), "3"));
     driver.hover_widget_id("grid.cell.1.0.0")?;
     assert!(driver.visible_tooltip_texts().iter().any(|t| t.contains("rout_outlier") && t.contains("Pipetting bubble")));
     driver.click_widget_id("grid.cell.0.0.0")?;
-    driver.press_key("e", cmd_key())?;
+    driver.press_key("e", cmd_key_modifiers())?;
     assert!(main_cell(&driver, 0, 0)?.excluded && driver.state().app.session().undo_depth() == 1);
     Ok(())
 }
@@ -604,31 +515,31 @@ fn excluded_cell_styling_reason_tooltip_and_cmd_e_shortcut() -> TestRes {
 #[test]
 fn linked_data_region_border_readonly_guard_and_actions() -> TestRes {
     let mut doc = build_column_doc(3, 8, SubcolumnMode::Single)?;
-    let mut upstream = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_s)?;
+    let mut upstream = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_str)?;
     upstream.data_sets[0].cells[0][0] = Cell::number(99.0);
-    doc.add_data_sheet(DataSheet::new("raw-plate", "Raw Plate", TableArchetype::Column(upstream)).map_err(err_s)?).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("raw-plate", "Raw Plate", TableArchetype::Column(upstream)).map_err(err_str)?).map_err(err_str)?;
     let rng = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0));
     doc.data_sheet_mut(&SheetId::from("col-main"))
         .ok_or("col-main")?
         .add_linked_region(linked_region("link-plate", "raw-plate", rng, rng, "Raw Plate › A1:B3"))
-        .map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("col-main")).map_err(err_s)?;
-    let mut driver = make_grid_driver(app_from(doc), 1024.0, 640.0, Tokens::default(), false);
+        .map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("col-main")).map_err(err_str)?;
+    let mut driver = make_grid_driver(app_from_doc(doc), 1024.0, 640.0, Tokens::default(), false);
     driver.click_widget_id("grid.cell.1.0.0")?;
     driver.type_text("9")?;
     assert!(
         driver.state().grid.active_link_popover.is_some()
             && driver.state().last_report.rendered_modal_guard_open
             && driver.state().app.session().undo_depth() == 0
-            && has_wid(&driver, "grid.link_popover.panel")
+            && has_widget(&driver, "grid.link_popover.panel")
     );
     let blocked_before = driver.state().outside_clicks_blocked;
     driver.click_at(widget_center(&driver, "grid.cell.5.2.0")?)?;
     assert!(driver.state().outside_clicks_blocked > blocked_before && driver.state().app.grid.tool.active == Some(GridCellCoord::new(1, 0, 0)));
     driver.click_widget_id("grid.link_popover.unlink")?;
-    assert!(driver.state().grid.active_link_popover.is_none() && ds(&driver.state().app, "col-main")?.linked_regions.is_empty());
+    assert!(driver.state().grid.active_link_popover.is_none() && data_sheet(&driver.state().app, "col-main")?.linked_regions.is_empty());
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
-    assert_eq!(ds(&driver.state().app, "col-main")?.linked_regions.len(), 1);
+    assert_eq!(data_sheet(&driver.state().app, "col-main")?.linked_regions.len(), 1);
     driver.run_settled();
     driver.click_widget_id("grid.link_badge.0")?;
     let goto_node = driver.frame_meta().find_by_widget_id("grid.link_popover.goto").ok_or("missing grid.link_popover.goto")?;
@@ -651,7 +562,7 @@ fn cjk_ime_beta_locales_themes_ellipsis_and_kittest_scrollbar_non_overlap() -> T
             {
                 col.data_sets[0].title = full_col_title.to_owned();
             }
-            let mut app = app_from(ds_doc);
+            let mut app = app_from_doc(ds_doc);
             assert_eq!(app.set_locale(locale), locale);
             app.set_theme_mode(mode);
             app.sync_views();
@@ -679,7 +590,7 @@ fn cjk_ime_beta_locales_themes_ellipsis_and_kittest_scrollbar_non_overlap() -> T
     ime_driver.press_key("Enter", KeyModifiers::default())?;
     assert_eq!(main_cell(&ime_driver, 0, 0)?.value, CellValue::Text(String::from("対照群")));
     for (w, h) in [(640.0_f32, 420.0), (1440.0, 600.0)] {
-        let app = app_from(build_column_doc(20, 60, SubcolumnMode::Single)?);
+        let app = app_from_doc(build_column_doc(20, 60, SubcolumnMode::Single)?);
         let mut harness = Harness::builder().with_size(egui::vec2(w, h)).allow_missing_glyphs().build_ui_state(
             |ui, state: &mut GridHarnessState| {
                 let mut meta = FrameInspectMeta::new();
@@ -744,7 +655,7 @@ fn column_grid_cmd_ctrl_cut_and_paste_roundtrip() -> TestRes {
     let mut driver = build_column_driver(4, 10, SubcolumnMode::Single, 1024.0, 640.0)?;
     let src_val = main_cell(&driver, 0, 0)?.value.finite_f64().ok_or("missing (0,0,0) value")?;
     driver.click_widget_id("grid.cell.0.0.0")?;
-    driver.press_key("x", cmd_key())?;
+    driver.press_key("x", cmd_key_modifiers())?;
     assert!(main_cell(&driver, 0, 0)?.value.is_empty());
     driver.click_widget_id("grid.cell.1.1.0")?;
     let before_paste = main_cell(&driver, 1, 1)?.value.finite_f64();
@@ -752,7 +663,7 @@ fn column_grid_cmd_ctrl_cut_and_paste_roundtrip() -> TestRes {
     if cfg!(target_os = "macos") {
         // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
         assert_eq!(main_cell(&driver, 1, 1)?.value.finite_f64(), before_paste);
-        driver.press_key("v", cmd_key())?;
+        driver.press_key("v", cmd_key_modifiers())?;
     }
     assert_eq!(main_cell(&driver, 1, 1)?.value.finite_f64(), Some(src_val));
     Ok(())
@@ -763,16 +674,16 @@ fn da_05_03_right_click_x_cut_and_multi_y_exclude_with_linked_guard() -> TestRes
     let app = make_xy_app("xy-ctx", "XY Context", &[10.0, 20.0, 30.0, 40.0], &[&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], &[7.0, 8.0]])?;
     let mut driver = make_grid_driver(app, 1024.0, 640.0, Tokens::default(), true);
     driver.click_widget_id("grid.cell.0.0.0")?;
-    right_click(&mut driver, "grid.xcell.1.0")?;
+    rclick_wid(&mut driver, "grid.xcell.1.0")?;
     driver.click_widget_id("grid.ctx.cut")?;
-    let sheet = ds(&driver.state().app, "xy-ctx")?;
+    let sheet = data_sheet(&driver.state().app, "xy-ctx")?;
     assert!(sheet.archetype.x_or_time_cell(1, 0).is_some_and(|c| c.value.is_empty()));
     assert_eq!(cell_number(sheet, 0, 0), Some(1.0));
     let (c00, c11) = (widget_center(&driver, "grid.cell.0.0.0")?, widget_center(&driver, "grid.cell.1.1.0")?);
     driver.drag(c00, c11)?;
-    driver.click_at_button(c11, PointerButton::Secondary, KeyModifiers::default())?;
+    rclick(&mut driver, c11)?;
     driver.click_widget_id("grid.ctx.exclude")?;
-    let sheet2 = ds(&driver.state().app, "xy-ctx")?;
+    let sheet2 = data_sheet(&driver.state().app, "xy-ctx")?;
     for (r, c) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
         assert!(sheet2.cell(CellCoord::new(r, c, 0)).is_some_and(|cell| cell.excluded));
     }
@@ -786,22 +697,22 @@ fn da_05_03_right_click_x_cut_and_multi_y_exclude_with_linked_guard() -> TestRes
             SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(3, 0, 0)),
             "Linked Source › A3:A4",
         ))
-        .map_err(err_s)?;
+        .map_err(err_str)?;
     *driver.state_mut().app.session_mut() = Session::from_document(doc);
     driver.state_mut().app.sync_views();
     driver.run_settled();
     let (c20, c31) = (widget_center(&driver, "grid.cell.2.0.0")?, widget_center(&driver, "grid.cell.3.1.0")?);
     driver.drag(c20, c31)?;
-    driver.click_at_button(c31, PointerButton::Secondary, KeyModifiers::default())?;
+    rclick(&mut driver, c31)?;
     driver.click_widget_id("grid.ctx.exclude")?;
     assert!(driver.state().grid.active_link_popover.is_some());
-    assert!(!ds(&driver.state().app, "xy-ctx")?.cell(CellCoord::new(2, 0, 0)).is_some_and(|c| c.excluded));
+    assert!(!data_sheet(&driver.state().app, "xy-ctx")?.cell(CellCoord::new(2, 0, 0)).is_some_and(|c| c.excluded));
     driver.state_mut().grid.active_link_popover = None;
     driver.run_settled();
-    driver.click_at_button(c31, PointerButton::Secondary, KeyModifiers::default())?;
+    rclick(&mut driver, c31)?;
     driver.click_widget_id("grid.ctx.cut")?;
     assert!(driver.state().grid.active_link_popover.is_some());
-    assert_eq!(cell_number(ds(&driver.state().app, "xy-ctx")?, 2, 0), Some(5.0));
+    assert_eq!(cell_number(data_sheet(&driver.state().app, "xy-ctx")?, 2, 0), Some(5.0));
     Ok(())
 }
 
@@ -812,9 +723,9 @@ fn da_05_04_shift_tab_from_y_col0_inline_editor_focuses_x_cell() -> TestRes {
     dbl_click_set_draft(&mut driver, "grid.cell.1.0.0", "35.5")?;
     driver.run_settled();
     driver.press_egui_key(Key::Tab, Modifiers::SHIFT);
-    assert_eq!(cell_number(ds(&driver.state().app, "xy-tab")?, 1, 0), Some(35.5));
+    assert_eq!(cell_number(data_sheet(&driver.state().app, "xy-tab")?, 1, 0), Some(35.5));
     driver.press_egui_key(Key::Delete, Modifiers::NONE);
-    let ds_after = ds(&driver.state().app, "xy-tab")?;
+    let ds_after = data_sheet(&driver.state().app, "xy-tab")?;
     assert!(ds_after.archetype.x_or_time_cell(1, 0).is_some_and(|c| c.value.is_empty()));
     assert_eq!(cell_number(ds_after, 1, 0), Some(35.5));
     Ok(())
@@ -840,15 +751,15 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
             .to_string(),
     );
     let ds_ex = app.document().data_sheet(&ds_id).ok_or("col-1")?;
-    assert!(ex_raw.contains("\"ok\":true") && cell_excl(ds_ex, 0, 0) && cell_excl(ds_ex, 2, 1) && !cell_excl(ds_ex, 1, 0));
-    let mut gdoc = ProjectDocument::new("LinkSub").map_err(err_s)?;
-    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).map_err(err_s)?;
+    assert!(ex_raw.contains("\"ok\":true") && cell_excluded(ds_ex, 0, 0) && cell_excluded(ds_ex, 2, 1) && !cell_excluded(ds_ex, 1, 0));
+    let mut gdoc = ProjectDocument::new("LinkSub").map_err(err_str)?;
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).map_err(err_str)?;
     for c in 0..2 {
         for r in 0..3 {
             (grp.data_sets[c].cells[r][0], grp.data_sets[c].cells[r][1]) = (Cell::number((r + 1) as f64), Cell::number((r + 10) as f64));
         }
     }
-    let mut gds = DataSheet::new("grp-1", "Grp", TableArchetype::Grouped(grp)).map_err(err_s)?;
+    let mut gds = DataSheet::new("grp-1", "Grp", TableArchetype::Grouped(grp)).map_err(err_str)?;
     gds.linked_regions.push(LinkedDataRegion {
         id: "link-sub0".into(),
         spec: ImportLinkSpec { source: LinkSource::Clipboard {}, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
@@ -858,8 +769,8 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     });
     gdoc.data_sheets.push(gds);
     gdoc.active_sheet_id = Some(SheetId::new("grp-1"));
-    let mut gapp = app_from(gdoc);
-    let gref = ds(&gapp, "grp-1")?;
+    let mut gapp = app_from_doc(gdoc);
+    let gref = data_sheet(&gapp, "grp-1")?;
     assert!(linked_region_for_cell_subcol(gref, 0, 0, 0).is_some() && linked_region_for_cell_subcol(gref, 0, 0, 1).is_none());
     let grp_id = SheetId::new("grp-1");
     gapp.grid.select_single_for_sheet(&grp_id, GridCellCoord::new(0, 0, 0));
@@ -876,15 +787,15 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     let u0 = gapp.session().undo_depth();
     assert_eq!(handle_grid_key_down(&mut gapp, "Delete", KeyModifiers::default())?.action, "grid_core.clear_selection");
     assert_eq!(gapp.session().undo_depth(), u0 + 1);
-    let _ = gapp.session_mut().undo().map_err(err_s)?;
+    let _ = gapp.session_mut().undo().map_err(err_str)?;
     gapp.grid.set_selected_coords_for_sheet(&grp_id, discontig);
     let (ue, ctrl) = (gapp.session().undo_depth(), KeyModifiers { ctrl: true, ..Default::default() });
     assert!(key_down(&mut gapp, "e", ctrl)?.action == "shortcut:grid.toggle_exclude" && gapp.session().undo_depth() == ue + 1);
-    app.save_to_virtual_workspace("p.curvebook").map_err(err_s)?;
+    app.save_to_virtual_workspace("p.curvebook").map_err(err_str)?;
     app.import_warnings.warnings.push(ImportWarningItem { kind: "w".into(), source: "t".into(), message: "stale".into() });
     app.canvas_dialogs.active_dialog = ActiveDialog::About;
     app.brush_from_grid_cell(&ds_id, GridCellCoord::new(0, 0, 0));
-    app.load_from_virtual_workspace("p.curvebook").map_err(err_s)?;
+    app.load_from_virtual_workspace("p.curvebook").map_err(err_str)?;
     assert!(app.import_warnings.warnings.is_empty() && app.canvas_dialogs.active_dialog == ActiveDialog::None && app.brushed_points.is_empty());
     app.set_locale("de");
     let stub = Arc::new(StubPlatformClipboardAdapter::new());
@@ -894,18 +805,21 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
     assert_eq!(key_down(&mut app, "v", ctrl)?.action, "shortcut:table.paste");
     let ds_de = app.document().data_sheet(&ds_id).ok_or("col-1")?;
     assert_eq!((cell_number(ds_de, 0, 0), cell_number(ds_de, 1, 0)), (Some(1.5), Some(2.25)));
-    app.shortcuts.set_shortcut("ui.export.figure.open", "F9").map_err(err_s)?;
+    app.shortcuts.set_shortcut("ui.export.figure.open", "F9").map_err(err_str)?;
     assert!(
         dispatch_ui_event(&mut app, UiInputEvent::KeyDown { key: "F9".into(), modifiers: KeyModifiers::default() }, ViewportMetrics::default())
             .is_err()
     );
-    let mut cdoc = ProjectDocument::new("Collide").map_err(err_s)?;
+    let mut cdoc = ProjectDocument::new("Collide").map_err(err_str)?;
     for id in ["exp.1", "exp+1"] {
         cdoc.data_sheets.push(col_sheet(id, id, 1, 1)?);
     }
     let mut vf = VirtualWorkspaceFolder::default();
-    let _ = vf.save_unpacked_snapshot(&cdoc).map_err(err_s)?;
-    assert_eq!((vf.files.keys().filter(|k| k.starts_with("sheets/")).count(), vf.open_unpacked_snapshot().map_err(err_s)?.data_sheets.len()), (2, 2));
+    let _ = vf.save_unpacked_snapshot(&cdoc).map_err(err_str)?;
+    assert_eq!(
+        (vf.files.keys().filter(|k| k.starts_with("sheets/")).count(), vf.open_unpacked_snapshot().map_err(err_str)?.data_sheets.len()),
+        (2, 2)
+    );
     Ok(())
 }
 
@@ -916,44 +830,44 @@ fn aud_09_grid_subranges_german_inline_edit_dup_columns_and_factor_discard() -> 
     let mut grp3 = UiApp::new();
     let p = json!({ "sheet_id": "dg", "kind": "grouped", "cols": 2, "rows": 4, "subcolumn_mode": { "RawReplicates": 3 }, "auto_graph": false });
     exec(&mut grp3, "sheet.createData", p)?;
-    let ranges = selected_visual_subranges(ds(&grp3, "dg")?, GridCellCoord::new(0, 0, 1), GridCellCoord::new(2, 1, 1));
+    let ranges = selected_visual_subranges(data_sheet(&grp3, "dg")?, GridCellCoord::new(0, 0, 1), GridCellCoord::new(2, 1, 1));
     assert_eq!((ranges.len(), ranges[0].start.subcol, ranges[0].end.subcol, ranges[1].start.subcol, ranges[1].end.subcol), (2, 1, 2, 0, 1));
     grp3.grid.set_selected_coords_for_sheet(&SheetId::new("dg"), vec![GridCellCoord::new(0, 0, 0), GridCellCoord::new(3, 1, 2)]);
-    let dgr2 = ds(&grp3, "dg")?;
+    let dgr2 = data_sheet(&grp3, "dg")?;
     let res = resolve_grid_selection(&grp3, dgr2).ok_or("resolve_grid_selection")?;
     let mut ci = PendingUiIntents::new();
     push_clear_selection_intent(dgr2, &res, &mut ci);
     assert!(matches!(res, ResolvedGridSelection::Discontiguous(ref v) if v.len() == 2) && ci.intents().len() == 1);
-    assert_eq!(column_design_hint_tag(&ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 3).map_err(err_s)?), "Summary");
-    assert_eq!(column_design_hint_tag(&ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(err_s)?), "Unpaired");
+    assert_eq!(column_design_hint_tag(&ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 3).map_err(err_str)?), "Summary");
+    assert_eq!(column_design_hint_tag(&ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).map_err(err_str)?), "Unpaired");
     for (draft, excl) in [("10,5*", true), ("10,5", false)] {
         let mut ie = PendingUiIntents::new();
         let sheet = app.document().data_sheet(&ds_id).ok_or("col-1")?.clone();
         commit_standard_inline_edit(&app, &sheet, GridInlineEditTarget::Cell(GridCellCoord::new(0, 0, 0)), draft.into(), &mut ie);
-        ie.commit_if_settled(&mut app, false).map_err(err_s)?;
-        assert_eq!(ds(&app, ds_id.as_str())?.cell(CellCoord::new(0, 0, 0)), Some(&Cell { value: CellValue::Number(10.5), excluded: excl }));
+        ie.commit_if_settled(&mut app, false).map_err(err_str)?;
+        assert_eq!(data_sheet(&app, ds_id.as_str())?.cell(CellCoord::new(0, 0, 0)), Some(&Cell { value: CellValue::Number(10.5), excluded: excl }));
     }
     let mut dapp = UiApp::new();
     create_data(&mut dapp, "dc", "column", 1, 2)?;
     exec(&mut dapp, "table.setCell", json!({ "sheet_id": "dc", "row": 0, "col": 0, "value": 42.0, "excluded": true }))?;
-    let dc_dup = build_duplicate_column_intent_for_col(&ds(&dapp, "dc")?.clone(), 0).ok_or("dup col")?;
+    let dc_dup = build_duplicate_column_intent_for_col(&data_sheet(&dapp, "dc")?.clone(), 0).ok_or("dup col")?;
     commit_single(&mut dapp, dc_dup);
-    assert_eq!(ds(&dapp, "dc")?.cell(CellCoord::new(0, 1, 0)), Some(&Cell { value: CellValue::Number(42.0), excluded: true }));
+    assert_eq!(data_sheet(&dapp, "dc")?.cell(CellCoord::new(0, 1, 0)), Some(&Cell { value: CellValue::Number(42.0), excluded: true }));
     undo(&mut dapp)?;
-    assert_eq!(ds(&dapp, "dc")?.archetype.column_count(), 1);
+    assert_eq!(data_sheet(&dapp, "dc")?.archetype.column_count(), 1);
     let mut napp = UiApp::new();
     exec(&mut napp, "sheet.createData", json!({ "sheet_id": "dn", "kind": "nested", "cols": 2, "rows": 2, "replicates": 3, "auto_graph": false }))?;
     exec(&mut napp, "table.setSubcolumnTitles", json!({ "sheet_id": "dn", "col": 0, "subcol": 2, "title": "MouseC" }))?;
     exec(&mut napp, "table.setCell", json!({ "sheet_id": "dn", "row": 0, "col": 0, "subcol": 2, "value": 99.0, "excluded": true }))?;
-    let dn_dup = build_duplicate_column_intent_for_col(&ds(&napp, "dn")?.clone(), 0).ok_or("dup nested")?;
+    let dn_dup = build_duplicate_column_intent_for_col(&data_sheet(&napp, "dn")?.clone(), 0).ok_or("dup nested")?;
     commit_single(&mut napp, dn_dup);
-    if let TableArchetype::Nested(nt) = &ds(&napp, "dn")?.archetype {
+    if let TableArchetype::Nested(nt) = &data_sheet(&napp, "dn")?.archetype {
         assert_eq!((nt.groups.len(), nt.groups[2].biological_unit_count(), nt.groups[2].subcolumn_titles[2].as_str()), (3, 3, "MouseC"));
         assert_eq!(nt.groups[2].cells[0][2], Cell { value: CellValue::Number(99.0), excluded: true });
     }
-    let groups = vec![NestedGroupColumn::new("G0", 2, 2).map_err(err_s)?, NestedGroupColumn::new("G1", 4, 2).map_err(err_s)?];
+    let groups = vec![NestedGroupColumn::new("G0", 2, 2).map_err(err_str)?, NestedGroupColumn::new("G1", 4, 2).map_err(err_str)?];
     let nt_u = NestedTable { row_titles: vec![String::new(); 2], row_titles_expanded: false, groups };
-    assert!(build_duplicate_column_intent_for_col(&DataSheet::new("u", "U", TableArchetype::Nested(nt_u)).map_err(err_s)?, 1).is_none());
+    assert!(build_duplicate_column_intent_for_col(&DataSheet::new("u", "U", TableArchetype::Nested(nt_u)).map_err(err_str)?, 1).is_none());
     let mut mvapp = UiApp::new();
     let vars = json!([{ "title": "Val", "role": "continuous" }, { "title": "Arm", "role": "categorical" }]);
     exec(
@@ -964,13 +878,13 @@ fn aud_09_grid_subranges_german_inline_edit_dup_columns_and_factor_discard() -> 
     exec(&mut mvapp, "table.setCell", json!({ "sheet_id": "dm", "row": 0, "col": 0, "value": 4.0 }))?;
     exec(&mut mvapp, "table.setCell", json!({ "sheet_id": "dm", "row": 0, "col": 1, "value": "Treat" }))?;
     exec(&mut mvapp, "table.setCalculatedVariable", json!({ "sheet_id": "dm", "title": "Doubled", "formula": "Val * 2" }))?;
-    let dsmv = ds(&mvapp, "dm")?.clone();
+    let dsmv = data_sheet(&mvapp, "dm")?.clone();
     let mut mvi = PendingUiIntents::new();
     for col in [1, 2] {
         mvi.push(build_duplicate_column_intent_for_col(&dsmv, col).ok_or("dup mv")?);
     }
     mvi.commit_all_if_settled(&mut mvapp, false);
-    let m = mv_tbl(&mvapp, "dm")?;
+    let m = mv_table(&mvapp, "dm")?;
     assert!(m.variables[3].role == VariableRole::Categorical && m.variables[4].source == VariableSource::Calculated { formula: "Val * 2".into() });
     let mut fapp = UiApp::new();
     exec(&mut fapp, "sheet.createData", json!({ "sheet_id": "df", "kind": "grouped", "cols": 2, "rows": 2, "replicates": 2, "auto_graph": false }))?;
@@ -1014,8 +928,8 @@ fn aud_09_grid_subranges_german_inline_edit_dup_columns_and_factor_discard() -> 
 type ColSortSnapshot = (Vec<Option<f64>>, Vec<Option<f64>>, Vec<String>, Vec<CellCoord>);
 
 fn build_r10_32_row_sorting_driver() -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
-    let mut doc = ProjectDocument::new("R10.32 Row Sorting").map_err(err_s)?;
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R10.32 Row Sorting").map_err(err_str)?;
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_str)?;
     col.row_titles = vec!["Delta".into(), "Alpha".into(), "Charlie".into(), "Bravo".into()];
     col.row_titles_expanded = true;
     col.data_sets[0].title = "Score".into();
@@ -1024,9 +938,9 @@ fn build_r10_32_row_sorting_driver() -> Result<EguiHumanPathDriver<'static, Shel
         col.data_sets[0].cells[r][0] = v0.map_or_else(Cell::empty, Cell::number);
         col.data_sets[1].cells[r][0] = Cell::number(v1);
     }
-    doc.add_data_sheet(DataSheet::new("ds-sort-col", "Sort Column", TableArchetype::Column(col)).map_err(err_s)?).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("ds-sort-col", "Sort Column", TableArchetype::Column(col)).map_err(err_str)?).map_err(err_str)?;
     let mut xy =
-        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 1, 3).map_err(err_s)?;
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 1, 3).map_err(err_str)?;
     xy.x_title = "Dose".into();
     xy.row_titles = vec!["High".into(), "Low".into(), "Mid".into()];
     xy.row_titles_expanded = true;
@@ -1035,8 +949,8 @@ fn build_r10_32_row_sorting_driver() -> Result<EguiHumanPathDriver<'static, Shel
         xy.x_cells[r][0] = Cell::number(xv);
         xy.data_sets[0].cells[r][0] = Cell::number(yv);
     }
-    doc.add_data_sheet(DataSheet::new("ds-sort-xy", "Sort XY", TableArchetype::Xy(xy)).map_err(err_s)?).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("ds-sort-col")).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("ds-sort-xy", "Sort XY", TableArchetype::Xy(xy)).map_err(err_str)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("ds-sort-col")).map_err(err_str)?;
     let mut app = new_shell_app(doc);
     app.host_draws_menu_bar = false;
     app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
@@ -1050,8 +964,8 @@ fn build_r10_32_row_sorting_driver() -> Result<EguiHumanPathDriver<'static, Shel
 }
 
 fn col_sort_snapshot(drv: &EguiHumanPathDriver<'_, ShellTestState>) -> Result<ColSortSnapshot, String> {
-    let sheet = ds(&drv.state().app, "ds-sort-col")?;
-    let c = col_tbl(&drv.state().app, "ds-sort-col")?;
+    let sheet = data_sheet(&drv.state().app, "ds-sort-col")?;
+    let c = col_table(&drv.state().app, "ds-sort-col")?;
     let col0 = (0..4).map(|r| c.data_sets[0].cells[r][0].value.finite_f64()).collect();
     let col1 = (0..4).map(|r| c.data_sets[1].cells[r][0].value.finite_f64()).collect();
     let notes = sheet.exclusion_notes.iter().map(|n| n.coord).collect();
@@ -1061,33 +975,33 @@ fn col_sort_snapshot(drv: &EguiHumanPathDriver<'_, ShellTestState>) -> Result<Co
 fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTestState>) -> TestRes {
     exec(&mut driver.state_mut().app, "sheet.select", json!({ "sheet_id": "ds-sort-xy" }))?;
     driver.run_settled();
-    right_click(driver, "grid.x_title.0")?;
-    assert!(has_wid(driver, "popup.grid.col_hdr_ctx"));
+    rclick_wid(driver, "grid.x_title.0")?;
+    assert!(has_widget(driver, "popup.grid.col_hdr_ctx"));
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     {
-        let xy_t = xy_tbl(&driver.state().app, "ds-sort-xy")?;
+        let xy_t = xy_table(&driver.state().app, "ds-sort-xy")?;
         assert_eq!((0..3).map(|r| xy_t.x_cells[r][0].value.finite_f64()).collect::<Vec<_>>(), vec![Some(10.0), Some(20.0), Some(30.0)]);
         assert_eq!((0..3).map(|r| xy_t.data_sets[0].cells[r][0].value.finite_f64()).collect::<Vec<_>>(), vec![Some(1.0), Some(2.0), Some(3.0)]);
         assert_eq!(xy_t.row_titles, vec!["Low", "Mid", "High"]);
     }
-    driver.press_egui_key(Key::Z, cmd_mod());
+    driver.press_egui_key(Key::Z, cmd_modifiers());
     {
-        let xy_t = xy_tbl(&driver.state().app, "ds-sort-xy")?;
+        let xy_t = xy_table(&driver.state().app, "ds-sort-xy")?;
         assert_eq!((0..3).map(|r| xy_t.x_cells[r][0].value.finite_f64()).collect::<Vec<_>>(), vec![Some(30.0), Some(10.0), Some(20.0)]);
         assert_eq!(xy_t.row_titles, vec!["High", "Low", "Mid"]);
     }
     exec(&mut driver.state_mut().app, "sheet.freeze", json!({ "sheet_id": "ds-sort-xy" }))?;
     driver.run_settled();
-    right_click(driver, "grid.x_title.0")?;
+    rclick_wid(driver, "grid.x_title.0")?;
     let asc_frozen = driver.frame_meta().find_by_widget_id("grid.col_hdr.sort_asc").ok_or("missing frozen sort_asc")?;
     assert!(
         !asc_frozen.enabled
             && asc_frozen.disabled_reason.as_deref().is_some_and(|r| r.to_lowercase().contains("frozen"))
-            && !wid_enabled(driver, "grid.col_hdr.sort_desc")?
+            && !widget_enabled(driver, "grid.col_hdr.sort_desc")?
     );
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.edit")?;
-    assert!(!wid_enabled(driver, "menu.edit.sort_rows")?);
+    assert!(!widget_enabled(driver, "menu.edit.sort_rows")?);
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     exec(&mut driver.state_mut().app, "sheet.unfreeze", json!({ "sheet_id": "ds-sort-xy" }))?;
     let mut doc_linked = driver.state().app.document().clone();
@@ -1096,16 +1010,16 @@ fn assert_r10_32_xy_sort_and_guards(driver: &mut EguiHumanPathDriver<'_, ShellTe
         .data_sheet_mut(&SheetId::from("ds-sort-xy"))
         .ok_or("ds-sort-xy")?
         .add_linked_region(linked_region("link-sort-guard", "ds-sort-col", r01, r01, "Linked Sort Guard"))
-        .map_err(err_s)?;
+        .map_err(err_str)?;
     *driver.state_mut().app.session_mut() = Session::from_document(doc_linked);
     driver.state_mut().app.sync_views();
     driver.run_settled();
-    right_click(driver, "grid.x_title.0")?;
+    rclick_wid(driver, "grid.x_title.0")?;
     let asc_linked = driver.frame_meta().find_by_widget_id("grid.col_hdr.sort_asc").ok_or("missing linked sort_asc")?;
     assert!(!asc_linked.enabled && asc_linked.disabled_reason.as_deref().is_some_and(|r| r.to_lowercase().contains("linked")));
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
     driver.click_widget_id("menu.edit")?;
-    assert!(!wid_enabled(driver, "menu.edit.sort_rows")?);
+    assert!(!widget_enabled(driver, "menu.edit.sort_rows")?);
     Ok(())
 }
 
@@ -1116,27 +1030,27 @@ fn r10_32_interactive_row_sorting_col_header_context_menu_and_data_menu() -> Tes
         (c0.to_vec(), c1.to_vec(), t.into_iter().map(String::from).collect(), vec![CellCoord::new(note_r, 0, 0)])
     };
     let (s10, s20, s30, s100, s200, s300, s999) = (Some(10.0), Some(20.0), Some(30.0), Some(100.0), Some(200.0), Some(300.0), Some(999.0));
-    right_click(&mut driver, "grid.col_title.0")?;
+    rclick_wid(&mut driver, "grid.col_title.0")?;
     assert!(
-        has_wid(&driver, "popup.grid.col_hdr_ctx")
-            && wid_enabled(&driver, "grid.col_hdr.sort_asc")?
-            && wid_enabled(&driver, "grid.col_hdr.sort_desc")?
+        has_widget(&driver, "popup.grid.col_hdr_ctx")
+            && widget_enabled(&driver, "grid.col_hdr.sort_asc")?
+            && widget_enabled(&driver, "grid.col_hdr.sort_desc")?
     );
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     assert_eq!(col_sort_snapshot(&driver)?, snap([s10, s20, s30, None], [s100, s200, s300, s999], ["Charlie", "Bravo", "Delta", "Alpha"], 0));
-    assert!(cell_excl(ds(&driver.state().app, "ds-sort-col")?, 0, 0));
-    driver.press_egui_key(Key::Z, cmd_mod());
+    assert!(cell_excluded(data_sheet(&driver.state().app, "ds-sort-col")?, 0, 0));
+    driver.press_egui_key(Key::Z, cmd_modifiers());
     assert_eq!(col_sort_snapshot(&driver)?, snap([s30, None, s10, s20], [s300, s999, s100, s200], ["Delta", "Alpha", "Charlie", "Bravo"], 2));
-    right_click(&mut driver, "grid.col_title.0")?;
+    rclick_wid(&mut driver, "grid.col_title.0")?;
     driver.click_widget_id("grid.col_hdr.sort_desc")?;
     assert_eq!(col_sort_snapshot(&driver)?, snap([s30, s20, s10, None], [s300, s200, s100, s999], ["Delta", "Bravo", "Charlie", "Alpha"], 2));
-    right_click(&mut driver, "grid.row_titles.band")?;
+    rclick_wid(&mut driver, "grid.row_titles.band")?;
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     assert_eq!(col_sort_snapshot(&driver)?, snap([None, s20, s10, s30], [s999, s200, s100, s300], ["Alpha", "Bravo", "Charlie", "Delta"], 2));
-    click_all(&mut driver, &["grid.cell.0.1.0", "menu.edit"])?;
+    click_seq(&mut driver, &["grid.cell.0.1.0", "menu.edit"])?;
     driver.hover_widget_id("menu.edit.sort_rows")?;
     for wid in ["menu.ui.table.sortRowsAsc", "menu.ui.table.sortRowsDesc", "menu.ui.table.sortByRowTitles"] {
-        assert!(wid_enabled(&driver, wid)?);
+        assert!(widget_enabled(&driver, wid)?);
     }
     driver.click_widget_id("menu.ui.table.sortRowsDesc")?;
     let (_, m_col1, m_titles, m_notes) = col_sort_snapshot(&driver)?;
@@ -1152,23 +1066,23 @@ fn r10_32_interactive_row_sorting_col_header_context_menu_and_data_menu() -> Tes
 
 #[test]
 fn r10_32_sort_rows_x_subcol_header_and_explicit_scope_overrides() -> TestRes {
-    let mut doc = ProjectDocument::new("R10.32 X Subcol & Explicit Scope").map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R10.32 X Subcol & Explicit Scope").map_err(err_str)?;
     let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 3)
-        .map_err(err_s)?;
+        .map_err(err_str)?;
     (xy.x_title, xy.data_sets[0].title) = ("Dose".into(), "Signal".into());
     for (r, (x0, x1, y)) in [(10.0, 500.0, 0.0), (20.0, 300.0, 1.0), (400.0, 100.0, 2.0)].into_iter().enumerate() {
         (xy.x_cells[r][0], xy.x_cells[r][1], xy.data_sets[0].cells[r][0]) = (Cell::number(x0), Cell::number(x1), Cell::number(y));
     }
-    doc.add_data_sheet(DataSheet::new("ds-xy-sub", "XY Multi-X", TableArchetype::Xy(xy)).map_err(err_s)?).map_err(err_s)?;
-    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("ds-xy-sub", "XY Multi-X", TableArchetype::Xy(xy)).map_err(err_str)?).map_err(err_str)?;
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 4).map_err(err_str)?;
     for (r, v) in [30.0, 10.0, 40.0, 20.0].into_iter().enumerate() {
         col.data_sets[0].cells[r][0] = Cell::number(v);
     }
-    let mut ds_target = DataSheet::new("ds-target", "Target Column", TableArchetype::Column(col)).map_err(err_s)?;
+    let mut ds_target = DataSheet::new("ds-target", "Target Column", TableArchetype::Column(col)).map_err(err_str)?;
     let rng = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0));
-    ds_target.add_linked_region(linked_region("link-top-rows", "ds-xy-sub", rng, rng, "Top Rows Linked")).map_err(err_s)?;
-    doc.add_data_sheet(ds_target).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("ds-xy-sub")).map_err(err_s)?;
+    ds_target.add_linked_region(linked_region("link-top-rows", "ds-xy-sub", rng, rng, "Top Rows Linked")).map_err(err_str)?;
+    doc.add_data_sheet(ds_target).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("ds-xy-sub")).map_err(err_str)?;
     let mut app = new_shell_app(doc);
     app.host_draws_menu_bar = false;
     app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
@@ -1176,21 +1090,21 @@ fn r10_32_sort_rows_x_subcol_header_and_explicit_scope_overrides() -> TestRes {
     assert_eq!((&built["by"], &built["subcol"], built.get("col").is_none()), (&json!("x"), &json!(1), true));
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
     let xy_y_vals = |a: &UiApp| -> Result<Vec<Option<f64>>, String> {
-        Ok((0..3).map(|r| xy_tbl(a, "ds-xy-sub").ok().and_then(|t| t.data_sets[0].cells[r][0].value.finite_f64())).collect())
+        Ok((0..3).map(|r| xy_table(a, "ds-xy-sub").ok().and_then(|t| t.data_sets[0].cells[r][0].value.finite_f64())).collect())
     };
     let target_vals = |a: &UiApp| -> Result<Vec<Option<f64>>, String> {
-        Ok((0..4).map(|r| col_tbl(a, "ds-target").ok().and_then(|c| c.data_sets[0].cells[r][0].value.finite_f64())).collect())
+        Ok((0..4).map(|r| col_table(a, "ds-target").ok().and_then(|c| c.data_sets[0].cells[r][0].value.finite_f64())).collect())
     };
-    right_click(&mut driver, "grid.subcol_hdr.x.1")?;
-    assert!(has_wid(&driver, "popup.grid.col_hdr_ctx"));
+    rclick_wid(&mut driver, "grid.subcol_hdr.x.1")?;
+    assert!(has_widget(&driver, "popup.grid.col_hdr_ctx"));
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(2.0), Some(1.0), Some(0.0)]);
-    driver.press_egui_key(Key::Z, cmd_mod());
+    driver.press_egui_key(Key::Z, cmd_modifiers());
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(0.0), Some(1.0), Some(2.0)]);
-    right_click(&mut driver, "grid.x_title.0")?;
+    rclick_wid(&mut driver, "grid.x_title.0")?;
     driver.click_widget_id("grid.col_hdr.sort_asc")?;
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(1.0), Some(2.0), Some(0.0)]);
-    driver.press_egui_key(Key::Z, cmd_mod());
+    driver.press_egui_key(Key::Z, cmd_modifiers());
     push_ui_commit(&mut driver.state_mut().app, "ui.table.sortRowsAsc", json!({ "by": "x", "subcol": 1 }))?;
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(2.0), Some(1.0), Some(0.0)]);
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
@@ -1199,7 +1113,7 @@ fn r10_32_sort_rows_x_subcol_header_and_explicit_scope_overrides() -> TestRes {
         "ui.invoke_menu",
         json!({ "command_id": "ui.table.sortRowsAsc", "params": { "by": "x", "subcol": 1 } }),
     )
-    .map_err(err_s)?;
+    .map_err(err_str)?;
     assert_eq!(xy_y_vals(&driver.state().app)?, vec![Some(2.0), Some(1.0), Some(0.0)]);
     exec(&mut driver.state_mut().app, "sheet.freeze", json!({ "sheet_id": "ds-xy-sub" }))?;
     assert!(push_ui_commit(&mut driver.state_mut().app, "ui.table.sortRowsAsc", json!({})).is_err());
@@ -1211,7 +1125,7 @@ fn r10_32_sort_rows_x_subcol_header_and_explicit_scope_overrides() -> TestRes {
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
     assert_eq!(target_vals(&driver.state().app)?, vec![Some(2.0), Some(1.0), Some(40.0), Some(20.0)]);
     let _ = dispatch_gui_action(&mut driver.state_mut().app, "ui.invoke_menu", json!({ "command_id": "ui.table.sortRowsAsc", "params": scope_23 }))
-        .map_err(err_s)?;
+        .map_err(err_str)?;
     assert_eq!(target_vals(&driver.state().app)?, vec![Some(2.0), Some(1.0), Some(20.0), Some(40.0)]);
     assert!(dispatch_gui_action(&mut driver.state_mut().app, "ui.invoke_menu", json!({ "command_id": "ui.table.sortRowsAsc", "params": { "sheet_id": "ds-target", "by": "column", "col": 0, "row_start": 0, "row_end": 3 } })).is_err());
     Ok(())
@@ -1245,8 +1159,8 @@ fn all_eight_archetypes_render_with_accesskit_cells_and_clean_parity() -> TestRe
     );
     select_sheet(&mut driver, "ds-mv")?;
     assert_widgets(&driver, &["mv_formula.role_badge.0", "mv_formula.role_badge.1", "mv_formula.role_badge.3"])?;
-    click_all(&mut driver, &["mv_formula.role_badge.1", "mv_formula.role_opt.1.continuous"])?;
-    assert_eq!(mv_tbl(&driver.state().app, "ds-mv")?.variables[1].role, VariableRole::Continuous);
+    click_seq(&mut driver, &["mv_formula.role_badge.1", "mv_formula.role_opt.1.continuous"])?;
+    assert_eq!(mv_table(&driver.state().app, "ds-mv")?.variables[1].role, VariableRole::Continuous);
     driver.click_widget_id("mv_formula.role_badge.3")?;
     assert!(driver.state().app.grid.formula_bar.active && driver.frame_meta().find_by_widget_id("grid.cell.0.3.0").is_some_and(|e| !e.enabled));
     Ok(())
@@ -1259,33 +1173,33 @@ fn inline_edits_exclusions_clipboard_and_undo_parity_on_xy_and_nested() -> TestR
     double_click_and_commit(&mut driver, "grid.xcell.0.0", "42.5")?;
     assert!(
         driver.state().app.session().undo_depth() == undo_before + 1
-            && xy_tbl(&driver.state().app, "ds-xy")?.x_cells[0][0].active_number() == Some(42.5)
+            && xy_table(&driver.state().app, "ds-xy")?.x_cells[0][0].active_number() == Some(42.5)
     );
     exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
-    assert_eq!(xy_tbl(&driver.state().app, "ds-xy")?.x_cells[0][0].active_number(), Some(10.0));
+    assert_eq!(xy_table(&driver.state().app, "ds-xy")?.x_cells[0][0].active_number(), Some(10.0));
     select_sheet(&mut driver, "ds-xy-seq")?;
-    assert!(!wid_enabled(&driver, "grid.xcell.0.0")?);
+    assert!(!widget_enabled(&driver, "grid.xcell.0.0")?);
     select_sheet(&mut driver, "ds-xy")?;
     for (wid, text) in [("grid.x_title.0", "Dose (uM)"), ("grid.col_title.0", "WT Treated"), ("grid.row_title.0", "Replicate-Alpha")] {
         double_click_and_commit(&mut driver, wid, text)?;
     }
-    let xy = xy_tbl(&driver.state().app, "ds-xy")?;
+    let xy = xy_table(&driver.state().app, "ds-xy")?;
     assert_eq!((xy.x_title.as_str(), xy.data_sets[0].title.as_str(), xy.row_titles[0].as_str()), ("Dose (uM)", "WT Treated", "Replicate-Alpha"));
     select_sheet(&mut driver, "ds-nest")?;
     double_click_and_commit(&mut driver, "grid.subcol_title.0.2", "BioUnit-Gamma")?;
-    let TableArchetype::Nested(nest) = &ds(&driver.state().app, "ds-nest")?.archetype else { return Err(String::from("expected Nested")) };
+    let TableArchetype::Nested(nest) = &data_sheet(&driver.state().app, "ds-nest")?.archetype else { return Err(String::from("expected Nested")) };
     assert_eq!(nest.groups[0].subcolumn_titles[2], "BioUnit-Gamma");
     select_sheet(&mut driver, "ds-xy")?;
     driver.click_widget_id("grid.cell.0.0.0")?;
     driver.press_egui_key(Key::E, Modifiers::COMMAND);
-    let ds_xy = ds(&driver.state().app, "ds-xy")?;
-    assert!(cell_excl(ds_xy, 0, 0));
+    let ds_xy = data_sheet(&driver.state().app, "ds-xy")?;
+    assert!(cell_excluded(ds_xy, 0, 0));
     let val_10 = cell_number(ds_xy, 1, 0);
     driver.click_widget_id("grid.cell.1.0.0")?;
     driver.press_egui_key(Key::C, Modifiers::COMMAND);
     driver.click_widget_id("grid.cell.2.1.0")?;
     driver.press_egui_key(Key::V, Modifiers::COMMAND);
-    assert_eq!(cell_number(ds(&driver.state().app, "ds-xy")?, 2, 1), val_10);
+    assert_eq!(cell_number(data_sheet(&driver.state().app, "ds-xy")?, 2, 1), val_10);
     driver.click_widget_id("toolbar.convert_archetype")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. }));
     Ok(())
@@ -1296,29 +1210,29 @@ fn manage_variables_modal_master_detail_level_rename_merge_reorder_pin_and_backd
     let mut driver = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
     select_sheet(&mut driver, "ds-mv")?;
     push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::from("ds-mv"), column: Some(1) })?;
-    assert!(has_wid(&driver, "mv_formula.vars.search"));
+    assert!(has_widget(&driver, "mv_formula.vars.search"));
     assert_clean_parity(&driver, "ManageVariables")?;
     let before_active = driver.state().app.grid.tool.active;
     driver.click_at(Pos2::new(8.0, 760.0))?;
     assert_eq!(driver.state().app.grid.tool.active, before_active);
     driver.click_widget_id("mv_formula.vars.filter.calc")?;
-    assert!(has_wid(&driver, "mv_formula.vars.col.3"));
-    click_all(&mut driver, &["mv_formula.vars.filter.all", "mv_formula.vars.col.1"])?;
+    assert!(has_widget(&driver, "mv_formula.vars.col.3"));
+    click_seq(&mut driver, &["mv_formula.vars.filter.all", "mv_formula.vars.col.1"])?;
     set_textbox(&mut driver, "mv_formula.vars.unit_input", "arm")?;
     driver.click_widget_id("mv_formula.vars.meta.apply")?;
-    assert_eq!(mv_tbl(&driver.state().app, "ds-mv")?.variables[1].title, "Treatment (arm)");
+    assert_eq!(mv_table(&driver.state().app, "ds-mv")?.variables[1].title, "Treatment (arm)");
     driver.click_widget_id("mv_formula.vars.level.1")?;
     set_textbox(&mut driver, "mv_formula.vars.level_rename.1", "Medium")?;
     driver.click_widget_id("mv_formula.vars.level_merge.1")?;
-    assert!(mv_tbl(&driver.state().app, "ds-mv")?.variables[1].cells.iter().any(|c| c.active_text() == Some("Medium")));
+    assert!(mv_table(&driver.state().app, "ds-mv")?.variables[1].cells.iter().any(|c| c.active_text() == Some("Medium")));
     set_textbox(&mut driver, "mv_formula.vars.level_rename.1", "High")?;
     driver.click_widget_id("mv_formula.vars.level_merge.1")?;
-    let distinct: BTreeSet<&str> = mv_tbl(&driver.state().app, "ds-mv")?.variables[1].cells.iter().filter_map(Cell::active_text).collect();
+    let distinct: BTreeSet<&str> = mv_table(&driver.state().app, "ds-mv")?.variables[1].cells.iter().filter_map(Cell::active_text).collect();
     assert_eq!(distinct.len(), 2);
     driver.click_widget_id("mv_formula.vars.level_up.1")?;
-    assert!(matches!(mv_tbl(&driver.state().app, "ds-mv")?.variables[1].level_order.order, LevelOrderKind::Explicit(_)));
+    assert!(matches!(mv_table(&driver.state().app, "ds-mv")?.variables[1].level_order.order, LevelOrderKind::Explicit(_)));
     driver.click_widget_id("mv_formula.vars.level_ref.1")?;
-    let LevelOrderKind::Explicit(levels) = &mv_tbl(&driver.state().app, "ds-mv")?.variables[1].level_order.order else {
+    let LevelOrderKind::Explicit(levels) = &mv_table(&driver.state().app, "ds-mv")?.variables[1].level_order.order else {
         return Err(String::from("expected explicit order"));
     };
     assert!(!levels.is_empty());
@@ -1337,21 +1251,23 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
     assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::Source);
     assert_clean_parity(&driver, "ImportWizard")?;
     driver.click_widget_id("modal.next")?;
-    assert!(driver.state().views.import_wizard.wizard.active_step == ImportWizardStep::Preview && has_wid(&driver, "import_paste.preview.summary"));
+    assert!(
+        driver.state().views.import_wizard.wizard.active_step == ImportWizardStep::Preview && has_widget(&driver, "import_paste.preview.summary")
+    );
     driver.click_widget_id("modal.next")?;
     assert!(
         driver.state().views.import_wizard.wizard.active_step == ImportWizardStep::FilterAndUnstack
-            && wid_enabled(&driver, "import_paste.input.col_start")?
+            && widget_enabled(&driver, "import_paste.input.col_start")?
     );
     driver.click_widget_id("import_paste.opt.unstack")?;
-    assert!(!wid_enabled(&driver, "import_paste.input.col_start")?);
-    click_all(&mut driver, &["import_paste.opt.unstack", "modal.next"])?;
+    assert!(!widget_enabled(&driver, "import_paste.input.col_start")?);
+    click_seq(&mut driver, &["import_paste.opt.unstack", "modal.next"])?;
     assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::PlacementAndReshape);
-    click_all(&mut driver, &["import_paste.reshape.plate96", "modal.next"])?;
+    click_seq(&mut driver, &["import_paste.reshape.plate96", "modal.next"])?;
     assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::Metadata);
     driver.click_widget_id("modal.back")?;
     assert_eq!(driver.state().views.import_wizard.wizard.active_step, ImportWizardStep::PlacementAndReshape);
-    click_all(&mut driver, &["import_paste.reshape.none", "modal.next"])?;
+    click_seq(&mut driver, &["import_paste.reshape.none", "modal.next"])?;
     let undo_before = driver.state().app.session().undo_depth();
     driver.click_widget_id("modal.ok")?;
     assert!(!driver.state().app.grid.import.open && driver.state().app.session().undo_depth() == undo_before + 1);
@@ -1360,13 +1276,13 @@ fn five_stage_import_wizard_reshape_and_convert_archetype_single_commit() -> Tes
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ImportReshape));
     let plate96_csv = (1..=96).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
     set_textbox(&mut driver, "import_paste.input.plate_values", &plate96_csv)?;
-    click_all(&mut driver, &["import.subtract_blank_mean", "modal.ok"])?;
+    click_seq(&mut driver, &["import.subtract_blank_mean", "modal.ok"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "ImportReshape error: {:?}", driver.state().last_intent_error);
     select_sheet(&mut driver, "ds-col")?;
     driver.click_widget_id("toolbar.convert_archetype")?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ConvertArchetype { .. }));
-    click_all(&mut driver, &["convert.target.grouped", "convert.allow_lossy", "modal.ok"])?;
-    assert_eq!(ds(&driver.state().app, "ds-col")?.kind(), TableKind::Grouped);
+    click_seq(&mut driver, &["convert.target.grouped", "convert.allow_lossy", "modal.ok"])?;
+    assert_eq!(data_sheet(&driver.state().app, "ds-col")?.kind(), TableKind::Grouped);
     Ok(())
 }
 
@@ -1378,7 +1294,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
         &mut driver,
         "edit.transform.mode.pharmacology edit.transform.mode.standard edit.transform.x_transform.log10 edit.transform.y_transform.divide_k",
     )?;
-    click_all(&mut driver, &["edit.transform.hook_k", "edit.transform.hook_item.0"])?;
+    click_seq(&mut driver, &["edit.transform.hook_k", "edit.transform.hook_item.0"])?;
     assert_eq!(driver.state().views.transform_modals.values.constant_k_draft, "12.5");
     driver.click_widget_id("modal.ok")?;
     let transform_rs_id = driver
@@ -1394,19 +1310,19 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({}));
     let _ = commit_shell_intents(&mut driver);
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
-    click_all(&mut driver, &["edit.transform.y_transform.multiply_k", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.y_transform.multiply_k", "modal.ok"])?;
     select_sheet(&mut driver, "ds-xy")?;
     open_transform_modal(&mut driver, "ds-xy", TransformModalKind::RemoveBaseline)?;
-    click_all(&mut driver, &["edit.transform.baseline_operation.ratio", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.baseline_operation.ratio", "modal.ok"])?;
     select_sheet(&mut driver, "ds-mv")?;
     open_transform_modal(&mut driver, "ds-mv", TransformModalKind::MvFilterAndTransform)?;
     set_textbox(&mut driver, "edit.transform.formula", "ln([")?;
-    assert!(!wid_enabled(&driver, "modal.ok")?);
+    assert!(!widget_enabled(&driver, "modal.ok")?);
     set_textbox(&mut driver, "edit.transform.formula", "ln([Dose (mg)])")?;
-    assert!(wid_enabled(&driver, "modal.ok")?);
+    assert!(widget_enabled(&driver, "modal.ok")?);
     driver.click_widget_id("modal.ok")?;
     open_transform_modal(&mut driver, "ds-mv", TransformModalKind::ExtractAndRearrange)?;
-    click_all(
+    click_seq(
         &mut driver,
         &[
             "edit.transform.target_archetype.xy",
@@ -1426,7 +1342,7 @@ fn transform_baseline_mv_filter_extract_and_exclude_reason_modals() -> TestRes {
     driver.click_widget_id("exclude.preset.0")?;
     set_textbox(&mut driver, "exclude.note", "Pipette bubble verified")?;
     driver.click_widget_id("modal.ok")?;
-    assert!(cell_excl(ds(&driver.state().app, "ds-xy")?, 0, 0));
+    assert!(cell_excluded(data_sheet(&driver.state().app, "ds-xy")?, 0, 0));
     Ok(())
 }
 
@@ -1460,13 +1376,13 @@ fn responsive_viewports_themes_and_all_beta_locales() -> TestRes {
 
 #[test]
 fn one_million_cell_xy_and_mv_virtualization_regression_guard() -> TestRes {
-    let mut doc = ProjectDocument::new("1M Cell Guard").map_err(err_s)?;
-    let mv_1m = MultipleVariablesTable::new(1_000, 1_000).map_err(err_s)?;
-    doc.add_data_sheet(DataSheet::new("mv-1m", "MV 1M", TableArchetype::MultipleVariables(mv_1m)).map_err(err_s)?).map_err(err_s)?;
-    let xy_1m =
-        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 999, 1_000).map_err(err_s)?;
-    doc.add_data_sheet(DataSheet::new("xy-1m", "XY 1M", TableArchetype::Xy(xy_1m)).map_err(err_s)?).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("mv-1m")).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("1M Cell Guard").map_err(err_str)?;
+    let mv_1m = MultipleVariablesTable::new(1_000, 1_000).map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("mv-1m", "MV 1M", TableArchetype::MultipleVariables(mv_1m)).map_err(err_str)?).map_err(err_str)?;
+    let xy_1m = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, SubcolumnMode::Single, 999, 1_000)
+        .map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("xy-1m", "XY 1M", TableArchetype::Xy(xy_1m)).map_err(err_str)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("mv-1m")).map_err(err_str)?;
     let mut driver = make_doc_driver(doc, 1280.0, 800.0);
     for sheet_id in ["mv-1m", "xy-1m"] {
         select_sheet(&mut driver, sheet_id)?;
@@ -1493,22 +1409,22 @@ fn one_million_cell_xy_and_mv_virtualization_regression_guard() -> TestRes {
 
 #[test]
 fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes {
-    let mut doc = ProjectDocument::new("Ext").map_err(err_s)?;
-    let mut big = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 240).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("Ext").map_err(err_str)?;
+    let mut big = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 240).map_err(err_str)?;
     for r in 0..240 {
         big.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64);
     }
-    doc.data_sheets.push(DataSheet::new("big-col", "Big", TableArchetype::Column(big)).map_err(err_s)?);
-    let mut surv = SurvivalTable::new(2, 3).map_err(err_s)?;
+    doc.data_sheets.push(DataSheet::new("big-col", "Big", TableArchetype::Column(big)).map_err(err_str)?);
+    let mut surv = SurvivalTable::new(2, 3).map_err(err_str)?;
     for r in 0..3 {
         (surv.times[r], surv.cohorts[0].cells[r][0]) = (Cell::number(((r + 1) * 10) as f64), Cell::number(1.0));
     }
-    doc.data_sheets.push(DataSheet::new("surv-1", "Surv", TableArchetype::Survival(surv)).map_err(err_s)?);
-    let mut nst = NestedTable::new(2, 2, 2).map_err(err_s)?;
+    doc.data_sheets.push(DataSheet::new("surv-1", "Surv", TableArchetype::Survival(surv)).map_err(err_str)?);
+    let mut nst = NestedTable::new(2, 2, 2).map_err(err_str)?;
     nst.groups[0].cells[0][0] = Cell::number(11.0);
-    doc.data_sheets.push(DataSheet::new("nest-1", "Nest", TableArchetype::Nested(nst)).map_err(err_s)?);
-    let rspec = AnalysisSpec::new("res-1", "big-col", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_s)?;
-    let mut rs = ResultSheet::new(rspec).map_err(err_s)?;
+    doc.data_sheets.push(DataSheet::new("nest-1", "Nest", TableArchetype::Nested(nst)).map_err(err_str)?);
+    let rspec = AnalysisSpec::new("res-1", "big-col", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_str)?;
+    let mut rs = ResultSheet::new(rspec).map_err(err_str)?;
     rs.status = ResultStatus::UpToDate;
     let c0 = ResultCell::Number { value: 1.0, prefix: None, units: None };
     let c1 = ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.00012345), upper: CiBound::Finite(0.00098765) };
@@ -1519,7 +1435,7 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
     .into();
     doc.result_sheets.push(rs);
     doc.active_sheet_id = Some(SheetId::new("big-col"));
-    let mut app = app_from(doc);
+    let mut app = app_from_doc(doc);
     (app.grid.import.origin_kind, app.grid.import.target_existing_sheet) = (ImportOriginKind::InternalDataSheet, false);
     let cases = [
         ("big-col", TableKind::Column, false),
@@ -1533,7 +1449,7 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
         }
         (app.grid.import.source_sheet_id, app.grid.import_reshape.target_kind) = (Some(SheetId::new(src)), kind);
         let sid = commit_import_paste_dialog(&mut app)?["sheet_id"].as_str().ok_or("missing sheet_id")?.to_owned();
-        let sheet = ds(&app, &sid)?;
+        let sheet = data_sheet(&app, &sid)?;
         match src {
             "big-col" => assert_eq!(sheet.archetype.row_count(), 240),
             "surv-1" => {
@@ -1545,18 +1461,18 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
             ),
         }
     }
-    let mut gdoc = ProjectDocument::new("Grp").map_err(err_s)?;
-    let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).map_err(err_s)?;
-    gdoc.data_sheets.push(DataSheet::new("grp-1", "G", TableArchetype::Grouped(grp)).map_err(err_s)?);
+    let mut gdoc = ProjectDocument::new("Grp").map_err(err_str)?;
+    let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).map_err(err_str)?;
+    gdoc.data_sheets.push(DataSheet::new("grp-1", "G", TableArchetype::Grouped(grp)).map_err(err_str)?);
     gdoc.active_sheet_id = Some(SheetId::new("grp-1"));
-    let mut gapp = app_from(gdoc);
+    let mut gapp = app_from_doc(gdoc);
     let u0 = gapp.session().undo_depth();
     let imp = &mut gapp.grid.import;
     (imp.origin_kind, imp.raw_text, imp.header_rows) = (ImportOriginKind::Clipboard, "A1\tA2\tB1\tB2\n1\t*litA2\t3\t*litB2".into(), 1);
     (imp.filter.parse_asterisk_exclusions, imp.target_existing_sheet, imp.target_sheet_id) = (false, true, Some(SheetId::new("grp-1")));
     gapp.grid.import_reshape.tidy_delimiter = '\t';
     commit_import_paste_dialog(&mut gapp)?;
-    let gds = ds(&gapp, "grp-1")?;
+    let gds = data_sheet(&gapp, "grp-1")?;
     assert_eq!(gapp.session().undo_depth(), u0 + 1);
     for col in [0, 1] {
         let c = gds.cell(CellCoord::new(0, col, 1)).ok_or("missing subcol cell")?;
@@ -1567,7 +1483,7 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
         (imp.target_existing_sheet, imp.filter.parse_asterisk_exclusions, imp.raw_text) = (false, true, "G1\tG2\n10\t20\n30\t40".into());
         gapp.grid.import_reshape.target_kind = kind;
         let sid = commit_import_paste_dialog(&mut gapp)?["sheet_id"].as_str().ok_or("sheet_id")?.to_owned();
-        assert_eq!(ds(&gapp, &sid)?.kind(), kind);
+        assert_eq!(data_sheet(&gapp, &sid)?.kind(), kind);
     }
     let (mut bapp, bsid) = seed_column_app(&[("A", &[1.0, 2.0]), ("B", &[3.0, 4.0])], ColumnDesignHint::UnpairedReplicates);
     bapp.grid.import_reshape.tidy_delimiter = '\t';
@@ -1590,7 +1506,7 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
     commit_import_paste_dialog(&mut bapp)?;
     let dsb = bapp.document().data_sheet(&bsid).ok_or("bsid")?;
     assert_eq!(
-        (cell_number(dsb, 0, 0), cell_empty(dsb, 1, 0), cell_number(dsb, 2, 0), cell_number(dsb, 4, 0)),
+        (cell_number(dsb, 0, 0), cell_is_empty(dsb, 1, 0), cell_number(dsb, 2, 0), cell_number(dsb, 4, 0)),
         (Some(10.0), true, Some(20.0), Some(30.0))
     );
     {
@@ -1599,8 +1515,8 @@ fn aud_07_08_10_import_paste_wizard_hardening_and_transform_modals() -> TestRes 
             (false, false, "Dose\tResp\n1\t100\n10\t200".into(), "Dose < 5".into());
     }
     let psid = commit_import_paste_dialog(&mut bapp)?["sheet_id"].as_str().ok_or("psid")?.to_owned();
-    let dsp = ds(&bapp, &psid)?;
-    assert!(cell_excl(dsp, 0, 0) && !cell_excl(dsp, 1, 0));
+    let dsp = data_sheet(&bapp, &psid)?;
+    assert!(cell_excluded(dsp, 0, 0) && !cell_excluded(dsp, 1, 0));
     for bad in ["NonExistent > 0", "not a predicate"] {
         bapp.grid.import.exclude_predicate = bad.into();
         assert!(commit_import_paste_dialog(&mut bapp).is_err());
@@ -1619,10 +1535,10 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     (imp.open, imp.origin_kind, imp.file_path) = (true, ImportOriginKind::XlsxWorkbook, "/etc/passwd".into());
     let dr_rej = make_commit_driver(app_rej);
     for wid in ["import_paste.input.path", "import_wizard.xlsx.load_path", "import_wizard.xlsx.select_all", "import_wizard.xlsx.select_none"] {
-        assert!(!wid_enabled(&dr_rej, wid)?);
+        assert!(!widget_enabled(&dr_rej, wid)?);
     }
     let wdir = temp_dir("cb-aud10-20")?;
-    let wd_pol = ExternalPathPolicy::workdir(wdir.path()).map_err(err_s)?;
+    let wd_pol = ExternalPathPolicy::workdir(wdir.path()).map_err(err_str)?;
     let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_pol.clone()));
     let imp = &mut app_wd.grid.import;
     (imp.open, imp.origin_kind, imp.file_path) = (true, ImportOriginKind::XlsxWorkbook, "../out.xlsx".into());
@@ -1634,7 +1550,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     app_prev_rej.canvas_dialogs.open_import_data_preview();
     let dr_prev_rej = make_commit_driver(app_prev_rej);
     for wid in ["import_preview.input.path", "import_preview.btn.load_path"] {
-        assert!(!wid_enabled(&dr_prev_rej, wid)?);
+        assert!(!widget_enabled(&dr_prev_rej, wid)?);
     }
     let mut app_prev_wd = UiApp::from_session(Session::new().with_path_policy(wd_pol.clone()));
     app_prev_wd.grid.import.open_empty(&wd_pol, false);
@@ -1653,8 +1569,8 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     assert!(!dr_emp.state().app.grid.import.open && dr_emp.state().app.session().undo_depth() == 1);
     let info = dr_emp.state().app.document().info_sheets.first().ok_or("missing info sheet")?;
     assert!(info.constants.iter().any(|c| c.name == "Instrument") && info.notes_markdown.contains("[Import Summary]"));
-    let mut fdoc = ProjectDocument::new("Frozen").map_err(err_s)?;
-    let mut finfo = InfoSheet::new_preseeded("info-f", "I").map_err(err_s)?;
+    let mut fdoc = ProjectDocument::new("Frozen").map_err(err_str)?;
+    let mut finfo = InfoSheet::new_preseeded("info-f", "I").map_err(err_str)?;
     finfo.constants.clear();
     finfo.notes_markdown.clear();
     fdoc.info_sheets.push(finfo);
@@ -1662,7 +1578,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     fds.info_sheet_id = Some(SheetId::new("info-f"));
     fdoc.data_sheets.push(fds);
     fdoc.active_sheet_id = Some(SheetId::new("col-f"));
-    let mut app_f = app_from(fdoc);
+    let mut app_f = app_from_doc(fdoc);
     exec(&mut app_f, "sheet.freeze", json!({ "sheet_id": "col-f" }))?;
     let imp = &mut app_f.grid.import;
     (imp.open, imp.target_sheet_id, imp.raw_text) = (true, Some(SheetId::new("col-f")), "Batch: B99\n10\t20".into());
@@ -1680,25 +1596,25 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
         let mut dru = make_commit_driver(au);
         dru.click_widget_id("import_paste.tab.filter")?;
         if expect_err {
-            assert!(dru.state().views.import_wizard.wizard.unstack_error.is_some() && !wid_enabled(&dru, "modal.ok")?);
+            assert!(dru.state().views.import_wizard.wizard.unstack_error.is_some() && !widget_enabled(&dru, "modal.ok")?);
         } else {
             dru.click_widget_id("modal.ok")?;
             let first = dru.state().app.document().data_sheets.first().ok_or("dsu1")?;
             assert!(first.archetype.data_cell(CellCoord::new(0, 0, 0)).is_none_or(Cell::is_empty));
         }
     }
-    let mut xy2 = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 2).map_err(err_s)?;
+    let mut xy2 = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 2).map_err(err_str)?;
     (xy2.x_cells[0][0], xy2.data_sets[0].cells[0][0], xy2.data_sets[0].cells[0][1]) = (Cell::number(1.0), Cell::number(10.0), Cell::number(11.0));
-    let mut doc_xy = ProjectDocument::new("XYR").map_err(err_s)?;
-    doc_xy.data_sheets.push(DataSheet::new("xy-s", "S", TableArchetype::Xy(xy2)).map_err(err_s)?);
+    let mut doc_xy = ProjectDocument::new("XYR").map_err(err_str)?;
+    doc_xy.data_sheets.push(DataSheet::new("xy-s", "S", TableArchetype::Xy(xy2)).map_err(err_str)?);
     doc_xy.data_sheets.push(col_sheet("col-d", "D", 3, 2)?);
-    let mut app_xy = app_from(doc_xy);
+    let mut app_xy = app_from_doc(doc_xy);
     let imp = &mut app_xy.grid.import;
     (imp.open, imp.origin_kind, imp.source_sheet_id, imp.target_sheet_id) =
         (true, ImportOriginKind::InternalDataSheet, Some(SheetId::new("xy-s")), Some(SheetId::new("col-d")));
     let mut dr_xy = make_commit_driver(app_xy);
     dr_xy.click_widget_id("modal.ok")?;
-    let dxy = ds(&dr_xy.state().app, "col-d")?;
+    let dxy = data_sheet(&dr_xy.state().app, "col-d")?;
     assert_eq!((0..3).map(|c| cell_number(dxy, 0, c)).collect::<Vec<_>>(), vec![Some(1.0), Some(10.0), Some(11.0)]);
     let (mut app_lin, sid_lin) = seed_xy_app(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]);
     let lin_k = math_spec(Some(MathTransformPreset::LinearScale { slope: 2.5, intercept: 10.0 }), ErrorPropagationMode::ReplicateEndpoints);
@@ -1730,7 +1646,7 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     app_de.canvas_dialogs.open_edit_parameters(&__doc_snap, &sim_id);
     let dr_de = make_commit_driver(app_de);
     let tm = &dr_de.state().views.transform_modals;
-    assert!(tm.simulate.params_draft.contains(';') && tm.validation_error.is_none() && wid_enabled(&dr_de, "modal.ok")?);
+    assert!(tm.simulate.params_draft.contains(';') && tm.validation_error.is_none() && widget_enabled(&dr_de, "modal.ok")?);
     let (mut app_rb, sid_rb) = seed_column_app(&[("Ctrl", &[1.0, 2.0]), ("Tx", &[3.0, 4.0])], ColumnDesignHint::UnpairedReplicates);
     (app_rb.egui_views.transform_modals.open_kind, app_rb.egui_views.transform_modals.target_sheet_id) =
         (Some(TransformModalKind::RemoveBaseline), Some(sid_rb));
@@ -1745,57 +1661,57 @@ fn aud_10_import_wizard_policy_atomicity_unstack_and_transform_modals() -> TestR
     ex.reason_tag.clear();
     app_ex.canvas_dialogs.active_dialog = ActiveDialog::ExcludeWithReason { sheet_id: sid_ex };
     let mut dr_ex = make_commit_driver(app_ex);
-    assert!(!wid_enabled(&dr_ex, "modal.ok")?);
+    assert!(!widget_enabled(&dr_ex, "modal.ok")?);
     dr_ex.click_widget_id("exclude.preset.0")?;
-    assert!(!dr_ex.state().views.transform_modals.exclude.reason_draft.is_empty() && wid_enabled(&dr_ex, "modal.ok")?);
+    assert!(!dr_ex.state().views.transform_modals.exclude.reason_draft.is_empty() && widget_enabled(&dr_ex, "modal.ok")?);
     Ok(())
 }
 
 #[test]
 fn r10_32_paste_transpose_via_edit_menu_and_grid_context_menu_with_undo() -> TestRes {
-    let mut doc = ProjectDocument::new("R10.32 Paste Transpose").map_err(err_s)?;
-    doc.add_data_sheet(col_sheet("ds-pt", "Paste Transpose Target", 4, 5)?).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("ds-pt")).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R10.32 Paste Transpose").map_err(err_str)?;
+    doc.add_data_sheet(col_sheet("ds-pt", "Paste Transpose Target", 4, 5)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("ds-pt")).map_err(err_str)?;
     let clip = Arc::new(StubPlatformClipboardAdapter::new());
     let mut app = new_shell_app(doc);
     app.host_draws_menu_bar = false;
     app.set_clipboard_adapter(clip.clone());
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
     clip.seed_text("1\t2\t3\n4\t5\t6");
-    click_all(&mut driver, &["grid.cell.1.1.0", "menu.edit", "menu.edit.paste_special"])?;
-    assert!(wid_enabled(&driver, "menu.table.pasteTranspose")?);
+    click_seq(&mut driver, &["grid.cell.1.1.0", "menu.edit", "menu.edit.paste_special"])?;
+    assert!(widget_enabled(&driver, "menu.table.pasteTranspose")?);
     driver.click_widget_id("menu.table.pasteTranspose")?;
     let expected_menu_vals = [(1, 1, 1.0), (1, 2, 4.0), (2, 1, 2.0), (2, 2, 5.0), (3, 1, 3.0), (3, 2, 6.0)];
-    let sheet = ds(&driver.state().app, "ds-pt")?;
+    let sheet = data_sheet(&driver.state().app, "ds-pt")?;
     for (r, c, val) in expected_menu_vals {
         assert_eq!(cell_number(sheet, r, c), Some(val));
     }
-    assert!(cell_empty(sheet, 0, 0) && cell_empty(sheet, 1, 3));
-    driver.press_egui_key(Key::Z, cmd_mod());
+    assert!(cell_is_empty(sheet, 0, 0) && cell_is_empty(sheet, 1, 3));
+    driver.press_egui_key(Key::Z, cmd_modifiers());
     for (r, c, _) in expected_menu_vals {
-        assert!(cell_empty(ds(&driver.state().app, "ds-pt")?, r, c));
+        assert!(cell_is_empty(data_sheet(&driver.state().app, "ds-pt")?, r, c));
     }
     clip.seed_text("10\t20\t30\n40\t50\t60");
-    right_click(&mut driver, "grid.cell.0.1.0")?;
+    rclick_wid(&mut driver, "grid.cell.0.1.0")?;
     let pt_ctx = driver.frame_meta().find_by_widget_id("grid.ctx.paste_transpose").ok_or("grid.ctx.paste_transpose")?;
-    assert!(has_wid(&driver, "popup.grid.ctx") && pt_ctx.enabled && pt_ctx.command_id.as_deref() == Some("table.pasteTranspose"));
+    assert!(has_widget(&driver, "popup.grid.ctx") && pt_ctx.enabled && pt_ctx.command_id.as_deref() == Some("table.pasteTranspose"));
     driver.click_widget_id("grid.ctx.paste_transpose")?;
     let expected_ctx_vals = [(0, 1, 10.0), (0, 2, 40.0), (1, 1, 20.0), (1, 2, 50.0), (2, 1, 30.0), (2, 2, 60.0)];
     for (r, c, val) in expected_ctx_vals {
-        assert_eq!(cell_number(ds(&driver.state().app, "ds-pt")?, r, c), Some(val));
+        assert_eq!(cell_number(data_sheet(&driver.state().app, "ds-pt")?, r, c), Some(val));
     }
-    driver.press_egui_key(Key::Z, cmd_mod());
+    driver.press_egui_key(Key::Z, cmd_modifiers());
     for (r, c, _) in expected_ctx_vals {
-        assert!(cell_empty(ds(&driver.state().app, "ds-pt")?, r, c));
+        assert!(cell_is_empty(data_sheet(&driver.state().app, "ds-pt")?, r, c));
     }
     exec(&mut driver.state_mut().app, "sheet.freeze", json!({ "sheet_id": "ds-pt" }))?;
     driver.run_settled();
-    right_click(&mut driver, "grid.cell.0.1.0")?;
+    rclick_wid(&mut driver, "grid.cell.0.1.0")?;
     let pt_ctx_frozen = driver.frame_meta().find_by_widget_id("grid.ctx.paste_transpose").ok_or("frozen paste_transpose")?;
     assert!(!pt_ctx_frozen.enabled && pt_ctx_frozen.disabled_reason.is_some());
     driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    click_all(&mut driver, &["menu.edit", "menu.edit.paste_special"])?;
-    assert!(!wid_enabled(&driver, "menu.table.pasteTranspose")?);
+    click_seq(&mut driver, &["menu.edit", "menu.edit.paste_special"])?;
+    assert!(!widget_enabled(&driver, "menu.table.pasteTranspose")?);
     Ok(())
 }
 
@@ -1804,8 +1720,8 @@ fn r10_32_paste_transpose_via_edit_menu_and_grid_context_menu_with_undo() -> Tes
 // ===========================================================================
 
 fn build_wave_b_xy_doc(x_subcols: SubcolumnMode) -> Result<ProjectDocument, String> {
-    let mut doc = ProjectDocument::new("R15.6 XY Grid").map_err(err_s)?;
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: x_subcols }, SubcolumnMode::Single, 2, 4).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R15.6 XY Grid").map_err(err_str)?;
+    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: x_subcols }, SubcolumnMode::Single, 2, 4).map_err(err_str)?;
     xy.x_title = "Conc".into();
     xy.data_sets[0].title = "Group A".into();
     xy.data_sets[1].title = "Group B".into();
@@ -1817,130 +1733,131 @@ fn build_wave_b_xy_doc(x_subcols: SubcolumnMode) -> Result<ProjectDocument, Stri
         xy.data_sets[0].cells[r][0] = Cell::number(100.0 + r as f64);
         xy.data_sets[1].cells[r][0] = Cell::number(200.0 + r as f64);
     }
-    doc.add_data_sheet(DataSheet::new("ds-xy", "XY Sheet", TableArchetype::Xy(xy)).map_err(err_s)?).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("ds-xy", "XY Sheet", TableArchetype::Xy(xy)).map_err(err_str)?).map_err(err_str)?;
     Ok(doc)
 }
 
 #[test]
-fn r15_gui_11_multiline_x_inline_entry_populates_x_and_leaves_y_untouched() -> TestRes {
-    let mut driver = make_doc_driver(build_wave_b_xy_doc(SubcolumnMode::Single)?, 1280.0, 800.0);
-    double_click_and_commit(&mut driver, "grid.xcell.0.0", "1\n2\n3")?;
-    assert!(driver.state().last_intent_error.is_none());
-    let xy = xy_tbl(&driver.state().app, "ds-xy")?;
-    assert_eq!((0..4).map(|r| xy.x_cells[r][0].active_number()).collect::<Vec<_>>(), vec![Some(1.0), Some(2.0), Some(3.0), Some(40.0)]);
-    assert_eq!(
-        (0..4).map(|r| xy.data_sets[0].cells[r][0].active_number()).collect::<Vec<_>>(),
-        vec![Some(100.0), Some(101.0), Some(102.0), Some(103.0)]
-    );
-    let mut driver2 = make_doc_driver(build_wave_b_xy_doc(SubcolumnMode::RawReplicates(2))?, 1280.0, 800.0);
-    assert_eq!(driver2.state_mut().app.set_locale("de-DE"), "de");
-    driver2.run_settled();
-    let x11_pos = widget_center(&driver2, "grid.xcell.1.1")?;
-    driver2.click_at(x11_pos)?;
-    driver2.click_at(x11_pos)?;
-    driver2.press_egui_key(Key::A, Modifiers::COMMAND);
-    driver2.type_text("1,5\n2,5")?;
-    assert!(driver2.state().last_intent_error.is_none());
-    let xy2 = xy_tbl(&driver2.state().app, "ds-xy")?;
-    assert_eq!(
-        (xy2.x_cells[0][1].active_number(), xy2.x_cells[1][1].active_number(), xy2.x_cells[2][1].active_number()),
-        (Some(11.0), Some(1.5), Some(2.5))
-    );
-    assert_eq!((xy2.x_cells[1][0].active_number(), xy2.data_sets[0].cells[1][0].active_number()), (Some(20.0), Some(101.0)));
-    Ok(())
-}
+fn r15_gui_x_inline_entry_clipboard_quick_stats_and_manage_vars_unit_rewrite() -> TestRes {
+    // 11. Multiline X inline entry populates X and leaves Y untouched (EN + DE replicates).
+    {
+        let mut driver = make_doc_driver(build_wave_b_xy_doc(SubcolumnMode::Single)?, 1280.0, 800.0);
+        double_click_and_commit(&mut driver, "grid.xcell.0.0", "1\n2\n3")?;
+        assert!(driver.state().last_intent_error.is_none());
+        let xy = xy_table(&driver.state().app, "ds-xy")?;
+        assert_eq!((0..4).map(|r| xy.x_cells[r][0].active_number()).collect::<Vec<_>>(), vec![Some(1.0), Some(2.0), Some(3.0), Some(40.0)]);
+        assert_eq!(
+            (0..4).map(|r| xy.data_sets[0].cells[r][0].active_number()).collect::<Vec<_>>(),
+            vec![Some(100.0), Some(101.0), Some(102.0), Some(103.0)]
+        );
+        let mut driver2 = make_doc_driver(build_wave_b_xy_doc(SubcolumnMode::RawReplicates(2))?, 1280.0, 800.0);
+        assert_eq!(driver2.state_mut().app.set_locale("de-DE"), "de");
+        driver2.run_settled();
+        let x11_pos = widget_center(&driver2, "grid.xcell.1.1")?;
+        driver2.click_at(x11_pos)?;
+        driver2.click_at(x11_pos)?;
+        driver2.press_egui_key(Key::A, Modifiers::COMMAND);
+        driver2.type_text("1,5\n2,5")?;
+        assert!(driver2.state().last_intent_error.is_none());
+        let xy2 = xy_table(&driver2.state().app, "ds-xy")?;
+        assert_eq!(
+            (xy2.x_cells[0][1].active_number(), xy2.x_cells[1][1].active_number(), xy2.x_cells[2][1].active_number()),
+            (Some(11.0), Some(1.5), Some(2.5))
+        );
+        assert_eq!((xy2.x_cells[1][0].active_number(), xy2.data_sets[0].cells[1][0].active_number()), (Some(20.0), Some(101.0)));
+    }
 
-#[test]
-fn r15_gui_12_x_selection_clears_y_and_routes_clipboard_x_first() -> TestRes {
-    let mut driver = make_doc_driver(build_wave_b_xy_doc(SubcolumnMode::Single)?, 1280.0, 800.0);
-    driver.click_widget_id("grid.cell.0.0.0")?;
-    assert_eq!((widget_selected(&driver, "grid.cell.0.0.0"), widget_selected(&driver, "grid.xcell.1.0")), (Some(true), Some(false)));
-    driver.click_widget_id("grid.xcell.1.0")?;
-    assert_eq!((widget_selected(&driver, "grid.xcell.1.0"), widget_selected(&driver, "grid.cell.0.0.0")), (Some(true), Some(false)));
-    driver.press_egui_key(Key::C, Modifiers::COMMAND);
-    driver.click_widget_id("grid.xcell.3.0")?;
-    assert_eq!((widget_selected(&driver, "grid.xcell.3.0"), widget_selected(&driver, "grid.cell.0.0.0")), (Some(true), Some(false)));
-    driver.press_egui_key(Key::V, Modifiers::COMMAND);
-    let xy = xy_tbl(&driver.state().app, "ds-xy")?;
-    assert_eq!(
-        (xy.x_cells[3][0].active_number(), xy.data_sets[0].cells[0][0].active_number(), xy.data_sets[0].cells[3][0].active_number()),
-        (Some(20.0), Some(100.0), Some(103.0))
-    );
-    driver.click_widget_id("grid.xcell.2.0")?;
-    driver.press_egui_key(Key::X, Modifiers::COMMAND);
-    let xy = xy_tbl(&driver.state().app, "ds-xy")?;
-    assert!(
-        xy.x_cells[2][0].is_empty()
-            && xy.data_sets[0].cells[0][0].active_number() == Some(100.0)
-            && xy.data_sets[0].cells[2][0].active_number() == Some(102.0)
-    );
-    driver.click_widget_id("grid.xcell.0.0")?;
-    driver.press_egui_key(Key::V, Modifiers::COMMAND);
-    let xy = xy_tbl(&driver.state().app, "ds-xy")?;
-    assert_eq!((xy.x_cells[0][0].active_number(), xy.data_sets[0].cells[0][0].active_number()), (Some(30.0), Some(100.0)));
-    driver.click_widget_id("grid.cell.0.0.0")?;
-    assert_eq!((widget_selected(&driver, "grid.cell.0.0.0"), widget_selected(&driver, "grid.xcell.0.0")), (Some(true), Some(false)));
-    assert!(driver.state().last_intent_error.is_none());
-    Ok(())
-}
+    // 12. X selection clears Y and routes clipboard X-first.
+    {
+        let mut driver = make_doc_driver(build_wave_b_xy_doc(SubcolumnMode::Single)?, 1280.0, 800.0);
+        driver.click_widget_id("grid.cell.0.0.0")?;
+        assert_eq!((widget_selected(&driver, "grid.cell.0.0.0"), widget_selected(&driver, "grid.xcell.1.0")), (Some(true), Some(false)));
+        driver.click_widget_id("grid.xcell.1.0")?;
+        assert_eq!((widget_selected(&driver, "grid.xcell.1.0"), widget_selected(&driver, "grid.cell.0.0.0")), (Some(true), Some(false)));
+        driver.press_egui_key(Key::C, Modifiers::COMMAND);
+        driver.click_widget_id("grid.xcell.3.0")?;
+        assert_eq!((widget_selected(&driver, "grid.xcell.3.0"), widget_selected(&driver, "grid.cell.0.0.0")), (Some(true), Some(false)));
+        driver.press_egui_key(Key::V, Modifiers::COMMAND);
+        let xy = xy_table(&driver.state().app, "ds-xy")?;
+        assert_eq!(
+            (xy.x_cells[3][0].active_number(), xy.data_sets[0].cells[0][0].active_number(), xy.data_sets[0].cells[3][0].active_number()),
+            (Some(20.0), Some(100.0), Some(103.0))
+        );
+        driver.click_widget_id("grid.xcell.2.0")?;
+        driver.press_egui_key(Key::X, Modifiers::COMMAND);
+        let xy = xy_table(&driver.state().app, "ds-xy")?;
+        assert!(
+            xy.x_cells[2][0].is_empty()
+                && xy.data_sets[0].cells[0][0].active_number() == Some(100.0)
+                && xy.data_sets[0].cells[2][0].active_number() == Some(102.0)
+        );
+        driver.click_widget_id("grid.xcell.0.0")?;
+        driver.press_egui_key(Key::V, Modifiers::COMMAND);
+        let xy = xy_table(&driver.state().app, "ds-xy")?;
+        assert_eq!((xy.x_cells[0][0].active_number(), xy.data_sets[0].cells[0][0].active_number()), (Some(30.0), Some(100.0)));
+        driver.click_widget_id("grid.cell.0.0.0")?;
+        assert_eq!((widget_selected(&driver, "grid.cell.0.0.0"), widget_selected(&driver, "grid.xcell.0.0")), (Some(true), Some(false)));
+        assert!(driver.state().last_intent_error.is_none());
+    }
 
-#[test]
-fn r15_gui_06_quick_stats_empty_column_vec_at_r0_zero_no_panic() -> TestRes {
-    let mut doc = ProjectDocument::new("R15.6 Empty Col").map_err(err_s)?;
-    let mut sheet =
-        DataSheet::new("ds-empty", "Empty", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).map_err(err_s)?))
-            .map_err(err_s)?;
-    if let TableArchetype::Column(ref mut c) = sheet.archetype {
-        c.data_sets[0].cells.clear();
+    // 06. Quick stats on empty column vec at (0,0) does not panic.
+    {
+        let mut doc = ProjectDocument::new("R15.6 Empty Col").map_err(err_str)?;
+        let mut sheet = col_sheet("ds-empty", "Empty", 1, 1)?;
+        if let TableArchetype::Column(ref mut c) = sheet.archetype {
+            c.data_sets[0].cells.clear();
+        }
+        doc.data_sheets.push(sheet);
+        doc.active_sheet_id = Some(SheetId::from("ds-empty"));
+        let mut app = app_from_doc(doc);
+        app.grid.select_single_for_sheet(&SheetId::from("ds-empty"), GridCellCoord::new(0, 0, 0));
+        let mut cache = QuickStatsCache::default();
+        let summary = compute_cached_quick_stats(&app, &mut cache);
+        assert_eq!((summary.n, summary.mean), (0, None));
     }
-    doc.data_sheets.push(sheet);
-    doc.active_sheet_id = Some(SheetId::from("ds-empty"));
-    let mut app = app_from(doc);
-    app.grid.select_single_for_sheet(&SheetId::from("ds-empty"), GridCellCoord::new(0, 0, 0));
-    let mut cache = QuickStatsCache::default();
-    let summary = compute_cached_quick_stats(&app, &mut cache);
-    assert_eq!((summary.n, summary.mean), (0, None));
-    Ok(())
-}
 
-#[test]
-fn r15_gui_21_manage_vars_unit_edit_rewrites_formula_reevaluates_and_undoes() -> TestRes {
-    let mut doc = ProjectDocument::new("R15.6 MV Rename").map_err(err_s)?;
-    let mut mv = MultipleVariablesTable::new(3, 3).map_err(err_s)?;
-    for (c, title) in ["Dose", "Weight", "Ratio"].into_iter().enumerate() {
-        mv.variables[c].title = title.to_owned();
+    // 21. Manage variables unit edit rewrites formula, reevaluates, and undoes.
+    {
+        let mut doc = ProjectDocument::new("R15.6 MV Rename").map_err(err_str)?;
+        let sheet = build_mv_sheet(
+            "ds-mv",
+            "PK Table",
+            &[("Dose", VariableRole::Continuous), ("Weight", VariableRole::Continuous), ("Ratio", VariableRole::Continuous)],
+            3,
+            |mv| {
+                for (r, (d, w)) in [(10.0, 2.0), (20.0, 5.0), (45.0, 9.0)].into_iter().enumerate() {
+                    (mv.variables[0].cells[r], mv.variables[1].cells[r]) = (Cell::number(d), Cell::number(w));
+                }
+            },
+        )?;
+        doc.add_data_sheet(sheet).map_err(err_str)?;
+        let mut driver = make_doc_driver(doc, 1280.0, 800.0);
+        exec(&mut driver.state_mut().app, "table.setCalculatedVariable", json!({ "sheet_id": "ds-mv", "col": 2, "formula": "[Dose] / [Weight]" }))?;
+        driver.run_settled();
+        let ratio_vals = |app: &UiApp| -> Vec<Option<f64>> {
+            (0..3).map(|r| mv_table(app, "ds-mv").ok().and_then(|m| m.variables[2].cells[r].active_number())).collect()
+        };
+        assert_eq!(ratio_vals(&driver.state().app), vec![Some(5.0), Some(4.0), Some(5.0)]);
+        push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::from("ds-mv"), column: Some(0) })?;
+        set_textbox(&mut driver, "mv_formula.vars.unit_input", "mg/kg")?;
+        let undo_before = driver.state().app.session().undo_depth();
+        driver.click_widget_id("mv_formula.vars.meta.apply")?;
+        assert!(driver.state().last_intent_error.is_none() && driver.state().app.session().undo_depth() == undo_before + 1);
+        let mv_after = mv_table(&driver.state().app, "ds-mv")?;
+        assert_eq!(mv_after.variables[0].title, "Dose (mg/kg)");
+        assert_eq!(mv_after.variables[2].source, VariableSource::Calculated { formula: String::from("[Dose (mg/kg)] / [Weight]") });
+        assert_eq!(ratio_vals(&driver.state().app), vec![Some(5.0), Some(4.0), Some(5.0)]);
+        exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-mv", "row": 0, "col": 0, "value": 16.0 }))?;
+        assert_eq!(ratio_vals(&driver.state().app)[0], Some(8.0));
+        for _ in 0..2 {
+            undo(&mut driver.state_mut().app)?;
+        }
+        driver.run_settled();
+        let mv_undo = mv_table(&driver.state().app, "ds-mv")?;
+        assert_eq!(mv_undo.variables[0].title, "Dose");
+        assert_eq!(mv_undo.variables[2].source, VariableSource::Calculated { formula: String::from("[Dose] / [Weight]") });
+        assert_eq!(ratio_vals(&driver.state().app), vec![Some(5.0), Some(4.0), Some(5.0)]);
     }
-    for (r, (d, w)) in [(10.0, 2.0), (20.0, 5.0), (45.0, 9.0)].into_iter().enumerate() {
-        mv.variables[0].cells[r] = Cell::number(d);
-        mv.variables[1].cells[r] = Cell::number(w);
-    }
-    doc.add_data_sheet(DataSheet::new("ds-mv", "PK Table", TableArchetype::MultipleVariables(mv)).map_err(err_s)?).map_err(err_s)?;
-    let mut driver = make_doc_driver(doc, 1280.0, 800.0);
-    exec(&mut driver.state_mut().app, "table.setCalculatedVariable", json!({ "sheet_id": "ds-mv", "col": 2, "formula": "[Dose] / [Weight]" }))?;
-    driver.run_settled();
-    let ratio_vals = |app: &UiApp| -> Result<Vec<Option<f64>>, String> {
-        Ok((0..3).map(|r| mv_tbl(app, "ds-mv").ok().and_then(|m| m.variables[2].cells[r].active_number())).collect())
-    };
-    assert_eq!(ratio_vals(&driver.state().app)?, vec![Some(5.0), Some(4.0), Some(5.0)]);
-    push_and_commit_intent(&mut driver, UiIntent::OpenManageVariables { sheet_id: SheetId::from("ds-mv"), column: Some(0) })?;
-    set_textbox(&mut driver, "mv_formula.vars.unit_input", "mg/kg")?;
-    let undo_before = driver.state().app.session().undo_depth();
-    driver.click_widget_id("mv_formula.vars.meta.apply")?;
-    assert!(driver.state().last_intent_error.is_none() && driver.state().app.session().undo_depth() == undo_before + 1);
-    let mv_after = mv_tbl(&driver.state().app, "ds-mv")?;
-    assert_eq!(mv_after.variables[0].title, "Dose (mg/kg)");
-    assert_eq!(mv_after.variables[2].source, VariableSource::Calculated { formula: String::from("[Dose (mg/kg)] / [Weight]") });
-    assert_eq!(ratio_vals(&driver.state().app)?, vec![Some(5.0), Some(4.0), Some(5.0)]);
-    exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-mv", "row": 0, "col": 0, "value": 16.0 }))?;
-    assert_eq!(ratio_vals(&driver.state().app)?[0], Some(8.0));
-    for _ in 0..2 {
-        exec(&mut driver.state_mut().app, "edit.undo", json!({}))?;
-    }
-    driver.run_settled();
-    let mv_undo = mv_tbl(&driver.state().app, "ds-mv")?;
-    assert_eq!(mv_undo.variables[0].title, "Dose");
-    assert_eq!(mv_undo.variables[2].source, VariableSource::Calculated { formula: String::from("[Dose] / [Weight]") });
-    assert_eq!(ratio_vals(&driver.state().app)?, vec![Some(5.0), Some(4.0), Some(5.0)]);
     Ok(())
 }
 
@@ -1951,8 +1868,8 @@ fn r15_gui_21_manage_vars_unit_edit_rewrites_formula_reevaluates_and_undoes() ->
 #[test]
 fn human_path_import_wizard_handles_messy_paste_quoted_newlines_thousands_and_multirow_headers() -> TestRes {
     let mut doc = ProjectDocument::default();
-    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).map_err(err_s)?;
-    doc.add_data_sheet(DataSheet::new("col-1", "Messy Target", TableArchetype::Column(col)).map_err(err_s)?).map_err(err_s)?;
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 2).map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("col-1", "Messy Target", TableArchetype::Column(col)).map_err(err_str)?).map_err(err_str)?;
     doc.active_sheet_id = Some(SheetId::new("col-1"));
     let mut driver = make_shell_driver_with_state(ShellTestState::from_doc_human(doc), ViewportMetrics::new(1280.0, 800.0, 1.0), Tokens::default());
     open_import_wizard(&mut driver, ImportOriginKind::Clipboard, false, Some("col-1"))?;
@@ -1961,7 +1878,7 @@ fn human_path_import_wizard_handles_messy_paste_quoted_newlines_thousands_and_mu
     driver.press_egui_key(Key::A, Modifiers::COMMAND);
     driver.dispatch_events(vec![Event::Paste(messy.to_owned())]);
     driver.run_settled();
-    click_all(&mut driver, &["import_paste.delim.tab", "import_paste.decimal.comma", "import_paste.header_rows.2", "import_paste.tab.view"])?;
+    click_seq(&mut driver, &["import_paste.delim.tab", "import_paste.decimal.comma", "import_paste.header_rows.2", "import_paste.tab.view"])?;
     let summary = driver
         .frame_meta()
         .find_by_widget_id("import_paste.preview.summary")
@@ -1970,8 +1887,8 @@ fn human_path_import_wizard_handles_messy_paste_quoted_newlines_thousands_and_mu
     assert!(summary.contains("3 rows × 3 cols") && summary.contains("1 excluded"), "unexpected preview summary: {summary}");
     driver.click_widget_id("modal.ok")?;
     assert!(driver.state().last_intent_error.is_none() && !driver.state().app.grid.import.open);
-    let sheet = ds(&driver.state().app, "col-1")?;
-    let col_t = col_tbl(&driver.state().app, "col-1")?;
+    let sheet = data_sheet(&driver.state().app, "col-1")?;
+    let col_t = col_table(&driver.state().app, "col-1")?;
     assert_eq!(col_t.data_sets.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), vec!["Group A - Rep 1", "Group A - Rep 2", "Group B - Ctrl"]);
     for (r, c, expected) in [
         (0, 0, Cell::number(1234.56)),
@@ -2011,7 +1928,7 @@ fn human_path_import_wizard_loads_and_selects_multiple_xlsx_worksheets() -> Test
             ("xl/worksheets/sheet3.xml", &s3),
         ])?,
     )
-    .map_err(err_s)?;
+    .map_err(err_str)?;
     let mut driver = make_shell_driver_with_state(
         ShellTestState::from_doc_human(ProjectDocument::default()),
         ViewportMetrics::new(1280.0, 800.0, 1.0),
@@ -2025,7 +1942,7 @@ fn human_path_import_wizard_loads_and_selects_multiple_xlsx_worksheets() -> Test
     set_textbox(&mut driver, "import_preview.input.path", &xlsx_path.to_string_lossy())?;
     driver.click_widget_id("import_preview.btn.load_path")?;
     assert_eq!(driver.state().app.grid.import.xlsx_sheets.len(), 3);
-    click_all(&mut driver, &["import_preview.sheets.multi_toggle", "import_preview.sheet.1", "modal.ok"])?;
+    click_seq(&mut driver, &["import_preview.sheets.multi_toggle", "import_preview.sheet.1", "modal.ok"])?;
     assert!(driver.state().last_intent_error.is_none() && driver.state().app.canvas_dialogs.active_dialog == ActiveDialog::None);
     assert_eq!(driver.state().app.document().data_sheets.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Gamma"]);
     Ok(())
@@ -2039,10 +1956,10 @@ fn verify_r10_38_delimited_cancel_and_unsaved_guard(
     request_import(driver, tsv_path, SpreadsheetImportTrigger::MenuOrCommand)?;
     set_textbox(driver, "import_preview.input.skip_rows", "1")?;
     driver.click_widget_id("import_preview.more_options.toggle")?;
-    assert!(has_wid(driver, "import_preview.opt.link_source"));
+    assert!(has_widget(driver, "import_preview.opt.link_source"));
     assert_clean_parity(driver, "import preview expanded more options 1440x820")?;
     driver.click_widget_id("import_preview.opt.link_source")?;
-    assert_eq!([wid_label(driver, "import_preview.header.0")?, wid_label(driver, "import_preview.header.1")?], ["Time", "Signal"]);
+    assert_eq!([widget_label(driver, "import_preview.header.0")?, widget_label(driver, "import_preview.header.1")?], ["Time", "Signal"]);
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
     assert!(
@@ -2059,9 +1976,9 @@ fn verify_r10_38_delimited_cancel_and_unsaved_guard(
     );
     request_import(driver, csv_path, SpreadsheetImportTrigger::MenuOrCommand)?;
     driver.click_widget_id("import_preview.dest.new")?;
-    assert!(has_wid(driver, "import_preview.unsaved_notice"));
+    assert!(has_widget(driver, "import_preview.unsaved_notice"));
     driver.click_widget_id("modal.ok")?;
-    assert!(driver.state().views.app_modals.unsaved_changes_open && has_wid(driver, "dialog.unsaved_changes"));
+    assert!(driver.state().views.app_modals.unsaved_changes_open && has_widget(driver, "dialog.unsaved_changes"));
     driver.click_widget_id("dialog.button.cancel")?;
     assert!(
         !driver.state().views.app_modals.unsaved_changes_open
@@ -2070,7 +1987,7 @@ fn verify_r10_38_delimited_cancel_and_unsaved_guard(
             && driver.state().app.document().data_sheets.len() == count_before
     );
     driver.click_widget_id("modal.ok")?;
-    assert!(driver.state().views.app_modals.unsaved_changes_open && has_wid(driver, "dialog.unsaved_changes"));
+    assert!(driver.state().views.app_modals.unsaved_changes_open && has_widget(driver, "dialog.unsaved_changes"));
     driver.click_widget_id("dialog.button.dont_save")?;
     assert!(driver.state().last_intent_error.is_none() && driver.state().app.canvas_dialogs.active_dialog == ActiveDialog::None);
     assert_eq!(driver.state().app.document().data_sheets.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), vec!["cancel_me"]);
@@ -2098,14 +2015,14 @@ fn r10_38_unified_import_preview_xlsx_csv_tsv_warnings_unsaved_guard_and_cancel(
             ("xl/worksheets/sheet2.xml", s2),
         ])?,
     )
-    .map_err(err_s)?;
+    .map_err(err_str)?;
     let (tsv_path, csv_path) = (dir.path().join("plate_read.tsv"), dir.path().join("cancel_me.csv"));
-    fs::write(&tsv_path, "Run: 2026-11\nTime\tSignal\n0\t12.5\n10\t48.25\n").map_err(err_s)?;
-    fs::write(&csv_path, "Ctrl,Drug\n1,2\n3,4\n").map_err(err_s)?;
+    fs::write(&tsv_path, "Run: 2026-11\nTime\tSignal\n0\t12.5\n10\t48.25\n").map_err(err_str)?;
+    fs::write(&csv_path, "Ctrl,Drug\n1,2\n3,4\n").map_err(err_str)?;
     let mut doc = ProjectDocument::default();
-    let mut existing_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(err_s)?;
+    let mut existing_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).map_err(err_str)?;
     (existing_col.data_sets[0].title, existing_col.data_sets[0].cells[0][0]) = ("Baseline".into(), Cell::number(7.0));
-    doc.add_data_sheet(DataSheet::new("existing-1", "Existing Study", TableArchetype::Column(existing_col)).map_err(err_s)?).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("existing-1", "Existing Study", TableArchetype::Column(existing_col)).map_err(err_str)?).map_err(err_str)?;
     doc.active_sheet_id = Some(SheetId::new("existing-1"));
     let mut driver = make_shell_driver_with_state(ShellTestState::from_doc_human(doc), ViewportMetrics::new(1440.0, 820.0, 1.0), Tokens::default());
     exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "existing-1", "row": 1, "col": 0, "value": 8.0 }))?;
@@ -2120,15 +2037,15 @@ fn r10_38_unified_import_preview_xlsx_csv_tsv_warnings_unsaved_guard_and_cancel(
     assert_clean_parity(&driver, "import preview initial 1440x820")?;
     driver.click_widget_id("import_preview.sheet.1")?;
     set_textbox(&mut driver, "import_preview.input.skip_rows", "1")?;
-    assert!(has_wid(&driver, "import_preview.skipped.0"));
-    click_all(&mut driver, &["import_preview.kind.column", "import_preview.header_rows.0"])?;
+    assert!(has_widget(&driver, "import_preview.skipped.0"));
+    click_seq(&mut driver, &["import_preview.kind.column", "import_preview.header_rows.0"])?;
     assert_ne!(driver.frame_meta().find_by_widget_id("import_preview.header.0").map(|e| e.label.as_str()), Some("GroupA"));
     driver.click_widget_id("import_preview.header_rows.1")?;
-    assert_eq!([wid_label(&driver, "import_preview.header.0")?, wid_label(&driver, "import_preview.header.1")?], ["GroupA", "GroupB"]);
+    assert_eq!([widget_label(&driver, "import_preview.header.0")?, widget_label(&driver, "import_preview.header.1")?], ["GroupA", "GroupB"]);
     assert_eq!(
         [
-            [wid_label(&driver, "import_preview.cell.0.0")?, wid_label(&driver, "import_preview.cell.0.1")?],
-            [wid_label(&driver, "import_preview.cell.1.0")?, wid_label(&driver, "import_preview.cell.1.1")?]
+            [widget_label(&driver, "import_preview.cell.0.0")?, widget_label(&driver, "import_preview.cell.0.1")?],
+            [widget_label(&driver, "import_preview.cell.1.0")?, widget_label(&driver, "import_preview.cell.1.1")?]
         ],
         [["10.5", "20.25"], ["30.5", "40.75"]]
     );
@@ -2136,10 +2053,10 @@ fn r10_38_unified_import_preview_xlsx_csv_tsv_warnings_unsaved_guard_and_cancel(
         .state_mut()
         .app
         .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1440, height_px: 820, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
-        .map_err(err_s)?;
+        .map_err(err_str)?;
     assert!((w, h) == (1440, 820) && png.starts_with(b"\x89PNG"));
     if let Some(dest) = std::env::var_os("CB_CAPTURE_R10_38_PNG") {
-        fs::write(dest, &png).map_err(err_s)?;
+        fs::write(dest, &png).map_err(err_str)?;
     }
     driver.click_widget_id("modal.ok")?;
     assert!(driver.state().last_intent_error.is_none() && driver.state().app.canvas_dialogs.active_dialog == ActiveDialog::None);
@@ -2159,7 +2076,7 @@ fn aud_07_01_and_13_02_xlsx_wizard_enforces_external_path_policy() -> TestRes {
     let root = temp_dir("cb-aud07-01-xlsx")?;
     let (workdir, outside) = (root.path().join("workdir"), root.path().join("outside"));
     for d in [&workdir, &outside] {
-        fs::create_dir_all(d).map_err(err_s)?;
+        fs::create_dir_all(d).map_err(err_str)?;
     }
     let (root_rels, wb, wb_rels) = (
         xlsx_rels_xml(&[("rId1", "officeDocument", "xl/workbook.xml")]),
@@ -2175,12 +2092,12 @@ fn aud_07_01_and_13_02_xlsx_wizard_enforces_external_path_policy() -> TestRes {
     ])?;
     let (outside_xlsx, inside_xlsx) = (outside.join("secret.xlsx"), workdir.join("allowed.xlsx"));
     for p in [&outside_xlsx, &inside_xlsx] {
-        fs::write(p, &xlsx_bytes).map_err(err_s)?;
+        fs::write(p, &xlsx_bytes).map_err(err_str)?;
     }
     let mut app_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
     app_rej.grid.import.file_path = inside_xlsx.to_string_lossy().into_owned();
     assert!(app_rej.grid.import.load_xlsx_from_path_str().is_err());
-    let wd_policy = ExternalPathPolicy::workdir(&workdir).map_err(err_s)?;
+    let wd_policy = ExternalPathPolicy::workdir(&workdir).map_err(err_str)?;
     let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy.clone()));
     app_wd.grid.import.file_path = outside_xlsx.to_string_lossy().into_owned();
     assert!(app_wd.grid.import.load_xlsx_from_path_str().is_err());
@@ -2273,7 +2190,7 @@ fn wf_assert_split_preamble(run: &WorkflowRun, t1: &str, t2: &str, k_txt: (&str,
 
 #[test]
 fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
-    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_s)?;
+    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_str)?;
     let dir = temp_dir("r17-7-xlsx-auc-plate")?;
     let xlsx_path = dir.path().join("kinetic_multiblock.xlsx");
     fs::write(&xlsx_path, build_kinetic_multiblock_xlsx()?).map_err(|e| format!("write xlsx: {e}"))?;
@@ -2355,9 +2272,9 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
     ensure(status_meta.label.contains("Source well: B01"), format!("status.summary missing `Source well: B01`: {:?}", status_meta.label))?;
     let xlsx_path_str = xlsx_path.to_string_lossy().into_owned();
     let ref_spec = ReferenceSpec::for_result(auc_res_id.clone(), move |session| {
-        session.execute("table.importXlsx", json!({ "path": xlsx_path_str, "skip_rows": 2, "fill_merged_cells": true, "split_by_column": 0, "extract_preamble_info": true, "has_header": true, "header_rows": 1 })).map_err(err_s)?;
+        session.execute("table.importXlsx", json!({ "path": xlsx_path_str, "skip_rows": 2, "fill_merged_cells": true, "split_by_column": 0, "extract_preamble_info": true, "has_header": true, "header_rows": 1 })).map_err(err_str)?;
         let sig_id = session.document().data_sheets.iter().find(|d| d.title.contains("Signal")).map(|d| d.id.as_str().to_owned()).ok_or("oracle missing Signal")?;
-        session.execute("analysis.run", json!({ "source_sheet_id": sig_id, "kind": "transform.auc", "baseline": 0.0, "x_min": 0.0, "x_max": 20.0, "independent_time_points": false, "min_peak_height": 0.0, "min_area_fraction": 0.0 })).map_err(err_s)?;
+        session.execute("analysis.run", json!({ "source_sheet_id": sig_id, "kind": "transform.auc", "baseline": 0.0, "x_min": 0.0, "x_max": 20.0, "independent_time_points": false, "min_peak_height": 0.0, "min_area_fraction": 0.0 })).map_err(err_str)?;
         Ok(())
     })
     .scalar("NetArea", Some(0), 1e-9, 1e-9)
@@ -2374,7 +2291,7 @@ fn r17_7_workflow_xlsx_split_auc_plate_map_and_well_origin() -> TestRes {
 
 #[test]
 fn r17_7_workflow_csv_split_and_preamble_info_wizard() -> TestRes {
-    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_s)?;
+    let _bg_panic_gate = crate::i18n_hidpi_a11y::SELF_TEST_GATE.read_long_job().map_err(err_str)?;
     let csv_payload = concat!(
         "Operator: LabOne,,,\nGain: 2.5,,,\nBlock,Ctrl,Drug\n",
         "Plate1,10,20\nPlate1,12,24\nPlate1,14,28\n",
@@ -2389,10 +2306,10 @@ fn r17_7_workflow_csv_split_and_preamble_info_wizard() -> TestRes {
     run.select_sheet(&plate1_id)?;
     let desc_id = run.run_analyze_entry("Descriptive", "analyze.entry.stats.descriptive")?;
     let ref_spec = ReferenceSpec::for_result(desc_id.clone(), move |session| {
-        session.execute("table.importCsv", json!({ "csv": csv_payload, "title": "Imported Data", "delimiter": ",", "decimal_separator": ".", "has_header": true, "header_rows": 1, "filter": { "row_window": [2, 999] }, "split_by_column": 0, "extract_preamble_info": true })).map_err(err_s)?;
+        session.execute("table.importCsv", json!({ "csv": csv_payload, "title": "Imported Data", "delimiter": ",", "decimal_separator": ".", "has_header": true, "header_rows": 1, "filter": { "row_window": [2, 999] }, "split_by_column": 0, "extract_preamble_info": true })).map_err(err_str)?;
         let p1 = session.document().data_sheets.iter().find(|d| d.title.contains("Plate1")).map(|d| d.id.as_str().to_owned()).ok_or("oracle missing Plate1")?;
-        let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_s)?;
-        session.execute("analysis.run", json!({ "source_sheet_id": p1, "kind": desc_kind })).map_err(err_s)?;
+        let desc_kind = serde_json::to_value(AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_str)?;
+        session.execute("analysis.run", json!({ "source_sheet_id": p1, "kind": desc_kind })).map_err(err_str)?;
         Ok(())
     })
     .scalar("Mean", Some(0), 1e-9, 1e-9)
@@ -2408,9 +2325,9 @@ fn r17_7_workflow_csv_split_and_preamble_info_wizard() -> TestRes {
 
 fn build_sec13_result_app(status: ResultStatus) -> Result<(UiApp, SheetId, SheetId), String> {
     let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let mut spec = AnalysisSpec::new("res-1", ds_id.as_str(), AnalysisKind::OneWayAnova(Default::default())).map_err(err_s)?;
+    let mut spec = AnalysisSpec::new("res-1", ds_id.as_str(), AnalysisKind::OneWayAnova(Default::default())).map_err(err_str)?;
     spec.custom_title = Some(String::from("+CustomTitle"));
-    let mut rs = ResultSheet::new(spec).map_err(err_s)?;
+    let mut rs = ResultSheet::new(spec).map_err(err_str)?;
     rs.status = status;
     rs.tabs.push(make_result_tab(
         "tab-1",
@@ -2421,22 +2338,22 @@ fn build_sec13_result_app(status: ResultStatus) -> Result<(UiApp, SheetId, Sheet
         vec![vec![ResultCell::Text(String::from("=1+1")), ResultCell::Number { value: 42.5, prefix: None, units: None }]],
     ));
     let mut doc = app.document().clone();
-    doc.add_result_sheet(rs).map_err(err_s)?;
+    doc.add_result_sheet(rs).map_err(err_str)?;
     doc.active_sheet_id = Some(SheetId::from("res-1"));
-    app = app_from(doc);
+    app = app_from_doc(doc);
     app.sync_views();
     Ok((app, ds_id, SheetId::from("res-1")))
 }
 
 fn build_contingency_app(rows: usize, cols: usize, id: &str) -> Result<UiApp, String> {
-    let mut doc = ProjectDocument::new("Contingency").map_err(err_s)?;
-    let sheet = DataSheet::new(id, id, TableArchetype::Contingency(ContingencyTable::new(rows, cols).map_err(err_s)?)).map_err(err_s)?;
-    doc.add_data_sheet(sheet).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("Contingency").map_err(err_str)?;
+    let sheet = DataSheet::new(id, id, TableArchetype::Contingency(ContingencyTable::new(rows, cols).map_err(err_str)?)).map_err(err_str)?;
+    doc.add_data_sheet(sheet).map_err(err_str)?;
     let cont = ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() };
     let rs_id = format!("res-{id}");
-    let spec = AnalysisSpec::new(rs_id.as_str(), id, AnalysisKind::Contingency(cont)).map_err(err_s)?;
-    doc.add_result_sheet(ResultSheet::new(spec).map_err(err_s)?).map_err(err_s)?;
-    let mut app = app_from(doc);
+    let spec = AnalysisSpec::new(rs_id.as_str(), id, AnalysisKind::Contingency(cont)).map_err(err_str)?;
+    doc.add_result_sheet(ResultSheet::new(spec).map_err(err_str)?).map_err(err_str)?;
+    let mut app = app_from_doc(doc);
     let __doc_snap = app.document().clone();
     app.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::from(rs_id.as_str()));
     Ok(app)
@@ -2455,198 +2372,237 @@ impl PlatformClipboardAdapter for FailingWriteClipboardAdapter {
 }
 
 #[test]
-fn fa_sec04_04_doc_export_csv_propagates_failed_result_and_neutralizes_formulas() -> TestRes {
-    let (mut ok_app, _, rs_id) = build_sec13_result_app(ResultStatus::UpToDate)?;
-    for (id, params, needles) in [
-        ("tidy-ok", json!({ "format": "csv", "sheet_id": rs_id.as_str(), "tidy": true }), &["'=1+1", "'+CustomTitle"][..]),
-        ("tab-ok", json!({ "format": "csv", "sheet_id": rs_id.as_str(), "tab_id": "tab-1" }), &["'=Header", "'=1+1"][..]),
-    ] {
-        let resp = call_control(&mut ok_app, &json!({ "id": id, "method": "doc.export", "params": params }))?;
-        ensure(resp["ok"] == json!(true), format!("{id}: expected ok, got {resp}"))?;
-        let csv = String::from_utf8(decode_base64(resp["result"]["data_base64"].as_str().ok_or("missing data_base64")?)?).map_err(err_s)?;
-        for needle in needles {
-            ensure(csv.contains(needle), format!("{id}: missing `{needle}` in:\n{csv}"))?;
+fn fa_sec13_control_io_export_atomic_batch_and_nav_immutability() -> TestRes {
+    // SEC-04-04: doc.export CSV propagates failed result and neutralizes formulas.
+    {
+        let (mut ok_app, _, rs_id) = build_sec13_result_app(ResultStatus::UpToDate)?;
+        for (id, params, needles) in [
+            ("tidy-ok", json!({ "format": "csv", "sheet_id": rs_id.as_str(), "tidy": true }), &["'=1+1", "'+CustomTitle"][..]),
+            ("tab-ok", json!({ "format": "csv", "sheet_id": rs_id.as_str(), "tab_id": "tab-1" }), &["'=Header", "'=1+1"][..]),
+        ] {
+            let resp = call_control(&mut ok_app, &json!({ "id": id, "method": "doc.export", "params": params }))?;
+            ensure(resp["ok"] == json!(true), format!("{id}: expected ok, got {resp}"))?;
+            let csv = String::from_utf8(decode_base64(resp["result"]["data_base64"].as_str().ok_or("missing data_base64")?)?).map_err(err_str)?;
+            for needle in needles {
+                ensure(csv.contains(needle), format!("{id}: missing `{needle}` in:\n{csv}"))?;
+            }
+        }
+        let (mut fail_app, _, rs_fail) =
+            build_sec13_result_app(ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("need >= 2 groups") })?;
+        for (id, params) in [
+            ("tidy-fail", json!({ "format": "csv", "sheet_id": rs_fail.as_str(), "tidy": true })),
+            ("tab-fail", json!({ "format": "csv", "sheet_id": rs_fail.as_str(), "tab_id": "tab-1" })),
+        ] {
+            let resp = call_control(&mut fail_app, &json!({ "id": id, "method": "doc.export", "params": params }))?;
+            let err = resp["error"].as_str().unwrap_or_default();
+            ensure(resp["ok"] == json!(false) && err.contains("CSV export failed") && err.contains("need >= 2 groups"), format!("{id}: {resp}"))?;
         }
     }
-    let (mut fail_app, _, rs_fail) =
-        build_sec13_result_app(ResultStatus::Failed { code: ErrorCode::InsufficientData, message: String::from("need >= 2 groups") })?;
-    for (id, params) in [
-        ("tidy-fail", json!({ "format": "csv", "sheet_id": rs_fail.as_str(), "tidy": true })),
-        ("tab-fail", json!({ "format": "csv", "sheet_id": rs_fail.as_str(), "tab_id": "tab-1" })),
-    ] {
-        let resp = call_control(&mut fail_app, &json!({ "id": id, "method": "doc.export", "params": params }))?;
-        let err = resp["error"].as_str().unwrap_or_default();
-        ensure(resp["ok"] == json!(false) && err.contains("CSV export failed") && err.contains("need >= 2 groups"), format!("{id}: {resp}"))?;
+
+    // SEC-13-02: Atomic batch rolls back beyond 64 undo entries.
+    {
+        let mut app = UiApp::new();
+        exec(
+            &mut app,
+            "sheet.createData",
+            json!({ "sheet_id": "ds-seed", "title": "Seed", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false }),
+        )?;
+        let (baseline_doc, baseline_undo, baseline_redo) = (app.document().clone(), app.session().undo_depth(), app.session().redo_depth());
+        let mut commands: Vec<Value> = (0..70usize)
+            .map(|i| json!({ "command": "sheet.createData", "params": { "sheet_id": format!("tmp-{i}"), "title": format!("Tmp {i}"), "kind": "column", "cols": 1, "rows": 2, "auto_graph": false } }))
+            .collect();
+        commands.push(json!({ "command": "nonexistent.command", "params": {} }));
+        let mix_commands = vec![
+            json!({ "command": "sheet.createData", "params": { "sheet_id": "tmp-a", "title": "TmpA", "auto_graph": false } }),
+            json!({ "command": "edit.undo", "params": {} }),
+            json!({ "command": "sheet.createData", "params": { "sheet_id": "tmp-b", "title": "TmpB", "auto_graph": false } }),
+            json!({ "command": "nonexistent.command", "params": {} }),
+        ];
+        for (id, cmds) in [("batch-70", commands), ("batch-undo-mix", mix_commands)] {
+            let resp = call_control(&mut app, &json!({ "id": id, "method": "command.batch", "params": { "atomic": true, "commands": cmds } }))?;
+            ensure(resp["ok"] == json!(false) && app.document() == &baseline_doc, format!("{id}: rollback failed"))?;
+            ensure(app.session().undo_depth() == baseline_undo && app.session().redo_depth() == baseline_redo, format!("{id}: undo/redo drifted"))?;
+        }
+    }
+
+    // SEC-13-03: Unified egui dispatch under control_io auth, bounds check, and batch.
+    {
+        let mut app = UiApp::new();
+        let payload = concat!(
+            "{\"id\":\"bad-tok\",\"method\":\"ui.inspect\",\"token\":\"wrong-token\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
+            "{\"id\":\"inspect-ok-tok\",\"method\":\"ui.inspect\",\"token\":\"good-tok\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
+            "{\"id\":\"after-inspect\",\"method\":\"ping\",\"token\":\"good-tok\"}\n"
+        );
+        let mut out = Vec::new();
+        let _ = serve_control_stream_with_quit_and_token(&mut app, &mut BufReader::new(Cursor::new(payload.as_bytes())), &mut out, "good-tok")
+            .map_err(err_str)?;
+        let replies: Vec<Value> =
+            String::from_utf8(out).map_err(err_str)?.lines().map(|l| serde_json::from_str(l).map_err(err_str)).collect::<Result<_, _>>()?;
+        ensure(replies.len() == 3, format!("expected 3 replies, got {}", replies.len()))?;
+        ensure(
+            replies[0]["ok"] == json!(false) && replies[0].pointer("/error_detail/code").and_then(Value::as_str) == Some("unauthorized"),
+            "bad_tok",
+        )?;
+        ensure(
+            replies[1]["ok"] == json!(true) && replies[1].pointer("/result/menus").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+            "inspect",
+        )?;
+        ensure(replies[2]["ok"] == json!(true), "ping")?;
+        let mut clean_app = UiApp::new();
+        let bad = call_control(
+            &mut clean_app,
+            &json!({ "id": "bad-dim", "method": "ui.inspect", "params": { "metrics": { "width_pt": 64, "height_pt": 64 } } }),
+        )?;
+        ensure(bad["ok"] == json!(false), format!("expected out-of-bounds reject: {bad}"))?;
+        let batch = call_control(
+            &mut clean_app,
+            &json!({ "id": "batch-inspect", "method": "command.batch", "params": { "atomic": true, "commands": [{ "command": "ui.inspect", "params": { "metrics": { "width_pt": 1024, "height_pt": 640 } } }] } }),
+        )?;
+        ensure(batch["ok"] == json!(true), format!("batch ui.inspect failed: {batch}"))?;
+    }
+
+    // SEC-13-04: Copy methods report respects human-path stub and errors.
+    {
+        let (mut app, _, rs_id) = build_sec13_result_app(ResultStatus::UpToDate)?;
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        app.set_clipboard_adapter(stub.clone());
+        app.set_human_path_only(true);
+        let skip = call_control(
+            &mut app,
+            &json!({ "id": "m1", "method": "ui.result.copyMethodsReport", "params": { "result_sheet_id": rs_id.as_str(), "skip_os_clipboard": true } }),
+        )?;
+        ensure(skip["ok"] == json!(true) && stub.captured_texts().is_empty(), format!("skip_os_clipboard wrote stub: {skip}"))?;
+        let copy =
+            call_control(&mut app, &json!({ "id": "m2", "method": "ui.result.copyMethodsReport", "params": { "result_sheet_id": rs_id.as_str() } }))?;
+        ensure(copy["ok"] == json!(true) && stub.captured_texts().len() == 1, format!("human_path copy failed: {copy}"))?;
+        app.set_clipboard_adapter(Arc::new(FailingWriteClipboardAdapter));
+        let err =
+            call_control(&mut app, &json!({ "id": "m3", "method": "ui.result.copyMethodsReport", "params": { "result_sheet_id": rs_id.as_str() } }))?;
+        ensure(err["ok"] == json!(false), format!("failing clipboard must error: {err}"))?;
+    }
+
+    // SEC-13-05: Workspace nav click is immutable and emits sheet.select.
+    {
+        let mut doc = ProjectDocument::new("Nav Test").map_err(err_str)?;
+        for (id, title) in [("ds-1", "First"), ("ds-2", "Second")] {
+            let xy = XyTable::new(SubcolumnMode::Single, 1, 2).map_err(err_str)?;
+            doc.add_data_sheet(DataSheet::new(id, title, TableArchetype::Xy(xy)).map_err(err_str)?).map_err(err_str)?;
+        }
+        doc.active_sheet_id = Some(SheetId::from("ds-1"));
+        let mut nav = WorkspaceNavState::default();
+        nav.click_navigator_entry(&doc, &SheetId::from("ds-2")).map_err(err_str)?;
+        nav.click_family_entry(&doc, &SheetId::from("ds-1"), false).map_err(err_str)?;
+        ensure(nav.click_navigator_entry(&doc, &SheetId::from("missing-sheet")).is_err(), "nonexistent sheet must fail")?;
+        ensure(doc.active_sheet_id.as_ref().map(SheetId::as_str) == Some("ds-1"), "doc mutated directly")?;
+        let intents = std::mem::take(&mut nav.pending_intents);
+        ensure(intents.len() == 2 && intents.iter().all(|i| i.command_id == "sheet.select"), format!("bad intents: {intents:?}"))?;
     }
     Ok(())
 }
 
 #[test]
-fn fa_sec13_02_atomic_batch_rolls_back_beyond_64_undo_entries() -> TestRes {
-    let mut app = UiApp::new();
-    exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-seed", "title": "Seed", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false }))?;
-    let (baseline_doc, baseline_undo, baseline_redo) = (app.document().clone(), app.session().undo_depth(), app.session().redo_depth());
-    let mut commands: Vec<Value> = (0..70usize)
-        .map(|i| json!({ "command": "sheet.createData", "params": { "sheet_id": format!("tmp-{i}"), "title": format!("Tmp {i}"), "kind": "column", "cols": 1, "rows": 2, "auto_graph": false } }))
-        .collect();
-    commands.push(json!({ "command": "nonexistent.command", "params": {} }));
-    let mix_commands = vec![
-        json!({ "command": "sheet.createData", "params": { "sheet_id": "tmp-a", "title": "TmpA", "auto_graph": false } }),
-        json!({ "command": "edit.undo", "params": {} }),
-        json!({ "command": "sheet.createData", "params": { "sheet_id": "tmp-b", "title": "TmpB", "auto_graph": false } }),
-        json!({ "command": "nonexistent.command", "params": {} }),
-    ];
-    for (id, cmds) in [("batch-70", commands), ("batch-undo-mix", mix_commands)] {
-        let resp = call_control(&mut app, &json!({ "id": id, "method": "command.batch", "params": { "atomic": true, "commands": cmds } }))?;
-        ensure(resp["ok"] == json!(false) && app.document() == &baseline_doc, format!("{id}: rollback failed"))?;
-        ensure(app.session().undo_depth() == baseline_undo && app.session().redo_depth() == baseline_redo, format!("{id}: undo/redo drifted"))?;
+fn fa_sec13_modal_keyboard_clipboard_x_spill_and_formula_bar() -> TestRes {
+    // SEC-13-06: Multiline modal Enter inserts newline and Cmd+Enter submits.
+    {
+        let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
+        let snap = app.document().clone();
+        app.canvas_dialogs.open_checkpoints(&snap);
+        app.focus_widget_id = Some("checkpoints.note".into());
+        text_input(&mut app, "Line 1")?;
+        ensure(
+            key_down(&mut app, "Enter", KeyModifiers::default())?.handled && app.canvas_dialogs.active_dialog == ActiveDialog::Checkpoints,
+            "checkpoints Enter",
+        )?;
+        text_input(&mut app, "Line 2")?;
+        ensure(app.canvas_dialogs.checkpoints.note_draft == "Line 1\nLine 2", "multiline note_draft")?;
+        ensure(
+            key_down(&mut app, "Enter", cmd_key_modifiers())?.handled
+                && app.document().checkpoints.last().map(|cp| cp.note.as_str()) == Some("Line 1\nLine 2"),
+            "Cmd+Enter checkpoints",
+        )?;
+        app.canvas_dialogs.close_dialog();
+        app.canvas_dialogs.open_exclude_with_reason(ds_id.clone(), vec![GridCellCoord::new(0, 0, 0)]);
+        app.focus_widget_id = Some("exclude.note".into());
+        text_input(&mut app, "Reason A")?;
+        ensure(
+            key_down(&mut app, "Enter", KeyModifiers::default())?.handled
+                && matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExcludeWithReason { .. }),
+            "exclude Enter",
+        )?;
+        text_input(&mut app, "Reason B")?;
+        ensure(app.canvas_dialogs.exclude_with_reason.note == "Reason A\nReason B", "exclude multiline")?;
+        ensure(
+            key_down(&mut app, "Enter", cmd_key_modifiers())?.handled && app.canvas_dialogs.active_dialog == ActiveDialog::None,
+            "Cmd+Enter exclude",
+        )?;
+        ensure(cell_excluded(data_sheet(&app, ds_id.as_str())?, 0, 0), "cell not excluded")?;
+        app.canvas_dialogs.open_command_palette();
+        app.focus_widget_id = Some("palette.query".into());
+        text_input(&mut app, "ui.split.toggle")?;
+        ensure(
+            key_down(&mut app, "Enter", KeyModifiers::default())?.handled && app.canvas_dialogs.active_dialog == ActiveDialog::None,
+            "palette Enter",
+        )?;
     }
-    Ok(())
-}
 
-#[test]
-fn fa_sec13_03_unifies_egui_dispatch_under_control_io_auth_panic_and_batch() -> TestRes {
-    let mut app = UiApp::new();
-    let payload = concat!(
-        "{\"id\":\"bad-tok\",\"method\":\"ui.inspect\",\"token\":\"wrong-token\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
-        "{\"id\":\"inspect-ok-tok\",\"method\":\"ui.inspect\",\"token\":\"good-tok\",\"params\":{\"metrics\":{\"width_pt\":800,\"height_pt\":600}}}\n",
-        "{\"id\":\"after-inspect\",\"method\":\"ping\",\"token\":\"good-tok\"}\n"
-    );
-    let mut out = Vec::new();
-    let _ = serve_control_stream_with_quit_and_token(&mut app, &mut BufReader::new(Cursor::new(payload.as_bytes())), &mut out, "good-tok")
-        .map_err(err_s)?;
-    let replies: Vec<Value> =
-        String::from_utf8(out).map_err(err_s)?.lines().map(|l| serde_json::from_str(l).map_err(err_s)).collect::<Result<_, _>>()?;
-    ensure(replies.len() == 3, format!("expected 3 replies, got {}", replies.len()))?;
-    ensure(replies[0]["ok"] == json!(false) && replies[0].pointer("/error_detail/code").and_then(Value::as_str) == Some("unauthorized"), "bad_tok")?;
-    ensure(
-        replies[1]["ok"] == json!(true) && replies[1].pointer("/result/menus").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
-        "inspect",
-    )?;
-    ensure(replies[2]["ok"] == json!(true), "ping")?;
-    let mut clean_app = UiApp::new();
-    let bad = call_control(
-        &mut clean_app,
-        &json!({ "id": "bad-dim", "method": "ui.inspect", "params": { "metrics": { "width_pt": 64, "height_pt": 64 } } }),
-    )?;
-    ensure(bad["ok"] == json!(false), format!("expected out-of-bounds reject: {bad}"))?;
-    let batch = call_control(
-        &mut clean_app,
-        &json!({ "id": "batch-inspect", "method": "command.batch", "params": { "atomic": true, "commands": [{ "command": "ui.inspect", "params": { "metrics": { "width_pt": 1024, "height_pt": 640 } } }] } }),
-    )?;
-    ensure(batch["ok"] == json!(true), format!("batch ui.inspect failed: {batch}"))
-}
-
-#[test]
-fn fa_sec13_04_copy_methods_report_respects_human_path_stub_and_errors() -> TestRes {
-    let (mut app, _, rs_id) = build_sec13_result_app(ResultStatus::UpToDate)?;
-    let stub = Arc::new(StubPlatformClipboardAdapter::new());
-    app.set_clipboard_adapter(stub.clone());
-    app.set_human_path_only(true);
-    let skip = call_control(
-        &mut app,
-        &json!({ "id": "m1", "method": "ui.result.copyMethodsReport", "params": { "result_sheet_id": rs_id.as_str(), "skip_os_clipboard": true } }),
-    )?;
-    ensure(skip["ok"] == json!(true) && stub.captured_texts().is_empty(), format!("skip_os_clipboard wrote stub: {skip}"))?;
-    let copy =
-        call_control(&mut app, &json!({ "id": "m2", "method": "ui.result.copyMethodsReport", "params": { "result_sheet_id": rs_id.as_str() } }))?;
-    ensure(copy["ok"] == json!(true) && stub.captured_texts().len() == 1, format!("human_path copy failed: {copy}"))?;
-    app.set_clipboard_adapter(Arc::new(FailingWriteClipboardAdapter));
-    let err =
-        call_control(&mut app, &json!({ "id": "m3", "method": "ui.result.copyMethodsReport", "params": { "result_sheet_id": rs_id.as_str() } }))?;
-    ensure(err["ok"] == json!(false), format!("failing clipboard must error: {err}"))
-}
-
-#[test]
-fn fa_sec13_05_workspace_nav_click_is_immutable_and_emits_sheet_select() -> TestRes {
-    let mut doc = ProjectDocument::new("Nav Test").map_err(err_s)?;
-    for (id, title) in [("ds-1", "First"), ("ds-2", "Second")] {
-        let xy = XyTable::new(SubcolumnMode::Single, 1, 2).map_err(err_s)?;
-        doc.add_data_sheet(DataSheet::new(id, title, TableArchetype::Xy(xy)).map_err(err_s)?).map_err(err_s)?;
+    // SEC-13-07: Textbox copy/cut update stub clipboard over stale text.
+    {
+        let mut app = UiApp::new();
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        stub.seed_text("stale_os_clipboard");
+        app.set_clipboard_adapter(stub.clone());
+        app.canvas_dialogs.open_command_palette();
+        app.focus_widget_id = Some("palette.query".into());
+        text_input(&mut app, "fresh_copy")?;
+        key_down(&mut app, "a", cmd_key_modifiers())?;
+        ensure(key_down(&mut app, "c", cmd_key_modifiers())?.handled && stub.last_text().as_deref() == Some("fresh_copy"), "Cmd+C failed")?;
+        app.canvas_dialogs.close_dialog();
+        let snap = app.document().clone();
+        app.canvas_dialogs.open_checkpoints(&snap);
+        app.focus_widget_id = Some("checkpoints.name".into());
+        key_down(&mut app, "a", cmd_key_modifiers())?;
+        ensure(key_down(&mut app, "v", cmd_key_modifiers())?.handled && app.canvas_dialogs.checkpoints.name_draft == "fresh_copy", "Cmd+V failed")?;
+        key_down(&mut app, "a", cmd_key_modifiers())?;
+        ensure(key_down(&mut app, "x", cmd_key_modifiers())?.handled && app.canvas_dialogs.checkpoints.name_draft.is_empty(), "Cmd+X failed")?;
+        app.focus_widget_id = Some("checkpoints.note".into());
+        key_down(&mut app, "v", cmd_key_modifiers())?;
+        ensure(app.canvas_dialogs.checkpoints.note_draft == "fresh_copy", "pasted cut text mismatch")?;
     }
-    doc.active_sheet_id = Some(SheetId::from("ds-1"));
-    let mut nav = WorkspaceNavState::default();
-    nav.click_navigator_entry(&doc, &SheetId::from("ds-2")).map_err(err_s)?;
-    nav.click_family_entry(&doc, &SheetId::from("ds-1"), false).map_err(err_s)?;
-    ensure(nav.click_navigator_entry(&doc, &SheetId::from("missing-sheet")).is_err(), "nonexistent sheet must fail")?;
-    ensure(doc.active_sheet_id.as_ref().map(SheetId::as_str) == Some("ds-1"), "doc mutated directly")?;
-    let intents = std::mem::take(&mut nav.pending_intents);
-    ensure(intents.len() == 2 && intents.iter().all(|i| i.command_id == "sheet.select"), format!("bad intents: {intents:?}"))
-}
 
-#[test]
-fn fa_sec13_06_multiline_modal_enter_inserts_newline_and_cmd_enter_submits() -> TestRes {
-    let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let __doc_snap = app.document().clone();
-    app.canvas_dialogs.open_checkpoints(&__doc_snap);
-    app.focus_widget_id = Some("checkpoints.note".into());
-    text_input(&mut app, "Line 1")?;
-    ensure(
-        key_down(&mut app, "Enter", KeyModifiers::default())?.handled && app.canvas_dialogs.active_dialog == ActiveDialog::Checkpoints,
-        "checkpoints Enter",
-    )?;
-    text_input(&mut app, "Line 2")?;
-    ensure(app.canvas_dialogs.checkpoints.note_draft == "Line 1\nLine 2", "multiline note_draft")?;
-    ensure(
-        key_down(&mut app, "Enter", cmd_key())?.handled && app.document().checkpoints.last().map(|cp| cp.note.as_str()) == Some("Line 1\nLine 2"),
-        "Cmd+Enter checkpoints",
-    )?;
-    app.canvas_dialogs.close_dialog();
-    app.canvas_dialogs.open_exclude_with_reason(ds_id.clone(), vec![GridCellCoord::new(0, 0, 0)]);
-    app.focus_widget_id = Some("exclude.note".into());
-    text_input(&mut app, "Reason A")?;
-    ensure(
-        key_down(&mut app, "Enter", KeyModifiers::default())?.handled
-            && matches!(app.canvas_dialogs.active_dialog, ActiveDialog::ExcludeWithReason { .. }),
-        "exclude Enter",
-    )?;
-    text_input(&mut app, "Reason B")?;
-    ensure(app.canvas_dialogs.exclude_with_reason.note == "Reason A\nReason B", "exclude multiline")?;
-    ensure(key_down(&mut app, "Enter", cmd_key())?.handled && app.canvas_dialogs.active_dialog == ActiveDialog::None, "Cmd+Enter exclude")?;
-    ensure(app.document().data_sheet(&ds_id).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).is_some_and(|c| c.excluded), "cell not excluded")?;
-    app.canvas_dialogs.open_command_palette();
-    app.focus_widget_id = Some("palette.query".into());
-    text_input(&mut app, "ui.split.toggle")?;
-    ensure(key_down(&mut app, "Enter", KeyModifiers::default())?.handled && app.canvas_dialogs.active_dialog == ActiveDialog::None, "palette Enter")
-}
+    // SEC-13-08 & SEC-13-14: Cmd+V on active X cell pastes X+spills Y, and rolls back atomically on invalid X.
+    {
+        let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
+        let stub = Arc::new(StubPlatformClipboardAdapter::new());
+        stub.seed_text("11.5\t110.0\n22.5\t220.0");
+        app.set_clipboard_adapter(stub.clone());
+        app.focus_widget_id = Some("grid.cell".into());
+        app.grid.select_x_cell_for_sheet(&ds_id, 0, 0);
+        ensure(key_down(&mut app, "v", cmd_key_modifiers())?.handled, "Cmd+V unhandled")?;
+        let sheet = data_sheet(&app, ds_id.as_str())?;
+        for (row, exp_x, exp_y) in [(0, 11.5, 110.0), (1, 22.5, 220.0)] {
+            ensure(sheet.x_or_time_cell(row, 0).map(|c| &c.value) == Some(&CellValue::Number(exp_x)), format!("x[{row}] mismatch"))?;
+            ensure(cell_number(sheet, row, 0) == Some(exp_y), format!("y[{row}] mismatch"))?;
+        }
+        let (before_doc, before_undo, before_seq) = (app.document().clone(), app.session().undo_depth(), app.mutation_seq());
+        stub.seed_text("11.0\t999.0\n22.0");
+        app.grid.select_x_cell_for_sheet(&ds_id, 3, 0);
+        ensure(key_down(&mut app, "v", cmd_key_modifiers()).is_err(), "out-of-bounds X row paste must fail")?;
+        ensure(app.document() == &before_doc, format!("Y partially mutated: {:?}", app.document().data_sheet(&ds_id)))?;
+        ensure(app.session().undo_depth() == before_undo && app.mutation_seq() == before_seq, "session state drifted after rollback")?;
+    }
 
-#[test]
-fn fa_sec13_07_textbox_copy_cut_update_stub_clipboard_over_stale_text() -> TestRes {
-    let mut app = UiApp::new();
-    let stub = Arc::new(StubPlatformClipboardAdapter::new());
-    stub.seed_text("stale_os_clipboard");
-    app.set_clipboard_adapter(stub.clone());
-    app.canvas_dialogs.open_command_palette();
-    app.focus_widget_id = Some("palette.query".into());
-    text_input(&mut app, "fresh_copy")?;
-    key_down(&mut app, "a", cmd_key())?;
-    ensure(key_down(&mut app, "c", cmd_key())?.handled && stub.last_text().as_deref() == Some("fresh_copy"), "Cmd+C failed")?;
-    app.canvas_dialogs.close_dialog();
-    let __doc_snap = app.document().clone();
-    app.canvas_dialogs.open_checkpoints(&__doc_snap);
-    app.focus_widget_id = Some("checkpoints.name".into());
-    key_down(&mut app, "a", cmd_key())?;
-    ensure(key_down(&mut app, "v", cmd_key())?.handled && app.canvas_dialogs.checkpoints.name_draft == "fresh_copy", "Cmd+V failed")?;
-    key_down(&mut app, "a", cmd_key())?;
-    ensure(key_down(&mut app, "x", cmd_key())?.handled && app.canvas_dialogs.checkpoints.name_draft.is_empty(), "Cmd+X failed")?;
-    app.focus_widget_id = Some("checkpoints.note".into());
-    key_down(&mut app, "v", cmd_key())?;
-    ensure(app.canvas_dialogs.checkpoints.note_draft == "fresh_copy", "pasted cut text mismatch")
-}
-
-#[test]
-fn fa_sec13_08_cmd_v_on_active_x_cell_pastes_x_and_spills_y() -> TestRes {
-    let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let stub = Arc::new(StubPlatformClipboardAdapter::new());
-    stub.seed_text("11.5\t110.0\n22.5\t220.0");
-    app.set_clipboard_adapter(stub);
-    app.focus_widget_id = Some("grid.cell".into());
-    app.grid.select_x_cell_for_sheet(&ds_id, 0, 0);
-    ensure(key_down(&mut app, "v", cmd_key())?.handled, "Cmd+V unhandled")?;
-    let sheet = app.document().data_sheet(&ds_id).ok_or("missing ds")?;
-    for (row, exp_x, exp_y) in [(0, 11.5, 110.0), (1, 22.5, 220.0)] {
-        ensure(sheet.x_or_time_cell(row, 0).map(|c| &c.value) == Some(&CellValue::Number(exp_x)), format!("x[{row}] mismatch"))?;
-        ensure(cell_number(sheet, row, 0) == Some(exp_y), format!("y[{row}] mismatch"))?;
+    // SEC-13-10: Tab not swallowed when formula bar active but unfocused.
+    {
+        let (mut app, _, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
+        let doc = app.document().clone();
+        app.grid.formula_bar.active = true;
+        app.grid.formula_bar.set_input("=ME", None, &doc);
+        app.focus_widget_id = Some("inspector.title".into());
+        let unfocused = key_down(&mut app, "Tab", KeyModifiers::default())?;
+        ensure(unfocused.action != "formula_bar.tab_complete" && app.grid.formula_bar.input == "=ME", format!("unfocused Tab: {unfocused:?}"))?;
+        app.focus_widget_id = Some("formula_bar.input".into());
+        let focused = key_down(&mut app, "Tab", KeyModifiers::default())?;
+        ensure(focused.action == "formula_bar.tab_complete" && app.grid.formula_bar.input != "=ME", format!("focused Tab: {focused:?}"))?;
     }
     Ok(())
 }
@@ -2682,9 +2638,9 @@ fn open_sec13_09_dialog(app: &mut UiApp, name: &str, ds_id: &SheetId, gs_id: &Sh
 fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -> TestRes {
     let (mut app, ds_id, gs_id) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
     let mut doc = app.document().clone();
-    let mut info = InfoSheet::new_preseeded("info-1", "Study Info").map_err(err_s)?;
+    let mut info = InfoSheet::new_preseeded("info-1", "Study Info").map_err(err_str)?;
     info.notes_markdown = "Initial".into();
-    doc.add_info_sheet(info).map_err(err_s)?;
+    doc.add_info_sheet(info).map_err(err_str)?;
     let mi = MultivariateSpec::MultipleImputation { response_column: Some(0), predictor_columns: vec![1], imputations_m: 5, max_iters: 10, seed: 42 };
     for (id, kind) in [
         ("res-fit", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("hyperbolic")))),
@@ -2692,9 +2648,9 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
         ("res-glm", glm_spec(0, vec![1], false)),
         ("res-mi", AnalysisKind::Multivariate(mi)),
     ] {
-        doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(id, ds_id.as_str(), kind).map_err(err_s)?).map_err(err_s)?).map_err(err_s)?;
+        doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(id, ds_id.as_str(), kind).map_err(err_str)?).map_err(err_str)?).map_err(err_str)?;
     }
-    app = app_from(doc);
+    app = app_from_doc(doc);
     app.sync_views();
     let dialogs = concat!(
         "FormatSelectedPoints AnalyzeSheet:fit AnalyzeSheet:transform EditAnalysisParameters:fit EditAnalysisParameters:transform ",
@@ -2733,14 +2689,14 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
         open_sec13_09_dialog(&mut app, dlg, &ds_id, &gs_id)?;
         app.focus_widget_id = Some(wid.to_owned());
         if select_all {
-            key_down(&mut app, "a", cmd_key())?;
+            key_down(&mut app, "a", cmd_key_modifiers())?;
         }
         text_input(&mut app, val)?;
         ensure(ok(&app), format!("{wid} did not sync `{val}`"))?;
         app.canvas_dialogs.close_dialog();
         clear_modal_text_buffers(&mut app);
     }
-    select_s(&mut app, "info-1")?;
+    select_sheet_app(&mut app, "info-1")?;
     app.focus_widget_id = Some("info.notes".into());
     text_input(&mut app, " note")?;
     // CB-1004: typing is buffered; the engine command is committed on blur / before the next command.
@@ -2749,102 +2705,76 @@ fn fa_sec13_09_all_textbox_nodes_accept_typing_and_sync_including_info_notes() -
         "info.notes must not dispatch an engine command per keystroke",
     )?;
     app.focus_widget_id = None;
-    select_s(&mut app, "info-1")?;
+    select_sheet_app(&mut app, "info-1")?;
     ensure(app.document().info_sheet(&SheetId::from("info-1")).ok_or("missing info-1")?.notes_markdown == "Initial note", "info.notes sync failed")
 }
 
 #[test]
-fn fa_sec13_10_tab_not_swallowed_when_formula_bar_active_but_unfocused() -> TestRes {
-    let (mut app, _, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let doc = app.document().clone();
-    app.grid.formula_bar.active = true;
-    app.grid.formula_bar.set_input("=ME", None, &doc);
-    app.focus_widget_id = Some("inspector.title".into());
-    let unfocused = key_down(&mut app, "Tab", KeyModifiers::default())?;
-    ensure(unfocused.action != "formula_bar.tab_complete" && app.grid.formula_bar.input == "=ME", format!("unfocused Tab: {unfocused:?}"))?;
-    app.focus_widget_id = Some("formula_bar.input".into());
-    let focused = key_down(&mut app, "Tab", KeyModifiers::default())?;
-    ensure(focused.action == "formula_bar.tab_complete" && app.grid.formula_bar.input != "=ME", format!("focused Tab: {focused:?}"))
-}
-
-#[test]
-fn fa_sec13_11_newcombe_wilson_enabled_for_reopened_2x2_contingency_with_odds_ratio() -> TestRes {
-    let mut app = build_contingency_app(2, 2, "cont-1")?;
-    ensure(app.canvas_dialogs.edit_params.contingency_odds_ratio_checked, "odds_ratio must init true on reopen")?;
-    ensure(evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson").enabled, "NW enabled on reopen")?;
-    for (enable_ratios, expect_enabled) in [(false, false), (true, true)] {
-        app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = enable_ratios;
-        app.canvas_dialogs.edit_params.contingency_relative_risk_checked = enable_ratios;
-        if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
-            && let AnalysisKind::Contingency(cg) = &mut spec.kind
-        {
-            cg.compute_odds_and_risk_ratios = enable_ratios;
+fn fa_sec13_dialog_predicates_contingency_brushed_points_and_duplicate_choice() -> TestRes {
+    // SEC-13-11: Newcombe-Wilson enabled for reopened 2x2 contingency with odds ratio, disabled for 3x2.
+    {
+        let mut app = build_contingency_app(2, 2, "cont-1")?;
+        ensure(app.canvas_dialogs.edit_params.contingency_odds_ratio_checked, "odds_ratio must init true on reopen")?;
+        ensure(evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson").enabled, "NW enabled on reopen")?;
+        for (enable_ratios, expect_enabled) in [(false, false), (true, true)] {
+            app.canvas_dialogs.edit_params.contingency_odds_ratio_checked = enable_ratios;
+            app.canvas_dialogs.edit_params.contingency_relative_risk_checked = enable_ratios;
+            if let Some(spec) = &mut app.canvas_dialogs.edit_params.draft
+                && let AnalysisKind::Contingency(cg) = &mut spec.kind
+            {
+                cg.compute_odds_and_risk_ratios = enable_ratios;
+            }
+            let pred = evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson");
+            ensure(pred.enabled == expect_enabled, format!("after enable_ratios={enable_ratios}: {pred:?}"))?;
         }
-        let pred = evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "edit.contingency.ci.newcombe_wilson");
-        ensure(pred.enabled == expect_enabled, format!("after enable_ratios={enable_ratios}: {pred:?}"))?;
+        let app_3x2 = build_contingency_app(3, 2, "cont-3x2")?;
+        ensure(
+            !evaluate_dialog_widget(&app_3x2.canvas_dialogs, app_3x2.document(), "edit.contingency.ci.newcombe_wilson").enabled,
+            "3x2 must disable NW",
+        )?;
     }
-    let app_3x2 = build_contingency_app(3, 2, "cont-3x2")?;
-    ensure(!evaluate_dialog_widget(&app_3x2.canvas_dialogs, app_3x2.document(), "edit.contingency.ci.newcombe_wilson").enabled, "3x2 must disable NW")
-}
 
-#[test]
-fn fa_sec13_12_format_points_brushed_fallback_and_factorial_residual_covariance() -> TestRes {
-    let (mut app, ds_id, gs_id) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let __doc_snap = app.document().clone();
-    app.canvas_dialogs.open_format_selected_points(&__doc_snap, &gs_id, Vec::new());
-    app.brushed_points = vec![SourceCellId { sheet_id: ds_id.clone(), row: 0, col: 0, subcol: 0 }];
-    app.canvas_dialogs.format_points.color = Some("#112233".into());
-    let ok_pred = evaluate_dialog_button_for_app(&app, "ok").ok_or("missing ok predicate")?;
-    let ok_node = inspect_ui_tree(&app, Some("dialog"), false).find_widget("dialog.button.ok").ok_or("missing dialog.button.ok")?;
-    ensure(ok_pred.enabled && ok_node.enabled, "brushed_points fallback must enable ok")?;
-    app.brushed_points.clear();
-    app.brushed_cell = None;
-    ensure(!evaluate_dialog_button_for_app(&app, "ok").ok_or("missing ok")?.enabled, "ok must disable without points")?;
-    app.canvas_dialogs.close_dialog();
-    let __doc_snap = app.document().clone();
-    app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &ds_id);
-    app.canvas_dialogs.analyze.selected_entry_id = Some("two_way_anova".into());
-    app.canvas_dialogs.analyze.factorial_three_way = true;
-    let res_node = inspect_ui_tree(&app, Some("dialog"), false).find_widget("analyze.factorial.residual_covariance").ok_or("missing res_cov")?;
-    let res_pred = evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.residual_covariance");
-    ensure(!res_node.enabled && !res_pred.enabled, "residual_covariance must disable under three_way=true")
-}
+    // SEC-13-12 & SEC-13-13: Format points brushed fallback, factorial residual covariance, and duplicate choice.
+    {
+        let (mut app, ds_id, gs_id) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
+        let snap = app.document().clone();
+        app.canvas_dialogs.open_format_selected_points(&snap, &gs_id, Vec::new());
+        app.brushed_points = vec![SourceCellId { sheet_id: ds_id.clone(), row: 0, col: 0, subcol: 0 }];
+        app.canvas_dialogs.format_points.color = Some("#112233".into());
+        let ok_pred = evaluate_dialog_button_for_app(&app, "ok").ok_or("missing ok predicate")?;
+        let ok_node = inspect_ui_tree(&app, Some("dialog"), false).find_widget("dialog.button.ok").ok_or("missing dialog.button.ok")?;
+        ensure(ok_pred.enabled && ok_node.enabled, "brushed_points fallback must enable ok")?;
+        app.brushed_points.clear();
+        app.brushed_cell = None;
+        ensure(!evaluate_dialog_button_for_app(&app, "ok").ok_or("missing ok")?.enabled, "ok must disable without points")?;
+        app.canvas_dialogs.close_dialog();
+        app.canvas_dialogs.open_analyze_dialog(&snap, &ds_id);
+        app.canvas_dialogs.analyze.selected_entry_id = Some("two_way_anova".into());
+        app.canvas_dialogs.analyze.factorial_three_way = true;
+        let res_node = inspect_ui_tree(&app, Some("dialog"), false).find_widget("analyze.factorial.residual_covariance").ok_or("missing res_cov")?;
+        let res_pred = evaluate_dialog_widget(&app.canvas_dialogs, app.document(), "analyze.factorial.residual_covariance");
+        ensure(!res_node.enabled && !res_pred.enabled, "residual_covariance must disable under three_way=true")?;
 
-#[test]
-fn fa_sec13_13_duplicate_choice_reflects_live_view_shard_state() -> TestRes {
-    let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let spec = AnalysisSpec::new("res-existing", ds_id.as_str(), AnalysisKind::OneWayAnova(Default::default())).map_err(err_s)?;
-    let mut doc = app.document().clone();
-    doc.add_result_sheet(ResultSheet::new(spec).map_err(err_s)?).map_err(err_s)?;
-    app = app_from(doc);
-    app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
-        source_sheet_id: ds_id,
-        existing_result_ids: vec![SheetId::from("res-existing")],
-        pending_entry_id: "one_way_anova".into(),
-    };
-    ensure(
-        inspect_ui_tree(&app, Some("dialog"), false).find_widget("duplicate.choice").and_then(|n| n.value) == Some(json!("create_new")),
-        "initial choice",
-    )?;
-    app.canvas_dialogs.analyze.duplicate_choice = DuplicateChoice::ModifyExisting;
-    ensure(
-        inspect_ui_tree(&app, Some("dialog"), false).find_widget("duplicate.choice").and_then(|n| n.value) == Some(json!("modify_existing")),
-        "updated choice",
-    )
-}
-
-#[test]
-fn fa_sec13_14_x_plus_y_spill_paste_rolls_back_atomically_on_invalid_x() -> TestRes {
-    let (mut app, ds_id, _) = seed_xy_data_and_graph_app("ds-xy", "gs-xy")?;
-    let (before_doc, before_undo, before_seq) = (app.document().clone(), app.session().undo_depth(), app.mutation_seq());
-    let stub = Arc::new(StubPlatformClipboardAdapter::new());
-    stub.seed_text("11.0\t999.0\n22.0");
-    app.set_clipboard_adapter(stub);
-    app.focus_widget_id = Some("grid.cell".into());
-    app.grid.select_x_cell_for_sheet(&ds_id, 3, 0);
-    ensure(key_down(&mut app, "v", cmd_key()).is_err(), "out-of-bounds X row paste must fail")?;
-    ensure(app.document() == &before_doc, format!("Y partially mutated: {:?}", app.document().data_sheet(&ds_id)))?;
-    ensure(app.session().undo_depth() == before_undo && app.mutation_seq() == before_seq, "session state drifted after rollback")
+        edit_doc(&mut app, |doc| {
+            let spec = AnalysisSpec::new("res-existing", ds_id.as_str(), AnalysisKind::OneWayAnova(Default::default())).map_err(err_str)?;
+            doc.add_result_sheet(ResultSheet::new(spec).map_err(err_str)?).map_err(err_str)
+        })?;
+        app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
+            source_sheet_id: ds_id,
+            existing_result_ids: vec![SheetId::from("res-existing")],
+            pending_entry_id: "one_way_anova".into(),
+        };
+        ensure(
+            inspect_ui_tree(&app, Some("dialog"), false).find_widget("duplicate.choice").and_then(|n| n.value) == Some(json!("create_new")),
+            "initial choice",
+        )?;
+        app.canvas_dialogs.analyze.duplicate_choice = DuplicateChoice::ModifyExisting;
+        ensure(
+            inspect_ui_tree(&app, Some("dialog"), false).find_widget("duplicate.choice").and_then(|n| n.value) == Some(json!("modify_existing")),
+            "updated choice",
+        )?;
+    }
+    Ok(())
 }
 
 // ===========================================================================
@@ -2862,115 +2792,95 @@ fn commit_single(app: &mut UiApp, intent: UiIntent) {
 }
 
 #[test]
-fn fa_sec15_01_shift_arrow_and_delete_uncapped_past_4096_rows() -> TestRes {
-    let mut app = UiApp::new();
-    exec(&mut app, "sheet.createData", json!({ "sheet_id": "big-col", "kind": "column", "cols": 1, "rows": 5000 }))?;
-    exec(
-        &mut app,
-        "table.setCells",
-        json!({ "sheet_id": "big-col", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 4096, "col": 0, "value": 20.0 }, { "row": 4999, "col": 0, "value": 30.0 }] }),
-    )?;
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "big-col" }))?;
-    let big_id = SheetId::new("big-col");
-    app.grid.select_single_for_sheet(&big_id, GridCellCoord::new(0, 0, 0));
-    let shift_jump = KeyModifiers { shift: true, meta: true, ..Default::default() };
-    assert!(handle_grid_key_down(&mut app, "ArrowDown", shift_jump)?.handled);
-    assert!(handle_grid_key_down(&mut app, "ArrowDown", shift_jump)?.handled);
-    assert!(app.grid.selected_coords_for_sheet(&big_id).is_empty());
-    assert_eq!(app.grid.tool.selection_bounds(), Some((GridCellCoord::new(0, 0, 0), GridCellCoord::new(4999, 0, 0))));
-    let sheet = ds(&app, "big-col")?;
-    assert!(app.grid.is_cell_selected(sheet, GridCellCoord::new(4096, 0, 0)) && app.grid.is_cell_selected(sheet, GridCellCoord::new(4999, 0, 0)));
-    let del = handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?;
-    assert!(del.handled && del.command_id.as_deref() == Some("table.clearCells"));
-    let ds_after = ds(&app, "big-col")?;
-    for row in [0usize, 4096, 4999] {
-        assert!(ds_after.cell(CellCoord::new(row, 0, 0)).is_some_and(Cell::is_empty), "row {row} not cleared");
+fn fa_sec15_grid_selection_clipboard_and_x_exclusion_roundtrip() -> TestRes {
+    // 01. Shift+arrow and Delete uncapped past 4096 rows.
+    {
+        let mut app = UiApp::new();
+        exec_batch(
+            &mut app,
+            &[
+                ("sheet.createData", json!({ "sheet_id": "big-col", "kind": "column", "cols": 1, "rows": 5000 })),
+                (
+                    "table.setCells",
+                    json!({ "sheet_id": "big-col", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 4096, "col": 0, "value": 20.0 }, { "row": 4999, "col": 0, "value": 30.0 }] }),
+                ),
+                ("sheet.select", json!({ "sheet_id": "big-col" })),
+            ],
+        )?;
+        let big_id = SheetId::new("big-col");
+        app.grid.select_single_for_sheet(&big_id, GridCellCoord::new(0, 0, 0));
+        let shift_jump = KeyModifiers { shift: true, meta: true, ..Default::default() };
+        assert!(handle_grid_key_down(&mut app, "ArrowDown", shift_jump)?.handled);
+        assert!(handle_grid_key_down(&mut app, "ArrowDown", shift_jump)?.handled);
+        assert!(app.grid.selected_coords_for_sheet(&big_id).is_empty());
+        assert_eq!(app.grid.tool.selection_bounds(), Some((GridCellCoord::new(0, 0, 0), GridCellCoord::new(4999, 0, 0))));
+        let sheet = data_sheet(&app, "big-col")?;
+        assert!(app.grid.is_cell_selected(sheet, GridCellCoord::new(4096, 0, 0)) && app.grid.is_cell_selected(sheet, GridCellCoord::new(4999, 0, 0)));
+        let del = handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?;
+        assert!(del.handled && del.command_id.as_deref() == Some("table.clearCells"));
+        let ds_after = data_sheet(&app, "big-col")?;
+        for row in [0usize, 4096, 4999] {
+            assert!(cell_is_empty(ds_after, row, 0), "row {row} not cleared");
+        }
     }
-    Ok(())
-}
 
-#[test]
-fn fa_sec15_02_empty_selection_and_discontiguous_clear_copy_cut() -> TestRes {
-    let mut app = UiApp::new();
-    exec(&mut app, "sheet.createData", json!({ "sheet_id": "d2", "kind": "column", "cols": 2, "rows": 3 }))?;
-    exec(&mut app, "table.paste", json!({ "sheet_id": "d2", "start_row": 0, "start_col": 0, "text": "1\t2\n3\t4\n5\t6" }))?;
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "d2" }))?;
-    app.grid.clear_selection();
-    assert_eq!(handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?.action, "grid_core.clear_selection_empty");
-    assert_eq!(cell_number(ds(&app, "d2")?, 0, 0), Some(1.0));
-    let select_discontig = |a: &mut UiApp| -> TestRes {
-        a.grid.select_single_for_sheet(&SheetId::new("d2"), GridCellCoord::new(0, 0, 0));
-        let ds_ref = ds(a, "d2")?.clone();
-        a.grid.toggle_cmd_selection(&ds_ref, GridCellCoord::new(2, 1, 0));
-        Ok(())
-    };
-    select_discontig(&mut app)?;
-    commit_single(&mut app, UiIntent::GridCopySelection);
-    let copied = app.interaction.last_clipboard_text.as_deref().ok_or("missing copied text")?;
-    assert!(copied.contains('1') && copied.contains('6') && !copied.contains('3') && !copied.contains('4'), "got `{copied}`");
-    handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?;
-    let ds_c = ds(&app, "d2")?;
-    assert!(ds_c.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty) && ds_c.cell(CellCoord::new(2, 1, 0)).is_some_and(Cell::is_empty));
-    for (r, c, v) in [(0, 1, 2.0), (1, 0, 3.0), (1, 1, 4.0), (2, 0, 5.0)] {
-        assert_eq!(cell_number(ds_c, r, c), Some(v));
+    // 02. Empty selection and discontiguous clear/copy/cut.
+    {
+        let mut app = UiApp::new();
+        exec_batch(
+            &mut app,
+            &[
+                ("sheet.createData", json!({ "sheet_id": "d2", "kind": "column", "cols": 2, "rows": 3 })),
+                ("table.paste", json!({ "sheet_id": "d2", "start_row": 0, "start_col": 0, "text": "1\t2\n3\t4\n5\t6" })),
+                ("sheet.select", json!({ "sheet_id": "d2" })),
+            ],
+        )?;
+        app.grid.clear_selection();
+        assert_eq!(handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?.action, "grid_core.clear_selection_empty");
+        assert_eq!(cell_number(data_sheet(&app, "d2")?, 0, 0), Some(1.0));
+        let select_discontig = |a: &mut UiApp| -> TestRes {
+            a.grid.select_single_for_sheet(&SheetId::new("d2"), GridCellCoord::new(0, 0, 0));
+            let ds_ref = data_sheet(a, "d2")?.clone();
+            a.grid.toggle_cmd_selection(&ds_ref, GridCellCoord::new(2, 1, 0));
+            Ok(())
+        };
+        select_discontig(&mut app)?;
+        commit_single(&mut app, UiIntent::GridCopySelection);
+        let copied = app.interaction.last_clipboard_text.as_deref().ok_or("missing copied text")?;
+        assert!(copied.contains('1') && copied.contains('6') && !copied.contains('3') && !copied.contains('4'), "got `{copied}`");
+        handle_grid_key_down(&mut app, "Delete", KeyModifiers::default())?;
+        let ds_c = data_sheet(&app, "d2")?;
+        assert!(cell_is_empty(ds_c, 0, 0) && cell_is_empty(ds_c, 2, 1));
+        for (r, c, v) in [(0, 1, 2.0), (1, 0, 3.0), (1, 1, 4.0), (2, 0, 5.0)] {
+            assert_eq!(cell_number(ds_c, r, c), Some(v));
+        }
+        exec(
+            &mut app,
+            "table.setCells",
+            json!({ "sheet_id": "d2", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 2, "col": 1, "value": 6.0 }] }),
+        )?;
+        select_discontig(&mut app)?;
+        commit_single(&mut app, UiIntent::GridCutSelection);
+        let ds_cut = data_sheet(&app, "d2")?;
+        assert!(cell_is_empty(ds_cut, 0, 0) && cell_is_empty(ds_cut, 2, 1) && cell_number(ds_cut, 1, 0) == Some(3.0));
     }
-    exec(
-        &mut app,
-        "table.setCells",
-        json!({ "sheet_id": "d2", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 2, "col": 1, "value": 6.0 }] }),
-    )?;
-    select_discontig(&mut app)?;
-    commit_single(&mut app, UiIntent::GridCutSelection);
-    let ds_cut = ds(&app, "d2")?;
-    assert!(ds_cut.cell(CellCoord::new(0, 0, 0)).is_some_and(Cell::is_empty) && ds_cut.cell(CellCoord::new(2, 1, 0)).is_some_and(Cell::is_empty));
-    assert_eq!(cell_number(ds_cut, 1, 0), Some(3.0));
-    Ok(())
-}
 
-#[test]
-fn cutting_and_pasting_an_x_cell_preserves_its_exclusion() -> TestRes {
-    let (mut app, sheet_id) = seed_xy_app(&[12.5, 2.0], &[10.0, 20.0]);
-    app.set_locale("de");
-    app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
-    exec(&mut app, "table.excludeCells", json!({ "sheet_id": sheet_id, "target": "x", "row": 0, "subcol": 0, "excluded": true }))?;
-    app.grid.select_x_cell_for_sheet(&sheet_id, 0, 0);
-
-    commit_single(&mut app, UiIntent::GridCutSelection);
-    assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("12,5*"));
-    assert!(app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(0, 0)).is_some_and(Cell::is_empty));
-    app.grid.select_x_cell_for_sheet(&sheet_id, 1, 0);
-    commit_single(&mut app, UiIntent::GridPasteFromClipboard { start_coord: None });
-    let moved = app.document().data_sheet(&sheet_id).and_then(|sheet| sheet.x_or_time_cell(1, 0)).ok_or("pasted X cell")?;
-    assert_eq!(moved.value.finite_f64(), Some(12.5));
-    assert!(moved.excluded);
-    Ok(())
-}
-
-#[test]
-fn fa_sec15_03_import_paste_row_titles_new_and_existing_sheet() -> TestRes {
-    let mut app = UiApp::new();
-    app.grid.import_reshape.tidy_delimiter = '\t';
-    app.grid.import_reshape.target_kind = TableKind::Column;
-    app.grid.import_reshape.title = "Assay With Row Titles".into();
-    app.grid.import.origin_kind = ImportOriginKind::Clipboard;
-    app.grid.import.header_rows = 1;
-    app.grid.import.has_row_titles = true;
-    app.grid.import.target_existing_sheet = false;
-    set_buffer(&mut app, "import_paste.input.csv", "RowLabel\tDose\tResponse\nR1\t10\t100\nR2\t20\t200");
-    let new_sid = commit_import_paste_dialog(&mut app)?["sheet_id"].as_str().ok_or("missing sheet_id")?.to_owned();
-    let col_new = col_tbl(&app, &new_sid)?;
-    assert_eq!((col_new.data_sets.len(), col_new.data_sets[0].title.as_str(), col_new.data_sets[1].title.as_str()), (2, "Dose", "Response"));
-    assert_eq!(col_new.row_titles, vec!["R1", "R2"]);
-    exec(&mut app, "sheet.createData", json!({ "sheet_id": "dst-col", "kind": "column", "cols": 2, "rows": 4 }))?;
-    app.grid.import.target_existing_sheet = true;
-    app.grid.import.target_sheet_id = Some(SheetId::new("dst-col"));
-    app.grid.import.placement.anchor.row = 1;
-    app.grid.import.placement.mode = PlacementMode::Overwrite;
-    commit_import_paste_dialog(&mut app)?;
-    let dst_ds = ds(&app, "dst-col")?;
-    let col_dst = col_tbl(&app, "dst-col")?;
-    assert_eq!((cell_number(dst_ds, 1, 0), cell_number(dst_ds, 2, 1)), (Some(10.0), Some(200.0)));
-    assert_eq!((col_dst.row_titles.get(1).map(String::as_str), col_dst.row_titles.get(2).map(String::as_str)), (Some("R1"), Some("R2")));
+    // Cutting and pasting an X cell preserves its exclusion.
+    {
+        let (mut app, sheet_id) = seed_xy_app(&[12.5, 2.0], &[10.0, 20.0]);
+        app.set_locale("de");
+        app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::new()));
+        exec(&mut app, "table.excludeCells", json!({ "sheet_id": sheet_id, "target": "x", "row": 0, "subcol": 0, "excluded": true }))?;
+        app.grid.select_x_cell_for_sheet(&sheet_id, 0, 0);
+        commit_single(&mut app, UiIntent::GridCutSelection);
+        assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("12,5*"));
+        assert!(app.document().data_sheet(&sheet_id).and_then(|s| s.x_or_time_cell(0, 0)).is_some_and(Cell::is_empty));
+        app.grid.select_x_cell_for_sheet(&sheet_id, 1, 0);
+        commit_single(&mut app, UiIntent::GridPasteFromClipboard { start_coord: None });
+        let moved = app.document().data_sheet(&sheet_id).and_then(|s| s.x_or_time_cell(1, 0)).ok_or("pasted X cell")?;
+        assert_eq!(moved.value.finite_f64(), Some(12.5));
+        assert!(moved.excluded);
+    }
     Ok(())
 }
 
@@ -2994,153 +2904,178 @@ fn run_tidy_pivot(csv: &str, group_col: &str, value_col: &str, has_header: bool,
 }
 
 #[test]
-fn fa_sec15_04_external_csv_path_non_live_and_tidy_pivot_flags() -> TestRes {
-    let dir = temp_dir("ext-csv")?;
-    let csv_file = dir.path().join("sample.csv");
-    fs::write(&csv_file, "Ctrl,Tx\n1.5,2.5\n3.5,4.5\n").map_err(err_s)?;
-    let mut app = UiApp::new();
-    app.session_mut().set_path_policy(ExternalPathPolicy::Workdir(WorkdirGuard::new(dir.path()).map_err(err_s)?));
-    app.grid.import_reshape.tidy_delimiter = ',';
-    app.grid.import.delimiter = ',';
-    app.grid.import_reshape.target_kind = TableKind::Column;
-    app.grid.import.origin_kind = ImportOriginKind::ExternalDelimitedFile;
-    app.grid.import.is_live_link = false;
-    app.grid.import.target_existing_sheet = false;
-    set_buffer(&mut app, "import_paste.input.path", &csv_file.to_string_lossy());
-    let ext_sid = commit_import_paste_dialog(&mut app)?["sheet_id"].as_str().ok_or("missing sheet_id")?.to_owned();
-    let ext_ds = ds(&app, &ext_sid)?;
-    assert!(ext_ds.linked_regions.is_empty());
-    assert_eq!((cell_number(ext_ds, 0, 0), cell_number(ext_ds, 1, 1)), (Some(1.5), Some(4.5)));
-    let (app2, hdr_sid) = run_tidy_pivot("Ctrl,10\nTx,20", "A", "B", false, true)?;
-    let hdr_ds = ds(&app2, &hdr_sid)?;
-    assert_eq!((col_tbl(&app2, &hdr_sid)?.data_sets.len(), cell_number(hdr_ds, 0, 0), cell_number(hdr_ds, 0, 1)), (2, Some(10.0), Some(20.0)));
-    let (app3, star_sid) = run_tidy_pivot("Group,Value\nCtrl,12.5*\nTx,20", "Group", "Value", true, false)?;
-    let star_cell = ds(&app3, &star_sid)?.cell(CellCoord::new(0, 0, 0)).ok_or("missing (0,0)")?;
-    assert!(!star_cell.excluded && star_cell.value == CellValue::Text(String::from("12.5*")));
-    Ok(())
-}
-
-#[test]
-fn fa_sec15_06_graph_type_apply_preserves_option_summary_and_error_bars() -> TestRes {
-    let mut app = UiApp::new();
-    let created = exec(
-        &mut app,
-        "sheet.createData",
-        json!({ "sheet_id": "grp-1", "kind": "grouped", "cols": 2, "rows": 3, "replicates": 3, "auto_graph": true }),
-    )?;
-    let g_sid = SheetId::try_new(
-        created.payload["auto_graph_sheet_id"]
-            .as_str()
-            .or_else(|| app.document().graph_sheets.first().map(|g| g.id.as_str()))
-            .ok_or("missing graph")?,
-    )
-    .map_err(err_s)?;
-    exec(&mut app, "sheet.select", json!({ "sheet_id": g_sid.as_str() }))?;
-    let doc = app.document().clone();
-    app.canvas_dialogs.change_graph_type.open_for_graph(doc.graph_sheet(&g_sid).ok_or("missing graph")?, &doc);
-    app.canvas_dialogs.change_graph_type.selected_option_id = "grouped.interleaved".into();
-    app.canvas_dialogs.change_graph_type.summary_measure = SummaryMeasure::Median;
-    app.canvas_dialogs.change_graph_type.error_bar_metric = ErrorBarMetric::ConfidenceInterval95;
-    for intent in app.canvas_dialogs.change_graph_type.commit_intents(&doc) {
-        exec(&mut app, &intent.command_id, intent.params)?;
+fn fa_sec15_import_paste_tidy_pivot_graph_type_palette_unlink_and_result_copy() -> TestRes {
+    // 03. Import paste row titles on new and existing sheets.
+    {
+        let mut app = UiApp::new();
+        app.grid.import_reshape.tidy_delimiter = '\t';
+        app.grid.import_reshape.target_kind = TableKind::Column;
+        app.grid.import_reshape.title = "Assay With Row Titles".into();
+        app.grid.import.origin_kind = ImportOriginKind::Clipboard;
+        app.grid.import.header_rows = 1;
+        app.grid.import.has_row_titles = true;
+        app.grid.import.target_existing_sheet = false;
+        set_buffer(&mut app, "import_paste.input.csv", "RowLabel\tDose\tResponse\nR1\t10\t100\nR2\t20\t200");
+        let new_sid = commit_import_paste_dialog(&mut app)?["sheet_id"].as_str().ok_or("missing sheet_id")?.to_owned();
+        let col_new = col_table(&app, &new_sid)?;
+        assert_eq!((col_new.data_sets.len(), col_new.data_sets[0].title.as_str(), col_new.data_sets[1].title.as_str()), (2, "Dose", "Response"));
+        assert_eq!(col_new.row_titles, vec!["R1", "R2"]);
+        exec(&mut app, "sheet.createData", json!({ "sheet_id": "dst-col", "kind": "column", "cols": 2, "rows": 4 }))?;
+        app.grid.import.target_existing_sheet = true;
+        app.grid.import.target_sheet_id = Some(SheetId::new("dst-col"));
+        app.grid.import.placement.anchor.row = 1;
+        app.grid.import.placement.mode = PlacementMode::Overwrite;
+        commit_import_paste_dialog(&mut app)?;
+        let dst_ds = data_sheet(&app, "dst-col")?;
+        let col_dst = col_table(&app, "dst-col")?;
+        assert_eq!((cell_number(dst_ds, 1, 0), cell_number(dst_ds, 2, 1)), (Some(10.0), Some(200.0)));
+        assert_eq!((col_dst.row_titles.get(1).map(String::as_str), col_dst.row_titles.get(2).map(String::as_str)), (Some("R1"), Some("R2")));
     }
-    let gs = app.document().graph_sheet(&g_sid).ok_or("missing graph")?;
-    let first = gs.spec.series.first().ok_or("missing series[0]")?;
-    assert!(
-        gs.spec.grouped_arrangement == GroupedArrangement::Interleaved
-            && matches!(&first.gdo, GraphicalDataObject::BarWithReplicates { summary: SummaryMeasure::Median, .. })
-            && first.y_error_bars.as_ref().map(|eb| eb.metric) == Some(ErrorBarMetric::ConfidenceInterval95)
-    );
-    app.canvas_dialogs.change_graph_type.selected_option_id = "grouped.stacked".into();
-    let doc2 = app.document().clone();
-    for intent in app.canvas_dialogs.change_graph_type.commit_intents(&doc2) {
-        exec(&mut app, &intent.command_id, intent.params)?;
+
+    // 04. External CSV path non-live and tidy pivot flags.
+    {
+        let dir = temp_dir("ext-csv")?;
+        let csv_file = dir.path().join("sample.csv");
+        fs::write(&csv_file, "Ctrl,Tx\n1.5,2.5\n3.5,4.5\n").map_err(err_str)?;
+        let mut app = UiApp::new();
+        app.session_mut().set_path_policy(ExternalPathPolicy::Workdir(WorkdirGuard::new(dir.path()).map_err(err_str)?));
+        app.grid.import_reshape.tidy_delimiter = ',';
+        app.grid.import.delimiter = ',';
+        app.grid.import_reshape.target_kind = TableKind::Column;
+        app.grid.import.origin_kind = ImportOriginKind::ExternalDelimitedFile;
+        app.grid.import.is_live_link = false;
+        app.grid.import.target_existing_sheet = false;
+        set_buffer(&mut app, "import_paste.input.path", &csv_file.to_string_lossy());
+        let ext_sid = commit_import_paste_dialog(&mut app)?["sheet_id"].as_str().ok_or("missing sheet_id")?.to_owned();
+        let ext_ds = data_sheet(&app, &ext_sid)?;
+        assert!(ext_ds.linked_regions.is_empty() && cell_number(ext_ds, 0, 0) == Some(1.5) && cell_number(ext_ds, 1, 1) == Some(4.5));
+        let (app2, hdr_sid) = run_tidy_pivot("Ctrl,10\nTx,20", "A", "B", false, true)?;
+        let hdr_ds = data_sheet(&app2, &hdr_sid)?;
+        assert_eq!((col_table(&app2, &hdr_sid)?.data_sets.len(), cell_number(hdr_ds, 0, 0), cell_number(hdr_ds, 0, 1)), (2, Some(10.0), Some(20.0)));
+        let (app3, star_sid) = run_tidy_pivot("Group,Value\nCtrl,12.5*\nTx,20", "Group", "Value", true, false)?;
+        let star_cell = data_sheet(&app3, &star_sid)?.cell(CellCoord::new(0, 0, 0)).ok_or("missing (0,0)")?;
+        assert!(!star_cell.excluded && star_cell.value == CellValue::Text(String::from("12.5*")));
     }
-    let gs2 = app.document().graph_sheet(&g_sid).ok_or("missing graph")?;
-    assert!(gs2.spec.grouped_arrangement == GroupedArrangement::Stacked && gs2.spec.series.first().is_some_and(|s| s.y_error_bars.is_none()));
-    Ok(())
-}
 
-#[test]
-fn fa_sec15_07_command_palette_run_dispatches_ui_commands() -> TestRes {
-    let mut app = UiApp::new();
-    let initial = app.nav.gallery.open;
-    app.canvas_dialogs.open_command_palette();
-    gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "palette.query" }))?;
-    gui(&mut app, "ui.type_text", json!({ "text": "> ui.gallery.toggle" }))?;
-    gui(&mut app, "ui.press_key", json!({ "key": "Enter" }))?;
-    assert_eq!(app.nav.gallery.open, !initial);
-    Ok(())
-}
-
-#[test]
-fn fa_sec15_10_unlink_region_detaches_only_target_region() -> TestRes {
-    let mut app = UiApp::new();
-    for (sid, v0, v1) in [("src-a", 1.0, 2.0), ("src-b", 3.0, 4.0)] {
-        exec(&mut app, "sheet.createData", json!({ "sheet_id": sid, "kind": "column", "cols": 1, "rows": 2 }))?;
-        exec(
+    // 06. Graph type apply preserves option, summary, and error bars.
+    {
+        let mut app = UiApp::new();
+        let created = exec(
             &mut app,
-            "table.setCells",
-            json!({ "sheet_id": sid, "edits": [{ "row": 0, "col": 0, "value": v0 }, { "row": 1, "col": 0, "value": v1 }] }),
+            "sheet.createData",
+            json!({ "sheet_id": "grp-1", "kind": "grouped", "cols": 2, "rows": 3, "replicates": 3, "auto_graph": true }),
         )?;
+        let g_sid = SheetId::try_new(
+            created.payload["auto_graph_sheet_id"]
+                .as_str()
+                .or_else(|| app.document().graph_sheets.first().map(|g| g.id.as_str()))
+                .ok_or("missing graph")?,
+        )
+        .map_err(err_str)?;
+        select_sheet_app(&mut app, g_sid.as_str())?;
+        let doc = app.document().clone();
+        app.canvas_dialogs.change_graph_type.open_for_graph(doc.graph_sheet(&g_sid).ok_or("missing graph")?, &doc);
+        app.canvas_dialogs.change_graph_type.selected_option_id = "grouped.interleaved".into();
+        app.canvas_dialogs.change_graph_type.summary_measure = SummaryMeasure::Median;
+        app.canvas_dialogs.change_graph_type.error_bar_metric = ErrorBarMetric::ConfidenceInterval95;
+        for intent in app.canvas_dialogs.change_graph_type.commit_intents(&doc) {
+            exec(&mut app, &intent.command_id, intent.params)?;
+        }
+        let gs = app.document().graph_sheet(&g_sid).ok_or("missing graph")?;
+        let first = gs.spec.series.first().ok_or("missing series[0]")?;
+        assert!(
+            gs.spec.grouped_arrangement == GroupedArrangement::Interleaved
+                && matches!(&first.gdo, GraphicalDataObject::BarWithReplicates { summary: SummaryMeasure::Median, .. })
+                && first.y_error_bars.as_ref().map(|eb| eb.metric) == Some(ErrorBarMetric::ConfidenceInterval95)
+        );
+        app.canvas_dialogs.change_graph_type.selected_option_id = "grouped.stacked".into();
+        let doc2 = app.document().clone();
+        for intent in app.canvas_dialogs.change_graph_type.commit_intents(&doc2) {
+            exec(&mut app, &intent.command_id, intent.params)?;
+        }
+        let gs2 = app.document().graph_sheet(&g_sid).ok_or("missing graph")?;
+        assert!(gs2.spec.grouped_arrangement == GroupedArrangement::Stacked && gs2.spec.series.first().is_some_and(|s| s.y_error_bars.is_none()));
     }
-    exec(&mut app, "sheet.createData", json!({ "sheet_id": "dst", "kind": "column", "cols": 2, "rows": 2 }))?;
-    for (col, src) in [(0, "src-a"), (1, "src-b")] {
-        exec(&mut app, "table.pasteLink", json!({ "target_sheet_id": "dst", "source_sheet_id": src, "anchor": { "row": 0, "col": col } }))?;
+
+    // 07. Command palette run dispatches UI commands.
+    {
+        let mut app = UiApp::new();
+        let initial = app.nav.gallery.open;
+        app.canvas_dialogs.open_command_palette();
+        gui(&mut app, "ui.pointer_gesture", json!({ "action": "click", "widget_id": "palette.query" }))?;
+        gui(&mut app, "ui.type_text", json!({ "text": "> ui.gallery.toggle" }))?;
+        gui(&mut app, "ui.press_key", json!({ "key": "Enter" }))?;
+        assert_eq!(app.nav.gallery.open, !initial);
     }
-    exec(&mut app, "sheet.select", json!({ "sheet_id": "dst" }))?;
-    let region_ids: Vec<String> = ds(&app, "dst")?.linked_regions.iter().map(|r| r.id.clone()).collect();
-    assert_eq!(region_ids.len(), 2);
-    let err = app
-        .execute_command("table.clearCells", json!({ "sheet_id": "dst", "row": 0, "col": 0, "unlink": true, "region_id": "no-such-link" }))
-        .err()
-        .ok_or("unknown region_id must fail")?;
-    assert_eq!(err.code, ErrorCode::NotFound);
-    let dst_before = ds(&app, "dst")?;
-    assert_eq!((dst_before.linked_regions.len(), cell_number(dst_before, 0, 0)), (2, Some(1.0)));
-    exec(&mut app, "table.clearCells", json!({ "sheet_id": "dst", "row": 0, "col": 0, "unlink": true, "region_id": region_ids[0] }))?;
-    let dst_mid = ds(&app, "dst")?;
-    assert_eq!((dst_mid.linked_regions.len(), dst_mid.linked_regions[0].id.as_str()), (1, region_ids[1].as_str()));
+
+    // 10. Unlink region detaches only target region.
+    {
+        let mut app = UiApp::new();
+        for (sid, v0, v1) in [("src-a", 1.0, 2.0), ("src-b", 3.0, 4.0)] {
+            exec_batch(
+                &mut app,
+                &[
+                    ("sheet.createData", json!({ "sheet_id": sid, "kind": "column", "cols": 1, "rows": 2 })),
+                    (
+                        "table.setCells",
+                        json!({ "sheet_id": sid, "edits": [{ "row": 0, "col": 0, "value": v0 }, { "row": 1, "col": 0, "value": v1 }] }),
+                    ),
+                ],
+            )?;
+        }
+        exec(&mut app, "sheet.createData", json!({ "sheet_id": "dst", "kind": "column", "cols": 2, "rows": 2 }))?;
+        for (col, src) in [(0, "src-a"), (1, "src-b")] {
+            exec(&mut app, "table.pasteLink", json!({ "target_sheet_id": "dst", "source_sheet_id": src, "anchor": { "row": 0, "col": col } }))?;
+        }
+        select_sheet_app(&mut app, "dst")?;
+        let region_ids: Vec<String> = data_sheet(&app, "dst")?.linked_regions.iter().map(|r| r.id.clone()).collect();
+        assert_eq!(region_ids.len(), 2);
+        let err = app
+            .execute_command("table.clearCells", json!({ "sheet_id": "dst", "row": 0, "col": 0, "unlink": true, "region_id": "no-such-link" }))
+            .err()
+            .ok_or("unknown region_id must fail")?;
+        assert_eq!(err.code, ErrorCode::NotFound);
+        let dst_before = data_sheet(&app, "dst")?;
+        assert_eq!((dst_before.linked_regions.len(), cell_number(dst_before, 0, 0)), (2, Some(1.0)));
+        exec(&mut app, "table.clearCells", json!({ "sheet_id": "dst", "row": 0, "col": 0, "unlink": true, "region_id": region_ids[0] }))?;
+        let dst_mid = data_sheet(&app, "dst")?;
+        assert_eq!((dst_mid.linked_regions.len(), dst_mid.linked_regions[0].id.as_str()), (1, region_ids[1].as_str()));
+    }
+
+    // 13. Results copy bound tab.
+    {
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(col_sheet("d1", "Groups", 2, 2)?).map_err(err_str)?;
+        let mut rs = make_result_sheet("res-tabs", "d1", Some("ANOVA"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+        rs.tabs = vec![
+            make_result_tab("tab-0", "Summary", ResultTabKind::MainSummary, &["Mean"], &["G1"], vec![vec![ResultCell::Text("WRONG_TAB_0".into())]]),
+            make_result_tab(
+                "tab-1",
+                "Details",
+                ResultTabKind::AnovaTable,
+                &["Stat", "Val"],
+                &["R0", "R1"],
+                vec![
+                    vec![ResultCell::Text("alpha".into()), ResultCell::Text("11".into())],
+                    vec![ResultCell::Text("beta".into()), ResultCell::Text("42".into())],
+                ],
+            ),
+        ]
+        .into();
+        doc.add_result_sheet(rs).map_err(err_str)?;
+        let mut app = app_from_doc(doc);
+        app.canvas_dialogs.result_view.active_tab_index = 0;
+        let mut intents = PendingUiIntents::new();
+        intents.push(UiIntent::SyncResultSelection { sheet_id: SheetId::from("res-tabs"), tab_index: 1, anchor: (1, 1), focus: (1, 1) });
+        intents.push(UiIntent::CopyResultTable { sheet_id: SheetId::from("res-tabs"), force_full: false });
+        assert!(intents.commit_all_if_settled(&mut app, false).results.iter().all(Result::is_ok));
+        assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("42"));
+    }
     Ok(())
 }
 
 #[test]
-fn fa_sec15_13_results_copy_bound_tab() -> TestRes {
-    let mut doc = ProjectDocument::default();
-    let sheet = DataSheet::new("d1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).map_err(err_s)?))
-        .map_err(err_s)?;
-    doc.add_data_sheet(sheet).map_err(err_s)?;
-    let mut rspec = AnalysisSpec::new("ANOVA", SheetId::from("d1"), AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_s)?;
-    rspec.id = SheetId::from("res-tabs");
-    let mut rs = ResultSheet::new(rspec).map_err(err_s)?;
-    rs.tabs = vec![
-        make_result_tab("tab-0", "Summary", ResultTabKind::MainSummary, &["Mean"], &["G1"], vec![vec![ResultCell::Text("WRONG_TAB_0".into())]]),
-        make_result_tab(
-            "tab-1",
-            "Details",
-            ResultTabKind::AnovaTable,
-            &["Stat", "Val"],
-            &["R0", "R1"],
-            vec![
-                vec![ResultCell::Text("alpha".into()), ResultCell::Text("11".into())],
-                vec![ResultCell::Text("beta".into()), ResultCell::Text("42".into())],
-            ],
-        ),
-    ]
-    .into();
-    doc.add_result_sheet(rs).map_err(err_s)?;
-    let mut app = app_from(doc);
-    app.canvas_dialogs.result_view.active_tab_index = 0;
-    let mut intents = PendingUiIntents::new();
-    intents.push(UiIntent::SyncResultSelection { sheet_id: SheetId::from("res-tabs"), tab_index: 1, anchor: (1, 1), focus: (1, 1) });
-    intents.push(UiIntent::CopyResultTable { sheet_id: SheetId::from("res-tabs"), force_full: false });
-    assert!(intents.commit_all_if_settled(&mut app, false).results.iter().all(Result::is_ok));
-    assert_eq!(app.interaction.last_clipboard_text.as_deref(), Some("42"));
-    Ok(())
-}
-
-#[test]
-fn fa_sec15_14_i18n_localization_quality_and_no_qol7_tag() {
+fn fa_sec15_i18n_localization_quality_and_dead_scaffolding_removed() {
     for &loc in &LOCALES[1..] {
         assert!(!tr(loc, "menu.file.import_reshape").contains("Tidy Long"), "{loc} retained Tidy Long");
         assert!(!tr(loc, "cmd.ui.result.applyRemediation").contains("QOL-7"), "{loc} leaked QOL-7");
@@ -3159,10 +3094,6 @@ fn fa_sec15_14_i18n_localization_quality_and_no_qol7_tag() {
         let note = tr(loc, "import_paste.notes.record_info");
         assert!(!note.contains("Info-Blatt") && !note.split_whitespace().any(|w| w == "Info"), "{loc} record_info: `{note}`");
     }
-}
-
-#[test]
-fn fa_sec15_15_i18n_dead_scaffolding_removed() {
     assert!(catalog_len() == all_keys().count() && catalog_len() > 0 && missing_translations().is_empty());
     assert!(all_keys().all(|k| !k.starts_with("w6.cjk_rtl.")));
     for key in [
@@ -3181,19 +3112,19 @@ fn fa_sec15_15_i18n_dead_scaffolding_removed() {
 // ===========================================================================
 
 fn build_inline_edit_workspace() -> Result<UiApp, String> {
-    let mut doc = ProjectDocument::new("R10.23 Inline Edit & Paste").map_err(err_s)?;
-    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 6).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R10.23 Inline Edit & Paste").map_err(err_str)?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 6).map_err(err_str)?;
     xy.data_sets[0].title = "Vehicle".into();
     xy.data_sets[1].title = "Drug".into();
     xy.row_titles[0] = "Baseline".into();
-    xy.set_x_cell(0, Cell::number(1.0)).map_err(err_s)?;
-    xy.set_x_cell(1, Cell::number(2.0)).map_err(err_s)?;
+    xy.set_x_cell(0, Cell::number(1.0)).map_err(err_str)?;
+    xy.set_x_cell(1, Cell::number(2.0)).map_err(err_str)?;
     xy.data_sets[0].cells[0][0] = Cell::number(10.0);
     xy.data_sets[1].cells[0][0] = Cell::number(20.0);
-    doc.add_data_sheet(DataSheet::new("xy-1", "Dose Response", TableArchetype::Xy(xy)).map_err(err_s)?).map_err(err_s)?;
-    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_s)?;
-    doc.add_data_sheet(DataSheet::new("col-2", "Secondary Cohort", TableArchetype::Column(col)).map_err(err_s)?).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("xy-1")).map_err(err_s)?;
+    doc.add_data_sheet(DataSheet::new("xy-1", "Dose Response", TableArchetype::Xy(xy)).map_err(err_str)?).map_err(err_str)?;
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new("col-2", "Secondary Cohort", TableArchetype::Column(col)).map_err(err_str)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("xy-1")).map_err(err_str)?;
     Ok(new_shell_app(doc))
 }
 
@@ -3209,53 +3140,53 @@ fn r10_23_inline_edit_grid_x_row_header_sheet_title_escape_and_cmd_v_paste() -> 
     let x_live = h.driver.frame_meta().entries.iter().rfind(|e| e.widget_id == "grid.xcell.0.0").ok_or("missing live grid.xcell.0.0")?;
     assert_eq!((x_live.role.as_str(), x_live.value.as_ref().and_then(|v| v.as_str())), ("textbox", Some("7.5")));
     h.driver.press_key("Enter", KeyModifiers::default())?;
-    assert_eq!(ds(h.app(), "xy-1")?.x_or_time_cell(0, 0).and_then(Cell::active_number), Some(7.5));
+    assert_eq!(data_sheet(h.app(), "xy-1")?.x_or_time_cell(0, 0).and_then(Cell::active_number), Some(7.5));
     assert_ne!(h.screenshot_png(ScreenshotRegionTarget::FullWindow)?, initial_png);
     h.dbl_click_widget("grid.row_title.0")?;
     h.driver.type_text("TempCancel")?;
     h.driver.press_key("Escape", KeyModifiers::default())?;
-    assert_eq!(xy_tbl(h.app(), "xy-1")?.row_titles.first().map(String::as_str), Some("Baseline"));
+    assert_eq!(xy_table(h.app(), "xy-1")?.row_titles.first().map(String::as_str), Some("Baseline"));
     h.type_replace_cell("grid.row_title.0", "Stimulated")?;
-    assert_eq!(xy_tbl(h.app(), "xy-1")?.row_titles.first().map(String::as_str), Some("Stimulated"));
+    assert_eq!(xy_table(h.app(), "xy-1")?.row_titles.first().map(String::as_str), Some("Stimulated"));
     h.click("nav.sheet.xy-1")?;
     h.driver.press_egui_key(Key::F2, Modifiers::NONE);
     assert_widgets(&h.driver, &["nav.rename_input"])?;
     h.driver.type_text(" Draft")?;
     h.driver.press_key("Escape", KeyModifiers::default())?;
-    assert_eq!(ds(h.app(), "xy-1")?.title, "Dose Response");
+    assert_eq!(data_sheet(h.app(), "xy-1")?.title, "Dose Response");
     h.click("nav.sheet.xy-1")?;
     h.driver.press_egui_key(Key::F2, Modifiers::NONE);
     replace_focused_text(&mut h.driver, "Assay B")?;
     h.driver.press_key("Enter", KeyModifiers::default())?;
-    assert_eq!(ds(h.app(), "xy-1")?.title, "Assay B");
+    assert_eq!(data_sheet(h.app(), "xy-1")?.title, "Assay B");
     clip_stub.seed_text("101.5\t202.5\n303.5\t404.5");
     h.click("grid.cell.1.0.0")?;
     h.driver.press_egui_key(Key::V, Modifiers::COMMAND);
-    let sheet = ds(h.app(), "xy-1")?;
+    let sheet = data_sheet(h.app(), "xy-1")?;
     for (r, c, exp) in [(1, 0, 101.5), (1, 1, 202.5), (2, 0, 303.5), (2, 1, 404.5)] {
         assert_eq!(cell_number(sheet, r, c), Some(exp));
     }
     clip_stub.seed_text("555.25");
     h.click("grid.cell.4.0.0")?;
-    let before_ctrl_v = cell_number(ds(h.app(), "xy-1")?, 4, 0);
+    let before_ctrl_v = cell_number(data_sheet(h.app(), "xy-1")?, 4, 0);
     h.driver.press_key("v", KeyModifiers { ctrl: true, ..Default::default() })?;
     if cfg!(target_os = "macos") {
         // On macOS Cmd is the only primary modifier; Ctrl+V must not paste.
-        assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), before_ctrl_v);
+        assert_eq!(cell_number(data_sheet(h.app(), "xy-1")?, 4, 0), before_ctrl_v);
         h.driver.press_egui_key(Key::V, Modifiers::COMMAND);
     }
-    assert_eq!(cell_number(ds(h.app(), "xy-1")?, 4, 0), Some(555.25));
+    assert_eq!(cell_number(data_sheet(h.app(), "xy-1")?, 4, 0), Some(555.25));
     clip_stub.seed_text("88");
     h.dbl_click_widget("grid.cell.5.0.0")?;
     h.driver.dispatch_events(vec![Event::Paste("88".into())]);
     h.driver.press_key("Enter", KeyModifiers::default())?;
-    assert_eq!(cell_number(ds(h.app(), "xy-1")?, 5, 0), Some(88.0));
+    assert_eq!(cell_number(data_sheet(h.app(), "xy-1")?, 5, 0), Some(88.0));
     assert_zero_shortcut_compliance(&mut h)?;
     assert_input_to_paint_budget(&h, 50.0)
 }
 
 fn build_mv_cohort_app() -> Result<UiApp, String> {
-    let mut doc = ProjectDocument::new("R10.23 MultipleVariables Data-Tab Picker").map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R10.23 MultipleVariables Data-Tab Picker").map_err(err_str)?;
     let cols = [
         ("PatientID", VariableRole::Label),
         ("Cohort", VariableRole::Categorical),
@@ -3273,10 +3204,10 @@ fn build_mv_cohort_app() -> Result<UiApp, String> {
             mv.variables[4].cells[r] = Cell::number((11.0 + (r as f64) * 3.0).ln());
         }
     })?;
-    doc.add_data_sheet(sheet).map_err(err_s)?;
-    let spec = AnalysisSpec::new("res-glm", "mv-1", glm_spec(3, vec![1, 2], true)).map_err(err_s)?;
-    doc.add_result_sheet(ResultSheet::new(spec).map_err(err_s)?).map_err(err_s)?;
-    doc.select_in_navigator(&SheetId::from("mv-1")).map_err(err_s)?;
+    doc.add_data_sheet(sheet).map_err(err_str)?;
+    let spec = AnalysisSpec::new("res-glm", "mv-1", glm_spec(3, vec![1, 2], true)).map_err(err_str)?;
+    doc.add_result_sheet(ResultSheet::new(spec).map_err(err_str)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from("mv-1")).map_err(err_str)?;
     Ok(new_shell_app(doc))
 }
 
@@ -3294,7 +3225,7 @@ fn r10_23_mv_data_tab_variable_picker_filter_badges_and_matrix_parity() -> TestR
     h.click("analyze.mv.filter.calculated")?;
     assert_eq!(h.app().canvas_dialogs.analyze.role_filter, VariableRoleFilter::CalculatedOnly);
     assert_widgets(&h.driver, &["analyze.mv.var.4"])?;
-    ensure(!has_wid(&h.driver, "analyze.mv.var.1"), "Categorical col 1 must be filtered out")?;
+    ensure(!has_widget(&h.driver, "analyze.mv.var.1"), "Categorical col 1 must be filtered out")?;
     h_clicks(&mut h, &["analyze.mv.filter.all", "analyze.mv.var.2"])?;
     assert!(!h.app().canvas_dialogs.analyze.selected_data_sets.contains(&2));
     h.click("modal.cancel")?;
@@ -3319,27 +3250,28 @@ fn r10_23_mv_data_tab_variable_picker_filter_badges_and_matrix_parity() -> TestR
 }
 
 fn build_multi_sheet_gallery_app() -> Result<UiApp, String> {
-    let mut doc = ProjectDocument::new("R10.23 Portfolio Gallery & F6 Cycling").map_err(err_s)?;
+    let mut doc = ProjectDocument::new("R10.23 Portfolio Gallery & F6 Cycling").map_err(err_str)?;
     for i in 0..4 {
-        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_s)?;
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).map_err(err_str)?;
         for r in 0..4 {
             let v = f64::from((r + 1) as u32) * 10.0;
             (col.data_sets[0].cells[r][0], col.data_sets[1].cells[r][0]) = (Cell::number(v), Cell::number(v + 5.0));
         }
-        doc.add_data_sheet(DataSheet::new(format!("ds-{i}"), format!("Dataset {i}"), TableArchetype::Column(col)).map_err(err_s)?).map_err(err_s)?;
+        doc.add_data_sheet(DataSheet::new(format!("ds-{i}"), format!("Dataset {i}"), TableArchetype::Column(col)).map_err(err_str)?)
+            .map_err(err_str)?;
     }
     for i in 0..2 {
-        doc.add_info_sheet(InfoSheet::new_preseeded(format!("info-{i}"), format!("Protocol {i}")).map_err(err_s)?).map_err(err_s)?;
-        let spec = AnalysisSpec::new(format!("res-{i}"), "ds-0", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_s)?;
-        doc.add_result_sheet(ResultSheet::new(spec).map_err(err_s)?).map_err(err_s)?;
+        doc.add_info_sheet(InfoSheet::new_preseeded(format!("info-{i}"), format!("Protocol {i}")).map_err(err_str)?).map_err(err_str)?;
+        let spec = AnalysisSpec::new(format!("res-{i}"), "ds-0", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).map_err(err_str)?;
+        doc.add_result_sheet(ResultSheet::new(spec).map_err(err_str)?).map_err(err_str)?;
         let gid = add_init_graph(&mut doc, &SheetId::from("ds-0"), &format!("graph-{i}"), GraphKind::Column)?;
         if let Some(gs) = doc.graph_sheet_mut(&gid) {
             gs.title = format!("Graph {i}");
         }
-        doc.add_layout_sheet(LayoutSheet::new(format!("layout-{i}"), format!("Figure Layout {i}"), LayoutSpec::default()).map_err(err_s)?)
-            .map_err(err_s)?;
+        doc.add_layout_sheet(LayoutSheet::new(format!("layout-{i}"), format!("Figure Layout {i}"), LayoutSpec::default()).map_err(err_str)?)
+            .map_err(err_str)?;
     }
-    doc.select_in_navigator(&SheetId::from("ds-0")).map_err(err_s)?;
+    doc.select_in_navigator(&SheetId::from("ds-0")).map_err(err_str)?;
     let mut app = new_shell_app(doc);
     app.egui_views.trailing_collapsed_rail = false;
     Ok(app)
@@ -3348,18 +3280,18 @@ fn build_multi_sheet_gallery_app() -> Result<UiApp, String> {
 #[test]
 fn r10_23_portfolio_gallery_f6_visible_pane_cycling_and_quick_stats_footer() -> TestRes {
     let mut h = EguiWfHarness::from_app(build_multi_sheet_gallery_app()?, ViewportMetrics::new(1280.0, 720.0, 1.0));
-    ensure(!has_wid(&h.driver, "status.section.gallery"), "footer Gallery chip must be removed")?;
+    ensure(!has_widget(&h.driver, "status.section.gallery"), "footer Gallery chip must be removed")?;
     h_clicks(&mut h, &["menu.view", "menu.ui.gallery.toggle"])?;
     assert!(h.app().nav.gallery.open);
     assert_ws(&h.driver, "gallery.close gallery.filter")?;
     h_clicks(&mut h, &["gallery.filter", "gallery.filter.graphs"])?;
     assert_eq!(h.app().nav.gallery.filter_folder, Some(SheetFolderKind::Graphs));
     assert_widgets(&h.driver, &["gallery.card.graph-0"])?;
-    ensure(!has_wid(&h.driver, "gallery.card.layout-1"), "layout-1 must be filtered out")?;
+    ensure(!has_widget(&h.driver, "gallery.card.layout-1"), "layout-1 must be filtered out")?;
     h_clicks(&mut h, &["gallery.filter", "gallery.filter.all"])?;
     let ds0_center = h.widget_center("gallery.card.ds-0")?;
     for _ in 0..4 {
-        if has_wid(&h.driver, "gallery.card.layout-1") {
+        if has_widget(&h.driver, "gallery.card.layout-1") {
             break;
         }
         h.driver.wheel_at(ds0_center, egui::vec2(0.0, -180.0))?;
@@ -3388,7 +3320,7 @@ fn r10_23_portfolio_gallery_f6_visible_pane_cycling_and_quick_stats_footer() -> 
     }
     let (c0, c3) = (h.widget_center("grid.cell.0.0.0")?, h.widget_center("grid.cell.3.0.0")?);
     h.driver.drag(c0, c3)?;
-    let status_lbl = wid_label(&h.driver, "status.summary")?;
+    let status_lbl = widget_label(&h.driver, "status.summary")?;
     for expected in ["N=4", "Mean=25", "Median=25", "SD=12.9", "SEM=6.45"] {
         ensure(status_lbl.contains(expected), format!("status.summary missing `{expected}` in `{status_lbl}`"))?;
     }
@@ -3414,11 +3346,11 @@ fn build_mv_cat_and_graph_app(col_order: [(&str, VariableRole); 4]) -> Result<Ui
             };
         }
     })?;
-    let mut doc = ProjectDocument::new("Wave 7 MV UI Study").map_err(err_s)?;
-    doc.add_data_sheet(sheet).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("Wave 7 MV UI Study").map_err(err_str)?;
+    doc.add_data_sheet(sheet).map_err(err_str)?;
     let mut app = new_shell_app(doc);
     exec(&mut app, "graph.create", json!({ "sheet_id": "gr-1", "data_sheet_id": "mv-1", "kind": "multiple_variables", "initialized": true }))?;
-    select_s(&mut app, "mv-1")?;
+    select_sheet_app(&mut app, "mv-1")?;
     (app.nav.navigator_open, app.nav.inspector_open) = (true, true);
     app.egui_views.trailing_collapsed_rail = false;
     app.sync_views();
@@ -3474,7 +3406,7 @@ fn r10_8_b4_keyboard_stepwise_explicit_level_reorder_and_format_graph_mirror() -
         }
         h.click(action_wid)?;
         assert_eq!(
-            mv_tbl(h.app(), "mv-1")?.variables[1].level_order.order,
+            mv_table(h.app(), "mv-1")?.variables[1].level_order.order,
             LevelOrderKind::Explicit(expected.into_iter().map(String::from).collect())
         );
     }
@@ -3499,12 +3431,12 @@ fn r10_8_b4_keyboard_stepwise_explicit_level_reorder_and_format_graph_mirror() -
 fn r10_8_b5_calculated_variable_confirmation_only_validation() -> TestRes {
     let mut h = EguiWfHarness::from_app(build_mv_cat_and_graph_app(DEFAULT_MV_COLS)?, default_viewport());
     h.click("inspector.mv.col.2")?;
-    let cols_before = mv_tbl(h.app(), "mv-1")?.variables.len();
+    let cols_before = mv_table(h.app(), "mv-1")?.variables.len();
     h.replace_textbox("inspector.mv.formula_input", "= [Score] +")?;
     let apply_bad = h.driver.frame_meta().find_by_widget_id("inspector.mv.apply_formula").ok_or("missing apply_formula")?.clone();
     ensure(!apply_bad.enabled, "invalid syntax must disable inspector.mv.apply_formula")?;
     let _ = h.driver.click_at(apply_bad.clipped_rect.center());
-    assert_eq!(mv_tbl(h.app(), "mv-1")?.variables.len(), cols_before);
+    assert_eq!(mv_table(h.app(), "mv-1")?.variables.len(), cols_before);
     exec(h.app_mut(), "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "title": "DerivedScore", "formula": "= [Score] * 2" }))?;
     exec(h.app_mut(), "table.setCalculatedVariable", json!({ "sheet_id": "mv-1", "title": "DoubleDerived", "formula": "= [DerivedScore] + 1" }))?;
     h.driver.run_settled();
@@ -3515,7 +3447,7 @@ fn r10_8_b5_calculated_variable_confirmation_only_validation() -> TestRes {
     let _ = h.driver.click_at(apply_cyc.clipped_rect.center());
     h.replace_textbox("inspector.mv.formula_input", "= [Score] * 3")?;
     h.click("inspector.mv.apply_formula")?;
-    assert_eq!(mv_tbl(h.app(), "mv-1")?.variables[4].cells[0].active_number(), Some(30.0));
+    assert_eq!(mv_table(h.app(), "mv-1")?.variables[4].cells[0].active_number(), Some(30.0));
     assert_zero_shortcut_compliance(&mut h)?;
     assert_input_to_paint_budget(&h, 50.0)?;
     h.assert_parity_and_layout("b5_calculated_variable_guard")
@@ -3529,7 +3461,7 @@ fn r10_18_b1_inspector_mv_channels_variable_defs_grouping_and_defaults() -> Test
         ("SampleID", VariableRole::Label),
         ("Arm", VariableRole::Categorical),
     ])?;
-    let def_spec = GraphSpec::default_for_data_sheet(ds(&app, "mv-1")?);
+    let def_spec = GraphSpec::default_for_data_sheet(data_sheet(&app, "mv-1")?);
     let def_enc = def_spec.multivariate.as_ref().ok_or("default mv enc")?;
     let live_enc = app.document().graph_sheet(&SheetId::from("gr-1")).and_then(|g| g.spec.multivariate.as_ref()).ok_or("live enc")?;
     assert_eq!((def_enc.x_column, def_enc.y_column, live_enc.x_column, live_enc.y_column), (3, 0, 3, 0));
@@ -3546,9 +3478,9 @@ fn r10_18_b1_inspector_mv_channels_variable_defs_grouping_and_defaults() -> Test
     assert!(matches!(enc.color, ColorChannelMapping::Categorical { .. }) && matches!(enc.size, SizeChannelMapping::Variable { .. }));
     h.select_sheet(&SheetId::from("mv-1"))?;
     h.set_mv_role(2, "categorical")?;
-    assert_eq!(mv_tbl(h.app(), "mv-1")?.variables[2].role, VariableRole::Categorical);
+    assert_eq!(mv_table(h.app(), "mv-1")?.variables[2].role, VariableRole::Categorical);
     h.driver.press_egui_key(Key::Z, Modifiers::COMMAND);
-    assert_eq!(mv_tbl(h.app(), "mv-1")?.variables[2].role, VariableRole::Label);
+    assert_eq!(mv_table(h.app(), "mv-1")?.variables[2].role, VariableRole::Label);
     assert_zero_shortcut_compliance(&mut h)?;
     assert_input_to_paint_budget(&h, 50.0)
 }
@@ -3579,39 +3511,39 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
     // CB-126: In period-decimal locale ("en"), pasting no-tab formatted/thousands-grouped numbers
     // keeps all values in one column (`delimiter: "\t"`) across both shortcut & GridPasteFromClipboard paths.
     let (mut app, col_sid) = seed_column_app(&[("A", &[0.0; 9]), ("B", &[0.0; 9]), ("C", &[0.0; 9])], ColumnDesignHint::UnpairedReplicates);
-    app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
+    app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_str)?;
     app.set_locale("en");
     let stub = Arc::new(StubPlatformClipboardAdapter::new());
     app.set_clipboard_adapter(stub.clone());
 
     stub.seed_text("1,234.5\n2,345.6");
     app.grid.select_single_for_sheet(&col_sid, GridCellCoord::new(0, 0, 0));
-    assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
-    let ds_en = ds(&app, col_sid.as_str())?;
+    assert_eq!(key_down(&mut app, "v", cmd_key_modifiers())?.action, "shortcut:table.paste");
+    let ds_en = data_sheet(&app, col_sid.as_str())?;
     assert_eq!(cell_number(ds_en, 0, 0), Some(1234.5));
     assert_eq!(cell_number(ds_en, 1, 0), Some(2345.6));
-    assert!(cell_empty(ds_en, 0, 1) && cell_empty(ds_en, 1, 1), "must NOT split thousands-grouped values into col 1");
+    assert!(cell_is_empty(ds_en, 0, 1) && cell_is_empty(ds_en, 1, 1), "must NOT split thousands-grouped values into col 1");
 
     // Also verify `GridPasteFromClipboard` intent honors locale decimal and keeps `1,234\n2,345` in col 0.
     stub.seed_text("1,234\n2,345");
     let mut intents = PendingUiIntents::new();
     intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(GridCellCoord::new(2, 0, 0)) });
-    intents.commit_if_settled(&mut app, false).map_err(err_s)?;
-    let ds_en2 = ds(&app, col_sid.as_str())?;
-    assert!(cell_empty(ds_en2, 2, 1) && cell_empty(ds_en2, 3, 1), "must NOT split `1,234` across columns");
+    intents.commit_if_settled(&mut app, false).map_err(err_str)?;
+    let ds_en2 = data_sheet(&app, col_sid.as_str())?;
+    assert!(cell_is_empty(ds_en2, 2, 1) && cell_is_empty(ds_en2, 3, 1), "must NOT split `1,234` across columns");
 
     // `1,23` in EN must remain Text both when pasted via GridPasteFromClipboard and when typed inline.
     stub.seed_text("1,23\n4,56");
     intents.push(UiIntent::GridPasteFromClipboard { start_coord: Some(GridCellCoord::new(0, 1, 0)) });
-    intents.commit_if_settled(&mut app, false).map_err(err_s)?;
-    let ds_en3 = ds(&app, col_sid.as_str())?;
+    intents.commit_if_settled(&mut app, false).map_err(err_str)?;
+    let ds_en3 = data_sheet(&app, col_sid.as_str())?;
     assert_eq!(ds_en3.cell(CellCoord::new(0, 1, 0)).map(|c| &c.value), Some(&CellValue::Text(String::from("1,23"))));
 
     // CB-125: Typed vs pasted parity across EVERY `LocalePreset::for_locale` preset for
     // `100.000`, `1.234`, `1.234,5`, and `12.345.678` (plus exclusion/minus/non-3-digit dot guards).
     for &loc in LOCALES {
         assert_eq!(app.set_locale(loc), loc);
-        app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_s)?;
+        app.execute_command("table.clearCells", json!({ "sheet_id": col_sid.as_str(), "all": true })).map_err(err_str)?;
         let preset = app.locale_preset.clone();
         let is_comma = preset.decimal_separator == ',';
         assert_eq!(preset.thousands_separator, is_comma.then_some('.'), "locale {loc} thousands_separator");
@@ -3662,14 +3594,14 @@ fn cb125_cb126_period_no_tab_paste_delimiter_and_typed_vs_pasted_locale_parity()
             let intent = ed.take_commit_intent(&app).ok_or("take_commit_intent")?;
             assert_eq!(intent.command_id, "table.setCell");
             assert_eq!(intent.params.get("decimal_separator"), Some(&json!(preset.decimal_separator.to_string())));
-            app.execute_command(&intent.command_id, intent.params).map_err(err_s)?;
+            app.execute_command(&intent.command_id, intent.params).map_err(err_str)?;
         }
 
         stub.seed_text(tokens.join("\n"));
         app.grid.select_single_for_sheet(&col_sid, GridCellCoord::new(0, 1, 0));
-        assert_eq!(key_down(&mut app, "v", cmd_key())?.action, "shortcut:table.paste");
+        assert_eq!(key_down(&mut app, "v", cmd_key_modifiers())?.action, "shortcut:table.paste");
 
-        let ds_loc = ds(&app, col_sid.as_str())?;
+        let ds_loc = data_sheet(&app, col_sid.as_str())?;
         for (row, (tok, exp_cell)) in tokens.iter().zip(all_expected.iter()).enumerate() {
             let typed = ds_loc.cell(CellCoord::new(row, 2, 0));
             let pasted = ds_loc.cell(CellCoord::new(row, 1, 0));
@@ -3693,16 +3625,16 @@ fn cb162_cb168_registered_row_col_select_and_rebindable_edit_paste_preserve_past
     let stub = Arc::new(StubPlatformClipboardAdapter::new());
     stub.seed_text("99.5");
     app.set_clipboard_adapter(stub);
-    app.shortcuts.set_shortcut("edit.paste", "Cmd+Alt+V").map_err(err_s)?;
+    app.shortcuts.set_shortcut("edit.paste", "Cmd+Alt+V").map_err(err_str)?;
     app.grid.select_single_for_sheet(&col_sid, GridCellCoord::new(0, 0, 0));
 
-    let unbound_v = key_down(&mut app, "v", cmd_key())?;
+    let unbound_v = key_down(&mut app, "v", cmd_key_modifiers())?;
     assert_ne!(unbound_v.action, "shortcut:table.paste", "rebound edit.paste must no longer fire on old Cmd+V");
-    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 0, 0), Some(1.0));
+    assert_eq!(cell_number(data_sheet(&app, col_sid.as_str())?, 0, 0), Some(1.0));
 
     let rebound_mods = KeyModifiers { meta: true, alt: true, ..Default::default() };
     assert_eq!(key_down(&mut app, "v", rebound_mods)?.action, "shortcut:table.paste");
-    assert_eq!(cell_number(ds(&app, col_sid.as_str())?, 0, 0), Some(99.5));
+    assert_eq!(cell_number(data_sheet(&app, col_sid.as_str())?, 0, 0), Some(99.5));
 
     // Paste Special (`Cmd+Shift+V` -> `table.paste`) remains bound and distinct.
     let paste_special = key_down(&mut app, "v", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
@@ -3717,12 +3649,12 @@ fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_sta
     use curvebook_ui_egui::egui_shell::data_grid::{ResolvedGridSelection, first_linked_region_in_selection};
     use curvebook_ui_egui::grid_view::linked_region_for_cell_subcol;
 
-    let mut doc = ProjectDocument::new("Sparse Conflict Link").map_err(err_s)?;
-    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).map_err(err_s)?;
+    let mut doc = ProjectDocument::new("Sparse Conflict Link").map_err(err_str)?;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, 4).map_err(err_str)?;
     for r in 0..4 {
         xy.x_cells[r][0] = Cell::number((r + 1) as f64);
     }
-    let mut ds_target = DataSheet::new("ds-target", "Target", TableArchetype::Xy(xy)).map_err(err_s)?;
+    let mut ds_target = DataSheet::new("ds-target", "Target", TableArchetype::Xy(xy)).map_err(err_str)?;
     let reg = LinkedDataRegion {
         id: String::from("lnk-sparse"),
         spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
@@ -3730,8 +3662,8 @@ fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_sta
         provenance_summary: String::from("[Conflict] Linked from src"),
         owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)]),
     };
-    ds_target.add_linked_region(reg).map_err(err_s)?;
-    doc.add_data_sheet(ds_target).map_err(err_s)?;
+    ds_target.add_linked_region(reg).map_err(err_str)?;
+    doc.add_data_sheet(ds_target).map_err(err_str)?;
 
     let ds_ref = doc.data_sheet(&SheetId::new("ds-target")).ok_or("ds-target")?;
     // CB-164: Only explicitly owned sparse coordinates `(0,0,0)` and `(2,0,0)` are locked; gaps `(1,0,0)` and subcol `(0,0,1)` are editable!
@@ -3770,22 +3702,26 @@ fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_sta
 fn r29_8_two_tier_headers_and_header_only_selection_highlight() -> TestRes {
     // 1. Single-subcolumn Column table has 1 column header tier (Tier 2 omitted); MeanSdN / Nested / MV show Tier 2.
     let single_drv = build_column_driver(3, 5, SubcolumnMode::Single, 1024.0, 640.0)?;
-    assert!(has_wid(&single_drv, "grid.col_title.0") && !has_wid(&single_drv, "grid.col_super.0") && !has_wid(&single_drv, "grid.subcol_title.0.0"));
-    assert!(!has_wid(&single_drv, "grid.corner.archetype") && !has_wid(&single_drv, "grid.row_titles.toggle"));
+    assert!(
+        has_widget(&single_drv, "grid.col_title.0")
+            && !has_widget(&single_drv, "grid.col_super.0")
+            && !has_widget(&single_drv, "grid.subcol_title.0.0")
+    );
+    assert!(!has_widget(&single_drv, "grid.corner.archetype") && !has_widget(&single_drv, "grid.row_titles.toggle"));
 
     let rep_drv = build_column_driver(2, 4, SubcolumnMode::MeanSdN, 1024.0, 640.0)?;
-    assert!(has_wid(&rep_drv, "grid.col_title.0") && has_wid(&rep_drv, "grid.subcol_title.0.0") && !has_wid(&rep_drv, "grid.col_super.0"));
+    assert!(has_widget(&rep_drv, "grid.col_title.0") && has_widget(&rep_drv, "grid.subcol_title.0.0") && !has_widget(&rep_drv, "grid.col_super.0"));
 
     let mut all_drv = ShellFixture::all_eight_archetypes().into_driver(1280.0, 800.0);
     select_sheet(&mut all_drv, "ds-cont")?;
-    assert!(has_wid(&all_drv, "grid.col_title.0") && !has_wid(&all_drv, "grid.subcol_title.0.0") && !has_wid(&all_drv, "grid.col_super.0"));
+    assert!(has_widget(&all_drv, "grid.col_title.0") && !has_widget(&all_drv, "grid.subcol_title.0.0") && !has_widget(&all_drv, "grid.col_super.0"));
     for (sid, sub_wid) in [("ds-nest", "grid.subcol_title.0.0"), ("ds-mv", "mv_formula.role_badge.0")] {
         select_sheet(&mut all_drv, sid)?;
-        assert!(has_wid(&all_drv, sub_wid), "{sid}: expected Tier 2 `{sub_wid}`");
+        assert!(has_widget(&all_drv, sub_wid), "{sid}: expected Tier 2 `{sub_wid}`");
     }
 
     // 2. Selecting one cell highlights the cell + matching column/row headers, never unselected column body cells.
-    let mut app = app_from(build_column_doc(3, 6, SubcolumnMode::Single)?);
+    let mut app = app_from_doc(build_column_doc(3, 6, SubcolumnMode::Single)?);
     let active_sid = app.document().active_sheet_id.clone().ok_or("active sheet")?;
     app.grid.select_single_for_sheet(&active_sid, GridCellCoord::new(2, 1, 0));
     app.sync_views();
@@ -3793,10 +3729,10 @@ fn r29_8_two_tier_headers_and_header_only_selection_highlight() -> TestRes {
     let tokens = Tokens::default();
     let mut ctx_drv = make_grid_driver(st.app.clone(), 1024.0, 640.0, tokens, false);
     ctx_drv.click_widget_id("grid.cell.2.1.0")?;
-    let col1_hdr = wid_rect(&ctx_drv, "grid.col_title.1")?;
-    let row2_num = wid_rect(&ctx_drv, "grid.row_num.2")?;
-    let sel_cell = wid_rect(&ctx_drv, "grid.cell.2.1.0")?;
-    let same_col_unselected = wid_rect(&ctx_drv, "grid.cell.0.1.0")?;
+    let col1_hdr = widget_rect(&ctx_drv, "grid.col_title.1")?;
+    let row2_num = widget_rect(&ctx_drv, "grid.row_num.2")?;
+    let sel_cell = widget_rect(&ctx_drv, "grid.cell.2.1.0")?;
+    let same_col_unselected = widget_rect(&ctx_drv, "grid.cell.0.1.0")?;
     st.app.grid.select_single_for_sheet(&active_sid, GridCellCoord::new(2, 1, 0));
     let shapes = capture_grid_shapes(&mut st, 1024.0, 640.0);
     let has_active_fill_in = |target: egui::Rect| -> bool {
@@ -3849,7 +3785,7 @@ fn grid_tool_paste_link_intent_executes_through_engine() -> TestRes {
     assert_eq!(intent.command_id, "table.pasteLink");
     exec(&mut app, &intent.command_id, intent.params)?;
 
-    let dst = ds(&app, "dst")?;
+    let dst = data_sheet(&app, "dst")?;
     assert_eq!(dst.linked_regions.len(), 1);
     assert_eq!(cell_number(dst, 0, 0), Some(42.0));
     assert_eq!(cell_number(dst, 1, 0), Some(84.0));
@@ -3892,8 +3828,8 @@ fn edit_clear_does_not_erase_x_cell_selected_on_another_sheet() -> TestRes {
     assert_eq!(res.get("applied"), Some(&json!(false)), "Clear with no selection on A must be a no-op");
 
     // 4. Both A's X[1]=111 and B's X[1]=999 must remain intact.
-    let x_a = ds(&drv.state().app, "xy-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number());
-    let x_b = ds(&drv.state().app, "xy-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number());
+    let x_a = data_sheet(&drv.state().app, "xy-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number());
+    let x_b = data_sheet(&drv.state().app, "xy-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number());
     assert_eq!(x_a, Some(111.0), "A's second X value must not be erased");
     assert_eq!(x_b, Some(999.0), "B's second X value must not be erased");
     Ok(())
@@ -3917,7 +3853,7 @@ fn grid_clipboard_shortcut_excludes_raw_control_without_command_modifier() -> Te
         repeat: false,
         modifiers: egui::Modifiers { ctrl: true, command: false, mac_cmd: false, alt: false, shift: false },
     }]);
-    let val = cell_number(ds(&drv.state().app, "xy-cut")?, 0, 0);
+    let val = cell_number(data_sheet(&drv.state().app, "xy-cut")?, 0, 0);
     assert_eq!(val, Some(111.0), "raw Control+X without primary command modifier must not cut selected cell");
     Ok(())
 }
@@ -3993,8 +3929,8 @@ fn cross_sheet_selection_invariant_for_quick_stats_clear_and_insert_rows() -> Te
     exec(&mut app, "sheet.select", json!({ "sheet_id": "xs-a" }))?;
     let clear_res = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app, "ui.table.clear", &json!({}))?.ok_or("missing clear res")?;
     assert_eq!(clear_res.get("applied"), Some(&json!(false)));
-    assert_eq!(ds(&app, "xs-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(111.0));
-    assert_eq!(ds(&app, "xs-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(999.0));
+    assert_eq!(data_sheet(&app, "xs-a")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(111.0));
+    assert_eq!(data_sheet(&app, "xs-b")?.archetype.x_or_time_cell(1, 0).and_then(|c| c.active_number()), Some(999.0));
     Ok(())
 }
 
@@ -4015,107 +3951,94 @@ fn seed_sample_plate_map_file() -> Result<(curvebook_format::PlateMapFile, Strin
     if let Some(first) = seed_wells.first_mut() {
         *first = PlateWellRole::Blank;
     }
-    let valid_plate = PlateMapFile::new("Seed Plate", PlateGeometry::Wells96, "Conc", seed_wells).map_err(err_s)?;
-    let valid_json = serialize_cbplate_json(&valid_plate, true).map_err(err_s)?;
+    let valid_plate = PlateMapFile::new("Seed Plate", PlateGeometry::Wells96, "Conc", seed_wells).map_err(err_str)?;
+    let valid_json = serialize_cbplate_json(&valid_plate, true).map_err(err_str)?;
     Ok((valid_plate, valid_json))
 }
 
-#[test]
-fn cbplate_ui_controls_reflect_external_path_policy() -> TestRes {
-    let workdir = temp_dir("cbplate-ui-policy")?;
-
-    let mut app_rej_ui = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
-    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app_rej_ui, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
-    let mut dr_rej = make_commit_driver(app_rej_ui);
-    dr_rej.click_widget_id("import_plate.subtab.grids_io")?;
-    for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
-        let entry = dr_rej.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` under RejectExternal"))?;
-        ensure(!entry.enabled, format!("expected `{wid}` to be disabled under RejectExternal"))?;
-        ensure(entry.disabled_reason.is_some(), format!("expected `{wid}` to record disabled_reason under RejectExternal"))?;
-    }
-
-    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
-    let mut app_wd_ui = UiApp::from_session(Session::new().with_path_policy(wd_policy));
-    let _ = curvebook_ui_egui::control_io::dispatch_ui_command(&mut app_wd_ui, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
-    let mut dr_wd = make_commit_driver(app_wd_ui);
-    dr_wd.click_widget_id("import_plate.subtab.grids_io")?;
-    for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
-        let entry = dr_wd.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}` under Workdir"))?;
-        ensure(entry.enabled, format!("expected `{wid}` to be enabled under Workdir"))?;
-    }
-    Ok(())
+fn expect_plate_err(app: &mut UiApp, intent: UiIntent, expected: ErrorCode, ctx: &str) -> Result<curvebook_engine::EngineError, String> {
+    let err = run_single_plate_intent(app, intent).err().ok_or_else(|| format!("[{ctx}] expected error {expected:?}"))?;
+    assert_eq!(err.code, expected, "[{ctx}]");
+    Ok(err)
 }
 
 #[test]
-fn cbplate_save_load_enforces_external_path_policy_and_symlinks() -> TestRes {
+fn cbplate_ui_controls_and_external_path_policy_enforcement() -> TestRes {
     let workdir = temp_dir("cbplate-policy-workdir")?;
     let outside = temp_dir("cbplate-policy-outside")?;
     let (_, valid_json) = seed_sample_plate_map_file()?;
     let outside_valid = outside.path().join("outside_valid.cbplate");
-    fs::write(&outside_valid, &valid_json).map_err(err_s)?;
+    fs::write(&outside_valid, &valid_json).map_err(err_str)?;
 
-    // 1. Direct executor enforcement under `RejectExternal`.
+    // 1. UI controls reflect ExternalPathPolicy (RejectExternal vs Workdir).
+    for (name, policy, expect_enabled) in [
+        ("RejectExternal", ExternalPathPolicy::RejectExternal, false),
+        ("Workdir", ExternalPathPolicy::workdir(workdir.path()).map_err(err_str)?, true),
+    ] {
+        let mut app = UiApp::from_session(Session::new().with_path_policy(policy));
+        let _ = dispatch_ui_command(&mut app, "ui.import.reshape.open", &json!({ "mode": "plate_96" }))?;
+        let mut dr = make_commit_driver(app);
+        dr.click_widget_id("import_plate.subtab.grids_io")?;
+        for wid in ["import_plate.input.cbplate_path", "import_plate.btn.save_cbplate", "import_plate.btn.load_cbplate"] {
+            let entry = dr.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("[{name}] missing `{wid}`"))?;
+            ensure(entry.enabled == expect_enabled, format!("[{name}] `{wid}` enabled={} != {expect_enabled}", entry.enabled))?;
+            if !expect_enabled {
+                ensure(entry.disabled_reason.is_some(), format!("[{name}] `{wid}` missing disabled_reason"))?;
+            }
+        }
+    }
+
+    // 2. Direct executor enforcement under RejectExternal.
     let mut app_rej = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::RejectExternal));
     let rej_target = outside.path().join("should_not_create").join("blocked");
-    let save_rej_err = run_single_plate_intent(&mut app_rej, UiIntent::SavePlateMapFile { path: rej_target.to_string_lossy().into_owned() })
-        .expect_err("RejectExternal must refuse SavePlateMapFile");
-    assert_eq!(save_rej_err.code, ErrorCode::PathEscape);
+    expect_plate_err(
+        &mut app_rej,
+        UiIntent::SavePlateMapFile { path: rej_target.to_string_lossy().into_owned() },
+        ErrorCode::PathEscape,
+        "rej_save",
+    )?;
     assert!(!outside.path().join("should_not_create").exists());
-
-    let load_rej_err = run_single_plate_intent(&mut app_rej, UiIntent::LoadPlateMapFile { path: outside_valid.to_string_lossy().into_owned() })
-        .expect_err("RejectExternal must refuse LoadPlateMapFile");
-    assert_eq!(load_rej_err.code, ErrorCode::PathEscape);
+    expect_plate_err(
+        &mut app_rej,
+        UiIntent::LoadPlateMapFile { path: outside_valid.to_string_lossy().into_owned() },
+        ErrorCode::PathEscape,
+        "rej_load",
+    )?;
     assert!(app_rej.grid.import_reshape.plate_roles.is_empty());
 
-    // 2. `Workdir` containment: contained relative save/load round-trips cleanly while traversal/outside/symlinks fail.
-    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
-    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+    // 3. Workdir containment: contained relative save/load round-trips cleanly while traversal/outside/symlinks fail.
+    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::workdir(workdir.path()).map_err(err_str)?));
     app_wd.grid.import_reshape.mode = ImportReshapeMode::Plate96;
     app_wd.grid.import_reshape.title = String::from("Contained Screen");
     app_wd.grid.import_reshape.plate_roles = vec![json!("Blank")];
-    run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("nested/contained_layout") }).map_err(err_s)?;
+    run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("nested/contained_layout") }).map_err(err_str)?;
     ensure(workdir.path().join("nested").join("contained_layout.cbplate").is_file(), "expected contained_layout.cbplate inside workdir")?;
     app_wd.grid.import_reshape.plate_roles.clear();
-    run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("nested/contained_layout.cbplate") }).map_err(err_s)?;
+    run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("nested/contained_layout.cbplate") }).map_err(err_str)?;
     assert_eq!(app_wd.grid.import_reshape.plate_roles.first(), Some(&json!("Blank")));
 
     for escape_path in ["../escape_plate", "../escape_plate.cbplate", &outside.path().join("abs_escape.cbplate").to_string_lossy()] {
-        let err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: escape_path.to_owned() })
-            .expect_err("Workdir must refuse escaping SavePlateMapFile");
-        assert_eq!(err.code, ErrorCode::PathEscape, "save escape `{escape_path}`");
+        expect_plate_err(&mut app_wd, UiIntent::SavePlateMapFile { path: escape_path.to_owned() }, ErrorCode::PathEscape, escape_path)?;
     }
     assert!(!outside.path().join("abs_escape.cbplate").exists());
     for escape_path in ["../outside_valid.cbplate", &outside_valid.to_string_lossy()] {
-        let err = run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: escape_path.to_owned() })
-            .expect_err("Workdir must refuse escaping LoadPlateMapFile");
-        assert_eq!(err.code, ErrorCode::PathEscape, "load escape `{escape_path}`");
+        expect_plate_err(&mut app_wd, UiIntent::LoadPlateMapFile { path: escape_path.to_owned() }, ErrorCode::PathEscape, escape_path)?;
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
-        symlink(&outside_valid, workdir.path().join("link_file.cbplate")).map_err(err_s)?;
-        symlink(outside.path(), workdir.path().join("link_dir")).map_err(err_s)?;
-
-        assert_eq!(
-            run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("link_file.cbplate") })
-                .expect_err("Workdir must block symlink load")
-                .code,
-            ErrorCode::PathEscape
-        );
-        assert_eq!(
-            run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_file.cbplate") })
-                .expect_err("Workdir must block symlink overwrite")
-                .code,
-            ErrorCode::PathEscape
-        );
-        assert_eq!(fs::read_to_string(&outside_valid).map_err(err_s)?, valid_json);
-        assert_eq!(
-            run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_dir/via_symlink") })
-                .expect_err("Workdir must block save through escaping dir symlink")
-                .code,
-            ErrorCode::PathEscape
-        );
+        symlink(&outside_valid, workdir.path().join("link_file.cbplate")).map_err(err_str)?;
+        symlink(outside.path(), workdir.path().join("link_dir")).map_err(err_str)?;
+        expect_plate_err(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("link_file.cbplate") }, ErrorCode::PathEscape, "symlink_load")?;
+        expect_plate_err(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("link_file.cbplate") }, ErrorCode::PathEscape, "symlink_save")?;
+        assert_eq!(fs::read_to_string(&outside_valid).map_err(err_str)?, valid_json);
+        expect_plate_err(
+            &mut app_wd,
+            UiIntent::SavePlateMapFile { path: String::from("link_dir/via_symlink") },
+            ErrorCode::PathEscape,
+            "symlink_dir",
+        )?;
         assert!(!outside.path().join("via_symlink.cbplate").exists());
     }
     Ok(())
@@ -4125,76 +4048,62 @@ fn cbplate_save_load_enforces_external_path_policy_and_symlinks() -> TestRes {
 fn cbplate_save_load_rejects_invalid_paths_future_schema_and_cross_format_overwrite() -> TestRes {
     let workdir = temp_dir("cbplate-guards-workdir")?;
     let (valid_plate, _) = seed_sample_plate_map_file()?;
-    let wd_policy = ExternalPathPolicy::workdir(workdir.path()).map_err(err_s)?;
-    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(wd_policy));
+    let mut app_wd = UiApp::from_session(Session::new().with_path_policy(ExternalPathPolicy::workdir(workdir.path()).map_err(err_str)?));
 
     // 1. Reject NUL bytes and trailing `/` or `\` (and `.` / `/.`) BEFORE appending `.cbplate`.
     for bad in ["bad\0name", "bad\0name.cbplate", "trailing_slash/", "trailing_backslash\\", "/", "\\", ".", "sub/."] {
-        let save_err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(bad) })
-            .expect_err("invalid path must fail SavePlateMapFile");
-        assert_eq!(save_err.code, ErrorCode::BadInput, "save invalid `{bad:?}`");
-        let load_err = run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from(bad) })
-            .expect_err("invalid path must fail LoadPlateMapFile");
-        assert_eq!(load_err.code, ErrorCode::BadInput, "load invalid `{bad:?}`");
+        expect_plate_err(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(bad) }, ErrorCode::BadInput, &format!("save {bad:?}"))?;
+        expect_plate_err(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from(bad) }, ErrorCode::BadInput, &format!("load {bad:?}"))?;
     }
-    assert!(!workdir.path().join("trailing_slash.cbplate").exists());
-    assert!(!workdir.path().join("trailing_backslash.cbplate").exists());
-    assert!(!workdir.path().join("plate_layout.cbplate").exists());
+    for absent in ["trailing_slash.cbplate", "trailing_backslash.cbplate", "plate_layout.cbplate"] {
+        assert!(!workdir.path().join(absent).exists(), "unexpected file {absent}");
+    }
 
     // 2. Newer-schema `.cbplate` refusal (`format_version: 2`) on both save and load (preserving bytes).
-    let mut v2_val = serde_json::to_value(&valid_plate).map_err(err_s)?;
+    let mut v2_val = serde_json::to_value(&valid_plate).map_err(err_str)?;
     if let Some(obj) = v2_val.as_object_mut() {
         obj.insert(String::from("format_version"), json!(2_u32));
     }
-    let v2_raw = serde_json::to_string_pretty(&v2_val).map_err(err_s)?;
+    let v2_raw = serde_json::to_string_pretty(&v2_val).map_err(err_str)?;
     let future_file = workdir.path().join("future_schema.cbplate");
-    fs::write(&future_file, &v2_raw).map_err(err_s)?;
-    assert_eq!(
-        run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from("future_schema.cbplate") })
-            .expect_err("SavePlateMapFile must refuse overwriting newer-schema .cbplate")
-            .code,
-        ErrorCode::UnsupportedVersion
-    );
-    assert_eq!(fs::read_to_string(&future_file).map_err(err_s)?, v2_raw);
-    assert_eq!(
-        run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("future_schema.cbplate") })
-            .expect_err("LoadPlateMapFile must refuse loading newer-schema .cbplate")
-            .code,
-        ErrorCode::UnsupportedVersion
-    );
+    fs::write(&future_file, &v2_raw).map_err(err_str)?;
+    expect_plate_err(
+        &mut app_wd,
+        UiIntent::SavePlateMapFile { path: String::from("future_schema.cbplate") },
+        ErrorCode::UnsupportedVersion,
+        "v2_save",
+    )?;
+    assert_eq!(fs::read_to_string(&future_file).map_err(err_str)?, v2_raw);
+    expect_plate_err(
+        &mut app_wd,
+        UiIntent::LoadPlateMapFile { path: String::from("future_schema.cbplate") },
+        ErrorCode::UnsupportedVersion,
+        "v2_load",
+    )?;
 
-    // 3. Cross-format `.curvebook` overwrite refusal (both by `.curvebook` path and disguised `.cbplate` archive)
-    //    plus dirty-flag preservation.
+    // 3. Cross-format `.curvebook` overwrite refusal plus dirty-flag preservation.
     exec(&mut app_wd, "sheet.createData", json!({ "sheet_id": "d1", "kind": "xy", "rows": 2, "cols": 1 }))?;
     exec(&mut app_wd, "project.save", json!({ "path": "study.curvebook" }))?;
-    let project_bytes = fs::read(workdir.path().join("study.curvebook")).map_err(err_s)?;
-    fs::write(workdir.path().join("disguised.cbplate"), &project_bytes).map_err(err_s)?;
+    let project_bytes = fs::read(workdir.path().join("study.curvebook")).map_err(err_str)?;
+    fs::write(workdir.path().join("disguised.cbplate"), &project_bytes).map_err(err_str)?;
     exec(&mut app_wd, "table.setCells", json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] }))?;
     assert!(app_wd.session().is_dirty());
-
     for protected in ["study.curvebook", "disguised.cbplate"] {
-        let err = run_single_plate_intent(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(protected) })
-            .expect_err("SavePlateMapFile must refuse overwriting CurveBook archive");
-        assert_eq!(err.code, ErrorCode::BadInput, "protected `{protected}`");
+        let err = expect_plate_err(&mut app_wd, UiIntent::SavePlateMapFile { path: String::from(protected) }, ErrorCode::BadInput, protected)?;
         assert_eq!(
             err.details.as_ref().and_then(|d| d.get("conflict_kind")).and_then(Value::as_str),
             Some("cross_format_overwrite"),
-            "protected `{protected}` must report cross_format_overwrite"
+            "[{protected}]"
         );
-        assert!(app_wd.session().is_dirty(), "refused save must preserve dirty flag");
+        assert!(app_wd.session().is_dirty(), "[{protected}] refused save must preserve dirty flag");
     }
-    assert_eq!(fs::read(workdir.path().join("study.curvebook")).map_err(err_s)?, project_bytes);
-    assert_eq!(fs::read(workdir.path().join("disguised.cbplate")).map_err(err_s)?, project_bytes);
+    assert_eq!(fs::read(workdir.path().join("study.curvebook")).map_err(err_str)?, project_bytes);
+    assert_eq!(fs::read(workdir.path().join("disguised.cbplate")).map_err(err_str)?, project_bytes);
     assert!(!workdir.path().join("study.curvebook.cbplate").exists());
 
     // 4. Invalid UTF-8 on load fails cleanly with `CorruptData`.
-    fs::write(workdir.path().join("bad_utf8.cbplate"), [0xff_u8, 0xfe_u8, 0x00_u8]).map_err(err_s)?;
-    assert_eq!(
-        run_single_plate_intent(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("bad_utf8.cbplate") })
-            .expect_err("invalid UTF-8 .cbplate must fail")
-            .code,
-        ErrorCode::CorruptData
-    );
+    fs::write(workdir.path().join("bad_utf8.cbplate"), [0xff_u8, 0xfe_u8, 0x00_u8]).map_err(err_str)?;
+    expect_plate_err(&mut app_wd, UiIntent::LoadPlateMapFile { path: String::from("bad_utf8.cbplate") }, ErrorCode::CorruptData, "bad_utf8")?;
     Ok(())
 }
 
@@ -4236,7 +4145,7 @@ fn import_delimited_and_plate_matrix_reject_dense_delimiters_and_bound_preview_r
         "wizard preview must surface parse_error on dense delimiter budget failure"
     );
     assert!(dr_dense.frame_meta().find_by_widget_id("import_paste.preview.error").is_some(), "expected preview error widget");
-    assert!(!wid_enabled(&dr_dense, "modal.ok")?, "modal.ok must be disabled when parse_error is present");
+    assert!(!widget_enabled(&dr_dense, "modal.ok")?, "modal.ok must be disabled when parse_error is present");
 
     // 4. Direct commit from Step 1 on syntax-invalid CSV refuses commit and keeps wizard open.
     let mut app_bad = UiApp::new();
@@ -4444,15 +4353,15 @@ fn generated_x_display_copy_and_find_follow_the_sequence_after_an_exclusion_and_
         1,
         4,
     )
-    .map_err(err_s)?;
+    .map_err(err_str)?;
     for (r, y) in [5.0, 6.0, 7.0, 8.0].into_iter().enumerate() {
         tbl.data_sets[0].cells[r][0] = Cell::number(y);
     }
     let sheet_id = SheetId::new("xy-gen");
-    let mut doc = ProjectDocument::new("Generated X").map_err(err_s)?;
-    doc.data_sheets.push(DataSheet::new(sheet_id.clone(), "Generated", TableArchetype::Xy(tbl)).map_err(err_s)?);
+    let mut doc = ProjectDocument::new("Generated X").map_err(err_str)?;
+    doc.data_sheets.push(DataSheet::new(sheet_id.clone(), "Generated", TableArchetype::Xy(tbl)).map_err(err_str)?);
     doc.active_sheet_id = Some(sheet_id.clone());
-    let mut app = app_from(doc);
+    let mut app = app_from_doc(doc);
     app.sync_views();
     let stub = Arc::new(StubPlatformClipboardAdapter::new());
     app.set_clipboard_adapter(stub.clone());
