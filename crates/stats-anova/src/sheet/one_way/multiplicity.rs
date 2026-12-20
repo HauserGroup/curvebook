@@ -3,7 +3,7 @@ use curvebook_math::dist::{
     dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_sf, norm_two_sided_p, student_t_two_sided_isf, student_t_two_sided_p,
 };
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
-use curvebook_math::{ConfidenceLevel, SafeClamp, format_checklist_p_value};
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use crate::posthoc::{
     ContrastEstimate, ContrastFamilyEval, NamedSliceContrast, compare_contrast_family, compare_independent_contrast_family, mark_pair_significance,
@@ -756,7 +756,7 @@ pub(crate) fn append_group_normality_checklist(checklist: &mut Vec<ChecklistItem
         checklist.push(checklist_item(
             assumption,
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-            Some(format!("min Shapiro-Wilk W = {:.4}, p = {}", sw.statistic, format_checklist_p_value(sw.p_value))),
+            Some(format!("min Shapiro-Wilk W = {:.4}, {}", sw.statistic, crate::format_checklist_p_clause("p", sw.p_value))),
             if violated {
                 "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
@@ -799,7 +799,11 @@ pub(crate) fn append_one_way_checklist(
         out.checklist.push(checklist_item(
             "Homogeneity of variances (Brown-Forsythe)",
             var_status,
-            Some(format!("F = {:.3}, P = {}", res.variance_tests.brown_forsythe_f, format_checklist_p_value(res.variance_tests.brown_forsythe_p))),
+            Some(format!(
+                "F = {:.3}, {}",
+                res.variance_tests.brown_forsythe_f,
+                crate::format_checklist_p_clause("P", res.variance_tests.brown_forsythe_p)
+            )),
             var_explanation,
         ));
     } else if raw_slices.is_empty() {

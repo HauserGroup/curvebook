@@ -4,9 +4,9 @@ use curvebook_doc::{
     ChecklistStatus, DataSheet, MixedModelDfMethod, MultiplicityMethod, ObservationAccounting, ObservationAccountingKind, OneWayAnovaSpec,
     OneWayMethod, PValueFormat, ResidualCovariance, ResultCell, ResultSheet, ResultTabKind, TableArchetype,
 };
+use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::f_sf;
 use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, format_checklist_p_value};
 
 use super::multiplicity::{
     append_friedman_multiplicity, append_group_normality_checklist, append_rm_non_sphericity_family_multiplicity,
@@ -476,13 +476,12 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             }
 
             let sph_status = if rm.sphericity.greenhouse_geisser_eps < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Info };
-            let mauchly_p_lbl =
-                if rm.sphericity.mauchly_p.is_finite() { format_checklist_p_value(rm.sphericity.mauchly_p) } else { String::from("n/a") };
+            let mauchly_clause = crate::format_mauchly_p_clause("Mauchly P", rm.sphericity.mauchly_p, false);
             out.checklist.push(checklist_item(
                 "Sphericity (Mauchly / Greenhouse-Geisser)",
                 sph_status,
                 Some(format!(
-                    "eps_GG = {:.4}, eps_HF = {:.4}, Mauchly P = {mauchly_p_lbl}",
+                    "eps_GG = {:.4}, eps_HF = {:.4}, {mauchly_clause}",
                     rm.sphericity.greenhouse_geisser_eps, rm.sphericity.huynh_feldt_eps
                 )),
                 if geisser_greenhouse {

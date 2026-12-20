@@ -364,6 +364,12 @@ fn checklist_formats_small_variance_components_and_tiny_p_values_adaptively() {
         .find(|c| c.assumption == "Group normality (Shapiro-Wilk)")
         .and_then(|c| c.diagnostic_metric.as_deref())
         .expect("SW metric");
-    assert!(sw_metric.contains("p = < 0.0001"), "expected `< 0.0001` floor for tiny Shapiro-Wilk p: {sw_metric}");
+    assert!(sw_metric.contains("p < 0.0001"), "expected `p < 0.0001` floor for tiny Shapiro-Wilk p: {sw_metric}");
+    assert!(!sw_metric.contains("= <") && !sw_metric.contains("=<"), "must not emit `= <` on sub-1e-4 checklist metric: {sw_metric}");
     assert!(!sw_metric.contains("0.0000"), "must not collapse tiny p to 0.0000: {sw_metric}");
+    for item in &rs_ow.checklist {
+        if let Some(m) = item.diagnostic_metric.as_deref() {
+            assert!(!m.contains("= <") && !m.contains("=<"), "malformed `= <` in checklist metric: {m}");
+        }
+    }
 }

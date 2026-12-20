@@ -9,7 +9,7 @@ use curvebook_doc::{
     ChecklistStatus, FactorialAnovaSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance,
     ResultSheet, ResultTab, ResultTabKind, SubcolumnMode,
 };
-use curvebook_math::{SafeClamp, format_checklist_p_value};
+use curvebook_math::SafeClamp;
 
 use crate::factorial::{FactorialObservations, fit_factorial_anova_with_model_and_subsets};
 use crate::posthoc::FactorialPostHocContext;
@@ -185,8 +185,8 @@ pub(crate) fn push_rm_sphericity_outputs(
         worst_gg = worst_gg.min(s.greenhouse_geisser_eps);
         push_scalar(out, format!("{name}: G-G epsilon"), None, s.greenhouse_geisser_eps);
         push_scalar(out, format!("{name}: H-F epsilon"), None, s.huynh_feldt_eps);
-        let mauchly_lbl = if s.mauchly_p.is_finite() { format_checklist_p_value(s.mauchly_p) } else { String::from("n/a") };
-        summary_parts.push(format!("{name}: eps_GG={:.4}, eps_HF={:.4}, P={mauchly_lbl}", s.greenhouse_geisser_eps, s.huynh_feldt_eps));
+        let mauchly_clause = crate::format_mauchly_p_clause("P", s.mauchly_p, true);
+        summary_parts.push(format!("{name}: eps_GG={:.4}, eps_HF={:.4}, {mauchly_clause}", s.greenhouse_geisser_eps, s.huynh_feldt_eps));
     }
     if !summary_parts.is_empty() {
         out.checklist.push(checklist_item(
@@ -284,7 +284,7 @@ pub(super) fn append_spearman_heteroscedasticity(
         out.checklist.push(checklist_item(
             "Homoscedasticity (Spearman rank test)",
             if homoscedastic { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("rho = {:.4}, P = {}", sp.r, format_checklist_p_value(sp.p_value))),
+            Some(format!("rho = {:.4}, {}", sp.r, crate::format_checklist_p_clause("P", sp.p_value))),
             if homoscedastic {
                 "No violation detected by the Spearman test of fitted values against residual magnitude."
             } else {
@@ -328,8 +328,8 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
         let f_val = term.f_statistic.unwrap_or(0.0);
         let p_gg = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::GreenhouseGeisser)?;
         let p_hf = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::HuynhFeldt)?;
-        let mauchly_lbl = if s.mauchly_p.is_finite() { format_checklist_p_value(s.mauchly_p) } else { String::from("n/a") };
-        summary_parts.push(format!("{}: eps_GG={:.4}, eps_HF={:.4}, P={mauchly_lbl}", term.name, s.greenhouse_geisser_eps, s.huynh_feldt_eps));
+        let mauchly_clause = crate::format_mauchly_p_clause("P", s.mauchly_p, true);
+        summary_parts.push(format!("{}: eps_GG={:.4}, eps_HF={:.4}, {mauchly_clause}", term.name, s.greenhouse_geisser_eps, s.huynh_feldt_eps));
         tab.push_row(
             term.name.clone(),
             [

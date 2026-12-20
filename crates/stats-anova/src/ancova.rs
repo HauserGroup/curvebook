@@ -28,9 +28,9 @@ use curvebook_doc::{
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{f_sf, student_t_two_sided_p};
+use curvebook_math::format_adaptive_scalar;
 use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd, sym_eigen};
 use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_sum_squares};
-use curvebook_math::{format_adaptive_scalar, format_checklist_p_value};
 use serde::{Deserialize, Serialize};
 
 use crate::effect_sizes::compute_anova_effect_sizes_for_n;
@@ -1064,7 +1064,13 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         out.checklist.push(checklist_item(
             "Homogeneity of regression slopes",
             if parallel_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("F({:.0}, {:.0}) = {:.4}, P = {}", hom.df_interaction, hom.df_residual_full, hom.f_statistic, format_checklist_p_value(hom.p_value))),
+            Some(format!(
+                "F({:.0}, {:.0}) = {:.4}, {}",
+                hom.df_interaction,
+                hom.df_residual_full,
+                hom.f_statistic,
+                crate::format_checklist_p_clause("P", hom.p_value)
+            )),
             if parallel_ok {
                 "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power."
             } else {
@@ -1159,7 +1165,7 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
         Ok(sw) => checklist_item(
             "Residual normality (Shapiro-Wilk)",
             if sw.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("Shapiro-Wilk W = {:.4}, P = {}", sw.statistic, format_checklist_p_value(sw.p_value))),
+            Some(format!("Shapiro-Wilk W = {:.4}, {}", sw.statistic, crate::format_checklist_p_clause("P", sw.p_value))),
             if sw.passed {
                 "No violation detected by Shapiro-Wilk on the ANCOVA residuals. Small samples can give this check low power."
             } else {
