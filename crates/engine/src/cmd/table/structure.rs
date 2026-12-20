@@ -793,7 +793,7 @@ fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existin
         g.spec.primary_source_sheet_id == *id
             && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
             && g.spec.series.len() == existing_cols
-            && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i)
     });
     if !has_matching {
         return;
@@ -808,7 +808,7 @@ fn extend_matching_graph_series(doc: &mut ProjectDocument, id: &SheetId, existin
         if g.spec.primary_source_sheet_id == *id
             && matches!(g.spec.kind, GraphKind::Xy | GraphKind::Column | GraphKind::Grouped | GraphKind::Survival)
             && g.spec.series.len() == existing_cols
-            && g.spec.series.iter().enumerate().all(|(i, s)| s.data_set_index == i)
+            && g.spec.series.iter().enumerate().all(|(i, s)| s.source_sheet_id == *id && s.data_set_index == i)
         {
             g.spec.series.extend(new_series.iter().cloned());
         }

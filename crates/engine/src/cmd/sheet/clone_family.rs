@@ -74,7 +74,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
             validate_project_cells(existing_cells, needed)?;
             let mut copy = src.clone();
             copy.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             copy.frozen = parsed.frozen.unwrap_or(false);
@@ -101,7 +101,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("info sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
             copy.linked_data_sheets.clear();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             ctx.session.doc.add_info_sheet(copy)?;
@@ -115,7 +115,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
             copy.analysis.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.analysis.effective_title()));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.analysis.effective_title())));
             validate_title(&title)?;
             copy.analysis.custom_title = Some(title);
             if let Some(ref mut ad) = copy.analyzable_data {
@@ -131,7 +131,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .cloned()
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("graph sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             ctx.session.doc.add_graph_sheet(copy)?;
@@ -144,7 +144,7 @@ pub(crate) fn exec_sheet_duplicate(ctx: &mut Ctx<'_>, parsed: DuplicateSheetPara
                 .cloned()
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("layout sheet `{}` not found", id.as_str())))?;
             copy.id = new_id.clone();
-            let title = parsed.title.unwrap_or_else(|| format!("{} (Copy)", copy.title));
+            let title = parsed.title.unwrap_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} (Copy)", copy.title)));
             validate_title(&title)?;
             copy.title = title;
             ctx.session.doc.add_layout_sheet(copy)?;
@@ -405,7 +405,8 @@ fn clone_family_into_doc(
     };
     reserved.insert(new_data_id.as_str().to_owned());
 
-    let new_title = req.title.map_or_else(|| format!("{} ({})", src_ds.title, req.suffix_label), str::to_owned);
+    let new_title =
+        req.title.map_or_else(|| crate::cmd::helpers::clip_safe_title(&format!("{} ({})", src_ds.title, req.suffix_label)), str::to_owned);
     let clone_opts = CloneDataSheetOptions {
         title: new_title.clone(),
         keep_x_values: req.keep_x_values,
@@ -491,7 +492,7 @@ fn clone_paired_info(
     cloned_info.id = new_info_id.clone();
     cloned_info.origin = None;
     cloned_info.linked_data_sheets = vec![cloned_ds.id.clone()];
-    let info_title = format!("{} Info", cloned_ds.title);
+    let info_title = crate::cmd::helpers::clip_safe_title(&format!("{} Info", cloned_ds.title));
     validate_title(&info_title)?;
     cloned_info.title = info_title;
     let info_remap = BTreeMap::from([(src_info_id.clone(), new_info_id.clone())]);

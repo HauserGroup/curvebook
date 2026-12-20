@@ -264,22 +264,30 @@ fn resolve_user_equation_library_with_direction(
             }
             ExternalPathPolicy::Workdir(guard) => UserEquationLibrary::new(guard.canonical_root().to_path_buf()).with_path_policy(policy.clone()),
             ExternalPathPolicy::SplitRoots(roots) => {
-                let base = if is_write {
-                    roots.write.first().ok_or_else(|| {
+                // Under disjoint SplitRoots, use one canonical default store in the write root
+                // when configured so save/delete and list/get/fit resolve the same library,
+                // falling back to the read root only for read-only policies (`CB-1359`).
+                if is_write {
+                    let base = roots.write.first().ok_or_else(|| {
                         EngineError::with_code(
                             ErrorCode::PathEscape,
                             "external filesystem write to the user equation library is disabled (no --automation-write-root configured)",
                         )
-                    })?
+                    })?;
+                    UserEquationLibrary::new(base.canonical_root().to_path_buf()).with_path_policy(policy.clone()).with_store_in_write_root(true)
+                } else if let Some(write_base) = roots.write.first() {
+                    UserEquationLibrary::new(write_base.canonical_root().to_path_buf())
+                        .with_path_policy(policy.clone())
+                        .with_store_in_write_root(true)
                 } else {
-                    roots.read.first().ok_or_else(|| {
+                    let read_base = roots.read.first().ok_or_else(|| {
                         EngineError::with_code(
                             ErrorCode::PathEscape,
                             "external filesystem read of the user equation library is disabled (no --automation-read-root configured)",
                         )
-                    })?
-                };
-                UserEquationLibrary::new(base.canonical_root().to_path_buf()).with_path_policy(policy.clone())
+                    })?;
+                    UserEquationLibrary::new(read_base.canonical_root().to_path_buf()).with_path_policy(policy.clone())
+                }
             }
             ExternalPathPolicy::Unconstrained => UserEquationLibrary::open_default()?,
         }

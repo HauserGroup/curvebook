@@ -145,18 +145,17 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
         (_, true) => "froze data sheet",
         (_, false) => "unfroze data sheet",
     };
-    Ok(CommandOutcome::mutated(
+    let mut outcome = CommandOutcome::mutated(
         command_id,
         message,
         json!({
             "sheet_id": id.as_str(),
             "section": format!("{section:?}"),
             "frozen": frozen,
-            "recalculated_sheets": recalc.recalculated_sheets,
-            "refreshed_links": recalc.refreshed_links,
         }),
-    )
-    .with_warnings(link_warnings))
+    );
+    recalc.attach_to_outcome(&mut outcome, link_warnings);
+    Ok(outcome)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

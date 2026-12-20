@@ -614,6 +614,18 @@ impl Session {
         self.dirty
     }
 
+    /// Monotonic counter incremented on every clean save/load boundary (`CB-1369`).
+    #[must_use]
+    pub const fn clean_epoch(&self) -> u64 {
+        self.clean_epoch
+    }
+
+    /// Whether this session was created via [`Self::clone_without_history`] for background work.
+    #[must_use]
+    pub const fn is_detached_history(&self) -> bool {
+        self.detached_history
+    }
+
     /// Current number of snapshots retained on the undo stack.
     #[must_use]
     pub fn undo_depth(&self) -> usize {

@@ -717,17 +717,17 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
         None
     };
 
-    let (used_unpacked, archive_bytes, saved_path, saved_fingerprint) = if let Some(ref path) = parsed.path {
+    let (used_unpacked, archive_bytes, bytes_len, saved_path, saved_fingerprint) = if let Some(ref path) = parsed.path {
         let guard = ctx.session.write_guard_context(allow_overwrite);
-        let (use_unpacked, bytes, resolved, fp) =
-            ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
-        (use_unpacked, bytes, Some(resolved), fp)
+        let saved = ctx.session.path_policy.save_project_via_policy(&ctx.session.doc, path, explicit_unpacked, pre_serialized, &guard)?;
+        (saved.used_unpacked, saved.archive_bytes, saved.bytes_len, Some(saved.saved_path), saved.saved_fingerprint)
     } else {
         let bytes = match pre_serialized {
             Some(bytes) => bytes,
             None => save_project_bytes(&ctx.session.doc)?,
         };
-        (false, bytes, None, None)
+        let bytes_len = bytes.len();
+        (false, bytes, bytes_len, None, None)
     };
 
     let reported_path = saved_path.as_ref().map(|p| p.to_string_lossy().into_owned()).or(parsed.path);
@@ -735,7 +735,6 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
         ctx.session.mark_saved_clean_with_fingerprint(resolved_path, saved_fingerprint);
     }
 
-    let bytes_len = archive_bytes.len();
     let encoded = if return_bytes { Some(encode_base64(&archive_bytes)) } else { None };
     Ok(CommandOutcome::read_only(
         "project.save",

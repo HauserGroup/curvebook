@@ -408,10 +408,19 @@ impl UndoEntry {
                     if same_path { file_fingerprint.clone() } else { std::mem::replace(file_fingerprint, inner.file_fingerprint.take()) };
                 inner.file_path = current_path;
                 inner.file_fingerprint = current_fp;
+                let prev_cp_verified = inner.cp_verified;
                 inner.cp_verified = current_cp_verified;
-                Ok((Self(Arc::new(inner)), true))
+                Ok((Self(Arc::new(inner)), prev_cp_verified))
             }
         }
+    }
+
+    /// Refresh retained file path/fingerprint metadata on an undo entry produced by a background
+    /// worker when the live session was saved concurrently (`CB-1369`).
+    pub(crate) fn sync_file_metadata(&mut self, file_path: &Option<PathBuf>, file_fingerprint: &Option<FileFingerprint>) {
+        let inner = Arc::make_mut(&mut self.0);
+        inner.file_path.clone_from(file_path);
+        inner.file_fingerprint.clone_from(file_fingerprint);
     }
 }
 
@@ -588,6 +597,45 @@ mod tests {
             Ok(())
         })?;
         assert_eq!(group_session.document(), &group_before, "caught inner error inside execute_atomic_group must leave doc intact");
+        Ok(())
+    }
+
+    #[test]
+    fn cell_delta_swap_preserves_unverified_checkpoint_flag() -> Result<(), Box<dyn std::error::Error>> {
+        use super::{SingleCellDelta, UndoEntry, UndoMetadata};
+
+        let mut session = Session::new();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D", "kind": "xy" }))?;
+        session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }))?;
+        // Simulate an unverified checkpoint baseline (`HV-598`).
+        let mut doc = session.document().clone();
+        let entry = UndoEntry::from_cell_delta(
+            SingleCellDelta {
+                sheet_id: SheetId::new("d1"),
+                coord: curvebook_doc::CellCoord::new(0, 0, 0),
+                cell: curvebook_doc::Cell::number(99.0),
+                mv_role: None,
+                exclusion_notes: None,
+                plate_well_origins: None,
+                result_sheets: None,
+            },
+            None,
+            None,
+            0,
+            false,
+            UndoMetadata {
+                command_id: String::from("table.setCell"),
+                action_label: String::from("Edit Cell"),
+                target_sheets: vec![SheetId::new("d1")],
+                target_objects: Vec::new(),
+            },
+        );
+        let mut path = None;
+        let mut fp = None;
+        let (swapped, prev_cp_verified) = entry.swap_into_document(&mut doc, &mut path, &mut fp, true)?;
+        assert!(!prev_cp_verified, "CellDelta swap must return saved cp_verified=false, not hardcoded true");
+        let (_swapped_back, restored_cp_verified) = swapped.swap_into_document(&mut doc, &mut path, &mut fp, false)?;
+        assert!(restored_cp_verified, "round-trip swap must return the previously swapped cp_verified=true");
         Ok(())
     }
 }

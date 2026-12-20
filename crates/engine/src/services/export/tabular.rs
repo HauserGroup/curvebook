@@ -89,6 +89,12 @@ pub(super) fn export_csv_artifact(
             "export `tidy: true` cannot be combined with `tab_id` or `tab_index`; omit `tidy` or pass `tidy: false` to export a specific tab",
         ));
     }
+    if tab_id.is_some() && tab_index.is_some() {
+        return Err(EngineError::with_code(
+            ErrorCode::BadInput,
+            "export cannot combine both `tab_id` and `tab_index`; supply at most one tab selector",
+        ));
+    }
     let tab_desc = tab_id.map(|id| format!("tab `{id}`")).or_else(|| tab_index.map(|idx| format!("tab index {idx}")));
     let (target_id, csv_text, warnings) = match resolve_tabular_target(doc, target, tab_desc.is_some(), tab_desc.as_deref())? {
         TabularTarget::Data(ds) => (ds.id.as_str().to_owned(), export_datasheet_to_csv(ds, options)?, Vec::new()),

@@ -260,7 +260,7 @@ pub(super) fn compute_dirty_closure(
     }
     for rs in &doc.result_sheets {
         if (matches!(rs.status, ResultStatus::Dirty) && !rs.frozen)
-            || (matches!(rs.status, ResultStatus::Imported) && rs.analysis.source_sheet_id.as_ref().is_some_and(|src| !known.contains(src)))
+            || (matches!(rs.status, ResultStatus::Imported) && doc.upstream_dependencies(&rs.id).iter().any(|src| !known.contains(src)))
             || (rs.frozen
                 && !rs.is_imported()
                 && rs.status != ResultStatus::FrozenStale
@@ -578,19 +578,14 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
     // edited sources transition cleanly to `ImportedStale` without wiping tabs or becoming `Failed`.
     let desc = descriptor_for_kind(&existing.analysis.kind);
     if desc.recompute_strategy == AnalysisRecomputeStrategy::PreserveSnapshot || existing.is_imported() {
-        let should_mark_stale = match existing.analysis.source_sheet_id.as_ref() {
-            None => false,
-            Some(src_id) => {
-                let source_exists = doc.data_sheet(src_id).is_some() || doc.result_sheet(src_id).is_some();
-                if !source_exists || ctx.stale_upstream.contains(src_id) {
-                    true
-                } else {
-                    let edited_by_seed = ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(src_id));
-                    let mutated_in_pass = ctx.mutated_upstream.contains(src_id);
-                    edited_by_seed || mutated_in_pass
-                }
-            }
-        };
+        let upstream_deps = doc.upstream_dependencies(&existing_id);
+        let should_mark_stale = upstream_deps.iter().any(|up_id| {
+            let exists = doc.sheet_section(up_id).is_some();
+            !exists
+                || ctx.stale_upstream.contains(up_id)
+                || ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(up_id))
+                || ctx.mutated_upstream.contains(up_id)
+        });
         let needs_status_update = should_mark_stale && existing.status != ResultStatus::ImportedStale;
         if needs_status_update {
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
@@ -761,8 +756,11 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
         }
         AnalysisRecomputeStrategy::MonteCarloEngine => match crate::monte_carlo::execute_monte_carlo_analysis(doc, existing, source_ds, cancelled) {
             Ok(rs) => Ok(rs),
-            Err(crate::monte_carlo::MonteCarloExecError::Cancelled(msg)) => return Err(EngineError::with_code(ErrorCode::Cancelled, msg)),
-            Err(crate::monte_carlo::MonteCarloExecError::Domain(msg)) => Err((ErrorCode::SolverFailed, msg)),
+            Err(err @ crate::monte_carlo::MonteCarloExecError::Cancelled(_)) => return Err(EngineError::from(err)),
+            Err(err @ crate::monte_carlo::MonteCarloExecError::Domain(_)) => {
+                let mapped = EngineError::from(err);
+                Err((mapped.code, mapped.message))
+            }
         },
     };
 

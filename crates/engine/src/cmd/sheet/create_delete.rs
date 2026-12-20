@@ -394,14 +394,14 @@ pub(super) fn provision_paired_info_sheet(
         if sheet_id_exists(doc, &iid) {
             return Err(EngineError::with_code(ErrorCode::AlreadyExists, format!("sheet id `{}` already exists in another section", iid.as_str())));
         }
-        let info_title = format!("{data_title} Info");
+        let info_title = crate::cmd::helpers::clip_safe_title(&format!("{data_title} Info"));
         validate_title(&info_title)?;
         let info = InfoSheet::new_preseeded(iid.clone(), info_title)?;
         reserved.insert(iid.as_str().to_owned());
         return Ok((iid, Some(info)));
     }
     let iid = next_unique_id_with_reserved(doc, &format!("info-{}", data_id.as_str()), reserved)?;
-    let info_title = format!("{data_title} Info");
+    let info_title = crate::cmd::helpers::clip_safe_title(&format!("{data_title} Info"));
     validate_title(&info_title)?;
     let info = InfoSheet::new_preseeded(iid.clone(), info_title)?;
     reserved.insert(iid.as_str().to_owned());
@@ -629,9 +629,20 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
                 }
                 let prev = rs.title().to_owned();
                 rs.analysis.set_custom_title(Some(title.clone()))?;
+                if let Some(ref mut ad) = rs.analyzable_data {
+                    ad.set_title(title.clone())?;
+                }
                 prev
             };
             cascaded_sheet_ids = propagate_auto_titles_on_rename(&mut ctx.session.doc, &id, &old_title, &title);
+            let session = &mut *ctx.session;
+            recalc_result = Some(recalculate_dirty_with_links_and_warnings(
+                &mut session.doc,
+                std::slice::from_ref(&id),
+                None,
+                Some(ctx.cancelled),
+                &mut session.recalc_fingerprints,
+            )?);
         }
         SheetSection::Graphs => {
             let gs = ctx
