@@ -58,7 +58,6 @@ const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
     "crates/stats-regression/src/regression/linear.rs",
     "crates/stats-regression/src/regression/poisson.rs",
     "crates/stats/src/lognormal.rs",
-    "crates/transform-curve/src/spline.rs",
     "crates/transform/src/import.rs",
     "crates/transform/src/ops/fraction_of_total.rs",
     "crates/transform/src/ops/row_stats.rs",
