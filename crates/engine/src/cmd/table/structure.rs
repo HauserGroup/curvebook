@@ -297,13 +297,13 @@ fn shift_outbound_live_links_on_insert_column(doc: &mut ProjectDocument, source_
     }
 }
 
-struct PendingMvInsertFormulaRewrites {
+pub(super) struct PendingMvInsertFormulaRewrites {
     calc_var_rewrites: Vec<(usize, String)>,
     result_filter_rewrites: Vec<(usize, String)>,
     result_derived_rewrites: Vec<(usize, usize, String)>,
 }
 
-fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_id: &SheetId, rewrites: PendingMvInsertFormulaRewrites) {
+pub(super) fn apply_mv_insert_formula_rewrites(doc: &mut ProjectDocument, sheet_id: &SheetId, rewrites: PendingMvInsertFormulaRewrites) {
     if let Some(ds) = doc.data_sheet_mut(sheet_id)
         && let TableArchetype::MultipleVariables(mv) = &mut ds.archetype
     {
@@ -381,7 +381,7 @@ pub(super) fn validate_mv_insert_column_no_role_conflict(
     Ok(())
 }
 
-fn plan_mv_formula_rewrites_on_insert_column(
+pub(super) fn plan_mv_formula_rewrites_on_insert_column(
     doc: &ProjectDocument,
     sheet_id: &SheetId,
     mv: &MultipleVariablesTable,

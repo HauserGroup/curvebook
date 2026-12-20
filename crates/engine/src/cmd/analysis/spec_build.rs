@@ -181,9 +181,6 @@ pub(super) fn finalize_built_analysis_spec(
     explicit_empty_selection: bool,
 ) -> Result<(), EngineError> {
     validate_confidence_percent(spec.confidence_level.percent())?;
-    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: None, .. }) = &spec.kind {
-        return Err(bad_input("`rmst_horizon` is required when `compute_rmst` is true; enter a finite positive time horizon (tau > 0)"));
-    }
     let spec_src = spec.source_sheet_id.as_ref().ok_or_else(|| bad_input("`source_sheet_id` is required when creating a computed analysis"))?;
     let source_ds = require_analyzable_data_sheet(doc, spec_src)?;
     validate_and_resolve_spec_for_sheet(source_ds, spec, Some(explicit_empty_selection))
@@ -739,6 +736,7 @@ fn is_omitted_optional_field(kind: &AnalysisKind, key: &str) -> bool {
 fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
     match kind {
         AnalysisKind::LinearRegression(_) => matches!(key, "plot_segments" | "mv_x_columns" | "mv_y_columns"),
+        AnalysisKind::SimpleLogisticRegression(_) => matches!(key, "plot_segments"),
         AnalysisKind::NonlinearRegression(_) => matches!(key, "plot_segments" | "mv_y_column" | "output_significant_digits"),
         AnalysisKind::TwoGroupComparison(_) | AnalysisKind::OneWayAnova(_) | AnalysisKind::NestedComparison(_) => {
             matches!(key, "mv_group_column" | "mv_response_column" | "permutation_count" | "permutation_seed")
@@ -749,18 +747,13 @@ fn field_expects_whole_int(kind: &AnalysisKind, key: &str) -> bool {
         AnalysisKind::Ancova(_) => {
             matches!(key, "mv_group_column" | "mv_response_column" | "covariate_columns" | "permutation_count" | "permutation_seed")
         }
+        AnalysisKind::Manova(_) => matches!(key, "group_column" | "response_columns"),
         AnalysisKind::DescriptiveStats(_) => matches!(key, "significant_digits"),
         AnalysisKind::Contingency(_) => {
-            matches!(
-                key,
-                "nnt_treatment_row"
-                    | "nnt_outcome_column"
-                    | "contingency_count_column"
-                    | "exposure_column"
-                    | "outcome_column"
-                    | "stratum_column"
-                    | "count_column"
-            )
+            matches!(key, "nnt_treatment_row" | "nnt_outcome_column" | "contingency_count_column")
+        }
+        AnalysisKind::CochranMantelHaenszel(_) => {
+            matches!(key, "exposure_column" | "outcome_column" | "stratum_column" | "count_column")
         }
         AnalysisKind::Survival(_) => {
             matches!(key, "mv_time_column" | "mv_status_column" | "mv_status_columns" | "mv_group_column" | "covariate_columns")

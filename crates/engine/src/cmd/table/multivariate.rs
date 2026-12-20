@@ -17,7 +17,6 @@ use super::cells::{
     mutate_doc_data_sheet_and_recalc_with_evaluated_formulas,
 };
 use super::schema::{ColRef, ensure_range_outside_linked_regions};
-use super::structure::validate_mv_insert_column_no_role_conflict;
 use super::titles::{
     collect_downstream_mv_formulas, collect_downstream_mv_role_names, propagate_mv_variable_renames, validate_mv_title_edits_no_formula_collision,
 };
@@ -534,77 +533,97 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
                     .with_remediation("Specify a target column index or a `title` for the calculated variable."));
             }
         };
-        if created_new {
-            if let Some(ref new_title) = p.title {
-                validate_mv_insert_column_no_role_conflict(doc, id, &old_titles, old_titles.len(), new_title)?;
-            }
-        } else if let Some(ref new_title) = p.title
-            && old_titles.get(resolved_col_idx).is_some_and(|old| old != new_title)
-        {
-            let mut proposed_titles = old_titles.clone();
-            if let Some(slot) = proposed_titles.get_mut(resolved_col_idx) {
-                *slot = new_title.clone();
-            }
-            let downstream_formulas = collect_downstream_mv_formulas(doc, id);
-            let downstream_role_names = collect_downstream_mv_role_names(doc, id);
-            if let Some(ds) = doc.data_sheet(id)
-                && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+        let pending_mv_rewrites = if created_new {
+            curvebook_doc::validate_data_sets(old_titles.len().saturating_add(1))?;
+            let next_slots = cur_slots.saturating_add(row_count);
+            curvebook_doc::validate_sheet_cells(next_slots)?;
+            validate_project_cells(other_cells, next_slots)?;
+            if let Some(ref new_title) = p.title
+                && let Some(ds) = doc.data_sheet(id)
+                && let TableArchetype::MultipleVariables(ref mv) = ds.archetype
             {
-                validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, &downstream_role_names, &old_titles, &proposed_titles)?;
+                Some(super::structure::plan_mv_formula_rewrites_on_insert_column(doc, id, mv, old_titles.len(), new_title)?)
+            } else {
+                None
             }
-        }
-        let ds = require_unfrozen_data_sheet_mut(doc, id)?;
-        if !created_new {
-            ensure_range_outside_linked_regions(
-                ds,
-                SheetCellRange::new(CellCoord::new(0, resolved_col_idx, 0), CellCoord::new(row_count.saturating_sub(1), resolved_col_idx, 0)),
-                "convert to calculated variable",
-            )?;
         } else {
-            validate_project_cells(other_cells, cur_slots.saturating_add(row_count))?;
-        }
-
-        let TableArchetype::MultipleVariables(mv) = &mut ds.archetype else {
-            return Err(bad_input(format!("sheet `{id}` is not a MultipleVariables table")));
-        };
-        let col_idx = if created_new {
-            let title = p.title.as_deref().ok_or_else(|| bad_input("missing `title` for new calculated variable"))?;
-            let col = VariableColumn::new(title, row_count)?;
-            mv.variables.push(col);
-            mv.variables.len().saturating_sub(1)
-        } else {
-            resolved_col_idx
-        };
-
-        if col_idx >= mv.variables.len() {
-            return Err(bad_input(format!("variable column {col_idx} out of range")));
-        }
-        let prev_title = if let Some(title) = &p.title {
-            let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
-            let old = var.title.clone();
-            var.title = title.clone();
-            Some(old)
-        } else {
+            if let Some(ref new_title) = p.title
+                && old_titles.get(resolved_col_idx).is_some_and(|old| old != new_title)
+            {
+                let mut proposed_titles = old_titles.clone();
+                if let Some(slot) = proposed_titles.get_mut(resolved_col_idx) {
+                    *slot = new_title.clone();
+                }
+                let downstream_formulas = collect_downstream_mv_formulas(doc, id);
+                let downstream_role_names = collect_downstream_mv_role_names(doc, id);
+                if let Some(ds) = doc.data_sheet(id)
+                    && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+                {
+                    validate_mv_title_edits_no_formula_collision(mv, &downstream_formulas, &downstream_role_names, &old_titles, &proposed_titles)?;
+                }
+            }
             None
         };
-        if let Err(err) = validate_no_formula_cycle(mv, col_idx, &p.formula) {
-            if created_new {
-                mv.variables.pop();
-            } else if let Some(old) = prev_title
-                && let Some(var) = mv.variables.get_mut(col_idx)
-            {
-                var.title = old;
+        let col_idx = {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            if !created_new {
+                ensure_range_outside_linked_regions(
+                    ds,
+                    SheetCellRange::new(CellCoord::new(0, resolved_col_idx, 0), CellCoord::new(row_count.saturating_sub(1), resolved_col_idx, 0)),
+                    "convert to calculated variable",
+                )?;
             }
-            return Err(err.into());
-        }
-        if let Some(var) = mv.variables.get_mut(col_idx) {
-            var.set_calculated_formula(&p.formula);
-        }
-        ds.plate_well_origins.retain(|o| o.coord.col != col_idx);
 
-        evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
-        ds.prune_stale_plate_well_origins();
-        ds.prune_stale_exclusion_notes();
+            let TableArchetype::MultipleVariables(mv) = &mut ds.archetype else {
+                return Err(bad_input(format!("sheet `{id}` is not a MultipleVariables table")));
+            };
+            let col_idx = if created_new {
+                let title = p.title.as_deref().ok_or_else(|| bad_input("missing `title` for new calculated variable"))?;
+                let col = VariableColumn::new(title, row_count)?;
+                mv.variables.push(col);
+                mv.variables.len().saturating_sub(1)
+            } else {
+                resolved_col_idx
+            };
+
+            if col_idx >= mv.variables.len() {
+                return Err(bad_input(format!("variable column {col_idx} out of range")));
+            }
+            let prev_title = if let Some(title) = &p.title {
+                let var = mv.variables.get_mut(col_idx).ok_or_else(|| bad_input(format!("variable column {col_idx} out of range")))?;
+                let old = var.title.clone();
+                var.title = title.clone();
+                Some(old)
+            } else {
+                None
+            };
+            if let Err(err) = validate_no_formula_cycle(mv, col_idx, &p.formula) {
+                if created_new {
+                    mv.variables.pop();
+                } else if let Some(old) = prev_title
+                    && let Some(var) = mv.variables.get_mut(col_idx)
+                {
+                    var.title = old;
+                }
+                return Err(err.into());
+            }
+            if let Some(var) = mv.variables.get_mut(col_idx) {
+                var.set_calculated_formula(&p.formula);
+            }
+            ds.plate_well_origins.retain(|o| o.coord.col != col_idx);
+            col_idx
+        };
+
+        if let Some(rewrites) = pending_mv_rewrites {
+            super::structure::apply_mv_insert_formula_rewrites(doc, id, rewrites);
+        }
+
+        {
+            let ds = require_unfrozen_data_sheet_mut(doc, id)?;
+            evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
+            ds.prune_stale_plate_well_origins();
+            ds.prune_stale_exclusion_notes();
+        }
         if !created_new && p.title.is_some() {
             propagate_mv_variable_renames(doc, id, &old_titles);
         }

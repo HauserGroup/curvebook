@@ -94,6 +94,33 @@ pub(super) fn merge_json_values(base: &mut Value, overlay: &Value) {
     }
 }
 
+/// Return `true` when `val` is a JSON object containing every key in `required_keys`.
+pub(super) fn json_object_has_all_keys(val: &Value, required_keys: &[&str]) -> bool {
+    val.as_object().is_some_and(|map| required_keys.iter().all(|k| map.contains_key(*k)))
+}
+
+/// Return `true` if `val` is `null` or recursively contains any `null` value.
+pub(super) fn json_contains_null(val: &Value) -> bool {
+    match val {
+        Value::Null => true,
+        Value::Object(map) => map.values().any(json_contains_null),
+        Value::Array(arr) => arr.iter().any(json_contains_null),
+        _ => false,
+    }
+}
+
+/// Remove any key in `keys` from `obj` whose current value is JSON `null`, allowing serde's
+/// `#[serde(default)]` to reset non-`Option` fields cleanly when a caller passes explicit `null`.
+pub(super) fn strip_null_default_keys(obj: &mut Value, keys: &[&str]) {
+    if let Some(map) = obj.as_object_mut() {
+        for key in keys {
+            if map.get(*key).is_some_and(Value::is_null) {
+                map.remove(*key);
+            }
+        }
+    }
+}
+
 /// Return a clone of object `val` omitting any key listed in `ignored`.
 pub(super) fn strip_keys(val: &Value, ignored: &[&str]) -> Value {
     let Some(map) = val.as_object() else {
@@ -108,19 +135,27 @@ pub(super) fn strip_keys(val: &Value, ignored: &[&str]) -> Value {
     Value::Object(out)
 }
 
+/// Exact IEEE-754 integer ceiling (`2^53 - 1`, matching `Number.MAX_SAFE_INTEGER`).
+pub(crate) const MAX_EXACT_INT_F64: f64 = 9_007_199_254_740_991.0;
+
+/// Convert a finite non-negative whole-number `f64` up to [`MAX_EXACT_INT_F64`] to `u64`.
+#[must_use]
+pub(crate) fn whole_f64_to_u64(value: f64) -> Option<u64> {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_EXACT_INT_F64 {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(value as u64)
+}
+
 pub(crate) fn parse_u64_json_value(val: &Value, label: &str) -> Result<u64, EngineError> {
     if let Some(raw) = val.as_u64() {
         return Ok(raw);
     }
-    const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
     if let Some(f) = val.as_f64()
-        && f.is_finite()
-        && f >= 0.0
-        && f.fract() == 0.0
-        && f <= MAX_SAFE_INT_F64
+        && let Some(parsed) = whole_f64_to_u64(f)
     {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        return Ok(f as u64);
+        return Ok(parsed);
     }
     Err(bad_input(format!("`{label}` must be a non-negative integer")))
 }
@@ -776,6 +811,9 @@ pub(crate) fn exec_analysis_update_params(ctx: &mut Ctx<'_>, parsed: AnalysisUpd
 
 fn update_params_to_value(parsed: &AnalysisUpdateParams) -> Value {
     let mut map = parsed.extra.clone();
+    if let Some(ref kind) = parsed.kind {
+        map.insert(String::from("kind"), kind.clone());
+    }
     insert_common_metadata_into_map(
         &mut map,
         "title",

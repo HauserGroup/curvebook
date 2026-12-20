@@ -759,3 +759,200 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
     ok_cmd(&mut session, "sheet.duplicate", json!({ "sheet_id": "d-long", "new_sheet_id": "d-long-dup" }));
     ok_cmd(&mut session, "sheet.clonePipeline", json!({ "sheet_id": "d-long", "new_sheet_id": "d-long-clone" }));
 }
+
+#[test]
+fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, FigureStyle, LegendMode, PValueFormat, ResultCell, ResultSheet, ResultStatus, ResultTab,
+        ResultTabKind,
+    };
+
+    let mut session = Session::new();
+    ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data 1", "kind": "column", "cols": 2, "rows": 3 }));
+    ok_cmd(
+        &mut session,
+        "table.setCells",
+        json!({
+            "sheet_id": "d1",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 },
+                { "row": 0, "col": 1, "value": 4.0 }, { "row": 1, "col": 1, "value": 5.0 }, { "row": 2, "col": 1, "value": 6.0 }
+            ]
+        }),
+    );
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1" }));
+    ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1" }));
+
+    // HV-324: full-spec `graph.setSpec` with unchanged `title` does not lock `custom_title = true`, and explicit `custom_title: false` is respected.
+    let full_spec = session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.clone();
+    assert!(!full_spec.custom_title);
+    ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": full_spec }));
+    assert!(!session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.custom_title);
+    ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": { "title": "Explicit Custom" } }));
+    assert!(session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.custom_title);
+    ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": { "title": "Reset Auto", "custom_title": false } }));
+    assert!(!session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.custom_title);
+
+    // HV-322: `LegendSpec`, `FigureStyle`, `AxisSpec` skip_serializing_if resets + explicit `null` vs omitted keys.
+    ok_cmd(
+        &mut session,
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g1",
+            "spec": {
+                "legend": { "mode": "LegendOnly", "bordered": true },
+                "figure_style": { "type_roles": { "tick_pt": 11.0, "axis_title_pt": 13.0 } },
+                "x_axis": { "autolimit_margin": [0.05, 0.1] }
+            }
+        }),
+    );
+    let mid = &session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec;
+    assert_eq!(mid.legend.mode, LegendMode::LegendOnly);
+    assert_eq!(mid.figure_style.type_roles.tick_pt, Some(11.0));
+    assert_eq!(mid.figure_style.type_roles.axis_title_pt, Some(13.0));
+    assert_eq!(mid.x_axis.autolimit_margin, Some((0.05, 0.1)));
+
+    // Explicit null resets `tick_pt` while keeping omitted `axis_title_pt`.
+    ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": { "figure_style": { "type_roles": { "tick_pt": null } } } }));
+    let after_null = &session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec;
+    assert_eq!(after_null.figure_style.type_roles.tick_pt, None);
+    assert_eq!(after_null.figure_style.type_roles.axis_title_pt, Some(13.0));
+
+    // Full serialized `LegendSpec` with default `mode: DirectIfFits`, full `AxisSpec` with `autolimit_margin: None`, and empty `FigureStyle` reset cleanly.
+    let mut next_leg = after_null.legend;
+    next_leg.mode = LegendMode::DirectIfFits;
+    let mut next_x = after_null.x_axis.clone();
+    next_x.autolimit_margin = None;
+    let next_fs = FigureStyle::default();
+    ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": { "legend": next_leg, "x_axis": next_x, "figure_style": next_fs } }));
+    let after_full = &session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec;
+    assert_eq!(after_full.legend.mode, LegendMode::DirectIfFits);
+    assert_eq!(after_full.x_axis.autolimit_margin, None);
+    assert_eq!(after_full.figure_style.type_roles.axis_title_pt, None);
+
+    // HV-355: `SeriesSpec` with `direct_label_offset_pt` round-trips through `graph.setSeries` and rejects non-finite coordinates.
+    ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": "g1", "series_index": 0, "direct_label_offset_pt": [12.5, -4.0] }));
+    let ser = session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.series[0].clone();
+    assert_eq!(ser.direct_label_offset_pt, Some((12.5, -4.0)));
+    let ser_val = serde_json::to_value(&ser).unwrap();
+    ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": "g1", "series": [ser_val] }));
+    ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": "g1", "series_index": 0, "direct_label_offset_pt": null }));
+    assert_eq!(session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.series[0].direct_label_offset_pt, None);
+
+    // HV-354: `sync_linked_axis_after_edit` clears stale `manual_limits` after one-sided limits or axis breaks.
+    ok_cmd(&mut session, "graph.linkAxes", json!({ "sheet_ids": ["g1", "g2"], "axis": "y" }));
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g1", "y_axis": { "min": 0.0, "max": 10.0 } }));
+    assert_eq!(session.document().axis_link_groups[0].manual_limits, Some((0.0, 10.0)));
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g1", "y_axis": { "min": 0.0, "max": null } }));
+    assert_eq!(session.document().axis_link_groups[0].manual_limits, None, "one-sided limit must clear stale manual_limits");
+    ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g1", "y_axis": { "min": 0.0, "max": 10.0 } }));
+    assert_eq!(session.document().axis_link_groups[0].manual_limits, Some((0.0, 10.0)));
+    ok_cmd(
+        &mut session,
+        "graph.setAxes",
+        json!({
+            "sheet_id": "g1",
+            "propagate_to_link_group": true,
+            "y_axis": {
+                "segments": [
+                    AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(4.0), major_tick_interval: None, minor_ticks_per_interval: 0, length_share: 0.5, ..AxisSegment::default() },
+                    AxisSegment { scale: AxisScale::Linear, min: Some(8.0), max: Some(12.0), major_tick_interval: None, minor_ticks_per_interval: 0, length_share: 0.5, ..AxisSegment::default() }
+                ]
+            }
+        }),
+    );
+    assert_eq!(session.document().axis_link_groups[0].manual_limits, None, "axis break must clear stale manual_limits");
+
+    // HV-421: `export.jpg` accepts whole-number float `quality: 85.0`.
+    let jpg_out = ok_cmd(&mut session, "export.jpg", json!({ "sheet_id": "g1", "quality": 85.0, "width_px": 160.0, "height_px": 120.0 }));
+    assert!(jpg_out.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+
+    // CB-1366: canonical `ProjectDocument::resolve_source_data_sheet` stops on Failed result sheets and resolves analyzable_data.
+    ok_cmd(&mut session, "transform.run", json!({ "sheet_id": "tr-ok", "source_sheet_id": "d1", "kind": "normalize" }));
+    assert_eq!(session.document().resolve_source_data_sheet(&SheetId::new("tr-ok")).map(|d| d.id.as_str()), Some("tr-ok"));
+    let mut doc_cb = session.document().clone();
+    let mut failed_rs = ResultSheet::new(AnalysisSpec::new("r-fail", "d1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+    failed_rs.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: String::from("boom") };
+    doc_cb.add_result_sheet(failed_rs).unwrap();
+    assert!(doc_cb.resolve_source_data_sheet(&SheetId::new("r-fail")).is_none());
+
+    // HV-419 + HV-420: `.docx` result table respects `show_significance_stars`, pads ragged headers, skips Failed sheets in implicit methods, and deduplicates `result_sheet_ids`.
+    let mut rs_ok = ResultSheet::new(AnalysisSpec::new("r-docx", "d1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+    rs_ok.analysis.show_significance_stars = false;
+    rs_ok.analysis.p_value_format = PValueFormat::default();
+    rs_ok.status = ResultStatus::UpToDate;
+    let tab = ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::default(),
+        column_headers: vec![String::from("Metric")],
+        row_labels: vec![String::from("Row 1")],
+        rows: vec![vec![
+            ResultCell::PValue { raw: 0.0005, formatted: String::from("0.0005"), stars: String::from("***") },
+            ResultCell::Text(String::from("ExtraCol")),
+        ]],
+        footnotes: Vec::new(),
+    };
+    rs_ok.tabs = vec![tab].into();
+    doc_cb.add_result_sheet(rs_ok).unwrap();
+    let mut s_docx = Session::from_document(doc_cb);
+    let docx_out = ok_cmd(
+        &mut s_docx,
+        "export.docx",
+        json!({ "figure_sheet_ids": ["g1"], "result_sheet_ids": ["r-docx", "r-docx"], "include_methods": true, "return_bytes": true }),
+    );
+    let b64 = docx_out.payload["base64"].as_str().unwrap();
+    let docx_bytes = base64_decode_test(b64);
+    let doc_xml = extract_docx_document_xml(&docx_bytes);
+    assert!(!doc_xml.contains("(***)"), "show_significance_stars=false must omit stars in docx: {doc_xml}");
+    // One result table is emitted per requested ID (2), plus exactly ONE methods report (deduplicated from ["r-docx", "r-docx"]).
+    let single_docx = ok_cmd(
+        &mut s_docx,
+        "export.docx",
+        json!({ "figure_sheet_ids": ["g1"], "result_sheet_ids": ["r-docx"], "include_methods": true, "return_bytes": true }),
+    );
+    let single_xml = extract_docx_document_xml(&base64_decode_test(single_docx.payload["base64"].as_str().unwrap()));
+    assert_eq!(
+        doc_xml.matches("Statistical Methods").count(),
+        single_xml.matches("Statistical Methods").count(),
+        "duplicate result_sheet_ids must not duplicate methods section"
+    );
+    assert_eq!(
+        doc_xml.matches("All analyses were performed").count(),
+        single_xml.matches("All analyses were performed").count(),
+        "duplicate result_sheet_ids must emit methods prose only once"
+    );
+    // HV-419: header row must be padded to 3 cells (row label + 2 data columns) matching data rows.
+    let first_tbl = doc_xml.split("<w:tbl>").nth(1).expect("expected docx table");
+    let header_tr = first_tbl.split("<w:tr>").nth(1).expect("expected header row");
+    assert_eq!(header_tr.matches("<w:tc>").count(), 3, "header row must be padded to data_col_count + row_labels");
+
+    // Implicit `include_methods: true` with empty `result_sheet_ids` must skip `r-fail` cleanly.
+    let implicit_docx = ok_cmd(&mut s_docx, "export.docx", json!({ "figure_sheet_ids": ["g1"], "include_methods": true, "return_bytes": true }));
+    assert!(implicit_docx.payload["byte_len"].as_u64().unwrap_or(0) > 0);
+}
+
+fn base64_decode_test(s: &str) -> Vec<u8> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in s.bytes() {
+        if b == b'=' || b.is_ascii_whitespace() {
+            continue;
+        }
+        let val = TABLE.iter().position(|&c| c == b).expect("valid base64") as u32;
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    out
+}
+
+fn extract_docx_document_xml(docx_bytes: &[u8]) -> String {
+    let reader = curvebook_format::zip::ZipArchive::from_bytes(docx_bytes).expect("valid docx zip");
+    reader.get_utf8("word/document.xml").expect("utf8 xml").expect("word/document.xml").to_owned()
+}

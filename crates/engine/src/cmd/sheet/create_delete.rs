@@ -1066,7 +1066,7 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
     Ok(outcome)
 }
 
-fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> Vec<String> {
+pub(super) fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>) -> Vec<String> {
     let mut deleted_ids: Vec<String> = to_delete.iter().map(|sid| sid.as_str().to_owned()).collect();
     deleted_ids.sort();
 
@@ -1076,6 +1076,7 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     doc.graph_sheets.retain(|gs| !to_delete.contains(&gs.id));
     doc.prune_dangling_axis_link_members();
     doc.layout_sheets.retain(|ls| !to_delete.contains(&ls.id));
+    doc.legacy_unverified_links.retain(|l| !to_delete.contains(&l.sheet_id));
 
     for ds in &mut doc.data_sheets {
         if ds.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
@@ -1085,10 +1086,23 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
     }
     sync_info_linked_data_sheets(doc, to_delete);
     for rs in &mut doc.result_sheets {
-        if let AnalysisKind::PowerAnalysis(p) = &mut rs.analysis.kind
-            && p.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid))
-        {
-            p.info_sheet_id = None;
+        match &mut rs.analysis.kind {
+            AnalysisKind::PowerAnalysis(p) => {
+                if p.info_sheet_id.as_ref().is_some_and(|iid| to_delete.contains(iid)) {
+                    p.info_sheet_id = None;
+                }
+            }
+            AnalysisKind::MonteCarloSimulation(mc) => {
+                if mc.downstream_result_sheet_id.as_ref().is_some_and(|down| to_delete.contains(down)) {
+                    mc.downstream_result_sheet_id = None;
+                }
+                for scalar in &mut mc.tracked_scalars {
+                    if scalar.result_sheet_id.as_ref().is_some_and(|rid| to_delete.contains(rid)) {
+                        scalar.result_sheet_id = None;
+                    }
+                }
+            }
+            _ => {}
         }
     }
     for gs in &mut doc.graph_sheets {
@@ -1114,11 +1128,22 @@ fn prune_deleted_sheets(doc: &mut ProjectDocument, to_delete: &HashSet<SheetId>)
         });
     }
     for ls in &mut doc.layout_sheets {
-        ls.spec.items.retain(|item| match item {
-            LayoutItem::LiveGraph { graph_sheet_id, .. } => !to_delete.contains(graph_sheet_id),
-            LayoutItem::LiveTable { source_sheet_id, .. } => !to_delete.contains(source_sheet_id),
-            LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => true,
+        let mut removed_item_ids: HashSet<String> = HashSet::new();
+        ls.spec.items.retain(|item| {
+            let keep = match item {
+                LayoutItem::LiveGraph { graph_sheet_id, .. } => !to_delete.contains(graph_sheet_id),
+                LayoutItem::LiveTable { source_sheet_id, .. } => !to_delete.contains(source_sheet_id),
+                LayoutItem::TextCallout { .. } | LayoutItem::EmbeddedImage { .. } => true,
+            };
+            if !keep {
+                removed_item_ids.insert(item.id().to_owned());
+            }
+            keep
         });
+        if !removed_item_ids.is_empty() {
+            ls.spec.protrusion_grid.placements.retain(|p| !removed_item_ids.contains(&p.item_id));
+            ls.spec.keep_own_axis_label_panel_ids.retain(|id| !removed_item_ids.contains(id));
+        }
     }
     if doc.active_sheet_id.as_ref().is_some_and(|sid| to_delete.contains(sid)) {
         doc.active_sheet_id = None;

@@ -478,9 +478,13 @@ pub(crate) fn compute_result_input_fingerprint(
                 hasher.write_u64(data_set_index as u64);
                 let title = doc.data_sheet(&data_sheet_id).and_then(|ds| match &ds.archetype {
                     TableArchetype::Xy(xy) => xy.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-                    TableArchetype::Grouped(g) => g.data_sets.get(data_set_index).map(|c| c.title.as_str()),
                     TableArchetype::Column(c) => c.data_sets.get(data_set_index).map(|col| col.title.as_str()),
-                    _ => None,
+                    TableArchetype::Grouped(g) => g.data_sets.get(data_set_index).map(|c| c.title.as_str()),
+                    TableArchetype::Contingency(c) => c.data_sets.get(data_set_index).map(|col| col.title.as_str()),
+                    TableArchetype::Survival(s) => s.cohorts.get(data_set_index).map(|c| c.title.as_str()),
+                    TableArchetype::PartsOfWhole(p) => p.data_sets.get(data_set_index).map(|c| c.title.as_str()),
+                    TableArchetype::MultipleVariables(mv) => mv.variables.get(data_set_index).map(|v| v.title.as_str()),
+                    TableArchetype::Nested(n) => n.groups.get(data_set_index).map(|g| g.title.as_str()),
                 });
                 match title {
                     Some(title) => {

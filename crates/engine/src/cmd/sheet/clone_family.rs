@@ -547,6 +547,9 @@ pub(super) fn clone_downstream_results(
             for note in &mut rs.floating_notes {
                 curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
             }
+            if let Some(analyzable) = &mut rs.analyzable_data {
+                remap_analyzable_data_references(analyzable, id_map);
+            }
         }
     }
     Ok(created)
@@ -587,9 +590,30 @@ pub(super) fn clone_downstream_results_from_slice(
             for note in &mut rs.floating_notes {
                 curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
             }
+            if let Some(analyzable) = &mut rs.analyzable_data {
+                remap_analyzable_data_references(analyzable, id_map);
+            }
         }
     }
     Ok(created)
+}
+
+fn remap_analyzable_data_references(analyzable: &mut DataSheet, id_map: &BTreeMap<SheetId, SheetId>) {
+    if let Some(ref mut info_id) = analyzable.info_sheet_id
+        && let Some(mapped) = id_map.get(info_id)
+    {
+        *info_id = mapped.clone();
+    }
+    for region in &mut analyzable.linked_regions {
+        if let curvebook_doc::LinkSource::InternalSheet { ref mut sheet_id, .. } = region.spec.source
+            && let Some(mapped) = id_map.get(sheet_id)
+        {
+            *sheet_id = mapped.clone();
+        }
+    }
+    for note in &mut analyzable.floating_notes {
+        curvebook_doc::remap_inline_hook_tokens(&mut note.body_markdown, id_map);
+    }
 }
 
 fn remap_result_sheet(
@@ -622,6 +646,7 @@ fn remap_result_sheet(
         res.status = ResultStatus::Dirty;
     } else if let Some(analyzable) = &mut res.analyzable_data {
         analyzable.id = res.id.clone();
+        remap_analyzable_data_references(analyzable, id_map);
     }
     Ok(res)
 }

@@ -2,25 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-use curvebook_doc::{HookSource, LinkSource, ProjectDocument, SheetId, SheetIndex};
+use curvebook_doc::project::{collect_graph_spec_deps, collect_layout_spec_deps};
+use curvebook_doc::{HookSource, ProjectDocument, SheetId, SheetIndex};
 use curvebook_transform::detect_link_cycles;
 
 use crate::EngineError;
-
-fn link_source_sheet_id(source: &LinkSource) -> Option<&SheetId> {
-    match source {
-        LinkSource::InternalSheet { sheet_id, .. } => Some(sheet_id),
-        _ => None,
-    }
-}
-
-fn hook_source_sheet_id(hook: &HookSource) -> Option<&SheetId> {
-    match hook {
-        HookSource::InfoConstant { info_sheet_id, .. } => info_sheet_id.as_ref(),
-        HookSource::ResultScalar { result_sheet_id, .. } => Some(result_sheet_id),
-        HookSource::ColumnTitleValue { data_sheet_id, .. } => Some(data_sheet_id),
-    }
-}
 
 fn walk_origin_info_sheet_id_indexed<'a>(
     index: &SheetIndex<'a>,
@@ -64,66 +50,6 @@ fn walk_origin_info_sheet_id_indexed<'a>(
     resolved
 }
 
-fn check_explicit_self_cycles(doc: &ProjectDocument) -> Result<(), EngineError> {
-    for ds in &doc.data_sheets {
-        if ds.info_sheet_id.as_ref() == Some(&ds.id) {
-            return Err(EngineError::with_code(
-                crate::ErrorCode::CycleDetected,
-                format!("self-referential info sheet binding detected on `{}`", ds.id),
-            ));
-        }
-        for region in &ds.linked_regions {
-            if link_source_sheet_id(&region.spec.source) == Some(&ds.id) {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential link dependency detected on sheet `{}`", ds.id),
-                ));
-            }
-        }
-    }
-
-    for res in &doc.result_sheets {
-        if res.analysis.source_sheet_id.as_ref() == Some(&res.id) {
-            return Err(EngineError::with_code(
-                crate::ErrorCode::CycleDetected,
-                format!("self-referential analysis source detected on result sheet `{}`", res.id),
-            ));
-        }
-        for hook in res.analysis.kind.hooked_sources() {
-            if hook_source_sheet_id(&hook) == Some(&res.id) {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential hook binding detected on result sheet `{}`", res.id),
-                ));
-            }
-        }
-    }
-
-    for graph in &doc.graph_sheets {
-        for dep in collect_graph_spec_deps(&graph.spec, None) {
-            if dep == graph.id {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential dependency detected on graph sheet `{}`", graph.id),
-                ));
-            }
-        }
-    }
-
-    for layout in &doc.layout_sheets {
-        for dep in collect_layout_spec_deps(&layout.spec, None) {
-            if dep == layout.id {
-                return Err(EngineError::with_code(
-                    crate::ErrorCode::CycleDetected,
-                    format!("self-referential dependency detected on layout sheet `{}`", layout.id),
-                ));
-            }
-        }
-    }
-
-    Ok(())
-}
-
 pub(super) type DependentsMap = BTreeMap<SheetId, Vec<SheetId>>;
 
 /// Compute a deterministic topological evaluation order for all sheets in `doc`.
@@ -137,7 +63,6 @@ pub fn topological_order(doc: &ProjectDocument) -> Result<Vec<SheetId>, EngineEr
 pub(super) fn topological_order_with_dependents(doc: &ProjectDocument) -> Result<(Vec<SheetId>, DependentsMap), EngineError> {
     detect_link_cycles(&doc.data_sheets)
         .map_err(|err| EngineError::with_code(crate::ErrorCode::CycleDetected, format!("link cycle detected: {err}")))?;
-    check_explicit_self_cycles(doc)?;
 
     let index = doc.sheet_index();
     let upstream = index.all_upstream_dependencies();
@@ -215,19 +140,6 @@ pub(super) fn topological_order_with_dependents(doc: &ProjectDocument) -> Result
     Ok((order, dependents))
 }
 
-fn push_spec_hook_dep(deps: &mut Vec<SheetId>, hook: &curvebook_doc::HookSource, fallback_info: Option<&SheetId>) {
-    match hook {
-        curvebook_doc::HookSource::InfoConstant { info_sheet_id: Some(id), .. } => deps.push(id.clone()),
-        curvebook_doc::HookSource::InfoConstant { info_sheet_id: None, .. } => {
-            if let Some(id) = fallback_info {
-                deps.push(id.clone());
-            }
-        }
-        curvebook_doc::HookSource::ResultScalar { result_sheet_id, .. } => deps.push(result_sheet_id.clone()),
-        curvebook_doc::HookSource::ColumnTitleValue { data_sheet_id, .. } => deps.push(data_sheet_id.clone()),
-    }
-}
-
 fn validate_spec_deps_acyclic(index: &SheetIndex<'_>, sheet_id: &SheetId, spec_deps: Vec<SheetId>, kind: &str) -> Result<(), EngineError> {
     if spec_deps.iter().any(|dep| dep == sheet_id) {
         return Err(EngineError::with_code(
@@ -285,49 +197,6 @@ pub(crate) fn validate_inline_hook_refs(doc: &ProjectDocument, sheet_id: &SheetI
         }
     }
     Ok(())
-}
-
-fn collect_graph_spec_deps(spec: &curvebook_doc::GraphSpec, paired_info: Option<&SheetId>) -> Vec<SheetId> {
-    let mut deps = Vec::new();
-    deps.push(spec.primary_source_sheet_id.clone());
-    for series in &spec.series {
-        deps.push(series.source_sheet_id.clone());
-        if let Some(ov) = &series.regression_overlay {
-            deps.push(ov.result_sheet_id.clone());
-        }
-    }
-    for cmp in &spec.comparisons {
-        deps.push(cmp.result_sheet_id.clone());
-    }
-    if let Some(cld) = &spec.compact_letter_display {
-        deps.push(cld.result_sheet_id.clone());
-    }
-    for ann in &spec.annotations {
-        if let curvebook_doc::GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. }
-        | curvebook_doc::GraphAnnotation::ModelEquation { result_sheet_id, .. } = ann
-        {
-            deps.push(result_sheet_id.clone());
-        }
-    }
-    for hook in spec.inline_hooks() {
-        push_spec_hook_dep(&mut deps, &hook, paired_info);
-    }
-    deps
-}
-
-fn collect_layout_spec_deps(spec: &curvebook_doc::LayoutSpec, default_info: Option<&SheetId>) -> Vec<SheetId> {
-    let mut deps = Vec::new();
-    for item in &spec.items {
-        match item {
-            curvebook_doc::LayoutItem::LiveGraph { graph_sheet_id, .. } => deps.push(graph_sheet_id.clone()),
-            curvebook_doc::LayoutItem::LiveTable { source_sheet_id, .. } => deps.push(source_sheet_id.clone()),
-            curvebook_doc::LayoutItem::TextCallout { .. } | curvebook_doc::LayoutItem::EmbeddedImage { .. } => {}
-        }
-    }
-    for hook in spec.inline_hooks() {
-        push_spec_hook_dep(&mut deps, &hook, default_info);
-    }
-    deps
 }
 
 /// Validate that candidate `spec` on `graph_id` introduces no self-reference or dependency cycle.
