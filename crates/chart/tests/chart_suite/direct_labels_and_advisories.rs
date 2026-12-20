@@ -294,7 +294,7 @@ fn too_many_colors_ignores_shared_group_colors_and_repel_moves_labels_off_obstac
     use curvebook_chart::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
     use curvebook_chart::{PointPt, RectPt};
 
-    // HV-618: 10 replicate series sharing only 2 distinct colours must NOT trigger too-many-colors advisory.
+    // 10 replicate series sharing only 2 distinct colours must NOT trigger too-many-colors advisory.
     let (doc_rep, mut graph_rep) = make_xy_line_doc(10, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
     let c0 = Rgba8::rgb(0, 114, 178);
     let c1 = Rgba8::rgb(213, 94, 0);
@@ -317,7 +317,7 @@ fn too_many_colors_ignores_shared_group_colors_and_repel_moves_labels_off_obstac
         sc_rep.warnings
     );
 
-    // HV-617: Single label overlapping a data-point obstacle (with no label-label overlap) must repel away.
+    // Single label overlapping a data-point obstacle (with no label-label overlap) must repel away.
     let plot = RectPt::new(0.0, 0.0, 200.0, 200.0);
     let inputs = vec![RepelLabelInput { anchor_pt: PointPt::new(50.0, 100.0), width_pt: 40.0, height_pt: 12.0, priority: 0.0 }];
     // Place an obstacle right inside the label's initial box (around x = 70, y = 90).

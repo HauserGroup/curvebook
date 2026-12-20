@@ -249,7 +249,7 @@ fn contrast_report_ci_method_counts_and_is_potency_parameter() {
 fn nanomolar_contrast_profile_ci_stays_finite_and_respects_cancellation() {
     use std::sync::atomic::AtomicBool;
 
-    // HV-151: on nanomolar-scale Y (SS ~ 1e-20), profile-likelihood contrast CI must remain
+    // on nanomolar-scale Y (SS ~ 1e-20), profile-likelihood contrast CI must remain
     // Finite (not falsely Open/Wald fallback due to `.max(1.0)` floors), and cancellation must abort.
     let model = curvebook_fit_models::library::get_builtin_model("straight_line").expect("straight_line");
     let scale = 1e-9_f64;

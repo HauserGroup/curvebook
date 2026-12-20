@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn hv_235_control_pref_persistence_uses_window_id_baseline_and_preserves_concurrent_edits() -> Result<(), Box<dyn std::error::Error>> {
+    fn control_pref_persistence_uses_window_id_baseline_and_preserves_concurrent_edits() -> Result<(), Box<dyn std::error::Error>> {
         use super::{ControlPostRequestContext, LaunchConfig, serve_control_with_pref_persistence};
         use crate::paths_and_prefs::{configure_window_preferences_for_window, persist_window_preferences_best_effort_for_window, resolve_app_paths};
         use curvebook::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
@@ -290,7 +290,7 @@ mod tests {
         use curvebook_ui_egui::{UiThemeMode, ViewportMetrics};
 
         let dir = std::env::temp_dir().join(format!(
-            "cb-hv235-prefs-{}-{}",
+            "cb-ctrl-prefs-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
         ));
@@ -338,19 +338,19 @@ mod tests {
 
         let saved = load_preferences_file(&app_paths.preferences_file)?;
         assert_eq!(saved.locale.as_deref(), Some("de"));
-        assert_eq!(saved.theme.as_deref(), Some("dark"), "HV-235: Window 1 control save must preserve Window 2's concurrent dark theme edit");
+        assert_eq!(saved.theme.as_deref(), Some("dark"), "Window 1 control save must preserve Window 2's concurrent dark theme edit");
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
     #[test]
-    fn hv_236_stale_control_token_guard_does_not_unlink_newer_instance_token() -> Result<(), Box<dyn std::error::Error>> {
+    fn stale_control_token_guard_does_not_unlink_newer_instance_token() -> Result<(), Box<dyn std::error::Error>> {
         use super::{ControlTokenFileGuard, LaunchConfig, control_token_file_path, resolve_control_auth, write_control_token_file};
         use crate::paths_and_prefs::resolve_app_paths;
 
         let dir = std::env::temp_dir().join(format!(
-            "cb-hv236-tok-{}-{}",
+            "cb-ctrl-tok-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
         ));
@@ -364,7 +364,7 @@ mod tests {
         {
             let _stale = ControlTokenFileGuard { path: token_path.clone(), expected_token: old_auth.as_str().to_owned() };
         }
-        assert!(token_path.exists(), "HV-236: stale guard must not unlink a newer instance's token file");
+        assert!(token_path.exists(), "stale guard must not unlink a newer instance's token file");
         assert_eq!(std::fs::read_to_string(&token_path)?, new_auth.as_str());
 
         {

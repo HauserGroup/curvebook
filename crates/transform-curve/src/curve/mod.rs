@@ -34,7 +34,7 @@ use curvebook_math::sum;
 use curvebook_transform_core::TransformError;
 
 /// Pool tied parametric `(mean, sd, n)` points at the same *X* using scale-invariant sum-of-squares
-/// so neither `1e-160` nor `1e160`/`1e308` underflows or overflows (`HV-566`).
+/// so neither `1e-160` nor `1e160`/`1e308` underflows or overflows.
 pub(super) fn pool_parametric_auc_group(group: &[(f64, SummarizedPoint)]) -> (f64, Option<f64>) {
     let mut n_acc = sum::NeumaierSum::new();
     let mut max_abs_mean = 0.0_f64;
@@ -79,7 +79,7 @@ pub(super) fn pool_parametric_auc_group(group: &[(f64, SummarizedPoint)]) -> (f6
     (mean_p, se)
 }
 
-/// Compute structured [`ObservationAccounting`] for an XY curve analysis (`HV-571`).
+/// Compute structured [`ObservationAccounting`] for an XY curve analysis.
 pub(crate) fn compute_xy_observation_accounting(
     xy: &XyTable,
     active_cols: &[usize],

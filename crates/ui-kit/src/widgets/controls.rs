@@ -986,7 +986,7 @@ mod tests {
     use super::{SwitchRowSpec, TickSliderSpec, TickSliderStop, ZLayer, switch_row, tick_slider};
 
     #[test]
-    fn hv610_tick_slider_handles_nanomolar_range_without_collapsing() {
+    fn tick_slider_handles_nanomolar_range_without_collapsing() {
         let ctx = egui::Context::default();
         let tokens = Tokens::default();
         let mut meta = FrameInspectMeta::default();
@@ -1020,7 +1020,7 @@ mod tests {
     }
 
     #[test]
-    fn hv609_switch_row_propagates_disabled_reason_to_accesskit() {
+    fn switch_row_propagates_disabled_reason_to_accesskit() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let tokens = Tokens::default();

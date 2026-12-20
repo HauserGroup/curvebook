@@ -684,7 +684,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hv106_direct_import_reshape_open_syncs_and_resets_drafts() {
+    fn direct_import_reshape_open_syncs_and_resets_drafts() {
         let mut app = UiApp::new();
         app.grid.import.open = false;
         app.canvas_dialogs.active_dialog = ActiveDialog::ImportReshape;

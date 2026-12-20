@@ -893,7 +893,7 @@ mod tests {
     use crate::i18n::LocalePreset;
 
     #[test]
-    fn hv423_558_shared_hook_preview_localizes_small_values_and_resolves_secondary_info_sheets() {
+    fn shared_hook_preview_localizes_small_values_and_resolves_secondary_info_sheets() {
         let mut doc = ProjectDocument::new("hooks").unwrap();
         let info1 = InfoSheet::new_preseeded("info-1", "Info 1").unwrap();
         let mut info2 = InfoSheet::new_preseeded("info-2", "Info 2").unwrap();

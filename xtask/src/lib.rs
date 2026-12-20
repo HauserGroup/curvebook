@@ -585,7 +585,7 @@ mod tests {
             assert!(super::resolve_prebuilt_example_bin(ex_dir.path(), bad).is_err(), "{bad}");
         }
 
-        // HV-651: RUSTC_WRAPPER forwarding must also forward XTASK_RUSTC_LOCK and XTASK_RUSTC_INNER_WRAPPER.
+        // RUSTC_WRAPPER forwarding must also forward XTASK_RUSTC_LOCK and XTASK_RUSTC_INNER_WRAPPER.
         #[cfg(unix)]
         {
             let env_out = dev_tool_command_with_env("sh", |k| match k {

@@ -255,7 +255,7 @@ fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
     use crate::solver::assembly::{ParamSummaryInputs, build_fitted_parameter_summaries};
     use crate::solver::results::InferenceAvailability;
 
-    // HV-152: A strictly interior nanomolar parameter (5e-10) bounded below by 0.0 must not be
+    // A strictly interior nanomolar parameter (5e-10) bounded below by 0.0 must not be
     // flagged `HitLowerBound`, whereas 0.0 itself must still be flagged.
     let model = get_builtin_model("straight_line").expect("straight_line");
     let ds = vec![DatasetSeries {

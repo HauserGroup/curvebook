@@ -486,7 +486,7 @@ fn transform_dialect_handles_quote_as_delimiter_and_maps_syntax_errors() {
 
 #[test]
 fn import_filter_pattern_uses_unicode_case_and_locale_decimal_separator() {
-    // HV-204: comma-decimal CSV filter_pattern="3,5" matches 3.5, and non-ASCII "änderung" matches "Änderung".
+    // comma-decimal CSV filter_pattern="3,5" matches 3.5, and non-ASCII "änderung" matches "Änderung".
     let mut target = mv_dst("mv-de-filter", &[VariableRole::Categorical, VariableRole::Continuous], 1);
     let spec = ImportLinkSpec {
         source: LinkSource::ExternalDelimitedFile { path: String::from("de.csv"), delimiter: ';', decimal_separator: ',' },
@@ -507,7 +507,6 @@ fn import_filter_pattern_uses_unicode_case_and_locale_decimal_separator() {
 
 #[test]
 fn import_row_exclusion_predicate_supports_unicode_headers_aggregates_and_independent_rng() {
-    // HV-205 (import.rs) & HV-441:
     // 1. Unicode case-insensitive column header lookup ("Änderung" matched by "[änderung]") + column aggregate `mean(...)`.
     let mut target = mv_dst("mv-pred-agg", &[VariableRole::Continuous], 1);
     let spec = clip(

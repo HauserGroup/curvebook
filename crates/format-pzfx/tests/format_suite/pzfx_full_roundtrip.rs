@@ -998,7 +998,7 @@ fn pzfx_roundtrip_preserves_literal_extended_curvebook_tags_without_accumulating
 
 #[test]
 fn pzfx_compare_data_layer_detects_sub_1e12_femtomolar_corruption() {
-    // HV-533: zeroing a femtomolar value (< 1e-12) must be detected by `compare_pzfx_data_layer`.
+    // zeroing a femtomolar value (< 1e-12) must be detected by `compare_pzfx_data_layer`.
     let mut doc = ProjectDocument::new("Femtomolar Scale").unwrap();
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 1, 1).unwrap();
     grp.data_sets[0].cells[0] = vec![Cell::number(1e-14), Cell::number(2e-14)];

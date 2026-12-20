@@ -858,8 +858,8 @@ mod tests {
     }
 
     #[test]
-    fn hv209_verify_repo_provenance_rejects_missing_and_symlinked_tracked_files() {
-        let root = TestDir::new("assets-hv209");
+    fn verify_repo_provenance_rejects_missing_and_symlinked_tracked_files() {
+        let root = TestDir::new("assets-provenance");
         let err_missing = verify_repo_provenance(root.path(), &[String::from("src/ghost.rs")], "", "", "CurveBook").unwrap_err();
         assert!(err_missing.contains("src/ghost.rs") && err_missing.contains("cannot stat tracked file"), "{err_missing}");
 

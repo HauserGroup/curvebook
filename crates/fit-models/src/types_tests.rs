@@ -178,7 +178,7 @@ fn scan_mv_fit_column_audit_counts_excluded_and_non_numeric_across_roles() {
 
 #[test]
 fn grouped_extraction_filters_non_finite_row_numeric_spacing_to_title_or_index() {
-    // HV-027: NaN / ±Inf entries in `row_numeric_spacing` must fall back to row titles or row index.
+    // NaN / ±Inf entries in `row_numeric_spacing` must fall back to row titles or row index.
     let mut g = curvebook_doc::GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 4).unwrap();
     g.row_numeric_spacing = Some(vec![Some(f64::NAN), Some(f64::INFINITY), Some(f64::NEG_INFINITY), Some(42.5)]);
     g.row_titles = vec!["10 mg".to_owned(), "control".to_owned(), "20 mg".to_owned(), "99 mg".to_owned()];

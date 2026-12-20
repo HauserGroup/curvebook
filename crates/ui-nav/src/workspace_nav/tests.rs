@@ -154,7 +154,7 @@ fn cuc_11_imported_stale_and_empty_histogram_status_badges() {
 }
 
 #[test]
-fn hv606_607_608_frozen_stale_imported_badge_ancestor_expand_and_unicode_sort() {
+fn frozen_stale_imported_badge_ancestor_expand_and_unicode_sort() {
     use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ResultStatus};
 
     let mut doc = ProjectDocument::new("hv-nav-suite").unwrap();
@@ -195,7 +195,7 @@ fn hv606_607_608_frozen_stale_imported_badge_ancestor_expand_and_unicode_sort() 
     let mut nav = WorkspaceNavState { nesting_mode: NavigatorNestingMode::NestedResultsUnderData, ..WorkspaceNavState::default() };
     nav.sync_from_document(&doc);
 
-    // HV-606: FrozenStale is dirty & propagates to dependent graph; fresh Imported has Imported badge; fresh frozen has Frozen badge.
+    // FrozenStale is dirty & propagates to dependent graph; fresh Imported has Imported badge; fresh frozen has Frozen badge.
     let fs_entry = nav.all_entries.iter().find(|e| e.sheet_id.as_str() == "r-fs").unwrap();
     assert!(fs_entry.is_dirty, "FrozenStale must set is_dirty");
     assert!(fs_entry.is_frozen);
@@ -209,21 +209,21 @@ fn hv606_607_608_frozen_stale_imported_badge_ancestor_expand_and_unicode_sort() 
     assert!(frz_entry.is_frozen);
     assert!(frz_entry.badges.iter().any(|b| b.kind == NavigatorBadgeKind::Frozen));
 
-    // HV-607: expand_ancestors_for_sheet removes only the target's ancestors, preserving unrelated collapsed parents.
+    // expand_ancestors_for_sheet removes only the target's ancestors, preserving unrelated collapsed parents.
     nav.nested_collapsed_parents.insert(SheetId::from("d1"));
     nav.nested_collapsed_parents.insert(SheetId::from("d2"));
     nav.expand_ancestors_for_sheet(&SheetId::from("r-fs"));
     assert!(!nav.nested_collapsed_parents.contains(&SheetId::from("d1")));
     assert!(nav.nested_collapsed_parents.contains(&SheetId::from("d2")));
 
-    // HV-608: collect_current_family_ids traverses upstream from dependent sheet when family_nodes is empty.
+    // collect_current_family_ids traverses upstream from dependent sheet when family_nodes is empty.
     nav.family_nodes.clear();
     let fam = nav.collect_current_family_ids(&doc);
     assert!(fam.contains(&SheetId::from("r-fs")));
     assert!(fam.contains(&SheetId::from("d1")));
     assert!(fam.contains(&SheetId::from("g-dep")));
 
-    // HV-608: Unicode case-insensitive portfolio card sort (`alpha` < `äpfel` < `Über`).
+    // Unicode case-insensitive portfolio card sort (`alpha` < `äpfel` < `Über`).
     nav.gallery.open = true;
     nav.gallery.filter_folder = Some(SheetFolderKind::Data);
     nav.gallery.sort_order = GallerySortOrder::NameAsc;

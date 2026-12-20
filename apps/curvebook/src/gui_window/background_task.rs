@@ -801,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn hv_166_poll_background_task_records_import_warnings_for_offloaded_import() -> Result<(), Box<dyn std::error::Error>> {
+    fn poll_background_task_records_import_warnings_for_offloaded_import() -> Result<(), Box<dyn std::error::Error>> {
         let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
         let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
             in_window_menus: true,
@@ -835,10 +835,7 @@ mod tests {
         assert!(!app.has_active_background_task());
         let win = app.runtime.window(win_id)?;
         assert!(win.app().document().data_sheet(&curvebook_doc::SheetId::from("ds-warn")).is_some());
-        assert!(
-            !win.app().import_warnings.warnings.is_empty(),
-            "HV-166: background-offloaded table.importCsv must surface non-fatal import warnings"
-        );
+        assert!(!win.app().import_warnings.warnings.is_empty(), "background-offloaded table.importCsv must surface non-fatal import warnings");
         Ok(())
     }
 }

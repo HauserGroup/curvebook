@@ -641,7 +641,7 @@ fn auc_window_boundary_tolerance_rejects_sub_unit_coverage_gap() {
 
 #[test]
 fn auc_picomolar_boundary_tol_rejects_missing_coverage_and_warns_unequal_spans() {
-    // HV-195: picomolar/femtomolar X domains must scale boundary_tol by actual span, not 1.0.
+    // picomolar/femtomolar X domains must scale boundary_tol by actual span, not 1.0.
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
     xy.data_sets[0].title = String::from("Short");
     xy.data_sets[1].title = String::from("Long");
@@ -668,7 +668,7 @@ fn auc_picomolar_boundary_tol_rejects_missing_coverage_and_warns_unequal_spans()
 
 #[test]
 fn auc_bailer_se_and_tie_collapsing_are_scale_invariant_at_extreme_scales() {
-    // HV-566: scaled Bailer SE, replicate tie-collapsing SE, and parametric tie-collapsing SE
+    // scaled Bailer SE, replicate tie-collapsing SE, and parametric tie-collapsing SE
     // must neither underflow to 0.0 at 1e-160 nor overflow to +Inf at 1e160/1e308.
     let base_pts = [(0.0_f64, 1.0_f64, 0.2_f64), (1.0, 3.0, 0.4), (2.0, 2.0, 0.3)];
     let base_se = compute_auc_with_se(&base_pts, &AucOptions::default()).unwrap().standard_error.unwrap();
@@ -716,7 +716,7 @@ fn auc_bailer_se_and_tie_collapsing_are_scale_invariant_at_extreme_scales() {
 
 #[test]
 fn auc_guards_non_finite_cells_long_sheet_id_and_populates_observation_accounting() {
-    // HV-057 & HV-569:
+    //
     // 1. Symmetric huge-magnitude Y that fits in f64 total_area avoids spurious (d0 + d1) overflow
     //    and yields exact finite net_area = 0.0.
     let safe_huge = compute_auc(&[(0.0, 0.9e308), (0.5, 0.9e308), (1.0, -0.9e308), (1.5, -0.9e308)], &AucOptions::default()).unwrap();
@@ -774,7 +774,7 @@ fn auc_guards_non_finite_cells_long_sheet_id_and_populates_observation_accountin
         }
     }
 
-    // HV-571: analysis.id at MAX_SHEET_ID_BYTES must not collide with analyzable_data.id,
+    // analysis.id at MAX_SHEET_ID_BYTES must not collide with analyzable_data.id,
     // and sheet.observation_accounting must be populated accurately.
     let mut xy2 = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
     xy2.data_sets[0].title = String::from("Curve");

@@ -437,8 +437,8 @@ mod tests {
     use super::{EqualizeScalingDialogState, FormatEmbeddedTableDialogState, FormatImageDialogState};
 
     #[test]
-    fn hv646_graph_layout_dialogs_reject_non_finite_or_out_of_domain_dimensions() {
-        let doc = ProjectDocument::new("hv646").unwrap();
+    fn graph_layout_dialogs_reject_non_finite_or_out_of_domain_dimensions() {
+        let doc = ProjectDocument::new("graph-layout-dlg").unwrap();
 
         let eq = EqualizeScalingDialogState {
             layout_sheet_id: Some(SheetId::from("ls-1")),

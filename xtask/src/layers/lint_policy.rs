@@ -785,8 +785,8 @@ mod tests {
     }
 
     #[test]
-    fn hv211_require_workspace_lints_fails_closed_on_missing_or_unreadable_cargo_toml() {
-        let dir = TestDir::new("lint-policy-hv211");
+    fn require_workspace_lints_fails_closed_on_missing_or_unreadable_cargo_toml() {
+        let dir = TestDir::new("lint-policy-missing");
         dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
         dir.write(
             "crates/no_manifest/src/lib.rs",

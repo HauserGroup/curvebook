@@ -170,7 +170,7 @@ pub fn render_floating_bar_bounds(scene: &mut ChartScene, lo: f64, hi: f64, mid:
 }
 
 /// Emit `violin_tails_clamped` when unclipped KDE tails extend beyond the axis range by a
-/// scale-relative tolerance, formatting bounds adaptively for small-scale assays (`HV-480`).
+/// scale-relative tolerance, formatting bounds adaptively for small-scale assays.
 pub(super) fn maybe_warn_violin_tails_clamped(
     warnings: &mut Vec<ChartWarning>,
     val_axis: &SegmentedAxis,
@@ -199,7 +199,7 @@ pub(super) fn maybe_warn_violin_tails_clamped(
     }
 }
 
-/// Parameters for segment-aware KDE violin/raincloud contour emission (`HV-271`, `HV-480`).
+/// Parameters for segment-aware KDE violin/raincloud contour emission.
 pub(super) struct SegmentedViolinContourCfg<'a> {
     pub profile: &'a [(f64, f64)],
     pub base_coord_pt: f64,
@@ -274,7 +274,7 @@ where
     extent_pt
 }
 
-/// Parameters for segment-aware box-and-whisker emission shared by boxplots and rainclouds (`HV-270`, `HV-271`).
+/// Parameters for segment-aware box-and-whisker emission shared by boxplots and rainclouds.
 pub(super) struct SegmentedBoxWhiskerCfg<'a> {
     pub cx: f64,
     pub box_w: f64,

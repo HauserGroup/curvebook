@@ -18,7 +18,7 @@ use super::helpers::{
 };
 use super::{MvFormulaStudioState, MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
 
-/// Cache key for memoized MV formula operand highlights, syntax validation, and cycle checks (`HV-049`).
+/// Cache key for memoized MV formula operand highlights, syntax validation, and cycle checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct MvFormulaEvalCacheKey {
     pub sheet_id: curvebook_doc::SheetId,
@@ -699,7 +699,7 @@ pub(super) fn render_mv_formula_studio(
                 .disabled_reason(edit_disabled_reason),
         );
 
-        // Memoized operand highlights, syntax validation, and cycle check (`HV-049`).
+        // Memoized operand highlights, syntax validation, and cycle check.
         let draft_snapshot = state.mv.formula_draft.clone();
         let eval_ctx = MvFormulaEvalCtx { ds, mv, mutation_seq, active_col, creating_new_col, locale };
         ensure_mv_formula_eval(&mut state.mv, &eval_ctx, &draft_snapshot);

@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(DoubleDouble::ZERO.sqrt(), DoubleDouble::ZERO);
         assert_eq!(DoubleDouble { hi: -0.0, lo: -0.0 }.sqrt(), DoubleDouble::ZERO);
 
-        // Negative values must yield NaN rather than silently returning 0.0 (HV-189).
+        // Negative values must yield NaN rather than silently returning 0.0.
         assert!(DoubleDouble::from_f64(-4.0).sqrt().to_f64().is_nan());
         assert!(DoubleDouble { hi: -4.0, lo: -1e-20 }.sqrt().to_f64().is_nan());
         assert!(DoubleDouble { hi: 0.0, lo: -1e-300 }.sqrt().to_f64().is_nan());
@@ -232,7 +232,7 @@ mod tests {
         assert!(DoubleDouble::from_f64(f64::NAN).sqrt().to_f64().is_nan());
         assert!(DoubleDouble { hi: 1.0, lo: f64::NAN }.sqrt().to_f64().is_nan());
 
-        // Positive lo with hi == 0.0 must not divide by zero (HV-189).
+        // Positive lo with hi == 0.0 must not divide by zero.
         let small = DoubleDouble { hi: 0.0, lo: 1e-300 }.sqrt();
         assert!(small.to_f64().is_finite());
         assert!((small.to_f64() - 1e-150).abs() <= 1e-165, "got {}", small.to_f64());

@@ -361,7 +361,7 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn hv_393_cut_selection_syncs_grid_tool_editing_buffer() -> Result<(), Box<dyn std::error::Error>> {
+    fn cut_selection_syncs_grid_tool_editing_buffer() -> Result<(), Box<dyn std::error::Error>> {
         let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
         let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
             clipboard_adapter: Some(Arc::new(StubPlatformClipboardAdapter::new())),
@@ -382,7 +382,7 @@ mod tests {
         assert!(outcome.handled);
         let win = rt.window(win_id)?;
         assert!(win.app.inline_editor.buffer.is_empty());
-        assert_eq!(win.app.grid.tool.editing_buffer.as_deref(), Some(""), "HV-393: cut_selection must clear grid.tool.editing_buffer");
+        assert_eq!(win.app.grid.tool.editing_buffer.as_deref(), Some(""), "cut_selection must clear grid.tool.editing_buffer");
         Ok(())
     }
 }

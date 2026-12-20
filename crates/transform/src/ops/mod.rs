@@ -499,7 +499,7 @@ mod tests {
             XyTable,
         };
 
-        // HV-200 (a): High-velocity kinetics (Vmax = 1e18 -> intercept a = 1e-18 < 1e-15) must report finite Vmax & Km.
+        // (a): High-velocity kinetics (Vmax = 1e18 -> intercept a = 1e-18 < 1e-15) must report finite Vmax & Km.
         let mut xy_hi = XyTable::new(SubcolumnMode::Single, 1, 4)?;
         for (r, s) in [1.0_f64, 2.0, 4.0, 8.0].into_iter().enumerate() {
             xy_hi.set_x_cell(r, Cell::number(s))?;
@@ -525,7 +525,7 @@ mod tests {
         assert!((vmax - 1e18).abs() <= 1e-10 * 1e18, "got vmax={vmax:e}");
         assert!((km - 2.0).abs() <= 1e-10, "got km={km:e}");
 
-        // HV-200 (b): Tiny substrate S ~ 1e-160 (1/S ~ 1e160 -> unscaled dx*dx overflows) must yield R^2 = 1.0, not 0.0.
+        // (b): Tiny substrate S ~ 1e-160 (1/S ~ 1e160 -> unscaled dx*dx overflows) must yield R^2 = 1.0, not 0.0.
         let mut xy_tiny = XyTable::new(SubcolumnMode::Single, 1, 4)?;
         for (r, s) in [1e-160_f64, 2e-160, 4e-160, 8e-160].into_iter().enumerate() {
             xy_tiny.set_x_cell(r, Cell::number(s))?;

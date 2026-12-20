@@ -977,7 +977,7 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
         String::from_utf8_lossy(&mcpb_fail.stderr)
     );
 
-    // HV-348: missing THIRD-PARTY-LICENSES.html must fail closed in packaging/mcpb/package.py.
+    // missing THIRD-PARTY-LICENSES.html must fail closed in packaging/mcpb/package.py.
     let missing_lic_html = fx.path.join("nonexistent-THIRD-PARTY-LICENSES.html");
     let mcpb_no_lic = Command::new("python3")
         .arg(root.join("packaging/mcpb/package.py"))
@@ -1149,7 +1149,7 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
     let bad_flag = Command::new("sh").arg(archive_root.join("install.sh")).arg("--bogus").output().map_err(|e| format!("install.sh --bogus: {e}"))?;
     assert!(!bad_flag.status.success(), "unknown flag must fail closed");
 
-    // HV-658: relative --prefix must be rejected before writing broken relative Exec=/TryExec= entries.
+    // relative --prefix must be rejected before writing broken relative Exec=/TryExec= entries.
     let rel_prefix = Command::new("sh")
         .arg(archive_root.join("install.sh"))
         .args(["--prefix", "./local-cb"])
@@ -1219,9 +1219,9 @@ fn assert_linux_install_escapes_special_desktop_chars(archive_root: &Path, fx_pa
 
 #[cfg(unix)]
 #[test]
-fn hv051_clean_worktrees_preserves_detached_head_under_apply() -> Result<(), String> {
+fn clean_worktrees_preserves_detached_head_under_apply() -> Result<(), String> {
     let root = workspace_root()?;
-    let fx = TempDirGuard::new("hv051-clean-worktrees")?;
+    let fx = TempDirGuard::new("clean-worktrees")?;
     let repo = fx.path.join("repo");
     fs::create_dir_all(repo.join("scripts")).map_err(|e| e.to_string())?;
     fs::copy(root.join("scripts/clean-worktrees.sh"), repo.join("scripts/clean-worktrees.sh")).map_err(|e| e.to_string())?;
@@ -1265,17 +1265,17 @@ fn hv051_clean_worktrees_preserves_detached_head_under_apply() -> Result<(), Str
 
 #[cfg(unix)]
 #[test]
-fn hv348_hv349_hv351_env_validation_legal_docs_and_glibc_objdump_fail_closed() -> Result<(), String> {
+fn env_validation_legal_docs_and_glibc_objdump_fail_closed() -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
 
     let root = workspace_root()?;
-    let fx = TempDirGuard::new("hv348-349-351")?;
+    let fx = TempDirGuard::new("release-env-glibc")?;
     let fake_repo = fx.path.join("repo");
     fs::create_dir_all(fake_repo.join("packaging")).map_err(|e| e.to_string())?;
     fs::copy(root.join("packaging/env.sh"), fake_repo.join("packaging/env.sh")).map_err(|e| e.to_string())?;
     fs::write(fake_repo.join("Cargo.toml"), "[workspace.package]\nversion = \"0.2.0\"\n").map_err(|e| e.to_string())?;
 
-    // HV-349: invalid CURVEBOOK_VERSION or CURVEBOOK_BUILD_DATE fails closed in env.sh.
+    // invalid CURVEBOOK_VERSION or CURVEBOOK_BUILD_DATE fails closed in env.sh.
     let bad_ver = Command::new("bash")
         .args(["-c", ". \"$1\""])
         .arg("--")
@@ -1294,7 +1294,7 @@ fn hv348_hv349_hv351_env_validation_legal_docs_and_glibc_objdump_fail_closed() -
         .map_err(|e| e.to_string())?;
     assert!(!bad_date.status.success() && String::from_utf8_lossy(&bad_date.stderr).contains("invalid CURVEBOOK_BUILD_DATE"));
 
-    // HV-348: copy_docs fails closed when required legal/attribution docs or THIRD-PARTY-LICENSES.html are missing.
+    // copy_docs fails closed when required legal/attribution docs or THIRD-PARTY-LICENSES.html are missing.
     let dest = fx.path.join("docs-dest");
     fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     let missing_doc = Command::new("bash")
@@ -1329,7 +1329,7 @@ fn hv348_hv349_hv351_env_validation_legal_docs_and_glibc_objdump_fail_closed() -
         .map_err(|e| e.to_string())?;
     assert!(ok_docs.status.success(), "copy_docs with all required docs failed: {}", String::from_utf8_lossy(&ok_docs.stderr));
 
-    // HV-351: smoke-test.sh --check-glibc fails closed when objdump -T fails.
+    // smoke-test.sh --check-glibc fails closed when objdump -T fails.
     let fake_bin = fx.path.join("mock-bin");
     fs::create_dir_all(&fake_bin).map_err(|e| e.to_string())?;
     let bad_objdump = fake_bin.join("objdump");

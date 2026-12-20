@@ -151,7 +151,7 @@ fn validate_baseline_cols_rejects_empty_and_out_of_bounds() {
 
 #[test]
 fn linear_baseline_scales_extreme_x_without_collapsing_slope_to_zero() {
-    // HV-203: |X| >= 1e154 or |dx| < 1e-154 must normalize dx/dy before squaring instead of collapsing slope to 0.0.
+    // |X| >= 1e154 or |dx| < 1e-154 must normalize dx/dy before squaring instead of collapsing slope to 0.0.
     for x_scale in [1e160_f64, 1e-160_f64] {
         let xs = [1.0 * x_scale, 2.0 * x_scale, 3.0 * x_scale, 4.0 * x_scale];
         let ys = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)], vec![Cell::number(40.0)]];

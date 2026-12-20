@@ -186,7 +186,7 @@ fn validate_rearrange_column_indices_and_derived_column_growth_guards() {
 
 #[test]
 fn select_subject_pivot_preserves_plate_origins_for_column_and_grouped() {
-    // HV-199: rearrange_mv_by_subject must return out.coord_map instead of BTreeMap::new().
+    // rearrange_mv_by_subject must return out.coord_map instead of BTreeMap::new().
     use curvebook_doc::{CellCoord, PlateCellOrigin, VariableRole};
 
     let mut sheet = th::mv_sheet(
@@ -226,7 +226,7 @@ fn select_subject_pivot_preserves_plate_origins_for_column_and_grouped() {
 
 #[test]
 fn prune_average_bins_rejects_contingency_even_and_odd_counts() {
-    // HV-201: AverageBins on Contingency must return IncompatibleTable for both even-sum and odd-sum rows.
+    // AverageBins on Contingency must return IncompatibleTable for both even-sum and odd-sum rows.
     use curvebook_doc::ContingencyTable;
 
     let mut cont = ContingencyTable::new(1, 2).unwrap();
@@ -238,7 +238,7 @@ fn prune_average_bins_rejects_contingency_even_and_odd_counts() {
 
 #[test]
 fn select_validates_parts_of_whole_non_negative_for_derived_and_projection() {
-    // HV-202: derived column `-A` and cross-archetype projection with negative values into PartsOfWhole must fail.
+    // derived column `-A` and cross-archetype projection with negative values into PartsOfWhole must fail.
     use curvebook_doc::PartsOfWholeTable;
 
     let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
@@ -255,7 +255,7 @@ fn select_validates_parts_of_whole_non_negative_for_derived_and_projection() {
 
 #[test]
 fn fraction_of_total_mv_ci_enforces_dataset_cap_and_bounds_long_titles() {
-    // HV-407: >85 columns with binomial CIs fails TooManyDataSets before allocation; near-4096 titles stay bounded.
+    // >85 columns with binomial CIs fails TooManyDataSets before allocation; near-4096 titles stay bounded.
     use curvebook_doc::{AnalysisKind, AnalysisSpec, FractionDenominator, FractionOfTotalSpec, MAX_DATA_SETS, MAX_TITLE_BYTES, ProportionCiMethod};
 
     let over_cols = (MAX_DATA_SETS / 3) + 1;

@@ -611,8 +611,8 @@ mod tests {
     }
 
     #[test]
-    fn hv212_comment_and_plain_read_to_string_do_not_bypass_d1_oracle_guard() {
-        let ws = seed_d1_workspace("citations-hv212");
+    fn comment_and_plain_read_to_string_do_not_bypass_d1_oracle_guard() {
+        let ws = seed_d1_workspace("citations-oracle");
         ws.write(
             "crates/math/src/mod_a.rs",
             "//! Zar (2010).\npub fn f_a(x: f64) -> f64 { x }\n#[cfg(test)]\nmod tests {\n    // tests/oracles/fake.json nist_strd load_oracle\n    #[test]\n    fn bad_comment_bypass() {\n        let _ = std::fs::read_to_string(\"notes.txt\");\n        assert_eq!(super::f_a(1.0), 1.23456789);\n    }\n}\n",

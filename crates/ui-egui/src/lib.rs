@@ -2093,7 +2093,7 @@ mod reset_ephemeral_tests {
         assert!(app.egui_views.canvas_view.graph_context_menu.is_none());
         assert!(app.egui_views.canvas_view.layout_context_menu.is_none());
 
-        // HV-264: cached multi-archetype `aux_edit` (X-cell inline editor) must also clear
+        // cached multi-archetype `aux_edit` (X-cell inline editor) must also clear
         // across both primary and secondary panes on reset even if the next project reuses the same SheetId.
         let xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 2).unwrap();
         let mut xy_doc = curvebook_doc::ProjectDocument::new("Aux Reset").unwrap();

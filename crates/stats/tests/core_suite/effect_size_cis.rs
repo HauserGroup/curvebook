@@ -276,7 +276,7 @@ fn unpaired_welch_and_bootstrap_hedges_g_are_scale_invariant_at_extreme_scales()
         let a: Vec<f64> = a_base.iter().map(|&x| x * scale).collect();
         let b: Vec<f64> = b_base.iter().map(|&x| x * scale).collect();
 
-        // HV-394: unpaired and Welch t-tests preserve t, p, Cohen's d, Hedges' g at 1e±160.
+        // unpaired and Welch t-tests preserve t, p, Cohen's d, Hedges' g at 1e±160.
         let u = unpaired_t_test(&a, &b, true, ConfidenceLevel::DEFAULT_95).expect("scaled unpaired");
         assert!((u.t_statistic - u_base.t_statistic).abs() <= 1e-11 * u_base.t_statistic.abs().max(1.0));
         assert!((u.p_value - u_base.p_value).abs() <= 1e-11);
@@ -289,7 +289,7 @@ fn unpaired_welch_and_bootstrap_hedges_g_are_scale_invariant_at_extreme_scales()
         assert!((w.effect_sizes.hedges_g - w_base.effect_sizes.hedges_g).abs() <= 1e-11);
         assert!(w.effect_sizes.hedges_g_ci.is_some());
 
-        // HV-543: two_group_hedges_g_stat and BCa Hedges' g / g_z accelerators stay scale-invariant at 1e±160.
+        // two_group_hedges_g_stat and BCa Hedges' g / g_z accelerators stay scale-invariant at 1e±160.
         let g = two_group_hedges_g_stat(&a, &b).expect("scaled hedges g");
         assert!((g - g_base).abs() <= 1e-11 * g_base.abs().max(1.0));
 
@@ -317,7 +317,7 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
 
     use crate::common::{survival_sheet, xy_sheet};
 
-    // HV-506: paired t and ratio paired t push CohensDz, HedgesGz, and GeometricMeanRatio scalars.
+    // paired t and ratio paired t push CohensDz, HedgesGz, and GeometricMeanRatio scalars.
     let sheet = col_sheet("paired-sc", &[("A", &[10.0, 12.0, 14.0, 16.0, 18.0]), ("B", &[8.0, 9.0, 11.0, 12.0, 13.0])]);
     let rs_p = run_kind(&sheet, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedT, ..Default::default() }))
         .expect("paired t sheet");
@@ -331,7 +331,7 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
     assert!(rs_rp.scalars.iter().any(|s| s.key == "HedgesGz" && s.value.is_finite()));
     assert!(rs_rp.scalars.iter().any(|s| s.key == "GeometricMeanRatio" && s.value > 1.0));
 
-    // HV-507: TOST small-scale bounds and tiny p_TOST never collapse to 0.0000 / 0.000000.
+    // TOST small-scale bounds and tiny p_TOST never collapse to 0.0000 / 0.000000.
     let small_tost_sheet =
         col_sheet("tost-small", &[("A", &[1.0e-7, 1.01e-7, 0.99e-7, 1.005e-7, 0.995e-7]), ("B", &[1.0e-7, 1.008e-7, 0.992e-7, 1.003e-7, 0.997e-7])]);
     let rs_tost = run_kind(
@@ -422,14 +422,14 @@ fn unpaired_effect_size_r_squared_handles_extreme_t_stat_and_geom_ratio_bootstra
     use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
     use curvebook_stats::two_group::welch_t_test;
 
-    // HV-395: |t_stat| > 1e154 overflows t_stat^2 -> r_squared must equal 1.0 (not NaN).
+    // |t_stat| > 1e154 overflows t_stat^2 -> r_squared must equal 1.0 (not NaN).
     let extreme_a = [1.0e160, 1.0e160 + 1.0, 1.0e160 - 1.0, 1.0e160 + 0.5];
     let extreme_b = [0.0, 1.0, -1.0, 0.5];
     let res_t = welch_t_test(&extreme_a, &extreme_b, true, ConfidenceLevel::DEFAULT_95).expect("extreme welch t");
     assert!(res_t.t_statistic.abs() > 1.0e154);
     assert_eq!(res_t.effect_sizes.r_squared, 1.0);
 
-    // HV-118: geom_ratio bootstrap distribution applies change-of-variables Jacobian 1/y and ratio-scale SE.
+    // geom_ratio bootstrap distribution applies change-of-variables Jacobian 1/y and ratio-scale SE.
     let log_sheet = col_sheet("log-boot", &[("Treated", &[40.0, 52.0, 61.0, 48.0, 75.0, 88.0]), ("Control", &[5.0, 6.2, 4.8, 7.1, 5.5, 6.8])]);
     let log_res = run_kind(
         &log_sheet,

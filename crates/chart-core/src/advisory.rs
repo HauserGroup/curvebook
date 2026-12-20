@@ -131,7 +131,7 @@ fn check_too_many_colors(spec: &GraphSpec, doc: &ProjectDocument) -> Option<Char
                 return None;
             }
             let palette_len = spec.palette.descriptor().swatches.len();
-            // Count distinct colours unless every swatch in a <=8-colour palette was exhausted and wrapped (`HV-618`).
+            // Count distinct colours unless every swatch in a <=8-colour palette was exhausted and wrapped.
             let count = if palette_len <= 8 && distinct_colors.len() >= palette_len && spec.series.len() > palette_len {
                 spec.series.len()
             } else {

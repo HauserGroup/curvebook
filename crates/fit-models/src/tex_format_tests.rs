@@ -251,7 +251,7 @@ fn every_builtin_model_provides_own_tex_template() {
 
 #[test]
 fn multi_branch_global_models_format_per_dataset_and_combined_equations() {
-    // HV-465: OneSiteTotalAndNsGlobal & TwoSiteTotalAndNsGlobal respect data_set_index().
+    // OneSiteTotalAndNsGlobal & TwoSiteTotalAndNsGlobal respect data_set_index().
     let ctx_none = TexEquationCtx { params: &[], data_set_index: None, substituted: false, sig_figs: 4 };
     let ctx_ds0 = TexEquationCtx { params: &[], data_set_index: Some(0), substituted: false, sig_figs: 4 };
     let ctx_ds1 = TexEquationCtx { params: &[], data_set_index: Some(1), substituted: false, sig_figs: 4 };
@@ -273,7 +273,7 @@ fn multi_branch_global_models_format_per_dataset_and_combined_equations() {
         assert_eq!(ns_sub, "Y = 0.05 \\cdot X + 12", "{id} ds2 substituted must omit specific binding terms");
     }
 
-    // HV-434: Ec50ShiftRatio renders both Control & Shifted when dataset is None, and single branch per dataset.
+    // Ec50ShiftRatio renders both Control & Shifted when dataset is None, and single branch per dataset.
     for id in ["ec50_shift_ratio_log", "ec50_shift_ratio_conc"] {
         let both = format_model_equation_tex_for_dataset(id, None, &[], None, false, 4);
         assert!(both.contains("Y_{\\text{ctrl}}") && both.contains("Y_{\\text{shifted}}"), "{id} combined: {both}");
@@ -286,12 +286,12 @@ fn multi_branch_global_models_format_per_dataset_and_combined_equations() {
 
 #[test]
 fn subtraction_avoids_double_parens_and_richards_parenthesizes_scientific_s_denom() {
-    // HV-466(a): no double-parenthesized RHS on `a - (b ± c)`.
+    // (a): no double-parenthesized RHS on `a - (b ± c)`.
     assert_eq!(format_model_equation_tex("custom_dsl", Some("Y = a - (b + c)"), &[], false, 4), "Y = a - (b + c)");
     assert_eq!(format_model_equation_tex("custom_dsl", Some("Y = a - (b - c)"), &[], false, 4), "Y = a - (b - c)");
     assert_eq!(format_model_equation_tex("custom_dsl", Some("Y = (a - b) - c"), &[], false, 4), "Y = a - b - c");
 
-    // HV-466(b): RichardsFivePl wraps scientific-notation S in `1 / (5 \times 10^{-5})`.
+    // (b): RichardsFivePl wraps scientific-notation S in `1 / (5 \times 10^{-5})`.
     let log_params = [("Bottom".into(), 0.0), ("Top".into(), 100.0), ("LogEC50".into(), -7.0), ("HillSlope".into(), 1.0), ("S".into(), 5e-5)];
     let log_tex = format_model_equation_tex("log_agonist_vs_response_5pl", None, &log_params, true, 4);
     assert!(log_tex.contains("2^{1 / (5 \\times 10^{-5})}"), "log 5PL must wrap scientific S denom: {log_tex}");
@@ -303,7 +303,7 @@ fn subtraction_avoids_double_parens_and_richards_parenthesizes_scientific_s_deno
 
 #[test]
 fn motulsky_mahan_format_tex_avoids_ks_cancellation_when_ks_much_smaller_than_kf() {
-    // HV-467: slow-off-rate competitor kinetics where K_S ~ 1e-20 << K_F ~ 1.0.
+    // slow-off-rate competitor kinetics where K_S ~ 1e-20 << K_F ~ 1.0.
     // Naive `0.5 * (ka + kb - disc)` cancels to 0.0 and drops to symbolic `K_F, K_S`.
     let params = [
         ("Bmax".into(), 100.0),

@@ -140,7 +140,7 @@ pub(in crate::solver) fn eval_residuals_with_domain(
     eval_residuals_with_domain_ordered(model, layout, obs, theta, require_positive_mean, None, None)
 }
 
-/// Reusable scratch buffers hoisted outside the trust-region inner loop (`HV-255`).
+/// Reusable scratch buffers hoisted outside the trust-region inner loop.
 pub(in crate::solver) struct TrLoopScratch {
     pub(in crate::solver) flat_params: Vec<f64>,
     pub(in crate::solver) trial_y_hat: Vec<f64>,

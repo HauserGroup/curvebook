@@ -753,7 +753,7 @@ fn result_sheet_freeze_pauses_recalc_tracks_stale_and_unfreezes_cleanly() {
 
 #[test]
 fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
-    // HV-017: `sheet.applyPipeline` preserves explicit `BlandAltmanSpec.xy_compare_x_vs_y`.
+    // `sheet.applyPipeline` preserves explicit `BlandAltmanSpec.xy_compare_x_vs_y`.
     let mut s = new_session("Wave13 Sheet");
     exec_cmd(&mut s, "sheet.createData", Caller::Ui, json!({ "sheet_id": "xy-donor", "kind": "xy", "cols": 2, "rows": 4 })).unwrap();
     exec_cmd(&mut s, "sheet.createData", Caller::Ui, json!({ "sheet_id": "xy-target", "kind": "xy", "cols": 2, "rows": 4 })).unwrap();
@@ -791,7 +791,7 @@ fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
         other => panic!("expected BlandAltman, got {other:?}"),
     }
 
-    // HV-230 + HV-231: `sheet.delete` prunes MonteCarloSimulation refs, protrusion_grid placements, keep_own_axis_label_panel_ids, and legacy_unverified_links.
+    // + `sheet.delete` prunes MonteCarloSimulation refs, protrusion_grid placements, keep_own_axis_label_panel_ids, and legacy_unverified_links.
     let mut s_del = new_session("Wave13 Prune");
     exec_cmd(&mut s_del, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 3 })).unwrap();
     exec_cmd(&mut s_del, "table.setCells", Caller::Ui, json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }] })).unwrap();
@@ -837,7 +837,7 @@ fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
     assert!(lay.spec.keep_own_axis_label_panel_ids.is_empty());
     assert!(s_del.document().legacy_unverified_links.is_empty());
 
-    // HV-232: `sheet.duplicateFamily { clear_data: false }` remaps `analyzable_data.{info_sheet_id, linked_regions, floating_notes}`.
+    // `sheet.duplicateFamily { clear_data: false }` remaps `analyzable_data.{info_sheet_id, linked_regions, floating_notes}`.
     let mut s_fam = new_session("Wave13 Family");
     exec_cmd(
         &mut s_fam,
@@ -870,7 +870,7 @@ fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
     assert_eq!(az_cloned.info_sheet_id.as_ref().map(SheetId::as_str), Some(new_info));
     assert!(az_cloned.floating_notes[0].body_markdown.contains(new_info));
 
-    // HV-238: `sheet.reorder` on Info sheets recalculates dependent sheets when `info_sheets[0]` changes.
+    // `sheet.reorder` on Info sheets recalculates dependent sheets when `info_sheets[0]` changes.
     let mut s_reord = new_session("Wave13 Reorder");
     exec_cmd(
         &mut s_reord,
@@ -920,7 +920,7 @@ fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
     );
     assert!(matches!(s_reord.document().result_sheet(&SheetId::new("tr-hook")).unwrap().status, ResultStatus::Failed { .. }));
 
-    // HV-175: `ColumnTitleValue` hooks on MultipleVariables, Nested, Survival, Contingency, and PartsOfWhole invalidate early-cutoff fingerprint on rename.
+    // `ColumnTitleValue` hooks on MultipleVariables, Nested, Survival, Contingency, and PartsOfWhole invalidate early-cutoff fingerprint on rename.
     for (sid, kind) in
         [("mv-ct", "multiple_variables"), ("ne-ct", "nested"), ("su-ct", "survival"), ("co-ct", "contingency"), ("pw-ct", "parts_of_whole")]
     {
@@ -975,7 +975,7 @@ fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
         assert!((after - (10.0 - 7.0) / 93.0 * 100.0).abs() < 1e-6, "early-cutoff fingerprint missed column title rename on {kind}");
     }
 
-    // HV-239: topological_order still rejects self-cycles after removing redundant pre-pass.
+    // topological_order still rejects self-cycles after removing redundant pre-pass.
     let mut cyc_doc = curvebook_doc::ProjectDocument::new("SelfCyc").unwrap();
     let mut ds = curvebook_doc::DataSheet::new(
         "d1",

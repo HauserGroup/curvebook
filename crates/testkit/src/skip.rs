@@ -140,8 +140,8 @@ mod tests {
 
     #[test]
     fn is_required_validates_env_typo_even_when_ci_is_set() {
-        const CHILD_MODE_ENV: &str = "CURVEBOOK_SKIP_HV648_CHILD_MODE";
-        const REQ_VAR: &str = "CURVEBOOK_REQUIRE_HV648_TEST";
+        const CHILD_MODE_ENV: &str = "CURVEBOOK_SKIP_STRICT_CHILD_MODE";
+        const REQ_VAR: &str = "CURVEBOOK_REQUIRE_STRICT_SKIP_TEST";
 
         if let Some(mode) = std::env::var_os(CHILD_MODE_ENV) {
             let req = Requirement::also_in_ci(REQ_VAR);

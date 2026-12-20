@@ -219,7 +219,7 @@ fn snapshots_and_readability() {
     let err_html = super::check_guide_readability(t2.path()).unwrap_err();
     assert!(err_html.contains("Tier 2 user reference contains repo-internal path `apps/`"), "{err_html}");
 
-    // HV-332: Tier 1 Markdown guides and Tier 1 HTML landing pages must also reject repo-internal paths.
+    // Tier 1 Markdown guides and Tier 1 HTML landing pages must also reject repo-internal paths.
     t2.write(
         "docs/privacy.html",
         "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n<html lang=\"en\"><body><main><p>Clean privacy note.</p></main></body></html>\n",

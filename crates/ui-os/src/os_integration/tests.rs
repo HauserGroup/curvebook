@@ -526,7 +526,7 @@ fn xdg_print_portal_async_offloads_blocking_response_wait_and_cleans_stage_dir()
     let started = Instant::now();
     let launched = super::launch_xdg_print_portal_async_with(portal, &mut stage_dir, &pdf_path, "Assay Figure")?;
     let elapsed = started.elapsed();
-    assert!(elapsed < Duration::from_millis(500), "HV-554: portal launch must not block UI thread (took {elapsed:?})");
+    assert!(elapsed < Duration::from_millis(500), "portal launch must not block UI thread (took {elapsed:?})");
     let (status, handle) = launched.expect("expected async portal launch");
     assert_eq!(status.availability, super::OsAdapterAvailability::Submitted);
     assert_eq!(status.backend, "org.freedesktop.portal.Print");
@@ -602,7 +602,7 @@ fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> 
         assert!(platform.emf_bytes.is_none());
     }
 
-    // HV-150: HTML-only bundle uses the raster PNG data URI without encoding discarded SVG.
+    // HTML-only bundle uses the raster PNG data URI without encoding discarded SVG.
     let html_only = ClipboardBundle::from_scene_with_flavors(
         &scene,
         144,
@@ -616,8 +616,8 @@ fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> 
 }
 
 #[test]
-fn windows_and_linux_clipboard_helpers_meet_hv149_hv275_hv276() {
-    // HV-149: Windows EMF clipboard script empties clipboard when EMF-only, checks SetClipboardData
+fn windows_and_linux_clipboard_helpers_reject_oversized_and_unsafe_inputs() {
+    // Windows EMF clipboard script empties clipboard when EMF-only, checks SetClipboardData
     // return handle, and frees HENHMETAFILE via DeleteEnhMetaFile when ownership is not transferred.
     let ps_script = super::clipboard::windows::PS_WRITE_PASTEBOARD;
     assert!(ps_script.contains("DeleteEnhMetaFile"));
@@ -625,7 +625,7 @@ fn windows_and_linux_clipboard_helpers_meet_hv149_hv275_hv276() {
     assert!(ps_script.contains("$setHandle = [LcEmfClip]::SetClipboardData(14, $hemf)"));
     assert!(ps_script.contains("if (-not $transferred)"));
 
-    // HV-275: Windows text clipboard prefers UTF-8 PowerShell Set-Clipboard / Get-Clipboard -Raw.
+    // Windows text clipboard prefers UTF-8 PowerShell Set-Clipboard / Get-Clipboard -Raw.
     let win_write = super::clipboard::windows_pasteboard_write_candidates();
     assert_eq!(win_write.first().map(|c| c.program.as_str()), Some("powershell"));
     let write_cmd = win_write[0].args.last().map(String::as_str).unwrap_or("");
@@ -639,7 +639,7 @@ fn windows_and_linux_clipboard_helpers_meet_hv149_hv275_hv276() {
     assert!(read_cmd.contains("OutputEncoding = [System.Text.Encoding]::UTF8"));
     assert!(read_cmd.contains("Get-Clipboard -Raw"));
 
-    // HV-276: Linux clipboard image candidates include PNG, JPEG, and TIFF for Wayland and X11.
+    // Linux clipboard image candidates include PNG, JPEG, and TIFF for Wayland and X11.
     let linux_img = super::clipboard::linux_clipboard_image_candidates(true, true);
     let mimes: Vec<&str> = linux_img
         .iter()

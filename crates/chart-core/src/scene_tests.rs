@@ -274,7 +274,7 @@ fn inset_fit_summary_and_ungrouped_legend_do_not_self_collide_in_preflight() {
 
 #[test]
 fn preflight_skips_empty_clipped_text_and_flags_non_finite_font_size_and_path_bbox_works() {
-    // HV-413: invisible text inside empty clip emits zero preflight warnings.
+    // invisible text inside empty clip emits zero preflight warnings.
     let mut s_empty_clip = ChartScene::new("pf-empty-clip", "Empty Clip", 100.0, 100.0, Some(Rgba8::WHITE));
     s_empty_clip.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(10.0, 10.0, 0.0, 0.0) });
     s_empty_clip.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -288,7 +288,7 @@ fn preflight_skips_empty_clipped_text_and_flags_non_finite_font_size_and_path_bb
     s_empty_clip.primitives.push(ScenePrimitive::PopClip);
     assert!(preflight_check_scene(&s_empty_clip).is_empty(), "empty-clipped text must not trigger preflight issues");
 
-    // HV-413: visible text with non-finite font_size_pt is flagged as clipped/non-finite.
+    // visible text with non-finite font_size_pt is flagged as clipped/non-finite.
     for bad_fs in [f64::NAN, f64::INFINITY] {
         let mut s_bad_fs = ChartScene::new("pf-bad-fs", "Bad FS", 100.0, 100.0, Some(Rgba8::WHITE));
         s_bad_fs.primitives.push(ScenePrimitive::Text(PositionedText {
@@ -303,7 +303,7 @@ fn preflight_skips_empty_clipped_text_and_flags_non_finite_font_size_and_path_bb
         assert!(issues.iter().any(|i| i.message.contains("non-finite")), "non-finite font_size_pt ({bad_fs}) must emit preflight issue: {issues:?}");
     }
 
-    // HV-287: Path2D::bbox_pt returns None for empty/non-finite and tight control-point box for finite paths.
+    // Path2D::bbox_pt returns None for empty/non-finite and tight control-point box for finite paths.
     assert_eq!(Path2D::new().bbox_pt(), None);
     let r = Path2D::rect(RectPt::new(5.0, 10.0, 20.0, 30.0)).bbox_pt().expect("rect bbox");
     assert!((r.x - 5.0).abs() < 1e-12 && (r.y - 10.0).abs() < 1e-12 && (r.width - 20.0).abs() < 1e-12 && (r.height - 30.0).abs() < 1e-12);

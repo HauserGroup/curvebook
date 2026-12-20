@@ -563,7 +563,7 @@ mod tests {
                 .unwrap_err()
                 .contains("hardcoded `--default-toolchain")
         );
-        // HV-654: parameterized `--default-toolchain=$VAR` passes, while `#` inside quotes cannot hide a hardcoded pin.
+        // parameterized `--default-toolchain=$VAR` passes, while `#` inside quotes cannot hide a hardcoded pin.
         dir.write(
             ".github/workflows/a.yml",
             "name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: rustup-init --default-toolchain=\"$TOOLCHAIN\" --default-toolchain=${{ env.TC }}\n",

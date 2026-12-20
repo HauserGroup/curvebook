@@ -263,7 +263,7 @@ fn cb145_mice_fully_excluded_row_position_invariant_and_partial_policy() {
 
 #[test]
 fn mice_pmm_preserves_donor_matching_on_femtomolar_scale_data() {
-    // HV-113: Removing `.max(1.0)` from the PMM tie cutoff ensures femtomolar (~1e-14) data
+    // Removing `.max(1.0)` from the PMM tie cutoff ensures femtomolar (~1e-14) data
     // matches donors near the predicted value instead of collapsing to uniform random sampling.
     let labels = vec![String::from("X"), String::from("Y")];
     let x_base: Vec<Option<f64>> = (1..=20).map(|i| Some(i as f64 + if i % 2 == 0 { 0.25 } else { 0.0 })).collect();

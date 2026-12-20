@@ -139,7 +139,7 @@ fn reconstruct_rejects_impossible_moments_and_overflows() -> Result<(), SummaryP
         let frac = SummarizedPoint::reconstruct(mode, &[Cell::number(10.0), Cell::number(2.0), Cell::number(2.5)]);
         assert!(matches!(frac, Err(SummaryPointError::SampleSizeBelowOne { n }) if (n - 2.5).abs() < 1e-12));
 
-        // Huge integer N above u32::MAX must be rejected rather than saturating downstream `as usize` (HV-225).
+        // Huge integer N above u32::MAX must be rejected rather than saturating downstream `as usize`.
         for huge_n in [(u32::MAX as f64) + 1.0, 5e9, 1e25] {
             let err = SummarizedPoint::reconstruct(mode, &[Cell::number(10.0), Cell::number(0.0), Cell::number(huge_n)]);
             assert!(matches!(err, Err(SummaryPointError::SampleSizeBelowOne { n }) if n == huge_n), "mode={mode:?} huge_n={huge_n}: {err:?}");

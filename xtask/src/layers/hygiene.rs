@@ -490,7 +490,7 @@ mod tests {
         dir.write("crates/mcp/src/bad_method.rs", "pub fn f(p: &std::path::Path) { let _ = p\n    .canonicalize ();\n}\n");
         dir.write("crates/engine/src/bad_file_options.rs", "pub fn f() { let _ = std::fs::File::options().write(true); }\n");
         dir.write("crates/format/src/bad_assoc.rs", "use std::path::Path;\npub fn f(p: &Path) { let _ = Some(p).map(Path::canonicalize); }\n");
-        // HV-631: module aliases and glob imports of std::fs must not bypass raw-ambient-fs.
+        // module aliases and glob imports of std::fs must not bypass raw-ambient-fs.
         dir.write("crates/engine/src/bad_fs_alias.rs", "use std::fs as f;\npub fn g() { let _ = f::OpenOptions::new(); }\n");
         dir.write("crates/engine/src/bad_fs_glob.rs", "use std::fs::*;\npub fn g() { let _ = OpenOptions::new(); }\n");
         dir.write(
@@ -540,7 +540,7 @@ mod tests {
         dir.write("crates/engine/src/bad_std.rs", "pub fn f() { let _ = std::thread::spawn(|| {}); }\n");
         dir.write("crates/engine/src/bad_short.rs", "use std::thread;\npub fn f() { let _ = thread::spawn(|| {}); }\n");
         dir.write("crates/engine/src/bad_use.rs", "use std::thread::{self, spawn};\npub fn f() { let _ = spawn(|| {}); }\n");
-        // HV-631: module aliases and glob imports of std::thread must not bypass raw-thread-spawn.
+        // module aliases and glob imports of std::thread must not bypass raw-thread-spawn.
         dir.write("crates/engine/src/bad_alias.rs", "use std::thread as t;\npub fn f() { let _ = t::spawn(|| {}); }\n");
         dir.write("crates/engine/src/bad_glob.rs", "use std::thread::*;\npub fn f() { let _ = spawn(|| {}); }\n");
         dir.write("crates/engine/src/ok_builder.rs", "pub fn f() { let _ = std::thread::Builder::new().name(\"w\".into()).spawn(|| {}); }\n");

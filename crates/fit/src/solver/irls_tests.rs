@@ -196,7 +196,7 @@ fn shared_poisson_fit_stores_deviance_in_per_dataset_weighted_ss() {
     use curvebook_doc::{FitMethod, ParameterRule, ParameterScope};
     use curvebook_fit_models::library::get_builtin_model;
 
-    // HV-491: shared-parameter PoissonDeviance fit must store Poisson deviance (not Pearson chi^2)
+    // shared-parameter PoissonDeviance fit must store Poisson deviance (not Pearson chi^2)
     // in each FittedDatasetResult::weighted_ss, matching poisson_gof.deviance and summing to fit.weighted_ss.
     let model = get_builtin_model("straight_line").expect("straight_line");
     let ds0 = DatasetSeries {
@@ -256,7 +256,7 @@ fn shared_poisson_fit_stores_deviance_in_per_dataset_weighted_ss() {
 fn weighted_gof_and_pure_error_scale_invariant_at_extreme_y() {
     use crate::solver::inference::{compute_weighted_gof, group_pure_error_ss_ls, obs_y_centered_ss, obs_y_ss};
 
-    // HV-492: under InvY2 (sqrt_weight = 1/|y|), extreme |y| = 1e-160 and 1e160 must match unit scale
+    // under InvY2 (sqrt_weight = 1/|y|), extreme |y| = 1e-160 and 1e160 must match unit scale
     // without overflowing or underflowing sqrt_weight^2.
     let base_ys = [1.0_f64, 2.0, 4.0, 8.0];
     let mk_obs = |scale: f64| -> Vec<ObsRecord> {

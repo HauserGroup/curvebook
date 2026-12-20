@@ -1100,7 +1100,7 @@ impl DesktopHostRuntime {
                 if archive_bytes_match_doc && let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
                     if win.recovery_journal.is_some() {
                         // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
-                        // recovery dir so a crash or clean-close restart never resurrects it (`HV-389`).
+                        // recovery dir so a crash or clean-close restart never resurrects it.
                         win.checkpoint_recovery_journal_from_saved_file(&archive_path)?;
                     } else {
                         win.deferred_journal_seed = true;

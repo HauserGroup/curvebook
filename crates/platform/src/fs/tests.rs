@@ -818,7 +818,7 @@ fn is_pid_alive_falls_through_to_kill_probe_when_proc_hides_pid() {
             Some(true)
         },
     );
-    assert!(kill_called, "HV-556: missing /proc/<pid> must fall through to kill -0 probe");
+    assert!(kill_called, "missing /proc/<pid> must fall through to kill -0 probe");
     assert_eq!(res, Some(true));
 
     // Positive `/proc/<pid>` visibility short-circuits without invoking `kill`.

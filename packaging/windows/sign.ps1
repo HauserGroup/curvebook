@@ -150,7 +150,7 @@ try {
     $signToolArch = if ($script:SignTool -match '\\arm64\\signtool\.exe$') { 'arm64' } else { 'x64' }
     $dlib = $allDlibs | Where-Object { $_.FullName -match "\\$signToolArch\\" } | Select-Object -First 1
     if (-not $dlib -and $signToolArch -eq 'arm64') {
-      # HV-029: if the NuGet package only ships x64 Azure.CodeSigning.Dlib.dll, pair it with x64 signtool.exe
+      # if the NuGet package only ships x64 Azure.CodeSigning.Dlib.dll, pair it with x64 signtool.exe
       # rather than loading an x64 DLL into an ARM64 signtool.exe process (ERROR_BAD_EXE_FORMAT).
       $dlib = $allDlibs | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
       if ($dlib) {

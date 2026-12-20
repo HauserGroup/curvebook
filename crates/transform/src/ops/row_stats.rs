@@ -814,7 +814,7 @@ mod tests {
 
     #[test]
     fn column_row_stats_validates_parametric_summary_and_emits_pre_summarized_note() {
-        // HV-580: pre-summarized ColumnTable must validate via SummarizedPoint::reconstruct and emit footnote.
+        // pre-summarized ColumnTable must validate via SummarizedPoint::reconstruct and emit footnote.
         let mut bad_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::default(), SubcolumnMode::MeanSdN, 2, 2).unwrap();
         bad_col.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(-1.0), Cell::number(3.0)];
         bad_col.data_sets[1].cells[0] = vec![Cell::number(12.0), Cell::number(1.0), Cell::number(3.0)];

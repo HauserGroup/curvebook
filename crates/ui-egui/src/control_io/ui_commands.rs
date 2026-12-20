@@ -229,7 +229,7 @@ mod tests {
     use crate::{UiApp, dispatch_ui_command};
 
     #[test]
-    fn hv643_copy_troubleshooting_info_writes_summary_to_clipboard_state() {
+    fn copy_troubleshooting_info_writes_summary_to_clipboard_state() {
         let mut app = UiApp::new();
         assert!(app.interaction.last_clipboard_text.is_none());
         let val = dispatch_ui_command(&mut app, "help.copy_troubleshooting_info", &json!({})).expect("dispatch ok").expect("known command");

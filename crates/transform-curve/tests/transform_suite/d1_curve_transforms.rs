@@ -314,7 +314,7 @@ fn curve_calculus_validates_parametric_summary_y_and_populates_observation_accou
     use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, CurveCalculusOp, CurveCalculusSpec, DataSheet, SubcolumnMode, TableArchetype, XyTable};
     use curvebook_transform_curve::execute_curve_calculus_cancellable;
 
-    // HV-570: malformed parametric pre-summarized Y (negative SD or N = 0) must return SummaryPoint error.
+    // malformed parametric pre-summarized Y (negative SD or N = 0) must return SummaryPoint error.
     let mut bad_xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
     for r in 0..3 {
         bad_xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
@@ -328,7 +328,7 @@ fn curve_calculus_validates_parametric_summary_y_and_populates_observation_accou
     let ctx = curvebook_transform_curve::TransformContext::default();
     assert!(matches!(execute_curve_calculus_cancellable(&bad_sheet, &analysis, &spec, &ctx, None), Err(TransformError::SummaryPoint(_))));
 
-    // HV-571: valid curve calculus execution populates observation_accounting.
+    // valid curve calculus execution populates observation_accounting.
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
     for (r, x) in [0.0_f64, 1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
         xy.set_x_cell(r, Cell::number(x)).unwrap();

@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn hv624_simulate_distributions_rejects_invalid_and_non_finite_parameters() {
+    fn simulate_distributions_rejects_invalid_and_non_finite_parameters() {
         let mut sim = SimulateDistributionsDialogState::default();
         sim.columns[0].sd = -1.0; // Negative Gaussian SD
         assert!(sim.commit_intent().is_none(), "negative Gaussian SD must be rejected");

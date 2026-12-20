@@ -504,7 +504,7 @@ fn multiple_row_tests_student_nonparametric_and_mv_archetypes() {
     .unwrap();
     assert_eq!(tab_by_kind(&wil, ResultTabKind::MultipleComparisons).rows.len(), 3);
 
-    // HV-120: nonparametric multiple-row tables report group Medians and label Hodges-Lehmann shift / pseudomedian honestly.
+    // nonparametric multiple-row tables report group Medians and label Hodges-Lehmann shift / pseudomedian honestly.
     let skew_sheet = grouped_sheet(
         "mr-np-skew",
         SubcolumnMode::RawReplicates(5),

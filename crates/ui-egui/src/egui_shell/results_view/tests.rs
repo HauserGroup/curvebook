@@ -1230,7 +1230,7 @@ fn cb_1286_and_cb_1332_se_context_reuses_cached_arc_and_gc_evicts_when_omitted()
 }
 
 #[test]
-fn hv215_results_view_resize_handles_expose_labeled_splitter_accesskit_nodes() {
+fn results_view_resize_handles_expose_labeled_splitter_accesskit_nodes() {
     let (doc, _rs_id) = make_nl_test_sheet();
     let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
     let mut views = crate::egui_shell::EguiShellViewState::default();
@@ -1253,7 +1253,7 @@ fn hv215_results_view_resize_handles_expose_labeled_splitter_accesskit_nodes() {
 }
 
 #[test]
-fn hv373_results_find_matches_localized_status_text_and_se_aligned_decimals() {
+fn results_find_matches_localized_status_text_and_se_aligned_decimals() {
     use crate::egui_shell::sheet_find_bar::find_matches_in_result_sheet_with_locale;
 
     let (doc, sid) = make_nl_test_sheet();

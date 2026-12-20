@@ -230,7 +230,7 @@ fn infer_bootstrap_design_context_marks_paired_yuen_t_as_column_paired() {
 
 #[test]
 fn summarize_distribution_and_result_sheet_handle_extreme_scales_without_underflow_or_non_finite_scalars() {
-    // HV-585: 1e-200 must not underflow SD/SEM to 0; 1e200 and +-1e308 must not leak +Inf/NaN into scalars/tabs.
+    // 1e-200 must not underflow SD/SEM to 0; 1e200 and +-1e308 must not leak +Inf/NaN into scalars/tabs.
     let lo = crate::report::summarize_distribution(&[1e-200, 2e-200, 3e-200]).expect("lo summary");
     assert!((lo.mean - 2e-200).abs() <= 1e-212);
     let lo_sd = lo.sd.expect("lo sd");
@@ -305,7 +305,7 @@ fn summarize_distribution_and_result_sheet_handle_extreme_scales_without_underfl
 
 #[test]
 fn sample_binomial_rare_events_and_multinomial_extreme_weights_and_dynamic_range() {
-    // HV-586: rare event p = 1e-17, n = 1e18 (np = 10) must not collapse to 0 due to (1.0 - p) rounding to 1.0.
+    // rare event p = 1e-17, n = 1e18 (np = 10) must not collapse to 0 due to (1.0 - p) rounding to 1.0.
     let mut rng = curvebook_math::DeterministicRng::from_seed(12_345);
     let n_trials = 1_000_000_000_000_000_000_u64;
     let p_rare = 1e-17_f64;
@@ -323,7 +323,7 @@ fn sample_binomial_rare_events_and_multinomial_extreme_weights_and_dynamic_range
     assert!(nonzero > 990, "expected >99% nonzero draws for Binomial(1e18, 1e-17) ~ Poisson(10), got {nonzero}/{draws}");
     assert!((emp_mean - 10.0).abs() < 0.6, "expected empirical mean ~10.0, got {emp_mean}");
 
-    // HV-587(a): weights summing past f64::MAX ([1e308, 1e308]) must split ~50/50 instead of dumping 100% into last cell.
+    // (a): weights summing past f64::MAX ([1e308, 1e308]) must split ~50/50 instead of dumping 100% into last cell.
     let mut ct_huge = curvebook_doc::ContingencyTable::new(2, 1).unwrap();
     ct_huge.data_sets[0].cells[0][0] = Cell::number(1e308);
     ct_huge.data_sets[1].cells[0][0] = Cell::number(1e308);
@@ -336,7 +336,7 @@ fn sample_binomial_rare_events_and_multinomial_extreme_weights_and_dynamic_range
     let frac0 = c0 / (c0 + c1);
     assert!((frac0 - 0.5).abs() < 1e-4, "expected ~50/50 split on [1e308, 1e308], got frac0={frac0}");
 
-    // HV-587(b): wide dynamic range [1e16, 1e4, 1e4] must preserve balanced 50/50 conditional split across trailing categories.
+    // (b): wide dynamic range [1e16, 1e4, 1e4] must preserve balanced 50/50 conditional split across trailing categories.
     let mut ct_wide = curvebook_doc::ContingencyTable::new(3, 1).unwrap();
     ct_wide.data_sets[0].cells[0][0] = Cell::number(1e16);
     ct_wide.data_sets[1].cells[0][0] = Cell::number(1e4);
@@ -356,7 +356,7 @@ fn sample_binomial_rare_events_and_multinomial_extreme_weights_and_dynamic_range
 
 #[test]
 fn sample_binomial_handles_u64_max_without_i64_wrap_and_btpe_moments() {
-    // HV-080: n > i64::MAX must never overflow/wrap signed arithmetic in BTPE, and draws must
+    // n > i64::MAX must never overflow/wrap signed arithmetic in BTPE, and draws must
     // remain in [0, n] with empirical mean matching n * p.
     let mut rng = curvebook_math::DeterministicRng::from_seed(2026);
     for (n, p) in [(u64::MAX, 0.25_f64), (u64::MAX, 0.5_f64), ((i64::MAX as u64) + 10_000, 0.3_f64)] {
@@ -392,7 +392,7 @@ fn sample_binomial_handles_u64_max_without_i64_wrap_and_btpe_moments() {
 
 #[test]
 fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
-    // HV-083: Single-pass cached DistSummary extraction for builtin Mean/SD/Median and precomputed
+    // Single-pass cached DistSummary extraction for builtin Mean/SD/Median and precomputed
     // partition summaries in build_monte_carlo_result_sheet stay consistent with tabs.
     let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
     for (r, v) in [2.0, 4.0, 6.0, 8.0, 20.0].into_iter().enumerate() {

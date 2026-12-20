@@ -409,7 +409,7 @@ fn resolve_dunnett_loadings_rejects_mismatched_small_scale_control_variances() {
     use super::ContrastEstimate;
     use super::families::resolve_dunnett_loadings;
 
-    // Nanomolar scale control variances differing by 100x must NOT pass as equal (HV-194).
+    // Nanomolar scale control variances differing by 100x must NOT pass as equal.
     let mismatched = vec![
         (1, 0, ContrastEstimate { diff: 1e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-12)), cov_vectors: None }),
         (2, 0, ContrastEstimate { diff: 2e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-10)), cov_vectors: None }),

@@ -983,7 +983,7 @@ fn partial_independent_k_free_plot_only_counts_and_poisson_row_means_range_accou
     use curvebook_fit_models::library::get_builtin_model;
     use curvebook_fit_models::types::{DataPoint, DatasetSeries};
 
-    // HV-493 & HV-517(a): partial independent convergence pools k_free and ObservationAccounting.analyzed.
+    // (a): partial independent convergence pools k_free and ObservationAccounting.analyzed.
     let mut table = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
     table.data_sets[0].title = "Good".to_owned();
     table.data_sets[1].title = "Broken".to_owned();
@@ -1032,7 +1032,7 @@ fn partial_independent_k_free_plot_only_counts_and_poisson_row_means_range_accou
     assert_eq!(fit.k_free, 2, "pooled k_free must exclude failed dataset's parameters");
     assert_eq!(fit.n_obs - fit.k_free, fit.df);
 
-    // HV-495: plot_function_only with an out-of-domain point keeps per-dataset n_obs/k_free/df consistent.
+    // plot_function_only with an out-of-domain point keeps per-dataset n_obs/k_free/df consistent.
     let log_model =
         curvebook_fit_models::dsl::CompiledDslModel::compile("plot_only_log", "Y = A * log(X) + B\n[InitialValues]\nA = 2\nB = 1").unwrap();
     let ds_dom = DatasetSeries {
@@ -1067,7 +1067,7 @@ fn partial_independent_k_free_plot_only_counts_and_poisson_row_means_range_accou
     assert_eq!(ds0.effective_k_free, Some(2.0));
     assert_eq!(ds0.effective_df, Some(1.0));
 
-    // HV-517(b): PoissonDeviance + RowMeansOnly + x_range_filter preserves replicate count in omitted_out_of_range.
+    // (b): PoissonDeviance + RowMeansOnly + x_range_filter preserves replicate count in omitted_out_of_range.
     let mut rep_xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 5).unwrap();
     rep_xy.data_sets[0].title = "Counts".to_owned();
     let mut rep_sheet = DataSheet::new("xy-pois-rm", "PoisRM", TableArchetype::Xy(rep_xy)).unwrap();
@@ -1093,7 +1093,7 @@ fn partial_independent_k_free_plot_only_counts_and_poisson_row_means_range_accou
 fn residuals_qq_ranks_weighted_residuals_and_maps_nan_to_empty() {
     use curvebook_doc::WeightingScheme;
 
-    // HV-518(a): under 1/Y^2 weighting, Q-Q normal quantiles must rank weighted residuals, not raw residuals.
+    // (a): under 1/Y^2 weighting, Q-Q normal quantiles must rank weighted residuals, not raw residuals.
     let mut table = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
     table.data_sets[0].title = "Hetero".to_owned();
     let mut sheet = DataSheet::new("xy-qq-w", "Hetero", TableArchetype::Xy(table)).unwrap();
@@ -1120,7 +1120,7 @@ fn residuals_qq_ranks_weighted_residuals_and_maps_nan_to_empty() {
         assert!(w[0].1 <= w[1].1, "Q-Q quantiles must be non-decreasing in weighted residual: {pairs:?}");
     }
 
-    // HV-518(b): NaN residual must yield ResultCell::Empty (not a finite top normal quantile).
+    // (b): NaN residual must yield ResultCell::Empty (not a finite top normal quantile).
     let model = curvebook_fit_models::library::get_builtin_model("straight_line").unwrap();
     let ds = curvebook_fit_models::types::DatasetSeries {
         data_set_index: 0,
@@ -1154,7 +1154,7 @@ fn residuals_qq_ranks_weighted_residuals_and_maps_nan_to_empty() {
 
 #[test]
 fn adaptive_scalar_p_value_formatting_and_dataset_display_names() {
-    // HV-519: nanomolar fit footnotes must not collapse to 0.000000 and checklist P-values must never emit "p = < 0.0001".
+    // nanomolar fit footnotes must not collapse to 0.000000 and checklist P-values must never emit "p = < 0.0001".
     assert_eq!(super::format_p_eq_or_lt(1e-8), "p < 0.0001");
     assert_eq!(super::format_p_eq_or_lt(0.0423), "p = 0.0423");
     assert!(!super::format_p_eq_or_lt(0.0).contains("p = <"));
@@ -1175,7 +1175,7 @@ fn adaptive_scalar_p_value_formatting_and_dataset_display_names() {
     let ptab = res_nano.tabs.iter().find(|t| t.id == "nonlinear_parameters").expect("params tab");
     assert!(ptab.footnotes.iter().all(|f| !f.contains("0.000000")), "nanomolar fit footnote collapsed to 0.000000: {:?}", ptab.footnotes);
 
-    // HV-520: blank and duplicate dataset titles resolve via dataset_display_names in GOF, Residuals, Interpolated, and Checklist.
+    // blank and duplicate dataset titles resolve via dataset_display_names in GOF, Residuals, Interpolated, and Checklist.
     let mut dup_xy = XyTable::new(SubcolumnMode::Single, 3, 6).unwrap();
     dup_xy.data_sets[0].title = String::new();
     dup_xy.data_sets[1].title = "Rep".to_owned();
@@ -1229,7 +1229,7 @@ fn weighted_objective_detection_and_cleaned_data_row_counts_handle_small_ss_and_
     use super::aux_tabs::append_cleaned_data_tab_and_analyzable_sheet;
     use super::tabs::nonlinear_uses_weighted_objective;
 
-    // HV-154: Sub-micromolar explicit weights (rss ~ 1e-18, weighted_ss ~ 4e-18) must report as weighted.
+    // Sub-micromolar explicit weights (rss ~ 1e-18, weighted_ss ~ 4e-18) must report as weighted.
     let mut nl_w = NonlinearFitSpec::new("straight_line");
     nl_w.profile_likelihood_ci = false;
     let mut fit_dummy = crate::solver::fit_nonlinear(
@@ -1258,32 +1258,32 @@ fn weighted_objective_detection_and_cleaned_data_row_counts_handle_small_ss_and_
     fit_dummy.weighted_ss = fit_dummy.rss;
     assert!(!nonlinear_uses_weighted_objective(&fit_dummy, &nl_w));
 
-    // HV-343: GeneratedSequence Xy table (x_cells empty) and Grouped table with empty row_titles
+    // GeneratedSequence Xy table (x_cells empty) and Grouped table with empty row_titles
     // must still populate all `row_count()` rows in the `cleaned_data` tab.
     let mut xy_gen = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
     xy_gen.x_mode = XColumnMode::GeneratedSequence { start: 0.0, step: 2.0, progression: SequenceProgression::Arithmetic };
-    let mut sheet_gen = DataSheet::new("xy-hv343", "GenX", TableArchetype::Xy(xy_gen)).unwrap();
+    let mut sheet_gen = DataSheet::new("xy-genx", "GenX", TableArchetype::Xy(xy_gen)).unwrap();
     for r in 0..5 {
         sheet_gen.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64 * 10.0)).unwrap();
     }
     if let TableArchetype::Xy(xy) = &mut sheet_gen.archetype {
         xy.x_cells.clear();
     }
-    let spec_xy = AnalysisSpec::new("res-hv343-xy", "xy-hv343", AnalysisKind::NonlinearRegression(Box::new(nl_w.clone()))).unwrap();
+    let spec_xy = AnalysisSpec::new("res-genx-xy", "xy-genx", AnalysisKind::NonlinearRegression(Box::new(nl_w.clone()))).unwrap();
     let mut rs_xy = ResultSheet::new(spec_xy).unwrap();
     append_cleaned_data_tab_and_analyzable_sheet(&mut rs_xy, &sheet_gen, &[]);
     let cleaned_xy = rs_xy.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");
     assert_eq!(cleaned_xy.rows.len(), 5, "GeneratedSequence Xy cleaned_data must have all 5 rows");
 
     let grp = GroupedTable::new(SubcolumnMode::RawReplicates(1), 1, 4).unwrap();
-    let mut sheet_grp = DataSheet::new("grp-hv343", "NoTitles", TableArchetype::Grouped(grp)).unwrap();
+    let mut sheet_grp = DataSheet::new("grp-notitles", "NoTitles", TableArchetype::Grouped(grp)).unwrap();
     for r in 0..4 {
         sheet_grp.set_cell(CellCoord::new(r, 0, 0), Cell::number((r + 1) as f64)).unwrap();
     }
     if let TableArchetype::Grouped(g) = &mut sheet_grp.archetype {
         g.row_titles.clear();
     }
-    let spec_grp = AnalysisSpec::new("res-hv343-grp", "grp-hv343", AnalysisKind::NonlinearRegression(Box::new(nl_w))).unwrap();
+    let spec_grp = AnalysisSpec::new("res-notitles-grp", "grp-notitles", AnalysisKind::NonlinearRegression(Box::new(nl_w))).unwrap();
     let mut rs_grp = ResultSheet::new(spec_grp).unwrap();
     append_cleaned_data_tab_and_analyzable_sheet(&mut rs_grp, &sheet_grp, &[]);
     let cleaned_grp = rs_grp.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");

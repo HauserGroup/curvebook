@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn edge_clamped_equation_box_hit_bounds_match_clamped_rendered_box() {
-        // HV-041: explicit-sized, auto-sized bordered, and auto-sized borderless edge-clamped boxes remain selectable.
+        // explicit-sized, auto-sized bordered, and auto-sized borderless edge-clamped boxes remain selectable.
         let mut s_explicit = empty_scene();
         let exp_req = DocRectPt::new(390.0, 290.0, 80.0, 30.0);
         render_tex_equation_box(&mut s_explicit, exp_req, "y = a x + b", 10.0, true);
@@ -855,7 +855,7 @@ mod tests {
             assert!(auto_hit.y >= 2.0 && auto_hit.bottom() <= s_auto.height_pt - 2.0 + 1e-6, "auto(bordered={bordered}) Y: {auto_hit:?}");
         }
 
-        // HV-304: wrapped TeX layout assembles multi-line boxes cleanly with shared TextLayoutContext.
+        // wrapped TeX layout assembles multi-line boxes cleanly with shared TextLayoutContext.
         let mut s_wrap = empty_scene();
         render_tex_equation_box(&mut s_wrap, DocRectPt::new(10.0, 10.0, 70.0, 0.0), "y = a + b x + c x^2 + d x^3", 10.0, true);
         let text_ys: Vec<f64> =

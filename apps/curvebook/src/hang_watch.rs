@@ -211,7 +211,7 @@ impl HangBeacon {
         self.set_paused_at(paused, self.monotonic_ms());
     }
 
-    /// Explicitly pause or resume hang detection at an explicit monotonic millisecond offset (`HV-663`).
+    /// Explicitly pause or resume hang detection at an explicit monotonic millisecond offset.
     pub fn set_paused_at(&self, paused: bool, mono_ms: u64) {
         if !paused && self.paused.load(Ordering::Acquire) {
             // Refresh before unpausing so the watchdog never sees unpaused + stale pre-pause start.
@@ -403,7 +403,7 @@ pub struct HangPauseGuard {
 impl Drop for HangPauseGuard {
     fn drop(&mut self) {
         // Refresh active `frame_start_mono_ms` when transitioning `pause_depth` 1 -> 0 so paused
-        // OS file-dialog time is never charged as an active UI hang (`HV-663`).
+        // OS file-dialog time is never charged as an active UI hang.
         if self.beacon.pause_depth.load(Ordering::Acquire) == 1 {
             self.beacon.refresh_active_frame_start(self.beacon.monotonic_ms());
         }
@@ -937,7 +937,7 @@ mod tests {
         let now = beacon.monotonic_ms();
         let (phase, stall_ms) = beacon.elapsed_stall_ms(now).expect("active frame after pause guard drop");
         assert_eq!(phase, HangPhase::Ui);
-        assert!(stall_ms < 20, "HV-663: paused dialog duration must not count as active stall (got {stall_ms}ms)");
+        assert!(stall_ms < 20, "paused dialog duration must not count as active stall (got {stall_ms}ms)");
 
         // Explicit set_paused(true) -> set_paused_at(false, t) refreshes active frame start to `t`.
         beacon.enter_phase_at(HangPhase::Logic, 100);

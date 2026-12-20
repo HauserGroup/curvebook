@@ -215,7 +215,7 @@ fn manova_scaling_accounting_and_hl_boundary_regressions() {
 
 #[test]
 fn manova_extreme_scale_invariance_and_perfect_separation_reporting() {
-    // 1. HV-378: Responses scaled by 1e-160 and 1e160 must not falsely return ZeroVariance and
+    // 1. Responses scaled by 1e-160 and 1e160 must not falsely return ZeroVariance and
     //    must preserve Pillai, Wilks, Hotelling-Lawley, Roy, and univariate F/P/eta^2.
     let groups: Vec<String> = ["A", "A", "A", "A", "B", "B", "B", "B", "C", "C", "C", "C"].into_iter().map(String::from).collect();
     let base_obs: Vec<Vec<f64>> = vec![
@@ -237,17 +237,17 @@ fn manova_extreme_scale_invariance_and_perfect_separation_reporting() {
     for scale in [1e-160_f64, 1e160_f64] {
         let obs_sc: Vec<Vec<f64>> = base_obs.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
         let sc = one_way_manova(&groups, &obs_sc, &names, None).unwrap_or_else(|e| panic!("scale={scale:e} failed: {e:?}"));
-        crate::common::assert_close(sc.pillai.statistic, base.pillai.statistic, 1e-10, "HV-378 Pillai");
-        crate::common::assert_close(sc.wilks.statistic, base.wilks.statistic, 1e-10, "HV-378 Wilks");
-        crate::common::assert_close(sc.hotelling_lawley.statistic, base.hotelling_lawley.statistic, 1e-10, "HV-378 HL");
-        crate::common::assert_close(sc.roy.statistic, base.roy.statistic, 1e-10, "HV-378 Roy");
+        crate::common::assert_close(sc.pillai.statistic, base.pillai.statistic, 1e-10, "Pillai");
+        crate::common::assert_close(sc.wilks.statistic, base.wilks.statistic, 1e-10, "Wilks");
+        crate::common::assert_close(sc.hotelling_lawley.statistic, base.hotelling_lawley.statistic, 1e-10, "HL");
+        crate::common::assert_close(sc.roy.statistic, base.roy.statistic, 1e-10, "Roy");
         for j in 0..2 {
-            crate::common::assert_close(sc.univariate[j].f_statistic, base.univariate[j].f_statistic, 1e-9, "HV-378 univariate F");
-            crate::common::assert_close(sc.univariate[j].eta_squared, base.univariate[j].eta_squared, 1e-10, "HV-378 univariate eta^2");
+            crate::common::assert_close(sc.univariate[j].f_statistic, base.univariate[j].f_statistic, 1e-9, "univariate F");
+            crate::common::assert_close(sc.univariate[j].eta_squared, base.univariate[j].eta_squared, 1e-10, "univariate eta^2");
         }
     }
 
-    // 2. HV-115: Extreme separation (approx_f = +Inf, p = 0, den_df > 0) publishes P = 0 and den_df,
+    // 2. Extreme separation (approx_f = +Inf, p = 0, den_df > 0) publishes P = 0 and den_df,
     //    renders "∞" for Approx. F, and never falsely claims "insufficient error df".
     let mut mv = MultipleVariablesTable::new(3, 12).unwrap();
     mv.variables[0].title = String::from("Group");
@@ -273,9 +273,9 @@ fn manova_extreme_scale_invariance_and_perfect_separation_reporting() {
         mv.variables[1].cells[r] = Cell::number(a);
         mv.variables[2].cells[r] = Cell::number(b);
     }
-    let ds = DataSheet::new(SheetId::new("mv-sep-hv115"), "MANOVA Sep", TableArchetype::MultipleVariables(mv)).unwrap();
+    let ds = DataSheet::new(SheetId::new("mv-sep-manova"), "MANOVA Sep", TableArchetype::MultipleVariables(mv)).unwrap();
     let spec = AnalysisSpec::new(
-        SheetId::new("res-sep-hv115"),
+        SheetId::new("res-sep-manova"),
         ds.id.clone(),
         AnalysisKind::Manova(ManovaSpec { group_column: Some(0), response_columns: vec![1, 2] }),
     )

@@ -229,7 +229,7 @@ mod tests {
         };
         use curvebook_math::{AxisScale, ConfidenceLevel};
 
-        // HV-272: KM shaded CI ribbon on broken Y axis stays strictly inside each Y segment clip.
+        // KM shaded CI ribbon on broken Y axis stays strictly inside each Y segment clip.
         let mut surv = SurvivalTable::new(1, 6).expect("surv");
         surv.cohorts[0].title = String::from("Cohort");
         for (r, t) in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0].into_iter().enumerate() {
@@ -267,7 +267,7 @@ mod tests {
             }
         }
 
-        // HV-361: KM ResultSheet with 99% CI and SEM error bars computes Greenwood SE from NAR schedule & confidence_level (not / 1.96).
+        // KM ResultSheet with 99% CI and SEM error bars computes Greenwood SE from NAR schedule & confidence_level (not / 1.96).
         let mut spec = AnalysisSpec::new(
             "res-km99",
             "surv-brk",
@@ -360,7 +360,7 @@ mod tests {
             "expected Greenwood SE bar height ~{expected_bar_h:.2} (not 95%-z {wrong_95_bar_h:.2}), got {vert_heights:?}"
         );
 
-        // HV-382: donut center total < 0.005 formats cleanly instead of collapsing to "Total: 0".
+        // donut center total < 0.005 formats cleanly instead of collapsing to "Total: 0".
         let mut pow = PartsOfWholeTable::new(1, 2).expect("pow");
         pow.slice_labels = vec![String::from("A"), String::from("B")];
         pow.data_sets[0].cells[0][0] = curvebook_doc::Cell::number(0.001);

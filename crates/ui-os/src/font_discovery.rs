@@ -211,7 +211,7 @@ fn os_font_directories() -> Vec<PathBuf> {
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 fn linux_os_font_directories_with_env(env_get: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    // Per the XDG Base Directory Specification, relative `XDG_DATA_HOME` paths must be ignored (`HV-557`).
+    // Per the XDG Base Directory Specification, relative `XDG_DATA_HOME` paths must be ignored.
     if let Some(data_home) = env_get("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         dirs.push(data_home.join("fonts"));
     } else if let Some(home) = env_get("HOME").filter(|v| !v.is_empty()) {
@@ -436,9 +436,9 @@ mod tests {
         });
         assert!(
             rel_dirs.contains(&PathBuf::from("/opt/scientist/.local/share/fonts")),
-            "HV-557: relative XDG_DATA_HOME must fall back to $HOME/.local/share/fonts: {rel_dirs:?}"
+            "relative XDG_DATA_HOME must fall back to $HOME/.local/share/fonts: {rel_dirs:?}"
         );
-        assert!(!rel_dirs.iter().any(|p| p.starts_with("relative")), "HV-557: relative XDG_DATA_HOME must never be included: {rel_dirs:?}");
+        assert!(!rel_dirs.iter().any(|p| p.starts_with("relative")), "relative XDG_DATA_HOME must never be included: {rel_dirs:?}");
 
         let abs_dirs = super::linux_os_font_directories_with_env(&|k| match k {
             "XDG_DATA_HOME" => Some(OsString::from("/opt/xdg/share")),
@@ -474,8 +474,8 @@ mod tests {
         symlink(&real_manifest, &sym_manifest).expect("symlink manifest");
 
         let mut budget = super::MAX_TOTAL_FONT_BYTES;
-        assert!(super::read_font_bytes_bounded(&sym_font, &mut budget, true).is_none(), "HV-277: symlink font must be rejected");
-        assert!(super::discover_env_fonts_in_dir(&env_dir).is_empty(), "HV-277: symlink manifest and font must be rejected");
+        assert!(super::read_font_bytes_bounded(&sym_font, &mut budget, true).is_none(), "symlink font must be rejected");
+        assert!(super::discover_env_fonts_in_dir(&env_dir).is_empty(), "symlink manifest and font must be rejected");
 
         let _ = std::fs::remove_dir_all(&base);
     }

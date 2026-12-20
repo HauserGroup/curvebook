@@ -654,7 +654,7 @@ mod tests {
                 &tokens,
                 &mut meta,
                 ChoiceRowSpec {
-                    widget_id: "hv268.offscreen",
+                    widget_id: "tabs.offscreen",
                     label: "Offscreen choice label that should not shape",
                     checked: false,
                     is_radio: false,

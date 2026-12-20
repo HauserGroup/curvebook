@@ -299,7 +299,7 @@ pub(super) fn clean_native_archive_path(session: &Session) -> Option<&Path> {
 /// Read on-disk `.curvebook` bytes for WAL snapshot seeding only when `session` is clean, the path
 /// matches `session.file_path()`, the read stays within [`curvebook_format::MAX_ARCHIVE_FILE_BYTES`],
 /// and the read bytes match the captured [`curvebook_platform::FileFingerprint`] length and SHA-256
-/// digest (`HV-020`).
+/// digest.
 pub(super) fn read_verified_clean_native_archive_bytes(session: &Session, archive_path: &Path) -> Option<Vec<u8>> {
     if session.is_dirty() || session.file_path() != Some(archive_path) {
         return None;
@@ -427,13 +427,13 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
 
     let clean_archive = allow_archive_byte_reuse.then(|| clean_native_archive_path(session)).flatten();
     // Only defer snapshot seeding on a snapshot-free directory when on-disk archive reuse is
-    // permitted (`HV-020`); if a prior session left a snapshot behind in this directory,
-    // overwrite it now so it cannot resurrect (`HV-389`).
+    // permitted; if a prior session left a snapshot behind in this directory,
+    // overwrite it now so it cannot resurrect.
     let did_defer = defer_clean_native_snapshot && clean_archive.is_some() && !final_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).exists();
     if !did_defer {
         // For clean native `.curvebook` opens with no load-time normalization, reuse the verified,
         // size-bounded on-disk archive bytes only when the captured FileFingerprint still matches
-        // (`CB-1210`, `HV-020`).
+        // (`CB-1210`).
         let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| read_verified_clean_native_archive_bytes(session, p)) {
             final_journal.checkpoint(&raw_bytes).map(|_| ()).map_err(|err| err.to_string())
         } else {
@@ -586,8 +586,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hv_020_read_verified_clean_native_archive_bytes_rejects_external_tampering() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = std::env::temp_dir().join(format!("cb-hv020-wal-{}-{}", std::process::id(), current_epoch_ms()));
+    fn read_verified_clean_native_archive_bytes_rejects_external_tampering() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cb-recovery-wal-{}-{}", std::process::id(), current_epoch_ms()));
         std::fs::create_dir_all(&dir)?;
         let archive_path = dir.join("baseline.curvebook");
 
@@ -606,7 +606,7 @@ mod tests {
         std::fs::write(&archive_path, b"tampered-external-bytes")?;
         assert!(
             read_verified_clean_native_archive_bytes(&session, &archive_path).is_none(),
-            "HV-020: externally modified archive must fail FileFingerprint check"
+            "externally modified archive must fail FileFingerprint check"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

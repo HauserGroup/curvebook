@@ -200,7 +200,7 @@ pub trait JournalBackend {
     /// Release the lock lease if currently owned by `owner_id`.
     fn release_lease(&mut self, owner_id: &str) -> Result<(), FormatError>;
 
-    /// Atomically restore an evicted stale lock lease while `owner_id` still holds the lock (`HV-448`).
+    /// Atomically restore an evicted stale lock lease while `owner_id` still holds the lock.
     ///
     /// Called on failed crash-recovery paths so snapshot-only crash directories retain their stale
     /// lock marker instead of deleting `curvebook.lock` and hiding the directory from future scans.
@@ -858,7 +858,7 @@ impl<B: JournalBackend> CrashRecoveryJournal<B> {
     }
 
     /// Restore an evicted stale lease on failed crash recovery when `stale` is `Some`, or release
-    /// the active writer lease otherwise (`HV-448`).
+    /// the active writer lease otherwise.
     pub fn release_or_restore_stale_lease(&mut self, stale: Option<&JournalLockLease>) -> Result<(), FormatError> {
         match stale {
             Some(evicted) => self.backend.restore_evicted_lease(&self.lease.owner_id, evicted),

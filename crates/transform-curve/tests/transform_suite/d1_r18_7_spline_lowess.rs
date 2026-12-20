@@ -224,7 +224,7 @@ fn solve_inverse_tiny_y_underflow_finds_root() {
 
 #[test]
 fn smoothing_spline_affine_x_normalization_and_scaled_rmse_and_accounting() {
-    // HV-567: Reinsch smoothing spline succeeds on tiny X (h = 1e-160 < 1e-154) and huge X (h = 1e160),
+    // Reinsch smoothing spline succeeds on tiny X (h = 1e-160 < 1e-154) and huge X (h = 1e160),
     // matching affine-rescaled unit-domain smoothing spline to 1e-12.
     let unit_pts: Vec<(f64, f64)> = [(0.0, 0.2), (0.25, 1.1), (0.5, 0.7), (0.75, 2.3), (1.0, 1.8)].to_vec();
     let unit_fit = fit_smoothing_spline(&unit_pts, None, Some(3.5)).expect("unit smoothing spline");
@@ -256,7 +256,7 @@ fn smoothing_spline_affine_x_normalization_and_scaled_rmse_and_accounting() {
         assert!(got.is_finite() && (got - exp).abs() <= 1e-11 * exp.abs(), "huge u={u}: got={got:e} exp={exp:e}");
     }
 
-    // HV-568 & HV-569: scaled RMSE at 1e-160 (no underflow to 0.0) and 1e160 (finite RMSE, no non-finite rss scalar/cell).
+    // scaled RMSE at 1e-160 (no underflow to 0.0) and 1e160 (finite RMSE, no non-finite rss scalar/cell).
     let make_xy = |id: &str, y_scale: f64| {
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
         xy.data_sets[0].title = String::from("Y");
@@ -302,7 +302,7 @@ fn smoothing_spline_affine_x_normalization_and_scaled_rmse_and_accounting() {
         }
     }
 
-    // HV-571: execute_spline_lowess populates observation_accounting.
+    // execute_spline_lowess populates observation_accounting.
     let mut xy_acc = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
     for r in 0..5 {
         xy_acc.set_x_cell(r, Cell::number(r as f64)).unwrap();

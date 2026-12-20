@@ -21,7 +21,7 @@ use curvebook_doc::{
 
 use crate::error::{FormatError, ImportWarning, ImportWarningKind};
 
-/// Maximum byte prefix scanned during delimiter/separator auto-detection (`HV-458`).
+/// Maximum byte prefix scanned during delimiter/separator auto-detection.
 const DETECT_SAMPLE_MAX_BYTES: usize = 64 * 1024;
 
 /// Maximum dense `Cell` entries allocated by delimited table import, filtering, or growth.

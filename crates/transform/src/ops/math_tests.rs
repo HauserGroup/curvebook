@@ -180,7 +180,7 @@ fn large_out_of_domain_burst_aggregates_warnings_per_column_and_caps_footnotes()
 
 #[test]
 fn user_expr_column_excludes_excluded_cells_from_reductions_and_propagates_errors() {
-    // HV-018: (a) excluded cells must not contaminate column reductions like `y - mean(y)` on Single, RawReplicates, or MV.
+    // (a) excluded cells must not contaminate column reductions like `y - mean(y)` on Single, RawReplicates, or MV.
     let col = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::excluded_number(999.0)]];
     let xy_s = th::xy_sheet("expr-excl-xy", SubcolumnMode::Single, &[1.0, 2.0, 3.0], &[col]);
     let out_xy = delta(&xy_s, Op::UserExpression(String::from("y - mean(y)"))).unwrap();
@@ -203,7 +203,7 @@ fn user_expr_column_excludes_excluded_cells_from_reductions_and_propagates_error
 
 #[test]
 fn pharmacology_presets_preserve_x_exclusions_and_use_x_replicate_mean() {
-    // HV-440: EadieHofstee, Scatchard, and HanesWoolf must use x_summary_at (not raw_x_value_at)
+    // EadieHofstee, Scatchard, and HanesWoolf must use x_summary_at (not raw_x_value_at)
     // and preserve row-level X exclusion flags without un-excluding excluded X points.
     use curvebook_doc::{PharmacologyTransformPreset, XColumnMode};
 

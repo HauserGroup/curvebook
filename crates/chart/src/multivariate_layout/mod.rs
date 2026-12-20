@@ -514,7 +514,7 @@ mod tests {
         use curvebook_math::AxisScale;
         use curvebook_palette::Rgba8;
 
-        // HV-384: CategoricalSummary connecting lines must not paint across a broken Y-axis gap.
+        // CategoricalSummary connecting lines must not paint across a broken Y-axis gap.
         let mut mv = MultipleVariablesTable::new(2, 6).expect("mv");
         mv.variables[0].title = "Group".into();
         mv.variables[0].role = VariableRole::Categorical;
@@ -576,7 +576,7 @@ mod tests {
             }
         }
 
-        // HV-197: picomolar paired estimation plot keeps real CI (not zero_var) and distinct non-zero difference ticks.
+        // picomolar paired estimation plot keeps real CI (not zero_var) and distinct non-zero difference ticks.
         let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 2, 5).expect("col");
         col.data_sets[0].title = "Pre".into();
         col.data_sets[1].title = "Post".into();

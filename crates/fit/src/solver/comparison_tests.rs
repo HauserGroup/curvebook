@@ -196,7 +196,7 @@ fn small_scale_ss_horizontal_and_nested_order_are_scale_invariant() {
     use super::{HorizontalLineClassification, compare_vs_horizontal_line, ensure_nested_ss_order};
     use crate::solver::fit_nonlinear;
 
-    // HV-134: Nanomolar linear signal (|Y| ~ 1e-9, horizontal SS ~ 1e-17) must not be declared
+    // Nanomolar linear signal (|Y| ~ 1e-9, horizontal SS ~ 1e-17) must not be declared
     // indistinguishable from a horizontal line due to a `.max(1.0)` floor.
     let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
     let ys: Vec<f64> = xs.iter().map(|&x| (1.0 + 2.0 * x) * 1e-9).collect();
@@ -216,7 +216,7 @@ fn small_scale_ss_horizontal_and_nested_order_are_scale_invariant() {
     assert_eq!(horiz.overall_classification, HorizontalLineClassification::DistinctFromHorizontalLine);
     assert!(horiz.per_dataset[0].p_value.is_some_and(|p| p < 1e-6), "expected significant p, got {:?}", horiz.per_dataset[0].p_value);
 
-    // HV-134: `ensure_nested_ss_order` must still reject a strictly worse complex fit at small SS.
+    // `ensure_nested_ss_order` must still reject a strictly worse complex fit at small SS.
     let mut null_fit = fit.clone();
     null_fit.df = 5;
     null_fit.weighted_ss = 1e-18;

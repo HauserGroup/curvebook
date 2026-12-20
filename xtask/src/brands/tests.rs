@@ -1006,7 +1006,7 @@ fn mcp_leaf_string_guards_allow_canonical_and_reject_spoofed_contexts() {
 }
 
 #[test]
-fn hv210_check_tiff_metadata_fails_closed_on_bigtiff_truncated_and_oversized_ifd() {
+fn check_tiff_metadata_fails_closed_on_bigtiff_truncated_and_oversized_ifd() {
     let mut hits = Vec::new();
     // 1. BigTIFF (0x2B) fails closed.
     let err_big =

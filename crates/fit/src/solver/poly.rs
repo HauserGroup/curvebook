@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn transformed_covariance_preserves_finite_se_and_corr_at_extreme_offset() {
-        // HV-341: large offset where |a[0][r]| > 1e154 must still yield finite SEs, CIs, and correlations.
+        // large offset where |a[0][r]| > 1e154 must still yield finite SEs, CIs, and correlations.
         let mu_x = 1e55_f64;
         let s_x = 1.0_f64;
         let model = make_centered_model(3, mu_x, s_x);

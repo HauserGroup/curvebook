@@ -768,11 +768,11 @@ mod tests {
         assert_eq!(super::parse_delimited_field_cell("99.95*", true, '.', None, true, &[]), Cell::excluded_number(99.95));
         assert_eq!(super::parse_delimited_field_cell("*45.6*", true, '.', None, true, &[]), Cell::excluded_number(45.6));
 
-        // Symmetric `*45.6*` active text also escapes and round-trips losslessly (HV-477).
+        // Symmetric `*45.6*` active text also escapes and round-trips losslessly.
         let escaped_both = super::escape_quoted_active_text("*45.6*").expect("*45.6* must escape");
         assert_eq!(super::parse_delimited_field_cell(&escaped_both, true, '.', None, true, &[]), Cell::text("*45.6*"));
 
-        // Asterisk-exclusion parity across cell.rs and delimited.rs for "NA*", "NaN*", and "*45.6*" (HV-477).
+        // Asterisk-exclusion parity across cell.rs and delimited.rs for "NA*", "NaN*", and "*45.6*".
         let sentinels = super::default_missing_sentinels();
         for tok in ["NA*", "*NA", "*NA*", "NaN*", "*NaN*"] {
             assert_eq!(

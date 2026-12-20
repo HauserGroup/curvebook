@@ -747,7 +747,7 @@ fn ar1_equal_spacing_rejects_unequal_submicrosecond_timepoints() {
     let x = sum_contrast_one_way_matrix(&t_ids, 3);
     let labels = vec![String::from("T0"), String::from("T1"), String::from("T2")];
 
-    // Unequal sub-microsecond spacing [0.0, 1e-7, 5e-7] must be rejected (HV-194).
+    // Unequal sub-microsecond spacing [0.0, 1e-7, 5e-7] must be rejected.
     let err = fit_ar1_rm_reml_with_options(
         &x,
         &y,

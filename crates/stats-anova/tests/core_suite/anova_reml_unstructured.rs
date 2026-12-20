@@ -689,7 +689,7 @@ fn r34_aud05_trailing_rows_and_bfgs_restart() {
 
 #[test]
 fn three_way_rm_unstructured_reml_warns_on_all_missing_within_subject_row_timepoint() {
-    // 2x2 between-subject columns x 4 row timepoints where Row 3 ("Week 3") is completely missing (HV-485).
+    // 2x2 between-subject columns x 4 row timepoints where Row 3 ("Week 3") is completely missing.
     let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(5), 4, 4).unwrap();
     g.three_way_grouping = Some(curvebook_doc::ThreeWayColumnGrouping {
         factor_1_name: String::from("Drug"),

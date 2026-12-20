@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn fixed_dose_response_params_subnormal_sine_and_negative_linear_hill_are_rejected() {
-        // HV-581: fixed parameters on normalized / 3PL models must be rejected with InvalidSpec instead of silently ignored.
+        // fixed parameters on normalized / 3PL models must be rejected with InvalidSpec instead of silently ignored.
         for (eq, ps) in [
             ("log_agonist_vs_response_normalized", params(&[("Bottom", 10.0), ("LogEC50", -6.0)])),
             ("log_agonist_vs_response_normalized", params(&[("Top", 90.0), ("LogEC50", -6.0)])),
@@ -1063,11 +1063,11 @@ mod tests {
             assert!(matches!(err, TransformError::InvalidSpec { .. }), "{eq} with {ps:?}: expected InvalidSpec, got {err:?}");
         }
 
-        // HV-582(a): subnormal sine wavelength overflowing TAU / w to +Inf must be rejected with InvalidSpec.
+        // (a): subnormal sine wavelength overflowing TAU / w to +Inf must be rejected with InvalidSpec.
         let err_sine = evaluate_equation("sine", 1.0, &params(&[("wavelength", 1e-320)])).unwrap_err();
         assert!(matches!(err_sine, TransformError::InvalidSpec { .. }), "expected InvalidSpec for subnormal wavelength, got {err_sine:?}");
 
-        // HV-582(b): LinearHill accepts x == 0.0 as limit and rejects strictly negative x < 0.0 with EvalError.
+        // (b): LinearHill accepts x == 0.0 as limit and rejects strictly negative x < 0.0 with EvalError.
         let hill_pos = params(&[("Bottom", 10.0), ("Top", 90.0), ("EC50", 5.0), ("HillSlope", 2.0)]);
         th::assert_close(evaluate_equation("hill_4pl", 0.0, &hill_pos).unwrap(), 10.0, 1e-12);
         let hill_neg_slope = params(&[("Bottom", 10.0), ("Top", 90.0), ("EC50", 5.0), ("HillSlope", -2.0)]);

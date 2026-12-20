@@ -367,7 +367,7 @@ fn result_sheets_emit_trimmed_rows_and_preserve_default_descriptive_output() {
     assert!(anova_res.tabs.iter().any(|t| t.id == "trimmed-means-anova"));
     assert!(anova_res.tabs.iter().any(|t| t.id == "trimmed-group-summaries"));
 
-    // HV-119: One-sided unpaired and paired Yuen t test sheets label CIs as one-sided and append directional-CI footnote.
+    // One-sided unpaired and paired Yuen t test sheets label CIs as one-sided and append directional-CI footnote.
     for (method, tab_id) in [(TwoGroupMethod::YuenT, "yuen-t"), (TwoGroupMethod::PairedYuenT, "paired-yuen-t")] {
         for alt in [AlternativeHypothesis::Greater, AlternativeHypothesis::Less] {
             let spec = AnalysisSpec::new(

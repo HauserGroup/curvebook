@@ -1468,7 +1468,7 @@ fn live_single_roundtrip_resources_live_list_changed_and_streaming_atomic_progre
 
     // Seed inventory via resources/list, then verify:
     // - read-only command_run (`project.inspect`) skips post-call doc.inspect & emits 0 notifications
-    // - cell-only mutating command (`table.setCell`) skips redundant post-call doc.inspect & emits 0 notifications (HV-257)
+    // - cell-only mutating command (`table.setCell`) skips redundant post-call doc.inspect & emits 0 notifications
     // - sheet-creating command (`sheet.createData`) runs 1 post-call doc.inspect & emits notifications/resources/list_changed!
     let _ = dispatch_json_value(json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/list", "params": {} }), &mut live);
     let _ = live.take_pending_notifications();

@@ -377,7 +377,7 @@ fn cb_1155_rebinding_a_shortcut_refreshes_cached_search_rows_without_a_document_
 }
 
 #[test]
-fn hv462_query_cache_invalidates_on_pending_studio_edit_and_refreshes_recent_metadata() {
+fn query_cache_invalidates_on_pending_studio_edit_and_refreshes_recent_metadata() {
     use crate::egui_shell::trailing_studio::{GraphStudioTab, PendingStudioEdit, PendingStudioEditOp, StudioContextSurface, StudioEditContextKey};
 
     let mut app = make_test_app_with_rich_doc();

@@ -136,7 +136,7 @@ fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
 fn factorial_anova_cld_places_letters_on_exact_row_colon_col_bar_for_symmetric_names() {
     use curvebook_doc::{CompactLetterDisplaySpec, FactorialAnovaSpec, GroupedTable, PairwiseDisplayMode, SubcolumnMode};
 
-    // HV-357: row factor levels ["A", "B"] and column factor levels ["A", "B"] produce symmetric
+    // row factor levels ["A", "B"] and column factor levels ["A", "B"] produce symmetric
     // "A:B" (row A, col B) and "B:A" (row B, col A) cells with very different heights.
     let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grp");
     grp.row_titles = vec![String::from("A"), String::from("B")];

@@ -878,7 +878,7 @@ impl DesktopHostRuntime {
         }
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
-        // Clean post-save sessions already hold `file_path` + `file_fingerprint` and WAL checkpoint (`HV-168`).
+        // Clean post-save sessions already hold `file_path` + `file_fingerprint` and WAL checkpoint.
         let already_checkpointed = !win.app().session().is_dirty();
         if !(win.app().session().file_path() == Some(final_path.as_path()) && already_checkpointed) {
             win.app_mut().session_mut().set_file_path(Some(final_path), true);

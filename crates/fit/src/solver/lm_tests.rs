@@ -111,7 +111,7 @@ fn nelder_mead_optimizes_sub_1e12_ss_and_projects_relational_feasibility() {
     use curvebook_doc::{ParameterRule, ParameterScope};
     use curvebook_fit_models::dsl::CompiledDslModel;
 
-    // HV-136(a): nanomolar objective (SS ~ 1e-18) must optimize rather than exiting at iter 0.
+    // (a): nanomolar objective (SS ~ 1e-18) must optimize rather than exiting at iter 0.
     let model = LinearTestModel;
     let ds = [DatasetSeries {
         data_set_index: 0,
@@ -134,7 +134,7 @@ fn nelder_mead_optimizes_sub_1e12_ss_and_projects_relational_feasibility() {
     assert!((best[0] - 2e-9).abs() < 1e-12, "expected a ~= 2e-9, got {}", best[0]);
     assert!((best[1] - 3e-9).abs() < 1e-12, "expected b ~= 3e-9, got {}", best[1]);
 
-    // HV-136(b): relational layout (Top > Bottom, Top <= 5.0) must keep every evaluated vertex feasible.
+    // (b): relational layout (Top > Bottom, Top <= 5.0) must keep every evaluated vertex feasible.
     let rel_model =
         CompiledDslModel::compile("rel_nm", "Y = Bottom + (Top - Bottom) * X\n[Constraints]\nTop > Bottom\nTop < 5\nBottom > 0").expect("dsl");
     let rel_rules = vec![
@@ -177,7 +177,7 @@ fn nelder_mead_optimizes_sub_1e12_ss_and_projects_relational_feasibility() {
 
 #[test]
 fn lm_subproblem_and_norms_scale_invariant_at_extreme_scales() {
-    // HV-254: scaled_l2_norm, LmSubproblemFactor::new, and more_r_inv_t_norm_sq at 1e160 and 1e-160.
+    // scaled_l2_norm, LmSubproblemFactor::new, and more_r_inv_t_norm_sq at 1e160 and 1e-160.
     for scale in [1e160_f64, 1e-160_f64] {
         let diag = [3.0 * scale, 4.0 * scale];
         let v = [1.0, 1.0];
@@ -209,7 +209,7 @@ fn lm_subproblem_and_norms_scale_invariant_at_extreme_scales() {
 fn combine_runs_tests_uses_relative_tolerance_for_extreme_tails() {
     use crate::diagnostics::{RunsTestResult, combine_runs_tests};
 
-    // HV-138: 4 datasets each with n_above=25, n_below=25 and runs=2 (p_obs << 1e-12).
+    // 4 datasets each with n_above=25, n_below=25 and runs=2 (p_obs << 1e-12).
     // Additive `+ 1e-12` swept in states up to 1e-12, inflating p_two_sided by orders of magnitude.
     let ds = RunsTestResult {
         runs: 2,
@@ -239,7 +239,7 @@ fn curve_overlay_and_plateau_tag_preserve_femtomolar_and_picomolar_scales() {
     use crate::solver::layout::ParameterLayout;
     use crate::solver::results::SolverConfig;
 
-    // HV-153: Femtomolar X range [1e-16, 2e-16] must not explode to [-1, 1].
+    // Femtomolar X range [1e-16, 2e-16] must not explode to [-1, 1].
     let model = get_builtin_model("straight_line").expect("straight_line");
     let ds = DatasetSeries {
         data_set_index: 0,
@@ -295,7 +295,7 @@ fn curve_overlay_and_plateau_tag_preserve_femtomolar_and_picomolar_scales() {
     });
     assert!(overlay_const.points.iter().all(|p| p.x >= 0.89e-12 && p.x <= 1.11e-12));
 
-    // HV-153: Picomolar plateau violations (< 1e-12) must still be tagged.
+    // Picomolar plateau violations (< 1e-12) must still be tagged.
     assert_eq!(plateau_tag_for_target(model.as_ref(), &[1.0, 0.0], 0, 1.5e-14, 0.0, 1e-14), Some("AboveTopPlateau"));
     assert_eq!(plateau_tag_for_target(model.as_ref(), &[1.0, 0.0], 0, -1e-15, 0.0, 1e-14), Some("BelowBottomPlateau"));
     assert_eq!(plateau_tag_for_target(model.as_ref(), &[1.0, 0.0], 0, 5e-15, 0.0, 1e-14), None);
@@ -305,7 +305,7 @@ fn curve_overlay_and_plateau_tag_preserve_femtomolar_and_picomolar_scales() {
 fn quadratic_pred_and_r_dot_jp_matches_matvec_in_scratch_buffer() {
     use super::quadratic_pred_and_r_dot_jp;
 
-    // HV-255: Single-pass scratch matvec yields identical predicted reduction and directional dot.
+    // Single-pass scratch matvec yields identical predicted reduction and directional dot.
     let j = DenseMatrix::from_row_major(4, 2, vec![1.0, 2.0, -3.0, 0.5, 2.0, -1.0, 0.25, 4.0]).expect("j");
     let r = [0.5, -1.5, 2.0, -0.25];
     let p = [0.3, -0.7];

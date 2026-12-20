@@ -830,7 +830,7 @@ fn resolve_source_data_sheet_and_spec_deps_exports_work() {
     let ldeps = collect_layout_spec_deps(&lspec, Some(&info_id));
     assert_eq!(ldeps, vec![info_id]);
 
-    // HV-179: deserialize_with_mode(Normalize) prunes dangling axis_link_groups with warning.
+    // deserialize_with_mode(Normalize) prunes dangling axis_link_groups with warning.
     let mut gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).unwrap();
     gs.spec = gspec;
     doc.add_graph_sheet(gs).unwrap();
@@ -872,7 +872,7 @@ fn ragged_allocated_slots_checkpoints_mv_validation_unicode_sort_and_cell_has_en
     };
     use std::cmp::Ordering;
 
-    // HV-021: ragged XyTable and NestedTable with empty row 0 still report actual cell slots.
+    // ragged XyTable and NestedTable with empty row 0 still report actual cell slots.
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
     xy.x_cells = vec![Vec::new(), vec![Cell::number(1.0); 5]].into();
     assert_eq!(TableArchetype::Xy(xy).allocated_cell_slots(), 7);
@@ -881,7 +881,7 @@ fn ragged_allocated_slots_checkpoints_mv_validation_unicode_sort_and_cell_has_en
     nested.groups[0].cells = vec![Vec::new(), vec![Cell::number(2.0); 4]].into();
     assert_eq!(TableArchetype::Nested(nested).allocated_cell_slots(), 4);
 
-    // HV-180: checkpoints and legacy_unverified_links validated.
+    // checkpoints and legacy_unverified_links validated.
     let mut doc = ProjectDocument::new("CP Validation").unwrap();
     doc.checkpoints.push(NamedCheckpoint {
         id: String::from("cp-1"),
@@ -899,7 +899,7 @@ fn ragged_allocated_slots_checkpoints_mv_validation_unicode_sort_and_cell_has_en
     doc.legacy_unverified_links.push(LegacyLinkRef { sheet_id: SheetId::new("ds-1"), region_id: String::from("   ") });
     assert!(matches!(doc.validate_structural_limits(), Err(curvebook_doc::DocError::EmptyIdentifier)));
 
-    // HV-192: MultipleVariablesTable bounds calculated formula length and explicit levels.
+    // MultipleVariablesTable bounds calculated formula length and explicit levels.
     let mut mv = MultipleVariablesTable::new(1, 2).unwrap();
     mv.variables[0].source = VariableSource::Calculated { formula: "a".repeat(MAX_CALCULATED_FORMULA_BYTES + 1) };
     assert!(matches!(mv.validate(), Err(curvebook_doc::DocError::TitleTooLong { .. })));
@@ -908,12 +908,12 @@ fn ragged_allocated_slots_checkpoints_mv_validation_unicode_sort_and_cell_has_en
     mv2.variables[0].level_order.order = LevelOrderKind::Explicit(vec!["x".repeat(curvebook_doc::MAX_TITLE_BYTES + 1)]);
     assert!(matches!(mv2.validate(), Err(curvebook_doc::DocError::TitleTooLong { .. })));
 
-    // HV-207: Unicode case-insensitive natural ordering (ASCII-only folding would sort 'ä' > 'Ä' regardless of number).
+    // Unicode case-insensitive natural ordering (ASCII-only folding would sort 'ä' > 'Ä' regardless of number).
     assert_eq!(natural_case_insensitive_cmp("é2", "É10"), Ordering::Less);
     assert_eq!(natural_case_insensitive_cmp("ä2", "Ä10"), Ordering::Less);
     assert_eq!(natural_case_insensitive_cmp("Österreich", "österreich"), Ordering::Less);
 
-    // HV-281: Cell::has_entry.
+    // Cell::has_entry.
     assert!(!Cell::empty().has_entry());
     assert!(Cell::number(1.0).has_entry());
     assert!(Cell { value: curvebook_doc::CellValue::Empty, excluded: true }.has_entry());

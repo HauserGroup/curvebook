@@ -1062,7 +1062,7 @@ mod tests {
         assert_eq!(finite_ci_cell(1.0, f64::INFINITY), ResultCell::ConfidenceInterval { lower: CiBound::Finite(1.0), upper: CiBound::Open });
         assert_eq!(finite_ci_cell(f64::NAN, 2.0), ResultCell::Empty);
         assert_eq!(finite_ci_cell(1.0, f64::NAN), ResultCell::Empty);
-        // `ci_cell` maps NaN bounds to `CiBound::Unavailable` (HV-476) and ±Inf to `CiBound::Open`.
+        // `ci_cell` maps NaN bounds to `CiBound::Unavailable` and ±Inf to `CiBound::Open`.
         assert_eq!(ci_cell(f64::NAN, 2.0), ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Finite(2.0) });
         assert_eq!(ci_cell(f64::NEG_INFINITY, 2.0), ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Finite(2.0) });
     }

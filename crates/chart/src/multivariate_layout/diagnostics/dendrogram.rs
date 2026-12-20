@@ -288,7 +288,7 @@ pub(in crate::multivariate_layout) fn compile_dendrogram_plot(
         let (_, px_l, _) = x_axis.map_clamped_to_nearest(x_l);
         let (_, px_r, _) = x_axis.map_clamped_to_nearest(x_r);
 
-        // Emit vertical legs and top crossbar per axis segment so broken Y axes never paint across gaps (`HV-273`).
+        // Emit vertical legs and top crossbar per axis segment so broken Y axes never paint across gaps.
         for (px, h_base) in [(px_l, h_l), (px_r, h_r)] {
             for span in y_axis.map_interval(h_base, h_m) {
                 let seg_clip = y_axis.segment_clip_rect(r, span.segment_index);

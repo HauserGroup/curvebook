@@ -36,7 +36,7 @@ impl QuickStatsSummary {
         self.format_telemetry_with_preset(locale, &crate::i18n::LocalePreset::for_locale(locale))
     }
 
-    /// Format full Quick-Stats telemetry using `preset` for decimal-separator localization (`HV-387`).
+    /// Format full Quick-Stats telemetry using `preset` for decimal-separator localization.
     #[must_use]
     pub fn format_telemetry_with_preset(&self, locale: &str, preset: &crate::i18n::LocalePreset) -> String {
         if self.n == 0 {
@@ -82,7 +82,7 @@ impl QuickStatsSummary {
         self.format_medium_telemetry_with_preset(locale, &crate::i18n::LocalePreset::for_locale(locale))
     }
 
-    /// Format medium Quick-Stats telemetry using `preset` for decimal-separator localization (`HV-387`).
+    /// Format medium Quick-Stats telemetry using `preset` for decimal-separator localization.
     #[must_use]
     pub fn format_medium_telemetry_with_preset(&self, locale: &str, preset: &crate::i18n::LocalePreset) -> String {
         if self.n == 0 {
@@ -667,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn hv387_quick_stats_telemetry_uses_locale_preset_decimal_separator() {
+    fn quick_stats_telemetry_uses_locale_preset_decimal_separator() {
         use curvebook_doc::Cell;
 
         let mut scratch = Vec::new();

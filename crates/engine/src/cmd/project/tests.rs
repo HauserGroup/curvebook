@@ -212,13 +212,13 @@ fn project_open_example_loads_complete_and_starter_and_validates_inputs() {
 
 #[test]
 fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
-    // HV-418: `project.save` with `{}` writes to the session's existing `file_path`, while inline `{ "return_bytes": true }` does not.
+    // `project.save` with `{}` writes to the session's existing `file_path`, while inline `{ "return_bytes": true }` does not.
     assert!(crate::services::command_step_writes_filesystem("project.save", &json!({})));
     assert!(crate::services::command_step_writes_filesystem("project.save", &json!({ "path": "out.curvebook" })));
     assert!(!crate::services::command_step_writes_filesystem("project.save", &json!({ "return_bytes": true })));
     assert!(!crate::services::command_step_writes_filesystem("export.svg", &json!({ "sheet_id": "g1" })));
 
-    // HV-325: restoring a checkpoint with a dangling `axis_link_groups` member normalizes cleanly under ValidationMode::Normalize.
+    // restoring a checkpoint with a dangling `axis_link_groups` member normalizes cleanly under ValidationMode::Normalize.
     let mut session = new_session("Checkpoint Normalize");
     exec_cmd(&mut session, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 2, "rows": 3 })).unwrap();
     exec_cmd(&mut session, "graph.create", Caller::Ui, json!({ "sheet_id": "g1", "data_sheet_id": "d1" })).unwrap();
@@ -242,7 +242,7 @@ fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
     assert_eq!(s2.document().axis_link_groups[0].members, vec![SheetId::new("g1")]);
     assert!(!outcome.warnings.is_empty(), "expected normalization warning on dangling axis_link_groups member");
 
-    // HV-280: canonical `whole_f64_to_u64` accepts up to `MAX_EXACT_INT_F64` (2^53 - 1) and rejects 2^53, negatives, fractions, NaN/Inf.
+    // canonical `whole_f64_to_u64` accepts up to `MAX_EXACT_INT_F64` (2^53 - 1) and rejects 2^53, negatives, fractions, NaN/Inf.
     assert_eq!(crate::cmd::analysis::whole_f64_to_u64(0.0), Some(0));
     assert_eq!(crate::cmd::analysis::whole_f64_to_u64(crate::cmd::analysis::MAX_EXACT_INT_F64), Some(9_007_199_254_740_991));
     assert_eq!(crate::cmd::analysis::whole_f64_to_u64(9_007_199_254_740_992.0), None);
@@ -251,7 +251,7 @@ fn restore_checkpoint_uses_normalize_streaming_decoder_and_save_writes_fs() {
     assert_eq!(crate::cmd::analysis::whole_f64_to_u64(f64::NAN), None);
     assert_eq!(crate::cmd::analysis::whole_f64_to_u64(f64::INFINITY), None);
 
-    // HV-019: fast `table.setCell` with dependents validates project-wide text-byte budget and populates `cached_cell_text_bytes`.
+    // fast `table.setCell` with dependents validates project-wide text-byte budget and populates `cached_cell_text_bytes`.
     let mut s_fast = new_session("Fast Budget");
     exec_cmd(&mut s_fast, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d-fast", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
     exec_cmd(
