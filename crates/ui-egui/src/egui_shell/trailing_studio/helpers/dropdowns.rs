@@ -7,7 +7,10 @@ use egui::{Color32, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
-use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field, studio_label_galley};
+use crate::egui_shell::unit_spinners::{
+    FONT_SIZE_STOPS, MARKER_SIZE_STOPS, STROKE_WIDTH_STOPS, ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field,
+    studio_label_galley,
+};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, ui_kit};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
@@ -438,6 +441,21 @@ pub(in crate::egui_shell::trailing_studio) fn studio_menu_patch_row_with_reason<
     }
 }
 
+fn preset_stops_for_field(field: &str) -> &'static [f64] {
+    match field {
+        "line_width_pt"
+        | "stroke_width_pt"
+        | "border_width_pt"
+        | "outer_border_width_pt"
+        | "gridline_width_pt"
+        | "axis_line_width_pt"
+        | "tick_width_pt" => STROKE_WIDTH_STOPS,
+        "symbol_size_pt" | "marker_size_pt" => MARKER_SIZE_STOPS,
+        "font_size_pt" | "title_font_size_pt" | "label_font_size_pt" => FONT_SIZE_STOPS,
+        _ => &[],
+    }
+}
+
 pub(in crate::egui_shell::trailing_studio) struct StudioLengthSpinnerSpec<'a> {
     pub(in crate::egui_shell::trailing_studio) widget_id: &'a str,
     pub(in crate::egui_shell::trailing_studio) label: &'a str,
@@ -448,6 +466,7 @@ pub(in crate::egui_shell::trailing_studio) struct StudioLengthSpinnerSpec<'a> {
     pub(in crate::egui_shell::trailing_studio) step_pt: f64,
     pub(in crate::egui_shell::trailing_studio) enabled: bool,
     pub(in crate::egui_shell::trailing_studio) allow_unit_switch: bool,
+    pub(in crate::egui_shell::trailing_studio) preset_stops: &'static [f64],
 }
 
 /// Outcome reported by buffered Studio spinners (`R17.10`, `#125`).
@@ -489,6 +508,7 @@ fn studio_length_spinner_pt_with_reason(
         disabled_reason: eff_reason,
         allow_unit_switch: spec.allow_unit_switch,
         buffer_keyboard_steps: true,
+        preset_stops: if unit == ScrubUnitKind::Points { spec.preset_stops } else { &[] },
         z_layer: ZLayer::Workspace,
         ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, disp_min, disp_max)
     };
@@ -570,6 +590,7 @@ fn render_studio_spinner_row(
                 step_pt: spec.step,
                 enabled: spec.enabled,
                 allow_unit_switch,
+                preset_stops: preset_stops_for_field(spec.field),
             },
             spinner_state,
             disabled_reason,
@@ -583,6 +604,7 @@ fn render_studio_spinner_row(
                 enabled: spec.enabled,
                 disabled_reason: eff_reason,
                 allow_unit_switch: false,
+                preset_stops: preset_stops_for_field(spec.field),
                 ..ScrubUnitFieldConfig::new(spec.widget_id, spec.label, spec.min, spec.max)
             };
             studio_numeric_spinner(ui, tokens, meta, spec.value, spinner_state, cfg)

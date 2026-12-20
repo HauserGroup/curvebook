@@ -3,8 +3,9 @@
 use curvebook_math::{AxisScale, PValueFormat};
 
 use super::{
-    CATALOG, LOCALES, LocalePreset, catalog_len, normalize_locale, synonym_for_locale, tr, try_tr, try_tr_command, try_tr_in_slices, try_tr_synonym,
-    verify_command_catalog_coverage, verify_untranslated_report_for_commands,
+    EN_STRINGS, KEYS, LOCALES, LocalePreset, MAX_UNPACKED_CATALOG_BYTES, PACKED_LOCALES, catalog_len, iter_locale_entries, normalize_locale,
+    synonym_for_locale, tr, try_tr, try_tr_command, try_tr_in_slices, try_tr_synonym, unpack_deflate_column, verify_command_catalog_coverage,
+    verify_untranslated_report_for_commands,
 };
 
 #[test]
@@ -76,18 +77,22 @@ fn shard_catalog_aggregation_searches_extra_slices_cleanly() {
 
 #[test]
 fn catalog_is_strictly_sorted_unique_and_matches_binary_search() {
-    assert_eq!(CATALOG.len(), catalog_len());
-    for pair in CATALOG.windows(2) {
-        assert!(pair[0].key < pair[1].key, "CATALOG must be strictly sorted with zero duplicates: `{}` vs `{}`", pair[0].key, pair[1].key);
+    assert_eq!(KEYS.len(), catalog_len());
+    assert_eq!(EN_STRINGS.len(), catalog_len());
+    assert_eq!(PACKED_LOCALES.len(), LOCALES.len() - 1);
+    for pair in KEYS.windows(2) {
+        assert!(pair[0] < pair[1], "KEYS must be strictly sorted with zero duplicates: `{}` vs `{}`", pair[0], pair[1]);
     }
-    for entry in CATALOG {
-        for (idx, &locale) in LOCALES.iter().enumerate() {
-            let expected = (!entry.translations[idx].trim().is_empty()).then_some(entry.translations[idx]);
-            assert_eq!(try_tr(locale, entry.key), expected, "binary-search mismatch for ({locale}, {})", entry.key);
-            if let Some(cmd_id) = entry.key.strip_prefix("cmd.") {
+    for &locale in LOCALES {
+        let entries: Vec<(&str, &str)> = iter_locale_entries(locale).collect();
+        assert_eq!(entries.len(), catalog_len(), "locale `{locale}` must match catalog_len");
+        for (key, raw_text) in entries {
+            let expected = (!raw_text.trim().is_empty()).then_some(raw_text);
+            assert_eq!(try_tr(locale, key), expected, "binary-search mismatch for ({locale}, {key})");
+            if let Some(cmd_id) = key.strip_prefix("cmd.") {
                 assert_eq!(try_tr_command(locale, cmd_id), expected, "command binary-search mismatch for ({locale}, {cmd_id})");
             }
-            if let Some(syn_id) = entry.key.strip_prefix("syn.") {
+            if let Some(syn_id) = key.strip_prefix("syn.") {
                 assert_eq!(try_tr_synonym(locale, syn_id), expected, "synonym binary-search mismatch for ({locale}, {syn_id})");
                 let expected_syn = expected.or_else(|| try_tr_synonym("en", syn_id));
                 assert_eq!(synonym_for_locale(locale, syn_id), expected_syn, "normalized synonym mismatch for ({locale}, {syn_id})");
@@ -99,6 +104,45 @@ fn catalog_is_strictly_sorted_unique_and_matches_binary_search() {
     assert_eq!(try_tr_command("en", "nonexistent.command"), None);
     assert_eq!(try_tr_synonym("en", "nonexistent.synonym"), None);
     assert_eq!(synonym_for_locale("de-DE", "stats.one_way_anova"), try_tr_synonym("de", "stats.one_way_anova"));
+}
+
+#[test]
+fn english_lookup_uses_uncompressed_table_and_corrupt_or_oversized_blobs_fail_closed() {
+    use std::io::Write as _;
+
+    // English lookups read directly from EN_STRINGS without needing any compressed locale column.
+    for (idx, &key) in KEYS.iter().enumerate() {
+        assert_eq!(try_tr("en", key), Some(EN_STRINGS[idx]));
+    }
+
+    // Corrupt deflate bytes must fail closed with an error rather than panicking.
+    assert!(unpack_deflate_column(b"not valid deflate bytes", 1, MAX_UNPACKED_CATALOG_BYTES).is_err());
+
+    // Valid deflate payload whose unpacked size exceeds the byte budget must fail closed.
+    let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(&vec![b'a'; 2048]).expect("write test payload");
+    let oversized = enc.finish().expect("finish deflate");
+    assert!(unpack_deflate_column(&oversized, 1, 512).is_err(), "payload exceeding max_bytes must fail closed");
+
+    // Valid deflate payload with entry count mismatch must fail closed.
+    let mut enc2 = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc2.write_all(&2u32.to_le_bytes()).expect("write count");
+    let bad_count = enc2.finish().expect("finish deflate");
+    assert!(unpack_deflate_column(&bad_count, 1, MAX_UNPACKED_CATALOG_BYTES).is_err());
+
+    // Valid deflate payload with invalid UTF-8 must fail closed.
+    let mut enc3 = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc3.write_all(&1u32.to_le_bytes()).expect("write count");
+    enc3.write_all(&2u32.to_le_bytes()).expect("write len");
+    enc3.write_all(&[0xFF, 0xFE]).expect("write invalid utf8");
+    let bad_utf8 = enc3.finish().expect("finish deflate");
+    assert!(unpack_deflate_column(&bad_utf8, 1, MAX_UNPACKED_CATALOG_BYTES).is_err());
+
+    // Every embedded compressed locale must actually be smaller than its unpacked column and within budget.
+    for &(code, compressed, unpacked_len) in &PACKED_LOCALES {
+        assert!(unpacked_len <= MAX_UNPACKED_CATALOG_BYTES, "locale `{code}` exceeds unpack budget");
+        assert!(compressed.len() < unpacked_len, "locale `{code}` compressed blob should shrink ({} vs {})", compressed.len(), unpacked_len);
+    }
 }
 
 #[test]
@@ -174,11 +218,9 @@ fn verify_command_catalog_coverage_checks_registered_and_rejects_empty_or_missin
     assert!(verify_command_catalog_coverage(&[]).is_err(), "empty command registry must fail");
     assert!(verify_command_catalog_coverage(&[("nonexistent.cmd", "Missing")]).is_err(), "unregistered command must fail");
 
-    let catalog_cmds: Vec<(&str, &str)> = CATALOG
-        .iter()
-        .filter_map(|entry| {
-            let id = entry.key.strip_prefix("cmd.")?;
-            let en = entry.translations.first().copied()?;
+    let catalog_cmds: Vec<(&str, &str)> = iter_locale_entries("en")
+        .filter_map(|(key, en)| {
+            let id = key.strip_prefix("cmd.")?;
             Some((id, en))
         })
         .collect();

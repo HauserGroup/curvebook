@@ -5,11 +5,16 @@ use std::collections::HashSet;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use flate2::Compression;
+use flate2::write::DeflateEncoder;
+
 const EXPECTED_HEADER: &str = "key\ten\tde\tes\tfr\tja\tko\tpt-BR\tzh-CN\tzh-TW\tit\tnl\tpl\tru\ttr\tda\tar\the";
-const LOCALE_COUNT: usize = 17;
+const LOCALE_CODES: [&str; 17] = ["en", "de", "es", "fr", "ja", "ko", "pt-BR", "zh-CN", "zh-TW", "it", "nl", "pl", "ru", "tr", "da", "ar", "he"];
+const LOCALE_COUNT: usize = LOCALE_CODES.len();
 
 fn unescape_tsv_field(raw: &str, line_no: usize, col_idx: usize) -> Result<String, String> {
     if !raw.contains('\\') {
@@ -90,22 +95,53 @@ fn parse_catalog_tsv(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
     Ok(entries)
 }
 
-fn generate_catalog_rs(entries: &[(String, Vec<String>)]) -> String {
-    let mut out = String::with_capacity(entries.len() * 512);
-    out.push_str("/// Complete sorted multi-locale interface translation catalog generated from `locales/catalog.tsv`.\n");
-    out.push_str("pub const CATALOG: &[CatalogEntry] = &[\n");
-    for (key, translations) in entries {
-        let _ = writeln!(out, "    CatalogEntry {{");
-        let _ = writeln!(out, "        key: {key:?},");
-        out.push_str("        translations: [\n");
-        for tr in translations {
-            let _ = writeln!(out, "            {tr:?},");
-        }
-        out.push_str("        ],\n");
-        out.push_str("    },\n");
+fn serialize_and_compress_column(entries: &[(String, Vec<String>)], loc_idx: usize) -> Result<(Vec<u8>, usize), String> {
+    let entry_count = u32::try_from(entries.len()).map_err(|_| String::from("catalog entry count exceeds u32::MAX"))?;
+    let mut raw = Vec::with_capacity(entries.len().saturating_mul(24));
+    raw.extend_from_slice(&entry_count.to_le_bytes());
+    for (_, translations) in entries {
+        let text = translations.get(loc_idx).map_or("", String::as_str);
+        let len = u32::try_from(text.len()).map_err(|_| format!("translation byte length exceeds u32::MAX at locale index {loc_idx}"))?;
+        raw.extend_from_slice(&len.to_le_bytes());
+        raw.extend_from_slice(text.as_bytes());
+    }
+    let unpacked_len = raw.len();
+    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&raw).map_err(|e| format!("deflate write failed for locale index {loc_idx}: {e}"))?;
+    let compressed = encoder.finish().map_err(|e| format!("deflate finish failed for locale index {loc_idx}: {e}"))?;
+    Ok((compressed, unpacked_len))
+}
+
+fn generate_catalog_rs(entries: &[(String, Vec<String>)], out_dir: &Path) -> Result<String, String> {
+    let mut out = String::with_capacity(entries.len() * 64 + 2048);
+    out.push_str("/// Sorted localization keys generated from `locales/catalog.tsv`.\n");
+    out.push_str("pub(crate) const KEYS: &[&str] = &[\n");
+    for (key, _) in entries {
+        let _ = writeln!(out, "    {key:?},");
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("/// Uncompressed English (`en`) translations aligned with `KEYS` for zero-unpack startup.\n");
+    out.push_str("pub(crate) const EN_STRINGS: &[&str] = &[\n");
+    for (_, translations) in entries {
+        let en = translations.first().map_or("", String::as_str);
+        let _ = writeln!(out, "    {en:?},");
+    }
+    out.push_str("];\n\n");
+
+    out.push_str("/// Deflate-compressed non-English locale columns aligned with `KEYS` and `LOCALES[1..]`.\n");
+    out.push_str("pub(crate) const PACKED_LOCALES: [(&str, &[u8], usize); 16] = [\n");
+    for (offset, &code) in LOCALE_CODES[1..].iter().enumerate() {
+        let loc_idx = offset + 1;
+        let (compressed, unpacked_len) = serialize_and_compress_column(entries, loc_idx)?;
+        let slug = code.to_ascii_lowercase().replace('-', "_");
+        let file_name = format!("locale_{slug}.deflate");
+        let blob_path = out_dir.join(&file_name);
+        fs::write(&blob_path, &compressed).map_err(|e| format!("failed to write `{}`: {e}", blob_path.display()))?;
+        let _ = writeln!(out, "    ({code:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{file_name}\")), {unpacked_len}),");
     }
     out.push_str("];\n");
-    out
+    Ok(out)
 }
 
 fn run() -> Result<(), String> {
@@ -117,7 +153,7 @@ fn run() -> Result<(), String> {
     let tsv_path = manifest_dir.join("locales").join("catalog.tsv");
     let src = fs::read_to_string(&tsv_path).map_err(|e| format!("failed to read `{}`: {e}", tsv_path.display()))?;
     let entries = parse_catalog_tsv(&src)?;
-    let generated = generate_catalog_rs(&entries);
+    let generated = generate_catalog_rs(&entries, &out_dir)?;
     let dest = out_dir.join("i18n_catalog.rs");
     fs::write(&dest, generated).map_err(|e| format!("failed to write `{}`: {e}", dest.display()))?;
     Ok(())

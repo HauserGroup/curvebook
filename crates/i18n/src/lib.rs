@@ -9,11 +9,14 @@
 #![deny(clippy::indexing_slicing)]
 
 use std::borrow::Cow;
+use std::io::Read as _;
+use std::sync::OnceLock;
 
 use curvebook_doc::{SheetSection, TableKind};
 use curvebook_format::CsvOptions;
 use curvebook_math::{AxisScale, PValueFormat};
 use curvebook_text::{LocaleNumberPolicy, format_axis_tick, format_pvalue_label, format_pvalue_label_at_alpha};
+use flate2::read::DeflateDecoder;
 use serde::{Deserialize, Serialize};
 
 /// Metadata for one registered interface locale (`LOCALE_META` is the single source of truth).
@@ -62,6 +65,81 @@ pub struct CatalogEntry {
 }
 
 include!(concat!(env!("OUT_DIR"), "/i18n_catalog.rs"));
+
+/// Maximum decompressed byte size permitted when lazily unpacking a single locale column (`8 MiB`).
+pub(crate) const MAX_UNPACKED_CATALOG_BYTES: usize = 8 << 20;
+
+/// Lazily unpacked translations for one non-English locale stored in a single contiguous UTF-8 blob.
+#[derive(Debug)]
+pub(crate) struct UnpackedLocale {
+    blob: String,
+    spans: Box<[(u32, u32)]>,
+}
+
+impl UnpackedLocale {
+    fn empty() -> Self {
+        Self { blob: String::new(), spans: Box::new([]) }
+    }
+
+    pub(crate) fn get(&self, row_idx: usize) -> Option<&str> {
+        let &(start, end) = self.spans.get(row_idx)?;
+        let start = usize::try_from(start).ok()?;
+        let end = usize::try_from(end).ok()?;
+        self.blob.get(start..end)
+    }
+}
+
+pub(crate) fn unpack_deflate_column(compressed: &[u8], expected_count: usize, max_bytes: usize) -> Result<UnpackedLocale, &'static str> {
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut raw = Vec::new();
+    DeflateDecoder::new(compressed).take(limit).read_to_end(&mut raw).map_err(|_| "deflate decompression failed")?;
+    if raw.len() > max_bytes {
+        return Err("unpacked i18n catalog exceeds decompression byte budget");
+    }
+    let header: [u8; 4] = raw.get(..4).and_then(|s| s.try_into().ok()).ok_or("truncated i18n catalog header")?;
+    let entry_count = usize::try_from(u32::from_le_bytes(header)).map_err(|_| "i18n entry count overflow")?;
+    if entry_count != expected_count {
+        return Err("i18n catalog entry count mismatch");
+    }
+    let mut blob = String::with_capacity(raw.len().saturating_sub(4));
+    let mut spans = Vec::with_capacity(entry_count);
+    let mut pos: usize = 4;
+    for _ in 0..entry_count {
+        let len_end = pos.checked_add(4).ok_or("i18n offset overflow")?;
+        let len_bytes: [u8; 4] = raw.get(pos..len_end).and_then(|s| s.try_into().ok()).ok_or("truncated i18n entry length")?;
+        let str_len = usize::try_from(u32::from_le_bytes(len_bytes)).map_err(|_| "i18n string length overflow")?;
+        let str_end = len_end.checked_add(str_len).ok_or("i18n string end overflow")?;
+        let bytes = raw.get(len_end..str_end).ok_or("truncated i18n entry payload")?;
+        let text = std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8 in i18n catalog payload")?;
+        let start_u32 = u32::try_from(blob.len()).map_err(|_| "i18n blob offset overflow")?;
+        blob.push_str(text);
+        let end_u32 = u32::try_from(blob.len()).map_err(|_| "i18n blob offset overflow")?;
+        spans.push((start_u32, end_u32));
+        pos = str_end;
+    }
+    if pos != raw.len() {
+        return Err("unexpected trailing bytes in i18n catalog payload");
+    }
+    Ok(UnpackedLocale { blob, spans: spans.into_boxed_slice() })
+}
+
+static PACKED_CACHE: [OnceLock<UnpackedLocale>; 16] = [const { OnceLock::new() }; 16];
+
+fn unpacked_locale(loc_idx: usize) -> Option<&'static UnpackedLocale> {
+    let packed_idx = loc_idx.checked_sub(1)?;
+    let slot = PACKED_CACHE.get(packed_idx)?;
+    let &(_, compressed, expected_unpacked_len) = PACKED_LOCALES.get(packed_idx)?;
+    Some(slot.get_or_init(|| {
+        if expected_unpacked_len > MAX_UNPACKED_CATALOG_BYTES {
+            return UnpackedLocale::empty();
+        }
+        unpack_deflate_column(compressed, KEYS.len(), MAX_UNPACKED_CATALOG_BYTES).unwrap_or_else(|_| UnpackedLocale::empty())
+    }))
+}
+
+fn translation_at(loc_idx: usize, row_idx: usize) -> Option<&'static str> {
+    if loc_idx == 0 { EN_STRINGS.get(row_idx).copied() } else { unpacked_locale(loc_idx).and_then(|u| u.get(row_idx)) }
+}
 
 fn canonical_locale_index_fast(locale: &str) -> Option<usize> {
     LOCALE_META.iter().position(|m| m.code == locale)
@@ -192,13 +270,21 @@ pub fn locale_picker_label(locale: &str) -> String {
     if is_draft_translation_locale(norm) { format!("{autonym} ({norm}) [Draft]") } else { format!("{autonym} ({norm})") }
 }
 
-/// Iterate over every registered [`CatalogEntry`] in [`CATALOG`].
-pub fn all_entries() -> impl Iterator<Item = &'static CatalogEntry> {
-    CATALOG.iter()
+/// Iterate over every `(key, translation)` pair for a registered `locale`.
+///
+/// Unregistered locale codes yield an empty iterator. English (`"en"`) reads directly from
+/// uncompressed static storage without unpacking any compressed non-English locale blobs.
+pub fn iter_locale_entries(locale: &str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let loc_idx = exact_locale_index(locale);
+    KEYS.iter().enumerate().filter_map(move |(row_idx, &key)| {
+        let idx = loc_idx?;
+        let text = translation_at(idx, row_idx).unwrap_or("");
+        Some((key, text))
+    })
 }
 
-fn lookup_catalog_entry(key: &str) -> Option<&'static CatalogEntry> {
-    CATALOG.binary_search_by_key(&key, |entry| entry.key).ok().and_then(|idx| CATALOG.get(idx))
+fn lookup_key_index(key: &str) -> Option<usize> {
+    KEYS.binary_search(&key).ok()
 }
 
 fn cmp_prefixed_key(entry_key: &str, prefix: &str, suffix: &str) -> std::cmp::Ordering {
@@ -209,20 +295,20 @@ fn cmp_prefixed_key(entry_key: &str, prefix: &str, suffix: &str) -> std::cmp::Or
     }
 }
 
-fn lookup_prefixed_entry(prefix: &str, suffix: &str) -> Option<&'static CatalogEntry> {
-    CATALOG.binary_search_by(|entry| cmp_prefixed_key(entry.key, prefix, suffix)).ok().and_then(|idx| CATALOG.get(idx))
+fn lookup_prefixed_index(prefix: &str, suffix: &str) -> Option<usize> {
+    KEYS.binary_search_by(|entry_key| cmp_prefixed_key(entry_key, prefix, suffix)).ok()
 }
 
-fn lookup_command_entry(command_id: &str) -> Option<&'static CatalogEntry> {
-    lookup_prefixed_entry("cmd.", command_id)
+fn lookup_command_index(command_id: &str) -> Option<usize> {
+    lookup_prefixed_index("cmd.", command_id)
 }
 
-fn lookup_synonym_entry(synonym_id: &str) -> Option<&'static CatalogEntry> {
-    lookup_prefixed_entry("syn.", synonym_id)
+fn lookup_synonym_index(synonym_id: &str) -> Option<usize> {
+    lookup_prefixed_index("syn.", synonym_id)
 }
 
 fn try_tr_prefixed_by_index(idx: usize, prefix: &str, suffix: &str) -> Option<&'static str> {
-    lookup_prefixed_entry(prefix, suffix).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
+    lookup_prefixed_index(prefix, suffix).and_then(|row_idx| translation_at(idx, row_idx)).filter(|text| !text.trim().is_empty())
 }
 
 fn try_tr_in_entries<'a>(entries: impl Iterator<Item = &'a CatalogEntry>, locale: &str, key: &str) -> Option<&'static str> {
@@ -237,7 +323,7 @@ pub fn try_tr_in_slices(slices: &[&[CatalogEntry]], locale: &str, key: &str) -> 
 }
 
 fn try_tr_by_index(idx: usize, key: &str) -> Option<&'static str> {
-    lookup_catalog_entry(key).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
+    lookup_key_index(key).and_then(|row_idx| translation_at(idx, row_idx)).filter(|text| !text.trim().is_empty())
 }
 
 /// Look up a translation strictly for `locale` without falling back to English.
@@ -330,7 +416,7 @@ pub fn record_tr_or_misses<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     (result, guard.finish())
 }
 
-/// Look up a localized string, returning `key` unchanged if it is not registered in [`CATALOG`].
+/// Look up a localized string, returning `key` unchanged if it is not registered in the catalog.
 #[must_use]
 pub fn tr_or<'a>(locale: &str, key: &'a str) -> Cow<'a, str> {
     let resolved = tr(locale, key);
@@ -344,7 +430,7 @@ pub fn tr_or<'a>(locale: &str, key: &'a str) -> Cow<'a, str> {
 }
 
 fn try_tr_command_by_index(idx: usize, command_id: &str) -> Option<&'static str> {
-    lookup_command_entry(command_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
+    lookup_command_index(command_id).and_then(|row_idx| translation_at(idx, row_idx)).filter(|text| !text.trim().is_empty())
 }
 
 /// Look up the localized command label strictly for `(locale, command_id)` (`cmd.<command_id>`).
@@ -355,7 +441,7 @@ pub fn try_tr_command(locale: &str, command_id: &str) -> Option<&'static str> {
 }
 
 fn try_tr_synonym_by_index(idx: usize, synonym_id: &str) -> Option<&'static str> {
-    lookup_synonym_entry(synonym_id).and_then(|entry| entry.translations.get(idx).copied()).filter(|text| !text.trim().is_empty())
+    lookup_synonym_index(synonym_id).and_then(|row_idx| translation_at(idx, row_idx)).filter(|text| !text.trim().is_empty())
 }
 
 /// Look up localized search synonyms strictly for `(locale, synonym_id)` (`syn.<synonym_id>`).
@@ -429,34 +515,30 @@ pub fn analysis_category_label(locale: &str, category: curvebook_doc::AnalysisUi
 #[must_use]
 pub fn translate_command_label<'a>(locale: &str, english_label: &'a str) -> &'a str {
     let idx = normalized_locale_index(locale);
-    let start = CATALOG.partition_point(|entry| entry.key < "cmd.");
-    CATALOG
-        .get(start..)
+    let start = KEYS.partition_point(|&key| key < "cmd.");
+    KEYS.get(start..)
         .unwrap_or(&[])
         .iter()
-        .take_while(|entry| entry.key.starts_with("cmd."))
-        .filter(|entry| entry.translations.first().copied() == Some(english_label))
-        .filter_map(|entry| entry.translations.get(idx).copied())
+        .enumerate()
+        .take_while(|(_, key)| key.starts_with("cmd."))
+        .filter_map(|(offset, _)| {
+            let row_idx = start.checked_add(offset)?;
+            (EN_STRINGS.get(row_idx).copied() == Some(english_label)).then_some(row_idx)
+        })
+        .filter_map(|row_idx| translation_at(idx, row_idx))
         .find(|text| !text.trim().is_empty())
         .unwrap_or(english_label)
 }
 
-/// Iterate over every unique registered localization key in [`CATALOG`].
+/// Iterate over every unique registered localization key in the catalog.
 pub fn all_keys() -> impl Iterator<Item = &'static str> {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut keys = Vec::new();
-    for entry in all_entries() {
-        if seen.insert(entry.key) {
-            keys.push(entry.key);
-        }
-    }
-    keys.into_iter()
+    KEYS.iter().copied()
 }
 
-/// Total number of message entries registered in [`CATALOG`].
+/// Total number of message entries registered in the catalog.
 #[must_use]
 pub const fn catalog_len() -> usize {
-    CATALOG.len()
+    KEYS.len()
 }
 
 /// Collect all `(locale, key)` pairs that are missing or empty for required non-draft locales (`"en"`).
@@ -674,18 +756,20 @@ fn placeholder_tokens(text: &str) -> Vec<&str> {
 
 /// Every non-empty draft translation must carry exactly the English entry's placeholder tokens.
 fn verify_placeholder_tokens() -> Result<(), String> {
-    for entry in all_entries() {
-        let Some((english, others)) = entry.translations.split_first() else {
+    for (row_idx, &key) in KEYS.iter().enumerate() {
+        let Some(&english) = EN_STRINGS.get(row_idx) else {
             continue;
         };
         let expected = placeholder_tokens(english);
-        for (&loc, &text) in LOCALES.iter().skip(1).zip(others) {
+        for (offset, &loc) in LOCALES.get(1..).unwrap_or(&[]).iter().enumerate() {
+            let loc_idx = offset + 1;
+            let text = translation_at(loc_idx, row_idx).unwrap_or("");
             if text.trim().is_empty() {
                 continue;
             }
             let found = placeholder_tokens(text);
             if found != expected {
-                return Err(format!("placeholder mismatch for key `{}` in locale `{loc}`: expected {expected:?}, found {found:?}", entry.key));
+                return Err(format!("placeholder mismatch for key `{key}` in locale `{loc}`: expected {expected:?}, found {found:?}"));
             }
         }
     }
@@ -826,13 +910,13 @@ fn verify_catalog_metadata_and_presets() -> Result<(), String> {
     if unique_locales.len() != LOCALES.len() {
         return Err(String::from("duplicate locale tag in LOCALES"));
     }
-    if CATALOG.is_empty() || catalog_len() != all_keys().count() {
+    if KEYS.is_empty() || EN_STRINGS.len() != KEYS.len() || catalog_len() != all_keys().count() {
         return Err(String::from("i18n catalog length mismatch or empty catalog"));
     }
     let mut seen_keys = std::collections::HashSet::new();
-    for entry in all_entries() {
-        if !seen_keys.insert(entry.key) {
-            return Err(format!("duplicate i18n catalog key: {}", entry.key));
+    for key in all_keys() {
+        if !seen_keys.insert(key) {
+            return Err(format!("duplicate i18n catalog key: {key}"));
         }
     }
     let missing = missing_translations();

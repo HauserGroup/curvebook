@@ -2,7 +2,7 @@
 
 use crate::prelude::*;
 use curvebook_doc::{MixedModelDfMethod, MultiplicitySpec, OutlierSpec, ResidualCovariance};
-use curvebook_ui_egui::i18n::CATALOG;
+use curvebook_ui_egui::i18n::{all_keys, try_tr};
 use curvebook_ui_egui::menus::{ShortcutRegistry, ShortcutScope, normalize_shortcut_combo};
 use curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle;
 
@@ -23,9 +23,8 @@ fn build_column_app(cols: usize, rows: usize) -> Result<(UiApp, SheetId), String
 fn rv75_context_scoped_cmd_t_shortcuts_rebind_and_conflicts() -> TestRes {
     assert!(!UI_COMMANDS.is_empty() && catalog_len() > 0);
     assert!(UI_COMMANDS.iter().any(|c| c.id == "ui.editParams.open" && c.shortcut == "Cmd+Shift+R"));
-    let ep_i18n = CATALOG.iter().find(|e| e.key == "cmd.ui.editParams.open").ok_or("missing cmd.ui.editParams.open")?;
-    assert_eq!(ep_i18n.translations.len(), LOCALES.len());
-    assert!(ep_i18n.translations.iter().all(|s| !s.trim().is_empty()));
+    assert!(all_keys().any(|k| k == "cmd.ui.editParams.open"), "missing cmd.ui.editParams.open");
+    assert!(LOCALES.iter().all(|loc| try_tr(loc, "cmd.ui.editParams.open").is_some()));
 
     let reg = ShortcutRegistry::new();
     let (edit_b, create_b) = (reg.get("ui.editParams.open").ok_or("edit_b")?, reg.get("sheet.createData").ok_or("create_b")?);

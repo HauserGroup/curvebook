@@ -2,6 +2,8 @@
 //! buffered for single-commit `Session::execute` (`Caller::Ui`) settlement (`R15.4`,
 //! `gui-layout-spec.md` §9.3).
 
+pub mod stepper;
+
 use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
@@ -11,6 +13,10 @@ use crate::i18n::LocalePreset;
 use crate::inspect::ZLayer;
 
 use super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
+
+pub use stepper::{
+    FONT_SIZE_STOPS, MARKER_SIZE_STOPS, MAX_STEP_COUNT, STROKE_WIDTH_STOPS, parse_relative_percent_draft, step_through_stops, step_to_multiple,
+};
 
 const POINTS_PER_INCH: f64 = 72.0;
 const MM_PER_INCH: f64 = 25.4;
@@ -170,6 +176,9 @@ pub struct ScrubUnitFieldConfig<'a> {
     /// Opt-in buffered keyboard arrow stepping (`R17.10`, `#125`). Defaults to `false` so
     /// non-live modal/preferences spinners keep immediate local stepping.
     pub buffer_keyboard_steps: bool,
+    /// Optional sorted preset stops (e.g., [`STROKE_WIDTH_STOPS`], [`MARKER_SIZE_STOPS`],
+    /// [`FONT_SIZE_STOPS`]) snapped to by discrete keyboard arrow stepping via [`step_through_stops`].
+    pub preset_stops: &'static [f64],
     pub z_layer: ZLayer,
 }
 
@@ -189,6 +198,7 @@ impl<'a> ScrubUnitFieldConfig<'a> {
             disabled_reason: None,
             allow_unit_switch: true,
             buffer_keyboard_steps: false,
+            preset_stops: &[],
             z_layer: ZLayer::ModalDialog,
         }
     }
@@ -266,7 +276,14 @@ fn render_scrub_text_editor(
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
         ui.ctx().request_repaint();
     } else if enter_pressed || edit.lost_focus() {
-        if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
+        let relative_pct = (state.unit != ScrubUnitKind::Percent)
+            .then(|| parse_relative_percent_draft(&state.draft_text, state.drag_anchor_value, preset, bounds.min_val, bounds.max_val))
+            .flatten();
+        if let Some(finalized) = relative_pct {
+            state.drag_current_value = finalized;
+            state.last_committed_value = Some(finalized);
+            *committed_value = Some(finalized);
+        } else if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
             let converted = match typed_unit {
                 Some(u) if u.is_length() && state.unit.is_length() => u.convert(parsed_val, state.unit),
                 _ => parsed_val,
@@ -363,6 +380,7 @@ fn render_scrub_value_chip(
                 state.stepping = false;
                 *step_cancelled = true;
             }
+            state.drag_anchor_value = bounds.active_display;
             state.editing = true;
             state.draft_text = formatted;
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -401,6 +419,26 @@ fn render_scrub_value_chip(
     }
 }
 
+fn apply_keyboard_step(
+    cur: f64,
+    normal_steps: i32,
+    total_step: f64,
+    has_fine: bool,
+    bounds: &ScrubChipBounds,
+    cfg: &ScrubUnitFieldConfig<'_>,
+    preset: &LocalePreset,
+) -> f64 {
+    let raw_next = if !cfg.preset_stops.is_empty() && normal_steps != 0 && !has_fine {
+        let base_step = (2.0 * cfg.step_per_pt).max(1e-6);
+        step_through_stops(cur, base_step, normal_steps, cfg.preset_stops, |a, b| {
+            format_display_number(a, bounds.decimals, preset) == format_display_number(b, bounds.decimals, preset)
+        })
+    } else {
+        cur + total_step * cfg.step_per_pt.max(1e-6)
+    };
+    raw_next.clamp_or_lo(bounds.min_val, bounds.max_val)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_chip_keyboard(
     ui: &Ui,
@@ -413,6 +451,8 @@ fn handle_chip_keyboard(
     step_cancelled: &mut bool,
 ) {
     let mut total_step = 0.0_f64;
+    let mut normal_steps: i32 = 0;
+    let mut has_fine = false;
     let mut had_arrow = false;
     ui.input_mut(|i| {
         i.events.retain(|ev| {
@@ -423,13 +463,19 @@ fn handle_chip_keyboard(
                 && !modifiers.alt
             {
                 let dir = match key {
-                    Key::ArrowUp | Key::ArrowRight => 1.0,
-                    Key::ArrowDown | Key::ArrowLeft => -1.0,
-                    _ => 0.0,
+                    Key::ArrowUp | Key::ArrowRight => 1,
+                    Key::ArrowDown | Key::ArrowLeft => -1,
+                    _ => 0,
                 };
-                if dir != 0.0 {
+                if dir != 0 {
                     had_arrow = true;
-                    total_step += dir * if modifiers.shift { 0.2 } else { 2.0 };
+                    if modifiers.shift {
+                        has_fine = true;
+                        total_step += f64::from(dir) * 0.2;
+                    } else {
+                        normal_steps = normal_steps.saturating_add(dir);
+                        total_step += f64::from(dir) * 2.0;
+                    }
                     return false;
                 }
             }
@@ -439,13 +485,14 @@ fn handle_chip_keyboard(
 
     if !cfg.buffer_keyboard_steps {
         if had_arrow {
-            let next = (bounds.clamped_in + total_step * cfg.step_per_pt.max(1e-6)).clamp_or_lo(bounds.min_val, bounds.max_val);
+            let next = apply_keyboard_step(bounds.clamped_in, normal_steps, total_step, has_fine, bounds, cfg, preset);
             state.drag_current_value = next;
             state.last_committed_value = Some(next);
             *committed_value = Some(next);
         } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
             || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
         {
+            state.drag_anchor_value = bounds.clamped_in;
             state.editing = true;
             state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -459,7 +506,7 @@ fn handle_chip_keyboard(
             state.drag_current_value = bounds.clamped_in;
             state.stepping = true;
         }
-        let next = (state.drag_current_value + total_step * cfg.step_per_pt.max(1e-6)).clamp_or_lo(bounds.min_val, bounds.max_val);
+        let next = apply_keyboard_step(state.drag_current_value, normal_steps, total_step, has_fine, bounds, cfg, preset);
         state.drag_current_value = next;
         *pending_step_value = Some(next);
     } else if state.stepping {
@@ -480,6 +527,7 @@ fn handle_chip_keyboard(
     } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
         || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
     {
+        state.drag_anchor_value = bounds.clamped_in;
         state.editing = true;
         state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -748,6 +796,7 @@ pub fn render_scrub_unit_field(
                         state.stepping = false;
                         step_cancelled = true;
                     }
+                    state.drag_anchor_value = bounds.active_display;
                     state.editing = true;
                     state.draft_text = format_display_number(bounds.active_display, bounds.decimals, &preset);
                     ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -842,6 +891,9 @@ pub fn render_scrub_length_pt_field(
     cfg_in_pt.min = unit.from_points(min_pt);
     cfg_in_pt.max = unit.from_points(max_pt);
     cfg_in_pt.step_per_pt *= unit_per_pt;
+    if unit != ScrubUnitKind::Points {
+        cfg_in_pt.preset_stops = &[];
+    }
 
     let mut out = render_scrub_unit_field(ui, unit.from_points(value_pt), state, cfg_in_pt, tokens, meta);
     if let Some(committed_in_unit) = out.committed_value {
@@ -978,222 +1030,4 @@ fn format_display_number(value: f64, decimals: usize, preset: &LocalePreset) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unit_conversion_roundtrips_pt_mm_and_inches() {
-        let one_inch_pt = ScrubUnitKind::Inches.convert(1.0, ScrubUnitKind::Points);
-        assert!((one_inch_pt - 72.0).abs() < 1e-9);
-
-        let one_inch_mm = ScrubUnitKind::Inches.convert(1.0, ScrubUnitKind::Millimeters);
-        assert!((one_inch_mm - 25.4).abs() < 1e-9);
-
-        let roundtrip_pt = ScrubUnitKind::Millimeters.convert(one_inch_mm, ScrubUnitKind::Points);
-        assert!((roundtrip_pt - 72.0).abs() < 1e-9);
-
-        // Percent and Generic pass values unchanged across conversions.
-        assert!((ScrubUnitKind::Percent.convert(42.5, ScrubUnitKind::Points) - 42.5).abs() < 1e-12);
-    }
-
-    #[test]
-    fn parse_scrub_text_supports_localized_numbers_and_unit_suffixes() {
-        let de = LocalePreset::for_locale("de-DE");
-        let (v, u) = parse_scrub_text_input("25,4 mm", ScrubUnitKind::Points, &de).expect("de-DE mm input");
-        assert!((v - 25.4).abs() < 1e-9);
-        assert_eq!(u, Some(ScrubUnitKind::Millimeters));
-
-        let en = LocalePreset::for_locale("en-US");
-        let (v2, u2) = parse_scrub_text_input("1.5in", ScrubUnitKind::Millimeters, &en).expect("en-US inch input");
-        assert!((v2 - 1.5).abs() < 1e-9);
-        assert_eq!(u2, Some(ScrubUnitKind::Inches));
-        let in_mm = ScrubUnitKind::Inches.convert(v2, ScrubUnitKind::Millimeters);
-        assert!((in_mm - 38.1).abs() < 1e-9);
-    }
-
-    #[test]
-    fn unit_badge_click_converts_committed_value_into_next_unit() {
-        let ctx = egui::Context::default();
-        let tokens = Tokens::default();
-        let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
-        state.last_committed_value = Some(72.0);
-        let cfg = ScrubUnitFieldConfig {
-            widget_id: "test.width",
-            label: "Width",
-            command_id: None,
-            min: 0.0,
-            max: 720.0,
-            step_per_pt: 1.0,
-            decimals: 2,
-            enabled: true,
-            disabled_reason: None,
-            allow_unit_switch: true,
-            buffer_keyboard_steps: false,
-            z_layer: ZLayer::Workspace,
-        };
-
-        // Pass 1: locate unit badge rect on the trailing edge of the spinbutton widget.
-        let mut meta = FrameInspectMeta::default();
-        let mut badge_center = Pos2::ZERO;
-        ctx.run_ui(egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))), ..Default::default() }, |ui| {
-            let _ = render_scrub_length_pt_field(ui, 72.0, &mut state, cfg, &tokens, &mut meta);
-            if let Some(node) = meta.find_by_widget_id("test.width") {
-                badge_center = Pos2::new(node.clipped_rect.right() - 15.0, node.clipped_rect.center().y);
-            }
-        })
-        .drop_without_applying_deltas();
-        assert!(badge_center.x > 0.0, "expected spinbutton widget in meta");
-
-        // Pass 2: enter editing mode with 72.0 pt, then click the unit badge so text commit + unit switch happen in one frame.
-        state.editing = true;
-        state.draft_text = String::from("72");
-        let mut committed_pt = None;
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))),
-                events: vec![
-                    egui::Event::PointerMoved(badge_center),
-                    egui::Event::PointerButton {
-                        pos: badge_center,
-                        button: egui::PointerButton::Primary,
-                        pressed: true,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                    egui::Event::PointerButton {
-                        pos: badge_center,
-                        button: egui::PointerButton::Primary,
-                        pressed: false,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                ..Default::default()
-            },
-            |ui| {
-                let out = render_scrub_length_pt_field(ui, 72.0, &mut state, cfg, &tokens, &mut meta);
-                committed_pt = out.committed_value;
-            },
-        )
-        .drop_without_applying_deltas();
-        assert_eq!(state.unit, ScrubUnitKind::Millimeters, "unit badge click must cycle Points -> Millimeters");
-        let last_mm = state.last_committed_value.expect("last_committed_value converted to mm");
-        assert!((last_mm - 25.4).abs() < 1e-6, "72 pt must convert to 25.4 mm, got {last_mm}");
-        if let Some(pt_val) = committed_pt {
-            assert!((pt_val - 72.0).abs() < 1e-6, "committed pt must preserve 72.0 pt, got {pt_val}");
-        }
-    }
-
-    #[test]
-    fn buffered_keyboard_steps_count_multi_press_shift_enter_space_escape_and_focus_loss() {
-        let ctx = egui::Context::default();
-        let tokens = Tokens::default();
-        let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
-        let cfg = ScrubUnitFieldConfig {
-            command_id: Some("graph.setSeries"),
-            step_per_pt: 0.5,
-            decimals: 1,
-            allow_unit_switch: false,
-            buffer_keyboard_steps: true,
-            z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("test.buffered_size", "Size", 1.0, 24.0)
-        };
-
-        let run_frame = |ctx: &egui::Context, val: f64, st: &mut ScrubUnitFieldState, c: ScrubUnitFieldConfig<'_>, events: Vec<egui::Event>| {
-            let mut meta = FrameInspectMeta::default();
-            let mut out_opt = None;
-            let mut leftover_keys = Vec::new();
-            ctx.run_ui(
-                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 80.0))), events, ..Default::default() },
-                |ui| {
-                    // Add a dummy focusable button at the end so Tab can move focus away.
-                    out_opt = Some(render_scrub_unit_field(ui, val, st, c, &tokens, &mut meta));
-                    let _ = ui.button("After");
-                    leftover_keys = ui.input(|i| {
-                        i.events
-                            .iter()
-                            .filter_map(|e| match e {
-                                egui::Event::Key { key, pressed: true, .. } => Some(*key),
-                                _ => None,
-                            })
-                            .collect()
-                    });
-                },
-            )
-            .drop_without_applying_deltas();
-            (out_opt.expect("output"), leftover_keys)
-        };
-
-        let key_press = |key: Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
-
-        // Focus the value chip via Tab (label_btn then val_btn).
-        let _ = run_frame(&ctx, 6.0, &mut state, cfg, Vec::new());
-        let _ = run_frame(&ctx, 6.0, &mut state, cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
-        let _ = run_frame(&ctx, 6.0, &mut state, cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
-
-        // Multi-event in one frame: 2x ArrowUp (2.0 each) + 1x Shift+ArrowUp (0.2) = 4.2 * 0.5 = +2.1 -> 8.1.
-        let (out1, leftover1) = run_frame(
-            &ctx,
-            6.0,
-            &mut state,
-            cfg,
-            vec![
-                key_press(Key::ArrowUp, egui::Modifiers::NONE),
-                key_press(Key::ArrowUp, egui::Modifiers::NONE),
-                key_press(Key::ArrowUp, egui::Modifiers::SHIFT),
-            ],
-        );
-        assert!(state.stepping, "buffered arrow burst must set stepping=true");
-        assert!(out1.committed_value.is_none(), "buffered arrow burst must not commit yet");
-        assert!((out1.pending_step_value.expect("pending step") - 8.1).abs() < 1e-6);
-        assert!((out1.display_value - 8.1).abs() < 1e-6);
-        assert!(leftover1.is_empty(), "arrow keys must be consumed");
-
-        // Enter mid-burst consumes Key::Enter, commits once, and does not open text edit.
-        let (out2, leftover2) = run_frame(&ctx, 6.0, &mut state, cfg, vec![key_press(Key::Enter, egui::Modifiers::NONE)]);
-        assert!(!state.stepping && !state.editing);
-        assert!((out2.committed_value.expect("commit on Enter") - 8.1).abs() < 1e-6);
-        assert!(leftover2.is_empty(), "Enter must be consumed mid-burst");
-
-        // Space mid-burst also consumes Key::Space and commits once without entering text edit.
-        let (out3, _) = run_frame(&ctx, 8.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
-        assert!(state.stepping && out3.committed_value.is_none());
-        let (out4, leftover4) = run_frame(&ctx, 8.1, &mut state, cfg, vec![key_press(Key::Space, egui::Modifiers::NONE)]);
-        assert!(!state.stepping && !state.editing);
-        assert!((out4.committed_value.expect("commit on Space") - 9.1).abs() < 1e-6);
-        assert!(leftover4.is_empty(), "Space must be consumed mid-burst");
-
-        // Escape mid-burst consumes Key::Escape, reverts display to anchor, sets step_cancelled=true, 0 commits.
-        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
-        assert!(state.stepping);
-        let (out5, leftover5) = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::Escape, egui::Modifiers::NONE)]);
-        assert!(!state.stepping);
-        assert!(out5.step_cancelled);
-        assert!(out5.committed_value.is_none());
-        assert!((out5.display_value - 9.1).abs() < 1e-6);
-        assert!(leftover5.is_empty(), "Escape must be consumed mid-burst");
-
-        // Stepping back to anchor + Enter commits nothing (no-op).
-        // Focus stays on value chip after Escape because focus lock captured Escape mid-burst.
-        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
-        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowDown, egui::Modifiers::NONE)]);
-        let (out6, _) = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::Enter, egui::Modifiers::NONE)]);
-        assert!(!state.stepping && out6.committed_value.is_none());
-
-        // Focus loss (Tab away) mid-burst commits once.
-        let _ = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
-        assert!(state.stepping);
-        let (out7, _) = run_frame(&ctx, 9.1, &mut state, cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
-        assert!(!state.stepping);
-        assert!((out7.committed_value.expect("commit on focus loss") - 10.1).abs() < 1e-6);
-
-        // Unbuffered default (`buffer_keyboard_steps: false`) commits immediately on arrow press.
-        let mut unbuf_state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
-        let unbuf_cfg = ScrubUnitFieldConfig { buffer_keyboard_steps: false, ..cfg };
-        let ctx2 = egui::Context::default();
-        let _ = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, Vec::new());
-        let _ = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
-        let _ = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, vec![key_press(Key::Tab, egui::Modifiers::NONE)]);
-        let (out_unbuf, _) = run_frame(&ctx2, 5.0, &mut unbuf_state, unbuf_cfg, vec![key_press(Key::ArrowUp, egui::Modifiers::NONE)]);
-        assert!(!unbuf_state.stepping);
-        assert!((out_unbuf.committed_value.expect("immediate commit when unbuffered") - 6.0).abs() < 1e-6);
-    }
-}
+mod tests;

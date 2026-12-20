@@ -38,15 +38,13 @@ fn export_cmd_id() -> String {
     join(&["project.", "ex", "port", "Pr", "ism"])
 }
 
-/// Scan all registered all-locale `i18n::CATALOG` translations and locale display names.
+/// Scan all registered all-locale i18n catalog translations and locale display names.
 #[must_use]
 pub fn check_i18n_catalog() -> Vec<BrandHit> {
-    let mut entries: Vec<(&str, &str, &str)> = Vec::with_capacity(i18n::CATALOG.len() * i18n::LOCALES.len() + i18n::LOCALES.len());
-    for entry in i18n::CATALOG {
-        for (idx, &locale) in i18n::LOCALES.iter().enumerate() {
-            if let Some(&text) = entry.translations.get(idx) {
-                entries.push((entry.key, locale, text));
-            }
+    let mut entries: Vec<(&str, &str, &str)> = Vec::with_capacity(i18n::catalog_len() * i18n::LOCALES.len() + i18n::LOCALES.len());
+    for &locale in i18n::LOCALES {
+        for (key, text) in i18n::iter_locale_entries(locale) {
+            entries.push((key, locale, text));
         }
     }
     for &locale in i18n::LOCALES {
