@@ -407,13 +407,13 @@ fn check_relational_cycles(relations: &[RelationalConstraint], line_no: usize) -
 }
 
 fn nudge_strict_lower(v: f64) -> f64 {
-    let eps = (1e-12 * v.abs()).max(1e-15);
+    let eps = if v == 0.0 { 1e-300 } else { 1e-12 * v.abs() };
     let cand = v + eps;
     if cand > v && cand.is_finite() { cand } else { v.next_up() }
 }
 
 fn nudge_strict_upper(v: f64) -> f64 {
-    let eps = (1e-12 * v.abs()).max(1e-15);
+    let eps = if v == 0.0 { 1e-300 } else { 1e-12 * v.abs() };
     let cand = v - eps;
     if cand < v && cand.is_finite() { cand } else { v.next_down() }
 }
@@ -421,8 +421,8 @@ fn nudge_strict_upper(v: f64) -> f64 {
 fn effective_box_bounds(lower: Option<(f64, bool)>, upper: Option<(f64, bool)>) -> (Option<f64>, Option<f64>) {
     let mut lo_eff = lower.map(|(v, strict)| if strict { nudge_strict_lower(v) } else { v });
     let mut hi_eff = upper.map(|(v, strict)| if strict { nudge_strict_upper(v) } else { v });
-    // If an open interval `(lo, hi)` is narrower than `1e-15` (e.g. `0 < K < 1e-16`), fall back
-    // to minimal IEEE-754 inward nudges so the valid open interval stays feasible.
+    // If an open interval `(lo, hi)` is narrower than the strict nudge (e.g. `0 < K < 1e-305`),
+    // fall back to minimal IEEE-754 inward nudges so the valid open interval stays feasible.
     if let (Some((lo_raw, lo_s)), Some((hi_raw, hi_s)), Some(l), Some(u)) = (lower, upper, lo_eff, hi_eff)
         && l > u
     {
@@ -650,7 +650,8 @@ pub(in crate::dsl) fn parse_constraints_section(raw_lines: &[(usize, String)], p
             mandatory_constants.push(pname.clone());
         }
         if acc.scope.is_some() || acc.lower.is_some() || acc.upper.is_some() {
-            let (lower_bound, upper_bound) = effective_box_bounds(acc.lower, acc.upper);
+            let (lower_bound, upper_bound) =
+                if matches!(acc.scope, Some(ParameterScope::Constant(_))) { (None, None) } else { effective_box_bounds(acc.lower, acc.upper) };
             parameter_rules.push(ParameterRule {
                 name: pname.clone(),
                 scope: acc.scope.unwrap_or(ParameterScope::Local),
@@ -703,5 +704,29 @@ mod tests {
             assert!(nudged < v, "nudged({v})={nudged} must be strictly less than {v}");
             assert!(v - nudged <= (1e-11 * v.abs()).max(1e-14), "nudge too large for {v}: {nudged}");
         }
+    }
+
+    #[test]
+    fn strict_zero_bounds_allow_femtomolar_params_and_omit_box_bounds_for_constants() {
+        let params = vec!["Kd".to_owned(), "K".to_owned(), "Neg".to_owned()];
+        let lines = vec![(1, "Kd > 0".to_owned()), (2, "K > 0".to_owned()), (3, "K = 1e-18".to_owned()), (4, "Neg < 0".to_owned())];
+        let parsed = parse_constraints_section(&lines, &params).expect("femtomolar constant with K > 0 must compile");
+
+        let kd_rule = parsed.parameter_rules.iter().find(|r| r.name == "Kd").expect("Kd rule");
+        let kd_lo = kd_rule.lower_bound.expect("Kd lower bound");
+        assert!(kd_lo > 0.0 && kd_lo < 1e-18, "Kd > 0 lower bound must admit femtomolar values: {kd_lo:e}");
+
+        let k_rule = parsed.parameter_rules.iter().find(|r| r.name == "K").expect("K rule");
+        assert_eq!(k_rule.scope, ParameterScope::Constant(1e-18));
+        assert_eq!(k_rule.lower_bound, None, "Constant rule must not emit contradictory lower_bound");
+        assert_eq!(k_rule.upper_bound, None, "Constant rule must not emit contradictory upper_bound");
+
+        let neg_rule = parsed.parameter_rules.iter().find(|r| r.name == "Neg").expect("Neg rule");
+        let neg_hi = neg_rule.upper_bound.expect("Neg upper bound");
+        assert!(neg_hi < 0.0 && neg_hi > -1e-18, "Neg < 0 upper bound must admit -femtomolar values: {neg_hi:e}");
+
+        // Constant genuinely violating a strict lower bound must still fail compile validation.
+        let bad = parse_constraints_section(&[(1, "K > 0".to_owned()), (2, "K = 0".to_owned())], &params);
+        assert!(matches!(bad, Err(FitError::DslCompileError { .. })));
     }
 }

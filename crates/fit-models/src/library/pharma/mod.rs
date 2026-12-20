@@ -798,6 +798,8 @@ pub(super) fn constant_rule(name: &str, value: f64) -> ParameterRule {
     ParameterRule { name: name.to_owned(), scope: ParameterScope::Constant(value), initial_override: None, lower_bound: None, upper_bound: None }
 }
 
+pub(super) use crate::library::positive_or_default;
+
 /// Positive linear-concentration midpoint seed preserving nanomolar/picomolar scales down to
 /// `min_floor` (falling back to `0.5 * xmax.max(1e-12)` when the midpoint is non-positive).
 pub(super) fn estimate_positive_x_midpoint(points: &[DataPoint], min_floor: f64) -> f64 {
