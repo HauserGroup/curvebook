@@ -1,10 +1,13 @@
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_isf, f_isf, freedman_logrank_detectable_hr, freedman_logrank_events, ncchi2_sf, ncf_sf, norm_ppf, schoenfeld_logrank_detectable_hr,
     schoenfeld_logrank_events, survival_sample_size_from_events,
 };
 use curvebook_math::roots::brent_root;
 
-use super::context::{ResolvedContext, ResolvedEffect, f64_to_checked_usize, survival_arm_event_probs, survival_pooled_event_prob};
+use super::context::{
+    ResolvedContext, ResolvedEffect, f64_to_checked_usize, scaled_welch_effective_sd, survival_arm_event_probs, survival_pooled_event_prob,
+};
 use super::evaluators::{
     correlation_power, eval_power_at, survival_power_from_events, t_power, two_proportions_h_power, two_proportions_p_power, welch_exact_power,
     z_critical_value,
@@ -249,8 +252,8 @@ pub(super) fn solve_continuous_n(ctx: &ResolvedContext) -> Result<f64, StatsErro
     }
 
     let guess = asymptotic_n_guess(ctx, target_power).max(n_min + 1.0);
-    let mut lo = (0.25 * guess).max(n_min);
-    let mut hi = (2.0 * guess).max(n_min + 4.0);
+    let mut lo = (0.25 * guess).clamp_or_lo(n_min, MAX_CONTINUOUS_N);
+    let mut hi = (2.0 * guess).clamp_or_lo((n_min + 4.0).min(MAX_CONTINUOUS_N), MAX_CONTINUOUS_N);
 
     let eval = |n: f64| -> f64 { eval_power_at(ctx, n, None).map_or(f64::NAN, |e| e.power - target_power) };
 
@@ -277,13 +280,17 @@ pub(super) fn solve_continuous_n(ctx: &ResolvedContext) -> Result<f64, StatsErro
             return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
         }
         if f_hi >= 0.0 {
-            return Ok(brent_root(eval, lo, hi, ROOT_TOL)?);
+            let n_cont = if (hi - lo).abs() == 0.0 { hi } else { brent_root(eval, lo, hi, ROOT_TOL)? };
+            if !n_cont.is_finite() || n_cont > MAX_CONTINUOUS_N {
+                return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
+            }
+            return Ok(n_cont);
         }
-        lo = hi;
-        hi *= 2.0;
-        if hi > MAX_CONTINUOUS_N {
+        if hi >= MAX_CONTINUOUS_N {
             return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
         }
+        lo = hi;
+        hi = (hi * 2.0).min(MAX_CONTINUOUS_N);
         f_hi = eval(hi);
     }
     Err(StatsError::NotConverged { algorithm: "solve_continuous_n" })
@@ -395,7 +402,7 @@ fn solve_t_delta(df: f64, alpha: f64, tail_mode: TailMode, target_power: f64) ->
 
 fn solve_welch_mean_diff(n1: f64, n2: f64, sd1: f64, sd2: f64, alpha: f64, tail_mode: TailMode, target_power: f64) -> Result<f64, StatsError> {
     let p_zero = welch_exact_power(n1, n2, 0.0, sd1, sd2, alpha, tail_mode)?.power;
-    let se = ((sd1 * sd1) / n1 + (sd2 * sd2) / n2).sqrt();
+    let se = (sd1 / n1.sqrt()).hypot(sd2 / n2.sqrt());
     let eval = |delta: f64| -> f64 { welch_exact_power(n1, n2, delta * se, sd1, sd2, alpha, tail_mode).map_or(f64::NAN, |e| e.power - target_power) };
     Ok(bracket_and_solve_signed_effect(p_zero, tail_mode, target_power, "solve_welch_mean_diff", eval)? * se)
 }
@@ -534,7 +541,7 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
         ResolvedEffect::UnpairedT { d, welch_sds, .. } => {
             if let Some((mean_diff, sd1, sd2)) = welch_sds {
                 *mean_diff = solve_welch_mean_diff(n1, n2, *sd1, *sd2, ctx.alpha, ctx.tail_mode, target_power)?;
-                let eff_sd = ((ctx.allocation_ratio * *sd1 * *sd1 + *sd2 * *sd2) / (ctx.allocation_ratio + 1.0)).sqrt();
+                let eff_sd = scaled_welch_effective_sd(ctx.allocation_ratio, *sd1, *sd2);
                 *d = *mean_diff / eff_sd;
             } else {
                 let df = n1 + n2 - 2.0;

@@ -750,11 +750,14 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
     out.tabs.push(strata_tab.build());
 
     // Checklist items.
-    let fmt_p = |p: f64| if p < 1e-4 { format!("{p:.3e}") } else { format!("{p:.4}") };
+    let fmt_p_clause = |p: f64| {
+        let s = p_fmt.format_p(p);
+        if s.starts_with('<') || s.starts_with('>') { format!("P {s}") } else { format!("P = {s}") }
+    };
     out.checklist.push(checklist_item(
         "Conditional independence (CMH test)",
         ChecklistStatus::Info,
-        Some(format!("M^2 = {primary_chi2:.4}, P = {}", fmt_p(primary_p))),
+        Some(format!("M^2 = {primary_chi2:.4}, {}", fmt_p_clause(primary_p))),
         if primary_p < alpha {
             "Cochran-Mantel-Haenszel test rejects conditional independence across strata at the configured significance threshold."
         } else {
@@ -767,10 +770,10 @@ pub fn run_cmh_analysis(sheet: &DataSheet, spec: &AnalysisSpec, cmh_spec: &CmhSp
             "Homogeneity of odds ratios (Breslow-Day-Tarone)",
             if hetero { ChecklistStatus::Warn } else { ChecklistStatus::Info },
             Some(format!(
-                "X^2 = {:.4}, df = {:.0}, P = {}",
+                "X^2 = {:.4}, df = {:.0}, {}",
                 res.breslow_day_tarone_chi2.unwrap_or(0.0),
                 res.breslow_day_df.unwrap_or(0.0),
-                fmt_p(p_tarone)
+                fmt_p_clause(p_tarone)
             )),
             if hetero {
                 "Breslow-Day-Tarone test suggests heterogeneity of odds ratios across strata; inspect stratum-specific odds ratios and interpret the pooled common OR with caution."

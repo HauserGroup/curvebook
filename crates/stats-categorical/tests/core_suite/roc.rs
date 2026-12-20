@@ -400,3 +400,67 @@ fn roc_prespecified_cutpoint_and_exploratory_youden_optimism_note() {
     assert_eq!(big_item.status, ChecklistStatus::Info);
     assert!(!big_item.explanation.contains("Ewald 2006"));
 }
+
+#[test]
+fn roc_accounting_excluded_cells_checklist_formatting_and_large_sentinel_cutoff() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, SheetId, TableArchetype};
+
+    // 1. Observation accounting, excluded-cells checklist item, adaptive P-value & cutoff formatting.
+    let n = 60;
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, n + 2).unwrap();
+    col.data_sets[0].title = String::from("Controls");
+    col.data_sets[1].title = String::from("Cases");
+    for i in 0..n {
+        // Tiny nanomolar scale so hardcoded {:.4} would collapse cutoff to 0.0000, and clean separation so P < 1e-4.
+        col.data_sets[0].cells[i][0] = Cell::number((i as f64) * 1e-8);
+        col.data_sets[1].cells[i][0] = Cell::number(((i + 40) as f64) * 1e-8);
+    }
+    col.data_sets[0].cells[n][0] = Cell::excluded_number(999.0);
+    col.data_sets[1].cells[n][0] = Cell::excluded_number(-999.0);
+    col.data_sets[0].cells[n + 1][0] = Cell::text("missing");
+    let ds = DataSheet::new(SheetId::new("roc-acc"), "ROC Accounting", TableArchetype::Column(col)).unwrap();
+    let rs = run_kind(&ds, AnalysisKind::RocCurve(RocSpec::default())).unwrap();
+
+    let acc = rs.observation_accounting.as_ref().expect("ROC must populate observation_accounting");
+    assert_eq!(acc.analyzed, 2 * n);
+    assert_eq!(acc.excluded_cells, 2);
+    assert_eq!(acc.ignored_non_numeric_cells, 1);
+
+    let excl_item = rs.checklist.iter().find(|c| c.assumption == "Excluded cells").expect("ROC excluded-cells checklist item");
+    assert_eq!(excl_item.status, ChecklistStatus::Info);
+    assert!(excl_item.diagnostic_metric.as_deref().unwrap_or("").contains("2 excluded"));
+
+    let sig_item = rs.checklist.iter().find(|c| c.assumption == "ROC significance test").expect("ROC significance checklist item");
+    let sig_metric = sig_item.diagnostic_metric.as_deref().unwrap_or("");
+    assert!(sig_metric.contains("P < 0.0001"), "tiny ROC P must not collapse to 0.0000: {sig_metric}");
+    assert!(!sig_metric.contains("0.0000"), "tiny ROC P must not render 0.0000: {sig_metric}");
+
+    let cut_item = rs.checklist.iter().find(|c| c.assumption == "Youden J cutpoint (exploratory)").expect("ROC Youden checklist item");
+    let cut_metric = cut_item.diagnostic_metric.as_deref().unwrap_or("");
+    assert!(!cut_metric.contains("0.0000"), "small-scale ROC cutoff must not collapse to 0.0000: {cut_metric}");
+    assert!(cut_metric.contains("e-"), "small-scale ROC cutoff should use adaptive scientific format: {cut_metric}");
+
+    // 2. Sentinel cutoff strictly exceeds max_val even when |max_val| >= 2^53, and AUC/SE/CI/P are scale-invariant.
+    let base_ctrl = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let base_case = [3.5, 4.5, 5.5, 6.5, 7.5];
+    let base = roc_curve_analysis(&base_ctrl, &base_case, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    for scale in [1e-160_f64, 1e20, 1e160, 1e200] {
+        let ctrl: Vec<f64> = base_ctrl.iter().map(|&v| v * scale).collect();
+        let cases: Vec<f64> = base_case.iter().map(|&v| v * scale).collect();
+        let res = roc_curve_analysis(&ctrl, &cases, RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+        assert!(res.points[0].cutoff.is_finite(), "sentinel cutoff must be finite at scale {scale:e}");
+        assert!(
+            res.points[0].cutoff > res.points[1].cutoff,
+            "sentinel cutoff must strictly exceed max_val at scale {scale:e}: {} vs {}",
+            res.points[0].cutoff,
+            res.points[1].cutoff
+        );
+        assert_close(res.auc, base.auc, 1e-12, "scale-invariant AUC");
+        assert_close(res.se, base.se, 1e-12, "scale-invariant DeLong SE");
+        assert_close(res.p_value_vs_05, base.p_value_vs_05, 1e-12, "scale-invariant ROC P");
+    }
+    // f64::MAX fallback remains finite rather than overflowing to +inf.
+    let max_res = roc_curve_analysis(&[1e307, 2e307], &[1e308, f64::MAX], RocCiMethod::DeLong, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(max_res.points[0].cutoff.is_finite());
+    assert_eq!(max_res.points[0].cutoff, f64::MAX);
+}

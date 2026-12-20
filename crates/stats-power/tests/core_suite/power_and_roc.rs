@@ -812,3 +812,179 @@ fn planned_power_labels_and_planning_only_note_replace_achieved_power() {
         "ResultSheet checklist must include planning-only note"
     );
 }
+
+#[test]
+fn power_scale_invariance_max_n_bracket_and_adaptive_checklist_formatting() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, PowerAnalysisSpec, PowerEffectSpec as DocPowerEffectSpec,
+        PowerSolveTarget as DocSolveTarget, PowerTailMode as DocTailMode, SheetId, TableArchetype,
+    };
+    use curvebook_stats_power::DesignAnalysisOutcome;
+    use curvebook_stats_power::power::{cohens_f_from_means, run_power_analysis};
+
+    // 1. Scale invariance across 1e-200 .. 1e200 for all 6 stats-power sites.
+    let expected_f = (2.0_f64 / 3.0).sqrt();
+    let base_welch_n = solve_power(&PowerAnalysisRequest {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::SampleSize,
+        effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.5, sd: 1.0, sd_group2: Some(2.0), within_pair_correlation: None },
+        alpha: 0.05,
+        target_power: Some(0.80),
+        ..PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+    })
+    .unwrap();
+    let base_welch_mde = solve_power(&PowerAnalysisRequest {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::DetectableEffect,
+        effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.0, sd: 1.0, sd_group2: Some(2.0), within_pair_correlation: None },
+        sample_size: Some(25.0),
+        alpha: 0.05,
+        target_power: Some(0.80),
+        ..PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+    })
+    .unwrap();
+    let base_paired = solve_power(&PowerAnalysisRequest {
+        family: PowerTestFamily::TwoSamplePairedT,
+        solve_target: PowerSolveTarget::SampleSize,
+        effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.5, sd: 1.0, sd_group2: Some(1.5), within_pair_correlation: Some(0.5) },
+        alpha: 0.05,
+        target_power: Some(0.80),
+        ..PowerAnalysisRequest::new(PowerTestFamily::TwoSamplePairedT)
+    })
+    .unwrap();
+    let base_retro = solve_power(&PowerAnalysisRequest {
+        family: PowerTestFamily::TwoSampleUnpairedT,
+        solve_target: PowerSolveTarget::Power,
+        effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.5, sd: 1.0, sd_group2: Some(2.0), within_pair_correlation: None },
+        sample_size: Some(20.0),
+        alpha: 0.05,
+        assumed_true_effect: Some(0.5),
+        ..PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+    })
+    .unwrap();
+    let DesignAnalysisOutcome::Computed(base_da) = base_retro.design_analysis.as_ref().unwrap() else {
+        panic!("expected computed Welch design analysis");
+    };
+    let base_pt = base_da.single.unwrap();
+
+    for scale in [1e-200_f64, 1e-160, 1e160, 1e200] {
+        // cohens_f_from_means
+        let f_scaled = cohens_f_from_means(&[0.0, scale, 2.0 * scale], scale).unwrap();
+        assert_close(f_scaled, expected_f, 1e-12, "scale-invariant Cohen's f");
+
+        // Welch SampleSize (resolve_unpaired_t_effect)
+        let w_n = solve_power(&PowerAnalysisRequest {
+            family: PowerTestFamily::TwoSampleUnpairedT,
+            solve_target: PowerSolveTarget::SampleSize,
+            effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.5 * scale, sd: scale, sd_group2: Some(2.0 * scale), within_pair_correlation: None },
+            alpha: 0.05,
+            target_power: Some(0.80),
+            ..PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+        })
+        .unwrap();
+        assert_eq!(w_n.n_per_group, base_welch_n.n_per_group);
+        assert_close(w_n.effect_size, base_welch_n.effect_size, 1e-12, "scale-invariant Welch d");
+
+        // Welch DetectableEffect (solve_welch_mean_diff + solve_detectable_effect)
+        let w_mde = solve_power(&PowerAnalysisRequest {
+            family: PowerTestFamily::TwoSampleUnpairedT,
+            solve_target: PowerSolveTarget::DetectableEffect,
+            effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.0, sd: scale, sd_group2: Some(2.0 * scale), within_pair_correlation: None },
+            sample_size: Some(25.0),
+            alpha: 0.05,
+            target_power: Some(0.80),
+            ..PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+        })
+        .unwrap();
+        assert_close(w_mde.effect_size, base_welch_mde.effect_size, 1e-10, "scale-invariant Welch MDE d");
+        assert_close(w_mde.raw_effect_size.unwrap() / scale, base_welch_mde.raw_effect_size.unwrap(), 1e-10, "scale-invariant Welch MDE raw diff");
+
+        // Paired t with unequal SDs + correlation (resolve_paired_t_effect)
+        let p_res = solve_power(&PowerAnalysisRequest {
+            family: PowerTestFamily::TwoSamplePairedT,
+            solve_target: PowerSolveTarget::SampleSize,
+            effect: PowerEffectSpec::MeanDiffAndSd {
+                mean_diff: 0.5 * scale,
+                sd: scale,
+                sd_group2: Some(1.5 * scale),
+                within_pair_correlation: Some(0.5),
+            },
+            alpha: 0.05,
+            target_power: Some(0.80),
+            ..PowerAnalysisRequest::new(PowerTestFamily::TwoSamplePairedT)
+        })
+        .unwrap();
+        assert_eq!(p_res.n_per_group, base_paired.n_per_group);
+        assert_close(p_res.effect_size, base_paired.effect_size, 1e-12, "scale-invariant paired dz");
+
+        // Welch retrodesign (design_se_and_df)
+        let r_res = solve_power(&PowerAnalysisRequest {
+            family: PowerTestFamily::TwoSampleUnpairedT,
+            solve_target: PowerSolveTarget::Power,
+            effect: PowerEffectSpec::MeanDiffAndSd { mean_diff: 0.5 * scale, sd: scale, sd_group2: Some(2.0 * scale), within_pair_correlation: None },
+            sample_size: Some(20.0),
+            alpha: 0.05,
+            assumed_true_effect: Some(0.5 * scale),
+            ..PowerAnalysisRequest::new(PowerTestFamily::TwoSampleUnpairedT)
+        })
+        .unwrap();
+        let DesignAnalysisOutcome::Computed(da) = r_res.design_analysis.as_ref().unwrap() else {
+            panic!("expected computed Welch design analysis at scale {scale:e}");
+        };
+        let pt = da.single.unwrap();
+        assert_close(pt.standard_error / scale, base_pt.standard_error, 1e-12, "scale-invariant Welch retrodesign SE");
+        assert_close(pt.power, base_pt.power, 1e-12, "scale-invariant Welch retrodesign power");
+        assert_close(pt.exaggeration.unwrap(), base_pt.exaggeration.unwrap(), 1e-10, "scale-invariant Welch retrodesign Type M");
+    }
+
+    // 2. MAX_CONTINUOUS_N enforcement: > 1e12 returns NotConverged (not InvalidParameter("n_max")),
+    //    while valid roots in (0.5e12, 1e12] succeed cleanly.
+    let too_small_d = PowerAnalysisRequest::unpaired_t(1e-6, 0.05, 0.80);
+    assert!(matches!(solve_power(&too_small_d), Err(StatsError::NotConverged { algorithm: "solve_continuous_n" })));
+
+    let near_cap = PowerAnalysisRequest::unpaired_t(4.7e-6, 0.05, 0.80);
+    let near_cap_res = solve_power(&near_cap).expect("valid root in (0.5e12, 1e12] must converge");
+    assert!(near_cap_res.n_per_group > 500_000_000_000 && near_cap_res.n_per_group <= 1_000_000_000_000);
+    assert!(near_cap_res.achieved_power >= 0.80 - 1e-9);
+
+    // 3. Adaptive formatting for small allocation ratio (n2/n1) and extreme achieved power in checklist.
+    let small_alloc = solve_power(&PowerAnalysisRequest::unpaired_t(0.5, 0.05, 0.80).with_allocation_ratio(1e-5)).unwrap();
+    assert!(
+        small_alloc.notes.iter().any(|n| n.contains("n2/n1 = 1e-5") && !n.contains("n2/n1 = 0.000")),
+        "small allocation ratio must not collapse to 0.000: {:?}",
+        small_alloc.notes
+    );
+
+    let ds = DataSheet::new(
+        SheetId::new("ds-pow-fmt"),
+        "Data",
+        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 2).unwrap()),
+    )
+    .unwrap();
+    let high_spec = PowerAnalysisSpec {
+        solve_target: DocSolveTarget::Power,
+        effect: DocPowerEffectSpec::Standardized(10.0),
+        sample_size: Some(50.0),
+        ..Default::default()
+    };
+    let high_sheet =
+        run_power_analysis(&ds, &AnalysisSpec::new("res-hi", "ds-pow-fmt", AnalysisKind::PowerAnalysis(high_spec.clone())).unwrap(), &high_spec)
+            .unwrap();
+    let hi_metric =
+        high_sheet.checklist.iter().find(|c| c.assumption == "Power & sample-size calculation").unwrap().diagnostic_metric.as_deref().unwrap_or("");
+    assert!(hi_metric.contains("power > 0.9999") && !hi_metric.contains("power = 1.0000"), "extreme high power checklist: {hi_metric}");
+
+    let low_spec = PowerAnalysisSpec {
+        solve_target: DocSolveTarget::Power,
+        tail_mode: DocTailMode::OneSided(curvebook_doc::PowerOneSidedDirection::Greater),
+        effect: DocPowerEffectSpec::Standardized(-2.0),
+        sample_size: Some(50.0),
+        ..Default::default()
+    };
+    let low_sheet =
+        run_power_analysis(&ds, &AnalysisSpec::new("res-lo", "ds-pow-fmt", AnalysisKind::PowerAnalysis(low_spec.clone())).unwrap(), &low_spec)
+            .unwrap();
+    let lo_metric =
+        low_sheet.checklist.iter().find(|c| c.assumption == "Power & sample-size calculation").unwrap().diagnostic_metric.as_deref().unwrap_or("");
+    assert!(lo_metric.contains("power < 0.0001") && !lo_metric.contains("power = 0.0000"), "extreme low power checklist: {lo_metric}");
+}

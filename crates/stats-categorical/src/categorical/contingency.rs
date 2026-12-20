@@ -34,6 +34,7 @@ use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
 use curvebook_math::dist::{chi2_sf, noncentral_chi2_ci, norm_sf};
 use curvebook_math::rng::DeterministicRng;
+use curvebook_math::special::inc_beta::reg_beta;
 use curvebook_math::special::ln_factorial;
 use curvebook_math::sum::NeumaierSum;
 
@@ -44,10 +45,9 @@ use curvebook_stats_core::error::StatsError;
 
 const FISHER_2X2_MAX_TOTAL: u64 = 5_000_000;
 pub(super) const FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL: u64 = 1_000_000;
-const FISHER_RXC_MAX_TOTAL: u64 = 50_000;
+pub(super) const FISHER_RXC_MAX_TOTAL: u64 = 50_000;
 const FISHER_RXC_MAX_CELLS: usize = 4_096;
 const FISHER_RXC_ANALYZE_MAX_TOTAL: u64 = 20_000;
-const MCNEMAR_MAX_TOTAL: u64 = 5_000_000;
 
 pub(super) const BARNARD_MAX_TOTAL: u64 = 2_000;
 pub(super) const BARNARD_MAX_GRID_CELLS: u64 = 250_000;
@@ -885,22 +885,13 @@ pub fn mcnemar_test(b: u64, c: u64) -> Result<(f64, f64), StatsError> {
     if n == 0 {
         return Ok((0.0, 1.0));
     }
-    if n > MCNEMAR_MAX_TOTAL {
-        return Err(StatsError::InvalidParameter { name: "mcnemar_max_total", value: n as f64 });
-    }
-    let diff = (b as f64 - c as f64).abs();
+    let diff = b.abs_diff(c) as f64;
     let chi2 = ((diff - 1.0).max(0.0)).powi(2) / (n as f64);
     if b == c {
         return Ok((chi2, 1.0));
     }
     let min_bc = b.min(c);
-    let ln_two_n = -(n as f64) * std::f64::consts::LN_2;
-    let ln_nf = ln_factorial(n);
-    let mut tail = 0.0_f64;
-    for k in 0..=min_bc {
-        let lp = ln_nf - ln_factorial(k) - ln_factorial(n - k) + ln_two_n;
-        tail += lp.exp();
-    }
+    let tail = reg_beta(0.5, (n - min_bc) as f64, (min_bc + 1) as f64)?.clamp_or_lo(0.0, 1.0);
     Ok((chi2, (2.0 * tail).clamp_or_lo(0.0, 1.0)))
 }
 
@@ -1021,14 +1012,8 @@ pub(super) fn analyze_reduced_contingency_cancellable(
     // McNemar requires paired 2x2 correspondence on the original unreduced table; dropping rows/cols
     // independently from a larger table can shift off-diagonal discordant counts onto the diagonal.
     let (mcnemar_chi2, mcnemar_exact_p) = if n_rows == 2 && n_cols == 2 && reduced.dropped_rows == 0 && reduced.dropped_cols == 0 {
-        let discordant_total =
-            counts[0][1].checked_add(counts[1][0]).ok_or(StatsError::InvalidParameter { name: "mcnemar_discordant_total", value: f64::INFINITY })?;
-        if discordant_total <= MCNEMAR_MAX_TOTAL {
-            let (mc, mp) = mcnemar_test(counts[0][1], counts[1][0])?;
-            (Some(mc), Some(mp))
-        } else {
-            (None, None)
-        }
+        let (mc, mp) = mcnemar_test(counts[0][1], counts[1][0])?;
+        (Some(mc), Some(mp))
     } else {
         (None, None)
     };

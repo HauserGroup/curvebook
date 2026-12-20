@@ -348,4 +348,22 @@ fn regression_frequency_decimal_fuzz_small_scale_large_mag_and_accounting() {
     let acc = res.observation_accounting.expect("SM-11 frequency distribution must populate observation_accounting");
     assert_eq!(acc.analyzed, 2);
     assert_eq!(acc.excluded_cells, 2, "must count excluded cells in both populated and all-excluded columns");
+
+    // Small-scale bin widths must format adaptively in footnotes and checklist (never collapsing to 0.000000 / 0.0000).
+    let mut small_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
+    for (i, &v) in [1e-9, 2e-9, 3e-9, 4e-9, 5e-9].iter().enumerate() {
+        small_col.data_sets[0].cells[i][0] = Cell::number(v);
+    }
+    let ds_small = DataSheet::new("freq-tiny", "Freq Tiny", TableArchetype::Column(small_col)).unwrap();
+    let sp_small =
+        AnalysisSpec::new("res-freq-tiny", "freq-tiny", AnalysisKind::FrequencyDistribution(FrequencyDistributionSpec::default())).unwrap();
+    let res_small = run_analysis(&ds_small, &sp_small).unwrap();
+    let main_tab = res_small.tabs.iter().find(|t| t.id == "freq-distribution").expect("freq-distribution tab");
+    let width_fn = main_tab.footnotes.iter().find(|f| f.contains("uniform bins of width")).expect("bin width footnote");
+    assert!(!width_fn.contains("0.000000"), "small-scale bin width footnote must not collapse to zero: {width_fn}");
+    assert!(width_fn.contains("e-"), "small-scale bin width footnote must use scientific notation: {width_fn}");
+    let bin_item = res_small.checklist.iter().find(|c| c.assumption == "Binning rule").expect("binning rule checklist");
+    let bin_metric = bin_item.diagnostic_metric.as_deref().unwrap_or("");
+    assert!(!bin_metric.contains("0.0000"), "small-scale bin width checklist must not collapse to zero: {bin_metric}");
+    assert!(bin_metric.contains("e-"), "small-scale bin width checklist must use scientific notation: {bin_metric}");
 }
