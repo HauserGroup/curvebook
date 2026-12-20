@@ -116,7 +116,7 @@ impl RunBudget {
     }
 
     #[cfg(test)]
-    fn with_parts(deadline: Instant, cancelled: Arc<AtomicBool>, max_result_bytes: usize) -> Self {
+    pub(crate) fn with_parts(deadline: Instant, cancelled: Arc<AtomicBool>, max_result_bytes: usize) -> Self {
         Self { deadline, cancelled, max_result_bytes }
     }
 
@@ -136,7 +136,7 @@ impl RunBudget {
         DeadlineWatchdog { _stop: stop_tx, _thread: spawned.ok() }
     }
 
-    pub(super) fn check(&self) -> Result<(), CliError> {
+    pub(crate) fn check(&self) -> Result<(), CliError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(CliError::Engine(EngineError::with_code(ErrorCode::Cancelled, "CLI run/batch execution was cancelled").with_retryable(true)));
         }

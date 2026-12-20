@@ -512,3 +512,48 @@ fn export_from_document_honors_cooperative_cancellation_flag() {
     assert_eq!(err.exit_code(), crate::error::EXIT_INTERRUPTED);
     assert!(!out_path.exists(), "cancelled export must not write output file");
 }
+
+#[test]
+fn pre_export_recalculation_propagates_cancellation_instead_of_warning() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ErrorCode, ResultSheet, ResultStatus};
+
+    let mut doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let spec = AnalysisSpec::new("res-cancel", "data-1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    doc.add_result_sheet(res).unwrap();
+
+    // Pre-cancelled budget must return CliError::Engine(Cancelled) rather than pushing a warning.
+    let budget = crate::cmd_run_batch::RunBudget::with_parts(Instant::now() + Duration::from_secs(60), Arc::new(AtomicBool::new(true)), 1024 * 1024);
+    let mut warnings = Vec::new();
+    let err = super::recalculate_dirty_for_export(
+        &mut doc,
+        &[SheetId::new("res-cancel")],
+        ExportFormat::Document(DocumentExportFormat::Csv),
+        &budget,
+        &mut warnings,
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled), "expected CliError::Engine(Cancelled), got {err:?}");
+    assert!(warnings.is_empty(), "cancellation must not be downgraded to a warning: {warnings:?}");
+
+    // Expired deadline budget must also return CliError::Engine(Cancelled).
+    let expired = crate::cmd_run_batch::RunBudget::with_parts(Instant::now(), Arc::new(AtomicBool::new(false)), 1024 * 1024);
+    let err_expired = super::recalculate_dirty_for_export(
+        &mut doc,
+        &[SheetId::new("res-cancel")],
+        ExportFormat::Document(DocumentExportFormat::Csv),
+        &expired,
+        &mut warnings,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err_expired, CliError::Engine(ref e) if e.code == ErrorCode::Cancelled),
+        "expected CliError::Engine(Cancelled) on deadline expiry, got {err_expired:?}"
+    );
+    assert!(warnings.is_empty());
+}
