@@ -7,7 +7,7 @@
 
 use super::binding::split_total_and_ns_datasets;
 use super::{estimate_positive_x_midpoint, safe_pow10, shared_global_rule, sigmoid_from_conc, sigmoid_from_log_x};
-use crate::library::{ModelMeta, ParametricModel, all_finite_params, data_y_min_max, estimate_x_at_ymid, push_finite_scalar};
+use crate::library::{ModelMeta, ParametricModel, all_finite_params, data_y_min_max, estimate_x_at_ymid, ln_ratio, push_finite_scalar};
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::ParameterRule;
 use curvebook_math::SafeClamp;
@@ -80,7 +80,7 @@ impl ParametricModel for GaddumSchild {
         }
         let d_ln_ceff = -span * dsig * hill;
         out[2] = d_ln_ceff / ec50;
-        out[3] = span * dsig * (c.ln() - shifted.ln());
+        out[3] = span * dsig * ln_ratio(c, shifted);
         if antag > 0.0 && u > 0.0 {
             out[4] = d_ln_ceff * (p * schild_slope * core::f64::consts::LN_10 / dr);
             out[5] = d_ln_ceff * (p * u.ln() / dr);
@@ -234,7 +234,7 @@ impl ParametricModel for AllostericEc50Shift {
         }
         let d_ln_ceff = -span * dsig * hill;
         out[2] = d_ln_ceff / ec50;
-        out[3] = span * dsig * (c.ln() - shifted.ln());
+        out[3] = span * dsig * ln_ratio(c, shifted);
         out[4] = d_ln_ceff * (u * (alpha - 1.0) / (n * d * kb));
         out[5] = d_ln_ceff * (-u / d);
         out[6] = d_ln_ceff * ((1.0 - alpha) / (n * d * kb));
@@ -409,7 +409,7 @@ impl ParametricModel for OperationalAgonism {
                 let dsig = sig * (1.0 - sig);
                 let span = emax - basal;
                 out[2] = -span * dsig * n / ec50;
-                out[5] = span * dsig * (x0.ln() - ec50.ln());
+                out[5] = span * dsig * ln_ratio(x0, ec50);
                 out[..6].iter().all(|v| v.is_finite())
             }
         } else {
@@ -609,7 +609,7 @@ impl ParametricModel for GaddumSchildUnity {
             }
             let d_ln_ceff = -span * dsig * hill;
             out[2] = d_ln_ceff / c50_or_log;
-            out[3] = span * dsig * (x0.ln() - shifted.ln());
+            out[3] = span * dsig * ln_ratio(x0, shifted);
             out[4] = d_ln_ceff * (p * core::f64::consts::LN_10 / dr);
             out[5] = d_ln_ceff * (p10 / dr);
         }
@@ -765,7 +765,7 @@ impl ParametricModel for Ec50ShiftRatio {
             }
             let d_ln_c50 = -span * dsig * hill;
             out[2] = d_ln_c50 / ctrl;
-            out[3] = span * dsig * (x0.ln() - c50.ln());
+            out[3] = span * dsig * ln_ratio(x0, c50);
             out[4] = if dataset_index == 0 { 0.0 } else { d_ln_c50 / ratio };
         }
         out[..5].iter().all(|v| v.is_finite())

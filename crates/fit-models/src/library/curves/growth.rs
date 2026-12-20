@@ -5,7 +5,7 @@
 use super::estimate_ols_from_pairs;
 use crate::library::{
     ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, checked_grad_1d, data_x_min_max, data_y_min_max, positive_or_default,
-    push_finite_scalar, safe_exp,
+    push_finite_scalar, safe_exp, safe_one_minus_exp,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_math::SafeClamp;
@@ -159,10 +159,10 @@ impl ParametricModel for ExponentialPlateau {
         let Some((t, [ym, y0, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        let Some(e) = safe_exp(-k * t) else {
+        let (Some(e), Some(one_minus_e)) = (safe_exp(-k * t), safe_one_minus_exp(-k * t)) else {
             return false;
         };
-        out[0] = 1.0 - e;
+        out[0] = one_minus_e;
         out[1] = e;
         out[2] = (ym - y0) * t * e;
         out[..3].iter().all(|v| v.is_finite())

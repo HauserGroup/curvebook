@@ -9,7 +9,7 @@ use super::{
     sigmoid_from_log_x,
 };
 use crate::library::{
-    ModelMeta, ParametricModel, all_finite_params, data_x_min_max, data_y_min_max, estimate_x_at_ymid, push_finite_scalar, safe_exp,
+    ModelMeta, ParametricModel, all_finite_params, data_x_min_max, data_y_min_max, estimate_x_at_ymid, ln_ratio, push_finite_scalar, safe_exp,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::ParameterRule;
@@ -234,7 +234,7 @@ impl ParametricModel for LinearDoseResponse {
             };
             let dsig = sig * (1.0 - sig);
             out[0] = -100.0 * dsig * (hill / c50);
-            out[1] = 100.0 * dsig * (c.ln() - c50.ln());
+            out[1] = 100.0 * dsig * ln_ratio(c, c50);
             return out[0].is_finite() && out[1].is_finite();
         }
         let bottom = params[0];
@@ -261,7 +261,7 @@ impl ParametricModel for LinearDoseResponse {
             }
             return true;
         }
-        let ln_diff = c.ln() - c50.ln();
+        let ln_diff = ln_ratio(c, c50);
         let log_ratio = eff_hill * (-ln_diff);
         if !log_ratio.is_finite() {
             return false;
@@ -438,7 +438,7 @@ impl ParametricModel for RichardsFivePl {
             } else {
                 (core::f64::consts::LN_2 / s).exp_m1().ln()
             };
-            ln_factor + hill * (mid.ln() - x0.ln())
+            ln_factor + hill * ln_ratio(mid, x0)
         };
         if !u.is_finite() {
             return None;

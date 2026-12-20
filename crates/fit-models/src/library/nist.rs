@@ -40,7 +40,9 @@
 
 use std::f64::consts::PI;
 
-use super::{BuiltinEquationSpec, ModelMeta, ParametricModel, data_x_min_max, data_y_min_max, resolve_from_specs, safe_exp, spec_ids};
+use super::{
+    BuiltinEquationSpec, ModelMeta, ParametricModel, data_x_min_max, data_y_min_max, resolve_from_specs, safe_exp, safe_one_minus_exp, spec_ids,
+};
 use crate::types::{DataPoint, EquationCategory};
 
 /// Ordered single-source-of-truth registrations for all 27 NIST StRD nonlinear models.
@@ -158,7 +160,7 @@ impl ParametricModel for NistModel {
             return None;
         }
         let val = match self.kind {
-            NistKind::Misra1a | NistKind::BoxBod => b[0] * (1.0 - safe_exp(-b[1] * x)?),
+            NistKind::Misra1a | NistKind::BoxBod => b[0] * safe_one_minus_exp(-b[1] * x)?,
             NistKind::Chwirut => {
                 let d = b[1] + b[2] * x;
                 if d == 0.0 {
@@ -302,10 +304,10 @@ impl ParametricModel for NistModel {
         }
         match self.kind {
             NistKind::Misra1a | NistKind::BoxBod => {
-                let Some(e) = safe_exp(-b[1] * x) else {
+                let (Some(e), Some(one_minus_e)) = (safe_exp(-b[1] * x), safe_one_minus_exp(-b[1] * x)) else {
                     return false;
                 };
-                out[0] = 1.0 - e;
+                out[0] = one_minus_e;
                 out[1] = b[0] * x * e;
             }
             NistKind::Chwirut => {
