@@ -908,3 +908,53 @@ _Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved v
 - **Evidence:** No call site converts through the impl; `recalc.rs` matches `MonteCarloExecError::{Cancelled, Domain}` and rebuilds the `Cancelled` / `SolverFailed` errors itself. The extraction also changed the cancelled variant to carry a `String`, so a downstream cancellation no longer carries the original error's code details.
 - **Trigger / Impact:** Two mappings to keep in sync, one of them dead.
 - **Suggested Fix:** Use `EngineError::from` in `recalc.rs`, or delete the impl.
+
+#### Area: desktop host, OS layer, i18n crate, xtask, CI, packaging
+
+##### Pass 1 — Bugs and unintended behaviour
+
+### CB-1368 — Incomplete fix of CB-1256: the device-loss close bypass checks only the window being closed, then closes the whole application
+- **Severity:** `P2`
+- **Location:** `apps/curvebook/src/gui_window.rs:882-901` (`handle_close_request`), `apps/curvebook/src/gui_window.rs:700-704` (`finish_exit`)
+- **Evidence:** With `device_lost_recovered` set, `handle_close_request` flushes the pending studio edit and checks `!has_unsaved_changes() || is_journal_checkpoint_current() || matches!(checkpoint_recovery_journal(), Ok(true))` for `window_id` only, then sets `close_confirmed = true`, which closes the root viewport holding every logical window. `finish_exit` then runs `close_clean_windows_force()` without flushing other windows' pending studio edits or checking that dirty windows were journaled. The normal path closes one logical window at a time.
+- **Trigger / Impact:** With two windows and journals unavailable (`CURVEBOOK_NO_PREFS=1` or journal init failure), a GPU device loss while both are clean arms the bypass; the user then edits window B, focuses clean window A, and closes it. The process exits and B's edits are lost without a prompt. A buffered studio edit in B is lost even when B has a journal.
+- **Suggested Fix:** In the bypass branch, flush and run the recovered check over every `runtime.window_ids()` (as `poll_pending_graphics_errors` does), and fall through to the per-window close flow if any window is dirty and not journaled.
+
+### CB-1369 — Incomplete fix of CB-1255: the worker commit restores a stale `file_path`, fingerprint, and `dirty` state after a live-control save made while the task ran
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/recovery.rs:300-312` (`Session::commit_worker_session_with_journal`), `crates/ui-egui/src/lib.rs:1426` (`UiApp::commit_background_command_outcome`), `crates/engine/src/cmd/project/io.rs:734-752` (`exec_project_save`), `apps/curvebook/src/live_control/ui_dispatch.rs:205-215` (`dispatch_single_live_request`)
+- **Evidence:** The divergence check compares only `mutation_seq` and `session_id`. `exec_project_save` calls `mark_saved_clean_with_fingerprint` and returns `CommandOutcome::read_only`, so a save advances neither. The GUI menu and intent paths block `project.save` during a background task, but live-control frames are dispatched every frame with no `has_active_background_task_on` gate. On completion the commit copies the worker's `file_path`, `file_fingerprint`, `dirty`, and `clean_epoch` — captured when the task started — over the live session.
+- **Trigger / Impact:** Start `fit.*` or `analysis.run` in the GUI and have a `--control` client run `project.save {path}` before it finishes. After the commit an untitled document loses its new path (the next Save prompts Save As), and a file-backed document keeps a stale fingerprint, so the next save reports a false external-modification conflict.
+- **Suggested Fix:** For detached-history workers copy back only document/result state and keep the live path, fingerprint, and clean epoch; also gate live-control mutating/save commands on an active background task, or include a save/clean epoch in the divergence check.
+
+##### Pass 2 — Hardening and robustness
+
+### CB-1370 — Per-user build slots default to `$XDG_RUNTIME_DIR`, placing multi-GB Cargo target directories on a small tmpfs that is cleared at logout
+- **Severity:** `P2`
+- **Location:** `xtask/src/slot_lock.rs:172-190` (`resolve_unix_slot_root_with_env`), consumed by `xtask/src/ci_quick.rs:81-99`
+- **Evidence:** When `XDG_RUNTIME_DIR` passes the ownership/mode checks, slot target directories become `$XDG_RUNTIME_DIR/curvebook-slots/cb-slot-<k>`, and `ci quick` passes them as `CARGO_TARGET_DIR` to `cargo clippy --all-targets` and `cargo test`. On systemd/logind Linux this is `/run/user/<uid>`, a tmpfs capped by default at a fraction of RAM and removed when the user's last session ends. The slot docs (`AGENTS.md`, `docs/ci.md`, `docs/pitfalls-engineering.md`) still describe `/tmp/cb-slot-1..3`.
+- **Trigger / Impact:** `cargo xtask ci quick` on a Linux workstation without `CARGO_TARGET_DIR` exhausts the runtime tmpfs (ENOSPC) or consumes RAM-backed space, and loses the build cache at every logout. macOS and hosts without `XDG_RUNTIME_DIR` use `/tmp/cb-slots-<uid>` and are unaffected.
+- **Suggested Fix:** Keep the lock files in the private runtime directory but place target directories under a disk-backed per-user root (`/tmp/cb-slots-<uid>` or `$XDG_CACHE_HOME/curvebook-slots`), and update the slot docs.
+
+### CB-1371 — Workflow path filters and mutation-test scope were not updated for code moved by the crate extractions, so CI silently skips it
+- **Severity:** `P2`
+- **Location:** `.github/workflows/mutants.yml:59-62`, `.github/workflows/export-parity.yml:16,30`, `.github/workflows/windows-paths.yml:14`, `.github/workflows/pages.yml:43,45`, `.github/workflows/search-deploy.yml:81,83`
+- **Evidence:** The weekly mutants diff covers only `crates/{math,stats,fit,transform}/src`, although the extractions moved large numerical modules into `crates/stats-*`, `crates/fit-models`, and `crates/transform-*`. `export-parity.yml` filters on `crates/format/src/ooxml/**`, which no longer exists (now `crates/format-xlsx/src/ooxml`). `windows-paths.yml` filters on `crates/format/src/**`, but the unpacked-archive confinement code now lives in `crates/format-core`. `pages.yml` and `search-deploy.yml` watch `crates/stats/src/power/**` (now `crates/stats-power`) and `crates/ui-egui/src/i18n/**` (the catalog is now in `crates/i18n`).
+- **Trigger / Impact:** Numerical edits in the new crates get no weekly diff mutation testing (the pitfall #19 boundary guard), OOXML export edits skip export parity, `format-core` archive edits skip Windows path coverage, and catalog or power-doc edits do not redeploy Pages or search.
+- **Suggested Fix:** Widen each filter (`crates/stats*/src`, `crates/fit*/src`, `crates/transform*/src`, `crates/format-xlsx/src/ooxml/**`, `crates/format-core/src/**`, `crates/stats-power/src/**`, `crates/i18n/**`), and optionally make `cargo xtask workflows` fail on `paths:` entries that match no tracked file.
+
+##### Pass 4 — Simplification and maintainability
+
+### CB-1372 — Late in-process SoftwareGl re-exec still runs after the instance guards are live
+- **Severity:** `P3`
+- **Location:** `apps/curvebook/src/gui_window/scale_and_app.rs:954-964`, `apps/curvebook/src/main.rs:329-332` (`maybe_reexec_for_software_gl_before_guards`)
+- **Evidence:** The CB-1317 fix added an early re-exec before `PrimaryInstanceGuard` and `live_guards` are created but kept the original `should_reexec_for_software_gl` → `reexec_current_exe_with_env` block, which runs after the guards are live and reloads the GPU startup sentinel independently.
+- **Trigger / Impact:** If a peer instance changes the sentinel between the two loads, the late re-exec can still fire and leave a stale `instance.json`; the duplicated logic also sits in a file near the source-size ceiling.
+- **Suggested Fix:** Delete the late block (or reduce it to a diagnostic log) and pass the early decision through.
+
+### CB-1373 — CB-1285 regression test asserts literal workflow text instead of a parsed gate check
+- **Severity:** `P3`
+- **Location:** `xtask/src/ci.rs:543-549` (test module), `xtask/tests/xtask_suite/release_gates.rs` (`install_sh_src.matches("function escape_exec(").count() == 1`)
+- **Evidence:** The test `include_str!`s `windows-paths.yml` and asserts the substrings `"branches: [main]"` and `"types: [opened, synchronize, reopened, ready_for_review]"`; the install-script test counts a literal function header (pitfall #15).
+- **Trigger / Impact:** Equivalent YAML (block-style lists, reordered types) fails CI, while a removed filter whose text survives in a comment still passes.
+- **Suggested Fix:** Move the PR draft/branch-scoping rule into the `cargo xtask workflows` gate as a parsed check over all PR-triggered workflows.
