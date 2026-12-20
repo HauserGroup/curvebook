@@ -165,7 +165,7 @@ pub fn is_echo_tooltip(control_label: &str, ellipsized: bool, spec: &TooltipSpec
     }
     let ctrl_trimmed = control_label.trim();
     if let Some(body) = cleaned.summary {
-        return body.eq_ignore_ascii_case(ctrl_trimmed) || (is_self_explanatory_label(ctrl_trimmed) && body.eq_ignore_ascii_case(ctrl_trimmed));
+        return body.eq_ignore_ascii_case(ctrl_trimmed);
     }
     cleaned.title.is_empty() || cleaned.title.eq_ignore_ascii_case(ctrl_trimmed) || is_self_explanatory_label(ctrl_trimmed)
 }

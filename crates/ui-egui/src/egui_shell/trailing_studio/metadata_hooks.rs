@@ -8,7 +8,7 @@ use crate::UiApp;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::grid_view::parse_localized_number_input;
-use crate::i18n::{LocalePreset, tr};
+use crate::i18n::tr;
 
 use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
 use super::{InfoDownstreamRef, TrailingStudioContext, TrailingStudioEguiState};
@@ -42,15 +42,37 @@ fn constant_kind_code(val: &ConstantValue) -> u8 {
     }
 }
 
-fn format_localized_studio_constant(val: &ConstantValue, preset: &LocalePreset) -> String {
-    match val {
-        ConstantValue::Number(v) if v.is_finite() => {
-            let normalized = if *v == 0.0 { 0.0 } else { *v };
-            let text = format!("{normalized}");
-            if preset.decimal_separator != '.' { text.replace('.', &preset.decimal_separator.to_string()) } else { text }
-        }
-        _ => val.display_text(),
+fn build_info_constant_payload(
+    sheet_id: &str,
+    name_draft: &str,
+    raw_val: &str,
+    units_draft: &str,
+    kind_draft: u8,
+    parsed_num: Option<f64>,
+) -> serde_json::Value {
+    let kind_str = match kind_draft {
+        1 => "text",
+        2 => "date",
+        _ => "number",
+    };
+    let val_json = if raw_val.is_empty() {
+        serde_json::Value::Null
+    } else if kind_draft == 0 {
+        parsed_num.map_or_else(|| json!(raw_val), |n| json!(n))
+    } else {
+        json!(raw_val)
+    };
+    let units_val = if units_draft.trim().is_empty() { serde_json::Value::Null } else { json!(units_draft.trim()) };
+    let val_is_null = val_json.is_null();
+    let mut payload = serde_json::Map::new();
+    payload.insert(String::from("sheet_id"), json!(sheet_id));
+    payload.insert(String::from("name"), json!(name_draft.trim()));
+    payload.insert(String::from("value"), val_json);
+    payload.insert(String::from("units"), units_val);
+    if !val_is_null {
+        payload.insert(String::from("kind"), json!(kind_str));
     }
+    serde_json::Value::Object(payload)
 }
 
 pub(super) fn render_metadata_hooks_studio(
@@ -120,14 +142,16 @@ fn render_info_constants_selector_and_sync(
     let val_id = egui::Id::unique(("inspector_info_val", info.id.as_str()));
     let units_id = egui::Id::unique(("inspector_info_units", info.id.as_str()));
     let any_info_input_focused = ui.ctx().memory(|m| m.has_focus(name_id) || m.has_focus(val_id) || m.has_focus(units_id));
-    let sheet_or_const_changed = state.info.synced_key.as_ref().is_none_or(|(sid, nm)| sid != &info.id || !nm.eq_ignore_ascii_case(&sel_key));
+    let dec_sep = app.locale_preset.decimal_separator;
+    let sheet_const_or_locale_changed =
+        state.info.synced_key.as_ref().is_none_or(|(sid, nm, sep)| sid != &info.id || !nm.eq_ignore_ascii_case(&sel_key) || *sep != dec_sep);
     let seq_changed = state.info.synced_mutation_seq != app.mutation_seq();
-    if sheet_or_const_changed || (seq_changed && !any_info_input_focused) {
-        state.info.synced_key = Some((info.id.clone(), sel_key.clone()));
+    if sheet_const_or_locale_changed || (seq_changed && !any_info_input_focused) {
+        state.info.synced_key = Some((info.id.clone(), sel_key.clone(), dec_sep));
         state.info.synced_mutation_seq = app.mutation_seq();
         if let Some(c) = info.get_constant(&sel_key) {
             state.info.name_draft = c.name.clone();
-            state.info.value_draft = format_localized_studio_constant(&c.value, &app.locale_preset);
+            state.info.value_draft = crate::egui_shell::info_view::format_localized_constant_value(&c.value, &app.locale_preset);
             state.info.units_draft = c.units.clone().unwrap_or_default();
             state.info.kind_draft = constant_kind_code(&c.value);
         } else {
@@ -271,27 +295,15 @@ fn render_info_constant_editor_section(
             disabled_reason: save_disabled_reason,
         },
     ) {
-        let kind_str = match state.info.kind_draft {
-            1 => "text",
-            2 => "date",
-            _ => "number",
-        };
-        let val_json = match state.info.kind_draft {
-            0 | 2 if raw_val.is_empty() => serde_json::Value::Null,
-            0 => parsed_num.map_or_else(|| json!(raw_val), |n| json!(n)),
-            _ => json!(raw_val),
-        };
-        let units_val = if state.info.units_draft.trim().is_empty() { serde_json::Value::Null } else { json!(state.info.units_draft.trim()) };
-        let val_is_null = val_json.is_null();
-        let mut payload = serde_json::Map::new();
-        payload.insert(String::from("sheet_id"), json!(info.id.as_str()));
-        payload.insert(String::from("name"), json!(state.info.name_draft.trim()));
-        payload.insert(String::from("value"), val_json);
-        payload.insert(String::from("units"), units_val);
-        if !val_is_null {
-            payload.insert(String::from("kind"), json!(kind_str));
-        }
-        intents.push_engine("info.setConstant", serde_json::Value::Object(payload));
+        let payload = build_info_constant_payload(
+            info.id.as_str(),
+            &state.info.name_draft,
+            raw_val,
+            &state.info.units_draft,
+            state.info.kind_draft,
+            parsed_num,
+        );
+        intents.push_engine("info.setConstant", payload);
     }
 
     if let Some(existing_name) = state.info.selected_constant.clone()
@@ -441,4 +453,22 @@ fn render_info_references_and_hook_browser_section(
     }
 
     ref_count
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_info_constant_payload;
+    use serde_json::Value;
+
+    #[test]
+    fn empty_constant_value_emits_null_across_all_kinds() {
+        for kind in [0u8, 1, 2] {
+            let payload = build_info_constant_payload("info-1", "Label", "", "", kind, None);
+            assert_eq!(payload.get("value"), Some(&Value::Null), "kind={kind} empty value must emit Null");
+            assert!(payload.get("kind").is_none(), "kind={kind} empty value must omit kind");
+        }
+        let text_payload = build_info_constant_payload("info-1", "Label", "Ctrl", "", 1, None);
+        assert_eq!(text_payload.get("value"), Some(&Value::String(String::from("Ctrl"))));
+        assert_eq!(text_payload.get("kind"), Some(&Value::String(String::from("text"))));
+    }
 }

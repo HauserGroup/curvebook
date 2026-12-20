@@ -99,10 +99,8 @@ crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs	1395
 crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs	1369
 crates/ui-egui/src/egui_shell/dialog_actions.rs	1614
 crates/ui-egui/src/egui_shell/import_preview.rs	1224
-crates/ui-egui/src/egui_shell/info_view.rs	1390
 crates/ui-egui/src/egui_shell/inspect_bridge/input.rs	1610
 crates/ui-egui/src/egui_shell/intents/mod.rs	1690
-crates/ui-egui/src/egui_shell/plate_editor.rs	1259
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
 crates/ui-egui/src/egui_shell/welcome_hub/mod.rs	1210

@@ -1462,8 +1462,26 @@ impl UiApp {
     /// project switch, checkpoint restore, or undo/redo history jump.
     pub(crate) fn reset_ephemeral_project_state(&mut self) {
         self.egui_views.info_view.reset_project_drafts();
+        self.egui_views.column_grid.inline_edit = None;
         self.egui_views.column_grid.factor_title_edit = None;
+        self.egui_views.column_grid.active_link_popover = None;
+        self.egui_views.center_stage.secondary_column_grid.inline_edit = None;
         self.egui_views.center_stage.secondary_column_grid.factor_title_edit = None;
+        self.egui_views.center_stage.secondary_column_grid.active_link_popover = None;
+        let clear_canvas = |cv: &mut egui_shell::canvas_view::CanvasViewEguiState| {
+            cv.inline_text_session = None;
+            cv.inline_symbol_popover_open = false;
+            cv.editing_textbox = None;
+            cv.graph_context_menu = None;
+            cv.layout_context_menu = None;
+            cv.image_gesture = None;
+            cv.layout_drag = None;
+            cv.direct_label_drag = None;
+            cv.dragging_user_guide = None;
+            cv.annotation_drag_preview = None;
+        };
+        clear_canvas(&mut self.egui_views.canvas_view);
+        clear_canvas(&mut self.egui_views.center_stage.secondary_canvas_view);
         self.inline_editor = InlineEditorState::default();
         self.grid.tool.editing_buffer = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);
@@ -2045,3 +2063,38 @@ pub fn encode_egui_control_response(id: serde_json::Value, res: Result<serde_jso
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reset_ephemeral_tests {
+    use super::*;
+
+    #[test]
+    fn reset_ephemeral_project_state_clears_live_egui_inline_editors_and_menus() {
+        let mut app = UiApp::new();
+        let sid = SheetId::new("data-1");
+        let cell_buf = |txt: &str| egui_shell::data_grid::GridInlineEditBuffer {
+            target: egui_shell::data_grid::GridInlineEditTarget::ColumnTitle { col: 0 },
+            draft: String::from(txt),
+            focused_once: true,
+        };
+        app.egui_views.column_grid.inline_edit = Some(cell_buf("42"));
+        app.egui_views.center_stage.secondary_column_grid.inline_edit = Some(cell_buf("99"));
+        app.egui_views.canvas_view.inline_text_session =
+            Some(curvebook_tools::InlineTextSession::start(curvebook_tools::InlineTextTarget::GraphTitle { sheet_id: sid.clone() }, "Hi"));
+        app.egui_views.canvas_view.inline_symbol_popover_open = true;
+        app.egui_views.center_stage.secondary_canvas_view.inline_text_session =
+            Some(curvebook_tools::InlineTextSession::start(curvebook_tools::InlineTextTarget::GraphTitle { sheet_id: sid.clone() }, "Sec"));
+        app.egui_views.canvas_view.graph_context_menu = Some((sid.clone(), None, egui::Pos2::ZERO, [0.0, 0.0]));
+        app.egui_views.canvas_view.layout_context_menu = Some((sid, None, egui::Pos2::ZERO));
+
+        app.reset_ephemeral_project_state();
+
+        assert!(app.egui_views.column_grid.inline_edit.is_none());
+        assert!(app.egui_views.center_stage.secondary_column_grid.inline_edit.is_none());
+        assert!(app.egui_views.canvas_view.inline_text_session.is_none());
+        assert!(!app.egui_views.canvas_view.inline_symbol_popover_open);
+        assert!(app.egui_views.center_stage.secondary_canvas_view.inline_text_session.is_none());
+        assert!(app.egui_views.canvas_view.graph_context_menu.is_none());
+        assert!(app.egui_views.canvas_view.layout_context_menu.is_none());
+    }
+}

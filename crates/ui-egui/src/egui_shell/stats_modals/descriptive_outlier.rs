@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DescriptiveMetricVisibility, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, OutlierSpec,
-    ProjectDocument, RowSummaryKind, SheetId, SubcolumnAggregation,
+    RowSummaryKind, SheetId, SubcolumnAggregation,
 };
 use curvebook_math::SafeClamp;
 use egui::Ui;
@@ -11,7 +11,6 @@ use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::{ControlEnablement, r8_subcolumn_aggregation, source_table_shape};
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -219,18 +218,11 @@ pub(super) fn render_descriptive_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_outlier_design(
-    ui: &mut Ui,
-    doc: &ProjectDocument,
-    spec: &AnalysisSpec,
-    out: &OutlierSpec,
-    locale_preset: &crate::i18n::LocalePreset,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+pub(super) fn render_outlier_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, out: &OutlierSpec) {
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let tokens = rcx.tokens;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Outlier Algorithm",
         "Choose ROUT (false discovery rate Q for multiple outliers) or Grubbs (alpha for a single extreme value).",
@@ -497,19 +489,16 @@ pub(super) fn render_frequency_distribution_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_row_statistics_design(
     ui: &mut Ui,
-    doc: &ProjectDocument,
+    rcx: &mut crate::egui_shell::ShellRenderCtx<'_>,
     spec: &AnalysisSpec,
     rs: &curvebook_doc::RowStatisticsSpec,
-    locale_preset: &crate::i18n::LocalePreset,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
-    let locale = tokens.locale;
-    let mut form = FormCtx::modal(ui, tokens, meta);
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let locale = rcx.tokens.locale;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         tr(locale, "row_stats.section.summary"),
         "Choose the center and dispersion metric computed across replicates for each row.",

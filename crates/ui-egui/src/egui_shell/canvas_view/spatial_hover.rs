@@ -214,6 +214,65 @@ fn point_in_polygon_pt(pt: PointPt, poly: &[PointPt]) -> bool {
     inside
 }
 
+struct SubpathHitCtx<'a> {
+    fill: Option<&'a curvebook_chart::FillPaint>,
+    stroke: Option<&'a curvebook_chart::StrokePaint>,
+    plot: RectPt,
+    inner: RectPt,
+    gs: &'a GraphSheet,
+    pt: PointPt,
+    tol_pt: f64,
+}
+
+fn hit_test_subpath(ctx: &SubpathHitCtx<'_>, pts: &[PointPt], closed: bool) -> Option<usize> {
+    if pts.len() < 2 {
+        return None;
+    }
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for p in pts {
+        min_x = min_x.min(p.x);
+        max_x = max_x.max(p.x);
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    let bw = max_x - min_x;
+    let bh = max_y - min_y;
+    // Skip background/paper/plot-frame rectangles that span almost the full plot or page.
+    if bw >= ctx.plot.width * 0.94 && bh >= ctx.plot.height * 0.94 {
+        return None;
+    }
+    if let Some(fill_paint) = ctx.fill
+        && (closed || pts.len() >= 3)
+        && ctx.pt.x >= min_x - 1.0
+        && ctx.pt.x <= max_x + 1.0
+        && ctx.pt.y >= min_y - 1.0
+        && ctx.pt.y <= max_y + 1.0
+        && point_in_polygon_pt(ctx.pt, pts)
+    {
+        return Some(series_index_for_color(ctx.gs, fill_paint.color));
+    }
+    if let Some(stroke_paint) = ctx.stroke {
+        for win in pts.windows(2) {
+            let mid = PointPt::new((win[0].x + win[1].x) * 0.5, (win[0].y + win[1].y) * 0.5);
+            if rect_pt_contains(ctx.inner, mid) && point_to_segment_dist_pt(ctx.pt, win[0], win[1]) <= ctx.tol_pt {
+                return Some(series_index_for_color(ctx.gs, stroke_paint.color));
+            }
+        }
+        if closed && pts.len() >= 3 {
+            let first = pts[0];
+            let last = pts[pts.len() - 1];
+            let mid = PointPt::new((last.x + first.x) * 0.5, (last.y + first.y) * 0.5);
+            if rect_pt_contains(ctx.inner, mid) && point_to_segment_dist_pt(ctx.pt, last, first) <= ctx.tol_pt {
+                return Some(series_index_for_color(ctx.gs, stroke_paint.color));
+            }
+        }
+    }
+    None
+}
+
 pub(super) fn hit_test_interior_series_primitive(scene: &ChartScene, gs: &GraphSheet, pt: PointPt, tol_pt: f64) -> Option<usize> {
     let plot = scene.plot_rect_pt;
     let inset = 4.0_f64.min(plot.width * 0.1).min(plot.height * 0.1);
@@ -221,54 +280,32 @@ pub(super) fn hit_test_interior_series_primitive(scene: &ChartScene, gs: &GraphS
     if !rect_pt_contains(inner, pt) {
         return None;
     }
+    let mut pts: Vec<PointPt> = Vec::new();
     for prim in scene.primitives.iter().rev() {
         let ScenePrimitive::Path { path, fill, stroke, .. } = prim else {
             continue;
         };
-        let mut pts: Vec<PointPt> = Vec::new();
+        let hit_ctx = SubpathHitCtx { fill: fill.as_ref(), stroke: stroke.as_ref(), plot, inner, gs, pt, tol_pt };
+        pts.clear();
         let mut closed = false;
         for cmd in &path.commands {
             match *cmd {
-                PathCmd::MoveTo(p) | PathCmd::LineTo(p) | PathCmd::QuadTo { to: p, .. } | PathCmd::CubicTo { to: p, .. } => pts.push(p),
+                PathCmd::MoveTo(p) => {
+                    if !pts.is_empty() {
+                        if let Some(hit) = hit_test_subpath(&hit_ctx, &pts, closed) {
+                            return Some(hit);
+                        }
+                        pts.clear();
+                        closed = false;
+                    }
+                    pts.push(p);
+                }
+                PathCmd::LineTo(p) | PathCmd::QuadTo { to: p, .. } | PathCmd::CubicTo { to: p, .. } => pts.push(p),
                 PathCmd::Close => closed = true,
             }
         }
-        if pts.len() < 2 {
-            continue;
-        }
-        let mut min_x = f64::INFINITY;
-        let mut max_x = f64::NEG_INFINITY;
-        let mut min_y = f64::INFINITY;
-        let mut max_y = f64::NEG_INFINITY;
-        for p in &pts {
-            min_x = min_x.min(p.x);
-            max_x = max_x.max(p.x);
-            min_y = min_y.min(p.y);
-            max_y = max_y.max(p.y);
-        }
-        let bw = max_x - min_x;
-        let bh = max_y - min_y;
-        // Skip background/paper/plot-frame rectangles that span almost the full plot or page.
-        if bw >= plot.width * 0.94 && bh >= plot.height * 0.94 {
-            continue;
-        }
-        if let Some(fill_paint) = fill
-            && (closed || pts.len() >= 3)
-            && pt.x >= min_x - 1.0
-            && pt.x <= max_x + 1.0
-            && pt.y >= min_y - 1.0
-            && pt.y <= max_y + 1.0
-            && point_in_polygon_pt(pt, &pts)
-        {
-            return Some(series_index_for_color(gs, fill_paint.color));
-        }
-        if let Some(stroke_paint) = stroke {
-            for win in pts.windows(2) {
-                let mid = PointPt::new((win[0].x + win[1].x) * 0.5, (win[0].y + win[1].y) * 0.5);
-                if rect_pt_contains(inner, mid) && point_to_segment_dist_pt(pt, win[0], win[1]) <= tol_pt {
-                    return Some(series_index_for_color(gs, stroke_paint.color));
-                }
-            }
+        if let Some(hit) = hit_test_subpath(&hit_ctx, &pts, closed) {
+            return Some(hit);
         }
     }
     None
@@ -495,4 +532,34 @@ pub(super) fn paint_hover_hud_card(painter: &egui::Painter, anchor: Pos2, text: 
     painter.rect_filled(card_rect, CornerRadius::same(4), tokens.panel_bg);
     painter.rect_stroke(card_rect, CornerRadius::same(4), Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
     painter.galley(card_rect.min + vec2(6.0, 4.0), galley, tokens.text_strong);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_chart::{Path2D, StrokePaint};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, TableArchetype};
+
+    #[test]
+    fn hit_test_interior_splits_disjoint_moveto_subpaths() {
+        let mut scene = ChartScene::new("g-1", "G", 200.0, 200.0, None);
+        scene.plot_rect_pt = RectPt::new(10.0, 10.0, 180.0, 180.0);
+        let path = Path2D {
+            commands: vec![
+                PathCmd::MoveTo(PointPt::new(20.0, 100.0)),
+                PathCmd::LineTo(PointPt::new(60.0, 100.0)),
+                PathCmd::MoveTo(PointPt::new(140.0, 100.0)),
+                PathCmd::LineTo(PointPt::new(180.0, 100.0)),
+            ],
+        };
+        let ds = DataSheet::new("d-1", "D", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col")))
+            .expect("ds");
+        let gs = GraphSheet::new_uninitialized_for_data("g-1", &ds).expect("gs");
+        scene.primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.5)), clip: None });
+
+        assert!(hit_test_interior_series_primitive(&scene, &gs, PointPt::new(40.0, 100.0), 3.0).is_some());
+        assert!(hit_test_interior_series_primitive(&scene, &gs, PointPt::new(160.0, 100.0), 3.0).is_some());
+        // Empty gap between the two disjoint MoveTo subpaths must NOT hit-test.
+        assert_eq!(hit_test_interior_series_primitive(&scene, &gs, PointPt::new(100.0, 100.0), 3.0), None);
+    }
 }

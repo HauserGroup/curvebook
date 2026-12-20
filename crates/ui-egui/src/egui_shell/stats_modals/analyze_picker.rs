@@ -198,36 +198,7 @@ pub fn render_analyze_sheet_modal(
         },
         |ui, _state, meta, intents| {
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        ModalActionButtonSpec {
-                            widget_id: "modal.ok",
-                            label: tr(locale, "btn.ok"),
-                            primary: true,
-                            selected: false,
-                            enablement: &ok_en,
-                        },
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                    }
-                    if render_modal_action_button(
-                        ui,
-                        tokens,
-                        meta,
-                        ModalActionButtonSpec {
-                            widget_id: "modal.cancel",
-                            label: tr(locale, "btn.cancel"),
-                            primary: false,
-                            selected: false,
-                            enablement: &ControlEnablement::enabled(),
-                        },
-                    ) {
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                    }
-                });
+                render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
             });
         },
     );
@@ -239,6 +210,40 @@ pub fn render_analyze_sheet_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
+}
+
+fn render_ok_cancel_footer(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    locale: &str,
+    ok_en: &ControlEnablement,
+    intents: &mut PendingUiIntents,
+) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: ok_en },
+        ) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
+        }
+        if render_modal_action_button(
+            ui,
+            tokens,
+            meta,
+            ModalActionButtonSpec {
+                widget_id: "modal.cancel",
+                label: tr(locale, "btn.cancel"),
+                primary: false,
+                selected: false,
+                enablement: &ControlEnablement::enabled(),
+            },
+        ) {
+            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        }
+    });
 }
 
 fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
@@ -1012,36 +1017,7 @@ pub fn render_duplicate_analysis_modal(
             }
         },
         |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.ok",
-                        label: tr(locale, "btn.ok"),
-                        primary: true,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        primary: false,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
+            render_ok_cancel_footer(ui, tokens, meta, locale, &ControlEnablement::enabled(), intents);
         },
     );
 
@@ -1161,30 +1137,7 @@ pub fn render_change_data_analyzed_modal(
             }
         },
         |ui, _state, meta, intents| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec { widget_id: "modal.ok", label: tr(locale, "btn.ok"), primary: true, selected: false, enablement: &ok_en },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-                }
-                if render_modal_action_button(
-                    ui,
-                    tokens,
-                    meta,
-                    ModalActionButtonSpec {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        primary: false,
-                        selected: false,
-                        enablement: &ControlEnablement::enabled(),
-                    },
-                ) {
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
+            render_ok_cancel_footer(ui, tokens, meta, locale, &ok_en, intents);
         },
     );
 

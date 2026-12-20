@@ -39,6 +39,9 @@ pub(super) const SYNC_FAST_PATH_MAX_PRIMITIVES: usize = 256;
 /// Maximum viewport pixel count eligible for the synchronous fast-path (`1024 x 1024`).
 pub(super) const SYNC_FAST_PATH_MAX_PIXELS: u64 = 1_048_576;
 
+/// Maximum number of full-viewport RGBA framebuffers retained by the background raster worker.
+pub(super) const MAX_KEPT_SLOTS: usize = 8;
+
 /// Quantization step for scale coefficients in [`RasterRequestKey`] (`1 / 16384`).
 const VIEW_SCALE_QUANT: f64 = 16_384.0;
 
@@ -111,6 +114,8 @@ pub(super) struct RasterJobRequest {
 pub(super) struct RasterWorkerResults {
     pub(super) completed: Vec<((String, SheetId), RasterRequestKey, Option<egui::ColorImage>)>,
     pub(super) last_submitted: Vec<((String, SheetId), RasterRequestKey)>,
+    pub(super) retained_sheets: HashSet<SheetId>,
+    pub(super) prune_generation: u64,
     pub(super) submitted_count: u64,
     pub(super) rendered_count: u64,
     pub(super) worker_spawn_count: u64,
@@ -184,10 +189,14 @@ impl AsyncRasterWorkerHandle {
     }
 
     pub(super) fn prune_deleted_sheets(&self, doc: &ProjectDocument) {
-        let exists = |id: &SheetId| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some();
+        let live: HashSet<SheetId> = doc.graph_sheets.iter().map(|g| g.id.clone()).chain(doc.layout_sheets.iter().map(|l| l.id.clone())).collect();
         if let Ok(mut guard) = self.owner.results.write_or_recover() {
-            guard.completed.retain(|((_, sid), _, _)| exists(sid));
-            guard.last_submitted.retain(|((_, sid), _)| exists(sid));
+            guard.completed.retain(|((_, sid), _, _)| live.contains(sid));
+            guard.last_submitted.retain(|((_, sid), _)| live.contains(sid));
+            if guard.retained_sheets != live {
+                guard.retained_sheets = live;
+                guard.prune_generation = guard.prune_generation.wrapping_add(1);
+            }
         }
     }
 
@@ -270,6 +279,31 @@ pub(super) fn coalesce_pending_raster_jobs(rx: &mpsc::Receiver<RasterJobRequest>
     }
 }
 
+pub(super) fn touch_kept_slot<'a>(
+    kept_by_slot: &'a mut Vec<((String, SheetId), Option<KeptViewportFrame>)>,
+    slot_key: &(String, SheetId),
+    cap: usize,
+) -> Option<&'a mut Option<KeptViewportFrame>> {
+    if cap == 0 {
+        kept_by_slot.clear();
+        return None;
+    }
+    if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| sk == slot_key) {
+        let entry = kept_by_slot.remove(pos);
+        kept_by_slot.push(entry);
+    } else {
+        while kept_by_slot.len() >= cap {
+            kept_by_slot.remove(0);
+        }
+        kept_by_slot.push((slot_key.clone(), None));
+    }
+    kept_by_slot.last_mut().map(|(_, slot)| slot)
+}
+
+pub(super) fn prune_kept_slots(kept_by_slot: &mut Vec<((String, SheetId), Option<KeptViewportFrame>)>, retained: &HashSet<SheetId>) {
+    kept_by_slot.retain(|((_, sid), _)| retained.contains(sid));
+}
+
 pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results: &RwLock<RasterWorkerResults>) {
     struct WakeGuard {
         ctx: Option<egui::Context>,
@@ -285,6 +319,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
 
     let mut pending: Vec<RasterJobRequest> = Vec::new();
     let mut kept_by_slot: Vec<((String, SheetId), Option<KeptViewportFrame>)> = Vec::new();
+    let mut local_prune_gen: u64 = 0;
     let render_threads = std::thread::available_parallelism().map_or(0, |n| recommended_render_threads(n.get()));
     let mut renderer = SceneRenderer::with_threads(render_threads);
 
@@ -298,15 +333,16 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
         coalesce_pending_raster_jobs(rx, &mut pending);
         let job = pending.remove(0);
         let mut wake_guard = WakeGuard { ctx: Some(job.ctx_wake.clone()), _job_guard: job.job_guard };
+        if let Ok(guard) = results.read_or_recover()
+            && guard.prune_generation != local_prune_gen
+        {
+            prune_kept_slots(&mut kept_by_slot, &guard.retained_sheets);
+            local_prune_gen = guard.prune_generation;
+        }
 
         let started_at = std::time::Instant::now();
         let rendered = if let Some(view_affine) = job.view_affine {
-            let kept_slot = if let Some(pos) = kept_by_slot.iter().position(|(sk, _)| *sk == job.slot_key) {
-                kept_by_slot.get_mut(pos)
-            } else {
-                kept_by_slot.push((job.slot_key.clone(), None));
-                kept_by_slot.last_mut()
-            };
+            let kept_slot = touch_kept_slot(&mut kept_by_slot, &job.slot_key, MAX_KEPT_SLOTS);
             let req = ViewportPanRenderReq {
                 sheet_id: &job.req_key.sheet_id,
                 mutation_seq: job.req_key.mutation_seq,
@@ -318,7 +354,7 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                 may_copy: job.may_copy,
             };
             match kept_slot {
-                Some((_, slot)) => render_viewport_with_pan_reuse(&mut renderer, slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
+                Some(slot) => render_viewport_with_pan_reuse(&mut renderer, slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
                 None => renderer
                     .render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
                     .ok()

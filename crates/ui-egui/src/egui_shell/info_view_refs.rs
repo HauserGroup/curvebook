@@ -1,0 +1,316 @@
+//! Downstream reference-index construction and template-hook preview resolution for `InfoSheet`s.
+
+use std::collections::HashMap;
+
+use curvebook_doc::{
+    AnalysisKind, HookSource, InfoSheet, ParameterScope, ProjectDocument, SheetId, TableArchetype, VariableSource, extract_template_hooks,
+};
+use curvebook_transform::{DependencyTarget, extract_dependencies, parse_formula};
+
+use crate::i18n::LocalePreset;
+
+use super::format_localized_constant_value;
+use crate::egui_shell::trailing_studio::InfoDownstreamRef;
+
+/// Downstream document target referencing an [`curvebook_doc::InfoConstant`] via `HookSource::InfoConstant` or `{{info:...}}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoHookReference {
+    pub target_sheet_id: SheetId,
+    pub target_title: String,
+    pub context: String,
+}
+
+/// Unified per-`InfoSheet` downstream-reference index shared between `info_view` and
+/// `trailing_studio::metadata_hooks` (`CB-465`, `CB-487`).
+#[doc(hidden)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InfoSheetRefIndex {
+    pub(crate) by_constant: HashMap<String, Vec<InfoHookReference>>,
+    pub(crate) downstream_refs: Vec<InfoDownstreamRef>,
+}
+
+fn matches_info_sheet_owner(doc: &ProjectDocument, info: &InfoSheet, hook_info_id: Option<&SheetId>, owner_source_data_id: Option<&SheetId>) -> bool {
+    match hook_info_id {
+        Some(explicit) => explicit == &info.id,
+        None => {
+            if let Some(ds_id) = owner_source_data_id {
+                if let Some(ds) = doc.data_sheet(ds_id)
+                    && let Some(bound_info) = ds.info_sheet_id.as_ref()
+                {
+                    return bound_info == &info.id;
+                }
+                if info.linked_data_sheets.contains(ds_id) {
+                    return true;
+                }
+            }
+            doc.info_sheets.first().is_some_and(|first| first.id == info.id)
+        }
+    }
+}
+
+fn collect_info_data_sheet_refs(doc: &ProjectDocument, info: &InfoSheet, index: &mut InfoSheetRefIndex) {
+    for ds_id in &info.linked_data_sheets {
+        if let Some(ds) = doc.data_sheet(ds_id) {
+            index.downstream_refs.push(InfoDownstreamRef {
+                target_sheet_id: ds.id.clone(),
+                target_title: ds.title.clone(),
+                section_tag: "Data",
+                binding_summary: String::from("Paired info table"),
+            });
+        }
+    }
+
+    for ds in &doc.data_sheets {
+        if ds.info_sheet_id.as_ref() == Some(&info.id)
+            && let TableArchetype::MultipleVariables(mv) = &ds.archetype
+        {
+            for var in &mv.variables {
+                if let VariableSource::Calculated { formula } = &var.source
+                    && let Ok(expr) = parse_formula(formula)
+                {
+                    let info_keys: Vec<String> = extract_dependencies(&expr)
+                        .into_iter()
+                        .filter_map(|d| match d {
+                            DependencyTarget::InfoConstant(k) if info.get_constant(&k).is_some() => Some(k),
+                            _ => None,
+                        })
+                        .collect();
+                    if !info_keys.is_empty() {
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: ds.id.clone(),
+                            target_title: ds.title.clone(),
+                            section_tag: "Data",
+                            binding_summary: format!("Formula `{}` uses Info({})", var.title, info_keys.join(", ")),
+                        });
+                        for k in info_keys {
+                            let norm = k.trim().to_ascii_lowercase();
+                            if !norm.is_empty() {
+                                index.by_constant.entry(norm).or_default().push(InfoHookReference {
+                                    target_sheet_id: ds.id.clone(),
+                                    target_title: ds.title.clone(),
+                                    context: format!("Formula `{}`", var.title),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut note_counts: HashMap<String, usize> = HashMap::new();
+        for note in &ds.floating_notes {
+            for hook in extract_template_hooks(&note.body_markdown) {
+                if let HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = hook
+                    && matches_info_sheet_owner(doc, info, hid.as_ref(), Some(&ds.id))
+                {
+                    let trimmed = cname.trim();
+                    if !trimmed.is_empty() {
+                        *note_counts.entry(trimmed.to_ascii_lowercase()).or_default() += 1;
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: ds.id.clone(),
+                            target_title: ds.title.clone(),
+                            section_tag: "Data",
+                            binding_summary: format!("Note hook {{{{info:{trimmed}}}}}"),
+                        });
+                    }
+                }
+            }
+        }
+        for (norm, hits) in note_counts {
+            index.by_constant.entry(norm).or_default().push(InfoHookReference {
+                target_sheet_id: ds.id.clone(),
+                target_title: ds.title.clone(),
+                context: format!("Data Note ({hits} token{})", if hits == 1 { "" } else { "s" }),
+            });
+        }
+    }
+}
+
+fn collect_info_result_sheet_refs(doc: &ProjectDocument, info: &InfoSheet, index: &mut InfoSheetRefIndex) {
+    for rs in &doc.result_sheets {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut emitted_nl_rules = false;
+        if let AnalysisKind::NonlinearRegression(nl) = &rs.analysis.kind {
+            for rule in &nl.parameter_rules {
+                if let ParameterScope::HookedConstant(HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname }) = &rule.scope
+                    && matches_info_sheet_owner(doc, info, hid.as_ref(), rs.analysis.source_sheet_id.as_ref())
+                {
+                    let trimmed = cname.trim();
+                    if !trimmed.is_empty() {
+                        emitted_nl_rules = true;
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: rs.id.clone(),
+                            target_title: rs.title().to_owned(),
+                            section_tag: "Result",
+                            binding_summary: format!("Constraint `{}` <- {{{{info:{trimmed}}}}}", rule.name),
+                        });
+                    }
+                }
+            }
+        }
+        for hook in rs.analysis.kind.hooked_sources() {
+            if let HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = &hook
+                && matches_info_sheet_owner(doc, info, hid.as_ref(), rs.analysis.source_sheet_id.as_ref())
+            {
+                let trimmed = cname.trim();
+                if !trimmed.is_empty() {
+                    *counts.entry(trimmed.to_ascii_lowercase()).or_default() += 1;
+                    if !emitted_nl_rules {
+                        index.downstream_refs.push(InfoDownstreamRef {
+                            target_sheet_id: rs.id.clone(),
+                            target_title: rs.title().to_owned(),
+                            section_tag: "Result",
+                            binding_summary: format!("Analysis hook {{{{info:{trimmed}}}}}"),
+                        });
+                    }
+                }
+            }
+        }
+        for (norm, count) in counts {
+            index.by_constant.entry(norm).or_default().push(InfoHookReference {
+                target_sheet_id: rs.id.clone(),
+                target_title: rs.title().to_owned(),
+                context: format!("Analysis ({count} hook{})", if count == 1 { "" } else { "s" }),
+            });
+        }
+    }
+}
+
+struct InlineHookTarget<'a> {
+    sheet_id: &'a SheetId,
+    title: &'a str,
+    section_tag: &'static str,
+    context_prefix: &'static str,
+    owner_data_id: Option<&'a SheetId>,
+}
+
+fn record_inline_sheet_hooks(
+    doc: &ProjectDocument,
+    info: &InfoSheet,
+    target: &InlineHookTarget<'_>,
+    hooks: impl IntoIterator<Item = (&'static str, HookSource)>,
+    index: &mut InfoSheetRefIndex,
+) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (summary_prefix, hook) in hooks {
+        if let HookSource::InfoConstant { info_sheet_id: hid, constant_name: cname } = hook
+            && matches_info_sheet_owner(doc, info, hid.as_ref(), target.owner_data_id)
+        {
+            let trimmed = cname.trim();
+            if !trimmed.is_empty() {
+                *counts.entry(trimmed.to_ascii_lowercase()).or_default() += 1;
+                index.downstream_refs.push(InfoDownstreamRef {
+                    target_sheet_id: target.sheet_id.clone(),
+                    target_title: target.title.to_owned(),
+                    section_tag: target.section_tag,
+                    binding_summary: format!("{summary_prefix} {{{{info:{trimmed}}}}}"),
+                });
+            }
+        }
+    }
+    for (norm, hits) in counts {
+        index.by_constant.entry(norm).or_default().push(InfoHookReference {
+            target_sheet_id: target.sheet_id.clone(),
+            target_title: target.title.to_owned(),
+            context: format!("{} ({hits} token{})", target.context_prefix, if hits == 1 { "" } else { "s" }),
+        });
+    }
+}
+
+/// Build the unified downstream-reference index for `info` across paired data sheets, MV formulas,
+/// all analysis hooks, graph/layout/data inline template hooks, and floating notes (`CB-465`, `CB-487`).
+#[must_use]
+pub(crate) fn build_info_sheet_ref_index(doc: &ProjectDocument, info: &InfoSheet) -> InfoSheetRefIndex {
+    let mut index = InfoSheetRefIndex::default();
+    collect_info_data_sheet_refs(doc, info, &mut index);
+    collect_info_result_sheet_refs(doc, info, &mut index);
+
+    for gs in &doc.graph_sheets {
+        let mut hooks: Vec<(&'static str, HookSource)> = gs.spec.inline_hooks().into_iter().map(|h| ("Text/title hook", h)).collect();
+        for note in &gs.floating_notes {
+            hooks.extend(extract_template_hooks(&note.body_markdown).into_iter().map(|h| ("Note hook", h)));
+        }
+        let target = InlineHookTarget {
+            sheet_id: &gs.id,
+            title: &gs.title,
+            section_tag: "Graph",
+            context_prefix: "Graph",
+            owner_data_id: Some(&gs.spec.primary_source_sheet_id),
+        };
+        record_inline_sheet_hooks(doc, info, &target, hooks, &mut index);
+    }
+
+    for ls in &doc.layout_sheets {
+        let mut hooks: Vec<(&'static str, HookSource)> = ls.spec.inline_hooks().into_iter().map(|h| ("Callout hook", h)).collect();
+        for note in &ls.floating_notes {
+            hooks.extend(extract_template_hooks(&note.body_markdown).into_iter().map(|h| ("Note hook", h)));
+        }
+        let target = InlineHookTarget { sheet_id: &ls.id, title: &ls.title, section_tag: "Layout", context_prefix: "Layout", owner_data_id: None };
+        record_inline_sheet_hooks(doc, info, &target, hooks, &mut index);
+    }
+
+    index
+}
+
+/// Discover every downstream analysis, MV formula, graph annotation, layout callout, and floating note
+/// referencing `constant_name` on `info_sheet_id`.
+#[must_use]
+pub fn count_constant_hook_references(doc: &ProjectDocument, info_sheet_id: &SheetId, constant_name: &str) -> Vec<InfoHookReference> {
+    let needle = constant_name.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let Some(info) = doc.info_sheet(info_sheet_id) else {
+        return Vec::new();
+    };
+    build_info_sheet_ref_index(doc, info).by_constant.remove(&needle).unwrap_or_default()
+}
+
+fn format_hook_result_scalar(value: f64, locale_preset: &LocalePreset) -> String {
+    let raw = curvebook_math::format::format_adaptive_scalar(value, 4);
+    crate::grid_view::localize_decimal_str(raw, locale_preset)
+}
+
+/// Resolve `{{info:...}}` and `{{result:...}}` template hooks for Info-sheet notes and
+/// floating-note overlays using `locale_preset` and `owning_info` (falling back to
+/// `doc.info_sheets.first()` for unscoped `{{info:Name}}` hooks on non-info sheets).
+pub(crate) fn resolve_hook_preview(
+    doc: &ProjectDocument,
+    owning_info: Option<&InfoSheet>,
+    locale_preset: &LocalePreset,
+    token: &str,
+) -> Option<String> {
+    let trimmed = token.trim();
+    if let Some(rest) = trimmed.strip_prefix("info:") {
+        let mut parts = rest.splitn(2, ':');
+        let first = parts.next()?.trim();
+        if let Some(second) = parts.next() {
+            return doc
+                .info_sheet(&SheetId::new(first))
+                .and_then(|s| s.get_constant(second))
+                .map(|c| format_localized_constant_value(&c.value, locale_preset));
+        }
+        return owning_info
+            .or_else(|| doc.info_sheets.first())
+            .and_then(|s| s.get_constant(first))
+            .map(|c| format_localized_constant_value(&c.value, locale_preset));
+    }
+    if let Some(rest) = trimmed.strip_prefix("result:") {
+        let parts: Vec<&str> = rest.split(':').map(str::trim).collect();
+        if let [sid, key] = parts.as_slice() {
+            return doc
+                .result_sheet(&SheetId::new(*sid))
+                .and_then(|rs| rs.lookup_scalar(key, None))
+                .map(|v| format_hook_result_scalar(v, locale_preset));
+        }
+        if let [sid, ds, key] = parts.as_slice()
+            && let Ok(idx) = ds.parse::<usize>()
+        {
+            return doc
+                .result_sheet(&SheetId::new(*sid))
+                .and_then(|rs| rs.lookup_scalar(key, Some(idx)))
+                .map(|v| format_hook_result_scalar(v, locale_preset));
+        }
+    }
+    None
+}

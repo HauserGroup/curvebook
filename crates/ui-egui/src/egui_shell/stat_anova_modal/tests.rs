@@ -84,3 +84,64 @@ fn selected_pairs_picker_virtualizes_250_plus_columns_and_filters_in_o_visible_b
         assert!(filtered_entries.iter().all(|id| id.contains(".240")));
     }
 }
+
+#[test]
+fn friedman_nonparametric_disables_rm_tab_and_sphericity_reml_controls() {
+    use super::design_tab::render_tab_repeated_measures;
+    use super::{TabRenderCtx, tab_enablement};
+    use curvebook_doc::{OneWayMethod, PValueFormat};
+
+    let mut ep = EditAnalysisParametersState { paired_or_matched: true, assume_gaussian: false, ..Default::default() };
+    let tab_en = tab_enablement(&ep, AnovaModalTab::AssumptionsAndTest);
+    assert!(!tab_en.enabled, "RM/Sphericity tab must be disabled for Friedman");
+    assert!(tab_en.disabled_reason.as_deref().is_some_and(|r| r.contains("parametric")));
+
+    let anova = OneWayAnovaSpec { method: OneWayMethod::Friedman, mixed_effects_reml: true, ..Default::default() };
+    let doc = ProjectDocument::new("Friedman Gate").expect("doc");
+    let res_id = SheetId::try_new("res-friedman").expect("res id");
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::try_new("col-1").expect("col"), AnalysisKind::OneWayAnova(anova.clone())).expect("spec");
+    ep.draft = Some(spec);
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = PendingUiIntents::default();
+    let preset = crate::i18n::LocalePreset::for_locale("en");
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        let mut form = super::super::form_ctx::FormCtx::modal(ui, &tokens, &mut meta);
+        render_tab_repeated_measures(
+            &mut form,
+            TabRenderCtx {
+                ep: &ep,
+                anova: &anova,
+                doc: &doc,
+                result_sheet_id: &res_id,
+                locale: "en",
+                locale_preset: &preset,
+                spec_p_fmt: PValueFormat::FourDecimal,
+                spec_show_stars: true,
+                conf_pct: 95.0,
+            },
+            &mut intents,
+        );
+    });
+    out.textures_delta.clear();
+
+    for wid in [
+        "edit.sphericity.geisser_greenhouse",
+        "edit.rm.assume_sphericity",
+        "edit.rm.mixed_effects_reml",
+        "edit.rm.df_kenward_roger",
+        "edit.rm.df_satterthwaite",
+        "edit.reml.cov.cs",
+    ] {
+        let entry = meta.entries.iter().find(|e| e.widget_id == wid).unwrap_or_else(|| panic!("expected widget `{wid}`"));
+        assert!(!entry.enabled, "widget `{wid}` must be disabled under Friedman");
+        assert!(entry.disabled_reason.as_deref().is_some_and(|r| r.contains("parametric")));
+    }
+    let gg = meta.entries.iter().find(|e| e.widget_id == "edit.sphericity.geisser_greenhouse").expect("gg");
+    assert_eq!(gg.value, Some(serde_json::json!(false)), "GG must not show checked for Friedman");
+    let sph = meta.entries.iter().find(|e| e.widget_id == "edit.rm.assume_sphericity").expect("sph");
+    assert_eq!(sph.value, Some(serde_json::json!(false)), "Assume sphericity must not show checked for Friedman");
+}

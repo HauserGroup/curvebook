@@ -672,7 +672,7 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     });
 
     let corner_sense = if enabled { Sense::click() } else { Sense::hover() };
-    let corner_resp = ui.interact(corner, Id::unique("canvas_ruler_unit_corner"), corner_sense);
+    let corner_resp = ui.interact(corner, Id::unique(("canvas_ruler_unit_corner", is_secondary_split)), corner_sense);
     let corner_resp = if enabled { corner_resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { corner_resp };
     if enabled && (corner_resp.clicked() || corner_resp.secondary_clicked()) {
         active_unit = active_unit.next();

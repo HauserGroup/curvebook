@@ -161,22 +161,7 @@ impl EditAnalysisParametersState {
                     (false, false) => OneWayMethod::KruskalWallis,
                 };
                 if prev_method.uses_welch_unequal_variances() != a.method.uses_welch_unequal_variances() {
-                    if let Some(ctrl) = a.multiplicity.effective_control_column() {
-                        if a.multiplicity.method == prev_method.default_vs_control_multiplicity(ctrl).method {
-                            let prev_threshold = a.multiplicity.threshold;
-                            let prev_ci = a.multiplicity.report_confidence_intervals;
-                            a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
-                            a.multiplicity.threshold = prev_threshold;
-                            a.multiplicity.report_confidence_intervals = prev_ci;
-                        }
-                    } else if (matches!(
-                        a.multiplicity.method,
-                        MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3
-                    ) && !a.method.uses_welch_unequal_variances())
-                        || (a.multiplicity.selected_pairs.is_none() && a.multiplicity.method == prev_method.default_all_pairs_multiplicity())
-                    {
-                        a.multiplicity.method = a.method.default_all_pairs_multiplicity();
-                    }
+                    sync_one_way_welch_multiplicity(a, prev_method);
                 }
             }
             AnalysisKind::TwoGroupComparison(t) => {
@@ -421,17 +406,7 @@ impl EditAnalysisParametersState {
                     a.multiplicity.method =
                         if a.multiplicity.selected_pairs.is_some() { MultiplicityMethod::HolmBonferroni } else { this.saved_one_way_param_posthoc };
                 } else if !wants_nonparam && prev_method.uses_welch_unequal_variances() != method.uses_welch_unequal_variances() {
-                    if let Some(ctrl) = a.multiplicity.effective_control_column() {
-                        if a.multiplicity.method == prev_method.default_vs_control_multiplicity(ctrl).method {
-                            let prev_threshold = a.multiplicity.threshold;
-                            let prev_ci = a.multiplicity.report_confidence_intervals;
-                            a.multiplicity = method.default_vs_control_multiplicity(ctrl);
-                            a.multiplicity.threshold = prev_threshold;
-                            a.multiplicity.report_confidence_intervals = prev_ci;
-                        }
-                    } else if a.multiplicity.selected_pairs.is_none() && a.multiplicity.method == prev_method.default_all_pairs_multiplicity() {
-                        a.multiplicity.method = method.default_all_pairs_multiplicity();
-                    }
+                    sync_one_way_welch_multiplicity(a, prev_method);
                 }
             }
         });
@@ -665,6 +640,46 @@ impl EditAnalysisParametersState {
             if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column, .. }) = &mut spec.kind {
                 *pcr_outcome_column = outcome;
             }
+        }
+    }
+}
+
+fn sync_one_way_welch_multiplicity(a: &mut curvebook_doc::OneWayAnovaSpec, prev_method: OneWayMethod) {
+    if let Some(ctrl) = a.multiplicity.effective_control_column() {
+        if a.multiplicity.method == prev_method.default_vs_control_multiplicity(ctrl).method {
+            let prev_threshold = a.multiplicity.threshold;
+            let prev_ci = a.multiplicity.report_confidence_intervals;
+            a.multiplicity = a.method.default_vs_control_multiplicity(ctrl);
+            a.multiplicity.threshold = prev_threshold;
+            a.multiplicity.report_confidence_intervals = prev_ci;
+        }
+    } else if (matches!(a.multiplicity.method, MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3)
+        && !a.method.uses_welch_unequal_variances())
+        || (a.multiplicity.selected_pairs.is_none() && a.multiplicity.method == prev_method.default_all_pairs_multiplicity())
+    {
+        a.multiplicity.method = a.method.default_all_pairs_multiplicity();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AnalysisSpec, OneWayAnovaSpec, ResultSheet};
+
+    #[test]
+    fn set_one_way_method_resets_welch_only_posthoc_on_equal_variance_switch() {
+        for welch_posthoc in [MultiplicityMethod::TamhaneT2, MultiplicityMethod::DunnettT3, MultiplicityMethod::GamesHowell] {
+            let mut spec = OneWayAnovaSpec { method: OneWayMethod::WelchAnova, ..OneWayAnovaSpec::default() };
+            spec.multiplicity.method = welch_posthoc;
+            let rs = ResultSheet::new(AnalysisSpec::new("r-1", "d-1", AnalysisKind::OneWayAnova(spec)).expect("spec")).expect("rs");
+            let mut ep = EditAnalysisParametersState::default();
+            ep.open_for_result(&rs);
+            ep.set_one_way_method(OneWayMethod::OrdinaryAnova);
+            let Some(AnalysisKind::OneWayAnova(updated)) = ep.draft.as_ref().map(|d| &d.kind) else {
+                panic!("expected OneWayAnova draft");
+            };
+            assert_eq!(updated.method, OneWayMethod::OrdinaryAnova);
+            assert_eq!(updated.multiplicity.method, MultiplicityMethod::TukeyHsd);
         }
     }
 }

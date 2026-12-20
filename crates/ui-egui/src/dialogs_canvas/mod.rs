@@ -60,11 +60,11 @@ pub use layout_export::{
 };
 pub use notices::{MAX_RECENT_NOTICES, NoticeKey, NoticeSeverity, StatusNotice, next_notice_event_id, notice_key_for_command};
 pub use print_dialog::PrintDialogState;
-pub(crate) use results_hooks::data_column_title;
 pub use results_hooks::{
     AvailableHookOption, ChangeDataAnalyzedState, ChecklistSeverityFilter, ConstantHookPickerState, HookTargetKind, ResultSheetViewState,
     RetargetCandidate, copy_result_table_to_clipboard,
 };
+pub(crate) use results_hooks::{data_column_title, data_row_title};
 pub(crate) use workspace_dialogs::sanitize_diagnostics_only_text_for_shortcut;
 pub use workspace_dialogs::{
     AssumptionDiagnosticBanner, ConvertArchetypeDialogState, ExcludeWithReasonDialogState, FormatSelectedPointsState, RemediationKind,

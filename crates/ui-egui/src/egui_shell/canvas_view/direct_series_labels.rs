@@ -46,7 +46,7 @@ pub(super) fn render_direct_series_label_handles(
             continue;
         }
         let sense = if ov.enabled { Sense::click_and_drag() } else { Sense::hover() };
-        let resp = ui.interact(r_vis, Id::unique(("graph_direct_label", gs.id.as_str(), dl.series_index)), sense);
+        let resp = ui.interact(r_vis, Id::unique(("graph_direct_label", ov.is_secondary_split, gs.id.as_str(), dl.series_index)), sense);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ov.enabled, &dl.label));
         let wid = format!("canvas.direct_label.{}", dl.series_index);
         meta.record_response(

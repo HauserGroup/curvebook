@@ -592,7 +592,7 @@ fn render_two_group_hypothetical_row(
     };
     form.ui.add_space(4.0);
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let hyp_key = Id::unique(("edit_tg_hyp_draft", is_ratio, sid));
+    let hyp_key = Id::unique(("edit_tg_hyp_draft", is_ratio, spec.id.as_str(), sid, state.open_generation));
     let label = if is_ratio { tr(locale, "two_group.hypothetical_ratio") } else { tr(locale, "two_group.hypothetical") };
     let bounds = if is_ratio { NumericBounds::StrictlyPositive } else { NumericBounds::AnyFinite };
     let invalid_message = if is_ratio {
@@ -664,8 +664,8 @@ fn render_brunner_munzel_permutation_controls(
         return;
     }
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let count_key = Id::unique(("edit_tg_bm_perm_count", sid));
-    let seed_key = Id::unique(("edit_tg_bm_perm_seed", sid));
+    let count_key = Id::unique(("edit_tg_bm_perm_count", spec.id.as_str(), sid, state.open_generation));
+    let seed_key = Id::unique(("edit_tg_bm_perm_seed", spec.id.as_str(), sid, state.open_generation));
     let cur_count = t.permutation_count.unwrap_or(BM_DEFAULT_PERMS);
     let count_label = tr(locale, "two_group.bm.permutation_count");
     let seed_label = tr(locale, "two_group.bm.permutation_seed");
@@ -725,8 +725,8 @@ fn render_tost_equivalence_fields(
     intents: &mut PendingUiIntents,
 ) {
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let lo_key = Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid));
-    let hi_key = Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid));
+    let lo_key = Id::unique(("edit_tg_tost_lower", spec.id.as_str(), sid, state.open_generation));
+    let hi_key = Id::unique(("edit_tg_tost_upper", spec.id.as_str(), sid, state.open_generation));
     if !curvebook_stats::two_group::two_group_method_supports_tost(t.method) {
         clear_tost_errors(state);
         form.ui.ctx().data_mut(|d| {
@@ -858,7 +858,7 @@ fn render_tost_equivalence_fields(
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add(
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut reason_draft)
-                    .id(Id::unique(("edit_tg_tost_reason", spec.id.as_str(), sid)))
+                    .id(Id::unique(("edit_tg_tost_reason", spec.id.as_str(), sid, state.open_generation)))
                     .hint_text(reason_hint)
                     .desired_width(240.0),
             )
@@ -891,9 +891,12 @@ fn render_tost_equivalence_fields(
     }
 }
 
-fn bootstrap_ci_draft_keys(spec: &AnalysisSpec, prefix: &str) -> (Id, Id) {
+fn bootstrap_ci_draft_keys(spec: &AnalysisSpec, open_generation: u64, prefix: &str) -> (Id, Id) {
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    (Id::unique((prefix, "bootstrap_resamples", spec.id.as_str(), sid)), Id::unique((prefix, "bootstrap_seed", spec.id.as_str(), sid)))
+    (
+        Id::unique((prefix, "bootstrap_resamples", spec.id.as_str(), sid, open_generation)),
+        Id::unique((prefix, "bootstrap_seed", spec.id.as_str(), sid, open_generation)),
+    )
 }
 
 pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix: &str) {
@@ -903,7 +906,7 @@ pub(super) fn clear_bootstrap_ci_errors(state: &mut StatsModalsEguiState, prefix
 
 pub(super) fn clear_bootstrap_ci_state(ctx: &egui::Context, state: &mut StatsModalsEguiState, spec: &AnalysisSpec, prefix: &str) {
     clear_bootstrap_ci_errors(state, prefix);
-    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, prefix);
+    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, state.open_generation, prefix);
     ctx.data_mut(|d| {
         d.remove::<String>(resamples_key);
         d.remove::<String>(seed_key);
@@ -945,7 +948,7 @@ fn render_bootstrap_ci_fields(
 ) {
     let resamples_err_key = format!("{prefix}.bootstrap_resamples");
     let seed_err_key = format!("{prefix}.bootstrap_seed");
-    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, prefix);
+    let (resamples_key, seed_key) = bootstrap_ci_draft_keys(spec, state.open_generation, prefix);
     let Some(boot) = current else {
         clear_bootstrap_ci_state(form.ui.ctx(), state, spec, prefix);
         return;
@@ -1062,7 +1065,7 @@ fn render_bayes_factor_controls(
 ) {
     let locale = form.tokens.locale;
     let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
-    let r_key = Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid));
+    let r_key = Id::unique(("edit_tg_bf_prior_scale", spec.id.as_str(), sid, state.open_generation));
     let Some(bf) = t.bayes_factor else {
         state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
         form.ui.ctx().data_mut(|d| d.remove::<String>(r_key));
@@ -1138,5 +1141,26 @@ mod tests {
         assert_eq!(format_prior_scale_r(1.125, &de), "1,125");
         assert_eq!(format_prior_scale_r(std::f64::consts::SQRT_2, &de), "1,4142");
         assert!((crate::grid_view::parse_localized_number_input(&format_prior_scale_r(1.125, &de), &de).unwrap() - 1.125).abs() < 1e-12);
+    }
+
+    #[test]
+    fn bootstrap_ci_draft_keys_isolate_spec_id_and_open_generation() {
+        let src = curvebook_doc::SheetId::try_new("data-1").unwrap();
+        let spec_a = curvebook_doc::AnalysisSpec::new(
+            "res-a",
+            src.clone(),
+            curvebook_doc::AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec::default()),
+        )
+        .unwrap();
+        let spec_b =
+            curvebook_doc::AnalysisSpec::new("res-b", src, curvebook_doc::AnalysisKind::TwoGroupComparison(curvebook_doc::TwoGroupSpec::default()))
+                .unwrap();
+        let k_a0 = super::bootstrap_ci_draft_keys(&spec_a, 0, "edit.tg");
+        let k_a1 = super::bootstrap_ci_draft_keys(&spec_a, 1, "edit.tg");
+        let k_b0 = super::bootstrap_ci_draft_keys(&spec_b, 0, "edit.tg");
+        assert_ne!(k_a0.0, k_a1.0);
+        assert_ne!(k_a0.1, k_a1.1);
+        assert_ne!(k_a0.0, k_b0.0);
+        assert_ne!(k_a0.1, k_b0.1);
     }
 }

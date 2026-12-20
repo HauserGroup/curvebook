@@ -18,7 +18,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
@@ -352,12 +352,14 @@ pub(crate) fn render_shell_action_modal(
     let mut can_commit = true;
     let mut enter_submitted = false;
 
+    let close_wid = format!("{widget_id}.close");
     let mut spec = ModalShellSpec::new(egui::Id::unique(("egui_shell_app_modal", widget_id)), widget_id, title);
     spec.scroll_id_salt = Some(egui::Id::unique((widget_id, "scroll")));
     spec.min_size = Vec2::new(inner_w, 0.0);
     spec.max_size = Vec2::new(inner_w, max_h);
-    spec.render_default_title = false;
-    spec.header_bottom_space = 0.0;
+    spec.show_close_x = true;
+    spec.close_widget_id = Some(&close_wid);
+    spec.close_label = Some(close_lbl);
     spec.post_header_space = 4.0;
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
     spec.scroll_max_height = Some((max_h - 110.0).max(120.0));
@@ -369,15 +371,7 @@ pub(crate) fn render_shell_action_modal(
         meta,
         spec,
         &mut shared,
-        |ui, meta, (_, close_ref, _, _, _, _)| {
-            ui.horizontal(|ui| {
-                ui.set_width(inner_w);
-                ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-                if render_modal_close_x_button(ui, &format!("{widget_id}.close"), close_lbl, tokens, meta) {
-                    **close_ref = true;
-                }
-            });
-        },
+        |_, _, _| {},
         |ui, _w, _h, meta, (dialog_ref, _, _, can_commit_ref, enter_ref, intents)| {
             **can_commit_ref = match &mut **dialog_ref {
                 ShellActionModal::ReorderSheets { section, items, selected_idx } => {
@@ -516,7 +510,7 @@ pub(crate) fn render_shell_action_modal(
     );
 
     let intents = shared.5;
-    if out.backdrop_clicked || close_now || !keep_open {
+    if out.backdrop_clicked || out.close_x_clicked || close_now || !keep_open {
         intents.push(UiIntent::CloseShellActionModal);
     } else {
         state.shell_action = Some(dialog);

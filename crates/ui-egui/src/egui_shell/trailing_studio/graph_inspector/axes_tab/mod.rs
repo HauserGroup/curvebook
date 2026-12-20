@@ -32,7 +32,11 @@ use bounds::{is_valid_seeded_min_for_scale, render_axes_bounds_controls};
 fn sync_axis_drafts_from_spec(app: &UiApp, gs: &GraphSheet, target: u8, seg_idx: usize, axis: &AxisSpec, state: &mut TrailingStudioEguiState) {
     let seg = axis.segments.get(seg_idx);
     let gi = &mut state.graph_inspector;
-    gi.axes_synced_key = Some((gs.id.clone(), target, seg_idx, app.mutation_seq()));
+    let context_changed = gi
+        .axes_synced_key
+        .as_ref()
+        .is_none_or(|(sid, ax, sg, _, sep)| sid != &gs.id || *ax != target || *sg != seg_idx || *sep != app.locale_preset.decimal_separator);
+    gi.axes_synced_key = Some((gs.id.clone(), target, seg_idx, app.mutation_seq(), app.locale_preset.decimal_separator));
     gi.axis_title_draft = axis.title.clone();
     gi.axis_min_draft = seg.and_then(|s| s.min).map(|v| format_localized_draft_f64(v, &app.locale_preset)).unwrap_or_default();
     gi.axis_max_draft = seg.and_then(|s| s.max).map(|v| format_localized_draft_f64(v, &app.locale_preset)).unwrap_or_default();
@@ -52,6 +56,13 @@ fn sync_axis_drafts_from_spec(app: &UiApp, gs: &GraphSheet, target: u8, seg_idx:
     let share = seg.map_or(1.0, |s| if s.length_share.is_finite() && s.length_share > 0.0 { s.length_share } else { 1.0 });
     gi.axis_length_share_draft = format_localized_draft_f64(share, &app.locale_preset);
     gi.axis_length_share_error = None;
+    if context_changed {
+        gi.add_tick_value_draft.clear();
+        gi.add_tick_end_value_draft.clear();
+        gi.add_tick_label_draft.clear();
+        gi.add_tick_error = None;
+        gi.clear_categorical_guard();
+    }
 }
 
 /// Same-frame accumulator for whole-struct `graph.setAxes` edits so a later focus-loss commit
@@ -218,10 +229,10 @@ pub(super) fn render_axes_tab(
         m.has_focus(title_id) || m.has_focus(min_id) || m.has_focus(max_id) || m.has_focus(major_id) || m.has_focus(share_id) || m.has_focus(minor_id)
     });
 
-    let desired_sync_key = (gs.id.clone(), target, seg_idx, app.mutation_seq());
+    let desired_sync_key = (gs.id.clone(), target, seg_idx, app.mutation_seq(), app.locale_preset.decimal_separator);
     let key_changed = state.graph_inspector.axes_synced_key.as_ref() != Some(&desired_sync_key);
     let sheet_or_axis_or_seg_changed =
-        state.graph_inspector.axes_synced_key.as_ref().is_none_or(|(sid, ax, sg, _)| sid != &gs.id || *ax != target || *sg != seg_idx);
+        state.graph_inspector.axes_synced_key.as_ref().is_none_or(|(sid, ax, sg, _, _)| sid != &gs.id || *ax != target || *sg != seg_idx);
     if sheet_or_axis_or_seg_changed {
         state.graph_inspector.clear_categorical_guard();
     }
@@ -524,4 +535,53 @@ fn render_categorical_guard_banner(
                 }
             });
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AxisSpec, GraphSheet, SheetId};
+
+    #[test]
+    fn sync_axis_drafts_tracks_decimal_separator_and_clears_transient_tick_and_guard_state() {
+        let mut app = UiApp::new();
+        app.locale_preset = crate::i18n::LocalePreset::for_locale("de");
+        let mut axis = AxisSpec::linear("Y");
+        axis.segments[0].min = Some(0.5);
+        axis.segments[0].max = Some(2.75);
+        let ds = curvebook_doc::DataSheet::new(
+            "data-1",
+            "D",
+            curvebook_doc::TableArchetype::Column(
+                curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap(),
+            ),
+        )
+        .unwrap();
+        let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::try_new("graph-1").unwrap(), &ds).unwrap();
+        gs.spec.y_axis = axis.clone();
+
+        let mut state = TrailingStudioEguiState::default();
+        state.graph_inspector.add_tick_value_draft = String::from("1.5");
+        state.graph_inspector.add_tick_end_value_draft = String::from("2.0");
+        state.graph_inspector.add_tick_label_draft = String::from("T");
+        state.graph_inspector.add_tick_error = Some(String::from("bad tick"));
+        state.graph_inspector.guard_pending_axis = Some(1);
+        state.graph_inspector.guard_pending_scale = Some(GraphAxisScale::Log10);
+        state.graph_inspector.guard_pending_tick_format = Some(TickLabelFormat::Decimal);
+        state.graph_inspector.guard_confirmed = true;
+
+        sync_axis_drafts_from_spec(&app, &gs, 1, 0, &axis, &mut state);
+
+        assert_eq!(state.graph_inspector.axes_synced_key, Some((gs.id.clone(), 1, 0, app.mutation_seq(), ',')));
+        assert_eq!(state.graph_inspector.axis_min_draft, "0,5");
+        assert_eq!(state.graph_inspector.axis_max_draft, "2,75");
+        assert!(state.graph_inspector.add_tick_value_draft.is_empty());
+        assert!(state.graph_inspector.add_tick_end_value_draft.is_empty());
+        assert!(state.graph_inspector.add_tick_label_draft.is_empty());
+        assert!(state.graph_inspector.add_tick_error.is_none());
+        assert!(state.graph_inspector.guard_pending_axis.is_none());
+        assert!(state.graph_inspector.guard_pending_scale.is_none());
+        assert!(state.graph_inspector.guard_pending_tick_format.is_none());
+        assert!(!state.graph_inspector.guard_confirmed);
+    }
 }

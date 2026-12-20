@@ -201,6 +201,16 @@ pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, so
     res
 }
 
+/// Memoized inline constant-hook options keyed by `(mutation_seq, result_sheet_id, param, decimal_separator)` (`HV-337`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct InlineHookOptionsCache {
+    pub mutation_seq: u64,
+    pub result_sheet_id: SheetId,
+    pub param_name: String,
+    pub decimal_separator: char,
+    pub options: Vec<crate::dialogs_canvas::AvailableHookOption>,
+}
+
 /// Persistent transient UI state for `render_fit_modal` and `render_hook_constant_modal`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FitModalEguiState {
@@ -212,6 +222,8 @@ pub struct FitModalEguiState {
     pub custom_dsl_enabled: bool,
     pub hook_search_draft: String,
     pub open_session_sheet_id: Option<String>,
+    pub open_session_decimal_sep: Option<char>,
+    pub open_generation: u64,
     pub r2_threshold_draft: String,
     pub expand_info_branch: bool,
     pub expand_analysis_branch: bool,
@@ -231,11 +243,13 @@ pub struct FitModalEguiState {
     pub(crate) dose_response_x_scale_cache: DoseResponseXScaleCache,
     pub(crate) dsl_compile_cache: std::cell::RefCell<DslCompileCache>,
     pub(crate) initial_guess_cache: Option<InitialGuessCache>,
+    pub(crate) inline_hook_options_cache: Option<InlineHookOptionsCache>,
 }
 
 /// Reset transient per-session drafts on `FitModalEguiState` while preserving `saved_default_spec`.
 pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.open_session_sheet_id = None;
+    state.open_session_decimal_sep = None;
     state.model_search.clear();
     state.active_category_filter = None;
     state.last_scrolled_equation_id = None;
@@ -256,6 +270,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.inline_hook_param = None;
     state.dose_response_x_scale_cache = None;
     state.initial_guess_cache = None;
+    state.inline_hook_options_cache = None;
 }
 
 pub(super) fn builtin_catalog() -> &'static [EquationCatalogEntry] {

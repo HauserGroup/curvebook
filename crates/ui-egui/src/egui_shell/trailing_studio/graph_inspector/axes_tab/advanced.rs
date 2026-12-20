@@ -833,9 +833,14 @@ fn render_ticks_and_spine_controls(
     );
 
     // Axis Tick Label & Title Font Sizes (graph-level FigureStyle type roles)
-    let mut staged_spec = gs.spec.clone();
-    staged_spec.figure_style = overlay_pending_figure_style(&gs.id, &gs.spec.figure_style, state.buffered.pending_edit.as_ref());
-    let resolved_style = curvebook_chart::resolve_figure_style(app.document(), &staged_spec);
+    let pending_fs = overlay_pending_figure_style(&gs.id, &gs.spec.figure_style, state.buffered.pending_edit.as_ref());
+    let resolved_style = if pending_fs == gs.spec.figure_style {
+        curvebook_chart::resolve_figure_style(app.document(), &gs.spec)
+    } else {
+        let mut staged_spec = gs.spec.clone();
+        staged_spec.figure_style = pending_fs;
+        curvebook_chart::resolve_figure_style(app.document(), &staged_spec)
+    };
 
     ui.add_space(gap);
     studio_spec_spinner_row(
