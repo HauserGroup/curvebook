@@ -129,4 +129,6 @@ fn silhouette_ragged_dist_mat_dendrogram_bounds_and_in_place_median_regressions(
     let mut huge = vec![1e308, 1.2e308];
     let med_huge = median_in_place(&mut huge);
     assert!(med_huge.is_finite() && (med_huge - 1.1e308).abs() <= 1e294);
+    let mut opp_extreme = vec![-1e308, 1e308];
+    assert_eq!(median_in_place(&mut opp_extreme), 0.0);
 }

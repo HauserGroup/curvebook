@@ -210,7 +210,8 @@ fn median_in_place(buf: &mut [f64]) -> f64 {
         hi_val
     } else {
         let lo_val = buf[..mid].iter().copied().max_by(f64::total_cmp).unwrap_or(hi_val);
-        lo_val + 0.5 * (hi_val - lo_val)
+        let diff = hi_val - lo_val;
+        if diff.is_finite() { lo_val + 0.5 * diff } else { 0.5 * lo_val + 0.5 * hi_val }
     }
 }
 
