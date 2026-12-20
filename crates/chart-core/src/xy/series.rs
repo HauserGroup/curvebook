@@ -45,6 +45,7 @@ struct ExtractedXySeries {
     active_x_rows: Vec<(usize, f64)>,
     points: Vec<XyDatum>,
     replicates: Vec<(f64, f64, usize, usize)>,
+    omitted_small_n_rows: std::collections::HashSet<usize>,
     excluded_points: Vec<(f64, f64)>,
     has_x_err: bool,
     has_y_err: bool,
@@ -84,10 +85,14 @@ fn push_unresolved_source_warning(doc: &ProjectDocument, sheet_id: &SheetId, is_
                 ));
                 return;
             }
-            curvebook_doc::ResultStatus::UpToDate
-            | curvebook_doc::ResultStatus::FrozenStale
-            | curvebook_doc::ResultStatus::Imported
-            | curvebook_doc::ResultStatus::ImportedStale => {}
+            curvebook_doc::ResultStatus::FrozenStale => {
+                warnings.push(ChartWarning::new(
+                    "frozen_stale_source_result",
+                    format!("frozen source result sheet '{sheet_id}' is stale and has no analyzable snapshot; derived data omitted"),
+                ));
+                return;
+            }
+            curvebook_doc::ResultStatus::UpToDate | curvebook_doc::ResultStatus::Imported | curvebook_doc::ResultStatus::ImportedStale => {}
         }
     }
     let prefix = if is_primary { "primary data sheet" } else { "series source sheet" };
@@ -541,6 +546,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
         let mut active_x_rows = Vec::new();
         let mut points = Vec::new();
         let mut replicates = Vec::new();
+        let mut omitted_small_n_rows = std::collections::HashSet::new();
         let mut excluded_points = Vec::new();
         let mut fallback_label = format!("Series {}", idx + 1);
         let has_x_err = series_spec.x_error_bars.is_some();
@@ -558,7 +564,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
                         (series_spec, legacy_v1),
                         &mut active_x_rows,
                         &mut points,
-                        &mut replicates,
+                        XyReplicateSink { replicates: &mut replicates, omitted_small_n_rows: &mut omitted_small_n_rows },
                         &mut excluded_points,
                         warnings,
                     );
@@ -622,6 +628,7 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
             active_x_rows,
             points,
             replicates,
+            omitted_small_n_rows,
             excluded_points,
             has_x_err,
             has_y_err,
@@ -635,12 +642,17 @@ fn extract_all_xy_series(graph: &GraphSheet, doc: &ProjectDocument, warnings: &m
     out
 }
 
+struct XyReplicateSink<'a> {
+    replicates: &'a mut Vec<(f64, f64, usize, usize)>,
+    omitted_small_n_rows: &'a mut std::collections::HashSet<usize>,
+}
+
 fn extract_xy_table_series(
     xy: &XyTable,
     (series_spec, legacy_v1): (&SeriesSpec, bool),
     active_x_rows: &mut Vec<(usize, f64)>,
     points: &mut Vec<XyDatum>,
-    replicates: &mut Vec<(f64, f64, usize, usize)>,
+    XyReplicateSink { replicates, omitted_small_n_rows }: XyReplicateSink<'_>,
     excluded_points: &mut Vec<(f64, f64)>,
     warnings: &mut Vec<ChartWarning>,
 ) {
@@ -697,7 +709,15 @@ fn extract_xy_table_series(
                 }
             }
         }
-        if keep_replicates {
+        let row_omitted_small_n = !y_presummarized
+            && series_spec.y_error_bars.as_ref().is_some_and(|eb| {
+                let n = subcells.iter().filter(|c| c.active_number().is_some()).count();
+                n >= 2 && crate::xy::should_omit_default_xy_small_n_error_bar(eb, n, legacy_v1)
+            });
+        if row_omitted_small_n {
+            omitted_small_n_rows.insert(row);
+        }
+        if keep_replicates || row_omitted_small_n {
             for (subcol, cell) in subcells.iter().enumerate() {
                 if let Some(yv) = cell.active_number() {
                     replicates.push((xc, yv, row, subcol));
@@ -1016,7 +1036,8 @@ fn render_xy_series(
 
     // 2. Collect domain-valid data runs (preserving off-scale vertices for analytic clipping),
     //    suppress off-scale markers, and count hidden points for structured warnings.
-    let markers_emit_replicates = marker_opt.is_some() && !data.replicates.is_empty() && spec.y_error_bars.is_none();
+    let markers_emit_replicates =
+        marker_opt.is_some() && !data.replicates.is_empty() && (spec.y_error_bars.is_none() || !data.omitted_small_n_rows.is_empty());
     let track_replicates_for_hidden = !data.replicates.is_empty() && (is_spaghetti || markers_emit_replicates);
     let CollectedXyRuns { data_runs, summary_markers } = collect_xy_runs_and_hidden_warnings(
         &XyRunCollectCtx { override_idx, x_axis, y_axis, offsets: (dx_data, dx_pt, dy_pt), track_replicates_for_hidden, legacy_v1 },
@@ -1432,6 +1453,52 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
         let mut seen_q: std::collections::HashSet<(i64, i64)> =
             if dedup { std::collections::HashSet::with_capacity(summary_markers.len().min(65_536)) } else { std::collections::HashSet::new() };
         for &(pt, row, vx, vy) in summary_markers {
+            if data.omitted_small_n_rows.contains(&row) {
+                let rep_size = (ctx.marker.size_pt * 0.75).max(2.5);
+                for &(rx, ry, rrow, subcol) in &data.replicates {
+                    if rrow != row {
+                        continue;
+                    }
+                    let Some(rep_base) = ctx.override_idx.resolve_marker_for_cell(data.series_index, rrow, Some(subcol), ctx.marker) else {
+                        continue;
+                    };
+                    let shifted_x = rx + ctx.dx_data;
+                    let Some((_, px)) = ctx.x_axis.map_value(shifted_x) else {
+                        continue;
+                    };
+                    let Some((_, py)) = ctx.y_axis.map_value(ry) else {
+                        continue;
+                    };
+                    let rpt = PointPt::new(px + ctx.dx_pt, py + ctx.dy_pt);
+                    let rep_fill = rep_base.fill_color.with_alpha(rep_base.fill_color.a.min(150));
+                    let rep_stroke = if rep_base.stroke_width_pt > 0.0 { rep_base.stroke_color } else { rep_base.fill_color };
+                    let rep_marker = MarkerStyle {
+                        size_pt: rep_size,
+                        fill_color: rep_fill,
+                        stroke_color: rep_stroke,
+                        stroke_width_pt: rep_base.stroke_width_pt.max(0.75),
+                        ..rep_base
+                    };
+                    if dedup && rep_base == ctx.marker && !seen_q.insert(((rpt.x * 4.0).round() as i64, (rpt.y * 4.0).round() as i64)) {
+                        continue;
+                    }
+                    emit_marker_with_mode(&mut scene.primitives, rpt, &rep_marker, Some(ctx.clip), ctx.marker_sizing);
+                    let pt_idx = scene.plotted_points.len();
+                    push_xy_point_meta(scene, data, rpt, rep_marker.size_pt, (rrow, subcol, rx, ry));
+                    scene.overplotting_mitigated_points.insert(pt_idx);
+                    emitted_count += 1;
+                }
+                let half_bar = ctx.marker.size_pt * 0.7;
+                let path = vec![PathCmd::MoveTo(PointPt::new(pt.x - half_bar, pt.y)), PathCmd::LineTo(PointPt::new(pt.x + half_bar, pt.y))];
+                let stroke = stroke_with_dash(ctx.marker.stroke_color, 1.5, LineDashStyle::Solid);
+                scene.primitives.push(ScenePrimitive::Path {
+                    path: crate::scene::Path2D { commands: path },
+                    fill: None,
+                    stroke: Some(stroke),
+                    clip: Some(ctx.clip),
+                });
+                continue;
+            }
             let Some(marker) = ctx.override_idx.resolve_marker_for_cell(data.series_index, row, Some(0), ctx.marker) else {
                 continue;
             };

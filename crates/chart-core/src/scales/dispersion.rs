@@ -168,51 +168,29 @@ fn scene_has_emitted_error_bars(scene: &ChartScene) -> bool {
     scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars"))
 }
 
-/// Lower Y coordinate (in scene points) occupied by the `UnifiedV1` F4.5 dispersion subtitle, or
-/// `None` when `LegacyV1` or no dispersion subtitle will be emitted.
-#[must_use]
-pub fn dispersion_subtitle_bottom_y(graph: &GraphSpec, doc: &ProjectDocument, style: &ResolvedFigureStyle) -> Option<f64> {
-    if matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
-        return None;
-    }
-    let (error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
-    if error_bars.is_empty() && whiskers.is_empty() {
-        return None;
-    }
-    let font_size_pt = style.dense_pt.max(MIN_SUBTITLE_FONT_PT);
-    let baseline_y = if graph.title.trim().is_empty() {
-        14.0_f64.max(font_size_pt + 2.0)
-    } else {
-        let title_lines = split_rich_text_lines(&parse_markup(&graph.title)).len().max(1);
-        let title_bottom = 18.0 + ((title_lines - 1) as f64) * (style.title_pt * 1.20) + style.title_pt * 0.25;
-        title_bottom + font_size_pt + 1.5
-    };
-    Some(baseline_y + font_size_pt * 0.25)
+struct DispersionSubtitleLayout {
+    rich: RichText,
+    font_size_pt: f64,
+    measured_w: f64,
+    baseline_y: f64,
 }
 
-/// Emit a compact dispersion/whisker subtitle on `UnifiedV1` figures (`F4.5`),
-/// leaving `LegacyV1` figures bit-identical (`F2.11`).
-///
-/// Only labels error bars when error-bar geometry was actually emitted into `scene`
-/// (avoiding dishonest labels when missing `N`, invalid dispersion, or small-*n* rules
-/// omit error bars).
-#[doc(hidden)]
-pub fn emit_dispersion_subtitle(
+fn dispersion_subtitle_layout(
     graph: &GraphSpec,
     doc: &ProjectDocument,
     style: &ResolvedFigureStyle,
     typography: &ExportTypography,
-    scene: &mut ChartScene,
-) {
+    scene: &ChartScene,
+) -> Option<DispersionSubtitleLayout> {
     if matches!(graph.figure_style.profile, FigureStyleProfile::LegacyV1) {
-        return;
+        return None;
     }
     let (mut error_bars, whiskers) = collect_graph_dispersion_labels(graph, doc);
     if !error_bars.is_empty() && graph.kind != GraphKind::Survival && !scene_has_emitted_error_bars(scene) {
         error_bars.clear();
     }
     let caption = match (error_bars.is_empty(), whiskers.is_empty()) {
-        (true, true) => return,
+        (true, true) => return None,
         (false, true) => format!("Error bars: {}", error_bars.join(", ")),
         (true, false) => format!("Whiskers: {}", whiskers.join(", ")),
         (false, false) => format!("Error bars: {}; whiskers: {}", error_bars.join(", "), whiskers.join(", ")),
@@ -236,6 +214,43 @@ pub fn emit_dispersion_subtitle(
         (title_bottom + font_size_pt + 1.5).clamp_or_lo(font_size_pt + 2.0, (scene.height_pt - 4.0).max(font_size_pt + 2.0))
     };
 
+    Some(DispersionSubtitleLayout { rich, font_size_pt, measured_w, baseline_y })
+}
+
+/// Lower Y coordinate (in scene points) occupied by the `UnifiedV1` F4.5 dispersion subtitle, or
+/// `None` when `LegacyV1` or no dispersion subtitle will be emitted for `scene`.
+#[must_use]
+pub fn dispersion_subtitle_bottom_y(
+    graph: &GraphSpec,
+    doc: &ProjectDocument,
+    style: &ResolvedFigureStyle,
+    typography: &ExportTypography,
+    scene: &ChartScene,
+) -> Option<f64> {
+    let layout = dispersion_subtitle_layout(graph, doc, style, typography, scene)?;
+    Some(layout.baseline_y + layout.font_size_pt * 0.25)
+}
+
+/// Emit a compact dispersion/whisker subtitle on `UnifiedV1` figures (`F4.5`),
+/// leaving `LegacyV1` figures bit-identical (`F2.11`).
+///
+/// Only labels error bars when error-bar geometry was actually emitted into `scene`
+/// (avoiding dishonest labels when missing `N`, invalid dispersion, or small-*n* rules
+/// omit error bars).
+#[doc(hidden)]
+pub fn emit_dispersion_subtitle(
+    graph: &GraphSpec,
+    doc: &ProjectDocument,
+    style: &ResolvedFigureStyle,
+    typography: &ExportTypography,
+    scene: &mut ChartScene,
+) {
+    let Some(DispersionSubtitleLayout { rich, font_size_pt, measured_w, baseline_y }) =
+        dispersion_subtitle_layout(graph, doc, style, typography, scene)
+    else {
+        return;
+    };
+
     let half_w = 0.5 * measured_w;
     let min_x = (half_w + 2.0).min(scene.width_pt * 0.5);
     let max_x = (scene.width_pt - half_w - 2.0).max(scene.width_pt * 0.5);
@@ -250,4 +265,27 @@ pub fn emit_dispersion_subtitle(
         color: DISPERSION_SUBTITLE_COLOR,
     };
     scene.primitives.push(ScenePrimitive::Text(positioned));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec};
+
+    #[test]
+    fn dispersion_subtitle_bottom_y_returns_none_without_emitted_error_bars() {
+        let mut doc = ProjectDocument::default();
+        let xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(3), 1, 3).expect("xy");
+        let ds = curvebook_doc::DataSheet::new("ds-sub", "Sub", curvebook_doc::TableArchetype::Xy(xy)).expect("ds");
+        let mut g = GraphSpec::default_for_data_sheet(&ds);
+        g.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+        doc.add_data_sheet(ds).expect("add ds");
+        let style = crate::resolve_figure_style(&doc, &g);
+        let topo = ExportTypography::bundled_only();
+        let mut scene = ChartScene::new("g", "G", 300.0, 200.0, None);
+        assert_eq!(dispersion_subtitle_bottom_y(&g, &doc, &style, topo, &scene), None);
+        scene.primitives.push(ScenePrimitive::PushGroup { id: String::from("error-bars") });
+        let y = dispersion_subtitle_bottom_y(&g, &doc, &style, topo, &scene).expect("subtitle bottom y");
+        assert!(y.is_finite() && y > 0.0);
+    }
 }

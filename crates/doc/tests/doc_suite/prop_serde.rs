@@ -1352,8 +1352,8 @@ fn layout_spec_v13_compat_and_protrusion_shared_legend_roundtrip() {
     // 2. Populated ProtrusionGridSpec + SharedLegendSpec round-trip cleanly.
     ls.spec.protrusion_grid = ProtrusionGridSpec {
         enabled: true,
-        col_gap_pt: 8.0,
-        row_gap_pt: 12.0,
+        col_gap_pt: Some(8.0),
+        row_gap_pt: Some(12.0),
         page_margins_pt: Protrusions::new(10.0, 12.0, 14.0, 16.0),
         default_tell_width: false,
         default_tell_height: true,
@@ -1375,7 +1375,7 @@ fn layout_spec_v13_compat_and_protrusion_shared_legend_roundtrip() {
 
     // 3. Invalid negative gutter / zero max_cols / non-finite protrusions rejected.
     let mut bad: LayoutSpec = ls.spec.clone();
-    bad.protrusion_grid.col_gap_pt = -1.0;
+    bad.protrusion_grid.col_gap_pt = Some(-1.0);
     assert!(bad.validate().is_err());
 
     let mut bad_nan = ls.spec.clone();

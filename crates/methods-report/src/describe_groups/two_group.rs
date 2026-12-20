@@ -107,7 +107,7 @@ fn two_group_tail_text(s: &TwoGroupSpec) -> String {
 }
 
 fn describe_yuen_unpaired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
-    let up_to_date = res.is_computed_up_to_date();
+    let up_to_date = res.is_computed_readable();
     let trim_prop = if up_to_date {
         res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
     } else {
@@ -130,7 +130,7 @@ fn describe_yuen_unpaired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
 }
 
 fn describe_yuen_paired(s: &TwoGroupSpec, res: &ResultSheet) -> String {
-    let up_to_date = res.is_computed_up_to_date();
+    let up_to_date = res.is_computed_readable();
     let trim_prop = if up_to_date {
         res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
     } else {
@@ -251,17 +251,17 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
         ),
         TwoGroupMethod::ShiftFunction => {
             let default_boot = s.bootstrap_ci.unwrap_or_default();
-            let b_count = if res.is_computed_up_to_date() {
+            let b_count = if res.is_computed_readable() {
                 res.scalars.iter().find(|sc| sc.key == "BootstrapResamples").map_or(default_boot.resamples, |sc| sc.value as u32)
             } else {
                 default_boot.resamples
             };
-            let seed = if res.is_computed_up_to_date() {
+            let seed = if res.is_computed_readable() {
                 res.scalars.iter().find(|sc| sc.key == "BootstrapSeed").map_or(default_boot.seed, |sc| sc.value as u64)
             } else {
                 default_boot.seed
             };
-            let crit_clause = if res.is_computed_up_to_date() {
+            let crit_clause = if res.is_computed_readable() {
                 res.scalars
                     .iter()
                     .find(|sc| sc.key == "SimultaneousCriticalValue")
@@ -307,7 +307,7 @@ pub(crate) fn describe_two_group(s: &TwoGroupSpec, res: &ResultSheet, source_ds:
     }
     let is_pre_summarized =
         source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized);
-    let up_to_date = res.is_computed_up_to_date();
+    let up_to_date = res.is_computed_readable();
     if let Some(ref eq) = s.equivalence
         && curvebook_stats::two_group::two_group_method_supports_tost(s.method)
         && (!up_to_date || res.tabs.iter().any(|t| t.id == "tost-equivalence"))

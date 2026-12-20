@@ -622,43 +622,52 @@
           "additionalProperties": false,
           "properties": {
             "arrow_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "axis_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "data_line_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
+            "error_bar_dash": {
+              "enum": [
+                "Solid",
+                "Dashed",
+                "Dotted",
+                "DashDot"
+              ],
+              "type": "string"
+            },
             "error_bar_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "error_cap_width_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "fit_curve_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "grid_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "leader_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "reference_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             },
             "tick_length_pt": {
-              "minimum": 2.2250738585072014e-308,
+              "minimum": 0.001,
               "type": "number"
             }
           },
@@ -1208,7 +1217,10 @@
           "properties": {
             "col_gap_pt": {
               "minimum": 0.0,
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "default_tell_height": {
               "type": "boolean"
@@ -1287,7 +1299,10 @@
             },
             "row_gap_pt": {
               "minimum": 0.0,
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "tight_fit": {
               "type": "boolean"

@@ -8,15 +8,10 @@ use crate::schema::{
     SchemaNode, array_schema, bool_schema, enum_schema, integer_schema, nullable_schema, number_schema, object_schema, title_string_schema,
 };
 
-const DEFAULT_GRID_GUTTER_PT: f64 = 12.0;
 const DEFAULT_PAGE_MARGIN_PT: f64 = 12.0;
 
 const fn default_one_usize() -> usize {
     1
-}
-
-const fn default_grid_gutter_pt() -> f64 {
-    DEFAULT_GRID_GUTTER_PT
 }
 
 const fn default_page_margins() -> Protrusions {
@@ -151,12 +146,14 @@ pub struct ProtrusionGridSpec {
     /// Enable protrusions-based core `plot_rect` grid alignment instead of raw `bounds_pt` placement.
     #[serde(default)]
     pub enabled: bool,
-    /// Horizontal gutter between adjacent column outer bounds in typographic points (`>= 0.0`, default `12.0`).
-    #[serde(default = "default_grid_gutter_pt")]
-    pub col_gap_pt: f64,
-    /// Vertical gutter between adjacent row outer bounds in typographic points (`>= 0.0`, default `12.0`).
-    #[serde(default = "default_grid_gutter_pt")]
-    pub row_gap_pt: f64,
+    /// Optional horizontal gutter override between adjacent column outer bounds in typographic
+    /// points (`>= 0.0`). `None` inherits `LayoutSpec::col_gutter_pt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_gap_pt: Option<f64>,
+    /// Optional vertical gutter override between adjacent row outer bounds in typographic points
+    /// (`>= 0.0`). `None` inherits `LayoutSpec::row_gutter_pt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_gap_pt: Option<f64>,
     /// Outer page margins surrounding the grid's outer protrusions in typographic points.
     #[serde(default = "default_page_margins")]
     pub page_margins_pt: Protrusions,
@@ -179,8 +176,8 @@ impl Default for ProtrusionGridSpec {
     fn default() -> Self {
         Self {
             enabled: false,
-            col_gap_pt: DEFAULT_GRID_GUTTER_PT,
-            row_gap_pt: DEFAULT_GRID_GUTTER_PT,
+            col_gap_pt: None,
+            row_gap_pt: None,
             page_margins_pt: default_page_margins(),
             default_tell_width: true,
             default_tell_height: true,
@@ -200,10 +197,10 @@ impl ProtrusionGridSpec {
     /// Return the first non-finite float field path in this grid specification, if any.
     #[must_use]
     pub fn first_non_finite_float(&self) -> Option<&'static str> {
-        if !self.col_gap_pt.is_finite() {
+        if self.col_gap_pt.is_some_and(|v| !v.is_finite()) {
             return Some("spec.protrusion_grid.col_gap_pt");
         }
-        if !self.row_gap_pt.is_finite() {
+        if self.row_gap_pt.is_some_and(|v| !v.is_finite()) {
             return Some("spec.protrusion_grid.row_gap_pt");
         }
         if !self.page_margins_pt.is_finite() {
@@ -217,7 +214,7 @@ impl ProtrusionGridSpec {
         if let Some(reason) = self.first_non_finite_float() {
             return Err(DocError::InvalidLayoutSpec { reason });
         }
-        if self.col_gap_pt < 0.0 || self.row_gap_pt < 0.0 {
+        if self.col_gap_pt.is_some_and(|v| v < 0.0) || self.row_gap_pt.is_some_and(|v| v < 0.0) {
             return Err(DocError::InvalidLayoutSpec { reason: "protrusion_grid gutters must be >= 0" });
         }
         self.page_margins_pt.validate()?;
@@ -358,8 +355,8 @@ pub(crate) fn protrusion_grid_schema() -> SchemaNode {
     object_schema(
         vec![
             ("enabled", bool_schema()),
-            ("col_gap_pt", number_schema().with_minimum_f64(0.0)),
-            ("row_gap_pt", number_schema().with_minimum_f64(0.0)),
+            ("col_gap_pt", crate::schema::nullable_schema(number_schema().with_minimum_f64(0.0))),
+            ("row_gap_pt", crate::schema::nullable_schema(number_schema().with_minimum_f64(0.0))),
             ("page_margins_pt", protrusions_schema()),
             ("default_tell_width", bool_schema()),
             ("default_tell_height", bool_schema()),

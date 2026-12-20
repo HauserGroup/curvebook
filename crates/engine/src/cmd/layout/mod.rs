@@ -324,8 +324,12 @@ fn resize_layout_spec(spec: &mut LayoutSpec, preset: FigureCanvasPreset, mode: C
         ));
     }
     if mode == CanvasResizeMode::ProportionalScale {
-        spec.protrusion_grid.col_gap_pt = scale_finite(spec.protrusion_grid.col_gap_pt, sx, "layout.protrusion_grid.col_gap_pt")?;
-        spec.protrusion_grid.row_gap_pt = scale_finite(spec.protrusion_grid.row_gap_pt, sy, "layout.protrusion_grid.row_gap_pt")?;
+        if let Some(gap) = spec.protrusion_grid.col_gap_pt {
+            spec.protrusion_grid.col_gap_pt = Some(scale_finite(gap, sx, "layout.protrusion_grid.col_gap_pt")?);
+        }
+        if let Some(gap) = spec.protrusion_grid.row_gap_pt {
+            spec.protrusion_grid.row_gap_pt = Some(scale_finite(gap, sy, "layout.protrusion_grid.row_gap_pt")?);
+        }
         spec.protrusion_grid.page_margins_pt.left =
             scale_finite(spec.protrusion_grid.page_margins_pt.left, sx, "layout.protrusion_grid.page_margins_pt.left")?;
         spec.protrusion_grid.page_margins_pt.right =

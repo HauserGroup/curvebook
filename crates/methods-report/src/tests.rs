@@ -1003,3 +1003,42 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
     assert!(md.contains("Group 1. Control mid-line stays plain"), "mid-line marker must stay unescaped:\n{md}");
     Ok(())
 }
+
+#[test]
+fn frozen_stale_result_preserves_executed_runtime_metadata_in_report() -> Result<(), Box<dyn std::error::Error>> {
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 5)?;
+    for (r, v) in [1.0, 2.0, 3.0, 4.0, 5.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let ds = DataSheet::new("ds-mr-fs", "Sample", TableArchetype::Column(col))?;
+    let spec = AnalysisSpec::new("res-mr-fs", "ds-mr-fs", AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    let mut res = ResultSheet::new(spec)?;
+    res.status = ResultStatus::UpToDate;
+    res.scalars.push(ResultScalarEntry { key: String::from("MadUnscaled"), value: 1.0, units: None, data_set_index: Some(0) });
+    res.tabs.push(ResultTab {
+        id: String::from("summary"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Value")],
+        row_labels: vec![String::from("Mean")],
+        rows: vec![vec![ResultCell::Number { value: 3.0, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    });
+    doc.add_data_sheet(ds)?;
+    doc.add_result_sheet(res.clone())?;
+    let rid = SheetId::new("res-mr-fs");
+    let fresh = generate_methods_report(&doc, &rid, ReportFormat::Markdown)?;
+
+    res.frozen = true;
+    res.status = ResultStatus::FrozenStale;
+    *doc.result_sheet_mut(&rid).expect("rs") = res;
+    let frozen = generate_methods_report(&doc, &rid, ReportFormat::Markdown)?;
+    assert!(
+        frozen.contains("Recalculation status:** Frozen snapshot — upstream data changed while frozen"),
+        "FrozenStale report must record its frozen-stale status"
+    );
+    let normalized_frozen = frozen.replace("Frozen snapshot — upstream data changed while frozen", "Up to date");
+    assert_eq!(normalized_frozen, fresh, "FrozenStale report must preserve the same executed-method description as UpToDate");
+    Ok(())
+}

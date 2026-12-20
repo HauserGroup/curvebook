@@ -404,6 +404,8 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
 
             if let Some(rs) = doc.result_sheet_mut(&created_res_id) {
                 rs.analysis = updated_spec;
+                rs.frozen = false;
+                rs.status = curvebook_doc::ResultStatus::Dirty;
             }
             all_dirty_seeds.push(created_res_id);
         }

@@ -439,3 +439,67 @@ fn default_xy_dose_response_scene_invariants() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn default_xy_small_n_draws_replicates_and_central_mark_and_mixed_n_keeps_ci_bars() -> TestResult {
+    let mut table = XyTable::new(SubcolumnMode::RawReplicates(5), 1, 2)?;
+    // Row 0: n = 3 (omits default 95% CI bar -> must emit 3 replicate markers + central mark).
+    table.x_cells[0][0] = Cell::number(1.0);
+    for (rep, y) in [10.0, 12.0, 14.0].into_iter().enumerate() {
+        table.data_sets[0].cells[0][rep] = Cell::number(y);
+    }
+    // Row 1: n = 5 (keeps default 95% CI bar + single summary marker).
+    table.x_cells[1][0] = Cell::number(2.0);
+    for (rep, y) in [20.0, 21.0, 22.0, 23.0, 24.0].into_iter().enumerate() {
+        table.data_sets[0].cells[1][rep] = Cell::number(y);
+    }
+
+    let ds = DataSheet::new(SheetId::new("ds-mix"), "Mixed N", TableArchetype::Xy(table))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-mix"), &ds)?;
+    doc.add_graph_sheet(gs.clone())?;
+
+    let scene = compile_graph(&gs, &doc)?;
+    let row0_pts = scene.plotted_points.iter().filter(|p| p.source_cell.row == 0).count();
+    let row1_pts = scene.plotted_points.iter().filter(|p| p.source_cell.row == 1).count();
+    assert_eq!(row0_pts, 3, "n=3 default XY row must plot all 3 individual replicates, got {row0_pts}");
+    assert_eq!(row1_pts, 1, "n=5 default XY row must plot its summary center marker, got {row1_pts}");
+    let has_eb_group = scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars"));
+    assert!(has_eb_group, "n=5 row must still emit error-bars group");
+    Ok(())
+}
+
+#[test]
+fn frozen_stale_result_still_renders_graph_and_resolves_title_hook() -> TestResult {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, DescriptiveSpec, ResultScalarEntry, ResultSheet, ResultStatus};
+
+    let mut table = XyTable::new(SubcolumnMode::RawReplicates(1), 1, 3)?;
+    for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().enumerate() {
+        table.x_cells[r][0] = Cell::number(x);
+        table.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("ds-fs"), "Source", TableArchetype::Xy(table.clone()))?;
+    let spec = AnalysisSpec::new(SheetId::new("res-fs"), ds.id.clone(), AnalysisKind::DescriptiveStats(DescriptiveSpec::default()))?;
+    let mut rs = ResultSheet::new(spec)?;
+    rs.frozen = true;
+    rs.status = ResultStatus::FrozenStale;
+    rs.analyzable_data = Some(DataSheet::new(SheetId::new("res-fs"), "Snapshot", TableArchetype::Xy(table))?);
+    rs.scalars.push(ResultScalarEntry { key: String::from("Mean"), value: 4.0, units: None, data_set_index: Some(0) });
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds)?;
+    doc.add_result_sheet(rs)?;
+    let snap = doc.result_sheet(&SheetId::new("res-fs")).and_then(|r| r.analyzable_data.as_ref()).expect("snap").clone();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-fs"), &snap)?;
+    gs.spec.title = String::from("Mean={{result:res-fs:Mean}}");
+    doc.add_graph_sheet(gs.clone())?;
+
+    let scene = compile_graph(&gs, &doc)?;
+    assert_eq!(scene.plotted_points.len(), 3, "FrozenStale analyzable_data must remain plotted");
+    assert!(
+        scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Text(t) if t.rich.plain_text().contains("Mean=4"))),
+        "FrozenStale result hook must resolve in graph title"
+    );
+    Ok(())
+}

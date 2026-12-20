@@ -111,6 +111,9 @@ pub struct FigureStrokeRoles {
     /// Error bar horizontal/vertical cap width in PostScript points (`UnifiedV1` target: `4.0 pt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_cap_width_pt: Option<f64>,
+    /// Default error bar line dash style inherited by series without an explicit dash override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_bar_dash: Option<curvebook_palette::LineDashStyle>,
     /// Connecting lines, survival steps, before-after lines, and bar/box outlines (`UnifiedV1` target: `1.0 pt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_line_pt: Option<f64>,
@@ -139,6 +142,7 @@ impl FigureStrokeRoles {
             && self.tick_length_pt.is_none()
             && self.error_bar_pt.is_none()
             && self.error_cap_width_pt.is_none()
+            && self.error_bar_dash.is_none()
             && self.data_line_pt.is_none()
             && self.fit_curve_pt.is_none()
             && self.reference_pt.is_none()
@@ -328,6 +332,7 @@ impl FigureStyle {
                 tick_length_pt: None,
                 error_bar_pt: None,
                 error_cap_width_pt: None,
+                error_bar_dash: None,
                 data_line_pt: None,
                 fit_curve_pt: None,
                 reference_pt: None,
@@ -359,6 +364,7 @@ impl FigureStyle {
                 tick_length_pt: None,
                 error_bar_pt: None,
                 error_cap_width_pt: None,
+                error_bar_dash: None,
                 data_line_pt: None,
                 fit_curve_pt: None,
                 reference_pt: None,

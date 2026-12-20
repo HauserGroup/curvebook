@@ -113,6 +113,8 @@ pub struct ResolvedFigureStyle {
     pub error_bar_pt: f64,
     /// Error bar cap width (`4.0 pt`).
     pub error_cap_width_pt: f64,
+    /// Error bar line dash style (`Solid`).
+    pub error_bar_dash: curvebook_palette::LineDashStyle,
     /// Connecting lines, survival steps, before-after lines, bar/box outlines (`1.0 pt` in `UnifiedV1`).
     pub data_line_pt: f64,
     /// Fitted curves and distribution overlays (`1.5 pt` in `UnifiedV1`).
@@ -176,6 +178,7 @@ pub const UNIFIED_V1_STYLE: ResolvedFigureStyle = ResolvedFigureStyle {
     tick_length_pt: 4.0,
     error_bar_pt: 1.0,
     error_cap_width_pt: 4.0,
+    error_bar_dash: curvebook_palette::LineDashStyle::Solid,
     data_line_pt: 1.0,
     fit_curve_pt: 1.5,
     reference_pt: 0.75,
@@ -221,6 +224,7 @@ const LEGACY_V1_BASE: ResolvedFigureStyle = ResolvedFigureStyle {
     tick_length_pt: 4.0,
     error_bar_pt: 1.0,
     error_cap_width_pt: 4.0,
+    error_bar_dash: curvebook_palette::LineDashStyle::Solid,
     data_line_pt: 1.0,
     fit_curve_pt: 1.5,
     reference_pt: 0.75,
@@ -346,6 +350,9 @@ impl ResolvedFigureStyle {
         if let Some(v) = sr.error_cap_width_pt {
             self.error_cap_width_pt = v;
         }
+        if let Some(v) = sr.error_bar_dash {
+            self.error_bar_dash = v;
+        }
         if let Some(v) = sr.data_line_pt {
             self.data_line_pt = v;
             self.step_outline_pt = v;
@@ -414,6 +421,13 @@ impl ResolvedFigureStyle {
     pub fn resolve_error_cap_width_pt(&self, stored_pt: f64) -> f64 {
         const DEFAULT_EB_CAP_PT: f64 = 4.0;
         if (stored_pt - DEFAULT_EB_CAP_PT).abs() <= 1e-9 { self.error_cap_width_pt } else { stored_pt }
+    }
+
+    /// Resolve an error-bar dash style following the `F2.7` cascade:
+    /// an explicit non-solid series dash wins; otherwise inherit `self.error_bar_dash`.
+    #[must_use]
+    pub fn resolve_error_bar_dash(&self, stored: curvebook_palette::LineDashStyle) -> curvebook_palette::LineDashStyle {
+        if stored == curvebook_palette::LineDashStyle::Solid { self.error_bar_dash } else { stored }
     }
 
     /// Resolve a series marker style following the `F2.7` cascade:

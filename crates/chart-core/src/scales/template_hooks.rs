@@ -40,7 +40,7 @@ fn resolve_single_hook(token: &str, doc: &ProjectDocument, paired_info: Option<&
         }
         ["result", sheet, param] if !sheet.is_empty() && !param.is_empty() => {
             let res = doc.result_sheet(&SheetId::new(*sheet))?;
-            if !res.is_computed_up_to_date() {
+            if !res.is_computed_readable() {
                 return None;
             }
             let needle = param.trim();
@@ -71,7 +71,7 @@ fn resolve_single_hook(token: &str, doc: &ProjectDocument, paired_info: Option<&
         ["result", sheet, ds_str, param] if !sheet.is_empty() && !param.is_empty() => {
             let ds = ds_str.parse::<usize>().ok()?;
             let res = doc.result_sheet(&SheetId::new(*sheet))?;
-            if !res.is_computed_up_to_date() {
+            if !res.is_computed_readable() {
                 return None;
             }
             let needle = param.trim();

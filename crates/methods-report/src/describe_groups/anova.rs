@@ -111,7 +111,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
             }
         }
         OneWayMethod::TrimmedMeansAnova => {
-            let up_to_date = res.is_computed_up_to_date();
+            let up_to_date = res.is_computed_readable();
             let trim_prop = if up_to_date {
                 res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
             } else {
@@ -296,7 +296,7 @@ pub(crate) fn describe_ancova(s: &AncovaSpec, res: &ResultSheet, source_ds: Opti
     }
     runs.push(plain(" Estimated marginal (adjusted) group means and standard errors were evaluated at the grand covariate mean(s)."));
     if s.test_homogeneity_of_slopes {
-        if !res.is_computed_up_to_date() || res.tabs.iter().any(|t| t.id == "ancova-homogeneity") {
+        if !res.is_computed_readable() || res.tabs.iter().any(|t| t.id == "ancova-homogeneity") {
             runs.push(plain(
                 " Homogeneity of regression slopes was tested via the group-by-covariate interaction F-test comparing separate-slope and common-slope models.",
             ));
@@ -501,7 +501,7 @@ fn is_mv_three_way_rm(s: &FactorialAnovaSpec) -> bool {
 }
 
 fn reml_hit_zero_boundary(res: &ResultSheet) -> bool {
-    if !res.is_computed_up_to_date() {
+    if !res.is_computed_readable() {
         return true;
     }
     let checklist_boundary = res.checklist.iter().any(|c| {
@@ -791,7 +791,7 @@ pub(crate) fn describe_nested(s: &NestedAnalysisSpec, res: &ResultSheet, source_
         return vec![ReportBlock::Paragraph(runs)];
     }
     let has_posthoc_tab = res.tabs.iter().any(|t| t.id == "multiple-comparisons" || t.id == "linear-trend");
-    let fewer_than_three = if res.is_computed_up_to_date() {
+    let fewer_than_three = if res.is_computed_readable() {
         !has_posthoc_tab
     } else if let Some(ds) = source_ds {
         let count = if res.analysis.selected_data_sets.is_empty() { ds.archetype.column_count() } else { res.analysis.selected_data_sets.len() };

@@ -620,9 +620,8 @@ pub(super) fn compile_protrusion_grid_layout(
         None
     };
 
-    let default_gap = curvebook_doc::DEFAULT_LAYOUT_GUTTER_PT;
-    let col_gap_pt = if (pg.col_gap_pt - default_gap).abs() > 1e-9 { pg.col_gap_pt } else { layout.spec.col_gutter_pt };
-    let row_gap_pt = if (pg.row_gap_pt - default_gap).abs() > 1e-9 { pg.row_gap_pt } else { layout.spec.row_gutter_pt };
+    let col_gap_pt = pg.col_gap_pt.unwrap_or(layout.spec.col_gutter_pt);
+    let row_gap_pt = pg.row_gap_pt.unwrap_or(layout.spec.row_gutter_pt);
     let solved = solve_protrusion_grid(&grid_inputs, page_pt.width, page_pt.height, col_gap_pt, row_gap_pt, margins, pg.tight_fit);
     let mut scene =
         ChartScene::new(layout.id.as_str(), layout.title.clone(), solved.page_width_pt, solved.page_height_pt, layout.spec.background_fill);

@@ -1,9 +1,9 @@
 //! Selective style cloning (`graph.applyStyleFrom`) and graphical data object style helpers.
 
-use curvebook_palette::{FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, FillPattern, LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 
 use super::annotations::GraphAnnotation;
-use super::axis::AxisSpec;
+use super::axis::{AxisSpec, TickLabelFormat};
 use super::series::{ColorChannelMapping, ErrorBarSpec, GraphicalDataObject, MultivariatePlotMode, SeriesSpec, default_marker_shape, recolor_gdo};
 use super::spec::GraphSpec;
 
@@ -43,22 +43,90 @@ pub struct ApplyStyleOutcome {
     pub reset_override_count: usize,
 }
 
+fn is_pure_numeric_tick_format(fmt: TickLabelFormat) -> bool {
+    matches!(fmt, TickLabelFormat::Decimal | TickLabelFormat::PowerOfTenSuperscript | TickLabelFormat::ScientificE | TickLabelFormat::EngineeringSi)
+}
+
 fn copy_axis_style(target: &mut AxisSpec, donor: &AxisSpec) {
     target.stroke_width_pt = donor.stroke_width_pt;
     target.break_ornament = donor.break_ornament;
     target.tick_direction = donor.tick_direction;
     target.show_tick_labels = donor.show_tick_labels;
     target.gap_width_pt = donor.gap_width_pt;
-    target.tick_format = donor.tick_format;
+    let donor_scale = donor.segments.first().map(|s| s.scale);
+    let target_scale = target.segments.first().map(|s| s.scale);
+    if donor_scale == target_scale && is_pure_numeric_tick_format(donor.tick_format) && is_pure_numeric_tick_format(target.tick_format) {
+        target.tick_format = donor.tick_format;
+    }
     target.tick_angle_deg = donor.tick_angle_deg;
 }
 
-fn error_bar_has_style_override(eb: &ErrorBarSpec, target_defaults: &crate::figure_style::FigureStyleDefaults) -> bool {
+fn error_bar_has_style_override(
+    eb: &ErrorBarSpec,
+    target_defaults: &crate::figure_style::FigureStyleDefaults,
+    role_defaults: (f64, f64, LineDashStyle),
+) -> bool {
     const EPS: f64 = 1e-6;
-    eb.dash_style != LineDashStyle::Solid
-        || (eb.stroke_width_pt - target_defaults.error_bar_pt).abs() > EPS
-        || (eb.cap_width_pt - target_defaults.error_cap_width_pt).abs() > EPS
-        || eb.color.is_some()
+    if eb.color.is_some() {
+        return true;
+    }
+    let matches_profile = eb.dash_style == LineDashStyle::Solid
+        && (eb.stroke_width_pt - target_defaults.error_bar_pt).abs() <= EPS
+        && (eb.cap_width_pt - target_defaults.error_cap_width_pt).abs() <= EPS;
+    let matches_role =
+        eb.dash_style == role_defaults.2 && (eb.stroke_width_pt - role_defaults.0).abs() <= EPS && (eb.cap_width_pt - role_defaults.1).abs() <= EPS;
+    !matches_profile && !matches_role
+}
+
+fn donor_y_error_bars(donor: &GraphSpec) -> Option<ErrorBarSpec> {
+    donor.series.first().and_then(|s| s.y_error_bars).or_else(|| match donor.multivariate.as_ref().map(|m| &m.plot_mode) {
+        Some(MultivariatePlotMode::CategoricalSummary { y_error_bars, .. }) => *y_error_bars,
+        _ => None,
+    })
+}
+
+fn copy_error_bar_stroke_roles(
+    target: &mut GraphSpec,
+    donor: &GraphSpec,
+    donor_defaults: &crate::figure_style::FigureStyleDefaults,
+    target_defaults: &crate::figure_style::FigureStyleDefaults,
+) {
+    let t_sr = &mut target.figure_style.stroke_roles;
+    let d_sr = &donor.figure_style.stroke_roles;
+    t_sr.error_bar_pt = copy_role_field(d_sr.error_bar_pt, donor_defaults.error_bar_pt, target_defaults.error_bar_pt);
+    t_sr.error_cap_width_pt = copy_role_field(d_sr.error_cap_width_pt, donor_defaults.error_cap_width_pt, target_defaults.error_cap_width_pt);
+    // Carry donor error-bar geometry/dash through graph-level stroke roles so subsequent
+    // Apply Style From operations replace them cleanly instead of flagging them as overrides.
+    if let Some(d_eb) = donor_y_error_bars(donor) {
+        if t_sr.error_bar_pt.is_none() && (d_eb.stroke_width_pt - donor_defaults.error_bar_pt).abs() > 1e-6 {
+            t_sr.error_bar_pt = Some(d_eb.stroke_width_pt);
+        }
+        if t_sr.error_cap_width_pt.is_none() && (d_eb.cap_width_pt - donor_defaults.error_cap_width_pt).abs() > 1e-6 {
+            t_sr.error_cap_width_pt = Some(d_eb.cap_width_pt);
+        }
+        t_sr.error_bar_dash = if d_eb.dash_style != LineDashStyle::Solid { Some(d_eb.dash_style) } else { d_sr.error_bar_dash };
+    } else {
+        t_sr.error_bar_dash = d_sr.error_bar_dash;
+    }
+}
+
+fn apply_donor_or_reset_y_error_bars(
+    target_eb: &mut ErrorBarSpec,
+    donor_eb: Option<ErrorBarSpec>,
+    target_defaults: &crate::figure_style::FigureStyleDefaults,
+    role_defaults: (f64, f64, LineDashStyle),
+    reset_target_overrides: bool,
+) {
+    if !reset_target_overrides && error_bar_has_style_override(target_eb, target_defaults, role_defaults) {
+        return;
+    }
+    if let Some(d_eb) = donor_eb {
+        apply_donor_error_bar_style(target_eb, &d_eb, reset_target_overrides);
+    } else if !reset_target_overrides {
+        target_eb.dash_style = LineDashStyle::Solid;
+        target_eb.stroke_width_pt = target_defaults.error_bar_pt;
+        target_eb.cap_width_pt = target_defaults.error_cap_width_pt;
+    }
 }
 
 fn apply_donor_error_bar_style(target_eb: &mut ErrorBarSpec, donor_eb: &ErrorBarSpec, reset_override: bool) {
@@ -276,7 +344,12 @@ impl GraphSpec {
         let old_palette = self.palette;
         let donor_defaults = crate::figure_style::figure_style_defaults(donor.figure_style.profile, donor.kind);
         let target_defaults = crate::figure_style::figure_style_defaults(self.figure_style.profile, self.kind);
-        let override_count_before = self.count_preserved_target_overrides(old_palette, &target_defaults);
+        let target_role_defaults = (
+            self.figure_style.stroke_roles.error_bar_pt.unwrap_or(target_defaults.error_bar_pt),
+            self.figure_style.stroke_roles.error_cap_width_pt.unwrap_or(target_defaults.error_cap_width_pt),
+            self.figure_style.stroke_roles.error_bar_dash.unwrap_or(LineDashStyle::Solid),
+        );
+        let override_count_before = self.count_preserved_target_overrides(old_palette, &target_defaults, target_role_defaults);
 
         if groups.palette {
             self.palette = donor.palette;
@@ -314,13 +387,7 @@ impl GraphSpec {
 
             self.figure_style.type_roles.legend_pt =
                 copy_role_field(donor.figure_style.type_roles.legend_pt, donor_defaults.legend_pt, target_defaults.legend_pt);
-            self.figure_style.stroke_roles.error_bar_pt =
-                copy_role_field(donor.figure_style.stroke_roles.error_bar_pt, donor_defaults.error_bar_pt, target_defaults.error_bar_pt);
-            self.figure_style.stroke_roles.error_cap_width_pt = copy_role_field(
-                donor.figure_style.stroke_roles.error_cap_width_pt,
-                donor_defaults.error_cap_width_pt,
-                target_defaults.error_cap_width_pt,
-            );
+            copy_error_bar_stroke_roles(self, donor, &donor_defaults, &target_defaults);
         }
         if groups.marks_and_annotations {
             let d_mr = &donor.figure_style.marker_role;
@@ -355,14 +422,7 @@ impl GraphSpec {
             self.reset_element_overrides(&target_defaults);
         }
 
-        let donor_y_eb = if groups.error_bars_and_legend {
-            donor.series.first().and_then(|s| s.y_error_bars).or_else(|| match donor.multivariate.as_ref().map(|m| &m.plot_mode) {
-                Some(MultivariatePlotMode::CategoricalSummary { y_error_bars, .. }) => *y_error_bars,
-                _ => None,
-            })
-        } else {
-            None
-        };
+        let donor_y_eb = if groups.error_bars_and_legend { donor_y_error_bars(donor) } else { None };
         let donor_x_eb = if groups.error_bars_and_legend { donor.series.first().and_then(|s| s.x_error_bars) } else { None };
 
         for (idx, series) in self.series.iter_mut().enumerate() {
@@ -375,23 +435,22 @@ impl GraphSpec {
                     recolor_gdo(&mut series.gdo, swatch);
                 }
             }
-            if let Some(d_eb) = donor_y_eb
-                && let Some(eb) = &mut series.y_error_bars
-                && (reset_target_overrides || !error_bar_has_style_override(eb, &target_defaults))
-            {
-                apply_donor_error_bar_style(eb, &d_eb, reset_target_overrides);
-            }
-            if let Some(d_eb) = donor_x_eb
-                && let Some(eb) = &mut series.x_error_bars
-                && (reset_target_overrides || !error_bar_has_style_override(eb, &target_defaults))
-            {
-                apply_donor_error_bar_style(eb, &d_eb, reset_target_overrides);
+            if groups.error_bars_and_legend {
+                if let Some(eb) = &mut series.y_error_bars {
+                    apply_donor_or_reset_y_error_bars(eb, donor_y_eb, &target_defaults, target_role_defaults, reset_target_overrides);
+                }
+                if let Some(d_eb) = donor_x_eb
+                    && let Some(eb) = &mut series.x_error_bars
+                    && (reset_target_overrides || !error_bar_has_style_override(eb, &target_defaults, target_role_defaults))
+                {
+                    apply_donor_error_bar_style(eb, &d_eb, reset_target_overrides);
+                }
             }
         }
 
         let donor_continuous = donor.multivariate.as_ref().and_then(|m| match &m.color {
-            ColorChannelMapping::Continuous { ramp, color_bins, lowclip, highclip, nan_color, .. } => {
-                Some((ramp, *color_bins, *lowclip, *highclip, *nan_color))
+            ColorChannelMapping::Continuous { ramp, color_bins, lowclip, highclip, nan_color, center, .. } => {
+                Some((ramp, *color_bins, *lowclip, *highclip, *nan_color, *center))
             }
             _ => None,
         });
@@ -402,13 +461,15 @@ impl GraphSpec {
                 match &mut mv.color {
                     ColorChannelMapping::Constant(color) => *color = primary_swatch,
                     ColorChannelMapping::Categorical { palette, .. } => *palette = self.palette,
-                    ColorChannelMapping::Continuous { ramp, color_bins, lowclip, highclip, nan_color, .. } => {
-                        if let Some((d_ramp, d_bins, d_lo, d_hi, d_nan)) = donor_continuous {
+                    ColorChannelMapping::Continuous { ramp, color_bins, lowclip, highclip, nan_color, center, .. } => {
+                        if let Some((d_ramp, d_bins, d_lo, d_hi, d_nan, d_center)) = donor_continuous {
                             *ramp = d_ramp.clone();
                             *color_bins = d_bins;
                             *lowclip = d_lo;
                             *highclip = d_hi;
                             *nan_color = d_nan;
+                            let is_div = matches!(d_ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+                            *center = if is_div { d_center.or(Some(0.0)) } else { None };
                         }
                     }
                 }
@@ -417,11 +478,10 @@ impl GraphSpec {
                 if groups.palette {
                     recolor_gdo(gdo, primary_swatch);
                 }
-                if let Some(d_eb) = donor_y_eb
+                if groups.error_bars_and_legend
                     && let Some(eb) = y_error_bars
-                    && (reset_target_overrides || !error_bar_has_style_override(eb, &target_defaults))
                 {
-                    apply_donor_error_bar_style(eb, &d_eb, reset_target_overrides);
+                    apply_donor_or_reset_y_error_bars(eb, donor_y_eb, &target_defaults, target_role_defaults, reset_target_overrides);
                 }
             }
         }
@@ -443,7 +503,7 @@ impl GraphSpec {
             series.fill_pattern = FillPattern::Solid;
             series.bar_width_override_pt = None;
             if let Some(m) = gdo_marker_mut(&mut series.gdo) {
-                m.shape = default_marker_shape(idx);
+                m.shape = default_marker_shape(slot);
                 m.size_pt = target_defaults.marker_diameter_pt;
                 m.stroke_width_pt = target_defaults.marker_outline_pt;
             }
@@ -489,7 +549,12 @@ impl GraphSpec {
         }
     }
 
-    fn count_preserved_target_overrides(&self, old_palette: PaletteId, target_defaults: &crate::figure_style::FigureStyleDefaults) -> usize {
+    fn count_preserved_target_overrides(
+        &self,
+        old_palette: PaletteId,
+        target_defaults: &crate::figure_style::FigureStyleDefaults,
+        target_role_defaults: (f64, f64, LineDashStyle),
+    ) -> usize {
         const EPS: f64 = 1e-6;
         let is_legacy = self.figure_style.profile == crate::figure_style::FigureStyleProfile::LegacyV1;
         let mut count = self.point_overrides.len();
@@ -504,27 +569,28 @@ impl GraphSpec {
             if series.bar_width_override_pt.is_some() {
                 count = count.saturating_add(1);
             }
+            let slot = series.palette_slot.unwrap_or(idx);
             let expected_shape = self
                 .figure_style
                 .marker_role
                 .shape_cycle
                 .as_deref()
-                .and_then(|c| (!c.is_empty()).then(|| c.get(idx % c.len()).copied()).flatten())
-                .unwrap_or_else(|| default_marker_shape(idx));
+                .and_then(|c| (!c.is_empty()).then(|| c.get(slot % c.len()).copied()).flatten())
+                .unwrap_or_else(|| default_marker_shape(slot));
             if let Some(m) = gdo_marker(&series.gdo)
-                && ((m.shape != default_marker_shape(idx) && m.shape != expected_shape)
+                && ((m.shape != default_marker_shape(slot) && m.shape != expected_shape)
                     || (m.size_pt - target_defaults.marker_diameter_pt).abs() > EPS
                     || (m.stroke_width_pt - target_defaults.marker_outline_pt).abs() > EPS)
             {
                 count = count.saturating_add(1);
             }
             if let Some(eb) = &series.y_error_bars
-                && error_bar_has_style_override(eb, target_defaults)
+                && error_bar_has_style_override(eb, target_defaults, target_role_defaults)
             {
                 count = count.saturating_add(1);
             }
             if let Some(eb) = &series.x_error_bars
-                && error_bar_has_style_override(eb, target_defaults)
+                && error_bar_has_style_override(eb, target_defaults, target_role_defaults)
             {
                 count = count.saturating_add(1);
             }
@@ -532,7 +598,7 @@ impl GraphSpec {
 
         if let Some(mv) = &self.multivariate
             && let MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mv.plot_mode
-            && error_bar_has_style_override(eb, target_defaults)
+            && error_bar_has_style_override(eb, target_defaults, target_role_defaults)
         {
             count = count.saturating_add(1);
         }
@@ -583,5 +649,97 @@ impl GraphSpec {
         }
 
         count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DataSheet, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_palette::ColormapId;
+
+    #[test]
+    fn apply_style_from_guards_tick_format_error_bars_and_diverging_center() {
+        let xy = XyTable::new(SubcolumnMode::RawReplicates(3), 1, 3).expect("xy");
+        let ds = DataSheet::new("ds", "Data", TableArchetype::Xy(xy)).expect("ds");
+
+        let mut donor_a = GraphSpec::default_for_data_sheet(&ds);
+        donor_a.x_axis.tick_format = TickLabelFormat::Antilog;
+        let eb_a = ErrorBarSpec { stroke_width_pt: 1.5, dash_style: LineDashStyle::Dashed, ..ErrorBarSpec::default() };
+        donor_a.series[0].y_error_bars = Some(eb_a);
+
+        let mut donor_b = GraphSpec::default_for_data_sheet(&ds);
+        donor_b.x_axis.tick_format = TickLabelFormat::ScientificE;
+        let eb_b = ErrorBarSpec { stroke_width_pt: 2.0, dash_style: LineDashStyle::Solid, ..ErrorBarSpec::default() };
+        donor_b.series[0].y_error_bars = Some(eb_b);
+
+        let mut target = GraphSpec::default_for_data_sheet(&ds);
+        target.x_axis.tick_format = TickLabelFormat::Decimal;
+        target.series[0].y_error_bars = Some(ErrorBarSpec::default());
+
+        let o1 = target.apply_style_from(&donor_a);
+        assert_eq!(o1.preserved_override_count, 0);
+        assert_eq!(target.x_axis.tick_format, TickLabelFormat::Decimal, "Antilog must not overwrite Decimal");
+        assert_eq!(target.figure_style.stroke_roles.error_bar_dash, Some(LineDashStyle::Dashed));
+        assert_eq!(target.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Dashed);
+        assert!((target.series[0].y_error_bars.unwrap().stroke_width_pt - 1.5).abs() < 1e-9);
+
+        // Second apply replaces donor A's copied bar style cleanly without flagging an override.
+        let o2 = target.apply_style_from(&donor_b);
+        assert_eq!(o2.preserved_override_count, 0);
+        assert_eq!(target.x_axis.tick_format, TickLabelFormat::ScientificE);
+        assert_eq!(target.figure_style.stroke_roles.error_bar_dash, None);
+        assert_eq!(target.series[0].y_error_bars.unwrap().dash_style, LineDashStyle::Solid);
+        assert!((target.series[0].y_error_bars.unwrap().stroke_width_pt - 2.0).abs() < 1e-9);
+
+        // Diverging center copied when applying diverging ramp, cleared for non-diverging ramp.
+        let mut mv_donor = GraphSpec::default_for_data_sheet(&ds);
+        mv_donor.multivariate = Some(crate::graph::series::MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::BubbleScatter,
+            x_column: 0,
+            y_column: 1,
+            color: ColorChannelMapping::Continuous {
+                column: 0,
+                ramp: ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
+                domain_clamp: None,
+                scale: crate::graph::series::ColorScale::Linear,
+                color_bins: None,
+                lowclip: None,
+                highclip: None,
+                nan_color: None,
+                center: Some(0.0),
+            },
+            size: crate::graph::series::SizeChannelMapping::Constant { radius_pt: 5.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        let mut mv_target = mv_donor.clone();
+        if let Some(mv) = &mut mv_target.multivariate
+            && let ColorChannelMapping::Continuous { ramp, center, .. } = &mut mv.color
+        {
+            *ramp = ColorRamp::Named { id: ColormapId::Viridis, reversed: false };
+            *center = None;
+        }
+        mv_target.apply_style_from(&mv_donor);
+        if let Some(mv) = &mv_target.multivariate
+            && let ColorChannelMapping::Continuous { center, .. } = &mv.color
+        {
+            assert_eq!(*center, Some(0.0));
+        }
+        let mut seq_donor = mv_target.clone();
+        if let Some(mv) = &mut seq_donor.multivariate
+            && let ColorChannelMapping::Continuous { ramp, center, .. } = &mut mv.color
+        {
+            *ramp = ColorRamp::Named { id: ColormapId::Viridis, reversed: false };
+            *center = None;
+        }
+        mv_target.apply_style_from(&seq_donor);
+        if let Some(mv) = &mv_target.multivariate
+            && let ColorChannelMapping::Continuous { center, .. } = &mv.color
+        {
+            assert_eq!(*center, None);
+        }
     }
 }

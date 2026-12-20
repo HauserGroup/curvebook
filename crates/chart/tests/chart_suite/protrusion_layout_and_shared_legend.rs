@@ -165,8 +165,8 @@ fn protrusion_grid_aligns_core_plot_rects_despite_wide_ticks_and_colorbar_f6_3()
     lspec.grid_template = Some((2, 2));
     lspec.protrusion_grid = ProtrusionGridSpec {
         enabled: true,
-        col_gap_pt: 12.0,
-        row_gap_pt: 8.0,
+        col_gap_pt: Some(12.0),
+        row_gap_pt: Some(8.0),
         page_margins_pt: Protrusions::uniform(12.0),
         default_tell_width: false,
         default_tell_height: false,
@@ -277,8 +277,8 @@ fn protrusion_grid_tight_fit_tell_width_tell_height_and_linked_f6_6() -> TestRes
         spec.share_linked_grid_labels = share_labels;
         spec.protrusion_grid = ProtrusionGridSpec {
             enabled: true,
-            col_gap_pt: 6.0,
-            row_gap_pt: 12.0,
+            col_gap_pt: Some(6.0),
+            row_gap_pt: Some(12.0),
             page_margins_pt: Protrusions::uniform(10.0),
             default_tell_width: true,
             default_tell_height: true,
@@ -423,8 +423,8 @@ fn shared_legend_merges_multilayer_composite_swatches_and_deduplicates_across_pa
     lspec.grid_template = Some((1, 2));
     lspec.protrusion_grid = ProtrusionGridSpec {
         enabled: true,
-        col_gap_pt: 12.0,
-        row_gap_pt: 12.0,
+        col_gap_pt: Some(12.0),
+        row_gap_pt: Some(12.0),
         page_margins_pt: Protrusions::uniform(12.0),
         default_tell_width: false,
         default_tell_height: false,
@@ -482,8 +482,8 @@ fn shared_legend_merges_multilayer_composite_swatches_and_deduplicates_across_pa
     let mut bottom_spec = lspec;
     bottom_spec.col_labels = vec![String::from("Cohort 1"), String::from("Cohort 2")];
     bottom_spec.row_labels = vec![String::from("Assay")];
-    bottom_spec.protrusion_grid.col_gap_pt = 4.0;
-    bottom_spec.protrusion_grid.row_gap_pt = 16.0;
+    bottom_spec.protrusion_grid.col_gap_pt = Some(4.0);
+    bottom_spec.protrusion_grid.row_gap_pt = Some(16.0);
     bottom_spec.shared_legend.position = SharedLegendPosition::Bottom;
     bottom_spec.shared_legend.max_cols = Some(3);
     let bottom_lay = LayoutSheet::new(SheetId::new("lay-bottom"), "Bottom Shared", bottom_spec)?;
@@ -541,8 +541,8 @@ fn protrusion_grid_handles_empty_items_spanning_panel_and_unmerged_legend_modes(
     let mut span_spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
     span_spec.protrusion_grid = ProtrusionGridSpec {
         enabled: true,
-        col_gap_pt: 8.0,
-        row_gap_pt: 12.0,
+        col_gap_pt: Some(8.0),
+        row_gap_pt: Some(12.0),
         page_margins_pt: Protrusions::uniform(12.0),
         default_tell_width: false,
         default_tell_height: false,
@@ -590,8 +590,8 @@ fn embedded_image_in_protrusion_grid_preserves_aspect_when_locked() -> TestResul
         let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
         spec.protrusion_grid = ProtrusionGridSpec {
             enabled: true,
-            col_gap_pt: 8.0,
-            row_gap_pt: 8.0,
+            col_gap_pt: Some(8.0),
+            row_gap_pt: Some(8.0),
             page_margins_pt: Protrusions::uniform(12.0),
             default_tell_width: false,
             default_tell_height: false,
@@ -656,8 +656,8 @@ fn live_graph(id: &str, graph: &GraphSheet, bounds: DocRectPt) -> LayoutItem {
 fn grid_spec(placements: Vec<GridPanelPlacement>) -> ProtrusionGridSpec {
     ProtrusionGridSpec {
         enabled: true,
-        col_gap_pt: 12.0,
-        row_gap_pt: 8.0,
+        col_gap_pt: Some(12.0),
+        row_gap_pt: Some(8.0),
         page_margins_pt: Protrusions::uniform(12.0),
         default_tell_width: false,
         default_tell_height: false,
@@ -774,5 +774,40 @@ fn protrusion_grid_rejects_invalid_coordinates_and_deduplicates_identical_panel_
     let frames = find_plot_frames_in_layout(&dup_sc);
     assert_eq!(frames.len(), 2);
     assert!((frames[0].2 - frames[1].2).abs() < 1e-6 && (frames[0].3 - frames[1].3).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
+fn protrusion_grid_explicit_col_gap_overrides_gutter_while_none_inherits() -> TestResult {
+    let mut doc = ProjectDocument::default();
+    let (d0, g0, _) = make_xy_panel_doc("gg0", &["A"], 1.0, false)?;
+    doc.add_data_sheet(d0)?;
+    doc.add_graph_sheet(g0.clone())?;
+
+    let make_gap = |override_gap: Option<f64>| -> TestResult<f64> {
+        let mut spec = LayoutSpec::from_preset(JournalWidthPreset::DoubleColumn174Mm);
+        spec.col_gutter_pt = 4.0;
+        spec.row_gutter_pt = 4.0;
+        spec.protrusion_grid = ProtrusionGridSpec {
+            enabled: true,
+            col_gap_pt: override_gap,
+            row_gap_pt: None,
+            page_margins_pt: Protrusions::uniform(12.0),
+            default_tell_width: false,
+            default_tell_height: false,
+            tight_fit: false,
+            placements: vec![GridPanelPlacement::new("a", 0, 0).with_tell(false, false), GridPanelPlacement::new("b", 0, 1).with_tell(false, false)],
+        };
+        let b = DocRectPt::new(0.0, 0.0, 160.0, 110.0);
+        spec.items = vec![live_graph("a", &g0, b), live_graph("b", &g0, b)];
+        let sc = compile_layout(&LayoutSheet::new(SheetId::new("lay-gap"), "Gap", spec)?, &doc)?;
+        let frames = find_plot_frames_in_layout(&sc);
+        assert_eq!(frames.len(), 2);
+        Ok(frames[1].0 - (frames[0].0 + frames[0].2))
+    };
+
+    let inherited_sep = make_gap(None)?;
+    let explicit_12_sep = make_gap(Some(12.0))?;
+    assert!(explicit_12_sep > inherited_sep + 6.0, "explicit Some(12.0) gap ({explicit_12_sep}) must exceed inherited 4.0 gutter ({inherited_sep})");
     Ok(())
 }
