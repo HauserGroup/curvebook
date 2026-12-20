@@ -197,7 +197,7 @@ fn detect_inlay_overlaps_catches_inlay_and_data_collisions_without_false_positiv
             kind: AnnotationShapeKind::Rectangle,
             bounds_pt: DocRectPt::new(64.0, 36.0, 250.0, 190.0),
             stroke_color: Rgba8::BLACK,
-            stroke_width_pt: 1.0,
+            stroke_width_pt: 1.0, // design-token-exempt: unit test fixture
             dash: LineDashStyle::Dashed,
             fill_color: None,
         },
@@ -280,7 +280,7 @@ fn preflight_skips_empty_clipped_text_and_flags_non_finite_font_size_and_path_bb
     s_empty_clip.primitives.push(ScenePrimitive::Text(PositionedText {
         rich: RichText::plain("Hidden Tiny"),
         anchor_pt: PointPt::new(50.0, 50.0),
-        font_size_pt: 2.0,
+        font_size_pt: 2.0, // design-token-exempt: unit test fixture
         anchor: TextAnchor::Start,
         rotation_deg: 0.0,
         color: Rgba8::BLACK,

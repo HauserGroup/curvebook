@@ -424,6 +424,7 @@ mod tests {
         assert_eq!(out, vec![target], "relevant font sorting after >cap irrelevant files must still be discovered");
     }
 
+    #[cfg(unix)]
     #[test]
     fn linux_font_dirs_ignore_relative_xdg_data_home_and_accept_absolute() {
         use std::ffi::OsString;

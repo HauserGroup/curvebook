@@ -148,7 +148,7 @@ pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usiz
     Ok(Some(bytes))
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 pub(super) const fn should_open_windows_reparse_point_raw(file_attributes: u32, is_symlink: bool) -> bool {
     !crate::private_fs::is_windows_non_surrogate_reparse_attrs(file_attributes, is_symlink)
 }
