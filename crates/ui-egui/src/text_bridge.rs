@@ -399,6 +399,25 @@ mod desktop {
         ch.is_whitespace() || curvebook_text::has_cleanroom_vector_outline(ch)
     }
 
+    fn span_scalar_style(style: &UiTextStyle, span: &curvebook_text::RichSpan) -> UiTextStyle {
+        UiTextStyle {
+            family: style.family,
+            size_px: style.size_px,
+            weight: span.weight,
+            slope: span.slope,
+            tabular_nums: style.tabular_nums,
+            rich: None,
+        }
+    }
+
+    fn effective_clamped_span_scale(span: &curvebook_text::RichSpan) -> f64 {
+        let base = if span.scale.is_finite() { span.scale.clamp_or_lo(0.5, 4.0) } else { 1.0 };
+        match span.script {
+            SpanScript::Baseline => base,
+            SpanScript::Superscript | SpanScript::Subscript => base * 0.72,
+        }
+    }
+
     impl TextMeasurer for DesktopTextMeasurer {
         fn measure(&self, text: &str, style: &UiTextStyle, locale: &str) -> MeasuredTextMetrics {
             let size = style.clamped_size_px();
@@ -412,12 +431,9 @@ mod desktop {
             let mut width_px = 0.0;
             if let Some(rich) = &style.rich {
                 for span in &rich.spans {
-                    let scale = match span.script {
-                        SpanScript::Baseline => span.scale.max(0.5),
-                        SpanScript::Superscript | SpanScript::Subscript => span.scale.max(0.5) * 0.72,
-                    };
+                    let scale = effective_clamped_span_scale(span);
                     let eff = size * scale;
-                    let span_style = UiTextStyle { weight: span.weight, slope: span.slope, ..style.clone() };
+                    let span_style = span_scalar_style(style, span);
                     for ch in span.text.chars() {
                         width_px += self.resolve_glyph_fast(&mut parsed, ch, &span_style, eff).advance_px;
                     }
@@ -458,13 +474,14 @@ mod desktop {
                 let needs_bidi = direction == TextDirection::Rtl || contains_rtl_script(&full_text) || full_text.chars().any(is_bidi_format_char);
                 if !needs_bidi {
                     for span in &rich.spans {
-                        let (scale, y_off) = match span.script {
-                            SpanScript::Baseline => (span.scale.max(0.5), 0.0),
-                            SpanScript::Superscript => (span.scale.max(0.5) * 0.72, -size * 0.34),
-                            SpanScript::Subscript => (span.scale.max(0.5) * 0.72, size * 0.18),
+                        let scale = effective_clamped_span_scale(span);
+                        let y_off = match span.script {
+                            SpanScript::Baseline => 0.0,
+                            SpanScript::Superscript => -size * 0.34,
+                            SpanScript::Subscript => size * 0.18,
                         };
                         let eff = size * scale;
-                        let span_style = UiTextStyle { weight: span.weight, slope: span.slope, ..style.clone() };
+                        let span_style = span_scalar_style(style, span);
                         for ch in span.text.chars() {
                             visual_text.push(ch);
                             let res = self.resolve_glyph_fast(&mut parsed, ch, &span_style, eff);
@@ -522,13 +539,14 @@ mod desktop {
                             let Some(span) = rich.spans.get(span_idx) else {
                                 continue;
                             };
-                            let (scale, y_off) = match span.script {
-                                SpanScript::Baseline => (span.scale.max(0.5), 0.0),
-                                SpanScript::Superscript => (span.scale.max(0.5) * 0.72, -size * 0.34),
-                                SpanScript::Subscript => (span.scale.max(0.5) * 0.72, size * 0.18),
+                            let scale = effective_clamped_span_scale(span);
+                            let y_off = match span.script {
+                                SpanScript::Baseline => 0.0,
+                                SpanScript::Superscript => -size * 0.34,
+                                SpanScript::Subscript => size * 0.18,
                             };
                             let eff = size * scale;
-                            let span_style = UiTextStyle { weight: span.weight, slope: span.slope, ..style.clone() };
+                            let span_style = span_scalar_style(style, span);
                             visual_text.push(ch);
                             let res = self.resolve_glyph_fast(&mut parsed, ch, &span_style, eff);
                             if res.missing_glyph {
@@ -913,5 +931,27 @@ mod tests {
         assert_eq!(shaped.visual_text, "םלוע םולש");
         assert_eq!(shaped.glyphs.first().map(|g| g.weight), Some(curvebook_text::SpanWeight::Regular));
         assert_eq!(shaped.glyphs.last().map(|g| g.weight), Some(curvebook_text::SpanWeight::Bold));
+    }
+
+    #[test]
+    fn hv409_non_finite_and_extreme_rich_span_scale_clamps_to_finite_metrics() {
+        let measurer = DesktopTextMeasurer::new();
+        for bad_scale in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1.0e9, -5.0] {
+            let mut s_ltr = curvebook_text::RichSpan::plain("IC50");
+            s_ltr.scale = bad_scale;
+            let style_ltr = UiTextStyle::ui_sans(13.0).with_rich(curvebook_text::RichText { spans: vec![s_ltr] });
+            let m = measurer.measure("", &style_ltr, "en");
+            assert!(m.width_px.is_finite() && m.width_px > 0.0, "non-finite LTR measure for scale={bad_scale}: {m:?}");
+            let shaped_ltr = measurer.shape_line("", &style_ltr, "en");
+            assert!(shaped_ltr.metrics.width_px.is_finite(), "non-finite LTR shape for scale={bad_scale}");
+            assert!(shaped_ltr.glyphs.iter().all(|g| g.advance_px.is_finite() && g.font_scale.is_finite() && g.font_scale <= 4.0));
+
+            let mut s_rtl = curvebook_text::RichSpan::plain("שלום");
+            s_rtl.scale = bad_scale;
+            let style_rtl = UiTextStyle::ui_sans(13.0).with_rich(curvebook_text::RichText { spans: vec![s_rtl] });
+            let shaped_rtl = measurer.shape_line("", &style_rtl, "he");
+            assert!(shaped_rtl.metrics.width_px.is_finite(), "non-finite RTL shape for scale={bad_scale}");
+            assert!(shaped_rtl.glyphs.iter().all(|g| g.advance_px.is_finite() && g.font_scale.is_finite() && g.font_scale <= 4.0));
+        }
     }
 }

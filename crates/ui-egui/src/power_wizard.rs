@@ -416,12 +416,15 @@ impl PowerWizardState {
             (_, PowerEffectInputMode::MeansAndSd) => cohens_d_from_means(self.mean_diff, 0.0, self.sd).ok(),
             (PowerTestFamily::TwoProportions, PowerEffectInputMode::Proportions) => curvebook_stats::power::cohens_h(self.p1, self.p2).ok(),
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionRSquared) => {
-                (self.r_squared.is_finite() && self.r_squared >= 0.0 && self.r_squared < 1.0).then_some(self.r_squared / (1.0 - self.r_squared))
+                (self.r_squared.is_finite() && self.r_squared >= 0.0 && self.r_squared < 1.0)
+                    .then(|| self.r_squared / (1.0 - self.r_squared))
+                    .filter(|v| v.is_finite())
             }
             (PowerTestFamily::SimpleLinearRegression, PowerEffectInputMode::RegressionSlope) => {
-                if self.beta1.is_finite() && self.sigma_x > 0.0 && self.sigma_eps > 0.0 {
+                if self.beta1.is_finite() && self.sigma_x.is_finite() && self.sigma_eps.is_finite() && self.sigma_x > 0.0 && self.sigma_eps > 0.0 {
                     let ratio = (self.beta1 * self.sigma_x) / self.sigma_eps;
-                    Some(ratio * ratio)
+                    let f2 = ratio * ratio;
+                    f2.is_finite().then_some(f2)
                 } else {
                     None
                 }
@@ -708,7 +711,7 @@ impl PowerWizardState {
         }
         if self.stage == PowerWizardStage::EffectSize
             && self.solve_target != PowerSolveTarget::DetectableEffect
-            && self.derived_standardized_effect().is_none_or(|v| v == 0.0)
+            && self.derived_standardized_effect().is_none_or(|v| !v.is_finite() || v == 0.0)
         {
             return Err(String::from("Enter a non-zero finite effect size or raw group parameters."));
         }
@@ -1139,5 +1142,36 @@ mod tests {
         let expected_d = 3.0 / expected_eff_sd;
         let got = wizard.derived_standardized_effect().expect("finite standardized effect");
         assert!((got - expected_d).abs() < 1e-12);
+    }
+
+    #[test]
+    fn regression_slope_rejects_non_finite_and_overflowing_inputs() {
+        let mut wizard = PowerWizardState::default();
+        wizard.set_family(PowerTestFamily::SimpleLinearRegression);
+        wizard.effect_mode = PowerEffectInputMode::RegressionSlope;
+        wizard.stage = PowerWizardStage::EffectSize;
+
+        wizard.beta1 = 1.0;
+        wizard.sigma_x = f64::INFINITY;
+        wizard.sigma_eps = 1.0;
+        assert_eq!(wizard.derived_standardized_effect(), None);
+        assert!(wizard.can_advance().is_err());
+
+        wizard.sigma_x = 1.0;
+        wizard.sigma_eps = f64::INFINITY;
+        assert_eq!(wizard.derived_standardized_effect(), None);
+        assert!(wizard.can_advance().is_err());
+
+        wizard.beta1 = 1e200;
+        wizard.sigma_x = 1e200;
+        wizard.sigma_eps = 1.0;
+        assert_eq!(wizard.derived_standardized_effect(), None);
+        assert!(wizard.can_advance().is_err());
+
+        wizard.beta1 = 2.0;
+        wizard.sigma_x = 3.0;
+        wizard.sigma_eps = 1.5;
+        assert_eq!(wizard.derived_standardized_effect(), Some(16.0));
+        assert!(wizard.can_advance().is_ok());
     }
 }

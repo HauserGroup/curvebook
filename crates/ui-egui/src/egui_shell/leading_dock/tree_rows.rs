@@ -646,7 +646,9 @@ fn render_navigator_row(
     let in_multi_select = state.selected_sheet_ids.contains(&entry.sheet_id);
     paint_navigator_row_background(ui, rect, entry.is_active, !entry.is_active && in_multi_select, enabled, resp.hovered(), tokens);
 
-    paint_navigator_row_drag_drop(ui, rect, NavRowDragPaintCtx { doc, entry, section_index, tokens }, state, signals);
+    if enabled {
+        paint_navigator_row_drag_drop(ui, rect, NavRowDragPaintCtx { doc, entry, section_index, tokens }, state, signals);
+    }
 
     let line1_y = if show_two_line { rect.top() + 13.0 } else { rect.center().y };
     // Align folder child content cleanly to rail 2 (`rect.left() + 18 pt`, matching section icons)

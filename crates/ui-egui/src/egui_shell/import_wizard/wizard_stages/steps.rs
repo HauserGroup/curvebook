@@ -487,7 +487,7 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
         }
     });
 
-    if state.block_reshape != WizardBlockReshape::None {
+    if state.block_reshape == WizardBlockReshape::RowWrapBlock {
         ui.horizontal_wrapped(|row| {
             row.label("Values/Row:");
             let vr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
@@ -706,8 +706,23 @@ fn reset_wizard_defaults(state: &mut ImportWizardPipelineDraft, wiz: &mut Import
     *wiz = ImportState {
         open: true,
         stage: state.active_step.sync_backend_stage(),
-        raw_text: wiz.raw_text.clone(),
-        target_sheet_id: wiz.target_sheet_id.clone(),
+        revision: wiz.revision.wrapping_add(1),
+        origin_kind: wiz.origin_kind,
+        file_kind: wiz.file_kind,
+        file_path: std::mem::take(&mut wiz.file_path),
+        file_name: std::mem::take(&mut wiz.file_name),
+        raw_text: std::mem::take(&mut wiz.raw_text),
+        raw_bytes_cache: std::sync::Arc::clone(&wiz.raw_bytes_cache),
+        xlsx_loaded_from_path: wiz.xlsx_loaded_from_path,
+        path_policy: wiz.path_policy.clone(),
+        source_sheet_id: wiz.source_sheet_id.take(),
+        source_tab_id: wiz.source_tab_id.take(),
+        source_range: wiz.source_range,
+        detected_header_rows: wiz.detected_header_rows,
+        xlsx_sheets: std::mem::take(&mut wiz.xlsx_sheets),
+        active_preview_sheet_index: wiz.active_preview_sheet_index,
+        target_sheet_id: wiz.target_sheet_id.take(),
+        project_has_content: wiz.project_has_content,
         ..ImportState::default()
     };
 }
@@ -743,5 +758,116 @@ pub(super) fn sync_wizard_filter_from_drafts(wiz: &mut ImportState, state: &Impo
     sync_column_split_from_drafts(wiz, state);
     if !state.raw_source_draft.is_empty() {
         wiz.raw_text = state.raw_source_draft.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+
+    use curvebook_doc::{SheetCellRange, SheetId};
+    use curvebook_engine::ExternalPathPolicy;
+
+    use super::*;
+    use crate::UiApp;
+    use crate::egui_shell::import_wizard::{ImportWizardEguiState, ImportWizardStep};
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use crate::import_state::{SpreadsheetFileKind, XlsxSheetInfo};
+
+    #[test]
+    fn hv107_reset_wizard_defaults_preserves_source_identity_and_path_policy() {
+        let mut draft = ImportWizardPipelineDraft {
+            active_step: ImportWizardStep::Metadata,
+            filter_predicate_draft: String::from("PASS"),
+            block_reshape: WizardBlockReshape::Plate96,
+            ..ImportWizardPipelineDraft::default()
+        };
+        let bytes: Arc<[u8]> = Arc::from([1_u8, 2, 3, 4]);
+        let sheet_info = XlsxSheetInfo { index: 0, name: String::from("Assay"), rows: 10, cols: 4, hidden: false, selected: true };
+        let mut wiz = ImportState {
+            open: true,
+            revision: 7,
+            origin_kind: ImportOriginKind::XlsxWorkbook,
+            file_kind: SpreadsheetFileKind::Xlsx,
+            file_path: String::from("/data/assay.xlsx"),
+            file_name: String::from("assay.xlsx"),
+            raw_text: String::from("A,B\n1,2\n"),
+            raw_bytes_cache: Arc::clone(&bytes),
+            xlsx_loaded_from_path: true,
+            path_policy: ExternalPathPolicy::RejectExternal,
+            source_sheet_id: Some(SheetId::new("src-1")),
+            source_tab_id: Some(String::from("tab-0")),
+            source_range: SheetCellRange::default(),
+            xlsx_sheets: vec![sheet_info.clone()],
+            active_preview_sheet_index: 0,
+            target_sheet_id: Some(SheetId::new("dst-1")),
+            delimiter: ';',
+            decimal_separator: ',',
+            skip_rows: 3,
+            provenance_note: String::from("custom note"),
+            ..ImportState::default()
+        };
+
+        reset_wizard_defaults(&mut draft, &mut wiz);
+
+        assert_eq!(wiz.origin_kind, ImportOriginKind::XlsxWorkbook);
+        assert_eq!(wiz.file_kind, SpreadsheetFileKind::Xlsx);
+        assert_eq!(wiz.file_path, "/data/assay.xlsx");
+        assert_eq!(wiz.file_name, "assay.xlsx");
+        assert_eq!(wiz.raw_text, "A,B\n1,2\n");
+        assert_eq!(&*wiz.raw_bytes_cache, &[1_u8, 2, 3, 4]);
+        assert!(wiz.xlsx_loaded_from_path);
+        assert_eq!(wiz.path_policy, ExternalPathPolicy::RejectExternal);
+        assert_eq!(wiz.source_sheet_id, Some(SheetId::new("src-1")));
+        assert_eq!(wiz.source_tab_id.as_deref(), Some("tab-0"));
+        assert_eq!(wiz.xlsx_sheets, vec![sheet_info]);
+        assert_eq!(wiz.target_sheet_id, Some(SheetId::new("dst-1")));
+        assert_eq!(wiz.revision, 8);
+        assert_eq!(wiz.delimiter, '\t');
+        assert_eq!(wiz.decimal_separator, '.');
+        assert_eq!(wiz.skip_rows, 0);
+        assert!(wiz.provenance_note.is_empty());
+        assert_eq!(draft.block_reshape, WizardBlockReshape::None);
+    }
+
+    #[test]
+    fn hv108_stage4_hides_block_dimension_inputs_for_fixed_plate_presets() {
+        let app = UiApp::new();
+        let tokens = Tokens::default();
+        let ctx = egui::Context::default();
+
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        for (mode, expect_inputs) in [
+            (WizardBlockReshape::None, false),
+            (WizardBlockReshape::Plate96, false),
+            (WizardBlockReshape::Plate384, false),
+            (WizardBlockReshape::RowWrapBlock, true),
+        ] {
+            let mut state = ImportWizardEguiState::default();
+            state.wizard.block_reshape = mode;
+            let mut meta = FrameInspectMeta { viewport_rect: viewport, ..Default::default() };
+            let mut intents = PendingUiIntents::default();
+            let raw = egui::RawInput { screen_rect: Some(viewport), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut modal_cx = ImportModalCtx {
+                        app: &app,
+                        state: &mut state,
+                        wiz: Cow::Borrowed(&app.grid.import),
+                        wiz_dirty: false,
+                        tokens: &tokens,
+                        meta: &mut meta,
+                        intents: &mut intents,
+                    };
+                    render_step_placement(ui, &mut modal_cx);
+                });
+            });
+            out.textures_delta.clear();
+            let has_vals = meta.entries.iter().any(|e| e.widget_id == "import_paste.input.plate_values_per_row");
+            let has_rows = meta.entries.iter().any(|e| e.widget_id == "import_paste.input.plate_rows_per_dataset");
+            assert_eq!(has_vals, expect_inputs, "mode={mode:?} plate_values_per_row visibility");
+            assert_eq!(has_rows, expect_inputs, "mode={mode:?} plate_rows_per_dataset visibility");
+        }
     }
 }

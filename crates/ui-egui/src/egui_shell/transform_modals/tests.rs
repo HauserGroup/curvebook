@@ -448,3 +448,62 @@ fn math_preset_slug_round_trip_preserves_arcsin_sqrt_and_molar_factors() {
         assert_eq!(parse_math_slug(&slug), Some(preset), "slug `{slug}` must round-trip to {preset:?}");
     }
 }
+
+#[test]
+fn sync_transform_edit_state_distinguishes_nonzero_fixed_normalize_anchor() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, NormalizeAnchor, ProjectDocument, ResultSheet, SheetId, TransformAnalysisSpec};
+    use curvebook_engine::Session;
+
+    use super::sync_transform_edit_state;
+    use crate::UiApp;
+    use crate::dialogs_canvas::ActiveDialog;
+
+    let mut doc = ProjectDocument::new("Norm").unwrap();
+    let rs_zero_id = SheetId::new("res-zero");
+    let rs_custom_id = SheetId::new("res-custom");
+    doc.result_sheets.push(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                rs_zero_id.as_str(),
+                "ds-1",
+                AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+                    zero_anchor: NormalizeAnchor::FixedValue(0.0),
+                    hundred_anchor: NormalizeAnchor::ColumnMax,
+                    output_percent: true,
+                    per_data_set: true,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    );
+    doc.result_sheets.push(
+        ResultSheet::new(
+            AnalysisSpec::new(
+                rs_custom_id.as_str(),
+                "ds-1",
+                AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+                    zero_anchor: NormalizeAnchor::FixedValue(42.0),
+                    hundred_anchor: NormalizeAnchor::FixedValue(100.0),
+                    output_percent: true,
+                    per_data_set: true,
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+    );
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let mut state = TransformModalsEguiState::default();
+
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: rs_zero_id };
+    sync_transform_edit_state(&app, &mut state);
+    assert_eq!(state.normalize.zero_idx, Some(2));
+    assert_eq!(state.normalize.hundred_idx, Some(0));
+
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: rs_custom_id };
+    sync_transform_edit_state(&app, &mut state);
+    assert_eq!(state.normalize.zero_idx, None, "non-zero FixedValue must not select Fixed 0.0 radio");
+    assert_eq!(state.normalize.hundred_idx, None, "custom FixedValue 100% anchor must not select preset radio");
+}

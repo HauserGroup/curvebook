@@ -289,3 +289,70 @@ fn hv645_reshape_clears_colliding_thousands_sep_and_rejects_non_finite_plate_val
     preset.decimal_separator = ',';
     assert_eq!(rs.parse_plate_values_text("1,25;2,50", &preset).expect("comma parse"), vec![Some(1.25), Some(2.5)]);
 }
+
+#[test]
+fn hv170_hv171_non_reshape_paste_uses_import_state_delimiters_and_ignores_stale_tidy_csv() {
+    let mut app = UiApp::new();
+    // Stale Reshape state from a previous Tidy Long Pivot session.
+    app.grid.import_reshape.tidy_csv = String::from("Group,Value\nStale,999\n");
+    app.grid.import_reshape.tidy_delimiter = ',';
+    app.grid.import_reshape.decimal_separator = '.';
+    app.grid.import_reshape.target_kind = TableKind::Column;
+
+    // Subsequent Clipboard import with semicolon delimiter & comma decimal separator.
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::Clipboard,
+        delimiter: ';',
+        decimal_separator: ',',
+        header_rows: 1,
+        raw_text: String::from("Ctrl;Treated\n1,25;2,50\n"),
+        target_existing_sheet: false,
+        ..ImportState::default()
+    };
+
+    let payload = commit_import_paste_dialog(&mut app).expect("clipboard semicolon import");
+    let sid = payload["sheet_id"].as_str().expect("sheet_id");
+    let ds = app.document().data_sheet(&curvebook_doc::SheetId::new(sid)).expect("imported sheet");
+    assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(|c| c.value.finite_f64()), Some(1.25));
+    assert_eq!(ds.cell(CellCoord::new(0, 1, 0)).and_then(|c| c.value.finite_f64()), Some(2.5));
+
+    // ExternalDelimitedFile with empty raw_text must not fall back to stale tidy_csv.
+    app.grid.import = ImportState {
+        origin_kind: ImportOriginKind::ExternalDelimitedFile,
+        raw_text: String::new(),
+        file_path: String::new(),
+        ..ImportState::default()
+    };
+    let err = commit_import_paste_dialog(&mut app).expect_err("empty external CSV must not import stale tidy_csv");
+    assert!(err.contains("requires a file path"), "unexpected error: {err}");
+}
+
+#[test]
+fn hv172_load_xlsx_bytes_lists_sheets_without_full_worksheet_parse() {
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Visible" sheetId="1" r:id="rId1"/>
+    <sheet name="Secret" sheetId="2" state="hidden" r:id="rId2"/>
+  </sheets>
+</workbook>"#;
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+</Relationships>"#;
+    let mut zw = curvebook_format::ZipWriter::new();
+    zw.add_file("xl/workbook.xml", wb.as_bytes().to_vec()).expect("add workbook");
+    zw.add_file("xl/_rels/workbook.xml.rels", rels.as_bytes().to_vec()).expect("add rels");
+    let bytes = zw.finish().expect("finish zip");
+
+    let mut st = ImportState::default();
+    let count = st.load_xlsx_bytes(&bytes).expect("manifest-only sheet enumeration must succeed");
+    assert_eq!(count, 2);
+    assert_eq!(st.xlsx_sheets.len(), 2);
+    assert_eq!(
+        (st.xlsx_sheets[0].name.as_str(), st.xlsx_sheets[0].rows, st.xlsx_sheets[0].cols, st.xlsx_sheets[0].selected),
+        ("Visible", 0, 0, true)
+    );
+    assert_eq!((st.xlsx_sheets[1].name.as_str(), st.xlsx_sheets[1].hidden, st.xlsx_sheets[1].selected), ("Secret", true, false));
+}

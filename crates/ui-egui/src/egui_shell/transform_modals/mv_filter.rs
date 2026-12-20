@@ -257,7 +257,16 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
             render_target_archetype_selector(form, TargetArchetypePickerCtx { state, from_edit, draft_spec: &mut draft_spec, intents }, target_arch);
         }
     }
-    state.validation_error = validate_mv_formulas(&state.mv_filter.formula_draft, &filter_formula);
+    state.validation_error = match state.mv_filter.validation_cache.as_ref() {
+        Some((cached_derived, cached_filter, cached_err)) if cached_derived == &state.mv_filter.formula_draft && cached_filter == &filter_formula => {
+            cached_err.clone()
+        }
+        _ => {
+            let err = validate_mv_formulas(&state.mv_filter.formula_draft, &filter_formula);
+            state.mv_filter.validation_cache = Some((state.mv_filter.formula_draft.clone(), filter_formula, err.clone()));
+            err
+        }
+    };
 }
 
 fn validate_mv_formulas(derived_expr: &str, filter_formula: &str) -> Option<String> {

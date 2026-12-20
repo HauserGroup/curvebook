@@ -1022,3 +1022,97 @@ fn grouped_replicate_subcolumn_headers_label_y1_when_multiple_replicates() {
     assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::RawReplicates(3), 1, "en-US"), "Y2");
     assert_eq!(super::headers::column_subcolumn_role_label(SubcolumnMode::RawReplicates(3), 2, "en-US"), "Y3");
 }
+
+#[test]
+fn hv126_linked_region_guard_backdrop_has_accesskit_label() {
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-link", "kind": "xy", "cols": 2, "rows": 2 })).unwrap();
+    app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-link" })).unwrap();
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::default();
+    let mut grid_state = ColumnGridEguiState {
+        active_link_popover: Some(super::LinkedRegionPopover {
+            region_id: String::from("reg-1"),
+            message: String::from("Cells are linked to upstream source."),
+            upstream_sheet_id: None,
+        }),
+        ..Default::default()
+    };
+    let size = egui::vec2(800.0, 500.0);
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), ..Default::default() };
+    let mut meta = crate::egui_shell::FrameInspectMeta::new();
+    let mut out = ctx.run_ui(raw.clone(), |ui| {
+        meta.begin_pass(ui.ctx());
+        let mut intents = PendingUiIntents::new();
+        let rctx = ColumnGridRenderContext::new(&tokens, false).with_pane_focused(true);
+        let _ = super::render_data_grid(ui, &app, &mut grid_state, rctx, &mut meta, &mut intents);
+    });
+    out.textures_delta.clear();
+    let mut out2 = ctx.run_ui(raw, |ui| {
+        meta.begin_pass(ui.ctx());
+        let mut intents = PendingUiIntents::new();
+        let rctx = ColumnGridRenderContext::new(&tokens, false).with_pane_focused(true);
+        let _ = super::render_data_grid(ui, &app, &mut grid_state, rctx, &mut meta, &mut intents);
+    });
+    out2.textures_delta.clear();
+    let update = out2.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    assert!(
+        update.nodes.iter().any(|(_, n)| n.label() == Some("Linked Region Guard Backdrop")),
+        "Linked Region Guard Backdrop must expose an AccessKit label"
+    );
+}
+
+#[test]
+fn hv372_data_grid_copy_respects_customized_and_unbound_edit_copy_shortcut() {
+    let mut app = UiApp::new();
+    app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-cp", "kind": "column", "cols": 2, "rows": 2 })).unwrap();
+    app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-cp" })).unwrap();
+    app.grid.select_single_for_sheet(&SheetId::new("ds-cp"), GridCellCoord::new(0, 0, 0));
+
+    // Rebind `edit.copy` to `Cmd+Shift+Y`.
+    app.shortcuts.set_shortcut("edit.copy", "Cmd+Shift+Y").expect("rebind edit.copy");
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut grid_state = ColumnGridEguiState::default();
+    let size = egui::vec2(800.0, 500.0);
+    let _ = settle_grid_raw_frames(&ctx, &mut app, &mut grid_state, &tokens, size, 0.0);
+
+    // Default Cmd+C and Event::Copy must NOT trigger copy when rebound.
+    let old_events = vec![
+        egui::Event::Copy,
+        egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+    ];
+    let (_, _, _, emitted_old) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, old_events, 1.0, false);
+    assert!(
+        !emitted_old.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::GridCopySelection)),
+        "old Cmd+C must not trigger copy when edit.copy is rebound"
+    );
+
+    // Custom Cmd+Shift+Y MUST trigger copy.
+    let custom_events = vec![egui::Event::Key {
+        key: egui::Key::Y,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+    }];
+    let (_, _, _, emitted_custom) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, custom_events, 2.0, false);
+    assert!(
+        emitted_custom.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::GridCopySelection)),
+        "rebound Cmd+Shift+Y must trigger GridCopySelection"
+    );
+
+    // Unbound `edit.copy` must not trigger copy on Cmd+C or Event::Copy.
+    app.shortcuts.set_shortcut("edit.copy", "").expect("unbind edit.copy");
+    let unbound_events = vec![
+        egui::Event::Copy,
+        egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND },
+    ];
+    let (_, _, _, emitted_unbound) = run_grid_raw_frame(&ctx, &mut app, &mut grid_state, &tokens, size, unbound_events, 3.0, false);
+    assert!(
+        !emitted_unbound.iter().any(|it| matches!(it, crate::egui_shell::UiIntent::GridCopySelection)),
+        "unbound edit.copy must not trigger GridCopySelection"
+    );
+}

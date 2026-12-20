@@ -4267,7 +4267,7 @@ fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_
     assert!(!ok_en.enabled);
     assert!(ok_en.disabled_reason.as_deref().is_some_and(|r| r.contains("analyzed columns")));
 
-    let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::new())).unwrap_err();
+    let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap_err();
     assert!(err.contains("analyzed columns"));
     assert_eq!(app.document().result_sheets.len(), 0);
 }

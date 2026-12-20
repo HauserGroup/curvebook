@@ -1232,7 +1232,7 @@ mod aud09_remediation_tests {
             pending_entry_id: String::from("stats.one_way_anova"),
         };
 
-        let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        let out = crate::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap();
         assert_eq!(out.action, "dialog.duplicate_modified_existing");
         assert!(matches!(app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
         let draft = app.canvas_dialogs.edit_params.draft.as_ref().expect("opened edit draft");
@@ -1244,8 +1244,7 @@ mod aud09_remediation_tests {
                     && (a.multiplicity.threshold - 0.01).abs() < 1e-12
         ));
 
-        let commit =
-            crate::control_io::host_routing::commit_active_modal_dialog(&mut app, |_, _| Err(String::from("palette callback unused"))).unwrap();
+        let commit = crate::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap();
         assert_eq!(commit.action, "dialog.edit_params_committed");
         assert_eq!(app.document().result_sheets.len(), 1);
         let rs = app.document().result_sheet(&rs_id).unwrap();

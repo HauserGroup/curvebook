@@ -148,8 +148,10 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
     let backdrop_resp = egui::Area::new(Id::unique(("grid_link_guard_backdrop", mctx.ds.id.as_str())))
         .order(Order::Middle)
         .fixed_pos(viewport.min)
+        .fade_in(false)
         .show(ui.ctx(), |ui| {
             let (rect, resp) = ui.allocate_exact_size(viewport.size(), Sense::click_and_drag());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Region, true, "Linked Region Guard Backdrop"));
             ui.painter().rect_filled(rect, CornerRadius::ZERO, backdrop_scrim);
             resp
         })

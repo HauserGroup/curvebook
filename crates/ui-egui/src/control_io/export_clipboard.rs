@@ -5,15 +5,18 @@ use std::path::Path;
 use curvebook_chart::{ChartScene, Path2D, PathCmd, PointPt, RectPt, ScenePrimitive, StrokePaint};
 use curvebook_doc::{ErrorCode, ProjectDocument, SheetId, SheetSection};
 use curvebook_engine::services::{
-    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
-    compile_visual_scene_for_sheet, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi, parse_pdf_color_space,
-    parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
+    DEFAULT_PREVIEW_DPI, DocumentExportFormat, ExportArtifactFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget,
+    compile_visual_scene_for_sheet_with_typography, export_document_artifact, load_validated_ttf_font, parse_csv_delimiter_opt, parse_dpi,
+    parse_pdf_color_space, parse_pdf_version, parse_tiff_compression, resolve_tidy_flag,
 };
 use curvebook_engine::{EngineError, Session, WriteTargetKind};
 use curvebook_palette::Rgba8;
 use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf_pages};
-use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, TiffCompression};
+use curvebook_render::{
+    MAX_CAPPED_RASTER_DIM_PX, RenderOptions, RenderTargetSpec, TiffCompression, encode_png, render_scene_with_options_and_typography,
+};
 use curvebook_svg::SvgExportOptions;
+use curvebook_text::ExportTypography;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -236,25 +239,19 @@ pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value
     let height_px = opt_u32_bounded_param(params, "height_px", 1, MAX_CAPPED_RASTER_DIM_PX)?;
 
     let sheet_kind = if doc.graph_sheet(&sheet_id).is_some() { "graph" } else { "layout" };
-    let scene = compile_visual_scene_for_sheet(doc, &sheet_id)?;
-    let artifact = export_document_artifact(
-        doc,
-        &ExportArtifactRequest {
-            target: ExportTarget::Explicit(sheet_id.clone()),
-            format: ExportArtifactFormat::Png {
-                width_px,
-                height_px,
-                dpi: Some(dpi),
-                sizing: RasterSizingPolicy::CapToLimits { default_dpi: DEFAULT_PREVIEW_DPI },
-                transparent_bg: false,
-                grayscale: false,
-            },
-        },
+    let typography = ExportTypography::global_default();
+    let scene = compile_visual_scene_for_sheet_with_typography(doc, &sheet_id, typography)?;
+    let spec = RenderTargetSpec::from_scene_capped(&scene, width_px, height_px, dpi);
+    let raster = render_scene_with_options_and_typography(
+        &scene,
+        spec,
+        RenderOptions { transparent_bg: false, precise: true, supersample: true, ..RenderOptions::default() },
+        typography,
         None,
-        "render.preview",
-    )?;
-    enforce_control_payload_budget(artifact.bytes.len())?;
-    let raster = artifact.raster.ok_or_else(|| ControlCallError::from("missing raster metadata for preview"))?;
+    )
+    .map_err(EngineError::from)?;
+    let png_bytes = encode_png(&raster).map_err(EngineError::from)?;
+    enforce_control_payload_budget(png_bytes.len())?;
 
     Ok(json!({
         "sheet_id": sheet_id.as_str(),
@@ -262,14 +259,14 @@ pub(super) fn handle_render_preview(app: &UiApp, params: &Value) -> Result<Value
         "title": scene.title,
         "width_px": raster.width_px,
         "height_px": raster.height_px,
-        "dpi": raster.dpi,
+        "dpi": spec.dpi,
         "width_pt": scene.width_pt,
         "height_pt": scene.height_pt,
-        "png_bytes": artifact.bytes.len(),
+        "png_bytes": png_bytes.len(),
         "primitives_count": scene.primitives.len(),
         "warnings": scene.warnings,
         "encoding": "base64",
-        "data_base64": curvebook_platform::base64::encode(&artifact.bytes),
+        "data_base64": curvebook_platform::base64::encode(&png_bytes),
     }))
 }
 

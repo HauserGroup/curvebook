@@ -100,6 +100,7 @@ fn render_result_table_header(
         if enabled && stub_handle_rect.width() >= 2.0 && stub_handle_rect.height() >= 4.0 {
             let stub_resize_resp =
                 ui.interact(stub_handle_rect, egui::Id::unique(("res_stub_resize", rs_id.as_str(), active_tab_idx)), Sense::click_and_drag());
+            stub_resize_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, true, "Resize Row Stub Column"));
             if stub_resize_resp.hovered() || stub_resize_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 hdr_painter.line_segment(
@@ -153,6 +154,8 @@ fn render_result_table_header(
         if enabled && resize_rect.width() >= 2.0 && resize_rect.height() >= 4.0 {
             let resize_resp =
                 ui.interact(resize_rect, egui::Id::unique(("res_col_resize", rs_id.as_str(), active_tab_idx, c_idx)), Sense::click_and_drag());
+            let resize_label = format!("Resize {display_h} Column");
+            resize_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Splitter, true, resize_label.clone()));
             if resize_resp.hovered() || resize_resp.dragged() {
                 resize_active = true;
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);

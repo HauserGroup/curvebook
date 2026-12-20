@@ -316,15 +316,12 @@ fn render_gallery_card_grid_chunked(grid_ui: &mut egui::Ui, app: &UiApp, spec: G
     }
 }
 
-fn render_gallery_context_menu(
-    ctx: &egui::Context,
-    app: &UiApp,
-    doc: &ProjectDocument,
-    tokens: &Tokens,
-    views: &mut EguiShellViewState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+fn render_gallery_context_menu(ctx: &egui::Context, app: &UiApp, doc: &ProjectDocument, tokens: &Tokens, enabled: bool, io: &mut GalleryFrameIo<'_>) {
+    let GalleryFrameIo { views, meta, intents } = io;
+    if !enabled {
+        views.center_stage.gallery_context_menu = None;
+        return;
+    }
     let Some(menu) = views.center_stage.gallery_context_menu.clone() else {
         return;
     };
@@ -484,16 +481,17 @@ pub(super) fn render_portfolio_gallery(
         current_family_only: app.nav.gallery.current_family_only,
         active_sheet_id: doc.active_sheet_id.clone(),
     };
-    let cards: Vec<PortfolioCard> = if let Some((cached_key, cached_cards)) = io.views.center_stage.gallery_cards_cache.as_mut()
+    if !enabled {
+        io.views.center_stage.gallery_context_menu = None;
+        io.views.center_stage.gallery_renaming = None;
+    }
+    let cards: std::sync::Arc<Vec<PortfolioCard>> = if let Some((cached_key, cached_cards)) = io.views.center_stage.gallery_cards_cache.as_ref()
         && *cached_key == cache_key
     {
-        for card in cached_cards.iter_mut() {
-            card.selected = selected_ids_snapshot.contains(&card.sheet_id);
-        }
-        cached_cards.clone()
+        std::sync::Arc::clone(cached_cards)
     } else {
-        let built = app.nav.build_gallery_cards_with(doc, &effective_search, sort_order, app.nav.gallery.current_family_only);
-        io.views.center_stage.gallery_cards_cache = Some((cache_key, built.clone()));
+        let built = std::sync::Arc::new(app.nav.build_gallery_cards_with(doc, &effective_search, sort_order, app.nav.gallery.current_family_only));
+        io.views.center_stage.gallery_cards_cache = Some((cache_key, std::sync::Arc::clone(&built)));
         built
     };
     let counts = GalleryFolderCounts::from_document(doc);
@@ -509,7 +507,7 @@ pub(super) fn render_portfolio_gallery(
     };
     let mut selected_seen: HashSet<&SheetId> = HashSet::with_capacity(selected_ids_snapshot.len());
     let mut selected_ordered: Vec<SheetId> = Vec::with_capacity(selected_ids_snapshot.len());
-    for card in &cards {
+    for card in cards.iter() {
         if selected_ids_snapshot.contains(&card.sheet_id) && selected_seen.insert(&card.sheet_id) {
             selected_ordered.push(card.sheet_id.clone());
         }
@@ -551,7 +549,7 @@ pub(super) fn render_portfolio_gallery(
 
     if cards.is_empty() {
         gal_ui.label(RichText::new(tr_or_fallback(locale, "w5.gallery.empty", "No matching sheets in this view.")).color(tokens.text_muted));
-        render_gallery_context_menu(ui.ctx(), app, doc, tokens, io.views, io.meta, io.intents);
+        render_gallery_context_menu(ui.ctx(), app, doc, tokens, enabled, io);
         return None;
     }
 
@@ -669,6 +667,6 @@ pub(super) fn render_portfolio_gallery(
             pos2((scroll.inner_rect.right() + 2.0 + bar_w).min(inner_rect.right()), scroll.inner_rect.bottom()),
         )
     });
-    render_gallery_context_menu(ui.ctx(), app, doc, tokens, io.views, io.meta, io.intents);
+    render_gallery_context_menu(ui.ctx(), app, doc, tokens, enabled, io);
     scrollbar_rect_pt
 }

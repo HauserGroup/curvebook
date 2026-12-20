@@ -212,7 +212,14 @@ pub fn format_result_cell_display_text(cell: &ResultCell, rs: &ResultSheet, tab:
 }
 
 /// Format `cell` display text reusing `buf` (zero-alloc for text, boolean, integer, and empty cells).
-pub fn format_result_cell_display_text_into<'a>(cell: &'a ResultCell, rs: &ResultSheet, tab: &ResultTab, buf: &'a mut String) -> &'a str {
+pub fn format_result_cell_display_text_into<'a>(
+    cell: &'a ResultCell,
+    rs: &ResultSheet,
+    tab: &ResultTab,
+    locale: &str,
+    se_decimals: Option<usize>,
+    buf: &'a mut String,
+) -> &'a str {
     match cell {
         ResultCell::Empty => "",
         ResultCell::Boolean(b) => {
@@ -230,9 +237,9 @@ pub fn format_result_cell_display_text_into<'a>(cell: &'a ResultCell, rs: &Resul
         ResultCell::Text(s) => {
             let trimmed = s.trim();
             if trimmed.contains("???") || trimmed.eq_ignore_ascii_case("Unstable") {
-                tr_or_fallback("en", "fit.ident.unstable", "Unstable")
+                tr_or_fallback(locale, "fit.ident.unstable", "Unstable")
             } else if trimmed.eq_ignore_ascii_case("Very wide") {
-                tr_or_fallback("en", "results.ci.very_wide", "Very wide")
+                tr_or_fallback(locale, "results.ci.very_wide", "Very wide")
             } else {
                 s.as_str()
             }
@@ -242,7 +249,7 @@ pub fn format_result_cell_display_text_into<'a>(cell: &'a ResultCell, rs: &Resul
             buf.clear();
             let is_survival_summary = matches!(rs.analysis.kind, AnalysisKind::Survival(_)) && matches!(tab.kind, ResultTabKind::MainSummary);
             let sig_figs = rs.analysis.kind.output_significant_digits();
-            let text = format_result_cell_semantic(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs).text;
+            let text = format_result_cell_semantic_with_se(cell, rs.analysis.p_value_format, is_survival_summary, sig_figs, se_decimals, locale).text;
             buf.push_str(&text);
             buf.as_str()
         }

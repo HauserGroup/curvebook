@@ -7,7 +7,7 @@ use curvebook_math::SafeClamp;
 use std::collections::BTreeMap;
 
 use curvebook_chart::preflight_check_scene;
-use curvebook_doc::{FloatingNote, GraphSheet, InfoSheet, LayoutSheet, ProjectDocument, ResultSheet, SheetFolderKind, SheetId, TableArchetype};
+use curvebook_doc::{FloatingNote, GraphSheet, ProjectDocument, SheetFolderKind, SheetId, TableArchetype};
 use curvebook_text::expand_template_hooks;
 use curvebook_tools::GridCellCoord;
 use egui::{Color32, CornerRadius, FontId, Id, Key, Order, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -204,7 +204,7 @@ pub struct CenterStageEguiState {
     /// Active inline rename editor for a gallery card.
     pub gallery_renaming: Option<GalleryInlineRenameState>,
     /// Memoized Portfolio Gallery cards keyed by `(mutation_seq, filter, query, sort, family_only, active_id)` (`CB-464`).
-    pub gallery_cards_cache: Option<(GalleryCardsCacheKey, Vec<crate::workspace_nav::PortfolioCard>)>,
+    pub gallery_cards_cache: Option<(GalleryCardsCacheKey, std::sync::Arc<Vec<crate::workspace_nav::PortfolioCard>>)>,
     /// `true` when workspace focus entered via keyboard navigation (`F6`/`Tab`), cleared on mouse clicks (`V2.6`, `V7.3`).
     pub keyboard_focus_visible: bool,
     /// Bounded queue of `Live::Polite` AccessKit announcements for async completions and workspace status notices (`I9.4`, `R36.11`).
@@ -641,6 +641,7 @@ fn sync_sheet_find_before_stage(
     }
 
     if is_result && let Some(rs) = doc.result_sheet(sheet_id) {
+        let _ = set_active_find_locale(sheet_id, &app.locale_preset);
         let active_tab_idx = views.results_view.active_tab_for_sheet(sheet_id, rs.tabs.len(), app.canvas_dialogs.result_view.active_tab_index);
         let req = ResultFindRequest {
             mutation_seq: app.mutation_seq(),
@@ -1195,9 +1196,3 @@ fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut Egu
             );
         });
 }
-
-// Keep doc type imports anchored cleanly when optional features compile.
-const _: fn(&GraphSheet) -> usize = |g| g.spec.series.len();
-const _: fn(&InfoSheet) -> usize = |i| i.constants.len();
-const _: fn(&LayoutSheet) -> usize = |l| l.spec.items.len();
-const _: fn(&ResultSheet) -> usize = |r| r.tabs.len();
