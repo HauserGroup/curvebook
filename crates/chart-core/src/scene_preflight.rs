@@ -4,7 +4,7 @@ use curvebook_text::{
     ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, effective_span_scale, measure_text_pt_with_typography, metrics::split_rich_text_lines,
 };
 
-use super::{ChartScene, Path2D, PathCmd, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage};
+use super::{ChartScene, Path2D, PathCmd, PointPt, PositionedText, PreflightIssue, RectPt, ScenePrimitive, SceneRasterImage};
 
 fn intersect_clip_rect(a: RectPt, b: RectPt) -> RectPt {
     let x0 = a.x.max(b.x);
@@ -432,5 +432,298 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
             ),
         });
     }
+    issues.extend(detect_inlay_overlaps(scene));
+    issues
+}
+
+/// Compute the visible rendered bounding box of a contiguous primitive slice (e.g., one annotation).
+#[must_use]
+pub(crate) fn rendered_primitives_bounds_pt(primitives: &[ScenePrimitive], typography: &ExportTypography) -> Option<RectPt> {
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    let mut clip_stack: Vec<RectPt> = Vec::new();
+
+    let mut include_rect = |rect: RectPt, eff_clip: Option<RectPt>| {
+        let vis = if let Some(c) = eff_clip {
+            let i = intersect_clip_rect(rect, c);
+            if i.width <= 0.0 || i.height <= 0.0 {
+                return;
+            }
+            i
+        } else {
+            rect
+        };
+        if vis.x.is_finite() && vis.y.is_finite() && vis.right().is_finite() && vis.bottom().is_finite() {
+            min_x = min_x.min(vis.x);
+            min_y = min_y.min(vis.y);
+            max_x = max_x.max(vis.right());
+            max_y = max_y.max(vis.bottom());
+        }
+    };
+
+    for prim in primitives {
+        match prim {
+            ScenePrimitive::PushClip { rect } => {
+                let norm = normalize_clip_rect(*rect);
+                let eff = clip_stack.last().copied().map_or(norm, |prev| intersect_clip_rect(prev, norm));
+                clip_stack.push(eff);
+            }
+            ScenePrimitive::PopClip => {
+                clip_stack.pop();
+            }
+            ScenePrimitive::Path { path, fill, stroke, clip } => {
+                let has_fill = fill.is_some_and(|f| f.color.a > 0);
+                let vis_stroke = stroke.filter(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
+                if !has_fill && vis_stroke.is_none() {
+                    continue;
+                }
+                let half_w = vis_stroke.map_or(0.0, |s| 0.5 * s.width_pt);
+                if let PrimitiveBounds::Rect(tb) = path_bounds_pt(path, half_w) {
+                    include_rect(tb, effective_primitive_clip(&clip_stack, *clip));
+                }
+            }
+            ScenePrimitive::Text(t) if text_is_visible(t) => {
+                if let Some(tb) = text_primitive_bounds_pt(t, typography) {
+                    include_rect(tb, clip_stack.last().copied());
+                }
+            }
+            ScenePrimitive::Text(_) | ScenePrimitive::RasterImage(_) | ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
+        }
+    }
+
+    if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+        Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
+    } else {
+        None
+    }
+}
+
+fn rects_overlap_by(a: RectPt, b: RectPt) -> (f64, f64) {
+    let ov_x = a.right().min(b.right()) - a.x.max(b.x);
+    let ov_y = a.bottom().min(b.bottom()) - a.y.max(b.y);
+    (ov_x, ov_y)
+}
+
+fn segment_intersects_rect(a: PointPt, b: PointPt, r: RectPt) -> bool {
+    if !a.x.is_finite() || !a.y.is_finite() || !b.x.is_finite() || !b.y.is_finite() {
+        return false;
+    }
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    let checks = [(-dx, a.x - r.x), (dx, r.right() - a.x), (-dy, a.y - r.y), (dy, r.bottom() - a.y)];
+    for (p, q) in checks {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                if t > t1 {
+                    return false;
+                }
+                if t > t0 {
+                    t0 = t;
+                }
+            } else {
+                if t < t0 {
+                    return false;
+                }
+                if t < t1 {
+                    t1 = t;
+                }
+            }
+        }
+    }
+    t0 <= t1
+}
+
+fn push_seg_in_plot(out: &mut Vec<(PointPt, PointPt)>, cap: usize, plot_rect: RectPt, p0: PointPt, p1: PointPt) {
+    if out.len() < cap && segment_intersects_rect(p0, p1, plot_rect) {
+        out.push((p0, p1));
+    }
+}
+
+fn append_path_segments_in_plot(path: &Path2D, plot_rect: RectPt, out: &mut Vec<(PointPt, PointPt)>, cap: usize) {
+    let mut cur: Option<PointPt> = None;
+    let mut start: Option<PointPt> = None;
+    for cmd in &path.commands {
+        if out.len() >= cap {
+            break;
+        }
+        match *cmd {
+            PathCmd::MoveTo(p) => {
+                cur = Some(p);
+                start = Some(p);
+            }
+            PathCmd::LineTo(p) => {
+                if let Some(c) = cur {
+                    push_seg_in_plot(out, cap, plot_rect, c, p);
+                }
+                cur = Some(p);
+            }
+            PathCmd::QuadTo { control, to } => {
+                if let Some(p0) = cur {
+                    let mut prev = p0;
+                    for step in 1..=4_usize {
+                        let t = (step as f64) / 4.0;
+                        let u = 1.0 - t;
+                        let pt = PointPt::new(
+                            u * u * p0.x + 2.0 * u * t * control.x + t * t * to.x,
+                            u * u * p0.y + 2.0 * u * t * control.y + t * t * to.y,
+                        );
+                        push_seg_in_plot(out, cap, plot_rect, prev, pt);
+                        prev = pt;
+                    }
+                }
+                cur = Some(to);
+            }
+            PathCmd::CubicTo { c1, c2, to } => {
+                if let Some(p0) = cur {
+                    let mut prev = p0;
+                    for step in 1..=6_usize {
+                        let t = (step as f64) / 6.0;
+                        let u = 1.0 - t;
+                        let pt = PointPt::new(
+                            u * u * u * p0.x + 3.0 * u * u * t * c1.x + 3.0 * u * t * t * c2.x + t * t * t * to.x,
+                            u * u * u * p0.y + 3.0 * u * u * t * c1.y + 3.0 * u * t * t * c2.y + t * t * t * to.y,
+                        );
+                        push_seg_in_plot(out, cap, plot_rect, prev, pt);
+                        prev = pt;
+                    }
+                }
+                cur = Some(to);
+            }
+            PathCmd::Close => {
+                if let (Some(c), Some(s)) = (cur, start) {
+                    push_seg_in_plot(out, cap, plot_rect, c, s);
+                    cur = Some(s);
+                }
+            }
+        }
+    }
+}
+
+fn is_chrome_or_inlay_group(id: &str) -> bool {
+    matches!(id, "background" | "grid" | "ticks" | "axes" | "titles" | "annotations" | "legend" | "fit-summary")
+}
+
+fn is_data_group(id: &str) -> bool {
+    id.starts_with("series-")
+        || id.starts_with("regression")
+        || id.starts_with("data")
+        || id.starts_with("curve")
+        || id.starts_with("fit-")
+        || id == "error-bars"
+}
+
+/// Detect pairwise inlay-on-inlay overlaps (`inlay_overlap`) and inlays colliding with plotted
+/// points or series/regression curves inside `scene.plot_rect_pt` (`inlay_overlaps_data`).
+#[must_use]
+pub fn detect_inlay_overlaps(scene: &ChartScene) -> Vec<PreflightIssue> {
+    let mut issues = Vec::new();
+    if scene.inlay_bounds.is_empty() {
+        return issues;
+    }
+
+    // 1. Pairwise overlap across all recorded figure inlays.
+    for (i, a) in scene.inlay_bounds.iter().enumerate() {
+        for b in scene.inlay_bounds.iter().skip(i + 1) {
+            let (ov_x, ov_y) = rects_overlap_by(a.bounds_pt, b.bounds_pt);
+            if ov_x > 0.5 && ov_y > 0.5 {
+                issues.push(PreflightIssue {
+                    code: String::from("inlay_overlap"),
+                    severity: String::from("warn"),
+                    message: format!("inlays `{}` and `{}` overlap by {ov_x:.1}x{ov_y:.1} pt", a.label, b.label),
+                });
+            }
+        }
+    }
+
+    // 2. Inlays intersecting the plot area checked against plotted points and series/curve geometry.
+    let plot_inlays: Vec<&super::SceneInlayBounds> = scene
+        .inlay_bounds
+        .iter()
+        .filter(|inlay| {
+            let (ox, oy) = rects_overlap_by(inlay.bounds_pt, scene.plot_rect_pt);
+            ox > 0.0 && oy > 0.0
+        })
+        .collect();
+    if plot_inlays.is_empty() {
+        return issues;
+    }
+
+    let mut data_segments: Vec<(PointPt, PointPt)> = Vec::new();
+    let mut group_stack: Vec<&str> = Vec::new();
+    let mut clip_stack: Vec<RectPt> = Vec::new();
+    const MAX_DATA_SEGMENTS: usize = 64_000;
+
+    for (idx, prim) in scene.primitives.iter().enumerate() {
+        match prim {
+            ScenePrimitive::PushGroup { id } => group_stack.push(id.as_str()),
+            ScenePrimitive::PopGroup => {
+                group_stack.pop();
+            }
+            ScenePrimitive::PushClip { rect } => {
+                let norm = normalize_clip_rect(*rect);
+                let eff = clip_stack.last().copied().map_or(norm, |prev| intersect_clip_rect(prev, norm));
+                clip_stack.push(eff);
+            }
+            ScenePrimitive::PopClip => {
+                clip_stack.pop();
+            }
+            ScenePrimitive::Path { path, fill, stroke, clip } => {
+                if data_segments.len() >= MAX_DATA_SEGMENTS {
+                    continue;
+                }
+                let has_fill = fill.is_some_and(|f| f.color.a > 0);
+                let has_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
+                if !has_fill && !has_stroke {
+                    continue;
+                }
+                if scene.annotation_spans.iter().any(|sp| sp.primitives.contains(&idx)) {
+                    continue;
+                }
+                if group_stack.iter().any(|g| is_chrome_or_inlay_group(g)) {
+                    continue;
+                }
+                let in_data_group = group_stack.iter().any(|g| is_data_group(g));
+                let clipped_to_plot = effective_primitive_clip(&clip_stack, *clip).is_some_and(|c| {
+                    let (ox, oy) = rects_overlap_by(c, scene.plot_rect_pt);
+                    ox > 0.0 && oy > 0.0
+                });
+                if in_data_group || clipped_to_plot {
+                    append_path_segments_in_plot(path, scene.plot_rect_pt, &mut data_segments, MAX_DATA_SEGMENTS);
+                }
+            }
+            ScenePrimitive::Text(_) | ScenePrimitive::RasterImage(_) => {}
+        }
+    }
+
+    for inlay in plot_inlays {
+        let b = inlay.bounds_pt;
+        let hit_point = scene.plotted_points.iter().any(|m| {
+            m.center_pt.x.is_finite()
+                && m.center_pt.y.is_finite()
+                && m.center_pt.x >= b.x - 2.0
+                && m.center_pt.x <= b.right() + 2.0
+                && m.center_pt.y >= b.y - 2.0
+                && m.center_pt.y <= b.bottom() + 2.0
+        });
+        let hit_curve = !hit_point && data_segments.iter().any(|&(p0, p1)| segment_intersects_rect(p0, p1, b));
+        if hit_point || hit_curve {
+            let target = if hit_point { "plotted data points" } else { "plotted series/curve geometry" };
+            issues.push(PreflightIssue {
+                code: String::from("inlay_overlaps_data"),
+                severity: String::from("warn"),
+                message: format!("inlay `{}` overlaps {target} inside plot area", inlay.label),
+            });
+        }
+    }
+
     issues
 }

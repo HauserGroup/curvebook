@@ -134,7 +134,7 @@ pub fn compute_segment_tick_values_with_step(
     warnings: &mut Vec<ChartWarning>,
 ) -> (Vec<f64>, Vec<f64>, Option<f64>) {
     let span_pt = (seg.span_end_pt - seg.span_start_pt).abs().max(1.0);
-    let target_major = target_major_override.unwrap_or_else(|| ((span_pt / 54.0).round() as usize).clamp_or_lo(3, 9));
+    let target_major = target_major_override.unwrap_or_else(|| super::segments::target_major_ticks_for_span(span_pt));
     match seg.scale {
         AxisScale::Linear => {
             let (majors, minors, step) = linear_major_minor_with_step(seg, target_major, warnings);
@@ -588,6 +588,28 @@ pub(crate) fn compute_safe_linear_ticks(
             ));
         }
         step = eff_step;
+    }
+
+    if requested_step.is_none() && !super::segments::legacy_v1_axis_mode() && span.is_finite() {
+        let is_aligned = |v: f64, s: f64| -> bool {
+            let q = v / s;
+            q.is_finite() && (v - q.round() * s).abs() <= 1e-9 * s.max(v.abs())
+        };
+        if !is_aligned(lo, step) || !is_aligned(hi, step) {
+            let prev_step = super::segments::prev_nice_linear_step(step);
+            if prev_step.is_finite()
+                && prev_step > 0.0
+                && prev_step < step
+                && prev_step >= min_safe_step
+                && is_aligned(lo, prev_step)
+                && is_aligned(hi, prev_step)
+            {
+                let prev_intervals = (span / prev_step).round();
+                if prev_intervals.is_finite() && prev_intervals >= 1.0 && prev_intervals + 1.0 <= 9.0 {
+                    step = prev_step;
+                }
+            }
+        }
     }
 
     let mut start_k_f = (lo / step - 1e-9).ceil();

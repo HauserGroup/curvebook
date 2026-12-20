@@ -11,8 +11,8 @@ use curvebook_text::{
 
 use super::ticks::{resolve_paired_info_id, resolve_template_hooks_with_info};
 use crate::scene::{
-    ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, StrokePaint,
-    TextAnchor,
+    ChartError, ChartScene, ChartWarning, FillPaint, LineCap, LineJoin, Path2D, PointPt, PositionedText, RectPt, SceneInlayBounds, SceneInlayKind,
+    ScenePrimitive, StrokePaint, TextAnchor,
 };
 
 // ============================================================================
@@ -529,6 +529,12 @@ fn rects_intersect_strict(a: RectPt, b: RectPt) -> bool {
     a.x < b.right() - 0.5 && a.right() > b.x + 0.5 && a.y < b.bottom() - 0.5 && a.bottom() > b.y + 0.5
 }
 
+fn record_legend_inlay(scene: &mut ChartScene, box_rect: RectPt) {
+    if box_rect.width > 0.0 && box_rect.height > 0.0 {
+        scene.inlay_bounds.push(SceneInlayBounds { kind: SceneInlayKind::Legend, label: String::from("Legend"), bounds_pt: box_rect });
+    }
+}
+
 #[doc(hidden)]
 pub fn render_legend_with_placement(
     legend: &LegendSpec,
@@ -676,6 +682,7 @@ pub fn render_legend_with_placement(
                 ),
             ));
         }
+        record_legend_inlay(scene, box_rect);
         return Some(box_rect);
     }
 
@@ -745,6 +752,7 @@ pub fn render_legend_with_placement(
             format!("legend box ({:.1}x{:.1} pt) extends outside canvas", box_rect.right(), box_rect.bottom()),
         ));
     }
+    record_legend_inlay(scene, box_rect);
     Some(box_rect)
 }
 
@@ -866,6 +874,22 @@ pub fn render_annotations_with_budget(
         let end = scene.primitives.len();
         if end > start {
             scene.annotation_spans.push(crate::AnnotationPrimitiveSpan { annotation_index, primitives: start..end });
+            let inlay_meta = match ann {
+                GraphAnnotation::TextBox { .. } => Some((SceneInlayKind::TextBox, format!("TextBox #{annotation_index}"))),
+                GraphAnnotation::EmbeddedResultTable { .. } => {
+                    Some((SceneInlayKind::EmbeddedResultTable, format!("EmbeddedResultTable #{annotation_index}")))
+                }
+                GraphAnnotation::ModelEquation { .. } => Some((SceneInlayKind::ModelEquation, format!("ModelEquation #{annotation_index}"))),
+                GraphAnnotation::LineOrArrow { .. } | GraphAnnotation::Shape { .. } | GraphAnnotation::EmbeddedImage { .. } => None,
+            };
+            if let Some((kind, label)) = inlay_meta
+                && let Some(prims) = scene.primitives.get(start..end)
+                && let Some(bounds_pt) = crate::scene::rendered_primitives_bounds_pt(prims, typography)
+                && bounds_pt.width > 0.0
+                && bounds_pt.height > 0.0
+            {
+                scene.inlay_bounds.push(SceneInlayBounds { kind, label, bounds_pt });
+            }
         }
     }
     Ok(())

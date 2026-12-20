@@ -14,7 +14,9 @@ pub(crate) use self::build::resolve_sample_segment_domain;
 pub use self::build::sanitize_linear_range;
 #[cfg(test)]
 pub(super) use self::ticks::nice_linear_bounds;
+pub(crate) use self::ticks::with_legacy_v1_axis_mode;
 pub use self::ticks::{AutoRangeHeadroomPolicy, DEFAULT_AUTORANGE_HEADROOM, segment_has_manual_limits, segment_is_auto_range};
+pub(super) use self::ticks::{legacy_v1_axis_mode, prev_nice_linear_step, target_major_ticks_for_span};
 
 use self::build::{default_domain_for_scale, normalize_length_shares, normalize_segment_slice, resolve_all_segment_domains};
 

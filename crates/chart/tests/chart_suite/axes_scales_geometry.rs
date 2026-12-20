@@ -331,3 +331,111 @@ fn axis_end_scientific_multiplier_anchors_once_and_keeps_v13_compat() -> TestRes
     assert_eq!(decoded.y_axis.autolimit_margin, None);
     Ok(())
 }
+
+#[test]
+fn default_xy_dose_response_scene_invariants() -> TestResult {
+    use curvebook_chart::{detect_inlay_overlaps, preflight_check_scene};
+    use curvebook_doc::{
+        EmbeddedTableStyle, EquationDisplayMode, ErrorBarMetric, FramePreset, GraphAnnotation, NonlinearFitSpec, RectPt as DocRectPt,
+        RegressionOverlaySpec, ResultStatus,
+    };
+    use curvebook_fit::{HookContext, execute_analysis};
+
+    let log_concs = [-9.0_f64, -8.5, -8.0, -7.5, -7.0, -6.5, -6.0, -5.5, -5.0, -4.5];
+    let mut table = XyTable::new(SubcolumnMode::RawReplicates(3), 2, log_concs.len())?;
+    table.x_title = String::from("Log10 [Compound X] (M)");
+    table.data_sets[0].title = String::from("Wild-Type");
+    table.data_sets[1].title = String::from("Variant R1");
+    let offsets_wt = [-2.4_f64, 0.3, 2.1];
+    let offsets_vr = [-1.9_f64, 0.2, 1.7];
+    for (row, &x) in log_concs.iter().enumerate() {
+        table.x_cells[row][0] = Cell::number(x);
+        let y_wt = 8.0 + 88.0 / (1.0 + 10.0_f64.powf((-6.85 - x) * 1.15));
+        let y_vr = 10.0 + 72.0 / (1.0 + 10.0_f64.powf((-5.95 - x) * 0.95));
+        let phase = if row % 2 == 0 { 1.0 } else { -1.0 };
+        for rep in 0..3 {
+            table.data_sets[0].cells[row][rep] = Cell::number(((y_wt + offsets_wt[rep] * phase) * 100.0).round() / 100.0);
+            table.data_sets[1].cells[row][rep] = Cell::number(((y_vr + offsets_vr[rep] * phase) * 100.0).round() / 100.0);
+        }
+    }
+
+    let ds = DataSheet::new(SheetId::new("ds-dose"), "Dose-Response Assay", TableArchetype::Xy(table))?;
+    let nl_spec = AnalysisSpec::new(
+        SheetId::new("res-4pl"),
+        ds.id.clone(),
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+    )?;
+    let nl_res = execute_analysis(&nl_spec, &ds, &HookContext::default())?;
+    assert_eq!(nl_res.status, ResultStatus::UpToDate);
+
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    doc.add_result_sheet(nl_res)?;
+
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-dose"), &ds)?;
+    // Verify unmodified default error-bar metric is 95% CI on modern UnifiedV1 graphs.
+    for s in &gs.spec.series {
+        assert_eq!(s.y_error_bars.as_ref().map(|eb| eb.metric), Some(ErrorBarMetric::ConfidenceInterval95));
+    }
+    gs.spec.canvas_size_pt = SizePt::new(440.0, 304.0);
+    gs.spec.frame_preset = FramePreset::OpenL;
+    gs.spec.x_axis.title = String::from("Log10 [Compound X] (M)");
+    gs.spec.y_axis.title = String::from("Normalized Signal (%)");
+    gs.spec.legend.visible = true;
+    gs.spec.legend.bordered = true;
+    gs.spec.legend.position_pt = Some((64.0, 30.0));
+    for s in &mut gs.spec.series {
+        s.regression_overlay = Some(RegressionOverlaySpec {
+            result_sheet_id: SheetId::new("res-4pl"),
+            sample_segments: 256,
+            show_confidence_band: true,
+            show_prediction_band: false,
+            shaded_ribbon: true,
+        });
+    }
+    gs.spec.annotations.push(GraphAnnotation::ModelEquation {
+        result_sheet_id: SheetId::new("res-4pl"),
+        data_set_index: 0,
+        mode: EquationDisplayMode::Symbolic,
+        bounds_pt: DocRectPt::new(64.0, 74.0, 0.0, 0.0),
+        font_size_pt: 8.2,
+        bordered: true,
+    });
+    gs.spec.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("res-4pl"),
+        tab_id: Some(String::from("nonlinear_parameters")),
+        bounds_pt: DocRectPt::new(64.0, 124.0, 155.0, 56.0),
+        selected_rows: Some(vec![4, 5, 6, 7]),
+        selected_cols: Some(vec![0]),
+        style: EmbeddedTableStyle { font_size_pt: 7.0, ..EmbeddedTableStyle::default() },
+    });
+    doc.add_graph_sheet(gs.clone())?;
+
+    let scene = compile_graph(&gs, &doc)?;
+    assert_all_primitives_finite(&scene);
+    assert_eq!(scene.resolved_y_domain, Some((0.0, 120.0)), "positive dose-response Y domain must anchor at 0.0..120.0");
+
+    let mut y_spec = gs.spec.y_axis.clone();
+    y_spec.segments[0].min = Some(0.0);
+    y_spec.segments[0].max = Some(120.0);
+    let mut w = Vec::new();
+    let y_resolved = ResolvedAxis::resolve(&y_spec, AxisOrientation::Vertical, scene.plot_rect_pt, Some((0.0, 120.0)), &mut w);
+    let policy = LocaleNumberPolicy::default();
+    let y_ticks = compute_axis_ticks_with_warnings(
+        &y_resolved,
+        TickComputeConfig { tick_format: TickLabelFormat::Decimal, policy: &policy, auto_log_minor_ticks: false, categorical_ticks: None },
+        &mut w,
+    );
+    let major_vals: Vec<f64> = y_ticks.iter().filter(|t| t.kind == TickKind::Major).map(|t| t.value).collect();
+    assert_eq!(major_vals, vec![0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 120.0]);
+
+    assert_eq!(scene.inlay_bounds.len(), 3, "expected Legend + ModelEquation + EmbeddedResultTable inlays: {:?}", scene.inlay_bounds);
+    let overlap_issues = detect_inlay_overlaps(&scene);
+    assert!(overlap_issues.is_empty(), "expected zero inlay_overlap/inlay_overlaps_data issues: {overlap_issues:?}");
+    let preflight = preflight_check_scene(&scene);
+    assert!(
+        !preflight.iter().any(|i| i.code == "inlay_overlap" || i.code == "inlay_overlaps_data"),
+        "preflight must report zero inlay issues: {preflight:?}"
+    );
+    Ok(())
+}

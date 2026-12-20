@@ -116,3 +116,94 @@ fn with_group_elides_empty_groups_and_wraps_non_empty_groups() {
     assert!(bg_scene.has_matching_full_bg_rect(Rgba8::WHITE));
     assert!(matches!(bg_scene.primitives.first(), Some(ScenePrimitive::PushGroup { id }) if id == "background"));
 }
+
+#[test]
+fn detect_inlay_overlaps_catches_inlay_and_data_collisions_without_false_positives() {
+    use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, ProjectDocument, RectPt as DocRectPt};
+    use curvebook_palette::LineDashStyle;
+
+    // 1. Non-overlapping stacked inlays inside plot area away from data -> clean.
+    let mut clean = ChartScene::new("inlay-clean", "Clean", 440.0, 304.0, Some(Rgba8::WHITE));
+    clean.plot_rect_pt = RectPt::new(56.0, 28.0, 360.0, 224.0);
+    clean.inlay_bounds.push(SceneInlayBounds {
+        kind: SceneInlayKind::Legend,
+        label: String::from("Legend"),
+        bounds_pt: RectPt::new(64.0, 36.0, 100.0, 34.0),
+    });
+    clean.inlay_bounds.push(SceneInlayBounds {
+        kind: SceneInlayKind::ModelEquation,
+        label: String::from("ModelEquation #0"),
+        bounds_pt: RectPt::new(64.0, 78.0, 140.0, 34.0),
+    });
+    clean.inlay_bounds.push(SceneInlayBounds {
+        kind: SceneInlayKind::EmbeddedResultTable,
+        label: String::from("EmbeddedResultTable #1"),
+        bounds_pt: RectPt::new(64.0, 120.0, 150.0, 56.0),
+    });
+    clean.with_group("series-0-wt", |s| {
+        s.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(64.0, 230.0), PointPt::new(400.0, 200.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::rgb(0, 114, 178), 1.5)),
+            clip: Some(s.plot_rect_pt),
+        });
+    });
+    clean.plotted_points.push(PlottedPointMeta {
+        center_pt: PointPt::new(300.0, 210.0),
+        radius_pt: 3.0,
+        source_cell: SourceCellId { sheet_id: curvebook_doc::SheetId::new("ds-1"), row: 0, col: 0, subcol: 0 },
+        series_label: String::from("WT"),
+        value_summary: String::new(),
+    });
+    assert!(detect_inlay_overlaps(&clean).is_empty(), "non-overlapping inlays must stay clean: {:?}", detect_inlay_overlaps(&clean));
+
+    // 2. Overlapping Legend and ModelEquation -> emits `inlay_overlap`.
+    let mut ov = clean.clone();
+    ov.inlay_bounds[1].bounds_pt = RectPt::new(64.0, 62.0, 140.0, 34.0);
+    let ov_issues = detect_inlay_overlaps(&ov);
+    assert!(ov_issues.iter().any(|i| i.code == "inlay_overlap"), "expected inlay_overlap: {ov_issues:?}");
+    assert!(!ov_issues.iter().any(|i| i.code == "inlay_overlaps_data"), "unexpected data overlap: {ov_issues:?}");
+
+    // 3. Inset table crossing a curve segment AND covering a plotted point -> emits exactly one `inlay_overlaps_data`.
+    let mut curve_hit = clean.clone();
+    curve_hit.inlay_bounds[2].bounds_pt = RectPt::new(220.0, 195.0, 100.0, 40.0);
+    let hit_issues = detect_inlay_overlaps(&curve_hit);
+    let data_hits: Vec<_> = hit_issues.iter().filter(|i| i.code == "inlay_overlaps_data").collect();
+    assert_eq!(data_hits.len(), 1, "expected exactly one inlay_overlaps_data per offending inlay: {hit_issues:?}");
+
+    // 3b. Pure curve intersection with zero plotted_points inside the box also triggers `inlay_overlaps_data`.
+    let mut curve_only = clean.clone();
+    curve_only.plotted_points.clear();
+    curve_only.inlay_bounds[2].bounds_pt = RectPt::new(140.0, 205.0, 80.0, 35.0);
+    let curve_only_issues = detect_inlay_overlaps(&curve_only);
+    assert!(
+        curve_only_issues.iter().any(|i| i.code == "inlay_overlaps_data"),
+        "curve crossing inlay must trigger inlay_overlaps_data: {curve_only_issues:?}"
+    );
+
+    // 4. LineOrArrow and Shape annotations do NOT register as inlays and do NOT trigger false overlap warnings.
+    let mut ann_scene = clean;
+    let doc = ProjectDocument::default();
+    let anns = [
+        GraphAnnotation::LineOrArrow {
+            start_pt: (64.0, 36.0),
+            end_pt: (310.0, 215.0),
+            arrowhead: true,
+            dash: LineDashStyle::Solid,
+            color: Rgba8::BLACK,
+            width_pt: Some(1.0),
+        },
+        GraphAnnotation::Shape {
+            kind: AnnotationShapeKind::Rectangle,
+            bounds_pt: DocRectPt::new(64.0, 36.0, 250.0, 190.0),
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 1.0,
+            dash: LineDashStyle::Dashed,
+            fill_color: None,
+        },
+    ];
+    let inlay_count_before = ann_scene.inlay_bounds.len();
+    crate::scales::render_annotations(&anns, &doc, None, &mut ann_scene);
+    assert_eq!(ann_scene.inlay_bounds.len(), inlay_count_before, "LineOrArrow and Shape must not record inlay_bounds");
+    assert!(detect_inlay_overlaps(&ann_scene).is_empty(), "LineOrArrow and Shape must not cause false overlap warnings");
+}

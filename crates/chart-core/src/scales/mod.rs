@@ -45,7 +45,9 @@ pub use segments::{
     SegmentIntervalPt, SegmentedErrorBar, SegmentedPointMatch, segment_cell_rect, segment_has_manual_limits, segment_is_auto_range,
     split_polyline_across_segments,
 };
-pub(crate) use segments::{clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect};
+pub(crate) use segments::{
+    clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect, with_legacy_v1_axis_mode,
+};
 #[cfg(test)]
 pub(crate) use segments::{resolve_exact_domain_with_warnings, resolve_sample_segment_domain};
 pub use shapes::{draw_arrow, summarize_warnings};

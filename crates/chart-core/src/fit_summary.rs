@@ -859,4 +859,9 @@ pub fn render_fit_summary_card(scene: &mut ChartScene, entries: &[FitSummaryEntr
         scene.primitives.push(seg.to_scene_primitive());
     }
     scene.primitives.push(ScenePrimitive::PopClip);
+    scene.inlay_bounds.push(crate::scene::SceneInlayBounds {
+        kind: crate::scene::SceneInlayKind::FitSummary,
+        label: String::from("FitSummary"),
+        bounds_pt,
+    });
 }

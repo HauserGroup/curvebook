@@ -646,6 +646,24 @@ pub fn with_hover_meta_mode<R>(mode: HoverMetaMode, f: impl FnOnce() -> R) -> R 
     f()
 }
 
+/// Semantic category of an inlaid figure element tracked for overlap preflight checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SceneInlayKind {
+    Legend,
+    ModelEquation,
+    EmbeddedResultTable,
+    TextBox,
+    FitSummary,
+}
+
+/// Rendered bounding box of a single figure inlay recorded during scene compilation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SceneInlayBounds {
+    pub kind: SceneInlayKind,
+    pub label: String,
+    pub bounds_pt: RectPt,
+}
+
 /// Complete compiled figure or layout scene ready for SVG, PDF, raster, and canvas rendering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChartScene {
@@ -680,6 +698,10 @@ pub struct ChartScene {
     #[serde(skip)]
     #[doc(hidden)]
     pub legend_entries: Vec<crate::scales::LegendEntry>,
+    /// In-memory bounding boxes of rendered figure inlays (legend, equations, tables, text boxes,
+    /// fit summaries) used by preflight overlap checks.
+    #[serde(skip)]
+    pub inlay_bounds: Vec<SceneInlayBounds>,
     /// Optional contiguous primitive ranges marked for selective rasterization in vector
     /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -721,6 +743,7 @@ impl ChartScene {
             direct_labels: Vec::new(),
             annotation_spans: Vec::new(),
             legend_entries: Vec::new(),
+            inlay_bounds: Vec::new(),
             raster_layers: Vec::new(),
         }
     }
@@ -842,8 +865,8 @@ impl ChartScene {
 #[path = "scene_preflight.rs"]
 mod preflight;
 
-pub(crate) use preflight::text_primitive_bounds_pt;
-pub use preflight::{preflight_check_scene, preflight_check_scene_for_raster, preflight_check_scene_with_typography};
+pub use preflight::{detect_inlay_overlaps, preflight_check_scene, preflight_check_scene_for_raster, preflight_check_scene_with_typography};
+pub(crate) use preflight::{rendered_primitives_bounds_pt, text_primitive_bounds_pt};
 
 /// Hard ceiling on total emitted scene primitives within a compiled multi-panel layout.
 pub const MAX_LAYOUT_PRIMITIVES: usize = 500_000;
