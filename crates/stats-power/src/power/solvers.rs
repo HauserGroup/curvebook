@@ -598,8 +598,8 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
                 n2 / n1
             };
             let hr_gt1 = match ctx.tail_mode {
-                TailMode::OneSided(OneSidedDirection::Greater) => true,
-                TailMode::OneSided(OneSidedDirection::Less) => false,
+                TailMode::OneSided(OneSidedDirection::Greater) => target_power >= ctx.alpha,
+                TailMode::OneSided(OneSidedDirection::Less) => target_power < ctx.alpha,
                 TailMode::TwoSided => *hint_hr_gt1,
             };
             let fixed_events = match (ctx.target_events, *p_e1, *p_e2) {
@@ -609,13 +609,49 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
                 _ => None,
             };
             if let Some(total_events) = fixed_events {
-                let solved_hr = match ctx.survival_method {
-                    SurvivalPowerMethod::Schoenfeld => {
-                        schoenfeld_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?
+                if !total_events.is_finite() || total_events <= 0.0 {
+                    return Err(StatsError::InvalidParameter { name: "target_events", value: total_events });
+                }
+                if !two_sided && (target_power - ctx.alpha).abs() <= 1e-13 {
+                    *hr = 1.0;
+                } else if !two_sided && target_power < ctx.alpha {
+                    // One-sided opposite-direction detectable HR solving `Phi(±signed_drift - z_crit) = target_power`.
+                    let z_crit = z_critical_value(ctx.alpha, ctx.tail_mode)?;
+                    let req_abs_drift = -(z_crit + norm_ppf(target_power)?);
+                    let solved_hr = match ctx.survival_method {
+                        SurvivalPowerMethod::Schoenfeld => {
+                            let mag = req_abs_drift * (1.0 + k_eff) / (total_events * k_eff).sqrt();
+                            let ln_hr = if hr_gt1 { mag } else { -mag };
+                            ln_hr.exp()
+                        }
+                        SurvivalPowerMethod::Freedman => {
+                            let signed_target = if hr_gt1 { req_abs_drift } else { -req_abs_drift };
+                            let r = signed_target / (total_events * k_eff).sqrt();
+                            let num = 1.0 + r;
+                            let den = 1.0 - r * k_eff;
+                            if num <= 0.0 || den <= 0.0 {
+                                return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
+                            }
+                            num / den
+                        }
+                    };
+                    if !solved_hr.is_finite() || solved_hr <= 0.0 {
+                        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
                     }
-                    SurvivalPowerMethod::Freedman => freedman_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?,
-                };
-                *hr = solved_hr;
+                    *hr = solved_hr;
+                } else {
+                    let solved_hr = match ctx.survival_method {
+                        SurvivalPowerMethod::Schoenfeld => {
+                            schoenfeld_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?
+                        }
+                        SurvivalPowerMethod::Freedman => {
+                            freedman_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?
+                        }
+                    };
+                    *hr = solved_hr;
+                }
+            } else if !two_sided && (target_power - ctx.alpha).abs() <= 1e-13 {
+                *hr = 1.0;
             } else {
                 // Fixed sample sizes (n1, n2) with only one arm event probability supplied:
                 // total expected events D(HR) depends on HR via S_2 = S_1^HR (or S_1 = S_2^(1/HR)).
@@ -629,7 +665,7 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
                 let (lo, hi) = if hr_gt1 { (0.0, 20.0) } else { (-20.0, 0.0) };
                 let f_lo = eval_ln_hr(lo);
                 let f_hi = eval_ln_hr(hi);
-                if !f_lo.is_finite() || !f_hi.is_finite() || f_lo * f_hi > 0.0 {
+                if !f_lo.is_finite() || !f_hi.is_finite() || ((f_lo > 0.0) == (f_hi > 0.0) && f_lo != 0.0 && f_hi != 0.0) {
                     return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
                 }
                 let solved_ln_hr = brent_root(eval_ln_hr, lo, hi, ROOT_TOL)?;

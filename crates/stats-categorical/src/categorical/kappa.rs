@@ -38,18 +38,13 @@ pub fn cohens_kappa(counts: &[Vec<u64>], weighting: KappaWeighting, confidence: 
     if k < 2 || counts.iter().any(|r| r.len() != k) {
         return Err(StatsError::InvalidParameter { name: "square_matrix_k", value: k as f64 });
     }
-    let (row_sums, _col_sums, total) = checked_table_margins(counts)?;
+    let (row_sums, col_sums, total) = checked_table_margins(counts)?;
     if total == 0 {
         return Err(StatsError::EmptyInput);
     }
     let nf = total as f64;
     let row_p: Vec<f64> = row_sums.into_iter().map(|s| (s as f64) / nf).collect();
-    let mut col_p = vec![0.0_f64; k];
-    for row in counts {
-        for (j, &v) in row.iter().enumerate() {
-            col_p[j] += (v as f64) / nf;
-        }
-    }
+    let col_p: Vec<f64> = col_sums.into_iter().map(|s| (s as f64) / nf).collect();
 
     let weight = |i: usize, j: usize| -> f64 {
         let diff = i.abs_diff(j) as f64;

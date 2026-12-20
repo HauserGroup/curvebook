@@ -46,7 +46,7 @@ use curvebook_stats_core::error::StatsError;
 const FISHER_2X2_MAX_TOTAL: u64 = 5_000_000;
 pub(super) const FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL: u64 = 1_000_000;
 pub(super) const FISHER_RXC_MAX_TOTAL: u64 = 50_000;
-const FISHER_RXC_MAX_CELLS: usize = 4_096;
+pub(super) const FISHER_RXC_MAX_CELLS: usize = 4_096;
 const FISHER_RXC_ANALYZE_MAX_TOTAL: u64 = 20_000;
 
 pub(super) const BARNARD_MAX_TOTAL: u64 = 2_000;

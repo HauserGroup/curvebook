@@ -1091,3 +1091,56 @@ fn categorical_scalars_barnard_p_mcnemar_reg_beta_and_rxc_fallback() {
     let rs_2x2_60k = run_kind(&s2x2_60k, ct_kind(ContingencyMethod::FisherExact)).unwrap();
     assert_eq!(rs_2x2_60k.p_value_method, Some(RuntimePValueMethod::ExactHypergeometric));
 }
+
+#[test]
+fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
+    use curvebook_doc::{Cell, ContingencyTable, DataSheet, RuntimePValueMethod, TableArchetype};
+    use curvebook_stats_categorical::categorical::exact_binomial_test;
+
+    // 1. HV-092: 65x65 table (4,225 cells > 4,096) with N = 4,225 (<= 50,000) falls back to Pearson chi-square.
+    let row_data = vec![1_u64; 65];
+    let rows_ref: Vec<&[u64]> = (0..65).map(|_| row_data.as_slice()).collect();
+    let big_cells = contingency_sheet("rxc-65x65", &rows_ref);
+    let rs_cells = run_kind(&big_cells, ct_kind(ContingencyMethod::FisherExact)).unwrap();
+    assert_eq!(rs_cells.p_value_method, Some(RuntimePValueMethod::AsymptoticChiSquare));
+    let main_cells = tab_by_id(&rs_cells, "contingency-main");
+    assert_eq!(main_cells.row_labels[0], "Pearson chi-square (Fisher large-table fallback)");
+    assert!(main_cells.footnotes.iter().any(|f| f.contains("4,096")));
+    assert!(rs_cells.checklist.iter().any(|c| c.assumption == "Fisher exact large-table fallback"));
+
+    // 2. HV-093: Exact binomial Sterne tie tolerance in log space includes symmetric mirror outcome at large n.
+    let bin_sym = exact_binomial_test(249_500, 500_000, 0.5, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert_close(bin_sym.p_value_sterne, bin_sym.p_value_doubled_tail, 1e-12, "large-n symmetric Sterne P must include mirror outcome");
+
+    // 3. HV-094: McNemar 2x2 ratios tab uses actual table row/column titles rather than hardcoded Row 1/Row 2/Column 1.
+    let mut table = ContingencyTable::new(2, 2).unwrap();
+    table.row_titles = vec![String::from("Before Drug"), String::from("After Drug")];
+    table.data_sets[0].title = String::from("Positive");
+    table.data_sets[1].title = String::from("Negative");
+    table.data_sets[0].cells[0][0] = Cell::number(30.0);
+    table.data_sets[1].cells[0][0] = Cell::number(18.0);
+    table.data_sets[0].cells[1][0] = Cell::number(6.0);
+    table.data_sets[1].cells[1][0] = Cell::number(46.0);
+    let mc_sheet = DataSheet::new(SheetId::new("mcnemar-labels"), "McNemar Labels", TableArchetype::Contingency(table)).unwrap();
+    let mc_kind = AnalysisKind::Contingency(ContingencySpec {
+        method: ContingencyMethod::McNemarPaired,
+        compute_odds_and_risk_ratios: true,
+        compute_sensitivity_specificity: false,
+        compute_phi_and_cramers_v: true,
+        expected_proportions: None,
+        null_proportion: None,
+        nnt_treatment_row: None,
+        nnt_outcome_column: None,
+        nnt_outcome_is_adverse: None,
+    });
+    let mc_res = run_kind(&mc_sheet, mc_kind).unwrap();
+    let ratios_tab = tab_by_id(&mc_res, "contingency-ratios");
+    let has_custom_labels = ratios_tab.footnotes.iter().any(|f| f.contains("Before Drug") && f.contains("After Drug") && f.contains("Positive"))
+        || ratios_tab
+            .rows
+            .iter()
+            .flat_map(|r| r.iter())
+            .any(|c| matches!(c, ResultCell::Text(s) if s.contains("Before Drug") || s.contains("Positive")));
+    assert!(has_custom_labels, "McNemar 2x2 ratios tab must use table row/column titles: footnotes={:?}", ratios_tab.footnotes);
+    assert!(!ratios_tab.footnotes.iter().any(|f| f.contains("Row 1") || f.contains("Column 1")));
+}

@@ -492,8 +492,8 @@ fn resolved_effect_to_spec(res: &PowerAnalysisResult, effect: &ResolvedEffect) -
         ResolvedEffect::UnpairedT { welch_sds: Some((mean_diff, sd1, sd2)), .. } => {
             PowerEffectSpec::MeanDiffAndSd { mean_diff: *mean_diff, sd: *sd1, sd_group2: Some(*sd2), within_pair_correlation: None }
         }
-        ResolvedEffect::TwoProportions { .. } => match res.implied_p2 {
-            Some(p2) => PowerEffectSpec::TwoProportions { p1: derive_p1_from_p2_and_h(p2, res.effect_size), p2 },
+        ResolvedEffect::TwoProportions { p1, .. } => match res.implied_p2 {
+            Some(p2) => PowerEffectSpec::TwoProportions { p1: p1.unwrap_or_else(|| derive_p1_from_p2_and_h(p2, res.effect_size)), p2 },
             None => PowerEffectSpec::Standardized(res.effect_size),
         },
         ResolvedEffect::LinearRegression { f2, sign, slope_scale } => {
@@ -1072,5 +1072,23 @@ mod tests {
         // Extreme positive/negative h saturate cleanly to [0, 1].
         assert_eq!(derive_p1_from_p2_and_h(0.5, 10.0), 1.0);
         assert_eq!(derive_p1_from_p2_and_h(0.5, -10.0), 0.0);
+    }
+
+    #[test]
+    fn resolved_effect_to_spec_preserves_stored_p1_without_arcsine_roundtrip_drift() {
+        let p1_exact = 0.3_f64;
+        let p2_exact = 0.7_f64;
+        let h = 2.0 * (p1_exact.sqrt().asin() - p2_exact.sqrt().asin());
+        let effect = ResolvedEffect::TwoProportions { p1: Some(p1_exact), p2: Some(p2_exact), h };
+        let req = super::super::PowerAnalysisRequest::new(PowerTestFamily::TwoProportions)
+            .with_effect(super::super::PowerEffectSpec::TwoProportions { p1: p1_exact, p2: p2_exact });
+        let res = super::solve_power(&req).unwrap();
+        match super::resolved_effect_to_spec(&res, &effect) {
+            super::super::PowerEffectSpec::TwoProportions { p1, p2 } => {
+                assert_eq!(p1.to_bits(), p1_exact.to_bits(), "stored p1 must be preserved bit-for-bit");
+                assert_eq!(p2.to_bits(), p2_exact.to_bits());
+            }
+            other => panic!("expected TwoProportions spec, got {other:?}"),
+        }
     }
 }

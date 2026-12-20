@@ -583,10 +583,6 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
                 continue;
             };
-            let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
-                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
-                continue;
-            };
             let mut row_preds = Vec::with_capacity(pred_cols.len());
             let mut ok = true;
             for (pos, &pc) in pred_cols.iter().enumerate() {
@@ -600,11 +596,15 @@ fn collect_cox_complete_rows(mv: &MultipleVariablesTable, spec: &CoxRowCollectSp
                 };
                 row_preds.push(Some(pred));
             }
-            if ok {
-                retained_rows.push(RetainedCoxRow { row_num: r + 1, time: t, event: matches!(status, SurvivalStatus::Event), preds: row_preds });
-            } else {
+            if !ok {
                 record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, false);
+                continue;
             }
+            let Some(status) = parse_survival_status_with_policy(st, event_code, censored_code, treat_other_as)? else {
+                record_omitted_row_reason(&mut accounting, row_has_excl, row_has_non_num, true);
+                continue;
+            };
+            retained_rows.push(RetainedCoxRow { row_num: r + 1, time: t, event: matches!(status, SurvivalStatus::Event), preds: row_preds });
         }
     }
 

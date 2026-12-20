@@ -35,7 +35,7 @@ use super::contingency::{
 };
 use super::kappa::{cohens_kappa, fleiss_kappa};
 use super::ratios_nnt::{analyze_2x2_ratios, format_2x2_nnt_with_orientation};
-use super::types::{BarnardExactResult, ContingencyResult, KappaResult};
+use super::types::{BarnardExactResult, ContingencyResult, KappaResult, McNemarResult};
 use curvebook_stats_core::CancellableStatsError;
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, checklist_item, ci_cell, enforce_summary_mode_matrix, init_result_sheet,
@@ -196,26 +196,32 @@ fn resolve_contingency_primary(
             } else {
                 (super::contingency::FISHER_RXC_MAX_TOTAL, "50,000")
             };
-            if res.total_count > fallback_cap {
+            let exceeds_total = res.total_count > fallback_cap;
+            let exceeds_cells = !is_2x2 && n_rows.saturating_mul(n_cols) > super::contingency::FISHER_RXC_MAX_CELLS;
+            if exceeds_total || exceeds_cells {
                 out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::AsymptoticChiSquare);
-                let note = if is_2x2 {
-                    "Total count N exceeds 1,000,000; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."
+                let (title, summary, note, name) = if exceeds_total {
+                    let note = if is_2x2 {
+                        "Total count N exceeds 1,000,000; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."
+                    } else {
+                        "Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."
+                    };
+                    (
+                        "Fisher exact large-N fallback",
+                        format!("N = {} > {cap_label} -> Pearson chi-square (df = {})", res.total_count, res.df),
+                        note,
+                        "Pearson chi-square (Fisher large-N fallback)",
+                    )
                 } else {
-                    "Total count N exceeds 50,000 for an R x C table; Fisher's exact test automatically fell back to asymptotic Pearson chi-square."
+                    (
+                        "Fisher exact large-table fallback",
+                        format!("{n_rows} x {n_cols} = {} cells > 4,096 -> Pearson chi-square (df = {})", n_rows.saturating_mul(n_cols), res.df),
+                        "Table cell count R x C exceeds 4,096; Fisher's exact test automatically fell back to asymptotic Pearson chi-square.",
+                        "Pearson chi-square (Fisher large-table fallback)",
+                    )
                 };
-                out.checklist.push(checklist_item(
-                    "Fisher exact large-N fallback",
-                    ChecklistStatus::Info,
-                    Some(format!("N = {} > {cap_label} -> Pearson chi-square (df = {})", res.total_count, res.df)),
-                    note,
-                ));
-                Ok(ContingencyPrimaryOutcome {
-                    name: "Pearson chi-square (Fisher large-N fallback)",
-                    stat: Some(res.chi_square),
-                    df: Some(res.df),
-                    p_value: res.chi_square_p,
-                    footnote: Some(note),
-                })
+                out.checklist.push(checklist_item(title, ChecklistStatus::Info, Some(summary), note));
+                Ok(ContingencyPrimaryOutcome { name, stat: Some(res.chi_square), df: Some(res.df), p_value: res.chi_square_p, footnote: Some(note) })
             } else if is_2x2 {
                 let fp = res.fisher_exact_p.ok_or(StatsError::InvalidParameter { name: "fisher_exact_max_total", value: res.total_count as f64 })?;
                 out.p_value_method = Some(curvebook_doc::RuntimePValueMethod::ExactHypergeometric);
@@ -304,8 +310,7 @@ fn append_reduced_margins_note(out: &mut ResultSheet, reduced: &ReducedContingen
     ));
 }
 
-fn append_mcnemar_outputs(out: &mut ResultSheet, b: u64, c: u64, confidence: ConfidenceLevel, p_fmt: PValueFormat) -> Result<(), StatsError> {
-    let mc = mcnemar_detailed(b, c, confidence)?;
+fn append_mcnemar_outputs(out: &mut ResultSheet, mc: &McNemarResult, confidence: ConfidenceLevel, p_fmt: PValueFormat) -> Result<(), StatsError> {
     push_scalar(out, "McNemar chi-square", None, mc.chi_square_yates);
     push_scalar(out, "McNemar exact P", None, mc.exact_p_value);
     if let Some(or_val) = mc.discordant_odds_ratio {
@@ -461,7 +466,7 @@ fn run_contingency_analysis_inner(
         return match cont_spec.method {
             ContingencyMethod::ExactBinomial => Ok(run_exact_binomial_analysis(sheet, spec, cont_spec, out, confidence, p_fmt)?),
             ContingencyMethod::PearsonChiSquare { yates_continuity: false } | ContingencyMethod::LikelihoodRatioG2 => {
-                Ok(run_parts_of_whole_gof(pow, spec, cont_spec, &mut out, confidence, p_fmt)?)
+                Ok(run_parts_of_whole_gof(pow, spec, cont_spec, out, confidence, p_fmt)?)
             }
             ContingencyMethod::PearsonChiSquare { yates_continuity: true } => incompat("Yates' continuity-corrected chi-square"),
             ContingencyMethod::FisherExact => incompat("Fisher's exact test"),
@@ -494,7 +499,7 @@ fn run_contingency_analysis_inner(
             return Ok(run_fleiss_kappa_sheet(&counts, confidence, p_fmt, out)?);
         }
         ContingencyMethod::McNemarPaired => {
-            return Ok(run_mcnemar_sheet(&counts, cont_spec, confidence, p_fmt, out)?);
+            return Ok(run_mcnemar_sheet(table, &selected_cols, &counts, cont_spec, confidence, p_fmt, out)?);
         }
         _ => {}
     }
@@ -543,19 +548,8 @@ fn run_contingency_analysis_inner(
     append_reduced_margins_note(&mut out, &reduced);
 
     if reduced.n_rows == 2 && reduced.n_cols == 2 && (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) {
-        let r0_idx = reduced.active_rows[0];
-        let r1_idx = reduced.active_rows[1];
-        let c0_idx = selected_cols[reduced.active_cols[0]];
-        let row0_lbl =
-            table.row_titles.get(r0_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r0_idx + 1), ToOwned::to_owned);
-        let row1_lbl =
-            table.row_titles.get(r1_idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r1_idx + 1), ToOwned::to_owned);
-        let col0_lbl = table
-            .data_sets
-            .get(c0_idx)
-            .map(|c| c.title.trim())
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
+        let (row0_lbl, row1_lbl, col0_lbl) =
+            resolve_2x2_orientation_labels(table, reduced.active_rows[0], reduced.active_rows[1], selected_cols[reduced.active_cols[0]]);
         append_2x2_ratios_tab(&mut out, &reduced.counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 
@@ -606,9 +600,24 @@ fn run_contingency_analysis_inner(
     Ok(out)
 }
 
+fn resolve_2x2_orientation_labels(table: &curvebook_doc::ContingencyTable, r0_idx: usize, r1_idx: usize, c0_idx: usize) -> (String, String, String) {
+    let row_lbl = |idx: usize| {
+        table.row_titles.get(idx).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", idx + 1), ToOwned::to_owned)
+    };
+    let col0_lbl = table
+        .data_sets
+        .get(c0_idx)
+        .map(|c| c.title.trim())
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| format!("Column {}", c0_idx + 1), ToOwned::to_owned);
+    (row_lbl(r0_idx), row_lbl(r1_idx), col0_lbl)
+}
+
 /// Dispatch McNemar's paired `2 x 2` test directly on the unreduced table so valid zero-margin
 /// paired tables are not rejected and asymmetric `>= 3 x 3` tables cannot be misaligned into `2 x 2`.
 fn run_mcnemar_sheet(
+    table: &curvebook_doc::ContingencyTable,
+    selected_cols: &[usize],
     counts: &[Vec<u64>],
     cont_spec: &ContingencySpec,
     confidence: ConfidenceLevel,
@@ -678,10 +687,12 @@ fn run_mcnemar_sheet(
     }
     out.tabs.push(main_tab.build());
 
-    append_mcnemar_outputs(&mut out, counts[0][1], counts[1][0], confidence, p_fmt)?;
+    append_mcnemar_outputs(&mut out, &mc, confidence, p_fmt)?;
 
     if (cont_spec.compute_odds_and_risk_ratios || cont_spec.compute_sensitivity_specificity) && r_sums[0] > 0 && r_sums[1] > 0 {
-        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, "Row 1", "Row 2", "Column 1")?;
+        let c0_idx = selected_cols.first().copied().unwrap_or(0);
+        let (row0_lbl, row1_lbl, col0_lbl) = resolve_2x2_orientation_labels(table, 0, 1, c0_idx);
+        append_2x2_ratios_tab(&mut out, counts, cont_spec, confidence, &row0_lbl, &row1_lbl, &col0_lbl)?;
     }
 
     if let Some(res) = &aux_res {
@@ -1058,7 +1069,7 @@ fn run_parts_of_whole_gof(
     pow: &curvebook_doc::PartsOfWholeTable,
     spec: &AnalysisSpec,
     cont_spec: &ContingencySpec,
-    out: &mut ResultSheet,
+    mut out: ResultSheet,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
 ) -> Result<ResultSheet, StatsError> {
@@ -1138,11 +1149,11 @@ fn run_parts_of_whole_gof(
     let df = (active_categories - 1) as f64;
     let p_val = chi2_sf(chi2, df)?;
     let g2_p = chi2_sf(g2, df)?;
-    push_scalar(out, "Goodness-of-fit chi-square", None, chi2);
-    push_scalar(out, "Likelihood-ratio G-squared", None, g2);
-    push_scalar(out, "P value", None, if is_g2 { g2_p } else { p_val });
-    push_scalar(out, "Chi-square P value", None, p_val);
-    push_scalar(out, "G-squared P value", None, g2_p);
+    push_scalar(&mut out, "Goodness-of-fit chi-square", None, chi2);
+    push_scalar(&mut out, "Likelihood-ratio G-squared", None, g2);
+    push_scalar(&mut out, "P value", None, if is_g2 { g2_p } else { p_val });
+    push_scalar(&mut out, "Chi-square P value", None, p_val);
+    push_scalar(&mut out, "G-squared P value", None, g2_p);
 
     let title = match (is_g2, is_custom) {
         (true, true) => "Likelihood-ratio G2 goodness of fit (custom expected proportions)",
@@ -1176,8 +1187,8 @@ fn run_parts_of_whole_gof(
         },
     ));
     out.observation_accounting = Some(unpaired_observation_accounting(k, ignored_cells, excluded_cells));
-    append_excluded_cells_checklist(out, excluded_cells, false);
-    append_ignored_text_checklist_and_footnote(out, "Goodness-of-fit test", &ignored_non_numeric);
+    append_excluded_cells_checklist(&mut out, excluded_cells, false);
+    append_ignored_text_checklist_and_footnote(&mut out, "Goodness-of-fit test", &ignored_non_numeric);
 
-    Ok(out.clone())
+    Ok(out)
 }
