@@ -127,7 +127,7 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     // Step 1: C'_i and h'_i (Eqs. 2–7).
     let c1_ab = a1.hypot(b1);
     let c2_ab = a2.hypot(b2);
-    let c_bar_ab = 0.5 * (c1_ab + c2_ab);
+    let c_bar_ab = midpoint_finite(c1_ab, c2_ab);
     let g = 0.5 * (1.0 - c7_ratio(c_bar_ab).sqrt());
 
     let a1_prime = (1.0 + g) * a1;
@@ -141,9 +141,9 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
     // Step 2: Delta L', Delta C', Delta H' (Eqs. 8–11).
     let delta_l_prime = l2 - l1;
     let delta_c_prime = c2_prime - c1_prime;
-    let c_prod = c1_prime * c2_prime;
+    let zero_chroma = c1_prime == 0.0 || c2_prime == 0.0;
 
-    let delta_h_prime_deg = if c_prod == 0.0 {
+    let delta_h_prime_deg = if zero_chroma {
         0.0
     } else {
         let diff = h2_prime - h1_prime;
@@ -155,13 +155,14 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
             diff + 360.0
         }
     };
-    let delta_big_h_prime = 2.0 * c_prod.sqrt() * (0.5 * delta_h_prime_deg).to_radians().sin();
+    let c_geom = c1_prime.sqrt() * c2_prime.sqrt();
+    let delta_big_h_factor = 2.0 * (0.5 * delta_h_prime_deg).to_radians().sin();
 
     // Step 3: CIEDE2000 Color-Difference Delta E_00 (Eqs. 12–22).
-    let l_bar_prime = 0.5 * (l1 + l2);
-    let c_bar_prime = 0.5 * (c1_prime + c2_prime);
+    let l_bar_prime = midpoint_finite(l1, l2);
+    let c_bar_prime = midpoint_finite(c1_prime, c2_prime);
 
-    let h_bar_prime_deg = if c_prod == 0.0 {
+    let h_bar_prime_deg = if zero_chroma {
         h1_prime + h2_prime
     } else {
         let h_sum = h1_prime + h2_prime;
@@ -184,18 +185,34 @@ pub fn delta_e2000(lab1: [f64; 3], lab2: [f64; 3]) -> f64 {
 
     let r_c = 2.0 * c7_ratio(c_bar_prime).sqrt();
 
-    let l_minus_50_sq = (l_bar_prime - 50.0) * (l_bar_prime - 50.0);
-    let s_l = 1.0 + (0.015 * l_minus_50_sq) / (20.0 + l_minus_50_sq).sqrt();
+    let l_minus_50_abs = (l_bar_prime - 50.0).abs();
+    let s_l = 1.0 + 0.015 * l_minus_50_abs * (l_minus_50_abs / 20.0_f64.sqrt().hypot(l_minus_50_abs));
     let s_c = 1.0 + 0.045 * c_bar_prime;
-    let s_h = 1.0 + 0.015 * c_bar_prime * t;
+    let s_h = 1.0 + (0.015 * t) * c_bar_prime;
     let r_t = -(2.0 * delta_theta).to_radians().sin() * r_c;
 
     let term_l = delta_l_prime / s_l;
     let term_c = delta_c_prime / s_c;
-    let term_h = delta_big_h_prime / s_h;
+    let term_h = if delta_big_h_factor == 0.0 { 0.0 } else { (c_geom / s_h) * delta_big_h_factor };
 
-    let radicand = term_l * term_l + term_c * term_c + term_h * term_h + r_t * term_c * term_h;
-    if radicand <= 0.0 { 0.0 } else { radicand.sqrt() }
+    if !(term_l.is_finite() && term_c.is_finite() && term_h.is_finite()) {
+        return f64::NAN;
+    }
+    let scale = term_l.abs().max(term_c.abs()).max(term_h.abs());
+    if scale == 0.0 {
+        return 0.0;
+    }
+    let tl = term_l / scale;
+    let tc = term_c / scale;
+    let th = term_h / scale;
+    let radicand = tl * tl + tc * tc + th * th + r_t * tc * th;
+    if radicand <= 0.0 { 0.0 } else { scale * radicand.sqrt() }
+}
+
+/// Overflow-safe arithmetic midpoint `0.5 * (u + v)` for finite `f64` inputs.
+#[inline]
+fn midpoint_finite(u: f64, v: f64) -> f64 {
+    if u.abs() > 1e150 || v.abs() > 1e150 { 0.5 * u + 0.5 * v } else { 0.5 * (u + v) }
 }
 
 /// Evaluate $C^7 / (C^7 + 25^7)$ without `f64` overflow at large chroma $C > 25$.
@@ -385,6 +402,29 @@ mod tests {
         assert!(same.is_finite() && same == 0.0, "expected 0.0 for identical large finite Lab, got {same}");
         let shifted = delta_e2000([50.0, 1e50, 0.0], [51.0, 1e50, 0.0]);
         assert!(shifted.is_finite() && shifted > 0.0, "expected positive finite delta E, got {shifted}");
+    }
+
+    #[test]
+    fn delta_e2000_extreme_1e200_inputs_remain_finite_and_symmetric() {
+        // CB-1356: c1_prime * c2_prime overflows f64 above ~1.34e154; identical 1e200 chroma must yield 0.0.
+        let same_chroma = delta_e2000([50.0, 1e200, 0.0], [50.0, 1e200, 0.0]);
+        assert_eq!(same_chroma, 0.0, "expected 0.0 for identical 1e200 chroma, got {same_chroma}");
+
+        // Distinct chroma and hue at 1e200 must stay finite, positive, and symmetric.
+        let diff_chroma = delta_e2000([50.0, 1e200, 0.0], [50.0, 2e200, 0.0]);
+        assert!(diff_chroma.is_finite() && diff_chroma > 0.0, "expected finite positive diff_chroma, got {diff_chroma}");
+        assert!((diff_chroma - delta_e2000([50.0, 2e200, 0.0], [50.0, 1e200, 0.0])).abs() < 1e-12);
+
+        let diff_hue = delta_e2000([50.0, 1e200, 0.0], [50.0, 0.0, 1e200]);
+        assert!(diff_hue.is_finite() && diff_hue > 0.0, "expected finite positive diff_hue, got {diff_hue}");
+        assert!((diff_hue - delta_e2000([50.0, 0.0, 1e200], [50.0, 1e200, 0.0])).abs() < 1e-12);
+
+        // Extreme lightness must not overflow (l_bar_prime - 50)^2 or term_l^2.
+        assert_eq!(delta_e2000([1e200, 1e200, 0.0], [1e200, 1e200, 0.0]), 0.0);
+        let diff_lightness = delta_e2000([1e200, 0.0, 0.0], [2e200, 0.0, 0.0]);
+        assert!(diff_lightness.is_finite() && diff_lightness > 0.0, "expected finite positive diff_lightness, got {diff_lightness}");
+        let opp_lightness = delta_e2000([-1e200, 0.0, 0.0], [1e200, 0.0, 0.0]);
+        assert!(opp_lightness.is_finite() && opp_lightness > 0.0, "expected finite positive opp_lightness, got {opp_lightness}");
     }
 
     #[test]
