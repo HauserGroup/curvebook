@@ -422,7 +422,7 @@ pub fn predict_linear_oos(
         let mut var_fit = 0.0_f64;
         for j in 0..p {
             let xj = x_new.get(r, j).unwrap_or(0.0);
-            if !xj.is_finite() || (!beta[j].is_finite() && xj.abs() > 1e-12) {
+            if !xj.is_finite() || (!beta[j].is_finite() && xj != 0.0) {
                 non_estimable = true;
                 break;
             }
@@ -431,13 +431,13 @@ pub fn predict_linear_oos(
             }
             for k in 0..p {
                 let xk = x_new.get(r, k).unwrap_or(0.0);
-                if !xk.is_finite() || (!beta[k].is_finite() && xk.abs() > 1e-12) {
+                if !xk.is_finite() || (!beta[k].is_finite() && xk != 0.0) {
                     non_estimable = true;
                     break;
                 }
                 let cjk = cov_beta[j].get(k).copied().unwrap_or(0.0);
                 if !cjk.is_finite() {
-                    if xj.abs() > 1e-12 && xk.abs() > 1e-12 {
+                    if xj != 0.0 && xk != 0.0 {
                         non_estimable = true;
                         break;
                     }

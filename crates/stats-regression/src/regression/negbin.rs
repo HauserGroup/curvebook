@@ -351,6 +351,30 @@ pub fn multiple_negbin_regression(
     Ok(bundle.result)
 }
 
+fn negbin_fisher_weights_and_pearson_chi2(y_counts: &[f64], mus: &[f64], theta_hat: f64, poisson_limit_reached: bool) -> (Vec<f64>, f64) {
+    let mut info_weights = Vec::with_capacity(y_counts.len());
+    let mut pearson_acc = NeumaierSum::new();
+    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
+        let mu_pos = if mur.is_finite() && mur > 0.0 { mur } else { 0.0 };
+        let (w_i, var_i) = if poisson_limit_reached {
+            (mu_pos, mu_pos)
+        } else if mu_pos > 0.0 && theta_hat.is_finite() && theta_hat > 0.0 {
+            let factor = 1.0 + mu_pos / theta_hat;
+            (mu_pos / factor, mu_pos * factor)
+        } else {
+            (0.0, 0.0)
+        };
+        info_weights.push(w_i);
+        if var_i > 0.0 {
+            let diff = yr - mu_pos;
+            pearson_acc.add(diff * (diff / var_i));
+        } else if yr != 0.0 {
+            pearson_acc.add(f64::INFINITY);
+        }
+    }
+    (info_weights, pearson_acc.total())
+}
+
 pub(super) fn multiple_negbin_regression_with_options(
     x: &DenseMatrix,
     y_counts: &[f64],
@@ -532,16 +556,7 @@ pub(super) fn multiple_negbin_regression_with_options(
     };
 
     // Fisher information & Pearson chi-square at final (mu, theta).
-    let mut info_weights = Vec::with_capacity(n);
-    let mut pearson_acc = NeumaierSum::new();
-    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
-        let mu_c = mur.max(1e-12);
-        let (w_i, var_i) =
-            if poisson_limit_reached { (mur.max(0.0), mu_c) } else { ((theta_hat * mu_c) / (theta_hat + mu_c), mu_c + (mu_c * mu_c) / theta_hat) };
-        info_weights.push(w_i);
-        pearson_acc.add((yr - mu_c).powi(2) / var_i);
-    }
-    let pearson_chi2 = pearson_acc.total();
+    let (info_weights, pearson_chi2) = negbin_fisher_weights_and_pearson_chi2(y_counts, &mus, theta_hat, poisson_limit_reached);
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
     let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;

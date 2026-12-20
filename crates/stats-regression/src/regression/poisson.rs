@@ -227,11 +227,15 @@ pub(super) fn multiple_poisson_regression_with_options(
     let dev_null = (2.0 * half_dev_null_acc.total()).max(0.0);
     let dev_resid = (2.0 * hd_curr).max(0.0);
 
-    let info_weights: Vec<f64> = mus.iter().map(|&mur| mur.max(0.0)).collect();
+    let info_weights: Vec<f64> = mus.iter().map(|&mur| if mur.is_finite() && mur > 0.0 { mur } else { 0.0 }).collect();
     let mut pearson_acc = NeumaierSum::new();
     for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
-        let wr_dev = mur.max(1e-12);
-        pearson_acc.add((yr - wr_dev).powi(2) / wr_dev);
+        if mur.is_finite() && mur > 0.0 {
+            let diff = yr - mur;
+            pearson_acc.add(diff * (diff / mur));
+        } else if yr != 0.0 {
+            pearson_acc.add(f64::INFINITY);
+        }
     }
     let pearson_chi2 = pearson_acc.total();
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
