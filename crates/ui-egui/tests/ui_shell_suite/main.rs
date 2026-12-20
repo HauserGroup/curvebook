@@ -23,6 +23,7 @@ mod dialog_hygiene;
 mod dialogs_canvas;
 mod duplicate_controls;
 mod feedback_github_issue;
+mod fixtures;
 mod form_ctx_parity;
 mod frame_budget_bench;
 mod frequency_histogram_ui;

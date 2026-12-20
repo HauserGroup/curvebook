@@ -27,13 +27,12 @@ use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUn
 use curvebook_ui_egui::egui_shell::widgets::dropdown;
 use curvebook_ui_egui::egui_shell::{FrameInspectEntryInput, color32_to_rgba8, rgba8_to_color32};
 use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, locale_display_name, locale_picker_label};
-use curvebook_ui_egui::interaction::PointerButton;
 use curvebook_ui_egui::os_integration::{OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter};
 use curvebook_ui_egui::search_engine::{SearchRecents, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, query_unified};
 use curvebook_ui_egui::theme::wcag_contrast_ratio;
 use curvebook_ui_egui::{
-    ClipboardBundle, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, EguiSurfaceScanner, FontBook, UI_COMMANDS,
-    WorkspaceLayoutPreferences, curated_menu_bar, format_shortcut_for_os, is_desktop_host_routed_command, menu_bar_tooltips, tr,
+    ClipboardBundle, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, EguiSurfaceScanner, FontBook, WorkspaceLayoutPreferences,
+    curated_menu_bar, format_shortcut_for_os, is_desktop_host_routed_command, menu_bar_tooltips,
 };
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -43,128 +42,21 @@ use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert
 
 // === Shared suite helpers ===
 
-fn err_s<T, E: std::fmt::Display>(r: Result<T, E>) -> Result<T, String> {
-    r.map_err(|e| e.to_string())
-}
-
-fn exec_all(app: &mut UiApp, cmds: &[(&str, Value)]) -> TestRes {
-    for (c, p) in cmds {
-        exec(app, c, p.clone())?;
-    }
-    Ok(())
-}
-
-fn set_doc_and_sync(app: &mut UiApp, doc: ProjectDocument) {
-    *app.session_mut() = Session::from_document(doc);
-    app.sync_views();
-}
-
-fn click_seq<S>(driver: &mut EguiHumanPathDriver<'_, S>, wids: &[&str]) -> TestRes {
-    for &w in wids {
-        driver.click_widget_id(w)?;
-    }
-    Ok(())
-}
-
-fn rclick<S>(driver: &mut EguiHumanPathDriver<'_, S>, pos: Pos2) -> TestRes {
-    driver.click_at_button(pos, PointerButton::Secondary, KeyModifiers::default())
-}
-
-fn rclick_wid<S>(driver: &mut EguiHumanPathDriver<'_, S>, wid: &str) -> TestRes {
-    rclick(driver, widget_center(driver, wid)?)
-}
-
 fn nav_open<S>(driver: &mut EguiHumanPathDriver<'_, S>, chip: &str, sheet: &str) -> TestRes {
     select_nav_kind_filter(driver, chip)?;
     driver.click_widget_id(sheet)
-}
-
-fn active_id(app: &UiApp) -> Option<&str> {
-    app.document().active_sheet_id.as_ref().map(SheetId::as_str)
 }
 
 fn split_ids(app: &UiApp) -> (Option<&str>, Option<&str>) {
     (app.split.primary_sheet_id.as_ref().map(SheetId::as_str), app.split.secondary_sheet_id.as_ref().map(SheetId::as_str))
 }
 
-fn wid_enabled<S>(driver: &EguiHumanPathDriver<'_, S>, wid: &str) -> Result<bool, String> {
-    Ok(settled_widget(driver, wid)?.enabled)
-}
-
 fn wcag(fg: egui::Color32, bg: egui::Color32) -> f64 {
     wcag_contrast_ratio(color32_to_rgba8(fg), color32_to_rgba8(bg))
 }
 
-fn ctrl_ok(app: &mut UiApp, id: u64, method: &str, params: Option<&Value>) -> Result<Value, String> {
-    let req = if let Some(p) = params { json!({ "id": id, "method": method, "params": p }) } else { json!({ "id": id, "method": method }) };
-    let r = call_control(app, &req)?;
-    assert_eq!(r["ok"], json!(true));
-    Ok(r)
-}
-
-fn assert_present<S>(driver: &EguiHumanPathDriver<'_, S>, wids: &[&str], ctx: &str) {
-    for &w in wids {
-        assert!(has_widget(driver, w), "{ctx}: missing `{w}`");
-    }
-}
-
-fn assert_absent<S>(driver: &EguiHumanPathDriver<'_, S>, wids: &[&str], ctx: &str) {
-    for &w in wids {
-        assert!(!has_widget(driver, w), "{ctx}: unexpected `{w}`");
-    }
-}
-
-fn seed_xy_row_titled_app() -> Result<UiApp, String> {
-    let mut app = ShellFixture::new("Dose Response Project")
-        .with_xy("ds-xy", "Dose Response", "X", &[1.0, 2.0, 4.0], &[("Y1", &[10.0, 25.0, 50.0]), ("Y2", &[12.0, 28.0, 52.0])])
-        .with_graph("gs-1", "Dose Curve", "ds-xy", None, true)
-        .with_active_sheet("ds-xy")
-        .into_app();
-    exec(&mut app, "table.setRowTitles", json!({ "sheet_id": "ds-xy", "titles": ["Control", "Low Dose", "High Dose"] }))?;
-    app.egui_views.trailing_collapsed_rail = false;
-    app.sync_views();
-    Ok(app)
-}
-
-fn composite_layout_spec() -> LayoutSpec {
-    LayoutSpec {
-        items: vec![
-            LayoutItem::LiveGraph {
-                id: "panel-a".into(),
-                graph_sheet_id: SheetId::from("graph-1"),
-                bounds_pt: RectPt::new(24.0, 32.0, 320.0, 220.0),
-                scale_percent: 100.0,
-                badge_override: Some("A".into()),
-            },
-            LayoutItem::TextCallout {
-                id: "callout-1".into(),
-                bounds_pt: RectPt::new(360.0, 48.0, 160.0, 64.0),
-                markdown: "Composite publication figure panel".into(),
-                font_size_pt: 11.0,
-            },
-        ],
-        ..LayoutSpec::default()
-    }
-}
-
-fn make_driver_with_fonts(app: UiApp, metrics: ViewportMetrics, fonts: egui::FontDefinitions) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-    let mut driver = EguiHumanPathDriver::with_tokens_and_fonts(ShellTestState::new(app), metrics, tokens, fonts, |ui, meta, st| {
-        let rep = render_egui_shell_frame(ui, &st.app, &mut st.views, meta, &mut st.intents);
-        (st.leading_rect_pt, st.trailing_rect_pt, st.footer_rect_pt) = (rep.leading_dock_rect_pt, rep.trailing_dock_rect_pt, rep.footer_rect_pt);
-    });
-    driver.set_bleed_policy(TextBleedPolicy::AllowVerticalScrollClip);
-    driver.set_post_frame_hook(|st, settled| {
-        if settled {
-            st.app.egui_views = st.views.clone();
-            let _ = st.intents.commit_if_settled(&mut st.app, false);
-            st.views = st.app.egui_views.clone();
-        } else {
-            st.intents.clear();
-        }
-    });
-    driver.run_settled();
-    driver
+fn press_esc<S>(driver: &mut EguiHumanPathDriver<'_, S>) {
+    driver.press_egui_key(Key::Escape, Modifiers::NONE);
 }
 
 fn assert_clean_section_9_4(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
@@ -245,7 +137,7 @@ fn make_top_driver(state: TopChromeHarnessState, metrics: ViewportMetrics, local
 }
 
 fn seed_xy_graph(state: &mut TopChromeHarnessState, ds: &str, gs: &str, rows: usize) -> TestRes {
-    exec_all(
+    exec_batch(
         &mut state.app,
         &[
             ("sheet.createData", json!({ "sheet_id": ds, "title": "Assay Data", "kind": "xy", "cols": 3, "rows": rows })),
@@ -337,7 +229,7 @@ fn r20_18_and_r20_9_logo_home_button_and_icon_only_undo_redo_tooltips() -> TestR
                 driver.step_single_frame();
             }
             driver.run_settled();
-            assert!(wid_enabled(&driver, wid)?);
+            assert!(widget_enabled(&driver, wid)?);
             driver.hover_widget_id(wid)?;
             assert!(driver.visible_tooltip_texts().iter().any(|t| t.contains(sc)));
             if wid == "toolbar.undo" {
@@ -353,7 +245,7 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     let mut driver = make_top_driver(TopChromeHarnessState::new("en", true), ViewportMetrics::new(1280.0, 720.0, 1.0), "en");
     assert_present(&driver, &["toolbar.new", "toolbar.open"], "empty");
     assert_absent(&driver, &["toolbar.analyze"], "empty");
-    assert!(!wid_enabled(&driver, "toolbar.split")?);
+    assert!(!widget_enabled(&driver, "toolbar.split")?);
     let app = &mut driver.state_mut().app;
     exec(app, "sheet.createData", json!({ "sheet_id": "ds-col", "title": "Column Controls", "kind": "column", "cols": 3, "rows": 6 }))?;
     for col in 0..3 {
@@ -363,7 +255,7 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     }
     driver.run_settled();
     // R27.4 / R31.3: DataStructured exposes Analyze + Change + Import + Export; Navigator keeps New Graph.
-    assert!(wid_enabled(&driver, "toolbar.analyze")? && wid_enabled(&driver, "nav.new.graphs")?);
+    assert!(widget_enabled(&driver, "toolbar.analyze")? && widget_enabled(&driver, "nav.new.graphs")?);
     assert_absent(&driver, &["toolbar.new_graph"], "data_nav_expanded");
     let app = &mut driver.state_mut().app;
     exec(app, "sheet.createData", json!({ "sheet_id": "ds-mv", "title": "Cohort MV", "kind": "multiple_variables", "cols": 3, "rows": 4 }))?;
@@ -375,18 +267,18 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
     select_sheet(&mut driver.state_mut().app, &rs_id)?;
     driver.run_settled();
     for wid in ["toolbar.edit_params", "toolbar.change_data", "toolbar.interpret"] {
-        assert!(wid_enabled(&driver, wid)?, "ResultSheet `{wid}` disabled");
+        assert!(widget_enabled(&driver, wid)?, "ResultSheet `{wid}` disabled");
     }
     assert_absent(&driver, &["toolbar.methods_report", "toolbar.diagnostics"], "result_r27_2");
     let cmds = [("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col" })), ("sheet.select", json!({ "sheet_id": "gs-col" }))];
-    exec_all(&mut driver.state_mut().app, &cmds)?;
+    exec_batch(&mut driver.state_mut().app, &cmds)?;
     driver.run_settled();
     assert_present(&driver, &["toolbar.graph_type", "toolbar.format", "toolbar.format_points", "toolbar.export_figure"], "graph");
     assert_absent(&driver, &["toolbar.axes", "toolbar.format_graph", "toolbar.export_svg"], "graph");
     if let Some(info_id) = driver.state().app.document().info_sheets.first().map(|s| s.id.as_str().to_owned()) {
         let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": info_id }));
         driver.run_settled();
-        assert!(wid_enabled(&driver, "toolbar.info_add_constant")?);
+        assert!(widget_enabled(&driver, "toolbar.info_add_constant")?);
         let ng = settled_widget(&driver, "nav.new.graphs")?;
         assert!(ng.command_id.as_deref() == Some("graph.create") && ng.enabled);
         let graphs_before = driver.state().app.document().graph_sheets.len();
@@ -397,7 +289,7 @@ fn top_chrome_tier2_adaptive_strips_all_sheet_contexts_and_overflow_menu() -> Te
         driver.click_widget_id("toolbar.info_add_constant")?;
     }
     let lcmds = [("layout.create", json!({ "sheet_id": "ls-1", "title": "Figure 1" })), ("sheet.select", json!({ "sheet_id": "ls-1" }))];
-    exec_all(&mut driver.state_mut().app, &lcmds)?;
+    exec_batch(&mut driver.state_mut().app, &lcmds)?;
     driver.run_settled();
     let cb = settled_widget(&driver, "toolbar.layout_composer")?;
     assert_eq!((cb.command_id.as_deref(), cb.label.as_str()), (Some("ui.layout.composer.open"), tr("en", "cmd.ui.layout.composer.open")));
@@ -564,11 +456,11 @@ fn da_05_06_top_chrome_popups_dismiss_on_escape() -> TestRes {
 
 #[test]
 fn aud_07_23_08_14_18_and_09_26_44_history_top_bar_fit_search_recents_and_palette() -> TestRes {
-    let mut doc_h = err_s(ProjectDocument::new("Hist"))?;
+    let mut doc_h = map_err_str(ProjectDocument::new("Hist"))?;
     let mut views = EguiShellViewState::default();
     for id in ["s1", "s2", "s3", "s4"] {
-        let tbl = err_s(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1))?;
-        doc_h.data_sheets.push(err_s(DataSheet::new(id, id, TableArchetype::Column(tbl)))?);
+        let tbl = map_err_str(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1))?;
+        doc_h.data_sheets.push(map_err_str(DataSheet::new(id, id, TableArchetype::Column(tbl)))?);
         views.record_active_sheet_visit(&SheetId::new(id));
     }
     views.history_cursor = 2;
@@ -597,8 +489,8 @@ fn aud_07_23_08_14_18_and_09_26_44_history_top_bar_fit_search_recents_and_palett
     for cmd in ["table.importPrism", "table.importPzfx", "table.importXlsx"] {
         assert!(is_desktop_host_routed_command(cmd));
     }
-    let mut doc_cp = err_s(ProjectDocument::new("Palette"))?;
-    doc_cp.info_sheets.push(err_s(InfoSheet::new_preseeded("info-1", "Info"))?);
+    let mut doc_cp = map_err_str(ProjectDocument::new("Palette"))?;
+    doc_cp.info_sheets.push(map_err_str(InfoSheet::new_preseeded("info-1", "Info"))?);
     let mut app = UiApp::from_session(Session::from_document(doc_cp));
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-1", "kind": "xy", "cols": 1, "rows": 2, "auto_graph": false }))?;
     select_sheet(&mut app, "info-1")?;
@@ -732,21 +624,21 @@ fn r15_8_curated_menu_bar_hygiene_and_parity() -> TestRes {
         ("graph.create", json!({ "sheet_id": "gs-menu", "data_sheet_id": "ds-menu" })),
         ("layout.create", json!({ "sheet_id": "ls-menu", "title": "Menu Layout" })),
     ];
-    exec_all(&mut app, &seed_cmds)?;
+    exec_batch(&mut app, &seed_cmds)?;
     app.sync_views();
     for (path, expected_cmd) in [
         ("File/Import/Import Data", "ui.import.data.open"),
         ("File/Import/Plate Map Editor", "ui.import.reshape.open"),
         ("Change/Convert Table Format", "ui.table.convertArchetype.open"),
     ] {
-        let res = err_s(dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": path })))?;
+        let res = map_err_str(dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": path })))?;
         assert_eq!(res["command_id"], expected_cmd);
         app.canvas_dialogs.active_dialog = ActiveDialog::None;
     }
     let set_cell_spec = engine_cmd::registry().get("table.setCell").ok_or("missing table.setCell spec")?;
     assert!(!collect_menu_ids(&curated_menu_bar(&app)).contains(&set_cell_spec.id));
     let leg_p = json!({ "path": set_cell_spec.menu_path, "params": { "sheet_id": "ds-menu", "row": 1, "col": 0, "value": 9.0 } });
-    assert_eq!(err_s(dispatch_gui_action(&mut app, "ui.invoke_menu", leg_p))?["command_id"], "table.setCell");
+    assert_eq!(map_err_str(dispatch_gui_action(&mut app, "ui.invoke_menu", leg_p))?["command_id"], "table.setCell");
     app.sync_views();
     let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 820.0);
     let file_subs = [
@@ -831,10 +723,12 @@ fn seed_xy_design_app() -> Result<UiApp, String> {
 }
 
 #[test]
-fn tokens_meet_wcag_aa_and_r15_gui_37_hover_contrast_across_all_modes() {
+fn tokens_meet_wcag_aa_contrast_and_role_invariants_across_all_modes() {
     for mode in UiThemeMode::ALL {
         let (spec, t) = (UiThemeSpec::for_mode(mode), Tokens::for_mode(mode));
-        assert!(spec.meets_wcag_aa() && spec.meets_wcag_aa_borders() && t.meets_wcag_aa());
+        assert!(spec.meets_wcag_aa() && spec.meets_wcag_aa_borders() && t.meets_wcag_aa() && t.contrast_violations().is_empty(), "{mode:?}");
+        assert!(color32_to_rgba8(t.excluded_cell_text).to_oklch().c <= 0.02 && color32_to_rgba8(t.role_num).to_oklch().c <= 0.02, "{mode:?}");
+        assert!(t.text_link == rgba8_to_color32(spec.accent) && t.text_link != t.text_primary, "{mode:?}");
         for (lbl, fg, bg, min) in [
             ("hover_bg/panel_bg", t.hover_bg, t.panel_bg, 1.30),
             ("hover_bg/button_bg", t.hover_bg, t.button_bg, 1.25),
@@ -843,11 +737,23 @@ fn tokens_meet_wcag_aa_and_r15_gui_37_hover_contrast_across_all_modes() {
             ("on_accent/accent_hover", t.on_accent, t.accent_hover, 4.5),
             ("text_muted/panel_bg", t.text_muted, t.panel_bg, 4.5),
             ("text_muted/surface_bg", t.text_muted, t.surface_bg, 4.5),
+            ("selected_accent_text/active_bg", t.selected_accent_text(), t.active_bg, 4.5),
+            ("accent/active_bg", t.accent, t.active_bg, 3.0),
+            ("accent/surface_bg", t.accent, t.surface_bg, 4.5),
+            ("accent/panel_bg", t.accent, t.panel_bg, 4.5),
+            ("accent/button_bg", t.accent, t.button_bg, 4.5),
+            ("accent/header_bg", t.accent, t.header_bg, 4.5),
+            ("excluded_cell_text/surface_bg", t.excluded_cell_text, t.surface_bg, 4.5),
+            ("excluded_cell_text/panel_bg", t.excluded_cell_text, t.panel_bg, 4.5),
+            ("excluded_cell_text/active_bg", t.excluded_cell_text, t.active_bg, 4.5),
+            ("role_num/surface_recessed", t.role_num, t.surface_recessed, 4.5),
         ] {
             let r = wcag(fg, bg);
             assert!(r >= min, "{mode:?} {lbl} {r:.2} < {min}");
         }
     }
+    let hc = Tokens::for_mode(UiThemeMode::HighContrast);
+    assert!(wcag(hc.excluded_cell_text, hc.surface_bg) >= 7.0 && wcag(hc.excluded_cell_text, hc.panel_bg) >= 7.0);
 }
 
 #[test]
@@ -908,13 +814,13 @@ fn broken_link_provenance_exposes_non_color_text_and_tooltip() -> TestRes {
         let mut app = seed_xy_design_app()?;
         let mut doc = app.document().clone();
         if add_failed_rs {
-            let mut spec = err_s(AnalysisSpec::new("res-failed", "ds-xy", AnalysisKind::DescriptiveStats(Default::default())))?;
+            let mut spec = map_err_str(AnalysisSpec::new("res-failed", "ds-xy", AnalysisKind::DescriptiveStats(Default::default())))?;
             spec.custom_title = Some("Failed Descriptive".into());
-            let mut rs = err_s(ResultSheet::new(spec))?;
+            let mut rs = map_err_str(ResultSheet::new(spec))?;
             rs.status = ResultStatus::Failed { code: ErrorCode::BadInput, message: "insufficient numeric observations".into() };
-            err_s(doc.add_result_sheet(rs))?;
+            map_err_str(doc.add_result_sheet(rs))?;
         }
-        err_s(doc.data_sheet_mut(&target_id).ok_or("missing ds-xy")?.add_linked_region(region))?;
+        map_err_str(doc.data_sheet_mut(&target_id).ok_or("missing ds-xy")?.add_linked_region(region))?;
         set_doc_and_sync(&mut app, doc);
         let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
         let indicator = settled_widget(&driver, "status.link_indicator")?.clone();
@@ -1037,7 +943,7 @@ fn modal_footers_follow_cancel_secondary_primary_order_and_render_cleanly() -> T
 fn visual_review_renders_all_viewports_and_themes() -> TestRes {
     let out_dir: Option<PathBuf> = std::env::var_os("CURVEBOOK_VISUAL_REVIEW_DIR").filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(dir) = &out_dir {
-        err_s(std::fs::create_dir_all(dir))?;
+        map_err_str(std::fs::create_dir_all(dir))?;
     }
     let cases = [
         ("light_1280x800.png", UiThemeMode::Light, 1280u32, 800u32, None),
@@ -1058,14 +964,14 @@ fn visual_review_renders_all_viewports_and_themes() -> TestRes {
         }
         app.sync_views();
         let spec = RenderTargetSpec { width_px, height_px, dpi: 96 };
-        let (png_bytes, rw, rh) = err_s(app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?;
+        let (png_bytes, rw, rh) = map_err_str(app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?;
         assert!(png_bytes.starts_with(PNG_SIGNATURE) && (rw, rh) == (width_px, height_px));
         if has_dialog {
-            let (dlg_bytes, dw, dh) = err_s(app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::Dialog))?;
+            let (dlg_bytes, dw, dh) = map_err_str(app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::Dialog))?;
             assert!(dlg_bytes.starts_with(PNG_SIGNATURE) && dw > 100 && dh > 100 && dw < width_px && dh < height_px);
         }
         if let Some(dir) = &out_dir {
-            err_s(std::fs::write(dir.join(filename), &png_bytes))?;
+            map_err_str(std::fs::write(dir.join(filename), &png_bytes))?;
         }
         rendered.push((filename, png_bytes));
     }
@@ -1076,32 +982,6 @@ fn visual_review_renders_all_viewports_and_themes() -> TestRes {
 }
 
 #[test]
-fn da_05_02_dark_hc_selected_accent_text_and_accent_border_contrast() {
-    for mode in UiThemeMode::ALL {
-        let t = Tokens::for_mode(mode);
-        assert!(t.contrast_violations().is_empty() && wcag(t.selected_accent_text(), t.active_bg) >= 4.5 && wcag(t.accent, t.active_bg) >= 3.0);
-        for bg in [t.surface_bg, t.panel_bg, t.button_bg, t.header_bg] {
-            assert!(wcag(t.accent, bg) >= 4.5);
-        }
-    }
-}
-
-#[test]
-fn r20_14_excluded_cell_role_num_and_text_link_tokens_across_themes() {
-    for mode in UiThemeMode::ALL {
-        let (spec, t) = (UiThemeSpec::for_mode(mode), Tokens::for_mode(mode));
-        assert!(color32_to_rgba8(t.excluded_cell_text).to_oklch().c <= 0.02 && color32_to_rgba8(t.role_num).to_oklch().c <= 0.02);
-        assert!(t.text_link == rgba8_to_color32(spec.accent) && t.text_link != t.text_primary);
-        for bg in [t.surface_bg, t.panel_bg, t.active_bg] {
-            assert!(wcag(t.excluded_cell_text, bg) >= 4.5);
-        }
-        assert!(wcag(t.role_num, t.surface_recessed) >= 4.5);
-    }
-    let hc = Tokens::for_mode(UiThemeMode::HighContrast);
-    assert!(wcag(hc.excluded_cell_text, hc.surface_bg) >= 7.0 && wcag(hc.excluded_cell_text, hc.panel_bg) >= 7.0);
-}
-
-#[test]
 fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
     let mut app = seed_xy_design_app()?;
     app.host_draws_menu_bar = true;
@@ -1109,9 +989,9 @@ fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
     driver.click_widget_id("toolbar.command_palette")?;
     assert!(has_widget(&driver, "palette.dialog"));
     let mut doc = seed_xy_design_app()?.document().clone();
-    let mut info = err_s(InfoSheet::new_preseeded("info-1", "Assay Metadata"))?;
-    err_s(info.set_constant("VehicleMass", ConstantValue::Number(12.5), Some("mg".into())))?;
-    err_s(doc.add_info_sheet(info))?;
+    let mut info = map_err_str(InfoSheet::new_preseeded("info-1", "Assay Metadata"))?;
+    map_err_str(info.set_constant("VehicleMass", ConstantValue::Number(12.5), Some("mg".into())))?;
+    map_err_str(doc.add_info_sheet(info))?;
     let fit_id = SheetId::from("res-fit-hook");
     let mut nl = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
     let hook = HookSource::InfoConstant { info_sheet_id: Some(SheetId::from("info-1")), constant_name: "VehicleMass".into() };
@@ -1122,9 +1002,9 @@ fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
         lower_bound: None,
         upper_bound: None,
     }];
-    let mut fit_spec = err_s(AnalysisSpec::new("4PL Fit", SheetId::from("ds-xy"), AnalysisKind::NonlinearRegression(Box::new(nl))))?;
+    let mut fit_spec = map_err_str(AnalysisSpec::new("4PL Fit", SheetId::from("ds-xy"), AnalysisKind::NonlinearRegression(Box::new(nl))))?;
     fit_spec.id = fit_id.clone();
-    err_s(doc.add_result_sheet(err_s(ResultSheet::new(fit_spec))?))?;
+    map_err_str(doc.add_result_sheet(map_err_str(ResultSheet::new(fit_spec))?))?;
     let mut fit_app = UiApp::from_session(Session::from_document(doc));
     let snap = fit_app.document().clone();
     assert!(fit_app.canvas_dialogs.open_edit_parameters(&snap, &fit_id));
@@ -1142,9 +1022,9 @@ fn r20_14_clickable_links_use_link_button_and_open_destinations() -> TestRes {
 fn r20_21_cell_exclusion_tooltip_uses_show_tooltip_card_delay_and_dismissal() -> TestRes {
     let mut doc = seed_xy_design_app()?.document().clone();
     let ds = doc.data_sheet_mut(&SheetId::from("ds-xy")).ok_or("missing ds-xy")?;
-    err_s(ds.set_excluded_with_reason(CellCoord::new(1, 0, 0), "rout_outlier", "Contaminated well", "2026-11-27T00:00:00Z"))?;
+    map_err_str(ds.set_excluded_with_reason(CellCoord::new(1, 0, 0), "rout_outlier", "Contaminated well", "2026-11-27T00:00:00Z"))?;
     ds.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: "B03".into() });
-    err_s(doc.select_in_navigator(&SheetId::from("ds-xy")))?;
+    map_err_str(doc.select_in_navigator(&SheetId::from("ds-xy")))?;
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.sync_views();
     let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
@@ -1171,8 +1051,8 @@ fn r20_21_cell_exclusion_tooltip_uses_show_tooltip_card_delay_and_dismissal() ->
 
 fn verify_shell_push_literals(needle: &str, is_known: impl Fn(&str) -> bool) -> TestRes {
     fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) -> TestRes {
-        for entry in err_s(std::fs::read_dir(dir))? {
-            let p = err_s(entry)?.path();
+        for entry in map_err_str(std::fs::read_dir(dir))? {
+            let p = map_err_str(entry)?.path();
             if p.is_dir() {
                 collect_rs(&p, out)?;
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
@@ -1186,7 +1066,7 @@ fn verify_shell_push_literals(needle: &str, is_known: impl Fn(&str) -> bool) -> 
     files.sort();
     let (mut total, mut unknown) = (0usize, Vec::new());
     for file in files {
-        let content = err_s(std::fs::read_to_string(&file))?;
+        let content = map_err_str(std::fs::read_to_string(&file))?;
         let clean: String = content
             .lines()
             .map(|l| match l.split_once("//") {
@@ -1213,295 +1093,333 @@ fn verify_shell_push_literals(needle: &str, is_known: impl Fn(&str) -> bool) -> 
 }
 
 #[test]
-fn static_guard_all_egui_shell_push_engine_literals_exist_in_registry() -> TestRes {
-    let reg = engine_cmd::registry();
-    verify_shell_push_literals("push_engine(", |cmd| reg.get(cmd).is_some())
-}
-
-#[test]
-fn static_guard_all_egui_shell_push_ui_literals_exist_in_catalog() -> TestRes {
-    verify_shell_push_literals("push_ui(", |cmd| UI_COMMANDS.iter().any(|u| u.id == cmd) || DESKTOP_HOST_ROUTED_COMMANDS.contains(&cmd))
-}
-
-#[test]
-fn r15_gui_29_grid_row_context_menu_routes_registered_graph_commands() -> TestRes {
-    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1280.0, 800.0);
-    let row_pos = widget_center(&driver, "grid.row_num.1")?;
-    rclick(&mut driver, row_pos)?;
-    assert!(has_widget(&driver, "grid.ctx.show_row_titles") && !wid_enabled(&driver, "grid.ctx.reset_style")?);
-    driver.click_widget_id("grid.ctx.show_row_titles")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    let gs = driver.state().app.document().graph_sheet(&"gs-1".into()).ok_or("missing gs-1")?;
-    assert!(gs.spec.annotations.iter().any(|a| matches!(a, GraphAnnotation::TextBox { markdown, .. } if markdown == "Low Dose")));
-    rclick(&mut driver, row_pos)?;
-    driver.click_widget_id("grid.ctx.style_points")?;
-    assert!(
-        driver.state().last_intent_error.is_none()
-            && matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatSelectedPoints { .. })
-    );
-    driver.click_widget_id("modal.cancel")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    let p = json!({ "sheet_id": "gs-1", "points": [{ "series_index": 0, "point_index": 1 }], "size_pt": 11.0 });
-    exec(&mut driver.state_mut().app, "graph.formatSelectedPoints", p)?;
-    driver.state_mut().app.sync_views();
-    driver.run_settled();
-    rclick_wid(&mut driver, "grid.row_num.1")?;
-    driver.click_widget_id("grid.ctx.reset_style")?;
-    let gs = driver.state().app.document().graph_sheet(&"gs-1".into()).ok_or("missing gs-1")?;
-    assert!(driver.state().last_intent_error.is_none() && gs.spec.point_overrides.is_empty());
+fn static_guard_all_egui_shell_push_literals_exist_in_registries() -> TestRes {
+    struct Case {
+        name: &'static str,
+        needle: &'static str,
+        check: fn(&str) -> bool,
+    }
+    const CASES: &[Case] = &[
+        Case { name: "push_engine", needle: "push_engine(", check: |cmd| engine_cmd::registry().get(cmd).is_some() },
+        Case {
+            name: "push_ui",
+            needle: "push_ui(",
+            check: |cmd| UI_COMMANDS.iter().any(|u| u.id == cmd) || DESKTOP_HOST_ROUTED_COMMANDS.contains(&cmd),
+        },
+    ];
+    for case in CASES {
+        verify_shell_push_literals(case.needle, case.check).map_err(|e| format!("[{}] {e}", case.name))?;
+    }
     Ok(())
 }
 
 #[test]
-fn r15_gui_30_inline_menus_synthesize_parameters_and_open_dialogs() -> TestRes {
-    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
-    for (menu, item, check) in [
-        ("menu.analyze", "menu.ui.analyze.open", (|d: &ActiveDialog| matches!(d, ActiveDialog::AnalyzeSheet { .. })) as fn(&ActiveDialog) -> bool),
-        ("menu.change", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
-        ("menu.change", "menu.ui.table.convertArchetype.open", |d| matches!(d, ActiveDialog::ConvertArchetype { .. })),
-    ] {
-        click_seq(&mut driver, &[menu, item])?;
-        assert!(driver.state().last_intent_error.is_none() && check(&driver.state().app.canvas_dialogs.active_dialog));
+fn r15_gui_29_to_33_context_menus_inline_menus_checkpoints_and_about_modal() -> TestRes {
+    // 29. Grid row context menu routes registered graph commands.
+    {
+        let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1280.0, 800.0);
+        let row_pos = widget_center(&driver, "grid.row_num.1")?;
+        rclick(&mut driver, row_pos)?;
+        assert!(has_widget(&driver, "grid.ctx.show_row_titles") && !widget_enabled(&driver, "grid.ctx.reset_style")?);
+        driver.click_widget_id("grid.ctx.show_row_titles")?;
+        assert_eq!(driver.state().last_intent_error, None);
+        assert!(
+            graph_sheet(&driver.state().app, "gs-1")?
+                .spec
+                .annotations
+                .iter()
+                .any(|a| matches!(a, GraphAnnotation::TextBox { markdown, .. } if markdown == "Low Dose"))
+        );
+        rclick(&mut driver, row_pos)?;
+        driver.click_widget_id("grid.ctx.style_points")?;
+        assert!(
+            driver.state().last_intent_error.is_none()
+                && matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::FormatSelectedPoints { .. })
+        );
         driver.click_widget_id("modal.cancel")?;
         assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+        exec(
+            &mut driver.state_mut().app,
+            "graph.formatSelectedPoints",
+            json!({ "sheet_id": "gs-1", "points": [{ "series_index": 0, "point_index": 1 }], "size_pt": 11.0 }),
+        )?;
+        driver.state_mut().app.sync_views();
+        driver.run_settled();
+        rclick_wid(&mut driver, "grid.row_num.1")?;
+        driver.click_widget_id("grid.ctx.reset_style")?;
+        assert!(driver.state().last_intent_error.is_none() && graph_sheet(&driver.state().app, "gs-1")?.spec.point_overrides.is_empty());
     }
-    driver.state_mut().app.nav.inspector_open = false;
-    driver.run_settled();
-    click_seq(&mut driver, &["menu.change", "menu.ui.inspector.open"])?;
-    assert!(
-        driver.state().last_intent_error.is_none() && driver.state().app.nav.inspector_open && !driver.state().app.egui_views.trailing_collapsed_rail
-    );
-    driver.click_widget_id("nav.sheet.ds-xy")?;
-    let before = driver.state().app.document().data_sheets.len();
-    click_seq(&mut driver, &["menu.insert", "menu.sheet.duplicate"])?;
-    assert!(driver.state().last_intent_error.is_none() && driver.state().app.document().data_sheets.len() == before + 1);
-    Ok(())
-}
 
-#[test]
-fn r15_gui_31_checkpoints_modal_creates_restores_and_deletes_checkpoints() -> TestRes {
-    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
-    driver.click_widget_id("toolbar.command_palette")?;
-    driver.type_text("checkpoint")?;
-    driver.click_widget_id("palette.item.0")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints);
-    set_textbox(&mut driver, "checkpoints.name", "Baseline XY")?;
-    set_textbox(&mut driver, "checkpoints.note", "Before editing cell 0")?;
-    driver.click_widget_id("checkpoints.create")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    let cps = &driver.state().app.document().checkpoints;
-    assert_eq!((cps.len(), cps[0].name.as_str(), cps[0].note.as_str()), (1, "Baseline XY", "Before editing cell 0"));
-    driver.click_widget_id("modal.cancel")?;
-    exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-xy", "row": 0, "col": 0, "value": 999.0 }))?;
-    driver.state_mut().app.sync_views();
-    driver.run_settled();
-    driver.click_widget_id("menu.file")?;
-    driver.hover_widget_id("menu.file.checkpoints")?;
-    driver.click_widget_id("menu.project.listCheckpoints")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints);
-    click_seq(&mut driver, &["checkpoints.restore.0", "checkpoints.restore.confirm.0"])?;
-    assert_eq!(driver.state().last_intent_error, None);
-    let cell = driver.state().app.document().data_sheet(&"ds-xy".into()).and_then(|ds| ds.cell(CellCoord::new(0, 0, 0))).map(|c| &c.value);
-    assert_eq!(cell, Some(&CellValue::Number(10.0)));
-    driver.click_widget_id("checkpoints.delete.0")?;
-    assert!(driver.state().last_intent_error.is_none() && driver.state().app.document().checkpoints.is_empty());
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    Ok(())
-}
-
-#[test]
-fn r15_gui_32_column_cell_right_click_cut_and_canvas_copy_image() -> TestRes {
-    let mut app = UiApp::new();
-    let cmds = [
-        ("sheet.createData", json!({ "sheet_id": "ds-col", "title": "Column Data", "kind": "column", "cols": 2, "rows": 3 })),
-        ("table.setCells", json!({ "sheet_id": "ds-col", "rows": [[42.0, 55.0], [10.0, 20.0]] })),
-        ("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col", "title": "Col Graph" })),
-        ("layout.create", json!({ "sheet_id": "ls-col", "title": "Layout 1" })),
-        ("sheet.select", json!({ "sheet_id": "ds-col" })),
-    ];
-    exec_all(&mut app, &cmds)?;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
-    rclick_wid(&mut driver, "grid.cell.0.0.0")?;
-    driver.click_widget_id("grid.ctx.cut")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    assert!(driver.state().app.document().data_sheet(&"ds-col".into()).and_then(|d| d.cell(CellCoord::new(0, 0, 0))).is_some_and(Cell::is_empty));
-    assert_eq!(driver.state().app.interaction.last_clipboard_text.as_deref(), Some("42"));
-    for (chip, sheet, ctx_wid) in
-        [(None, "nav.sheet.gs-col", "canvas.graph_ctx.copy_image"), (Some("nav.chip.layouts"), "nav.sheet.ls-col", "canvas.layout_ctx.copy_image")]
+    // 30. Inline menus synthesize parameters and open dialogs.
     {
-        if let Some(c) = chip {
-            nav_open(&mut driver, c, sheet)?;
-        } else {
-            driver.click_widget_id(sheet)?;
+        let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
+        for (name, menu, item, check) in [
+            (
+                "analyze",
+                "menu.analyze",
+                "menu.ui.analyze.open",
+                (|d: &ActiveDialog| matches!(d, ActiveDialog::AnalyzeSheet { .. })) as fn(&ActiveDialog) -> bool,
+            ),
+            ("graph_type", "menu.change", "menu.ui.changeGraphType.open", |d| matches!(d, ActiveDialog::ChangeGraphType { .. })),
+            ("convert", "menu.change", "menu.ui.table.convertArchetype.open", |d| matches!(d, ActiveDialog::ConvertArchetype { .. })),
+        ] {
+            click_seq(&mut driver, &[menu, item])?;
+            assert!(driver.state().last_intent_error.is_none() && check(&driver.state().app.canvas_dialogs.active_dialog), "[{name}]");
+            driver.click_widget_id("modal.cancel")?;
+            assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "[{name}]");
         }
-        rclick_wid(&mut driver, "canvas.viewport")?;
-        driver.click_widget_id(ctx_wid)?;
-        assert!(driver.state().last_intent_error.is_none() && driver.state().app.interaction.last_clipboard_bundle.is_some());
+        driver.state_mut().app.nav.inspector_open = false;
+        driver.run_settled();
+        click_seq(&mut driver, &["menu.change", "menu.ui.inspector.open"])?;
+        assert!(
+            driver.state().last_intent_error.is_none()
+                && driver.state().app.nav.inspector_open
+                && !driver.state().app.egui_views.trailing_collapsed_rail
+        );
+        driver.click_widget_id("nav.sheet.ds-xy")?;
+        let before = driver.state().app.document().data_sheets.len();
+        click_seq(&mut driver, &["menu.insert", "menu.sheet.duplicate"])?;
+        assert!(driver.state().last_intent_error.is_none() && driver.state().app.document().data_sheets.len() == before + 1);
     }
+
     Ok(())
 }
 
 #[test]
-fn r15_gui_33_about_modal_closes_via_button_and_escape_without_internal_clutter() -> TestRes {
-    let mut app = seed_xy_row_titled_app()?;
-    app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::default()));
-    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
-    assert!(!has_widget(&driver, "toolbar.help.about"));
-    click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
-    let mut scan_app = driver.state().app.clone();
-    let scanner = EguiSurfaceScanner::new();
-    let _ = scanner.scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
-    let cap = scanner.scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
-    let joined: String = cap.text_runs.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" | ");
-    assert!(!joined.contains("Active Beta locales") && !joined.contains("Registered keyboard shortcuts") && joined.contains("MIT OR Apache-2.0"));
-    assert!(!has_widget(&driver, "dialog.button.ok"));
-    assert!(
-        has_widget(&driver, "dialog.about.cite") && has_widget(&driver, "dialog.about.github_link") && has_widget(&driver, "dialog.about.help_email")
-    );
-    driver.click_widget_id("dialog.about.close")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
-    let dlg_rect = widget_rect(&driver, "dialog.about")?;
-    driver.click_at(egui::pos2((dlg_rect.left() - 12.0).max(4.0), dlg_rect.center().y))?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    Ok(())
-}
+fn r15_gui_31_to_33_checkpoints_cut_copy_and_about_modal() -> TestRes {
+    // 31. Checkpoints modal creates, restores, and deletes checkpoints.
+    {
+        let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
+        driver.click_widget_id("toolbar.command_palette")?;
+        driver.type_text("checkpoint")?;
+        driver.click_widget_id("palette.item.0")?;
+        assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints);
+        set_textbox(&mut driver, "checkpoints.name", "Baseline XY")?;
+        set_textbox(&mut driver, "checkpoints.note", "Before editing cell 0")?;
+        driver.click_widget_id("checkpoints.create")?;
+        assert_eq!(driver.state().last_intent_error, None);
+        let cps = &driver.state().app.document().checkpoints;
+        assert_eq!((cps.len(), cps[0].name.as_str(), cps[0].note.as_str()), (1, "Baseline XY", "Before editing cell 0"));
+        driver.click_widget_id("modal.cancel")?;
+        exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-xy", "row": 0, "col": 0, "value": 999.0 }))?;
+        driver.state_mut().app.sync_views();
+        driver.run_settled();
+        driver.click_widget_id("menu.file")?;
+        driver.hover_widget_id("menu.file.checkpoints")?;
+        driver.click_widget_id("menu.project.listCheckpoints")?;
+        assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Checkpoints);
+        click_seq(&mut driver, &["checkpoints.restore.0", "checkpoints.restore.confirm.0"])?;
+        assert_eq!(driver.state().last_intent_error, None);
+        assert_eq!(data_sheet(&driver.state().app, "ds-xy")?.cell(CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&CellValue::Number(10.0)));
+        driver.click_widget_id("checkpoints.delete.0")?;
+        assert!(driver.state().last_intent_error.is_none() && driver.state().app.document().checkpoints.is_empty());
+        press_esc(&mut driver);
+        assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
+    }
 
-#[test]
-fn r15_gui_36_dock_splitters_resize_clamp_double_click_reset_and_hide_when_collapsed() -> TestRes {
-    let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
-    let m = LayoutMetrics::CANONICAL;
-    let c = widget_center(&driver, "nav.dock_splitter")?;
-    driver.drag(c, Pos2::new(c.x + 60.0, c.y))?;
-    assert!((driver.state().views.leading_width_pt.ok_or("leading_width")? - 300.0).abs() <= 4.0 && !driver.state().views.trailing_collapsed_rail);
-    let c = widget_center(&driver, "nav.dock_splitter")?;
-    driver.drag(c, Pos2::new(c.x + 500.0, c.y))?;
-    assert!((driver.state().views.leading_width_pt.ok_or("clamped")? - m.navigator_max_w).abs() <= 0.5);
-    let nav_pos = widget_center(&driver, "nav.dock_splitter")?;
-    dclick_at(&mut driver, nav_pos)?;
-    assert!((driver.state().views.leading_width_pt.ok_or("reset lead")? - m.navigator_default_w).abs() <= 0.5);
-    let c = widget_center(&driver, "inspector.dock_splitter")?;
-    driver.drag(c, Pos2::new(c.x - 60.0, c.y))?;
-    assert!((driver.state().views.trailing_width_pt.ok_or("trail")? - 340.0).abs() <= 4.0);
-    let insp_pos = widget_center(&driver, "inspector.dock_splitter")?;
-    dclick_at(&mut driver, insp_pos)?;
-    assert!((driver.state().views.trailing_width_pt.ok_or("reset trail")? - m.inspector_default_w).abs() <= 0.5);
-    let st = driver.state_mut();
-    (st.app.egui_views.leading_collapsed_rail, st.app.egui_views.trailing_collapsed_rail) = (true, true);
-    st.views = st.app.egui_views.clone();
-    driver.run_settled();
-    assert_absent(&driver, &["nav.dock_splitter", "inspector.dock_splitter"], "collapsed");
-    Ok(())
-}
-
-#[test]
-fn r15_gui_38_navigator_right_click_targets_clicked_sheet_and_confirms_cascade_delete() -> TestRes {
-    let mut app = seed_xy_row_titled_app()?;
-    let desc = json!({ "source_sheet_id": "ds-xy", "sheet_id": "res-desc", "title": "Dose Descriptive", "kind": { "DescriptiveStats": { "aggregation": "PerSubcolumn", "custom_upper_percentile": null, "run_normality_battery": false, "hypothetical_value": null } } });
-    exec_all(&mut app, &[("analysis.run", desc), ("sheet.select", json!({ "sheet_id": "gs-1" }))])?;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
-    rclick_wid(&mut driver, "nav.sheet.res-desc")?;
-    assert_eq!(active_id(&driver.state().app), Some("gs-1"));
-    let res_ctx =
-        ["nav.ctx.rename", "nav.ctx.duplicate", "nav.ctx.freeze", "nav.ctx.edit_params", "nav.ctx.rerun", "nav.ctx.retarget", "nav.ctx.delete"];
-    assert_present(&driver, &res_ctx, "res ctx");
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(!has_widget(&driver, "nav.ctx.delete"));
-    let ds_pos = widget_center(&driver, "nav.sheet.ds-xy")?;
-    rclick(&mut driver, ds_pos)?;
-    assert_present(&driver, &["nav.ctx.analyze", "nav.ctx.new_graph", "nav.ctx.convert_archetype", "nav.ctx.duplicate_family"], "ds ctx");
-    driver.click_widget_id("nav.ctx.freeze")?;
-    assert!(driver.state().app.document().data_sheet(&"ds-xy".into()).is_some_and(|d| d.frozen) && active_id(&driver.state().app) == Some("gs-1"));
-    rclick(&mut driver, ds_pos)?;
-    assert!(!wid_enabled(&driver, "nav.ctx.rename")? && !wid_enabled(&driver, "nav.ctx.delete")?);
-    driver.click_widget_id("nav.ctx.freeze")?;
-    assert!(driver.state().app.document().data_sheet(&"ds-xy".into()).is_some_and(|d| !d.frozen));
-    rclick(&mut driver, ds_pos)?;
-    driver.click_widget_id("nav.ctx.delete")?;
-    let confirm = driver.state().views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm")?;
-    let dep_ids: Vec<&str> = confirm.dependents.iter().map(|(id, _)| id.as_str()).collect();
-    assert!(dep_ids.contains(&"res-desc") && dep_ids.contains(&"gs-1"));
-    driver.click_widget_id("nav.delete_confirm.cancel")?;
-    assert!(driver.state().views.leading_dock.delete_confirm.is_none() && driver.state().app.document().data_sheet(&"ds-xy".into()).is_some());
-    rclick(&mut driver, ds_pos)?;
-    click_seq(&mut driver, &["nav.ctx.delete", "nav.delete_confirm.confirm"])?;
-    assert_eq!(driver.state().last_intent_error, None);
-    let doc = driver.state().app.document();
-    assert!(doc.data_sheet(&"ds-xy".into()).is_none() && doc.result_sheet(&"res-desc".into()).is_none() && doc.graph_sheet(&"gs-1".into()).is_none());
-    Ok(())
-}
-
-#[test]
-fn r15_gui_39_command_search_uses_localized_label_and_platform_shortcut_formatting() -> TestRes {
-    assert_eq!(
-        (format_shortcut_for_os("Cmd+K", true), format_shortcut_for_os("Cmd+K", false), tr("en", "toolbar.palette")),
-        ("⌘K".into(), "Ctrl+K".into(), "Commands")
-    );
-    for &locale in BETA_ACTIVE_LOCALES {
-        let mut app = seed_xy_row_titled_app()?;
-        app.locale = locale.into();
+    // 32. Column cell right-click cut and canvas copy image.
+    {
+        let mut app = UiApp::new();
+        exec_batch(
+            &mut app,
+            &[
+                ("sheet.createData", json!({ "sheet_id": "ds-col", "title": "Column Data", "kind": "column", "cols": 2, "rows": 3 })),
+                ("table.setCells", json!({ "sheet_id": "ds-col", "rows": [[42.0, 55.0], [10.0, 20.0]] })),
+                ("graph.create", json!({ "sheet_id": "gs-col", "data_sheet_id": "ds-col", "title": "Col Graph" })),
+                ("layout.create", json!({ "sheet_id": "ls-col", "title": "Layout 1" })),
+                ("sheet.select", json!({ "sheet_id": "ds-col" })),
+            ],
+        )?;
         app.sync_views();
-        let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
-        let pal_label = widget_label(&driver, "toolbar.command_palette")?;
-        assert!(!pal_label.contains("Cmd+K") && pal_label == tr(locale, "toolbar.palette"));
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 800.0);
+        rclick_wid(&mut driver, "grid.cell.0.0.0")?;
+        driver.click_widget_id("grid.ctx.cut")?;
+        assert_eq!(driver.state().last_intent_error, None);
+        assert!(cell_is_empty(data_sheet(&driver.state().app, "ds-col")?, 0, 0));
+        assert_eq!(driver.state().app.interaction.last_clipboard_text.as_deref(), Some("42"));
+        for (chip, sheet, ctx_wid) in [
+            (None, "nav.sheet.gs-col", "canvas.graph_ctx.copy_image"),
+            (Some("nav.chip.layouts"), "nav.sheet.ls-col", "canvas.layout_ctx.copy_image"),
+        ] {
+            if let Some(c) = chip {
+                nav_open(&mut driver, c, sheet)?;
+            } else {
+                driver.click_widget_id(sheet)?;
+            }
+            rclick_wid(&mut driver, "canvas.viewport")?;
+            driver.click_widget_id(ctx_wid)?;
+            assert!(driver.state().last_intent_error.is_none() && driver.state().app.interaction.last_clipboard_bundle.is_some());
+        }
     }
-    let mut narrow_app = seed_xy_row_titled_app()?;
-    let cap = EguiSurfaceScanner::new().scan(&mut narrow_app, ViewportMetrics::new(720.0, 600.0, 1.0));
-    assert_eq!(cap.a11y_entries.iter().find(|n| n.widget_id == "toolbar.command_palette").ok_or("missing narrow palette")?.label, "Commands");
-    assert!(!cap.text_runs.iter().any(|(_, t)| t.contains("Cmd+K")));
+
+    // 33. About modal closes via button, backdrop click, and Escape without internal clutter.
+    {
+        let mut app = seed_xy_row_titled_app()?;
+        app.set_clipboard_adapter(Arc::new(StubPlatformClipboardAdapter::default()));
+        let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
+        assert!(!has_widget(&driver, "toolbar.help.about"));
+        click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
+        assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
+        let mut scan_app = driver.state().app.clone();
+        let scanner = EguiSurfaceScanner::new();
+        let _ = scanner.scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
+        let cap = scanner.scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
+        let joined: String = cap.text_runs.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" | ");
+        assert!(!joined.contains("Active Beta locales") && !joined.contains("Registered keyboard shortcuts") && joined.contains("MIT OR Apache-2.0"));
+        assert!(!has_widget(&driver, "dialog.button.ok"));
+        assert_present(&driver, &["dialog.about.cite", "dialog.about.github_link", "dialog.about.help_email"], "about modal");
+        for mode in ["button", "backdrop", "escape"] {
+            if driver.state().app.canvas_dialogs.active_dialog != ActiveDialog::About {
+                click_seq(&mut driver, &["menu.help", "menu.app.about"])?;
+            }
+            match mode {
+                "button" => driver.click_widget_id("dialog.about.close")?,
+                "backdrop" => {
+                    let r = widget_rect(&driver, "dialog.about")?;
+                    driver.click_at(egui::pos2((r.left() - 12.0).max(4.0), r.center().y))?;
+                }
+                _ => press_esc(&mut driver),
+            }
+            assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None, "[about:{mode}]");
+        }
+    }
     Ok(())
 }
 
 #[test]
-fn r15_gui_40_live_tex_equation_does_not_double_paint_egui_overlay_text() -> TestRes {
-    let mut app = seed_xy_row_titled_app()?;
-    let spec = err_s(AnalysisSpec::new(
-        "res-nl",
-        "ds-xy",
-        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_3pl"))),
-    ))?;
-    let mut nl_rs = err_s(ResultSheet::new(spec))?;
-    nl_rs.status = ResultStatus::UpToDate;
-    nl_rs.scalars = [("Bottom", 5.0), ("Top", 95.0), ("LogIC50", -6.2)]
-        .into_iter()
-        .map(|(k, value)| ResultScalarEntry { key: k.into(), data_set_index: Some(0), value, units: None })
-        .collect();
-    let pt = CurveSamplePoint { x: 0.0, y: 95.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
-    nl_rs.fitted_curves = vec![FittedCurveOverlay {
-        equation_id: "log_inhibitor_vs_response_3pl".into(),
-        converged: true,
-        ambiguous: false,
-        data_set_index: 0,
-        points: vec![pt],
-    }]
-    .into();
-    let mut doc = app.document().clone();
-    doc.result_sheets.push(nl_rs);
-    doc.graph_sheets[0].spec.annotations.push(GraphAnnotation::ModelEquation {
-        result_sheet_id: SheetId::new("res-nl"),
-        data_set_index: 0,
-        mode: EquationDisplayMode::Substituted,
-        bounds_pt: RectPt::new(120.0, 28.0, 140.0, 48.0),
-        font_size_pt: 11.0,
-        bordered: true,
-    });
-    set_doc_and_sync(&mut app, doc);
-    select_sheet(&mut app, "gs-1")?;
-    app.egui_views.canvas_view.synchronous_raster = true;
-    app.sync_views();
-    let mut scan_app = app.clone();
-    let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
-    let eq_node = settled_widget(&driver, "canvas.tex_equation.0")?;
-    assert!(eq_node.clipped_rect.width() >= 16.0 && eq_node.clipped_rect.height() >= 12.0 && !eq_node.label.trim().is_empty());
-    let cap = EguiSurfaceScanner::new().scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
-    assert!(cap.text_runs.iter().all(|(owner, _)| owner != "canvas.tex_equation.0"));
+fn r15_gui_36_to_40_dock_splitters_nav_cascade_delete_search_i18n_and_tex_equation() -> TestRes {
+    // 36. Dock splitters resize, clamp, double-click reset, and hide when collapsed.
+    {
+        let mut driver = ShellFixture::merge_driver_at(seed_xy_row_titled_app()?, 1440.0, 800.0);
+        let m = LayoutMetrics::CANONICAL;
+        let c = widget_center(&driver, "nav.dock_splitter")?;
+        driver.drag(c, Pos2::new(c.x + 60.0, c.y))?;
+        assert!(
+            (driver.state().views.leading_width_pt.ok_or("leading_width")? - 300.0).abs() <= 4.0 && !driver.state().views.trailing_collapsed_rail
+        );
+        let c = widget_center(&driver, "nav.dock_splitter")?;
+        driver.drag(c, Pos2::new(c.x + 500.0, c.y))?;
+        assert!((driver.state().views.leading_width_pt.ok_or("clamped")? - m.navigator_max_w).abs() <= 0.5);
+        let nav_c = widget_center(&driver, "nav.dock_splitter")?;
+        dclick_at(&mut driver, nav_c)?;
+        assert!((driver.state().views.leading_width_pt.ok_or("reset lead")? - m.navigator_default_w).abs() <= 0.5);
+        let c = widget_center(&driver, "inspector.dock_splitter")?;
+        driver.drag(c, Pos2::new(c.x - 60.0, c.y))?;
+        assert!((driver.state().views.trailing_width_pt.ok_or("trail")? - 340.0).abs() <= 4.0);
+        let insp_c = widget_center(&driver, "inspector.dock_splitter")?;
+        dclick_at(&mut driver, insp_c)?;
+        assert!((driver.state().views.trailing_width_pt.ok_or("reset trail")? - m.inspector_default_w).abs() <= 0.5);
+        let st = driver.state_mut();
+        (st.app.egui_views.leading_collapsed_rail, st.app.egui_views.trailing_collapsed_rail) = (true, true);
+        st.views = st.app.egui_views.clone();
+        driver.run_settled();
+        assert_absent(&driver, &["nav.dock_splitter", "inspector.dock_splitter"], "collapsed");
+    }
+
+    // 38. Navigator right-click targets clicked sheet and confirms cascade delete.
+    {
+        let mut app = seed_xy_row_titled_app()?;
+        let desc = json!({ "source_sheet_id": "ds-xy", "sheet_id": "res-desc", "title": "Dose Descriptive", "kind": { "DescriptiveStats": { "aggregation": "PerSubcolumn", "custom_upper_percentile": null, "run_normality_battery": false, "hypothetical_value": null } } });
+        exec_batch(&mut app, &[("analysis.run", desc), ("sheet.select", json!({ "sheet_id": "gs-1" }))])?;
+        app.sync_views();
+        let mut driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
+        rclick_wid(&mut driver, "nav.sheet.res-desc")?;
+        assert_eq!(active_sheet_id_str(&driver.state().app), Some("gs-1"));
+        assert_present(
+            &driver,
+            &["nav.ctx.rename", "nav.ctx.duplicate", "nav.ctx.freeze", "nav.ctx.edit_params", "nav.ctx.rerun", "nav.ctx.retarget", "nav.ctx.delete"],
+            "res ctx",
+        );
+        press_esc(&mut driver);
+        assert!(!has_widget(&driver, "nav.ctx.delete"));
+        let ds_pos = widget_center(&driver, "nav.sheet.ds-xy")?;
+        rclick(&mut driver, ds_pos)?;
+        assert_present(&driver, &["nav.ctx.analyze", "nav.ctx.new_graph", "nav.ctx.convert_archetype", "nav.ctx.duplicate_family"], "ds ctx");
+        driver.click_widget_id("nav.ctx.freeze")?;
+        assert!(data_sheet(&driver.state().app, "ds-xy")?.frozen && active_sheet_id_str(&driver.state().app) == Some("gs-1"));
+        rclick(&mut driver, ds_pos)?;
+        assert!(!widget_enabled(&driver, "nav.ctx.rename")? && !widget_enabled(&driver, "nav.ctx.delete")?);
+        driver.click_widget_id("nav.ctx.freeze")?;
+        assert!(!data_sheet(&driver.state().app, "ds-xy")?.frozen);
+        rclick(&mut driver, ds_pos)?;
+        driver.click_widget_id("nav.ctx.delete")?;
+        let confirm = driver.state().views.leading_dock.delete_confirm.clone().ok_or("expected delete_confirm")?;
+        let dep_ids: Vec<&str> = confirm.dependents.iter().map(|(id, _)| id.as_str()).collect();
+        assert!(dep_ids.contains(&"res-desc") && dep_ids.contains(&"gs-1"));
+        driver.click_widget_id("nav.delete_confirm.cancel")?;
+        assert!(driver.state().views.leading_dock.delete_confirm.is_none() && driver.state().app.document().data_sheet(&"ds-xy".into()).is_some());
+        rclick(&mut driver, ds_pos)?;
+        click_seq(&mut driver, &["nav.ctx.delete", "nav.delete_confirm.confirm"])?;
+        assert_eq!(driver.state().last_intent_error, None);
+        let doc = driver.state().app.document();
+        assert!(
+            doc.data_sheet(&"ds-xy".into()).is_none() && doc.result_sheet(&"res-desc".into()).is_none() && doc.graph_sheet(&"gs-1".into()).is_none()
+        );
+    }
+
+    // 39. Command search uses localized label and platform shortcut formatting.
+    {
+        assert_eq!(
+            (format_shortcut_for_os("Cmd+K", true), format_shortcut_for_os("Cmd+K", false), tr("en", "toolbar.palette")),
+            ("⌘K".into(), "Ctrl+K".into(), "Commands")
+        );
+        for &locale in BETA_ACTIVE_LOCALES {
+            let mut app = seed_xy_row_titled_app()?;
+            app.locale = locale.into();
+            app.sync_views();
+            let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
+            let pal_label = widget_label(&driver, "toolbar.command_palette")?;
+            assert!(!pal_label.contains("Cmd+K") && pal_label == tr(locale, "toolbar.palette"), "[locale={locale}]");
+        }
+        let mut narrow_app = seed_xy_row_titled_app()?;
+        let cap = EguiSurfaceScanner::new().scan(&mut narrow_app, ViewportMetrics::new(720.0, 600.0, 1.0));
+        assert_eq!(cap.a11y_entries.iter().find(|n| n.widget_id == "toolbar.command_palette").ok_or("missing narrow palette")?.label, "Commands");
+        assert!(!cap.text_runs.iter().any(|(_, t)| t.contains("Cmd+K")));
+    }
+
+    // 40. Live TeX equation does not double-paint egui overlay text.
+    {
+        let mut app = seed_xy_row_titled_app()?;
+        let mut nl_rs = map_err_str(ResultSheet::new(map_err_str(AnalysisSpec::new(
+            "res-nl",
+            "ds-xy",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_inhibitor_vs_response_3pl"))),
+        ))?))?;
+        nl_rs.status = ResultStatus::UpToDate;
+        nl_rs.scalars = [("Bottom", 5.0), ("Top", 95.0), ("LogIC50", -6.2)]
+            .into_iter()
+            .map(|(k, value)| ResultScalarEntry { key: k.into(), data_set_index: Some(0), value, units: None })
+            .collect();
+        nl_rs.fitted_curves = vec![FittedCurveOverlay {
+            equation_id: "log_inhibitor_vs_response_3pl".into(),
+            converged: true,
+            ambiguous: false,
+            data_set_index: 0,
+            points: vec![CurveSamplePoint { x: 0.0, y: 95.0, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None }],
+        }]
+        .into();
+        edit_doc(&mut app, |doc| {
+            doc.result_sheets.push(nl_rs);
+            doc.graph_sheets[0].spec.annotations.push(GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res-nl"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Substituted,
+                bounds_pt: RectPt::new(120.0, 28.0, 140.0, 48.0),
+                font_size_pt: 11.0,
+                bordered: true,
+            });
+            Ok(())
+        })?;
+        select_sheet(&mut app, "gs-1")?;
+        app.egui_views.canvas_view.synchronous_raster = true;
+        app.sync_views();
+        let mut scan_app = app.clone();
+        let driver = ShellFixture::merge_driver_at(app, 1440.0, 800.0);
+        let eq_node = settled_widget(&driver, "canvas.tex_equation.0")?;
+        assert!(eq_node.clipped_rect.width() >= 16.0 && eq_node.clipped_rect.height() >= 12.0 && !eq_node.label.trim().is_empty());
+        let cap = EguiSurfaceScanner::new().scan(&mut scan_app, ViewportMetrics::new(1440.0, 800.0, 1.0));
+        assert!(cap.text_runs.iter().all(|(owner, _)| owner != "canvas.tex_equation.0"));
+    }
     Ok(())
 }
 
@@ -1547,11 +1465,11 @@ fn build_probe_harness(
 }
 
 fn make_column_sheet(id: &str, title: &str, seed_offset: f64) -> Result<DataSheet, String> {
-    let mut table = err_s(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4))?;
+    let mut table = map_err_str(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4))?;
     fill_col_values(&mut table.data_sets[0], "Control", &[10.1 + seed_offset, 10.4, 9.9, 10.2]);
     fill_col_values(&mut table.data_sets[1], "Low Dose", &[12.8 + seed_offset, 13.1, 12.6, 13.0]);
     fill_col_values(&mut table.data_sets[2], "High Dose", &[16.4 + seed_offset, 16.9, 16.2, 16.7]);
-    err_s(DataSheet::new(id, title, TableArchetype::Column(table)))
+    map_err_str(DataSheet::new(id, title, TableArchetype::Column(table)))
 }
 
 fn find_accesskit_center_by_label<S>(driver: &EguiHumanPathDriver<'_, S>, target: &str) -> Result<Pos2, String> {
@@ -1734,7 +1652,7 @@ fn human_path_split_selectors_grow_while_open() -> TestRes {
         report: CenterStageFrameReport,
     }
     let col1 = make_column_sheet("col-1", "Cohort 1", 0.0)?;
-    let mut gs1 = err_s(GraphSheet::new_uninitialized_for_data("g-1", &col1))?;
+    let mut gs1 = map_err_str(GraphSheet::new_uninitialized_for_data("g-1", &col1))?;
     (gs1.title, gs1.initialized) = ("Dose Graph".into(), true);
     let doc =
         ProjectDocument { data_sheets: vec![col1], graph_sheets: vec![gs1], active_sheet_id: Some(SheetId::new("col-1")), ..Default::default() };
@@ -1882,11 +1800,11 @@ fn egui_kittest_surfaces_and_idle_dialog_emit_zero_ongoing_repaints() -> TestRes
         ("table.setCells", json!({ "sheet_id": "xy-1", "rows": [[2.0, 3.0], [4.0, 5.0], [6.0, 7.0], [8.0, 9.0]] })),
         ("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "xy-1", "title": "Curve" })),
     ] {
-        err_s(s.execute(cmd_id, params))?;
+        map_err_str(s.execute(cmd_id, params))?;
     }
     for (label, sid, wait_async) in [("kittest_data_grid", "xy-1", false), ("kittest_graph_canvas", "g-1", true)] {
         let mut doc = s.document().clone();
-        err_s(doc.select_in_navigator(&SheetId::from(sid)))?;
+        map_err_str(doc.select_in_navigator(&SheetId::from(sid)))?;
         assert_kittest_idle_zero_repaints(label, UiApp::from_session(Session::from_document(doc)), wait_async);
     }
     let mut doc = s.document().clone();
@@ -1897,12 +1815,12 @@ fn egui_kittest_surfaces_and_idle_dialog_emit_zero_ongoing_repaints() -> TestRes
         scale_percent: 100.0,
         badge_override: None,
     };
-    let layout = err_s(LayoutSheet::new(SheetId::from("lay-1"), "Figure 1", LayoutSpec { items: vec![item], ..LayoutSpec::default() }))?;
-    err_s(doc.add_layout_sheet(layout))?;
-    err_s(doc.select_in_navigator(&SheetId::from("lay-1")))?;
+    let layout = map_err_str(LayoutSheet::new(SheetId::from("lay-1"), "Figure 1", LayoutSpec { items: vec![item], ..LayoutSpec::default() }))?;
+    map_err_str(doc.add_layout_sheet(layout))?;
+    map_err_str(doc.select_in_navigator(&SheetId::from("lay-1")))?;
     assert_kittest_idle_zero_repaints("kittest_layout_canvas", UiApp::from_session(Session::from_document(doc)), true);
     let mut doc = s.document().clone();
-    err_s(doc.select_in_navigator(&SheetId::from("xy-1")))?;
+    map_err_str(doc.select_in_navigator(&SheetId::from("xy-1")))?;
     let mut app = UiApp::from_session(Session::from_document(doc));
     app.canvas_dialogs.active_dialog = ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::from("xy-1") };
     assert_kittest_idle_zero_repaints("kittest_analyze_dialog", app, false);
@@ -2278,7 +2196,7 @@ fn r15_4_r10_23_egui_inline_edit_col_cell_title_nav_rename_and_undo_toolbar() ->
     let mut driver = make_shell_driver(build_r10_23_column_and_nav_app(), ViewportMetrics::new(1280.0, 800.0, 1.0));
     assert_clean_section_9_4(&driver, "initial inline edit workspace")?;
     let spec = RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 };
-    let initial_png = err_s(driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?.0;
+    let initial_png = map_err_str(driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?.0;
     let cell_pos = widget_center(&driver, "grid.cell.0.0.0")?;
     dclick_at(&mut driver, cell_pos)?;
     assert!(driver.state().views.column_grid.inline_edit.is_some());
@@ -2287,7 +2205,7 @@ fn r15_4_r10_23_egui_inline_edit_col_cell_title_nav_rename_and_undo_toolbar() ->
     assert!(driver.state().views.column_grid.inline_edit.is_none() && col1_cell(&driver, 0, 0) == Some(10.0));
     double_click_and_commit(&mut driver, "grid.cell.0.0.0", "87.5")?;
     assert_eq!(col1_cell(&driver, 0, 0), Some(87.5));
-    assert_ne!(initial_png, err_s(driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?.0);
+    assert_ne!(initial_png, map_err_str(driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?.0);
     driver.click_widget_id("toolbar.undo")?;
     assert_eq!(col1_cell(&driver, 0, 0), Some(10.0));
     driver.click_widget_id("toolbar.redo")?;
@@ -2383,9 +2301,9 @@ fn r15_4_r10_23_egui_portfolio_gallery_f6_cycling_and_quick_stats_footer() -> Te
         }
     }
     driver.click_widget_id("gallery.card.layout-1")?;
-    assert!(!driver.state().app.nav.gallery.open && active_id(&driver.state().app) == Some("layout-1"));
+    assert!(!driver.state().app.nav.gallery.open && active_sheet_id_str(&driver.state().app) == Some("layout-1"));
     driver.click_widget_id("nav.sheet.col-1")?;
-    assert_eq!(active_id(&driver.state().app), Some("col-1"));
+    assert_eq!(active_sheet_id_str(&driver.state().app), Some("col-1"));
     driver.state_mut().app.nav.active_pane = ActiveWorkspacePane::MainCanvasOrGrid;
     driver.run_settled();
     assert!(driver.state().app.family_open);
@@ -2452,7 +2370,7 @@ fn r15_4_r10_23_egui_fontless_embedded_fallback_scenarios() -> TestRes {
         let mut driver = make_driver_with_fonts(app, ViewportMetrics::new(1280.0, 800.0, scale), cleanroom_fonts.definitions.clone());
         assert_clean_section_9_4(&driver, &format!("fontless {locale}/{mode:?}@{scale}x"))?;
         let spec = RenderTargetSpec { width_px: 640, height_px: 420, dpi: 96 };
-        let png = err_s(driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?.0;
+        let png = map_err_str(driver.state_mut().app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow))?.0;
         assert!(png.starts_with(PNG_SIGNATURE) && png.len() > 256);
     }
     Ok(())
@@ -2464,7 +2382,7 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
     let clipboard = Arc::new(StubPlatformClipboardAdapter::new());
     app.set_clipboard_adapter(clipboard.clone());
     let mut doc = app.document().clone();
-    let mut mv = err_s(MultipleVariablesTable::new(3, 2))?;
+    let mut mv = map_err_str(MultipleVariablesTable::new(3, 2))?;
     let mv_cols = [("Group", VariableRole::Categorical), ("Response", VariableRole::Continuous), ("Weight", VariableRole::Continuous)];
     for (idx, (title, role)) in mv_cols.into_iter().enumerate() {
         (mv.variables[idx].title, mv.variables[idx].role) = (title.into(), role);
@@ -2472,9 +2390,9 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
     mv.variables[0].cells = vec![Cell::text("Ctrl"), Cell::text("Drug")].into();
     mv.variables[1].cells = vec![Cell::number(10.0), Cell::number(25.0)].into();
     mv.variables[2].cells = vec![Cell::number(1.0), Cell::number(2.0)].into();
-    err_s(doc.add_data_sheet(err_s(DataSheet::new("mv-1", "MV Gap Cohort", TableArchetype::MultipleVariables(mv)))?))?;
+    map_err_str(doc.add_data_sheet(map_err_str(DataSheet::new("mv-1", "MV Gap Cohort", TableArchetype::MultipleVariables(mv)))?))?;
     set_doc_and_sync(&mut app, doc);
-    let kind_val = err_s(serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())))?;
+    let kind_val = map_err_str(serde_json::to_value(AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())))?;
     assert!(
         exec(&mut app, "analysis.run", json!({ "source_sheet_id": "col-1", "sheet_id": "res-gap", "kind": kind_val }))?
             .payload
@@ -2559,12 +2477,17 @@ fn r15_4_r10_23_egui_drag_select_clipboard_bundle_language_draft_and_wave4_grids
 // === 9. Control Stream & Live Shortcut Regression Tests (R1-S10-09) ===
 
 #[test]
-fn r1_s10_09_a_non_utf8_line_returns_error_without_disconnecting() -> TestRes {
+fn r1_s10_09_control_stream_framing_and_locale_set() -> TestRes {
+    use curvebook_ui_egui::control_io::MAX_PRE_AUTH_CONTROL_LINE_BYTES;
+
     let mut app = UiApp::default();
-    let auth = err_s(ControlAuth::from_token("audit-r1-s10-09-token"))?;
+    let auth = map_err_str(ControlAuth::from_token("audit-r1-s10-09-token"))?;
+    let auth_line = br#"{"id":0,"method":"auth","params":{"token":"audit-r1-s10-09-token"}}"#;
+
+    // 1. Non-UTF-8 lines return an error without disconnecting.
     let mut input = Vec::new();
     for line in [
-        &br#"{"id":0,"method":"auth","params":{"token":"audit-r1-s10-09-token"}}"#[..],
+        &auth_line[..],
         br#"{"id":1,"method":"ping"}"#,
         b"\xff\xfe",
         br#"{"id":2,"method":"ping"}"#,
@@ -2575,63 +2498,72 @@ fn r1_s10_09_a_non_utf8_line_returns_error_without_disconnecting() -> TestRes {
         input.push(b'\n');
     }
     let mut out = Vec::new();
-    err_s(serve_control_stream(&mut app, &mut Cursor::new(input), &mut out, &auth))?;
-    let text = err_s(String::from_utf8(out))?;
-    let replies: Vec<Value> = err_s(text.lines().map(serde_json::from_str).collect::<Result<_, _>>())?;
+    map_err_str(serve_control_stream(&mut app, &mut Cursor::new(input), &mut out, &auth))?;
+    let replies: Vec<Value> = map_err_str(map_err_str(String::from_utf8(out))?.lines().map(serde_json::from_str).collect::<Result<_, _>>())?;
     assert_eq!(replies.len(), 6);
     for (idx, expect_ok, expect_id) in
         [(0, true, None), (1, true, Some(1)), (2, false, None), (3, true, Some(2)), (4, false, None), (5, true, Some(3))]
     {
-        assert_eq!(replies[idx]["ok"], json!(expect_ok));
+        assert_eq!(replies[idx]["ok"], json!(expect_ok), "non-utf8 reply[{idx}]");
         if let Some(id) = expect_id {
-            assert_eq!(replies[idx]["id"], json!(id));
+            assert_eq!(replies[idx]["id"], json!(id), "non-utf8 reply[{idx}] id");
         }
         if !expect_ok {
-            assert!(replies[idx]["error"].as_str().is_some_and(|e| e.contains("UTF-8")));
+            assert!(replies[idx]["error"].as_str().is_some_and(|e| e.contains("UTF-8")), "non-utf8 reply[{idx}] error");
         }
+    }
+
+    // 2. Oversized pre-auth and post-auth frames emit an error before closing.
+    struct OversizedCase {
+        name: &'static str,
+        with_auth: bool,
+        cap_bytes: usize,
+        expected_lines: usize,
+    }
+    const OVERSIZED_CASES: &[OversizedCase] = &[
+        OversizedCase { name: "pre_auth", with_auth: false, cap_bytes: MAX_PRE_AUTH_CONTROL_LINE_BYTES, expected_lines: 1 },
+        OversizedCase { name: "post_auth", with_auth: true, cap_bytes: MAX_CONTROL_LINE_BYTES, expected_lines: 2 },
+    ];
+    for case in OVERSIZED_CASES {
+        let mut buf = Vec::new();
+        if case.with_auth {
+            buf.extend_from_slice(auth_line);
+            buf.push(b'\n');
+        }
+        buf.resize(buf.len() + case.cap_bytes + 16, b'a');
+        buf.push(b'\n');
+        let mut out = Vec::new();
+        let err = serve_control_stream(&mut app, &mut Cursor::new(buf), &mut out, &auth)
+            .err()
+            .ok_or_else(|| format!("[{}] expected InvalidData", case.name))?;
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "[{}]", case.name);
+        let text = map_err_str(String::from_utf8(out))?;
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), case.expected_lines, "[{}]", case.name);
+        let reply: Value = map_err_str(serde_json::from_str(lines[case.expected_lines - 1]))?;
+        let cap_text = case.cap_bytes.to_string();
+        assert!(
+            reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&cap_text)),
+            "[{}] unexpected reply: {reply}",
+            case.name
+        );
+    }
+
+    // 3. ui.locale.set omits tautological preset_applied.
+    for (id, locale, dec, csv) in [(1, "de", ",", ";"), (2, "he", ".", ",")] {
+        let reply = ctrl_ok(&mut app, id, "ui.locale.set", Some(&json!({ "locale": locale })))?;
+        let res = reply["result"].as_object().ok_or("result must be object")?;
+        assert_eq!(
+            (res.get("locale"), res.get("decimal_separator"), res.get("csv_delimiter")),
+            (Some(&json!(locale)), Some(&json!(dec)), Some(&json!(csv)))
+        );
+        assert!(res.get("display_name").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) && !res.contains_key("preset_applied"));
     }
     Ok(())
 }
 
 #[test]
-fn r1_s10_09_a_oversized_frame_emits_error_before_closing() -> TestRes {
-    use curvebook_ui_egui::control_io::MAX_PRE_AUTH_CONTROL_LINE_BYTES;
-
-    let mut app = UiApp::default();
-    let auth = err_s(ControlAuth::from_token("audit-r1-s10-09-token"))?;
-
-    // Pre-auth frames are capped at MAX_PRE_AUTH_CONTROL_LINE_BYTES.
-    let mut pre_auth_oversized = vec![b'a'; MAX_PRE_AUTH_CONTROL_LINE_BYTES + 16];
-    pre_auth_oversized.push(b'\n');
-    let mut out = Vec::new();
-    let err = serve_control_stream(&mut app, &mut Cursor::new(pre_auth_oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
-    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    let text = err_s(String::from_utf8(out))?;
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 1);
-    let reply: Value = err_s(serde_json::from_str(lines[0]))?;
-    let pre_max_text = MAX_PRE_AUTH_CONTROL_LINE_BYTES.to_string();
-    assert!(reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&pre_max_text)));
-
-    // Post-auth frames are capped at MAX_CONTROL_LINE_BYTES.
-    let mut post_auth_oversized = br#"{"id":0,"method":"auth","params":{"token":"audit-r1-s10-09-token"}}"#.to_vec();
-    post_auth_oversized.push(b'\n');
-    post_auth_oversized.resize(post_auth_oversized.len() + MAX_CONTROL_LINE_BYTES + 16, b'a');
-    post_auth_oversized.push(b'\n');
-    let mut out = Vec::new();
-    let err = serve_control_stream(&mut app, &mut Cursor::new(post_auth_oversized), &mut out, &auth).err().ok_or("expected InvalidData")?;
-    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    let text = err_s(String::from_utf8(out))?;
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2);
-    let reply: Value = err_s(serde_json::from_str(lines[1]))?;
-    let max_text = MAX_CONTROL_LINE_BYTES.to_string();
-    assert!(reply["ok"] == json!(false) && reply["error"].as_str().is_some_and(|m| m.contains("exceeds") && m.contains(&max_text)));
-    Ok(())
-}
-
-#[test]
-fn r1_s10_09_b_docs_and_params_doc_cover_handler_parameters() -> TestRes {
+fn r1_s10_09_docs_params_and_live_palette_shortcuts() -> TestRes {
     for spec in UI_COMMANDS {
         let parsed: Value = serde_json::from_str(spec.params_doc).map_err(|e| format!("`{}` non-JSON params_doc: {e}", spec.id))?;
         assert!(parsed.is_object());
@@ -2649,9 +2581,9 @@ fn r1_s10_09_b_docs_and_params_doc_cover_handler_parameters() -> TestRes {
             assert!(!doc.contains(bad), "`{id}` contains `{bad}`");
         }
     }
-    let proto_doc = err_s(std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/control-protocol.md")))?;
+    let proto_doc = map_err_str(std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/control-protocol.md")))?;
     assert!(!proto_doc.contains("the `32` synced"));
-    let needles = [
+    for needle in [
         "\"auth\"",
         "\"doc.export\"",
         "\"render.preview\"",
@@ -2660,30 +2592,10 @@ fn r1_s10_09_b_docs_and_params_doc_cover_handler_parameters() -> TestRes {
         "Oversized frames",
         "HTTP request lines",
         "TCP idle timeout",
-    ];
-    for needle in needles {
+    ] {
         assert!(proto_doc.contains(needle), "control-protocol.md missing `{needle}`");
     }
-    Ok(())
-}
 
-#[test]
-fn r1_s10_09_c_locale_set_omits_tautological_preset_applied() -> TestRes {
-    let mut app = UiApp::default();
-    for (id, locale, dec, csv) in [(1, "de", ",", ";"), (2, "he", ".", ",")] {
-        let reply = ctrl_ok(&mut app, id, "ui.locale.set", Some(&json!({ "locale": locale })))?;
-        let res = reply["result"].as_object().ok_or("result must be object")?;
-        assert_eq!(
-            (res.get("locale"), res.get("decimal_separator"), res.get("csv_delimiter")),
-            (Some(&json!(locale)), Some(&json!(dec)), Some(&json!(csv)))
-        );
-        assert!(res.get("display_name").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) && !res.contains_key("preset_applied"));
-    }
-    Ok(())
-}
-
-#[test]
-fn r1_s10_09_d_command_palette_tracks_live_shortcuts() -> TestRes {
     let mut app = UiApp::default();
     let pal_def = app.shortcuts.active_combo("ui.palette.open").ok_or("missing ui.palette.open")?.to_owned();
     assert!(!pal_def.is_empty());
@@ -2740,7 +2652,7 @@ fn make_sec16_xy_project() -> Result<UiApp, String> {
             json!({ "sheet_id": "lay-1", "kind": "graph", "graph_sheet_id": "g-2", "bounds_pt": { "x": 40.0, "y": 40.0, "width": 160.0, "height": 120.0 } }),
         ),
     ];
-    exec_all(&mut app, &cmds)?;
+    exec_batch(&mut app, &cmds)?;
     (app.nav.welcome.open, app.nav.navigator_open, app.nav.inspector_open) = (false, true, true);
     app.sync_views();
     Ok(app)
@@ -2774,368 +2686,391 @@ fn click_secondary_canvas_ctx(app: &UiApp, sheet_id: SheetId, view: CanvasViewEg
     Ok(drv.state().2.intents().to_vec())
 }
 
-#[test]
-fn fa_sec16_02_info_add_constant_creates_unique_empty_constants_without_overwriting() -> TestRes {
+fn sec16_driver(sheet: Option<&str>) -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
     let mut app = make_sec16_xy_project()?;
-    let info_id = app.document().info_sheets.first().ok_or("missing info sheet")?.id.as_str().to_owned();
-    let cmds = [
-        ("info.setConstant", json!({ "sheet_id": info_id, "name": "Constant", "value": 42.0 })),
-        ("info.setConstant", json!({ "sheet_id": info_id, "name": "Constant 1", "value": 99.0 })),
-        ("sheet.select", json!({ "sheet_id": info_id })),
-    ];
-    exec_all(&mut app, &cmds)?;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    for _ in 0..2 {
-        driver.click_widget_id("toolbar.info_add_constant")?;
-        assert_eq!(driver.state().last_intent_error, None);
+    if let Some(id) = sheet {
+        select_sheet(&mut app, id)?;
+        app.sync_views();
     }
-    let info = driver.state().app.document().info_sheet(&SheetId::new(&info_id)).ok_or("missing info")?;
-    for (name, expected) in [
-        ("Constant", ConstantValue::Number(42.0)),
-        ("Constant 1", ConstantValue::Number(99.0)),
-        ("Constant 2", ConstantValue::Empty),
-        ("Constant 3", ConstantValue::Empty),
-    ] {
-        assert_eq!(info.constants.iter().find(|c| c.name == name).ok_or_else(|| format!("missing `{name}`"))?.value, expected);
-    }
-    Ok(())
+    Ok(ShellFixture::merge_driver_at(app, 1280.0, 760.0))
 }
 
 #[test]
-fn fa_sec16_03_shell_and_leading_dock_shortcuts_honor_registry_rebindings_and_unbindings() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    select_sheet(&mut app, "ds-xy")?;
-    for (cmd_id, combo) in [("ui.palette.open", "Ctrl+Shift+P"), ("ui.navigator.toggle", "Ctrl+B"), ("sheet.rename", "Ctrl+R")] {
-        ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": cmd_id, "combo": combo }))?;
-    }
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    driver.press_egui_key(Key::K, Modifiers::COMMAND);
-    assert!(!matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
-    driver.press_egui_key(Key::P, Modifiers::CTRL | Modifiers::SHIFT);
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(!matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
-    assert!(!driver.state().views.leading_collapsed_rail);
-    driver.press_egui_key(Key::B, Modifiers::COMMAND);
-    assert!(!driver.state().views.leading_collapsed_rail);
-    driver.press_egui_key(Key::B, Modifiers::CTRL);
-    assert!(driver.state().views.leading_collapsed_rail);
-    driver.press_egui_key(Key::B, Modifiers::CTRL);
-    assert!(!driver.state().views.leading_collapsed_rail);
-    driver.hover_at(widget_center(&driver, "nav.sheet.ds-xy")?)?;
-    driver.press_egui_key(Key::F2, Modifiers::NONE);
-    assert!(driver.state().views.leading_dock.renaming_sheet_id.is_none());
-    driver.press_egui_key(Key::R, Modifiers::CTRL);
-    assert_eq!(driver.state().views.leading_dock.renaming_sheet_id.as_ref().map(SheetId::as_str), Some("ds-xy"));
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-xy", "row": 0, "col": 0, "value": 777.0 }))?;
-    ui_cmd(&mut driver.state_mut().app, "ui.shortcut.set", json!({ "command_id": "edit.undo", "combo": "" }))?;
-    driver.run_settled();
-    let undo_before = driver.state().app.session().undo_depth();
-    driver.press_egui_key(Key::Z, Modifiers::COMMAND);
-    assert_eq!(driver.state().app.session().undo_depth(), undo_before);
-    let mut paste_app = make_sec16_xy_project()?;
-    select_sheet(&mut paste_app, "g-2")?;
-    paste_app.sync_views();
-    assert!(
-        collect_cmd_v_intents(&paste_app)
-            .iter()
-            .any(|it| matches!(it, UiIntent::CanvasPaste { target_sheet_id, .. } if target_sheet_id.as_str() == "g-2"))
-    );
-    ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "edit.paste", "combo": "" }))?;
-    let _ = ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "edit.pasteImage", "combo": "" }));
-    assert!(!collect_cmd_v_intents(&paste_app).iter().any(|it| matches!(it, UiIntent::CanvasPaste { .. })));
-    Ok(())
-}
-
-#[test]
-fn fa_sec16_04_delete_confirm_coexists_with_arbiter_and_dialog_snapshot_unifies_shell_modals() -> TestRes {
-    let mut driver = ShellFixture::merge_driver_at(make_sec16_xy_project()?, 1280.0, 760.0);
-    let ds_pos = widget_center(&driver, "nav.sheet.ds-xy")?;
-    rclick(&mut driver, ds_pos)?;
-    driver.click_widget_id("nav.ctx.delete")?;
-    let decision = HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false);
-    assert!(decision.modal_surface == HybridModalSurface::EguiNavDeleteConfirm && decision.modal_backdrop_active);
-    assert_present(&driver, &["modal.backdrop", "dialog.nav_delete_confirm"], "delete confirm");
-    driver.state_mut().outside_click_captured = false;
-    driver.click_at(ds_pos)?;
-    assert!(driver.state().outside_click_captured && driver.state().views.leading_dock.delete_confirm.is_some());
-    let mut snap_app = driver.state().app.clone();
-    snap_app.egui_views = driver.state().views.clone();
-    let metrics = ViewportMetrics::new(1280.0, 760.0, 1.0);
-    let snap_kind = inspect_live_egui_snapshot(&snap_app, metrics, Some("dialog"), false).dialog.as_ref().map(|d| d.dialog_kind.clone());
-    assert_eq!(snap_kind.as_deref(), Some("nav_delete_confirm"));
-    driver.click_widget_id("nav.delete_confirm.cancel")?;
-    assert!(driver.state().views.leading_dock.delete_confirm.is_none());
-    type ModalCase = (&'static str, fn(&mut UiApp), Option<&'static str>);
-    let cases: [ModalCase; 5] = [
-        ("preferences", |a| a.egui_views.app_modals.preferences_open = true, None),
-        ("find_replace", |a| a.egui_views.app_modals.find_replace_open = true, None),
-        ("command_palette", |a| a.canvas_dialogs.active_dialog = ActiveDialog::CommandPalette, Some("palette.query")),
-        ("convert_archetype", |a| a.canvas_dialogs.active_dialog = ActiveDialog::ConvertArchetype { sheet_id: SheetId::new("ds-xy") }, None),
-        ("exclude_with_reason", |a| a.canvas_dialogs.active_dialog = ActiveDialog::ExcludeWithReason { sheet_id: SheetId::new("ds-xy") }, None),
-    ];
-    for (expected_kind, setup, req_wid) in cases {
-        let mut a = make_sec16_xy_project()?;
-        setup(&mut a);
-        let dlg = inspect_live_egui_snapshot(&a, metrics, Some("dialog"), false).dialog.ok_or_else(|| format!("missing {expected_kind}"))?;
-        assert_eq!(dlg.dialog_kind, expected_kind);
-        if let Some(wid) = req_wid {
-            assert!(dlg.controls.iter().any(|c| c.widget_id == wid), "missing {wid}");
+fn fa_sec16_02_to_06_constants_shortcuts_modals_rtl_and_fonts() -> TestRes {
+    // 02. info_add_constant creates unique empty constants without overwriting.
+    {
+        let mut app = make_sec16_xy_project()?;
+        let info_id = app.document().info_sheets.first().ok_or("missing info sheet")?.id.as_str().to_owned();
+        exec_batch(
+            &mut app,
+            &[
+                ("info.setConstant", json!({ "sheet_id": info_id, "name": "Constant", "value": 42.0 })),
+                ("info.setConstant", json!({ "sheet_id": info_id, "name": "Constant 1", "value": 99.0 })),
+                ("sheet.select", json!({ "sheet_id": info_id })),
+            ],
+        )?;
+        app.sync_views();
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
+        for _ in 0..2 {
+            driver.click_widget_id("toolbar.info_add_constant")?;
+            assert_eq!(driver.state().last_intent_error, None);
+        }
+        for (name, expected) in [
+            ("Constant", ConstantValue::Number(42.0)),
+            ("Constant 1", ConstantValue::Number(99.0)),
+            ("Constant 2", ConstantValue::Empty),
+            ("Constant 3", ConstantValue::Empty),
+        ] {
+            assert_eq!(info_const(&driver.state().app, &info_id, name), Some(&expected), "constant `{name}`");
         }
     }
-    Ok(())
-}
 
-#[test]
-fn fa_sec16_05_rtl_mirrors_leading_trailing_docks_and_splitters() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    assert_eq!(app.set_locale("ar"), "ar");
-    app.egui_views.trailing_collapsed_rail = false;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    let layout = driver.state().views.last_shell_layout.ok_or("missing shell layout")?;
-    assert!(layout.rtl_mirrored);
-    let (trail_r, lead_r, canvas_r) = (
-        driver.state().trailing_rect_pt.ok_or("trail")?,
-        driver.state().leading_rect_pt.ok_or("lead")?,
-        driver.state().canvas_rect_pt.ok_or("canvas")?,
-    );
-    assert!(
-        trail_r.left() < canvas_r.left()
-            && canvas_r.right() <= lead_r.left() + 8.0
-            && widget_label(&driver, "nav.collapse_rail")? == tr("ar", "menu.view.navigator")
-    );
-    let nav_split = widget_center(&driver, "nav.dock_splitter")?;
-    driver.drag(nav_split, egui::pos2(nav_split.x - 40.0, nav_split.y))?;
-    assert!(driver.state().views.last_shell_layout.ok_or("layout")?.leading_dock_w_pt > layout.leading_dock_w_pt + 10.0);
-    let trail_before = driver.state().views.last_shell_layout.ok_or("layout")?.trailing_dock_w_pt;
-    let trail_split = widget_center(&driver, "inspector.dock_splitter")?;
-    driver.drag(trail_split, egui::pos2(trail_split.x + 40.0, trail_split.y))?;
-    assert!(driver.state().views.last_shell_layout.ok_or("layout")?.trailing_dock_w_pt > trail_before + 10.0);
-    driver.click_widget_id("nav.collapse_rail")?;
-    let expand_btn = settled_widget(&driver, "nav.rail.expand")?;
-    let collapsed_canvas = driver.state().canvas_rect_pt.ok_or("missing canvas rect")?;
-    assert!(expand_btn.label == tr("ar", "menu.view.navigator") && expand_btn.clipped_rect.left() >= collapsed_canvas.right());
-    Ok(())
-}
-
-#[test]
-fn fa_sec16_06_fonts_register_rtl_families_and_disambiguate_font_keys() {
-    let built = build_egui_font_definitions();
-    assert!(built.definitions.families.get(&egui::FontFamily::Proportional).is_some_and(|c| !c.is_empty()));
-    assert!(built.definitions.families.get(&egui::FontFamily::Monospace).is_some_and(|c| !c.is_empty()));
-    if cfg!(target_os = "macos") {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(built.definitions);
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            ui.ctx().fonts_mut(|fonts| {
-                for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                    let id = egui::FontId::new(13.0, fam);
-                    assert!(fonts.has_glyph(&id, 'م') && fonts.has_glyph(&id, 'ש'), "missing RTL glyphs in {id:?}");
-                }
-            });
-        })
-        .drop_without_applying_deltas();
-    }
-}
-
-#[test]
-fn fa_sec16_07_command_palette_preserves_text_home_caret_and_routes_export_figure() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
-    select_sheet(&mut app, &g_id)?;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    driver.press_egui_key(Key::K, Modifiers::COMMAND);
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
-    driver.type_text("fit")?;
-    driver.press_egui_key(Key::Home, Modifiers::NONE);
-    driver.type_text("x")?;
-    assert_eq!(driver.state().app.canvas_dialogs.command_palette.query, "xfit");
-    driver.state_mut().app.canvas_dialogs.command_palette.query = "Export Figure".into();
-    driver.run_settled();
-    driver.press_egui_key(Key::Enter, Modifiers::NONE);
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }));
-    Ok(())
-}
-
-#[test]
-fn fa_sec16_08_find_replace_scans_x_cells_and_advances_with_wrap() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    select_sheet(&mut app, "ds-xy")?;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    let fr = &mut driver.state_mut().views.app_modals;
-    fr.find_replace_open = true;
-    (fr.find_replace.find_query, fr.find_replace.replace_with) = ("100".into(), "999".into());
-    driver.run_settled();
-    for (expect_x, expect_y) in [(Some((0, 0)), None), (None, Some(GridCellCoord::new(1, 0, 0))), (Some((2, 0)), None), (Some((0, 0)), None)] {
-        driver.click_widget_id("find_replace.find")?;
-        assert_eq!(
-            (driver.state().views.app_modals.find_replace.match_count, driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-xy"))),
-            (3, expect_x)
-        );
-        if let Some(coord) = expect_y {
-            assert_eq!(driver.state().app.grid.tool.active, Some(coord));
+    // 03. Shell and leading-dock shortcuts honor registry rebindings and unbindings.
+    {
+        let mut app = make_sec16_xy_project()?;
+        select_sheet(&mut app, "ds-xy")?;
+        for (cmd_id, combo) in [("ui.palette.open", "Ctrl+Shift+P"), ("ui.navigator.toggle", "Ctrl+B"), ("sheet.rename", "Ctrl+R")] {
+            ui_cmd(&mut app, "ui.shortcut.set", json!({ "command_id": cmd_id, "combo": combo }))?;
         }
-    }
-    driver.click_widget_id("find_replace.replace_all")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    let ds = driver.state().app.document().data_sheet(&SheetId::new("ds-xy")).ok_or("missing ds-xy")?;
-    let vals =
-        (ds.x_or_time_cell(0, 0).map(|c| &c.value), ds.x_or_time_cell(2, 0).map(|c| &c.value), ds.cell(CellCoord::new(1, 0, 0)).map(|c| &c.value));
-    assert_eq!(vals, (Some(&CellValue::Number(999.0)), Some(&CellValue::Number(999.0)), Some(&CellValue::Number(999.0))));
-    let scmds = [
-        (
-            "sheet.createData",
-            json!({ "sheet_id": "ds-surv", "kind": "survival", "title": "Survival Time", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
-        ),
-        ("table.setXCells", json!({ "sheet_id": "ds-surv", "row": 1, "value": 42.0 })),
-        ("sheet.select", json!({ "sheet_id": "ds-surv" })),
-    ];
-    exec_all(&mut driver.state_mut().app, &scmds)?;
-    let fr = &mut driver.state_mut().views.app_modals.find_replace;
-    (fr.find_query, fr.replace_with) = ("42".into(), "84".into());
-    driver.run_settled();
-    driver.click_widget_id("find_replace.find")?;
-    assert_eq!(driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-surv")), Some((1, 0)));
-    driver.click_widget_id("find_replace.replace_all")?;
-    let surv = driver.state().app.document().data_sheet(&SheetId::new("ds-surv")).ok_or("missing ds-surv")?;
-    assert_eq!(surv.x_or_time_cell(1, 0).map(|c| &c.value), Some(&CellValue::Number(84.0)));
-    Ok(())
-}
-
-#[test]
-fn fa_sec16_09_footer_cursor_uses_paper_coords_and_popovers_dismiss_on_esc_click_and_modal() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
-    select_sheet(&mut app, &g_id)?;
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
-    let scene_sz = driver.state().views.canvas_view.last_scene_size_pt.ok_or("missing scene")?;
-    driver.hover_at(paper.center())?;
-    assert!(widget_label(&driver, "status.summary")?.is_empty(), "cursor readout stays hidden when Rulers are off");
-    driver.click_widget_id("status.rulers")?;
-    let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
-    driver.hover_at(paper.center())?;
-    assert!(widget_label(&driver, "status.summary")?.contains(&format!("X: {:.1}, Y: {:.1} pt", scene_sz[0] * 0.5, scene_sz[1] * 0.5)));
-    click_seq(&mut driver, &["nav.collapse_rail", "status.sheet_switcher"])?;
-    assert!(driver.state().views.status_footer.sheet_switcher_open);
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    assert!(!driver.state().views.status_footer.sheet_switcher_open);
-    driver.click_widget_id("status.sheet_switcher")?;
-    assert!(driver.state().views.status_footer.sheet_switcher_open);
-    driver.click_at(paper.center())?;
-    assert!(!driver.state().views.status_footer.sheet_switcher_open);
-    select_sheet(&mut driver.state_mut().app, "ds-xy")?;
-    driver.run_settled();
-    driver.click_widget_id("status.summary")?;
-    assert!(driver.state().views.status_footer.stats_popover_open);
-    driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::About;
-    driver.run_settled();
-    assert!(!driver.state().views.status_footer.stats_popover_open);
-    Ok(())
-}
-
-#[test]
-fn fa_sec16_10_insert_image_targets_pane_sheet_zero_drag_no_dirty_and_per_sheet_state() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    let (g1, g2, lay1) = (app.document().graph_sheets[0].id.clone(), SheetId::new("g-2"), SheetId::new("lay-1"));
-    let _ = app.execute_command("graph.addAnnotation", json!({ "sheet_id": g1.as_str(), "annotation": { "kind": "embedded_result_table", "result_sheet_id": g1.as_str(), "bounds_pt": { "x": 40.0, "y": 40.0, "width": 120.0, "height": 80.0 } } }));
-    select_sheet(&mut app, g1.as_str())?;
-    app.sync_views();
-    let mut g_view = CanvasViewEguiState { synchronous_raster: true, ..Default::default() };
-    g_view.graph_context_menu = Some((g2.clone(), None, egui::pos2(120.0, 120.0), [60.0, 60.0]));
-    let mut l_view = CanvasViewEguiState { synchronous_raster: true, ..Default::default() };
-    l_view.layout_context_menu = Some((lay1.clone(), None, egui::pos2(120.0, 120.0)));
-    for (sid, vw, wid, cmd) in [
-        (g2, g_view, "canvas.graph_ctx.insert_image", "graph.insertImage"),
-        (lay1.clone(), l_view, "canvas.layout_ctx.insert_image", "layout.insertImage"),
-    ] {
-        let intents = click_secondary_canvas_ctx(&app, sid.clone(), vw, wid)?;
+        app.sync_views();
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
+        driver.press_egui_key(Key::K, Modifiers::COMMAND);
+        assert!(!matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
+        driver.press_egui_key(Key::P, Modifiers::CTRL | Modifiers::SHIFT);
+        assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
+        press_esc(&mut driver);
         assert!(
-            intents
+            !matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette) && !driver.state().views.leading_collapsed_rail
+        );
+        driver.press_egui_key(Key::B, Modifiers::COMMAND);
+        assert!(!driver.state().views.leading_collapsed_rail);
+        driver.press_egui_key(Key::B, Modifiers::CTRL);
+        assert!(driver.state().views.leading_collapsed_rail);
+        driver.press_egui_key(Key::B, Modifiers::CTRL);
+        assert!(!driver.state().views.leading_collapsed_rail);
+        driver.hover_at(widget_center(&driver, "nav.sheet.ds-xy")?)?;
+        driver.press_egui_key(Key::F2, Modifiers::NONE);
+        assert!(driver.state().views.leading_dock.renaming_sheet_id.is_none());
+        driver.press_egui_key(Key::R, Modifiers::CTRL);
+        assert_eq!(driver.state().views.leading_dock.renaming_sheet_id.as_ref().map(SheetId::as_str), Some("ds-xy"));
+        press_esc(&mut driver);
+        exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": "ds-xy", "row": 0, "col": 0, "value": 777.0 }))?;
+        ui_cmd(&mut driver.state_mut().app, "ui.shortcut.set", json!({ "command_id": "edit.undo", "combo": "" }))?;
+        driver.run_settled();
+        let undo_before = driver.state().app.session().undo_depth();
+        driver.press_egui_key(Key::Z, Modifiers::COMMAND);
+        assert_eq!(driver.state().app.session().undo_depth(), undo_before);
+        let mut paste_app = make_sec16_xy_project()?;
+        select_sheet(&mut paste_app, "g-2")?;
+        paste_app.sync_views();
+        assert!(
+            collect_cmd_v_intents(&paste_app)
                 .iter()
-                .any(|it| matches!(it, UiIntent::EngineCommand { command_id, params } if command_id == cmd && params["sheet_id"] == sid.as_str()))
+                .any(|it| matches!(it, UiIntent::CanvasPaste { target_sheet_id, .. } if target_sheet_id.as_str() == "g-2"))
         );
+        ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "edit.paste", "combo": "" }))?;
+        let _ = ui_cmd(&mut paste_app, "ui.shortcut.set", json!({ "command_id": "edit.pasteImage", "combo": "" }));
+        assert!(!collect_cmd_v_intents(&paste_app).iter().any(|it| matches!(it, UiIntent::CanvasPaste { .. })));
     }
-    select_sheet(&mut app, lay1.as_str())?;
-    let undo_before = app.session().undo_depth();
-    let mut lay_drv = ShellFixture::merge_driver_at(app.clone(), 1280.0, 760.0);
-    let panel_center = widget_center(&lay_drv, "canvas.layout_panel.0")?;
-    lay_drv.drag(panel_center, panel_center)?;
-    assert_eq!(lay_drv.state().app.session().undo_depth(), undo_before);
-    let sheet_state = CanvasViewEguiState { synchronous_raster: true, pan_pt: [40.0, 25.0], selected_panel_index: Some(0), ..Default::default() };
-    select_sheet(&mut app, g1.as_str())?;
-    let mut pan_drv = run_panel_driver((app, sheet_state, PendingUiIntents::new()), 800.0, 600.0, |ui, meta, (ap, vw, ints)| {
-        let tokens = Tokens::for_mode(ap.theme.mode);
-        let _ = render_canvas_view(
-            ui,
-            ap,
-            vw,
-            CanvasViewContext { tokens: &tokens, enabled: true, pane_focused: true, is_secondary_split: false, preserve_inline_text_session: false },
-            meta,
-            ints,
-        );
-    });
-    assert_eq!(pan_drv.state().1.pan_pt, [40.0, 25.0]);
-    select_sheet(&mut pan_drv.state_mut().0, "g-2")?;
-    pan_drv.run_settled();
-    assert_eq!((pan_drv.state().1.pan_pt, pan_drv.state().1.selected_panel_index), ([0.0, 0.0], None));
-    select_sheet(&mut pan_drv.state_mut().0, g1.as_str())?;
-    pan_drv.run_settled();
-    assert_eq!((pan_drv.state().1.pan_pt, pan_drv.state().1.selected_panel_index), ([40.0, 25.0], Some(0)));
+
     Ok(())
 }
 
 #[test]
-fn fa_sec16_11_split_preview_focus_recorded_and_note_pinned_persists_across_sheets() -> TestRes {
-    let mut app = UiApp::new();
-    exec(
-        &mut app,
-        "sheet.createData",
-        json!({ "sheet_id": "col-big", "kind": "column", "title": "Big Column", "cols": 3, "rows": 800, "auto_graph": true }),
-    )?;
-    let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
-    let mut doc = app.document().clone();
-    let note = FloatingNote::new("pin-1", RectPt::new(16.0, 16.0, 160.0, 90.0), "Pinned observation");
-    doc.graph_sheet_mut(&SheetId::new(&g_id)).ok_or("missing g_id")?.floating_notes.push(note);
-    doc.active_sheet_id = Some(SheetId::new(&g_id));
-    set_doc_and_sync(&mut app, doc);
-    (app.split.enabled, app.split.primary_sheet_id, app.split.secondary_sheet_id, app.nav.welcome.open) =
-        (true, Some(SheetId::new(&g_id)), Some(SheetId::new("col-big")), false);
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    assert!(has_widget(&driver, "grid.cell.0.0.0"));
-    driver.click_widget_id(&format!("floating_note.{g_id}.pin-1.pin"))?;
-    driver.click_widget_id("split.close")?;
-    select_sheet(&mut driver.state_mut().app, "col-big")?;
-    driver.run_settled();
-    assert!(has_widget(&driver, &format!("floating_note.{g_id}.pin-1.card")));
+fn fa_sec16_04_to_06_modals_rtl_and_fonts() -> TestRes {
+    // 04. Delete confirm coexists with arbiter and dialog snapshot unifies shell modals.
+    {
+        let mut driver = sec16_driver(None)?;
+        let ds_pos = widget_center(&driver, "nav.sheet.ds-xy")?;
+        rclick(&mut driver, ds_pos)?;
+        driver.click_widget_id("nav.ctx.delete")?;
+        let decision = HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false);
+        assert!(decision.modal_surface == HybridModalSurface::EguiNavDeleteConfirm && decision.modal_backdrop_active);
+        assert_present(&driver, &["modal.backdrop", "dialog.nav_delete_confirm"], "delete confirm");
+        driver.state_mut().outside_click_captured = false;
+        driver.click_at(ds_pos)?;
+        assert!(driver.state().outside_click_captured && driver.state().views.leading_dock.delete_confirm.is_some());
+        let mut snap_app = driver.state().app.clone();
+        snap_app.egui_views = driver.state().views.clone();
+        let metrics = ViewportMetrics::new(1280.0, 760.0, 1.0);
+        assert_eq!(
+            inspect_live_egui_snapshot(&snap_app, metrics, Some("dialog"), false).dialog.as_ref().map(|d| d.dialog_kind.as_str()),
+            Some("nav_delete_confirm")
+        );
+        driver.click_widget_id("nav.delete_confirm.cancel")?;
+        assert!(driver.state().views.leading_dock.delete_confirm.is_none());
+        type ModalSnapCase = (&'static str, fn(&mut UiApp), Option<&'static str>);
+        let cases: [ModalSnapCase; 5] = [
+            ("preferences", |a| a.egui_views.app_modals.preferences_open = true, None),
+            ("find_replace", |a| a.egui_views.app_modals.find_replace_open = true, None),
+            ("command_palette", |a| a.canvas_dialogs.active_dialog = ActiveDialog::CommandPalette, Some("palette.query")),
+            ("convert_archetype", |a| a.canvas_dialogs.active_dialog = ActiveDialog::ConvertArchetype { sheet_id: SheetId::new("ds-xy") }, None),
+            ("exclude_with_reason", |a| a.canvas_dialogs.active_dialog = ActiveDialog::ExcludeWithReason { sheet_id: SheetId::new("ds-xy") }, None),
+        ];
+        for (expected_kind, setup, req_wid) in cases {
+            let mut a = make_sec16_xy_project()?;
+            setup(&mut a);
+            let dlg = inspect_live_egui_snapshot(&a, metrics, Some("dialog"), false).dialog.ok_or_else(|| format!("missing {expected_kind}"))?;
+            assert_eq!(dlg.dialog_kind, expected_kind);
+            if let Some(wid) = req_wid {
+                assert!(dlg.controls.iter().any(|c| c.widget_id == wid), "[{expected_kind}] missing {wid}");
+            }
+        }
+    }
+
+    // 05. RTL mirrors leading/trailing docks and splitters.
+    {
+        let mut app = make_sec16_xy_project()?;
+        assert_eq!(app.set_locale("ar"), "ar");
+        app.egui_views.trailing_collapsed_rail = false;
+        app.sync_views();
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
+        let layout = driver.state().views.last_shell_layout.ok_or("missing shell layout")?;
+        assert!(layout.rtl_mirrored);
+        let (trail_r, lead_r, canvas_r) = (
+            driver.state().trailing_rect_pt.ok_or("trail")?,
+            driver.state().leading_rect_pt.ok_or("lead")?,
+            driver.state().canvas_rect_pt.ok_or("canvas")?,
+        );
+        assert!(
+            trail_r.left() < canvas_r.left()
+                && canvas_r.right() <= lead_r.left() + 8.0
+                && widget_label(&driver, "nav.collapse_rail")? == tr("ar", "menu.view.navigator")
+        );
+        let nav_split = widget_center(&driver, "nav.dock_splitter")?;
+        driver.drag(nav_split, egui::pos2(nav_split.x - 40.0, nav_split.y))?;
+        assert!(driver.state().views.last_shell_layout.ok_or("layout")?.leading_dock_w_pt > layout.leading_dock_w_pt + 10.0);
+        let trail_before = driver.state().views.last_shell_layout.ok_or("layout")?.trailing_dock_w_pt;
+        let trail_split = widget_center(&driver, "inspector.dock_splitter")?;
+        driver.drag(trail_split, egui::pos2(trail_split.x + 40.0, trail_split.y))?;
+        assert!(driver.state().views.last_shell_layout.ok_or("layout")?.trailing_dock_w_pt > trail_before + 10.0);
+        driver.click_widget_id("nav.collapse_rail")?;
+        let expand_btn = settled_widget(&driver, "nav.rail.expand")?;
+        let collapsed_canvas = driver.state().canvas_rect_pt.ok_or("missing canvas rect")?;
+        assert!(expand_btn.label == tr("ar", "menu.view.navigator") && expand_btn.clipped_rect.left() >= collapsed_canvas.right());
+    }
+
+    // 06. Fonts register RTL families and disambiguate font keys.
+    {
+        let built = build_egui_font_definitions();
+        assert!(built.definitions.families.get(&egui::FontFamily::Proportional).is_some_and(|c| !c.is_empty()));
+        assert!(built.definitions.families.get(&egui::FontFamily::Monospace).is_some_and(|c| !c.is_empty()));
+        if cfg!(target_os = "macos") {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(built.definitions);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.ctx().fonts_mut(|fonts| {
+                    for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                        let id = egui::FontId::new(13.0, fam);
+                        assert!(fonts.has_glyph(&id, 'م') && fonts.has_glyph(&id, 'ש'), "missing RTL glyphs in {id:?}");
+                    }
+                });
+            })
+            .drop_without_applying_deltas();
+        }
+    }
     Ok(())
 }
 
 #[test]
-fn fa_sec16_12_leading_dock_i18n_frozen_convert_and_drag_title() -> TestRes {
-    let mut app = make_sec16_xy_project()?;
-    exec(&mut app, "sheet.freeze", json!({ "sheet_id": "ds-xy" }))?;
-    assert_eq!(app.set_locale("de"), "de");
-    app.sync_views();
-    let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
-    // R27.4: Navigator creation bottom row nav.new.data is removed; check localized Graphs header button instead.
-    assert!(driver.frame_meta().find_by_widget_id("nav.new.data").is_none());
-    let new_graph = widget_label(&driver, "nav.new.graphs")?;
-    assert!(new_graph == tr("de", "menu.insert.new_graph") && !new_graph.contains("New Graph"));
-    rclick_wid(&mut driver, "nav.sheet.ds-xy")?;
-    for (wid, key) in [("nav.ctx.convert_archetype", "cmd.ui.table.convertArchetype.open"), ("nav.ctx.rename", "cmd.sheet.rename")] {
-        let e = settled_widget(&driver, wid)?;
-        assert!(!e.enabled && e.label == tr("de", key));
+fn fa_sec16_07_to_12_palette_find_replace_footer_canvas_pinned_notes_and_dock_i18n() -> TestRes {
+    // 07. Command palette preserves text Home caret and routes export figure.
+    {
+        let app = make_sec16_xy_project()?;
+        let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
+        let mut driver = sec16_driver(Some(&g_id))?;
+        driver.press_egui_key(Key::K, Modifiers::COMMAND);
+        assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::CommandPalette));
+        driver.type_text("fit")?;
+        driver.press_egui_key(Key::Home, Modifiers::NONE);
+        driver.type_text("x")?;
+        assert_eq!(driver.state().app.canvas_dialogs.command_palette.query, "xfit");
+        driver.state_mut().app.canvas_dialogs.command_palette.query = "Export Figure".into();
+        driver.run_settled();
+        driver.press_egui_key(Key::Enter, Modifiers::NONE);
+        assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ExportFigure { .. }));
     }
-    assert!(!tr("de", "nav.disabled_need_info").contains("Create a Data") && !tr("de", "nav.moving_prefix").contains("Moving"));
+
+    // 08. Find & Replace scans X cells and advances with wrap.
+    {
+        let mut driver = sec16_driver(Some("ds-xy"))?;
+        let fr = &mut driver.state_mut().views.app_modals;
+        fr.find_replace_open = true;
+        (fr.find_replace.find_query, fr.find_replace.replace_with) = ("100".into(), "999".into());
+        driver.run_settled();
+        for (expect_x, expect_y) in [(Some((0, 0)), None), (None, Some(GridCellCoord::new(1, 0, 0))), (Some((2, 0)), None), (Some((0, 0)), None)] {
+            driver.click_widget_id("find_replace.find")?;
+            assert_eq!(
+                (driver.state().views.app_modals.find_replace.match_count, driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-xy"))),
+                (3, expect_x)
+            );
+            if let Some(coord) = expect_y {
+                assert_eq!(driver.state().app.grid.tool.active, Some(coord));
+            }
+        }
+        driver.click_widget_id("find_replace.replace_all")?;
+        assert_eq!(driver.state().last_intent_error, None);
+        let ds = data_sheet(&driver.state().app, "ds-xy")?;
+        assert_eq!(
+            (
+                ds.x_or_time_cell(0, 0).map(|c| &c.value),
+                ds.x_or_time_cell(2, 0).map(|c| &c.value),
+                ds.cell(CellCoord::new(1, 0, 0)).map(|c| &c.value)
+            ),
+            (Some(&CellValue::Number(999.0)), Some(&CellValue::Number(999.0)), Some(&CellValue::Number(999.0)))
+        );
+        exec_batch(
+            &mut driver.state_mut().app,
+            &[
+                (
+                    "sheet.createData",
+                    json!({ "sheet_id": "ds-surv", "kind": "survival", "title": "Survival Time", "cols": 1, "rows": 2, "auto_graph": false, "auto_info": false }),
+                ),
+                ("table.setXCells", json!({ "sheet_id": "ds-surv", "row": 1, "value": 42.0 })),
+                ("sheet.select", json!({ "sheet_id": "ds-surv" })),
+            ],
+        )?;
+        let fr = &mut driver.state_mut().views.app_modals.find_replace;
+        (fr.find_query, fr.replace_with) = ("42".into(), "84".into());
+        driver.run_settled();
+        driver.click_widget_id("find_replace.find")?;
+        assert_eq!(driver.state().app.grid.active_x_cell_for_sheet(&SheetId::new("ds-surv")), Some((1, 0)));
+        driver.click_widget_id("find_replace.replace_all")?;
+        assert_eq!(data_sheet(&driver.state().app, "ds-surv")?.x_or_time_cell(1, 0).map(|c| &c.value), Some(&CellValue::Number(84.0)));
+    }
+
+    // 09. Footer cursor uses paper coords and popovers dismiss on Esc, click, and modal.
+    {
+        let app = make_sec16_xy_project()?;
+        let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
+        let mut driver = sec16_driver(Some(&g_id))?;
+        let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
+        let scene_sz = driver.state().views.canvas_view.last_scene_size_pt.ok_or("missing scene")?;
+        driver.hover_at(paper.center())?;
+        assert!(widget_label(&driver, "status.summary")?.is_empty(), "cursor readout stays hidden when Rulers are off");
+        driver.click_widget_id("status.rulers")?;
+        let paper = driver.state().views.canvas_view.last_paper_rect_pt.ok_or("missing paper")?;
+        driver.hover_at(paper.center())?;
+        assert!(widget_label(&driver, "status.summary")?.contains(&format!("X: {:.1}, Y: {:.1} pt", scene_sz[0] * 0.5, scene_sz[1] * 0.5)));
+        click_seq(&mut driver, &["nav.collapse_rail", "status.sheet_switcher"])?;
+        assert!(driver.state().views.status_footer.sheet_switcher_open);
+        press_esc(&mut driver);
+        assert!(!driver.state().views.status_footer.sheet_switcher_open);
+        driver.click_widget_id("status.sheet_switcher")?;
+        assert!(driver.state().views.status_footer.sheet_switcher_open);
+        driver.click_at(paper.center())?;
+        assert!(!driver.state().views.status_footer.sheet_switcher_open);
+        select_sheet_driver(&mut driver, "ds-xy")?;
+        driver.click_widget_id("status.summary")?;
+        assert!(driver.state().views.status_footer.stats_popover_open);
+        driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::About;
+        driver.run_settled();
+        assert!(!driver.state().views.status_footer.stats_popover_open);
+    }
+
+    Ok(())
+}
+
+#[test]
+fn fa_sec16_10_to_12_canvas_pinned_notes_and_dock_i18n() -> TestRes {
+    // 10. Insert image targets pane sheet, zero drag no dirty, and per-sheet state.
+    {
+        let mut app = make_sec16_xy_project()?;
+        let (g1, g2, lay1) = (app.document().graph_sheets[0].id.clone(), SheetId::new("g-2"), SheetId::new("lay-1"));
+        let _ = app.execute_command("graph.addAnnotation", json!({ "sheet_id": g1.as_str(), "annotation": { "kind": "embedded_result_table", "result_sheet_id": g1.as_str(), "bounds_pt": { "x": 40.0, "y": 40.0, "width": 120.0, "height": 80.0 } } }));
+        select_sheet(&mut app, g1.as_str())?;
+        app.sync_views();
+        let mut g_view = CanvasViewEguiState { synchronous_raster: true, ..Default::default() };
+        g_view.graph_context_menu = Some((g2.clone(), None, egui::pos2(120.0, 120.0), [60.0, 60.0]));
+        let mut l_view = CanvasViewEguiState { synchronous_raster: true, ..Default::default() };
+        l_view.layout_context_menu = Some((lay1.clone(), None, egui::pos2(120.0, 120.0)));
+        for (sid, vw, wid, cmd) in [
+            (g2, g_view, "canvas.graph_ctx.insert_image", "graph.insertImage"),
+            (lay1.clone(), l_view, "canvas.layout_ctx.insert_image", "layout.insertImage"),
+        ] {
+            let intents = click_secondary_canvas_ctx(&app, sid.clone(), vw, wid)?;
+            assert!(
+                intents.iter().any(
+                    |it| matches!(it, UiIntent::EngineCommand { command_id, params } if command_id == cmd && params["sheet_id"] == sid.as_str())
+                )
+            );
+        }
+        select_sheet(&mut app, lay1.as_str())?;
+        let undo_before = app.session().undo_depth();
+        let mut lay_drv = ShellFixture::merge_driver_at(app.clone(), 1280.0, 760.0);
+        let panel_center = widget_center(&lay_drv, "canvas.layout_panel.0")?;
+        lay_drv.drag(panel_center, panel_center)?;
+        assert_eq!(lay_drv.state().app.session().undo_depth(), undo_before);
+        let sheet_state = CanvasViewEguiState { synchronous_raster: true, pan_pt: [40.0, 25.0], selected_panel_index: Some(0), ..Default::default() };
+        select_sheet(&mut app, g1.as_str())?;
+        let mut pan_drv = run_panel_driver((app, sheet_state, PendingUiIntents::new()), 800.0, 600.0, |ui, meta, (ap, vw, ints)| {
+            let tokens = Tokens::for_mode(ap.theme.mode);
+            let _ = render_canvas_view(
+                ui,
+                ap,
+                vw,
+                CanvasViewContext {
+                    tokens: &tokens,
+                    enabled: true,
+                    pane_focused: true,
+                    is_secondary_split: false,
+                    preserve_inline_text_session: false,
+                },
+                meta,
+                ints,
+            );
+        });
+        assert_eq!(pan_drv.state().1.pan_pt, [40.0, 25.0]);
+        select_sheet(&mut pan_drv.state_mut().0, "g-2")?;
+        pan_drv.run_settled();
+        assert_eq!((pan_drv.state().1.pan_pt, pan_drv.state().1.selected_panel_index), ([0.0, 0.0], None));
+        select_sheet(&mut pan_drv.state_mut().0, g1.as_str())?;
+        pan_drv.run_settled();
+        assert_eq!((pan_drv.state().1.pan_pt, pan_drv.state().1.selected_panel_index), ([40.0, 25.0], Some(0)));
+    }
+
+    // 11. Split preview focus recorded and note pinned persists across sheets.
+    {
+        let mut app = UiApp::new();
+        exec(
+            &mut app,
+            "sheet.createData",
+            json!({ "sheet_id": "col-big", "kind": "column", "title": "Big Column", "cols": 3, "rows": 800, "auto_graph": true }),
+        )?;
+        let g_id = app.document().graph_sheets[0].id.as_str().to_owned();
+        edit_doc(&mut app, |doc| {
+            let note = FloatingNote::new("pin-1", RectPt::new(16.0, 16.0, 160.0, 90.0), "Pinned observation");
+            doc.graph_sheet_mut(&SheetId::new(&g_id)).ok_or("missing g_id")?.floating_notes.push(note);
+            doc.active_sheet_id = Some(SheetId::new(&g_id));
+            Ok(())
+        })?;
+        (app.split.enabled, app.split.primary_sheet_id, app.split.secondary_sheet_id, app.nav.welcome.open) =
+            (true, Some(SheetId::new(&g_id)), Some(SheetId::new("col-big")), false);
+        app.sync_views();
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
+        assert!(has_widget(&driver, "grid.cell.0.0.0"));
+        click_seq(&mut driver, &[&format!("floating_note.{g_id}.pin-1.pin"), "split.close"])?;
+        select_sheet_driver(&mut driver, "col-big")?;
+        assert!(has_widget(&driver, &format!("floating_note.{g_id}.pin-1.card")));
+    }
+
+    // 12. Leading dock i18n, frozen convert, and drag title.
+    {
+        let mut app = make_sec16_xy_project()?;
+        exec(&mut app, "sheet.freeze", json!({ "sheet_id": "ds-xy" }))?;
+        assert_eq!(app.set_locale("de"), "de");
+        app.sync_views();
+        let mut driver = ShellFixture::merge_driver_at(app, 1280.0, 760.0);
+        assert!(driver.frame_meta().find_by_widget_id("nav.new.data").is_none());
+        let new_graph = widget_label(&driver, "nav.new.graphs")?;
+        assert!(new_graph == tr("de", "menu.insert.new_graph") && !new_graph.contains("New Graph"));
+        rclick_wid(&mut driver, "nav.sheet.ds-xy")?;
+        for (wid, key) in [("nav.ctx.convert_archetype", "cmd.ui.table.convertArchetype.open"), ("nav.ctx.rename", "cmd.sheet.rename")] {
+            let e = settled_widget(&driver, wid)?;
+            assert!(!e.enabled && e.label == tr("de", key));
+        }
+        assert!(!tr("de", "nav.disabled_need_info").contains("Create a Data") && !tr("de", "nav.moving_prefix").contains("Moving"));
+    }
     Ok(())
 }
 
@@ -3216,7 +3151,7 @@ impl PlatformClipboardAdapter for CustomBundleCaptureAdapter {
         Self::ok("text captured").map_err(curvebook_ui_egui::UiOsError::Clipboard)
     }
     fn write_bundle(&self, bundle: &ClipboardBundle) -> Result<OsAdapterStatus, curvebook_ui_egui::UiOsError> {
-        err_s(self.captured.write_or_recover()).map_err(curvebook_ui_egui::UiOsError::Clipboard)?.push(bundle.clone());
+        map_err_str(self.captured.write_or_recover()).map_err(curvebook_ui_egui::UiOsError::Clipboard)?.push(bundle.clone());
         Self::ok("bundle captured").map_err(curvebook_ui_egui::UiOsError::Clipboard)
     }
 }
@@ -3256,7 +3191,7 @@ fn r10_23_pane_toggle_shortcuts_navigator_inspector_family_human_path() -> TestR
     let mut h = EguiWfHarness::from_app(build_r10_23_workspace(), ViewportMetrics::new(1440.0, 900.0, 1.0));
     h.select_nav_kind_filter("nav.chip.graphs")?;
     h.click("nav.sheet.graph-1")?;
-    assert!(active_id(h.app()) == Some("graph-1") && has_widget(&h.driver, "nav.search_input"));
+    assert!(active_sheet_id_str(h.app()) == Some("graph-1") && has_widget(&h.driver, "nav.search_input"));
     assert!(h.driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("inspector.")));
     let (cmd_s, ctrl_s) = (Modifiers::COMMAND | Modifiers::SHIFT, Modifiers::CTRL | Modifiers::SHIFT);
     let open_png = h.screenshot_png(ScreenshotRegionTarget::FullWindow)?;
@@ -3294,7 +3229,7 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
     let mut h = EguiWfHarness::from_app(app, default_viewport());
     h.select_nav_kind_filter("nav.chip.graphs")?;
     h.click("nav.sheet.graph-1")?;
-    assert_eq!(active_id(h.app()), Some("graph-1"));
+    assert_eq!(active_sheet_id_str(h.app()), Some("graph-1"));
     let graph_png = h.screenshot_png(ScreenshotRegionTarget::FullWindow)?;
     h.driver.press_egui_key(Key::C, Modifiers::COMMAND);
     h.driver.press_egui_key(Key::C, Modifiers::CTRL);
@@ -3304,7 +3239,7 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
     assert_eq!((&g_bundles[1].pdf_bytes, &g_bundles[1].svg), (&g_bundles[0].pdf_bytes, &g_bundles[0].svg));
     h.select_nav_kind_filter("nav.chip.layouts")?;
     h.click("nav.sheet.layout-1")?;
-    assert!(active_id(h.app()) == Some("layout-1") && h.screenshot_png(ScreenshotRegionTarget::FullWindow)? != graph_png);
+    assert!(active_sheet_id_str(h.app()) == Some("layout-1") && h.screenshot_png(ScreenshotRegionTarget::FullWindow)? != graph_png);
     h.driver.press_egui_key(Key::C, Modifiers::COMMAND);
     h.driver.press_egui_key(Key::C, Modifiers::CTRL);
     let all = clip_stub.captured_bundles();
@@ -3323,7 +3258,7 @@ fn r10_23_graph_and_layout_cmd_ctrl_c_vector_clipboard_bundle_human_path() -> Te
     ch.select_nav_kind_filter("nav.chip.layouts")?;
     ch.click("nav.sheet.layout-1")?;
     ch.driver.press_egui_key(Key::C, Modifiers::COMMAND);
-    let cap = err_s(custom.captured.read_or_recover())?;
+    let cap = map_err_str(custom.captured.read_or_recover())?;
     assert_eq!((cap.len(), cap[0].dpi), (1, 300));
     assert_valid_vector_bundle(&cap[0], "HiDPI 2.0x LayoutSheet Cmd+C")?;
     assert_eq!(ch.app().interaction.last_clipboard_text, None);
@@ -3427,7 +3362,7 @@ fn r10_42_ordinary_copy_uses_slide_bundle_and_retires_copy_for_slides() -> TestR
     let mut direct_app = build_r10_23_workspace();
     let direct_clip = Arc::new(StubPlatformClipboardAdapter::new());
     direct_app.set_clipboard_adapter(direct_clip.clone());
-    let alias_res = err_s(dispatch_ui_command(&mut direct_app, "ui.clipboard.copyForSlides", &json!({ "sheet_id": "graph-1", "dpi": 150 })))?
+    let alias_res = map_err_str(dispatch_ui_command(&mut direct_app, "ui.clipboard.copyForSlides", &json!({ "sheet_id": "graph-1", "dpi": 150 })))?
         .ok_or("missing copyForSlides alias")?;
     let got = (
         alias_res.get("sheet_id").and_then(Value::as_str),
@@ -3613,7 +3548,7 @@ fn r29_9_action_strip_fixed_height_all_contexts_windows_linux_and_hidpi() -> Tes
         }
 
         // 6. LayoutSheet (landmark Export Figure without resting background, non-primary Page Layout Composer)
-        exec_all(
+        exec_batch(
             &mut driver.state_mut().app,
             &[("layout.create", json!({ "sheet_id": "ls-r29", "title": "Fig 1" })), ("sheet.select", json!({ "sheet_id": "ls-r29" }))],
         )?;
@@ -3798,107 +3733,52 @@ fn r29_12_macos_top_strip_anchors_centered_title_dirty_slot_fullscreen_and_drag_
         ))),
         true,
     );
-    let _ = run_strip_frame(&fs_ctx, &mut fs_title_app, false, false, step_t(0.05), Vec::new());
-    let out_win = run_strip_frame(&fs_ctx, &mut fs_title_app, false, false, step_t(0.05), Vec::new());
-    let ak_win = out_win.platform_output.accesskit_update.as_ref().ok_or("missing windowed AccessKit update")?;
-    let title_win_bounds = ak_win
-        .nodes
-        .iter()
-        .find_map(|(_, n)| (n.role() == egui::accesskit::Role::TitleBar).then(|| n.bounds()).flatten())
-        .ok_or("missing TitleBar node in windowed mode")?;
-    assert!(
-        title_win_bounds.x0 >= f64::from(LayoutMetrics::CANONICAL.macos_traffic_lights_inset_w) - 0.5,
-        "windowed title must clear traffic-light inset, got x0={}",
-        title_win_bounds.x0
-    );
-    let _ = run_strip_frame(&fs_ctx, &mut fs_title_app, true, false, step_t(0.05), Vec::new());
-    let out_fs = run_strip_frame(&fs_ctx, &mut fs_title_app, true, false, step_t(0.05), Vec::new());
-    let ak_fs = out_fs.platform_output.accesskit_update.as_ref().ok_or("missing fullscreen AccessKit update")?;
-    let title_fs_bounds = ak_fs
-        .nodes
-        .iter()
-        .find_map(|(_, n)| (n.role() == egui::accesskit::Role::TitleBar).then(|| n.bounds()).flatten())
-        .ok_or("missing TitleBar node in fullscreen")?;
-    assert!(title_fs_bounds.x0 < 24.0, "fullscreen must drop traffic-light inset, got x0={}", title_fs_bounds.x0);
+    for (name, fullscreen, check) in [
+        ("windowed", false, (|x0: f64| x0 >= f64::from(LayoutMetrics::CANONICAL.macos_traffic_lights_inset_w) - 0.5) as fn(f64) -> bool),
+        ("fullscreen", true, |x0: f64| x0 < 24.0),
+    ] {
+        let _ = run_strip_frame(&fs_ctx, &mut fs_title_app, fullscreen, false, step_t(0.05), Vec::new());
+        let out = run_strip_frame(&fs_ctx, &mut fs_title_app, fullscreen, false, step_t(0.05), Vec::new());
+        let ak = out.platform_output.accesskit_update.as_ref().ok_or_else(|| format!("[{name}] missing AccessKit update"))?;
+        let bounds = ak
+            .nodes
+            .iter()
+            .find_map(|(_, n)| (n.role() == egui::accesskit::Role::TitleBar).then(|| n.bounds()).flatten())
+            .ok_or_else(|| format!("[{name}] missing TitleBar node"))?;
+        assert!(check(bounds.x0), "[{name}] unexpected TitleBar x0={}", bounds.x0);
+    }
 
     // Drag empty strip area (x=420, y=18) -> ViewportCommand::StartDrag.
+    let ptr_btn =
+        |pos: Pos2, pressed: bool| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     let drag_pt = egui::pos2(420.0, 18.0);
-    let _ = run_strip_frame(
-        &fs_ctx,
-        &mut fs_app,
-        false,
-        false,
-        step_t(1.0),
-        vec![
-            egui::Event::PointerMoved(drag_pt),
-            egui::Event::PointerButton { pos: drag_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-        ],
-    );
+    let _ = run_strip_frame(&fs_ctx, &mut fs_app, false, false, step_t(1.0), vec![egui::Event::PointerMoved(drag_pt), ptr_btn(drag_pt, true)]);
     let drag_out = run_strip_frame(&fs_ctx, &mut fs_app, false, false, step_t(0.05), vec![egui::Event::PointerMoved(egui::pos2(440.0, 18.0))]);
-    let _ = run_strip_frame(
-        &fs_ctx,
-        &mut fs_app,
-        false,
-        false,
-        step_t(0.05),
-        vec![egui::Event::PointerButton {
-            pos: egui::pos2(440.0, 18.0),
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        }],
-    );
+    let _ = run_strip_frame(&fs_ctx, &mut fs_app, false, false, step_t(0.05), vec![ptr_btn(egui::pos2(440.0, 18.0), false)]);
     let drag_cmds = &drag_out.viewport_output.get(&egui::ViewportId::ROOT).ok_or("missing root viewport")?.commands;
     assert!(drag_cmds.contains(&egui::ViewportCommand::StartDrag), "expected StartDrag in {drag_cmds:?}");
 
     // Double-click empty strip area -> Maximized(true), then Maximized(false) when maximized, and Minimized(true) when Minimize preferred.
-    let dbl_pt = egui::pos2(420.0, 18.0);
     let click_once = |ctx: &egui::Context, app: &mut UiApp, maximized: bool, t_s: &mut f64| -> egui::FullOutput {
         *t_s += 0.05;
-        let _ = run_strip_frame(
-            ctx,
-            app,
-            false,
-            maximized,
-            *t_s,
-            vec![
-                egui::Event::PointerMoved(dbl_pt),
-                egui::Event::PointerButton { pos: dbl_pt, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE },
-            ],
-        );
+        let _ = run_strip_frame(ctx, app, false, maximized, *t_s, vec![egui::Event::PointerMoved(drag_pt), ptr_btn(drag_pt, true)]);
         *t_s += 0.02;
-        run_strip_frame(
-            ctx,
-            app,
-            false,
-            maximized,
-            *t_s,
-            vec![egui::Event::PointerButton { pos: dbl_pt, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
-        )
+        run_strip_frame(ctx, app, false, maximized, *t_s, vec![ptr_btn(drag_pt, false)])
     };
-    t += 1.0;
-    let _ = click_once(&fs_ctx, &mut fs_app, false, &mut t);
-    let dbl_max_out = click_once(&fs_ctx, &mut fs_app, false, &mut t);
-    assert!(
-        dbl_max_out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Maximized(true))),
-        "expected double-click Zoom -> Maximized(true)"
-    );
-    t += 1.0;
-    let _ = click_once(&fs_ctx, &mut fs_app, true, &mut t);
-    let dbl_unmax_out = click_once(&fs_ctx, &mut fs_app, true, &mut t);
-    assert!(
-        dbl_unmax_out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Maximized(false))),
-        "expected double-click Zoom when maximized -> Maximized(false)"
-    );
-
-    t += 1.0;
-    fs_app.egui_views.top_chrome.titlebar_double_click_override = Some(MacosTitlebarDoubleClickAction::Minimize);
-    let _ = click_once(&fs_ctx, &mut fs_app, false, &mut t);
-    let dbl_min_out = click_once(&fs_ctx, &mut fs_app, false, &mut t);
-    assert!(
-        dbl_min_out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Minimized(true))),
-        "expected double-click Minimize preference -> Minimized(true)"
-    );
+    for (name, maximized, pref, expected_cmd) in [
+        ("zoom_maximize", false, None, egui::ViewportCommand::Maximized(true)),
+        ("zoom_unmaximize", true, None, egui::ViewportCommand::Maximized(false)),
+        ("minimize_pref", false, Some(MacosTitlebarDoubleClickAction::Minimize), egui::ViewportCommand::Minimized(true)),
+    ] {
+        t += 1.0;
+        fs_app.egui_views.top_chrome.titlebar_double_click_override = pref;
+        let _ = click_once(&fs_ctx, &mut fs_app, maximized, &mut t);
+        let out = click_once(&fs_ctx, &mut fs_app, maximized, &mut t);
+        assert!(
+            out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&expected_cmd)),
+            "[{name}] expected {expected_cmd:?}"
+        );
+    }
     Ok(())
 }
 
@@ -3959,74 +3839,55 @@ fn r29_13_graph_sheet_gallery_responsive_degradation() -> TestRes {
 }
 
 #[test]
-fn graph_palette_overflow_opens_the_palette_gallery() -> TestRes {
-    let app = seed_r29_13_column_graph_app()?;
-    let mut driver = make_shell_driver(app, ViewportMetrics::new(360.0, 420.0, 1.0));
-    driver.click_widget_id("toolbar.group.change")?;
-    assert!(has_widget(&driver, "popup.toolbar.group.change"));
-    driver.click_widget_id("toolbar.graph_palette")?;
-    assert!(has_widget(&driver, "popup.toolbar.palette"));
-    driver.click_widget_id("toolbar.palette_gallery.card.PaulTolBright")?;
-    let graph = driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing graph")?;
-    assert_eq!(graph.spec.palette, curvebook_palette::PaletteId::PaulTolBright);
-    Ok(())
-}
-
-#[test]
 fn r29_13_graph_sheet_galleries_interaction_and_palette_popover() -> TestRes {
-    use curvebook_doc::{GraphKind, GraphicalDataObject};
-    use curvebook_palette::PaletteId;
-
     let app = seed_r29_13_column_graph_app()?;
-    let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+    let mut driver = make_shell_driver(app.clone(), ViewportMetrics::new(1280.0, 800.0, 1.0));
 
-    // Graph Type opens a popover thumbnail gallery (`popup.toolbar.graph_type`), switches directly on click,
-    // previews on hover, dismisses on Escape, and routes More… to Change Graph Type modal.
+    // Graph Type popover thumbnail gallery: hover preview, click switch, idempotent re-click, Escape, More...
     driver.click_widget_id("toolbar.graph_type")?;
     assert_clean_parity(&driver, "r31.3 graph_type popover open")?;
-    assert!(has_widget(&driver, "popup.toolbar.graph_type"));
-    assert!(has_widget(&driver, "toolbar.graph_type.card.col.box_whisker"));
+    assert_present(&driver, &["popup.toolbar.graph_type", "toolbar.graph_type.card.col.box_whisker"], "graph_type popover");
     driver.hover_widget_id("toolbar.graph_type.card.col.box_whisker")?;
     assert_eq!(driver.state().app.egui_views.top_chrome.graph_type_hover_option_id.as_deref(), Some("col.box_whisker"));
     driver.click_widget_id("toolbar.graph_type.card.col.box_whisker")?;
-    assert!(!has_widget(&driver, "popup.toolbar.graph_type"), "selecting card must close Graph Type popover");
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None));
-    let gs = driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing gs-col13")?;
-    assert!(matches!(gs.spec.series.first().map(|s| &s.gdo), Some(GraphicalDataObject::BoxAndWhisker { .. })));
+    assert!(!has_widget(&driver, "popup.toolbar.graph_type") && matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None));
+    assert!(matches!(
+        graph_sheet(&driver.state().app, "gs-col13")?.spec.series.first().map(|s| &s.gdo),
+        Some(GraphicalDataObject::BoxAndWhisker { .. })
+    ));
 
     let undo_before = driver.state().app.session().undo_depth();
-    driver.click_widget_id("toolbar.graph_type")?;
-    driver.click_widget_id("toolbar.graph_type.card.col.box_whisker")?;
+    click_seq(&mut driver, &["toolbar.graph_type", "toolbar.graph_type.card.col.box_whisker"])?;
     assert_eq!(driver.state().app.session().undo_depth(), undo_before, "I3.5: re-clicking active gallery card must not push undo step");
 
-    // Re-open Graph Type and dismiss with Escape.
-    driver.click_widget_id("toolbar.graph_type")?;
-    assert!(has_widget(&driver, "popup.toolbar.graph_type"));
-    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
-    assert!(!has_widget(&driver, "popup.toolbar.graph_type"), "Escape must dismiss Graph Type popover");
-
-    // Clicking More… inside Graph Type popover opens Change Graph Type modal.
-    driver.click_widget_id("toolbar.graph_type")?;
-    driver.click_widget_id("toolbar.graph_type.more")?;
+    click_seq(&mut driver, &["toolbar.graph_type", "toolbar.graph_type.more"])?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::ChangeGraphType { .. }));
-    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    press_esc(&mut driver);
 
-    // Palette opens Tier-2 popover gallery and switches colour scheme.
+    // Palette popover switches colour scheme; both popovers dismiss on Escape.
     driver.click_widget_id("toolbar.graph_palette")?;
     assert_clean_parity(&driver, "r29.13 palette popover open")?;
-    assert!(has_widget(&driver, "popup.toolbar.palette"));
-    assert!(has_widget(&driver, "toolbar.palette_gallery.card.PaulTolBright"));
+    assert_present(&driver, &["popup.toolbar.palette", "toolbar.palette_gallery.card.PaulTolBright"], "palette popover");
     driver.click_widget_id("toolbar.palette_gallery.card.PaulTolBright")?;
-    assert!(!has_widget(&driver, "popup.toolbar.palette"), "selecting scheme must close popover");
-    let gs2 = driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing gs-col13")?;
-    assert_eq!(gs2.spec.palette, PaletteId::PaulTolBright);
+    assert!(!has_widget(&driver, "popup.toolbar.palette"));
+    assert_eq!(graph_sheet(&driver.state().app, "gs-col13")?.spec.palette, PaletteId::PaulTolBright);
 
-    // Re-open Palette and dismiss with Escape.
-    driver.click_widget_id("toolbar.graph_palette")?;
-    assert!(has_widget(&driver, "popup.toolbar.palette"));
-    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
-    assert!(!has_widget(&driver, "popup.toolbar.palette"), "Escape must dismiss Palette popover");
-    assert_eq!(driver.state().app.document().graph_sheet(&SheetId::from("gs-col13")).ok_or("missing gs-col13")?.spec.kind, GraphKind::Column);
+    for (btn, popup) in [("toolbar.graph_type", "popup.toolbar.graph_type"), ("toolbar.graph_palette", "popup.toolbar.palette")] {
+        driver.click_widget_id(btn)?;
+        assert!(has_widget(&driver, popup), "open {popup}");
+        press_esc(&mut driver);
+        assert!(!has_widget(&driver, popup), "Escape must dismiss {popup}");
+    }
+    assert_eq!(graph_sheet(&driver.state().app, "gs-col13")?.spec.kind, GraphKind::Column);
+
+    // Narrow overflow Change menu also opens palette gallery.
+    let mut narrow = make_shell_driver(app, ViewportMetrics::new(360.0, 420.0, 1.0));
+    narrow.click_widget_id("toolbar.group.change")?;
+    assert!(has_widget(&narrow, "popup.toolbar.group.change"));
+    narrow.click_widget_id("toolbar.graph_palette")?;
+    assert!(has_widget(&narrow, "popup.toolbar.palette"));
+    narrow.click_widget_id("toolbar.palette_gallery.card.PaulTolBright")?;
+    assert_eq!(graph_sheet(&narrow.state().app, "gs-col13")?.spec.palette, PaletteId::PaulTolBright);
     Ok(())
 }
 
@@ -4265,7 +4126,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         .into_app();
     {
         let mut doc = app.document().clone();
-        err_s(doc.add_info_sheet(err_s(InfoSheet::new_preseeded("info-1", "Info"))?))?;
+        map_err_str(doc.add_info_sheet(map_err_str(InfoSheet::new_preseeded("info-1", "Info"))?))?;
         set_doc_and_sync(&mut app, doc);
     }
     exec(&mut app, "sheet.createData", json!({ "sheet_id": "ds-mv", "title": "MV Cohort", "kind": "multiple_variables", "cols": 3, "rows": 4 }))?;
@@ -4287,7 +4148,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         ],
         "r31.5 data_xy",
     );
-    assert!(!wid_enabled(&driver, "toolbar.format_points")?, "Format Points must be disabled with no linked graph");
+    assert!(!widget_enabled(&driver, "toolbar.format_points")?, "Format Points must be disabled with no linked graph");
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 
     // Clicking Quick Analysis Linear creates a linear regression ResultSheet.
@@ -4300,7 +4161,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     select_sheet(&mut driver.state_mut().app, &rs_id)?;
     driver.run_settled();
     assert_present(&driver, &["toolbar.decimal_format"], "r31.5 result");
-    assert!(wid_enabled(&driver, "toolbar.decimal_format")?);
+    assert!(widget_enabled(&driver, "toolbar.decimal_format")?);
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 
     // 2. Data (MV): Change group + Recode Levels in Data + Quick Analysis.
@@ -4320,21 +4181,19 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
     for _ in 0..initial_consts {
         driver.click_widget_id("toolbar.info_remove_constant")?;
     }
-    assert!(!wid_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant disabled when empty");
+    assert!(!widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant disabled when empty");
     driver.click_widget_id("toolbar.info_add_constant")?;
     assert_eq!(driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len(), 1);
-    assert!(wid_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant enabled when constant exists");
+    assert!(widget_enabled(&driver, "toolbar.info_remove_constant")?, "Remove Constant enabled when constant exists");
     driver.click_widget_id("toolbar.info_remove_constant")?;
     assert_eq!(driver.state().app.document().info_sheet(&SheetId::from(info_id.as_str())).ok_or("missing info")?.constants.len(), 0);
 
     // 4. Graph: Format Points enabled on linked Data + Graph Change/Draw/Write/Text + contextual Text selection.
     exec(&mut driver.state_mut().app, "graph.create", json!({ "sheet_id": "gs-xy", "data_sheet_id": "ds-xy", "title": "XY Graph" }))?;
-    select_sheet(&mut driver.state_mut().app, "ds-xy")?;
-    driver.run_settled();
-    assert!(wid_enabled(&driver, "toolbar.format_points")?, "Format Points enabled once linked graph exists");
+    select_sheet_driver(&mut driver, "ds-xy")?;
+    assert!(widget_enabled(&driver, "toolbar.format_points")?, "Format Points enabled once linked graph exists");
 
-    select_sheet(&mut driver.state_mut().app, "gs-xy")?;
-    driver.run_settled();
+    select_sheet_driver(&mut driver, "gs-xy")?;
     assert_present(
         &driver,
         &[
@@ -4350,13 +4209,15 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         ],
         "r31.5 graph",
     );
-    assert!(!wid_enabled(&driver, "toolbar.text_bold")?, "Text group must be disabled without text selection");
-    driver.click_widget_id("toolbar.graph_options")?;
-    assert_present(&driver, &["toolbar.go_to_source_data"], "graph options");
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("toolbar.draw_shape.options")?;
-    assert_present(&driver, &["toolbar.compact_letter_display"], "draw options");
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    assert!(!widget_enabled(&driver, "toolbar.text_bold")?, "Text group must be disabled without text selection");
+    for (trigger, expected, ctx) in [
+        ("toolbar.graph_options", &["toolbar.go_to_source_data"][..], "graph options"),
+        ("toolbar.draw_shape.options", &["toolbar.compact_letter_display"][..], "draw options"),
+    ] {
+        driver.click_widget_id(trigger)?;
+        assert_present(&driver, expected, ctx);
+        press_esc(&mut driver);
+    }
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 
     // Add a TextBox via Write -> Text Box, select it, and verify Text -> Bold activates and updates markdown.
@@ -4367,26 +4228,30 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         st.views.canvas_view.selected_graph_annotation = Some(0);
     }
     driver.run_settled();
-    assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Text Bold must enable when TextBox is selected");
-    driver.click_widget_id("toolbar.text_options")?;
-    assert_present(&driver, &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller"], "text options");
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
-    driver.click_widget_id("toolbar.text_color")?;
-    assert_present(&driver, &["toolbar.text_color.black", "toolbar.text_color.blue", "toolbar.text_color.vermilion"], "text color");
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    assert!(widget_enabled(&driver, "toolbar.text_bold")?, "Text Bold must enable when TextBox is selected");
+    for (trigger, expected, ctx) in [
+        (
+            "toolbar.text_options",
+            &["toolbar.text_font.sans", "toolbar.text_size.10", "toolbar.text_larger", "toolbar.text_smaller"][..],
+            "text options",
+        ),
+        ("toolbar.text_color", &["toolbar.text_color.black", "toolbar.text_color.blue", "toolbar.text_color.vermilion"][..], "text color"),
+    ] {
+        driver.click_widget_id(trigger)?;
+        assert_present(&driver, expected, ctx);
+        press_esc(&mut driver);
+    }
     driver.click_widget_id("toolbar.text_bold")?;
-    let gs = driver.state().app.document().graph_sheet(&SheetId::from("gs-xy")).ok_or("missing gs-xy")?;
-    let Some(GraphAnnotation::TextBox { markdown, .. }) = gs.spec.annotations.first() else {
+    let Some(GraphAnnotation::TextBox { markdown, .. }) = graph_sheet(&driver.state().app, "gs-xy")?.spec.annotations.first() else {
         return Err("expected TextBox annotation".into());
     };
     assert!(markdown.contains("<b>"), "expected bold tag after clicking toolbar.text_bold, got `{markdown}`");
 
     // 5. Layout: Arrange -> Order, Write -> Text Box / Link Constant, Text group, Help -> Manual.
     exec(&mut driver.state_mut().app, "layout.create", json!({ "sheet_id": "ls-1", "title": "Layout 1" }))?;
-    select_sheet(&mut driver.state_mut().app, "ls-1")?;
-    driver.run_settled();
+    select_sheet_driver(&mut driver, "ls-1")?;
     assert_present(&driver, &["toolbar.layout_order", "toolbar.write_text_box", "toolbar.link_constant", "toolbar.text_bold"], "r31.5 layout");
-    assert!(!wid_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold disabled without TextCallout selection");
+    assert!(!widget_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold disabled without TextCallout selection");
     assert!(check_duplicate_workspace_controls(driver.frame_meta()).is_empty());
 
     driver.click_widget_id("toolbar.layout_order")?;
@@ -4395,7 +4260,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         &["toolbar.layout_order.front", "toolbar.layout_order.forward", "toolbar.layout_order.backward", "toolbar.layout_order.back"],
         "r31.5 layout order popup",
     );
-    driver.press_egui_key(Key::Escape, Modifiers::NONE);
+    press_esc(&mut driver);
 
     driver.click_widget_id("toolbar.write_text_box")?;
     {
@@ -4404,7 +4269,7 @@ fn r31_5_toolbar_wired_controls_and_contextual_text_selection() -> TestRes {
         st.views.canvas_view.selected_panel_index = Some(0);
     }
     driver.run_settled();
-    assert!(wid_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold enabled when TextCallout selected");
+    assert!(widget_enabled(&driver, "toolbar.text_bold")?, "Layout Text Bold enabled when TextCallout selected");
 
     assert_present(&driver, &["toolbar.cite", "toolbar.help"], "r31.5 trailing 2x2 utility block");
     driver.click_widget_id("toolbar.help")?;
@@ -4467,14 +4332,9 @@ fn split_and_menu_buttons_open_on_alt_down_and_meet_wcag_target_size() -> TestRe
         assert!(has_widget(&driver, expected_a) && has_widget(&driver, expected_b), "Alt+Down on focused {focus_id} should open its split dropdown");
         driver.press_egui_key(Key::Escape, Modifiers::NONE);
 
-        let main_center = driver.frame_meta().find_by_widget_id(focus_id).ok_or(focus_id)?.clipped_rect.center();
-        driver.click_at_button(
-            main_center,
-            curvebook_ui_egui::interaction::PointerButton::Secondary,
-            curvebook_ui_egui::interaction::KeyModifiers::default(),
-        )?;
+        rclick_wid(&mut driver, focus_id)?;
         assert!(has_widget(&driver, expected_a) && has_widget(&driver, expected_b), "Right-click on {focus_id} should open its split dropdown");
-        driver.press_egui_key(Key::Escape, Modifiers::NONE);
+        press_esc(&mut driver);
     }
     Ok(())
 }
@@ -4499,57 +4359,31 @@ fn structured_table_extract_rearrange_toolbar_opens_modal() -> TestRes {
 
 #[test]
 fn quick_t_test_respects_paired_and_unpaired_column_design_hint() -> TestRes {
-    let make_col_app = |design: curvebook_doc::ColumnDesignHint| -> Result<UiApp, String> {
-        let mut tbl = curvebook_doc::ColumnTable::new(design, 2, 5).map_err(|e| e.to_string())?;
-        tbl.data_sets[0].title = String::from("Before");
-        tbl.data_sets[1].title = String::from("After");
-        for (r, (&a, &b)) in [10.0, 20.0, 30.0, 40.0, 50.0].iter().zip([11.0, 21.0, 32.0, 41.0, 51.0].iter()).enumerate() {
-            tbl.data_sets[0].cells[r][0] = curvebook_doc::Cell::number(a);
-            tbl.data_sets[1].cells[r][0] = curvebook_doc::Cell::number(b);
-        }
-        let ds = curvebook_doc::DataSheet::new("ds-t", "TData", curvebook_doc::TableArchetype::Column(tbl)).map_err(|e| e.to_string())?;
-        let mut doc = curvebook_doc::ProjectDocument::new("CB-224").map_err(|e| e.to_string())?;
-        doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
-        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
-        select_sheet(&mut app, "ds-t")?;
-        Ok(app)
+    let make_col_app = |design: ColumnDesignHint| -> UiApp {
+        seed_column_app(&[("Before", &[10.0, 20.0, 30.0, 40.0, 50.0]), ("After", &[11.0, 21.0, 32.0, 41.0, 51.0])], design).0
     };
-
     let extract_p = |app: &UiApp| -> Option<f64> {
-        let rs = app.document().result_sheets.last()?;
-        let tab = rs.tabs.first()?;
+        let tab = app.document().result_sheets.last()?.tabs.first()?;
         let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case("P value"))?;
         tab.rows.get(idx)?.iter().find_map(|cell| match cell {
-            curvebook_doc::ResultCell::PValue { raw: value, .. } | curvebook_doc::ResultCell::Number { value, .. } => Some(*value),
+            ResultCell::PValue { raw: value, .. } | ResultCell::Number { value, .. } => Some(*value),
             _ => None,
         })
     };
-
-    // 1. Paired design -> toolbar label shows "Paired t", produces paired t-test (P ~= 0.00388254).
-    let mut paired_driver =
-        ShellFixture::driver_for_locale(make_col_app(curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures)?, "en", 1.0, 1440.0, 900.0);
-    paired_driver.run_settled();
-    let paired_btn = settled_widget(&paired_driver, "toolbar.quick_analyze.t_test")?;
-    assert_eq!(paired_btn.label, "Paired t");
-    paired_driver.click_widget_id("toolbar.quick_analyze.t_test")?;
-    assert_eq!(paired_driver.state().last_intent_error, None);
-    let p_paired = extract_p(&paired_driver.state().app).ok_or("missing paired P value")?;
-    assert!((p_paired - 0.00388254).abs() < 1e-6, "expected paired P ~= 0.00388254, got {p_paired}");
-
-    // 2. Unpaired design -> toolbar label shows "Unpaired t", produces unpaired t-test (P ~= 0.90746048).
-    let mut unpaired_driver =
-        ShellFixture::driver_for_locale(make_col_app(curvebook_doc::ColumnDesignHint::UnpairedReplicates)?, "en", 1.0, 1440.0, 900.0);
-    unpaired_driver.run_settled();
-    let unpaired_btn = settled_widget(&unpaired_driver, "toolbar.quick_analyze.t_test")?;
-    assert_eq!(unpaired_btn.label, "Unpaired t");
-    unpaired_driver.click_widget_id("toolbar.quick_analyze.t_test")?;
-    assert_eq!(unpaired_driver.state().last_intent_error, None);
-    let p_unpaired = extract_p(&unpaired_driver.state().app).ok_or("missing unpaired P value")?;
-    assert!((p_unpaired - 0.90746048).abs() < 1e-6, "expected unpaired P ~= 0.90746048, got {p_unpaired}");
-
-    // 3. `ui.analyze.quick` without explicit preset also respects paired design.
-    let mut quick_app = make_col_app(curvebook_doc::ColumnDesignHint::PairedRepeatedMeasures)?;
-    curvebook_ui_egui::dispatch_ui_command(&mut quick_app, "ui.analyze.quick", &json!({ "sheet_id": "ds-t" }))?;
+    for (name, design, expected_label, expected_p) in [
+        ("paired", ColumnDesignHint::PairedRepeatedMeasures, "Paired t", 0.00388254_f64),
+        ("unpaired", ColumnDesignHint::UnpairedReplicates, "Unpaired t", 0.90746048_f64),
+    ] {
+        let mut driver = ShellFixture::driver_for_locale(make_col_app(design), "en", 1.0, 1440.0, 900.0);
+        driver.run_settled();
+        assert_eq!(widget_label(&driver, "toolbar.quick_analyze.t_test")?, expected_label, "[{name}]");
+        driver.click_widget_id("toolbar.quick_analyze.t_test")?;
+        assert_eq!(driver.state().last_intent_error, None, "[{name}]");
+        let p = extract_p(&driver.state().app).ok_or_else(|| format!("[{name}] missing P value"))?;
+        assert!((p - expected_p).abs() < 1e-6, "[{name}] expected P ~= {expected_p}, got {p}");
+    }
+    let mut quick_app = make_col_app(ColumnDesignHint::PairedRepeatedMeasures);
+    dispatch_ui_command(&mut quick_app, "ui.analyze.quick", &json!({ "sheet_id": "col-1" }))?;
     let p_quick = extract_p(&quick_app).ok_or("missing quick paired P value")?;
     assert!((p_quick - 0.00388254).abs() < 1e-6, "ui.analyze.quick must run paired t-test, got {p_quick}");
     Ok(())

@@ -10,9 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColumnDesignHint, ContingencyTable, DataSheet, ErrorCode, GraphSheet, GroupedTable,
-    HookSource, InfoSheet, LayoutSheet, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, ParameterRule, ParameterScope, PartsOfWholeTable,
-    ProjectDocument, ResultSheet, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XColumnMode, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColorChannelMapping, ColumnDesignHint, ConstantValue, ContingencyTable, DataSheet,
+    ErrorCode, GraphSheet, GraphSpec, GroupedTable, HookSource, InfoSheet, LayoutSheet, LevelOrderSpec, MAX_SHEETS_PER_PROJECT,
+    MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode, ParameterRule, ParameterScope, PartsOfWholeTable, ProjectDocument,
+    ResultCell, ResultSheet, SheetId, SizeChannelMapping, SubcolumnMode, SurvivalTable, TableArchetype, VariableRole, XColumnMode, XyTable,
 };
 use curvebook_engine::cmd::{analysis, edit};
 use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
@@ -601,4 +602,259 @@ pub fn cleanroom_pzfx_xml() -> &'static str {
     <YColumn Width="80" Subcolumns="1"><Title>Treated</Title><Subcolumn><d>21.0</d><d>24.0</d></Subcolumn></YColumn>
   </Table>
 </PrismFile>"#
+}
+
+// ---------------------------------------------------------------------------
+// Extended table, graph, result, and matrix assertion helpers
+// ---------------------------------------------------------------------------
+
+pub fn num_cells(vals: &[f64]) -> Vec<Cell> {
+    vals.iter().map(|&v| Cell::number(v)).collect()
+}
+
+pub fn txt_cells(vals: &[&str]) -> Vec<Cell> {
+    vals.iter().map(|&s| Cell::text(s)).collect()
+}
+
+pub fn mv_table<'a>(session: &'a Session, id: &str) -> &'a MultipleVariablesTable {
+    let TableArchetype::MultipleVariables(mv) = &ds(session, id).archetype else { panic!("expected MultipleVariables `{id}`") };
+    mv
+}
+
+pub fn mv_col_nums(session: &Session, id: &str, col: usize) -> Vec<Option<f64>> {
+    mv_table(session, id).variables[col].cells.iter().map(Cell::active_number).collect()
+}
+
+pub fn tab_metric_ci(session: &Session, res_id: &str, metric_label: &str) -> Option<f64> {
+    let tab = rs(session, res_id).tabs.first()?;
+    let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(metric_label))?;
+    tab.rows.get(idx)?.iter().find_map(ResultCell::as_f64)
+}
+
+pub fn info_const<'a>(session: &'a Session, id: &str, name: &str) -> Option<&'a ConstantValue> {
+    info(session, id).get_constant(name).map(|c| &c.value)
+}
+
+pub fn derived_archetype<'a>(session: &'a Session, res_id: &str) -> &'a TableArchetype {
+    &rs(session, res_id).analyzable_data.as_ref().unwrap_or_else(|| panic!("missing analyzable_data on `{res_id}`")).archetype
+}
+
+pub fn undo(session: &mut Session) -> CommandOutcome {
+    ok_typed(session, undo_cmd())
+}
+
+pub fn redo(session: &mut Session) -> CommandOutcome {
+    ok_typed(session, redo_cmd())
+}
+
+#[track_caller]
+pub fn assert_err_named(session: &mut Session, case: &str, id: &str, params: Value, expected: ErrorCode) -> EngineError {
+    let err = err_cmd(session, id, params);
+    assert_eq!(err.code, expected, "case `{case}` (`{id}`) expected {expected:?}, got {err:?}");
+    err
+}
+
+#[track_caller]
+pub fn assert_err_matrix(session: &mut Session, cases: &[(&str, &str, Value, ErrorCode)]) {
+    for (name, id, params, code) in cases {
+        let _ = assert_err_named(session, name, id, params.clone(), *code);
+    }
+}
+
+#[track_caller]
+pub fn assert_bad_ptr_named(session: &mut Session, case: &str, id: &str, params: Value, expected_ptr: &str) {
+    let err = assert_err_named(session, case, id, params, ErrorCode::BadInput);
+    assert_eq!(err.category, ErrorCode::BadInput.category(), "case `{case}` (`{id}`) wrong category");
+    let ptr = err.details.as_ref().and_then(|d| d.get("pointer")).and_then(Value::as_str);
+    assert_eq!(ptr, Some(expected_ptr), "case `{case}` (`{id}`) details: {:?}", err.details);
+}
+
+#[track_caller]
+pub fn assert_bad_ptr_matrix(session: &mut Session, cases: &[(&str, &str, Value, &str)]) {
+    for (name, id, params, expected_ptr) in cases {
+        assert_bad_ptr_named(session, name, id, params.clone(), expected_ptr);
+    }
+}
+
+fn with_sheet_id(sheet_id: &str, mut params: Value) -> Value {
+    if let Value::Object(ref mut map) = params {
+        map.entry("sheet_id").or_insert_with(|| Value::String(sheet_id.to_owned()));
+    }
+    params
+}
+
+#[track_caller]
+pub fn assert_sheet_err_matrix(session: &mut Session, sheet_id: &str, cases: &[(&str, &str, Value, ErrorCode)]) {
+    for (name, id, params, code) in cases {
+        let _ = assert_err_named(session, name, id, with_sheet_id(sheet_id, params.clone()), *code);
+    }
+}
+
+#[track_caller]
+pub fn assert_sheet_bad_inputs(session: &mut Session, sheet_id: &str, cases: &[(&str, &str, Value)]) {
+    for (name, id, params) in cases {
+        let _ = assert_err_named(session, name, id, with_sheet_id(sheet_id, params.clone()), ErrorCode::BadInput);
+    }
+}
+
+#[track_caller]
+pub fn assert_cmd_bad_ptr_matrix(session: &mut Session, cmd: &str, cases: &[(&str, Value, &str)]) {
+    for (name, params, expected_ptr) in cases {
+        assert_bad_ptr_named(session, name, cmd, params.clone(), expected_ptr);
+    }
+}
+
+#[track_caller]
+pub fn assert_cmd_err_matrix(session: &mut Session, cmd: &str, code: ErrorCode, cases: &[(&str, Value)]) {
+    for (name, params) in cases {
+        let _ = assert_err_named(session, name, cmd, params.clone(), code);
+    }
+}
+
+pub fn add_graph_with_spec(doc: &mut ProjectDocument, id: &str, title: &str, spec: GraphSpec) {
+    doc.add_graph_sheet(GraphSheet {
+        id: SheetId::new(id),
+        title: title.to_owned(),
+        initialized: true,
+        spec,
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    })
+    .expect("add graph sheet");
+}
+
+pub fn add_result(doc: &mut ProjectDocument, id: &str, src: &str, kind: AnalysisKind) {
+    doc.add_result_sheet(ResultSheet::new(AnalysisSpec::new(id, src, kind).expect("AnalysisSpec")).expect("ResultSheet")).expect("add result sheet");
+}
+
+pub fn add_result_selected(doc: &mut ProjectDocument, id: &str, src: &str, kind: AnalysisKind, selected: Vec<usize>) {
+    let mut spec = AnalysisSpec::new(id, src, kind).expect("AnalysisSpec");
+    spec.selected_data_sets = selected;
+    doc.add_result_sheet(ResultSheet::new(spec).expect("ResultSheet")).expect("add result sheet");
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paste_link_range(
+    session: &mut Session,
+    src: &str,
+    dst: &str,
+    r0: usize,
+    c0: usize,
+    r1: usize,
+    c1: usize,
+    dst_r: usize,
+    dst_c: usize,
+    link_id: &str,
+) {
+    ok_cmd(
+        session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": src,
+            "target_sheet_id": dst,
+            "source_range": { "start": { "row": r0, "col": c0, "subcol": 0 }, "end": { "row": r1, "col": c1, "subcol": 0 } },
+            "start_row": dst_r,
+            "start_col": dst_c,
+            "link_id": link_id
+        }),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paste_link_subcol(
+    session: &mut Session,
+    src: &str,
+    dst: &str,
+    r0: usize,
+    c0: usize,
+    s0: usize,
+    r1: usize,
+    c1: usize,
+    s1: usize,
+    link_id: &str,
+) {
+    ok_cmd(
+        session,
+        "table.pasteLink",
+        json!({
+            "source_sheet_id": src,
+            "target_sheet_id": dst,
+            "source_range": { "start": { "row": r0, "col": c0, "subcol": s0 }, "end": { "row": r1, "col": c1, "subcol": s1 } },
+            "link_id": link_id
+        }),
+    );
+}
+
+pub fn mv_bubble_enc(
+    x: usize,
+    y: usize,
+    color: ColorChannelMapping,
+    size: SizeChannelMapping,
+    label: Option<usize>,
+    x_order: Option<LevelOrderSpec>,
+) -> MultivariateGraphEncoding {
+    MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: x,
+        y_column: y,
+        color,
+        size,
+        label_column: label,
+        x_level_order_override: x_order,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    }
+}
+
+pub fn mk_graph(s: &mut Session, id: &str, src: &str, kind: &str) -> CommandOutcome {
+    ok_cmd(s, "graph.create", json!({ "sheet_id": id, "data_sheet_id": src, "kind": kind }))
+}
+
+pub fn mk_data(s: &mut Session, id: &str, kind: &str, cols: usize, rows: usize) -> CommandOutcome {
+    ok_cmd(s, "sheet.createData", json!({ "sheet_id": id, "title": id, "kind": kind, "cols": cols, "rows": rows }))
+}
+
+pub fn run_stats(s: &mut Session, id: &str, src: &str, kind: &str) -> CommandOutcome {
+    ok_cmd(s, "stats.run", json!({ "sheet_id": id, "source_sheet_id": src, "kind": kind }))
+}
+
+pub fn run_fit(s: &mut Session, id: &str, src: &str, kind: &str) -> CommandOutcome {
+    ok_cmd(s, "fit.run", json!({ "sheet_id": id, "source_sheet_id": src, "kind": kind }))
+}
+
+pub fn set_calc(s: &mut Session, id: &str, title: &str, formula: &str) -> CommandOutcome {
+    ok_cmd(s, "table.setCalculatedVariable", json!({ "sheet_id": id, "title": title, "formula": formula }))
+}
+
+pub fn convert_arch(s: &mut Session, id: &str, target: &str, allow_lossy: bool) -> CommandOutcome {
+    ok_cmd(s, "table.convertArchetype", json!({ "sheet_id": id, "target_kind": target, "allow_lossy": allow_lossy }))
+}
+
+pub fn insert_col(s: &mut Session, id: &str, at_col: usize, title: &str) -> CommandOutcome {
+    ok_cmd(s, "table.insertColumn", json!({ "sheet_id": id, "at_col": at_col, "title": title }))
+}
+
+pub fn set_cell(s: &mut Session, id: &str, row: usize, col: usize, value: Value) -> CommandOutcome {
+    ok_cmd(s, "table.setCell", json!({ "sheet_id": id, "row": row, "col": col, "value": value }))
+}
+
+pub fn recode(s: &mut Session, id: &str, col: usize, mappings: Value) -> CommandOutcome {
+    ok_cmd(s, "table.recodeLevels", json!({ "sheet_id": id, "col": col, "mappings": mappings }))
+}
+
+pub fn set_kind(s: &mut Session, id: &str, kind: &str, option_id: &str) -> CommandOutcome {
+    ok_cmd(s, "graph.setKind", json!({ "sheet_id": id, "kind": kind, "option_id": option_id }))
+}
+
+pub fn apply_style_flags(s: &mut Session, id: &str, donor: &str, pal: bool, frame: bool, eb: bool, marks: bool) -> CommandOutcome {
+    ok_cmd(
+        s,
+        "graph.applyStyleFrom",
+        json!({
+            "sheet_id": id, "donor_sheet_id": donor,
+            "clone_palette": pal, "clone_frame_and_axes": frame,
+            "clone_error_bars_and_legend": eb, "clone_marks_and_annotations": marks
+        }),
+    )
 }

@@ -5,30 +5,159 @@
 
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, default_viewport};
 use crate::prelude::*;
+use curvebook_doc::analysis::AlternativeHypothesis;
 use curvebook_doc::{
-    DemingErrorSpec, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LowessPreset, MathTransformPreset, MixedModelDfMethod, NormalizeAnchor,
-    PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec,
-    SurvivalAnalysisSpec,
+    ConfidenceLevel, ContingencyMethod, CoxTieMethod, DemingErrorSpec, ExtractColumnRef, FitMethod, IdentifiabilityMode, KappaWeighting,
+    LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LognormalRowTestMode, LowessPreset, MathTransformPreset, MixedModelDfMethod,
+    ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, MultipleRowTestsSpec, MultiplicitySpec, NormalizeAnchor, PValueStackMethod,
+    ParameterRule, ParameterScope, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec,
+    SplineLowessMethod, SplineLowessSpec, SurvivalAnalysisSpec, SurvivalTable, WeightingScheme, WeightingSource,
 };
 use curvebook_fit::list_builtin_equations;
 use curvebook_stats::power::PowerTestFamily as StatsPowerTestFamily;
+use curvebook_ui_egui::PowerWizardStage;
+use curvebook_ui_egui::dialogs_canvas::{
+    ADVERTISED_ANALYZE_SEARCH_EXAMPLES, DoseResponseXScale, DuplicateChoice, ExportFigureFormat, RandomSampleRowsDialogState,
+};
 use curvebook_ui_egui::egui_shell::FrameInspectNodeMeta;
+use curvebook_ui_egui::egui_shell::StatParamsIntent;
 use curvebook_ui_egui::egui_shell::fit_modal::FitModalTab;
 use curvebook_ui_egui::egui_shell::inspect_bridge::HybridModalSurface;
-use curvebook_ui_egui::egui_shell::power_studio::PowerResultsSubTab;
+use curvebook_ui_egui::egui_shell::power_studio::{
+    PowerResultsSubTab, PowerStudioEguiState, build_narrative_paragraph, render_power_studio_modal, sync_anova_group_means,
+};
 use curvebook_ui_egui::egui_shell::stat_anova_modal::{AnovaModalEguiState, AnovaModalTab, render_one_way_anova_modal, resolve_one_way_anova_banner};
 use curvebook_ui_egui::egui_shell::stats_modals::render_stat_params_modal;
 use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_length_pt_field};
 use curvebook_ui_egui::i18n::try_tr;
-use curvebook_ui_egui::modal_predicates::evaluate_dialog_widget;
+use curvebook_ui_egui::modal_predicates::{evaluate_dialog_button, evaluate_dialog_widget};
 use curvebook_ui_egui::os_integration::PlatformClipboardAdapter;
-use curvebook_ui_egui::{PowerWizardStage, StubPlatformClipboardAdapter};
+use curvebook_ui_egui::power_wizard::{PowerEffectInputMode, PowerWizardState};
 
 // ===========================================================================
-// Stats, Nonlinear Fit, Power Studio, and Analyze Picker Modals
+// Shared Modal Helpers & Rich Project Fixture
 // ===========================================================================
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
+
+fn open_edit_on(app: &mut UiApp, rs_id: &SheetId) {
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_edit_parameters(&snap, rs_id));
+    app.sync_views();
+}
+
+fn open_analyze_on(app: &mut UiApp, sid: &SheetId) {
+    let snap = app.document().clone();
+    assert!(app.canvas_dialogs.open_analyze_dialog(&snap, sid));
+}
+
+fn open_draft_modal(app: &mut UiApp, spec: AnalysisSpec) {
+    let id = spec.id.clone();
+    (app.canvas_dialogs.edit_params.result_sheet_id, app.canvas_dialogs.edit_params.draft, app.canvas_dialogs.active_dialog) =
+        (Some(id.clone()), Some(spec), ActiveDialog::EditAnalysisParameters { result_sheet_id: id });
+}
+
+fn open_edit_driver_now(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, res_id: &SheetId) {
+    let snap = driver.state().app.document().clone();
+    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, res_id));
+    driver.run_settled();
+}
+
+fn draft_kind<'a>(drv: &'a EguiHumanPathDriver<'_, ShellTestState>) -> &'a AnalysisKind {
+    &drv.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("missing edit_params draft").kind
+}
+
+fn modal_surface_of(drv: &EguiHumanPathDriver<'_, ShellTestState>) -> HybridModalSurface {
+    HybridCoexistenceArbiter::evaluate_with_views(&drv.state().app, &drv.state().views, false).modal_surface
+}
+
+fn assert_disabled_reason<S>(drv: &EguiHumanPathDriver<'_, S>, wid: &str, substr: Option<&str>) -> BoxRes {
+    let w = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}`"))?;
+    assert!(!w.enabled, "`{wid}` must be disabled");
+    match substr {
+        Some(sub) => {
+            assert!(w.disabled_reason.as_deref().is_some_and(|r| r.contains(sub)), "`{wid}` reason `{:?}` missing `{sub}`", w.disabled_reason)
+        }
+        None => assert!(w.disabled_reason.is_some(), "`{wid}` must provide disabled_reason"),
+    }
+    Ok(())
+}
+
+fn assert_accesskit_scrollbar_clean(app: &UiApp, w: f32, h: f32) -> BoxRes {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut views, mut meta, mut intents) = (EguiShellViewState::default(), FrameInspectMeta::default(), PendingUiIntents::new());
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, h))), ..Default::default() }, |ui| {
+        let _ = render_egui_shell_frame(ui, app, &mut views, &mut meta, &mut intents);
+    });
+    out.textures_delta.clear();
+    check_accesskit_scrollbar_non_overlap(out.platform_output.accesskit_update.as_ref().ok_or("expected AccessKit TreeUpdate")?)?;
+    Ok(())
+}
+
+fn assert_backdrop_captures(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, outside: Pos2, ctx: &str) -> BoxRes {
+    driver.state_mut().outside_click_captured = false;
+    driver.state_mut().outside_wheel_captured = false;
+    driver.wheel_at(outside, vec2(0.0, -100.0))?;
+    driver.click_at(outside)?;
+    assert!(driver.state().outside_click_captured && driver.state().outside_wheel_captured, "{ctx}: backdrop must capture click & wheel");
+    Ok(())
+}
+
+fn scroll_to_widget(drv: &mut EguiHumanPathDriver<'_, ShellTestState>, sc: Pos2, wid: &str, dy: f32, steps: usize) -> Result<bool, String> {
+    for _ in 0..steps {
+        if let Some(w) = drv.frame_meta().find_by_widget_id(wid) {
+            return Ok(w.enabled);
+        }
+        drv.wheel_at(sc, vec2(0.0, dy))?;
+    }
+    Err(format!("widget `{wid}` not found after scrolling"))
+}
+
+fn cox_spec(time_column: usize, status_column: usize, predictor_columns: Vec<usize>) -> AnalysisKind {
+    AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+        time_column,
+        status_column,
+        predictor_columns,
+        reference_levels: Vec::new(),
+        tie_method: CoxTieMethod::Efron,
+        formula: None,
+        covariate_profiles: Vec::new(),
+        nested_comparison: None,
+        emit_cox_snell_residuals: false,
+        ci_method: Default::default(),
+        event_code: None,
+        censored_code: None,
+        treat_other_as: Default::default(),
+    })
+}
+
+fn run_and_open_commit_driver(
+    doc: ProjectDocument,
+    source_id: &str,
+    res_id: &str,
+    kind: AnalysisKind,
+) -> Result<(EguiHumanPathDriver<'static, ShellTestState>, SheetId), Box<dyn std::error::Error>> {
+    let mut session = Session::from_document(doc);
+    let kind_val = serde_json::to_value(kind)?;
+    let _ = session.execute("analysis.run", json!({ "sheet_id": res_id, "source_sheet_id": source_id, "kind": kind_val }))?;
+    let rsid = SheetId::try_new(res_id)?;
+    let mut app = UiApp::from_session(session);
+    open_edit_on(&mut app, &rsid);
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1280.0, 820.0, 1.0),
+        tokens,
+    );
+    Ok((drv, rsid))
+}
+
+fn push_stat_intent(app: &mut UiApp, intent: StatParamsIntent) {
+    let mut intents = PendingUiIntents::new();
+    intents.push(UiIntent::StatParams(intent));
+    intents.commit_if_settled(app, false).unwrap();
+}
 
 pub(super) fn seed_rich_project_app() -> Result<(UiApp, SheetId, SheetId, SheetId), Box<dyn std::error::Error>> {
     let app = ShellFixture::new("Wave 4 Stats Fit Power Project")
@@ -186,20 +315,16 @@ fn unit_spinners_single_commit_undo_and_mm_in_pt_conversion() -> BoxRes {
 #[test]
 fn analyze_autofocus_instant_launch_duplicate_and_retarget_modals() -> BoxRes {
     let (mut app, col_id, _, _) = seed_rich_project_app()?;
-    let doc = app.document().clone();
-    assert!(app.canvas_dialogs.open_analyze_dialog(&doc, &col_id));
+    open_analyze_on(&mut app, &col_id);
 
     let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiAnalyzeSheet
-    );
-    assert!(driver.frame_meta().find_by_widget_id("analyze.search").is_some());
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiAnalyzeSheet);
+    assert!(has_widget(&driver, "analyze.search"));
     driver.type_text("unpaired")?;
-    assert!(driver.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").is_some());
+    assert!(has_widget(&driver, "analyze.entry.stats.two_group"));
     let rs_before = driver.state().app.document().result_sheets.len();
     driver.click_widget_id("analyze.entry.stats.two_group")?;
-    driver.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+    driver.press_egui_key(Key::Enter, Modifiers::NONE);
     assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
     assert_eq!(driver.state().app.document().result_sheets.len(), rs_before);
     driver.click_widget_id("modal.ok")?;
@@ -208,14 +333,11 @@ fn analyze_autofocus_instant_launch_duplicate_and_retarget_modals() -> BoxRes {
     let first_rs_id = driver.state().app.document().active_sheet_id.clone().ok_or("missing ResultSheet")?;
     assert!(driver.state().app.document().result_sheet(&first_rs_id).is_some());
 
-    let doc2 = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&doc2, &col_id));
+    open_analyze_on(&mut driver.state_mut().app, &col_id);
     driver.run_settled();
-    driver.click_widget_id("analyze.entry.stats.two_group")?;
-    driver.click_widget_id("modal.ok")?;
+    click_seq(&mut driver, &["analyze.entry.stats.two_group", "modal.ok"])?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
-    driver.click_widget_id("analyze_picker.dup.create_new")?;
-    driver.click_widget_id("modal.ok")?;
+    click_seq(&mut driver, &["analyze_picker.dup.create_new", "modal.ok"])?;
     assert!(driver.state().app.canvas_dialogs.edit_params.pending_create);
     assert_eq!(driver.state().app.document().result_sheets.len(), rs_before + 1);
     driver.click_widget_id("modal.ok")?;
@@ -225,14 +347,9 @@ fn analyze_autofocus_instant_launch_duplicate_and_retarget_modals() -> BoxRes {
     let doc3 = driver.state().app.document().clone();
     assert!(driver.state_mut().app.canvas_dialogs.open_change_data_analyzed(&doc3, &first_rs_id));
     driver.run_settled();
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiChangeDataAnalyzed
-    );
-    let incompat = driver.frame_meta().find_by_widget_id("change_data.candidate.2").ok_or("missing XY candidate")?;
-    assert!(!incompat.enabled && incompat.disabled_reason.is_some());
-    driver.click_widget_id("change_data.candidate.1")?;
-    driver.click_widget_id("modal.ok")?;
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiChangeDataAnalyzed);
+    assert_disabled_reason(&driver, "change_data.candidate.2", None)?;
+    click_seq(&mut driver, &["change_data.candidate.1", "modal.ok"])?;
     assert_eq!(
         driver.state().app.document().result_sheet(&first_rs_id).ok_or("missing result")?.analysis.source_sheet_id.as_ref().map(SheetId::as_str),
         Some("col-alt")
@@ -243,9 +360,15 @@ fn analyze_autofocus_instant_launch_duplicate_and_retarget_modals() -> BoxRes {
 #[test]
 fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
     let (mut app, col_id, _, mv_id) = seed_rich_project_app()?;
-
+    let (glm_id, cox_id, surv2_id, km_id, pre_id, tg_id) = (
+        SheetId::try_new("res-glm")?,
+        SheetId::try_new("res-cox")?,
+        SheetId::try_new("surv-2grp")?,
+        SheetId::try_new("res-km")?,
+        SheetId::try_new("col-presum")?,
+        SheetId::try_new("res-tg")?,
+    );
     let mut doc = app.document().clone();
-    let glm_id = SheetId::try_new("res-glm")?;
     doc.result_sheets.push(make_result_sheet(
         glm_id.as_str(),
         mv_id.as_str(),
@@ -254,35 +377,12 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
             family: GlmFamily::Linear,
             response_column: 1,
             predictor_columns: vec![2],
-            reference_levels: Vec::new(),
             compute_vif: true,
             ..Default::default()
         }),
     )?);
-    let cox_id = SheetId::try_new("res-cox")?;
-    doc.result_sheets.push(make_result_sheet(
-        cox_id.as_str(),
-        mv_id.as_str(),
-        None,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 0,
-            status_column: 1,
-            predictor_columns: vec![2, 4],
-            reference_levels: Vec::new(),
-            tie_method: curvebook_doc::CoxTieMethod::Efron,
-            formula: None,
-            covariate_profiles: Vec::new(),
-            nested_comparison: None,
-            emit_cox_snell_residuals: false,
-            ci_method: Default::default(),
-            event_code: None,
-            censored_code: None,
-            treat_other_as: Default::default(),
-        }),
-    )?);
-    let surv2_id = SheetId::try_new("surv-2grp")?;
-    doc.data_sheets.push(DataSheet::new(surv2_id.clone(), "Survival 2-Cohort", TableArchetype::Survival(curvebook_doc::SurvivalTable::new(2, 4)?))?);
-    let km_id = SheetId::try_new("res-km")?;
+    doc.result_sheets.push(make_result_sheet(cox_id.as_str(), mv_id.as_str(), None, cox_spec(0, 1, vec![2, 4]))?);
+    doc.data_sheets.push(DataSheet::new(surv2_id.clone(), "Survival 2-Cohort", TableArchetype::Survival(SurvivalTable::new(2, 4)?))?);
     doc.result_sheets.push(make_result_sheet(
         km_id.as_str(),
         surv2_id.as_str(),
@@ -306,60 +406,44 @@ fn statistical_glm_cox_pca_clustering_survival_and_r9_modals() -> BoxRes {
             rmst_horizon: None,
         }),
     )?);
-    let pre_id = SheetId::try_new("col-presum")?;
     doc.data_sheets.push(DataSheet::new(
         pre_id.clone(),
         "Pre-Summarized",
         TableArchetype::Column(ColumnTable::new(ColumnDesignHint::PrecomputedError, 2, 3)?),
     )?);
-    let tg_id = SheetId::try_new("res-tg")?;
     doc.result_sheets.push(make_result_sheet(tg_id.as_str(), pre_id.as_str(), None, AnalysisKind::TwoGroupComparison(TwoGroupSpec::default()))?);
-    *app.session_mut() = Session::from_document(doc);
-    app.sync_views();
+    set_doc_and_sync(&mut app, doc);
 
-    let doc_snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &glm_id));
+    open_edit_on(&mut app, &glm_id);
     let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiStatParams
-    );
-    driver.click_widget_id("edit.tab.experimental_design")?;
-    driver.click_widget_id("edit.glm.logistic")?;
-    assert!(driver.frame_meta().find_by_widget_id("edit.formula_bar").ok_or("formula_bar")?.label.contains("logit("));
-    driver.click_widget_id("edit.tab.data")?;
-    driver.click_widget_id("edit.glm.pred.4")?;
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiStatParams);
+    click_seq(&mut driver, &["edit.tab.experimental_design", "edit.glm.logistic"])?;
+    assert!(widget_label(&driver, "edit.formula_bar")?.contains("logit("));
+    click_seq(&mut driver, &["edit.tab.data", "edit.glm.pred.4"])?;
     assert!(
-        matches!(&driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::GeneralizedLinearModel(g)) if g.predictor_columns.contains(&4) && g.family == GlmFamily::Logistic)
+        matches!(draft_kind(&driver), AnalysisKind::GeneralizedLinearModel(g) if g.predictor_columns.contains(&4) && g.family == GlmFamily::Logistic)
     );
     driver.click_widget_id("dialog.button.method_ref")?;
-    assert!(driver.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
+    assert!(!has_widget(&driver, "dialog.button.save_default"));
+    driver.click_widget_id("modal.cancel")?;
+
+    open_edit_driver_now(&mut driver, &cox_id);
+    assert!(widget_label(&driver, "edit.formula_bar")?.contains("h(t | X)"));
+    click_seq(&mut driver, &["edit.tab.experimental_design", "edit.cox.exact", "modal.cancel"])?;
+
+    open_edit_driver_now(&mut driver, &km_id);
+    assert_disabled_reason(&driver, "edit.km.trend", Some("3"))?;
+    driver.click_widget_id("modal.cancel")?;
+
+    open_edit_driver_now(&mut driver, &tg_id);
+    assert_disabled_reason(&driver, "edit.assume_gaussian", None)?;
     driver.click_widget_id("modal.cancel")?;
 
     let snap = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, &cox_id));
-    driver.run_settled();
-    assert!(driver.frame_meta().find_by_widget_id("edit.formula_bar").ok_or("cox formula")?.label.contains("h(t | X)"));
-    for wid in ["edit.tab.experimental_design", "edit.cox.exact", "modal.cancel"] {
-        driver.click_widget_id(wid)?;
-    }
-
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, &km_id));
-    driver.run_settled();
-    let km_trend = driver.frame_meta().find_by_widget_id("edit.km.trend").ok_or("km.trend")?;
-    assert!(!km_trend.enabled && km_trend.disabled_reason.as_deref().is_some_and(|r| r.contains('3')));
-    driver.click_widget_id("modal.cancel")?;
-
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, &tg_id));
-    driver.run_settled();
-    let gauss = driver.frame_meta().find_by_widget_id("edit.assume_gaussian").ok_or("assume_gaussian")?;
-    assert!(!gauss.enabled && gauss.disabled_reason.is_some());
-    driver.click_widget_id("modal.cancel")?;
-
     driver.state_mut().app.canvas_dialogs.random_sample_rows.open_for_sheet(&snap, &col_id);
     driver.state_mut().app.canvas_dialogs.active_dialog = ActiveDialog::RandomSampleRows { source_sheet_id: Some(col_id) };
     driver.run_settled();
-    assert!(!driver.frame_meta().find_by_widget_id("sample.proportional_allocation").ok_or("proportional_allocation")?.enabled);
+    assert!(!widget_enabled(&driver, "sample.proportional_allocation")?);
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     Ok(())
@@ -377,58 +461,42 @@ fn seven_tab_nonlinear_fit_and_three_branch_hook_browser() -> BoxRes {
         None,
         AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )?);
-    *app.session_mut() = Session::from_document(doc);
-    app.sync_views();
-    let doc_snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &fit_id));
+    set_doc_and_sync(&mut app, doc);
+    open_edit_on(&mut app, &fit_id);
 
     let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiFitModal
-    );
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiFitModal);
     for tab in FitModalTab::CORE_SEVEN {
-        assert!(driver.frame_meta().find_by_widget_id(&format!("fit.tab.{}", tab.slug())).is_some());
+        assert!(has_widget(&driver, &format!("fit.tab.{}", tab.slug())));
     }
-    assert!(driver.frame_meta().find_by_widget_id("fit.eq.tex_preview").is_some());
+    assert!(has_widget(&driver, "fit.eq.tex_preview"));
 
     driver.click_widget_id("fit.eq.search")?;
     driver.type_text("michaelis")?;
     driver.click_widget_id("fit.eq.item.michaelis_menten")?;
-    assert!(
-        matches!(driver.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind), Some(AnalysisKind::NonlinearRegression(f)) if f.equation_id == "michaelis_menten")
-    );
+    assert!(matches!(draft_kind(&driver), AnalysisKind::NonlinearRegression(f) if f.equation_id == "michaelis_menten"));
 
-    for wid in ["fit.eq.custom_toggle", "fit.eq.dsl.ode", "fit.tab.weight", "fit.method.poisson"] {
-        driver.click_widget_id(wid)?;
-    }
-    let rel_wt = driver.frame_meta().find_by_widget_id("fit.wt.rel_sq").ok_or("fit.wt.rel_sq")?;
-    assert!(!rel_wt.enabled && rel_wt.disabled_reason.is_some());
-
-    for wid in [
-        "fit.tab.compare",
-        "fit.cmp.aicc",
-        "fit.tab.constraints",
-        "fit.tab.initial_values",
-        "fit.tab.weights_range",
-        "fit.tab.output",
-        "modal.cancel",
-    ] {
-        driver.click_widget_id(wid)?;
-    }
+    click_seq(&mut driver, &["fit.eq.custom_toggle", "fit.eq.dsl.ode", "fit.tab.weight", "fit.method.poisson"])?;
+    assert_disabled_reason(&driver, "fit.wt.rel_sq", None)?;
+    click_seq(
+        &mut driver,
+        &[
+            "fit.tab.compare",
+            "fit.cmp.aicc",
+            "fit.tab.constraints",
+            "fit.tab.initial_values",
+            "fit.tab.weights_range",
+            "fit.tab.output",
+            "modal.cancel",
+        ],
+    )?;
 
     let doc_hook = driver.state().app.document().clone();
     driver.state_mut().app.canvas_dialogs.open_hook_picker(&doc_hook, &fit_id, Some(String::from("Bottom")));
     driver.run_settled();
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiHookPicker
-    );
-    for br in ["hook.branch.info", "hook.branch.analysis", "hook.branch.document"] {
-        assert!(driver.frame_meta().find_by_widget_id(br).is_some());
-    }
-    driver.click_widget_id("hook.item.0")?;
-    driver.click_widget_id("modal.ok")?;
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiHookPicker);
+    assert_present(&driver, &["hook.branch.info", "hook.branch.analysis", "hook.branch.document"], "hook branches");
+    click_seq(&mut driver, &["hook.item.0", "modal.ok"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     Ok(())
 }
@@ -442,36 +510,25 @@ fn power_and_sample_size_studio_four_stages_65_35_and_sensitivity_sidebar() -> B
     assert_eq!(app.canvas_dialogs.active_dialog, ActiveDialog::PowerAndSampleSize);
 
     let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiPowerStudio
-    );
-    for st in 1..=4 {
-        assert!(driver.frame_meta().find_by_widget_id(&format!("power.stage.{st}")).is_some());
-    }
-    assert!(driver.frame_meta().find_by_widget_id("power.sidebar.alpha").is_some());
-    driver.click_widget_id("power.family.one_way_anova")?;
-    driver.click_widget_id("power.stage.3")?;
-    let one_sided = driver.frame_meta().find_by_widget_id("power.one_sided").ok_or("power.one_sided")?;
-    assert!(!one_sided.enabled && one_sided.disabled_reason.is_some());
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiPowerStudio);
+    assert_present(&driver, &["power.stage.1", "power.stage.2", "power.stage.3", "power.stage.4", "power.sidebar.alpha"], "power stages");
+    click_seq(&mut driver, &["power.family.one_way_anova", "power.stage.3"])?;
+    assert_disabled_reason(&driver, "power.one_sided", None)?;
 
-    for wid in ["power.stage.1", "power.family.two_sample_t", "power.compute_defaults"] {
-        driver.click_widget_id(wid)?;
-    }
-    assert_eq!(driver.state().app.canvas_dialogs.power_wizard.stage, curvebook_ui_egui::power_wizard::PowerWizardStage::Results);
+    click_seq(&mut driver, &["power.stage.1", "power.family.two_sample_t", "power.compute_defaults"])?;
+    assert_eq!(driver.state().app.canvas_dialogs.power_wizard.stage, PowerWizardStage::Results);
 
     driver.click_widget_id("power.copy_narrative")?;
     assert!(driver.state().views.power_studio.narrative_copied);
     assert!(clip.last_text().is_some_and(|t| !t.trim().is_empty()), "clipboard adapter must receive copied narrative");
     driver.click_widget_id("power.tab.curve")?;
     assert_eq!(driver.state().views.power_studio.results_tab, PowerResultsSubTab::PowerCurve);
-    driver.hover_at(driver.frame_meta().find_by_widget_id("power.curve_hover").ok_or("power.curve_hover")?.clipped_rect.center())?;
+    driver.hover_at(widget_center(&driver, "power.curve_hover")?)?;
     assert!(driver.state().views.power_studio.hover_n.is_some());
 
     driver.click_widget_id("power.tab.sensitivity")?;
     assert_eq!(driver.state().views.power_studio.results_tab, PowerResultsSubTab::SensitivityMatrix);
-    driver.click_widget_id("power.sensitivity.row.0")?;
-    driver.click_widget_id("modal.ok")?;
+    click_seq(&mut driver, &["power.sensitivity.row.0", "modal.ok"])?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
     Ok(())
 }
@@ -482,7 +539,7 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
     let (mut template_app, col_id, xy_id, mv_id) = seed_rich_project_app()?;
 
     let mut doc = template_app.document().clone();
-    let glm_id = SheetId::try_new("res-loc-glm")?;
+    let (glm_id, fit_id) = (SheetId::try_new("res-loc-glm")?, SheetId::try_new("res-loc-fit")?);
     doc.result_sheets.push(make_result_sheet(
         glm_id.as_str(),
         mv_id.as_str(),
@@ -491,20 +548,17 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
             family: GlmFamily::Logistic,
             response_column: 1,
             predictor_columns: vec![2, 4],
-            reference_levels: Vec::new(),
             compute_vif: true,
             ..Default::default()
         }),
     )?);
-    let fit_id = SheetId::try_new("res-loc-fit")?;
     doc.result_sheets.push(make_result_sheet(
         fit_id.as_str(),
         xy_id.as_str(),
         None,
         AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
     )?);
-    *template_app.session_mut() = Session::from_document(doc);
-    template_app.sync_views();
+    set_doc_and_sync(&mut template_app, doc);
 
     for (loc_idx, &locale) in BETA_LOCALE_CODES.iter().enumerate() {
         let theme = [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast][loc_idx % 3];
@@ -513,63 +567,37 @@ fn all_beta_locales_backdrop_capture_and_scrollbar_non_overlap_at_640x420_and_14
                 let mut app = template_app.clone();
                 assert_eq!(app.set_locale(locale), locale);
                 app.set_theme_mode(theme);
-                let d_snap = app.document().clone();
                 match surface_kind {
-                    0 => assert!(app.canvas_dialogs.open_edit_parameters(&d_snap, &glm_id)),
-                    1 => assert!(app.canvas_dialogs.open_edit_parameters(&d_snap, &fit_id)),
+                    0 => open_edit_on(&mut app, &glm_id),
+                    1 => open_edit_on(&mut app, &fit_id),
                     2 => {
                         app.canvas_dialogs.open_power_wizard();
-                        app.canvas_dialogs.power_wizard.stage = curvebook_ui_egui::power_wizard::PowerWizardStage::Results;
+                        app.canvas_dialogs.power_wizard.stage = PowerWizardStage::Results;
                     }
-                    _ => assert!(app.canvas_dialogs.open_analyze_dialog(&d_snap, &col_id)),
+                    _ => open_analyze_on(&mut app, &col_id),
                 }
                 app.sync_views();
-
                 let mut driver = ShellFixture::driver_at(app, w_pt, h_pt);
-                assert_clean_parity(&driver, &format!("locale `{locale}` surf={surface_kind} @ {w_pt}x{h_pt}"))?;
-                let outside = egui::pos2(3.0, (h_pt as f32) * 0.5);
-                driver.wheel_at(outside, egui::vec2(0.0, -100.0))?;
-                driver.click_at(outside)?;
-                assert!(driver.state().outside_click_captured && driver.state().outside_wheel_captured);
+                let ctx = format!("locale `{locale}` surf={surface_kind} @ {w_pt}x{h_pt}");
+                assert_clean_parity(&driver, &ctx)?;
+                assert_backdrop_captures(&mut driver, pos2(3.0, (h_pt as f32) * 0.5), &ctx)?;
             }
         }
     }
 
     let mut ak_app = template_app;
     ak_app.canvas_dialogs.open_power_wizard();
-    ak_app.canvas_dialogs.power_wizard.stage = curvebook_ui_egui::power_wizard::PowerWizardStage::Results;
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let (mut views, mut meta, mut intents) =
-        (EguiShellViewState::default(), curvebook_ui_egui::egui_shell::FrameInspectMeta::default(), PendingUiIntents::new());
-    let mut out = ctx.run_ui(
-        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0))), ..Default::default() },
-        |ui| {
-            let _ = render_egui_shell_frame(ui, &ak_app, &mut views, &mut meta, &mut intents);
-        },
-    );
-    out.textures_delta.clear();
-    check_accesskit_scrollbar_non_overlap(out.platform_output.accesskit_update.as_ref().ok_or("expected AccessKit TreeUpdate")?)?;
-    Ok(())
+    ak_app.canvas_dialogs.power_wizard.stage = PowerWizardStage::Results;
+    assert_accesskit_scrollbar_clean(&ak_app, 640.0, 420.0)
 }
 
 #[test]
 fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
-    use crate::helpers::{click_input, run_egui_pass_with_ctx, seed_column_app};
-    use curvebook_doc::{FactorialAnovaSpec, GroupedTable};
-    use curvebook_stats::power::{PowerSolveTarget, PowerTestFamily};
-    use curvebook_ui_egui::dialogs_canvas::RandomSampleRowsDialogState;
-    use curvebook_ui_egui::egui_shell::power_studio::{
-        PowerStudioEguiState, build_narrative_paragraph, render_power_studio_modal, sync_anova_group_means,
-    };
-    use curvebook_ui_egui::egui_shell::{FrameInspectMeta, StatParamsIntent, UiIntent};
-    use curvebook_ui_egui::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
-
     // 1. AUD-07-24/25 & AUD-08-12/17: PowerWizard RegressionSlope reset, RandomSample stratify reset, ResolveDuplicate err keeps modal, ToggleSchematic MeanSdN guard.
     let mut pw = PowerWizardState::default();
-    pw.set_family(PowerTestFamily::SimpleLinearRegression);
+    pw.set_family(StatsPowerTestFamily::SimpleLinearRegression);
     pw.effect_mode = PowerEffectInputMode::RegressionSlope;
-    pw.set_family(PowerTestFamily::TwoSamplePairedT);
+    pw.set_family(StatsPowerTestFamily::TwoSamplePairedT);
     assert_eq!(pw.effect_mode, PowerEffectInputMode::Standardized);
 
     let mut doc_r9 = ProjectDocument::new("R9")?;
@@ -583,7 +611,7 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
     let (mut dup_app, dup_sid) = seed_column_app(&[("A", &[1.0, 2.0])], ColumnDesignHint::UnpairedReplicates);
     (dup_app.canvas_dialogs.analyze.source_sheet_id, dup_app.canvas_dialogs.analyze.selected_entry_id) =
         (Some(dup_sid.clone()), Some("stats.descriptive".into()));
-    dup_app.canvas_dialogs.analyze.duplicate_choice = curvebook_ui_egui::dialogs_canvas::DuplicateChoice::ModifyExisting;
+    dup_app.canvas_dialogs.analyze.duplicate_choice = DuplicateChoice::ModifyExisting;
     dup_app.canvas_dialogs.analyze.duplicate_target_id = Some(String::from("nope"));
     dup_app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
         source_sheet_id: dup_sid,
@@ -599,11 +627,9 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
 
     let mut doc_f = ProjectDocument::new("Fact")?;
     doc_f.data_sheets.push(DataSheet::new("g-sum", "S", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::MeanSdN, 2, 2)?))?);
-    let mut app_f = UiApp::from_session(Session::from_document(doc_f));
+    let mut app_f = app_from_doc(doc_f);
     app_f.canvas_dialogs.edit_params.draft = Some(AnalysisSpec::new("r-f", "g-sum", AnalysisKind::FactorialAnova(FactorialAnovaSpec::default()))?);
-    let mut pf = PendingUiIntents::new();
-    pf.push(UiIntent::StatParams(StatParamsIntent::ToggleSchematic));
-    let _ = pf.commit_if_settled(&mut app_f, false)?;
+    push_stat_intent(&mut app_f, StatParamsIntent::ToggleSchematic);
     assert!(!app_f.canvas_dialogs.edit_params.paired_or_matched);
 
     // 2. AUD-09-03/09/28: PowerStudio clipboard adapter, narrative_copied reset, unavailable clipboard, sync_anova_group_means, solve_target narrative.
@@ -622,36 +648,36 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
         );
         for _ in 0..2 {
             m = FrameInspectMeta::default();
-            run_egui_pass_with_ctx(&ctx, egui::vec2(1100.0, 760.0), Default::default(), true, |c, _| {
+            run_egui_pass_with_ctx(&ctx, vec2(1100.0, 760.0), Default::default(), true, |c, _| {
                 render_power_studio_modal(c, &papp, &mut pst, &tok, &mut m, &mut PendingUiIntents::new())
             })?;
         }
         let rect = m.find_by_widget_id("power.copy_narrative").ok_or("copy btn")?.clipped_rect;
-        run_egui_pass_with_ctx(&ctx, egui::vec2(1100.0, 760.0), click_input(rect.center()), true, |c, _| {
+        run_egui_pass_with_ctx(&ctx, vec2(1100.0, 760.0), click_input(rect.center()), true, |c, _| {
             render_power_studio_modal(c, &papp, &mut pst, &tok, &mut FrameInspectMeta::default(), &mut PendingUiIntents::new())
         })?;
         assert!(pst.narrative_copied == avail && !clip.captured_texts().is_empty());
         if avail {
             papp.canvas_dialogs.power_wizard.alpha = 0.01;
             let _ = papp.canvas_dialogs.power_wizard.recalculate();
-            run_egui_pass_with_ctx(&ctx, egui::vec2(1100.0, 760.0), Default::default(), true, |c, _| {
+            run_egui_pass_with_ctx(&ctx, vec2(1100.0, 760.0), Default::default(), true, |c, _| {
                 render_power_studio_modal(c, &papp, &mut pst, &tok, &mut FrameInspectMeta::default(), &mut PendingUiIntents::new())
             })?;
             assert!(!pst.narrative_copied);
         }
     }
-    pw.set_family(PowerTestFamily::OneWayAnova);
+    pw.set_family(StatsPowerTestFamily::OneWayAnova);
     pw.effect_mode = PowerEffectInputMode::MeansAndSd;
     for k in [10, 3] {
         pw.anova_groups = k;
         sync_anova_group_means(&mut pw);
         assert_eq!(pw.group_means.len(), k);
     }
-    pw.set_family(PowerTestFamily::TwoSampleUnpairedT);
+    pw.set_family(StatsPowerTestFamily::TwoSampleUnpairedT);
     for (target, phrase) in [
-        (PowerSolveTarget::SampleSize, "required sample size"),
-        (PowerSolveTarget::Power, "planned statistical power (Power at n ="),
-        (PowerSolveTarget::DetectableEffect, "minimum detectable standardized effect"),
+        (curvebook_stats::power::PowerSolveTarget::SampleSize, "required sample size"),
+        (curvebook_stats::power::PowerSolveTarget::Power, "planned statistical power (Power at n ="),
+        (curvebook_stats::power::PowerSolveTarget::DetectableEffect, "minimum detectable standardized effect"),
     ] {
         pw.solve_target = target;
         let res = pw.recalculate()?.clone();
@@ -663,21 +689,17 @@ fn aud_07_08_09_10_ext01_stats_fit_power_modals_regressions() -> BoxRes {
 
 #[test]
 fn aud_10_ext01_dose_response_and_log_x_warning_banner() -> BoxRes {
-    use crate::helpers::{make_commit_driver, seed_xy_app};
-
-    // 3. EXT-01 + R20.20 #4: Raw vs log10 dose-response default & deferred commit until Parameters > OK.
     let (raw_xs, log_xs, ys) = ([0.01, 0.1, 1.0, 10.0, 100.0, 1000.0], [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0], [5.0, 12.0, 48.0, 88.0, 97.0, 99.0]);
     for (xs, expected_eq) in [(raw_xs.as_slice(), "agonist_vs_response_4pl"), (log_xs.as_slice(), "log_agonist_vs_response_4pl")] {
         let (mut a, s) = seed_xy_app(xs, &ys);
-        let __doc_snap = a.document().clone();
-        assert!(a.canvas_dialogs.open_analyze_dialog(&__doc_snap, &s));
+        open_analyze_on(&mut a, &s);
         a.canvas_dialogs.analyze.select_catalog_entry("fit.nonlinear");
         let mut d = make_commit_driver(a);
         d.click_widget_id("modal.ok")?;
         assert!(d.state().app.document().result_sheets.is_empty(), "R20.20 #4: Analyze OK must not pre-commit ResultSheet");
         assert!(d.state().app.canvas_dialogs.edit_params.pending_create);
         if expected_eq == "agonist_vs_response_4pl" {
-            assert!(d.frame_meta().find_by_widget_id("fit.warning.log_x_scale").is_none());
+            assert!(!has_widget(&d, "fit.warning.log_x_scale"));
         }
         d.click_widget_id("modal.ok")?;
         assert!(
@@ -685,64 +707,48 @@ fn aud_10_ext01_dose_response_and_log_x_warning_banner() -> BoxRes {
         );
     }
     let (mut aw, sw) = seed_xy_app(&raw_xs, &ys);
-    let rsw = SheetId::new(
-        aw.execute_command(
-            "analysis.run",
-            json!({ "source_sheet_id": sw.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
-        )?
-        .payload["sheet_id"]
-            .as_str()
-            .ok_or("id")?,
-    );
-    let __doc_snap = aw.document().clone();
-    assert!(aw.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsw));
+    let rsw = run_sheet_cmd(
+        &mut aw,
+        "analysis.run",
+        json!({ "source_sheet_id": sw.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
+    )?;
+    open_edit_on(&mut aw, &rsw);
     let mut dw = make_commit_driver(aw);
-    assert!(dw.frame_meta().find_by_widget_id("fit.warning.log_x_scale").is_some());
+    assert!(has_widget(&dw, "fit.warning.log_x_scale"));
     dw.click_widget_id("fit.warning.switch_non_log")?;
-    assert!(dw.frame_meta().find_by_widget_id("fit.warning.log_x_scale").is_none());
-    assert!(
-        matches!(&dw.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("draft")?.kind, AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "agonist_vs_response_4pl")
-    );
+    assert!(!has_widget(&dw, "fit.warning.log_x_scale"));
+    assert!(matches!(draft_kind(&dw), AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "agonist_vs_response_4pl"));
     Ok(())
 }
 
 #[test]
 fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
-    use crate::helpers::{make_commit_driver, seed_mv_app, seed_xy_app};
-    use curvebook_doc::{FactorialAnovaSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, ParameterRule, ParameterScope};
-
     let (log_xs, ys) = ([-9.0, -8.0, -7.0, -6.0, -5.0, -4.0], [5.0, 12.0, 48.0, 88.0, 97.0, 99.0]);
-
-    // 4. AUD-10-02/04/42 & AUD-13-15: 25-factor formula cap, Fit Compare/Custom DSL/summary_param.
     let (mut a25, s25) = seed_mv_app(26, 6);
-    let sp25 = AnalysisSpec::new(
-        "res-25",
-        s25,
-        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
-            response_column: Some(25),
-            multifactor_columns: (0..25).collect(),
-            max_interaction_order: 25,
-            ..Default::default()
-        }),
-    )?;
-    (a25.canvas_dialogs.edit_params.result_sheet_id, a25.canvas_dialogs.edit_params.draft, a25.canvas_dialogs.active_dialog) =
-        (Some(sp25.id.clone()), Some(sp25.clone()), ActiveDialog::EditAnalysisParameters { result_sheet_id: sp25.id });
+    open_draft_modal(
+        &mut a25,
+        AnalysisSpec::new(
+            "res-25",
+            s25,
+            AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+                response_column: Some(25),
+                multifactor_columns: (0..25).collect(),
+                max_interaction_order: 25,
+                ..Default::default()
+            }),
+        )?,
+    );
     let d25 = make_commit_driver(a25);
     let fb = d25.frame_meta().find_by_widget_id("edit.formula_bar").ok_or("formula_bar")?;
     assert!(fb.value.as_ref().and_then(|v| v.as_str()).unwrap_or(&fb.label).contains("25"));
 
     let (mut af, sf) = seed_xy_app(&log_xs, &ys);
-    let rsf = SheetId::new(
-        af.execute_command(
-            "analysis.run",
-            json!({ "source_sheet_id": sf.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
-        )?
-        .payload["sheet_id"]
-            .as_str()
-            .ok_or("id")?,
-    );
-    let __doc_snap = af.document().clone();
-    assert!(af.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsf));
+    let rsf = run_sheet_cmd(
+        &mut af,
+        "analysis.run",
+        json!({ "source_sheet_id": sf.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
+    )?;
+    open_edit_on(&mut af, &rsf);
     if let Some(d) = af.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
@@ -758,62 +764,33 @@ fn aud_10_02_04_42_and_13_15_25_factor_and_fit_modal_regressions() -> BoxRes {
         });
     }
     let mut df = make_commit_driver(af);
-    df.click_widget_id("fit.tab.compare")?;
-    df.click_widget_id("fit.cmp.aicc")?;
-    assert!(
-        matches!(&df.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::NonlinearRegression(nl) if nl.comparison_method == Some(ModelComparisonMethod::Aicc))
-    );
+    click_seq(&mut df, &["fit.tab.compare", "fit.cmp.aicc"])?;
+    assert!(matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.comparison_method == Some(ModelComparisonMethod::Aicc)));
     df.click_widget_id("fit.cmp.none")?;
     assert!(
-        matches!(&df.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::NonlinearRegression(nl) if nl.comparison.is_none() && nl.comparison_question.is_none() && nl.comparison_method.is_none())
+        matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.comparison.is_none() && nl.comparison_question.is_none() && nl.comparison_method.is_none())
     );
-    for wid in ["fit.tab.model", "fit.eq.custom_toggle"] {
-        df.click_widget_id(wid)?;
-    }
-    assert!(
-        matches!(&df.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules.is_empty())
-    );
-    for wid in ["fit.eq.mode.builtin", "fit.tab.output", "fit.output.advanced_toggle"] {
-        df.click_widget_id(wid)?;
-    }
+    click_seq(&mut df, &["fit.tab.model", "fit.eq.custom_toggle"])?;
+    assert!(matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.parameter_rules.is_empty()));
+    click_seq(&mut df, &["fit.eq.mode.builtin", "fit.tab.output", "fit.output.advanced_toggle"])?;
     let sc = df.state().dialog_rect_pt.ok_or("rect")?.center();
     for target_wid in ["fit.out.create_summary_graph", "fit.out.summary_param.LogEC50"] {
-        for _ in 0..4 {
-            if df.frame_meta().find_by_widget_id(target_wid).is_some() {
-                break;
-            }
-            df.wheel_at(sc, egui::vec2(0.0, -180.0))?;
-        }
+        let _ = scroll_to_widget(&mut df, sc, target_wid, -180.0, 4);
         df.click_widget_id(target_wid)?;
     }
-    assert!(
-        matches!(&df.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::NonlinearRegression(nl) if nl.summary_parameter.as_deref() == Some("LogEC50"))
-    );
+    assert!(matches!(draft_kind(&df), AnalysisKind::NonlinearRegression(nl) if nl.summary_parameter.as_deref() == Some("LogEC50")));
     Ok(())
 }
 
 #[test]
 fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_non_nested_pairs() -> BoxRes {
-    use crate::helpers::{make_commit_driver, seed_xy_app};
-    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec};
-
-    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0];
-    let ys = [100.0, 74.0, 55.0, 42.0, 33.0, 26.0, 21.0, 15.0];
-    let (mut app, sheet_id) = seed_xy_app(&xs, &ys);
-    let rs_id = SheetId::new(
-        app.execute_command(
-            "analysis.run",
-            json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "one_phase_decay" }),
-        )?
-        .payload["sheet_id"]
-            .as_str()
-            .ok_or("missing result sheet id")?,
-    );
-    let __doc_snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id));
-
-    // Seed a non-nested F-test comparison (`one_phase_decay` vs `straight_line`) and confirm modal OK is blocked
-    // and non-nested alternative equation radios are disabled.
+    let (mut app, sheet_id) = seed_xy_app(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0], &[100.0, 74.0, 55.0, 42.0, 33.0, 26.0, 21.0, 15.0]);
+    let rs_id = run_sheet_cmd(
+        &mut app,
+        "analysis.run",
+        json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "one_phase_decay" }),
+    )?;
+    open_edit_on(&mut app, &rs_id);
     if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
@@ -824,56 +801,34 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
 
     let mut driver = make_commit_driver(app);
     driver.click_widget_id("fit.tab.compare")?;
-
-    let ok_blocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(!ok_blocked.enabled, "modal.ok must be disabled for non-nested ExtraSumOfSquaresF comparison");
+    assert!(!widget_enabled(&driver, "modal.ok")?, "modal.ok must be disabled for non-nested ExtraSumOfSquaresF comparison");
 
     let sc = driver.state().dialog_rect_pt.ok_or("dialog rect")?.center();
-    let scroll_to = |drv: &mut curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, ShellTestState>,
-                     wid: &str|
-     -> Result<bool, Box<dyn std::error::Error>> {
+    let scroll_top = |drv: &mut EguiHumanPathDriver<'static, ShellTestState>| -> BoxRes {
         for _ in 0..48 {
-            if let Some(w) = drv.frame_meta().find_by_widget_id(wid) {
-                return Ok(w.enabled);
-            }
-            drv.wheel_at(sc, egui::vec2(0.0, -240.0))?;
+            drv.wheel_at(sc, vec2(0.0, 240.0))?;
         }
-        Err(format!("widget `{wid}` not found after scrolling").into())
+        Ok(())
     };
-    let scroll_top =
-        |drv: &mut curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, ShellTestState>| -> Result<(), Box<dyn std::error::Error>> {
-            for _ in 0..48 {
-                drv.wheel_at(sc, egui::vec2(0.0, 240.0))?;
-            }
-            Ok(())
-        };
+    assert!(scroll_to_widget(&mut driver, sc, "fit.cmp.alt.two_phase_decay", -240.0, 48)?, "nested two_phase_decay must be enabled under F-test");
+    assert!(!scroll_to_widget(&mut driver, sc, "fit.cmp.alt.straight_line", -240.0, 48)?, "non-nested straight_line must be disabled under F-test");
 
-    // Under ExtraSumOfSquaresF, nested `two_phase_decay` is enabled while non-nested `straight_line` is disabled.
-    assert!(scroll_to(&mut driver, "fit.cmp.alt.two_phase_decay")?, "nested two_phase_decay must be enabled under F-test");
-    assert!(!scroll_to(&mut driver, "fit.cmp.alt.straight_line")?, "non-nested straight_line must be disabled under F-test");
-
-    // Switching to AICc clears the blocking alert and enables `straight_line` for comparison.
     scroll_top(&mut driver)?;
     driver.click_widget_id("fit.cmp.aicc")?;
-    let ok_aicc = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(ok_aicc.enabled, "modal.ok must be enabled once switched to AICc");
-    assert!(scroll_to(&mut driver, "fit.cmp.alt.straight_line")?, "straight_line must be enabled under AICc");
+    assert!(widget_enabled(&driver, "modal.ok")?, "modal.ok must be enabled once switched to AICc");
+    assert!(scroll_to_widget(&mut driver, sc, "fit.cmp.alt.straight_line", -240.0, 48)?, "straight_line must be enabled under AICc");
     driver.click_widget_id("fit.cmp.alt.straight_line")?;
     assert!(matches!(
-        &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        draft_kind(&driver),
         AnalysisKind::NonlinearRegression(nl)
             if nl.comparison_method == Some(ModelComparisonMethod::Aicc)
-                && matches!(
-                    &nl.comparison,
-                    Some(ModelComparisonSpec::Aicc { alternative_equation_id }) if alternative_equation_id == "straight_line"
-                )
+                && matches!(&nl.comparison, Some(ModelComparisonSpec::Aicc { alternative_equation_id }) if alternative_equation_id == "straight_line")
     ));
 
-    // Switching back to LRT auto-selects a verified nested partner (not `straight_line`) and keeps modal.ok enabled.
     scroll_top(&mut driver)?;
     driver.click_widget_id("fit.cmp.lrt")?;
     assert!(matches!(
-        &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
+        draft_kind(&driver),
         AnalysisKind::NonlinearRegression(nl)
             if nl.comparison_method == Some(ModelComparisonMethod::LikelihoodRatioTest)
                 && matches!(
@@ -882,32 +837,20 @@ fn fit_modal_compare_tab_enforces_nesting_for_f_and_lrt_while_allowing_aicc_for_
                         if curvebook_fit::builtin_nesting_relation("one_phase_decay", alternative_equation_id).is_some()
                 )
     ));
-    let ok_lrt = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(ok_lrt.enabled, "modal.ok must be enabled after LRT auto-selects a nested partner");
+    assert!(widget_enabled(&driver, "modal.ok")?, "modal.ok must be enabled after LRT auto-selects a nested partner");
     Ok(())
 }
 
 #[test]
-fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::helpers::{make_commit_driver, seed_xy_app};
-    use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, WeightingScheme, WeightingSource};
-
-    let xs = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
-    let ys = [1.2, 4.8, 3.5, 10.2, 6.4, 15.8, 9.1, 22.0, 12.6, 28.5];
-    let (mut app, sheet_id) = seed_xy_app(&xs, &ys);
-    let rs_id = SheetId::new(
-        app.execute_command(
-            "analysis.run",
-            json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "straight_line" }),
-        )?
-        .payload["sheet_id"]
-            .as_str()
-            .ok_or("missing result sheet id")?,
-    );
-    let __doc_snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&__doc_snap, &rs_id));
-
-    // Seed RelativeSquare + PredictedY IRLS paired with AICc model comparison (`straight_line` vs `quadratic`).
+fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> BoxRes {
+    let (mut app, sheet_id) =
+        seed_xy_app(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0], &[1.2, 4.8, 3.5, 10.2, 6.4, 15.8, 9.1, 22.0, 12.6, 28.5]);
+    let rs_id = run_sheet_cmd(
+        &mut app,
+        "analysis.run",
+        json!({ "source_sheet_id": sheet_id.as_str(), "kind": "nonlinear_regression", "equation_id": "straight_line" }),
+    )?;
+    open_edit_on(&mut app, &rs_id);
     if let Some(d) = app.canvas_dialogs.edit_params.draft.as_mut()
         && let AnalysisKind::NonlinearRegression(nl) = &mut d.kind
     {
@@ -920,86 +863,54 @@ fn fit_modal_predicted_y_irls_blocks_comparisons_until_cleared_or_switched() -> 
 
     let mut driver = make_commit_driver(app);
     driver.click_widget_id("fit.tab.compare")?;
-
-    // Modal OK and all three comparison method radios must be disabled under Predicted-Y IRLS,
-    // while `fit.cmp.none` remains enabled so the user can clear comparison.
-    let ok_blocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(!ok_blocked.enabled, "modal.ok must be disabled when Predicted-Y IRLS is paired with model comparison");
+    assert!(!widget_enabled(&driver, "modal.ok")?, "modal.ok must be disabled when Predicted-Y IRLS is paired with model comparison");
     for wid in ["fit.cmp.extra_f", "fit.cmp.aicc", "fit.cmp.lrt"] {
-        let w = driver.frame_meta().find_by_widget_id(wid).ok_or(wid)?;
-        assert!(!w.enabled, "{wid} must be disabled under Predicted-Y IRLS");
-        assert!(
-            w.disabled_reason.as_deref().is_some_and(|r| r.contains("Predicted-Y IRLS")),
-            "{wid} disabled_reason must explain Predicted-Y IRLS withholding: {:?}",
-            w.disabled_reason
-        );
+        assert_disabled_reason(&driver, wid, Some("Predicted-Y IRLS"))?;
     }
-    let none_radio = driver.frame_meta().find_by_widget_id("fit.cmp.none").ok_or("fit.cmp.none")?;
-    assert!(none_radio.enabled, "fit.cmp.none must stay enabled to let users clear comparison");
+    assert!(widget_enabled(&driver, "fit.cmp.none")?, "fit.cmp.none must stay enabled to let users clear comparison");
 
-    // Clicking `fit.cmp.none` clears comparison and unblocks modal.ok while keeping Predicted-Y IRLS active.
     driver.click_widget_id("fit.cmp.none")?;
-    let ok_cleared = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(ok_cleared.enabled, "modal.ok must be enabled once comparison is disabled under Predicted-Y IRLS");
+    assert!(widget_enabled(&driver, "modal.ok")?, "modal.ok must be enabled once comparison is disabled under Predicted-Y IRLS");
 
-    // Switching WeightingSource to ObservedY on the Weight tab re-enables all comparison method radios.
-    driver.click_widget_id("fit.tab.weight")?;
-    driver.click_widget_id("fit.wt.src.observed")?;
-    driver.click_widget_id("fit.tab.compare")?;
+    click_seq(&mut driver, &["fit.tab.weight", "fit.wt.src.observed", "fit.tab.compare"])?;
     for wid in ["fit.cmp.extra_f", "fit.cmp.aicc", "fit.cmp.lrt"] {
-        let w = driver.frame_meta().find_by_widget_id(wid).ok_or(wid)?;
-        assert!(w.enabled, "{wid} must be re-enabled under Observed-Y weighting");
+        assert!(widget_enabled(&driver, wid)?, "{wid} must be re-enabled under Observed-Y weighting");
     }
     driver.click_widget_id("fit.cmp.lrt")?;
-    let ok_obs_lrt = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(ok_obs_lrt.enabled, "modal.ok must stay enabled for Observed-Y nested LRT");
+    assert!(widget_enabled(&driver, "modal.ok")?, "modal.ok must stay enabled for Observed-Y nested LRT");
 
-    // Switching back to Predicted-Y on the Weight tab immediately blocks modal.ok again while LRT is active.
-    driver.click_widget_id("fit.tab.weight")?;
-    driver.click_widget_id("fit.wt.src.predicted")?;
-    let ok_reblocked = driver.frame_meta().find_by_widget_id("modal.ok").ok_or("modal.ok")?;
-    assert!(!ok_reblocked.enabled, "modal.ok must re-block when switching back to Predicted-Y with active LRT");
+    click_seq(&mut driver, &["fit.tab.weight", "fit.wt.src.predicted"])?;
+    assert!(!widget_enabled(&driver, "modal.ok")?, "modal.ok must re-block when switching back to Predicted-Y with active LRT");
     Ok(())
 }
 
 #[test]
 fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes {
-    use crate::common::set_textbox;
-    use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app};
-
-    // 5. R20.19 + R10.39 + AUD-10-06/07/23/24: Analyze picker named Column datasets (`analyze.dataset.*`), empty MV guard, curated list + no category pill strip + search + show-all toggle, P-Value Stack dropdown & column cycle, PCR leakage disable.
     let (mut ac, sc_id) = seed_column_app(
         &[("Vehicle", &[0.01, 0.04]), ("Low Dose", &[0.02, 0.05]), ("High Dose", &[0.03, 0.06])],
         ColumnDesignHint::UnpairedReplicates,
     );
-    let __doc_snap = ac.document().clone();
-    assert!(ac.canvas_dialogs.open_analyze_dialog(&__doc_snap, &sc_id));
+    open_analyze_on(&mut ac, &sc_id);
     assert!(ac.canvas_dialogs.analyze.variable_candidates.is_empty());
     let mut dc = make_commit_driver(ac);
-    assert!(dc.frame_meta().find_by_widget_id("analyze.mv.var.0").is_none());
-    assert!(dc.frame_meta().find_by_widget_id("analyze.cat.all").is_none(), "R10.39 removes all-categories pill strip");
-    assert!(dc.frame_meta().find_by_widget_id("analyze.cat.column").is_none(), "R10.39 removes category pills");
-    assert!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").is_some());
-    assert!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").is_some());
-    assert!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").is_some());
-    assert!(dc.frame_meta().find_by_widget_id("analyze.show_all_toggle").is_some());
-    let ds0 = dc.frame_meta().find_by_widget_id("analyze.dataset.0").ok_or("analyze.dataset.0")?;
-    assert_eq!((ds0.label.as_str(), ds0.value.as_ref()), ("Vehicle", Some(&json!(true))));
+    assert_absent(&dc, &["analyze.mv.var.0", "analyze.cat.all", "analyze.cat.column"], "R10.39 column picker");
+    assert_present(
+        &dc,
+        &["analyze.entry.stats.descriptive", "analyze.entry.stats.two_group", "analyze.entry.stats.one_way_anova", "analyze.show_all_toggle"],
+        "R10.39 curated entries",
+    );
+    assert_eq!((widget_label(&dc, "analyze.dataset.0")?.as_str(), widget_value(&dc, "analyze.dataset.0")?), ("Vehicle", Some(json!(true))));
     dc.click_widget_id("analyze.dataset.0")?;
     assert_eq!(dc.state().app.canvas_dialogs.analyze.selected_data_sets, vec![1, 2]);
     set_textbox(&mut dc, "analyze.search", "t-test")?;
-    assert_eq!(dc.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()), Some("Two-Group and One-Sample Tests"));
+    assert_eq!(widget_label(&dc, "analyze.entry.stats.two_group")?, "Two-Group and One-Sample Tests");
     dc.click_widget_id("analyze.search.clear")?;
     assert!(dc.state().app.canvas_dialogs.analyze.search_query.is_empty());
     set_textbox(&mut dc, "analyze.search", "stack")?;
-    assert_eq!(
-        dc.frame_meta().find_by_widget_id("analyze.entry.stats.pvalue_stack").map(|e| e.label.as_str()),
-        Some("Multiple Testing p-Value Adjustment")
-    );
+    assert_eq!(widget_label(&dc, "analyze.entry.stats.pvalue_stack")?, "Multiple Testing p-Value Adjustment");
     dc.click_widget_id("analyze.entry.stats.pvalue_stack")?;
     let m0 = dc.state().app.canvas_dialogs.analyze.pvalue_stack_method;
-    dc.click_widget_id("analyze.pvalue_stack.method")?;
-    dc.click_widget_id("analyze.pvalue_stack.method")?;
+    click_seq(&mut dc, &["analyze.pvalue_stack.method", "analyze.pvalue_stack.method"])?;
     assert_eq!(dc.state().app.canvas_dialogs.analyze.pvalue_stack_method, m0);
     for exp in [Some(0), Some(1), Some(2), None] {
         dc.click_widget_id("analyze.pvalue_stack.column")?;
@@ -1007,38 +918,26 @@ fn aud_10_analyze_picker_dataset_category_pstack_and_pcr_regressions() -> BoxRes
     }
 
     let (mut amv, smv) = seed_mv_app(4, 6);
-    let __doc_snap = amv.document().clone();
-    assert!(amv.canvas_dialogs.open_analyze_dialog(&__doc_snap, &smv));
+    open_analyze_on(&mut amv, &smv);
     let mut dmv = make_commit_driver(amv);
-    let mv0 = dmv.frame_meta().find_by_widget_id("analyze.mv.var.0").ok_or("analyze.mv.var.0")?;
-    assert_eq!((mv0.label.as_str(), mv0.value.as_ref()), ("V1", Some(&json!(true))));
-    dmv.click_widget_id("analyze.mv.var.0")?;
-    dmv.click_widget_id("analyze.mv.var.1")?;
-    dmv.click_widget_id("analyze.mv.var.2")?;
+    assert_eq!((widget_label(&dmv, "analyze.mv.var.0")?.as_str(), widget_value(&dmv, "analyze.mv.var.0")?), ("V1", Some(json!(true))));
+    click_seq(&mut dmv, &["analyze.mv.var.0", "analyze.mv.var.1", "analyze.mv.var.2"])?;
     assert_eq!(dmv.state().app.canvas_dialogs.analyze.selected_data_sets, vec![3]);
     dmv.click_widget_id("analyze.mv.var.3")?;
     assert_eq!(dmv.state().app.canvas_dialogs.analyze.selected_data_sets, vec![3]);
-    assert_eq!(dmv.frame_meta().find_by_widget_id("analyze.mv.var.3").and_then(|e| e.value.clone()), Some(json!(true)));
+    assert_eq!(widget_value(&dmv, "analyze.mv.var.3")?, Some(json!(true)));
     set_textbox(&mut dmv, "analyze.search", "PCR")?;
-    dmv.click_widget_id("analyze.entry.stats.pcr")?;
-    dmv.click_widget_id("analyze.pca.pred.1")?;
+    click_seq(&mut dmv, &["analyze.entry.stats.pcr", "analyze.pca.pred.1"])?;
     assert_eq!(
         (&dmv.state().app.canvas_dialogs.analyze.mv_corr.pca_predictors, &dmv.state().app.canvas_dialogs.analyze.selected_data_sets),
         (&vec![1], &vec![1])
     );
-    assert!(
-        !dmv.frame_meta().find_by_widget_id("analyze.pcr.outcome.1").unwrap().enabled
-            && dmv.frame_meta().find_by_widget_id("analyze.pcr.outcome.2").unwrap().enabled
-    );
+    assert!(!widget_enabled(&dmv, "analyze.pcr.outcome.1")? && widget_enabled(&dmv, "analyze.pcr.outcome.2")?);
     Ok(())
 }
 
 #[test]
 fn pvalue_stack_analyze_handoff_and_edit_params_commits_existing_result() -> TestRes {
-    use crate::common::set_textbox;
-    use curvebook_doc::{ColumnDesignHint, PValueStackMethod};
-    use curvebook_ui_egui::egui_shell::driver::accesskit_accessible_name;
-
     let (doc, ds_id) = seed_column_doc(
         "P-Value Adjustment",
         "ds-pstack",
@@ -1152,128 +1051,78 @@ fn pvalue_stack_analyze_handoff_and_edit_params_commits_existing_result() -> Tes
 
 #[test]
 fn aud_10_stat_params_locale_cancel_cox_multirow_and_mi_regressions() -> BoxRes {
-    use crate::common::{set_textbox, sync_app_to_driver};
-    use crate::helpers::{make_commit_driver, seed_column_app, seed_mv_app, seed_xy_app};
-    use curvebook_doc::{CoxTieMethod, MultipleRowTestsSpec, MultivariateSpec};
-
     // 6. AUD-10-09/10/26/27/30/51: German decimal + cancel-reopen, Cox PH swap, MultiRow, MI clamp.
     let (mut al, sl) = seed_xy_app(&[1.0, 2.0, 3.0, 4.0, 5.0], &[2.0, 4.0, 6.0, 8.0, 10.0]);
     al.set_locale("de");
-    let rsl = SheetId::new(
-        al.execute_command("analysis.run", json!({ "source_sheet_id": sl.as_str(), "kind": "linear_regression" }))?.payload["sheet_id"]
-            .as_str()
-            .ok_or("id")?,
-    );
-    let __doc_snap = al.document().clone();
-    assert!(al.canvas_dialogs.open_edit_parameters(&__doc_snap, &rsl));
+    let rsl = run_sheet_cmd(&mut al, "analysis.run", json!({ "source_sheet_id": sl.as_str(), "kind": "linear_regression" }))?;
+    open_edit_on(&mut al, &rsl);
     let mut dl = make_commit_driver(al);
     dl.click_widget_id("edit.lin.fixed_point")?;
     set_textbox(&mut dl, "edit.lin.fixed_point_x0", "1,5")?;
-    assert!(dl.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled);
+    assert!(widget_enabled(&dl, "modal.ok")?);
     set_textbox(&mut dl, "edit.lin.fixed_point_x0", "bad")?;
-    assert!(!dl.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled);
+    assert!(!widget_enabled(&dl, "modal.ok")?);
     set_textbox(&mut dl, "edit.lin.fixed_point_x0", "2,5")?;
-    for wid in ["edit.tab.options", "edit.conf.99", "edit.tab.diagnostics"] {
-        dl.click_widget_id(wid)?;
-    }
-    assert!(dl.frame_meta().find_by_widget_id("edit.lin.conf_bands").unwrap().label.contains("99%"));
-    for wid in ["edit.tab.experimental_design", "edit.lin.deming", "edit.lin.deming.sds"] {
-        dl.click_widget_id(wid)?;
-    }
+    click_seq(&mut dl, &["edit.tab.options", "edit.conf.99", "edit.tab.diagnostics"])?;
+    assert!(widget_label(&dl, "edit.lin.conf_bands")?.contains("99%"));
+    click_seq(&mut dl, &["edit.tab.experimental_design", "edit.lin.deming", "edit.lin.deming.sds"])?;
     set_textbox(&mut dl, "edit.lin.deming.sd_x", "-5")?;
-    assert!(!dl.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled);
+    assert!(!widget_enabled(&dl, "modal.ok")?);
     dl.click_widget_id("modal.cancel")?;
-    let doc_r = dl.state().app.document().clone();
-    assert!(dl.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_r, &rsl));
+    open_edit_on(&mut dl.state_mut().app, &rsl);
     sync_app_to_driver(&mut dl);
-    for wid in ["edit.lin.deming", "edit.lin.deming.sds"] {
-        dl.click_widget_id(wid)?;
-    }
-    assert!(dl.state().views.stats_modals.numeric_field_errors.is_empty() && dl.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled);
+    click_seq(&mut dl, &["edit.lin.deming", "edit.lin.deming.sds"])?;
+    assert!(dl.state().views.stats_modals.numeric_field_errors.is_empty() && widget_enabled(&dl, "modal.ok")?);
 
     let (mut acox, scox) = seed_mv_app(4, 6);
-    let sp_cox = AnalysisSpec::new(
-        "rcox",
-        scox,
-        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
-            time_column: 1,
-            status_column: 2,
-            predictor_columns: vec![3],
-            reference_levels: vec![],
-            tie_method: CoxTieMethod::Efron,
-            formula: None,
-            covariate_profiles: Vec::new(),
-            nested_comparison: None,
-            emit_cox_snell_residuals: false,
-            ci_method: Default::default(),
-            event_code: None,
-            censored_code: None,
-            treat_other_as: Default::default(),
-        }),
-    )?;
-    (acox.canvas_dialogs.edit_params.result_sheet_id, acox.canvas_dialogs.edit_params.draft, acox.canvas_dialogs.active_dialog) =
-        (Some(sp_cox.id.clone()), Some(sp_cox.clone()), ActiveDialog::EditAnalysisParameters { result_sheet_id: sp_cox.id });
+    open_draft_modal(&mut acox, AnalysisSpec::new("rcox", scox, cox_spec(1, 2, vec![3]))?);
     let mut dcox = make_commit_driver(acox);
-    for wid in ["edit.tab.data", "edit.cox.time.3", "edit.cox.time.2"] {
-        dcox.click_widget_id(wid)?;
-    }
-    assert!(
-        matches!(&dcox.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column: 2, status_column, predictor_columns, .. }) if *status_column != 2 && !predictor_columns.contains(&3))
-    );
+    click_seq(&mut dcox, &["edit.tab.data", "edit.cox.time.3", "edit.cox.time.2"])?;
+    assert!(matches!(
+        draft_kind(&dcox),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { time_column: 2, status_column, predictor_columns, .. })
+            if *status_column != 2 && !predictor_columns.contains(&3)
+    ));
 
     let (mut art, srt) = seed_column_app(&[("A", &[1.0, 2.0]), ("B", &[3.0, 4.0])], ColumnDesignHint::UnpairedReplicates);
-    let sp_rt = AnalysisSpec::new("rrt", srt, AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default()))?;
-    (art.canvas_dialogs.edit_params.result_sheet_id, art.canvas_dialogs.edit_params.draft, art.canvas_dialogs.active_dialog) =
-        (Some(sp_rt.id.clone()), Some(sp_rt.clone()), ActiveDialog::EditAnalysisParameters { result_sheet_id: sp_rt.id });
+    open_draft_modal(&mut art, AnalysisSpec::new("rrt", srt, AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default()))?);
     let mut drt = make_commit_driver(art);
     drt.click_widget_id("edit.tab.multiple_comparisons")?;
-    assert!(
-        !drt.frame_meta().find_by_widget_id("edit.post_hoc.tukey").unwrap().enabled
-            && !drt.frame_meta().find_by_widget_id("edit.post_hoc.dunnett").unwrap().enabled
-    );
+    assert!(!widget_enabled(&drt, "edit.post_hoc.tukey")? && !widget_enabled(&drt, "edit.post_hoc.dunnett")?);
 
     let (mut ami, smi) = seed_mv_app(3, 6);
-    let sp_mi = AnalysisSpec::new(
-        "rmi",
-        smi,
-        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
-            imputations_m: 5,
-            max_iters: 100,
-            seed: 42,
-            response_column: None,
-            predictor_columns: vec![],
-        }),
-    )?;
-    (ami.canvas_dialogs.edit_params.result_sheet_id, ami.canvas_dialogs.edit_params.draft, ami.canvas_dialogs.active_dialog) =
-        (Some(sp_mi.id.clone()), Some(sp_mi.clone()), ActiveDialog::EditAnalysisParameters { result_sheet_id: sp_mi.id });
+    open_draft_modal(
+        &mut ami,
+        AnalysisSpec::new(
+            "rmi",
+            smi,
+            AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation {
+                imputations_m: 5,
+                max_iters: 100,
+                seed: 42,
+                response_column: None,
+                predictor_columns: vec![],
+            }),
+        )?,
+    );
     let mut dmi = make_commit_driver(ami);
-    for wid in ["edit.tab.experimental_design", "edit.mi.iters.inc"] {
-        dmi.click_widget_id(wid)?;
-    }
-    assert!(matches!(
-        &dmi.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
-        AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { max_iters: 100, .. })
-    ));
+    click_seq(&mut dmi, &["edit.tab.experimental_design", "edit.mi.iters.inc"])?;
+    assert!(matches!(draft_kind(&dmi), AnalysisKind::Multivariate(MultivariateSpec::MultipleImputation { max_iters: 100, .. })));
     Ok(())
 }
 
 #[test]
 fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
-    use crate::helpers::{make_commit_driver, seed_mv_app, seed_xy_app};
-    use curvebook_doc::{ContingencyMethod, ContingencySpec, KappaWeighting, ResultStatus, SplineLowessMethod, SplineLowessSpec};
-
     let mut arg = UiApp::new();
     arg.canvas_dialogs.active_dialog = ActiveDialog::RandomizeGroups;
     let mut drg = make_commit_driver(arg);
-    for wid in ["rand_groups.sch.block", "rand_groups.p3", "rand_groups.block.inc", "rand_groups.block.dec", "rand_groups.block.dec"] {
-        drg.click_widget_id(wid)?;
-    }
+    click_seq(&mut drg, &["rand_groups.sch.block", "rand_groups.p3", "rand_groups.block.inc", "rand_groups.block.dec", "rand_groups.block.dec"])?;
     assert_eq!(drg.state().app.canvas_dialogs.randomize_groups.block_sizes, vec![3]);
 
     let mut doc_rs = ProjectDocument::new("RS")?;
     doc_rs.data_sheets.push(DataSheet::new("s1", "Big", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 20)?))?);
     doc_rs.data_sheets.push(DataSheet::new("s2", "Sm", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3)?))?);
-    let mut ars = UiApp::from_session(Session::from_document(doc_rs));
+    let mut ars = app_from_doc(doc_rs);
     (
         ars.canvas_dialogs.random_sample_rows.source_sheet_id,
         ars.canvas_dialogs.random_sample_rows.stratify_column,
@@ -1287,144 +1136,130 @@ fn aud_10_r9_defaults_spline_viewer_and_contingency_ci_regressions() -> BoxRes {
     assert!(rst.source_sheet_id == Some(SheetId::new("s2")) && rst.stratify_column.is_none() && !rst.proportional_allocation && rst.sample_size <= 3);
 
     let (mut adef, sdef) = seed_mv_app(3, 6);
-    adef.execute_command("analysis.run", json!({ "sheet_id": "rpca", "source_sheet_id": sdef.as_str(), "kind": "pca" }))?;
-    let __doc_snap = adef.document().clone();
-    assert!(adef.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::new("rpca")));
+    exec(&mut adef, "analysis.run", json!({ "sheet_id": "rpca", "source_sheet_id": sdef.as_str(), "kind": "pca" }))?;
+    open_edit_on(&mut adef, &SheetId::new("rpca"));
     let mut ddef = make_commit_driver(adef);
-    assert!(ddef.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
+    assert!(!has_widget(&ddef, "dialog.button.save_default"));
     ddef.click_widget_id("modal.cancel")?;
 
     let (mut asp, ssp) = seed_xy_app(&[0.0, 1.0, 2.0, 3.0, 4.0], &[0.0, 1.0, 4.0, 9.0, 16.0]);
-    let spsp = AnalysisSpec::new(
-        "rsp",
-        ssp,
-        AnalysisKind::FitSplineLowess(SplineLowessSpec {
-            method: SplineLowessMethod::SmoothingSpline,
-            smoothing_df: Some(6.0),
-            smoothing_knots: None,
-            ..Default::default()
-        }),
-    )?;
-    (asp.canvas_dialogs.edit_params.result_sheet_id, asp.canvas_dialogs.edit_params.draft, asp.canvas_dialogs.active_dialog) =
-        (Some(spsp.id.clone()), Some(spsp.clone()), ActiveDialog::EditAnalysisParameters { result_sheet_id: spsp.id });
-    let mut dsp = make_commit_driver(asp);
-    assert!(dsp.frame_meta().find_by_widget_id("edit.dataset.0").is_some());
-    dsp.click_widget_id("edit.spline.knots.inc")?;
-    assert!(
-        matches!(&dsp.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::FitSplineLowess(s) if s.smoothing_df == Some(7.0))
+    open_draft_modal(
+        &mut asp,
+        AnalysisSpec::new(
+            "rsp",
+            ssp,
+            AnalysisKind::FitSplineLowess(SplineLowessSpec {
+                method: SplineLowessMethod::SmoothingSpline,
+                smoothing_df: Some(6.0),
+                smoothing_knots: None,
+                ..Default::default()
+            }),
+        )?,
     );
+    let mut dsp = make_commit_driver(asp);
+    assert!(has_widget(&dsp, "edit.dataset.0"));
+    dsp.click_widget_id("edit.spline.knots.inc")?;
+    assert!(matches!(draft_kind(&dsp), AnalysisKind::FitSplineLowess(s) if s.smoothing_df == Some(7.0)));
 
     let mut doc_rv = ProjectDocument::new("RV")?;
     let mut rrv = ResultSheet::new(AnalysisSpec::new("rv-1", "src", AnalysisKind::LinearRegression(Default::default()))?)?;
     rrv.status = ResultStatus::UpToDate;
     rrv.tabs = vec![
-        ResultTab {
-            id: "t1".into(),
-            title: "T1".into(),
-            kind: ResultTabKind::MainSummary,
-            column_headers: vec!["V".into()],
-            row_labels: vec!["R0".into()],
-            rows: vec![vec![ResultCell::Number { value: 1.0, units: None, prefix: None }]],
-            footnotes: vec![],
-        },
-        ResultTab {
-            id: "t2".into(),
-            title: "T2".into(),
-            kind: ResultTabKind::MainSummary,
-            column_headers: vec!["V".into()],
-            row_labels: vec!["R0".into()],
-            rows: vec![vec![ResultCell::Number { value: 99.0, units: None, prefix: None }]],
-            footnotes: vec![],
-        },
+        make_result_tab(
+            "t1",
+            "T1",
+            ResultTabKind::MainSummary,
+            &["V"],
+            &["R0"],
+            vec![vec![ResultCell::Number { value: 1.0, units: None, prefix: None }]],
+        ),
+        make_result_tab(
+            "t2",
+            "T2",
+            ResultTabKind::MainSummary,
+            &["V"],
+            &["R0"],
+            vec![vec![ResultCell::Number { value: 99.0, units: None, prefix: None }]],
+        ),
     ]
     .into();
     doc_rv.result_sheets.push(rrv);
-    let mut arv = UiApp::from_session(Session::from_document(doc_rv));
+    let mut arv = app_from_doc(doc_rv);
     arv.canvas_dialogs.result_view.active_tab_index = 99;
     arv.canvas_dialogs.active_dialog = ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("rv-1") };
-    assert_eq!(make_commit_driver(arv).frame_meta().find_by_widget_id("result.tab.1").ok_or("t1")?.value, Some(json!(true)));
+    assert_eq!(widget_value(&make_commit_driver(arv), "result.tab.1")?, Some(json!(true)));
 
-    // Contingency variants + Woolf unsupported CI alert + cycle back
     let mut doc_cg = ProjectDocument::new("CG")?;
     let mut ct = ContingencyTable::new(2, 2)?;
     for (r, (a, b)) in [(12.0, 4.0), (5.0, 14.0)].into_iter().enumerate() {
         (ct.data_sets[0].cells[r][0], ct.data_sets[1].cells[r][0]) = (Cell::number(a), Cell::number(b));
     }
     doc_cg.add_data_sheet(DataSheet::new("cont-1", "2x2", TableArchetype::Contingency(ct))?)?;
-    doc_cg.add_result_sheet(ResultSheet::new(AnalysisSpec::new(
+    doc_cg.add_result_sheet(make_result_sheet(
         "res-cont",
         "cont-1",
+        None,
         AnalysisKind::Contingency(ContingencySpec { compute_odds_and_risk_ratios: true, ..Default::default() }),
-    )?)?)?;
-    let mut acg = UiApp::from_session(Session::from_document(doc_cg));
-    let __doc_snap = acg.document().clone();
-    assert!(acg.canvas_dialogs.open_edit_parameters(&__doc_snap, &SheetId::new("res-cont")));
+    )?)?;
+    let mut acg = app_from_doc(doc_cg);
+    open_edit_on(&mut acg, &SheetId::new("res-cont"));
     let mut dcg = make_commit_driver(acg);
-    for wid in ["edit.cont.g2", "edit.cont.barnard", "edit.cont.fleiss_kappa", "edit.cont.exact_binomial"] {
-        assert!(dcg.frame_meta().find_by_widget_id(wid).is_some());
-    }
-    for wid in ["edit.cont.kappa", "edit.cont.kappa.linear"] {
-        dcg.click_widget_id(wid)?;
-    }
+    assert_present(&dcg, &["edit.cont.g2", "edit.cont.barnard", "edit.cont.fleiss_kappa", "edit.cont.exact_binomial"], "contingency variants");
+    click_seq(&mut dcg, &["edit.cont.kappa", "edit.cont.kappa.linear"])?;
     assert!(
-        matches!(&dcg.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::Contingency(c) if c.method == ContingencyMethod::CohenKappa { weighting: KappaWeighting::Linear })
+        matches!(draft_kind(&dcg), AnalysisKind::Contingency(c) if c.method == ContingencyMethod::CohenKappa { weighting: KappaWeighting::Linear })
     );
     dcg.click_widget_id("edit.contingency.ci.baptista_pike")?;
-    let okn = dcg.frame_meta().find_by_widget_id("modal.ok").ok_or("ok")?;
-    let or_ci = dcg.frame_meta().find_by_widget_id("edit.contingency.ci.baptista_pike").ok_or("missing OR CI indicator")?;
-    assert!(okn.enabled && or_ci.label == "OR CI: Baptista-Pike");
+    assert!(widget_enabled(&dcg, "modal.ok")? && widget_label(&dcg, "edit.contingency.ci.baptista_pike")? == "OR CI: Baptista-Pike");
     Ok(())
 }
 
 #[test]
 fn r20_20_first_run_nonlinear_fit_cancel_and_ok_commit_gate() -> BoxRes {
     let (mut app, _, xy_id, _) = seed_rich_project_app()?;
-    let seq0 = app.mutation_seq();
-    let undo0 = app.session().undo_depth();
-    let rs0 = app.document().result_sheets.len();
-
-    let doc_snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_analyze_dialog(&doc_snap, &xy_id));
+    let (seq0, undo0, rs0) = (app.mutation_seq(), app.session().undo_depth(), app.document().result_sheets.len());
+    open_analyze_on(&mut app, &xy_id);
     let mut driver = ShellFixture::driver_at(app, 1024.0, 640.0);
-    driver.click_widget_id("analyze.search")?;
-    driver.type_text("Nonlinear")?;
-    driver.click_widget_id("analyze.entry.fit.nonlinear")?;
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
-    driver.click_widget_id("analyze_picker.dup.create_new")?;
-    driver.click_widget_id("modal.ok")?;
 
-    assert_eq!(
-        HybridCoexistenceArbiter::evaluate_with_views(&driver.state().app, &driver.state().views, false).modal_surface,
-        HybridModalSurface::EguiFitModal
-    );
-    assert_eq!(driver.state().app.document().result_sheets.len(), rs0);
-    assert_eq!(driver.state().app.mutation_seq(), seq0);
+    let open_dup_fit = |drv: &mut EguiHumanPathDriver<'static, ShellTestState>| -> BoxRes {
+        drv.click_widget_id("analyze.search")?;
+        drv.type_text("Nonlinear")?;
+        click_seq(drv, &["analyze.entry.fit.nonlinear", "modal.ok"])?;
+        assert!(matches!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
+        click_seq(drv, &["analyze_picker.dup.create_new", "modal.ok"])?;
+        Ok(())
+    };
+
+    open_dup_fit(&mut driver)?;
+    assert_eq!(modal_surface_of(&driver), HybridModalSurface::EguiFitModal);
+    assert_eq!((driver.state().app.document().result_sheets.len(), driver.state().app.mutation_seq()), (rs0, seq0));
 
     driver.click_widget_id("modal.cancel")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    assert_eq!(driver.state().app.document().result_sheets.len(), rs0);
-    assert_eq!(driver.state().app.session().undo_depth(), undo0);
+    assert_eq!(
+        (
+            &driver.state().app.canvas_dialogs.active_dialog,
+            driver.state().app.document().result_sheets.len(),
+            driver.state().app.session().undo_depth()
+        ),
+        (&ActiveDialog::None, rs0, undo0)
+    );
 
-    let doc_snap2 = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_analyze_dialog(&doc_snap2, &xy_id));
+    open_analyze_on(&mut driver.state_mut().app, &xy_id);
     driver.run_settled();
-    driver.click_widget_id("analyze.search")?;
-    driver.type_text("Nonlinear")?;
-    driver.click_widget_id("analyze.entry.fit.nonlinear")?;
-    driver.click_widget_id("modal.ok")?;
-    assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
-    driver.click_widget_id("analyze_picker.dup.create_new")?;
-    driver.click_widget_id("modal.ok")?;
+    open_dup_fit(&mut driver)?;
     assert_eq!(driver.state().app.document().result_sheets.len(), rs0);
 
     driver.click_widget_id("fit.eq.search")?;
     driver.type_text("log_agonist_vs_response_5pl")?;
-    driver.click_widget_id("fit.eq.item.log_agonist_vs_response_5pl")?;
-    driver.click_widget_id("modal.ok")?;
-    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-    assert_eq!(driver.state().app.document().result_sheets.len(), rs0 + 1);
-    assert_eq!(driver.state().app.session().undo_depth(), undo0 + 1);
+    click_seq(&mut driver, &["fit.eq.item.log_agonist_vs_response_5pl", "modal.ok"])?;
+    assert_eq!(
+        (
+            &driver.state().app.canvas_dialogs.active_dialog,
+            driver.state().app.document().result_sheets.len(),
+            driver.state().app.session().undo_depth()
+        ),
+        (&ActiveDialog::None, rs0 + 1, undo0 + 1)
+    );
     let created = driver.state().app.document().result_sheets.last().ok_or("missing created fit")?;
     assert!(matches!(&created.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "log_agonist_vs_response_5pl"));
     Ok(())
@@ -1432,46 +1267,25 @@ fn r20_20_first_run_nonlinear_fit_cancel_and_ok_commit_gate() -> BoxRes {
 
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod analyze_picker_and_fit_defer_tests {
-    use curvebook_doc::{
-        AnalysisKind, Cell, DataSheet, ParameterScope, ProjectDocument, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype,
-        WeightingScheme, XyTable,
-    };
-    use curvebook_engine::Session;
-    use curvebook_ui_egui::UiApp;
-    use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-    use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-    use egui::{Key, Modifiers};
-    use serde_json::json;
-
-    use crate::common::{ShellTestState, set_textbox, sync_app_to_driver};
-    use crate::helpers::make_commit_driver;
+    use super::*;
 
     fn open_named_xy_nonlinear_analyze_driver() -> EguiHumanPathDriver<'static, ShellTestState> {
-        let xs = [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0];
-        let series: [(&str, [f64; 6]); 3] = [
-            ("Vehicle", [4.0, 10.0, 42.0, 84.0, 96.0, 99.0]),
-            ("Agonist A", [5.0, 18.0, 58.0, 91.0, 98.0, 100.0]),
-            ("Antagonist B", [3.0, 7.0, 22.0, 61.0, 89.0, 97.0]),
-        ];
-        let mut tbl = XyTable::new(SubcolumnMode::Single, series.len(), xs.len()).unwrap();
-        tbl.x_title = String::from("Log[Conc]");
-        for (r, &x) in xs.iter().enumerate() {
-            tbl.x_cells[r][0] = Cell::number(x);
-        }
-        for (ci, (name, ys)) in series.iter().enumerate() {
-            tbl.data_sets[ci].title = (*name).to_owned();
-            for (r, &y) in ys.iter().enumerate() {
-                tbl.data_sets[ci].cells[r][0] = Cell::number(y);
-            }
-        }
-        let sid = SheetId::try_new("xy-named").unwrap();
-        let mut doc = ProjectDocument::new("Named XY Analyze").unwrap();
-        doc.data_sheets.push(DataSheet::new(sid.clone(), "Dose Curve", TableArchetype::Xy(tbl)).unwrap());
-        doc.active_sheet_id = Some(sid.clone());
-        let mut app = UiApp::from_session(Session::from_document(doc));
+        let (doc, sid) = seed_xy_doc(
+            "Named XY Analyze",
+            "xy-named",
+            "Dose Curve",
+            "Log[Conc]",
+            &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0],
+            &[
+                ("Vehicle", &[4.0, 10.0, 42.0, 84.0, 96.0, 99.0]),
+                ("Agonist A", &[5.0, 18.0, 58.0, 91.0, 98.0, 100.0]),
+                ("Antagonist B", &[3.0, 7.0, 22.0, 61.0, 89.0, 97.0]),
+            ],
+        )
+        .unwrap();
+        let mut app = app_from_doc(doc);
         app.sync_views();
-        let doc_snap = app.document().clone();
-        assert!(app.canvas_dialogs.open_analyze_dialog(&doc_snap, &sid));
+        open_analyze_on(&mut app, &sid);
         assert!(app.canvas_dialogs.analyze.variable_candidates.is_empty());
         let mut drv = make_commit_driver(app);
         set_textbox(&mut drv, "analyze.search", "Nonlinear").unwrap();
@@ -1479,163 +1293,166 @@ mod analyze_picker_and_fit_defer_tests {
         drv
     }
 
-    fn assert_dataset_checked_states(drv: &EguiHumanPathDriver<'static, ShellTestState>, all_checked: bool, item_checked: [bool; 3]) {
-        assert_eq!(drv.frame_meta().find_by_widget_id("analyze.dataset.all").and_then(|e| e.value.clone()), Some(json!(all_checked)));
+    fn assert_dataset_checked_states(drv: &EguiHumanPathDriver<'static, ShellTestState>, all_checked: bool, item_checked: [bool; 3], ctx: &str) {
+        assert_eq!(widget_value(drv, "analyze.dataset.all").unwrap(), Some(json!(all_checked)), "{ctx}: all checkbox");
         for (idx, expected) in item_checked.into_iter().enumerate() {
-            assert_eq!(drv.frame_meta().find_by_widget_id(&format!("analyze.dataset.{idx}")).and_then(|e| e.value.clone()), Some(json!(expected)));
+            assert_eq!(widget_value(drv, &format!("analyze.dataset.{idx}")).unwrap(), Some(json!(expected)), "{ctx}: dataset.{idx}");
         }
     }
 
     #[test]
     fn r20_19_analyze_picker_named_xy_series_and_selection_semantics() {
-        let mut drv_all = open_named_xy_nonlinear_analyze_driver();
-        assert!(drv_all.frame_meta().find_by_widget_id("analyze.mv.var.0").is_none());
-        assert!(
-            !drv_all.frame_meta().entries.iter().any(|e| matches!(e.label.as_str(), "Col A" | "Col B" | "Col C")),
-            "named XY Analyze picker must never substitute fake Col A..C labels"
-        );
-        for (idx, expected_title) in [(0, "Vehicle"), (1, "Agonist A"), (2, "Antagonist B")] {
-            let entry = drv_all.frame_meta().find_by_widget_id(&format!("analyze.dataset.{idx}")).expect("dataset checkbox");
-            assert_eq!(entry.label, expected_title);
+        struct Case {
+            name: &'static str,
+            clicks: &'static [&'static str],
+            all_checked: bool,
+            item_checked: [bool; 3],
+            picker_selected: &'static [usize],
+            committed_selected: &'static [usize],
         }
-        assert_dataset_checked_states(&drv_all, true, [true, true, true]);
-        drv_all.click_widget_id("modal.ok").unwrap();
-        drv_all.run_settled();
-        assert!(drv_all.state().app.document().result_sheets.is_empty(), "must defer ResultSheet creation until Parameters > OK");
-        drv_all.click_widget_id("modal.ok").unwrap();
-        drv_all.run_settled();
-        let rs_all = drv_all.state().app.document().result_sheets.last().expect("default nonlinear fit sheet");
-        assert!(matches!(rs_all.status, ResultStatus::UpToDate));
-        assert!(rs_all.analysis.selected_data_sets.is_empty(), "default All commits empty selected_data_sets");
-
-        let mut drv_multi = open_named_xy_nonlinear_analyze_driver();
-        drv_multi.click_widget_id("analyze.dataset.1").unwrap();
-        assert_eq!(drv_multi.state().app.canvas_dialogs.analyze.selected_data_sets, vec![0, 2]);
-        assert_dataset_checked_states(&drv_multi, false, [true, false, true]);
-        drv_multi.click_widget_id("modal.ok").unwrap();
-        drv_multi.run_settled();
-        assert!(drv_multi.state().app.document().result_sheets.is_empty(), "must preserve selected_data_sets through deferred Parameters modal");
-        drv_multi.click_widget_id("modal.ok").unwrap();
-        drv_multi.run_settled();
-        let rs_multi = drv_multi.state().app.document().result_sheets.last().expect("multi-series fit sheet");
-        assert!(matches!(rs_multi.status, ResultStatus::UpToDate));
-        assert_eq!(rs_multi.analysis.selected_data_sets, vec![0, 2]);
-
-        let mut drv_one = open_named_xy_nonlinear_analyze_driver();
-        drv_one.click_widget_id("analyze.dataset.0").unwrap();
-        drv_one.click_widget_id("analyze.dataset.2").unwrap();
-        assert_eq!(drv_one.state().app.canvas_dialogs.analyze.selected_data_sets, vec![1]);
-
-        drv_one.click_widget_id("analyze.dataset.1").unwrap();
-        assert_eq!(drv_one.state().app.canvas_dialogs.analyze.selected_data_sets, vec![1]);
-        assert_dataset_checked_states(&drv_one, false, [false, true, false]);
-
-        drv_one.click_widget_id("modal.ok").unwrap();
-        drv_one.run_settled();
-        assert!(drv_one.state().app.document().result_sheets.is_empty());
-        drv_one.click_widget_id("modal.ok").unwrap();
-        drv_one.run_settled();
-        let rs_one = drv_one.state().app.document().result_sheets.last().expect("single-series fit sheet");
-        assert!(matches!(rs_one.status, ResultStatus::UpToDate));
-        assert_eq!(rs_one.analysis.selected_data_sets, vec![1]);
+        const CASES: &[Case] = &[
+            Case {
+                name: "default_all",
+                clicks: &[],
+                all_checked: true,
+                item_checked: [true, true, true],
+                picker_selected: &[],
+                committed_selected: &[],
+            },
+            Case {
+                name: "multi_subset",
+                clicks: &["analyze.dataset.1"],
+                all_checked: false,
+                item_checked: [true, false, true],
+                picker_selected: &[0, 2],
+                committed_selected: &[0, 2],
+            },
+            Case {
+                name: "single_series_guard",
+                clicks: &["analyze.dataset.0", "analyze.dataset.2", "analyze.dataset.1"],
+                all_checked: false,
+                item_checked: [false, true, false],
+                picker_selected: &[1],
+                committed_selected: &[1],
+            },
+        ];
+        for case in CASES {
+            let mut drv = open_named_xy_nonlinear_analyze_driver();
+            if case.name == "default_all" {
+                assert!(!has_widget(&drv, "analyze.mv.var.0"), "{}: unexpected mv var", case.name);
+                assert!(
+                    !drv.frame_meta().entries.iter().any(|e| matches!(e.label.as_str(), "Col A" | "Col B" | "Col C")),
+                    "{}: named XY Analyze picker must never substitute fake Col A..C labels",
+                    case.name
+                );
+                for (idx, expected_title) in [(0, "Vehicle"), (1, "Agonist A"), (2, "Antagonist B")] {
+                    assert_eq!(widget_label(&drv, &format!("analyze.dataset.{idx}")).unwrap(), expected_title, "{}: dataset.{idx} label", case.name);
+                }
+            }
+            click_seq(&mut drv, case.clicks).unwrap();
+            if !case.picker_selected.is_empty() {
+                assert_eq!(drv.state().app.canvas_dialogs.analyze.selected_data_sets, case.picker_selected, "{}: picker selection", case.name);
+            }
+            assert_dataset_checked_states(&drv, case.all_checked, case.item_checked, case.name);
+            drv.click_widget_id("modal.ok").unwrap();
+            drv.run_settled();
+            assert!(drv.state().app.document().result_sheets.is_empty(), "{}: must defer ResultSheet creation until Parameters > OK", case.name);
+            drv.click_widget_id("modal.ok").unwrap();
+            drv.run_settled();
+            let rs = drv.state().app.document().result_sheets.last().expect("nonlinear fit sheet");
+            assert!(matches!(rs.status, ResultStatus::UpToDate), "{}: expected UpToDate", case.name);
+            assert_eq!(rs.analysis.selected_data_sets, case.committed_selected, "{}: committed selected_data_sets", case.name);
+        }
     }
 
     #[test]
     fn r20_20_item4_first_run_nonlinear_cancel_and_esc_discard_draft() {
         let mut drv = open_named_xy_nonlinear_analyze_driver();
-        let base_seq = drv.state().app.mutation_seq();
-        let base_undo = drv.state().app.session().undo_depth();
-        let base_dirty = drv.state().app.session().is_dirty();
-        let base_active = drv.state().app.document().active_sheet_id.clone();
+        let (base_seq, base_undo, base_dirty, base_active) = (
+            drv.state().app.mutation_seq(),
+            drv.state().app.session().undo_depth(),
+            drv.state().app.session().is_dirty(),
+            drv.state().app.document().active_sheet_id.clone(),
+        );
 
-        drv.click_widget_id("analyze.dataset.1").unwrap();
-        drv.click_widget_id("modal.ok").unwrap();
+        click_seq(&mut drv, &["analyze.dataset.1", "modal.ok"]).unwrap();
         drv.run_settled();
-
         assert!(matches!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
         assert!(drv.state().app.canvas_dialogs.edit_params.pending_create);
-        assert_eq!(drv.state().app.document().result_sheets.len(), 0);
-        assert_eq!(drv.state().app.document().graph_sheets.len(), 0);
-        assert_eq!(drv.state().app.mutation_seq(), base_seq);
-        assert_eq!(drv.state().app.session().undo_depth(), base_undo);
-        assert_eq!(drv.state().app.session().is_dirty(), base_dirty);
-        assert!(drv.frame_meta().find_by_widget_id("modal.apply").is_none(), "create mode must hide Apply");
+        assert_eq!((drv.state().app.document().result_sheets.len(), drv.state().app.document().graph_sheets.len()), (0, 0));
+        assert_eq!(
+            (drv.state().app.mutation_seq(), drv.state().app.session().undo_depth(), drv.state().app.session().is_dirty()),
+            (base_seq, base_undo, base_dirty)
+        );
+        assert!(!has_widget(&drv, "modal.apply"), "create mode must hide Apply");
 
         set_textbox(&mut drv, "fit.eq.search", "michaelis").unwrap();
-        drv.click_widget_id("fit.eq.item.michaelis_menten").unwrap();
-        drv.click_widget_id("fit.tab.weight").unwrap();
-        drv.click_widget_id("fit.wt.rel_sq").unwrap();
-        drv.click_widget_id("modal.cancel").unwrap();
+        click_seq(&mut drv, &["fit.eq.item.michaelis_menten", "fit.tab.weight", "fit.wt.rel_sq", "modal.cancel"]).unwrap();
         drv.run_settled();
 
         assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-        assert!(!drv.state().app.canvas_dialogs.edit_params.pending_create);
-        assert!(drv.state().app.canvas_dialogs.edit_params.draft.is_none());
-        assert_eq!(drv.state().app.document().result_sheets.len(), 0);
-        assert_eq!(drv.state().app.document().graph_sheets.len(), 0);
-        assert_eq!(drv.state().app.mutation_seq(), base_seq);
-        assert_eq!(drv.state().app.session().undo_depth(), base_undo);
-        assert_eq!(drv.state().app.session().is_dirty(), base_dirty);
-        assert_eq!(drv.state().app.document().active_sheet_id, base_active);
+        assert!(!drv.state().app.canvas_dialogs.edit_params.pending_create && drv.state().app.canvas_dialogs.edit_params.draft.is_none());
+        assert_eq!((drv.state().app.document().result_sheets.len(), drv.state().app.document().graph_sheets.len()), (0, 0));
+        assert_eq!(
+            (
+                drv.state().app.mutation_seq(),
+                drv.state().app.session().undo_depth(),
+                drv.state().app.session().is_dirty(),
+                drv.state().app.document().active_sheet_id.clone()
+            ),
+            (base_seq, base_undo, base_dirty, base_active.clone())
+        );
 
-        let doc_reopen = drv.state().app.document().clone();
         let src_sid = base_active.unwrap();
-        assert!(drv.state_mut().app.canvas_dialogs.open_analyze_dialog(&doc_reopen, &src_sid));
+        open_analyze_on(&mut drv.state_mut().app, &src_sid);
         sync_app_to_driver(&mut drv);
         set_textbox(&mut drv, "analyze.search", "Nonlinear").unwrap();
-        drv.click_widget_id("analyze.entry.fit.nonlinear").unwrap();
-        drv.click_widget_id("modal.ok").unwrap();
+        click_seq(&mut drv, &["analyze.entry.fit.nonlinear", "modal.ok"]).unwrap();
         drv.run_settled();
-        assert!(matches!(
-            &drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|s| &s.kind),
-            Some(AnalysisKind::NonlinearRegression(nl))
-                if nl.equation_id == "log_agonist_vs_response_4pl" && nl.weighting == WeightingScheme::None
-        ));
+        assert!(
+            matches!(draft_kind(&drv), AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "log_agonist_vs_response_4pl" && nl.weighting == WeightingScheme::None)
+        );
         drv.press_egui_key(Key::Escape, Modifiers::NONE);
         drv.run_settled();
-        assert_eq!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::None);
-        assert_eq!(drv.state().app.document().result_sheets.len(), 0);
-        assert_eq!(drv.state().app.mutation_seq(), base_seq);
-        assert_eq!(drv.state().app.session().undo_depth(), base_undo);
+        assert_eq!(
+            (
+                &drv.state().app.canvas_dialogs.active_dialog,
+                drv.state().app.document().result_sheets.len(),
+                drv.state().app.mutation_seq(),
+                drv.state().app.session().undo_depth()
+            ),
+            (&ActiveDialog::None, 0, base_seq, base_undo)
+        );
     }
 
     fn open_mm_enzyme_analyze_driver() -> (EguiHumanPathDriver<'static, ShellTestState>, SheetId) {
-        let mut tbl_mm = XyTable::new(SubcolumnMode::Single, 3, 6).unwrap();
-        tbl_mm.x_title = String::from("[Substrate] (uM)");
         let mm_xs = [0.5, 1.0, 2.5, 5.0, 10.0, 20.0];
-        let mm_series = [("Vehicle", 120.0, 3.0), ("Modulator A", 95.0, 4.0), ("Modulator B", 140.0, 5.0)];
-        for (r, &x) in mm_xs.iter().enumerate() {
-            tbl_mm.x_cells[r][0] = Cell::number(x);
-            for (ci, &(title, vmax, km)) in mm_series.iter().enumerate() {
-                tbl_mm.data_sets[ci].title = title.to_owned();
-                tbl_mm.data_sets[ci].cells[r][0] = Cell::number(vmax * x / (km + x));
-            }
-        }
-        let mm_sid = SheetId::try_new("xy-mm").unwrap();
-        let mut doc_mm = ProjectDocument::new("Enzyme Kinetics").unwrap();
-        doc_mm.data_sheets.push(DataSheet::new(mm_sid.clone(), "Enzyme Curve", TableArchetype::Xy(tbl_mm)).unwrap());
-        doc_mm.active_sheet_id = Some(mm_sid.clone());
-        let mut app_mm = UiApp::from_session(Session::from_document(doc_mm));
+        let mm_ys = |vmax: f64, km: f64| mm_xs.map(|x| vmax * x / (km + x));
+        let (y0, y1, y2) = (mm_ys(120.0, 3.0), mm_ys(95.0, 4.0), mm_ys(140.0, 5.0));
+        let (doc_mm, mm_sid) = seed_xy_doc(
+            "Enzyme Kinetics",
+            "xy-mm",
+            "Enzyme Curve",
+            "[Substrate] (uM)",
+            &mm_xs,
+            &[("Vehicle", &y0), ("Modulator A", &y1), ("Modulator B", &y2)],
+        )
+        .unwrap();
+        let mut app_mm = app_from_doc(doc_mm);
         app_mm.sync_views();
-        let doc_mm_snap = app_mm.document().clone();
-        assert!(app_mm.canvas_dialogs.open_analyze_dialog(&doc_mm_snap, &mm_sid));
+        open_analyze_on(&mut app_mm, &mm_sid);
         (make_commit_driver(app_mm), mm_sid)
     }
 
     fn commit_mm_enzyme_fit(drv: &mut EguiHumanPathDriver<'static, ShellTestState>) -> ResultSheet {
         set_textbox(drv, "analyze.search", "Nonlinear").unwrap();
-        drv.click_widget_id("analyze.entry.fit.nonlinear").unwrap();
-        drv.click_widget_id("analyze.dataset.1").unwrap();
-        drv.click_widget_id("modal.ok").unwrap();
+        click_seq(drv, &["analyze.entry.fit.nonlinear", "analyze.dataset.1", "modal.ok"]).unwrap();
         drv.run_settled();
         assert_eq!(drv.state().app.document().result_sheets.len(), 0);
 
         set_textbox(drv, "fit.eq.search", "michaelis").unwrap();
-        drv.click_widget_id("fit.eq.item.michaelis_menten").unwrap();
-        drv.click_widget_id("fit.tab.weight").unwrap();
-        drv.click_widget_id("fit.wt.rel_sq").unwrap();
-        drv.click_widget_id("fit.tab.constraints").unwrap();
-        drv.click_widget_id("fit.con.rule.Vmax.fixed").unwrap();
+        click_seq(drv, &["fit.eq.item.michaelis_menten", "fit.tab.weight", "fit.wt.rel_sq", "fit.tab.constraints", "fit.con.rule.Vmax.fixed"])
+            .unwrap();
         set_textbox(drv, "fit.con.const.Vmax", "120").unwrap();
         drv.click_widget_id("modal.ok").unwrap();
         drv.run_settled();
@@ -1652,22 +1469,16 @@ mod analyze_picker_and_fit_defer_tests {
         let base_undo = drv.state().app.session().undo_depth();
         let created = commit_mm_enzyme_fit(&mut drv);
 
-        assert_eq!(drv.state().app.session().undo_depth(), base_undo + 1);
-        assert_eq!(drv.state().app.document().active_sheet_id.as_ref(), Some(&created.id));
-        assert!(matches!(created.status, ResultStatus::UpToDate));
-        assert_eq!(created.analysis.selected_data_sets, vec![0, 2]);
-        let AnalysisKind::NonlinearRegression(created_nl) = &created.analysis.kind else {
-            panic!("expected NonlinearRegression");
-        };
-        assert_eq!(created_nl.equation_id, "michaelis_menten");
-        assert_eq!(created_nl.weighting, WeightingScheme::RelativeSquare);
+        assert_eq!((drv.state().app.session().undo_depth(), drv.state().app.document().active_sheet_id.as_ref()), (base_undo + 1, Some(&created.id)));
+        assert!(matches!(created.status, ResultStatus::UpToDate) && created.analysis.selected_data_sets == vec![0, 2]);
+        let AnalysisKind::NonlinearRegression(created_nl) = &created.analysis.kind else { panic!("expected NonlinearRegression") };
+        assert_eq!((created_nl.equation_id.as_str(), created_nl.weighting), ("michaelis_menten", WeightingScheme::RelativeSquare));
         assert!(
             created_nl.parameter_rules.iter().any(|r| r.name == "Vmax" && matches!(r.scope, ParameterScope::Constant(v) if (v - 120.0).abs() < 1e-9))
         );
 
-        drv.state_mut().app.execute_command("edit.undo", json!({})).unwrap();
-        assert_eq!(drv.state().app.document().result_sheets.len(), 0);
-        assert_eq!(drv.state().app.session().undo_depth(), base_undo);
+        exec(&mut drv.state_mut().app, "edit.undo", json!({})).unwrap();
+        assert_eq!((drv.state().app.document().result_sheets.len(), drv.state().app.session().undo_depth()), (0, base_undo));
     }
 
     #[test]
@@ -1676,43 +1487,33 @@ mod analyze_picker_and_fit_defer_tests {
         let created = commit_mm_enzyme_fit(&mut drv);
 
         let seq_before_edit = drv.state().app.mutation_seq();
-        let doc_edit = drv.state().app.document().clone();
-        assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_edit, &created.id));
+        open_edit_on(&mut drv.state_mut().app, &created.id);
         sync_app_to_driver(&mut drv);
-        assert!(drv.frame_meta().find_by_widget_id("modal.apply").is_some());
-        drv.click_widget_id("fit.tab.weight").unwrap();
-        drv.click_widget_id("fit.wt.none").unwrap();
-        drv.click_widget_id("modal.cancel").unwrap();
+        assert!(has_widget(&drv, "modal.apply"));
+        click_seq(&mut drv, &["fit.tab.weight", "fit.wt.none", "modal.cancel"]).unwrap();
         drv.run_settled();
         assert_eq!(drv.state().app.mutation_seq(), seq_before_edit);
-        assert!(matches!(
-            &drv.state().app.document().result_sheet(&created.id).unwrap().analysis.kind,
-            AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "michaelis_menten" && nl.weighting == WeightingScheme::RelativeSquare
-        ));
+        assert!(
+            matches!(&drv.state().app.document().result_sheet(&created.id).unwrap().analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "michaelis_menten" && nl.weighting == WeightingScheme::RelativeSquare)
+        );
 
-        let doc_edit2 = drv.state().app.document().clone();
-        assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_edit2, &created.id));
+        open_edit_on(&mut drv.state_mut().app, &created.id);
         sync_app_to_driver(&mut drv);
         set_textbox(&mut drv, "fit.eq.search", "agonist_vs_response_4pl").unwrap();
-        drv.click_widget_id("fit.eq.item.agonist_vs_response_4pl").unwrap();
-        drv.click_widget_id("modal.ok").unwrap();
+        click_seq(&mut drv, &["fit.eq.item.agonist_vs_response_4pl", "modal.ok"]).unwrap();
         drv.run_settled();
         assert_eq!(drv.state().app.document().result_sheets.len(), 1);
-        assert!(matches!(
-            &drv.state().app.document().result_sheet(&created.id).unwrap().analysis.kind,
-            AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "agonist_vs_response_4pl"
-        ));
+        assert!(
+            matches!(&drv.state().app.document().result_sheet(&created.id).unwrap().analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.equation_id == "agonist_vs_response_4pl")
+        );
 
-        let doc_dup = drv.state().app.document().clone();
-        assert!(drv.state_mut().app.canvas_dialogs.open_analyze_dialog(&doc_dup, &mm_sid));
+        open_analyze_on(&mut drv.state_mut().app, &mm_sid);
         sync_app_to_driver(&mut drv);
         set_textbox(&mut drv, "analyze.search", "Nonlinear").unwrap();
-        drv.click_widget_id("analyze.entry.fit.nonlinear").unwrap();
-        drv.click_widget_id("modal.ok").unwrap();
+        click_seq(&mut drv, &["analyze.entry.fit.nonlinear", "modal.ok"]).unwrap();
         drv.run_settled();
         assert!(matches!(drv.state().app.canvas_dialogs.active_dialog, ActiveDialog::DuplicateAnalysisPrompt { .. }));
-        drv.click_widget_id("analyze_picker.dup.create_new").unwrap();
-        drv.click_widget_id("modal.ok").unwrap();
+        click_seq(&mut drv, &["analyze_picker.dup.create_new", "modal.ok"]).unwrap();
         drv.run_settled();
         assert_eq!(drv.state().app.document().result_sheets.len(), 1);
         drv.click_widget_id("modal.cancel").unwrap();
@@ -1720,62 +1521,42 @@ mod analyze_picker_and_fit_defer_tests {
         assert_eq!(drv.state().app.document().result_sheets.len(), 1);
     }
 
-    fn draft_two_group_method(
-        drv: &curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'_, crate::common::ShellTestState>,
-    ) -> curvebook_doc::TwoGroupMethod {
-        match &drv.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind {
-            curvebook_doc::AnalysisKind::TwoGroupComparison(t) => t.method,
+    fn draft_two_group_method(drv: &EguiHumanPathDriver<'_, ShellTestState>) -> TwoGroupMethod {
+        match draft_kind(drv) {
+            AnalysisKind::TwoGroupComparison(t) => t.method,
             other => panic!("expected TwoGroupComparison, got {other:?}"),
         }
     }
 
-    fn verify_one_sample_ratio_validation_and_commit(
-        drv: &mut curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'_, crate::common::ShellTestState>,
-        tg_res_id: &curvebook_doc::SheetId,
-    ) {
-        use crate::common::set_textbox;
-        use curvebook_doc::{AnalysisKind, ResultStatus, TwoGroupMethod};
-
+    fn verify_one_sample_ratio_validation_and_commit(drv: &mut EguiHumanPathDriver<'_, ShellTestState>, tg_res_id: &SheetId) {
         drv.click_widget_id("edit.tg.one_sample_ratio_t").unwrap();
         drv.run_settled();
         assert_eq!(draft_two_group_method(drv), TwoGroupMethod::OneSampleRatioT { hypothetical: 1.0 });
         for bad in ["0", "-2.5"] {
             set_textbox(drv, "edit.two_group.hypothetical", bad).unwrap();
-            assert!(drv.frame_meta().find_by_widget_id("edit.two_group.hypothetical.error").is_some(), "expected error alert for `{bad}`");
-            assert!(!drv.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled, "modal.ok must disable for `{bad}`");
+            assert!(has_widget(drv, "edit.two_group.hypothetical.error"), "expected error alert for `{bad}`");
+            assert!(!widget_enabled(drv, "modal.ok").unwrap(), "modal.ok must disable for `{bad}`");
         }
         drv.click_widget_id("edit.two_group.hypothetical.step.dec").unwrap();
         drv.run_settled();
-        assert!(drv.frame_meta().find_by_widget_id("edit.two_group.hypothetical.error").is_none());
+        assert!(!has_widget(drv, "edit.two_group.hypothetical.error"));
         let TwoGroupMethod::OneSampleRatioT { hypothetical: stepped } = draft_two_group_method(drv) else {
-            panic!("expected OneSampleRatioT after step");
+            panic!("expected OneSampleRatioT after step")
         };
         assert!(stepped > 0.0 && stepped < 1.0);
         set_textbox(drv, "edit.two_group.hypothetical", "15").unwrap();
-        assert!(drv.frame_meta().find_by_widget_id("modal.ok").unwrap().enabled);
+        assert!(widget_enabled(drv, "modal.ok").unwrap());
         drv.click_widget_id("modal.ok").unwrap();
         drv.run_settled();
         let rs = drv.state().app.document().result_sheet(tg_res_id).unwrap();
         assert_eq!(rs.status, ResultStatus::UpToDate);
-        assert_eq!(
-            match &rs.analysis.kind {
-                AnalysisKind::TwoGroupComparison(t) => t.method,
-                other => panic!("unexpected kind {other:?}"),
-            },
-            TwoGroupMethod::OneSampleRatioT { hypothetical: 15.0 }
+        assert!(
+            matches!(&rs.analysis.kind, AnalysisKind::TwoGroupComparison(t) if t.method == TwoGroupMethod::OneSampleRatioT { hypothetical: 15.0 })
         );
     }
 
     #[test]
     fn two_group_lognormal_welch_and_one_sample_ratio_ui_round_trip() {
-        use crate::common::{ShellTestState, make_shell_driver_with_state, seed_column_doc};
-        use curvebook_doc::{AnalysisKind, ColumnDesignHint, ResultStatus, SheetId, TwoGroupMethod, TwoGroupSpec};
-        use curvebook_engine::Session;
-        use curvebook_ui_egui::UiApp;
-        use curvebook_ui_egui::egui_shell::Tokens;
-        use curvebook_ui_egui::interaction::ViewportMetrics;
-        use serde_json::json;
-
         let (doc, col_id) = seed_column_doc(
             "Two-Group Lognormal UI",
             "col-ln-tg",
@@ -1784,35 +1565,18 @@ mod analyze_picker_and_fit_defer_tests {
             &[("Ctrl", &[10.0, 14.0, 18.0, 25.0, 32.0]), ("Drug", &[22.0, 35.0, 50.0, 75.0, 110.0])],
         )
         .unwrap();
-        let mut session = Session::from_document(doc);
-        let tg_val = serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
-        let _ = session.execute("analysis.run", json!({ "sheet_id": "res-tg-ln", "source_sheet_id": col_id.as_str(), "kind": tg_val })).unwrap();
-        let tg_res_id = SheetId::try_new("res-tg-ln").unwrap();
-
-        let mut app = UiApp::from_session(session);
-        app.sync_views();
-        let snap = app.document().clone();
-        assert!(app.canvas_dialogs.open_edit_parameters(&snap, &tg_res_id));
-        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-        let mut drv = make_shell_driver_with_state(
-            ShellTestState::new(app).with_commit_all().with_merge_passes(),
-            ViewportMetrics::new(1280.0, 820.0, 1.0),
-            tokens,
-        );
-        drv.click_widget_id("edit.tg.more_methods_toggle").unwrap();
-        drv.click_widget_id("edit.tg.lognormal_welch").unwrap();
+        let (mut drv, tg_res_id) =
+            run_and_open_commit_driver(doc, col_id.as_str(), "res-tg-ln", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+        click_seq(&mut drv, &["edit.tg.more_methods_toggle", "edit.tg.lognormal_welch"]).unwrap();
         drv.run_settled();
         assert_eq!(draft_two_group_method(&drv), TwoGroupMethod::LognormalWelchT);
-        assert!(drv.state().app.canvas_dialogs.edit_params.welch_correction);
-        assert!(!drv.frame_meta().find_by_widget_id("edit.tab.diagnostics").unwrap().enabled);
+        assert!(drv.state().app.canvas_dialogs.edit_params.welch_correction && !widget_enabled(&drv, "edit.tab.diagnostics").unwrap());
 
-        drv.click_widget_id("edit.two_group.welch").unwrap();
-        drv.run_settled();
-        assert_eq!(draft_two_group_method(&drv), TwoGroupMethod::LognormalUnpairedT);
-        drv.click_widget_id("edit.two_group.welch").unwrap();
-        drv.run_settled();
-        assert_eq!(draft_two_group_method(&drv), TwoGroupMethod::LognormalWelchT);
-
+        for expected in [TwoGroupMethod::LognormalUnpairedT, TwoGroupMethod::LognormalWelchT] {
+            drv.click_widget_id("edit.two_group.welch").unwrap();
+            drv.run_settled();
+            assert_eq!(draft_two_group_method(&drv), expected);
+        }
         drv.click_widget_id("modal.apply").unwrap();
         drv.run_settled();
         let rs = drv.state().app.document().result_sheet(&tg_res_id).unwrap();
@@ -1823,274 +1587,161 @@ mod analyze_picker_and_fit_defer_tests {
     }
 
     #[test]
-    fn brunner_munzel_explicit_alternative_selector_ui_and_commit() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::common::{ShellTestState, make_shell_driver_with_state, result_scalar, seed_column_doc};
-        use curvebook_doc::analysis::AlternativeHypothesis;
-        use curvebook_doc::{AnalysisKind, ColumnDesignHint, ResultStatus, SheetId, TwoGroupMethod, TwoGroupSpec};
-        use curvebook_engine::Session;
-        use curvebook_ui_egui::UiApp;
-        use curvebook_ui_egui::egui_shell::Tokens;
-        use curvebook_ui_egui::interaction::ViewportMetrics;
-        use serde_json::json;
+    fn two_group_explicit_alternative_selectors_ui_and_commit() -> BoxRes {
+        struct AltCase {
+            name: &'static str,
+            method: TwoGroupMethod,
+            prefix: &'static str,
+            greater_lt: Option<f64>,
+            greater_gt: Option<f64>,
+            less_lt: Option<f64>,
+            less_gt: Option<f64>,
+            check_one_sample: bool,
+        }
+        const CASES: &[AltCase] = &[
+            AltCase {
+                name: "brunner_munzel",
+                method: TwoGroupMethod::BrunnerMunzel,
+                prefix: "edit.tg.bm_alt",
+                greater_lt: Some(0.05),
+                greater_gt: None,
+                less_lt: None,
+                less_gt: Some(0.95),
+                check_one_sample: false,
+            },
+            AltCase {
+                name: "unpaired_and_one_sample_t",
+                method: TwoGroupMethod::UnpairedT,
+                prefix: "edit.tg.alt",
+                greater_lt: None,
+                greater_gt: Some(0.99),
+                less_lt: Some(0.001),
+                less_gt: None,
+                check_one_sample: true,
+            },
+        ];
+        for case in CASES {
+            let (doc, col_id) = seed_column_doc(
+                case.name,
+                "col-alt",
+                "Assay",
+                ColumnDesignHint::UnpairedReplicates,
+                &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[10.0, 11.0, 12.0, 13.0, 14.0])],
+            )?;
+            let (mut drv, res_id) = run_and_open_commit_driver(
+                doc,
+                col_id.as_str(),
+                "res-alt",
+                AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: case.method, ..Default::default() }),
+            )?;
+            assert!(!has_widget(&drv, "edit.tg.two_tailed"), "{}: legacy two_tailed must be hidden", case.name);
+            for suf in ["two_sided", "greater", "less"] {
+                assert!(has_widget(&drv, &format!("{}.{suf}", case.prefix)), "{}: missing {}.{suf}", case.name, case.prefix);
+            }
+            click_seq(&mut drv, &[&format!("{}.greater", case.prefix), "modal.apply"])?;
+            let rs_g = result_sheet(&drv.state().app, &res_id)?;
+            assert!(
+                matches!(&rs_g.analysis.kind, AnalysisKind::TwoGroupComparison(tg) if tg.alternative == Some(AlternativeHypothesis::Greater) && !tg.two_tailed),
+                "{}: expected Greater + two_tailed=false",
+                case.name
+            );
+            let p_g = result_scalar(rs_g, "PValue")?;
+            if let Some(ub) = case.greater_lt {
+                assert!(p_g < ub, "{}: expected Greater P < {ub}, got {p_g}", case.name);
+            }
+            if let Some(lb) = case.greater_gt {
+                assert!(p_g > lb, "{}: expected Greater P > {lb}, got {p_g}", case.name);
+            }
 
-        let (doc, col_id) = seed_column_doc(
-            "Brunner-Munzel Alt UI",
-            "col-bm-alt",
-            "Assay",
-            ColumnDesignHint::UnpairedReplicates,
-            &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[10.0, 11.0, 12.0, 13.0, 14.0])],
-        )?;
-        let mut session = Session::from_document(doc);
-        let tg_val =
-            serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::BrunnerMunzel, ..Default::default() }))?;
-        let _ = session.execute("analysis.run", json!({ "sheet_id": "res-bm-alt", "source_sheet_id": col_id.as_str(), "kind": tg_val }))?;
-        let res_id = SheetId::try_new("res-bm-alt")?;
+            let less_commit = if case.check_one_sample { "modal.apply" } else { "modal.ok" };
+            click_seq(&mut drv, &[&format!("{}.less", case.prefix), less_commit])?;
+            let rs_l = result_sheet(&drv.state().app, &res_id)?;
+            assert_eq!(rs_l.status, ResultStatus::UpToDate, "{}: expected UpToDate", case.name);
+            assert!(
+                matches!(&rs_l.analysis.kind, AnalysisKind::TwoGroupComparison(tg) if tg.alternative == Some(AlternativeHypothesis::Less) && !tg.two_tailed),
+                "{}: expected Less + two_tailed=false",
+                case.name
+            );
+            let p_l = result_scalar(rs_l, "PValue")?;
+            if let Some(ub) = case.less_lt {
+                assert!(p_l < ub, "{}: expected Less P < {ub}, got {p_l}", case.name);
+            }
+            if let Some(lb) = case.less_gt {
+                assert!(p_l > lb, "{}: expected Less P > {lb}, got {p_l}", case.name);
+            }
 
-        let mut app = UiApp::from_session(session);
-        app.sync_views();
-        let snap = app.document().clone();
-        assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
-        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-        let mut drv = make_shell_driver_with_state(
-            ShellTestState::new(app).with_commit_all().with_merge_passes(),
-            ViewportMetrics::new(1280.0, 820.0, 1.0),
-            tokens,
-        );
-
-        // Ambiguous generic "Two-tailed P value" checkbox is hidden for Brunner-Munzel; explicit 3-way selector is shown.
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.two_tailed").is_none());
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.bm_alt.two_sided").is_some());
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.bm_alt.greater").is_some());
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.bm_alt.less").is_some());
-
-        drv.click_widget_id("edit.tg.bm_alt.greater")?;
-        drv.click_widget_id("modal.apply")?;
-        let p_greater = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-bm-alt")?, "PValue")?;
-        assert!(
-            matches!(
-                &drv.state().app.document().result_sheet(&res_id).ok_or("res-bm-alt")?.analysis.kind,
-                AnalysisKind::TwoGroupComparison(tg)
-                    if tg.alternative == Some(AlternativeHypothesis::Greater) && !tg.two_tailed
-            ),
-            "expected Greater + two_tailed=false"
-        );
-        assert!(p_greater < 0.05, "B > A must give small Greater P value, got {p_greater}");
-
-        drv.click_widget_id("edit.tg.bm_alt.less")?;
-        drv.click_widget_id("modal.ok")?;
-        let rs_less = drv.state().app.document().result_sheet(&res_id).ok_or("res-bm-alt")?;
-        assert_eq!(rs_less.status, ResultStatus::UpToDate);
-        let p_less = result_scalar(rs_less, "PValue")?;
-        assert!(
-            matches!(
-                &rs_less.analysis.kind,
-                AnalysisKind::TwoGroupComparison(tg)
-                    if tg.alternative == Some(AlternativeHypothesis::Less) && !tg.two_tailed
-            ),
-            "expected Less + two_tailed=false"
-        );
-        assert!(p_less > 0.95, "B > A must give large Less P value, got {p_less}");
-        Ok(())
-    }
-
-    #[test]
-    fn t_tests_explicit_alternative_selector_ui_and_commit() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::common::{ShellTestState, make_shell_driver_with_state, result_scalar, seed_column_doc};
-        use curvebook_doc::analysis::AlternativeHypothesis;
-        use curvebook_doc::{AnalysisKind, ColumnDesignHint, ResultStatus, SheetId, TwoGroupMethod, TwoGroupSpec};
-        use curvebook_engine::Session;
-        use curvebook_ui_egui::UiApp;
-        use curvebook_ui_egui::egui_shell::Tokens;
-        use curvebook_ui_egui::interaction::ViewportMetrics;
-        use serde_json::json;
-
-        let (doc, col_id) = seed_column_doc(
-            "T-Test Alt UI",
-            "col-tt-alt",
-            "Assay",
-            ColumnDesignHint::UnpairedReplicates,
-            &[("A", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("B", &[10.0, 11.0, 12.0, 13.0, 14.0])],
-        )?;
-        let mut session = Session::from_document(doc);
-        let tg_val =
-            serde_json::to_value(AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::UnpairedT, ..Default::default() }))?;
-        let _ = session.execute("analysis.run", json!({ "sheet_id": "res-tt-alt", "source_sheet_id": col_id.as_str(), "kind": tg_val }))?;
-        let res_id = SheetId::try_new("res-tt-alt")?;
-
-        let mut app = UiApp::from_session(session);
-        app.sync_views();
-        let snap = app.document().clone();
-        assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
-        let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
-        let mut drv = make_shell_driver_with_state(
-            ShellTestState::new(app).with_commit_all().with_merge_passes(),
-            ViewportMetrics::new(1280.0, 820.0, 1.0),
-            tokens,
-        );
-
-        // Unpaired t hides ambiguous checkbox and shows explicit 3-way A vs B direction selector.
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.two_tailed").is_none());
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.alt.two_sided").is_some());
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.alt.greater").is_some());
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.alt.less").is_some());
-
-        drv.click_widget_id("edit.tg.alt.greater")?;
-        drv.click_widget_id("modal.apply")?;
-        let p_greater = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?, "PValue")?;
-        assert!(
-            matches!(
-                &drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?.analysis.kind,
-                AnalysisKind::TwoGroupComparison(tg)
-                    if tg.alternative == Some(AlternativeHypothesis::Greater) && !tg.two_tailed
-            ),
-            "expected Greater + two_tailed=false"
-        );
-        assert!(p_greater > 0.99, "A < B under H1: A > B must yield large P value, got {p_greater}");
-
-        drv.click_widget_id("edit.tg.alt.less")?;
-        drv.click_widget_id("modal.apply")?;
-        let p_less = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?, "PValue")?;
-        assert!(
-            matches!(
-                &drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?.analysis.kind,
-                AnalysisKind::TwoGroupComparison(tg)
-                    if tg.alternative == Some(AlternativeHypothesis::Less) && !tg.two_tailed
-            ),
-            "expected Less + two_tailed=false"
-        );
-        assert!(p_less < 0.001, "A < B under H1: A < B must yield small P value, got {p_less}");
-
-        // One-sample t also exposes explicit Greater/Less against hypothetical mean (A mean=3 > 0).
-        drv.click_widget_id("edit.tg.one_sample_t")?;
-        assert!(drv.frame_meta().find_by_widget_id("edit.tg.two_tailed").is_none());
-        drv.click_widget_id("edit.tg.alt.greater")?;
-        drv.click_widget_id("modal.apply")?;
-        let p_os_greater = result_scalar(drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?, "PValue")?;
-        assert!(p_os_greater < 0.01, "mean=3 > 0 under H1: mean > 0 must yield small P value, got {p_os_greater}");
-
-        drv.click_widget_id("edit.tg.alt.less")?;
-        drv.click_widget_id("modal.ok")?;
-        let rs_os_less = drv.state().app.document().result_sheet(&res_id).ok_or("res-tt-alt")?;
-        assert_eq!(rs_os_less.status, ResultStatus::UpToDate);
-        let p_os_less = result_scalar(rs_os_less, "PValue")?;
-        assert!(p_os_less > 0.99, "mean=3 > 0 under H1: mean < 0 must yield large P value, got {p_os_less}");
+            if case.check_one_sample {
+                drv.click_widget_id("edit.tg.one_sample_t")?;
+                assert!(!has_widget(&drv, "edit.tg.two_tailed"), "{}: one_sample_t hides legacy two_tailed", case.name);
+                click_seq(&mut drv, &["edit.tg.alt.greater", "modal.apply"])?;
+                let p_os_g = result_scalar(result_sheet(&drv.state().app, &res_id)?, "PValue")?;
+                assert!(p_os_g < 0.01, "{}: mean=3 > 0 under H1: mean > 0 must yield small P, got {p_os_g}", case.name);
+                click_seq(&mut drv, &["edit.tg.alt.less", "modal.ok"])?;
+                let rs_os_l = result_sheet(&drv.state().app, &res_id)?;
+                assert_eq!(rs_os_l.status, ResultStatus::UpToDate, "{}: one-sample UpToDate", case.name);
+                let p_os_l = result_scalar(rs_os_l, "PValue")?;
+                assert!(p_os_l > 0.99, "{}: mean=3 > 0 under H1: mean < 0 must yield large P, got {p_os_l}", case.name);
+            }
+        }
         Ok(())
     }
 
     #[test]
     fn multiple_row_lognormal_and_ratio_paired_ui_round_trip() {
-        use crate::common::{ShellTestState, make_shell_driver_with_state};
-        use curvebook_doc::{
-            AnalysisKind, GroupedTable, LognormalRowTestMode, MultipleRowTestsSpec, ResultStatus, SheetId, SubcolumnMode, TableArchetype,
-        };
-        use curvebook_engine::Session;
-        use curvebook_ui_egui::UiApp;
-        use curvebook_ui_egui::egui_shell::Tokens;
-        use curvebook_ui_egui::interaction::ViewportMetrics;
-        use serde_json::json;
-
-        // Part B: Multiple Row t-Tests modal (Lognormal & RatioPaired + nonparametric mutual exclusion)
         let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).unwrap();
         let vals = [([10.0, 12.0, 14.0], [20.0, 25.0, 30.0]), ([5.0, 6.5, 8.0], [15.0, 19.0, 24.0]), ([2.0, 2.5, 3.0], [6.0, 8.0, 10.0])];
         for (r, (g0, g1)) in vals.iter().enumerate() {
             for s in 0..3 {
-                grp.data_sets[0].cells[r][s] = curvebook_doc::Cell::number(g0[s]);
-                grp.data_sets[1].cells[r][s] = curvebook_doc::Cell::number(g1[s]);
+                (grp.data_sets[0].cells[r][s], grp.data_sets[1].cells[r][s]) = (Cell::number(g0[s]), Cell::number(g1[s]));
             }
         }
-        let mut gdoc = curvebook_doc::ProjectDocument::new("Row T Lognormal").unwrap();
-        gdoc.add_data_sheet(curvebook_doc::DataSheet::new("grp-rt", "Grouped", TableArchetype::Grouped(grp)).unwrap()).unwrap();
-        let mut gsess = Session::from_document(gdoc);
-        let rt_val = serde_json::to_value(AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
-        let _ = gsess.execute("analysis.run", json!({ "sheet_id": "res-rt-ln", "source_sheet_id": "grp-rt", "kind": rt_val })).unwrap();
-        let rt_res_id = SheetId::try_new("res-rt-ln").unwrap();
-
-        let mut gapp = UiApp::from_session(gsess);
-        gapp.sync_views();
-        let gsnap = gapp.document().clone();
-        assert!(gapp.canvas_dialogs.open_edit_parameters(&gsnap, &rt_res_id));
-        let gtok = Tokens::from_theme_spec(&gapp.theme, &gapp.locale);
-        let mut gdrv = make_shell_driver_with_state(
-            ShellTestState::new(gapp).with_commit_all().with_merge_passes(),
-            ViewportMetrics::new(1280.0, 820.0, 1.0),
-            gtok,
-        );
+        let mut gdoc = ProjectDocument::new("Row T Lognormal").unwrap();
+        gdoc.add_data_sheet(DataSheet::new("grp-rt", "Grouped", TableArchetype::Grouped(grp)).unwrap()).unwrap();
+        let (mut gdrv, rt_res_id) =
+            run_and_open_commit_driver(gdoc, "grp-rt", "res-rt-ln", AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec::default())).unwrap();
 
         gdrv.click_widget_id("edit.row_t.lognormal.lognormal").unwrap();
         gdrv.run_settled();
-        assert!(matches!(
-            &gdrv.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
-            AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::Lognormal
-        ));
+        assert!(matches!(draft_kind(&gdrv), AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::Lognormal));
         assert!(gdrv.state().views.stats_modals.last_resolved_banner.contains("Lognormal"));
 
-        // RatioPaired automatically enables paired
         gdrv.click_widget_id("edit.row_t.lognormal.ratio_paired").unwrap();
         gdrv.run_settled();
-        assert!(matches!(
-            &gdrv.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
-            AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::RatioPaired && m.paired
-        ));
+        assert!(matches!(draft_kind(&gdrv), AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::RatioPaired && m.paired));
 
-        // Checking nonparametric clears lognormal_mode and disables lognormal radios
         gdrv.click_widget_id("edit.row_t.nonparam").unwrap();
         gdrv.run_settled();
-        assert!(matches!(
-            &gdrv.state().app.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
-            AnalysisKind::MultipleRowTTests(m) if m.nonparametric && m.lognormal_mode == LognormalRowTestMode::None
-        ));
+        assert!(matches!(draft_kind(&gdrv), AnalysisKind::MultipleRowTTests(m) if m.nonparametric && m.lognormal_mode == LognormalRowTestMode::None));
         for wid in ["edit.row_t.lognormal.none", "edit.row_t.lognormal.lognormal", "edit.row_t.lognormal.ratio_paired"] {
-            let n = gdrv.frame_meta().find_by_widget_id(wid).unwrap();
-            assert!(!n.enabled && n.disabled_reason.is_some(), "{wid} must disable under nonparametric");
+            assert_disabled_reason(&gdrv, wid, None).unwrap();
         }
 
-        // Uncheck nonparametric, select RatioPaired, and commit
-        gdrv.click_widget_id("edit.row_t.nonparam").unwrap();
-        gdrv.run_settled();
-        gdrv.click_widget_id("edit.row_t.lognormal.ratio_paired").unwrap();
-        gdrv.run_settled();
-        gdrv.click_widget_id("modal.ok").unwrap();
+        click_seq(&mut gdrv, &["edit.row_t.nonparam", "edit.row_t.lognormal.ratio_paired", "modal.ok"]).unwrap();
         gdrv.run_settled();
         let rs = gdrv.state().app.document().result_sheet(&rt_res_id).unwrap();
         assert_eq!(rs.status, ResultStatus::UpToDate);
-        assert!(matches!(
-            &rs.analysis.kind,
-            AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::RatioPaired && m.paired && !m.nonparametric
-        ));
+        assert!(
+            matches!(&rs.analysis.kind, AnalysisKind::MultipleRowTTests(m) if m.lognormal_mode == LognormalRowTestMode::RatioPaired && m.paired && !m.nonparametric)
+        );
     }
 
     #[test]
     fn r10_39_analyze_picker_curated_lists_labels_and_search() {
-        use std::collections::BTreeSet;
-
-        use curvebook_doc::{ColumnDesignHint, DataSheet, GroupedTable, ProjectDocument, SheetId, SubcolumnMode, SurvivalTable, TableArchetype};
-
-        use crate::helpers::{seed_column_app, seed_mv_app};
-
-        // 1. Column table: curated list, zero category pills, t-test & one-sample search + renamed labels + expand/collapse.
         let (mut col_app, col_id) = seed_column_app(
             &[("Vehicle", &[10.0, 11.0, 12.0, 10.5]), ("Drug", &[14.0, 15.0, 14.5, 15.5]), ("High", &[19.0, 20.0, 21.0, 19.5])],
             ColumnDesignHint::UnpairedReplicates,
         );
-        let __doc_snap = col_app.document().clone();
-        assert!(col_app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &col_id));
+        open_analyze_on(&mut col_app, &col_id);
         let mut d_col = make_commit_driver(col_app);
-        assert!(d_col.frame_meta().find_by_widget_id("analyze.cat.all").is_none());
-        assert_eq!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.descriptive").map(|e| e.label.as_str()), Some("Descriptive Statistics"));
-        assert_eq!(
-            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()),
-            Some("Two-Group and One-Sample Tests")
-        );
-        assert_eq!(
-            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").map(|e| e.label.as_str()),
-            Some("One-Way ANOVA and Nonparametric Alternatives")
-        );
-        assert!(
-            d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_none(),
-            "additional analyses hidden until search or Show all"
-        );
+        assert_absent(&d_col, &["analyze.cat.all", "analyze.entry.transform.math"], "curated column picker");
+        for (wid, expected) in [
+            ("analyze.entry.stats.descriptive", "Descriptive Statistics"),
+            ("analyze.entry.stats.two_group", "Two-Group and One-Sample Tests"),
+            ("analyze.entry.stats.one_way_anova", "One-Way ANOVA and Nonparametric Alternatives"),
+        ] {
+            assert_eq!(widget_label(&d_col, wid).unwrap(), expected);
+        }
 
-        // Expand Show all -> additional compatible analyses appear with zero duplicate widget IDs, then collapse back.
         d_col.click_widget_id("analyze.show_all_toggle").unwrap();
         assert!(d_col.state().app.canvas_dialogs.analyze.show_all_analyses);
         let entry_ids: Vec<&str> =
@@ -2098,165 +1749,138 @@ mod analyze_picker_and_fit_defer_tests {
         let unique_ids: BTreeSet<&str> = entry_ids.iter().copied().collect();
         assert_eq!(entry_ids.len(), unique_ids.len(), "expanded picker must never duplicate analyze.entry.<id>");
         assert!(entry_ids.len() > 3, "expanded picker must reveal additional compatible analyses beyond curated 3");
-        // Statistical analyses appear ahead of Transform & Clean (#46); verify an expanded stat entry is immediately visible.
         assert!(
-            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.normality").is_some()
-                || d_col.frame_meta().find_by_widget_id("analyze.entry.stats.outliers").is_some(),
+            has_widget(&d_col, "analyze.entry.stats.normality") || has_widget(&d_col, "analyze.entry.stats.outliers"),
             "expanded picker must reveal statistical analyses ahead of Transform & Clean"
         );
         d_col.click_widget_id("analyze.show_all_toggle").unwrap();
-        assert!(!d_col.state().app.canvas_dialogs.analyze.show_all_analyses);
-        assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.transform.math").is_none());
+        assert!(!d_col.state().app.canvas_dialogs.analyze.show_all_analyses && !has_widget(&d_col, "analyze.entry.transform.math"));
 
-        // Exact search queries for t-test, t test, t tests, one-sample, one sample, ANOVA, and p-value adjustment.
         for q in ["t-test", "t test", "t tests", "one-sample", "one sample"] {
             set_textbox(&mut d_col, "analyze.search", q).unwrap();
-            assert_eq!(
-                d_col.frame_meta().find_by_widget_id("analyze.entry.stats.two_group").map(|e| e.label.as_str()),
-                Some("Two-Group and One-Sample Tests"),
-                "query `{q}` must find Two-Group and One-Sample Tests"
-            );
-            assert!(d_col.frame_meta().find_by_widget_id("analyze.entry.stats.normality").is_none(), "`{q}` must not match normality");
+            assert_eq!(widget_label(&d_col, "analyze.entry.stats.two_group").unwrap(), "Two-Group and One-Sample Tests", "query `{q}`");
+            assert!(!has_widget(&d_col, "analyze.entry.stats.normality"), "`{q}` must not match normality");
         }
-        set_textbox(&mut d_col, "analyze.search", "ANOVA").unwrap();
-        assert_eq!(
-            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.one_way_anova").map(|e| e.label.as_str()),
-            Some("One-Way ANOVA and Nonparametric Alternatives")
-        );
-        set_textbox(&mut d_col, "analyze.search", "p-values").unwrap();
-        assert_eq!(
-            d_col.frame_meta().find_by_widget_id("analyze.entry.stats.pvalue_stack").map(|e| e.label.as_str()),
-            Some("Multiple Testing p-Value Adjustment")
-        );
+        for (q, wid, expected) in [
+            ("ANOVA", "analyze.entry.stats.one_way_anova", "One-Way ANOVA and Nonparametric Alternatives"),
+            ("p-values", "analyze.entry.stats.pvalue_stack", "Multiple Testing p-Value Adjustment"),
+        ] {
+            set_textbox(&mut d_col, "analyze.search", q).unwrap();
+            assert_eq!(widget_label(&d_col, wid).unwrap(), expected);
+        }
 
-        // 2. Grouped & Survival tables: verify renamed labels for row-by-row comparison & competing risks.
         let mut g_doc = ProjectDocument::new("Grouped & Survival Labels").unwrap();
-        let grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap();
-        let grp_id = SheetId::new("grp-1");
-        g_doc.add_data_sheet(DataSheet::new(grp_id.clone(), "Two-Factor", TableArchetype::Grouped(grp)).unwrap()).unwrap();
-        let surv = SurvivalTable::new(2, 4).unwrap();
-        let surv_id = SheetId::new("surv-1");
-        g_doc.add_data_sheet(DataSheet::new(surv_id.clone(), "Survival Cohort", TableArchetype::Survival(surv)).unwrap()).unwrap();
-        let mut gs_app = UiApp::from_session(Session::from_document(g_doc));
+        let (grp_id, surv_id) = (SheetId::new("grp-1"), SheetId::new("surv-1"));
+        g_doc
+            .add_data_sheet(
+                DataSheet::new(
+                    grp_id.clone(),
+                    "Two-Factor",
+                    TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 3).unwrap()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        g_doc
+            .add_data_sheet(DataSheet::new(surv_id.clone(), "Survival Cohort", TableArchetype::Survival(SurvivalTable::new(2, 4).unwrap())).unwrap())
+            .unwrap();
+        let mut gs_app = app_from_doc(g_doc);
         gs_app.sync_views();
-        let g_snap = gs_app.document().clone();
-        assert!(gs_app.canvas_dialogs.open_analyze_dialog(&g_snap, &grp_id));
+        open_analyze_on(&mut gs_app, &grp_id);
         let mut d_gs = make_commit_driver(gs_app);
-        assert_eq!(
-            d_gs.frame_meta().find_by_widget_id("analyze.entry.stats.multiple_row_t_tests").map(|e| e.label.as_str()),
-            Some("Multiple Row t-Tests")
-        );
-        let s_snap = d_gs.state().app.document().clone();
-        assert!(d_gs.state_mut().app.canvas_dialogs.open_analyze_dialog(&s_snap, &surv_id));
+        assert_eq!(widget_label(&d_gs, "analyze.entry.stats.multiple_row_t_tests").unwrap(), "Multiple Row t-Tests");
+        open_analyze_on(&mut d_gs.state_mut().app, &surv_id);
         sync_app_to_driver(&mut d_gs);
-        assert_eq!(
-            d_gs.frame_meta().find_by_widget_id("analyze.entry.stats.competing_risks").map(|e| e.label.as_str()),
-            Some("Cumulative Incidence (Competing Risks)")
-        );
+        assert_eq!(widget_label(&d_gs, "analyze.entry.stats.competing_risks").unwrap(), "Cumulative Incidence (Competing Risks)");
 
-        // 3. MultipleVariables: verify advertised `PCA` search example works on rendered controls.
         let (mut mv_app, mv_id) = seed_mv_app(4, 6);
-        let __doc_snap = mv_app.document().clone();
-        assert!(mv_app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &mv_id));
+        open_analyze_on(&mut mv_app, &mv_id);
         let mut d_mv = make_commit_driver(mv_app);
         set_textbox(&mut d_mv, "analyze.search", "PCA").unwrap();
-        assert!(d_mv.frame_meta().find_by_widget_id("analyze.entry.stats.pca").is_some());
+        assert!(has_widget(&d_mv, "analyze.entry.stats.pca"));
     }
 
     #[test]
     fn r10_39_analyze_picker_dose_scale_normality_and_duplicates() {
-        use curvebook_doc::{
-            AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, ProjectDocument, ResultSheet, SheetId, SubcolumnMode,
-            TableArchetype, XyTable,
-        };
-        use curvebook_ui_egui::dialogs_canvas::{ADVERTISED_ANALYZE_SEARCH_EXAMPLES, DoseResponseXScale};
-
-        // 1. XY table: curated short list (`Linear regression`, `Fit a dose–response curve`, `Area under the curve`),
-        //    advertised `nonlinear` search, explicit Raw vs Log-transformed concentration scale + bidirectional mismatch warnings,
-        //    and untouched source cell values.
         let log_xs = [-9.0, -8.0, -7.0, -6.0, -5.0, -4.0];
-        let mut xy_tbl = XyTable::new(SubcolumnMode::Single, 1, log_xs.len()).unwrap();
-        xy_tbl.x_title = String::from("Log[Conc]");
-        xy_tbl.data_sets[0].title = String::from("Agonist");
-        for (r, (&x, &y)) in log_xs.iter().zip([5.0, 12.0, 40.0, 78.0, 94.0, 98.0].iter()).enumerate() {
-            xy_tbl.x_cells[r][0] = Cell::number(x);
-            xy_tbl.data_sets[0].cells[r][0] = Cell::number(y);
-        }
-        let mut xy_doc = ProjectDocument::new("XY Curated & Scale").unwrap();
-        let xy_id = SheetId::new("xy-log-1");
-        xy_doc.add_data_sheet(DataSheet::new(xy_id.clone(), "Dose Curve", TableArchetype::Xy(xy_tbl)).unwrap()).unwrap();
-        let mut xy_app = UiApp::from_session(Session::from_document(xy_doc));
+        let (xy_doc, xy_id) =
+            seed_xy_doc("XY Curated & Scale", "xy-log-1", "Dose Curve", "Log[Conc]", &log_xs, &[("Agonist", &[5.0, 12.0, 40.0, 78.0, 94.0, 98.0])])
+                .unwrap();
+        let mut xy_app = app_from_doc(xy_doc);
         xy_app.sync_views();
-        let __doc_snap = xy_app.document().clone();
-        assert!(xy_app.canvas_dialogs.open_analyze_dialog(&__doc_snap, &xy_id));
+        open_analyze_on(&mut xy_app, &xy_id);
         let mut d_xy = make_commit_driver(xy_app);
-        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.linear").map(|e| e.label.as_str()), Some("Linear Regression"));
-        assert_eq!(
-            d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").map(|e| e.label.as_str()),
-            Some("Nonlinear Regression (Curve Fit)")
-        );
-        assert_eq!(d_xy.frame_meta().find_by_widget_id("analyze.entry.transform.auc").map(|e| e.label.as_str()), Some("Area Under the Curve"));
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.column_roles_summary").is_some());
-
+        for (wid, expected) in [
+            ("analyze.entry.fit.linear", "Linear Regression"),
+            ("analyze.entry.fit.nonlinear", "Nonlinear Regression (Curve Fit)"),
+            ("analyze.entry.transform.auc", "Area Under the Curve"),
+        ] {
+            assert_eq!(widget_label(&d_xy, wid).unwrap(), expected);
+        }
+        assert!(has_widget(&d_xy, "analyze.column_roles_summary"));
         set_textbox(&mut d_xy, "analyze.search", "nonlinear").unwrap();
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.entry.fit.nonlinear").is_some());
+        assert!(has_widget(&d_xy, "analyze.entry.fit.nonlinear"));
         assert_eq!(ADVERTISED_ANALYZE_SEARCH_EXAMPLES, &["t-test", "ANOVA", "nonlinear", "PCA"]);
 
         d_xy.click_widget_id("analyze.entry.fit.nonlinear").unwrap();
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.dose_x_scale.raw").is_some());
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.dose_x_scale.log").is_some());
+        assert_present(&d_xy, &["analyze.dose_x_scale.raw", "analyze.dose_x_scale.log"], "dose scale toggles");
         assert_eq!(d_xy.state().app.canvas_dialogs.analyze.effective_dose_response_x_scale(), DoseResponseXScale::LogTransformed);
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none());
+        assert!(!has_widget(&d_xy, "analyze.warning.log_x_scale"));
 
-        // Explicitly choose Raw on negative log-transformed X -> mismatch warning + switch_log button; source cells untouched.
         d_xy.click_widget_id("analyze.dose_x_scale.raw").unwrap();
         assert_eq!(d_xy.state().app.canvas_dialogs.analyze.equation_id, "agonist_vs_response_4pl");
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_some());
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.switch_log").is_some());
+        assert_present(&d_xy, &["analyze.warning.log_x_scale", "analyze.warning.switch_log"], "raw-on-log mismatch");
         d_xy.click_widget_id("analyze.warning.switch_log").unwrap();
         assert_eq!(d_xy.state().app.canvas_dialogs.analyze.equation_id, "log_agonist_vs_response_4pl");
-        assert!(d_xy.frame_meta().find_by_widget_id("analyze.warning.log_x_scale").is_none());
+        assert!(!has_widget(&d_xy, "analyze.warning.log_x_scale"));
         if let TableArchetype::Xy(xy_after) = &d_xy.state().app.document().data_sheet(&xy_id).unwrap().archetype {
             let observed: Vec<f64> = xy_after.x_cells.iter().filter_map(|row| row[0].active_number()).collect();
             assert_eq!(observed, log_xs, "Analyze picker must never alter entered source concentration cells");
         }
 
-        // 2. Normality settings: RowMeans labeled "Average replicates within each row".
         let mut n_doc = ProjectDocument::new("Normality RowMeans").unwrap();
-        let n_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap();
-        let n_col_id = SheetId::new("col-norm-lbl");
-        n_doc.add_data_sheet(DataSheet::new(n_col_id.clone(), "Assay Norm", TableArchetype::Column(n_col)).unwrap()).unwrap();
-        let norm_spec = DescriptiveSpec { normality_only: true, ..Default::default() };
-        let norm_rs_id = SheetId::new("res-norm-lbl");
-        let norm_rs =
-            ResultSheet::new(AnalysisSpec::new(norm_rs_id.clone(), n_col_id.clone(), AnalysisKind::DescriptiveStats(norm_spec)).unwrap()).unwrap();
-        n_doc.result_sheets.push(norm_rs);
-        let mut n_app = UiApp::from_session(Session::from_document(n_doc));
-        n_app.sync_views();
-        let __doc_snap = n_app.document().clone();
-        assert!(n_app.canvas_dialogs.open_edit_parameters(&__doc_snap, &norm_rs_id));
-        let d_norm = make_commit_driver(n_app);
-        assert_eq!(
-            d_norm.frame_meta().find_by_widget_id("edit.desc.row_means").map(|e| e.label.as_str()),
-            Some("Average replicates within each row")
+        let (n_col_id, norm_rs_id) = (SheetId::new("col-norm-lbl"), SheetId::new("res-norm-lbl"));
+        n_doc
+            .add_data_sheet(
+                DataSheet::new(
+                    n_col_id.clone(),
+                    "Assay Norm",
+                    TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5).unwrap()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        n_doc.result_sheets.push(
+            make_result_sheet(
+                norm_rs_id.as_str(),
+                n_col_id.as_str(),
+                None,
+                AnalysisKind::DescriptiveStats(DescriptiveSpec { normality_only: true, ..Default::default() }),
+            )
+            .unwrap(),
         );
+        let mut n_app = app_from_doc(n_doc);
+        open_edit_on(&mut n_app, &norm_rs_id);
+        assert_eq!(widget_label(&make_commit_driver(n_app), "edit.desc.row_means").unwrap(), "Average replicates within each row");
 
-        // 3. Duplicate analysis modal: "Choose an existing result sheet" + sheet titles (no bare IDs) with source & order disambiguation.
         let mut dup_doc = ProjectDocument::new("Duplicate Prompt Titles").unwrap();
         let dup_col_id = SheetId::new("col-dup-src");
-        let dup_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
-        dup_doc.add_data_sheet(DataSheet::new(dup_col_id.clone(), "Serum Panel", TableArchetype::Column(dup_col)).unwrap()).unwrap();
-        let mut r_a =
-            ResultSheet::new(AnalysisSpec::new("res-internal-a", dup_col_id.clone(), AnalysisKind::OneWayAnova(Default::default())).unwrap())
-                .unwrap();
-        r_a.analysis.custom_title = Some(String::from("Group ANOVA"));
-        let mut r_b =
-            ResultSheet::new(AnalysisSpec::new("res-internal-b", dup_col_id.clone(), AnalysisKind::OneWayAnova(Default::default())).unwrap())
-                .unwrap();
-        r_b.analysis.custom_title = Some(String::from("Group ANOVA"));
-        dup_doc.result_sheets.extend([r_a, r_b]);
-
-        let mut dup_app = UiApp::from_session(Session::from_document(dup_doc));
+        dup_doc
+            .add_data_sheet(
+                DataSheet::new(
+                    dup_col_id.clone(),
+                    "Serum Panel",
+                    TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap()),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        for id in ["res-internal-a", "res-internal-b"] {
+            dup_doc
+                .result_sheets
+                .push(make_result_sheet(id, dup_col_id.as_str(), Some("Group ANOVA"), AnalysisKind::OneWayAnova(Default::default())).unwrap());
+        }
+        let mut dup_app = app_from_doc(dup_doc);
         dup_app.sync_views();
         dup_app.canvas_dialogs.active_dialog = ActiveDialog::DuplicateAnalysisPrompt {
             source_sheet_id: dup_col_id,
@@ -2265,11 +1889,9 @@ mod analyze_picker_and_fit_defer_tests {
         };
         let mut d_dup = make_commit_driver(dup_app);
         d_dup.click_widget_id("analyze_picker.dup.modify_existing").unwrap();
-        let t0 = d_dup.frame_meta().find_by_widget_id("analyze_picker.dup.target.0").expect("dup target 0");
-        let t1 = d_dup.frame_meta().find_by_widget_id("analyze_picker.dup.target.1").expect("dup target 1");
-        assert_eq!(t0.label, "Group ANOVA \u{2014} Serum Panel (#1)");
-        assert_eq!(t1.label, "Group ANOVA \u{2014} Serum Panel (#2)");
-        assert!(!t0.label.contains("res-internal-a") && !t1.label.contains("res-internal-b"));
+        let (t0, t1) = (widget_label(&d_dup, "analyze_picker.dup.target.0").unwrap(), widget_label(&d_dup, "analyze_picker.dup.target.1").unwrap());
+        assert_eq!((t0.as_str(), t1.as_str()), ("Group ANOVA \u{2014} Serum Panel (#1)", "Group ANOVA \u{2014} Serum Panel (#2)"));
+        assert!(!t0.contains("res-internal-a") && !t1.contains("res-internal-b"));
     }
 }
 
@@ -2286,96 +1908,85 @@ fn seed_column_anova_app(equal_replicates: bool) -> Result<(UiApp, SheetId), Box
         ColumnDesignHint::UnpairedReplicates,
         &[("Control", &[10.1, 10.4, 9.9, 10.2]), ("Low Dose", low), ("High Dose", &[16.4, 16.9, 16.2, 16.7])],
     )?;
-    let mut app = UiApp::from_session(Session::from_document(doc));
+    let mut app = app_from_doc(doc);
     app.sync_views();
     Ok((app, sid))
 }
 
-fn verify_anova_unequal_and_reml(metrics: ViewportMetrics) -> Result<(), Box<dyn std::error::Error>> {
-    // 2. Create-mode label ("Run Analysis"), R1 unequal-N lock, method_ref/save_default, R3 control_column, R9 pvalue.digits.
+fn verify_anova_unequal_and_reml(metrics: ViewportMetrics) -> BoxRes {
     let (mut app_u, col_u) = seed_column_anova_app(false)?;
-    let _ = app_u.execute_command(
+    exec(
+        &mut app_u,
         "analysis.run",
         json!({ "sheet_id": "res-unequal", "source_sheet_id": col_u.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
     )?;
     let rs_u = SheetId::try_new("res-unequal")?;
-    let doc_u = app_u.document().clone();
-    assert!(app_u.canvas_dialogs.open_edit_parameters(&doc_u, &rs_u));
-    app_u.sync_views();
+    open_edit_on(&mut app_u, &rs_u);
 
     let mut create_app = app_u.clone();
     create_app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::try_new("unsaved-draft")? };
     let (mut c_state, c_ctx, mut c_meta, mut c_intents, tokens) =
         (AnovaModalEguiState::default(), egui::Context::default(), FrameInspectMeta::default(), PendingUiIntents::new(), Tokens::default());
-    let mut out = c_ctx.run_ui(
-        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 640.0))), ..Default::default() },
-        |ui| {
+    let mut out =
+        c_ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 640.0))), ..Default::default() }, |ui| {
             c_meta.begin_pass(ui.ctx());
             let _ = render_one_way_anova_modal(ui.ctx(), &create_app, &mut c_state, &tokens, &mut c_meta, &mut c_intents);
-        },
-    );
+        });
     out.textures_delta.clear();
     assert_eq!(c_meta.find_by_widget_id("modal.ok").ok_or("missing create ok")?.label, "Run Analysis");
 
     let mut u_drv = make_shell_driver(app_u, metrics);
-    assert!(!u_drv.frame_meta().find_by_widget_id("edit.paired_or_matched").ok_or("missing paired")?.enabled);
-    assert!(!u_drv.frame_meta().find_by_widget_id("edit.tab.repeated_measures").ok_or("missing rm")?.enabled);
+    assert!(!widget_enabled(&u_drv, "edit.paired_or_matched")? && !widget_enabled(&u_drv, "edit.tab.repeated_measures")?);
     u_drv.hover_widget_id("edit.tab.repeated_measures")?;
     assert!(u_drv.visible_tooltip_texts().iter().any(|t| t.contains("Paired") || t.contains("Repeated")));
     u_drv.click_widget_id("dialog.button.method_ref")?;
     assert!(u_drv.state().views.anova_modal.show_method_reference);
     u_drv.click_widget_id("dialog.button.method_ref")?;
-    assert!(!u_drv.state().views.anova_modal.show_method_reference);
-    assert!(u_drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
+    assert!(!u_drv.state().views.anova_modal.show_method_reference && !has_widget(&u_drv, "dialog.button.save_default"));
 
     u_drv.click_widget_id("edit.tab.multiple_comparisons")?;
     assert_eq!(u_drv.state().views.anova_modal.active_tab, AnovaModalTab::MultipleComparisons);
-    assert!(!u_drv.frame_meta().find_by_widget_id("edit.control_column").ok_or("missing ctrl")?.enabled);
+    assert!(!widget_enabled(&u_drv, "edit.control_column")?);
     u_drv.hover_widget_id("edit.control_column")?;
     assert!(u_drv.visible_tooltip_texts().iter().any(|t| t.contains("control") || t.contains("Dunnett")));
     u_drv.click_widget_id("edit.compare_against_control")?;
-    assert!(u_drv.frame_meta().find_by_widget_id("edit.control_column").ok_or("missing ctrl")?.enabled);
+    assert!(widget_enabled(&u_drv, "edit.control_column")?);
 
     u_drv.click_widget_id("edit.tab.options")?;
-    assert!(!u_drv.frame_meta().find_by_widget_id("edit.pvalue.digits.val").ok_or("missing digits")?.enabled);
+    assert!(!widget_enabled(&u_drv, "edit.pvalue.digits.val")?);
     u_drv.hover_widget_id("edit.pvalue.digits.inc")?;
     assert!(u_drv.visible_tooltip_texts().iter().any(|t| t.contains("Custom")));
     u_drv.click_widget_id("edit.pval.custom")?;
-    assert!(u_drv.frame_meta().find_by_widget_id("edit.pvalue.digits.val").ok_or("missing digits")?.enabled);
+    assert!(widget_enabled(&u_drv, "edit.pvalue.digits.val")?);
 
-    // 3. Equal-N REML disables classical sphericity (R1b).
     let (mut app_eq, col_eq) = seed_column_anova_app(true)?;
-    let _ = app_eq.execute_command(
+    exec(
+        &mut app_eq,
         "analysis.run",
         json!({ "sheet_id": "res-eq", "source_sheet_id": col_eq.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
     )?;
-    let rs_eq = SheetId::try_new("res-eq")?;
-    let doc_eq = app_eq.document().clone();
-    assert!(app_eq.canvas_dialogs.open_edit_parameters(&doc_eq, &rs_eq));
+    open_edit_on(&mut app_eq, &SheetId::try_new("res-eq")?);
     let mut eq_drv = make_shell_driver(app_eq, metrics);
     eq_drv.click_widget_id("edit.paired_or_matched")?;
-    assert!(eq_drv.state().app.canvas_dialogs.edit_params.paired_or_matched);
-    assert!(eq_drv.frame_meta().find_by_widget_id("edit.tab.repeated_measures").ok_or("missing unlocked RM tab")?.enabled);
+    assert!(eq_drv.state().app.canvas_dialogs.edit_params.paired_or_matched && widget_enabled(&eq_drv, "edit.tab.repeated_measures")?);
     eq_drv.click_widget_id("edit.tab.repeated_measures")?;
     assert_eq!(eq_drv.state().views.anova_modal.active_tab, AnovaModalTab::AssumptionsAndTest);
     eq_drv.click_widget_id("edit.rm.mixed_effects_reml")?;
     assert!(resolve_one_way_anova_banner(&eq_drv.state().app).contains("Mixed-effects REML"));
-    assert!(!eq_drv.frame_meta().find_by_widget_id("edit.sphericity.geisser_greenhouse").ok_or("missing sph")?.enabled);
+    assert!(!widget_enabled(&eq_drv, "edit.sphericity.geisser_greenhouse")?);
     Ok(())
 }
 
 #[test]
-fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> BoxRes {
     let metrics = ViewportMetrics::new(1024.0, 640.0, 1.0);
-
-    // 1. Cmd+Shift+P over ResultSheet: "OK" label (edit mode), backdrop capture, Kruskal-Wallis + R2 disabled Tukey tooltip + commit.
     let (mut app, col_id) = seed_column_anova_app(true)?;
-    let _ = app.execute_command(
+    exec(
+        &mut app,
         "analysis.run",
         json!({ "sheet_id": "res-anova-a", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
     )?;
-    let _ = app.execute_command("sheet.select", json!({ "sheet_id": "res-anova-a" }));
-    app.sync_views();
+    select_sheet_app_synced(&mut app, "res-anova-a")?;
     let mut driver = make_shell_driver(app, metrics);
 
     driver.press_key("R", KeyModifiers { meta: true, shift: true, ..Default::default() })?;
@@ -2383,31 +1994,24 @@ fn egui_cmd_t_opens_anova_modal_and_predicates_r1_to_r9_behave_cleanly() -> Resu
     assert_eq!((da.modal_surface, da.modal_backdrop_active), (HybridModalSurface::EguiOneWayAnova, true));
     let dlg = driver.state_mut().app.inspect_egui_shell_snapshot(metrics, Some("dialog"), true).dialog.ok_or("missing dialog")?;
     assert_eq!(dlg.buttons.iter().find(|b| b.widget_id == "modal.ok").ok_or("missing ok")?.label, "OK");
-
-    let outside = egui::pos2(6.0, 120.0);
-    driver.state_mut().outside_click_captured = false;
-    driver.state_mut().outside_wheel_captured = false;
-    driver.wheel_at(outside, egui::vec2(0.0, -180.0))?;
-    driver.click_at(outside)?;
-    assert!(driver.state().outside_click_captured && driver.state().outside_wheel_captured);
+    assert_backdrop_captures(&mut driver, pos2(6.0, 120.0), "ANOVA modal")?;
 
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Welch's ANOVA"));
     driver.click_widget_id("edit.assume_gaussian")?;
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Kruskal\u{2013}Wallis"));
-    assert!(!driver.frame_meta().find_by_widget_id("edit.post_hoc.tukey").ok_or("missing tukey")?.enabled);
+    assert!(!widget_enabled(&driver, "edit.post_hoc.tukey")?);
     driver.hover_widget_id("edit.post_hoc.tukey")?;
     assert!(driver.visible_tooltip_texts().iter().any(|t| t.to_ascii_lowercase().contains("nonparametric") || t.contains("Dunn")));
     driver.click_widget_id("modal.ok")?;
-    let rs = driver.state().app.document().result_sheet(&SheetId::try_new("res-anova-a")?).ok_or("missing rs")?;
-    assert!(format!("{:?}", rs.analysis.kind).contains("KruskalWallis"));
-
+    assert!(format!("{:?}", result_sheet(&driver.state().app, &SheetId::try_new("res-anova-a")?)?.analysis.kind).contains("KruskalWallis"));
     verify_anova_unequal_and_reml(metrics)
 }
 
 #[test]
-fn all_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> Result<(), Box<dyn std::error::Error>> {
+fn all_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> BoxRes {
     let (mut base_app, col_id) = seed_column_anova_app(true)?;
-    let _ = base_app.execute_command(
+    exec(
+        &mut base_app,
         "analysis.run",
         json!({ "sheet_id": "res-locales", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
     )?;
@@ -2418,24 +2022,17 @@ fn all_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> Res
         for [w_pt, h_pt] in [[640.0_f64, 420.0], [1440.0, 600.0]] {
             let mut app = base_app.clone();
             assert_eq!(app.set_locale(locale), locale);
-            let doc_loc = app.document().clone();
-            assert!(app.canvas_dialogs.open_edit_parameters(&doc_loc, &rs_id));
-            app.sync_views();
+            open_edit_on(&mut app, &rs_id);
             let mut driver = make_shell_driver(app, ViewportMetrics::new(w_pt, h_pt, 1.0));
-            assert_clean_parity(&driver, &format!("OneWayANOVA `{locale}` @ {w_pt}x{h_pt}"))?;
-
-            let outside = egui::pos2(4.0, (h_pt as f32) * 0.5);
-            driver.wheel_at(outside, egui::vec2(0.0, -90.0))?;
-            driver.click_at(outside)?;
-            assert!(driver.state().outside_click_captured, "locale `{locale}` @ {w_pt}x{h_pt} failed outside click capture");
-            assert!(driver.state().outside_wheel_captured, "locale `{locale}` @ {w_pt}x{h_pt} failed outside wheel capture");
+            let ctx = format!("OneWayANOVA `{locale}` @ {w_pt}x{h_pt}");
+            assert_clean_parity(&driver, &ctx)?;
+            assert_backdrop_captures(&mut driver, pos2(4.0, (h_pt as f32) * 0.5), &ctx)?;
         }
     }
 
     for (w_px, h_px) in [(640_u32, 420_u32), (1440_u32, 600_u32)] {
         let (mut app_b, _) = seed_column_anova_app(true)?;
-        let doc_b = app_b.document().clone();
-        assert!(app_b.canvas_dialogs.open_analyze_dialog(&doc_b, &col_id));
+        open_analyze_on(&mut app_b, &col_id);
         app_b.set_theme_mode(UiThemeMode::Dark);
         let (png_b, bw, bh) = app_b
             .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: w_px, height_px: h_px, dpi: 96 }, ScreenshotRegionTarget::FullWindow)?;
@@ -2443,8 +2040,7 @@ fn all_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> Res
 
         let mut app_a = base_app.clone();
         let _ = app_a.execute_command("sheet.select", json!({ "sheet_id": rs_id.as_str() }));
-        let doc_a = app_a.document().clone();
-        assert!(app_a.canvas_dialogs.open_edit_parameters(&doc_a, &rs_id));
+        open_edit_on(&mut app_a, &rs_id);
         app_a.set_theme_mode(UiThemeMode::Light);
         let (png_a, aw, ah) = app_a
             .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: w_px, height_px: h_px, dpi: 96 }, ScreenshotRegionTarget::FullWindow)?;
@@ -2453,47 +2049,30 @@ fn all_beta_locales_and_hybrid_screenshots_pass_at_640x420_and_1440x600() -> Res
     }
 
     let mut app_ak = base_app;
-    let doc_ak = app_ak.document().clone();
-    assert!(app_ak.canvas_dialogs.open_edit_parameters(&doc_ak, &rs_id));
-    let ctx = egui::Context::default();
-    ctx.enable_accesskit();
-    let (mut views, mut meta, mut intents) = (EguiShellViewState::default(), FrameInspectMeta::default(), PendingUiIntents::new());
-    let mut out = ctx.run_ui(
-        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0))), ..Default::default() },
-        |ui| {
-            let _ = render_egui_shell_frame(ui, &app_ak, &mut views, &mut meta, &mut intents);
-        },
-    );
-    out.textures_delta.clear();
-    check_accesskit_scrollbar_non_overlap(out.platform_output.accesskit_update.as_ref().ok_or("expected AccessKit TreeUpdate")?)?;
-    Ok(())
+    open_edit_on(&mut app_ak, &rs_id);
+    assert_accesskit_scrollbar_clean(&app_ak, 640.0, 420.0)
 }
 
-fn draft_one_way_method(
-    driver: &curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'_, crate::common::ShellTestState>,
-) -> Result<curvebook_doc::OneWayMethod, Box<dyn std::error::Error>> {
-    match &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("draft")?.kind {
-        curvebook_doc::AnalysisKind::OneWayAnova(a) => Ok(a.method),
+fn draft_one_way_method(driver: &EguiHumanPathDriver<'_, ShellTestState>) -> Result<OneWayMethod, Box<dyn std::error::Error>> {
+    match draft_kind(driver) {
+        AnalysisKind::OneWayAnova(a) => Ok(a.method),
         other => Err(format!("expected OneWayAnova, got {other:?}").into()),
     }
 }
 
 #[test]
-fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-    use curvebook_doc::{AnalysisKind, MultiplicityMethod, OneWayMethod, ResultStatus};
-
+fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> BoxRes {
     let (mut app, col_id) = seed_column_anova_app(true)?;
-    let _ = app.execute_command(
+    exec(
+        &mut app,
         "analysis.run",
         json!({ "sheet_id": "res-anova-ln", "source_sheet_id": col_id.as_str(), "kind": "ordinary_one_way_anova", "multiplicity": "tukey" }),
     )?;
     let rs_id = SheetId::try_new("res-anova-ln")?;
-    let doc_snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&doc_snap, &rs_id));
-    app.sync_views();
+    open_edit_on(&mut app, &rs_id);
 
     let mut driver = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
-    assert!(driver.frame_meta().find_by_widget_id("edit.anova.lognormal").ok_or("missing edit.anova.lognormal")?.enabled);
+    assert!(widget_enabled(&driver, "edit.anova.lognormal")?);
 
     driver.click_widget_id("edit.anova.lognormal")?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalOrdinary);
@@ -2506,30 +2085,25 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Res
     driver.click_widget_id("edit.anova.rm")?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true });
 
-    driver.click_widget_id("edit.tab.repeated_measures")?;
-    driver.click_widget_id("edit.sphericity.geisser_greenhouse")?;
+    click_seq(&mut driver, &["edit.tab.repeated_measures", "edit.sphericity.geisser_greenhouse"])?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false });
     driver.click_widget_id("edit.rm.mixed_effects_reml")?;
     assert!(resolve_one_way_anova_banner(&driver.state().app).contains("Lognormal mixed-effects REML"));
-    if let AnalysisKind::OneWayAnova(a) = &driver.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("draft")?.kind {
+    if let AnalysisKind::OneWayAnova(a) = draft_kind(&driver) {
         assert!(a.mixed_effects_reml && a.multiplicity.method == MultiplicityMethod::Bonferroni);
     }
 
-    driver.click_widget_id("edit.tab.experimental_design")?;
-    driver.click_widget_id("edit.assume_gaussian")?;
+    click_seq(&mut driver, &["edit.tab.experimental_design", "edit.assume_gaussian"])?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::Friedman);
-    let ln_disabled = driver.frame_meta().find_by_widget_id("edit.anova.lognormal").ok_or("missing edit.anova.lognormal")?;
-    assert!(!ln_disabled.enabled && ln_disabled.disabled_reason.is_some());
+    assert_disabled_reason(&driver, "edit.anova.lognormal", None)?;
 
     driver.click_widget_id("edit.assume_gaussian")?;
     assert_eq!(draft_one_way_method(&driver)?, OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false });
 
-    driver.click_widget_id("edit.anova.ordinary")?;
-    driver.click_widget_id("modal.ok")?;
-    let rs = driver.state().app.document().result_sheet(&rs_id).ok_or("missing committed result sheet")?;
+    click_seq(&mut driver, &["edit.anova.ordinary", "modal.ok"])?;
+    let rs = result_sheet(&driver.state().app, &rs_id)?;
     assert_eq!(rs.status, ResultStatus::UpToDate);
-    assert!(matches!(&rs.analysis.kind, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalOrdinary));
-    assert!(!rs.tabs.is_empty());
+    assert!(matches!(&rs.analysis.kind, AnalysisKind::OneWayAnova(a) if a.method == OneWayMethod::LognormalOrdinary) && !rs.tabs.is_empty());
     Ok(())
 }
 
@@ -2537,7 +2111,7 @@ fn one_way_anova_lognormal_toggle_ordinary_welch_rm_and_reml_round_trip() -> Res
 // Scientific Transform, Factorial Formula Bar, and Fit Bounds Modals
 // ===========================================================================
 
-fn build_pharma_xy_driver() -> curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver<'static, crate::common::ShellTestState> {
+fn build_pharma_xy_driver() -> EguiHumanPathDriver<'static, ShellTestState> {
     ShellFixture::new("Wave B Pharmacology")
         .with_xy("xy-pharma", "Pharma XY", "Conc (uM)", &[0.01, 0.1, 1.0, 10.0], &[("Response", &[10.0, 35.0, 75.0, 98.0])])
         .with_active_sheet("xy-pharma")
@@ -2545,16 +2119,14 @@ fn build_pharma_xy_driver() -> curvebook_ui_egui::egui_shell::driver::EguiHumanP
 }
 
 #[test]
-fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10() -> Result<(), String> {
+fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10() -> TestRes {
     let mut driver = build_pharma_xy_driver();
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
-    driver.click_widget_id("edit.transform.mode.pharmacology")?;
-    driver.click_widget_id("edit.transform.y_transform.none")?;
-    assert_eq!(driver.frame_meta().find_by_widget_id("edit.transform.y_transform.none").ok_or("missing none")?.value, Some(json!("true")));
-    assert_eq!(driver.frame_meta().find_by_widget_id("edit.transform.y_transform.log10").ok_or("missing log10")?.value, Some(json!("false")));
-    assert!(driver.frame_meta().find_by_widget_id("edit.transform.zero_conc_sub").is_none());
-    assert!(driver.frame_meta().find_by_widget_id("edit.transform.create_graph").is_none());
+    click_seq(&mut driver, &["edit.transform.mode.pharmacology", "edit.transform.y_transform.none"])?;
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.none")?, Some(json!("true")));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!("false")));
+    assert_absent(&driver, &["edit.transform.zero_conc_sub", "edit.transform.create_graph"], "pharmacology transform");
 
     driver.click_widget_id("modal.ok")?;
     assert!(driver.state().last_intent_error.is_none());
@@ -2569,8 +2141,7 @@ fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10()
     let AnalysisKind::Transform(TransformAnalysisSpec::Math { x_transform, y_transform, .. }) = &rs.analysis.kind else {
         return Err(String::from("expected Math transform spec"));
     };
-    assert_eq!(*x_transform, Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }));
-    assert_eq!(*y_transform, None);
+    assert_eq!((*x_transform, *y_transform), (Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 }), None));
     let transformed = rs.analyzable_data.as_ref().ok_or("missing analyzable_data")?;
     let TableArchetype::Xy(xy) = &transformed.archetype else { return Err(String::from("expected XY")) };
     assert!((xy.raw_x_value_at(2).unwrap() - 6.0).abs() < 1e-9);
@@ -2581,13 +2152,13 @@ fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10()
 }
 
 #[test]
-fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_modes() -> Result<(), String> {
+fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_modes() -> TestRes {
     let mut driver = build_pharma_xy_driver();
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
     driver.click_widget_id("edit.transform.y_transform.divide_k")?;
-    assert_eq!(driver.frame_meta().find_by_widget_id("edit.transform.y_transform.divide_k").ok_or("missing div")?.value, Some(json!("true")));
-    assert_eq!(driver.frame_meta().find_by_widget_id("edit.transform.y_transform.log10").ok_or("missing log10")?.value, Some(json!("false")));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.divide_k")?, Some(json!("true")));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!("false")));
 
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some());
@@ -2612,7 +2183,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
         .find(|rs| matches!(rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::Math { .. })))
         .map(|rs| rs.id.clone())
         .ok_or("missing Transform ResultSheet")?;
-    let assert_slope = |app: &curvebook_ui_egui::UiApp, slope: f64, y0: f64| {
+    let assert_slope = |app: &UiApp, slope: f64, y0: f64| {
         let rs = app.document().result_sheet(&rs_id).unwrap();
         assert!(
             matches!(&rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::Math { y_transform: Some(MathTransformPreset::LinearScale { slope: s, intercept: 0.0 }), .. }) if (*s - slope).abs() < 1e-12)
@@ -2621,8 +2192,7 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     };
     assert_slope(&driver.state().app, 2.0, 20.0);
 
-    let _ = driver.state_mut().app.execute_command("sheet.select", json!({ "sheet_id": rs_id.as_str() })).map_err(|e| e.to_string())?;
-    driver.run_settled();
+    select_sheet_driver(&mut driver, rs_id.as_str())?;
     driver.state_mut().intents.push_ui("ui.editParams.open", json!({}));
     commit_shell_intents(&mut driver)?;
     assert!(matches!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }));
@@ -2637,54 +2207,46 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     commit_shell_intents(&mut driver)?;
     driver.click_widget_id("edit.transform.y_transform.divide_k")?;
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
-    assert!(driver.state().views.transform_modals.validation_error.is_some());
-    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| !n.enabled));
+    assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
     driver.click_widget_id("modal.cancel")?;
     Ok(())
 }
 
 #[test]
-fn b2_r15_gui_03_factorial_anova_rendered_formula_bar_includes_all_k_subsets() -> Result<(), String> {
+fn b2_r15_gui_03_factorial_anova_rendered_formula_bar_includes_all_k_subsets() -> TestRes {
     let mut doc = ProjectDocument::new("Wave B Factorial").unwrap();
-    let mut mv = MultipleVariablesTable::new(5, 4).unwrap();
-    for (i, (t, r)) in [
-        ("Response", VariableRole::Continuous),
-        ("FactorA", VariableRole::Categorical),
-        ("FactorB", VariableRole::Categorical),
-        ("FactorC", VariableRole::Categorical),
-        ("FactorD", VariableRole::Categorical),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        mv.variables[i].title = t.to_owned();
-        mv.variables[i].role = r;
-    }
-    let mv_id = SheetId::try_new("mv-fac").unwrap();
-    doc.data_sheets.push(DataSheet::new(mv_id.clone(), "MV Factorial", TableArchetype::MultipleVariables(mv)).unwrap());
+    let mv_ds = build_mv_sheet(
+        "mv-fac",
+        "MV Factorial",
+        &[
+            ("Response", VariableRole::Continuous),
+            ("FactorA", VariableRole::Categorical),
+            ("FactorB", VariableRole::Categorical),
+            ("FactorC", VariableRole::Categorical),
+            ("FactorD", VariableRole::Categorical),
+        ],
+        4,
+        |_| {},
+    )?;
+    let mv_id = mv_ds.id.clone();
+    doc.data_sheets.push(mv_ds);
     let fac = FactorialAnovaSpec { response_column: Some(0), multifactor_columns: vec![1, 2, 3], max_interaction_order: 2, ..Default::default() };
-    let mut spec = AnalysisSpec::new("Factorial ANOVA", mv_id, AnalysisKind::FactorialAnova(fac)).unwrap();
-    spec.id = SheetId::try_new("res-fac").unwrap();
-    doc.result_sheets.push(ResultSheet::new(spec).unwrap());
+    let res_id = add_result_sheet(&mut doc, "res-fac", "Factorial ANOVA", mv_id, vec![], AnalysisKind::FactorialAnova(fac));
     doc.active_sheet_id = Some(SheetId::from("mv-fac"));
 
     let mut driver = make_doc_driver(doc, 1280.0, 800.0);
-    let snap = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, &SheetId::from("res-fac")));
-    driver.run_settled();
-
+    open_edit_driver_now(&mut driver, &res_id);
     assert_eq!(
-        driver.frame_meta().find_by_widget_id("edit.formula_bar").ok_or("missing formula")?.label,
+        widget_label(&driver, "edit.formula_bar")?,
         "Response ~ FactorA + FactorB + FactorC + FactorA:FactorB + FactorA:FactorC + FactorB:FactorC"
     );
-    driver.click_widget_id("edit.tab.experimental_design")?;
-    driver.click_widget_id("edit.fac.col.4")?;
+    click_seq(&mut driver, &["edit.tab.experimental_design", "edit.fac.col.4"])?;
     assert_eq!(
-        driver.frame_meta().find_by_widget_id("edit.formula_bar").ok_or("missing formula")?.label,
+        widget_label(&driver, "edit.formula_bar")?,
         "Response ~ FactorA + FactorB + FactorC + FactorD + FactorA:FactorB + FactorA:FactorC + FactorA:FactorD + FactorB:FactorC + FactorB:FactorD + FactorC:FactorD"
     );
     driver.click_widget_id("edit.fac.order.3")?;
-    let f3 = &driver.frame_meta().find_by_widget_id("edit.formula_bar").ok_or("missing formula")?.label;
+    let f3 = widget_label(&driver, "edit.formula_bar")?;
     for term in ["FactorA:FactorB:FactorC", "FactorA:FactorB:FactorD", "FactorA:FactorC:FactorD", "FactorB:FactorC:FactorD"] {
         assert!(f3.contains(term), "missing `{term}` in `{f3}`");
     }
@@ -2693,7 +2255,7 @@ fn b2_r15_gui_03_factorial_anova_rendered_formula_bar_includes_all_k_subsets() -
 }
 
 #[test]
-fn b3_r15_gui_16_17_fit_modal_x_domain_seed_initial_scientific_and_bounds_persist() -> Result<(), String> {
+fn b3_r15_gui_16_17_fit_modal_x_domain_seed_initial_scientific_and_bounds_persist() -> TestRes {
     let (mut doc, xy_id) = seed_xy_doc(
         "Wave B Dose Response",
         "xy-dose",
@@ -2702,81 +2264,56 @@ fn b3_r15_gui_16_17_fit_modal_x_domain_seed_initial_scientific_and_bounds_persis
         &[-9.0, -8.0, -7.0, -6.0, -5.0, -4.0],
         &[("Receptor", &[12.0, 22.0, 51.0, 82.0, 96.0, 99.0])],
     )?;
-    let fit_id = SheetId::try_new("res-nlf").unwrap();
-    let mut spec =
-        AnalysisSpec::new("4PL Fit", xy_id, AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))))
-            .unwrap();
-    spec.id = fit_id.clone();
-    doc.result_sheets.push(ResultSheet::new(spec).unwrap());
+    let fit_id = add_result_sheet(
+        &mut doc,
+        "res-nlf",
+        "4PL Fit",
+        xy_id,
+        vec![],
+        AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+    );
 
     let mut driver = make_doc_driver(doc, 1280.0, 800.0);
-    let snap = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&snap, &fit_id));
-    driver.run_settled();
+    open_edit_driver_now(&mut driver, &fit_id);
 
-    driver.click_widget_id("fit.tab.weights_range")?;
-    driver.click_widget_id("fit.wr.x_range_enable")?;
-    assert_eq!(driver.frame_meta().find_by_widget_id("fit.wr.x_min").ok_or("missing x_min")?.value, Some(json!("-9")));
-    assert_eq!(driver.frame_meta().find_by_widget_id("fit.wr.x_max").ok_or("missing x_max")?.value, Some(json!("-4")));
+    click_seq(&mut driver, &["fit.tab.weights_range", "fit.wr.x_range_enable"])?;
+    assert_eq!((widget_value(&driver, "fit.wr.x_min")?, widget_value(&driver, "fit.wr.x_max")?), (Some(json!("-9")), Some(json!("-4"))));
 
     set_textbox(&mut driver, "fit.wr.x_min", "-3")?;
-    assert!(driver.frame_meta().find_by_widget_id("fit.alert.0").ok_or("missing alert")?.label.contains("X min"));
-    assert!(!driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing ok")?.enabled);
+    assert!(widget_label(&driver, "fit.alert.0")?.contains("X min") && !widget_enabled(&driver, "modal.ok")?);
     set_textbox(&mut driver, "fit.wr.x_min", "-8.5")?;
     set_textbox(&mut driver, "fit.wr.x_max", "-4.5")?;
-    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| n.enabled));
+    assert!(widget_enabled(&driver, "modal.ok")?);
 
     driver.click_widget_id("fit.tab.initial_values")?;
-    assert!(driver.frame_meta().find_by_widget_id("fit.init.auto.LogEC50").ok_or("missing auto")?.label.starts_with("Auto (-"));
+    assert!(widget_label(&driver, "fit.init.auto.LogEC50")?.starts_with("Auto (-"));
     set_textbox(&mut driver, "fit.init.input.HillSlope", "1e-7")?;
-    assert_eq!(driver.frame_meta().find_by_widget_id("fit.init.input.HillSlope").ok_or("missing init")?.value, Some(json!("1e-7")));
-    assert_eq!(driver.frame_meta().find_by_widget_id("fit.init.val.HillSlope.val").ok_or("missing step")?.value, Some(json!("1e-7")));
+    assert_eq!(
+        (widget_value(&driver, "fit.init.input.HillSlope")?, widget_value(&driver, "fit.init.val.HillSlope.val")?),
+        (Some(json!("1e-7")), Some(json!("1e-7")))
+    );
 
     driver.click_widget_id("fit.tab.constraints")?;
-    set_textbox(&mut driver, "fit.con.lower.Bottom", "0.5")?;
-    set_textbox(&mut driver, "fit.con.upper.Bottom", "25")?;
-    set_textbox(&mut driver, "fit.con.lower.Bottom", "30")?;
-    assert!(driver.frame_meta().find_by_widget_id("fit.alert.0").ok_or("missing con alert")?.label.contains("Constraint conflict"));
-    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| !n.enabled));
+    for (wid, val) in [("fit.con.lower.Bottom", "0.5"), ("fit.con.upper.Bottom", "25"), ("fit.con.lower.Bottom", "30")] {
+        set_textbox(&mut driver, wid, val)?;
+    }
+    assert!(widget_label(&driver, "fit.alert.0")?.contains("Constraint conflict") && !widget_enabled(&driver, "modal.ok")?);
     set_textbox(&mut driver, "fit.con.lower.Bottom", "0.5")?;
     driver.click_widget_id("modal.ok")?;
     assert!(driver.state().last_intent_error.is_none());
 
-    let rs = driver.state().app.document().result_sheet(&fit_id).ok_or("missing fit rs")?;
+    let rs = result_sheet(&driver.state().app, &fit_id)?;
     let AnalysisKind::NonlinearRegression(nl) = &rs.analysis.kind else { return Err(String::from("expected NonlinearRegression")) };
     assert_eq!(nl.x_range_filter, Some((Some(-8.5), Some(-4.5))));
     let hill = nl.parameter_rules.iter().find(|r| r.name == "HillSlope").ok_or("missing HillSlope")?;
     let bottom = nl.parameter_rules.iter().find(|r| r.name == "Bottom").ok_or("missing Bottom")?;
-    assert!(hill.initial_override.is_some_and(|v| (v - 1e-7).abs() < 1e-18));
-    assert_eq!((bottom.lower_bound, bottom.upper_bound), (Some(0.5), Some(25.0)));
+    assert!(hill.initial_override.is_some_and(|v| (v - 1e-7).abs() < 1e-18) && (bottom.lower_bound, bottom.upper_bound) == (Some(0.5), Some(25.0)));
     Ok(())
 }
 
 // ===========================================================================
-// Linear Standard Addition, Deming Model II, and Simple Logistic Modals
+// Linear Standard Addition, Deming Model II, Simple Logistic & Spline Modals
 // ===========================================================================
-
-fn scalar_val(rs: &curvebook_doc::ResultSheet, key: &str) -> f64 {
-    rs.scalars.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("missing scalar `{key}`")).value
-}
-
-fn open_edit_modal(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, res_id: &SheetId) {
-    let doc = driver.state().app.document().clone();
-    assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc, res_id));
-    driver.run_settled();
-}
-
-fn seed_analysis_edit_modal(doc: ProjectDocument, source_id: &str, res_id: &str, kind: AnalysisKind) -> (UiApp, SheetId) {
-    let mut session = Session::from_document(doc);
-    let kind_val = serde_json::to_value(kind).unwrap();
-    let _ = session.execute("analysis.run", json!({ "sheet_id": res_id, "source_sheet_id": source_id, "kind": kind_val })).unwrap();
-    let rsid = SheetId::try_new(res_id).unwrap();
-    let mut app = UiApp::from_session(session);
-    app.sync_views();
-    let snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &rsid));
-    (app, rsid)
-}
 
 #[test]
 fn r18_1_all_new_fit_modal_keys_localized_across_all_locales() {
@@ -2818,27 +2355,21 @@ fn r18_5_standard_addition_fixed_point_and_deming_error_modal_flow() {
         &[("Assay", &[0.182, 0.348, 0.505, 0.678, 0.835, 1.008])],
     )
     .unwrap();
-    let (app, res_id) = seed_analysis_edit_modal(doc, "xy-sa", "res-lin", AnalysisKind::LinearRegression(LinearRegressionSpec::default()));
-    let mut driver = make_default_driver(app);
+    let (_, mut driver, res_id) = seed_analysis_edit_modal(doc, "xy-sa", "res-lin", AnalysisKind::LinearRegression(LinearRegressionSpec::default()));
 
     // 1. Standard Addition + Extend Line to X-intercept.
-    driver.click_widget_id("edit.lin.standard_addition").unwrap();
-    driver.click_widget_id("edit.lin.extend_x_int").unwrap();
-    driver.click_widget_id("modal.ok").unwrap();
+    click_seq(&mut driver, &["edit.lin.standard_addition", "edit.lin.extend_x_int", "modal.ok"]).unwrap();
     driver.run_settled();
     {
         let rs = driver.state().app.document().result_sheet(&res_id).unwrap();
-        let AnalysisKind::LinearRegression(lin) = &rs.analysis.kind else {
-            panic!("expected LinearRegression");
-        };
+        let AnalysisKind::LinearRegression(lin) = &rs.analysis.kind else { panic!("expected LinearRegression") };
         assert!(lin.standard_addition && lin.extend_line_to_x_intercept);
-        let conc = scalar_val(rs, "StandardAdditionConcentration");
-        assert!((conc - 5.493_869_997_686_791).abs() < 1e-9);
-        assert!((rs.fitted_curves[0].points[0].x - (-conc)).abs() < 1e-9);
+        let conc = any_result_scalar(rs, "StandardAdditionConcentration");
+        assert!((conc - 5.493_869_997_686_791).abs() < 1e-9 && (rs.fitted_curves[0].points[0].x - (-conc)).abs() < 1e-9);
     }
 
     // 2. Fixed point (2.0, 0.25).
-    open_edit_modal(&mut driver, &res_id);
+    open_edit_driver_now(&mut driver, &res_id);
     driver.click_widget_id("edit.lin.fixed_point").unwrap();
     set_textbox(&mut driver, "edit.lin.fixed_point_x0", "2.0").unwrap();
     set_textbox(&mut driver, "edit.lin.fixed_point_y0", "0.25").unwrap();
@@ -2846,49 +2377,41 @@ fn r18_5_standard_addition_fixed_point_and_deming_error_modal_flow() {
     driver.run_settled();
     {
         let rs = driver.state().app.document().result_sheet(&res_id).unwrap();
-        let AnalysisKind::LinearRegression(lin) = &rs.analysis.kind else {
-            panic!("expected LinearRegression");
-        };
+        let AnalysisKind::LinearRegression(lin) = &rs.analysis.kind else { panic!("expected LinearRegression") };
         assert_eq!(lin.fixed_point, Some((2.0, 0.25)));
-        let slope = scalar_val(rs, "Slope");
-        let intercept = scalar_val(rs, "YIntercept");
+        let (slope, intercept) = (any_result_scalar(rs, "Slope"), any_result_scalar(rs, "YIntercept"));
         assert!((intercept + slope * 2.0 - 0.25).abs() < 1e-12);
     }
 
     // 3. Deming Model II: OLS-only controls disabled, Known SDs (1.5, 0.75).
-    open_edit_modal(&mut driver, &res_id);
+    open_edit_driver_now(&mut driver, &res_id);
     driver.click_widget_id("edit.lin.deming").unwrap();
     for wid in ["edit.lin.origin", "edit.lin.fixed_point", "edit.lin.standard_addition"] {
-        assert!(!driver.frame_meta().find_by_widget_id(wid).unwrap().enabled, "{wid} must disable under Deming");
+        assert!(!widget_enabled(&driver, wid).unwrap(), "{wid} must disable under Deming");
     }
     driver.click_widget_id("edit.lin.deming.sds").unwrap();
     set_textbox(&mut driver, "edit.lin.deming.sd_x", "1.5").unwrap();
     set_textbox(&mut driver, "edit.lin.deming.sd_y", "0.75").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
-    {
-        let rs = driver.state().app.document().result_sheet(&res_id).unwrap();
-        assert!(matches!(
-            &rs.analysis.kind,
-            AnalysisKind::LinearRegression(lin)
-                if lin.deming_model_ii && lin.deming_error == DemingErrorSpec::StandardDeviations { sd_x: 1.5, sd_y: 0.75 }
-        ));
-    }
+    assert!(
+        matches!(&driver.state().app.document().result_sheet(&res_id).unwrap().analysis.kind, AnalysisKind::LinearRegression(lin) if lin.deming_model_ii && lin.deming_error == DemingErrorSpec::StandardDeviations { sd_x: 1.5, sd_y: 0.75 })
+    );
 
     // 4. Deming VarianceRatio (lambda = 0.25).
-    open_edit_modal(&mut driver, &res_id);
+    open_edit_driver_now(&mut driver, &res_id);
     driver.click_widget_id("edit.lin.deming.ratio").unwrap();
     set_textbox(&mut driver, "edit.lin.deming.lambda", "0.25").unwrap();
     driver.click_widget_id("modal.ok").unwrap();
     driver.run_settled();
-    let rs = driver.state().app.document().result_sheet(&res_id).unwrap();
-    assert!(matches!(&rs.analysis.kind, AnalysisKind::LinearRegression(lin) if lin.deming_error == DemingErrorSpec::VarianceRatio { lambda: 0.25 }));
+    assert!(
+        matches!(&driver.state().app.document().result_sheet(&res_id).unwrap().analysis.kind, AnalysisKind::LinearRegression(lin) if lin.deming_error == DemingErrorSpec::VarianceRatio { lambda: 0.25 })
+    );
 }
 
 #[test]
 fn r18_6_simple_logistic_catalog_and_parameter_modal_flow() {
     assert!(ANALYSIS_CATALOG.iter().any(|item| item.id == "stats.simple_logistic"));
-
     let pts = [
         (0.5, Some(0.0)),
         (1.0, Some(0.0)),
@@ -2907,17 +2430,14 @@ fn r18_6_simple_logistic_catalog_and_parameter_modal_flow() {
     let mut table = XyTable::new(SubcolumnMode::Single, 1, pts.len()).unwrap();
     table.data_sets[0].title = String::from("Response");
     for (r, (x, y)) in pts.into_iter().enumerate() {
-        table.x_cells[r][0] = Cell::number(x);
-        table.data_sets[0].cells[r][0] = y.map_or_else(Cell::empty, Cell::number);
+        (table.x_cells[r][0], table.data_sets[0].cells[r][0]) = (Cell::number(x), y.map_or_else(Cell::empty, Cell::number));
     }
-    let xy_id = SheetId::try_new("xy-log").unwrap();
     let mut doc = ProjectDocument::new("R18.6 Simple Logistic Test").unwrap();
-    doc.data_sheets.push(DataSheet::new(xy_id.clone(), "Binary Assay", TableArchetype::Xy(table)).unwrap());
-    doc.active_sheet_id = Some(xy_id);
+    doc.data_sheets.push(DataSheet::new(SheetId::try_new("xy-log").unwrap(), "Binary Assay", TableArchetype::Xy(table)).unwrap());
+    doc.active_sheet_id = Some(SheetId::new("xy-log"));
 
-    let (app, res_id) = seed_analysis_edit_modal(doc, "xy-log", "res-sl", AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default()));
-    let mut driver = make_default_driver(app);
-
+    let (_, mut driver, res_id) =
+        seed_analysis_edit_modal(doc, "xy-log", "res-sl", AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default()));
     driver.click_widget_id("edit.sl.row_class").unwrap();
     set_textbox(&mut driver, "edit.sl.cutoff", "0.65").unwrap();
     driver.click_widget_id("edit.sl.plot_x_min_toggle").unwrap();
@@ -2928,88 +2448,66 @@ fn r18_6_simple_logistic_catalog_and_parameter_modal_flow() {
     driver.run_settled();
 
     let rs = driver.state().app.document().result_sheet(&res_id).unwrap();
-    let AnalysisKind::SimpleLogisticRegression(sl) = &rs.analysis.kind else {
-        panic!("expected SimpleLogisticRegression");
-    };
-    assert!(!sl.emit_row_classification && (sl.classification_cutoff - 0.65).abs() < 1e-12);
-    assert_eq!((sl.plot_x_min, sl.plot_x_max), (Some(0.0), Some(7.0)));
+    let AnalysisKind::SimpleLogisticRegression(sl) = &rs.analysis.kind else { panic!("expected SimpleLogisticRegression") };
+    assert!(
+        !sl.emit_row_classification && (sl.classification_cutoff - 0.65).abs() < 1e-12 && (sl.plot_x_min, sl.plot_x_max) == (Some(0.0), Some(7.0))
+    );
     assert_eq!(rs.tabs.len(), 3);
     assert!(rs.tabs.iter().all(|t| t.title != "Row Classification"));
-    assert!((rs.fitted_curves[0].points.first().unwrap().x - 0.0).abs() < 1e-12);
-    assert!((rs.fitted_curves[0].points.last().unwrap().x - 7.0).abs() < 1e-12);
+    assert!(
+        (rs.fitted_curves[0].points.first().unwrap().x - 0.0).abs() < 1e-12 && (rs.fitted_curves[0].points.last().unwrap().x - 7.0).abs() < 1e-12
+    );
 }
-
-// ===========================================================================
-// Spline and LOWESS Parameter Modal
-// ===========================================================================
 
 #[test]
 fn r18_7_spline_lowess_parameter_modal_human_path_flow() {
     let mut table = XyTable::new(SubcolumnMode::Single, 1, 8).unwrap();
     table.data_sets[0].title = String::from("Signal");
     for (r, &(x, y)) in [(0.0, 0.0), (1.0, 1.0), (2.0, 4.0), (3.0, 9.0), (4.0, 16.0), (5.0, 25.0)].iter().enumerate() {
-        table.x_cells[r][0] = Cell::number(x);
-        table.data_sets[0].cells[r][0] = Cell::number(y);
+        (table.x_cells[r][0], table.data_sets[0].cells[r][0]) = (Cell::number(x), Cell::number(y));
     }
-    table.x_cells[6][0] = Cell::number(2.5);
-    table.data_sets[0].cells[7][0] = Cell::number(9.0);
-
-    let xy_id = SheetId::try_new("xy-sp").unwrap();
+    (table.x_cells[6][0], table.data_sets[0].cells[7][0]) = (Cell::number(2.5), Cell::number(9.0));
     let mut doc = ProjectDocument::new("R18.7 Spline Test").unwrap();
-    doc.data_sheets.push(DataSheet::new(xy_id.clone(), "Spline Standard", TableArchetype::Xy(table)).unwrap());
-    doc.active_sheet_id = Some(xy_id);
+    doc.data_sheets.push(DataSheet::new(SheetId::try_new("xy-sp").unwrap(), "Spline Standard", TableArchetype::Xy(table)).unwrap());
+    doc.active_sheet_id = Some(SheetId::new("xy-sp"));
 
-    let mut session = Session::from_document(doc);
-    let kind = serde_json::to_value(AnalysisKind::FitSplineLowess(SplineLowessSpec::default())).unwrap();
-    let _ = session.execute("analysis.run", json!({ "sheet_id": "res-sp", "source_sheet_id": "xy-sp", "kind": kind })).unwrap();
-    let res_id = SheetId::try_new("res-sp").unwrap();
-
-    let mut app = UiApp::from_session(session);
-    app.sync_views();
-    let snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &res_id));
-    let mut driver = make_default_driver(app);
-
-    let cases: &[(&[&str], SplineLowessMethod, &str)] = &[
+    let (_, mut driver, res_id) = seed_analysis_edit_modal(doc, "xy-sp", "res-sp", AnalysisKind::FitSplineLowess(SplineLowessSpec::default()));
+    const CASES: &[(&str, &[&str], SplineLowessMethod, &str)] = &[
         (
+            "akima",
             &["edit.spline.method.AkimaSubspline", "edit.spline.emit_coords", "edit.spline.interpolate_unknowns"],
             SplineLowessMethod::AkimaSubspline,
             "akima_subspline",
         ),
-        (&["edit.spline.method.SmoothingSpline"], SplineLowessMethod::SmoothingSpline, "smoothing_spline"),
-        (&["edit.spline.method.Lowess", "edit.spline.lowess_preset.Fine"], SplineLowessMethod::Lowess, "lowess"),
+        ("smoothing_spline", &["edit.spline.method.SmoothingSpline"], SplineLowessMethod::SmoothingSpline, "smoothing_spline"),
+        ("lowess_fine", &["edit.spline.method.Lowess", "edit.spline.lowess_preset.Fine"], SplineLowessMethod::Lowess, "lowess"),
     ];
-
-    for (idx, &(clicks, method, eq_id)) in cases.iter().enumerate() {
+    for (idx, &(name, clicks, method, eq_id)) in CASES.iter().enumerate() {
         if idx > 0 {
-            let doc_now = driver.state().app.document().clone();
-            assert!(driver.state_mut().app.canvas_dialogs.open_edit_parameters(&doc_now, &res_id));
-            driver.run_settled();
+            open_edit_driver_now(&mut driver, &res_id);
         }
-        for wid in clicks {
-            driver.click_widget_id(wid).unwrap();
-        }
+        click_seq(&mut driver, clicks).unwrap();
         driver.click_widget_id("modal.ok").unwrap();
         driver.run_settled();
 
         let rs = driver.state().app.document().result_sheet(&res_id).unwrap();
-        assert_eq!(rs.status, ResultStatus::UpToDate);
-        assert_eq!(rs.fitted_curves[0].equation_id, eq_id);
-        let AnalysisKind::FitSplineLowess(sp) = &rs.analysis.kind else {
-            panic!("expected FitSplineLowess");
-        };
-        assert_eq!(sp.method, method);
+        assert_eq!((rs.status.clone(), rs.fitted_curves[0].equation_id.as_str()), (ResultStatus::UpToDate, eq_id), "{name}");
+        let AnalysisKind::FitSplineLowess(sp) = &rs.analysis.kind else { panic!("{name}: expected FitSplineLowess") };
+        assert_eq!(sp.method, method, "{name}");
         match method {
-            SplineLowessMethod::AkimaSubspline => {
-                assert!(sp.emit_curve_coordinates_tab && sp.interpolate_unknowns);
-                assert!(rs.tabs.iter().any(|t| t.kind == ResultTabKind::CurveCoordinates));
-                assert!(rs.tabs.iter().any(|t| t.kind == ResultTabKind::InterpolatedUnknowns));
-            }
-            SplineLowessMethod::SmoothingSpline => assert!(rs.scalars.iter().any(|s| s.key == "effective_df")),
-            SplineLowessMethod::Lowess => {
-                assert_eq!(sp.lowess_preset, LowessPreset::Fine);
-                assert!(rs.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("LOWESS")));
-            }
+            SplineLowessMethod::AkimaSubspline => assert!(
+                sp.emit_curve_coordinates_tab
+                    && sp.interpolate_unknowns
+                    && rs.tabs.iter().any(|t| t.kind == ResultTabKind::CurveCoordinates)
+                    && rs.tabs.iter().any(|t| t.kind == ResultTabKind::InterpolatedUnknowns),
+                "{name}"
+            ),
+            SplineLowessMethod::SmoothingSpline => assert!(rs.scalars.iter().any(|s| s.key == "effective_df"), "{name}"),
+            SplineLowessMethod::Lowess => assert!(
+                sp.lowess_preset == LowessPreset::Fine
+                    && rs.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("LOWESS")),
+                "{name}"
+            ),
             _ => {}
         }
     }
@@ -3078,12 +2576,8 @@ fn assert_disabled_tooltip_and_noop_click(h: &mut EguiWfHarness, wid: &str) -> T
     ensure(h.app().canvas_dialogs.edit_params.draft == before, format!("clicking disabled `{wid}` must be a no-op"))
 }
 
-fn result_sheet<'a>(app: &'a UiApp, id: &SheetId) -> Result<&'a ResultSheet, String> {
-    app.document().result_sheet(id).ok_or_else(|| format!("missing result sheet `{}`", id.as_str()))
-}
-
 fn make_rm_column_doc(project: &str, id: &str, title: &str, cols: [&str; 4], rows: &[[Option<f64>; 4]]) -> Result<ProjectDocument, String> {
-    let mut tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, rows.len()).map_err(|e| e.to_string())?;
+    let mut tab = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, rows.len()).map_err(err_str)?;
     for (c, lbl) in cols.into_iter().enumerate() {
         tab.data_sets[c].title = lbl.into();
     }
@@ -3094,10 +2588,9 @@ fn make_rm_column_doc(project: &str, id: &str, title: &str, cols: [&str; 4], row
             }
         }
     }
-    let mut doc = ProjectDocument::new(project).map_err(|e| e.to_string())?;
-    doc.add_data_sheet(DataSheet::new(SheetId::new(id), title, TableArchetype::Column(tab)).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    doc.select_in_navigator(&SheetId::from(id)).map_err(|e| e.to_string())?;
+    let mut doc = ProjectDocument::new(project).map_err(err_str)?;
+    doc.add_data_sheet(DataSheet::new(SheetId::new(id), title, TableArchetype::Column(tab)).map_err(err_str)?).map_err(err_str)?;
+    doc.select_in_navigator(&SheetId::from(id)).map_err(err_str)?;
     Ok(doc)
 }
 
@@ -3419,25 +2912,24 @@ fn add_result_sheet(doc: &mut ProjectDocument, id: &str, title: &str, src: Sheet
 }
 
 fn open_edit_driver(doc: ProjectDocument, rs_id: &SheetId, h: f64) -> EguiHumanPathDriver<'static, ShellTestState> {
-    let mut app = UiApp::from_session(Session::from_document(doc.clone()));
-    assert!(app.canvas_dialogs.open_edit_parameters(&doc, rs_id));
+    let mut app = app_from_doc(doc);
+    open_edit_on(&mut app, rs_id);
     ShellFixture::driver_at(app, 1280.0, h)
 }
 
 #[test]
 fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() -> TestRes {
-    // Part A: ImportReshape TidyLongPivot + target_kind + Paste Clipboard + x/rep/excl inputs.
     let (doc, _) = seed_column_doc("WF04 Import", "ds-seed", "Seed", ColumnDesignHint::UnpairedReplicates, &[("A", &[])])?;
-    let mut app = UiApp::from_session(Session::from_document(doc));
+    let mut app = app_from_doc(doc);
     let clipboard = Arc::new(StubPlatformClipboardAdapter::new());
     clipboard.write_text("X,Group,Rep,Excl,Val\n1,Ctrl,R1,0,10.5\n1,Ctrl,R2,0,11.5\n2,Drug,R1,0,22.0\n2,Drug,R2,1,99.0\n")?;
     app.set_clipboard_adapter(clipboard);
     app.canvas_dialogs.open_import_reshape();
 
     let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
-    click_all(&mut driver, &["import_paste.source.tidy", "import_paste.target.xy"])?;
+    click_seq(&mut driver, &["import_paste.source.tidy", "import_paste.target.xy"])?;
     assert_eq!(driver.state().app.grid.import_reshape.target_kind, TableKind::Xy);
-    click_all(&mut driver, &["import_paste.target.grouped", "import_paste.delim.comma", "import_paste.btn.paste_clipboard"])?;
+    click_seq(&mut driver, &["import_paste.target.grouped", "import_paste.delim.comma", "import_paste.btn.paste_clipboard"])?;
     assert_eq!(
         (driver.state().app.grid.import_reshape.target_kind, driver.state().app.grid.import_reshape.tidy_delimiter),
         (TableKind::Grouped, ',')
@@ -3454,26 +2946,27 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
     ] {
         set_textbox(&mut driver, wid, val)?;
     }
-    assert_widgets(&driver, &["import_paste.input.csv"])?;
+    assert!(has_widget(&driver, "import_paste.input.csv"));
     driver.click_widget_id("modal.ok")?;
     assert_eq!((driver.state().last_intent_error.as_ref(), &driver.state().app.canvas_dialogs.active_dialog), (None, &ActiveDialog::None));
-    assert_eq!(driver.state().app.document().data_sheets.len(), 2);
-    assert_eq!(driver.state().app.document().data_sheets[1].archetype.kind(), TableKind::Grouped);
+    assert_eq!(
+        (driver.state().app.document().data_sheets.len(), driver.state().app.document().data_sheets[1].archetype.kind()),
+        (2, TableKind::Grouped)
+    );
 
-    // Part B: Empty document CommitImportWizard with Clipboard origin.
-    let mut app_empty = UiApp::from_session(Session::from_document(ProjectDocument::new("Empty Doc Import").unwrap()));
+    let mut app_empty = app_from_doc(ProjectDocument::new("Empty Doc Import").unwrap());
     let clip2 = Arc::new(StubPlatformClipboardAdapter::new());
     clip2.write_text("10\t20\n30\t40\n")?;
     app_empty.set_clipboard_adapter(clip2);
-    app_empty.grid.import.open = true;
-    app_empty.grid.import.origin_kind = ImportOriginKind::Clipboard;
+    (app_empty.grid.import.open, app_empty.grid.import.origin_kind) = (true, ImportOriginKind::Clipboard);
 
     let mut driver2 = ShellFixture::driver_at(app_empty, 1280.0, 820.0);
     driver2.click_widget_id("import_paste.btn.paste_clipboard")?;
     assert!(driver2.state().app.grid.import.raw_text.contains("30\t40"));
     driver2.click_widget_id("modal.ok")?;
-    assert!(driver2.state().last_intent_error.is_none() && !driver2.state().app.grid.import.open);
-    assert_eq!(driver2.state().app.document().data_sheets.len(), 1);
+    assert!(
+        driver2.state().last_intent_error.is_none() && !driver2.state().app.grid.import.open && driver2.state().app.document().data_sheets.len() == 1
+    );
     let created = &driver2.state().app.document().data_sheets[0];
     assert_eq!((cell_number(created, 0, 0), cell_number(created, 1, 1)), (Some(10.0), Some(40.0)));
     Ok(())
@@ -3481,7 +2974,7 @@ fn r10_28_wf04_import_reshape_tidy_long_clipboard_and_empty_doc_import_wizard() 
 
 #[test]
 fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
-    let mut app = UiApp::from_session(Session::from_document(ProjectDocument::new("WF15 Power").unwrap()));
+    let mut app = app_from_doc(ProjectDocument::new("WF15 Power").unwrap());
     app.canvas_dialogs.open_power_wizard();
     let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
     for (wid, fam) in [
@@ -3492,7 +2985,7 @@ fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
         driver.click_widget_id(wid)?;
         assert_eq!(driver.state().app.canvas_dialogs.power_wizard.family, fam);
     }
-    click_all(&mut driver, &["modal.next", "power.effect_mode.pilot", "power.effect_mode.direct", "modal.next", "modal.next"])?;
+    click_seq(&mut driver, &["modal.next", "power.effect_mode.pilot", "power.effect_mode.direct", "modal.next", "modal.next"])?;
     assert_eq!(driver.state().app.canvas_dialogs.power_wizard.stage, PowerWizardStage::Results);
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
@@ -3508,7 +3001,6 @@ fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
         .clone();
     let power_rs_id = power_rs.id.clone();
 
-    // Part B: Cmd+T Parameter Re-Entry syncs state, exposes OK on every stage, edits & commits.
     let mut doc2 = driver.state().app.document().clone();
     let custom_spec = PowerAnalysisSpec {
         family: PowerTestFamily::TwoSamplePairedT,
@@ -3516,16 +3008,7 @@ fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
         tail_mode: PowerTailMode::TwoSided,
         alpha: 0.01,
         target_power: Some(0.90),
-        sample_size: None,
-        sample_size_group2: None,
-        allocation_ratio: 1.0,
         effect: PowerEffectSpec::Standardized(0.65),
-        num_groups: None,
-        chi_square_df: 1.0,
-        two_proportions_mode: Default::default(),
-        continuity_correction: false,
-        correlation_method: Default::default(),
-        info_sheet_id: None,
         ..Default::default()
     };
     let mut edit_spec =
@@ -3541,14 +3024,14 @@ fn r10_28_wf15_power_studio_family_aliases_and_cmd_t_reentry() -> TestRes {
             && (pw.target_power - 0.90).abs() < 1e-12
             && (pw.standardized_effect - 0.65).abs() < 1e-12
     );
-    assert_widgets(&driver2, &["modal.ok"])?;
-    click_all(&mut driver2, &["power.solve.power", "modal.next", "modal.next"])?;
+    assert!(has_widget(&driver2, "modal.ok"));
+    click_seq(&mut driver2, &["power.solve.power", "modal.next", "modal.next"])?;
     assert_eq!(driver2.state().app.canvas_dialogs.power_wizard.stage, PowerWizardStage::SignificanceAndSolve);
     assert_widget_enabled(&driver2, "power.one_sided", true)?;
-    click_all(&mut driver2, &["power.one_sided", "modal.ok"])?;
+    click_seq(&mut driver2, &["power.one_sided", "modal.ok"])?;
     assert!(driver2.state().last_intent_error.is_none() && driver2.state().app.canvas_dialogs.active_dialog == ActiveDialog::None);
-    let AnalysisKind::PowerAnalysis(ref pa) = driver2.state().app.document().result_sheet(&power_rs_id).unwrap().analysis.kind else {
-        panic!("expected PowerAnalysis");
+    let AnalysisKind::PowerAnalysis(ref pa) = result_sheet(&driver2.state().app, &power_rs_id)?.analysis.kind else {
+        panic!("expected PowerAnalysis")
     };
     assert!(pa.solve_target == PowerSolveTarget::Power && matches!(pa.tail_mode, PowerTailMode::OneSided(_)));
     Ok(())
@@ -3581,7 +3064,7 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
     for wid in ci_wids {
         assert_widget_enabled(&driver, wid, false)?;
     }
-    click_all(&mut driver, &["edit.cont.or_rr", "edit.cont.sens_spec"])?;
+    click_seq(&mut driver, &["edit.cont.or_rr", "edit.cont.sens_spec"])?;
     for wid in ci_wids {
         assert_widget_enabled(&driver, wid, true)?;
         driver.click_widget_id(wid)?;
@@ -3593,12 +3076,10 @@ fn r10_28_wf19_contingency_attributable_risk_and_r6_ci_selectors() -> TestRes {
         ("edit.contingency.ci.newcombe_wilson", "ARR CI: Newcombe-Wilson"),
         ("edit.contingency.ci.wilson_brown", "Diag CI: Wilson-Brown"),
     ] {
-        let node = driver.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing {wid}"))?;
-        assert_eq!(node.label, expected_label);
+        assert_eq!(widget_label(&driver, wid)?, expected_label);
     }
-    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| n.enabled));
+    assert!(widget_enabled(&driver, "modal.ok")?);
 
-    // 3x2 disables 2x2 ratio/diag toggles and CI selectors.
     let driver3 = make_cont(3, 2, false);
     for wid in ["edit.cont.or_rr", "edit.contingency.ci.baptista_pike", "edit.contingency.ci.newcombe_wilson"] {
         assert_widget_enabled(&driver3, wid, false)?;
@@ -3619,20 +3100,22 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
     doc.data_sheets.push(ds_grp);
     doc.active_sheet_id = Some(ds_id.clone());
 
-    // Part A: Standalone Normalize modal defaults and graph creation.
-    let mut app = UiApp::from_session(Session::from_document(doc));
-    app.egui_views.transform_modals.open_kind = Some(TransformModalKind::Normalize);
-    app.egui_views.transform_modals.target_sheet_id = Some(ds_id.clone());
+    let mut app = app_from_doc(doc);
+    (app.egui_views.transform_modals.open_kind, app.egui_views.transform_modals.target_sheet_id) =
+        (Some(TransformModalKind::Normalize), Some(ds_id.clone()));
     assert!(app.egui_views.transform_modals.normalize.percent && app.egui_views.transform_modals.normalize.per_dataset);
     let mut driver = ShellFixture::driver_at(app, 1280.0, 820.0);
-    assert_widgets(&driver, &["edit.transform.norm_percent", "edit.transform.norm_per_dataset", "edit.transform.normalize.create_graph"])?;
-    click_all(&mut driver, &["edit.transform.normalize.create_graph", "modal.ok"])?;
+    assert_present(
+        &driver,
+        &["edit.transform.norm_percent", "edit.transform.norm_per_dataset", "edit.transform.normalize.create_graph"],
+        "normalize defaults",
+    );
+    click_seq(&mut driver, &["edit.transform.normalize.create_graph", "modal.ok"])?;
     assert_eq!(driver.state().last_intent_error, None);
     assert_eq!((driver.state().app.document().result_sheets.len(), driver.state().app.document().graph_sheets.len()), (1, 1));
     let norm_rs_id = driver.state().app.document().result_sheets[0].id.clone();
     assert_eq!(driver.state().app.document().graph_sheets[0].spec.primary_source_sheet_id, norm_rs_id);
 
-    // Part B: Cmd+T edit mode on Normalize ResultSheet persists flags + creates graph.
     let mut doc2 = ProjectDocument::new("WF61 CmdT").unwrap();
     doc2.data_sheets = driver.state().app.document().data_sheets.clone();
     let rs2_id = add_result_sheet(
@@ -3649,7 +3132,7 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
         }),
     );
     let mut driver2 = open_edit_driver(doc2, &rs2_id, 820.0);
-    click_all(
+    click_seq(
         &mut driver2,
         &[
             "edit.transform.norm_zero.2",
@@ -3662,7 +3145,7 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
     )?;
     assert_eq!(driver2.state().last_intent_error, None);
     let AnalysisKind::Transform(TransformAnalysisSpec::Normalize { ref zero_anchor, ref hundred_anchor, output_percent, per_data_set }) =
-        driver2.state().app.document().result_sheet(&rs2_id).unwrap().analysis.kind
+        result_sheet(&driver2.state().app, &rs2_id)?.analysis.kind
     else {
         panic!("expected Normalize spec");
     };
@@ -3670,8 +3153,10 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
         (zero_anchor, hundred_anchor, output_percent, per_data_set),
         (&NormalizeAnchor::FixedValue(0.0), &NormalizeAnchor::ColumnSum, false, false)
     );
-    assert_eq!(driver2.state().app.document().graph_sheets.len(), 1);
-    assert_eq!(driver2.state().app.document().graph_sheets[0].spec.primary_source_sheet_id, rs2_id);
+    assert_eq!(
+        (driver2.state().app.document().graph_sheets.len(), &driver2.state().app.document().graph_sheets[0].spec.primary_source_sheet_id),
+        (1, &rs2_id)
+    );
     Ok(())
 }
 
@@ -3679,7 +3164,7 @@ fn r10_28_wf61_normalize_defaults_checkboxes_and_create_graph() -> TestRes {
 // Format Axes, Transform Modals, and Correlation/Two-Group Diagnostics
 // ===========================================================================
 
-fn make_xy_and_graph_doc() -> Result<(ProjectDocument, SheetId, SheetId), String> {
+fn make_gwf_xy_graph_doc() -> Result<(ProjectDocument, SheetId, SheetId), String> {
     let (mut doc, xy_id) = seed_xy_doc(
         "GWF Gap Sweep Doc",
         "ds-xy",
@@ -3689,48 +3174,45 @@ fn make_xy_and_graph_doc() -> Result<(ProjectDocument, SheetId, SheetId), String
         &[("Y1", &[20.0, 40.0, 60.0, 80.0]), ("Y2", &[5.0, 10.0, 15.0, 20.0])],
     )?;
     let gid = add_init_graph(&mut doc, &xy_id, "gs-xy", GraphKind::Xy)?;
-    doc.select_in_navigator(&gid).map_err(|e| e.to_string())?;
+    doc.select_in_navigator(&gid).map_err(err_str)?;
     Ok((doc, xy_id, gid))
 }
 
 #[test]
 fn gwf_18_format_axes_major_tick_interval_and_minor_ticks() -> TestRes {
-    let (doc, _xy_id, gid) = make_xy_and_graph_doc()?;
-    let app = new_human_app(doc);
-    let mut driver = make_sync_driver(app, 1280.0, 800.0);
+    let (doc, _xy_id, gid) = make_gwf_xy_graph_doc()?;
+    let mut driver = make_sync_driver(new_human_app(doc), 1280.0, 800.0);
     open_graph_inspector(&mut driver, &gid, "axes")?;
     inspector_click(&mut driver, "inspector.graph.axes.target.Y")?;
     ensure_inspector_advanced(&mut driver, "axes")?;
-    scroll_inspector_to(&mut driver, "inspector.graph.axes.major_tick_interval")?;
-    assert_widgets(&driver, &["inspector.graph.axes.major_tick_interval"])?;
-    scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_per_interval")?;
-    assert_widgets(&driver, &["inspector.graph.axes.minor_ticks_per_interval"])?;
+    for wid in ["inspector.graph.axes.major_tick_interval", "inspector.graph.axes.minor_ticks_per_interval"] {
+        scroll_inspector_to(&mut driver, wid)?;
+        assert!(has_widget(&driver, wid));
+    }
     assert_modal_parity(&driver, "GraphInspector Axes initial")?;
 
-    // Invalid interval (<= 0) displays error and blocks commit.
     scroll_inspector_to(&mut driver, "inspector.graph.axes.major_tick_interval")?;
     set_textbox_and_commit(&mut driver, "inspector.graph.axes.major_tick_interval", "0")?;
     scroll_inspector_to(&mut driver, "inspector.graph.axes.ticks_error")?;
-    assert_widgets(&driver, &["inspector.graph.axes.ticks_error"])?;
-    assert_eq!(driver.state().app.document().graph_sheet(&gid).ok_or("missing graph")?.spec.y_axis.segments[0].major_tick_interval, None);
+    assert!(has_widget(&driver, "inspector.graph.axes.ticks_error"));
+    assert_eq!(graph_sheet(&driver.state().app, gid.as_str())?.spec.y_axis.segments[0].major_tick_interval, None);
 
-    // Valid major tick interval = 5 and minor ticks = 9 via text + stepper.
     scroll_inspector_to(&mut driver, "inspector.graph.axes.major_tick_interval")?;
     set_textbox_and_commit(&mut driver, "inspector.graph.axes.major_tick_interval", "5")?;
-    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.axes.ticks_error").is_none());
+    assert!(!has_widget(&driver, "inspector.graph.axes.ticks_error"));
     scroll_inspector_to(&mut driver, "inspector.graph.axes.minor_ticks_per_interval")?;
     set_textbox_and_commit(&mut driver, "inspector.graph.axes.minor_ticks_per_interval", "8")?;
     inspector_click(&mut driver, "inspector.graph.axes.minor_ticks.plus")?;
     driver.advance_time(0.6);
 
-    let gs = driver.state().app.document().graph_sheet(&gid).ok_or("missing graph after commit")?;
+    let gs = graph_sheet(&driver.state().app, gid.as_str())?;
     assert_eq!((gs.spec.y_axis.segments[0].major_tick_interval, gs.spec.y_axis.segments[0].minor_ticks_per_interval), (Some(5.0), 9));
     Ok(())
 }
 
 #[test]
 fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes {
-    let (mut doc, xy_id, _gid) = make_xy_and_graph_doc()?;
+    let (mut doc, xy_id, _gid) = make_gwf_xy_graph_doc()?;
     let mv_ds = build_mv_sheet(
         "ds-mv",
         "MV Cohort",
@@ -3745,8 +3227,8 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
         },
     )?;
     let mv_id = mv_ds.id.clone();
-    doc.add_data_sheet(mv_ds).map_err(|e| e.to_string())?;
-    doc.select_in_navigator(&xy_id).map_err(|e| e.to_string())?;
+    doc.add_data_sheet(mv_ds).map_err(err_str)?;
+    doc.select_in_navigator(&xy_id).map_err(err_str)?;
     let mut driver = make_human_sync_driver(doc, 1280.0, 800.0);
 
     let open_xform = |drv: &mut EguiHumanPathDriver<'_, ShellTestState>, sid: &SheetId, kind: TransformModalKind, label: &str| -> TestRes {
@@ -3755,9 +3237,8 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
         assert_modal_parity(drv, label)
     };
 
-    // 1. Standalone Transpose (`WF-55`) + Cmd+T re-entry.
     open_xform(&mut driver, &xy_id, TransformModalKind::Transpose, "Transpose modal")?;
-    click_all(&mut driver, &["edit.transform.transpose.swap_titles", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.transpose.swap_titles", "modal.ok"])?;
     assert_eq!(driver.state().last_intent_error, None);
     let transpose_rs = driver
         .state()
@@ -3768,19 +3249,20 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
         .find(|rs| matches!(rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::Transpose { .. })))
         .ok_or("missing Transpose result sheet")?
         .clone();
-    assert_eq!(transpose_rs.status, ResultStatus::UpToDate);
-    assert_eq!(transpose_rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: false }));
+    assert_eq!(
+        (transpose_rs.status, transpose_rs.analysis.kind),
+        (ResultStatus::UpToDate, AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: false }))
+    );
 
     open_edit_params_driver(&mut driver, &transpose_rs.id)?;
-    click_all(&mut driver, &["edit.transform.transpose.swap_titles", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.transpose.swap_titles", "modal.ok"])?;
     assert_eq!(
-        driver.state().app.document().result_sheet(&transpose_rs.id).ok_or("missing updated transpose")?.analysis.kind,
+        result_sheet(&driver.state().app, &transpose_rs.id)?.analysis.kind,
         AnalysisKind::Transform(TransformAnalysisSpec::Transpose { swap_row_and_column_titles: true })
     );
 
-    // 2. Standalone PruneRows (`WF-06`): step K=2 -> K=3, enable average_window, commit.
     open_xform(&mut driver, &xy_id, TransformModalKind::PruneRows, "PruneRows modal")?;
-    click_all(&mut driver, &["edit.transform.prune.every_k.plus", "edit.transform.prune.average_window", "modal.ok"])?;
+    click_seq(&mut driver, &["edit.transform.prune.every_k.plus", "edit.transform.prune.average_window", "modal.ok"])?;
     assert_eq!(driver.state().last_intent_error, None);
     let prune_rs = driver
         .state()
@@ -3790,20 +3272,20 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
         .iter()
         .find(|rs| matches!(rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { .. })))
         .ok_or("missing PruneRows result sheet")?;
-    assert_eq!(prune_rs.status, ResultStatus::UpToDate);
-    assert_eq!(prune_rs.analysis.kind, AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows: 3, average_window: true }));
+    assert_eq!(
+        (&prune_rs.status, &prune_rs.analysis.kind),
+        (&ResultStatus::UpToDate, &AnalysisKind::Transform(TransformAnalysisSpec::PruneRows { every_k_rows: 3, average_window: true }))
+    );
 
-    // 3. Standalone MV Filter & Transform (`WF-31`).
     open_xform(&mut driver, &mv_id, TransformModalKind::MvFilterAndTransform, "MvFilterAndTransform modal")?;
     set_textbox(&mut driver, "edit.transform.derived_title", "LogDose")?;
     set_textbox(&mut driver, "edit.transform.formula", "ln([Dose] + 1)")?;
-    click_all(&mut driver, &["edit.transform.add_derived", "edit.tab.select_rows"])?;
+    click_seq(&mut driver, &["edit.transform.add_derived", "edit.tab.select_rows"])?;
     set_textbox(&mut driver, "edit.transform.filter_formula", "[Dose] > 1")?;
-    click_all(&mut driver, &["edit.tab.select_cols", "edit.transform.col.1", "edit.tab.target_format", "edit.transform.target_archetype.grouped"])?;
+    click_seq(&mut driver, &["edit.tab.select_cols", "edit.transform.col.1", "edit.tab.target_format", "edit.transform.target_archetype.grouped"])?;
     let rs_before = driver.state().app.document().result_sheets.len();
     driver.click_widget_id("modal.ok")?;
-    assert_eq!(driver.state().last_intent_error, None);
-    assert_eq!(driver.state().app.document().result_sheets.len(), rs_before + 1);
+    assert_eq!((driver.state().last_intent_error.as_ref(), driver.state().app.document().result_sheets.len()), (None, rs_before + 1));
     let mv_rs = driver.state().app.document().result_sheets.last().ok_or("missing MV SelectAndTransform result")?;
     assert_eq!((mv_rs.status.clone(), mv_rs.analysis.selected_data_sets.clone()), (ResultStatus::UpToDate, vec![0, 2]));
     match &mv_rs.analysis.kind {
@@ -3814,10 +3296,9 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
         other => return Err(format!("expected SelectAndTransform, got {other:?}")),
     }
 
-    // 4. Standalone Extract & Rearrange with typed role dropdowns, preview, validation, and Cmd+T reopen.
     open_xform(&mut driver, &mv_id, TransformModalKind::ExtractAndRearrange, "ExtractAndRearrange modal")?;
-    click_all(&mut driver, &["edit.transform.target_archetype.column", "edit.transform.extract.include_prefixes", "edit.tab.data_arrangement"])?;
-    assert_widgets(
+    click_seq(&mut driver, &["edit.transform.target_archetype.column", "edit.transform.extract.include_prefixes", "edit.tab.data_arrangement"])?;
+    assert_present(
         &driver,
         &[
             "edit.transform.extract.role.group",
@@ -3825,10 +3306,10 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
             "edit.transform.extract.role.subject",
             "edit.transform.extract.preview",
         ],
-    )?;
-    assert!(driver.state().views.transform_modals.validation_error.is_some());
-    assert!(!driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?.enabled);
-    click_all(
+        "extract roles",
+    );
+    assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
+    click_seq(
         &mut driver,
         &[
             "edit.transform.extract.role.group",
@@ -3837,11 +3318,10 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
             "edit.transform.extract.role.response.opt.1",
         ],
     )?;
-    assert!(driver.state().views.transform_modals.validation_error.is_some());
-    assert!(!driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?.enabled);
-    click_all(&mut driver, &["edit.transform.extract.role.response", "edit.transform.extract.role.response.opt.2"])?;
+    assert!(driver.state().views.transform_modals.validation_error.is_some() && !widget_enabled(&driver, "modal.ok")?);
+    click_seq(&mut driver, &["edit.transform.extract.role.response", "edit.transform.extract.role.response.opt.2"])?;
     assert_eq!(driver.state().views.transform_modals.validation_error, None);
-    let preview_lbl = driver.frame_meta().find_by_widget_id("edit.transform.extract.preview").ok_or("missing preview")?.label.clone();
+    let preview_lbl = widget_label(&driver, "edit.transform.extract.preview")?;
     assert!(preview_lbl.contains("Column") && preview_lbl.contains("2 rows"), "unexpected preview label: {preview_lbl}");
     driver.click_widget_id("modal.ok")?;
     assert_eq!(driver.state().last_intent_error, None);
@@ -3849,30 +3329,22 @@ fn gwf_19_transform_modals_transpose_prune_and_select_and_transform() -> TestRes
     assert_eq!(ext_rs.status, ResultStatus::UpToDate);
     assert!(matches!(
         &ext_rs.analysis.kind,
-        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
-            target_archetype: TableKind::Column,
-            include_variable_name_prefixes: true,
-            roles: Some(r),
-            ..
-        }) if r.group == Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm")))
-            && r.response == Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response")))
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype: TableKind::Column, include_variable_name_prefixes: true, roles: Some(r), .. })
+            if r.group == Some(ExtractColumnRef::Name(String::from("Arm"))) && r.response == Some(ExtractColumnRef::Name(String::from("Response")))
     ));
     open_edit_params_driver(&mut driver, &ext_rs.id)?;
-    assert!(driver.state().views.transform_modals.extract.include_prefixes);
-    assert_eq!(driver.state().views.transform_modals.extract.roles.group, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Arm"))));
-    assert_eq!(driver.state().views.transform_modals.extract.roles.response, Some(curvebook_doc::ExtractColumnRef::Name(String::from("Response"))));
-    click_all(&mut driver, &["edit.tab.data_arrangement", "modal.cancel"])?;
+    let ex = &driver.state().views.transform_modals.extract;
+    assert!(
+        ex.include_prefixes
+            && ex.roles.group == Some(ExtractColumnRef::Name(String::from("Arm")))
+            && ex.roles.response == Some(ExtractColumnRef::Name(String::from("Response")))
+    );
+    click_seq(&mut driver, &["edit.tab.data_arrangement", "modal.cancel"])?;
 
-    // 5. Engine string shorthand `select_and_transform` parses `target_archetype` & `derived_columns`.
     let _ = run_sheet_cmd(
         &mut driver.state_mut().app,
         "transform.run",
-        json!({
-            "source_sheet_id": mv_id.as_str(),
-            "kind": "select_and_transform",
-            "target_archetype": "Grouped",
-            "derived_columns": [{ "title": "Scaled", "formula": "[Response] * 2" }],
-        }),
+        json!({ "source_sheet_id": mv_id.as_str(), "kind": "select_and_transform", "target_archetype": "Grouped", "derived_columns": [{ "title": "Scaled", "formula": "[Response] * 2" }] }),
     )?;
     match &driver.state().app.document().result_sheets.last().ok_or("missing shorthand result")?.analysis.kind {
         AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform { target_archetype, derived_columns, .. }) => {
@@ -4074,12 +3546,6 @@ fn r10_1_spike_analyze_and_edit_params_one_way_anova_human_path() {
 
 #[test]
 fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
-    use curvebook_doc::{
-        AnalysisSpec, ConfidenceLevel, DataSheet, FitMethod, GlmFamily, GlmSpec, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
-        NonlinearFitSpec, OneWayAnovaSpec, TableArchetype,
-    };
-
-    // 1. GLM: saved default copies family/VIF/confidence while keeping the new table's response & predictor columns.
     let mut doc = ProjectDocument::new("Saved Defaults GLM+NL").unwrap();
     let mut mv = MultipleVariablesTable::new(4, 4).unwrap();
     for (idx, var) in mv.variables.iter_mut().enumerate() {
@@ -4089,6 +3555,14 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
         }
     }
     doc.add_data_sheet(DataSheet::new("mv-1", "MV1", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+
+    let open_create = |mut app: UiApp, spec: AnalysisSpec| -> EguiHumanPathDriver<'static, ShellTestState> {
+        let snap = app.document().clone();
+        app.canvas_dialogs.open_edit_parameters_for_create(&snap, spec, None);
+        let mut drv = make_sync_driver(app, 1120.0, 760.0);
+        drv.run_settled();
+        drv
+    };
 
     let mut saved_glm = AnalysisSpec::new(
         "saved-glm",
@@ -4103,7 +3577,6 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
     )
     .unwrap();
     saved_glm.confidence_level = ConfidenceLevel::from_percent(99.0).unwrap();
-
     let create_glm = AnalysisSpec::new(
         "pending-glm",
         "mv-1",
@@ -4116,50 +3589,28 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
         }),
     )
     .unwrap();
-
-    let mut app = UiApp::from_session(Session::from_document(doc.clone()));
+    let mut app = app_from_doc(doc.clone());
     app.egui_views.stats_modals.saved_defaults.push(saved_glm);
-    let doc_snap = app.document().clone();
-    app.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, create_glm, None);
-    let mut drv = make_sync_driver(app, 1120.0, 760.0);
-    drv.run_settled();
+    let drv = open_create(app, create_glm);
     let glm_draft = drv.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("glm draft");
     assert_eq!(glm_draft.confidence_level, ConfidenceLevel::from_percent(99.0).unwrap());
-    let AnalysisKind::GeneralizedLinearModel(ref glm) = glm_draft.kind else {
-        panic!("expected GLM");
-    };
-    assert_eq!(glm.family, GlmFamily::Poisson);
-    assert!(!glm.compute_vif);
-    assert_eq!(glm.response_column, 3, "response column chosen on new table must be preserved");
-    assert_eq!(glm.predictor_columns, vec![2], "predictor columns chosen on new table must be preserved");
+    let AnalysisKind::GeneralizedLinearModel(ref glm) = glm_draft.kind else { panic!("expected GLM") };
+    assert!((glm.family, glm.compute_vif, glm.response_column) == (GlmFamily::Poisson, false, 3) && glm.predictor_columns == vec![2]);
 
-    // 2. NonlinearRegression: saved default preserves new equation_id, mv_x_columns, mv_y_column while applying fit method.
     let mut saved_nl_spec = NonlinearFitSpec::new("log_agonist_vs_response_4pl");
-    saved_nl_spec.method = FitMethod::RobustCauchy;
-    saved_nl_spec.mv_x_columns = vec![0];
-    saved_nl_spec.mv_y_column = Some(1);
-    let saved_nl = AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(Box::new(saved_nl_spec))).unwrap();
-
+    (saved_nl_spec.method, saved_nl_spec.mv_x_columns, saved_nl_spec.mv_y_column) = (FitMethod::RobustCauchy, vec![0], Some(1));
     let mut create_nl_spec = NonlinearFitSpec::new("exponential_one_phase_decay");
-    create_nl_spec.mv_x_columns = vec![2];
-    create_nl_spec.mv_y_column = Some(3);
-    let create_nl = AnalysisSpec::new("pending-nl", "mv-1", AnalysisKind::NonlinearRegression(Box::new(create_nl_spec))).unwrap();
+    (create_nl_spec.mv_x_columns, create_nl_spec.mv_y_column) = (vec![2], Some(3));
+    let mut app_nl = app_from_doc(doc);
+    app_nl.egui_views.fit_modal.saved_default_spec =
+        Some(AnalysisSpec::new("saved-nl", "mv-other", AnalysisKind::NonlinearRegression(Box::new(saved_nl_spec))).unwrap());
+    let drv_nl = open_create(app_nl, AnalysisSpec::new("pending-nl", "mv-1", AnalysisKind::NonlinearRegression(Box::new(create_nl_spec))).unwrap());
+    let AnalysisKind::NonlinearRegression(ref nl) = *draft_kind(&drv_nl) else { panic!("expected NonlinearRegression") };
+    assert!(
+        (nl.method, nl.equation_id.as_str(), nl.mv_y_column) == (FitMethod::RobustCauchy, "exponential_one_phase_decay", Some(3))
+            && nl.mv_x_columns == vec![2]
+    );
 
-    let mut app_nl = UiApp::from_session(Session::from_document(doc));
-    app_nl.egui_views.fit_modal.saved_default_spec = Some(saved_nl);
-    let doc_snap = app_nl.document().clone();
-    app_nl.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, create_nl, None);
-    let mut drv_nl = make_sync_driver(app_nl, 1120.0, 760.0);
-    drv_nl.run_settled();
-    let AnalysisKind::NonlinearRegression(ref nl) = drv_nl.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("nl draft").kind else {
-        panic!("expected NonlinearRegression");
-    };
-    assert_eq!(nl.method, FitMethod::RobustCauchy);
-    assert_eq!(nl.equation_id, "exponential_one_phase_decay", "chosen equation_id must survive saved default");
-    assert_eq!(nl.mv_x_columns, vec![2]);
-    assert_eq!(nl.mv_y_column, Some(3));
-
-    // 3. OneWayAnova: Dunnett control_column = 0 saved on full table is sanitized onto selected [1, 2].
     let (doc_anova, col_sid) = seed_column_doc(
         "ANOVA Default",
         "col-anova",
@@ -4168,40 +3619,31 @@ fn cb097_saved_defaults_preserve_columns_and_equations_across_tables() {
         &[("Excluded", &[1.0, 2.0, 3.0]), ("Ctrl", &[4.0, 5.0, 6.0]), ("Treated", &[8.0, 9.0, 10.0])],
     )
     .unwrap();
-    let mut app_anova = UiApp::from_session(Session::from_document(doc_anova));
-    let saved_anova = AnalysisSpec::new(
-        "saved-anova",
-        "col-other",
-        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
-            multiplicity: MultiplicitySpec {
-                method: MultiplicityMethod::Dunnett { control_column: 0 },
-                threshold: 0.01,
-                ..MultiplicitySpec::default()
-            },
-            ..OneWayAnovaSpec::default()
-        }),
-    )
-    .unwrap();
+    let mut app_anova = app_from_doc(doc_anova);
+    app_anova.egui_views.anova_modal.saved_default_spec = Some(
+        AnalysisSpec::new(
+            "saved-anova",
+            "col-other",
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                multiplicity: MultiplicitySpec {
+                    method: MultiplicityMethod::Dunnett { control_column: 0 },
+                    threshold: 0.01,
+                    ..MultiplicitySpec::default()
+                },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .unwrap(),
+    );
     let mut create_anova = AnalysisSpec::new("pending-anova", col_sid, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
     create_anova.selected_data_sets = vec![1, 2];
-    app_anova.egui_views.anova_modal.saved_default_spec = Some(saved_anova);
-    let doc_snap = app_anova.document().clone();
-    app_anova.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, create_anova, None);
-    let mut drv_anova = make_sync_driver(app_anova, 1120.0, 760.0);
-    drv_anova.run_settled();
-    let AnalysisKind::OneWayAnova(ref an) = drv_anova.state().app.canvas_dialogs.edit_params.draft.as_ref().expect("anova draft").kind else {
-        panic!("expected OneWayAnova");
-    };
-    assert!((an.multiplicity.threshold - 0.01).abs() < 1e-12);
-    assert_eq!(an.multiplicity.method, MultiplicityMethod::Dunnett { control_column: 1 });
+    let drv_anova = open_create(app_anova, create_anova);
+    let AnalysisKind::OneWayAnova(ref an) = *draft_kind(&drv_anova) else { panic!("expected OneWayAnova") };
+    assert!((an.multiplicity.threshold - 0.01).abs() < 1e-12 && an.multiplicity.method == MultiplicityMethod::Dunnett { control_column: 1 });
 }
 
 #[test]
 fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_control() {
-    use curvebook_doc::{AnalysisSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec};
-    use curvebook_ui_egui::egui_shell::StatParamsIntent;
-    use curvebook_ui_egui::modal_predicates::evaluate_dialog_button;
-
     let (doc, col_sid) = seed_column_doc(
         "Dunnett",
         "col-dunnett",
@@ -4210,28 +3652,20 @@ fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_
         &[("Excluded", &[1.0, 2.0, 3.0]), ("Ctrl", &[4.0, 5.0, 6.0]), ("Treated", &[8.0, 9.0, 10.0])],
     )
     .unwrap();
-    let mut app = UiApp::from_session(Session::from_document(doc));
+    let mut app = app_from_doc(doc);
     let mut spec = AnalysisSpec::new("pending-dunnett", col_sid, AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
     spec.selected_data_sets = vec![1, 2];
-
     let doc_snap = app.document().clone();
     app.canvas_dialogs.open_edit_parameters_for_create(&doc_snap, spec, None);
     assert_eq!(app.canvas_dialogs.edit_params.control_column, 1, "must default to first analyzed column");
 
-    let mut intents = PendingUiIntents::new();
-    intents.push(UiIntent::StatParams(StatParamsIntent::SetCompareAgainstControl { enabled: true }));
-    intents.commit_if_settled(&mut app, false).unwrap();
+    push_stat_intent(&mut app, StatParamsIntent::SetCompareAgainstControl { enabled: true });
     assert_eq!(app.canvas_dialogs.edit_params.control_column, 1);
+    for expected in [2, 1] {
+        push_stat_intent(&mut app, StatParamsIntent::CycleControlColumn);
+        assert_eq!(app.canvas_dialogs.edit_params.control_column, expected);
+    }
 
-    // Cycle twice: must alternate strictly across [1, 2], never excluded column 0.
-    intents.push(UiIntent::StatParams(StatParamsIntent::CycleControlColumn));
-    intents.commit_if_settled(&mut app, false).unwrap();
-    assert_eq!(app.canvas_dialogs.edit_params.control_column, 2);
-    intents.push(UiIntent::StatParams(StatParamsIntent::CycleControlColumn));
-    intents.commit_if_settled(&mut app, false).unwrap();
-    assert_eq!(app.canvas_dialogs.edit_params.control_column, 1);
-
-    // Force invalid excluded control column 0 -> OK disabled & commit refused rather than saving Failed ResultSheet.
     if let Some(d) = &mut app.canvas_dialogs.edit_params.draft {
         d.update_kind(AnalysisKind::OneWayAnova(OneWayAnovaSpec {
             multiplicity: MultiplicitySpec { method: MultiplicityMethod::Dunnett { control_column: 0 }, ..MultiplicitySpec::default() },
@@ -4239,29 +3673,21 @@ fn cb099_dunnett_defaults_and_cycles_within_analyzed_columns_and_blocks_invalid_
         }));
     }
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "ok").expect("ok button enablement");
-    assert!(!ok_en.enabled);
-    assert!(ok_en.disabled_reason.as_deref().is_some_and(|r| r.contains("analyzed columns")));
-
+    assert!(!ok_en.enabled && ok_en.disabled_reason.as_deref().is_some_and(|r| r.contains("analyzed columns")));
     let err = curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog(&mut app).unwrap_err();
-    assert!(err.contains("analyzed columns"));
-    assert_eq!(app.document().result_sheets.len(), 0);
+    assert!(err.contains("analyzed columns") && app.document().result_sheets.is_empty());
 }
 
 #[test]
 fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes {
-    use crate::helpers::has_widget;
-    use curvebook_doc::{CellValue, MultiplicitySpec};
-    use curvebook_ui_egui::egui_shell::StatParamsIntent;
-    // CB-100 via real StatParamsIntent path: switching ANOVA method to Kruskal-Wallis and back restores Bonferroni / None.
     let (doc_anova, col_a_sid) = seed_column_doc(
         "PostHoc Memory",
         "col-ph",
         "Cols",
         ColumnDesignHint::UnpairedReplicates,
         &[("A", &[1.0, 2.0, 3.0]), ("B", &[4.0, 5.0, 6.0]), ("C", &[7.0, 8.0, 9.0])],
-    )
-    .unwrap();
-    let mut app_ph = UiApp::from_session(Session::from_document(doc_anova));
+    )?;
+    let mut app_ph = app_from_doc(doc_anova);
     let mut spec_ph = AnalysisSpec::new(
         "pending-ph",
         col_a_sid,
@@ -4274,41 +3700,29 @@ fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes
     spec_ph.selected_data_sets = vec![0, 1, 2];
     let snap = app_ph.document().clone();
     app_ph.canvas_dialogs.open_edit_parameters_for_create(&snap, spec_ph, None);
-    let mut intents = PendingUiIntents::new();
-    intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from("kruskal_wallis") }));
-    intents.commit_if_settled(&mut app_ph, false).unwrap();
-    intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from("ordinary_anova") }));
-    intents.commit_if_settled(&mut app_ph, false).unwrap();
-    assert!(matches!(
-        &app_ph.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind,
-        AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::Bonferroni
-    ));
+    for m in ["kruskal_wallis", "ordinary_anova"] {
+        push_stat_intent(&mut app_ph, StatParamsIntent::SetOneWayMethod { method: String::from(m) });
+    }
+    assert!(
+        matches!(&app_ph.canvas_dialogs.edit_params.draft.as_ref().unwrap().kind, AnalysisKind::OneWayAnova(a) if a.multiplicity.method == MultiplicityMethod::Bonferroni)
+    );
 
-    // CB-103: Graph ranks creates `col-mw_ranks_data` with pooled ranks 1..=N and plots it on `col-mw_ranks`.
     let (mut doc_mw, mw_sid) =
-        seed_column_doc("Ranks", "col-mw", "Col", ColumnDesignHint::UnpairedReplicates, &[("Low", &[100.0, 200.0]), ("High", &[900.0, 990.0])])
-            .unwrap();
-    let rs_mw = ResultSheet::new(
-        AnalysisSpec::new(
-            "res-mw",
-            mw_sid,
-            AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+        seed_column_doc("Ranks", "col-mw", "Col", ColumnDesignHint::UnpairedReplicates, &[("Low", &[100.0, 200.0]), ("High", &[900.0, 990.0])])?;
+    let rs_mw = make_result_sheet(
+        "res-mw",
+        mw_sid.as_str(),
+        None,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::MannWhitneyU, ..Default::default() }),
+    )?;
     doc_mw.add_result_sheet(rs_mw.clone()).unwrap();
-    let mut app_mw = UiApp::from_session(Session::from_document(doc_mw));
+    let mut app_mw = app_from_doc(doc_mw);
     app_mw.canvas_dialogs.edit_params.open_for_result(&rs_mw);
     app_mw.canvas_dialogs.edit_params.graph_ranks = true;
-    let rank_intents = app_mw.canvas_dialogs.edit_params.commit_intents(Some(app_mw.document()));
-    for i in rank_intents {
-        app_mw.execute_command(&i.command_id, i.params).map_err(|e| e.to_string())?;
+    for i in app_mw.canvas_dialogs.edit_params.commit_intents(Some(app_mw.document())) {
+        exec(&mut app_mw, &i.command_id, i.params)?;
     }
-    let rank_ds = app_mw.document().data_sheet(&SheetId::new("col-mw_ranks_data")).ok_or("missing col-mw_ranks_data")?;
-    let TableArchetype::Column(rank_col) = &rank_ds.archetype else {
-        return Err(String::from("expected Column archetype for ranks data"));
-    };
+    let rank_col = col_table(&app_mw, "col-mw_ranks_data")?;
     let vals: Vec<Option<f64>> = (0..2)
         .flat_map(|c| {
             (0..2).map(move |r| match rank_col.data_sets[c].cells[r][0].value {
@@ -4318,26 +3732,29 @@ fn cb100_cb103_cb064_posthoc_memory_rank_plot_and_rank_alternatives() -> TestRes
         })
         .collect();
     assert_eq!(vals, vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
-    let rank_gs = app_mw.document().graph_sheet(&SheetId::new("col-mw_ranks")).ok_or("missing col-mw_ranks")?;
-    assert_eq!(rank_gs.spec.primary_source_sheet_id, SheetId::new("col-mw_ranks_data"));
+    assert_eq!(graph_sheet(&app_mw, "col-mw_ranks")?.spec.primary_source_sheet_id, SheetId::new("col-mw_ranks_data"));
 
-    // CB-064 UI hook: MannWhitneyU exposes alternative hypothesis radios (`edit.tg.alt.*`) and KS hides legacy two-tailed checkbox.
     for (method, expect_alt, expect_legacy_two_tailed) in [
         (TwoGroupMethod::MannWhitneyU, true, false),
         (TwoGroupMethod::OneSampleWilcoxon { hypothetical: 0.0 }, true, false),
         (TwoGroupMethod::KolmogorovSmirnov, false, false),
     ] {
         let mut doc_tg = app_mw.document().clone();
-        let rs_tg = ResultSheet::new(
-            AnalysisSpec::new("res-tg", "col-mw", AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() })).unwrap(),
-        )
-        .unwrap();
         doc_tg.result_sheets.clear();
-        doc_tg.add_result_sheet(rs_tg).unwrap();
+        doc_tg
+            .add_result_sheet(make_result_sheet(
+                "res-tg",
+                "col-mw",
+                None,
+                AnalysisKind::TwoGroupComparison(TwoGroupSpec { method, ..Default::default() }),
+            )?)
+            .unwrap();
         let driver = open_edit_driver(doc_tg, &SheetId::new("res-tg"), 820.0);
-        let has_alt = has_widget(&driver, "edit.tg.alt.greater");
-        let has_legacy = has_widget(&driver, "edit.tg.two_tailed");
-        assert_eq!((has_alt, has_legacy), (expect_alt, expect_legacy_two_tailed), "method={method:?}");
+        assert_eq!(
+            (has_widget(&driver, "edit.tg.alt.greater"), has_widget(&driver, "edit.tg.two_tailed")),
+            (expect_alt, expect_legacy_two_tailed),
+            "method={method:?}"
+        );
     }
     Ok(())
 }
@@ -4358,152 +3775,113 @@ fn n9_save_as_default_honest_scope_and_reopen_comparison() -> TestRes {
         ColumnDesignHint::UnpairedReplicates,
         &[("Vehicle", &[2.0, 3.0]), ("HighDose", &[9.0, 10.0]), ("Mid", &[5.0, 6.0]), ("Low", &[3.0, 4.0])],
     )?;
-    doc.add_data_sheet(doc_b.data_sheet(&col_b).ok_or("missing col-b")?.clone()).map_err(|e| e.to_string())?;
-    let mut app = UiApp::from_session(Session::from_document(doc));
-    app.execute_command("analysis.run", json!({ "source_sheet_id": "col-a", "sheet_id": "res-a", "kind": "unpaired_t" }))
-        .map_err(|e| e.to_string())?;
+    doc.add_data_sheet(doc_b.data_sheet(&col_b).ok_or("missing col-b")?.clone()).map_err(err_str)?;
+    let mut app = app_from_doc(doc);
+    exec(&mut app, "analysis.run", json!({ "source_sheet_id": "col-a", "sheet_id": "res-a", "kind": "unpaired_t" }))?;
     app.sync_views();
 
-    // 1. Open create TwoGroupComparison on col-a, choose WelchT; Save as Default button is retired so
-    //    subsequent analyses start from clean built-in defaults without leaking across cohorts.
     let mut tg_a = AnalysisSpec::new("Cohort A Stats", col_a.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
-    tg_a.id = SheetId::new("pending-tg-a");
-    tg_a.selected_data_sets = vec![0, 1];
-    tg_a.custom_title = Some(String::from("Title From A"));
+    (tg_a.id, tg_a.selected_data_sets, tg_a.custom_title) = (SheetId::new("pending-tg-a"), vec![0, 1], Some(String::from("Title From A")));
     let snap = app.document().clone();
     app.canvas_dialogs.open_edit_parameters_for_create(&snap, tg_a, None);
     let mut drv = make_sync_driver(app, 1120.0, 760.0);
     drv.run_settled();
     drv.click_widget_id("edit.tg.welch_t")?;
-    assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none(), "Save as Default footer button must be removed");
+    assert!(!has_widget(&drv, "dialog.button.save_default"), "Save as Default footer button must be removed");
     drv.click_widget_id("modal.cancel")?;
 
-    // 2. Saved defaults still apply (persisted descriptive defaults share this path): seed a WelchT default
-    //    bound to col-a, then open create on col-b with distinct selected_data_sets and custom_title ->
-    //    only the method applies; table bindings and title must not leak.
     let mut saved_tg = AnalysisSpec::new(
         "Saved From A",
-        col_a.clone(),
+        col_a,
         AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::WelchT, ..TwoGroupSpec::default() }),
     )
     .unwrap();
-    saved_tg.selected_data_sets = vec![0, 1];
-    saved_tg.custom_title = Some(String::from("Title From A"));
+    (saved_tg.selected_data_sets, saved_tg.custom_title) = (vec![0, 1], Some(String::from("Title From A")));
     drv.state_mut().app.egui_views.stats_modals.saved_defaults.push(saved_tg);
     let mut tg_b = AnalysisSpec::new("Cohort B Stats", col_b.clone(), AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
-    tg_b.id = SheetId::new("pending-tg-b");
-    tg_b.selected_data_sets = vec![1, 3];
-    tg_b.custom_title = Some(String::from("Cohort B Custom"));
+    (tg_b.id, tg_b.selected_data_sets, tg_b.custom_title) = (SheetId::new("pending-tg-b"), vec![1, 3], Some(String::from("Cohort B Custom")));
     let snap_b = drv.state().app.document().clone();
     drv.state_mut().app.canvas_dialogs.open_edit_parameters_for_create(&snap_b, tg_b, None);
     sync_app_to_driver(&mut drv);
     let draft_b = drv.state().app.canvas_dialogs.edit_params.draft.as_ref().ok_or("missing draft_b")?;
-    assert_eq!(draft_b.source_sheet_id.as_ref(), Some(&col_b), "source_sheet_id must NOT leak from saved default");
-    assert_eq!(draft_b.selected_data_sets, vec![1, 3], "selected_data_sets must NOT leak from saved default");
-    assert_eq!(draft_b.custom_title.as_deref(), Some("Cohort B Custom"), "custom_title must NOT leak from saved default");
+    assert_eq!(
+        (draft_b.source_sheet_id.as_ref(), draft_b.selected_data_sets.as_slice(), draft_b.custom_title.as_deref()),
+        (Some(&col_b), [1, 3].as_slice(), Some("Cohort B Custom"))
+    );
     assert!(matches!(draft_b.kind, AnalysisKind::TwoGroupComparison(ref t) if t.method == TwoGroupMethod::WelchT));
     drv.click_widget_id("modal.cancel")?;
 
-    // 2b. Replacing the persisted descriptive default keeps one saved default per kind and leaves others alone.
     for _ in 0..2 {
-        drv.state_mut().app.set_saved_descriptive_default(Some(curvebook_doc::DescriptiveSpec::default()));
+        drv.state_mut().app.set_saved_descriptive_default(Some(DescriptiveSpec::default()));
     }
     let saved = &drv.state().app.egui_views.stats_modals.saved_defaults;
     assert_eq!(saved.iter().filter(|d| matches!(d.kind, AnalysisKind::DescriptiveStats(_))).count(), 1, "one descriptive default");
     assert_eq!(saved.iter().filter(|d| matches!(d.kind, AnalysisKind::TwoGroupComparison(_))).count(), 1, "two-group default kept");
 
-    // 3. Edit an existing ResultSheet -> no Save as Default button rendered in edit mode either.
     open_edit_params_driver(&mut drv, &SheetId::new("res-a"))?;
-    assert!(drv.frame_meta().find_by_widget_id("dialog.button.save_default").is_none());
+    assert!(!has_widget(&drv, "dialog.button.save_default"));
     Ok(())
 }
 
 #[test]
-fn edit_params_show_significance_stars_toggle() -> Result<(), Box<dyn std::error::Error>> {
-    use curvebook_doc::ResultCell;
-
-    let metrics = ViewportMetrics::new(1120.0, 760.0, 1.0);
+fn edit_params_show_significance_stars_toggle() -> BoxRes {
+    fn pvalue_stars(rs: &ResultSheet) -> Vec<&str> {
+        rs.tabs
+            .iter()
+            .flat_map(|t| t.rows.iter().flatten())
+            .filter_map(|c| match c {
+                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
     let (mut app, col_id) = seed_column_anova_app(true)?;
-    let _ = app.execute_command(
+    exec(
+        &mut app,
         "analysis.run",
         json!({ "sheet_id": "res-stars", "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
     )?;
     let rs_id = SheetId::try_new("res-stars")?;
     {
-        let rs = app.document().result_sheet(&rs_id).ok_or("missing res-stars")?;
-        assert!(!rs.analysis.show_significance_stars, "show_significance_stars must default to false");
-        let p_cells: Vec<&str> = rs
-            .tabs
-            .iter()
-            .flat_map(|t| t.rows.iter().flatten())
-            .filter_map(|c| match c {
-                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(!p_cells.is_empty(), "expected at least one PValue cell");
-        assert!(p_cells.iter().all(|s| s.is_empty()), "default PValue cells must not carry stars: {p_cells:?}");
+        let rs = result_sheet(&app, &rs_id)?;
+        let p_cells = pvalue_stars(rs);
+        assert!(
+            !rs.analysis.show_significance_stars && !p_cells.is_empty() && p_cells.iter().all(|s| s.is_empty()),
+            "default PValue cells must not carry stars: {p_cells:?}"
+        );
     }
 
-    // Open Edit Analysis Parameters -> Options -> toggle edit.pval.show_stars ON -> commit.
-    let snap = app.document().clone();
-    assert!(app.canvas_dialogs.open_edit_parameters(&snap, &rs_id));
-    let mut drv = make_shell_driver(app, metrics);
+    open_edit_on(&mut app, &rs_id);
+    let mut drv = make_shell_driver(app, ViewportMetrics::new(1120.0, 760.0, 1.0));
     drv.click_widget_id("edit.tab.options")?;
-    let chk = drv.frame_meta().find_by_widget_id("edit.pval.show_stars").ok_or("missing edit.pval.show_stars")?;
-    assert!(chk.enabled, "edit.pval.show_stars must be enabled");
+    assert!(widget_enabled(&drv, "edit.pval.show_stars")?, "edit.pval.show_stars must be enabled");
     drv.click_widget_id("edit.pval.show_stars")?;
-    assert!(
-        drv.state().app.canvas_dialogs.edit_params.draft.as_ref().is_some_and(|d| d.show_significance_stars),
-        "draft.show_significance_stars must toggle true"
-    );
+    assert!(drv.state().app.canvas_dialogs.edit_params.draft.as_ref().is_some_and(|d| d.show_significance_stars));
     let commit = drv.state().app.canvas_dialogs.edit_params.commit_intent().ok_or("missing commit_intent")?;
-    assert_eq!(commit.command_id, "analysis.updateParams");
-    assert_eq!(commit.params.get("show_significance_stars"), Some(&json!(true)));
+    assert_eq!((commit.command_id.as_str(), commit.params.get("show_significance_stars")), ("analysis.updateParams", Some(&json!(true))));
     drv.click_widget_id("modal.ok")?;
     {
-        let rs = drv.state().app.document().result_sheet(&rs_id).ok_or("missing res-stars after commit")?;
-        assert!(rs.analysis.show_significance_stars, "committed ResultSheet must enable show_significance_stars");
-        let p_cells: Vec<&str> = rs
-            .tabs
-            .iter()
-            .flat_map(|t| t.rows.iter().flatten())
-            .filter_map(|c| match c {
-                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(p_cells.iter().any(|s| !s.is_empty()), "opt-in show_significance_stars must populate stars: {p_cells:?}");
+        let rs = result_sheet(&drv.state().app, &rs_id)?;
+        let p_cells = pvalue_stars(rs);
+        assert!(
+            rs.analysis.show_significance_stars && p_cells.iter().any(|s| !s.is_empty()),
+            "opt-in show_significance_stars must populate stars: {p_cells:?}"
+        );
     }
 
-    // Re-open -> toggle edit.pval.show_stars OFF -> commit -> stars cleared.
-    let snap2 = drv.state().app.document().clone();
-    assert!(drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &rs_id));
-    drv.run_settled();
-    drv.click_widget_id("edit.tab.options")?;
-    drv.click_widget_id("edit.pval.show_stars")?;
-    drv.click_widget_id("modal.ok")?;
-    {
-        let rs = drv.state().app.document().result_sheet(&rs_id).ok_or("missing res-stars after disable")?;
-        assert!(!rs.analysis.show_significance_stars, "disabling show_significance_stars must persist");
-        let p_cells: Vec<&str> = rs
-            .tabs
-            .iter()
-            .flat_map(|t| t.rows.iter().flatten())
-            .filter_map(|c| match c {
-                ResultCell::PValue { stars, .. } => Some(stars.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(p_cells.iter().all(|s| s.is_empty()), "disabling show_significance_stars must clear stars: {p_cells:?}");
-    }
+    open_edit_driver_now(&mut drv, &rs_id);
+    click_seq(&mut drv, &["edit.tab.options", "edit.pval.show_stars", "modal.ok"])?;
+    let rs = result_sheet(&drv.state().app, &rs_id)?;
+    let p_cells = pvalue_stars(rs);
+    assert!(
+        !rs.analysis.show_significance_stars && p_cells.iter().all(|s| s.is_empty()),
+        "disabling show_significance_stars must clear stars: {p_cells:?}"
+    );
     Ok(())
 }
 
 #[test]
 fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_default_edit() -> TestRes {
-    // 1. Fit modal: Advanced disclosures start collapsed on default fit, auto-expand on non-default edit,
-    //    and display a modified count when manually collapsed.
     let (xy_doc, xy_id) =
         seed_xy_doc("Fit Disclosure", "xy-disc", "Dose", "X", &[-9.0, -8.0, -7.0, -6.0, -5.0], &[("Y", &[5.0, 12.0, 48.0, 86.0, 96.0])])?;
     let mut fit_app = new_human_app(xy_doc);
@@ -4512,64 +3890,44 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
         "analysis.run",
         json!({ "source_sheet_id": xy_id.as_str(), "kind": "nonlinear_regression", "equation_id": "log_agonist_vs_response_4pl" }),
     )?;
-    let snap = fit_app.document().clone();
-    assert!(fit_app.canvas_dialogs.open_edit_parameters(&snap, &fit_rs_id));
+    open_edit_on(&mut fit_app, &fit_rs_id);
     let mut fit_drv = make_sync_driver(fit_app, 1280.0, 800.0);
 
     fit_drv.click_widget_id("fit.tab.output")?;
     assert_eq!(fit_drv.frame_meta().find_by_widget_id("fit.conf.95").map(|n| n.role.as_str()), Some("radio"), "CI level must use radio circles");
-    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.unstable").is_none(), "duplicate fit.out.unstable must be removed");
-    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_none(), "Output Advanced must start collapsed");
+    assert_absent(&fit_drv, &["fit.out.unstable", "fit.out.cov_tab"], "Output Advanced collapsed");
     fit_drv.click_widget_id("fit.output.advanced_toggle")?;
-    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "expanding Output Advanced must reveal cov_tab");
+    assert!(has_widget(&fit_drv, "fit.out.cov_tab"), "expanding Output Advanced must reveal cov_tab");
     fit_drv.click_widget_id("fit.out.cov_tab")?;
-    // Identifiability can be turned on and back off from the segmented row.
-    let ident_of =
-        |drv: &EguiHumanPathDriver<'static, ShellTestState>| match drv.state().app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind) {
-            Some(AnalysisKind::NonlinearRegression(nl)) => Some((nl.effective_identifiability_mode(), nl.identify_unstable_parameters)),
-            _ => None,
-        };
+    let ident_of = |drv: &EguiHumanPathDriver<'static, ShellTestState>| match draft_kind(drv) {
+        AnalysisKind::NonlinearRegression(nl) => Some((nl.effective_identifiability_mode(), nl.identify_unstable_parameters)),
+        _ => None,
+    };
     fit_drv.click_widget_id("fit.ident.unstable")?;
-    assert_eq!(ident_of(&fit_drv), Some((Some(curvebook_doc::IdentifiabilityMode::IdentifyUnstableParameters), true)));
+    assert_eq!(ident_of(&fit_drv), Some((Some(IdentifiabilityMode::IdentifyUnstableParameters), true)));
     fit_drv.click_widget_id("fit.ident.off")?;
     assert_eq!(ident_of(&fit_drv), Some((None, false)), "Off must clear identifiability diagnostics");
     fit_drv.click_widget_id("fit.output.advanced_toggle")?;
-    let collapsed_out = fit_drv.frame_meta().find_by_widget_id("fit.output.advanced_toggle").ok_or("missing output toggle")?;
-    assert!(collapsed_out.label.contains("1 modified"), "expected modified badge on collapsed Output Advanced, got `{}`", collapsed_out.label);
+    let collapsed_out = widget_label(&fit_drv, "fit.output.advanced_toggle")?;
+    assert!(collapsed_out.contains("1 modified"), "expected modified badge on collapsed Output Advanced, got `{collapsed_out}`");
 
     fit_drv.click_widget_id("fit.tab.weight")?;
-    assert!(fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_none(), "Weight Advanced must start collapsed");
+    assert!(!has_widget(&fit_drv, "fit.conv.strict"), "Weight Advanced must start collapsed");
     fit_drv.click_widget_id("fit.weight.advanced_toggle")?;
     let wt_sc = fit_drv.state().dialog_rect_pt.ok_or("fit weight rect")?.center();
-    for _ in 0..6 {
-        if fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some() {
-            break;
-        }
-        fit_drv.wheel_at(wt_sc, egui::vec2(0.0, -180.0))?;
-    }
-    fit_drv.click_widget_id("fit.conv.strict")?;
-    fit_drv.click_widget_id("modal.ok")?;
+    let _ = scroll_to_widget(&mut fit_drv, wt_sc, "fit.conv.strict", -180.0, 6);
+    click_seq(&mut fit_drv, &["fit.conv.strict", "modal.ok"])?;
 
-    // Re-open edited fit: both Output and Weight Advanced must auto-expand because non-default options are active.
-    let snap2 = fit_drv.state().app.document().clone();
-    assert!(fit_drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap2, &fit_rs_id));
-    fit_drv.run_settled();
+    open_edit_driver_now(&mut fit_drv, &fit_rs_id);
     fit_drv.click_widget_id("fit.tab.output")?;
-    assert!(fit_drv.frame_meta().find_by_widget_id("fit.out.cov_tab").is_some(), "Output Advanced must auto-expand on non-default edit");
+    assert!(has_widget(&fit_drv, "fit.out.cov_tab"), "Output Advanced must auto-expand on non-default edit");
     fit_drv.click_widget_id("fit.tab.weight")?;
     assert!(fit_drv.state().views.fit_modal.weight_advanced_open, "Weight Advanced must auto-expand on non-default edit");
     let wt_sc2 = fit_drv.state().dialog_rect_pt.ok_or("fit weight rect 2")?.center();
-    for _ in 0..6 {
-        if fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some() {
-            break;
-        }
-        fit_drv.wheel_at(wt_sc2, egui::vec2(0.0, -180.0))?;
-    }
-    assert!(fit_drv.frame_meta().find_by_widget_id("fit.conv.strict").is_some(), "Weight Advanced controls must render when auto-expanded");
+    let _ = scroll_to_widget(&mut fit_drv, wt_sc2, "fit.conv.strict", -180.0, 6);
+    assert!(has_widget(&fit_drv, "fit.conv.strict"), "Weight Advanced controls must render when auto-expanded");
     fit_drv.click_widget_id("modal.cancel")?;
 
-    // 2. One-Way ANOVA modal: secondary post-hoc methods start collapsed, auto-expand when editing Scheffe,
-    //    and Options no longer duplicates Greenhouse-Geisser.
     let mut anova_app = build_three_group_column_app();
     let col_id = anova_app.document().data_sheets[0].id.clone();
     let anova_rs_id = run_sheet_cmd(
@@ -4577,23 +3935,17 @@ fn modal_progressive_disclosures_collapse_by_default_and_auto_expand_on_non_defa
         "analysis.run",
         json!({ "source_sheet_id": col_id.as_str(), "kind": "one_way_anova", "multiplicity": "tukey" }),
     )?;
-    let snap_a = anova_app.document().clone();
-    assert!(anova_app.canvas_dialogs.open_edit_parameters(&snap_a, &anova_rs_id));
+    open_edit_on(&mut anova_app, &anova_rs_id);
     let mut anova_drv = make_sync_driver(anova_app, 1280.0, 800.0);
     anova_drv.click_widget_id("edit.tab.options")?;
-    assert!(anova_drv.frame_meta().find_by_widget_id("edit.sphericity.geisser_greenhouse").is_none(), "Options must not duplicate GG");
+    assert!(!has_widget(&anova_drv, "edit.sphericity.geisser_greenhouse"), "Options must not duplicate GG");
     anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
-    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.tukey").is_some());
-    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_none(), "More methods must start collapsed");
-    anova_drv.click_widget_id("edit.post_hoc.more_toggle")?;
-    anova_drv.click_widget_id("edit.post_hoc.scheffe")?;
-    anova_drv.click_widget_id("modal.ok")?;
+    assert!(has_widget(&anova_drv, "edit.post_hoc.tukey") && !has_widget(&anova_drv, "edit.post_hoc.scheffe"));
+    click_seq(&mut anova_drv, &["edit.post_hoc.more_toggle", "edit.post_hoc.scheffe", "modal.ok"])?;
 
-    let snap_a2 = anova_drv.state().app.document().clone();
-    assert!(anova_drv.state_mut().app.canvas_dialogs.open_edit_parameters(&snap_a2, &anova_rs_id));
-    anova_drv.run_settled();
+    open_edit_driver_now(&mut anova_drv, &anova_rs_id);
     anova_drv.click_widget_id("edit.tab.multiple_comparisons")?;
-    assert!(anova_drv.frame_meta().find_by_widget_id("edit.post_hoc.scheffe").is_some(), "More methods must auto-expand for Scheffe");
+    assert!(has_widget(&anova_drv, "edit.post_hoc.scheffe"), "More methods must auto-expand for Scheffe");
     anova_drv.click_widget_id("modal.cancel")?;
     Ok(())
 }
@@ -4606,22 +3958,12 @@ fn export_figure_disclosure_and_tiff_compression_preserve_state() -> TestRes {
     exp_app.canvas_dialogs.open_export_figure(&gid);
     exp_app.sync_views();
     let mut exp_drv = make_sync_driver(exp_app, 1280.0, 800.0);
-    assert!(
-        exp_drv.frame_meta().find_by_widget_id("export.save_as_default").is_none(),
-        "Export Figure should be sticky instead of showing Save as default"
-    );
-    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff").is_some());
-    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_none(), "TIFF compression must stay hidden until TIFF is selected");
-    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_none(), "More options must start collapsed");
+    assert_absent(&exp_drv, &["export.save_as_default", "export.fmt.tiff_deflate", "export.fmt.emf"], "initial export figure");
+    assert!(has_widget(&exp_drv, "export.fmt.tiff"));
     exp_drv.click_widget_id("export.fmt.tiff")?;
-    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.tiff_deflate").is_some(), "selecting TIFF must reveal compression options");
-    for wid in ["export.fmt.tiff_lzw", "export.fmt.png", "export.fmt.tiff"] {
-        exp_drv.click_widget_id(wid)?;
-    }
-    assert_eq!(
-        exp_drv.state().app.canvas_dialogs.export_figure.format,
-        curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Tiff(curvebook_render::TiffCompression::Lzw)
-    );
+    assert!(has_widget(&exp_drv, "export.fmt.tiff_deflate"), "selecting TIFF must reveal compression options");
+    click_seq(&mut exp_drv, &["export.fmt.tiff_lzw", "export.fmt.png", "export.fmt.tiff"])?;
+    assert_eq!(exp_drv.state().app.canvas_dialogs.export_figure.format, ExportFigureFormat::Tiff(curvebook_render::TiffCompression::Lzw));
     let disclosure_id = "export.more_options_toggle";
     for open in [false, true] {
         if open {
@@ -4632,15 +3974,9 @@ fn export_figure_disclosure_and_tiff_compression_preserve_state() -> TestRes {
         let (_, node) = tree.nodes.iter().find(|(node_id, _)| *node_id == id).ok_or("missing AccessKit disclosure node")?;
         assert_eq!(node.is_expanded(), Some(open));
     }
-    assert!(exp_drv.frame_meta().find_by_widget_id("export.fmt.emf").is_some(), "expanding More options must reveal EMF");
-    assert!(exp_drv.frame_meta().find_by_widget_id("export.cs.srgb").is_some(), "expanding More options must reveal Color Space");
-    exp_drv.click_widget_id("export.fmt.svg")?;
-    exp_drv.click_widget_id("modal.ok")?;
-    assert_eq!(
-        exp_drv.state().app.saved_export_figure_default().map(|s| s.format),
-        Some(curvebook_ui_egui::dialogs_canvas::ExportFigureFormat::Svg),
-        "committing Export Figure must stick the chosen format automatically"
-    );
+    assert_present(&exp_drv, &["export.fmt.emf", "export.cs.srgb"], "expanded More options");
+    click_seq(&mut exp_drv, &["export.fmt.svg", "modal.ok"])?;
+    assert_eq!(exp_drv.state().app.saved_export_figure_default().map(|s| s.format), Some(ExportFigureFormat::Svg));
     Ok(())
 }
 
