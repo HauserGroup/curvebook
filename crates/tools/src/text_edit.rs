@@ -514,11 +514,24 @@ impl InlineTextSession {
     /// Insert `text` at the current selection/caret, filtering non-printable control characters.
     pub fn insert_text(&mut self, text: &str) {
         let allow_newline = self.multiline;
-        let filtered: String = text
-            .chars()
-            .filter(|&c| !c.is_control() || (allow_newline && matches!(c, '\n' | '\r')) || c == '\t')
-            .map(|c| if c == '\r' { '\n' } else { c })
-            .collect();
+        let mut filtered = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\r' {
+                if allow_newline {
+                    if chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                    }
+                    filtered.push('\n');
+                }
+            } else if c == '\n' {
+                if allow_newline {
+                    filtered.push('\n');
+                }
+            } else if !c.is_control() || c == '\t' {
+                filtered.push(c);
+            }
+        }
         if filtered.is_empty() {
             return;
         }

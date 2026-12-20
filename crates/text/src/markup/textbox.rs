@@ -3,8 +3,8 @@
 use curvebook_palette::Rgba8;
 use serde::{Deserialize, Serialize};
 
-use super::clamp_finite;
 use super::parser::parse_hex_rgba8;
+use super::{MAX_MARKUP_DEPTH, clamp_finite};
 
 /// Alignment directive for multi-line graph/layout text annotations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -100,24 +100,40 @@ fn strip_all_attr_tags(input: &str, open_prefix: &str, close_tag: &str) -> Strin
     out
 }
 
-/// Extracted block directives `(align, explicit_font_size_pt, inner_body)` from a text box string.
-#[must_use]
-pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &str) {
+/// Maximum byte length of a `<font="...">` attribute value so it always fits within
+/// [`find_bounded_attr_tag_end`]'s 66-byte scan window (64 value bytes + `">`).
+const MAX_FONT_ATTR_BYTES: usize = 64;
+
+fn sanitize_font_family_attr(raw: &str) -> Option<String> {
+    let cleaned: String = raw.chars().filter(|&c| !c.is_control() && !matches!(c, '"' | '<' | '>')).collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut end = trimmed.len().min(MAX_FONT_ATTR_BYTES);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let bounded = trimmed.get(..end).unwrap_or("").trim();
+    (!bounded.is_empty()).then(|| bounded.to_owned())
+}
+
+fn parse_text_box_directives_raw(input: &str) -> (Option<TextBoxAlign>, Option<f64>, &str) {
     let mut rest = input;
-    let mut align = TextBoxAlign::Left;
+    let mut align = None;
     let mut size_pt = None;
-    loop {
+    for _ in 0..MAX_MARKUP_DEPTH {
         let trimmed = rest.trim();
         if let Some(after_open) = trimmed.strip_prefix("<align=\"")
             && let Some((val, tail)) = find_bounded_attr_tag_end(after_open)
             && let Some(stripped_tail) = tail.strip_suffix("</align>")
             && is_enclosing_tag_body(stripped_tail, "<align=\"", "</align>", true)
         {
-            align = match val.to_ascii_lowercase().as_str() {
+            align = Some(match val.to_ascii_lowercase().as_str() {
                 "center" => TextBoxAlign::Center,
                 "right" => TextBoxAlign::Right,
                 _ => TextBoxAlign::Left,
-            };
+            });
             rest = stripped_tail;
             continue;
         }
@@ -140,37 +156,17 @@ pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &st
     (align, size_pt, rest)
 }
 
+/// Extracted block directives `(align, explicit_font_size_pt, inner_body)` from a text box string.
+#[must_use]
+pub fn parse_text_box_directives(input: &str) -> (TextBoxAlign, Option<f64>, &str) {
+    let (align, size_pt, rest) = parse_text_box_directives_raw(input);
+    (align.unwrap_or(TextBoxAlign::Left), size_pt, rest)
+}
+
 /// Extract an explicit outer `<align="left|center|right">...</align>` directive, if present.
 #[must_use]
 pub fn parse_explicit_text_align(input: &str) -> Option<TextBoxAlign> {
-    let mut rest = input;
-    let mut found = None;
-    loop {
-        let trimmed = rest.trim();
-        if let Some(after_open) = trimmed.strip_prefix("<align=\"")
-            && let Some((val, tail)) = find_bounded_attr_tag_end(after_open)
-            && let Some(stripped_tail) = tail.strip_suffix("</align>")
-            && is_enclosing_tag_body(stripped_tail, "<align=\"", "</align>", true)
-        {
-            found = Some(match val.to_ascii_lowercase().as_str() {
-                "center" => TextBoxAlign::Center,
-                "right" => TextBoxAlign::Right,
-                _ => TextBoxAlign::Left,
-            });
-            rest = stripped_tail;
-            continue;
-        }
-        if let Some(after_open) = trimmed.strip_prefix("<size=\"")
-            && let Some((_, tail)) = find_bounded_attr_tag_end(after_open)
-            && let Some(stripped_tail) = tail.strip_suffix("</size>")
-            && is_enclosing_tag_body(stripped_tail, "<size=\"", "</size>", true)
-        {
-            rest = stripped_tail;
-            continue;
-        }
-        break;
-    }
-    found
+    parse_text_box_directives_raw(input).0
 }
 
 fn unwrap_tag_pair<'a>(s: &'a str, open_prefix: &str, close_tag: &str) -> (Option<&'a str>, &'a str) {
@@ -196,7 +192,7 @@ fn strip_outer_style_tags(input: &str) -> (Option<String>, Option<Rgba8>, bool, 
     let mut bold = false;
     let mut italic = false;
     let mut underline = false;
-    loop {
+    for _ in 0..MAX_MARKUP_DEPTH {
         let (f, next) = unwrap_tag_pair(rest, "<font=\"", "</font>");
         if let Some(val) = f {
             font = Some(val.to_owned());
@@ -251,8 +247,7 @@ pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &Tex
         size_pt = Some(clamp_finite(base + delta, 4.0, 96.0));
     }
     if let Some(next_font) = &patch.font_family {
-        let trimmed = next_font.trim();
-        font = if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) };
+        font = sanitize_font_family_attr(next_font);
         out = strip_all_attr_tags(&out, "<font=\"", "</font>");
     }
     if let Some(next_color) = patch.color {
@@ -282,7 +277,7 @@ pub fn apply_text_box_style_patch(input: &str, default_size_pt: f64, patch: &Tex
         let hex = if rgba.a == u8::MAX { rgba.to_hex_rgb() } else { format!("#{:02X}{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b, rgba.a) };
         out = format!("<color=\"{hex}\">{out}</color>");
     }
-    if let Some(fam) = font {
+    if let Some(fam) = font.as_deref().and_then(sanitize_font_family_attr) {
         out = format!("<font=\"{fam}\">{out}</font>");
     }
     if let Some(pt) = size_pt {

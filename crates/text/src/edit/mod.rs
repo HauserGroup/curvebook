@@ -51,13 +51,28 @@ const fn script_scale_for(script: SpanScript) -> f64 {
     }
 }
 
+fn effective_script_scale(script: SpanScript, scale: f64) -> f64 {
+    let raw = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    match script {
+        SpanScript::Baseline => raw,
+        SpanScript::Superscript | SpanScript::Subscript => {
+            if (raw - 1.0).abs() <= 1e-9 {
+                SCRIPT_SCALE_FACTOR
+            } else {
+                raw
+            }
+        }
+    }
+}
+
 fn update_script_preserving_base_scale(cur_script: &mut SpanScript, cur_scale: &mut f64, next_script: SpanScript) {
     if *cur_script == next_script {
         return;
     }
     let old_factor = script_scale_for(*cur_script);
     let new_factor = script_scale_for(next_script);
-    let base_scale = if cur_scale.is_finite() && *cur_scale > 0.0 { *cur_scale / old_factor } else { 1.0 };
+    let eff_scale = effective_script_scale(*cur_script, *cur_scale);
+    let base_scale = eff_scale / old_factor;
     *cur_script = next_script;
     *cur_scale = base_scale * new_factor;
 }
@@ -449,15 +464,23 @@ pub fn prev_word(s: &str, byte: usize) -> usize {
     let Some(head) = s.get(..i) else {
         return 0;
     };
-    let chars: Vec<(usize, char)> = head.char_indices().collect();
-    let mut k = chars.len();
-    while k > 0 && chars.get(k - 1).is_some_and(|(_, c)| !is_word_char(*c)) {
-        k -= 1;
+    let mut it = head.char_indices().rev().peekable();
+    let mut pos = i;
+    while let Some(&(p, c)) = it.peek() {
+        if is_word_char(c) {
+            break;
+        }
+        pos = p;
+        let _ = it.next();
     }
-    while k > 0 && chars.get(k - 1).is_some_and(|(_, c)| is_word_char(*c)) {
-        k -= 1;
+    while let Some(&(p, c)) = it.peek() {
+        if !is_word_char(c) {
+            break;
+        }
+        pos = p;
+        let _ = it.next();
     }
-    chars.get(k).map_or(i, |(pos, _)| *pos)
+    pos
 }
 
 /// Byte offset of the end of the next word from `byte`.
@@ -627,7 +650,7 @@ pub fn serialize_markup(rich: &RichText) -> String {
         let has_color = span.color.is_some();
         let has_font = span.font_family.as_deref().is_some_and(is_valid_font_tag_name);
         let script_factor = script_scale_for(span.script);
-        let raw_base_scale = if span.scale.is_finite() && span.scale > 0.0 { span.scale / script_factor } else { 1.0 };
+        let raw_base_scale = crate::effective_span_scale(span) / script_factor;
         let clamped_scale = raw_base_scale.clamp_or_lo(0.25, 4.0);
         let has_scale = (clamped_scale - 1.0).abs() > 1e-6;
         let has_bold = matches!(span.weight, SpanWeight::Bold);
@@ -749,5 +772,51 @@ mod tests {
             normalize(&mut reparsed);
             assert_eq!(parsed, reparsed, "failed round-trip for `{src}` -> `{serialized}`");
         }
+    }
+
+    #[test]
+    fn script_scale_one_roundtrips_and_toggles_without_inflation() {
+        let sup = RichSpan {
+            text: String::from("2"),
+            script: SpanScript::Superscript,
+            weight: SpanWeight::Regular,
+            slope: SpanSlope::Upright,
+            underline: false,
+            color: None,
+            font_family: None,
+            scale: 1.0,
+        };
+        let mut rich = RichText::new(vec![RichSpan::plain("R"), sup]);
+        let serialized = serialize_markup(&rich);
+        assert_eq!(serialized, "R<sup>2</sup>", "scale=1.0 superscript must not emit inflated <scale=\"1.4286\">");
+        let reparsed = parse_markup(&serialized);
+        assert!((crate::effective_span_scale(&reparsed.spans[1]) - 0.7).abs() < 1e-9);
+
+        // Toggling superscript off restores Baseline scale 1.0 (not 1 / 0.7 = 1.4286).
+        assert!(!toggle_range_style(&mut rich, 1, 2, StyleToggle::Superscript));
+        assert_eq!(rich.spans.len(), 1);
+        assert_eq!(rich.spans[0].script, SpanScript::Baseline);
+        assert!((rich.spans[0].scale - 1.0).abs() < 1e-9, "got inflated scale {}", rich.spans[0].scale);
+
+        // SpanStyle::apply_toggle on Subscript with scale 1.0 preserves base scale 1.0.
+        let mut style = SpanStyle { script: SpanScript::Subscript, scale: 1.0, ..SpanStyle::default() };
+        let _ = style.apply_toggle(StyleToggle::Subscript, false);
+        assert_eq!(style.script, SpanScript::Baseline);
+        assert!((style.scale - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn prev_word_handles_boundaries_whitespace_and_multibyte() {
+        assert_eq!(prev_word("", 0), 0);
+        assert_eq!(prev_word("   ", 3), 0);
+        assert_eq!(prev_word("hello   ", 8), 0);
+        assert_eq!(prev_word("foo bar   ", 10), 4);
+        assert_eq!(prev_word("foo bar", 7), 4);
+        assert_eq!(prev_word("foo,bar", 7), 4);
+        assert_eq!(prev_word("foo,", 4), 0);
+        let multi = "αβ γδ  ";
+        let gamma_off = multi.find('γ').expect("gamma");
+        assert_eq!(prev_word(multi, multi.len()), gamma_off);
+        assert_eq!(prev_word(multi, gamma_off), 0);
     }
 }

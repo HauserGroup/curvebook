@@ -406,3 +406,40 @@ fn parse_markup_adversarial_unclosed_delimiters_complete_in_linear_time() {
     assert!(!out.spans.is_empty());
     assert!(t0.elapsed().as_millis() < 150, "hybrid adversarial parse took {:?}", t0.elapsed());
 }
+
+#[test]
+fn textbox_directives_and_style_patch_cap_nesting_and_sanitize_font_family() {
+    use super::{TextBoxAlign, TextBoxStylePatch, apply_text_box_style_patch, parse_explicit_text_align, parse_text_box_directives};
+
+    // HV-105: parse_explicit_text_align shares directive peeling with parse_text_box_directives.
+    assert_eq!(parse_explicit_text_align("<size=\"14\"><align=\"right\">Hi</align></size>"), Some(TextBoxAlign::Right));
+    assert_eq!(parse_text_box_directives("<size=\"14\"><align=\"right\">Hi</align></size>"), (TextBoxAlign::Right, Some(14.0), "Hi"));
+    assert_eq!(parse_explicit_text_align("<size=\"14\">NoAlign</size>"), None);
+    assert_eq!(parse_text_box_directives("<size=\"14\">NoAlign</size>"), (TextBoxAlign::Left, Some(14.0), "NoAlign"));
+
+    // HV-101: deeply nested outer tags are capped in O(MAX_MARKUP_DEPTH * N), never O(N^2).
+    let deep_bold = format!("{}x{}", "<b>".repeat(5_000), "</b>".repeat(5_000));
+    let deep_align = format!("{}x{}", "<align=\"center\">".repeat(5_000), "</align>".repeat(5_000));
+    let t0 = std::time::Instant::now();
+    let (al, _, _) = parse_text_box_directives(&deep_align);
+    assert_eq!(al, TextBoxAlign::Center);
+    assert_eq!(parse_explicit_text_align(&deep_align), Some(TextBoxAlign::Center));
+    let (patched, _) = apply_text_box_style_patch(&deep_bold, 12.0, &TextBoxStylePatch { toggle_italic: true, ..Default::default() });
+    assert!(patched.contains("<i>"));
+    assert!(t0.elapsed().as_millis() < 250, "deeply nested textbox tags took {:?}", t0.elapsed());
+
+    // HV-102: font_family strips attribute-breaking/control chars and truncates <= 64 bytes on UTF-8 boundary.
+    let (sanitized, _) = apply_text_box_style_patch(
+        "Label",
+        12.0,
+        &TextBoxStylePatch { font_family: Some(String::from("Inter\"><b>Bad\r\nName")), ..Default::default() },
+    );
+    assert_eq!(sanitized, "<font=\"InterbBadName\">Label</font>");
+    // Second patch replaces cleanly without breaking round-trip.
+    let (replaced, _) = apply_text_box_style_patch(&sanitized, 12.0, &TextBoxStylePatch { font_family: Some("あ".repeat(30)), ..Default::default() });
+    assert!(replaced.starts_with("<font=\"") && replaced.ends_with("\">Label</font>"));
+    let fam_val = replaced.strip_prefix("<font=\"").and_then(|s| s.strip_suffix("\">Label</font>")).unwrap_or("");
+    assert!(fam_val.len() <= 64 && !fam_val.is_empty());
+    let (cleared, _) = apply_text_box_style_patch(&replaced, 12.0, &TextBoxStylePatch { font_family: Some(String::new()), ..Default::default() });
+    assert_eq!(cleared, "Label", "truncated font tag must strip cleanly on subsequent patch");
+}

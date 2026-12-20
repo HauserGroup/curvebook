@@ -166,7 +166,13 @@ pub fn parse_tsv_clipboard_with_modes(
     let raw_rows = split_tsv_records(trimmed_end, MAX_CLIPBOARD_CELLS)?;
     let (inferred_dec, inferred_thousands) =
         curvebook_doc::infer_number_separators(raw_rows.iter().take(32).flat_map(|row| row.iter().map(String::as_str)), '\t');
-    let thousands = if inferred_dec == decimal_separator { inferred_thousands } else { None };
+    let thousands = if decimal_separator == ',' {
+        Some('.')
+    } else if inferred_dec == decimal_separator {
+        inferred_thousands
+    } else {
+        None
+    };
     let rows = raw_rows
         .into_iter()
         .map(|raw_row| {
@@ -264,5 +270,30 @@ pub(super) fn format_cell_display(cell: &Cell, decimal_separator: char) -> Strin
         }
         CellValue::Number(_) => String::new(),
         CellValue::Text(s) => s.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_tsv_clipboard_comma_decimal_recognizes_dot_thousands_without_decimal_token() {
+        let rows = parse_tsv_clipboard("1.234\t5.678\n12.345.678\t9.000", ',', true).expect("parse comma-decimal thousands TSV");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].value, CellValue::Number(1234.0));
+        assert_eq!(rows[0][1].value, CellValue::Number(5678.0));
+        assert_eq!(rows[1][0].value, CellValue::Number(12_345_678.0));
+        assert_eq!(rows[1][1].value, CellValue::Number(9000.0));
+
+        // Non-3-digit dot group stays literal text under comma-decimal locale.
+        let non_group = parse_tsv_clipboard("1.23\t4,56", ',', true).expect("parse mixed comma-decimal TSV");
+        assert_eq!(non_group[0][0].value, CellValue::Text(String::from("1.23")));
+        assert_eq!(non_group[0][1].value, CellValue::Number(4.56));
+
+        // Dot-decimal locale still parses dot as decimal separator.
+        let dot_rows = parse_tsv_clipboard("1.234\t5.678", '.', true).expect("parse dot-decimal TSV");
+        assert_eq!(dot_rows[0][0].value, CellValue::Number(1.234));
+        assert_eq!(dot_rows[0][1].value, CellValue::Number(5.678));
     }
 }
