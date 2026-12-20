@@ -1272,3 +1272,29 @@ fn opaque_circle_batch_preserves_z_order_borders_and_larger_colocated_circles() 
     let ring_px = &coloc_img.rgba[ring_idx..ring_idx + 4];
     assert_ne!(ring_px, &[255, 255, 255, 255], "larger co-located circle must not be dropped by dedup");
 }
+
+#[test]
+fn render_viewport_words_and_scene_words_match_raster_image_pixels() {
+    let mut scene = ChartScene::new("words-parity", "WordsParity", 120.0, 90.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(15.0, 12.0, 70.0, 50.0)),
+        fill: Some(FillPaint::solid(Rgba8::rgb(35, 115, 200))),
+        stroke: Some(StrokePaint::solid(Rgba8::rgb(200, 40, 60), 2.0)),
+        clip: None,
+    });
+    let affine = [1.5, 0.0, 0.0, 1.5, -10.0, -5.0];
+    for filter in [CanvasPreviewFilter::Normal, CanvasPreviewFilter::GrayscalePrint, CanvasPreviewFilter::Deuteranopia] {
+        let img = render_scene_viewport(&scene, 140, 100, affine, filter).expect("viewport image");
+        let words = super::render_viewport_words(&scene, 140, 100, affine, filter).expect("viewport words");
+        assert!(words.premultiplied);
+        assert_eq!(words.width_px, img.width_px);
+        assert_eq!(words.height_px, img.height_px);
+        assert_eq!(words.dpi, img.dpi);
+        assert_eq!(words.as_rgba_bytes(), img.rgba.as_slice(), "filter {filter:?} viewport words must match RasterImage");
+    }
+
+    let target = RenderTargetSpec { width_px: 120, height_px: 90, dpi: 96 };
+    let full_img = render_scene(&scene, target).expect("scene image");
+    let full_words = super::render_scene_words(&scene, target, CanvasPreviewFilter::Normal).expect("scene words");
+    assert_eq!(full_words.as_rgba_bytes(), full_img.rgba.as_slice(), "render_scene_words must match render_scene");
+}

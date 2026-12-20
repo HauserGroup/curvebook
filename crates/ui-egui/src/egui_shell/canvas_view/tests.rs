@@ -744,7 +744,7 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
     assert!(reused1, "whole-pixel pan with matching scene/scale must reuse pixels");
 
     let reference = render_scene_viewport(&scene, 160, 120, aff1, CanvasPreviewFilter::Normal).expect("reference render");
-    assert_eq!(panned_img.rgba, reference.rgba, "pure-pan reused frame must match direct viewport render");
+    assert_eq!(panned_img.as_rgba_bytes(), reference.rgba.as_slice(), "pure-pan reused frame must match direct viewport render");
 
     // Changing mutation_seq must invalidate kept pixels and render whole (`reused == false`).
     let (_, reused2) = render_viewport_with_pan_reuse(

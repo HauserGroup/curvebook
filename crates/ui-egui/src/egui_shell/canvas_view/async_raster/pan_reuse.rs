@@ -5,7 +5,7 @@ use std::sync::Arc;
 use curvebook_chart::ChartScene;
 use curvebook_doc::SheetId;
 use curvebook_palette::CanvasPreviewFilter;
-use curvebook_render::{RasterImage, SceneRenderer};
+use curvebook_render::{RasterWords, SceneRenderer};
 
 /// Maximum pixel buffer bytes kept per slot on the background worker for pure-pan pixel reuse.
 const MAX_KEPT_FRAME_BYTES: usize = 64 << 20;
@@ -21,7 +21,7 @@ pub(in super::super) struct KeptViewportFrame {
     pub(in super::super) width_px: u32,
     pub(in super::super) height_px: u32,
     pub(in super::super) view_affine: [f64; 6],
-    pub(in super::super) image: Arc<RasterImage>,
+    pub(in super::super) image: Arc<RasterWords>,
 }
 
 /// Parameters for [`render_viewport_with_pan_reuse`].
@@ -86,12 +86,12 @@ pub(in super::super) fn exposed_pan_strips(w: u32, h: u32, (dx, dy): (i64, i64))
     (exposed_area.saturating_mul(2) <= total_area).then_some(parts)
 }
 
-/// Shift straight-alpha RGBA8 pixels of a `w x h` buffer in place by `(dx, dy)` device pixels
-/// using `copy_within` (`CB-1206`). Newly exposed regions are zeroed (`[0, 0, 0, 0]`).
-pub(in super::super) fn shift_rgba_pixels_in_place(rgba: &mut [u8], w: u32, h: u32, (dx, dy): (i64, i64)) {
-    let total_bytes = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    if rgba.len() != total_bytes || w == 0 || h == 0 {
-        rgba.fill(0);
+/// Shift packed `u32` RGBA pixels of a `w x h` buffer in place by `(dx, dy)` device pixels
+/// using `copy_within` (`CB-1206`). Newly exposed regions are zeroed (`0`).
+pub(in super::super) fn shift_words_in_place(pixels: &mut [u32], w: u32, h: u32, (dx, dy): (i64, i64)) {
+    let total_pixels = (w as usize).saturating_mul(h as usize);
+    if pixels.len() != total_pixels || w == 0 || h == 0 {
+        pixels.fill(0);
         return;
     }
     let wi = i64::from(w);
@@ -101,29 +101,29 @@ pub(in super::super) fn shift_rgba_pixels_in_place(rgba: &mut [u8], w: u32, h: u
     let y0 = dy.max(0);
     let y1 = (hi + dy).min(hi);
     if x1 <= x0 || y1 <= y0 {
-        rgba.fill(0);
+        pixels.fill(0);
         return;
     }
-    let stride = (w as usize).saturating_mul(4);
-    let copy_bytes = ((x1 - x0) as usize).saturating_mul(4);
-    let shift_row = |buf: &mut [u8], y: i64| {
+    let stride = w as usize;
+    let copy_words = (x1 - x0) as usize;
+    let shift_row = |buf: &mut [u32], y: i64| {
         let src_y = (y - dy) as usize;
         let src_x = (x0 - dx) as usize;
         let dst_y = y as usize;
         let dst_x = x0 as usize;
-        let src_off = src_y.saturating_mul(stride).saturating_add(src_x.saturating_mul(4));
-        let dst_off = dst_y.saturating_mul(stride).saturating_add(dst_x.saturating_mul(4));
-        if src_off.saturating_add(copy_bytes) <= buf.len() && dst_off.saturating_add(copy_bytes) <= buf.len() {
-            buf.copy_within(src_off..src_off + copy_bytes, dst_off);
+        let src_off = src_y.saturating_mul(stride).saturating_add(src_x);
+        let dst_off = dst_y.saturating_mul(stride).saturating_add(dst_x);
+        if src_off.saturating_add(copy_words) <= buf.len() && dst_off.saturating_add(copy_words) <= buf.len() {
+            buf.copy_within(src_off..src_off + copy_words, dst_off);
         }
         // Zero exposed left/right margin on this row.
         let row_start = dst_y.saturating_mul(stride);
         if dst_x > 0
-            && let Some(left) = buf.get_mut(row_start..row_start.saturating_add(dst_x.saturating_mul(4)))
+            && let Some(left) = buf.get_mut(row_start..row_start.saturating_add(dst_x))
         {
             left.fill(0);
         }
-        let right_start = dst_off.saturating_add(copy_bytes);
+        let right_start = dst_off.saturating_add(copy_words);
         let row_end = row_start.saturating_add(stride);
         if right_start < row_end
             && let Some(right) = buf.get_mut(right_start..row_end)
@@ -133,35 +133,36 @@ pub(in super::super) fn shift_rgba_pixels_in_place(rgba: &mut [u8], w: u32, h: u
     };
     if dy > 0 {
         for y in (y0..y1).rev() {
-            shift_row(rgba, y);
+            shift_row(pixels, y);
         }
     } else {
         for y in y0..y1 {
-            shift_row(rgba, y);
+            shift_row(pixels, y);
         }
     }
     // Zero exposed top/bottom rows.
     if y0 > 0
-        && let Some(top) = rgba.get_mut(0..(y0 as usize).saturating_mul(stride))
+        && let Some(top) = pixels.get_mut(0..(y0 as usize).saturating_mul(stride))
     {
         top.fill(0);
     }
     if y1 < hi
-        && let Some(bottom) = rgba.get_mut((y1 as usize).saturating_mul(stride)..total_bytes)
+        && let Some(bottom) = pixels.get_mut((y1 as usize).saturating_mul(stride)..total_pixels)
     {
         bottom.fill(0);
     }
 }
 
-/// Render a viewport frame, reusing overlapping pixels from `kept` in place when `req.may_copy` is
-/// enabled and only a whole-pixel pan occurred with identical scale, scene revision, and filter.
+/// Render a viewport frame into premultiplied [`RasterWords`], reusing overlapping pixels from
+/// `kept` in place when `req.may_copy` is enabled and only a whole-pixel pan occurred with
+/// identical scale, scene revision, and filter.
 ///
 /// Returns `Some((image, reused_pixels))` on success (`CB-1206`: zero full-frame clones).
 pub(in super::super) fn render_viewport_with_pan_reuse(
     renderer: &mut SceneRenderer,
     kept: &mut Option<KeptViewportFrame>,
     req: &ViewportPanRenderReq<'_>,
-) -> Option<(Arc<RasterImage>, bool)> {
+) -> Option<(Arc<RasterWords>, bool)> {
     let pan_plan = if req.may_copy
         && let Some(prev) = kept.as_ref()
         && prev.sheet_id == *req.sheet_id
@@ -181,8 +182,8 @@ pub(in super::super) fn render_viewport_with_pan_reuse(
         && let Some(prev) = kept.take()
     {
         let mut img = Arc::try_unwrap(prev.image).unwrap_or_else(|arc| (*arc).clone());
-        shift_rgba_pixels_in_place(&mut img.rgba, req.width_px, req.height_px, pan);
-        let stride = (req.width_px as usize).saturating_mul(4);
+        shift_words_in_place(&mut img.pixels, req.width_px, req.height_px, pan);
+        let stride = req.width_px as usize;
         let mut ok = true;
         let mut dpi = img.dpi;
         for [x0, y0, x1, y1] in strips {
@@ -199,15 +200,15 @@ pub(in super::super) fn render_viewport_with_pan_reuse(
                 req.view_affine[4] - f64::from(x0),
                 req.view_affine[5] - f64::from(y0),
             ];
-            match renderer.render_scene_viewport(req.scene, sw, sh, strip_affine, req.filter) {
+            match renderer.render_viewport_words(req.scene, sw, sh, strip_affine, req.filter) {
                 Ok(strip_img) => {
                     dpi = strip_img.dpi;
-                    let row_bytes = (sw as usize).saturating_mul(4);
+                    let row_words = sw as usize;
                     for row in 0..(sh as usize) {
-                        let src_off = row.saturating_mul(row_bytes);
-                        let dst_off = (y0 as usize).saturating_add(row).saturating_mul(stride).saturating_add((x0 as usize).saturating_mul(4));
+                        let src_off = row.saturating_mul(row_words);
+                        let dst_off = (y0 as usize).saturating_add(row).saturating_mul(stride).saturating_add(x0 as usize);
                         if let (Some(src_row), Some(dst_row)) =
-                            (strip_img.rgba.get(src_off..src_off + row_bytes), img.rgba.get_mut(dst_off..dst_off + row_bytes))
+                            (strip_img.pixels.get(src_off..src_off + row_words), img.pixels.get_mut(dst_off..dst_off + row_words))
                         {
                             dst_row.copy_from_slice(src_row);
                         }
@@ -227,10 +228,11 @@ pub(in super::super) fn render_viewport_with_pan_reuse(
 
     let (img, reused) = match try_reuse {
         Some(reused_img) => (Arc::new(reused_img), true),
-        None => (Arc::new(renderer.render_scene_viewport(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?), false),
+        None => (Arc::new(renderer.render_viewport_words(req.scene, req.width_px, req.height_px, req.view_affine, req.filter).ok()?), false),
     };
 
-    if img.rgba.len() <= MAX_KEPT_FRAME_BYTES {
+    let byte_len = img.pixels.len().saturating_mul(std::mem::size_of::<u32>());
+    if req.may_copy && byte_len <= MAX_KEPT_FRAME_BYTES {
         *kept = Some(KeptViewportFrame {
             sheet_id: req.sheet_id.clone(),
             mutation_seq: req.mutation_seq,

@@ -7,8 +7,10 @@
 #![doc(test(attr(forbid(unsafe_code))))]
 #![deny(clippy::indexing_slicing)]
 
+pub mod dirty_bounds;
 pub mod multivariate_layout;
 
+pub use dirty_bounds::{DirtySceneRect, scene_dirty_bounds_pt};
 pub use multivariate_layout::rotated_cropped_aabb_pt;
 
 pub use curvebook_chart_core::{

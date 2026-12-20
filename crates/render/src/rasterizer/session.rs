@@ -5,7 +5,7 @@
 
 use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
-use curvebook_palette::CanvasPreviewFilter;
+use curvebook_palette::{CanvasPreviewFilter, apply_preview_filter_rgba};
 use curvebook_text::{ExportFallbackEvent, ExportTypography, TextLayoutContext};
 use vello_cpu::kurbo::BezPath;
 use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, ResetOptions, Resources};
@@ -13,8 +13,8 @@ use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, ResetOptions, Reso
 use crate::RenderTargetSpec;
 
 use super::supersample::{SUPERSAMPLE_ALIASING_THRESHOLD, downsample_2x_premul_to_rgba, supersampled_dims};
-use super::vello_backend::{render_scene_pixmap_with_affine, render_scene_with_affine};
-use super::{RasterImage, RenderError, RenderOptions, apply_canvas_preview_filter, validate_raster_target_dims};
+use super::vello_backend::{render_scene_pixmap_with_affine, render_scene_with_affine, unpremultiply_pixel};
+use super::{RasterImage, RasterWords, RenderError, RenderOptions, apply_canvas_preview_filter, validate_raster_target_dims};
 
 /// Maximum automatic worker threads for `vello_cpu` multi-threaded rasterization.
 const MAX_AUTO_RENDER_THREADS: usize = 8;
@@ -206,6 +206,143 @@ impl SceneRenderer {
         }
         Ok(img)
     }
+
+    /// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
+    /// `view_affine` into premultiplied 4-byte-aligned [`RasterWords`], applying `filter` and
+    /// reusing internal buffers.
+    ///
+    /// # Errors
+    /// Returns [`RenderError::InvalidTarget`] when scene dimensions, `view_affine`, or viewport
+    /// pixel dimensions are invalid or exceed resource budgets.
+    pub fn render_viewport_words(
+        &mut self,
+        scene: &ChartScene,
+        width_px: u32,
+        height_px: u32,
+        view_affine: [f64; 6],
+        filter: CanvasPreviewFilter,
+    ) -> Result<RasterWords, RenderError> {
+        let dpi = validate_viewport_request(scene, view_affine)?;
+        let total_pixels = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
+        let pixel_count = usize::try_from(total_pixels)
+            .map_err(|_| RenderError::InvalidTarget { message: String::from("raster dimensions overflow addressable pixel count") })?;
+        let pixmap = render_scene_pixmap_with_affine(
+            self,
+            scene,
+            width_px,
+            height_px,
+            dpi,
+            view_affine,
+            RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
+            None,
+            ExportTypography::global_default(),
+            None,
+        )?;
+        pixmap_to_raster_words(pixmap, width_px, height_px, dpi, pixel_count, filter)
+    }
+
+    /// Rasterize the full `scene` onto `target` into premultiplied 4-byte-aligned [`RasterWords`],
+    /// applying `filter` and reusing internal buffers.
+    ///
+    /// # Errors
+    /// Returns [`RenderError::InvalidTarget`] when `target` or scene bounds are invalid or exceed
+    /// resource budgets.
+    pub fn render_scene_words(
+        &mut self,
+        scene: &ChartScene,
+        target: RenderTargetSpec,
+        filter: CanvasPreviewFilter,
+    ) -> Result<RasterWords, RenderError> {
+        if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
+            return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
+        }
+        let sx = f64::from(target.width_px) / scene.width_pt;
+        let sy = f64::from(target.height_px) / scene.height_pt;
+        if !sx.is_finite() || !sy.is_finite() || sx <= 0.0 || sy <= 0.0 {
+            return Err(RenderError::InvalidTarget { message: String::from("scene scale factors must be finite and positive") });
+        }
+        let total_pixels = validate_raster_target_dims(target.width_px, target.height_px, target.dpi, "raster")?;
+        let pixel_count = usize::try_from(total_pixels)
+            .map_err(|_| RenderError::InvalidTarget { message: String::from("raster dimensions overflow addressable pixel count") })?;
+        let affine = [sx, 0.0, 0.0, sy, 0.0, 0.0];
+        let pixmap = render_scene_pixmap_with_affine(
+            self,
+            scene,
+            target.width_px,
+            target.height_px,
+            target.dpi,
+            affine,
+            RenderOptions::default(),
+            None,
+            ExportTypography::global_default(),
+            None,
+        )?;
+        pixmap_to_raster_words(pixmap, target.width_px, target.height_px, target.dpi, pixel_count, filter)
+    }
+}
+
+fn validate_viewport_request(scene: &ChartScene, view_affine: [f64; 6]) -> Result<u16, RenderError> {
+    if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
+        return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
+    }
+    if view_affine.iter().any(|c| !c.is_finite()) {
+        return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must contain only finite coefficients") });
+    }
+    let det = (view_affine[0] * view_affine[3] - view_affine[1] * view_affine[2]).abs();
+    if !det.is_finite() || det <= 0.0 {
+        return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must be invertible") });
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let dpi = (det.sqrt() * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
+    Ok(dpi)
+}
+
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+fn premultiply_rgba_bytes(px: &mut [u8; 4]) {
+    let a = px[3];
+    match a {
+        0 => *px = [0, 0, 0, 0],
+        255 => {}
+        a => {
+            let a32 = u32::from(a);
+            px[0] = ((u32::from(px[0]) * a32 + 127) / 255) as u8;
+            px[1] = ((u32::from(px[1]) * a32 + 127) / 255) as u8;
+            px[2] = ((u32::from(px[2]) * a32 + 127) / 255) as u8;
+        }
+    }
+}
+
+fn pixmap_to_raster_words(
+    pixmap: &Pixmap,
+    width_px: u32,
+    height_px: u32,
+    dpi: u16,
+    pixel_count: usize,
+    filter: CanvasPreviewFilter,
+) -> Result<RasterWords, RenderError> {
+    let mut pixels = Vec::new();
+    pixels.try_reserve_exact(pixel_count).map_err(|err| RenderError::InvalidTarget {
+        message: format!("failed to reserve {pixel_count} pixel words for raster image ({width_px}x{height_px}): {err}"),
+    })?;
+    if filter == CanvasPreviewFilter::Normal {
+        pixels.extend(pixmap.data().iter().map(|px| u32::from_ne_bytes([px.r, px.g, px.b, px.a])));
+    } else {
+        let mut has_translucent = false;
+        for &px in pixmap.data() {
+            if px.a > 0 && px.a < u8::MAX {
+                has_translucent = true;
+            }
+            pixels.push(u32::from_ne_bytes(unpremultiply_pixel(px)));
+        }
+        apply_preview_filter_rgba(bytemuck::cast_slice_mut(&mut pixels), filter);
+        if has_translucent {
+            for px in bytemuck::cast_slice_mut::<u32, u8>(&mut pixels).as_chunks_mut::<4>().0 {
+                premultiply_rgba_bytes(px);
+            }
+        }
+    }
+    Ok(RasterWords { width_px, height_px, dpi, premultiplied: true, pixels })
 }
 
 /// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
@@ -225,4 +362,30 @@ pub fn render_scene_viewport(
     filter: CanvasPreviewFilter,
 ) -> Result<RasterImage, RenderError> {
     SceneRenderer::new().render_scene_viewport(scene, width_px, height_px, view_affine, filter)
+}
+
+/// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
+/// `view_affine` into premultiplied 4-byte-aligned [`RasterWords`], applying `filter`.
+///
+/// # Errors
+/// Returns [`RenderError::InvalidTarget`] when scene dimensions, `view_affine`, or viewport pixel
+/// dimensions are invalid or exceed resource budgets.
+pub fn render_viewport_words(
+    scene: &ChartScene,
+    width_px: u32,
+    height_px: u32,
+    view_affine: [f64; 6],
+    filter: CanvasPreviewFilter,
+) -> Result<RasterWords, RenderError> {
+    SceneRenderer::new().render_viewport_words(scene, width_px, height_px, view_affine, filter)
+}
+
+/// Rasterize the full `scene` onto `target` into premultiplied 4-byte-aligned [`RasterWords`],
+/// applying `filter`.
+///
+/// # Errors
+/// Returns [`RenderError::InvalidTarget`] when `target` or scene bounds are invalid or exceed
+/// resource budgets.
+pub fn render_scene_words(scene: &ChartScene, target: RenderTargetSpec, filter: CanvasPreviewFilter) -> Result<RasterWords, RenderError> {
+    SceneRenderer::new().render_scene_words(scene, target, filter)
 }

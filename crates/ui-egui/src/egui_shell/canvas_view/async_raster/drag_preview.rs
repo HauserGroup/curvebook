@@ -14,13 +14,13 @@ use std::sync::Arc;
 use curvebook_chart::ChartScene;
 use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
-use curvebook_render::{RasterImage, render_scene_viewport};
+use curvebook_render::render_viewport_words;
 use egui::layers::ShapeIdx;
 use egui::{Color32, Pos2, Rect, vec2};
 
 use super::{
     AsyncRasterPoll, AsyncRasterWorkerHandle, CompositeSceneSpec, RasterRequestKey, SubmitJobSpec, ViewportGeometry, canvas_texture_slot_id,
-    is_light_scene, quantize_view_affine_bits, raster_to_color_image, reproject_frame_rect, upload_canvas_texture,
+    is_light_scene, quantize_view_affine_bits, raster_words_to_color_image, reproject_frame_rect, upload_canvas_texture,
 };
 use crate::UiApp;
 use crate::egui_shell::canvas_view::{CanvasViewEguiState, ImageGestureKind};
@@ -211,11 +211,6 @@ pub(super) fn retire_drag_preview_if_superseded(ctx: &egui::Context, rendered_se
     }
 }
 
-/// Straight-alpha raster to `egui` image (`curvebook_render` returns unpremultiplied RGBA8).
-fn straight_alpha_color_image(raster: &RasterImage) -> egui::ColorImage {
-    egui::ColorImage::from_rgba_unmultiplied([raster.width_px as usize, raster.height_px as usize], &raster.rgba)
-}
-
 /// Maximum pixel side for the pan-independent dragged-annotation overlay texture.
 const MAX_OVERLAY_SIDE_PX: f64 = 2048.0;
 
@@ -274,11 +269,11 @@ pub(super) fn paint_drag_preview(
     overlay_key.height_px = ov_h_px;
     overlay_key.view_affine_bits = quantize_view_affine_bits(ov_affine);
     if preview.overlay.as_ref().is_none_or(|l| l.key != overlay_key) {
-        let rendered = render_scene_viewport(&preview.overlay_scene, ov_w_px, ov_h_px, ov_affine, app.preview_filter).ok();
+        let rendered = render_viewport_words(&preview.overlay_scene, ov_w_px, ov_h_px, ov_affine, app.preview_filter).ok();
         let tex = rendered.map(|r| {
             let tag = overlay_tag(&preview.slot_tag);
             keep_drag_preview_texture_alive(ctx, &tag);
-            upload_canvas_texture(ctx, &tag, straight_alpha_color_image(&r))
+            upload_canvas_texture(ctx, &tag, raster_words_to_color_image(r))
         });
         preview.overlay = Some(PreviewLayer { key: overlay_key, tex, doc_rect: ov_doc_rect });
     } else if preview.overlay.as_ref().is_some_and(|l| l.tex.is_some()) {
@@ -289,9 +284,9 @@ pub(super) fn paint_drag_preview(
         let rendered: Option<Option<egui::ColorImage>> =
             if state.synchronous_raster || is_light_scene(&preview.base_scene, geom.width_px, geom.height_px) {
                 Some(
-                    render_scene_viewport(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+                    render_viewport_words(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
                         .ok()
-                        .map(|r| raster_to_color_image(&preview.base_scene, &r)),
+                        .map(raster_words_to_color_image),
                 )
             } else {
                 match AsyncRasterWorkerHandle::get_or_spawn(ctx).map(|worker| {
@@ -308,9 +303,9 @@ pub(super) fn paint_drag_preview(
                     Some(AsyncRasterPoll::Ready(img)) => Some(img),
                     Some(AsyncRasterPoll::InFlight) => None,
                     Some(AsyncRasterPoll::Unavailable) | None => Some(
-                        render_scene_viewport(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+                        render_viewport_words(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
                             .ok()
-                            .map(|r| raster_to_color_image(&preview.base_scene, &r)),
+                            .map(raster_words_to_color_image),
                     ),
                 }
             };
