@@ -825,3 +825,181 @@ fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dis
     );
     Ok(())
 }
+
+#[test]
+fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        BaselineKind, ColumnDesignHint, ColumnTable, DistributionTailShade, FactorialAnovaSpec, MonteCarloSpec, MultiplicityMethod, MultiplicitySpec,
+        MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, PValueFormat, ResultCell, ResultTab, ResultTabKind, SurvivalAnalysisSpec,
+        SurvivalOtherValuePolicy, TableKind, TheoreticalDistributionFamily, TheoreticalDistributionSpec, TransformAnalysisSpec,
+    };
+
+    // 1. HV-088: FDR q value uses Q (0.01 -> ns at 0.03), while Unadjusted P uses default alpha (0.05 -> * at 0.03).
+    let mut doc = ProjectDocument::default();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
+    for c in 0..3 {
+        for r in 0..4 {
+            col.data_sets[c].cells[r][0] = Cell::number((c * 5 + r) as f64);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("fdr-ds"), "FDR", TableArchetype::Column(col))?;
+    doc.add_data_sheet(ds.clone())?;
+    let mut anova_spec = AnalysisSpec::new(
+        SheetId::new("fdr-res"),
+        ds.id.clone(),
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::BenjaminiHochbergFdr, threshold: 0.01, ..Default::default() },
+            ..Default::default()
+        }),
+    )?;
+    anova_spec.p_value_format = PValueFormat::FourDecimal;
+    let mut rs = ResultSheet::new(anova_spec)?;
+    rs.status = curvebook_doc::ResultStatus::UpToDate;
+    rs.tabs.push(ResultTab {
+        id: String::from("posthoc"),
+        title: String::from("Multiple comparisons"),
+        kind: ResultTabKind::MultipleComparisons,
+        column_headers: vec![String::from("Unadjusted P"), String::from("FDR q value")],
+        row_labels: vec![String::from("A vs B")],
+        rows: vec![vec![
+            ResultCell::PValue { raw: 0.03, formatted: String::from("0.0300"), stars: String::from("*") },
+            ResultCell::PValue { raw: 0.03, formatted: String::from("0.0300"), stars: String::from("ns") },
+        ]],
+        footnotes: Vec::new(),
+    });
+    doc.add_result_sheet(rs)?;
+    let full_rep = generate_methods_report_with_scope(&doc, &SheetId::new("fdr-res"), ReportFormat::PlainText, ReportScope::FullReport)?;
+    assert!(full_rep.contains("0.0300 (*)"), "Unadjusted P must use default alpha 0.05:\n{full_rep}");
+    assert!(full_rep.contains("0.0300 (ns)"), "FDR q value must use Q = 0.01:\n{full_rep}");
+
+    // 2. HV-089: Manuscript-style report for plot_distribution must not emit fabricated nonlinear regression prose.
+    let mut dist_spec = NonlinearFitSpec::new("plot_distribution");
+    dist_spec.plot_distribution = Some(TheoreticalDistributionSpec {
+        family: TheoreticalDistributionFamily::Normal,
+        parameters: vec![0.0, 1.0],
+        parameter_hooks: Vec::new(),
+        tail_shade: DistributionTailShade::None,
+        cumulative: false,
+    });
+    let dist_an = AnalysisSpec::new(SheetId::new("dist-res"), ds.id.clone(), AnalysisKind::NonlinearRegression(Box::new(dist_spec)))?;
+    let mut dist_rs = ResultSheet::new(dist_an)?;
+    dist_rs.status = curvebook_doc::ResultStatus::UpToDate;
+    doc.add_result_sheet(dist_rs)?;
+    let dist_rep = generate_methods_report_with_scope(&doc, &SheetId::new("dist-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(dist_rep.contains("Theoretical"), "expected theoretical distribution prose:\n{dist_rep}");
+    assert!(!dist_rep.contains("Levenberg-Marquardt"), "must not fabricate regression prose:\n{dist_rep}");
+    assert!(!dist_rep.contains("Data were fitted"), "must not claim data were fitted:\n{dist_rep}");
+
+    // 3. HV-090: describe_monte_carlo emits a real Markdown code span, not escaped backticks.
+    let mc_an = AnalysisSpec::new(
+        SheetId::new("mc-res"),
+        ds.id.clone(),
+        AnalysisKind::MonteCarloSimulation(MonteCarloSpec { downstream_result_sheet_id: Some(SheetId::new("down-sheet")), ..Default::default() }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(mc_an)?)?;
+    let mc_md = generate_methods_report_with_scope(&doc, &SheetId::new("mc-res"), ReportFormat::Markdown, ReportScope::Methods)?;
+    assert!(mc_md.contains("`down-sheet`"), "expected Markdown code span:\n{mc_md}");
+    assert!(!mc_md.contains("\\`down-sheet\\`"), "must not escape backticks:\n{mc_md}");
+
+    // 4. HV-091: Cox custom status policy, 1-based PCR outcome column, 1-based Extract columns, 1-based Factorial control level.
+    let cox_an = AnalysisSpec::new(
+        SheetId::new("cox-res"),
+        ds.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![2],
+            tie_method: Default::default(),
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: Default::default(),
+            event_code: None,
+            censored_code: None,
+            treat_other_as: SurvivalOtherValuePolicy::Censor,
+            reference_levels: Default::default(),
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(cox_an)?)?;
+    let cox_rep = generate_methods_report_with_scope(&doc, &SheetId::new("cox-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(cox_rep.contains("(other values treated as right-censored)"), "Cox must include treat_other_as policy:\n{cox_rep}");
+
+    let pcr_an = AnalysisSpec::new(
+        SheetId::new("pcr-res"),
+        ds.id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            retention_rule: Default::default(),
+            parallel_analysis_seed: None,
+            pcr_outcome_column: Some(0),
+            emit_extra_matrices: false,
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(pcr_an)?)?;
+    let pcr_rep = generate_methods_report_with_scope(&doc, &SheetId::new("pcr-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(pcr_rep.contains("(column 1)"), "PCR must print 1-based column number:\n{pcr_rep}");
+    assert!(!pcr_rep.contains("(column 0)"), "PCR must not print 0-based column number:\n{pcr_rep}");
+
+    let fac_an = AnalysisSpec::new(
+        SheetId::new("fac-res"),
+        ds.id.clone(),
+        AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+            control_factor: Some(2),
+            multiplicity: MultiplicitySpec {
+                method: MultiplicityMethod::Dunnett { control_column: 0 },
+                control_column: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(fac_an)?)?;
+    let fac_rep = generate_methods_report_with_scope(&doc, &SheetId::new("fac-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(fac_rep.contains("Control level 1 targeted factor 3."), "Factorial control level must be 1-based:\n{fac_rep}");
+
+    let ext_an = AnalysisSpec::new(
+        SheetId::new("ext-res"),
+        ds.id.clone(),
+        AnalysisKind::Transform(TransformAnalysisSpec::SelectAndTransform {
+            filter_formula: None,
+            target_archetype: TableKind::Column,
+            derived_columns: Vec::new(),
+            complete_rows_only: false,
+            subject_column: Some(0),
+            row_title_column: Some(1),
+            contingency_count_column: Some(2),
+            include_variable_name_prefixes: false,
+            roles: None,
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(ext_an)?)?;
+    let ext_rep = generate_methods_report_with_scope(&doc, &SheetId::new("ext-res"), ReportFormat::PlainText, ReportScope::Methods)?;
+    assert!(!ext_rep.contains("subject/block column 0"), "must not print raw 0-based subject column:\n{ext_rep}");
+    assert!(!ext_rep.contains("row-title column 1"), "must not print raw 0-based row-title column:\n{ext_rep}");
+    assert!(!ext_rep.contains("contingency count column 2"), "must not print raw 0-based count column:\n{ext_rep}");
+
+    // 5. HV-313: describe_baseline_source prints 1-based rows and column titles instead of raw Debug arrays.
+    let range_str = crate::describe::describe_baseline_source(&[], Some(&BaselineKind::RowRangeMean { start_row: 0, end_row: 2 }), None);
+    assert_eq!(range_str, "per-column mean across rows 1..=3");
+    let cols_str = crate::describe::describe_baseline_source(&[0, 2], None, None);
+    assert_eq!(cols_str, "baseline column(s) 'Column 1', 'Column 3'");
+
+    // 6. HV-315: Markdown renderer escapes CommonMark ordered-list markers at line start without breaking benign decimals.
+    let blocks = vec![
+        ReportBlock::Paragraph(vec![plain("1. Control group")]),
+        ReportBlock::Paragraph(vec![plain("2) Treated group")]),
+        ReportBlock::Paragraph(vec![plain("  123456789. Nine digits")]),
+        ReportBlock::Paragraph(vec![plain("1.")]),
+        ReportBlock::Paragraph(vec![plain("3.14 is pi and 1234567890. ten digits stay plain")]),
+        ReportBlock::Paragraph(vec![plain("Group 1. Control mid-line stays plain")]),
+    ];
+    let md = render::render_blocks(&blocks, ReportFormat::Markdown);
+    assert!(md.contains("1\\. Control group"), "expected escaped dot marker:\n{md}");
+    assert!(md.contains("2\\) Treated group"), "expected escaped paren marker:\n{md}");
+    assert!(md.contains("  123456789\\. Nine digits"), "expected escaped 9-digit marker:\n{md}");
+    assert!(md.contains("1\\.\n"), "expected escaped EOL marker:\n{md}");
+    assert!(md.contains("3.14 is pi and 1234567890. ten digits stay plain"), "benign decimal / 10-digit must stay unescaped:\n{md}");
+    assert!(md.contains("Group 1. Control mid-line stays plain"), "mid-line marker must stay unescaped:\n{md}");
+    Ok(())
+}

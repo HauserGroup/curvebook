@@ -363,6 +363,9 @@ fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec,
 }
 
 pub(super) fn describe_nonlinear_regression_manuscript(doc: &ProjectDocument, s: &NonlinearFitSpec, res: &ResultSheet) -> Vec<ReportBlock> {
+    if let Some(dist_spec) = &s.plot_distribution {
+        return describe_theoretical_distribution_plot(dist_spec);
+    }
     let mut blocks = Vec::new();
     let withheld_py_irls = result_withheld_likelihood_criteria_in_predicted_y_irls(s, res);
     let (model_name, model_params, formula_plain, formula_latex) = resolve_equation_description(s);

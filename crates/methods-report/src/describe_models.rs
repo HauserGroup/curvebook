@@ -187,6 +187,24 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
     para(runs)
 }
 
+fn append_custom_status_coding_run(
+    runs: &mut Vec<TextRun>,
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
+    treat_other_as: SurvivalOtherValuePolicy,
+) {
+    if event_code.is_some() || censored_code.is_some() || treat_other_as != SurvivalOtherValuePolicy::Exclude {
+        let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
+        let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
+        let other_lbl = match treat_other_as {
+            SurvivalOtherValuePolicy::Exclude => "excluded",
+            SurvivalOtherValuePolicy::Censor => "treated as right-censored",
+            SurvivalOtherValuePolicy::Event => "treated as events",
+        };
+        runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen} (other values {other_lbl}).")));
+    }
+}
+
 pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
     match s {
         SurvivalAnalysisSpec::KaplanMeier {
@@ -231,16 +249,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 push_labeled_code(&mut runs, ", status=", column_title_at(source_ds, *sc), "");
                 push_labeled_code(&mut runs, ", group=", g_lbl, ".");
             }
-            if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
-                let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
-                let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
-                let other_lbl = match treat_other_as {
-                    SurvivalOtherValuePolicy::Exclude => "excluded",
-                    SurvivalOtherValuePolicy::Censor => "treated as right-censored",
-                    SurvivalOtherValuePolicy::Event => "treated as events",
-                };
-                runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen} (other values {other_lbl}).")));
-            }
+            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, *treat_other_as);
             if *ratio_median_ci {
                 runs.push(plain(" Ratio of median survival times with confidence interval was computed."));
             }
@@ -330,11 +339,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
             if !covariate_profiles.is_empty() {
                 runs.push(plain(format!(" Predicted survival curves were generated for {} covariate profile(s).", covariate_profiles.len())));
             }
-            if event_code.is_some() || censored_code.is_some() || *treat_other_as != SurvivalOtherValuePolicy::Exclude {
-                let ev = event_code.map_or_else(|| String::from("1"), format_exact_float);
-                let cen = censored_code.map_or_else(|| String::from("0"), format_exact_float);
-                runs.push(plain(format!(" Custom status coding used event={ev}, censored={cen}.")));
-            }
+            append_custom_status_coding_run(&mut runs, *event_code, *censored_code, *treat_other_as);
             para(runs)
         }
     }
@@ -584,7 +589,8 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                     )),
                     code(&outcome_name),
                     plain(format!(
-                        " (column {outcome_col}) to prevent target leakage.{pa_note}{pa_extra}{extra_note} Retained orthogonal component scores were then regressed on "
+                        " (column {}) to prevent target leakage.{pa_note}{pa_extra}{extra_note} Retained orthogonal component scores were then regressed on ",
+                        outcome_col + 1
                     )),
                     code(outcome_name),
                     plain(" by ordinary least squares and back-transformed onto the original predictor scale."),

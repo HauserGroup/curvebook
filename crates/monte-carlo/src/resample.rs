@@ -189,7 +189,7 @@ pub(super) fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> 
             v *= (u - p2) * laml;
         } else {
             let x = xr - v.max(1e-18).ln() / lamr;
-            if x > nf {
+            if !x.is_finite() {
                 continue;
             }
             y = x.floor() as i128;

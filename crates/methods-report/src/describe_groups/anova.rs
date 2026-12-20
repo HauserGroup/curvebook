@@ -727,7 +727,7 @@ fn append_grouped_factorial_control_clause(runs: &mut Vec<TextRun>, control_fact
             push_labeled_code(runs, " Control row-factor level for post-hoc comparisons: ", ctrl_lbl, ".");
         }
         Some(1) => push_labeled_code(runs, " Control column-factor level for post-hoc comparisons: ", column_title_at(source_ds, ctrl_idx), "."),
-        Some(f) => runs.push(plain(format!(" Control level index {} targeted factor {}.", ctrl_idx, f + 1))),
+        Some(f) => runs.push(plain(format!(" Control level {} targeted factor {}.", ctrl_idx + 1, f + 1))),
         None => {}
     }
 }

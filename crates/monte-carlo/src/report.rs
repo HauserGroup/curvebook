@@ -143,10 +143,14 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
         footnotes: overview_footnotes,
     });
 
-    // 2. Summary tabs: All, Hits, Not Hits.
-    result.tabs.push(build_summary_tab("mc-summary-all", "All — Summary", tracked, all_samples));
-    result.tabs.push(build_summary_tab("mc-summary-hits", "Hits — Summary", tracked, hit_samples));
-    result.tabs.push(build_summary_tab("mc-summary-not-hits", "Not Hits — Summary", tracked, not_hit_samples));
+    // 2. Summary tabs: All, Hits, Not Hits (precompute partition summaries once to avoid redundant sorts).
+    let all_summaries: Vec<Option<DistSummary>> = all_samples.iter().map(|vals| summarize_distribution(vals)).collect();
+    let hit_summaries: Vec<Option<DistSummary>> = hit_samples.iter().map(|vals| summarize_distribution(vals)).collect();
+    let not_hit_summaries: Vec<Option<DistSummary>> = not_hit_samples.iter().map(|vals| summarize_distribution(vals)).collect();
+
+    result.tabs.push(build_summary_tab("mc-summary-all", "All — Summary", tracked, &all_summaries));
+    result.tabs.push(build_summary_tab("mc-summary-hits", "Hits — Summary", tracked, &hit_summaries));
+    result.tabs.push(build_summary_tab("mc-summary-not-hits", "Not Hits — Summary", tracked, &not_hit_summaries));
 
     // 3. Per-iteration diagnostic tabs: All, Hits, Not Hits.
     result.tabs.push(build_iterations_tab("mc-iterations-all", "All — Iterations", tracked, preview_all, counts.requested));
@@ -170,23 +174,17 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
         }
     };
     for (idx, ts) in tracked.iter().enumerate() {
-        if let Some(samples) = all_samples.get(idx)
-            && let Some(s) = summarize_distribution(samples)
-        {
+        if let Some(Some(s)) = all_summaries.get(idx) {
             push_finite_scalar(format!("{} (All Mean)", ts.label), s.mean);
             if let Some(sd) = s.sd {
                 push_finite_scalar(format!("{} (All SD)", ts.label), sd);
             }
             push_finite_scalar(format!("{} (All Median)", ts.label), s.median);
         }
-        if let Some(samples) = hit_samples.get(idx)
-            && let Some(s) = summarize_distribution(samples)
-        {
+        if let Some(Some(s)) = hit_summaries.get(idx) {
             push_finite_scalar(format!("{} (Hits Mean)", ts.label), s.mean);
         }
-        if let Some(samples) = not_hit_samples.get(idx)
-            && let Some(s) = summarize_distribution(samples)
-        {
+        if let Some(Some(s)) = not_hit_summaries.get(idx) {
             push_finite_scalar(format!("{} (Not Hits Mean)", ts.label), s.mean);
         }
     }
@@ -241,7 +239,7 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
     Ok(result)
 }
 
-fn build_summary_tab(id: &str, title: &str, tracked: &[ResolvedTrackedScalar], samples: &[Vec<f64>]) -> ResultTab {
+fn build_summary_tab(id: &str, title: &str, tracked: &[ResolvedTrackedScalar], summaries: &[Option<DistSummary>]) -> ResultTab {
     let headers = vec![
         String::from("N"),
         String::from("Mean"),
@@ -260,7 +258,7 @@ fn build_summary_tab(id: &str, title: &str, tracked: &[ResolvedTrackedScalar], s
     let mut rows = Vec::with_capacity(tracked.len());
     for (idx, ts) in tracked.iter().enumerate() {
         row_labels.push(ts.label.clone());
-        let row = match samples.get(idx).and_then(|vals| summarize_distribution(vals)) {
+        let row = match summaries.get(idx).and_then(Option::as_ref) {
             #[allow(clippy::cast_precision_loss)]
             Some(s) => vec![
                 num_cell(s.n as f64),

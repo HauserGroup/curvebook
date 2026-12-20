@@ -332,3 +332,107 @@ fn sample_binomial_rare_events_and_multinomial_extreme_weights_and_dynamic_range
     let tail_ratio = sum1 / (sum1 + sum2);
     assert!(sum1 > 0.0 && sum2 > 0.0 && (tail_ratio - 0.5).abs() < 0.05, "expected balanced trailing split, got sum1={sum1}, sum2={sum2}");
 }
+
+#[test]
+fn sample_binomial_handles_u64_max_without_i64_wrap_and_btpe_moments() {
+    // HV-080: n > i64::MAX must never overflow/wrap signed arithmetic in BTPE, and draws must
+    // remain in [0, n] with empirical mean matching n * p.
+    let mut rng = curvebook_math::DeterministicRng::from_seed(2026);
+    for (n, p) in [(u64::MAX, 0.25_f64), (u64::MAX, 0.5_f64), ((i64::MAX as u64) + 10_000, 0.3_f64)] {
+        let mut sum_ratio = 0.0_f64;
+        let reps = 200_usize;
+        for _ in 0..reps {
+            let y = crate::resample::sample_binomial(&mut rng, n, p);
+            assert!(y <= n);
+            sum_ratio += (y as f64) / (n as f64);
+        }
+        let mean_ratio = sum_ratio / (reps as f64);
+        assert!((mean_ratio - p).abs() < 1e-4, "Binomial({n}, {p}) mean ratio drifted: {mean_ratio}");
+    }
+
+    // BTPE regime (n = 64, p = 0.5 => np = 32 >= 30): check unbiased mean and variance.
+    let n_btpe = 64_u64;
+    let p_btpe = 0.5_f64;
+    let reps = 20_000_usize;
+    let mut s1 = 0.0_f64;
+    let mut s2 = 0.0_f64;
+    for _ in 0..reps {
+        let y = crate::resample::sample_binomial(&mut rng, n_btpe, p_btpe);
+        assert!(y <= n_btpe);
+        let yf = y as f64;
+        s1 += yf;
+        s2 += yf * yf;
+    }
+    let emp_mean = s1 / (reps as f64);
+    let emp_var = s2 / (reps as f64) - emp_mean * emp_mean;
+    assert!((emp_mean - 32.0).abs() < 0.15, "BTPE empirical mean={emp_mean}, expected ~32.0");
+    assert!((emp_var - 16.0).abs() < 0.6, "BTPE empirical var={emp_var}, expected ~16.0");
+}
+
+#[test]
+fn builtin_fallback_extraction_and_partition_summary_scalars_match_tabs() {
+    // HV-083: Single-pass cached DistSummary extraction for builtin Mean/SD/Median and precomputed
+    // partition summaries in build_monte_carlo_result_sheet stay consistent with tabs.
+    let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 5).unwrap();
+    for (r, v) in [2.0, 4.0, 6.0, 8.0, 20.0].into_iter().enumerate() {
+        col.data_sets[0].cells[r][0] = Cell::number(v);
+    }
+    let sim_ds = DataSheet::new("sim-cache", "Sim", TableArchetype::Column(col)).unwrap();
+    let scratch = ProjectDocument::new("scratch").unwrap();
+    let tracked = vec![
+        crate::ResolvedTrackedScalar {
+            label: String::from("Mean"),
+            target_sheet_id: None,
+            parameter_key: String::from("Mean"),
+            data_set_index: None,
+            builtin_fallback: Some(crate::BuiltinSimSummary::Mean),
+        },
+        crate::ResolvedTrackedScalar {
+            label: String::from("SD"),
+            target_sheet_id: None,
+            parameter_key: String::from("SD"),
+            data_set_index: None,
+            builtin_fallback: Some(crate::BuiltinSimSummary::Sd),
+        },
+        crate::ResolvedTrackedScalar {
+            label: String::from("Median"),
+            target_sheet_id: None,
+            parameter_key: String::from("Median"),
+            data_set_index: None,
+            builtin_fallback: Some(crate::BuiltinSimSummary::Median),
+        },
+    ];
+    let vals = crate::chain::extract_tracked_values(&scratch, Some(&sim_ds), &tracked);
+    assert!((vals[0].unwrap() - 8.0).abs() < 1e-12);
+    assert!((vals[1].unwrap() - 7.071_067_811_865_475_5).abs() < 1e-10);
+    assert!((vals[2].unwrap() - 6.0).abs() < 1e-12);
+
+    // Build report with Hits and Not Hits partitions and verify tab/scalar parity.
+    let mc = MonteCarloSpec::default();
+    let spec = AnalysisSpec::new("mc-par", "sim-cache", AnalysisKind::MonteCarloSimulation(mc.clone())).unwrap();
+    let existing = ResultSheet::new(spec).unwrap();
+    let counts =
+        crate::MonteCarloCounts { requested: 4, completed: 4, retained: 4, excluded_flagged: 0, failed: 0, missing_scalar: 0, hits: 2, not_hits: 2 };
+    let single_tracked = vec![tracked[0].clone()];
+    let sheet = crate::report::build_monte_carlo_result_sheet(crate::report::MonteCarloSummaryInput {
+        existing: &existing,
+        mc: &mc,
+        bootstrap_unit: None,
+        tracked: &single_tracked,
+        exclude_flagged: false,
+        counts: &counts,
+        all_samples: &[vec![1.0, 2.0, 5.0, 6.0]],
+        hit_samples: &[vec![5.0, 6.0]],
+        not_hit_samples: &[vec![1.0, 2.0]],
+        preview_all: &[],
+        preview_hits: &[],
+        preview_not_hits: &[],
+        analyzable_rows: &[],
+    })
+    .unwrap();
+    assert!((sheet.lookup_scalar("Mean (All Mean)", None).unwrap() - 3.5).abs() < 1e-12);
+    assert!((sheet.lookup_scalar("Mean (Hits Mean)", None).unwrap() - 5.5).abs() < 1e-12);
+    assert!((sheet.lookup_scalar("Mean (Not Hits Mean)", None).unwrap() - 1.5).abs() < 1e-12);
+    let all_tab = sheet.tabs.iter().find(|t| t.id == "mc-summary-all").unwrap();
+    assert_eq!(all_tab.rows[0][1].as_f64().unwrap(), 3.5);
+}
