@@ -33,6 +33,7 @@ pub(super) struct MultiBodyOut {
     pub(super) used_scroll_offset: Vec2,
     pub(super) new_scroll_offset: Vec2,
     pub(super) cell_clicked_or_edited: bool,
+    pub(super) row_a11y_ids: Vec<(usize, egui::Id)>,
 }
 
 pub(super) struct MultiBodyDrawBuffers<'a> {
@@ -89,6 +90,7 @@ pub(super) fn render_multi_body(
             used_scroll_offset: scroll_offset,
             new_scroll_offset: scroll_offset,
             cell_clicked_or_edited: false,
+            row_a11y_ids: Vec::new(),
         };
     }
     let mut out = MultiBodyOut {
@@ -99,6 +101,7 @@ pub(super) fn render_multi_body(
         used_scroll_offset: scroll_offset,
         new_scroll_offset: scroll_offset,
         cell_clicked_or_edited: drag_outcome.press_selected_data || drag_outcome.press_selected_x,
+        row_a11y_ids: Vec::new(),
     };
 
     let scroll_out =
@@ -167,41 +170,61 @@ pub(super) fn render_multi_body(
                             blocked,
                         };
 
-                        for flat in vis_all_flat.clone() {
-                            #[allow(clippy::cast_precision_loss)]
-                            let x0 = origin.x + (flat as f32) * geom.subcol_w;
-                            let raw_cell_r = Rect::from_min_max(pos2(x0, y0), pos2(x0 + geom.subcol_w, y1));
-                            let clipped = raw_cell_r.intersect(geom.body_inner_clip);
-                            if clipped.width() < 1.0 || clipped.height() < 1.0 {
-                                continue;
-                            }
-                            if flat < geom.x_subcols {
-                                if render_single_multi_x_cell(
-                                    body_ui,
-                                    mctx,
-                                    fstate,
-                                    MultiXCellDraw { row, subcol: flat, clipped },
-                                    &mut dbuf,
-                                    drag_outcome,
-                                ) {
-                                    out.cell_clicked_or_edited = true;
-                                }
-                                out.rendered_cells += 1;
-                            } else if let Some((col, subcol)) = geom.flat_data_to_coord(flat - geom.x_subcols) {
-                                let coord = GridCellCoord::new(row, col, subcol);
-                                if render_single_multi_data_cell(
-                                    body_ui,
-                                    mctx,
-                                    fstate,
-                                    MultiDataCellDraw { coord, flat_data_col: flat - geom.x_subcols, raw_cell_r, clipped },
-                                    &mut dbuf,
-                                    drag_outcome,
-                                ) {
-                                    out.cell_clicked_or_edited = true;
-                                }
-                                out.rendered_cells += 1;
-                            }
-                        }
+                        let row_clip = Rect::from_min_max(pos2(geom.body_inner_clip.min.x, y0), pos2(geom.body_inner_clip.max.x, y1))
+                            .intersect(geom.body_inner_clip);
+                        let row_a11y_idx = mctx.a11y.header_row_count + row;
+                        let row_id = body_ui
+                            .scope_builder(
+                                UiBuilder::new()
+                                    .id_salt(("grid_body_row_a11y", mctx.pane_salt, ds.id.as_str(), row))
+                                    .max_rect(row_clip)
+                                    .accessibility_role(egui::accesskit::Role::Row)
+                                    .accessibility_parent(mctx.a11y.grid_id),
+                                |row_ui| {
+                                    row_ui.set_clip_rect(geom.body_inner_clip);
+                                    row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| {
+                                        node.set_row_index(row_a11y_idx);
+                                    });
+                                    for flat in vis_all_flat.clone() {
+                                        #[allow(clippy::cast_precision_loss)]
+                                        let x0 = origin.x + (flat as f32) * geom.subcol_w;
+                                        let raw_cell_r = Rect::from_min_max(pos2(x0, y0), pos2(x0 + geom.subcol_w, y1));
+                                        let clipped = raw_cell_r.intersect(geom.body_inner_clip);
+                                        if clipped.width() < 1.0 || clipped.height() < 1.0 {
+                                            continue;
+                                        }
+                                        if flat < geom.x_subcols {
+                                            if render_single_multi_x_cell(
+                                                row_ui,
+                                                mctx,
+                                                fstate,
+                                                MultiXCellDraw { row, subcol: flat, clipped },
+                                                &mut dbuf,
+                                                drag_outcome,
+                                            ) {
+                                                out.cell_clicked_or_edited = true;
+                                            }
+                                            out.rendered_cells += 1;
+                                        } else if let Some((col, subcol)) = geom.flat_data_to_coord(flat - geom.x_subcols) {
+                                            let coord = GridCellCoord::new(row, col, subcol);
+                                            if render_single_multi_data_cell(
+                                                row_ui,
+                                                mctx,
+                                                fstate,
+                                                MultiDataCellDraw { coord, flat_data_col: flat - geom.x_subcols, raw_cell_r, clipped },
+                                                &mut dbuf,
+                                                drag_outcome,
+                                            ) {
+                                                out.cell_clicked_or_edited = true;
+                                            }
+                                            out.rendered_cells += 1;
+                                        }
+                                    }
+                                    row_ui.unique_id()
+                                },
+                            )
+                            .inner;
+                        out.row_a11y_ids.push((row, row_id));
 
                         body_ui.painter().line_segment(
                             [pos2(geom.body_inner_clip.min.x, y1), pos2(geom.body_inner_clip.max.x, y1)],
@@ -333,6 +356,10 @@ fn render_single_multi_x_cell(
     }
     let acc_owned = dbuf.acc_buf.clone();
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Cell, editable, acc_owned.clone()));
+    body_ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_row_index(mctx.a11y.header_row_count + row);
+        node.set_column_index(mctx.a11y.data_col_offset + subcol);
+    });
 
     if dbuf.record_meta {
         fstate.meta.record_response(
@@ -518,6 +545,10 @@ fn render_single_multi_data_cell(
     let acc_owned = if flags.elided && !dbuf.text_buf.is_empty() { dbuf.text_buf.clone() } else { dbuf.acc_buf.clone() };
     let acc_enabled = flags.editable || flags.mv_is_calc;
     resp.widget_info(move || WidgetInfo::labeled(egui::Role::Cell, acc_enabled, acc_owned.clone()));
+    body_ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_row_index(mctx.a11y.header_row_count + coord.row);
+        node.set_column_index(mctx.a11y.data_col_offset + mctx.geom.x_subcols + cell.flat_data_col);
+    });
 
     handle_multi_data_cell_interactions(body_ui, mctx, fstate, MultiCellHit { coord, resp: &resp }, dbuf, &flags, drag_outcome)
 }

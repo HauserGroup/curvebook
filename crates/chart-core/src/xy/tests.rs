@@ -294,3 +294,126 @@ fn dense_xy_line_decimates_to_column_envelope_and_export_skips_hover_meta() {
     assert!(export_scene.plotted_points.is_empty(), "export compile without fit_summary should skip hover metadata");
     assert_eq!(export_scene.primitives, scene.primitives, "export compile must emit identical primitives");
 }
+
+fn collect_error_bar_stroke_colors(scene: &crate::ChartScene) -> Vec<Rgba8> {
+    let mut in_eb = false;
+    let mut colors = Vec::new();
+    for prim in &scene.primitives {
+        match prim {
+            ScenePrimitive::PushGroup { id } if id == "error-bars" => in_eb = true,
+            ScenePrimitive::PopGroup if in_eb => in_eb = false,
+            ScenePrimitive::Path { stroke: Some(s), .. } if in_eb => colors.push(s.color),
+            _ => {}
+        }
+    }
+    colors
+}
+
+fn make_xy_replicates_graph(replicates: &[f64]) -> (ProjectDocument, GraphSheet) {
+    let n = replicates.len();
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(n), 1, 2).expect("xy");
+    for row in 0..2 {
+        xy.set_x_cell(row, Cell::number((row + 1) as f64)).expect("set x");
+        for (rep, &val) in replicates.iter().enumerate() {
+            xy.data_sets[0].cells[row][rep] = Cell::number(val + (row as f64) * 5.0);
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("xy_eb"), "Assay", TableArchetype::Xy(xy)).expect("ds");
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g_eb"), &ds).expect("gs");
+    gs.initialized = true;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds).expect("add data");
+    doc.add_graph_sheet(gs.clone()).expect("add graph");
+    (doc, gs)
+}
+
+#[test]
+fn xy_error_bars_default_to_series_color_honor_override_and_preserve_legacy_black() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyle};
+
+    let (doc, mut gs) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
+    let series_color = Rgba8::rgb(0, 114, 178);
+    gs.spec.series[0].gdo = GraphicalDataObject::ScatterAndLine {
+        marker: Some(MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 5.0,
+            fill_color: series_color,
+            stroke_color: series_color,
+            stroke_width_pt: 1.0,
+        }),
+        line: None,
+        area_fill: None,
+        replicate_lines: curvebook_doc::ReplicateLineMode::default(),
+    };
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+
+    // 1. Unified profile (`!LegacyV1`) with `color: None` uses resolved series colour and draws before markers.
+    let unified = compile_graph(&gs, &doc).expect("compile unified");
+    let eb_colors = collect_error_bar_stroke_colors(&unified);
+    assert!(!eb_colors.is_empty(), "n=4 default 95% CI should emit error bars");
+    assert!(eb_colors.iter().all(|&c| c == series_color), "expected series colour {series_color:?}, got {eb_colors:?}");
+
+    let last_eb_pop = unified
+        .primitives
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| matches!(p, ScenePrimitive::PushGroup { id } if id == "error-bars").then_some(i))
+        .max()
+        .expect("error-bars group");
+    let first_marker_fill = unified
+        .primitives
+        .iter()
+        .enumerate()
+        .find_map(|(i, p)| matches!(p, ScenePrimitive::Path { fill: Some(f), .. } if f.color == series_color).then_some(i))
+        .expect("marker fill");
+    assert!(last_eb_pop < first_marker_fill, "error bars must draw before markers so markers render above stems");
+
+    // 2. Explicit `color: Some(...)` overrides the series colour.
+    let custom = Rgba8::rgb(204, 121, 167);
+    let mut gs_override = gs.clone();
+    gs_override.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, color: Some(custom), ..ErrorBarSpec::default() });
+    let sc_override = compile_graph(&gs_override, &doc).expect("compile override");
+    let ov_colors = collect_error_bar_stroke_colors(&sc_override);
+    assert!(!ov_colors.is_empty());
+    assert!(ov_colors.iter().all(|&c| c == custom), "explicit override must win: {ov_colors:?}");
+
+    // 3. `LegacyV1` preserves `Rgba8::BLACK` when `color: None`.
+    let mut gs_legacy = gs;
+    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
+    let sc_legacy = compile_graph(&gs_legacy, &doc).expect("compile legacy");
+    let leg_colors = collect_error_bar_stroke_colors(&sc_legacy);
+    assert!(!leg_colors.is_empty());
+    assert!(leg_colors.iter().all(|&c| c == Rgba8::BLACK), "LegacyV1 must preserve black error bars: {leg_colors:?}");
+}
+
+#[test]
+fn xy_small_n_default_ci_policy_mirrors_f41_without_overriding_explicit_or_legacy() {
+    use curvebook_doc::{ErrorBarMetric, ErrorBarSpec, FigureStyle};
+
+    // n = 3 with default ErrorBarSpec (95% CI) omits error bars on unified profile.
+    let (doc_n3, mut gs_n3) = make_xy_replicates_graph(&[10.0, 12.0, 14.0]);
+    gs_n3.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+    let sc_n3_default = compile_graph(&gs_n3, &doc_n3).expect("compile n=3 default");
+    assert!(collect_error_bar_stroke_colors(&sc_n3_default).is_empty(), "n <= 3 default 95% CI should be omitted under unified profile (F4.1)");
+
+    // n = 3 with explicit user-chosen SD error bar is NEVER overridden.
+    let mut gs_n3_sd = gs_n3.clone();
+    gs_n3_sd.spec.series[0].y_error_bars = Some(ErrorBarSpec { metric: ErrorBarMetric::Sd, ..ErrorBarSpec::default() });
+    let sc_n3_sd = compile_graph(&gs_n3_sd, &doc_n3).expect("compile n=3 SD");
+    assert!(!collect_error_bar_stroke_colors(&sc_n3_sd).is_empty(), "explicit SD at n=3 must still draw error bars");
+
+    // n = 3 on saved LegacyV1 figure keeps its legacy 95% CI error bars in black (F2.11).
+    let mut gs_n3_legacy = gs_n3;
+    gs_n3_legacy.spec.figure_style = FigureStyle::legacy_v1();
+    let sc_n3_legacy = compile_graph(&gs_n3_legacy, &doc_n3).expect("compile n=3 legacy");
+    let leg_colors = collect_error_bar_stroke_colors(&sc_n3_legacy);
+    assert!(!leg_colors.is_empty(), "LegacyV1 at n=3 must preserve legacy 95% CI error bars");
+    assert!(leg_colors.iter().all(|&c| c == Rgba8::BLACK));
+
+    // n = 4 with default ErrorBarSpec draws 95% CI error bars under unified profile.
+    let (doc_n4, mut gs_n4) = make_xy_replicates_graph(&[10.0, 12.0, 14.0, 16.0]);
+    gs_n4.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+    let sc_n4_default = compile_graph(&gs_n4, &doc_n4).expect("compile n=4 default");
+    assert!(!collect_error_bar_stroke_colors(&sc_n4_default).is_empty(), "n >= 4 default 95% CI must draw error bars");
+}

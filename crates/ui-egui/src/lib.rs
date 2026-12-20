@@ -502,6 +502,7 @@ impl UiApp {
     /// Construct a UI application facade wrapping an existing [`Session`].
     #[must_use]
     pub fn from_session(session: Session) -> Self {
+        curvebook_ui_kit::frame_meta::register_command_action_rank_resolver(crate::menus::default_command_action_rank);
         let mut app = Self {
             session,
             shell: Box::default(),

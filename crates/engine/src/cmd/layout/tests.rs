@@ -106,3 +106,41 @@ fn creates_composes_aligns_and_resizes_layout() {
     let bad = s.execute("layout.addPanel", json!({ "sheet_id": "lay1", "bounds_pt": ["bad"] })).unwrap_err();
     assert_eq!(bad.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn layout_independent_row_and_col_gutters_affect_grid_placement_and_validate() {
+    let mut s = session_with_two_graphs();
+    s.execute(
+        "layout.create",
+        json!({
+            "sheet_id": "lay-gutters",
+            "title": "Independent Gutters",
+            "preset": "double_column",
+            "grid_template": [2, 2],
+            "row_gutter_pt": 28.0,
+            "col_gutter_pt": 6.0
+        }),
+    )
+    .unwrap();
+    let lid = SheetId::try_new("lay-gutters").unwrap();
+    let lay = s.document().layout_sheet(&lid).unwrap();
+    assert!((lay.spec.row_gutter_pt - 28.0).abs() < 1e-9);
+    assert!((lay.spec.col_gutter_pt - 6.0).abs() < 1e-9);
+
+    // Place 4 text callouts at explicit grid cells to verify horizontal gap = 6 pt and vertical gap = 28 pt.
+    let p00 = s.execute("layout.addPanel", json!({ "sheet_id": "lay-gutters", "kind": "text", "markdown": "A", "row": 0, "col": 0 })).unwrap();
+    let p01 = s.execute("layout.addPanel", json!({ "sheet_id": "lay-gutters", "kind": "text", "markdown": "B", "row": 0, "col": 1 })).unwrap();
+    let p10 = s.execute("layout.addPanel", json!({ "sheet_id": "lay-gutters", "kind": "text", "markdown": "C", "row": 1, "col": 0 })).unwrap();
+    let x0 = p00.payload["bounds_pt"]["x"].as_f64().unwrap();
+    let w0 = p00.payload["bounds_pt"]["width"].as_f64().unwrap();
+    let x1 = p01.payload["bounds_pt"]["x"].as_f64().unwrap();
+    let y0 = p00.payload["bounds_pt"]["y"].as_f64().unwrap();
+    let h0 = p00.payload["bounds_pt"]["height"].as_f64().unwrap();
+    let y1 = p10.payload["bounds_pt"]["y"].as_f64().unwrap();
+    assert!(((x1 - (x0 + w0)) - 6.0).abs() < 1e-6, "col gap should be 6 pt, got {}", x1 - (x0 + w0));
+    assert!(((y1 - (y0 + h0)) - 28.0).abs() < 1e-6, "row gap should be 28 pt, got {}", y1 - (y0 + h0));
+
+    // Negative gutters are rejected cleanly.
+    let bad = s.execute("layout.setSpec", json!({ "sheet_id": "lay-gutters", "row_gutter_pt": -4.0 })).unwrap_err();
+    assert_eq!(bad.code, ErrorCode::BadInput);
+}

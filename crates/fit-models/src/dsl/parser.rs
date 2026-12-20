@@ -591,3 +591,36 @@ impl LocalResolver<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_op_counts_toward_depth_matches_nesting_operators_only() {
+        let span = DslSpan::point(0);
+        let tok = Token { kind: TokenKind::Ident, text: "sin".to_owned(), num: 0.0, line: 1, col: 1, span };
+
+        assert!(ParseOp::UnaryPlus.counts_toward_depth());
+        assert!(ParseOp::Unary(UnaryOp::Neg).counts_toward_depth());
+        assert!(ParseOp::Unary(UnaryOp::Not).counts_toward_depth());
+        assert!(ParseOp::Binary(BinaryOp::Pow).counts_toward_depth());
+        assert!(ParseOp::Paren { delim: DelimKind::Paren, line: 1, col: 1, span }.counts_toward_depth());
+        assert!(ParseOp::CallStart { tok, open_span: span, arg_count: 1, bracket: false }.counts_toward_depth());
+
+        assert!(!ParseOp::Binary(BinaryOp::Add).counts_toward_depth());
+        assert!(!ParseOp::Binary(BinaryOp::Sub).counts_toward_depth());
+        assert!(!ParseOp::Binary(BinaryOp::Mul).counts_toward_depth());
+        assert!(!ParseOp::Binary(BinaryOp::Div).counts_toward_depth());
+        assert!(!ParseOp::Binary(BinaryOp::And).counts_toward_depth());
+        assert!(!ParseOp::Binary(BinaryOp::Or).counts_toward_depth());
+
+        // Long flat addition chain exceeding MAX_PARSE_DEPTH must still parse because Add does not count toward depth.
+        let flat_sum = vec!["1"; MAX_PARSE_DEPTH + 10].join(" + ");
+        assert!(parse_expr_collecting_locs(&flat_sum, 1, 0, None).is_ok());
+
+        // Deeply nested parentheses exceeding MAX_PARSE_DEPTH must fail with a depth error.
+        let deep_parens = format!("{}1{}", "(".repeat(MAX_PARSE_DEPTH + 2), ")".repeat(MAX_PARSE_DEPTH + 2));
+        assert!(parse_expr_collecting_locs(&deep_parens, 1, 0, None).is_err());
+    }
+}

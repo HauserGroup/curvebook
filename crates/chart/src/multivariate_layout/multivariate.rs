@@ -15,7 +15,7 @@ use curvebook_palette::{LineDashStyle, MarkerFillMode, MarkerShape, MarkerStyle,
 use crate::markers::{MarkerSizingMode, emit_marker, emit_marker_with_mode, rotated_ellipse_path};
 use crate::scales::label_layout::{LabelRepelConfig, RepelLabelInput, place_repelled_labels};
 use crate::scales::{
-    BubbleMarkKind, BubbleSizeScale, ContinuousColorSpec, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR,
+    BubbleMarkKind, BubbleSizeScale, ContinuousColorSpec, LegendEntry, LegendPlacement, NO_SIZE_STROKE_COLOR, apply_diverging_center_domain,
     bubble_size_guide_width_pt_with_categories, categorical_bubble_radius, draw_bubble_size_guide_with_categories, draw_colorbar,
     emit_non_positive_log_color_warning, evaluate_continuous_color, render_legend_with_placement, sanitize_color_domain,
 };
@@ -406,7 +406,12 @@ fn emit_bubble_guides(scene: &mut ChartScene, ctx: &BubbleGuidesCtx<'_>) {
             &entries,
             ctx.doc,
             ctx.info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile), ..Default::default() },
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(ctx.style.profile),
+                style: Some(*ctx.style),
+                ..Default::default()
+            },
             scene,
             ctx.typography,
         );
@@ -505,7 +510,7 @@ fn compile_bubble_scatter(
 
     let r = scene.plot_rect_pt;
     let color_spec = color_spec_opt.map(|spec| {
-        let (lo, hi) = resolve_continuous_color_domain(&points, domain_clamp, spec.scale, &mut scene.warnings);
+        let (lo, hi) = resolve_continuous_color_domain(&points, domain_clamp, &spec.ramp, spec.scale, spec.center, &mut scene.warnings);
         spec.with_domain(lo, hi)
     });
     let max_abs_s = points.iter().map(|p| p.size_scalar.unwrap_or(1.0).abs()).fold(0.0_f64, f64::max);
@@ -620,11 +625,14 @@ fn extract_row_size(mv: &curvebook_doc::MultipleVariablesTable, size: SizeChanne
 fn resolve_continuous_color_domain(
     points: &[BubblePoint],
     clamp: Option<(f64, f64)>,
+    ramp: &curvebook_palette::ColorRamp,
     scale: ColorScale,
+    center: Option<f64>,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
     if let Some((lo, hi)) = clamp {
-        return sanitize_color_domain(scale, lo, hi, (0.0, 1.0), warnings);
+        let (ca, cb) = apply_diverging_center_domain(ramp, scale, center, lo, hi);
+        return sanitize_color_domain(scale, ca, cb, (0.0, 1.0), warnings);
     }
     if matches!(scale, ColorScale::Log10) {
         let (lo, hi) = points
@@ -632,10 +640,12 @@ fn resolve_continuous_color_domain(
             .filter_map(|p| p.color_scalar)
             .filter(|v| v.is_finite() && *v > 0.0)
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
-        return sanitize_color_domain(scale, lo, hi, (1.0, 100.0), warnings);
+        let (ca, cb) = apply_diverging_center_domain(ramp, scale, center, lo, hi);
+        return sanitize_color_domain(scale, ca, cb, (1.0, 100.0), warnings);
     }
     let (lo, hi) = points.iter().filter_map(|p| p.color_scalar).fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
-    sanitize_color_domain(scale, lo, hi, (0.0, 1.0), warnings)
+    let (ca, cb) = apply_diverging_center_domain(ramp, scale, center, lo, hi);
+    sanitize_color_domain(scale, ca, cb, (0.0, 1.0), warnings)
 }
 
 fn bubble_radius_pt(size: SizeChannelMapping, scalar: f64, max_abs_s: f64) -> f64 {
@@ -810,7 +820,7 @@ fn render_repelled_bubble_labels(
 ) {
     use crate::scales::label_layout::{MAX_REPELLED_LABELS, MAX_REPELLED_OBSTACLES};
     let leader_stroke = solid_stroke(Rgba8::rgba(80, 86, 96, 185), style.leader_pt, LineDashStyle::Solid);
-    let cfg = LabelRepelConfig::default();
+    let cfg = LabelRepelConfig { padding_pt: style.spacing_xs_pt, leader_min_dist_pt: style.spacing_md_pt, ..LabelRepelConfig::default() };
 
     // Fast path when all labels fit within the repulsion cap: preserve exact ordering and layout.
     if pending_labels.len() <= MAX_REPELLED_LABELS {

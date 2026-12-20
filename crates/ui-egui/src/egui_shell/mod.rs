@@ -18,7 +18,7 @@ pub mod driver;
 pub mod fit_modal;
 pub mod fonts;
 pub(crate) mod form_ctx;
-pub mod frame_meta;
+pub use curvebook_ui_kit::frame_meta;
 pub mod graph_modals;
 pub mod icons;
 pub mod import_preview;

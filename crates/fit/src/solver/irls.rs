@@ -936,3 +936,7 @@ pub(in crate::solver) fn compute_unscaled_cov(j_mat: &DenseMatrix) -> Option<Den
     }
     Some(inv)
 }
+
+#[cfg(test)]
+#[path = "irls_tests.rs"]
+mod tests;

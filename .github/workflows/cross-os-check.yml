@@ -39,3 +39,5 @@ jobs:
         run: cargo check --locked --workspace --all-targets
       - name: Run platform unit tests
         run: cargo test --locked -p curvebook-platform --lib
+      - name: Run desktop OS-integration unit tests
+        run: cargo test --locked -p curvebook-ui-os --lib

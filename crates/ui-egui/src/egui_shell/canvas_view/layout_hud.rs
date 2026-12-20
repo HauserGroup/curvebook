@@ -684,7 +684,8 @@ pub(super) fn render_canvas_rulers(ui: &mut egui::Ui, spec: CanvasRulersSpec<'_>
     let corner_label = format!("Ruler Unit ({unit_lbl})");
     let corner_ak = corner_label.clone();
     corner_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, corner_ak.clone()));
-    let corner_resp = corner_resp.on_hover_text(format!("Ruler unit: {unit_lbl} — Click to switch (mm / in / pt / px)"));
+    let corner_tip = crate::i18n::tr(tokens.locale, "canvas.ruler.unit_tooltip").replace("{unit}", unit_lbl);
+    let corner_resp = crate::egui_shell::ui_kit::show_tooltip(&corner_resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&corner_tip));
     meta.record_response(
         ui,
         &corner_resp,

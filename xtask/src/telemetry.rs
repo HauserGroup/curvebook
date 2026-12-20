@@ -1338,19 +1338,8 @@ mod tests {
         let (_, hits) = run_checks(ok.path()).unwrap();
         assert!(hits.is_empty(), "valid multiline flow permissions should pass: {hits:?}");
     }
-
-    #[test]
-    fn network_primitive_scan_covers_tools_workspace_crates() {
-        let dir = TestDir::new("telemetry-tools-scan");
-        let net = "use std::net::TcpStream;\npub fn f() { let _ = TcpStream::connect(\"example.com:80\"); }\n";
-        dir.write("tools/demo/src/lib.rs", net);
-        // CB-1133: a source module named `dist` must be scanned like any other.
-        dir.write("crates/math/src/dist/net.rs", net);
-        let mut violations = Vec::new();
-        let scanned = super::check_rust_network_primitives(dir.path(), &mut violations).unwrap();
-        assert_eq!(scanned, 2);
-        for path in ["tools/demo/src/lib.rs", "crates/math/src/dist/net.rs"] {
-            assert!(violations.iter().any(|v| v.path == path), "{path} using std::net must trigger telemetry violation: {violations:?}");
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "telemetry_tests.rs"]
+mod extra_tests;

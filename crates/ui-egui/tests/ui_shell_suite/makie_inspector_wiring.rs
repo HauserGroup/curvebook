@@ -9,7 +9,7 @@ use curvebook_doc::{
     AspectMode, ColorChannelMapping, ColorScale, ColumnDesignHint, GraphAxisScale, GraphicalDataObject, SharedLegendPosition, SheetId,
 };
 use curvebook_palette::Rgba8;
-use curvebook_ui_egui::UiApp;
+use curvebook_ui_egui::{KeyModifiers, PointerButton, UiApp};
 use serde_json::json;
 
 use crate::common::{ShellTestState, TestRes, assert_clean_parity, ensure};
@@ -181,6 +181,10 @@ fn layout_arrange_wires_protrusion_grid_and_shared_legend() -> TestRes {
     app.egui_views.trailing_collapsed_rail = false;
     let mut driver = make_sync_driver(app, 1440.0, 860.0);
 
+    scroll_inspector_to(&mut driver, "inspector.layout.col_gutter")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.layout.col_gutter").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("inspector.layout.row_gutter").is_some());
+
     scroll_inspector_to(&mut driver, "inspector.layout.protrusion_grid.enabled")?;
     driver.click_widget_id("inspector.layout.protrusion_grid.enabled")?;
     scroll_inspector_to(&mut driver, "inspector.layout.protrusion_grid.tight_fit")?;
@@ -198,4 +202,104 @@ fn layout_arrange_wires_protrusion_grid_and_shared_legend() -> TestRes {
     assert!(ls.spec.shared_legend.merge && ls.spec.shared_legend.unique);
     assert_eq!(ls.spec.shared_legend.position, SharedLegendPosition::Bottom);
     assert_clean_frame(&driver, "makie_layout_protrusion_shared_legend")
+}
+
+#[test]
+fn graph_inspector_wires_diverging_center_and_reverse_legend_order() -> TestRes {
+    let (mut app, xy_id) = seed_xy_app(&[-2.0, 0.0, 10.0], &[1.0, 2.0, 3.0]);
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-div", "data_sheet_id": xy_id.as_str(), "title": "Heatmap", "kind": "heatmap" }))?;
+    exec(
+        &mut app,
+        "graph.setSpec",
+        json!({
+            "sheet_id": "g-div",
+            "spec": {
+                "multivariate": {
+                    "plot_mode": "BubbleScatter",
+                    "x_column": 0,
+                    "y_column": 0,
+                    "color": {
+                        "Continuous": {
+                            "column": 0,
+                            "ramp": { "Named": { "id": "DivergingBlueRed", "reversed": false } },
+                            "domain_clamp": null,
+                            "center": 0.0
+                        }
+                    },
+                    "size": { "Constant": { "radius_pt": 5.0 } },
+                    "label_column": null,
+                    "x_level_order_override": null,
+                    "show_convex_hulls": false,
+                    "show_confidence_ellipses": false
+                }
+            }
+        }),
+    )?;
+    select_sheet_app_synced(&mut app, "g-div")?;
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut driver = make_sync_driver(app, 1440.0, 860.0);
+
+    // Diverging colormap exposes center toggle and numeric center input.
+    driver.click_widget_id("inspector.graph.tab.data")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.data.advanced_toggle")?;
+    driver.click_widget_id("inspector.graph.data.advanced_toggle")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.colormap.center_enabled")?;
+    assert!(driver.frame_meta().find_by_widget_id("inspector.graph.colormap.center").is_some());
+    driver.click_widget_id("inspector.graph.colormap.center_enabled")?;
+    let gs_off = driver.state().app.document().graph_sheet(&SheetId::new("g-div")).ok_or("missing g-div")?;
+    assert!(matches!(gs_off.spec.multivariate.as_ref().map(|m| &m.color), Some(ColorChannelMapping::Continuous { center: None, .. })));
+    driver.click_widget_id("inspector.graph.colormap.center_enabled")?;
+    let gs_on = driver.state().app.document().graph_sheet(&SheetId::new("g-div")).ok_or("missing g-div")?;
+    assert!(matches!(
+        gs_on.spec.multivariate.as_ref().map(|m| &m.color),
+        Some(ColorChannelMapping::Continuous { center: Some(c), .. }) if (*c - 0.0).abs() < 1e-12
+    ));
+
+    // Legend tab exposes Reverse Order toggle and commits graph.setSpec.
+    driver.click_widget_id("inspector.graph.tab.legends")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.legend_reverse_order")?;
+    driver.click_widget_id("inspector.graph.legend_reverse_order")?;
+    let gs_rev = driver.state().app.document().graph_sheet(&SheetId::new("g-div")).ok_or("missing g-div")?;
+    assert!(gs_rev.spec.legend.reverse_order);
+    assert_clean_frame(&driver, "graph_diverging_center_and_reverse_legend")
+}
+
+#[test]
+fn result_sheet_freeze_banner_and_sheet_color_tag_ui_actions() -> TestRes {
+    let (mut app, col_id) = seed_column_app(&[("Ctrl", &[10.0, 20.0, 30.0]), ("Drug", &[15.0, 25.0, 35.0])], ColumnDesignHint::UnpairedReplicates);
+    exec(&mut app, "stats.run", json!({ "sheet_id": "res-1", "source_sheet_id": col_id.as_str(), "kind": "descriptive" }))?;
+    select_sheet_app_synced(&mut app, "res-1")?;
+    let mut driver = make_sync_driver(app, 1440.0, 860.0);
+
+    // Freeze ResultSheet via toolbar ribbon button, then verify quiet frozen banner appears.
+    driver.click_widget_id("toolbar.sheet_freeze")?;
+    let rs_frozen = driver.state().app.document().result_sheet(&SheetId::new("res-1")).ok_or("missing res-1")?;
+    assert!(rs_frozen.frozen);
+    assert!(driver.frame_meta().find_by_widget_id("result.frozen_banner").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("result.frozen.unfreeze").is_some());
+
+    // Edit upstream DataSheet -> ResultSheet transitions to FrozenStale and banner reflects stale state.
+    exec(&mut driver.state_mut().app, "table.setCell", json!({ "sheet_id": col_id.as_str(), "row": 0, "col": 0, "value": 99.0 }))?;
+    driver.run_settled();
+    let rs_stale = driver.state().app.document().result_sheet(&SheetId::new("res-1")).ok_or("missing res-1")?;
+    assert_eq!(rs_stale.status, curvebook_doc::ResultStatus::FrozenStale);
+    let banner = driver.frame_meta().find_by_widget_id("result.frozen_banner").ok_or("missing frozen banner")?;
+    assert_eq!(banner.value.as_ref().and_then(|v| v["stale"].as_bool()), Some(true));
+
+    // Clicking Unfreeze inside the banner restores live recalculation.
+    driver.click_widget_id("result.frozen.unfreeze")?;
+    let rs_live = driver.state().app.document().result_sheet(&SheetId::new("res-1")).ok_or("missing res-1")?;
+    assert!(!rs_live.frozen);
+    assert_eq!(rs_live.status, curvebook_doc::ResultStatus::UpToDate);
+    assert!(driver.frame_meta().find_by_widget_id("result.frozen_banner").is_none());
+
+    // Navigator right-click context menu exposes Highlight Sheet swatches and applies/clears color_tag.
+    let nav_center = driver.frame_meta().find_by_widget_id("nav.sheet.res-1").ok_or("missing nav.sheet.res-1")?.clipped_rect.center();
+    driver.click_at_button(nav_center, PointerButton::Secondary, KeyModifiers::default())?;
+    driver.click_widget_id("nav.ctx.color_tag.yellow")?;
+    assert_eq!(driver.state().app.document().sheet_color_tag(&SheetId::new("res-1")), Some(Some(Rgba8::rgb(0xFF, 0xE6, 0x80))));
+    driver.click_at_button(nav_center, PointerButton::Secondary, KeyModifiers::default())?;
+    driver.click_widget_id("nav.ctx.color_tag.clear")?;
+    assert_eq!(driver.state().app.document().sheet_color_tag(&SheetId::new("res-1")), Some(None));
+    assert_clean_frame(&driver, "result_freeze_banner_and_color_tag")
 }

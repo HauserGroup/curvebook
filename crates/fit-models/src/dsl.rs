@@ -111,3 +111,40 @@ impl SharedFitBudget {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod budget_guard_tests {
+    use super::*;
+
+    #[test]
+    fn shared_fit_budget_check_exceeded_reports_each_exhausted_budget() {
+        {
+            let budget = SharedFitBudget::enter_default();
+            assert!(budget.check_exceeded().is_ok());
+        }
+        {
+            let _cap = enter_ode_fit_budget_override(1);
+            let budget = SharedFitBudget::enter_default();
+            assert!(ode::consume_ode_fit_step());
+            assert!(budget.check_exceeded().is_ok());
+            assert!(!ode::consume_ode_fit_step());
+            assert!(matches!(budget.check_exceeded(), Err(FitError::OdeIntegrationFailed { .. })));
+        }
+        {
+            let _cap = enter_implicit_fit_budget_override(1);
+            let budget = SharedFitBudget::enter_default();
+            assert!(implicit::consume_implicit_fit_vm_ops(1));
+            assert!(budget.check_exceeded().is_ok());
+            assert!(!implicit::consume_implicit_fit_vm_ops(1));
+            assert!(matches!(budget.check_exceeded(), Err(FitError::ImplicitSolveFailed { .. })));
+        }
+        {
+            let _cap = enter_explicit_fit_budget_override(1);
+            let budget = SharedFitBudget::enter_default();
+            assert!(vm::consume_explicit_fit_vm_ops(1));
+            assert!(budget.check_exceeded().is_ok());
+            assert!(!vm::consume_explicit_fit_vm_ops(1));
+            assert!(matches!(budget.check_exceeded(), Err(FitError::ExplicitVmBudgetExceeded { limit: 1 })));
+        }
+    }
+}

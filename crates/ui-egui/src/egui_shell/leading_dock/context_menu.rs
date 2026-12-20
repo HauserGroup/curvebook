@@ -1,13 +1,13 @@
 //! Navigator right-click context menu and sheet-deletion confirmation modal.
 
-use curvebook_doc::{ProjectDocument, SheetId, SheetSection};
+use curvebook_doc::{ProjectDocument, SHEET_COLOR_TAG_PRESETS, SheetId, SheetSection};
 use curvebook_math::SafeClamp;
-use egui::{Id, Key, Modifiers};
-use serde_json::json;
+use egui::{Color32, Id, Key, Modifiers};
+use serde_json::{Value, json};
 
 use crate::UiApp;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
-use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, action_menu_popup};
+use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ActionMenuSwatch, action_menu_popup};
 use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ModalShellSpec, button, secondary_button, show_modal_shell};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
@@ -70,12 +70,24 @@ fn push_nav_section_ctx_entries<'a>(
         }
         SheetSection::Analyses => {
             push(
-                ActionMenuItem::menu_item("nav.ctx.edit_params", tr(locale, "menu.analyze.change_params")).command_id(Some("ui.editParams.open")),
+                ActionMenuItem::menu_item("nav.ctx.edit_params", tr(locale, "menu.analyze.change_params"))
+                    .command_id(Some("ui.editParams.open"))
+                    .enabled(!menu.is_frozen)
+                    .disabled_reason(frozen_reason),
                 NavCtxAction::EditParams,
             );
-            push(ActionMenuItem::menu_item("nav.ctx.rerun", tr(locale, "cmd.analysis.run")).command_id(Some("analysis.run")), NavCtxAction::Rerun);
             push(
-                ActionMenuItem::menu_item("nav.ctx.retarget", tr(locale, "menu.analyze.change_data")).command_id(Some("analysis.retargetData")),
+                ActionMenuItem::menu_item("nav.ctx.rerun", tr(locale, "cmd.analysis.run"))
+                    .command_id(Some("analysis.run"))
+                    .enabled(!menu.is_frozen)
+                    .disabled_reason(frozen_reason),
+                NavCtxAction::Rerun,
+            );
+            push(
+                ActionMenuItem::menu_item("nav.ctx.retarget", tr(locale, "menu.analyze.change_data"))
+                    .command_id(Some("analysis.retargetData"))
+                    .enabled(!menu.is_frozen)
+                    .disabled_reason(frozen_reason),
                 NavCtxAction::Retarget,
             );
         }
@@ -102,13 +114,13 @@ fn push_nav_section_ctx_entries<'a>(
     }
 }
 
-fn sheet_kind_suffix(section: SheetSection) -> &'static str {
+fn sheet_kind_suffix(section: SheetSection, locale: &str) -> &'static str {
     match section {
-        SheetSection::Data => "Data Table",
-        SheetSection::Info => "Info",
-        SheetSection::Analyses => "Result",
-        SheetSection::Graphs => "Graph",
-        SheetSection::Layouts => "Layout",
+        SheetSection::Data => tr(locale, "menu.section.data_table"),
+        SheetSection::Info => tr(locale, "nav.info"),
+        SheetSection::Analyses => tr(locale, "nav.result"),
+        SheetSection::Graphs => tr(locale, "menu.section.graph"),
+        SheetSection::Layouts => tr(locale, "menu.graph.layout"),
     }
 }
 
@@ -125,7 +137,7 @@ pub(in crate::egui_shell) fn build_delete_confirm_state(
             .map(|id| {
                 let title = doc_sheet_title(doc, id).unwrap_or(id.as_str());
                 let label = match doc.sheet_section(id) {
-                    Some(section) => format!("{title} ({})", sheet_kind_suffix(section)),
+                    Some(section) => format!("{title} ({})", sheet_kind_suffix(section, locale)),
                     None => title.to_owned(),
                 };
                 (id.clone(), label)
@@ -154,6 +166,165 @@ pub(in crate::egui_shell) fn build_delete_confirm_state(
     Some((plan, confirm))
 }
 
+fn render_multi_sheet_context_menu(
+    ui: &egui::Ui,
+    app: &UiApp,
+    target_ctx: (egui::Pos2, &[SheetId]),
+    state: &mut LeadingDockEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let (anchor, targets) = target_ctx;
+    let doc = app.document();
+    let locale = app.locale.as_str();
+    let count = targets.len();
+    let dup_lbl = format!("{} ({count})", tr(locale, "cmd.sheet.duplicate"));
+    let freezable_targets: Vec<SheetId> =
+        targets.iter().filter(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some()).cloned().collect();
+    let all_freezable_frozen = !freezable_targets.is_empty() && freezable_targets.iter().all(|id| is_sheet_frozen(doc, id));
+    let freeze_cmd = if all_freezable_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
+    let freeze_lbl = tr(locale, if all_freezable_frozen { "cmd.sheet.unfreeze" } else { "cmd.sheet.freeze" });
+    let need_data_reason = freezable_targets.is_empty().then(|| tr(locale, "nav.disabled_need_data"));
+    let renderable_ids: Vec<SheetId> = targets.iter().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned().collect();
+    let need_export_reason = renderable_ids.is_empty().then(|| tr(locale, "nav.disabled_need_graph_or_layout"));
+    let any_frozen = targets.iter().any(|id| is_sheet_frozen(doc, id));
+    let frozen_reason = any_frozen.then(|| tr(locale, "nav.frozen_badge"));
+    let common_tag = {
+        let first = doc.sheet_color_tag(&targets[0]).flatten();
+        targets.iter().all(|id| doc.sheet_color_tag(id).flatten() == first).then_some(first)
+    };
+    let multi_swatches = build_highlight_swatches(common_tag);
+
+    let mut entries: Vec<ActionMenuEntry<'_>> = Vec::new();
+    let mut actions: Vec<Option<NavCtxAction>> = Vec::new();
+
+    if targets.len() == 2 {
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("nav.ctx.compare_split", tr(locale, "nav.ctx.compare_split")).command_id(Some("ui.split.toggle")),
+        ));
+        actions.push(Some(NavCtxAction::CompareSplit));
+        entries.push(ActionMenuEntry::Separator);
+        actions.push(None);
+    }
+
+    entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item("nav.ctx.duplicate", &dup_lbl).command_id(Some("sheet.duplicate"))));
+    actions.push(Some(NavCtxAction::Duplicate));
+
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("nav.ctx.freeze", freeze_lbl)
+            .command_id(Some(freeze_cmd))
+            .enabled(!freezable_targets.is_empty())
+            .disabled_reason(need_data_reason),
+    ));
+    actions.push(Some(NavCtxAction::ToggleFreeze));
+
+    entries.push(ActionMenuEntry::Separator);
+    actions.push(None);
+    entries.push(ActionMenuEntry::Header(tr(locale, "cmd.sheet.setColorTag")));
+    actions.push(None);
+    entries.push(ActionMenuEntry::SwatchRow(&multi_swatches));
+    actions.push(None);
+    entries.push(ActionMenuEntry::Separator);
+    actions.push(None);
+
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("nav.ctx.export_batch", tr(locale, "btn.export"))
+            .command_id(Some("ui.export.figure.open"))
+            .enabled(!renderable_ids.is_empty())
+            .disabled_reason(need_export_reason),
+    ));
+    actions.push(Some(if renderable_ids.len() >= 2 { NavCtxAction::ExportBatchPdf } else { NavCtxAction::ExportFigure }));
+
+    if !renderable_ids.is_empty() {
+        entries.push(ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("nav.ctx.export_pptx", tr(locale, "cmd.ui.export.pptx.open")).command_id(Some("ui.export.pptx.open")),
+        ));
+        actions.push(Some(NavCtxAction::ExportPptx));
+    }
+
+    entries.push(ActionMenuEntry::Separator);
+    actions.push(None);
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("nav.ctx.delete", tr(locale, "cmd.sheet.delete"))
+            .command_id(Some("sheet.delete"))
+            .enabled(!any_frozen)
+            .disabled_reason(frozen_reason),
+    ));
+    actions.push(Some(NavCtxAction::Delete));
+
+    let out = action_menu_popup(
+        ui.ctx(),
+        tokens,
+        Some(meta),
+        ActionMenuSpec::context(Id::unique(("nav_sheet_ctx_menu", targets[0].as_str())), "popup.nav.ctx", "Sheet Actions", anchor),
+        &entries,
+    );
+    if let Some((_, swatch_idx)) = out.clicked_swatch {
+        let color_val = highlight_swatch_color_json(swatch_idx);
+        let cmds: Vec<(String, Value)> =
+            targets.iter().map(|id| (String::from("sheet.setColorTag"), json!({ "sheet_id": id.as_str(), "color": color_val }))).collect();
+        if !cmds.is_empty() {
+            intents.push(UiIntent::EngineCommandGroup { commands: cmds });
+        }
+        state.context_menu = None;
+    } else if let Some(hit) = out.clicked_entry
+        && let Some(Some(action)) = actions.get(hit)
+    {
+        match action {
+            NavCtxAction::CompareSplit => {
+                intents.push_ui(
+                    "ui.split.toggle",
+                    json!({ "enabled": true, "primary_sheet_id": targets[0].as_str(), "secondary_sheet_id": targets[1].as_str() }),
+                );
+            }
+            NavCtxAction::Duplicate => {
+                let cmds: Vec<(String, serde_json::Value)> =
+                    targets.iter().map(|id| (String::from("sheet.duplicate"), json!({ "sheet_id": id.as_str() }))).collect();
+                intents.push(UiIntent::EngineCommandGroup { commands: cmds });
+            }
+            NavCtxAction::ToggleFreeze => {
+                let cmds: Vec<(String, serde_json::Value)> =
+                    freezable_targets.iter().map(|id| (String::from(freeze_cmd), json!({ "sheet_id": id.as_str() }))).collect();
+                if !cmds.is_empty() {
+                    intents.push(UiIntent::EngineCommandGroup { commands: cmds });
+                }
+            }
+            NavCtxAction::ExportFigure => {
+                if let Some(first_id) = renderable_ids.first() {
+                    intents.push_ui("ui.export.figure.open", json!({ "sheet_id": first_id.as_str() }));
+                }
+            }
+            NavCtxAction::ExportBatchPdf => {
+                if let Some(first_id) = renderable_ids.first() {
+                    intents.push(UiIntent::SetGallerySelection { sheet_ids: renderable_ids.clone() });
+                    intents.push(UiIntent::OpenExportFigure { sheet_id: first_id.clone(), target_selected: true });
+                }
+            }
+            NavCtxAction::ExportPptx => {
+                let ids: Vec<&str> = renderable_ids.iter().map(SheetId::as_str).collect();
+                intents.push_ui("ui.export.pptx.open", json!({ "sheet_ids": ids }));
+            }
+            NavCtxAction::Delete => {
+                if let Some((_, confirm)) = build_delete_confirm_state(doc, targets, app.mutation_seq(), locale) {
+                    if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
+                        state.delete_confirm = Some(confirm);
+                        ui.ctx().request_repaint();
+                    } else if confirm.selected_targets.len() == 1 {
+                        intents.push(UiIntent::RequestDeleteSheet { sheet_id: confirm.sheet_id });
+                    } else {
+                        intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.selected_targets });
+                    }
+                }
+            }
+            _ => {}
+        }
+        state.context_menu = None;
+    } else if out.dismissed {
+        state.context_menu = None;
+    }
+}
+
 pub(super) fn render_navigator_context_menu(
     ui: &egui::Ui,
     app: &UiApp,
@@ -180,129 +351,7 @@ pub(super) fn render_navigator_context_menu(
     }
 
     if targets.len() > 1 {
-        let count = targets.len();
-        let dup_lbl = format!("{} ({count})", tr(locale, "cmd.sheet.duplicate"));
-        let data_targets: Vec<SheetId> = targets.iter().filter(|id| doc.data_sheet(id).is_some()).cloned().collect();
-        let all_data_frozen = !data_targets.is_empty() && data_targets.iter().all(|id| is_sheet_frozen(doc, id));
-        let freeze_cmd = if all_data_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
-        let freeze_lbl = tr(locale, if all_data_frozen { "cmd.sheet.unfreeze" } else { "cmd.sheet.freeze" });
-        let need_data_reason = data_targets.is_empty().then(|| tr(locale, "nav.disabled_need_data"));
-        let renderable_ids: Vec<SheetId> =
-            targets.iter().filter(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()).cloned().collect();
-        let need_export_reason = renderable_ids.is_empty().then(|| tr(locale, "nav.disabled_need_graph_or_layout"));
-        let any_frozen = targets.iter().any(|id| is_sheet_frozen(doc, id));
-        let frozen_reason = any_frozen.then(|| tr(locale, "nav.frozen_badge"));
-
-        let mut entries: Vec<ActionMenuEntry<'_>> = Vec::new();
-        let mut actions: Vec<Option<NavCtxAction>> = Vec::new();
-
-        if targets.len() == 2 {
-            entries.push(ActionMenuEntry::Item(
-                ActionMenuItem::menu_item("nav.ctx.compare_split", tr(locale, "nav.ctx.compare_split")).command_id(Some("ui.split.toggle")),
-            ));
-            actions.push(Some(NavCtxAction::CompareSplit));
-            entries.push(ActionMenuEntry::Separator);
-            actions.push(None);
-        }
-
-        entries.push(ActionMenuEntry::Item(ActionMenuItem::menu_item("nav.ctx.duplicate", &dup_lbl).command_id(Some("sheet.duplicate"))));
-        actions.push(Some(NavCtxAction::Duplicate));
-
-        entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("nav.ctx.freeze", freeze_lbl)
-                .command_id(Some(freeze_cmd))
-                .enabled(!data_targets.is_empty())
-                .disabled_reason(need_data_reason),
-        ));
-        actions.push(Some(NavCtxAction::ToggleFreeze));
-
-        entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("nav.ctx.export_batch", tr(locale, "btn.export"))
-                .command_id(Some("ui.export.figure.open"))
-                .enabled(!renderable_ids.is_empty())
-                .disabled_reason(need_export_reason),
-        ));
-        actions.push(Some(if renderable_ids.len() >= 2 { NavCtxAction::ExportBatchPdf } else { NavCtxAction::ExportFigure }));
-
-        if !renderable_ids.is_empty() {
-            entries.push(ActionMenuEntry::Item(
-                ActionMenuItem::menu_item("nav.ctx.export_pptx", tr(locale, "cmd.ui.export.pptx.open")).command_id(Some("ui.export.pptx.open")),
-            ));
-            actions.push(Some(NavCtxAction::ExportPptx));
-        }
-
-        entries.push(ActionMenuEntry::Separator);
-        actions.push(None);
-        entries.push(ActionMenuEntry::Item(
-            ActionMenuItem::menu_item("nav.ctx.delete", tr(locale, "cmd.sheet.delete"))
-                .command_id(Some("sheet.delete"))
-                .enabled(!any_frozen)
-                .disabled_reason(frozen_reason),
-        ));
-        actions.push(Some(NavCtxAction::Delete));
-
-        let out = action_menu_popup(
-            ui.ctx(),
-            tokens,
-            Some(meta),
-            ActionMenuSpec::context(Id::unique(("nav_sheet_ctx_menu", targets[0].as_str())), "popup.nav.ctx", "Sheet Actions", menu.anchor),
-            &entries,
-        );
-        if let Some(hit) = out.clicked_entry
-            && let Some(Some(action)) = actions.get(hit)
-        {
-            match action {
-                NavCtxAction::CompareSplit => {
-                    intents.push_ui(
-                        "ui.split.toggle",
-                        json!({ "enabled": true, "primary_sheet_id": targets[0].as_str(), "secondary_sheet_id": targets[1].as_str() }),
-                    );
-                }
-                NavCtxAction::Duplicate => {
-                    let cmds: Vec<(String, serde_json::Value)> =
-                        targets.iter().map(|id| (String::from("sheet.duplicate"), json!({ "sheet_id": id.as_str() }))).collect();
-                    intents.push(UiIntent::EngineCommandGroup { commands: cmds });
-                }
-                NavCtxAction::ToggleFreeze => {
-                    let cmds: Vec<(String, serde_json::Value)> =
-                        data_targets.iter().map(|id| (String::from(freeze_cmd), json!({ "sheet_id": id.as_str() }))).collect();
-                    if !cmds.is_empty() {
-                        intents.push(UiIntent::EngineCommandGroup { commands: cmds });
-                    }
-                }
-                NavCtxAction::ExportFigure => {
-                    if let Some(first_id) = renderable_ids.first() {
-                        intents.push_ui("ui.export.figure.open", json!({ "sheet_id": first_id.as_str() }));
-                    }
-                }
-                NavCtxAction::ExportBatchPdf => {
-                    if let Some(first_id) = renderable_ids.first() {
-                        intents.push(UiIntent::SetGallerySelection { sheet_ids: renderable_ids.clone() });
-                        intents.push(UiIntent::OpenExportFigure { sheet_id: first_id.clone(), target_selected: true });
-                    }
-                }
-                NavCtxAction::ExportPptx => {
-                    let ids: Vec<&str> = renderable_ids.iter().map(SheetId::as_str).collect();
-                    intents.push_ui("ui.export.pptx.open", json!({ "sheet_ids": ids }));
-                }
-                NavCtxAction::Delete => {
-                    if let Some((_, confirm)) = build_delete_confirm_state(doc, &targets, app.mutation_seq(), locale) {
-                        if !confirm.dependents.is_empty() || !confirm.affected_surviving.is_empty() {
-                            state.delete_confirm = Some(confirm);
-                            ui.ctx().request_repaint();
-                        } else if confirm.selected_targets.len() == 1 {
-                            intents.push(UiIntent::RequestDeleteSheet { sheet_id: confirm.sheet_id });
-                        } else {
-                            intents.push(UiIntent::RequestDeleteSheets { sheet_ids: confirm.selected_targets });
-                        }
-                    }
-                }
-                _ => {}
-            }
-            state.context_menu = None;
-        } else if out.dismissed {
-            state.context_menu = None;
-        }
+        render_multi_sheet_context_menu(ui, app, (menu.anchor, &targets), state, tokens, meta, intents);
         return;
     }
 
@@ -313,8 +362,11 @@ pub(super) fn render_navigator_context_menu(
 
     let frozen_reason = menu.is_frozen.then(|| tr(locale, "nav.frozen_badge"));
     let sid = menu.sheet_id.as_str();
+    let can_freeze = matches!(menu.section, SheetSection::Data | SheetSection::Analyses);
     let freeze_lbl = tr(locale, if menu.is_frozen { "cmd.sheet.unfreeze" } else { "cmd.sheet.freeze" });
     let freeze_cmd = if menu.is_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
+    let active_tag = doc.sheet_color_tag(&menu.sheet_id).flatten();
+    let single_swatches = build_highlight_swatches(Some(active_tag));
 
     let mut entries = vec![
         ActionMenuEntry::Item(
@@ -327,10 +379,25 @@ pub(super) fn render_navigator_context_menu(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("nav.ctx.duplicate_family", tr(locale, "cmd.sheet.duplicateFamily")).command_id(Some("sheet.duplicateFamily")),
         ),
-        ActionMenuEntry::Item(ActionMenuItem::menu_item("nav.ctx.freeze", freeze_lbl).command_id(Some(freeze_cmd))),
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("nav.ctx.freeze", freeze_lbl)
+                .command_id(Some(freeze_cmd))
+                .enabled(can_freeze)
+                .disabled_reason((!can_freeze).then_some("Freezing is supported for data and result sheets.")),
+        ),
+        ActionMenuEntry::Separator,
+        ActionMenuEntry::Header(tr(locale, "cmd.sheet.setColorTag")),
+        ActionMenuEntry::SwatchRow(&single_swatches),
     ];
-    let mut actions =
-        vec![Some(NavCtxAction::Rename), Some(NavCtxAction::Duplicate), Some(NavCtxAction::DuplicateFamily), Some(NavCtxAction::ToggleFreeze)];
+    let mut actions = vec![
+        Some(NavCtxAction::Rename),
+        Some(NavCtxAction::Duplicate),
+        Some(NavCtxAction::DuplicateFamily),
+        Some(NavCtxAction::ToggleFreeze),
+        None,
+        None,
+        None,
+    ];
 
     if menu.origin_source_label.is_some() {
         entries.push(ActionMenuEntry::Separator);
@@ -366,11 +433,15 @@ pub(super) fn render_navigator_context_menu(
         ui.ctx(),
         tokens,
         Some(meta),
-        ActionMenuSpec::context(Id::unique(("nav_sheet_ctx_menu", sid)), "popup.nav.ctx", "Sheet Actions", menu.anchor),
+        ActionMenuSpec::context(Id::unique(("nav_sheet_ctx_menu", sid)), "popup.nav.ctx", tr(locale, "nav.ctx.sheet_actions"), menu.anchor),
         &entries,
     );
 
-    if let Some(hit) = out.clicked_entry
+    if let Some((_, swatch_idx)) = out.clicked_swatch {
+        let color_val = highlight_swatch_color_json(swatch_idx);
+        intents.push_engine("sheet.setColorTag", json!({ "sheet_id": sid, "color": color_val }));
+        state.context_menu = None;
+    } else if let Some(hit) = out.clicked_entry
         && let Some(Some(action)) = actions.get(hit)
     {
         match action {
@@ -414,6 +485,50 @@ pub(super) fn render_navigator_context_menu(
     }
 }
 
+const HIGHLIGHT_SWATCH_META: [(&str, &str); 7] = [
+    ("nav.ctx.color_tag.yellow", "Highlight Yellow"),
+    ("nav.ctx.color_tag.red", "Highlight Red"),
+    ("nav.ctx.color_tag.green", "Highlight Green"),
+    ("nav.ctx.color_tag.blue", "Highlight Blue"),
+    ("nav.ctx.color_tag.purple", "Highlight Purple"),
+    ("nav.ctx.color_tag.orange", "Highlight Orange"),
+    ("nav.ctx.color_tag.gray", "Highlight Gray"),
+];
+
+fn build_highlight_swatches(active_tag: Option<Option<curvebook_palette::Rgba8>>) -> Vec<ActionMenuSwatch<'static>> {
+    let mut out = Vec::with_capacity(SHEET_COLOR_TAG_PRESETS.len() + 1);
+    for (idx, (_, rgba)) in SHEET_COLOR_TAG_PRESETS.iter().enumerate() {
+        let (wid, lbl) = HIGHLIGHT_SWATCH_META.get(idx).copied().unwrap_or(("nav.ctx.color_tag.preset", "Highlight Sheet"));
+        let hex = format!("#{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b);
+        out.push(ActionMenuSwatch {
+            widget_id: wid,
+            label: lbl,
+            command_id: Some("sheet.setColorTag"),
+            value: Some(json!(hex)),
+            color: Some(Color32::from_rgba_unmultiplied(rgba.r, rgba.g, rgba.b, rgba.a)),
+            selected: active_tag == Some(Some(*rgba)),
+            enabled: true,
+        });
+    }
+    out.push(ActionMenuSwatch {
+        widget_id: "nav.ctx.color_tag.clear",
+        label: "Clear Tag",
+        command_id: Some("sheet.setColorTag"),
+        value: Some(Value::Null),
+        color: None,
+        selected: active_tag == Some(None),
+        enabled: true,
+    });
+    out
+}
+
+fn highlight_swatch_color_json(swatch_idx: usize) -> Value {
+    match SHEET_COLOR_TAG_PRESETS.get(swatch_idx) {
+        Some((_, rgba)) => json!(format!("#{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b)),
+        None => Value::Null,
+    }
+}
+
 pub(crate) fn render_navigator_delete_confirm_modal(
     ctx: &egui::Context,
     app: &UiApp,
@@ -446,6 +561,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         state.delete_confirm = None;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         return ModalCaptureReport::default();
     }
 
@@ -454,7 +570,8 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let delete_lbl = tr(locale, "cmd.sheet.delete");
     let cancel_lbl = tr(locale, "btn.cancel");
     let is_multi = confirm.titles.len() > 1;
-    let confirm_btn_lbl = if is_multi { format!("Delete {} Sheets", confirm.titles.len()) } else { delete_lbl.to_owned() };
+    let confirm_btn_lbl =
+        if is_multi { tr(locale, "nav.ctx.delete_multi_btn").replace("{count}", &confirm.titles.len().to_string()) } else { delete_lbl.to_owned() };
     let heading = if is_multi { format!("{delete_lbl}: {}", confirm.title) } else { format!("{delete_lbl}: \"{}\"", confirm.title) };
     let modal_w = (ctx.content_rect().width() - 48.0).clamp_or_lo(260.0, 440.0);
 
@@ -474,17 +591,19 @@ pub(crate) fn render_navigator_delete_confirm_modal(
         |_, _, _| {},
         |ui, _w, _h, _meta, _shared| {
             if is_multi {
-                ui.add(egui::Label::new(format!("Deleting these {} sheets affects linked sheets in your project:", confirm.titles.len())).wrap());
+                let intro = tr(locale, "nav.ctx.delete_multi_intro").replace("{count}", &confirm.titles.len().to_string());
+                ui.add(egui::Label::new(intro).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for item_title in confirm.titles.iter().take(6) {
                     ui.add(egui::Label::new(format!("• {item_title}")).wrap());
                 }
             } else {
-                ui.add(egui::Label::new(format!("Deleting \"{}\" affects linked sheets in your project:", confirm.title)).wrap());
+                let intro = tr(locale, "nav.ctx.delete_single_intro").replace("{title}", &confirm.title);
+                ui.add(egui::Label::new(intro).wrap());
             }
             if !confirm.dependents.is_empty() {
                 ui.add_space(tokens.metrics.space_md);
-                ui.add(egui::Label::new("Downstream dependent sheets that will also be deleted:").wrap());
+                ui.add(egui::Label::new(tr(locale, "nav.ctx.delete_dependents_heading")).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, dep_title) in &confirm.dependents {
                     ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
@@ -492,19 +611,14 @@ pub(crate) fn render_navigator_delete_confirm_modal(
             }
             if !confirm.affected_surviving.is_empty() {
                 ui.add_space(tokens.metrics.space_md);
-                ui.add(egui::Label::new("Surviving sheets that will have associations, panels, or references detached:").wrap());
+                ui.add(egui::Label::new(tr(locale, "nav.ctx.delete_affected_heading")).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, aff_title) in &confirm.affected_surviving {
                     ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
                 }
             }
             ui.add_space(tokens.metrics.space_md);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new("You can undo this deletion afterward with Edit \u{203a} Undo.").small().color(tokens.text_muted),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(egui::RichText::new(tr(locale, "nav.ctx.delete_undo_hint")).small().color(tokens.text_muted)).wrap());
         },
         |ui, meta, (close_ref, exec_ref)| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

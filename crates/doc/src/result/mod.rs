@@ -6,6 +6,8 @@
 mod accounting;
 mod error_code;
 mod scope;
+#[cfg(test)]
+mod validate_tests;
 
 pub use accounting::{ObservationAccounting, ObservationAccountingKind, PairedObservationAccounting};
 pub use error_code::{ErrorCategory, ErrorCode};
@@ -93,6 +95,8 @@ pub enum ResultStatus {
     Imported,
     /// Preserved read-only imported snapshot whose upstream source table was edited or removed after import; cached tabs remain inspectable as a stale snapshot.
     ImportedStale,
+    /// Frozen computed result snapshot whose upstream source table or dependency was edited or removed while frozen; cached outputs remain inspectable until unfrozen.
+    FrozenStale,
     /// Most recent recalculation failed; [`ResultSheet::lookup_scalar`] returns `None` while failed so stale values never propagate through hooks.
     Failed {
         /// Machine-readable failure classification.
@@ -512,8 +516,11 @@ pub struct ResultSheet {
     pub id: SheetId,
     /// Persisted [`AnalysisSpec`] configuration that produced (or will produce) this result sheet.
     pub analysis: AnalysisSpec,
-    /// Current reactive recalculation state (`Dirty`, `UpToDate`, `Imported`, `ImportedStale`, or `Failed`).
+    /// Current reactive recalculation state (`Dirty`, `UpToDate`, `Imported`, `ImportedStale`, `FrozenStale`, or `Failed`).
     pub status: ResultStatus,
+    /// When `true`, pauses reactive DAG recalculation and locks this result sheet as a read-only snapshot (`R34.14`).
+    #[serde(default)]
+    pub frozen: bool,
     /// Whether this result was computed natively by CurveBook or preserved as an imported read-only snapshot.
     #[serde(default)]
     pub provenance: ResultProvenance,
@@ -562,6 +569,7 @@ impl ResultSheet {
             id: analysis.id.clone(),
             analysis,
             status,
+            frozen: false,
             provenance,
             analyzable_data: None,
             tabs: crate::SharedVec::new(),
@@ -606,6 +614,7 @@ impl ResultSheet {
             id: _,
             analysis: _,
             status: _,
+            frozen: _,
             provenance: _,
             analyzable_data,
             tabs,
@@ -672,6 +681,17 @@ impl ResultSheet {
         Ok(sheet)
     }
 
+    /// Return the optional navigator color tag assigned to this result sheet.
+    #[must_use]
+    pub const fn color_tag(&self) -> Option<Rgba8> {
+        self.color_tag
+    }
+
+    /// Assign or clear the navigator color tag for this result sheet.
+    pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
+        self.color_tag = color;
+    }
+
     /// Return `true` when this result sheet is an imported read-only snapshot (whether fresh or stale).
     #[must_use]
     pub const fn is_imported(&self) -> bool {
@@ -687,11 +707,18 @@ impl ResultSheet {
         !self.provenance.is_imported() && matches!(self.status, ResultStatus::UpToDate)
     }
 
+    /// Return `true` when this result sheet holds natively computed outputs usable by downstream
+    /// readers (either [`ResultStatus::UpToDate`] or a frozen snapshot in [`ResultStatus::FrozenStale`]).
+    #[must_use]
+    pub const fn is_computed_readable(&self) -> bool {
+        !self.provenance.is_imported() && matches!(self.status, ResultStatus::UpToDate | ResultStatus::FrozenStale)
+    }
+
     /// Return `true` when this result sheet carries displayable output tables, overlays, or comparisons
-    /// (`UpToDate`, `Imported`, or `ImportedStale`).
+    /// (`UpToDate`, `FrozenStale`, `Imported`, or `ImportedStale`).
     #[must_use]
     pub const fn has_displayable_output(&self) -> bool {
-        matches!(self.status, ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale)
+        matches!(self.status, ResultStatus::UpToDate | ResultStatus::FrozenStale | ResultStatus::Imported | ResultStatus::ImportedStale)
     }
 
     /// Validate result sheet identifier bounds, analysis spec, provenance invariants, finite numeric outputs, origin metadata, and floating notes.
@@ -712,6 +739,9 @@ impl ResultSheet {
         } else {
             if matches!(self.status, ResultStatus::Imported | ResultStatus::ImportedStale) {
                 return Err(DocError::InvalidResultSheet { reason: "computed result sheet cannot have Imported or ImportedStale status" });
+            }
+            if matches!(self.status, ResultStatus::FrozenStale) && !self.frozen {
+                return Err(DocError::InvalidResultSheet { reason: "FrozenStale status requires ResultSheet::frozen == true" });
             }
             if matches!(self.analysis.kind, AnalysisKind::ImportedSnapshot(_)) {
                 return Err(DocError::InvalidResultSheet { reason: "ImportedSnapshot analysis requires Imported result provenance" });
@@ -894,11 +924,11 @@ impl ResultSheet {
 
     /// Resolve a hooked scalar by case-insensitive parameter key and optional dataset index.
     ///
-    /// Returns `None` for non-[`ResultStatus::UpToDate`] or imported result sheets so imported
+    /// Returns `None` for non-readable (`Dirty`/`Failed`) or imported result sheets so imported
     /// snapshots never leak into live constant hooks or downstream computations.
     #[must_use]
     pub fn lookup_scalar(&self, key: &str, data_set_index: Option<usize>) -> Option<f64> {
-        if !self.is_computed_up_to_date() {
+        if !self.is_computed_readable() {
             return None;
         }
         let needle = key.trim();
@@ -910,24 +940,24 @@ impl ResultSheet {
     }
 
     /// Complete-case pairing counts recorded by a paired analysis, or `None` when this result is not
-    /// up to date or its analysis records no pairing (see [`PairedObservationAccounting`]).
+    /// readable or its analysis records no pairing (see [`PairedObservationAccounting`]).
     #[must_use]
     pub fn paired_observation_accounting(&self) -> Option<PairedObservationAccounting> {
         PairedObservationAccounting::from_result(self)
     }
 
     /// Structured observation accounting recorded by this analysis, or `None` when this result is
-    /// not computed and up to date (see [`ObservationAccounting`]).
+    /// not computed and readable (see [`ObservationAccounting`]).
     #[must_use]
     pub fn observation_accounting(&self) -> Option<&ObservationAccounting> {
-        self.observation_accounting.as_ref().filter(|_| self.is_computed_up_to_date())
+        self.observation_accounting.as_ref().filter(|_| self.is_computed_readable())
     }
 
     /// Structured runtime *P*-value calculation method recorded by this analysis, or `None` when
-    /// this result is not computed and up to date or uses a fixed method (see [`RuntimePValueMethod`]).
+    /// this result is not computed and readable or uses a fixed method (see [`RuntimePValueMethod`]).
     #[must_use]
     pub fn runtime_p_value_method(&self) -> Option<&RuntimePValueMethod> {
-        self.p_value_method.as_ref().filter(|_| self.is_computed_up_to_date())
+        self.p_value_method.as_ref().filter(|_| self.is_computed_readable())
     }
 }
 
@@ -936,6 +966,8 @@ pub(crate) struct RawResultSheet {
     id: SheetId,
     analysis: AnalysisSpec,
     status: ResultStatus,
+    #[serde(default)]
+    frozen: bool,
     #[serde(default)]
     provenance: ResultProvenance,
     analyzable_data: Option<crate::links::RawDataSheet>,
@@ -966,6 +998,7 @@ impl ResultSheet {
             id: raw.id,
             analysis: raw.analysis,
             status: raw.status,
+            frozen: raw.frozen,
             provenance: raw.provenance,
             analyzable_data: raw.analyzable_data.map(crate::DataSheet::from_raw),
             tabs: raw.tabs.into(),

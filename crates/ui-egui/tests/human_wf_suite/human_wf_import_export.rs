@@ -613,12 +613,12 @@ fn r10_30_human_anova_exports_and_all_tables_csv() -> TestRes {
     assert_file_bytes_eq("CSV Table (.tsv auto-tab)", &gui_tbl_tsv, &ref_tbl_tsv)?;
 
     // --- Export 3c: Locale-default CsvExportOptions in `de` locale defaults to `;` + `,` ---
-    let de_idx = curvebook_ui_egui::i18n::LOCALES.iter().position(|loc| *loc == "de").ok_or("missing `de` in LOCALES")?;
-    let en_idx = curvebook_ui_egui::i18n::LOCALES.iter().position(|loc| *loc == "en").ok_or("missing `en` in LOCALES")?;
-    run.open_menu_and_click("menu.view", &["menu.ui.locale.set"], &format!("popup.menu.ui.locale.set.opt.{de_idx}"))?;
-    ensure(run.app().locale == "de", format!("expected `de` locale after menu click, got {}", run.app().locale))?;
-    let gui_tbl_de = dir.path().join("gui_dose_groups_de.csv");
-    let ref_tbl_de = dir.path().join("ref_dose_groups_de.csv");
+    let de_idx = curvebook_ui_egui::i18n::LOCALES.iter().position(|loc| *loc == "de").ok_or("missing `de`")?;
+    let en_idx = curvebook_ui_egui::i18n::LOCALES.iter().position(|loc| *loc == "en").ok_or("missing `en`")?;
+    run.open_menu_and_click("menu.view", &["menu.ui.locale.set"], "popup.menu.ui.locale.set.draft_toggle")?;
+    run.click(&format!("popup.menu.ui.locale.set.opt.{de_idx}"))?;
+    ensure(run.app().locale == "de", format!("expected `de` locale, got {}", run.app().locale))?;
+    let (gui_tbl_de, ref_tbl_de) = (dir.path().join("gui_dose_groups_de.csv"), dir.path().join("ref_dose_groups_de.csv"));
     run.open_menu_and_click("menu.file", &["menu.file.export"], "menu.ui.export.tableCsv.open")?;
     ensure(
         run.app().canvas_dialogs.csv_export.delimiter == ';' && run.app().canvas_dialogs.csv_export.decimal_separator == ',',

@@ -41,6 +41,14 @@ pub struct LayoutSpecFieldsParams {
     #[serde(default, deserialize_with = "de_present_opt", skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "grid_template_schema")]
     pub grid_template: Option<Option<Value>>,
+    /// Vertical gutter between adjacent grid rows in typographic points (`>= 0.0`, default `12.0`).
+    #[schemars(range(min = 0.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_gutter_pt: Option<f64>,
+    /// Horizontal gutter between adjacent grid columns in typographic points (`>= 0.0`, default `12.0`).
+    #[schemars(range(min = 0.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_gutter_pt: Option<f64>,
     /// Align adjacent live graph plot-area origins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub align_plot_origins: Option<bool>,
@@ -72,6 +80,8 @@ impl LayoutSpecFieldsParams {
             || self.unit.is_some()
             || self.orientation.is_some()
             || self.grid_template.is_some()
+            || self.row_gutter_pt.is_some()
+            || self.col_gutter_pt.is_some()
             || self.align_plot_origins.is_some()
             || self.panel_badges.is_some()
             || self.background_fill.is_some()
@@ -145,10 +155,18 @@ pub struct LayoutAddPanelParams {
     #[schemars(range(min = 0.0))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub margin_pt: Option<f64>,
-    /// Grid auto-placement inter-panel gutter in points (default 12.0).
+    /// Grid auto-placement inter-panel gutter in points (default `LayoutSpec` gutters / 12.0).
     #[schemars(range(min = 0.0))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gutter_pt: Option<f64>,
+    /// Grid auto-placement vertical row gutter in points (overrides `gutter_pt` / `spec.row_gutter_pt`).
+    #[schemars(range(min = 0.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_gutter_pt: Option<f64>,
+    /// Grid auto-placement horizontal column gutter in points (overrides `gutter_pt` / `spec.col_gutter_pt`).
+    #[schemars(range(min = 0.0))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub col_gutter_pt: Option<f64>,
     /// Zero-based grid row index when auto-placing.
     #[serde(default, deserialize_with = "de_opt_usize", skip_serializing_if = "Option::is_none")]
     pub row: Option<usize>,

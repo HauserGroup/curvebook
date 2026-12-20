@@ -27,7 +27,7 @@ fn make_note(id: &str, body: &str) -> FloatingNote {
 
 #[test]
 fn v9_display_metadata_roundtrip_and_validation() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };

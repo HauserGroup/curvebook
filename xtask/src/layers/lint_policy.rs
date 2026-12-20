@@ -31,9 +31,6 @@ const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "crates/stats",
     "crates/fit-models",
     "crates/fit",
-    "crates/transform",
-    "crates/chart",
-    "crates/text",
     "crates/ui-egui",
     "crates/testkit",
     "tools/interop-corpus",
@@ -80,12 +77,12 @@ const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
     "crates/ui-egui/src/egui_shell/top_chrome/icons.rs",
     "crates/ui-egui/src/egui_shell/top_chrome/tier2_buttons.rs",
     "crates/ui-egui/src/egui_shell/top_chrome/tier2_ribbon.rs",
-    "crates/ui-egui/src/egui_shell/ui_kit/choices_tabs.rs",
-    "crates/ui-egui/src/egui_shell/ui_kit/controls.rs",
-    "crates/ui-egui/src/egui_shell/ui_kit/gallery.rs",
-    "crates/ui-egui/src/egui_shell/ui_kit/mod.rs",
-    "crates/ui-egui/src/egui_shell/ui_kit/modal_kit.rs",
-    "crates/ui-egui/src/egui_shell/ui_kit/tooltips.rs",
+    "crates/ui-kit/src/widgets/choices_tabs.rs",
+    "crates/ui-kit/src/widgets/controls.rs",
+    "crates/ui-kit/src/widgets/gallery.rs",
+    "crates/ui-kit/src/widgets/mod.rs",
+    "crates/ui-kit/src/widgets/modal_kit.rs",
+    "crates/ui-kit/src/widgets/tooltips.rs",
     "crates/ui-egui/src/egui_shell/unit_spinners.rs",
     "crates/ui-egui/src/egui_shell/widgets.rs",
     "crates/ui-egui/src/grid_view/navigation/input.rs",
@@ -287,16 +284,29 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
 #[cfg(test)]
 #[must_use]
 pub fn check_lint_policy(root: &Path) -> Vec<HygieneViolation> {
-    check_lint_policy_with_baseline(root, &[])
+    check_lint_policy_with_baselines(root, &[], &[])
 }
 
 #[cfg(test)]
 #[must_use]
 pub fn check_lint_policy_with_baseline(root: &Path, too_many_args_baseline: &[&str]) -> Vec<HygieneViolation> {
+    check_lint_policy_with_baselines(root, too_many_args_baseline, &[])
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn check_lint_policy_with_baselines(root: &Path, too_many_args_baseline: &[&str], legacy_indexing_allowlist: &[&str]) -> Vec<HygieneViolation> {
     let mut cache = WorkspaceRsCache::collect(root);
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    check_lint_policy_cached_with_baseline(root, &mut cache, &mut cfg_test_cache, too_many_args_baseline, &mut violations);
+    check_lint_policy_cached_with_baselines(
+        root,
+        &mut cache,
+        &mut cfg_test_cache,
+        too_many_args_baseline,
+        legacy_indexing_allowlist,
+        &mut violations,
+    );
     sort_dedup_hygiene(&mut violations);
     violations
 }
@@ -307,14 +317,15 @@ pub(super) fn check_lint_policy_cached(
     cfg_test_cache: &mut CfgTestSubmoduleCache,
     violations: &mut Vec<HygieneViolation>,
 ) {
-    check_lint_policy_cached_with_baseline(root, cache, cfg_test_cache, ALLOWED_TOO_MANY_ARGS_BASELINE, violations);
+    check_lint_policy_cached_with_baselines(root, cache, cfg_test_cache, ALLOWED_TOO_MANY_ARGS_BASELINE, LEGACY_INDEXING_ALLOWLIST, violations);
 }
 
-fn check_lint_policy_cached_with_baseline(
+fn check_lint_policy_cached_with_baselines(
     root: &Path,
     cache: &mut WorkspaceRsCache,
     cfg_test_cache: &mut CfgTestSubmoduleCache,
     too_many_args_baseline: &[&str],
+    legacy_indexing_allowlist: &[&str],
     violations: &mut Vec<HygieneViolation>,
 ) {
     let root_lints = std::fs::read_to_string(root.join("Cargo.toml")).map(|src| parse_toml_entries(&src)).unwrap_or_default();
@@ -330,6 +341,14 @@ fn check_lint_policy_cached_with_baseline(
     require_workspace_lints(root, "xtask", violations);
     if std::fs::symlink_metadata(root.join("xtask/src/lib.rs")).is_ok() {
         require_doc_test_forbid_unsafe(root, "xtask/src/lib.rs", cache, violations);
+    }
+    if !legacy_indexing_allowlist.contains(&"xtask") {
+        for rf in ["src/lib.rs", "src/main.rs"] {
+            let rel = format!("xtask/{rf}");
+            if std::fs::symlink_metadata(root.join(&rel)).is_ok() {
+                require_indexing_slicing_deny(root, &rel, cache, violations);
+            }
+        }
     }
     for group in ["crates", "apps", "tools"] {
         let group_dir = root.join(group);
@@ -359,7 +378,7 @@ fn check_lint_policy_cached_with_baseline(
                     require_doc_test_forbid_unsafe(root, &lib_rel, cache, violations);
                 }
             }
-            if emeta.is_dir() && !LEGACY_INDEXING_ALLOWLIST.contains(&pkg_rel.as_str()) {
+            if emeta.is_dir() && !legacy_indexing_allowlist.contains(&pkg_rel.as_str()) {
                 for rf in ["src/lib.rs", "src/main.rs"] {
                     let rel = format!("{pkg_rel}/{rf}");
                     if std::fs::symlink_metadata(root.join(&rel)).is_ok() {
@@ -373,6 +392,7 @@ fn check_lint_policy_cached_with_baseline(
         require_indexing_slicing_deny(root, DOC_SCREENSHOTS_REL, cache, violations);
     }
     let mut used_too_many_args_baseline: BTreeSet<String> = BTreeSet::new();
+    let mut used_legacy_indexing: BTreeSet<&str> = BTreeSet::new();
     let files = cache.files.clone();
     for rel in files {
         let in_any = (rel.starts_with("crates/") || rel.starts_with("apps/") || rel.starts_with("tools/")) && rel.contains("/src/")
@@ -399,24 +419,79 @@ fn check_lint_policy_cached_with_baseline(
                 push_hyg(violations, rel.clone(), line, "lint-policy", "allow(clippy::too_many_arguments)");
             }
         }
-        let in_strict = in_any && !LEGACY_INDEXING_ALLOWLIST.iter().any(|p| rel == *p || rel.starts_with(&format!("{p}/")));
-        if (in_strict || rel == DOC_SCREENSHOTS_REL)
-            && let Some(m) = find_lint_escape(file.prod(), "clippy::indexing_slicing")
-        {
-            let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
-            push_hyg(violations, rel, line, "lint-policy", "allow(clippy::indexing_slicing)");
+        let legacy_pkg = in_any.then(|| legacy_indexing_allowlist.iter().copied().find(|p| rel == *p || rel.starts_with(&format!("{p}/")))).flatten();
+        if let Some(m) = find_lint_escape(file.prod(), "clippy::indexing_slicing") {
+            if let Some(pkg) = legacy_pkg {
+                used_legacy_indexing.insert(pkg);
+            } else if in_any || rel == DOC_SCREENSHOTS_REL {
+                let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
+                push_hyg(violations, rel, line, "lint-policy", "allow(clippy::indexing_slicing)");
+            }
         }
     }
+    check_stale_too_many_args_baseline(cache, too_many_args_baseline, &used_too_many_args_baseline, violations);
+    check_stale_legacy_indexing_allowlist(root, cache, legacy_indexing_allowlist, &used_legacy_indexing, violations);
+}
+
+fn check_stale_too_many_args_baseline(
+    cache: &WorkspaceRsCache,
+    too_many_args_baseline: &[&str],
+    used: &BTreeSet<String>,
+    violations: &mut Vec<HygieneViolation>,
+) {
     for &entry in too_many_args_baseline {
         if cache.files.binary_search_by(|f| f.as_str().cmp(entry)).is_err() {
             push_hyg(violations, entry, 1, "stale-baseline", "ALLOWED_TOO_MANY_ARGS_BASELINE entry no longer exists; remove it");
-        } else if !used_too_many_args_baseline.contains(entry) {
+        } else if !used.contains(entry) {
             push_hyg(
                 violations,
                 entry,
                 1,
                 "stale-baseline",
                 "ALLOWED_TOO_MANY_ARGS_BASELINE entry no longer carries allow(clippy::too_many_arguments); remove it",
+            );
+        }
+    }
+}
+
+fn check_stale_legacy_indexing_allowlist(
+    root: &Path,
+    cache: &mut WorkspaceRsCache,
+    legacy_indexing_allowlist: &[&str],
+    used_legacy_indexing: &BTreeSet<&str>,
+    violations: &mut Vec<HygieneViolation>,
+) {
+    for &pkg_rel in legacy_indexing_allowlist {
+        let pkg_dir = root.join(pkg_rel);
+        let meta = std::fs::symlink_metadata(&pkg_dir);
+        if meta.as_ref().is_ok_and(|m| m.file_type().is_symlink()) {
+            continue;
+        }
+        if !meta.is_ok_and(|m| m.is_dir()) {
+            push_hyg(violations, pkg_rel, 1, "stale-baseline", "LEGACY_INDEXING_ALLOWLIST entry no longer exists; remove it");
+            continue;
+        }
+        let mut needs_allowlist = used_legacy_indexing.contains(pkg_rel);
+        if !needs_allowlist {
+            for rf in ["src/lib.rs", "src/main.rs"] {
+                let rel = format!("{pkg_rel}/{rf}");
+                let full = root.join(&rel);
+                if let Ok(rmeta) = std::fs::symlink_metadata(&full)
+                    && !rmeta.file_type().is_symlink()
+                    && !cache.get_mut(root, &rel).is_some_and(|file| has_indexing_slicing_deny(file.prod()))
+                {
+                    needs_allowlist = true;
+                    break;
+                }
+            }
+        }
+        if !needs_allowlist {
+            push_hyg(
+                violations,
+                pkg_rel,
+                1,
+                "stale-baseline",
+                "LEGACY_INDEXING_ALLOWLIST entry already denies clippy::indexing_slicing with zero escapes; remove it",
             );
         }
     }
@@ -435,6 +510,24 @@ fn require_workspace_lints(root: &Path, pkg_rel: &str, violations: &mut Vec<Hygi
     }
 }
 
+fn has_indexing_slicing_deny(prod: &str) -> bool {
+    let (bytes, mut i) = (prod.as_bytes(), 0usize);
+    loop {
+        i = skip_ws(bytes, i);
+        if bytes.get(i..i + 3) != Some(b"#![") {
+            return false;
+        }
+        let Some(close) = find_matching_delim(bytes, i + 2, b'[', b']') else { return false };
+        let compact: String = prod.get(i + 3..close).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+        if ["deny(", "forbid("].iter().any(|kw| {
+            compact.strip_prefix(kw).and_then(|r| r.strip_suffix(')')).is_some_and(|l| l.split(',').any(|x| x == "clippy::indexing_slicing"))
+        }) {
+            return true;
+        }
+        i = close + 1;
+    }
+}
+
 fn require_indexing_slicing_deny(root: &Path, rel: &str, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
     let full = root.join(rel);
     if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -443,23 +536,9 @@ fn require_indexing_slicing_deny(root: &Path, rel: &str, cache: &mut WorkspaceRs
     let Some(file) = cache.get_mut(root, rel) else {
         return push_hyg(violations, rel, 1, "lint-policy", "#![deny(clippy::indexing_slicing)]");
     };
-    let prod = file.prod();
-    let (bytes, mut i) = (prod.as_bytes(), 0usize);
-    loop {
-        i = skip_ws(bytes, i);
-        if bytes.get(i..i + 3) != Some(b"#![") {
-            break;
-        }
-        let Some(close) = find_matching_delim(bytes, i + 2, b'[', b']') else { break };
-        let compact: String = prod.get(i + 3..close).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
-        if ["deny(", "forbid("].iter().any(|kw| {
-            compact.strip_prefix(kw).and_then(|r| r.strip_suffix(')')).is_some_and(|l| l.split(',').any(|x| x == "clippy::indexing_slicing"))
-        }) {
-            return;
-        }
-        i = close + 1;
+    if !has_indexing_slicing_deny(file.prod()) {
+        push_hyg(violations, rel, 1, "lint-policy", "#![deny(clippy::indexing_slicing)]");
     }
-    push_hyg(violations, rel, 1, "lint-policy", "#![deny(clippy::indexing_slicing)]");
 }
 
 fn require_doc_test_forbid_unsafe(root: &Path, rel: &str, cache: &mut WorkspaceRsCache, violations: &mut Vec<HygieneViolation>) {
@@ -530,7 +609,7 @@ mod tests {
 
     #[cfg(unix)]
     use super::check_integration_test_binaries;
-    use super::{check_lint_policy, check_lint_policy_with_baseline};
+    use super::{check_lint_policy, check_lint_policy_with_baseline, check_lint_policy_with_baselines};
     use crate::scan_util::test_support::TestDir;
 
     #[cfg(unix)]
@@ -590,6 +669,41 @@ mod tests {
         assert!(
             violations.iter().any(|v| v.path == "crates/demo/src/deleted.rs" && v.rule == "stale-baseline" && v.pattern.contains("no longer exists")),
             "deleted file in baseline must be flagged: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn legacy_indexing_allowlist_flags_missing_and_cleaned_crates_while_keeping_active() {
+        let dir = TestDir::new("lint-policy-legacy-indexing-stale");
+        dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        for pkg in ["crates/active_no_deny", "crates/active_escape", "crates/active_main_no_deny", "crates/cleaned_crate"] {
+            dir.write(&format!("{pkg}/Cargo.toml"), "[package]\nname = \"p\"\n[lints]\nworkspace = true\n");
+        }
+        dir.write("crates/active_no_deny/src/lib.rs", "#![doc(test(attr(forbid(unsafe_code))))]\npub fn f() {}\n");
+        dir.write(
+            "crates/active_escape/src/lib.rs",
+            "#![doc(test(attr(forbid(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\n#[allow(clippy::indexing_slicing)]\npub fn f(xs: &[u8]) -> u8 { xs[0] }\n",
+        );
+        dir.write("crates/active_main_no_deny/src/lib.rs", "#![doc(test(attr(forbid(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\n");
+        dir.write("crates/active_main_no_deny/src/main.rs", "fn main() {}\n");
+        dir.write(
+            "crates/cleaned_crate/src/lib.rs",
+            "#![doc(test(attr(forbid(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\npub fn ok() {}\n#[cfg(test)]\nmod t { #[allow(clippy::indexing_slicing)] fn x(xs: &[u8]) -> u8 { xs[0] } }\n",
+        );
+
+        let allowlist =
+            &["crates/active_no_deny", "crates/active_escape", "crates/active_main_no_deny", "crates/cleaned_crate", "crates/deleted_crate"];
+        let violations = check_lint_policy_with_baselines(dir.path(), &[], allowlist);
+        for active in ["crates/active_no_deny", "crates/active_escape", "crates/active_main_no_deny"] {
+            assert!(!violations.iter().any(|v| v.path == active), "active allowlist crate {active} must not be flagged: {violations:?}");
+        }
+        assert!(
+            violations.iter().any(|v| v.path == "crates/cleaned_crate" && v.rule == "stale-baseline" && v.pattern.contains("already denies")),
+            "cleaned crate in LEGACY_INDEXING_ALLOWLIST must be flagged: {violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.path == "crates/deleted_crate" && v.rule == "stale-baseline" && v.pattern.contains("no longer exists")),
+            "missing crate in LEGACY_INDEXING_ALLOWLIST must be flagged: {violations:?}"
         );
     }
 

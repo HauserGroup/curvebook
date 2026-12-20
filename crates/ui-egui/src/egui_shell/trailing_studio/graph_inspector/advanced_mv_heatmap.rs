@@ -19,7 +19,8 @@ use crate::i18n::{format_localized_draft_f64, tr};
 use super::super::helpers::{
     StudioChipOption, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioRangeFieldSpec, StudioRangePairSpec,
     StudioSegmentedOption, StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, parse_studio_range_pair, studio_action_grid, studio_chip,
-    studio_menu_patch_row, studio_range_pair_inputs, studio_segmented_patch_row, studio_spec_spinner_row, studio_switch_patch_row,
+    studio_dim_label_with_tooltip, studio_menu_patch_row, studio_range_pair_inputs, studio_range_pair_inputs_with_reason, studio_segmented_patch_row,
+    studio_spec_spinner_row, studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState, clamp_mv_max_radius_pt};
 use super::{GraphInspectorPopup, InspectorMvOorPolicy};
@@ -74,14 +75,18 @@ fn build_heatmap_encoding(gs: &GraphSheet, ramp: ColorRamp, clamp: Option<(f64, 
         show_convex_hulls: false,
         show_confidence_ellipses: false,
     });
-    let (col, scale, color_bins, lowclip, highclip, nan_color) = match enc.color {
-        ColorChannelMapping::Continuous { column, scale, color_bins, lowclip, highclip, nan_color, .. } => {
-            (column, scale, color_bins, lowclip, highclip, nan_color)
+    let (col, scale, color_bins, lowclip, highclip, nan_color, prev_center, was_div) = match enc.color {
+        ColorChannelMapping::Continuous { column, ramp: prev_ramp, scale, color_bins, lowclip, highclip, nan_color, center, .. } => {
+            let wd = matches!(&prev_ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+            (column, scale, color_bins, lowclip, highclip, nan_color, center, wd)
         }
-        ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None),
-        ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None),
+        ColorChannelMapping::Categorical { column, .. } => (column, Default::default(), None, None, None, None, None, false),
+        ColorChannelMapping::Constant(_) => (enc.y_column, Default::default(), None, None, None, None, None, false),
     };
-    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color };
+    let is_div = matches!(&ramp, ColorRamp::Named { id, .. } if id.kind() == curvebook_palette::ColormapKind::Diverging);
+    let legacy = matches!(gs.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let center = if is_div && !was_div && !legacy { prev_center.or(Some(0.0)) } else { prev_center };
+    enc.color = ColorChannelMapping::Continuous { column: col, ramp, domain_clamp: clamp, scale, color_bins, lowclip, highclip, nan_color, center };
     enc
 }
 
@@ -131,7 +136,7 @@ pub(super) fn render_heatmap_advanced(
         }
     }
 
-    widgets::subheader_name(ui, tr(locale, "inspector.heatmap.color_mapping"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.heatmap.color_mapping"), tr(locale, "tooltip.studio.heatmap.color_mapping"));
     let cmap_tip = tr(locale, "studio.tip.heatmap_colormap");
     let all_cmaps: Vec<ColormapId> = ColormapId::SEQUENTIAL.iter().chain(ColormapId::DIVERGING.iter()).copied().collect();
     let cmap_wids: Vec<String> = all_cmaps.iter().map(|cmap| format!("inspector.graph.heatmap.cmap.{cmap:?}")).collect();
@@ -278,7 +283,7 @@ pub(super) fn render_heatmap_advanced(
 
     // Heatmap Labels & Borders
     ui.add_space(tokens.metrics.space_sm);
-    widgets::subheader_name(ui, tr(locale, "inspector.heatmap.labels_borders"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.heatmap.labels_borders"), tr(locale, "tooltip.studio.heatmap.labels_borders"));
     let raw_hm_labels = gs.spec.heatmap_labels;
     let mut hm_labels = state.overlay_heatmap_labels(&gs.id, raw_hm_labels);
     let mut hm_labels_dirty = false;
@@ -565,7 +570,7 @@ pub(super) fn render_mv_advanced(
     }
 
     // Plot Mode
-    widgets::subheader_name(ui, tr(locale, "inspector.mv.channels"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.mv.channels"), tr(locale, "tooltip.studio.mv.channels"));
     let cur_plot_mode = match enc.plot_mode {
         MultivariatePlotMode::BubbleScatter => Some(0u8),
         MultivariatePlotMode::CategoricalSummary { .. } => Some(1u8),
@@ -733,7 +738,7 @@ pub(super) fn render_mv_advanced(
 
     // Layer Overlays
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.mv.layer_overlays"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.mv.layer_overlays"), tr(locale, "tooltip.studio.mv.layer_overlays"));
     studio_switch_patch_row(
         ui,
         tokens,
@@ -772,16 +777,14 @@ pub(super) fn render_mv_advanced(
         state.graph_inspector.mv_clamp_error = None;
     }
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.mv.color_domain_clamp"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.mv.color_domain_clamp"), tr(locale, "tooltip.studio.mv.color_clamp"));
     let min_prefix = tr(locale, "axes.min");
     let max_prefix = tr(locale, "axes.max");
     let mut set_oor_clamp = false;
-    studio_range_pair_inputs(
+    studio_range_pair_inputs_with_reason(
         ui,
         &mut StudioCtx::new(tokens, meta),
-        &mut state.graph_inspector.mv_clamp_min_draft,
-        &mut state.graph_inspector.mv_clamp_max_draft,
-        &mut state.graph_inspector.mv_clamp_error,
+        (&mut state.graph_inspector.mv_clamp_min_draft, &mut state.graph_inspector.mv_clamp_max_draft, &mut state.graph_inspector.mv_clamp_error),
         &StudioRangePairSpec {
             min: StudioRangeFieldSpec {
                 id: min_id,
@@ -802,6 +805,7 @@ pub(super) fn render_mv_advanced(
             track_events: is_cont_now,
             error_widget_id: "inspector.graph.mv.color_clamp_error",
         },
+        (ctx_in.enabled && !is_cont_now).then_some(tr(locale, "studio.disabled.switch_color_continuous")),
         |min_s, max_s, commit| {
             let pair_opt = parse_studio_range_pair(min_s, max_s, "Clamp", &app.locale_preset)?;
             if commit

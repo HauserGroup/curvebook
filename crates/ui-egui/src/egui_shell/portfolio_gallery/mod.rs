@@ -331,7 +331,7 @@ fn render_gallery_context_menu(
     let locale = app.locale.as_str();
     let sid = menu.sheet_id.as_str();
     let title = doc_sheet_title(doc, &menu.sheet_id).unwrap_or(sid).to_owned();
-    let is_data = matches!(menu.folder, SheetFolderKind::Data);
+    let is_freezable = matches!(menu.folder, SheetFolderKind::Data | SheetFolderKind::Results);
     let is_renderable = matches!(menu.folder, SheetFolderKind::Graphs | SheetFolderKind::Layouts);
     let is_csv_eligible = matches!(menu.folder, SheetFolderKind::Data | SheetFolderKind::Results);
     let freeze_cmd = if menu.is_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
@@ -367,8 +367,8 @@ fn render_gallery_context_menu(
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("gallery.ctx.freeze", freeze_lbl)
                 .command_id(Some(freeze_cmd))
-                .enabled(is_data)
-                .disabled_reason((!is_data).then(|| tr_or_fallback(locale, "gallery.batch.need_data", "Applies only to Data tables"))),
+                .enabled(is_freezable)
+                .disabled_reason((!is_freezable).then(|| tr_or_fallback(locale, "gallery.batch.need_data", "Applies only to Data or Result sheets"))),
         ),
         ActionMenuEntry::Separator,
     ];
@@ -663,7 +663,7 @@ pub(super) fn render_portfolio_gallery(
     });
 
     let scrollbar_rect_pt = (scroll.content_size.y > scroll.inner_rect.height() + 0.5).then(|| {
-        let bar_w = gal_ui.spacing().scroll.bar_width.max(10.0);
+        let bar_w = gal_ui.spacing().scroll.bar_width.max(tokens.metrics.scroll_bar_hover_thickness);
         Rect::from_min_max(
             pos2((scroll.inner_rect.right() + 2.0).min(inner_rect.right()), scroll.inner_rect.top()),
             pos2((scroll.inner_rect.right() + 2.0 + bar_w).min(inner_rect.right()), scroll.inner_rect.bottom()),

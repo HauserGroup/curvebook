@@ -480,5 +480,60 @@ mod tests {
 
         let bad_range = NonlinearFitSpec { x_range_filter: Some((Some(f64::NAN), None)), ..NonlinearFitSpec::new("straight_line") };
         assert_eq!(nonlinear_fit_first_non_finite_float(&bad_range).as_deref(), Some("analysis.x_range_filter.min"));
+
+        let ok_theoretical = NonlinearFitSpec {
+            comparison_question: Some(super::super::ModelComparisonQuestion::ParameterEqualsTheoretical {
+                param: String::from("slope"),
+                theoretical_value: 1.0,
+            }),
+            ..NonlinearFitSpec::new("straight_line")
+        };
+        assert_eq!(nonlinear_fit_first_non_finite_float(&ok_theoretical), None);
+
+        let bad_theoretical = NonlinearFitSpec {
+            comparison_question: Some(super::super::ModelComparisonQuestion::ParameterEqualsTheoretical {
+                param: String::from("slope"),
+                theoretical_value: f64::NAN,
+            }),
+            ..NonlinearFitSpec::new("straight_line")
+        };
+        assert_eq!(nonlinear_fit_first_non_finite_float(&bad_theoretical).as_deref(), Some("analysis.comparison_question.theoretical_value"));
+    }
+
+    #[test]
+    fn kind_and_transform_detect_glm_power_and_hill_y_max_non_finite() {
+        let ok_glm = AnalysisKind::GeneralizedLinearModel(crate::analysis::GlmSpec {
+            weights: GlmWeightSpec::Scheme(WeightingScheme::GeneralPowerY(2.0)),
+            ..crate::analysis::GlmSpec::default()
+        });
+        assert_eq!(kind_first_non_finite_float(&ok_glm), None);
+
+        let bad_glm = AnalysisKind::GeneralizedLinearModel(crate::analysis::GlmSpec {
+            weights: GlmWeightSpec::Scheme(WeightingScheme::GeneralPowerY(f64::NAN)),
+            ..crate::analysis::GlmSpec::default()
+        });
+        assert_eq!(kind_first_non_finite_float(&bad_glm).as_deref(), Some("analysis.glm.weights.power"));
+
+        let ok_hill = TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: Some(PharmacologyTransformPreset::Hill { y_max: Some(100.0) }),
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        };
+        assert_eq!(transform_first_non_finite_float(&ok_hill), None);
+
+        let bad_hill = TransformAnalysisSpec::Math {
+            x_transform: None,
+            y_transform: None,
+            error_propagation: ErrorPropagationMode::ReplicateEndpoints,
+            pharmacology_preset: Some(PharmacologyTransformPreset::Hill { y_max: Some(f64::INFINITY) }),
+            interchange_xy: false,
+            zero_x_substitute: None,
+            asymmetric_ci_policy: AsymmetricCiTransformPolicy::default(),
+        };
+        assert_eq!(transform_first_non_finite_float(&bad_hill).as_deref(), Some("analysis.pharmacology_preset.y_max"));
     }
 }

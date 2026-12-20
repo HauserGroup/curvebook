@@ -275,9 +275,9 @@ fn resolve_histogram_data(graph: &GraphSheet, doc: &ProjectDocument, warnings: &
                 ));
                 return None;
             }
-            ResultStatus::UpToDate | ResultStatus::Imported | ResultStatus::ImportedStale => {}
+            ResultStatus::UpToDate | ResultStatus::FrozenStale | ResultStatus::Imported | ResultStatus::ImportedStale => {}
         }
-        if !res.is_computed_up_to_date() {
+        if !res.is_computed_readable() {
             warnings
                 .push(ChartWarning::new("stale_source_result", format!("source result sheet '{primary_id}' is not up to date; histogram omitted")));
             return None;
@@ -423,6 +423,7 @@ pub fn compile_histogram_graph_with_typography(
     let legend_items = hist_opt.as_ref().map(|d| build_histogram_legend_items(graph, d)).unwrap_or_default();
     let show_legend = graph.spec.legend.visible
         && (legend_items.len() > 1 || (legend_items.len() == 1 && hist_opt.as_ref().is_some_and(|d| d.series.iter().any(|s| s.gaussian.is_some()))));
+    let style = crate::resolve_figure_style(doc, &graph.spec);
     let info_id = primary_info_sheet_id(doc, &graph.spec.primary_source_sheet_id);
     let legend_reserve = if show_legend {
         crate::scales::auto_legend_reserve(
@@ -430,7 +431,7 @@ pub fn compile_histogram_graph_with_typography(
             legend_items.iter().map(|it| it.label.as_str()),
             doc,
             info_id,
-            crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2: false },
+            crate::scales::LegendReserveCanvas { canvas_w_pt: scene.width_pt, canvas_h_pt: scene.height_pt, has_y2: false, style: Some(style) },
             typography,
         )
     } else {

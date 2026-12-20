@@ -438,10 +438,11 @@ impl<'a> FormCtx<'a> {
             row.ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
             let val_name = format!("{}: {}", spec.label, spec.value_text);
             val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));
+            let tip_mode = if row.z_layer == ZLayer::ModalDialog { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard };
             let val_resp = if let Some(reason) = spec.enablement.disabled_reason.as_deref() {
-                val_resp.on_hover_text(reason)
+                ui_kit::show_tooltip_with_mode(&val_resp, row.tokens, ui_kit::TooltipSpec::new(spec.label).with_disabled_reason(reason), tip_mode)
             } else if ellipsized {
-                val_resp.on_hover_text(spec.value_text)
+                ui_kit::show_tooltip_with_mode(&val_resp, row.tokens, ui_kit::TooltipSpec::new(spec.value_text), tip_mode)
             } else {
                 val_resp
             };

@@ -340,6 +340,12 @@ pub fn compute_central_tendency(values: &[f64], summary: SummaryMeasure, warning
     }
 }
 
+/// Omit the default 95% CI error bar at `n <= 3` on raw-replicate XY rows (`F4.1`, `R24.11`),
+/// without overriding explicit user-chosen error bars or saved `LegacyV1` figures.
+pub(super) fn should_omit_default_xy_small_n_error_bar(eb: &ErrorBarSpec, n: usize, legacy_v1: bool) -> bool {
+    !legacy_v1 && n <= 3 && *eb == ErrorBarSpec::default()
+}
+
 /// Summarize either pre-summarized subcolumns or raw replicates into `(center, lower_bound, upper_bound)`.
 pub(crate) fn summarize_subcells(
     mode: SubcolumnMode,
@@ -348,13 +354,29 @@ pub(crate) fn summarize_subcells(
     error_spec: Option<&ErrorBarSpec>,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64, f64)> {
+    summarize_xy_subcells(mode, subcells, summary, error_spec, true, warnings)
+}
+
+/// Summarize XY subcells, applying the `F4.1` small-`n` default 95% CI policy when `!legacy_v1`.
+pub(super) fn summarize_xy_subcells(
+    mode: SubcolumnMode,
+    subcells: &[curvebook_doc::Cell],
+    summary: SummaryMeasure,
+    error_spec: Option<&ErrorBarSpec>,
+    legacy_v1: bool,
+    warnings: &mut Vec<ChartWarning>,
+) -> Option<(f64, f64, f64)> {
     if mode.is_pre_summarized() {
         return summarize_pre_summarized(mode, subcells, summary, error_spec, warnings);
     }
     let raw: Vec<f64> = subcells.iter().filter_map(curvebook_doc::Cell::active_number).collect();
     let center = compute_central_tendency(&raw, summary, warnings)?;
-    let (lo, hi) =
-        if let Some(eb) = error_spec { compute_raw_error_bounds(&raw, center, summary, eb.metric, 0.05, warnings) } else { (center, center) };
+    let (lo, hi) = match error_spec {
+        Some(eb) if !should_omit_default_xy_small_n_error_bar(eb, raw.len(), legacy_v1) => {
+            compute_raw_error_bounds(&raw, center, summary, eb.metric, 0.05, warnings)
+        }
+        _ => (center, center),
+    };
     Some((center, lo, hi))
 }
 
@@ -594,6 +616,7 @@ pub struct AxisErrorTarget<'a> {
     pub spec: &'a ErrorBarSpec,
     pub default_color: Rgba8,
     pub clip: RectPt,
+    pub style: &'a crate::ResolvedFigureStyle,
 }
 
 /// Directional vertical or horizontal error-bar rendering with clean log-axis floor clipping.
@@ -613,8 +636,10 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
         return;
     };
     let color = spec.color.unwrap_or(default_color);
-    let stroke = stroke_with_dash(color, spec.stroke_width_pt, spec.dash_style);
-    let half_cap = 0.5 * spec.cap_width_pt.max(0.0);
+    let stroke_w = target.style.resolve_error_bar_stroke_pt(spec.stroke_width_pt);
+    let cap_w = target.style.resolve_error_cap_width_pt(spec.cap_width_pt);
+    let stroke = stroke_with_dash(color, stroke_w, spec.dash_style);
+    let half_cap = 0.5 * cap_w.max(0.0);
 
     let draw_lo = !matches!(spec.direction, ErrorBarDirection::UpperOnly);
     let draw_hi = !matches!(spec.direction, ErrorBarDirection::LowerOnly);
@@ -654,7 +679,7 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     });
 
     if half_cap > 0.0 {
-        let cap_stroke = stroke_with_dash(color, spec.stroke_width_pt, LineDashStyle::Solid);
+        let cap_stroke = stroke_with_dash(color, stroke_w, LineDashStyle::Solid);
         if let Some(lp) = lo_pt
             && !lo_clipped
         {
@@ -1563,6 +1588,7 @@ pub(crate) fn render_legend_and_annotations_with_offset(
                     outside_right_offset_pt: outside_right_offset_pt.max(0.0) + y2_offset,
                     below_axis_offset_pt,
                     marker_sizing: crate::markers::MarkerSizingMode::from_profile(style.profile),
+                    style: Some(style),
                 },
                 scene,
                 typography,

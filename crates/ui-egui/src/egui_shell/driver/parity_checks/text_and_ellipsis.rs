@@ -89,7 +89,8 @@ pub fn render_tracked_label(ui: &mut Ui, meta: &mut FrameInspectMeta, input: Ell
 
     if ui.is_rect_visible(response.rect) {
         if ellipsized {
-            response = response.on_hover_text(full_label.as_str());
+            let tokens = crate::egui_shell::Tokens::get(ui.ctx());
+            response = crate::egui_shell::ui_kit::show_tooltip(&response, &tokens, crate::egui_shell::ui_kit::TooltipSpec::new(full_label.as_str()));
         }
         let color = ui.style().visuals.text_color();
         ui.painter().add(egui::epaint::TextShape::new(galley_pos, galley, color));

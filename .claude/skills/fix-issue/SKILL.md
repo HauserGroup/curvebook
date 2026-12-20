@@ -1,6 +1,6 @@
 ---
 name: fix-issue
-description: Fix one reported CurveBook GitHub issue end to end, from claim to an open pull request. Use when asked to fix, reproduce or work on a bug by issue number (for example "/fix-issue 123" or "fix issue #123").
+description: 'Fix one reported CurveBook GitHub issue end to end, from claim to an open pull request. Use when asked to fix, reproduce or work on a bug by issue number (for example "/fix-issue 123" or "fix issue #123").'
 argument-hint: <issue number>
 ---
 

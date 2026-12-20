@@ -1281,7 +1281,7 @@ fn cb154_sheet_freeze_and_unfreeze_reject_non_data_sheets() {
             ("layout.create", json!({ "sheet_id": "l1", "title": "Figure" })),
         ],
     );
-    for id in ["r1", "g1", "l1"] {
+    for id in ["g1", "l1"] {
         assert_bad_input(&mut session, "sheet.freeze", json!({ "sheet_id": id }));
         assert_bad_input(&mut session, "sheet.unfreeze", json!({ "sheet_id": id }));
     }
@@ -1289,6 +1289,10 @@ fn cb154_sheet_freeze_and_unfreeze_reject_non_data_sheets() {
     assert!(ds(&session, "d1").frozen);
     ok_cmd(&mut session, "sheet.unfreeze", json!({ "sheet_id": "d1" }));
     assert!(!ds(&session, "d1").frozen);
+    ok_cmd(&mut session, "sheet.freeze", json!({ "sheet_id": "r1" }));
+    assert!(rs(&session, "r1").frozen);
+    ok_cmd(&mut session, "sheet.unfreeze", json!({ "sheet_id": "r1" }));
+    assert!(!rs(&session, "r1").frozen);
 }
 
 #[test]

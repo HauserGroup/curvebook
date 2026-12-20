@@ -14,8 +14,9 @@ use crate::i18n::tr;
 
 use super::super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption,
-    StudioSwitchPatchSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button, studio_full_button,
-    studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row, studio_text_input,
+    StudioSwitchPatchSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button_with_tooltip,
+    studio_full_button, studio_menu_patch_row_with_reason, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row,
+    studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::GraphInspectorPopup;
@@ -35,13 +36,14 @@ pub(super) fn render_legends_tab(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::subheader_name(ui, tr(locale, "inspector.legend.heading"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.legend.heading"), tr(locale, "tooltip.studio.legend.heading"));
     let mut legend = gs.spec.legend;
     studio_switch_patch_row(
         ui,
         tokens,
         meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.legend_visible", tr(locale, "inspector.legend.show"), legend.visible, ctx_in.enabled),
+        &StudioSwitchPatchSpec::new("inspector.graph.legend_visible", tr(locale, "inspector.legend.show"), legend.visible, ctx_in.enabled)
+            .with_tooltip(tr(locale, "tooltip.studio.legend.show")),
         |next| {
             legend.visible = next;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
@@ -51,9 +53,25 @@ pub(super) fn render_legends_tab(
         ui,
         tokens,
         meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.legend_border", tr(locale, "inspector.legend.border_box"), legend.bordered, ctx_in.enabled),
+        &StudioSwitchPatchSpec::new("inspector.graph.legend_border", tr(locale, "inspector.legend.border_box"), legend.bordered, ctx_in.enabled)
+            .with_tooltip(tr(locale, "tooltip.studio.legend.border")),
         |next| {
             legend.bordered = next;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
+        },
+    );
+    studio_switch_patch_row(
+        ui,
+        tokens,
+        meta,
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.legend_reverse_order",
+            tr(locale, "mv.vars.reverse_order"),
+            legend.reverse_order,
+            ctx_in.enabled && legend.visible,
+        ),
+        |next| {
+            legend.reverse_order = next;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
         },
     );
@@ -95,7 +113,7 @@ pub(super) fn render_legends_tab(
             StudioDropdownOption::new(wid, lbl, selected, pos_opt)
         })
         .collect();
-    studio_menu_patch_row(
+    studio_menu_patch_row_with_reason(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &mut state.graph_inspector.active_popup,
@@ -114,6 +132,7 @@ pub(super) fn render_legends_tab(
             popup_title: tr(locale, "inspector.legend.position"),
         },
         &pos_opts,
+        (ctx_in.enabled && !legend.visible).then_some(tr(locale, "studio.tip.legend_show_first")),
         |pos_opt| {
             let mut next_leg = legend;
             next_leg.position_pt = pos_opt;
@@ -181,7 +200,7 @@ pub(super) fn render_annotations_tab(
     } else {
         format!("{} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len())
     };
-    widgets::subheader_name(ui, &manual_heading);
+    studio_subheader_with_tooltip(ui, tokens, &manual_heading, tr(locale, "tooltip.studio.annotations.custom"));
     if gs.spec.annotations.is_empty() {
         let empty_msg = if has_pairwise { "No custom annotations yet." } else { tr(locale, "inspector.annotations.empty") };
         widgets::dim_name(ui, empty_msg);
@@ -262,7 +281,7 @@ pub(super) fn render_annotations_tab(
         (0, true) => format!("{pw_base} (CLD)"),
         (n, true) => format!("{pw_base} ({n} + CLD)"),
     };
-    widgets::subheader_name(ui, &pw_heading);
+    studio_subheader_with_tooltip(ui, tokens, &pw_heading, tr(locale, "tooltip.studio.annotations.pairwise"));
     if has_pairwise {
         let pw_summary = match (bracket_count, has_cld) {
             (1, false) => String::from("1 significance bracket active"),
@@ -389,12 +408,11 @@ pub(super) fn render_annotations_tab(
 
     // Collapsible Advanced: Series Value Annotations / Model Equation Display Mode
     ui.add_space(tokens.metrics.space_sm);
-    if studio_disclosure_button(
+    if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
         meta,
-        "inspector.graph.annotations.advanced_toggle",
-        tr(locale, "inspector.advanced"),
+        ("inspector.graph.annotations.advanced_toggle", tr(locale, "inspector.advanced"), Some(tr(locale, "tooltip.studio.annotations.advanced"))),
         state.graph_inspector.annotations_advanced_open,
         ctx_in.enabled,
     ) {
@@ -468,7 +486,7 @@ pub(super) fn render_canvas_tab(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    widgets::subheader_name(ui, tr(locale, "inspector.canvas.heading"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.canvas.heading"), tr(locale, "tooltip.studio.canvas.heading"));
     widgets::dim_name(ui, &format!("{:.1} × {:.1} pt", gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height));
 
     ui.add_space(gap);

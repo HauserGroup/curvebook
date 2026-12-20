@@ -624,6 +624,9 @@ pub(crate) fn exec_sheet_rename(ctx: &mut Ctx<'_>, parsed: RenameSheetParams) ->
                     .doc
                     .result_sheet_mut(&id)
                     .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{}` not found", id.as_str())))?;
+                if rs.frozen {
+                    return Err(EngineError::from(DocError::SheetFrozen { sheet_id: id }));
+                }
                 let prev = rs.title().to_owned();
                 rs.analysis.set_custom_title(Some(title.clone()))?;
                 prev
@@ -1004,6 +1007,11 @@ pub(crate) fn exec_sheet_delete(ctx: &mut Ctx<'_>, parsed: DeleteSheetParams) ->
             || ds.linked_regions.iter().any(|r| r.spec.source.upstream_sheet_id().is_some_and(|up| to_delete.contains(up)));
         if mutates_frozen_sheet {
             return Err(EngineError::from(DocError::SheetFrozen { sheet_id: ds.id.clone() }));
+        }
+    }
+    for rs in &ctx.session.doc.result_sheets {
+        if rs.frozen && to_delete.contains(&rs.id) {
+            return Err(EngineError::from(DocError::SheetFrozen { sheet_id: rs.id.clone() }));
         }
     }
 

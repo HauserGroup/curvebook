@@ -73,3 +73,105 @@ fn resolve_mv_columns_excludes_label_and_categorical_from_x_and_y() {
     assert_eq!(y_sub, 3);
     assert!(g_sub.is_empty());
 }
+
+#[test]
+fn cell_has_entry_distinguishes_empty_excluded_and_populated_cells() {
+    assert!(!cell_has_entry(None));
+    let empty = Cell::empty();
+    assert!(!cell_has_entry(Some(&empty)));
+    let num = Cell::number(4.2);
+    assert!(cell_has_entry(Some(&num)));
+    let mut excluded_empty = Cell::empty();
+    excluded_empty.excluded = true;
+    assert!(cell_has_entry(Some(&excluded_empty)));
+}
+
+#[test]
+fn collapse_datasets_to_row_means_preserving_n_clears_sd_only_for_pre_summarized() {
+    let mut datasets = vec![
+        DatasetSeries {
+            data_set_index: 0,
+            label: "PreSum".to_owned(),
+            points: vec![DataPoint {
+                x: vec![1.0],
+                y: 10.0,
+                sd: Some(1.5),
+                n: Some(4.0),
+                explicit_weight: None,
+                source_subcolumn: 0,
+                data_set_index: 0,
+                row: 0,
+            }],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: true,
+            column_title_value: None,
+        },
+        DatasetSeries {
+            data_set_index: 1,
+            label: "Raw".to_owned(),
+            points: vec![DataPoint {
+                x: vec![1.0],
+                y: 10.0,
+                sd: Some(0.8),
+                n: Some(1.0),
+                explicit_weight: None,
+                source_subcolumn: 0,
+                data_set_index: 1,
+                row: 0,
+            }],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        },
+    ];
+
+    collapse_datasets_to_row_means_preserving_n(&mut datasets);
+
+    assert_eq!(datasets[0].points[0].sd, None);
+    assert_eq!(datasets[0].points[0].n, Some(4.0));
+    assert!(datasets[0].is_pre_summarized);
+    assert_eq!(datasets[1].points[0].sd, Some(0.8));
+    assert_eq!(datasets[1].points[0].n, Some(1.0));
+}
+
+#[test]
+fn scan_mv_fit_column_audit_counts_excluded_and_non_numeric_across_roles() {
+    let mut mv = MultipleVariablesTable::new(4, 3).unwrap();
+    mv.variables[0].title = String::from("Group");
+    mv.variables[1].title = String::from("Dose");
+    mv.variables[2].title = String::from("RespA");
+    mv.variables[3].title = String::from("RespB");
+
+    // Group col 0: 1 excluded cell.
+    mv.variables[0].cells[0] = Cell::text("Ctrl");
+    mv.variables[0].cells[0].excluded = true;
+    mv.variables[0].cells[1] = Cell::text("Ctrl");
+    mv.variables[0].cells[2] = Cell::text("Treated");
+
+    // X col 1: 2 excluded cells + 1 non-numeric text cell.
+    mv.variables[1].cells[0] = Cell::number(1.0);
+    mv.variables[1].cells[0].excluded = true;
+    mv.variables[1].cells[1] = Cell::number(2.0);
+    mv.variables[1].cells[1].excluded = true;
+    mv.variables[1].cells[2] = Cell::text("bad_x");
+
+    // Y col 2: 1 excluded cell + 2 non-numeric text cells.
+    mv.variables[2].cells[0] = Cell::number(5.0);
+    mv.variables[2].cells[0].excluded = true;
+    mv.variables[2].cells[1] = Cell::text("nd");
+    mv.variables[2].cells[2] = Cell::text("na");
+
+    // Y col 3: all valid numbers (0 excluded, 0 non-numeric).
+    mv.variables[3].cells[0] = Cell::number(1.0);
+    mv.variables[3].cells[1] = Cell::number(2.0);
+    mv.variables[3].cells[2] = Cell::number(3.0);
+
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
+    let ignored = scan_mv_fit_column_audit(&mv, &[0], &[1], &[2, 3], &mut accounting);
+
+    assert_eq!(accounting.excluded_cells, 4);
+    assert_eq!(accounting.ignored_non_numeric_cells, 3);
+    assert_eq!(ignored, vec![(String::from("Dose"), 1), (String::from("RespA"), 2)]);
+}

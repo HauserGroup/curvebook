@@ -573,6 +573,50 @@ fn german_window_submenu_localizes_all_variants_and_strg_shortcut() -> TestRes {
 }
 
 #[test]
+fn language_menu_popup_english_first_collapses_draft_locales_until_expanded() -> TestRes {
+    use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, locale_picker_label};
+
+    let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
+    driver.click_widget_id("menu.view")?;
+    driver.hover_widget_id("menu.ui.locale.set")?;
+
+    // Top-level English (en) is immediately visible; draft locales are collapsed behind Draft languages.
+    let en_opt = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.0").ok_or("missing English option")?;
+    assert_eq!(en_opt.label, "English (en)");
+    assert_eq!(en_opt.value, Some(json!(true)));
+    let toggle = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle").ok_or("missing Draft languages toggle")?;
+    assert_eq!(toggle.label, "Draft languages");
+    assert_eq!(toggle.value, Some(json!(false)));
+    for idx in 1..BETA_ACTIVE_LOCALES.len() {
+        assert!(
+            driver.frame_meta().find_by_widget_id(&format!("popup.menu.ui.locale.set.opt.{idx}")).is_none(),
+            "draft locale index {idx} must stay hidden while Draft languages is collapsed"
+        );
+    }
+
+    // Expanding Draft languages keeps the popup open, reveals draft locales, and allows selecting one cleanly.
+    driver.click_widget_id("popup.menu.ui.locale.set.draft_toggle")?;
+    let toggle_open =
+        driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle").ok_or("popup closed after expanding Draft languages")?;
+    assert_eq!(toggle_open.value, Some(json!(true)));
+    let de_opt = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.1").ok_or("missing de option after expanding")?;
+    assert_eq!(de_opt.label, locale_picker_label("de"));
+    let es_opt = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.2").ok_or("missing es option after expanding")?;
+    assert_eq!(es_opt.label, "Español (es) [Draft]");
+    driver.click_widget_id("popup.menu.ui.locale.set.opt.1")?;
+    assert_eq!(driver.state().app.locale, "de");
+
+    // Reopening View -> Language while active locale is a draft locale defaults Draft languages to expanded.
+    driver.click_widget_id("menu.view")?;
+    driver.hover_widget_id("menu.ui.locale.set")?;
+    let toggle_reopen = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.draft_toggle").ok_or("missing toggle on reopen")?;
+    assert_eq!(toggle_reopen.value, Some(json!(true)));
+    let de_selected = driver.frame_meta().find_by_widget_id("popup.menu.ui.locale.set.opt.1").ok_or("missing de option on reopen")?;
+    assert_eq!(de_selected.value, Some(json!(true)));
+    Ok(())
+}
+
+#[test]
 fn capture_optional_menu_screenshots() -> TestRes {
     let Ok(dir) = std::env::var("CB_CAPTURE_MENU_SHOTS_DIR") else {
         return Ok(());
@@ -601,5 +645,37 @@ fn capture_optional_menu_screenshots() -> TestRes {
         }
         h_narrow_640.save_png(&out_dir.join(format!("{prefix}_narrow_640_de_overflow.png")))?;
     }
+    Ok(())
+}
+
+#[test]
+fn change_menu_exposes_update_figure_style_for_graphs_and_layouts() -> TestRes {
+    use curvebook_doc::{FigureStyleProfile, JournalWidthPreset, LayoutSheet, LayoutSpec, ProjectDocument, SheetId};
+    use curvebook_ui_egui::control_io::dispatch_gui_action;
+
+    let mut doc = ProjectDocument::new("MenuUpdateStyle").map_err(|e| e.to_string())?;
+    let mut legacy_layout = LayoutSpec::from_preset(JournalWidthPreset::SingleColumn85Mm);
+    legacy_layout.style_profile = FigureStyleProfile::LegacyV1;
+    doc.add_layout_sheet(LayoutSheet::new("ls-legacy", "Legacy Layout", legacy_layout).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    doc.active_sheet_id = Some(SheetId::new("ls-legacy"));
+
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.sync_views();
+
+    let change_sec = curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.change").ok_or("missing Change menu")?;
+    let update_item = change_sec
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            CuratedMenuNode::Action(tip) if tip.command_id == "ui.graph.updateFigureStyle" => Some(tip),
+            _ => None,
+        })
+        .ok_or("ui.graph.updateFigureStyle must appear at top level of Change menu")?;
+    assert!(update_item.enabled, "ui.graph.updateFigureStyle must be enabled on a LayoutSheet");
+
+    let res =
+        dispatch_gui_action(&mut app, "ui.invoke_menu", json!({ "path": "Change/Update to Current Figure Style" })).map_err(|e| e.to_string())?;
+    assert_eq!(res["command_id"], json!("ui.graph.updateFigureStyle"));
+    assert_eq!(app.document().layout_sheet(&SheetId::new("ls-legacy")).ok_or("missing layout")?.spec.style_profile, FigureStyleProfile::UnifiedV1);
     Ok(())
 }

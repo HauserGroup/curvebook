@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional git tag (e.g. v0.1.0) to pin in the staged Flathub manifest"
+        description: "Optional git tag (e.g. v0.2.0) to pin in the staged Flathub manifest"
         required: false
         type: string
         default: ""
@@ -62,7 +62,7 @@ jobs:
           work="$(mktemp -d "$PWD/.flatpak-lint.XXXXXX")"
           trap 'rm -rf "$work" packaging/linux/flatpak/cargo-sources.json' EXIT
           python3 packaging/linux/flatpak/generate-cargo-sources.py
-          sed -e 's/@VERSION@/0.1.0/g' -e 's/@DATE@/2026-12-09/g' \
+          sed -e 's/@VERSION@/0.2.0/g' -e 's/@DATE@/2026-12-16/g' \
             packaging/linux/org.curvebook.CurveBook.metainfo.xml.in \
             >"$work/org.curvebook.CurveBook.metainfo.xml"
           appstreamcli validate --no-net --explain "$work/org.curvebook.CurveBook.metainfo.xml"

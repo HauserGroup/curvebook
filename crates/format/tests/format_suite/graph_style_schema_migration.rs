@@ -41,7 +41,7 @@ fn styled_project() -> Result<ProjectDocument, Box<dyn std::error::Error>> {
 
 #[test]
 fn schema_v13_to_v14_backfills_figure_style_defaults_and_v14_round_trips() -> TestResult {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
 
     // A v13 project carries none of the v14 fields; migration must open it with their defaults.
     let mut v13_doc = styled_project()?;
@@ -124,7 +124,39 @@ fn schema_v14_to_v15_linear_replicate_fit_mode_round_trip_and_forward_refusal() 
     };
     assert_eq!(reopened_lin.replicate_fit_mode, ReplicateFitMode::RowMeansOnly);
 
-    // 3. Forward refusal on v16 (CURRENT_SCHEMA_VERSION + 1).
+    // 3. Forward refusal on CURRENT_SCHEMA_VERSION + 1.
+    let future = CURRENT_SCHEMA_VERSION + 1;
+    let mut future_val = serde_json::to_value(&reopened)?;
+    future_val["schema_version"] = json!(future);
+    let err = migrate_document_json(future_val, future).unwrap_err();
+    assert_eq!(err, FormatError::UnsupportedSchemaVersion { version: future, max_supported: CURRENT_SCHEMA_VERSION });
+    Ok(())
+}
+
+#[test]
+fn schema_v16_to_v17_marker_shape_cycle_round_trip_and_forward_refusal() -> TestResult {
+    use curvebook_palette::MarkerShape;
+
+    let mut doc = styled_project()?;
+    let custom_cycle = vec![MarkerShape::Diamond, MarkerShape::TriangleDown, MarkerShape::Cross];
+    doc.graph_sheets[0].spec.figure_style.marker_role.shape_cycle = Some(custom_cycle.clone());
+
+    // 1. v16 archive omitting `shape_cycle` migrates cleanly to v17 with `shape_cycle == None`.
+    let mut v16_val = serde_json::to_value(&doc)?;
+    v16_val["schema_version"] = json!(16);
+    if let Some(mr) = v16_val["graph_sheets"][0]["spec"]["figure_style"]["marker_role"].as_object_mut() {
+        mr.remove("shape_cycle");
+    }
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v16_val, 16)?)?;
+    assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(upgraded.graph_sheets[0].spec.figure_style.marker_role.shape_cycle, None);
+
+    // 2. v17 archive with custom marker shape cycle round-trips losslessly through save + reopen.
+    let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
+    assert_eq!(reopened.schema_version, CURRENT_SCHEMA_VERSION);
+    assert_eq!(reopened.graph_sheets[0].spec.figure_style.marker_role.shape_cycle.as_deref(), Some(custom_cycle.as_slice()));
+
+    // 3. Forward refusal on v18 (CURRENT_SCHEMA_VERSION + 1).
     let future = CURRENT_SCHEMA_VERSION + 1;
     let mut future_val = serde_json::to_value(&reopened)?;
     future_val["schema_version"] = json!(future);

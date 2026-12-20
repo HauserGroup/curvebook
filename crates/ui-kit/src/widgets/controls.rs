@@ -9,15 +9,15 @@ use super::{
     TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped,
     paint_vline_snapped, record_visible_viewport, show_card_frame, show_domain_tooltip, show_resolved_tooltip, snap_px, snap_rect_px, snap_stroke_px,
 };
-use crate::egui_shell::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
-use crate::inspect::ZLayer;
+use crate::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
+use crate::z_layer::ZLayer;
+use crate::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 
 /// Configuration for [`switch_row`] (`docs/design-language.md` §7 `V7.4`, `V2.9`, `V6.1`).
 ///
 /// Strictly for live-apply panel bodies (Trailing Studio Inspector) where changes take effect
 /// immediately with no Cancel/OK rollback (`C2`). Dialogs and Preferences keep checkboxes.
-pub(in crate::egui_shell) struct SwitchRowSpec<'a> {
+pub struct SwitchRowSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub checked: bool,
@@ -33,7 +33,7 @@ pub(in crate::egui_shell) struct SwitchRowSpec<'a> {
 
 /// Render a live-apply Inspector switch row: sentence-case label on the leading side,
 /// pill track (`radius = height / 2`, `V6.1`) on the trailing edge (`V7.4`, `V2.9`, `V6.7`).
-pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: SwitchRowSpec<'_>) -> bool {
+pub fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: SwitchRowSpec<'_>) -> bool {
     let m = tokens.metrics;
     let track_w = 32.0_f32;
     let track_h = 18.0_f32;
@@ -143,14 +143,14 @@ pub(in crate::egui_shell) fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut
 }
 
 /// One labelled stop along a [`tick_slider`] (`docs/design-language.md` §7 `V7.4`).
-pub(in crate::egui_shell) struct TickSliderStop<'a> {
+pub struct TickSliderStop<'a> {
     pub value: f64,
     pub label: &'a str,
     pub widget_id: Option<&'a str>,
 }
 
 /// Configuration for [`tick_slider`] (`V7.4`, `V2.9`, WCAG 2.2 SC 2.5.7).
-pub(in crate::egui_shell) struct TickSliderSpec<'a> {
+pub struct TickSliderSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub value: f64,
@@ -169,7 +169,7 @@ pub(in crate::egui_shell) struct TickSliderSpec<'a> {
 
 /// Render a bounded continuous slider with labelled ticks, visible value, arrow-key stepping,
 /// and click-to-tick (`V7.4`, `V2.9`, WCAG 2.2 SC 2.5.7). Returns `Some(new_value)` when changed.
-pub(in crate::egui_shell) fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &TickSliderSpec<'_>) -> Option<f64> {
+pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: &TickSliderSpec<'_>) -> Option<f64> {
     let m = tokens.metrics;
     let lo = spec.min.min(spec.max);
     let hi = spec.min.max(spec.max);
@@ -376,7 +376,6 @@ fn render_tick_slider_stops(
     display_val: f64,
 ) -> Option<f64> {
     let m = tokens.metrics;
-    let count = spec.ticks.len();
     let tick_h = m.min_hit_target_pt;
     let ticks_top = ui.cursor().top();
     if ticks_top >= vis_clip.bottom() || ticks_top + tick_h <= vis_clip.top() {
@@ -404,9 +403,11 @@ fn render_tick_slider_stops(
 
     let mut prev_right = ticks_rect.left();
     for (idx, stop) in spec.ticks.iter().enumerate() {
-        let (stop_val, frac, tx) = stop_xs[idx];
+        let Some(&(stop_val, frac, tx)) = stop_xs.get(idx) else {
+            continue;
+        };
         let is_active = (display_val - stop_val).abs() <= (step * 0.25).max(1e-4);
-        let right_bound = if idx + 1 == count { ticks_rect.right() } else { (tx + stop_xs[idx + 1].2) * 0.5 };
+        let right_bound = stop_xs.get(idx + 1).map_or(ticks_rect.right(), |next| (tx + next.2) * 0.5);
         let left_bound = if idx == 0 { ticks_rect.left() } else { prev_right.max(ticks_rect.left()) };
         let avail_slot = (right_bound - left_bound).max(m.min_hit_target_pt.min(track_hit_w));
 
@@ -484,12 +485,12 @@ fn render_tick_slider_stops(
 
 /// Grouped settings card on `radius_lg` (`8 pt`, `C3`) with `surface_card`, `card_edge`,
 /// two-layer `elevation_card`, and optional `Section` heading (`V3.3`, `V7.5`, `V4.10`).
-pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: Option<&str>, add_contents: impl FnOnce(&mut Ui)) {
+pub fn settings_card(ui: &mut Ui, tokens: &Tokens, title: Option<&str>, add_contents: impl FnOnce(&mut Ui)) {
     let m = tokens.metrics;
     if let Some(heading) = title
         && !heading.trim().is_empty()
     {
-        let font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
+        let font = crate::font_roles::section_heading_font_id(ui.ctx(), tokens);
         ui.label(egui::RichText::new(heading).font(font).color(tokens.text_strong));
         ui.add_space(m.space_xs);
     }
@@ -502,7 +503,7 @@ pub(in crate::egui_shell) fn settings_card(ui: &mut Ui, tokens: &Tokens, title: 
 }
 
 /// Quiet `1 pt` pixel-snapped divider between rows inside a [`settings_card`] (`V7.5`, `V6.2`, `V6.7`).
-pub(in crate::egui_shell) fn settings_row_divider(ui: &mut Ui, tokens: &Tokens) {
+pub fn settings_row_divider(ui: &mut Ui, tokens: &Tokens) {
     let m = tokens.metrics;
     ui.add_space(m.space_xs);
     let w = ui.available_width().max(m.min_hit_target_pt);
@@ -512,7 +513,7 @@ pub(in crate::egui_shell) fn settings_row_divider(ui: &mut Ui, tokens: &Tokens) 
 }
 
 /// Configuration for [`settings_row`] (`V7.5`, `C3`, `C4`).
-pub(in crate::egui_shell) struct SettingsRowSpec<'a> {
+pub struct SettingsRowSpec<'a> {
     pub title: &'a str,
     pub description: Option<&'a str>,
     pub tooltip: Option<&'a str>,
@@ -521,7 +522,7 @@ pub(in crate::egui_shell) struct SettingsRowSpec<'a> {
 }
 
 /// Render a full (Preferences/dialog) or compact (Inspector) settings row (`V7.5`, `C4`).
-pub(in crate::egui_shell) fn settings_row<R>(
+pub fn settings_row<R>(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -698,7 +699,7 @@ fn paint_dashed_badge_outline(painter: &egui::Painter, rect: Rect, stroke: Strok
 /// Shared by [`status_badge`] and fixed-geometry custom painters (command-palette category chips,
 /// data-grid role chips, and clipped header status pills) so every badge uses the same OKLCH tint
 /// fills, `HighContrast` 1 pt semantic outline, dashed border, and non-colour cues.
-pub(in crate::egui_shell) fn paint_status_badge_in_rect(painter: &egui::Painter, rect: Rect, tokens: &Tokens, spec: StatusBadgeSpec<'_>) {
+pub fn paint_status_badge_in_rect(painter: &egui::Painter, rect: Rect, tokens: &Tokens, spec: StatusBadgeSpec<'_>) {
     let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
     let (fg, bg) = if spec.disabled {
         let dim_bg = if high_contrast { tokens.surface_bg } else { Color32::TRANSPARENT };
@@ -785,7 +786,7 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
 
     let acc_label = spec.label.to_owned();
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, true, acc_label.clone()));
-    if let Some(tip) = spec.tooltip { resp.on_hover_text(tip) } else { resp }
+    if let Some(tip) = spec.tooltip { super::show_tooltip(&resp, tokens, super::TooltipSpec::new(tip)) } else { resp }
 }
 
 /// AccessKit metadata helper for icon buttons.
@@ -797,7 +798,7 @@ pub fn icon_button_info(enabled: bool, selected: bool, name: &str) -> WidgetInfo
 /// Square ghost SVG icon button (`docs/design-language.md` §7, V8.2, V8.7); `selected` draws `active_bg` and fill weight.
 pub fn icon_button(ui: &mut Ui, icon: IconId, tip: &str, selected: bool, size: f32) -> Response {
     let (_, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let text = crate::i18n::tr_or(Tokens::get(ui.ctx()).locale, tip).into_owned();
+    let text = curvebook_i18n::tr_or(Tokens::get(ui.ctx()).locale, tip).into_owned();
     paint_icon_button_named(ui, resp, icon, &text, &text, selected)
 }
 
@@ -832,7 +833,7 @@ pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: 
     paint_icon_at(ui.painter(), rect.center(), icon_side, icon, weight, fg);
     let accessible_name = name.to_owned();
     resp.widget_info(move || icon_button_info(enabled, selected, &accessible_name));
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    if tip.is_empty() { resp } else { super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)) }
 }
 
 /// Draw a ghost SVG icon button onto an existing `resp` with explicit screen-reader `name` and hover `tip` (`V8.1`, `V8.2`, `V8.7`).
@@ -865,13 +866,13 @@ pub fn paint_rail_toggle_button(ui: &mut Ui, resp: Response, icon: IconId, name:
     paint_icon_at(ui.painter(), rect.center(), icon_side, icon, IconWeight::Regular, fg);
     let accessible_name = name.to_owned();
     resp.widget_info(move || icon_button_info(enabled, false, &accessible_name));
-    if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    if tip.is_empty() { resp } else { super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)) }
 }
 
 /// Vector page-orientation picker button (`portrait` / `landscape`, §7 swatch/card picker); returns `true` when clicked.
 pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &str) -> bool {
     let t = Tokens::get(ui.ctx());
-    let label = crate::i18n::tr_or(t.locale, tip).into_owned();
+    let label = curvebook_i18n::tr_or(t.locale, tip).into_owned();
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     let enabled = ui.is_enabled();
     super::paint_interactive_chrome(
@@ -905,7 +906,7 @@ pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &st
     ui.painter().add(egui::Shape::line(corner.to_vec(), Stroke::new(1.2, if selected { t.panel_bg } else { color })));
     let accessible = label.clone();
     resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
-    resp.on_hover_text(label).clicked()
+    super::show_tooltip(&resp, &t, super::TooltipSpec::new(&label)).clicked()
 }
 
 /// Grid arrangement preview picker button drawing mini panel tiles and flow order (§7 swatch/card picker).
@@ -953,5 +954,5 @@ pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str)
     }
     let accessible = tip.to_owned();
     resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
-    resp.on_hover_text(tip).clicked()
+    super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)).clicked()
 }

@@ -20,7 +20,8 @@ use crate::i18n::{format_localized_draft_f64, tr};
 
 use super::super::helpers::{
     StudioButtonSpec, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioTextInputSpec, record_studio_error_label, studio_chip,
-    studio_disclosure_button, studio_full_button, studio_segmented_patch_row, studio_sized_button, studio_text_input,
+    studio_dim_label_with_tooltip, studio_disclosure_button_with_tooltip, studio_full_button, studio_segmented_patch_row, studio_sized_button,
+    studio_subheader_with_tooltip, studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::push_axis_update;
@@ -144,7 +145,7 @@ pub(super) fn render_axes_tab(
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
 
-    widgets::subheader_name(ui, tr(locale, "inspector.axes.heading"));
+    studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.axes.heading"), tr(locale, "tooltip.studio.axes.heading"));
     let mut pending_target_switch: Option<u8> = None;
     let target_opts = [
         StudioSegmentedOption::new("inspector.graph.axes.target.X", "X", 0u8),
@@ -266,7 +267,7 @@ pub(super) fn render_axes_tab(
     // 2. Common Scale Transform (`Linear`, `Log10`, `Log2`, `Ln`)
     let cur_scale = axis_batch.axis.segments.get(seg_idx).map_or(GraphAxisScale::Linear, |s| s.scale);
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "axes.scale.heading"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "axes.scale.heading"), tr(locale, "tooltip.studio.axes.scale"));
     let common_scales = [
         StudioSegmentedOption::new("inspector.graph.scale.Linear", tr(locale, "inspector.axes.scale.linear"), GraphAxisScale::Linear),
         StudioSegmentedOption::new("inspector.graph.scale.Log10", "Log10", GraphAxisScale::Log10),
@@ -291,7 +292,7 @@ pub(super) fn render_axes_tab(
 
     // 4. Major Tick Interval
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.axes.major_tick_interval"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.axes.major_tick_interval"), tr(locale, "tooltip.studio.axes.major_interval"));
     let major_w = ui.available_width().clamp_or_lo(72.0, 120.0);
     let major_resp = studio_text_input(
         ui,
@@ -331,7 +332,7 @@ pub(super) fn render_axes_tab(
 
     // 5. Frame Preset (common) — balanced 3+2 bordered button rows so every option has button chrome and nothing dangles alone.
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "axes.frame.heading"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "axes.frame.heading"), tr(locale, "tooltip.studio.axes.frame"));
     let frame_rows: [&[(FramePreset, &str, &str)]; 2] = [
         &[
             (FramePreset::OpenL, "inspector.graph.frame.OpenL", tr(locale, "inspector.axes.frame.open_l")),
@@ -404,12 +405,11 @@ pub(super) fn render_axes_tab(
 
     // 6. Collapsible Advanced Section
     ui.add_space(tokens.metrics.space_lg);
-    if studio_disclosure_button(
+    if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
         meta,
-        "inspector.graph.axes.advanced_toggle",
-        tr(locale, "inspector.advanced"),
+        ("inspector.graph.axes.advanced_toggle", tr(locale, "inspector.advanced"), Some(tr(locale, "tooltip.studio.axes.advanced"))),
         state.graph_inspector.axes_advanced_open,
         ctx_in.enabled,
     ) {

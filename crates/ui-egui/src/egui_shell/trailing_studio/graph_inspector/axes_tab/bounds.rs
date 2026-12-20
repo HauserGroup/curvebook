@@ -4,11 +4,13 @@ use curvebook_doc::{AxisSegment, AxisSpec, CellValue, GraphAxisScale, GraphSheet
 use egui::Id;
 
 use crate::UiApp;
-use crate::egui_shell::{FrameInspectMeta, widgets};
+use crate::egui_shell::FrameInspectMeta;
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 
-use super::super::super::helpers::{StudioChipSpec, StudioCtx, StudioRangeFieldSpec, StudioRangePairSpec, studio_chip, studio_range_pair_inputs};
+use super::super::super::helpers::{
+    StudioChipSpec, StudioCtx, StudioRangeFieldSpec, StudioRangePairSpec, studio_chip, studio_dim_label_with_tooltip, studio_range_pair_inputs,
+};
 use super::super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::{AxisEditBatch, AxisTarget};
 
@@ -192,7 +194,7 @@ pub(super) fn render_axes_bounds_controls(
     let mut auto_toggled = false;
     ui.horizontal(|row| {
         row.spacing_mut().item_spacing.x = tokens.metrics.space_sm;
-        widgets::dim_name(row, tr(locale, "inspector.axes.range"));
+        studio_dim_label_with_tooltip(row, tokens, tr(locale, "inspector.axes.range"), tr(locale, "tooltip.studio.axes.range"));
         if studio_chip(
             row,
             tokens,

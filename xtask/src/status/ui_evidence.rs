@@ -479,3 +479,65 @@ pub fn check_ui_parity_five_stage_claims(path: &str, ui_md: &str, complete_wfs: 
     }
     violations
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{human_path_requires_evidence, is_checked_markdown_item, parse_labeled_fraction, validate_section62_completion_counts};
+
+    #[test]
+    fn is_checked_markdown_item_handles_lists_numbered_items_and_tables() {
+        for checked in ["- [x] done", "* [X] done", "+ [x] done", "1. [x] done", "12) [X] done", "| row | [x] |", "| row | [X] ok |"] {
+            assert!(is_checked_markdown_item(checked), "expected checked: `{checked}`");
+        }
+        for unchecked in ["- [ ] todo", "- [x]nospace", "plain text", "| row | [ ] |", "1. plain"] {
+            assert!(!is_checked_markdown_item(unchecked), "expected unchecked: `{unchecked}`");
+        }
+    }
+
+    #[test]
+    fn human_path_requires_evidence_skips_placeholders_and_zero_fractions() {
+        for exempt in ["", "—", "-", "N/A", "none", "todo", "pending", "[ ]", "0%", "`0/6 egui`"] {
+            assert!(!human_path_requires_evidence(exempt), "expected exempt: `{exempt}`");
+        }
+        for required in ["1/6 egui", "complete `1 / 6`", "7/6 egui", "0/0 egui", "verified"] {
+            assert!(human_path_requires_evidence(required), "expected evidence required: `{required}`");
+        }
+    }
+
+    #[test]
+    fn parse_labeled_fraction_and_section62_completion_counts() {
+        assert_eq!(parse_labeled_fraction("complete `1 / 6`", "complete"), vec![(1, 6)]);
+        assert_eq!(parse_labeled_fraction("five-stage: 12/15 (ok)", "five-stage"), vec![(12, 15)]);
+        assert_eq!(parse_labeled_fraction("incomplete 1/6", "complete"), Vec::<(usize, usize)>::new());
+        assert_eq!(parse_labeled_fraction("complete soon", "complete"), Vec::<(usize, usize)>::new());
+
+        let complete_wfs = BTreeSet::from([1u8, 2u8]);
+        let mut ok_v = Vec::new();
+        validate_section62_completion_counts(
+            "wf.md",
+            10,
+            "Shard 1 (`WF-01`–`WF-06`)",
+            "complete `2 / 6`, five-stage `2 / 6`",
+            &complete_wfs,
+            &mut ok_v,
+        );
+        assert!(ok_v.is_empty(), "{ok_v:?}");
+
+        let mut bad_num = Vec::new();
+        validate_section62_completion_counts("wf.md", 11, "Shard 1 (`WF-01`–`WF-06`)", "complete `3 / 6`", &complete_wfs, &mut bad_num);
+        assert_eq!(bad_num.len(), 1);
+        assert!(bad_num[0].reason.contains("2 / 6"), "{bad_num:?}");
+
+        let mut bad_den = Vec::new();
+        validate_section62_completion_counts("wf.md", 12, "Shard 1 (`WF-01`–`WF-06`)", "five-stage `2 / 5`", &complete_wfs, &mut bad_den);
+        assert_eq!(bad_den.len(), 1);
+        assert!(bad_den[0].reason.contains("2 / 6"), "{bad_den:?}");
+
+        let mut bad_shard = Vec::new();
+        validate_section62_completion_counts("wf.md", 13, "Unknown", "complete `1 / 1`", &complete_wfs, &mut bad_shard);
+        assert_eq!(bad_shard.len(), 1);
+        assert!(bad_shard[0].reason.contains("cannot resolve"), "{bad_shard:?}");
+    }
+}

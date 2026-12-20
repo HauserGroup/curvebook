@@ -828,4 +828,15 @@ mod tests {
         assert!(remediation.contains("compact") && remediation.contains("sections"), "{remediation}");
         assert!(!encode_doc_inspect_result(json!({ "ok": true })).expect("encode small").is_error);
     }
+
+    #[test]
+    fn parse_bounded_limit_enforces_inclusive_bounds_and_default() {
+        use super::parse_bounded_limit;
+
+        assert_eq!(parse_bounded_limit(None, "max_rows", 100, 25).expect("default"), 25);
+        assert_eq!(parse_bounded_limit(Some(1), "max_rows", 100, 25).expect("lower bound"), 1);
+        assert_eq!(parse_bounded_limit(Some(100), "max_rows", 100, 25).expect("upper bound"), 100);
+        assert!(parse_bounded_limit(Some(0), "max_rows", 100, 25).is_err(), "zero must be rejected");
+        assert!(parse_bounded_limit(Some(101), "max_rows", 100, 25).is_err(), "above max must be rejected");
+    }
 }

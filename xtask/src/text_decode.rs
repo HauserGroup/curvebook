@@ -212,7 +212,9 @@ fn try_decode_entity_at(input: &str, bytes: &[u8], amp: usize, html5_attr: bool)
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_utf8_or_utf16, decode_utf16, decode_xml_html_entities, detect_bomless_utf16, unescape_html_attr};
+    use super::{
+        decode_utf_with_label, decode_utf8_or_utf16, decode_utf16, decode_xml_html_entities, detect_bomless_utf16, is_clean_utf16, unescape_html_attr,
+    };
 
     #[test]
     fn decodes_utf16_utf32_and_entities_and_rejects_embedded_nuls() {
@@ -240,5 +242,31 @@ mod tests {
         assert_eq!(decode_xml_html_entities("https&#000058;&#x2f;&sol;e.test &copy;&reg;&trade;"), "https://e.test ©®™");
         assert_eq!(decode_xml_html_entities("&#0000;&#x110000;"), "&#0000;&#x110000;");
         assert_eq!(unescape_html_attr("&#x6a;ava&#115cript&#0;"), "javascript\u{FFFD}");
+    }
+
+    #[test]
+    fn is_clean_utf16_and_decode_utf_with_label_cover_all_variants() {
+        assert!(is_clean_utf16(&[[b'A', 0], [b'\n', 0], [b'\t', 0], [b'\r', 0]], true));
+        assert!(is_clean_utf16(&[[0, b'A'], [0, b' ']], false));
+        assert!(!is_clean_utf16(&[[0x01, 0], [b'A', 0]], true));
+        assert!(!is_clean_utf16(&[[0x7F, 0]], true));
+        assert!(!is_clean_utf16(&[[0xD0, 0xFD]], true));
+        assert!(!is_clean_utf16(&[[0xFE, 0xFF]], true));
+        assert!(!is_clean_utf16(&[[0x00, 0xD8]], true));
+
+        // UTF-8 BOM (valid and invalid)
+        assert_eq!(decode_utf_with_label(&[0xEF, 0xBB, 0xBF, b'h', b'i']), Some(("utf-8-bom", String::from("hi"))));
+        assert_eq!(decode_utf_with_label(&[0xEF, 0xBB, 0xBF, 0xFF]), None);
+
+        // UTF-16 LE / BE BOM
+        assert_eq!(decode_utf_with_label(&[0xFF, 0xFE, b'A', 0, b'B', 0]), Some(("utf-16-le-bom", String::from("AB"))));
+        assert_eq!(decode_utf_with_label(&[0xFE, 0xFF, 0, b'A', 0, b'B']), Some(("utf-16-be-bom", String::from("AB"))));
+
+        // BOM-less UTF-16 LE / BE and plain UTF-8
+        let le: Vec<u8> = "CurveBook".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = "CurveBook".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(decode_utf_with_label(&le), Some(("utf-16-le-nobom", String::from("CurveBook"))));
+        assert_eq!(decode_utf_with_label(&be), Some(("utf-16-be-nobom", String::from("CurveBook"))));
+        assert_eq!(decode_utf_with_label(b"CurveBook"), None);
     }
 }

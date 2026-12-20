@@ -95,7 +95,7 @@ if (-not $haveCert -and -not $haveAzure -and -not $haveCertum) {
 }
 
 $script:SignTool = Find-SignTool
-$common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'CurveBook', '/du', 'https://github.com/HauserGroup/curvebook')
+$common = @('sign', '/v', '/fd', 'SHA256', '/td', 'SHA256', '/d', 'CurveBook', '/du', 'https://curvebook.org')
 $tmp = Join-Path ([IO.Path]::GetTempPath()) "curvebook-sign-$([IO.Path]::GetRandomFileName())"
 New-Item -ItemType Directory -Path $tmp | Out-Null
 
@@ -184,7 +184,7 @@ try {
       '--tsretries', '3',
       '--tsretrywait', '5',
       '--name', 'CurveBook',
-      '--url', 'https://github.com/HauserGroup/curvebook',
+      '--url', 'https://curvebook.org',
       '--verbose'
     )
     if (-not [string]::IsNullOrWhiteSpace($env:CERTUM_CARD)) {

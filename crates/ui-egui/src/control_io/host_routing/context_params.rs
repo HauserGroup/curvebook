@@ -78,7 +78,6 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
-        | "ui.graph.updateFigureStyle"
         | "ui.graph.pairwise.open"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.insertModelEquation" => Some(SheetTargetKind::Graph),
@@ -93,9 +92,12 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         }
         "ui.table.openFormulaBar" => Some(SheetTargetKind::MvOrData),
         "ui.clonePipeline.open" | "ui.print.open" => Some(SheetTargetKind::Any),
-        "ui.canvas.preflight" | "ui.export.figure.open" | "ui.embeddedTable.format.open" | "ui.image.format.open" | "ui.clipboard.copyForSlides" => {
-            Some(SheetTargetKind::Renderable)
-        }
+        "ui.canvas.preflight"
+        | "ui.export.figure.open"
+        | "ui.embeddedTable.format.open"
+        | "ui.image.format.open"
+        | "ui.clipboard.copyForSlides"
+        | "ui.graph.updateFigureStyle" => Some(SheetTargetKind::Renderable),
         _ => None,
     }
 }
@@ -161,6 +163,7 @@ pub(crate) fn build_shared_sheet_engine_params(doc: &ProjectDocument, command_id
         | "sheet.duplicateFamily"
         | "sheet.freeze"
         | "sheet.unfreeze"
+        | "sheet.setColorTag"
         | "sheet.select"
         | "sheet.clearOrigin"
         | "sheet.addFloatingNote" => (SheetTargetKind::Any, "sheet_id", "active"),
@@ -291,6 +294,7 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "sheet.delete"
         | "sheet.freeze"
         | "sheet.unfreeze"
+        | "sheet.setColorTag"
         | "sheet.select"
         | "sheet.addFloatingNote" => {
             json!({ "sheet_id": active_sheet })
@@ -303,10 +307,10 @@ pub fn contextual_command_params(app: &UiApp, command_id: &str) -> Value {
         | "graph.setKind"
         | "graph.setSpec"
         | "graph.setSeries"
-        | "graph.updateFigureStyle"
         | "graph.restoreAdvisories" => {
             json!({ "sheet_id": graph_str })
         }
+        "graph.updateFigureStyle" => json!({ "sheet_id": active_render }),
         "graph.dismissAdvisory" => json!({ "sheet_id": graph_str, "code": "advisory_overplotting" }),
         "graph.setDirectLabelOffset" => json!({ "sheet_id": graph_str, "series_index": 0, "offset_pt": [0.0, 0.0] }),
         "graph.linkAxes" => json!({ "axis": "y", "sheet_ids": [graph_str] }),

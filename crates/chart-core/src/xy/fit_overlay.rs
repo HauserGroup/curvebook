@@ -116,6 +116,7 @@ pub(super) struct OverlayDrawTarget<'a> {
     pub(super) dx_pt: f64,
     pub(super) dy_pt: f64,
     pub(super) legacy_v1: bool,
+    pub(super) fit_curve_pt: f64,
 }
 
 pub(super) fn render_fitted_curve_overlay(
@@ -176,6 +177,7 @@ pub(super) fn render_fitted_curve_overlay(
             dx_pt: target.dx_pt,
             dy_pt: target.dy_pt,
             legacy_v1: target.legacy_v1,
+            fit_curve_pt: target.fit_curve_pt,
         };
         emit_overlay_bands_and_curve(primitives, warnings, &resampled, seg_x, target.y_axis, ctx);
     }
@@ -309,6 +311,7 @@ struct OverlayRenderCtx<'a> {
     dx_pt: f64,
     dy_pt: f64,
     legacy_v1: bool,
+    fit_curve_pt: f64,
 }
 
 #[derive(Default)]
@@ -387,7 +390,12 @@ fn flush_overlay_run(primitives: &mut Vec<ScenePrimitive>, bufs: &mut OverlayBan
         };
         if let Some(path) = fitted {
             let dash = if ctx.ambiguous { LineDashStyle::Dashed } else { LineDashStyle::Solid };
-            primitives.push(ScenePrimitive::Path { path, fill: None, stroke: Some(stroke_with_dash(ctx.color, 1.75, dash)), clip: Some(ctx.clip) });
+            primitives.push(ScenePrimitive::Path {
+                path,
+                fill: None,
+                stroke: Some(stroke_with_dash(ctx.color, ctx.fit_curve_pt, dash)),
+                clip: Some(ctx.clip),
+            });
         }
     }
     bufs.pred.clear();

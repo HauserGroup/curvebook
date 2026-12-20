@@ -164,6 +164,17 @@ impl InfoSheet {
         })
     }
 
+    /// Return the optional navigator color tag assigned to this info sheet.
+    #[must_use]
+    pub const fn color_tag(&self) -> Option<Rgba8> {
+        self.color_tag
+    }
+
+    /// Assign or clear the navigator color tag for this info sheet.
+    pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
+        self.color_tag = color;
+    }
+
     /// Validate structural invariants (identifier bounds, title bounds, finite constants, origin metadata, and valid floating notes).
     pub fn validate(&self) -> Result<(), DocError> {
         self.id.validate_non_empty_bounded()?;

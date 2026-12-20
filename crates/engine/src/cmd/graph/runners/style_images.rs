@@ -13,7 +13,7 @@ use super::super::params::{
 };
 use crate::cmd::Ctx;
 use crate::cmd::export::compile_scene_for_sheet;
-use crate::cmd::helpers::{bad_input_ptr, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut};
+use crate::cmd::helpers::{bad_input_ptr, parse_sheet_id, require_graph_sheet, require_graph_sheet_mut, require_layout_sheet_mut};
 use crate::{CommandOutcome, EngineError};
 
 pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyStyleFromParams) -> Result<CommandOutcome, EngineError> {
@@ -50,17 +50,20 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
         }
     }
 
+    let reset_target_overrides = params.reset_target_overrides.unwrap_or(false);
     let mut skipped_ids: Vec<String> = Vec::new();
     let mut validated_updates: Vec<(curvebook_doc::SheetId, GraphSpec)> = Vec::new();
     let mut total_preserved_overrides: usize = 0;
+    let mut total_reset_overrides: usize = 0;
     for tid in deduped {
         if has_batch && tid == donor_id {
             skipped_ids.push(tid.as_str().to_owned());
             continue;
         }
         let mut updated = require_graph_sheet(ctx.session.document(), &tid)?.spec.clone();
-        let outcome = updated.apply_style_from_selective(&donor_spec, groups);
+        let outcome = updated.apply_style_from_with_reset(&donor_spec, groups, reset_target_overrides);
         total_preserved_overrides = total_preserved_overrides.saturating_add(outcome.preserved_override_count);
+        total_reset_overrides = total_reset_overrides.saturating_add(outcome.reset_override_count);
         validate_graph_spec_in_doc(ctx.session.document(), &tid, &updated)?;
         validated_updates.push((tid, updated));
     }
@@ -82,7 +85,13 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
     } else {
         format!("applied style from `{donor_id}` to {} graph(s)", applied_ids.len())
     };
-    let msg = if total_preserved_overrides > 0 { format!("{base_msg} (kept {total_preserved_overrides} target override(s))") } else { base_msg };
+    let msg = if total_reset_overrides > 0 {
+        format!("{base_msg} (reset {total_reset_overrides} target override(s))")
+    } else if total_preserved_overrides > 0 {
+        format!("{base_msg} (kept {total_preserved_overrides} target override(s))")
+    } else {
+        base_msg
+    };
     Ok(CommandOutcome {
         command_id: String::from("graph.applyStyleFrom"),
         mutated,
@@ -97,7 +106,9 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
             "clone_frame_and_axes": groups.frame_and_axes,
             "clone_error_bars_and_legend": groups.error_bars_and_legend,
             "clone_marks_and_annotations": groups.marks_and_annotations,
+            "reset_target_overrides": reset_target_overrides,
             "preserved_override_count": total_preserved_overrides,
+            "reset_override_count": total_reset_overrides,
         }),
         warnings: Vec::new(),
     })
@@ -152,23 +163,49 @@ fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {
                     preserved_overrides = preserved_overrides.saturating_add(1);
                 }
             }
-            _ => {}
+            GraphAnnotation::Shape { stroke_width_pt, .. } => {
+                if (*stroke_width_pt - legacy.axis_pt).abs() <= EPS {
+                    *stroke_width_pt = unified.axis_pt;
+                } else {
+                    preserved_overrides = preserved_overrides.saturating_add(1);
+                }
+            }
+            GraphAnnotation::LineOrArrow { width_pt, .. } => {
+                if let Some(w) = *width_pt {
+                    if (w - legacy.arrow_pt).abs() <= EPS {
+                        *width_pt = None;
+                    } else {
+                        preserved_overrides = preserved_overrides.saturating_add(1);
+                    }
+                }
+            }
+            GraphAnnotation::TextBox { .. } | GraphAnnotation::EmbeddedImage { .. } => {}
         }
     }
 
+    let mut upgrade_error_bar = |eb: &mut curvebook_doc::ErrorBarSpec| {
+        if (eb.stroke_width_pt - legacy.error_bar_pt).abs() <= EPS {
+            eb.stroke_width_pt = unified.error_bar_pt;
+        } else {
+            preserved_overrides = preserved_overrides.saturating_add(1);
+        }
+        if (eb.cap_width_pt - legacy.error_cap_width_pt).abs() <= EPS {
+            eb.cap_width_pt = unified.error_cap_width_pt;
+        } else {
+            preserved_overrides = preserved_overrides.saturating_add(1);
+        }
+    };
+
     for series in &mut spec.series {
         for eb in [series.y_error_bars.as_mut(), series.x_error_bars.as_mut()].into_iter().flatten() {
-            if (eb.stroke_width_pt - legacy.error_bar_pt).abs() <= EPS {
-                eb.stroke_width_pt = unified.error_bar_pt;
-            } else {
-                preserved_overrides = preserved_overrides.saturating_add(1);
-            }
-            if (eb.cap_width_pt - legacy.error_cap_width_pt).abs() <= EPS {
-                eb.cap_width_pt = unified.error_cap_width_pt;
-            } else {
-                preserved_overrides = preserved_overrides.saturating_add(1);
-            }
+            upgrade_error_bar(eb);
         }
+    }
+
+    if let Some(mv) = spec.multivariate.as_mut()
+        && let curvebook_doc::MultivariatePlotMode::CategoricalSummary { y_error_bars: Some(eb), .. } = &mut mv.plot_mode
+    {
+        upgrade_error_bar(eb);
     }
 
     preserved_overrides
@@ -176,19 +213,27 @@ fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {
 
 pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpdateFigureStyleParams) -> Result<CommandOutcome, EngineError> {
     let all_graphs = params.all_graphs.unwrap_or(false);
-    let target_ids: Vec<curvebook_doc::SheetId> = if all_graphs {
-        ctx.session.document().graph_sheets.iter().map(|g| g.id.clone()).collect()
+    let mut target_graph_ids: Vec<curvebook_doc::SheetId> = Vec::new();
+    let mut target_layout_ids: Vec<curvebook_doc::SheetId> = Vec::new();
+    if all_graphs {
+        target_graph_ids = ctx.session.document().graph_sheets.iter().map(|g| g.id.clone()).collect();
+        target_layout_ids = ctx.session.document().layout_sheets.iter().map(|l| l.id.clone()).collect();
     } else if let Some(sid) = params.sheet_id.as_deref() {
         let id = parse_sheet_id(sid)?;
-        let _ = require_graph_sheet(ctx.session.document(), &id)?;
-        vec![id]
+        if ctx.session.document().graph_sheet(&id).is_some() {
+            target_graph_ids.push(id);
+        } else if ctx.session.document().layout_sheet(&id).is_some() {
+            target_layout_ids.push(id);
+        } else {
+            let _ = require_graph_sheet(ctx.session.document(), &id)?;
+        }
     } else {
         return Err(EngineError::with_code(ErrorCode::BadInput, "graph.updateFigureStyle requires `sheet_id` or `all_graphs: true`"));
-    };
+    }
 
     let mut validated_updates: Vec<(curvebook_doc::SheetId, GraphSpec, usize)> = Vec::new();
     let mut skipped_ids: Vec<String> = Vec::new();
-    for tid in target_ids {
+    for tid in target_graph_ids {
         let current = &require_graph_sheet(ctx.session.document(), &tid)?.spec;
         if current.figure_style.profile == curvebook_doc::FigureStyleProfile::UnifiedV1 {
             skipped_ids.push(tid.as_str().to_owned());
@@ -200,7 +245,21 @@ pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpd
         validated_updates.push((tid, updated, preserved));
     }
 
-    let mut updated_ids: Vec<String> = Vec::with_capacity(validated_updates.len());
+    let mut layout_ids_to_upgrade: Vec<curvebook_doc::SheetId> = Vec::new();
+    let mut skipped_layout_ids: Vec<String> = Vec::new();
+    for lid in target_layout_ids {
+        if let Some(layout) = ctx.session.document().layout_sheet(&lid) {
+            if layout.spec.style_profile == curvebook_doc::FigureStyleProfile::UnifiedV1 {
+                skipped_layout_ids.push(lid.as_str().to_owned());
+                skipped_ids.push(lid.as_str().to_owned());
+            } else {
+                layout_ids_to_upgrade.push(lid);
+            }
+        }
+    }
+
+    let mut updated_ids: Vec<String> = Vec::with_capacity(validated_updates.len() + layout_ids_to_upgrade.len());
+    let mut updated_layout_ids: Vec<String> = Vec::with_capacity(layout_ids_to_upgrade.len());
     let mut total_preserved: usize = 0;
     for (tid, updated, preserved) in validated_updates {
         let target = require_graph_sheet_mut(&mut ctx.session.doc, &tid)?;
@@ -208,14 +267,20 @@ pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpd
         updated_ids.push(tid.as_str().to_owned());
         total_preserved = total_preserved.saturating_add(preserved);
     }
+    for lid in layout_ids_to_upgrade {
+        let target = require_layout_sheet_mut(&mut ctx.session.doc, &lid)?;
+        target.spec.style_profile = curvebook_doc::FigureStyleProfile::UnifiedV1;
+        updated_layout_ids.push(lid.as_str().to_owned());
+        updated_ids.push(lid.as_str().to_owned());
+    }
 
     let mutated = !updated_ids.is_empty();
     let msg = if updated_ids.is_empty() {
-        String::from("all targeted graph(s) already use the current UnifiedV1 figure style")
+        String::from("all targeted graph(s) and layout(s) already use the current UnifiedV1 figure style")
     } else if let [only_id] = updated_ids.as_slice() {
         format!("updated `{only_id}` to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))")
     } else {
-        format!("updated {} graph(s) to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))", updated_ids.len())
+        format!("updated {} sheet(s) to UnifiedV1 figure style (preserved {total_preserved} explicit element override(s))", updated_ids.len())
     };
     Ok(CommandOutcome {
         command_id: String::from("graph.updateFigureStyle"),
@@ -224,6 +289,8 @@ pub(crate) fn exec_graph_update_figure_style(ctx: &mut Ctx<'_>, params: GraphUpd
         payload: json!({
             "updated_sheet_ids": updated_ids,
             "skipped_sheet_ids": skipped_ids,
+            "updated_layout_ids": updated_layout_ids,
+            "skipped_layout_ids": skipped_layout_ids,
             "preserved_override_count": total_preserved,
             "all_graphs": all_graphs,
         }),

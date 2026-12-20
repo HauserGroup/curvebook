@@ -128,6 +128,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         lowclip: Some(Rgba8::rgb(0, 0, 255)),
         highclip: Some(Rgba8::rgb(255, 0, 0)),
         nan_color: Some(Rgba8::rgb(140, 140, 140)),
+        center: Some(0.0),
     };
     let round_trip: ColorChannelMapping = serde_json::from_value(serde_json::to_value(&full).expect("serialize")).expect("round-trip");
     assert_eq!(round_trip, full);
@@ -159,6 +160,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     let with_bins = |color_bins| ColorChannelMapping::Continuous {
         column: 2,
@@ -169,6 +171,7 @@ fn continuous_color_mapping_serde_v13_compat_and_validation() {
         lowclip: None,
         highclip: None,
         nan_color: None,
+        center: None,
     };
     for bad in [
         with_scale(ColorScale::Symlog10 { linthresh: 0.0 }),
@@ -304,4 +307,630 @@ fn graph_spec_rasterize_dense_scatter_threshold_v13_compat_and_roundtrip() {
     json.as_object_mut().expect("GraphSpec object").remove("rasterize_dense_scatter_threshold");
     let legacy: GraphSpec = serde_json::from_value(json).expect("deserialize v13 GraphSpec");
     assert_eq!(legacy.rasterize_dense_scatter_threshold, None);
+}
+
+fn populated_valid_graph_spec() -> GraphSpec {
+    use super::{
+        AspectMode, BracketLabelMode, BracketStyle, CldOrdering, CompactLetterDisplaySpec, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
+        PairwiseBracketSpec, RegressionOverlaySpec,
+    };
+    use crate::analysis::FrequencyBinningRule;
+    use curvebook_palette::LineDashStyle;
+
+    let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("column table");
+    let ds = DataSheet::new(SheetId::new("col_guard"), "Guard", TableArchetype::Column(col)).expect("data sheet");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.aspect_mode = AspectMode::Fixed(1.2);
+    spec.legend.position_pt = Some((20.0, 30.0));
+    spec.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: 2.0 };
+    spec.volcano.p_threshold = Some(0.05);
+    spec.volcano.fc_lower = Some(-1.0);
+    spec.volcano.fc_upper = Some(1.0);
+    spec.volcano.pinned_labels = vec![String::from("GeneA")];
+    spec.dismissed_advisories = vec![String::from("adv_1")];
+    spec.series[0].bar_width_override_pt = Some(12.0);
+    spec.series[0].direct_label_offset_pt = Some((2.0, -3.0));
+    spec.series[0].y_error_bars = Some(ErrorBarSpec {
+        metric: ErrorBarMetric::Sd,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.0,
+        cap_width_pt: 4.0,
+        color: None,
+    });
+    spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("res_1"),
+        sample_segments: 512,
+        show_confidence_band: true,
+        show_prediction_band: false,
+        shaded_ribbon: true,
+    });
+    spec.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res_cmp"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::SummaryStars,
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 9.0,
+        bracket_step_pt: 6.0,
+    });
+    spec.compact_letter_display = Some(CompactLetterDisplaySpec {
+        result_sheet_id: SheetId::new("res_cld"),
+        alpha_override: Some(0.05),
+        ordering: CldOrdering::DescendingMean,
+        uppercase: false,
+        font_size_pt: 10.0,
+        offset_pt: 4.0,
+        color: Rgba8::BLACK,
+    });
+    spec.point_overrides.push(PointStyleOverride {
+        series_index: 0,
+        point_index: 0,
+        size_pt: Some(5.0),
+        border_width_pt: Some(1.0),
+        ..PointStyleOverride::default()
+    });
+    spec
+}
+
+#[test]
+fn graph_spec_first_non_finite_float_single_faults() {
+    use super::AspectMode;
+    use crate::analysis::FrequencyBinningRule;
+
+    let base = populated_valid_graph_spec();
+    assert_eq!(base.first_non_finite_float(), None);
+
+    type GraphMut = fn(&mut GraphSpec);
+    let cases: [(&str, GraphMut, &str); 25] = [
+        ("canvas_w", |s| s.canvas_size_pt.width = f64::NAN, "spec.canvas_size_pt"),
+        ("canvas_h", |s| s.canvas_size_pt.height = f64::INFINITY, "spec.canvas_size_pt"),
+        ("offset_x_data", |s| s.series[0].offset.x_data = f64::NAN, "spec.series.offset"),
+        ("offset_x_pt", |s| s.series[0].offset.x_pt = f64::NAN, "spec.series.offset"),
+        ("offset_y_pt", |s| s.series[0].offset.y_pt = f64::INFINITY, "spec.series.offset"),
+        ("bar_width", |s| s.series[0].bar_width_override_pt = Some(f64::NAN), "spec.series.bar_width_override_pt"),
+        ("direct_lbl_dx", |s| s.series[0].direct_label_offset_pt = Some((f64::NAN, 1.0)), "spec.series.direct_label_offset_pt"),
+        ("direct_lbl_dy", |s| s.series[0].direct_label_offset_pt = Some((1.0, f64::NAN)), "spec.series.direct_label_offset_pt"),
+        ("cmp_stroke", |s| s.comparisons[0].stroke_width_pt = f64::NAN, "spec.comparisons"),
+        ("cmp_font", |s| s.comparisons[0].font_size_pt = f64::INFINITY, "spec.comparisons"),
+        ("cmp_step", |s| s.comparisons[0].bracket_step_pt = f64::NAN, "spec.comparisons"),
+        ("cld_font", |s| s.compact_letter_display.as_mut().expect("cld").font_size_pt = f64::NAN, "spec.compact_letter_display"),
+        ("cld_offset", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = f64::INFINITY, "spec.compact_letter_display"),
+        (
+            "cld_alpha",
+            |s| s.compact_letter_display.as_mut().expect("cld").alpha_override = Some(f64::NAN),
+            "spec.compact_letter_display.alpha_override",
+        ),
+        ("ov_size", |s| s.point_overrides[0].size_pt = Some(f64::NAN), "spec.point_overrides"),
+        ("ov_border", |s| s.point_overrides[0].border_width_pt = Some(f64::INFINITY), "spec.point_overrides"),
+        ("legend_x", |s| s.legend.position_pt = Some((f64::NAN, 10.0)), "spec.legend.position_pt"),
+        ("legend_y", |s| s.legend.position_pt = Some((10.0, f64::NAN)), "spec.legend.position_pt"),
+        ("heatmap_gap", |s| s.heatmap_labels.cell_gap_pt = f64::NAN, "spec.heatmap_labels.cell_gap_pt"),
+        ("hist_alpha", |s| s.histogram.bar_alpha = f32::NAN, "spec.histogram.bar_alpha"),
+        ("hist_width", |s| s.histogram.binning_rule = FrequencyBinningRule::ExplicitWidth { width: f64::NAN }, "spec.histogram.binning_rule.width"),
+        ("volc_p", |s| s.volcano.p_threshold = Some(f64::NAN), "spec.volcano.p_threshold"),
+        ("volc_fc_lo", |s| s.volcano.fc_lower = Some(f64::NAN), "spec.volcano.fc_lower"),
+        ("volc_fc_hi", |s| s.volcano.fc_upper = Some(f64::INFINITY), "spec.volcano.fc_upper"),
+        ("volc_ns_alpha", |s| s.volcano.ns_alpha = f32::NAN, "spec.volcano.ns_alpha"),
+    ];
+    for (label, mutate, expected) in cases {
+        let mut s = base.clone();
+        mutate(&mut s);
+        assert_eq!(s.first_non_finite_float(), Some(expected), "failed for {label}");
+    }
+
+    let mut bad_aspect = base;
+    bad_aspect.aspect_mode = AspectMode::Fixed(f64::NAN);
+    assert_eq!(bad_aspect.first_non_finite_float(), Some("spec.aspect_mode"));
+}
+
+#[test]
+fn graph_spec_annotation_non_finite_single_faults() {
+    use super::{AnnotationShapeKind, EmbeddedTableStyle, EquationDisplayMode, GraphAnnotation};
+    use crate::{CropInsetsPt, ImageBorderSpec, RectPt};
+    use curvebook_palette::LineDashStyle;
+
+    let base = populated_valid_graph_spec();
+    let ok_rect = RectPt::new(1.0, 2.0, 30.0, 20.0);
+    let bad_rect = RectPt { x: f64::NAN, y: 2.0, width: 30.0, height: 20.0 };
+
+    let with_ann = |ann: GraphAnnotation| {
+        let mut s = base.clone();
+        s.annotations.push(ann);
+        s
+    };
+
+    // Valid baseline for all 6 variants
+    let valid_anns = [
+        GraphAnnotation::TextBox { bounds_pt: ok_rect, markdown: String::from("hi"), bordered: false },
+        GraphAnnotation::EmbeddedResultTable {
+            result_sheet_id: SheetId::new("res_1"),
+            tab_id: None,
+            bounds_pt: ok_rect,
+            selected_rows: None,
+            selected_cols: None,
+            style: EmbeddedTableStyle::default(),
+        },
+        GraphAnnotation::LineOrArrow {
+            start_pt: (1.0, 2.0),
+            end_pt: (3.0, 4.0),
+            arrowhead: true,
+            dash: LineDashStyle::Solid,
+            color: Rgba8::BLACK,
+            width_pt: Some(1.5),
+        },
+        GraphAnnotation::Shape {
+            kind: AnnotationShapeKind::Rectangle,
+            bounds_pt: ok_rect,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 1.0,
+            dash: LineDashStyle::Solid,
+            fill_color: None,
+        },
+        GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res_1"),
+            data_set_index: 0,
+            mode: EquationDisplayMode::Substituted,
+            bounds_pt: ok_rect,
+            font_size_pt: 10.0,
+            bordered: false,
+        },
+        GraphAnnotation::EmbeddedImage {
+            asset_id: String::from("img_1"),
+            bounds_pt: ok_rect,
+            rotation_deg: 0.0,
+            lock_aspect_ratio: true,
+            crop: CropInsetsPt::default(),
+            border: Some(ImageBorderSpec::default()),
+        },
+    ];
+    for ann in valid_anns {
+        assert_eq!(with_ann(ann).first_non_finite_float(), None);
+    }
+
+    let bad_anns: [(&str, GraphAnnotation, &str); 14] = [
+        ("textbox_bounds", GraphAnnotation::TextBox { bounds_pt: bad_rect, markdown: String::new(), bordered: false }, "spec.annotations.bounds_pt"),
+        (
+            "table_bounds",
+            GraphAnnotation::EmbeddedResultTable {
+                result_sheet_id: SheetId::new("res_1"),
+                tab_id: None,
+                bounds_pt: bad_rect,
+                selected_rows: None,
+                selected_cols: None,
+                style: EmbeddedTableStyle::default(),
+            },
+            "spec.annotations.bounds_pt",
+        ),
+        (
+            "line_start_x",
+            GraphAnnotation::LineOrArrow {
+                start_pt: (f64::NAN, 2.0),
+                end_pt: (3.0, 4.0),
+                arrowhead: false,
+                dash: LineDashStyle::Solid,
+                color: Rgba8::BLACK,
+                width_pt: Some(1.0),
+            },
+            "spec.annotations.line_endpoints",
+        ),
+        (
+            "line_start_y",
+            GraphAnnotation::LineOrArrow {
+                start_pt: (1.0, f64::NAN),
+                end_pt: (3.0, 4.0),
+                arrowhead: false,
+                dash: LineDashStyle::Solid,
+                color: Rgba8::BLACK,
+                width_pt: Some(1.0),
+            },
+            "spec.annotations.line_endpoints",
+        ),
+        (
+            "line_end_x",
+            GraphAnnotation::LineOrArrow {
+                start_pt: (1.0, 2.0),
+                end_pt: (f64::INFINITY, 4.0),
+                arrowhead: false,
+                dash: LineDashStyle::Solid,
+                color: Rgba8::BLACK,
+                width_pt: Some(1.0),
+            },
+            "spec.annotations.line_endpoints",
+        ),
+        (
+            "line_end_y",
+            GraphAnnotation::LineOrArrow {
+                start_pt: (1.0, 2.0),
+                end_pt: (3.0, f64::NEG_INFINITY),
+                arrowhead: false,
+                dash: LineDashStyle::Solid,
+                color: Rgba8::BLACK,
+                width_pt: Some(1.0),
+            },
+            "spec.annotations.line_endpoints",
+        ),
+        (
+            "line_width",
+            GraphAnnotation::LineOrArrow {
+                start_pt: (1.0, 2.0),
+                end_pt: (3.0, 4.0),
+                arrowhead: false,
+                dash: LineDashStyle::Solid,
+                color: Rgba8::BLACK,
+                width_pt: Some(f64::NAN),
+            },
+            "spec.annotations.line_or_arrow.width_pt",
+        ),
+        (
+            "shape_bounds",
+            GraphAnnotation::Shape {
+                kind: AnnotationShapeKind::Ellipse,
+                bounds_pt: bad_rect,
+                stroke_color: Rgba8::BLACK,
+                stroke_width_pt: 1.0,
+                dash: LineDashStyle::Solid,
+                fill_color: None,
+            },
+            "spec.annotations.shape",
+        ),
+        (
+            "shape_stroke",
+            GraphAnnotation::Shape {
+                kind: AnnotationShapeKind::Ellipse,
+                bounds_pt: ok_rect,
+                stroke_color: Rgba8::BLACK,
+                stroke_width_pt: f64::NAN,
+                dash: LineDashStyle::Solid,
+                fill_color: None,
+            },
+            "spec.annotations.shape",
+        ),
+        (
+            "eq_bounds",
+            GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res_1"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Symbolic,
+                bounds_pt: bad_rect,
+                font_size_pt: 10.0,
+                bordered: false,
+            },
+            "spec.annotations.model_equation",
+        ),
+        (
+            "eq_font",
+            GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res_1"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Symbolic,
+                bounds_pt: ok_rect,
+                font_size_pt: f64::NAN,
+                bordered: false,
+            },
+            "spec.annotations.model_equation",
+        ),
+        (
+            "img_bounds",
+            GraphAnnotation::EmbeddedImage {
+                asset_id: String::from("img_1"),
+                bounds_pt: bad_rect,
+                rotation_deg: 0.0,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt::default(),
+                border: Some(ImageBorderSpec::default()),
+            },
+            "spec.annotations.embedded_image",
+        ),
+        (
+            "img_rot",
+            GraphAnnotation::EmbeddedImage {
+                asset_id: String::from("img_1"),
+                bounds_pt: ok_rect,
+                rotation_deg: f64::NAN,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt::default(),
+                border: Some(ImageBorderSpec::default()),
+            },
+            "spec.annotations.embedded_image",
+        ),
+        (
+            "img_border_w",
+            GraphAnnotation::EmbeddedImage {
+                asset_id: String::from("img_1"),
+                bounds_pt: ok_rect,
+                rotation_deg: 0.0,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt::default(),
+                border: Some(ImageBorderSpec { width_pt: f64::NAN, ..ImageBorderSpec::default() }),
+            },
+            "spec.annotations.embedded_image.border.width_pt",
+        ),
+    ];
+    for (label, ann, expected) in bad_anns {
+        assert_eq!(with_ann(ann).first_non_finite_float(), Some(expected), "failed for {label}");
+    }
+}
+
+#[test]
+fn graph_spec_validate_geometry_and_bounds_multi_clause_single_faults() {
+    use super::{
+        AnnotationShapeKind, ColorChannelMapping, EmbeddedTableStyle, EquationDisplayMode, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec,
+        GraphAnnotation, MAX_VOLCANO_PINNED_LABEL_BYTES, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping,
+    };
+    use crate::{CropInsetsPt, RectPt};
+    use curvebook_palette::LineDashStyle;
+
+    let base = populated_valid_graph_spec();
+    assert!(base.validate_geometry_and_bounds().is_ok());
+
+    type GraphMut = fn(&mut GraphSpec);
+    let scalar_faults: [(&str, GraphMut); 25] = [
+        ("canvas_w_zero", |s| s.canvas_size_pt.width = 0.0),
+        ("canvas_h_zero", |s| s.canvas_size_pt.height = 0.0),
+        ("heatmap_gap_neg", |s| s.heatmap_labels.cell_gap_pt = -0.1),
+        ("hist_alpha_low", |s| s.histogram.bar_alpha = 0.01),
+        ("boot_resamples_low", |s| s.estimation.bootstrap.resamples = 100),
+        ("volc_p_zero", |s| s.volcano.p_threshold = Some(0.0)),
+        ("volc_p_one", |s| s.volcano.p_threshold = Some(1.0)),
+        ("volc_p_neg", |s| s.volcano.p_threshold = Some(-0.1)),
+        ("volc_ns_alpha_low", |s| s.volcano.ns_alpha = 0.01),
+        ("pinned_empty", |s| s.volcano.pinned_labels = vec![String::from("  ")]),
+        ("pinned_too_long", |s| s.volcano.pinned_labels = vec!["a".repeat(MAX_VOLCANO_PINNED_LABEL_BYTES + 1)]),
+        ("advisory_empty", |s| s.dismissed_advisories = vec![String::from("  ")]),
+        ("advisory_too_long", |s| s.dismissed_advisories = vec!["a".repeat(129)]),
+        ("eb_stroke_neg", |s| s.series[0].y_error_bars.as_mut().expect("eb").stroke_width_pt = -0.5),
+        ("eb_cap_neg", |s| s.series[0].y_error_bars.as_mut().expect("eb").cap_width_pt = -0.5),
+        ("reg_segments_low", |s| s.series[0].regression_overlay.as_mut().expect("ro").sample_segments = 100),
+        ("cmp_stroke_neg", |s| s.comparisons[0].stroke_width_pt = -0.5),
+        ("cmp_font_zero", |s| s.comparisons[0].font_size_pt = 0.0),
+        ("cmp_step_neg", |s| s.comparisons[0].bracket_step_pt = -1.0),
+        ("cld_font_zero", |s| s.compact_letter_display.as_mut().expect("cld").font_size_pt = 0.0),
+        ("cld_font_huge", |s| s.compact_letter_display.as_mut().expect("cld").font_size_pt = 145.0),
+        ("cld_offset_neg", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = -1.0),
+        ("cld_offset_huge", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = 201.0),
+        ("cld_alpha_zero", |s| s.compact_letter_display.as_mut().expect("cld").alpha_override = Some(0.0)),
+        ("cld_alpha_one", |s| s.compact_letter_display.as_mut().expect("cld").alpha_override = Some(1.0)),
+    ];
+    for (label, mutate) in scalar_faults {
+        let mut s = base.clone();
+        mutate(&mut s);
+        assert!(s.validate_geometry_and_bounds().is_err(), "expected geom err for {label}");
+    }
+
+    // Multivariate variable size and categorical summary y_error_bars
+    let make_mv = |size: SizeChannelMapping, eb: Option<ErrorBarSpec>| MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::CategoricalSummary { gdo: base.series[0].gdo.clone(), y_error_bars: eb },
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Constant(Rgba8::BLACK),
+        size,
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    };
+    let ok_eb = ErrorBarSpec {
+        metric: ErrorBarMetric::Sd,
+        direction: ErrorBarDirection::Both,
+        dash_style: LineDashStyle::Solid,
+        stroke_width_pt: 1.0,
+        cap_width_pt: 3.0,
+        color: None,
+    };
+    let mut mv_ok = base.clone();
+    mv_ok.multivariate = Some(make_mv(SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 6.0 }, Some(ok_eb)));
+    assert!(mv_ok.validate_geometry_and_bounds().is_ok());
+
+    for (label, mv) in [
+        ("mv_min_zero", make_mv(SizeChannelMapping::Variable { column: 2, min_radius_pt: 0.0, max_radius_pt: 6.0 }, Some(ok_eb))),
+        ("mv_max_lt_min", make_mv(SizeChannelMapping::Variable { column: 2, min_radius_pt: 6.0, max_radius_pt: 4.0 }, Some(ok_eb))),
+        (
+            "mv_eb_stroke_neg",
+            make_mv(
+                SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 6.0 },
+                Some(ErrorBarSpec { stroke_width_pt: -1.0, ..ok_eb }),
+            ),
+        ),
+        (
+            "mv_eb_cap_neg",
+            make_mv(
+                SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 6.0 },
+                Some(ErrorBarSpec { cap_width_pt: -1.0, ..ok_eb }),
+            ),
+        ),
+    ] {
+        let mut s = base.clone();
+        s.multivariate = Some(mv);
+        assert!(s.validate_geometry_and_bounds().is_err(), "expected geom err for {label}");
+    }
+
+    // Annotation bounds_pt and font_size_pt multi-clause faults
+    let neg_w = RectPt { x: 0.0, y: 0.0, width: -1.0, height: 10.0 };
+    let neg_h = RectPt { x: 0.0, y: 0.0, width: 10.0, height: -1.0 };
+    let ok_rect = RectPt::new(0.0, 0.0, 10.0, 10.0);
+    let ann_faults: [(&str, GraphAnnotation); 12] = [
+        (
+            "eq_neg_w",
+            GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res_1"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Symbolic,
+                bounds_pt: neg_w,
+                font_size_pt: 10.0,
+                bordered: false,
+            },
+        ),
+        (
+            "eq_neg_h",
+            GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res_1"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Symbolic,
+                bounds_pt: neg_h,
+                font_size_pt: 10.0,
+                bordered: false,
+            },
+        ),
+        (
+            "eq_font_zero",
+            GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res_1"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Symbolic,
+                bounds_pt: ok_rect,
+                font_size_pt: 0.0,
+                bordered: false,
+            },
+        ),
+        (
+            "eq_font_huge",
+            GraphAnnotation::ModelEquation {
+                result_sheet_id: SheetId::new("res_1"),
+                data_set_index: 0,
+                mode: EquationDisplayMode::Symbolic,
+                bounds_pt: ok_rect,
+                font_size_pt: 145.0,
+                bordered: false,
+            },
+        ),
+        ("tb_neg_w", GraphAnnotation::TextBox { bounds_pt: neg_w, markdown: String::new(), bordered: false }),
+        ("tb_neg_h", GraphAnnotation::TextBox { bounds_pt: neg_h, markdown: String::new(), bordered: false }),
+        (
+            "tbl_neg_w",
+            GraphAnnotation::EmbeddedResultTable {
+                result_sheet_id: SheetId::new("res_1"),
+                tab_id: None,
+                bounds_pt: neg_w,
+                selected_rows: None,
+                selected_cols: None,
+                style: EmbeddedTableStyle::default(),
+            },
+        ),
+        (
+            "tbl_neg_h",
+            GraphAnnotation::EmbeddedResultTable {
+                result_sheet_id: SheetId::new("res_1"),
+                tab_id: None,
+                bounds_pt: neg_h,
+                selected_rows: None,
+                selected_cols: None,
+                style: EmbeddedTableStyle::default(),
+            },
+        ),
+        (
+            "shape_neg_w",
+            GraphAnnotation::Shape {
+                kind: AnnotationShapeKind::Rectangle,
+                bounds_pt: neg_w,
+                stroke_color: Rgba8::BLACK,
+                stroke_width_pt: 1.0,
+                dash: LineDashStyle::Solid,
+                fill_color: None,
+            },
+        ),
+        (
+            "shape_neg_h",
+            GraphAnnotation::Shape {
+                kind: AnnotationShapeKind::Rectangle,
+                bounds_pt: neg_h,
+                stroke_color: Rgba8::BLACK,
+                stroke_width_pt: 1.0,
+                dash: LineDashStyle::Solid,
+                fill_color: None,
+            },
+        ),
+        (
+            "img_zero_w",
+            GraphAnnotation::EmbeddedImage {
+                asset_id: String::from("img_1"),
+                bounds_pt: RectPt::new(0.0, 0.0, 0.0, 10.0),
+                rotation_deg: 0.0,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt::default(),
+                border: None,
+            },
+        ),
+        (
+            "img_zero_h",
+            GraphAnnotation::EmbeddedImage {
+                asset_id: String::from("img_1"),
+                bounds_pt: RectPt::new(0.0, 0.0, 10.0, 0.0),
+                rotation_deg: 0.0,
+                lock_aspect_ratio: true,
+                crop: CropInsetsPt::default(),
+                border: None,
+            },
+        ),
+    ];
+    for (label, ann) in ann_faults {
+        let mut s = base.clone();
+        s.annotations.push(ann);
+        assert!(s.validate_geometry_and_bounds().is_err(), "expected geom err for {label}");
+    }
+}
+
+#[test]
+fn diverging_color_center_and_reverse_legend_order_roundtrip_and_validation() {
+    use super::{ColorChannelMapping, ColorScale, LegendSpec, MultivariateGraphEncoding, MultivariatePlotMode, SizeChannelMapping};
+    use curvebook_palette::{ColorRamp, ColormapId};
+
+    // New diverging continuous ramp defaults center to Some(0.0); sequential defaults to None.
+    let div = ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false }, None);
+    assert!(matches!(div, ColorChannelMapping::Continuous { center: Some(c), .. } if c == 0.0));
+    let seq = ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None);
+    assert!(matches!(seq, ColorChannelMapping::Continuous { center: None, .. }));
+
+    // Pre-v16 diverging JSON without `center` deserializes to `center: None` (F2.11).
+    let legacy_json = serde_json::json!({
+        "Continuous": {
+            "column": 1,
+            "ramp": { "Named": { "id": "DivergingBlueRed", "reversed": false } },
+            "domain_clamp": null
+        }
+    });
+    let legacy_decoded: ColorChannelMapping = serde_json::from_value(legacy_json).expect("legacy diverging json");
+    assert!(matches!(legacy_decoded, ColorChannelMapping::Continuous { center: None, .. }));
+
+    // Non-finite center is rejected by validation.
+    let mv = crate::MultipleVariablesTable::new(3, 3).expect("mv");
+    let ds = DataSheet::new(SheetId::new("mv_center"), "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let mut spec = GraphSpec::default_for_data_sheet(&ds);
+    spec.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::Continuous {
+            column: 2,
+            ramp: ColorRamp::Named { id: ColormapId::DivergingBlueRed, reversed: false },
+            domain_clamp: None,
+            scale: ColorScale::Linear,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center: Some(f64::NAN),
+        },
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    assert_eq!(spec.first_non_finite_float(), Some("spec.multivariate.color.center"));
+
+    // LegendSpec::reverse_order defaults to false (both on Default and legacy JSON missing the field),
+    // serializes explicitly so graph.setSpec deep-merge can clear true -> false, and round-trips when true.
+    let default_leg = LegendSpec::default();
+    assert!(!default_leg.reverse_order);
+    let default_json = serde_json::to_value(default_leg).expect("serialize default legend");
+    assert_eq!(default_json.get("reverse_order"), Some(&serde_json::json!(false)));
+    let legacy_leg: LegendSpec =
+        serde_json::from_value(serde_json::json!({ "visible": true, "position_pt": null, "bordered": false })).expect("legacy legend de");
+    assert!(!legacy_leg.reverse_order);
+    let rev_leg = LegendSpec { reverse_order: true, ..LegendSpec::default() };
+    let rev_rt: LegendSpec = serde_json::from_value(serde_json::to_value(rev_leg).expect("ser")).expect("de");
+    assert!(rev_rt.reverse_order);
 }

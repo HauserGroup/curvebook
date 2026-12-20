@@ -104,7 +104,7 @@ pub(super) fn render_link_provenance_strip(ui: &mut Ui, mctx: &MultiGridCtx<'_>,
             let acc_label = label.clone();
             resp.widget_info(move || WidgetInfo::labeled(egui::Role::Button, !blocked, acc_label.clone()));
             if elided {
-                let _ = resp.clone().on_hover_text(&label);
+                let _ = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(&label));
             }
             if resp.clicked() && !blocked {
                 open_link_popover(fstate.state, reg, mctx.locale);

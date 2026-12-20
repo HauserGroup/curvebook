@@ -244,9 +244,8 @@ fn render_family_header(
             tokens.text_muted
         };
         paint_icon_at(ui.painter(), btn_rect.center(), ICON_TEXT_PT, IconId::SwapVertical, IconWeight::Regular, exp_fg);
-        let exp_lbl = if focused_expanded { "Restore Family height" } else { "Expand Family pane" };
-        let exp_summary =
-            if focused_expanded { "Return Family pane to automatic height" } else { "Expand Family pane to 70% height for large lineages" };
+        let exp_lbl = if focused_expanded { tr(&app.locale, "nav.family.restore_height") } else { tr(&app.locale, "nav.family.expand") };
+        let exp_summary = if focused_expanded { tr(&app.locale, "nav.family.restore_height_tip") } else { tr(&app.locale, "nav.family.expand_tip") };
         exp_resp = show_tooltip(&exp_resp, tokens, TooltipSpec { title: exp_lbl, shortcut: None, summary: Some(exp_summary), disabled_reason });
         let a11y_exp = exp_lbl.to_owned();
         exp_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, focused_expanded, a11y_exp.clone()));
@@ -310,11 +309,11 @@ enum FamilyGroupKind {
 }
 
 impl FamilyGroupKind {
-    const fn heading(self) -> &'static str {
+    fn heading(self, locale: &str) -> &'static str {
         match self {
-            Self::Upstream => "Upstream",
-            Self::Anchor => "Anchor",
-            Self::Downstream => "Downstream",
+            Self::Upstream => tr(locale, "nav.family.upstream"),
+            Self::Anchor => tr(locale, "nav.family.anchor"),
+            Self::Downstream => tr(locale, "nav.family.downstream"),
         }
     }
 
@@ -480,7 +479,8 @@ fn render_family_group_heading(
     };
     let grp_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let grp_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
-    let grp_text = if count > 1 { format!("{} ({count})", group_kind.heading()) } else { group_kind.heading().to_owned() };
+    let heading = group_kind.heading(tokens.locale);
+    let grp_text = if count > 1 { format!("{heading} ({count})") } else { heading.to_owned() };
     let grp_galley = ui.painter().layout_no_wrap(grp_text, grp_font, grp_fg);
     ui.painter().galley(
         Pos2::new(
@@ -609,19 +609,21 @@ fn render_family_node_row(
     if resp.hovered() || resp.contains_pointer() || resp.has_focus() {
         let mut fam_summary =
             build_sheet_hover_summary_with_sources(doc, &node.sheet_id, node.subtitle.as_deref(), &app.locale, Some(&upstream_sources));
+        let sources_phrase = tr(&app.locale, "nav.family.upstream_sources_count").replace("{count}", &source_count.to_string());
         if source_count > 1 {
             let old_tag = format!("Sources ({source_count}):");
-            let new_tag = format!("{source_count} upstream sources:");
+            let new_tag = format!("{sources_phrase}:");
             if fam_summary.contains(&old_tag) {
                 fam_summary = fam_summary.replace(&old_tag, &new_tag);
             } else if fam_summary.is_empty() {
-                fam_summary = format!("{source_count} upstream sources");
+                fam_summary = sources_phrase.clone();
             } else {
-                fam_summary = format!("{fam_summary} • {source_count} upstream sources");
+                fam_summary = format!("{fam_summary} • {sources_phrase}");
             }
         }
         if node.is_active {
-            fam_summary = if fam_summary.is_empty() { String::from("Current sheet") } else { format!("Current sheet • {fam_summary}") };
+            let current_lbl = tr(&app.locale, "nav.family.current_sheet");
+            fam_summary = if fam_summary.is_empty() { current_lbl.to_owned() } else { format!("{current_lbl} • {fam_summary}") };
         }
         let fam_spec = TooltipSpec {
             title: &node.title,
@@ -930,19 +932,21 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
         let summary = format!("Data ({kind_lbl}) • {}×{}", ds.archetype.row_count(), ds.archetype.column_count());
         ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         if ds.frozen {
-            ui.label(egui::RichText::new("Frozen").size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
+            ui.label(egui::RichText::new(tr(tokens.locale, "nav.frozen_badge")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         }
         return summary;
     }
     if let Some(res) = doc.result_sheet(sheet_id) {
         let (status, status_color) = match &res.status {
-            ResultStatus::UpToDate => ("Up-to-date", tokens.text_muted),
-            ResultStatus::Dirty => ("Dirty (recalc pending)", tokens.warning),
-            ResultStatus::Imported => ("Imported snapshot", tokens.text_muted),
-            ResultStatus::ImportedStale => ("Imported (stale)", tokens.stale),
-            ResultStatus::Failed { .. } => ("Failed", tokens.error),
+            ResultStatus::UpToDate if res.frozen => (tr(tokens.locale, "nav.status.frozen_snapshot"), tokens.text_muted),
+            ResultStatus::UpToDate => (tr(tokens.locale, "nav.status.up_to_date"), tokens.text_muted),
+            ResultStatus::Dirty => (tr(tokens.locale, "nav.status.dirty_pending"), tokens.warning),
+            ResultStatus::Imported => (tr(tokens.locale, "status.link.imported"), tokens.text_muted),
+            ResultStatus::ImportedStale => (tr(tokens.locale, "status.link.imported_stale"), tokens.stale),
+            ResultStatus::FrozenStale => (tr(tokens.locale, "nav.status.frozen_stale"), tokens.stale),
+            ResultStatus::Failed { .. } => (tr(tokens.locale, "status.link.error"), tokens.error),
         };
-        let summary = format!("Result • {status}");
+        let summary = format!("{} • {status}", tr(tokens.locale, "nav.result"));
         ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(status_color));
         if let curvebook_doc::ResultProvenance::Imported { source_format, original_kind_label, .. } = &res.provenance {
             ui.label(

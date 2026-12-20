@@ -216,7 +216,12 @@ fn emit_volcano_legend_or_counts(
             &entries,
             doc,
             info_id,
-            LegendPlacement { outside_right: true, marker_sizing: MarkerSizingMode::from_profile(style.profile), ..Default::default() },
+            LegendPlacement {
+                outside_right: true,
+                marker_sizing: MarkerSizingMode::from_profile(style.profile),
+                style: Some(style),
+                ..Default::default()
+            },
             scene,
             typography,
         );
@@ -640,7 +645,8 @@ fn emit_volcano_labels(
         labels.push(lbl.clone());
     }
 
-    let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, LabelRepelConfig::default());
+    let repel_cfg = LabelRepelConfig { padding_pt: style.spacing_xs_pt, leader_min_dist_pt: style.spacing_md_pt, ..LabelRepelConfig::default() };
+    let placements = place_repelled_labels(plot_rect, &repel_inputs, &obstacles, repel_cfg);
     let leader_stroke = solid_stroke(Rgba8::rgba(95, 104, 118, 175), style.leader_pt, LineDashStyle::Solid);
     for ((inp, pl), lbl) in repel_inputs.iter().zip(placements.iter()).zip(labels) {
         if let Some(end_pt) = pl.leader_end_pt {

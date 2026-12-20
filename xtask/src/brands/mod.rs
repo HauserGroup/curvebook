@@ -327,6 +327,8 @@ fn scan_common_surface_text_checked(path: &str, ext: &str, text: &str, allow_pac
     } else if lp.ends_with(".plist")
         || lp.ends_with(".plist.in")
         || lp.ends_with(".mime.xml")
+        || lp.ends_with(".metainfo.xml")
+        || lp.ends_with(".metainfo.xml.in")
         || lp.ends_with(".desktop")
         || lp.ends_with(".thumbnailer")
         || (ext == "xml" && path_contains_dir(&lp, "share/mime/packages"))
@@ -376,8 +378,13 @@ fn scan_wxs(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 }
 
 fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<BrandHit>) {
-    let (is_plist, is_desktop, mut in_key, mut in_arr) =
-        (lp.ends_with(".plist") || lp.ends_with(".plist.in"), lp.ends_with(".desktop") || lp.ends_with(".thumbnailer"), false, false);
+    let (is_plist, is_desktop, is_metainfo, mut in_key, mut in_arr) = (
+        lp.ends_with(".plist") || lp.ends_with(".plist.in"),
+        lp.ends_with(".desktop") || lp.ends_with(".thumbnailer"),
+        lp.ends_with(".metainfo.xml") || lp.ends_with(".metainfo.xml.in"),
+        false,
+        false,
+    );
     let mut scratch = TokenScratch::default();
     for (idx, line) in text.lines().enumerate() {
         let (t, ln) = (line.trim(), idx + 1);
@@ -394,7 +401,10 @@ fn scan_packaging_descriptor(path: &str, lp: &str, text: &str, out: &mut Vec<Bra
             vals.split(';')
                 .filter(|x| !matches!(x.trim(), "application/x-prism-project" | "application/x-prism-xml"))
                 .for_each(|tok| collect_line_words(path, ln, tok, &BRAND_WORDS, PrismPolicy::Strict, &mut scratch, out));
+        } else if is_metainfo && matches!(t, "<mediatype>application/x-prism-project</mediatype>" | "<mediatype>application/x-prism-xml</mediatype>")
+        {
         } else if is_desktop
+            || is_metainfo
             || !matches!(
                 t,
                 "<mime-type type=\"application/x-prism-project\">" | "<mime-type type=\"application/x-prism-xml\">" | "<glob pattern=\"*.prism\"/>"

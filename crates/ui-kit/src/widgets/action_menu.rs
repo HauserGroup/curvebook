@@ -6,8 +6,8 @@ use egui::{Color32, Context, CornerRadius, FontId, Pos2, Rect, Role, Sense, Stro
 use serde_json::{Value, json};
 
 use super::{TooltipMode, elided_galley, show_resolved_tooltip, slot_visible_in_clip};
-use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
-use crate::inspect::ZLayer;
+use crate::z_layer::ZLayer;
+use crate::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
 
 // ============================================================================
 // Canonical Content-Measured Action / Overflow / Context Menu Primitive (R20.16)
@@ -15,7 +15,7 @@ use crate::inspect::ZLayer;
 
 /// Placement strategy for [`action_menu_popup`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ActionMenuAnchor {
+pub enum ActionMenuAnchor {
     /// Trigger-button anchored dropdown or overflow menu: opens below by default, flips above
     /// `anchor.top() - 4.0` when space below is insufficient, and right-aligns to `anchor.right()`
     /// when `anchor.center().x > viewport.center().x`.
@@ -29,13 +29,13 @@ pub(crate) enum ActionMenuAnchor {
 
 /// Optional leading check indicator rendered in an [`action_menu_popup`] row.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ActionMenuIcon {
+pub enum ActionMenuIcon {
     /// Checkmark drawn when `true` (always reserves the leading icon column for alignment).
     Check(bool),
 }
 
 /// Single interactive (or disabled) item inside [`action_menu_popup`].
-pub(crate) struct ActionMenuItem<'a> {
+pub struct ActionMenuItem<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub role: &'a str,
@@ -147,15 +147,28 @@ impl<'a> ActionMenuItem<'a> {
     }
 }
 
+/// Single interactive color-tag swatch button inside an [`ActionMenuEntry::SwatchRow`].
+pub struct ActionMenuSwatch<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+    pub command_id: Option<&'a str>,
+    pub value: Option<Value>,
+    /// `Some(color)` paints a filled circular colour swatch; `None` paints a clear-tag swatch.
+    pub color: Option<Color32>,
+    pub selected: bool,
+    pub enabled: bool,
+}
+
 /// Entry rendered inside [`action_menu_popup`].
-pub(crate) enum ActionMenuEntry<'a> {
+pub enum ActionMenuEntry<'a> {
     Item(ActionMenuItem<'a>),
     Header(&'a str),
+    SwatchRow(&'a [ActionMenuSwatch<'a>]),
     Separator,
 }
 
 /// Configuration for [`action_menu_popup`].
-pub(crate) struct ActionMenuSpec<'a> {
+pub struct ActionMenuSpec<'a> {
     pub area_id: egui::Id,
     pub widget_id: &'a str,
     pub label: &'a str,
@@ -215,14 +228,27 @@ impl<'a> ActionMenuSpec<'a> {
 
 /// Rendered result of [`action_menu_popup`].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct ActionMenuOutput {
+pub struct ActionMenuOutput {
     /// Index into `entries` for the enabled [`ActionMenuEntry::Item`] clicked this frame, if any.
     pub clicked_entry: Option<usize>,
+    /// `(entry_index, swatch_index)` for an enabled [`ActionMenuEntry::SwatchRow`] swatch clicked this frame, if any.
+    pub clicked_swatch: Option<(usize, usize)>,
     /// `true` when `Escape` or an outside pointer click dismissed the popup this frame.
     pub dismissed: bool,
     /// Outer rectangle of the rendered popup `Area`.
     #[cfg(test)]
     pub popup_rect: Rect,
+}
+
+const SWATCH_MAX_COLS: usize = 4;
+
+const fn swatch_grid_dims(count: usize) -> (usize, usize) {
+    if count == 0 {
+        return (1, 1);
+    }
+    let cols = if count < SWATCH_MAX_COLS { count } else { SWATCH_MAX_COLS };
+    let rows = count.div_ceil(cols);
+    (cols, rows)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -272,6 +298,10 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
                     let hw = fonts.layout_no_wrap((*hdr).to_owned(), small_font.clone(), tokens.text_muted).size().x.ceil();
                     row_pad_x + hw + m.space_xxs
                 }
+                ActionMenuEntry::SwatchRow(swatches) => {
+                    let (cols, _) = swatch_grid_dims(swatches.len());
+                    row_pad_x + (cols as f32) * m.min_hit_target_pt.max(24.0)
+                }
                 ActionMenuEntry::Separator => 0.0,
             };
             max_w = max_w.max(row_w);
@@ -286,6 +316,7 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
         }
         inner_h += match entry {
             ActionMenuEntry::Item(_) => row_h,
+            ActionMenuEntry::SwatchRow(swatches) => (swatch_grid_dims(swatches.len()).1 as f32) * row_h,
             ActionMenuEntry::Header(_) => header_h,
             ActionMenuEntry::Separator => sep_h,
         };
@@ -345,7 +376,7 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 
     let max_inner_h = (effective_max_outer_h - frame_pad).floor().max(row_h);
     let needs_scroll = natural_inner_h > max_inner_h + 0.5;
-    let scroll_reserve = if needs_scroll { m.scroll_bar_thickness + m.space_sm } else { 0.0 };
+    let scroll_reserve = if needs_scroll { m.scrollbar_width_pt + m.space_sm } else { 0.0 };
 
     let viewport_max_outer_w = (viewport.width() - m.space_xl).max(64.0);
     let max_outer_w = viewport_max_outer_w.min(spec.max_w).max(64.0);
@@ -387,12 +418,12 @@ fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpe
 fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon, color: Color32) {
     match icon {
         ActionMenuIcon::Check(true) => {
-            crate::egui_shell::icons::paint_icon_at(
+            crate::icons::paint_icon_at(
                 ui.painter(),
                 rect.center(),
-                crate::egui_shell::icons::ICON_TEXT_PT,
-                crate::egui_shell::icons::IconId::Check,
-                crate::egui_shell::icons::IconWeight::Regular,
+                crate::icons::ICON_TEXT_PT,
+                crate::icons::IconId::Check,
+                crate::icons::IconWeight::Regular,
                 color,
             );
         }
@@ -510,6 +541,100 @@ fn render_action_menu_item_row(
     item.enabled && resp.clicked()
 }
 
+fn render_action_menu_swatch_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    layout: &ActionMenuLayout,
+    z_layer: ZLayer,
+    swatches: &[ActionMenuSwatch<'_>],
+    meta: &mut Option<&mut FrameInspectMeta>,
+) -> Option<usize> {
+    let m = tokens.metrics;
+    let (cols, rows) = swatch_grid_dims(swatches.len());
+    let row_size = Vec2::new(layout.row_w, (rows as f32) * layout.row_h);
+    if layout.needs_scroll && !slot_visible_in_clip(ui, None, row_size) {
+        ui.allocate_space(row_size);
+        return None;
+    }
+    let (row_rect, _) = ui.allocate_exact_size(row_size, Sense::hover());
+    let mut clicked_idx = None;
+    let cell_w = layout.row_w / (cols as f32);
+    for (sidx, sw) in swatches.iter().enumerate() {
+        let col = sidx % cols;
+        let row = sidx / cols;
+        let btn_rect = Rect::from_min_size(
+            Pos2::new(row_rect.left() + (col as f32) * cell_w, row_rect.top() + (row as f32) * layout.row_h),
+            Vec2::new(cell_w, layout.row_h),
+        );
+        let sense = if sw.enabled { Sense::click() } else { Sense::hover() };
+        let mut resp = ui.interact(btn_rect, ui.scope_id().with(("swatch", sw.widget_id, sidx)), sense);
+        super::paint_interactive_chrome(
+            ui,
+            btn_rect.shrink(1.0),
+            tokens,
+            super::InteractiveChromeSpec {
+                radius: CornerRadius::same(m.radius_sm),
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
+                hovered: resp.hovered(),
+                selected: sw.selected,
+                pressed: resp.is_pointer_button_down_on(),
+                enabled: sw.enabled,
+            },
+        );
+        let painter = ui.painter().with_clip_rect(row_rect.intersect(ui.clip_rect()));
+        let center = btn_rect.center();
+        let radius = 7.0_f32;
+        if sw.selected || resp.hovered() {
+            let ring_col = if sw.selected { tokens.accent } else { tokens.border };
+            painter.circle_stroke(center, radius + 2.0, Stroke::new(1.5, ring_col));
+        }
+        if let Some(col) = sw.color {
+            painter.circle_filled(center, radius, col);
+            painter.circle_stroke(center, radius, Stroke::new(m.stroke_thin_pt, tokens.border));
+        } else {
+            painter.circle_filled(center, radius, tokens.surface_card);
+            painter.circle_stroke(center, radius, Stroke::new(m.stroke_thin_pt, tokens.border));
+            let d = 3.2_f32;
+            painter.line_segment([Pos2::new(center.x - d, center.y - d), Pos2::new(center.x + d, center.y + d)], Stroke::new(1.2, tokens.text_muted));
+            painter.line_segment([Pos2::new(center.x + d, center.y - d), Pos2::new(center.x - d, center.y + d)], Stroke::new(1.2, tokens.text_muted));
+        }
+        let ak_label = sw.label.to_owned();
+        let ak_enabled = sw.enabled;
+        resp.widget_info(move || WidgetInfo::labeled(Role::MenuItem, ak_enabled, ak_label.clone()));
+        resp = show_resolved_tooltip(ui, tokens, resp, sw.enabled, None, false, sw.label, Some(sw.label), TooltipMode::Standard);
+        if let Some(meta_ref) = meta.as_deref_mut() {
+            let vis = if meta_ref.viewport_rect.is_positive() {
+                resp.interact_rect.intersect(ui.clip_rect()).intersect(meta_ref.viewport_rect)
+            } else {
+                resp.interact_rect.intersect(ui.clip_rect())
+            };
+            if vis.width() >= 1.0 && vis.height() >= 1.0 {
+                meta_ref.record_response(
+                    ui,
+                    &resp,
+                    FrameInspectEntryInput {
+                        widget_id: sw.widget_id,
+                        role: "menuitem",
+                        label: sw.label,
+                        command_id: sw.command_id,
+                        value: sw.value.clone(),
+                        enabled: sw.enabled,
+                        disabled_reason: None,
+                        z_layer,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+            }
+        }
+        if sw.enabled && resp.clicked() {
+            clicked_idx = Some(sidx);
+        }
+    }
+    clicked_idx
+}
+
 fn render_action_menu_entries(
     ui: &mut Ui,
     tokens: &Tokens,
@@ -517,14 +642,20 @@ fn render_action_menu_entries(
     z_layer: ZLayer,
     entries: &[ActionMenuEntry<'_>],
     meta: &mut Option<&mut FrameInspectMeta>,
-) -> Option<usize> {
+) -> (Option<usize>, Option<(usize, usize)>) {
     let m = tokens.metrics;
     let mut clicked = None;
+    let mut clicked_swatch = None;
     for (idx, entry) in entries.iter().enumerate() {
         match entry {
             ActionMenuEntry::Item(item) => {
                 if render_action_menu_item_row(ui, tokens, layout, z_layer, item, meta) {
                     clicked = Some(idx);
+                }
+            }
+            ActionMenuEntry::SwatchRow(swatches) => {
+                if let Some(sidx) = render_action_menu_swatch_row(ui, tokens, layout, z_layer, swatches, meta) {
+                    clicked_swatch = Some((idx, sidx));
                 }
             }
             ActionMenuEntry::Header(title) => {
@@ -562,7 +693,7 @@ fn render_action_menu_entries(
             }
         }
     }
-    clicked
+    (clicked, clicked_swatch)
 }
 
 /// Canonical content-measured action, overflow, and context menu popup (`R20.16`).
@@ -574,7 +705,7 @@ fn render_action_menu_entries(
 /// `viewport_rect.shrink(4.0)`, scrolls vertically only when taller than `(viewport_h - 16.0)`,
 /// handles `Escape` and outside clicks uniformly, and always registers a `role: "menu"` container
 /// node in [`FrameInspectMeta`] on `ZLayer::DropdownMenu` or `ZLayer::ContextMenu`.
-pub(crate) fn action_menu_popup(
+pub fn action_menu_popup(
     ctx: &Context,
     tokens: &Tokens,
     mut meta: Option<&mut FrameInspectMeta>,
@@ -582,8 +713,10 @@ pub(crate) fn action_menu_popup(
     entries: &[ActionMenuEntry<'_>],
 ) -> ActionMenuOutput {
     let m = tokens.metrics;
+    super::capture_popover_opener(ctx, spec.area_id, None);
     let layout = solve_action_menu_layout(ctx, tokens, &spec, entries);
     let mut clicked_entry = None;
+    let mut clicked_swatch = None;
 
     let area = egui::Area::new(spec.area_id)
         .fixed_pos(layout.pos)
@@ -606,10 +739,14 @@ pub(crate) fn action_menu_popup(
                             scroll_ui.set_width(layout.row_w);
                             scroll_ui.set_max_width(layout.row_w);
                             scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                            clicked_entry = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                            let (hit_entry, hit_swatch) = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                            clicked_entry = hit_entry;
+                            clicked_swatch = hit_swatch;
                         });
                 } else {
-                    clicked_entry = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                    let (hit_entry, hit_swatch) = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                    clicked_entry = hit_entry;
+                    clicked_swatch = hit_swatch;
                 }
             });
         });
@@ -647,7 +784,7 @@ pub(crate) fn action_menu_popup(
         }
     }
 
-    let esc_pressed = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
+    let esc_pressed = crate::widgets::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
     let outside_clicked = spec.allow_outside_dismiss
         && match spec.anchor {
             ActionMenuAnchor::Trigger(anchor) | ActionMenuAnchor::TriggerAbove(anchor) => ctx.input(|i| {
@@ -660,9 +797,17 @@ pub(crate) fn action_menu_popup(
             }),
         };
 
+    let dismissed = esc_pressed || outside_clicked;
+    if clicked_entry.is_some() || clicked_swatch.is_some() {
+        super::clear_popover_opener(ctx, spec.area_id);
+    } else if dismissed {
+        let _ = super::restore_popover_opener(ctx, spec.area_id);
+    }
+
     ActionMenuOutput {
         clicked_entry,
-        dismissed: esc_pressed || outside_clicked,
+        clicked_swatch,
+        dismissed,
         #[cfg(test)]
         popup_rect,
     }

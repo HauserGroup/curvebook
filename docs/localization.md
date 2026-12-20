@@ -10,14 +10,14 @@ Related: [design-philosophy.md](design-philosophy.md) and [design-philosophy-sou
 
 Interface translations are stored in an externalized TSV table at [`crates/i18n/locales/catalog.tsv`](../crates/i18n/locales/catalog.tsv) and compiled at build time by [`crates/i18n/build.rs`](../crates/i18n/build.rs) into a static binary-searched `CATALOG` inside [`crates/i18n/src/lib.rs`](../crates/i18n/src/lib.rs) (re-exported via [`crates/ui-egui/src/i18n.rs`](../crates/ui-egui/src/i18n.rs)):
 
-- `LOCALES` is the ordered list of registered BCP-47 tags. English (`en`) is first and is the reference locale.
-- `BETA_ACTIVE_LOCALES` is the active subset of LTR/CJK locales exposed in the desktop **View › Language** picker (non-English entries are annotated with `[Draft]` pending native-speaker review; RTL desktop GUI locales `ar`/`he` are hidden and unscheduled/unlikely per [`ROADMAP.md` (`R8.12`)](ROADMAP.md#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review)).
-- Each data row in `catalog.tsv` carries a unique dotted key followed by one tab-separated translation column per registered locale in `LOCALES` order. `build.rs` validates column alignment, uniqueness, and non-empty cells at compile time and emits the static `CATALOG` slice (replacing legacy hand-written per-shard `entry!` Rust arrays).
+- `LOCALES` is the ordered list of registered BCP-47 tags. English (`en`) is first and is the canonical, complete reference locale (`100%` coverage required). All other registered locales are marked `[Draft]` and automatically fall back to `en` at runtime for any empty/untranslated key.
+- `BETA_ACTIVE_LOCALES` is the active subset of LTR/CJK locales exposed in the desktop **View › Language** and **Preferences › Language** pickers: `English (en)` is shown directly at the top, while all non-English LTR/CJK locales are opt-in inside a collapsible **Draft languages** section (collapsed by default unless a draft locale is active, with `[Draft]` labels; RTL desktop GUI locales `ar`/`he` are hidden and unscheduled/unlikely per [`ROADMAP.md` (`R8.12`)](ROADMAP.md#r812-desktop-rtl-gui-mirroring--native-speaker-translation-review)).
+- Each data row in `catalog.tsv` carries a unique dotted key followed by a required non-empty `en` column and optional tab-separated draft locale columns in `LOCALES` order (between `2` and `LOCALES.len() + 1` columns). `build.rs` validates column bounds, key uniqueness, and non-empty `en` cells at compile time, pads omitted trailing draft columns with `""`, and emits the static `CATALOG` slice (replacing legacy hand-written per-shard `entry!` Rust arrays).
 
 ## 2. Adding a key
 
 1. Choose a dotted, lowercase-ish key that groups by area. Follow the neighbouring entries in `catalog.tsv`: `menu.*` for menus, `table.*` for data-table archetypes, and `cmd.<command_id>` for command labels (the id after `cmd.` must match the engine `CommandSpec` or `UiCommandSpec` id; see [command-ids.md](command-ids.md)).
-2. Add a row to [`crates/i18n/locales/catalog.tsv`](../crates/i18n/locales/catalog.tsv) in sorted key order (no unescaped tabs or newlines inside cells) with a non-empty string for **every** registered column. Keys must be unique (`build.rs` and tests fail on duplicates or missing columns).
+2. Add a row to [`crates/i18n/locales/catalog.tsv`](../crates/i18n/locales/catalog.tsv) in sorted key order (no unescaped tabs or newlines inside cells). An English-only key only needs `key<TAB>English text` — omitted trailing draft columns are padded with `""` by `build.rs` and fall back to `en` at runtime. Keys must be unique and the `en` column must be non-empty (`build.rs` and tests fail on duplicates, empty `en` cells, or rows with more than `LOCALES.len() + 1` columns).
 3. Use it from UI code:
    - `app.tr("your.key")` on `UiApp` (uses the app's current locale), or
    - `i18n::tr(locale, "your.key")` when you only have a locale tag.
@@ -58,14 +58,14 @@ Under [Decision #1](design-philosophy-sources.md#decision-log) (`DP3`, [`design-
 A locale is a new column in `catalog.tsv`. Update the expected header and column count in `build.rs` as part of the change. In `crates/i18n/locales/catalog.tsv`, `crates/i18n/build.rs`, and `crates/i18n/src/lib.rs`:
 
 1. Append the tag to `LOCALES` in `i18n.rs` (and to `BETA_ACTIVE_LOCALES` if active in the Beta desktop picker).
-2. Add the new tag column to the `catalog.tsv` header row and supply a non-empty translation for **every** row (including every `cmd.*` entry).
+2. Add the new tag column to the `catalog.tsv` header row and supply translations (empty cells fall back to `en` at runtime).
 3. Wire the tag into `exact_locale_index` / `normalize_locale` (so regional variants resolve cleanly) and `locale_display_name` (native autonym).
 4. If it is a right-to-left language, check `is_rtl_locale` and the Beta vs. `1.0` RTL boundary (section 6). If it needs a different number or CSV convention, extend `LocalePreset::for_locale`.
 5. If it uses a script that no installed font may cover, add per-script handling in `curvebook-text` font selection (section 7) and, for CJK-style fallbacks, `system_cjk_font_candidates` in `crates/text/src/metrics.rs`.
 6. Update the locale-normalization and Beta-active locale tests in `crates/i18n/src/tests.rs` (note that `untranslated_report` in `crates/ui-egui/src/i18n/tests.rs` derives its key, locale, and command totals dynamically from `LOCALES`, `all_keys()`, `cmd::registry()`, and `UI_COMMANDS`). The test file is the authority on which assertions exist; read it before editing.
 7. Update [STATUS.md](STATUS.md) and the locale entry in [extending.md](extending.md#locale--ui-string) if the process changes. Do not add a count to prose.
 
-Fallback behaviour for an incomplete locale is described in section 5, but note that the `untranslated_report` test currently requires **zero** missing or empty entries in every registered locale, so a new locale cannot land partially translated.
+Fallback behaviour for draft locales is described in section 5: `untranslated_report` requires **zero** missing or empty entries in canonical `"en"`, verifies that every non-empty draft cell matches `tr()` and preserves `{token}` placeholders, verifies that empty draft cells fall back to `"en"`, and reports per-draft-locale coverage statistics.
 
 ## 5. Locale matching and fallback order
 
@@ -109,11 +109,11 @@ Practical limits to document for users: a locale whose script has no installed f
 
 `cargo xtask i18n-report` (also run inside `cargo xtask ci`) runs exactly one test, `i18n::tests::untranslated_report` in `curvebook-ui-egui`, with output shown, and fails unless exactly that one test ran and passed. That test currently:
 
-- checks the registered locale list, rejects duplicate keys, and fails if any locale has a missing or blank entry for any key;
-- checks that every engine `CommandSpec` and every `UiCommandSpec` has a `cmd.<id>` entry whose English text equals the command's label, and that all locales have a non-blank entry;
-- checks that Russian, Arabic, and Hebrew entries contain characters from their script (skipping the single key `table.xy`), which catches untranslated English left in those columns;
-- checks that every locale keeps exactly the English entry's `{token}` placeholders (section 3);
-- prints a one-line summary of locales, keys, and verified translations.
+- checks the registered locale list, rejects duplicate keys, fails if canonical `"en"` has any missing or blank entry, and verifies that every draft locale cell either returns its non-empty translation or falls back to `"en"`;
+- checks that every engine `CommandSpec` and every `UiCommandSpec` has a `cmd.<id>` entry whose English text equals the command's label, and that draft locales return their translation when present or fall back to the English label when empty;
+- checks that non-empty Russian, Arabic, and Hebrew entries contain characters from their script (skipping the four symbol/identifier keys `table.xy`, `w5.grid_core.n_col`, `w5.grid_core.x_col`, `w5.grid_core.row_number_header`), which catches untranslated English left in those columns while allowing empty draft cells to fall back to `en`;
+- checks that every non-empty draft translation keeps exactly the English entry's `{token}` placeholders (section 3);
+- prints a one-line summary of locales, canonical English coverage, and per-draft-locale coverage statistics.
 
 The same file also contains the `tr` literal-key scan and normalization tests, run by `cargo test -p curvebook-ui-egui`.
 

@@ -150,7 +150,7 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
             _ => HostCommandRoute::ui("ui.split.toggle", json!({})),
         },
         "ui.inspector.openAxes" => HostCommandRoute::ui_sheet("ui.inspector.openAxes", resolve_graph_sheet_id(doc)),
-        "ui.graph.updateFigureStyle" => HostCommandRoute::ui_sheet("ui.graph.updateFigureStyle", resolve_graph_sheet_id(doc)),
+        "ui.graph.updateFigureStyle" => HostCommandRoute::ui_sheet("ui.graph.updateFigureStyle", resolve_renderable_sheet_id(doc)),
         "ui.canvas.applyPreset" => {
             HostCommandRoute::ui("ui.canvas.applyPreset", build_canvas_preset_params(resolve_renderable_sheet_id(doc), variant, "SingleColumn88mm"))
         }

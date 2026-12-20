@@ -427,6 +427,8 @@ pub fn extract_fit_summary_entries(graph: &GraphSheet, doc: &ProjectDocument, ma
             } else {
                 String::from("Imported (not computed by CurveBook)")
             })
+        } else if matches!(res.status, ResultStatus::FrozenStale) {
+            Some(String::from("Frozen (upstream changed)"))
         } else {
             None
         };

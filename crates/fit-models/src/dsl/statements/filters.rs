@@ -1291,7 +1291,6 @@ pub(in crate::dsl) fn resolve_equation_branches(
             }
         }
     }
-
     let val_ctx = BranchValidationCtx { eq_items: &eq_items, has_ode, scoped_names: &scoped_local_names, last_any_target_idx };
     let mut pending_branches: Vec<PendingBranch> = Vec::new();
     for (c_idx, class_filter) in partition.explicit_classes.into_iter().enumerate() {
@@ -1308,7 +1307,6 @@ pub(in crate::dsl) fn resolve_equation_branches(
             });
         }
     }
-
     if let Some(outside_branch) = select_outside_branch(
         &val_ctx,
         outside_class,
@@ -1320,11 +1318,9 @@ pub(in crate::dsl) fn resolve_equation_branches(
     )? {
         pending_branches.push(outside_branch);
     }
-
     if has_ode && has_ode_init {
         validate_ode_branch_inits(&eq_items, &pending_branches, outside_class)?;
     }
-
     let final_kind = infer_final_equation_kind(&eq_items, &pending_branches, has_ode);
 
     let mut body_stmts = Vec::with_capacity(pending_branches.len());
@@ -1357,3 +1353,7 @@ pub(in crate::dsl) fn resolve_equation_branches(
     drop(partition.filter_ids);
     Ok(ResolvedEquationBody { kind: final_kind, eq_items, body_stmts, ode_init_branches, warnings })
 }
+
+#[cfg(test)]
+#[path = "filters_tests.rs"]
+mod filters_tests;

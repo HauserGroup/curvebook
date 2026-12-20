@@ -2,11 +2,13 @@
 # Audit and clean merged `.cb-worktrees/*` checkouts and idle `target/` directories.
 #
 # Usage:
-#   scripts/clean-worktrees.sh             # dry-run (default): report reclaimable space
-#   scripts/clean-worktrees.sh --apply     # remove clean merged worktrees and idle target/ dirs
+#   scripts/clean-worktrees.sh                 # dry-run (default): report reclaimable space
+#   scripts/clean-worktrees.sh --apply         # remove clean merged/squash-merged worktrees and idle target/ dirs
+#   scripts/clean-worktrees.sh --prune-slots   # also remove idle /tmp/cb-slot-* dirs (requires --apply to delete)
 set -euo pipefail
 
 APPLY=0
+PRUNE_SLOTS=0
 for arg in "$@"; do
   case "$arg" in
     --apply)
@@ -15,8 +17,11 @@ for arg in "$@"; do
     --dry-run)
       APPLY=0
       ;;
+    --prune-slots)
+      PRUNE_SLOTS=1
+      ;;
     -h|--help)
-      sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -115,8 +120,23 @@ for wt in "$WT_ROOT_REAL"/*; do
   status_rc=0
   dirty="$(git -C "$wt_real" status --porcelain 2>/dev/null)" || status_rc=$?
   merged=0
-  if [ "$branch" != "detached" ] && git -C "$REPO_ROOT" merge-base --is-ancestor "$branch" "$BASE_REF" 2>/dev/null; then
-    merged=1
+  merge_kind="merged"
+  if [ "$branch" != "detached" ]; then
+    if git -C "$REPO_ROOT" merge-base --is-ancestor "$branch" "$BASE_REF" 2>/dev/null; then
+      merged=1
+    else
+      # Detect squash-merged branches: synthesize a single commit at merge-base with the
+      # branch's tree and check whether `git cherry` finds an equivalent patch on BASE_REF.
+      merge_base="$(git -C "$REPO_ROOT" merge-base "$BASE_REF" "$branch" 2>/dev/null || true)"
+      branch_tree="$(git -C "$REPO_ROOT" rev-parse "${branch}^{tree}" 2>/dev/null || true)"
+      if [ -n "$merge_base" ] && [ -n "$branch_tree" ]; then
+        dangling="$(git -C "$REPO_ROOT" commit-tree "$branch_tree" -p "$merge_base" -m "_" 2>/dev/null || true)"
+        if [ -n "$dangling" ] && [[ "$(git -C "$REPO_ROOT" cherry "$BASE_REF" "$dangling" 2>/dev/null || true)" == -* ]]; then
+          merged=1
+          merge_kind="squash-merged"
+        fi
+      fi
+    fi
   fi
 
   eligible=0
@@ -153,10 +173,14 @@ for wt in "$WT_ROOT_REAL"/*; do
   if [ "$eligible" -eq 1 ] && [ "$target_retained" -eq 0 ]; then
     if [ "$APPLY" -eq 1 ]; then
       git -C "$REPO_ROOT" worktree remove "$wt_real"
-      git -C "$REPO_ROOT" branch -d "$branch" >/dev/null 2>&1 || true
-      printf '  [removed merged worktree] %s (%s)\n' "$name" "$branch"
+      if [ "$merge_kind" = "squash-merged" ]; then
+        git -C "$REPO_ROOT" branch -D "$branch" >/dev/null 2>&1 || true
+      else
+        git -C "$REPO_ROOT" branch -d "$branch" >/dev/null 2>&1 || true
+      fi
+      printf '  [removed %s worktree] %s (%s)\n' "$merge_kind" "$name" "$branch"
     else
-      printf '  [would remove merged worktree] %s (%s)\n' "$name" "$branch"
+      printf '  [would remove %s worktree] %s (%s)\n' "$merge_kind" "$name" "$branch"
     fi
   elif [ "$eligible" -eq 1 ]; then
     printf '  [keep worktree (target not verified idle)] %s (%s)\n' "$name" "$branch"
@@ -176,7 +200,24 @@ for slot in /tmp/cb-slot-*; do
   found_slot=1
   size="$(du -sh "$slot" 2>/dev/null | cut -f1 || true)"
   size="${size:-?}"
-  printf '  [info] %s (%s)\n' "$slot" "$size"
+  if [ "$PRUNE_SLOTS" -eq 0 ]; then
+    printf '  [info] %s (%s)\n' "$slot" "$size"
+    continue
+  fi
+  idle_rc=0
+  check_target_idle "$slot" || idle_rc=$?
+  if [ "$idle_rc" -eq 0 ]; then
+    if [ "$APPLY" -eq 1 ]; then
+      rm -rf "$slot"
+      printf '  [pruned slot] %s (%s)\n' "$slot" "$size"
+    else
+      printf '  [would prune slot] %s (%s)\n' "$slot" "$size"
+    fi
+  elif [ "$idle_rc" -eq 1 ]; then
+    printf '  [keep busy slot] %s (%s)\n' "$slot" "$size"
+  else
+    printf '  [keep slot (idle state unverified)] %s (%s)\n' "$slot" "$size"
+  fi
 done
 if [ "$found_slot" -eq 0 ]; then
   printf '  (none)\n'

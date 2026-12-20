@@ -2,13 +2,17 @@
 //! outer border, and colorbar helpers for [`super::heatmap`] and [`super::param_corr_heatmap`].
 
 use curvebook_doc::{
-    ColorChannelMapping, ColorScale, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode,
+    ColorChannelMapping, ColorScale, FigureStyleProfile, GraphSheet, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec,
+    HeatmapRowLabelMode,
 };
 use curvebook_math::SafeClamp;
 use curvebook_palette::{ColorRamp, LineDashStyle, Rgba8};
 use curvebook_text::RichText;
 
-use crate::scales::{ContinuousColorSpec, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color, sanitize_color_domain};
+use crate::scales::{
+    ContinuousColorSpec, apply_diverging_center_domain, draw_colorbar, emit_non_positive_log_color_warning, evaluate_continuous_color,
+    is_diverging_ramp, sanitize_color_domain,
+};
 use crate::scene::{ChartScene, ChartWarning, FillPaint, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
 use crate::survival_cat::{path_line, path_move, solid_stroke, text_metrics};
 
@@ -109,9 +113,19 @@ pub(super) fn resolve_heatmap_color_spec(
     warnings: &mut Vec<ChartWarning>,
 ) -> ContinuousColorSpec {
     match graph.spec.multivariate.as_ref().map(|m| &m.color) {
-        Some(ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, lowclip, highclip, nan_color, .. }) => {
+        Some(ColorChannelMapping::Continuous { ramp, domain_clamp, scale, color_bins, lowclip, highclip, nan_color, center, .. }) => {
             let fallback = clamp_fallback(*scale);
-            let (lo, hi) = domain_clamp.map_or(fallback, |(a, b)| sanitize_color_domain(*scale, a, b, fallback, warnings));
+            let (lo, hi) = match domain_clamp {
+                Some((a, b)) => {
+                    let (ca, cb) = apply_diverging_center_domain(ramp, *scale, *center, *a, *b);
+                    sanitize_color_domain(*scale, ca, cb, fallback, warnings)
+                }
+                None => {
+                    let (ca, cb) = apply_diverging_center_domain(ramp, *scale, *center, fallback.0, fallback.1);
+                    let default_fb = if matches!(scale, ColorScale::Log10) { (1.0, 100.0) } else { (0.0, 1.0) };
+                    sanitize_color_domain(*scale, ca, cb, default_fb, warnings)
+                }
+            };
             ContinuousColorSpec {
                 ramp: ramp.clone(),
                 dom_lo: lo,
@@ -121,11 +135,14 @@ pub(super) fn resolve_heatmap_color_spec(
                 lowclip: *lowclip,
                 highclip: *highclip,
                 nan_color: *nan_color,
+                center: *center,
             }
         }
         _ => {
             let (ramp, lo, hi) = default_ramp();
-            ContinuousColorSpec::linear_default(ramp, lo, hi)
+            let center = (is_diverging_ramp(&ramp) && !matches!(graph.spec.figure_style.profile, FigureStyleProfile::LegacyV1)).then_some(0.0);
+            let (lo, hi) = apply_diverging_center_domain(&ramp, ColorScale::Linear, center, lo, hi);
+            ContinuousColorSpec::linear_default(ramp, lo, hi).with_center(center)
         }
     }
 }

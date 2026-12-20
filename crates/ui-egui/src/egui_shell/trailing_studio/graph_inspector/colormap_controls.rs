@@ -3,17 +3,17 @@
 //! the Heatmap and Multivariate Continuous-Colour inspectors (`F4.3`, `F4.13`).
 
 use curvebook_doc::{ColorChannelMapping, ColorScale, GraphSheet, MultivariateGraphEncoding};
-use curvebook_palette::Rgba8;
+use curvebook_palette::{ColorRamp, ColormapKind, Rgba8};
 use egui::Id;
 
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use crate::egui_shell::{FrameInspectMeta, widgets};
+use crate::egui_shell::{FrameInspectMeta, ui_kit};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec, studio_menu_patch_row,
-    studio_segmented_patch_row, studio_switch_patch_row,
+    StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec, studio_dim_label_with_tooltip,
+    studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::GraphInspectorPopup;
@@ -50,9 +50,10 @@ pub(super) fn render_continuous_colormap_controls(
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
 ) -> bool {
-    let ColorChannelMapping::Continuous { scale, color_bins, lowclip, highclip, nan_color, .. } = &mut enc.color else {
+    let ColorChannelMapping::Continuous { ramp, scale, color_bins, lowclip, highclip, nan_color, center, .. } = &mut enc.color else {
         return false;
     };
+    let is_diverging = matches!(ramp, ColorRamp::Named { id, .. } if id.kind() == ColormapKind::Diverging);
 
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
@@ -60,7 +61,7 @@ pub(super) fn render_continuous_colormap_controls(
     let mut changed = false;
 
     ui.add_space(gap);
-    widgets::dim_name(ui, tr(locale, "inspector.colormap.scale"));
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.colormap.scale"), tr(locale, "studio.tip.colormap_scale"));
     let scale_opts = [
         StudioSegmentedOption::new("inspector.graph.colormap.scale.linear", tr(locale, "inspector.axes.scale.linear"), ColormapScaleTag::Linear),
         StudioSegmentedOption::new("inspector.graph.colormap.scale.log10", "Log10", ColormapScaleTag::Log10),
@@ -96,6 +97,7 @@ pub(super) fn render_continuous_colormap_controls(
 
     if let ColorScale::Symlog10 { linthresh } = *scale {
         ui.add_space(gap);
+        let symlog_lbl = tr(locale, "inspector.axes.symlog_linthresh");
         let cfg = ScrubUnitFieldConfig {
             command_id: Some("graph.setSpec"),
             step_per_pt: 0.5,
@@ -104,9 +106,18 @@ pub(super) fn render_continuous_colormap_controls(
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("inspector.graph.colormap.symlog_linthresh", tr(locale, "inspector.axes.symlog_linthresh"), 0.001, 1e6)
+            ..ScrubUnitFieldConfig::new("inspector.graph.colormap.symlog_linthresh", symlog_lbl, 0.001, 1e6)
         };
         let out = render_scrub_unit_field(ui, linthresh, &mut state.graph_inspector.colormap_linthresh_spinner, cfg, tokens, meta);
+        if ctx_in.enabled {
+            let _ = ui_kit::show_domain_tooltip(
+                &out.response,
+                tokens,
+                symlog_lbl,
+                false,
+                ui_kit::TooltipSpec::new(symlog_lbl).with_summary(tr(locale, "tooltip.studio.axes.symlog_linthresh")),
+            );
+        }
         if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && *v > 0.0 && (*v - linthresh).abs() > 1e-12) {
             *scale = ColorScale::Symlog10 { linthresh: next_val };
             changed = true;
@@ -193,6 +204,45 @@ pub(super) fn render_continuous_colormap_controls(
             changed = true;
         },
     );
+
+    if is_diverging {
+        ui.add_space(gap);
+        let center_enabled = center.is_some();
+        studio_switch_patch_row(
+            ui,
+            tokens,
+            meta,
+            &StudioSwitchPatchSpec::new(
+                "inspector.graph.colormap.center_enabled",
+                tr(locale, "inspector.colormap.center"),
+                center_enabled,
+                ctx_in.enabled,
+            )
+            .with_tooltip("Center diverging ramp symmetrically around a reference value (F4.13)."),
+            |next| {
+                *center = next.then_some(0.0);
+                changed = true;
+            },
+        );
+        if let Some(c_val) = *center {
+            ui.add_space(gap);
+            let cfg = ScrubUnitFieldConfig {
+                command_id: Some("graph.setSpec"),
+                step_per_pt: 0.5,
+                decimals: 3,
+                enabled: ctx_in.enabled,
+                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                allow_unit_switch: false,
+                z_layer: ZLayer::Workspace,
+                ..ScrubUnitFieldConfig::new("inspector.graph.colormap.center", tr(locale, "inspector.colormap.center"), -1e6, 1e6)
+            };
+            let out = render_scrub_unit_field(ui, c_val, &mut state.graph_inspector.colormap_center_spinner, cfg, tokens, meta);
+            if let Some(next_val) = out.committed_value.filter(|v| v.is_finite() && (*v - c_val).abs() > 1e-12) {
+                *center = Some(next_val);
+                changed = true;
+            }
+        }
+    }
 
     changed
 }

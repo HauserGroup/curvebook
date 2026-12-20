@@ -306,7 +306,7 @@ fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<
 
     let name = caption.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, name.clone()));
-    let resp = resp.on_hover_text(caption);
+    let resp = crate::egui_shell::ui_kit::show_tooltip(&resp, form.tokens, crate::egui_shell::ui_kit::TooltipSpec::new(caption));
     form.record_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new("edit.design.schematic", "button", caption).value(Some(json!(caption))),

@@ -58,7 +58,7 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
                 && !obj.contains_key("all_graphs")
                 && !obj.contains_key("sheet_id")
                 && let Some(active) = app.session.document().active_sheet_id.as_ref()
-                && app.session.document().graph_sheet(active).is_some()
+                && (app.session.document().graph_sheet(active).is_some() || app.session.document().layout_sheet(active).is_some())
             {
                 obj.insert(String::from("sheet_id"), json!(active.as_str()));
             }

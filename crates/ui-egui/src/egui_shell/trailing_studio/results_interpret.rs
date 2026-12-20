@@ -135,10 +135,12 @@ pub(super) fn render_results_interpret_studio(
     let body = tokens.metrics.font_ui_body_pt;
     let body_lh = tokens.metrics.line_height_ui_body_pt;
     let (status_lbl, status_clr) = match &rs.status {
+        ResultStatus::UpToDate if rs.frozen => (tr(locale, "nav.frozen_badge"), tokens.text_muted),
         ResultStatus::UpToDate => (tr(locale, "results.status.up_to_date"), tokens.link_green),
         ResultStatus::Dirty => (tr(locale, "results.status.recalculating"), tokens.stale),
         ResultStatus::Imported => (tr(locale, "results.status.imported"), tokens.text_muted),
         ResultStatus::ImportedStale => (tr(locale, "results.status.imported_stale"), tokens.stale),
+        ResultStatus::FrozenStale => ("Frozen (upstream changed)", tokens.stale),
         ResultStatus::Failed { message, .. } => {
             let failed_lbl = tr(locale, "results.status.failed");
             let fail_text = format!("{failed_lbl}: {message}");
@@ -147,18 +149,24 @@ pub(super) fn render_results_interpret_studio(
                     .wrap()
                     .selectable(true),
             );
-            if ui
-                .add_enabled(
-                    ctx_in.enabled,
-                    crate::egui_shell::ui_kit::egui_button(
-                        ui,
-                        egui::RichText::new(tr(locale, "results.methods_copy")).size(body),
-                        crate::egui_shell::ui_kit::ButtonRole::Ghost,
-                        false,
-                    ),
-                )
-                .clicked()
-            {
+            let copy_lbl = tr(locale, "results.methods_copy");
+            let copy_resp = ui.add_enabled(
+                ctx_in.enabled,
+                crate::egui_shell::ui_kit::egui_button(
+                    ui,
+                    egui::RichText::new(copy_lbl).size(body),
+                    crate::egui_shell::ui_kit::ButtonRole::Ghost,
+                    false,
+                ),
+            );
+            if !ctx_in.enabled {
+                let _ = crate::egui_shell::ui_kit::show_tooltip(
+                    &copy_resp,
+                    tokens,
+                    crate::egui_shell::ui_kit::TooltipSpec::new(copy_lbl).with_disabled_reason(tr(locale, "studio.disabled.modal_dialog_active")),
+                );
+            }
+            if copy_resp.clicked() {
                 ui.ctx().copy_text(fail_text);
             }
             (failed_lbl, tokens.link_red)
@@ -176,14 +184,14 @@ pub(super) fn render_results_interpret_studio(
         StudioSegmentItem {
             widget_id: "inspector.results.tab.assumptions",
             label: tr(locale, "results.assumptions"),
-            tooltip: "",
+            tooltip: tr(locale, "tooltip.studio.results.tab_assumptions"),
             selected: cur_tab_idx == 0,
             enabled: ctx_in.enabled,
         },
         StudioSegmentItem {
             widget_id: "inspector.results.tab.methods",
             label: tr(locale, "results.methods"),
-            tooltip: "",
+            tooltip: tr(locale, "tooltip.studio.results.tab_methods"),
             selected: cur_tab_idx == 1,
             enabled: ctx_in.enabled,
         },
@@ -273,17 +281,18 @@ pub(super) fn render_results_interpret_studio(
                         let acc_lbl = insp_lbl.to_owned();
                         let en = ctx_in.enabled;
                         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
-                        resp = crate::egui_shell::ui_kit::show_tooltip(
-                            &resp,
-                            tokens,
-                            crate::egui_shell::ui_kit::TooltipSpec::new(insp_lbl).with_summary(tr(locale, "results.diagnostics_only")),
-                        );
+                        let insp_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+                        let mut insp_tip = crate::egui_shell::ui_kit::TooltipSpec::new(insp_lbl).with_summary(tr(locale, "results.diagnostics_only"));
+                        if let Some(reason) = insp_disabled_reason {
+                            insp_tip = insp_tip.with_disabled_reason(reason);
+                        }
+                        resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, insp_tip);
                         FormCtx::workspace(r, tokens, meta).record_visible(
                             &resp,
                             crate::egui_shell::FrameInspectEntryInput::new("inspector.results.inspect_diagnostics", "button", insp_lbl)
                                 .command_id(Some("ui.result.inspectDiagnostics"))
                                 .enabled(ctx_in.enabled)
-                                .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
+                                .disabled_reason(insp_disabled_reason),
                         );
                         if ctx_in.enabled && resp.clicked() {
                             let mut params = json!({ "result_sheet_id": rs.id.as_str() });
@@ -380,16 +389,17 @@ pub(super) fn render_results_interpret_studio(
                                     let acc_lbl = copy_lbl.to_owned();
                                     let en = ctx_in.enabled;
                                     c_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
-                                    c_resp = crate::egui_shell::ui_kit::show_tooltip(
-                                        &c_resp,
-                                        tokens,
-                                        crate::egui_shell::ui_kit::TooltipSpec::new(copy_lbl),
-                                    );
+                                    let copy_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+                                    let mut copy_tip = crate::egui_shell::ui_kit::TooltipSpec::new(copy_lbl);
+                                    if let Some(reason) = copy_disabled_reason {
+                                        copy_tip = copy_tip.with_disabled_reason(reason);
+                                    }
+                                    c_resp = crate::egui_shell::ui_kit::show_tooltip(&c_resp, tokens, copy_tip);
                                     FormCtx::workspace(r, tokens, meta).record_visible(
                                         &c_resp,
                                         crate::egui_shell::FrameInspectEntryInput::new(&copy_wid, "button", copy_lbl)
                                             .enabled(ctx_in.enabled)
-                                            .disabled_reason((!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"))),
+                                            .disabled_reason(copy_disabled_reason),
                                     );
                                     if ctx_in.enabled && c_resp.clicked() {
                                         let copy_payload = match &item.diagnostic_metric {
@@ -506,7 +516,7 @@ fn render_why_default_section(
         tokens,
         meta,
         ui.available_width().max(120.0),
-        &StudioButtonSpec::new("inspector.results.why_default_toggle", &toggle_lbl, "", ctx_in.enabled),
+        &StudioButtonSpec::new("inspector.results.why_default_toggle", &toggle_lbl, tr(locale, "tooltip.studio.results.why_default"), ctx_in.enabled),
     ) {
         state.results.why_default_open = !state.results.why_default_open;
     }
@@ -568,7 +578,12 @@ fn render_why_default_section(
                     tokens,
                     meta,
                     card_inner_w.min(180.0),
-                    &StudioButtonSpec::new(&copy_wid, tr(locale, "results.why_default.copy_sentence"), "", ctx_in.enabled),
+                    &StudioButtonSpec::new(
+                        &copy_wid,
+                        tr(locale, "results.why_default.copy_sentence"),
+                        tr(locale, "tooltip.studio.results.copy_reviewer"),
+                        ctx_in.enabled,
+                    ),
                 ) {
                     ui.ctx().copy_text(String::from(rat.reviewer_sentence));
                 }

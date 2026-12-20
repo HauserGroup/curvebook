@@ -625,3 +625,29 @@ fn eval_simple_special_or_dist(bf: BuiltinFn, a: &[f64]) -> Option<f64> {
 fn unreachable_is_defined(x: f64) -> f64 {
     if x.is_finite() { 1.0 } else { 0.0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_fit_remaining_budget_tracks_active_scope() {
+        assert_eq!(explicit_fit_remaining_budget(), None);
+        {
+            let _guard = enter_explicit_fit_budget(50);
+            assert_eq!(explicit_fit_remaining_budget(), Some(50));
+            assert!(consume_explicit_fit_vm_ops(12));
+            assert_eq!(explicit_fit_remaining_budget(), Some(38));
+        }
+        assert_eq!(explicit_fit_remaining_budget(), None);
+    }
+
+    #[test]
+    fn unreachable_is_defined_distinguishes_finite_and_non_finite() {
+        assert_eq!(unreachable_is_defined(0.0), 1.0);
+        assert_eq!(unreachable_is_defined(-42.5), 1.0);
+        assert_eq!(unreachable_is_defined(f64::NAN), 0.0);
+        assert_eq!(unreachable_is_defined(f64::INFINITY), 0.0);
+        assert_eq!(unreachable_is_defined(f64::NEG_INFINITY), 0.0);
+    }
+}

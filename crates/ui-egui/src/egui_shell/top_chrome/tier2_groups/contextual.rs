@@ -162,19 +162,20 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     );
     let freeze_cmd = if ctx.active_frozen { "sheet.unfreeze" } else { "sheet.freeze" };
     let freeze_lbl = if ctx.active_frozen { tr(locale, "toolbar.unfreeze") } else { tr(locale, "toolbar.freeze") };
+    let can_freeze = doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some() || doc.result_sheet(id).is_some());
     let freeze_btn = b
         .eng_act(
             "toolbar.sheet_freeze",
             IconId::Snowflake,
             freeze_lbl,
             freeze_cmd,
-            EngActOpts::new(doc.active_sheet_id.as_ref().is_some_and(|id| doc.data_sheet(id).is_some()), json!({ "sheet_id": ctx.active_id_str })),
+            EngActOpts::new(can_freeze, json!({ "sheet_id": ctx.active_id_str })),
         )
         .with_active_fill(ctx.active_frozen);
     let del_btn = b.eng_act(
         "toolbar.sheet_delete",
         IconId::Trash,
-        "Delete",
+        tr(locale, "gallery.batch.delete"),
         "sheet.delete",
         EngActOpts::new(!ctx.active_id_str.is_empty(), json!({ "sheet_id": ctx.active_id_str })),
     );
@@ -224,13 +225,16 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     let rs_id = resolve_result_sheet_for_shortcut(app, true);
     let on_result_sheet = rs_id.is_some();
     let rs_is_imported = rs_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(curvebook_doc::ResultSheet::is_imported);
-    let edit_en = ctx.modal_enabled && on_result_sheet && !rs_is_imported;
+    let rs_is_frozen = rs_id.as_ref().and_then(|id| doc.result_sheet(id)).is_some_and(|rs| rs.frozen);
+    let edit_en = ctx.modal_enabled && on_result_sheet && !rs_is_imported && !rs_is_frozen;
     let edit_reason = if !ctx.modal_enabled {
         Some("modal dialog is active")
     } else if !on_result_sheet {
-        Some("Open a ResultSheet to edit analysis parameters")
+        Some(tr(locale, "toolbar.result.edit_params_need_result"))
     } else if rs_is_imported {
-        Some("imported result snapshots are read-only")
+        Some(tr(locale, "toolbar.result.imported_readonly"))
+    } else if rs_is_frozen {
+        Some(tr(locale, "toolbar.result.frozen_readonly"))
     } else {
         None
     };
@@ -261,13 +265,13 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                 IconId::GitFork,
                 tr(locale, "toolbar.data_analyzed"),
                 "analysis.retargetData",
-                ctx.modal_enabled && on_result_sheet,
+                ctx.modal_enabled && on_result_sheet && !rs_is_frozen,
             ),
         );
         retarget_spec.retarget_sheet_id = rs_id.clone();
         let retarget_btn = BandItemSpec::flat(retarget_spec);
 
-        let recalc_enabled = on_result_sheet && !rs_is_imported;
+        let recalc_enabled = on_result_sheet && !rs_is_imported && !rs_is_frozen;
         let recalc_opts = b
             .ui_act_with(
                 "toolbar.recalculate.options",
@@ -311,10 +315,26 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     if matches!(ctx.context, Tier2SheetContext::GraphSheet) {
         // Graph Analysis (`1×2`, paired splits):
         // Row 0: `Analyze / Add Fit ▾` (Purple)
-        // Row 1: `Change Data ▾` (Neutral)
-        let change_data_opts =
-            b.ui_act("toolbar.graph_change_data.options", IconId::GitFork, tr(locale, "toolbar.source_data"), "", true, false).with_dropdown(vec![
-                b.cmd_opt("toolbar.graph_change_data.source", tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", false, json!({}), None),
+        // Row 1: `Source Data / Graph Options ▾` (Neutral)
+        let go_source_btn =
+            b.ui_act("toolbar.go_to_source_data", IconId::Table, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false);
+        let graph_options = b.ui_act("toolbar.graph_options", IconId::Ruler, tr(locale, "toolbar.overflow"), "", true, false).with_dropdown(
+            [
+                b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
+                b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
+                b.cmd_opt(
+                    "toolbar.graph_options.update_figure_style",
+                    tr(locale, "cmd.ui.graph.updateFigureStyle"),
+                    "ui.graph.updateFigureStyle",
+                    false,
+                    json!({}),
+                    None,
+                ),
+            ]
+            .into_iter()
+            .chain(size_dropdown_btn(ctx).dropdown_items)
+            .chain([
+                band_item_to_dropdown_opt(&go_source_btn),
                 b.cmd_opt("toolbar.graph_change_data.family", tr(locale, "cmd.ui.family.goToSource"), "ui.family.goToSource", false, json!({}), None),
                 b.cmd_opt(
                     "toolbar.graph_change_data.bubble",
@@ -324,11 +344,12 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                     json!({}),
                     None,
                 ),
-                b.cmd_opt("toolbar.graph_change_data.style", "Apply Style From…", "ui.applyStyleFrom.open", false, json!({}), None),
-            ]);
+            ])
+            .collect(),
+        );
         let change_data_split = b
             .ui_act("toolbar.graph_change_data", IconId::GitFork, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false)
-            .split_with(change_data_opts);
+            .split_with(graph_options);
         return CaptionedGroupDef::grid(
             CaptionedGroupId::Analysis,
             "toolbar.group.analysis",
@@ -396,10 +417,17 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     let normalize_sim_btn = b
         .ui_act("toolbar.normalize_simulate", IconId::Sliders, tr(locale, "toolbar.transform"), "", !ctx.active_id_str.is_empty(), false)
         .with_dropdown(vec![
-            b.cmd_opt("toolbar.normalize_simulate.normalize", "Normalize…", "transform.run", true, json!({ "sheet_id": ctx.active_id_str }), None),
+            b.cmd_opt(
+                "toolbar.normalize_simulate.normalize",
+                tr(locale, "toolbar.transform.normalize"),
+                "transform.run",
+                true,
+                json!({ "sheet_id": ctx.active_id_str }),
+                None,
+            ),
             b.cmd_opt(
                 "toolbar.normalize_simulate.baseline",
-                "Remove Baseline…",
+                tr(locale, "toolbar.transform.remove_baseline"),
                 "transform.run",
                 true,
                 json!({ "sheet_id": ctx.active_id_str }),
@@ -407,7 +435,7 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
             ),
             b.cmd_opt(
                 "toolbar.normalize_simulate.transform",
-                "Transform Values…",
+                tr(locale, "toolbar.transform.values"),
                 "transform.run",
                 true,
                 json!({ "sheet_id": ctx.active_id_str }),
@@ -442,44 +470,132 @@ fn text_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let text_selected = text_sel.enabled;
     let align_enabled = text_sel.align_enabled;
     let need_text_reason = tr(locale, "tooltip.disabled.need_text_selection");
-    let align_reason =
-        if text_selected && !align_enabled { "Alignment applies to graph titles, text boxes, and layout callouts." } else { need_text_reason };
+    let align_reason = if text_selected && !align_enabled { tr(locale, "toolbar.text.align_disabled_reason") } else { need_text_reason };
     let font_btn = b
-        .ui_act_with("toolbar.text_font", IconId::TextAa, "Font", "", UiActOpts::enabled(text_selected).reason(Some(need_text_reason)))
+        .ui_act_with(
+            "toolbar.text_font",
+            IconId::TextAa,
+            tr(locale, "toolbar.text.font"),
+            "",
+            UiActOpts::enabled(text_selected).reason(Some(need_text_reason)),
+        )
         .with_dropdown(vec![
-            b.cmd_opt("toolbar.text_font.sans", "Sans (ChartSans)", "ui.text.setFont", false, json!({ "font_family": "ChartSans" }), None),
-            b.cmd_opt("toolbar.text_font.serif", "Serif (ChartSerif)", "ui.text.setFont", false, json!({ "font_family": "ChartSerif" }), None),
-            b.cmd_opt("toolbar.text_font.mono", "Mono (ChartMono)", "ui.text.setFont", false, json!({ "font_family": "ChartMono" }), None),
+            b.cmd_opt(
+                "toolbar.text_font.sans",
+                tr(locale, "toolbar.text.font_sans"),
+                "ui.text.setFont",
+                false,
+                json!({ "font_family": "ChartSans" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.text_font.serif",
+                tr(locale, "toolbar.text.font_serif"),
+                "ui.text.setFont",
+                false,
+                json!({ "font_family": "ChartSerif" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.text_font.mono",
+                tr(locale, "toolbar.text.font_mono"),
+                "ui.text.setFont",
+                false,
+                json!({ "font_family": "ChartMono" }),
+                None,
+            ),
         ]);
     let size_btn = b
-        .ui_act_with("toolbar.text_size", IconId::TextAa, "Size", "", UiActOpts::enabled(text_selected).reason(Some(need_text_reason)))
+        .ui_act_with(
+            "toolbar.text_size",
+            IconId::TextAa,
+            tr(locale, "toolbar.size"),
+            "",
+            UiActOpts::enabled(text_selected).reason(Some(need_text_reason)),
+        )
         .with_dropdown(vec![
             b.cmd_opt("toolbar.text_size.10", "10 pt", "ui.text.setSize", false, json!({ "font_size_pt": 10.0 }), None),
             b.cmd_opt("toolbar.text_size.14", "14 pt", "ui.text.setSize", false, json!({ "font_size_pt": 14.0 }), None),
         ]);
-    let larger_btn = b.ui_act("toolbar.text_larger", IconId::TextIncrease, "Larger", "ui.text.larger", text_selected, false);
-    let smaller_btn = b.ui_act("toolbar.text_smaller", IconId::TextDecrease, "Smaller", "ui.text.smaller", text_selected, false);
-    let bold_btn =
-        b.ui_act("toolbar.text_bold", IconId::TextB, "Bold", "ui.text.toggleBold", text_selected, false).with_active_fill(text_sel.bold_active);
+    let larger_btn = b.ui_act("toolbar.text_larger", IconId::TextIncrease, tr(locale, "toolbar.text.larger"), "ui.text.larger", text_selected, false);
+    let smaller_btn =
+        b.ui_act("toolbar.text_smaller", IconId::TextDecrease, tr(locale, "toolbar.text.smaller"), "ui.text.smaller", text_selected, false);
+    let bold_btn = b
+        .ui_act("toolbar.text_bold", IconId::TextB, tr(locale, "toolbar.text.bold"), "ui.text.toggleBold", text_selected, false)
+        .with_active_fill(text_sel.bold_active);
     let italic_btn = b
-        .ui_act("toolbar.text_italic", IconId::TextItalic, "Italic", "ui.text.toggleItalic", text_selected, false)
+        .ui_act("toolbar.text_italic", IconId::TextItalic, tr(locale, "toolbar.text.italic"), "ui.text.toggleItalic", text_selected, false)
         .with_active_fill(text_sel.italic_active);
     let underline_btn = b
-        .ui_act("toolbar.text_underline", IconId::TextUnderline, "Underline", "ui.text.toggleUnderline", text_selected, false)
+        .ui_act(
+            "toolbar.text_underline",
+            IconId::TextUnderline,
+            tr(locale, "toolbar.text.underline"),
+            "ui.text.toggleUnderline",
+            text_selected,
+            false,
+        )
         .with_active_fill(text_sel.underline_active);
     let color_btn = b
-        .ui_act_with("toolbar.text_color", IconId::TextColor, "Color", "", UiActOpts::enabled(text_selected).reason(Some(need_text_reason)))
+        .ui_act_with(
+            "toolbar.text_color",
+            IconId::TextColor,
+            tr(locale, "inspector.graph.color"),
+            "",
+            UiActOpts::enabled(text_selected).reason(Some(need_text_reason)),
+        )
         .with_dropdown(vec![
-            b.cmd_opt("toolbar.text_color.black", "Black (#000000)", "ui.text.setColor", false, json!({ "color": "#000000" }), None),
-            b.cmd_opt("toolbar.text_color.blue", "Blue (#0072B2)", "ui.text.setColor", false, json!({ "color": "#0072B2" }), None),
-            b.cmd_opt("toolbar.text_color.vermilion", "Vermilion (#D55E00)", "ui.text.setColor", false, json!({ "color": "#D55E00" }), None),
+            b.cmd_opt(
+                "toolbar.text_color.black",
+                tr(locale, "toolbar.text.color_black"),
+                "ui.text.setColor",
+                false,
+                json!({ "color": "#000000" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.text_color.blue",
+                tr(locale, "toolbar.text.color_blue"),
+                "ui.text.setColor",
+                false,
+                json!({ "color": "#0072B2" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.text_color.vermilion",
+                tr(locale, "toolbar.text.color_vermilion"),
+                "ui.text.setColor",
+                false,
+                json!({ "color": "#D55E00" }),
+                None,
+            ),
         ]);
     let align_btn = b
-        .ui_act_with("toolbar.text_align", IconId::TextAlignLeft, "Align", "", UiActOpts::enabled(align_enabled).reason(Some(align_reason)))
+        .ui_act_with(
+            "toolbar.text_align",
+            IconId::TextAlignLeft,
+            tr(locale, "toolbar.align"),
+            "",
+            UiActOpts::enabled(align_enabled).reason(Some(align_reason)),
+        )
         .with_dropdown(vec![
-            b.cmd_opt("toolbar.text_align.left", "Align Left", "ui.text.setAlign", false, json!({ "align": "left" }), None),
-            b.cmd_opt("toolbar.text_align.center", "Align Center", "ui.text.setAlign", false, json!({ "align": "center" }), None),
-            b.cmd_opt("toolbar.text_align.right", "Align Right", "ui.text.setAlign", false, json!({ "align": "right" }), None),
+            b.cmd_opt("toolbar.text_align.left", tr(locale, "toolbar.text.align_left"), "ui.text.setAlign", false, json!({ "align": "left" }), None),
+            b.cmd_opt(
+                "toolbar.text_align.center",
+                tr(locale, "toolbar.text.align_center"),
+                "ui.text.setAlign",
+                false,
+                json!({ "align": "center" }),
+                None,
+            ),
+            b.cmd_opt(
+                "toolbar.text_align.right",
+                tr(locale, "toolbar.text.align_right"),
+                "ui.text.setAlign",
+                false,
+                json!({ "align": "right" }),
+                None,
+            ),
         ]);
     let text_options = b
         .ui_act_with(
@@ -510,11 +626,18 @@ fn exclude_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
     b.ui_act("toolbar.exclude", IconId::ExcludeCell, tr(locale, "toolbar.exclude"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.exclude.cells", "Exclude Cells", "table.excludeCells", true, json!({ "sheet_id": ctx.active_id_str }), None),
-        b.cmd_opt("toolbar.exclude.reason", "Exclude with Reason…", "ui.grid.excludeWithReason", false, json!({}), None),
+        b.cmd_opt(
+            "toolbar.exclude.cells",
+            tr(locale, "cmd.table.excludeCells"),
+            "table.excludeCells",
+            true,
+            json!({ "sheet_id": ctx.active_id_str }),
+            None,
+        ),
+        b.cmd_opt("toolbar.exclude.reason", tr(locale, "cmd.ui.grid.excludeWithReason"), "ui.grid.excludeWithReason", false, json!({}), None),
         b.cmd_opt(
             "toolbar.exclude.audit",
-            "Exclusion Audit Report",
+            tr(locale, "toolbar.exclude.audit_report"),
             "table.exclusionAuditReport",
             true,
             json!({ "sheet_id": ctx.active_id_str }),
@@ -527,7 +650,14 @@ fn sample_prune_dropdown_btn(ctx: &GroupBuildCtx<'_>) -> BandItemSpec {
     let b = &ctx.b;
     let locale = ctx.locale;
     b.ui_act("toolbar.sample", IconId::Shuffle, tr(locale, "toolbar.sample"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.sample.prune", "Prune Rows…", "transform.run", true, json!({ "sheet_id": ctx.active_id_str }), None),
+        b.cmd_opt(
+            "toolbar.sample.prune",
+            tr(locale, "toolbar.transform.prune_rows"),
+            "transform.run",
+            true,
+            json!({ "sheet_id": ctx.active_id_str }),
+            None,
+        ),
         b.cmd_opt("toolbar.sample.rows", tr(locale, "menu.data.random_sample"), "ui.table.randomSampleRows", false, json!({}), None),
         b.cmd_opt("toolbar.sample.randomize", tr(locale, "menu.data.randomize_groups"), "ui.table.randomizeGroups", false, json!({}), None),
     ])
@@ -722,28 +852,17 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     palette_btn.action.tooltip = tr(locale, "studio.tip.palette_choose").to_owned();
     palette_btn.opens_palette_gallery = true;
 
+    let apply_style_btn =
+        b.ui_act("toolbar.apply_style_from", IconId::PaintRoller, tr(locale, "btn.apply_style_from"), "ui.applyStyleFrom.open", true, false);
     let format_points_btn = b.ui_act("toolbar.format_points", IconId::ScatterDots, tr(locale, "toolbar.points"), "ui.formatPoints.open", true, false);
     let format_graph_btn = b.ui_act("toolbar.format", IconId::Sliders, tr(locale, "toolbar.format"), "ui.inspector.open", true, false);
-    let apply_style_btn = b.ui_act("toolbar.apply_style_from", IconId::SlidersHorizontal, "Style", "ui.applyStyleFrom.open", true, false);
-    let go_source_btn =
-        b.ui_act("toolbar.go_to_source_data", IconId::Table, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false);
-    let graph_options = b.ui_act("toolbar.graph_options", IconId::Ruler, tr(locale, "toolbar.overflow"), "", true, false).with_dropdown(
-        [
-            b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
-            b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
-        ]
-        .into_iter()
-        .chain(size_dropdown_btn(ctx).dropdown_items)
-        .chain([band_item_to_dropdown_opt(&apply_style_btn), band_item_to_dropdown_opt(&go_source_btn)])
-        .collect(),
-    );
 
     let change_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Change,
         "toolbar.group.change",
         tr(locale, "menu.change").to_owned(),
         IconId::ChartLineUp,
-        [vec![graph_type_btn, format_axes_btn, palette_btn], vec![format_points_btn, format_graph_btn, graph_options]],
+        [vec![graph_type_btn, format_axes_btn, palette_btn], vec![format_points_btn, format_graph_btn, apply_style_btn]],
     );
 
     // Draw (`1×2`, paired splits):

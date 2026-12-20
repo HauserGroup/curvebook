@@ -14,9 +14,9 @@ use curvebook_math::SafeClamp;
 use egui::{Align, Align2, Area, Color32, Context, FontId, Id, Label, Layout, Margin, Order, Pos2, Rect, RichText, Sense, Stroke, Vec2, WidgetInfo};
 
 use super::buttons::{ButtonSpec, ButtonWidth, secondary_button};
-use crate::egui_shell::Tokens;
-use crate::egui_shell::icons::IconPalette;
-use crate::inspect::ZLayer;
+use crate::Tokens;
+use crate::icons::IconPalette;
+use crate::z_layer::ZLayer;
 
 /// Number of uniform `x` samples per curve used to build the arc-length lookup table.
 const ARC_SAMPLES: usize = 128;
@@ -339,7 +339,7 @@ pub fn show_busy_card(ctx: &Context, tokens: &Tokens, spec: BusyCardSpec<'_>) ->
 #[cfg(test)]
 mod tests {
     use super::{CURVES, flexoki_brand_colors, paint_flexoki_ribbon_trace, ribbon_curve_window};
-    use crate::egui_shell::Tokens;
+    use crate::Tokens;
     use crate::theme::UiThemeMode;
 
     #[test]

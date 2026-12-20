@@ -10,7 +10,7 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 8. Import Warnings Modal (R10.29)
@@ -104,7 +104,7 @@ pub(super) fn render_import_warnings_modal(
                 tokens,
                 intents,
                 |ui, meta, intents| {
-                    if app_button(
+                    if app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -116,6 +116,7 @@ pub(super) fn render_import_warnings_modal(
                             disabled_reason: (count == 0).then_some("No warnings to copy"),
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.warnings_copy"),
                     )
                     .clicked()
                     {
@@ -228,7 +229,7 @@ pub(super) fn render_import_project_mode_modal(
                 tokens,
                 intents,
                 |ui, meta, intents| {
-                    if app_button(
+                    if app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -240,13 +241,14 @@ pub(super) fn render_import_project_mode_modal(
                             disabled_reason: None,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.new_window"),
                     )
                     .clicked()
                     {
                         intents.push_ui(cmd_owned.clone(), json!({ "path": path_owned, "new_window": true }));
                         intents.push(UiIntent::CloseAllModals);
                     }
-                    if app_button(
+                    if app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -258,6 +260,7 @@ pub(super) fn render_import_project_mode_modal(
                             disabled_reason: None,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.replace"),
                     )
                     .clicked()
                     {
@@ -282,7 +285,7 @@ pub(super) fn render_import_project_mode_modal(
                     {
                         intents.push(UiIntent::CloseAllModals);
                     }
-                    if app_button(
+                    if app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -294,6 +297,7 @@ pub(super) fn render_import_project_mode_modal(
                             disabled_reason: None,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.import.merge"),
                     )
                     .clicked()
                     {

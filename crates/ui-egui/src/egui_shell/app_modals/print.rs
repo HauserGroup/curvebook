@@ -14,7 +14,7 @@ use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds, modal_label_with_tooltip, render_trailing_modal_footer};
 
 // ============================================================================
 // 5. Print & About Modals (§8.14)
@@ -64,7 +64,7 @@ pub(super) fn render_print_modal(
                 ui.label(egui::RichText::new(sheet_summary).color(tokens.text_muted));
                 ui.add_space(4.0);
             }
-            ui.label(egui::RichText::new("Printer Queue").strong());
+            FormCtx::modal(ui, tokens, meta).section_title_with_tooltip(tr(locale, "print.printer_queue"), tr(locale, "tooltip.app.print.queue"));
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
                 if app_button(
@@ -115,7 +115,7 @@ pub(super) fn render_print_modal(
                 step_per_pt: 0.25,
                 decimals: 0,
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("print.copies", "Copies", 1.0, 999.0)
+                ..ScrubUnitFieldConfig::new("print.copies", tr(locale, "print.copies"), 1.0, 999.0)
             };
             let c_out = render_scrub_unit_field(ui, f64::from(pd.copies), &mut state.print_copies_spinner, copies_cfg, tokens, meta);
             if let Some(val) = c_out.committed_value {
@@ -128,7 +128,7 @@ pub(super) fn render_print_modal(
                 step_per_pt: 1.0,
                 decimals: 0,
                 allow_unit_switch: false,
-                ..ScrubUnitFieldConfig::new("print.scale_percent", "Physical Scale", 10.0, 400.0)
+                ..ScrubUnitFieldConfig::new("print.scale_percent", tr(locale, "print.physical_scale"), 10.0, 400.0)
             };
             let s_out = render_scrub_unit_field(ui, pd.job.scale_percent, &mut state.print_scale_spinner, scale_cfg, tokens, meta);
             if let Some(val) = s_out.committed_value {
@@ -140,7 +140,13 @@ pub(super) fn render_print_modal(
             ui.add_space(4.0);
             let mut crops = pd.job.crop_marks;
             let crop_lbl = tr(locale, "print.crop_marks");
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox("print.crop_marks", crop_lbl, crops, &ControlEnablement::enabled()) {
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
+                "print.crop_marks",
+                crop_lbl,
+                crops,
+                &ControlEnablement::enabled(),
+                tr(locale, "tooltip.app.print.crop_marks"),
+            ) {
                 crops = !crops;
                 let mut next = pd.clone();
                 next.job.crop_marks = crops;
@@ -157,7 +163,7 @@ pub(super) fn render_print_modal(
                     max_pt: 36.0,
                     step_pt: 0.5,
                     enabled: crops,
-                    disabled_reason: (!crops).then_some("Enable Crop Marks first to configure bleed"),
+                    disabled_reason: (!crops).then(|| tr(locale, "print.bleed_disabled_reason")),
                 },
                 &mut state.print_bleed_spinner,
                 tokens,
@@ -171,9 +177,18 @@ pub(super) fn render_print_modal(
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
-                ui.label(tr(normalize_locale(&app.locale), "w5.export.colorspace"));
-                for (lbl, cs) in [("sRGB", PdfColorSpace::Srgb), ("CMYK", PdfColorSpace::Cmyk), ("Grayscale", PdfColorSpace::Grayscale)] {
-                    if app_button(
+                modal_label_with_tooltip(
+                    ui,
+                    tokens,
+                    tr(normalize_locale(&app.locale), "w5.export.colorspace"),
+                    tr(locale, "tooltip.app.print.color_space"),
+                );
+                for (lbl, cs, tip_key) in [
+                    ("sRGB", PdfColorSpace::Srgb, "tooltip.app.export.color_srgb"),
+                    ("CMYK", PdfColorSpace::Cmyk, "tooltip.app.export.color_cmyk"),
+                    (tr(locale, "inspector.cvd.grayscale"), PdfColorSpace::Grayscale, "tooltip.app.export.color_gray"),
+                ] {
+                    if app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -185,6 +200,7 @@ pub(super) fn render_print_modal(
                             disabled_reason: None,
                         },
                         tokens,
+                        tr(locale, tip_key),
                     )
                     .clicked()
                     {
@@ -198,7 +214,13 @@ pub(super) fn render_print_modal(
             ui.add_space(4.0);
             let submit_os = pd.submit_to_os;
             let direct_lbl = tr(locale, "print.direct_queue");
-            if FormCtx::modal(ui, tokens, meta).modal_checkbox("print.submit_to_os", direct_lbl, submit_os, &ControlEnablement::enabled()) {
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
+                "print.submit_to_os",
+                direct_lbl,
+                submit_os,
+                &ControlEnablement::enabled(),
+                tr(locale, "tooltip.app.print.direct_queue"),
+            ) {
                 let mut next = pd.clone();
                 next.submit_to_os = !submit_os;
                 intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
@@ -224,7 +246,7 @@ pub(super) fn render_print_modal(
                 tokens,
                 &mut **intents,
                 |ui, meta, intents| {
-                    if app_button(
+                    if app_button_with_tooltip(
                         ui,
                         meta,
                         AppBtn {
@@ -236,6 +258,7 @@ pub(super) fn render_print_modal(
                             disabled_reason: None,
                         },
                         tokens,
+                        tr(locale, "tooltip.app.print.system_dialog"),
                     )
                     .clicked()
                     {

@@ -74,7 +74,7 @@ A `.curvebook` archive bundles all data tables, exclusion notes, plate well orig
 
 | Format or record | Current version | Migration and compatibility |
 |---|---:|---|
-| Project and template (`document.json`, `manifest.json`) | 15 | Upgrades schemas 0–15 automatically; rejects versions > 15. |
+| Project and template (`document.json`, `manifest.json`) | 17 | Upgrades schemas 0–17 automatically; rejects versions > 17. |
 | Plate map layout (`.cbplate`) | 1 | Upgrades legacy v0 to v1 in memory; rejects versions > 1. |
 | User preferences (`preferences.json`) | 1 | Preserves unknown extension keys; refuses to overwrite versions > 1. |
 | Recovery WAL (`ops.journal` / `curvebook.lock`) | 2 / 1 | Validates per-line CRC-32; upgrades v1 journals to v2 in memory. |

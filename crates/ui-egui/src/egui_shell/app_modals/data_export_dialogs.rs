@@ -11,7 +11,7 @@ use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 9b. Export All Data Tables: Existing Files Modal (R10.29)
@@ -100,16 +100,21 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                         enabled: true,
                         disabled_reason: None,
                     };
-                    if app_button(ui, meta, btn, tokens).clicked() {
+                    if app_button_with_tooltip(ui, meta, btn, tokens, tr(locale, "tooltip.app.csv_export.existing_replace")).clicked() {
                         push_export_existing_files_choice(intents, "replace");
                     }
                 },
                 |ui, meta, intents| {
-                    for (widget_id, label, selected, choice) in
-                        [("modal.cancel", cancel_lbl, false, "cancel"), ("export_existing_files.keep_both", keep_lbl, true, "keep_both")]
-                    {
+                    for (widget_id, label, selected, choice, tip_key) in [
+                        ("modal.cancel", cancel_lbl, false, "cancel", None),
+                        ("export_existing_files.keep_both", keep_lbl, true, "keep_both", Some("tooltip.app.csv_export.existing_keep")),
+                    ] {
                         let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None };
-                        if app_button(ui, meta, btn, tokens).clicked() {
+                        let resp = match tip_key {
+                            Some(k) => app_button_with_tooltip(ui, meta, btn, tokens, tr(locale, k)),
+                            None => app_button(ui, meta, btn, tokens),
+                        };
+                        if resp.clicked() {
                             push_export_existing_files_choice(intents, choice);
                         }
                     }
@@ -218,7 +223,8 @@ pub(super) fn render_csv_export_options_modal(
             if let CsvExportTargetKind::ResultSheet { sheet_id } = target
                 && let Some(res) = doc.result_sheet(sheet_id)
             {
-                ui.label(egui::RichText::new(tr(locale, "export.csv.tabs_label")).strong().color(tokens.text_primary));
+                FormCtx::modal(ui, tokens, meta)
+                    .section_title_with_tooltip(tr(locale, "export.csv.tabs_label"), tr(locale, "tooltip.app.csv_export.tabs"));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.set_max_width(body_w);
@@ -259,7 +265,8 @@ pub(super) fn render_csv_export_options_modal(
                 ui.add_space(8.0);
             }
 
-            ui.label(egui::RichText::new(tr(locale, "export.csv.delimiter_label")).strong().color(tokens.text_primary));
+            FormCtx::modal(ui, tokens, meta)
+                .section_title_with_tooltip(tr(locale, "export.csv.delimiter_label"), tr(locale, "tooltip.app.csv_export.delimiter"));
             ui.add_space(4.0);
             {
                 let mut fctx = FormCtx::modal(ui, tokens, meta);
@@ -278,7 +285,8 @@ pub(super) fn render_csv_export_options_modal(
             }
 
             ui.add_space(8.0);
-            ui.label(egui::RichText::new(tr(locale, "export.csv.decimal_label")).strong().color(tokens.text_primary));
+            FormCtx::modal(ui, tokens, meta)
+                .section_title_with_tooltip(tr(locale, "export.csv.decimal_label"), tr(locale, "tooltip.app.csv_export.decimal"));
             ui.add_space(4.0);
             {
                 let mut fctx = FormCtx::modal(ui, tokens, meta);

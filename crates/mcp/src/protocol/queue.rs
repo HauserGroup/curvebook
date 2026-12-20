@@ -468,4 +468,61 @@ mod tests {
         assert_eq!(pending.len(), MAX_QUEUED_FRAMES + 1, "drops past the cap coalesce into one bounded entry");
         assert_eq!(pending.last(), Some(&Value::Null), "drops past the cap must still be answered");
     }
+
+    #[test]
+    fn try_push_recoverable_error_respects_capacity_and_closed_state() {
+        use super::{PoppedItem, QueuedFrame};
+
+        let (queue, wake_rx) = BoundedFrameQueue::new(2, 1 << 20);
+        // Open queue below capacity enqueues a RecoverableError frame.
+        assert!(queue.try_push_recoverable_error(json!(1), FramingMode::Newline, -32600, String::from("bad req")));
+        assert!(queue.try_push_recoverable_error(json!(2), FramingMode::Newline, -32600, String::from("bad req 2")));
+        assert!(pending_overload_ids(&queue).is_empty(), "within capacity must not spill to overload");
+
+        // At exact capacity (`len == max_frames`), recoverable error must spill to overload instead of exceeding max_frames.
+        assert!(queue.try_push_recoverable_error(json!(3), FramingMode::Newline, -32600, String::from("overflow")));
+        assert_eq!(pending_overload_ids(&queue), [json!(3)], "full queue must record overload error");
+
+        // Overload errors drain before queued frames, then the two recoverable errors follow.
+        assert!(matches!(queue.pop_next(&wake_rx), Some(PoppedItem::OverloadError { ref id, .. }) if id == &json!(3)));
+        assert!(matches!(
+            queue.pop_next(&wake_rx),
+            Some(PoppedItem::Frame(QueuedFrame::RecoverableError { ref id, code: -32600, .. })) if id == &json!(1)
+        ));
+        assert!(matches!(
+            queue.pop_next(&wake_rx),
+            Some(PoppedItem::Frame(QueuedFrame::RecoverableError { ref id, code: -32600, .. })) if id == &json!(2)
+        ));
+
+        // Closed queue must reject new recoverable errors and return false.
+        queue.close_and_clear();
+        assert!(!queue.try_push_recoverable_error(json!(4), FramingMode::Newline, -32600, String::from("after close")));
+    }
+
+    #[test]
+    fn push_terminal_records_only_first_event_and_ignores_closed_queue() {
+        use super::{PoppedItem, TerminalEvent};
+
+        let (queue, wake_rx) = BoundedFrameQueue::new(2, 1 << 20);
+        queue.push_terminal(TerminalEvent::Eof);
+        // Second terminal event on an open queue must not overwrite the first.
+        queue.push_terminal(TerminalEvent::FatalError {
+            id: Value::Null,
+            mode: FramingMode::Newline,
+            code: -32700,
+            message: String::from("should not overwrite"),
+        });
+        {
+            let guard = queue.inner.lock().expect("queue lock");
+            assert!(matches!(guard.terminal, Some(TerminalEvent::Eof)), "open queue must store first terminal event without overwriting");
+        }
+        assert!(matches!(queue.pop_next(&wake_rx), Some(PoppedItem::Terminal(TerminalEvent::Eof))));
+
+        // Closed queue with `terminal == None` must ignore `push_terminal`.
+        let (closed_queue, _closed_rx) = BoundedFrameQueue::new(2, 1 << 20);
+        closed_queue.close_and_clear();
+        closed_queue.push_terminal(TerminalEvent::Eof);
+        let has_terminal = closed_queue.inner.lock().map(|s| s.terminal.is_some()).unwrap_or(true);
+        assert!(!has_terminal, "closed queue must not accept terminal events");
+    }
 }

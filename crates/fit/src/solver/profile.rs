@@ -569,4 +569,78 @@ mod tests {
             "reduced LM collapsing at implicit domain wall with nonzero projected gradient must not report converged=true (work={work:?})"
         );
     }
+
+    #[test]
+    fn reduced_uses_relational_layout_checks_relational_flag_length_and_identity_order() {
+        use curvebook_doc::{RelationalConstraint, RelationalConstraintOp};
+
+        let model = ImplicitWallModel;
+        let datasets = [DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: vec![DataPoint::xy(0.0, 1.0), DataPoint::xy(1.0, 2.0), DataPoint::xy(2.0, 3.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let hooks = HookContext::default();
+
+        let plain = ParameterLayout::build(&model, &datasets, &hooks, &[]).expect("plain layout");
+        assert!(!reduced_uses_relational_layout(&plain, &[0, 1]));
+
+        let rel_constraints =
+            [RelationalConstraint { lhs_param: "b".to_owned(), rhs_param: "a".to_owned(), op: RelationalConstraintOp::GreaterOrEqual, margin: 1.0 }];
+        let rel = ParameterLayout::build_with_constraints(&model, &datasets, &hooks, &[], &rel_constraints).expect("rel layout");
+        assert!(reduced_uses_relational_layout(&rel, &[0, 1]));
+        assert!(!reduced_uses_relational_layout(&rel, &[0]));
+        assert!(!reduced_uses_relational_layout(&rel, &[1, 0]));
+    }
+
+    #[test]
+    fn project_reduced_enforces_box_bounds_or_relational_feasibility() {
+        use curvebook_doc::{ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp};
+
+        let mut box_theta = [-5.0, 20.0];
+        let box_bounds = [(Some(0.0), Some(10.0)), (Some(1.0), Some(8.0))];
+        project_reduced(&mut box_theta, &box_bounds, None);
+        assert_eq!(box_theta, [0.0, 8.0]);
+
+        let model = ImplicitWallModel;
+        let datasets = [DatasetSeries {
+            data_set_index: 0,
+            label: "A".to_owned(),
+            points: vec![DataPoint::xy(0.0, 1.0), DataPoint::xy(1.0, 2.0), DataPoint::xy(2.0, 3.0)],
+            unknowns_y: Vec::new(),
+            unknowns_x: Vec::new(),
+            is_pre_summarized: false,
+            column_title_value: None,
+        }];
+        let rules = [
+            ParameterRule {
+                name: "a".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(1.0),
+                lower_bound: Some(0.0),
+                upper_bound: Some(10.0),
+            },
+            ParameterRule {
+                name: "b".to_owned(),
+                scope: ParameterScope::Local,
+                initial_override: Some(3.0),
+                lower_bound: Some(0.0),
+                upper_bound: Some(5.0),
+            },
+        ];
+        let rel_constraints =
+            [RelationalConstraint { lhs_param: "b".to_owned(), rhs_param: "a".to_owned(), op: RelationalConstraintOp::GreaterOrEqual, margin: 2.0 }];
+        let rel = ParameterLayout::build_with_constraints(&model, &datasets, &HookContext::default(), &rules, &rel_constraints).expect("rel layout");
+        let u_bounds = rel.u_bounds();
+        // u = [a=4.0, gap=2.0] satisfies u_bounds, but decodes to b = 6.0 > 5.0 (violating upper bound on b).
+        let mut rel_u = [4.0, 2.0];
+        project_reduced(&mut rel_u, &u_bounds, Some(&rel));
+        let orig = rel.u_to_theta(&rel_u);
+        assert!(rel.check_orig_bounds(&orig), "decoded orig={orig:?} must satisfy box bounds");
+        assert!(orig[1] >= orig[0] + 2.0 - 1e-12, "decoded orig={orig:?} must satisfy relational constraint");
+    }
 }

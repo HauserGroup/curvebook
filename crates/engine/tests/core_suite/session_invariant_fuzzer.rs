@@ -442,8 +442,12 @@ fn check_no_unhealthy_upstream(doc: &ProjectDocument, rs: &ResultSheet, visited:
             continue;
         }
         if let Some(up_rs) = doc.result_sheet(&up_id) {
+            if up_rs.frozen {
+                // Frozen result sheets intentionally hold their cached snapshot.
+                continue;
+            }
             match &up_rs.status {
-                ResultStatus::UpToDate => {
+                ResultStatus::UpToDate | ResultStatus::FrozenStale => {
                     if let Some(next_id) = &up_rs.analysis.source_sheet_id {
                         stack.push(next_id.clone());
                     }

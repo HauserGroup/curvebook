@@ -13,11 +13,11 @@ use super::{
     ButtonRole, TooltipMode, centered_singleline_text_y, elided_galley, nested_corner_radius, paint_focus_ring_snapped, paint_rect_snapped,
     record_visible_viewport, record_visible_viewport_ranked, role_colors, show_float_frame, show_resolved_tooltip, snap_rect_px, snap_stroke_px,
 };
-use crate::egui_shell::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, Tokens};
-use crate::inspect::ZLayer;
+use crate::z_layer::ZLayer;
+use crate::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, Tokens};
 
 /// Single interactive thumbnail card inside [`render_gallery_well`].
-pub(crate) struct GalleryItemSpec<'a> {
+pub struct GalleryItemSpec<'a> {
     pub widget_id: &'a str,
     pub accessible_name: &'a str,
     pub caption: Option<&'a str>,
@@ -30,7 +30,7 @@ pub(crate) struct GalleryItemSpec<'a> {
 }
 
 /// Optional trailing **More…** trigger inside [`render_gallery_well`].
-pub(crate) struct GalleryMoreSpec<'a> {
+pub struct GalleryMoreSpec<'a> {
     pub widget_id: &'a str,
     pub label: &'a str,
     pub accessible_name: &'a str,
@@ -41,7 +41,7 @@ pub(crate) struct GalleryMoreSpec<'a> {
 }
 
 /// Configuration for [`render_gallery_well`] (`design-language.md` §7 **Gallery**).
-pub(crate) struct GalleryWellSpec<'a> {
+pub struct GalleryWellSpec<'a> {
     pub gallery_id: &'a str,
     pub card_size: Vec2,
     pub max_columns: Option<usize>,
@@ -56,7 +56,7 @@ pub(crate) struct GalleryWellSpec<'a> {
 }
 
 /// Configuration for [`popover_gallery`] (Tier-2 floating card anchored to a toolbar trigger).
-pub(crate) struct PopoverGallerySpec<'a> {
+pub struct PopoverGallerySpec<'a> {
     pub area_id: Id,
     pub container_widget_id: &'a str,
     pub container_label: &'a str,
@@ -66,7 +66,7 @@ pub(crate) struct PopoverGallerySpec<'a> {
 
 /// Interaction outcome returned by [`render_gallery_well`] and [`popover_gallery`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct GalleryOutput {
+pub struct GalleryOutput {
     pub clicked_index: Option<usize>,
     pub hovered_index: Option<usize>,
     pub more_clicked: bool,
@@ -77,7 +77,7 @@ pub(crate) struct GalleryOutput {
 
 /// Measure the deterministic width of a **More…** button inside an inline gallery well.
 #[must_use]
-pub(crate) fn measure_gallery_more_width(painter: &egui::Painter, tokens: &Tokens, label: &str) -> f32 {
+pub fn measure_gallery_more_width(painter: &egui::Painter, tokens: &Tokens, label: &str) -> f32 {
     let m = tokens.metrics;
     let font = FontId::proportional(m.font_ui_small_pt);
     let galley = painter.layout_no_wrap(label.to_owned(), font, tokens.text_primary);
@@ -86,7 +86,7 @@ pub(crate) fn measure_gallery_more_width(painter: &egui::Painter, tokens: &Token
 
 /// Render a `surface_recessed` gallery well containing thumbnail cards (either one row or a
 /// bounded `max_columns` grid) and an optional trailing **More…** button.
-pub(crate) fn render_gallery_well(
+pub fn render_gallery_well(
     ui: &mut Ui,
     tokens: &Tokens,
     mut meta: Option<&mut FrameInspectMeta>,
@@ -442,7 +442,7 @@ fn handle_gallery_keyboard_nav(ctx: &Context, targets: &[(Id, bool)], cols: usiz
 /// Render a Tier-2 floating popover gallery (`show_float_frame` around [`render_gallery_well`]),
 /// anchored below `spec.anchor` (flipping above when space below is insufficient), with `Esc` and
 /// outside-click dismissal (`design-language.md` §7 **Gallery**, `V3.3`).
-pub(crate) fn popover_gallery(
+pub fn popover_gallery(
     ctx: &Context,
     tokens: &Tokens,
     mut meta: Option<&mut FrameInspectMeta>,
@@ -520,7 +520,7 @@ pub(crate) fn popover_gallery(
     let ak_lbl = spec.container_label.to_owned();
     area_resp.response.widget_info(move || WidgetInfo::labeled(Role::Group, true, ak_lbl.clone()));
     if let Some(m_ref) = meta {
-        m_ref.record(crate::egui_shell::FrameInspectNodeMeta {
+        m_ref.record(crate::FrameInspectNodeMeta {
             egui_id: area_resp.response.id,
             accesskit_id: area_resp.response.id.accesskit_id(),
             widget_id: spec.container_widget_id.to_owned(),

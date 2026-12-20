@@ -542,6 +542,7 @@ fn failure_message_for_status(status: &ResultStatus) -> String {
         ResultStatus::Dirty => String::from("analysis remained dirty after recalculation"),
         ResultStatus::Imported => String::from("analysis was marked imported"),
         ResultStatus::ImportedStale => String::from("analysis was marked stale imported"),
+        ResultStatus::FrozenStale => String::from("analysis is a frozen snapshot whose upstream data changed"),
         ResultStatus::UpToDate => String::new(),
     }
 }

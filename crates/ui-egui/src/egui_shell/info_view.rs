@@ -576,7 +576,7 @@ fn render_constants_pane(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let title_lbl = ui.add(egui::Label::new(RichText::new(const_heading).strong().color(tokens.text_strong)).truncate());
-            title_lbl.on_hover_text(const_heading);
+            let _ = super::ui_kit::show_tooltip(&title_lbl, tokens, super::ui_kit::TooltipSpec::new(const_heading));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add_lbl = "+ Add Constant";
@@ -742,15 +742,12 @@ fn render_constants_pane(
                         }
                     } else {
                         let kind_badge = InfoConstantKind::from_value(&constant.value).badge();
-                        ui.painter().text(
-                            pos2(badge_rect.center().x, badge_rect.center().y),
-                            egui::Align2::CENTER_CENTER,
-                            kind_badge,
-                            FontId::proportional(tokens.metrics.font_ui_small_pt),
-                            tokens.text_muted,
-                        );
+                        let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
+                        ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, kind_badge, font, tokens.text_muted);
                     }
 
+                    let acc_name = constant.name.clone();
+                    row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, is_selected, acc_name.clone()));
                     let row_wid = format!("info.const.{idx}");
                     meta.record_response(
                         ui,
@@ -781,7 +778,7 @@ fn render_constants_pane(
                         }
                     }
                     if name_elided {
-                        row_resp.on_hover_text(&constant.name);
+                        let _ = super::ui_kit::show_tooltip(&row_resp, tokens, super::ui_kit::TooltipSpec::new(&constant.name));
                     }
                 }
             });
@@ -1096,7 +1093,7 @@ fn render_notes_pane(
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let hdr_lbl = ui.add(egui::Label::new(RichText::new(notes_heading).strong().color(tokens.text_strong)).truncate());
-            hdr_lbl.on_hover_text(notes_heading);
+            let _ = super::ui_kit::show_tooltip(&hdr_lbl, tokens, super::ui_kit::TooltipSpec::new(notes_heading));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_enabled = enabled && state.notes_dirty;

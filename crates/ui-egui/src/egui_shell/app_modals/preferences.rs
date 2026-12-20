@@ -7,7 +7,7 @@ use egui::{Context, Key, Ui};
 use serde_json::json;
 
 use crate::UiApp;
-use crate::i18n::{BETA_ACTIVE_LOCALES, is_rtl_locale, locale_display_name, locale_picker_label, normalize_locale, tr};
+use crate::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, is_rtl_locale, locale_display_name, locale_picker_label, normalize_locale, tr};
 use crate::menus::shortcuts::{ShortcutBinding, ShortcutRegistry, normalize_shortcut_combo};
 use crate::modal_predicates::ControlEnablement;
 use crate::theme::UiThemeMode;
@@ -18,7 +18,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds, render_trailing_modal_footer};
 use super::{AppModalsEguiState, PreferencesCategory};
 
 #[derive(Clone, Copy)]
@@ -127,7 +127,7 @@ pub(super) fn render_preferences_modal(
             match state.preferences.active_category {
                 PreferencesCategory::General => render_prefs_general(ui, app, locale, body_w, tokens, meta, intents),
                 PreferencesCategory::Appearance => render_prefs_appearance(ui, prefs_ctx, state, meta, intents),
-                PreferencesCategory::Language => render_prefs_language(ui, locale, body_w, tokens, meta, intents),
+                PreferencesCategory::Language => render_prefs_language(ui, locale, body_w, state, tokens, meta, intents),
                 PreferencesCategory::KeyboardShortcuts => render_prefs_shortcuts(ui, prefs_ctx, state, meta, intents),
             }
         },
@@ -200,30 +200,41 @@ fn render_prefs_general(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    settings_card(ui, tokens, Some("Workspace"), |ui| {
+    settings_card(ui, tokens, Some(tr(locale, "prefs.general.workspace_heading")), |ui| {
         settings_row(
             ui,
             tokens,
             meta,
             SettingsRowSpec {
                 title: tr(locale, "prefs.general.tree_heading"),
-                description: Some("Choose whether results appear in their own folder or nested beneath their source data table."),
+                description: Some(tr(locale, "prefs.general.tree_desc")),
                 tooltip: None,
                 enabled: true,
                 compact: false,
             },
             |ui, meta| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
-                    for (wid, lbl, mode) in [
-                        ("prefs.general.nav_separate", "5-Folder Project Tree", NavigatorNestingMode::SeparateFolders),
-                        ("prefs.general.nav_nested", "Nested Data + Results", NavigatorNestingMode::NestedResultsUnderData),
+                    for (wid, lbl, mode, tip_key) in [
+                        (
+                            "prefs.general.nav_separate",
+                            tr(locale, "prefs.general.nav_separate"),
+                            NavigatorNestingMode::SeparateFolders,
+                            "tooltip.app.prefs.nav_separate",
+                        ),
+                        (
+                            "prefs.general.nav_nested",
+                            tr(locale, "prefs.general.nav_nested"),
+                            NavigatorNestingMode::NestedResultsUnderData,
+                            "tooltip.app.prefs.nav_nested",
+                        ),
                     ] {
                         let selected = app.nav.nesting_mode == mode;
-                        if app_button(
+                        if app_button_with_tooltip(
                             ui,
                             meta,
                             AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None },
                             tokens,
+                            tr(locale, tip_key),
                         )
                         .clicked()
                             && !selected
@@ -249,11 +260,12 @@ fn render_prefs_general(
             },
             |ui, meta| {
                 let alt_menu = app.alt_selects_menu_bar;
-                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
                     "prefs.general.alt_selects_menu_bar",
                     tr(locale, "prefs.general.alt_selects_menu_bar"),
                     alt_menu,
                     &ControlEnablement::enabled(),
+                    tr(locale, "tooltip.app.prefs.alt_menu"),
                 ) {
                     intents.push(UiIntent::SetAltSelectsMenuBar { enabled: !alt_menu });
                 }
@@ -262,14 +274,14 @@ fn render_prefs_general(
     });
 
     ui.add_space(tokens.metrics.space_lg);
-    settings_card(ui, tokens, Some("Language & Region"), |ui| {
+    settings_card(ui, tokens, Some(tr(locale, "prefs.language.region_heading")), |ui| {
         settings_row(
             ui,
             tokens,
             meta,
             SettingsRowSpec {
-                title: "Regional format preset",
-                description: Some("Number and decimal formatting follows the active language preset."),
+                title: tr(locale, "prefs.language.regional_preset"),
+                description: Some(tr(locale, "prefs.language.regional_preset_desc")),
                 tooltip: None,
                 enabled: true,
                 compact: false,
@@ -299,17 +311,17 @@ fn render_prefs_appearance(
             meta,
             SettingsRowSpec {
                 title: tr(locale, "prefs.appearance.theme_heading"),
-                description: Some("Switch between Light, Dark, and High Contrast (AAA) desktop surfaces. Figures always keep white paper."),
-                tooltip: None,
+                description: Some(tr(locale, "prefs.appearance.theme_desc")),
+                tooltip: Some(tr(locale, "tooltip.app.prefs.theme")),
                 enabled: true,
                 compact: false,
             },
             |ui, meta| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     for (wid, lbl, mode) in [
-                        ("prefs.appearance.theme.light", "Light", UiThemeMode::Light),
-                        ("prefs.appearance.theme.dark", "Dark", UiThemeMode::Dark),
-                        ("prefs.appearance.theme.high_contrast", "High Contrast (AAA)", UiThemeMode::HighContrast),
+                        ("prefs.appearance.theme.light", tr(locale, "theme.light"), UiThemeMode::Light),
+                        ("prefs.appearance.theme.dark", tr(locale, "theme.dark"), UiThemeMode::Dark),
+                        ("prefs.appearance.theme.high_contrast", tr(locale, "prefs.appearance.theme_high_contrast_aaa"), UiThemeMode::HighContrast),
                     ] {
                         let selected = app.theme.mode == mode;
                         if app_button(
@@ -335,8 +347,8 @@ fn render_prefs_appearance(
             meta,
             SettingsRowSpec {
                 title: tr(locale, "prefs.appearance.ui_scale"),
-                description: Some("Scale desktop chrome and control text between 75% and 300%."),
-                tooltip: None,
+                description: Some(tr(locale, "prefs.appearance.ui_scale_desc")),
+                tooltip: Some(tr(locale, "tooltip.app.prefs.ui_scale")),
                 enabled: true,
                 compact: false,
             },
@@ -375,20 +387,24 @@ fn render_prefs_appearance(
             tokens,
             meta,
             SettingsRowSpec {
-                title: "Color-Vision Deficiency & Grayscale Preview (CVD)",
-                description: Some("Simulate color-vision deficiency or grayscale print on the figure canvas without modifying exported data."),
-                tooltip: None,
+                title: tr(locale, "prefs.appearance.cvd_heading"),
+                description: Some(tr(locale, "prefs.appearance.cvd_desc")),
+                tooltip: Some(tr(locale, "tooltip.app.prefs.cvd")),
                 enabled: true,
                 compact: false,
             },
             |ui, meta| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                     for (wid, lbl, filter) in [
-                        ("prefs.appearance.cvd.normal", if locale.starts_with("zh") { "正常视觉" } else { "Normal" }, CanvasPreviewFilter::Normal),
-                        ("prefs.appearance.cvd.protanopia", "Protanopia", CanvasPreviewFilter::Protanopia),
-                        ("prefs.appearance.cvd.deuteranopia", "Deuteranopia", CanvasPreviewFilter::Deuteranopia),
-                        ("prefs.appearance.cvd.tritanopia", "Tritanopia", CanvasPreviewFilter::Tritanopia),
-                        ("prefs.appearance.cvd.grayscale", "Grayscale", CanvasPreviewFilter::GrayscalePrint),
+                        ("prefs.appearance.cvd.normal", tr(locale, "inspector.cvd.normal"), CanvasPreviewFilter::Normal),
+                        ("prefs.appearance.cvd.protanopia", tr(locale, "status.preview_filter.item.protanopia"), CanvasPreviewFilter::Protanopia),
+                        (
+                            "prefs.appearance.cvd.deuteranopia",
+                            tr(locale, "status.preview_filter.item.deuteranopia"),
+                            CanvasPreviewFilter::Deuteranopia,
+                        ),
+                        ("prefs.appearance.cvd.tritanopia", tr(locale, "status.preview_filter.item.tritanopia"), CanvasPreviewFilter::Tritanopia),
+                        ("prefs.appearance.cvd.grayscale", tr(locale, "inspector.cvd.grayscale"), CanvasPreviewFilter::GrayscalePrint),
                     ] {
                         let selected = app.preview_filter == filter;
                         if app_button(
@@ -420,19 +436,20 @@ fn render_prefs_appearance(
             tokens,
             meta,
             SettingsRowSpec {
-                title: "Compact toolbar",
-                description: Some("Use a single-row toolbar with dropdown groups (also activates automatically when window height is below 560 pt)."),
+                title: tr(locale, "prefs.appearance.compact_toolbar"),
+                description: Some(tr(locale, "prefs.appearance.compact_toolbar_desc")),
                 tooltip: None,
                 enabled: true,
                 compact: false,
             },
             |ui, meta| {
                 let compact = app.compact_toolbar;
-                if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+                if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
                     "prefs.appearance.compact_toolbar",
-                    "Compact one-row toolbar",
+                    tr(locale, "prefs.appearance.compact_toolbar_checkbox"),
                     compact,
                     &ControlEnablement::enabled(),
+                    tr(locale, "tooltip.app.prefs.compact_toolbar"),
                 ) {
                     intents.push(UiIntent::SetCompactToolbar { compact: !compact });
                 }
@@ -441,14 +458,19 @@ fn render_prefs_appearance(
     });
 
     ui.add_space(tokens.metrics.space_lg);
-    ui.label(
-        egui::RichText::new(format!("Active font book: proportional + tabular monospace metrics ({scale_pct:.0}%)"))
-            .size(tokens.metrics.font_ui_small_pt)
-            .color(tokens.text_muted),
-    );
+    let font_book_summary = tr(locale, "prefs.appearance.font_book_summary").replace("{scale}", &format!("{scale_pct:.0}"));
+    ui.label(egui::RichText::new(font_book_summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
 }
 
-fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
+fn render_prefs_language(
+    ui: &mut Ui,
+    locale: &str,
+    body_w: f32,
+    state: &mut AppModalsEguiState,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
     settings_card(ui, tokens, Some(tr(locale, "prefs.language.heading")), |ui| {
         ui.add(
             egui::Label::new(
@@ -456,37 +478,72 @@ fn render_prefs_language(ui: &mut Ui, locale: &str, body_w: f32, tokens: &Tokens
             )
             .wrap(),
         );
-        ui.add_space(tokens.metrics.space_lg);
+        ui.add_space(tokens.metrics.space_md);
 
-        // Strictly display the 14 non-RTL Beta active locales (`BETA_ACTIVE_LOCALES`).
-        ui.horizontal_wrapped(|ui| {
-            ui.set_max_width((body_w - tokens.metrics.space_xl * 2.0).max(160.0));
-            for &code in BETA_ACTIVE_LOCALES {
-                if is_rtl_locale(code) {
-                    continue;
+        let en_display = locale_picker_label("en");
+        let en_selected = locale == "en";
+        if app_button(
+            ui,
+            meta,
+            AppBtn {
+                widget_id: "prefs.locale.en",
+                label: &en_display,
+                command_id: None,
+                selected: en_selected,
+                enabled: true,
+                disabled_reason: None,
+            },
+            tokens,
+        )
+        .clicked()
+            && !en_selected
+        {
+            intents.push(UiIntent::SetLocale(String::from("en")));
+        }
+
+        ui.add_space(tokens.metrics.space_md);
+        let draft_open = state.preferences.draft_languages_open.unwrap_or_else(|| is_draft_translation_locale(locale));
+        let draft_label = tr(locale, "prefs.language.draft_languages");
+        let draft_note = tr(locale, "prefs.language.draft_languages_note");
+        if FormCtx::modal(ui, tokens, meta).modal_disclosure_with_tooltip("prefs.language.draft_toggle", draft_label, draft_open, 0, draft_note) {
+            state.preferences.draft_languages_open = Some(!draft_open);
+        }
+
+        if draft_open {
+            ui.add_space(tokens.metrics.space_xs);
+            ui.add(egui::Label::new(egui::RichText::new(draft_note).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
+            ui.add_space(tokens.metrics.space_sm);
+
+            // Display the 14 non-RTL draft locales (`BETA_ACTIVE_LOCALES` excluding `"en"`).
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width((body_w - tokens.metrics.space_xl * 2.0).max(160.0));
+                for &code in BETA_ACTIVE_LOCALES.iter().skip(1) {
+                    if is_rtl_locale(code) {
+                        continue;
+                    }
+                    let display = locale_picker_label(code);
+                    let selected = locale == code;
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: &format!("prefs.locale.{code}"),
+                            label: &display,
+                            command_id: None,
+                            selected,
+                            enabled: true,
+                            disabled_reason: None,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                        && !selected
+                    {
+                        intents.push(UiIntent::SetLocale(code.to_owned()));
+                    }
                 }
-                let display = locale_picker_label(code);
-                let selected = locale == code;
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: &format!("prefs.locale.{code}"),
-                        label: &display,
-                        command_id: None,
-                        selected,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                    && !selected
-                {
-                    intents.push(UiIntent::SetLocale(code.to_owned()));
-                }
-            }
-        });
+            });
+        }
     });
 }
 
@@ -509,22 +566,23 @@ fn render_prefs_shortcuts(
         FormCtx::modal(ui, tokens, meta).record_input(
             &search_resp,
             "prefs.shortcuts.search",
-            "Search shortcuts",
+            tr(locale, "prefs.shortcuts.search_placeholder"),
             &state.preferences.shortcut_search,
             true,
         );
 
         let ui_only_lbl = tr(locale, "prefs.shortcuts.ui_only");
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox(
+        if FormCtx::modal(ui, tokens, meta).modal_checkbox_with_tooltip(
             "prefs.shortcuts.ui_only",
             ui_only_lbl,
             state.preferences.shortcuts_ui_only,
             &ControlEnablement::enabled(),
+            tr(locale, "tooltip.app.prefs.shortcut_ui_only"),
         ) {
             state.preferences.shortcuts_ui_only = !state.preferences.shortcuts_ui_only;
         }
 
-        if app_button(
+        if app_button_with_tooltip(
             ui,
             meta,
             AppBtn {
@@ -536,6 +594,7 @@ fn render_prefs_shortcuts(
                 disabled_reason: None,
             },
             tokens,
+            tr(locale, "tooltip.app.prefs.shortcut_reset_all"),
         )
         .clicked()
         {
@@ -562,7 +621,7 @@ fn render_prefs_shortcuts(
         );
         ui.add_space(6.0);
     } else {
-        ui.label(egui::RichText::new("Select any command below to rebind its keyboard shortcut.").color(tokens.text_muted));
+        ui.label(egui::RichText::new(tr(locale, "prefs.shortcuts.select_hint")).color(tokens.text_muted));
     }
 
     if let Some(err) = &state.preferences.shortcut_conflict_error {
@@ -639,20 +698,25 @@ fn render_shortcut_editor_bar(
     let ShortcutEditorSpec { active_shortcuts, cmd_id, binding_opt, body_w, tokens } = spec;
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(body_w);
-        ui.label(egui::RichText::new(format!("Editing: {cmd_id}")).strong());
+        let editing_lbl = tr(tokens.locale, "prefs.shortcuts.editing").replace("{command}", cmd_id);
+        ui.label(egui::RichText::new(editing_lbl).strong());
         let combo_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.preferences.shortcut_combo_draft).desired_width(140.0))
         });
         FormCtx::modal(ui, tokens, meta).record_input(
             &combo_resp,
             "prefs.shortcuts.combo_input",
-            "Key combo",
+            tr(tokens.locale, "prefs.shortcuts.key_combo"),
             &state.preferences.shortcut_combo_draft,
             true,
         );
 
-        let cap_lbl = if state.preferences.shortcut_capture_armed { "Listening…" } else { "Capture Keys" };
-        if app_button(
+        let cap_lbl = if state.preferences.shortcut_capture_armed {
+            tr(tokens.locale, "prefs.shortcuts.listening")
+        } else {
+            tr(tokens.locale, "prefs.shortcuts.capture_keys")
+        };
+        if app_button_with_tooltip(
             ui,
             meta,
             AppBtn {
@@ -664,6 +728,7 @@ fn render_shortcut_editor_bar(
                 disabled_reason: None,
             },
             tokens,
+            tr(tokens.locale, "tooltip.app.prefs.shortcut_capture"),
         )
         .clicked()
         {
@@ -685,7 +750,7 @@ fn render_shortcut_editor_bar(
         )
         .clicked()
         {
-            validate_and_queue_shortcut(active_shortcuts, state, cmd_id, binding_opt, intents);
+            validate_and_queue_shortcut(active_shortcuts, state, cmd_id, binding_opt, tokens.locale, intents);
         }
 
         if app_button(
@@ -717,6 +782,7 @@ fn validate_and_queue_shortcut(
     state: &mut AppModalsEguiState,
     cmd_id: &str,
     binding_opt: Option<&ShortcutBinding>,
+    locale: &str,
     intents: &mut PendingUiIntents,
 ) {
     match normalize_shortcut_combo(&state.preferences.shortcut_combo_draft) {
@@ -730,7 +796,8 @@ fn validate_and_queue_shortcut(
                 None => active_shortcuts.find_conflict(&normalized, Some(cmd_id)),
             };
             if let Some(other_cmd) = conflict {
-                state.preferences.shortcut_conflict_error = Some(format!("Shortcut `{normalized}` conflicts with `{other_cmd}`"));
+                let msg = tr(locale, "prefs.shortcuts.conflict").replace("{combo}", &normalized).replace("{command}", other_cmd);
+                state.preferences.shortcut_conflict_error = Some(msg);
             } else {
                 state.preferences.shortcut_conflict_error = None;
                 state.preferences.shortcut_combo_draft = normalized.clone();

@@ -68,7 +68,7 @@ Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 (ri
 Brings the shipped product in line with the adopted [statistical specification](statistical-philosophy.md); [`statistical-philosophy-scope.md`](statistical-philosophy-scope.md) says what users get from each wave. Items run in wave order: Wave 1 (`R33.1`–`R33.8`) changes no persisted fields; Wave 2 (`R33.9`–`R33.14`) starts with the `R33.9` guard, and its first item that persists a new field or enum variant bumps the document schema to v13 (later items in the same release extend that migration); Wave 3 (`R33.15`–`R33.19`) follows. Curve-fitting work stays under [Parked](#parked). Every item that changes calculations adds `D1` oracle cases; every item that changes the GUI adds a five-stage `WorkflowRun` test plus `ui_screenshot` and `ui_inspect` ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)); new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`.
 
 ### R33.1 Report non-rejecting assumption checks as information everywhere
-Owner: claimed: agent, 2026-12-15, branch feature/R33.1-checklist-pass-to-info · Status: in-progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Finishes `SPD3` for statistical analyses (`SP7.3`); the curve-fitting part is parked with curve fitting.
 
@@ -77,7 +77,7 @@ Finishes `SPD3` for statistical analyses (`SP7.3`); the curve-fitting part is pa
 - [x] **Badge and counts:** `trailing_studio/results_interpret.rs`, `dialogs_canvas/workspace_dialogs.rs`, `dialogs_canvas/results_hooks.rs`, and the `[PASS]` marker in `crates/engine/src/methods_report/results.rs`. Reopened results keep their saved checklists.
 
 ### R33.2 Intervals for effect sizes presented for inference
-Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.2-effect-size-cis · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: r33-2-effect-ci · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `SPD7` (`SP1.1`, `SP1.3`, `SP1.4`).
 
@@ -87,7 +87,7 @@ Closes `SPD7` (`SP1.1`, `SP1.3`, `SP1.4`).
 - [x] **Labels:** every standardised effect names its standardiser; contrast results show the estimate and its interval.
 
 ### R33.3 Explain letter displays and relabel planned power
-Owner: claimed: agent, 2026-12-15, branch feature/R33.3-cld-and-power-labels · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `SPD6` (`SP7.4`) and `SPD8` (`SP11.1`).
 
@@ -95,7 +95,7 @@ Closes `SPD6` (`SP7.4`) and `SPD8` (`SP11.1`).
 - [x] **Power label:** replace "Achieved power" with "Power at *n* = …" (or *n*<sub>1</sub>/*n*<sub>2</sub>, *N*) in `crates/stats/src/power.rs`, `egui_shell/power_studio.rs`, and `power_wizard.rs`, moving the hard-coded labels into the locale catalog, with a planning-only note.
 
 ### R33.4 Uncheckable assumptions and the small-sample note
-Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.4-uncheckable-assumptions-and-small-n · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: r33-2-effect-ci · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `SPD2` (`SP8.3`) and the small-sample half of `SP7.5`.
 
@@ -103,28 +103,28 @@ Closes `SPD2` (`SP8.3`) and the small-sample half of `SP7.5`.
 - [x] **Shared *n* ≤ 5 note:** one helper replacing the scattered small-sample strings, shown in the details drawer only (`SP10.1`).
 
 ### R33.5 Note when an exact test cannot reach significance
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.5-exact-unreachable-alpha · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 The unreachable-α half of `SP7.5`.
 
-- [ ] **Smallest attainable *P*:** compute it for exact rank and permutation tests at the observed sample sizes (after any multiplicity correction), and add a factual note when it exceeds α. `D1` oracle against exact null distributions from R.
+- [x] **Smallest attainable *P*:** compute it for exact rank and permutation tests at the observed sample sizes (after any multiplicity correction), and add a factual note when it exceeds α. `D1` oracle against exact null distributions from R.
 
 ### R33.6 Report fixed parameters separately from bounds
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.6-fixed-vs-bounded-report · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 `SP6.2`; methods-report text only, no change to fitting.
 
 - [x] **Two sentences:** split the "Parameter constraints and sharing rules" list in `crates/engine/src/methods_report/describe_regression.rs` into fixed parameters (constant, hooked, per-dataset constant) and bounded estimation.
 
 ### R33.7 State the unit count on nested graphs
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.7-nested-graph-unit-line · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R24.8` (done) · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R24.8` (done) · Gate: post-Beta (non-blocking)
 
 Closes `SPD18` (`SP2.3`).
 
-- [ ] **Legend and report line:** "*n* = 4 mice; points are wells; bars show 95 % CI of unit means", generated from the nested table's unit and the graph's summary level (`crates/chart/src/column_grouped/`, `crates/engine/src/methods_report/accounting.rs`), with chart reference tests updated.
+- [x] **Legend and report line:** "*n* = 4 mice; points are wells; bars show 95 % CI of unit means", generated from the nested table's unit and the graph's summary level (`crates/chart/src/column_grouped/`, `crates/engine/src/methods_report/accounting.rs`), with chart reference tests updated.
 
 ### R33.8 Result-note quietness pass
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.8-result-note-quietness · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.1`, `R33.4` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.1`, `R33.4` · Gate: post-Beta (non-blocking)
 
 `SP10`.
 
@@ -132,7 +132,7 @@ Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch featu
 - [x] **Re-audit** after Wave 3 lands.
 
 ### R33.9 Guard saved results before defaults change
-Owner: claimed: agent, 2026-12-15, branch feature/R33.9-reopen-rerun-guard · Status: done · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking) · Blocks: `R33.10`–`R33.14`
+Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking) · Blocks: `R33.10`–`R33.14`
 
 `SP4.3`, `SP8.1`. Saved files already store `TwoGroupSpec.method`, `OneWayAnovaSpec.method` and `.multiplicity`, and `ErrorBarSpec.metric` without `serde(default)`, so changing a Rust default cannot alter a saved project.
 
@@ -142,7 +142,7 @@ Owner: claimed: agent, 2026-12-15, branch feature/R33.9-reopen-rerun-guard · St
 - [x] **Resampling seeds:** confirm every bootstrap, permutation, and Monte Carlo path records the seed that ran (bootstrap and two-group permutation already do).
 
 ### R33.10 Welch-first unpaired comparisons
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.10-welch-first-schema-v13 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #465 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD14` (`SP4.2`) and `SPD16` (`SP1.3`).
 
@@ -152,7 +152,7 @@ Closes `SPD14` (`SP4.2`) and `SPD16` (`SP1.3`).
 - [x] **"Why this default?"** text with a reviewer-ready sentence (`SP10.4`).
 
 ### R33.11 Family-wise follow-up defaults and interval labels
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.11-fwer-defaults-and-ci-labels · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #465 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9`, `R33.10` · Gate: post-Beta (non-blocking)
 
 Closes `SPD15` (`SP8.4`) and `SPD17` (`SP8.6`).
 
@@ -160,7 +160,7 @@ Closes `SPD15` (`SP8.4`) and `SPD17` (`SP8.6`).
 - [x] **Labels:** marginal vs. simultaneous intervals, family size, correction and error rate, adjusted flag, *q* values, and the expected number of false positives for unadjusted families.
 
 ### R33.12 Points with 95 % CI as the default group graph
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.12-points-95ci-default-graph · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #465 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD13` (`SP2.2`).
 
@@ -168,7 +168,7 @@ Closes `SPD13` (`SP2.2`).
 - [x] **Docs and tests:** update [`figure-design.md`](figure-design.md) `F4.1` and chart reference tests; graph presets and examples that rely on SD bars keep them explicitly.
 
 ### R33.13 User-set equivalence bounds and survival horizons
-Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.13-equivalence-bounds-and-survival · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: r33-2-effect-ci · Status: done — #465 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD9` (`SP3.5`); `SP1.7`, `SP3.2`.
 
@@ -177,7 +177,7 @@ Closes `SPD9` (`SP3.5`); `SP1.7`, `SP3.2`.
 - [x] **Survival summaries:** median survival with its CI beside the hazard ratio.
 
 ### R33.14 Rounding that follows each estimate's uncertainty
-Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.14-se-driven-rounding · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: r33-2-effect-ci · Status: done — #465 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD1` (`SP1.6`).
 
@@ -185,7 +185,7 @@ Closes `SPD1` (`SP1.6`).
 - [x] **Display rounding:** two significant digits on the SE, CI matching the estimate's decimals, three significant digits when no SE exists, applied in result and report formatters; storage, copy, and export keep full precision.
 
 ### R33.15 Optional study fields: unit, estimand, and intent
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.15-study-unit-estimand-intent · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #466 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD11` (`SP8.1`, `SP8.5`).
 
@@ -193,7 +193,7 @@ Closes `SPD11` (`SP8.1`, `SP8.5`).
 - [x] **Report:** the methods report states what counted toward *n* even when the labels are blank, marks blank labels as unspecified, and keeps post-selection labels regardless of declared intent.
 
 ### R33.16 Pre-specified ROC cutpoint
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.16-prespecified-roc-cutpoint · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #466 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.9` · Gate: post-Beta (non-blocking)
 
 Closes `SPD12` (`SP3.2`).
 
@@ -201,7 +201,7 @@ Closes `SPD12` (`SP3.2`).
 - [x] **Labels:** the Youden-optimal cutoff labelled exploratory, with an optimism note when `min(n_cases, n_controls) <= 50`.
 
 ### R33.17 Exclusion reasons and normalisation records
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.17-exclusion-reasons-and-normalisation · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #466 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
 
 `SP5.1`–`SP5.3`, `SPA18`.
 
@@ -209,7 +209,7 @@ Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch featu
 - [x] **Normalisation:** record what was divided by what, and add one quiet note on one-sample tests of control-normalised data.
 
 ### R33.18 Run-blocked comparisons and mixed-fit flags
-Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.18-run-blocked-and-singular-reml · Status: in progress · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none; coordinate with `R26.17` · Gate: post-Beta (non-blocking)
+Owner: r33-2-effect-ci · Status: done — #466 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none; coordinate with `R26.17` · Gate: post-Beta (non-blocking)
 
 `SP3.6`, `SP3.7`.
 
@@ -217,7 +217,7 @@ Owner: claimed: r33-2-effect-ci, 2026-12-15, branch feature/R33.18-run-blocked-a
 - [x] **Mixed-fit flags:** singular or boundary fits flagged on every REML path (one-way, nested, factorial, repeated-measures two-way), without simplifying the model.
 
 ### R33.19 Stated nulls, assumptions, and reasons for defaults
-Owner: agent · Status: in progress — claimed: agent, 2026-12-15, branch feature/R33.19-stated-nulls-and-default-reasons · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.4`, `R33.10` · Gate: post-Beta (non-blocking)
+Owner: agent · Status: done — #466 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: `R33.4`, `R33.10` · Gate: post-Beta (non-blocking)
 
 `SP8.3`, `SP4.1`, `SP10.4`.
 
@@ -242,14 +242,14 @@ Eliminates active UI traps, broken examples, no-op controls, and stale counts fo
 - [x] **Minor modal hygiene:** Remove the unselectable `Single` radio on `Grouped` Welcome Hub (`welcome_hub/gallery/mod.rs`), and fix `parse_math_slug` / `math_preset_to_slug` (`transform_modals/transform_values.rs`) for `"arcsin_sqrt"` and distinct molar concentration factors.
 
 ### R34.2 Complete Apply Style From and wire unread `FigureStyle` chart roles
-Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: r34-2-apply-style, 2026-12-19, branch feat/R34.2-apply-style-and-figure-style-roles · Status: done — branch feat/R34.2-apply-style-and-figure-style-roles · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Makes four-group graph style cloning visually complete, consistent with [`figure-design.md`](figure-design.md) `F6.1`, and directly discoverable on graph toolbars.
 
-- [ ] **Wire unread `ResolvedFigureStyle` roles in `crates/chart`:** Connect `error_bar_pt`, `error_cap_width_pt`, `marker_outline_pt`, `spacing_{xs,md,lg,xl}_pt`, and regular-series `marker_diameter_pt` across chart compilers so copying Group 3 and Group 4 roles produces real rendered changes (while preserving `LegacyV1` equivalence within `1e-9 pt`).
-- [ ] **Fix `F6.1` target-override preservation & missed fields (`crates/doc/src/graph.rs`):** Stop `apply_style_from_selective` from unconditionally overwriting target series `y_error_bars` overrides from `donor.series.first()`, and copy `y2_axis` styling, `axis.{gap_width_pt, tick_format, tick_angle_deg}`, `legend.{mode, position_pt}`, `x_error_bars`, `ColorChannelMapping::Continuous` ramp, and a configurable marker-shape cycle on `FigureMarkerRole`.
-- [ ] **Toolbar discoverability & dialog UX (`tier2_groups.rs`, `graph_modals/apply_style.rs`):** Promote `Apply Style From` out of the `toolbar.graph_options` overflow menu with a distinct icon (ending `IconId::Palette` duplication per [`design-language.md`](design-language.md) §8), wire `ApplyStyleFromState::preview_applied_spec` into the dialog, add a **Reset target overrides** control (`F6.1`), and localize the remaining hardcoded English labels in `apply_style.rs`.
-- [ ] **Upgrade figure style command reachability & layouts (`menu_bar.rs`, `cmd/graph/runners.rs`):** Surface `ui.graph.updateFigureStyle` in the `Change` menu (matching `menus/tooltips.rs`) and extend `graph.updateFigureStyle` to upgrade migrated `LayoutSpec::style_profile` from `LegacyV1` to `UnifiedV1` (`F6.5`/`F6.6`) as well as multivariate error bars and `Shape`/`LineOrArrow` annotations.
+- [x] **Wire unread `ResolvedFigureStyle` roles in `crates/chart`:** Connect `error_bar_pt`, `error_cap_width_pt`, `marker_outline_pt`, `spacing_{xs,md,lg,xl}_pt`, and regular-series `marker_diameter_pt` across chart compilers so copying Group 3 and Group 4 roles produces real rendered changes (while preserving `LegacyV1` equivalence within `1e-9 pt`).
+- [x] **Fix `F6.1` target-override preservation & missed fields (`crates/doc/src/graph.rs`):** Stop `apply_style_from_selective` from unconditionally overwriting target series `y_error_bars` overrides from `donor.series.first()`, and copy `y2_axis` styling, `axis.{gap_width_pt, tick_format, tick_angle_deg}`, `legend.{mode, position_pt}`, `x_error_bars`, `ColorChannelMapping::Continuous` ramp, and a configurable marker-shape cycle on `FigureMarkerRole`.
+- [x] **Toolbar discoverability & dialog UX (`tier2_groups.rs`, `graph_modals/apply_style.rs`):** Promote `Apply Style From` out of the `toolbar.graph_options` overflow menu with a distinct icon (ending `IconId::Palette` duplication per [`design-language.md`](design-language.md) §8), wire `ApplyStyleFromState::preview_applied_spec` into the dialog, add a **Reset target overrides** control (`F6.1`), and localize the remaining hardcoded English labels in `apply_style.rs`.
+- [x] **Upgrade figure style command reachability & layouts (`menu_bar.rs`, `cmd/graph/runners.rs`):** Surface `ui.graph.updateFigureStyle` in the `Change` menu (matching `menus/tooltips.rs`) and extend `graph.updateFigureStyle` to upgrade migrated `LayoutSpec::style_profile` from `LegacyV1` to `UnifiedV1` (`F6.5`/`F6.6`) as well as multivariate error bars and `Shape`/`LineOrArrow` annotations.
 
 ### R34.3 Apply analysis pipelines to populated tables and cross-file donors
 Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
@@ -358,14 +358,14 @@ Surfaces already-implemented headless `R23.3`–`R23.6` capabilities that requir
 - [ ] **Verification:** Add `catalog.tsv` keys and five-stage `WorkflowRun` desktop tests covering saved user equations and the wired statistical options.
 
 ### R34.14 Sheet colour tags, diverging colour-map centring (`FD19`), layout gutters and `ResultSheet` freezing
-Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from `R24.1` and `R24.2`) · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: r34-14-workflows, 2026-12-19, branch feat/R34.14-tags-diverging-gutters-result-freeze · Status: done — branch `feat/R34.14-tags-diverging-gutters-result-freeze` · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from `R24.1` and `R24.2`) · Depends on: none · Gate: post-Beta (non-blocking)
 
 Lands low-risk visual organization, heatmap honesty, layout spacing, and result-freezing completions.
 
-- [ ] **Sheet colour tags (`Sheet::color_tag`):** Add an undoable engine command to assign or clear `Sheet::color_tag` and wire a Highlight Sheet colour picker in the Navigator context menu and `Edit` menu (rendering in Navigator/Gallery and `.pzfx` round-trip already exist).
-- [ ] **Diverging colour-map centring (`FD19`; `figure-design.md` `F4.13`, `F5.10`):** Store an optional reference `center` (default `0`, `None` for `LegacyV1` graphs under `F2.11`), map diverging ramps symmetrically over `center ± half_width` (with zero-half-width fallback to `0.5` over `center ± 1`), label the centre on diverging colour bars, and align the existing one-sided advisory in `crates/chart/src/advisory.rs` with `center`.
-- [ ] **Layout gutters (`F6.3`) & reverse legend order:** Support independent row and column grid gutters in `LayoutSpec` / `page_layout.rs` and add a reverse-legend-order toggle in `LegendSpec` / Graph Inspector.
-- [ ] **`ResultSheet` snapshot freezing:** Add `frozen: bool` to `ResultSheet` (following `DataSheet::frozen`, with forward schema migration), skip frozen result recomputation in `crates/engine/src/dag/recalc.rs` while surfacing clear upstream-changed status, and enable `sheet.freeze`/`sheet.unfreeze` and Freeze UI controls on `ResultSheet` (leaving `GraphSheet` snapshot freezing deferred in `R24.2`).
+- [x] **Sheet colour tags (`Sheet::color_tag`):** Add an undoable engine command to assign or clear `Sheet::color_tag` and wire a Highlight Sheet colour picker in the Navigator context menu and `Edit` menu (rendering in Navigator/Gallery and `.pzfx` round-trip already exist).
+- [x] **Diverging colour-map centring (`FD19`; `figure-design.md` `F4.13`, `F5.10`):** Store an optional reference `center` (default `0`, `None` for `LegacyV1` graphs under `F2.11`), map diverging ramps symmetrically over `center ± half_width` (with zero-half-width fallback to `0.5` over `center ± 1`), label the centre on diverging colour bars, and align the existing one-sided advisory in `crates/chart/src/advisory.rs` with `center`.
+- [x] **Layout gutters (`F6.3`) & reverse legend order:** Support independent row and column grid gutters in `LayoutSpec` / `page_layout.rs` and add a reverse-legend-order toggle in `LegendSpec` / Graph Inspector.
+- [x] **`ResultSheet` snapshot freezing:** Add `frozen: bool` to `ResultSheet` (following `DataSheet::frozen`, with forward schema migration), skip frozen result recomputation in `crates/engine/src/dag/recalc.rs` while surfacing clear upstream-changed status, and enable `sheet.freeze`/`sheet.unfreeze` and Freeze UI controls on `ResultSheet` (leaving `GraphSheet` snapshot freezing deferred in `R24.2`).
 
 ### R34.15 Linear `ReplicateFitMode`, contingency ratios and safe archive live recompute
 Owner: claimed: r34-15, 2026-12-16, branch feature/R34.15-linear-replicates-contingency-ratios · Status: partial (`.prism` corpus promotion deferred pending local `.prism` corpus run) — branch `feature/R34.15-linear-replicates-contingency-ratios` · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from `R24.3` and `.prism` interop) · Depends on: none · Gate: post-Beta (non-blocking)
@@ -441,59 +441,59 @@ Closes `DPD2`, `DPD5`, and the scroll-ownership half of `ID13` (`DP3`, `DP4.1`, 
 - [x] **Multi-pane scroll ownership (`I4.8`, `ID13`, `DPD5`):** gate wheel/trackpad scroll handlers in `egui_shell/canvas_view.rs` and frozen grid headers in `egui_shell/data_grid/shared/geometry.rs` on topmost-layer `layer_id_at` hit-testing so scrolling over `FloatingNote` overlays or popovers never hijacks the underlying canvas or grid; verify with unit tests and `ui_screenshot` + `ui_inspect`.
 
 ### R36.2 Pinned toolbar outer landmarks and bounded per-sheet middle zone
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.1`](#r361-instant-chrome-motion-unified-scrollbars-focus-rings-and-multi-pane-scroll-ownership) · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #505 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.1`](#r361-instant-chrome-motion-unified-scrollbars-focus-rings-and-multi-pane-scroll-ownership) · Gate: post-Beta (non-blocking)
 
 Closes `DPD6` and `D19` (`DP2.2`, `V4.8`, `V7.7`, Decision #3).
 
-- [ ] **Three-zone toolbar structure:** refactor `egui_shell/top_chrome/tier2_groups.rs` and `egui_shell/top_chrome/tier2_ribbon.rs` from flat sequential groups into left-pinned global landmarks (`Home`, `File`, `Undo`, `Clipboard`), one bounded contextual middle zone swapping as a unit per sheet type (Data / Info / Results / Graph / Layout), and right-pinned global landmarks (`Export`, `Pane`, `Help`, `Search`).
-- [ ] **Coordinate-stable narrow overflow & chevrons:** update `egui_shell/top_bar_fit.rs` so outer landmarks never shift 2D coordinates across sheet switches or window resizes (`1440×900` down to `640×420`), render dropdown chevrons on every collapsed group picker, and verify landmark coordinate invariance with `verify_egui_frame_parity` and `ui_screenshot` + `ui_inspect`.
+- [x] **Three-zone toolbar structure:** refactor `egui_shell/top_chrome/tier2_groups.rs` and `egui_shell/top_chrome/tier2_ribbon.rs` from flat sequential groups into left-pinned global landmarks (`Home`, `File`, `Undo`, `Clipboard`), one bounded contextual middle zone swapping as a unit per sheet type (Data / Info / Results / Graph / Layout), and right-pinned global landmarks (`Export`, `Pane`, `Help`, `Search`).
+- [x] **Coordinate-stable narrow overflow & chevrons:** update `egui_shell/top_bar_fit.rs` so outer landmarks never shift 2D coordinates across sheet switches or window resizes (`1440×900` down to `640×420`), render dropdown chevrons on every collapsed group picker, and verify landmark coordinate invariance with `verify_egui_frame_parity` and `ui_screenshot` + `ui_inspect`.
 
 ### R36.3 Labelled non-universal toolbar actions and unified chrome icon family
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.2`](#r362-pinned-toolbar-outer-landmarks-and-bounded-per-sheet-middle-zone) · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #518 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.2`](#r362-pinned-toolbar-outer-landmarks-and-bounded-per-sheet-middle-zone) · Gate: post-Beta (non-blocking)
 
 Closes `DPD7`, `D20`, `D21`, and `R10.65` #4.1–#4.2 (`DP1`, `DP3`, `V7.7`, `V8.2`, `V8.7`, Decision #1).
 
-- [ ] **Step 1 — `1.0×`/`2.0×` 12-icon A/B legibility check:** render a 12-icon A/B specimen comparing **Material Symbols Rounded `weight 500`** (`@material-symbols/svg-500`, Apache-2.0; `fill=0` Outlined at rest / `fill=1` Filled for `V8.7` selected/open states) against current chrome icons at `1.0×` and `2.0×` across Light, Dark, and High Contrast before migrating the full icon set.
-- [ ] **Unified chrome icon migration (`V8.2`, `V8.7`, `D21`):** migrate all chrome icons to Material Symbols Rounded `weight 500` (`fill=0` rest / `fill=1` selected), standardize CurveBook's custom scientific SVGs on the matching `~2`-unit rounded stroke grid on `24×24`, retire Phosphor `assets/ui/icons/base/` and duplicate `*_solid.svg` assets, and update [`ASSETS.md`](../ASSETS.md) and [`ATTRIBUTION.md`](../ATTRIBUTION.md) (`cargo xtask assets`, `cargo xtask licenses`).
-- [ ] **Labelled non-universal toolbar actions (`V7.7`, `D20`):** keep universal frequent actions icon-only (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Bold`, `Italic`, `Print`, `Delete`) and pair abstract/domain toolbar actions in `egui_shell/top_chrome/tier2_groups.rs` and `tier2_buttons.rs` with concise localized labels in `crates/ui-egui/locales/catalog.tsv` designed for `2×–3×` expansion (`cargo xtask i18n-report`, `ui_screenshot` + `ui_inspect`).
+- [x] **Step 1 — `1.0×`/`2.0×` 12-icon A/B legibility check:** render a 12-icon A/B specimen comparing **Material Symbols Rounded `weight 500`** (`@material-symbols/svg-500`, Apache-2.0; `fill=0` Outlined at rest / `fill=1` Filled for `V8.7` selected/open states) against current chrome icons at `1.0×` and `2.0×` across Light, Dark, and High Contrast before migrating the full icon set.
+- [x] **Unified chrome icon migration (`V8.2`, `V8.7`, `D21`):** migrate all chrome icons to Material Symbols Rounded `weight 500` (`fill=0` rest / `fill=1` selected), standardize CurveBook's custom scientific SVGs on the matching `~2`-unit rounded stroke grid on `24×24`, retire Phosphor `assets/ui/icons/base/` and duplicate `*_solid.svg` assets, and update [`ASSETS.md`](../ASSETS.md) and [`ATTRIBUTION.md`](../ATTRIBUTION.md) (`cargo xtask assets`, `cargo xtask licenses`).
+- [x] **Labelled non-universal toolbar actions (`V7.7`, `D20`):** keep universal frequent actions icon-only (`Undo`, `Redo`, `Cut`, `Copy`, `Paste`, `Bold`, `Italic`, `Print`, `Delete`) and pair abstract/domain toolbar actions in `egui_shell/top_chrome/tier2_groups.rs` and `tier2_buttons.rs` with concise localized labels in `crates/ui-egui/locales/catalog.tsv` designed for `2×–3×` expansion (`cargo xtask i18n-report`, `ui_screenshot` + `ui_inspect`).
 
 ### R36.4 Menu cognitive-walkthrough cleanup, named sections, and shortcut registry hygiene
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #511 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `DPD8` and `ID14` (`DP1`, `DP2.1`, `DP2.2`, `I2.1`, `I2.4`, `I4.3`, Decision #5).
 
-- [ ] **Task-aligned menus & named section headers (`DP1`, `DP2.1`):** audit `Edit`, `Insert`, and `Change` in `crates/ui-egui/src/menus/menu_bar.rs` and `apps/curvebook/src/mac_menu.rs` to separate mixed task categories (eliminating architecture-mirroring groupings) and insert non-interactive named section headers inside long menus.
-- [ ] **Depth-2 overflow & accurate `ui.inspect` menu state:** cap narrow-width menu overflow in `egui_shell/top_chrome/menu_parity.rs` at depth `≤ 2` (eliminating 3-level submenus) and replace the hardcoded `"modal dialog is active"` string in `record_menu_popup_response` with accurate popup-menu state reporting.
-- [ ] **Shortcut registry & `AltGr` hygiene (`I2.1`, `I2.4`):** seed `file.save_as`, `edit.cut`, and `edit.copy` in `ShortcutRegistry` (`crates/ui-egui/src/menus/shortcuts.rs`) so all host shortcuts flow through the registry, eliminate Windows/Linux `Ctrl+Alt+<letter>` default bindings that clash with European `AltGr` keys, and verify menu/shortcut parity plus `cargo xtask ui-commands --check`.
+- [x] **Task-aligned menus & named section headers (`DP1`, `DP2.1`):** audit `Edit`, `Insert`, and `Change` in `crates/ui-egui/src/menus/menu_bar.rs` and `apps/curvebook/src/mac_menu.rs` to separate mixed task categories (eliminating architecture-mirroring groupings) and insert non-interactive named section headers inside long menus.
+- [x] **Depth-2 overflow & accurate `ui.inspect` menu state:** cap narrow-width menu overflow in `egui_shell/top_chrome/menu_parity.rs` at depth `≤ 2` (eliminating 3-level submenus) and replace the hardcoded `"modal dialog is active"` string in `record_menu_popup_response` with accurate popup-menu state reporting.
+- [x] **Shortcut registry & `AltGr` hygiene (`I2.1`, `I2.4`):** seed `file.save_as`, `edit.cut`, and `edit.copy` in `ShortcutRegistry` (`crates/ui-egui/src/menus/shortcuts.rs`) so all host shortcuts flow through the registry, eliminate Windows/Linux `Ctrl+Alt+<letter>` default bindings that clash with European `AltGr` keys, and verify menu/shortcut parity plus `cargo xtask ui-commands --check`.
 
 ### R36.5 Dialog hygiene (I5.6–I5.9), specialist staging, and slip-resistant destructive actions
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #506 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `DPD9` and `ID15` (`DP3`, `DP4.4`, `DP5`, `I4.5`, `I5.6`–`I5.9`, `V7.4`).
 
-- [ ] **Inline row cap (`I5.7`) & bounded disclosures (`I5.8`):** enforce the `≤ 3` short-option cap for inline horizontal radio/checkbox rows in `egui_shell/form_ctx.rs` and `egui_shell/ui_kit/choices_tabs.rs`, replacing multi-row wrapping option clouds in `egui_shell/stats_modals/two_group.rs`, `egui_shell/stats_modals/stat_params.rs`, `egui_shell/fit_modal/`, and `egui_shell/stat_anova_modal/` with vertical stacks, aligned grids, or dropdowns, and organize expanded `Advanced`/`More` disclosures into small titled sub-groups.
-- [ ] **Specialist staging (`I5.6`) & disabled constraint reasons (`I5.9`):** keep the recommended default path visually primary in analysis and curve-fitting dialogs, stage specialist parameters behind disclosures with modified-count badges (zero setup *p*-values), and state the underlying statistical or structural constraint in user-intent wording via tooltip and AccessKit `disabled_reason` on every disabled control.
-- [ ] **Slip-resistant destructive actions (`I4.5`, `DP4.4`):** execute `sheet.delete` immediately with Undo on zero-dependent leaf sheets (`egui_shell/leading_dock/context_menu.rs` and command dispatch), keep confirmations only for sheets with downstream dependents without binding bare `Enter` to delete, and fix `Overwrite` vs `Save As` styling in `write_conflict` (`egui_shell/app_modals/unsaved_find.rs`); verify with `WorkflowRun` tests and `ui_screenshot` + `ui_inspect`.
+- [x] **Inline row cap (`I5.7`) & bounded disclosures (`I5.8`):** enforce the `≤ 3` short-option cap for inline horizontal radio/checkbox rows in `egui_shell/form_ctx.rs` and `egui_shell/ui_kit/choices_tabs.rs`, replacing multi-row wrapping option clouds in `egui_shell/stats_modals/two_group.rs`, `egui_shell/stats_modals/stat_params.rs`, `egui_shell/fit_modal/`, and `egui_shell/stat_anova_modal/` with vertical stacks, aligned grids, or dropdowns, and organize expanded `Advanced`/`More` disclosures into small titled sub-groups.
+- [x] **Specialist staging (`I5.6`) & disabled constraint reasons (`I5.9`):** keep the recommended default path visually primary in analysis and curve-fitting dialogs, stage specialist parameters behind disclosures with modified-count badges (zero setup *p*-values), and state the underlying statistical or structural constraint in user-intent wording via tooltip and AccessKit `disabled_reason` on every disabled control.
+- [x] **Slip-resistant destructive actions (`I4.5`, `DP4.4`):** execute `sheet.delete` immediately with Undo on zero-dependent leaf sheets (`egui_shell/leading_dock/context_menu.rs` and command dispatch), keep confirmations only for sheets with downstream dependents without binding bare `Enter` to delete, and fix `Overwrite` vs `Save As` styling in `write_conflict` (`egui_shell/app_modals/unsaved_find.rs`); verify with `WorkflowRun` tests and `ui_screenshot` + `ui_inspect`.
 
 ### R36.6 Bilingual command-palette aliases, full analysis/equation search, and persistent descriptions
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #517 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `DPD10` and `ID16` (`DP2.3`, `I4.3`, Decisions #1 & #7).
 
-- [ ] **Bilingual alias schema (Decision #7):** add canonical English scientific `aliases` to `UiCommandSpec` (`crates/ui-egui/src/menus/ui_commands.rs`) and paired localized `syn.<id>` rows in `crates/ui-egui/locales/catalog.tsv`, indexing both active-locale vocabulary and canonical English terms together in `crates/ui-egui/src/search_engine.rs`.
-- [ ] **Full analysis & equation catalog search:** extend bilingual indexing in `search_engine.rs` and `crates/ui-egui/src/dialogs_canvas/command_palette.rs` to cover every registered analysis in `ANALYSIS_CATALOG` and every built-in equation.
-- [ ] **Persistent descriptions & registry sync:** preserve brief command/method descriptions even on ellipsized rows in `crates/ui-egui/src/egui_shell/command_palette.rs`, move duplicated untranslated English disabled-reason strings into `catalog.tsv`, and regenerate `crates/mcp/src/ui_catalog.rs` and [`docs/commands.md`](commands.md) (`cargo xtask ui-commands`, `cargo xtask commands`, `cargo xtask i18n-report`).
+- [x] **Bilingual alias schema (Decision #7):** add canonical English scientific `aliases` to `UiCommandSpec` (`crates/ui-egui/src/menus/ui_commands.rs`) and paired localized `syn.<id>` rows in `crates/ui-egui/locales/catalog.tsv`, indexing both active-locale vocabulary and canonical English terms together in `crates/ui-egui/src/search_engine.rs`.
+- [x] **Full analysis & equation catalog search:** extend bilingual indexing in `search_engine.rs` and `crates/ui-egui/src/dialogs_canvas/command_palette.rs` to cover every registered analysis in `ANALYSIS_CATALOG` and every built-in equation.
+- [x] **Persistent descriptions & registry sync:** preserve brief command/method descriptions even on ellipsized rows in `crates/ui-egui/src/egui_shell/command_palette.rs`, move duplicated untranslated English disabled-reason strings into `catalog.tsv`, and regenerate `crates/mcp/src/ui_catalog.rs` and [`docs/commands.md`](commands.md) (`cargo xtask ui-commands`, `cargo xtask commands`, `cargo xtask i18n-report`).
 
 ### R36.7 In-situ term definitions with visual scent and drill-up reference links
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (coordinates with / subsumes statistical-dialog Pass 3 scope of [`R31.10`](#r3110-hover-tooltips-for-grayed-out-items-modal-section-titles--parameter-options)) · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #519 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (coordinates with / subsumes statistical-dialog Pass 3 scope of [`R31.10`](#r3110-hover-tooltips-for-grayed-out-items-modal-section-titles--parameter-options)) · Gate: post-Beta (non-blocking)
 
 Closes `DPD11` and `ID17` (`DP5`, `I5.10`).
 
-- [ ] **Definition trigger & drill-up widget (`I5.10`):** extend `egui_shell/ui_kit/tooltips.rs` and `egui_shell/ui_kit/choices_tabs.rs` with a subtle, keyboard-reachable visual scent that opens a compact, non-occluding term-definition popover paired with a drill-up link to deeper method reference context.
-- [ ] **Statistical term coverage & localization:** author localized definitions in `crates/ui-egui/locales/catalog.tsv` for unfamiliar statistical terms and symbols (*Holm–Šídák*, *Geisser–Greenhouse*, *AICc*, *ROUT Q*, multiplicity radios in `egui_shell/stats_modals/stat_params.rs`, two-group test methods in `egui_shell/stats_modals/two_group.rs`, model-comparison tests and ROUT/weighting schemes in `egui_shell/fit_modal/`, and outlier dialogs); verify hover, keyboard activation, `cargo xtask i18n-report`, and `ui_inspect`.
+- [x] **Definition trigger & drill-up widget (`I5.10`):** extend `egui_shell/ui_kit/tooltips.rs` and `egui_shell/ui_kit/choices_tabs.rs` with a subtle, keyboard-reachable visual scent that opens a compact, non-occluding term-definition popover paired with a drill-up link to deeper method reference context.
+- [x] **Statistical term coverage & localization:** author localized definitions in `crates/ui-egui/locales/catalog.tsv` for unfamiliar statistical terms and symbols (*Holm–Šídák*, *Geisser–Greenhouse*, *AICc*, *ROUT Q*, multiplicity radios in `egui_shell/stats_modals/stat_params.rs`, two-group test methods in `egui_shell/stats_modals/two_group.rs`, model-comparison tests and ROUT/weighting schemes in `egui_shell/fit_modal/`, and outlier dialogs); verify hover, keyboard activation, `cargo xtask i18n-report`, and `ui_inspect`.
 
 ### R36.8 Data Table non-coercion guardrails and column profiling cues
-Owner: r36-8-author · Status: done — claimed: r36-8-author, 2026-12-16, branch feature/R36.8-data-table-non-coercion-profiling · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: r36-8-author · Status: done — #516 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `DPD12` ([`design-philosophy.md` §1.1](design-philosophy.md#11-the-scientists-work), `DP4`).
 
@@ -501,36 +501,33 @@ Closes `DPD12` ([`design-philosophy.md` §1.1](design-philosophy.md#11-the-scien
 - [x] **Revision-cached column profiling cues:** compute document-revision-cached per-column profiling summaries (missingness, mixed types, excluded/anomalous markers; zero per-frame full-table scans per [`pitfalls.md` #20](pitfalls.md#20-per-frame-egui-recomputation-full-document-scans-and-heavy-deep-clones)) and surface concise cues in `egui_shell/data_grid/headers.rs` and `egui_shell/trailing_studio/table_selection.rs`, verified with unit and `WorkflowRun` tests.
 
 ### R36.9 Cross-locale (en vs de) differential layout invariant tests and localized sanity sweeps
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.3`](#r363-labelled-non-universal-toolbar-actions-and-unified-chrome-icon-family), [`R36.5`](#r365-dialog-hygiene-i56i59-specialist-staging-and-slip-resistant-destructive-actions), [`R36.6`](#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions) · Gate: post-Beta (non-blocking)
+Owner: open · Status: retired — superseded by the English-first + Draft-fallback localization policy · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: [`R36.3`](#r363-labelled-non-universal-toolbar-actions-and-unified-chrome-icon-family), [`R36.5`](#r365-dialog-hygiene-i56i59-specialist-staging-and-slip-resistant-destructive-actions), [`R36.6`](#r366-bilingual-command-palette-aliases-full-analysisequation-search-and-persistent-descriptions) · Gate: post-Beta (non-blocking)
 
-Closes `DPD13` and `ID19` (`DP3`, `I2.4`, `V4.11`, Decision #1).
-
-- [ ] **Differential `en` vs `de` geometry invariants:** extend `crates/ui-egui/tests/ui_shell_suite/zz_overlap_probe.rs` and `crates/ui-egui/tests/ui_shell_suite/i18n_theme.rs` to compare local widget bounding-box geometry between `en` and `de` across core workspaces, inspectors, and modals—detecting container overflow, unexpected sibling row-wrapping, and alignment-stop drift while permitting benign text growth inside spacious containers.
-- [ ] **Localized `gui_sanity_sweeps`:** parameterize `crates/ui-egui/tests/ui_shell_suite/gui_sanity_sweeps.rs` to run key shell and modal sweeps in expanded (`de`) and CJK locales alongside `en`, fixing any uncovered truncation or layout drift without loosening assertions.
+Retired: superseded by the English-first + Draft-fallback localization policy; PR `#534` and `crates/ui-egui/tests/ui_shell_suite/i18n_theme.rs` already provide draft-locale (`de`) smoke coverage across core workspaces, themes, and modals.
 
 ### R36.10 Workspace re-orientation cues and Welcome Hub project summaries
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (coordinates with PR `#457` thumbnails and PR `#459` notice history) · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #520 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none (coordinates with PR `#457` thumbnails and PR `#459` notice history) · Gate: post-Beta (non-blocking)
 
 Closes `DPD14` (`DP6`).
 
-- [ ] **Welcome Hub project summaries:** enrich recent-project entries in `egui_shell/welcome_hub/hero_recent.rs` with concise content and stale summaries (paired with embedded `.curvebook` thumbnails from `#457`) instead of bare filenames.
-- [ ] **Reopen stale rollup & situated `Info` cues:** show a quiet, dismissible project-wide stale/change rollup on project reopen (`egui_shell/center_stage/bottom_banner.rs`, `egui_shell/status_footer/links.rs`, coordinating with `#459`) and surface concise situated `Info`-sheet summaries in `egui_shell/leading_dock/` and paired sheets while keeping personal resumption metadata strictly out of shared exports and methods reports.
+- [x] **Welcome Hub project summaries:** enrich recent-project entries in `egui_shell/welcome_hub/hero_recent.rs` with concise content and stale summaries (paired with embedded `.curvebook` thumbnails from `#457`) instead of bare filenames.
+- [x] **Reopen stale rollup & situated `Info` cues:** show a quiet, dismissible project-wide stale/change rollup on project reopen (`egui_shell/center_stage/bottom_banner.rs`, `egui_shell/status_footer/links.rs`, coordinating with `#459`) and surface concise situated `Info`-sheet summaries in `egui_shell/leading_dock/` and paired sheets while keeping personal resumption metadata strictly out of shared exports and methods reports.
 
 ### R36.11 Spatial 2D canvas reading order, boundary cues, and AccessKit live regions
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #521 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `DPD15` and `ID18` (`DP7`, `I9.4`, `I9.6`).
 
-- [ ] **Spatial reading order & boundary/overlap cues (`I9.6`):** emit AccessKit nodes from `egui_shell/canvas_view/layout_hud.rs`, `egui_shell/canvas_view/embedded_objects.rs`, and `egui_shell/canvas_view/graph_overlays.rs` in deterministic top-to-bottom, left-to-right spatial reading order rather than raw Z-order, attach relative position / boundary / overlap cues, and ensure keyboard focus never traps between canvas and Inspector.
-- [ ] **AccessKit live regions (`Live::Polite`, `I9.4`, `I9.6`):** add `Live::Polite` live-region announcements in `egui_shell/center_stage/` and `egui_shell/canvas_view/` for async completions and explicit canvas edits (*which* object changed and *how*), surface them in `crates/ui-egui/src/inspect.rs`, and pin both reading order and live announcements with `ui_inspect` tests (`interface-design.md` §9.1).
+- [x] **Spatial reading order & boundary/overlap cues (`I9.6`):** emit AccessKit nodes from `egui_shell/canvas_view/layout_hud.rs`, `egui_shell/canvas_view/embedded_objects.rs`, and `egui_shell/canvas_view/graph_overlays.rs` in deterministic top-to-bottom, left-to-right spatial reading order rather than raw Z-order, attach relative position / boundary / overlap cues, and ensure keyboard focus never traps between canvas and Inspector.
+- [x] **AccessKit live regions (`Live::Polite`, `I9.4`, `I9.6`):** add `Live::Polite` live-region announcements in `egui_shell/center_stage/` and `egui_shell/canvas_view/` for async completions and explicit canvas edits (*which* object changed and *how*), surface them in `crates/ui-egui/src/inspect.rs`, and pin both reading order and live announcements with `ui_inspect` tests (`interface-design.md` §9.1).
 
 ### R36.12 Hold-to-engage canvas panning (Space-drag) and command-aware Undo metadata
-Owner: open · Status: todo · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: done — #522 · Was: design-philosophy adoption & planning 2026-12-15 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Closes `DPD16` and the hold-to-engage half of `ID13` (`DP4.4`, `I4.8`).
 
-- [ ] **Hold-to-engage `Space`-drag panning (`I4.8`, `DP4.4`):** implement spring-loaded `Space`-drag (A–B–A) panning in `egui_shell/canvas_view.rs` gated behind `ActiveModalKind` and `!ctx.wants_keyboard_input()` ([`pitfalls.md` #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)), keeping view navigation off the document Undo stack and returning immediately to the previous tool on release.
-- [ ] **Command-aware Undo metadata (`DP4.4`):** extend `UndoEntryInner` (`crates/engine/src/undo.rs`) and `Session` commit paths (`crates/engine/src/lib.rs`) to store typed action labels and target sheet/object IDs on every undoable entry (preserving CoW sharing per [`pitfalls.md` #28](pitfalls.md#28-undobatch-snapshot-amplification-redundant-recovery-checkpoints-and-non-shared-buffers)), display the active action name in `Edit > Undo` / `Redo` (`crates/ui-egui/src/menus/menu_bar.rs` and macOS menu), and establish the metadata foundation for future object-scoped selective undo.
+- [x] **Hold-to-engage `Space`-drag panning (`I4.8`, `DP4.4`):** implement spring-loaded `Space`-drag (A–B–A) panning in `egui_shell/canvas_view.rs` gated behind `ActiveModalKind` and `!ctx.wants_keyboard_input()` ([`pitfalls.md` #21](pitfalls.md#21-egui-consume_key-modal-stealing-and-ovenabled-gating)), keeping view navigation off the document Undo stack and returning immediately to the previous tool on release.
+- [x] **Command-aware Undo metadata (`DP4.4`):** extend `UndoEntryInner` (`crates/engine/src/undo.rs`) and `Session` commit paths (`crates/engine/src/lib.rs`) to store typed action labels and target sheet/object IDs on every undoable entry (preserving CoW sharing per [`pitfalls.md` #28](pitfalls.md#28-undobatch-snapshot-amplification-redundant-recovery-checkpoints-and-non-shared-buffers)), display the active action name in `Edit > Undo` / `Redo` (`crates/ui-egui/src/menus/menu_bar.rs` and macOS menu), and establish the metadata foundation for future object-scoped selective undo.
 
 ---
 

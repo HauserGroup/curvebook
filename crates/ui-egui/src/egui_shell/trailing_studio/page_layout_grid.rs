@@ -6,8 +6,9 @@ use curvebook_math::SafeClamp;
 use egui::Id;
 use serde_json::json;
 
+use crate::UiApp;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, ui_kit};
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
@@ -25,7 +26,9 @@ fn save_gap_spinner_state(ui: &egui::Ui, key: (&str, &str), st: ScrubUnitFieldSt
 
 pub(super) fn render_protrusion_grid_and_shared_legend_controls(
     ui: &mut egui::Ui,
+    app: &UiApp,
     ls: &LayoutSheet,
+    margin_mm: u16,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -34,6 +37,71 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
+
+    // Independent horizontal (column) and vertical (row) grid gutters (`F6.3`, `R34.14`).
+    if !spec.protrusion_grid.enabled {
+        let col_key = ("layout_col_gutter", ls.id.as_str());
+        let mut col_st = gap_spinner_state(ui, col_key);
+        let col_cfg = ScrubUnitFieldConfig {
+            command_id: Some("layout.setSpec"),
+            step_per_pt: 2.0,
+            decimals: 1,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            allow_unit_switch: false,
+            z_layer: ZLayer::Workspace,
+            ..ScrubUnitFieldConfig::new("inspector.layout.col_gutter", tr(locale, "inspector.layout.protrusion_col_gap"), 0.0, 144.0)
+        };
+        let col_out = render_scrub_unit_field(ui, spec.col_gutter_pt, &mut col_st, col_cfg, tokens, meta);
+        save_gap_spinner_state(ui, col_key, col_st);
+        if let Some(next_col) = col_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
+            && (next_col - spec.col_gutter_pt).abs() > 1e-6
+        {
+            if let Some((rows, cols)) = spec.grid_template
+                && !spec.items.is_empty()
+            {
+                let mut next_spec = spec.clone();
+                next_spec.col_gutter_pt = next_col;
+                let next_items = super::arrange_layout_grid_items_with_doc(Some(app.document()), &next_spec, rows, cols, margin_mm);
+                intents
+                    .push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "col_gutter_pt": next_col, "items": next_items } }));
+            } else {
+                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "col_gutter_pt": next_col }));
+            }
+        }
+
+        ui.add_space(gap);
+        let row_key = ("layout_row_gutter", ls.id.as_str());
+        let mut row_st = gap_spinner_state(ui, row_key);
+        let row_cfg = ScrubUnitFieldConfig {
+            command_id: Some("layout.setSpec"),
+            step_per_pt: 2.0,
+            decimals: 1,
+            enabled: ctx_in.enabled,
+            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            allow_unit_switch: false,
+            z_layer: ZLayer::Workspace,
+            ..ScrubUnitFieldConfig::new("inspector.layout.row_gutter", tr(locale, "inspector.layout.protrusion_row_gap"), 0.0, 144.0)
+        };
+        let row_out = render_scrub_unit_field(ui, spec.row_gutter_pt, &mut row_st, row_cfg, tokens, meta);
+        save_gap_spinner_state(ui, row_key, row_st);
+        if let Some(next_row) = row_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
+            && (next_row - spec.row_gutter_pt).abs() > 1e-6
+        {
+            if let Some((rows, cols)) = spec.grid_template
+                && !spec.items.is_empty()
+            {
+                let mut next_spec = spec.clone();
+                next_spec.row_gutter_pt = next_row;
+                let next_items = super::arrange_layout_grid_items_with_doc(Some(app.document()), &next_spec, rows, cols, margin_mm);
+                intents
+                    .push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "row_gutter_pt": next_row, "items": next_items } }));
+            } else {
+                intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "row_gutter_pt": next_row }));
+            }
+        }
+        ui.add_space(gap);
+    }
 
     studio_switch_patch_row(
         ui,
@@ -75,6 +143,7 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         ui.add_space(gap);
         let col_key = ("protrusion_col_gap", ls.id.as_str());
         let mut col_st = gap_spinner_state(ui, col_key);
+        let col_lbl = tr(locale, "inspector.layout.protrusion_col_gap");
         let col_cfg = ScrubUnitFieldConfig {
             command_id: Some("layout.setSpec"),
             step_per_pt: 2.0,
@@ -83,21 +152,34 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.col_gap", tr(locale, "inspector.layout.protrusion_col_gap"), 0.0, 144.0)
+            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.col_gap", col_lbl, 0.0, 144.0)
         };
         let col_out = render_scrub_unit_field(ui, spec.protrusion_grid.col_gap_pt, &mut col_st, col_cfg, tokens, meta);
+        if ctx_in.enabled {
+            let _ = ui_kit::show_domain_tooltip(
+                &col_out.response,
+                tokens,
+                col_lbl,
+                false,
+                ui_kit::TooltipSpec::new(col_lbl).with_summary(tr(locale, "studio.tip.layout_protrusion_grid")),
+            );
+        }
         save_gap_spinner_state(ui, col_key, col_st);
         if let Some(next_col) = col_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
             && (next_col - spec.protrusion_grid.col_gap_pt).abs() > 1e-6
         {
             let mut next_pg = spec.protrusion_grid.clone();
             next_pg.col_gap_pt = next_col;
-            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "protrusion_grid": next_pg } }));
+            intents.push_engine(
+                "layout.setSpec",
+                json!({ "sheet_id": ls.id.as_str(), "spec": { "col_gutter_pt": next_col, "protrusion_grid": next_pg } }),
+            );
         }
 
         ui.add_space(gap);
         let row_key = ("protrusion_row_gap", ls.id.as_str());
         let mut row_st = gap_spinner_state(ui, row_key);
+        let row_lbl = tr(locale, "inspector.layout.protrusion_row_gap");
         let row_cfg = ScrubUnitFieldConfig {
             command_id: Some("layout.setSpec"),
             step_per_pt: 2.0,
@@ -106,16 +188,28 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
             disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
-            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.row_gap", tr(locale, "inspector.layout.protrusion_row_gap"), 0.0, 144.0)
+            ..ScrubUnitFieldConfig::new("inspector.layout.protrusion_grid.row_gap", row_lbl, 0.0, 144.0)
         };
         let row_out = render_scrub_unit_field(ui, spec.protrusion_grid.row_gap_pt, &mut row_st, row_cfg, tokens, meta);
+        if ctx_in.enabled {
+            let _ = ui_kit::show_domain_tooltip(
+                &row_out.response,
+                tokens,
+                row_lbl,
+                false,
+                ui_kit::TooltipSpec::new(row_lbl).with_summary(tr(locale, "studio.tip.layout_protrusion_grid")),
+            );
+        }
         save_gap_spinner_state(ui, row_key, row_st);
         if let Some(next_row) = row_out.committed_value.map(|v| v.clamp_or_lo(0.0, 144.0))
             && (next_row - spec.protrusion_grid.row_gap_pt).abs() > 1e-6
         {
             let mut next_pg = spec.protrusion_grid.clone();
             next_pg.row_gap_pt = next_row;
-            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "protrusion_grid": next_pg } }));
+            intents.push_engine(
+                "layout.setSpec",
+                json!({ "sheet_id": ls.id.as_str(), "spec": { "row_gutter_pt": next_row, "protrusion_grid": next_pg } }),
+            );
         }
     }
 

@@ -97,6 +97,8 @@ pub struct ResultSheetSummary {
     pub title: String,
     /// Debug representation of [`curvebook_doc::ResultStatus`].
     pub status: String,
+    /// Whether this result sheet is frozen as a read-only snapshot.
+    pub frozen: bool,
     /// Number of configured hook references.
     pub hook_count: usize,
     /// Number of output tables/tabs.
@@ -284,6 +286,7 @@ impl ProjectInspectSummary {
                     "id": s.id,
                     "title": s.title,
                     "status": s.status,
+                    "frozen": s.frozen,
                     "tabs": s.tabs,
                     "scalars": s.scalars,
                     "checklist": s.checklist,
@@ -452,6 +455,7 @@ fn inspect_project_summary_with_opts(
             source_sheet_id: rs.analysis.source_sheet_id.as_ref().map_or_else(String::new, |id| id.as_str().to_owned()),
             title: rs.analysis.effective_title().to_owned(),
             status: format!("{:?}", rs.status),
+            frozen: rs.frozen,
             hook_count: count_analysis_hooks(&rs.analysis),
             tabs: rs.tabs.len(),
             scalars: rs.scalars.len(),

@@ -57,6 +57,8 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 12, apply: migrate_v12_to_v13 },
     VersionStep { from_version: 13, apply: migrate_v13_to_v14 },
     VersionStep { from_version: 14, apply: migrate_v14_to_v15 },
+    VersionStep { from_version: 15, apply: migrate_v15_to_v16 },
+    VersionStep { from_version: 16, apply: migrate_v16_to_v17 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -111,6 +113,8 @@ result_sheet_migration_step!(
     migrate_v12_to_v13 => 13,
     migrate_v13_to_v14 => 14,
     migrate_v14_to_v15 => 15,
+    migrate_v15_to_v16 => 16,
+    migrate_v16_to_v17 => 17,
 );
 
 fn migrate_v11_to_v12(value: &mut serde_json::Value) -> Result<(), FormatError> {
@@ -826,6 +830,7 @@ fn backfill_result_sheet_defaults(res: &mut serde_json::Value) {
         return;
     };
     set_default_str(res_obj, "status", "UpToDate");
+    set_default_bools(res_obj, &["frozen"], false);
     set_default_str(res_obj, "provenance", "Computed");
     set_default_nulls(res_obj, &["analyzable_data", "color_tag"]);
     set_default_arrays(

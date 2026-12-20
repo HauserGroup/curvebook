@@ -29,7 +29,7 @@ struct LocaleMeta {
 const LOCALE_META: [LocaleMeta; 17] = [
     LocaleMeta { code: "en", lower: "en", display_name: "English", is_rtl: false, is_draft: false },
     LocaleMeta { code: "de", lower: "de", display_name: "Deutsch", is_rtl: false, is_draft: true },
-    LocaleMeta { code: "es", lower: "es", display_name: "Español", is_rtl: false, is_draft: false },
+    LocaleMeta { code: "es", lower: "es", display_name: "Español", is_rtl: false, is_draft: true },
     LocaleMeta { code: "fr", lower: "fr", display_name: "Français", is_rtl: false, is_draft: true },
     LocaleMeta { code: "ja", lower: "ja", display_name: "日本語", is_rtl: false, is_draft: true },
     LocaleMeta { code: "ko", lower: "ko", display_name: "한국어", is_rtl: false, is_draft: true },
@@ -41,7 +41,7 @@ const LOCALE_META: [LocaleMeta; 17] = [
     LocaleMeta { code: "pl", lower: "pl", display_name: "Polski", is_rtl: false, is_draft: true },
     LocaleMeta { code: "ru", lower: "ru", display_name: "Русский", is_rtl: false, is_draft: true },
     LocaleMeta { code: "tr", lower: "tr", display_name: "Türkçe", is_rtl: false, is_draft: true },
-    LocaleMeta { code: "da", lower: "da", display_name: "Dansk", is_rtl: false, is_draft: false },
+    LocaleMeta { code: "da", lower: "da", display_name: "Dansk", is_rtl: false, is_draft: true },
     LocaleMeta { code: "ar", lower: "ar", display_name: "العربية", is_rtl: true, is_draft: true },
     LocaleMeta { code: "he", lower: "he", display_name: "עברית", is_rtl: true, is_draft: true },
 ];
@@ -172,10 +172,10 @@ pub fn locale_display_name(locale: &str) -> &'static str {
     LOCALE_META.get(normalized_locale_index(locale)).map_or("English", |m| m.display_name)
 }
 
-/// Returns `true` when `locale` uses machine-drafted UI strings pending native-speaker review (`R10.21` / `R10.23` / `R8.12`).
+/// Returns `true` when `locale` uses draft UI strings pending native-speaker review (`R10.21` / `R10.23` / `R8.12`).
 ///
-/// `"en"` is authored directly, and `"es"` and `"da"` have completed native-speaker review; all other
-/// [`LOCALES`] are labelled as draft translations in the language picker until native-speaker review completes.
+/// Only `"en"` is canonical and complete; all other [`LOCALES`] are labelled as draft translations
+/// in the language picker and automatically fall back to English for untranslated keys.
 #[must_use]
 pub fn is_draft_translation_locale(locale: &str) -> bool {
     LOCALE_META.get(normalized_locale_index(locale)).is_some_and(|m| m.is_draft)
@@ -183,8 +183,7 @@ pub fn is_draft_translation_locale(locale: &str) -> bool {
 
 /// Display caption for a locale row in the UI language picker (`R10.23`).
 ///
-/// Formats reviewed locales (`"en"`, `"es"`, `"da"`) as `"<Autonym> (<code>)"` and appends
-/// `" [Draft]"` to [`LOCALES`] still pending native-speaker review.
+/// Formats canonical `"en"` as `"English (en)"` and appends `" [Draft]"` to all other [`LOCALES`].
 #[must_use]
 pub fn locale_picker_label(locale: &str) -> String {
     let norm = normalize_locale(locale);
@@ -459,11 +458,11 @@ pub const fn catalog_len() -> usize {
     CATALOG.len()
 }
 
-/// Collect all `(locale, key)` pairs that are missing or empty across [`LOCALES`] x all registered shards.
+/// Collect all `(locale, key)` pairs that are missing or empty for required non-draft locales (`"en"`).
 #[must_use]
 pub fn missing_translations() -> Vec<(&'static str, &'static str)> {
     let mut missing = Vec::new();
-    for &locale in LOCALES {
+    for &locale in LOCALES.iter().filter(|&&loc| !is_draft_translation_locale(loc)) {
         for key in all_keys() {
             if try_tr(locale, key).is_none() {
                 missing.push((locale, key));
@@ -662,7 +661,7 @@ fn placeholder_tokens(text: &str) -> Vec<&str> {
     tokens
 }
 
-/// Every locale must carry exactly the English entry's placeholder tokens.
+/// Every non-empty draft translation must carry exactly the English entry's placeholder tokens.
 fn verify_placeholder_tokens() -> Result<(), String> {
     for entry in all_entries() {
         let Some((english, others)) = entry.translations.split_first() else {
@@ -670,6 +669,9 @@ fn verify_placeholder_tokens() -> Result<(), String> {
         };
         let expected = placeholder_tokens(english);
         for (&loc, &text) in LOCALES.iter().skip(1).zip(others) {
+            if text.trim().is_empty() {
+                continue;
+            }
             let found = placeholder_tokens(text);
             if found != expected {
                 return Err(format!("placeholder mismatch for key `{}` in locale `{loc}`: expected {expected:?}, found {found:?}", entry.key));
@@ -713,23 +715,19 @@ fn verify_locale_labels_and_scripts() -> Result<(), String> {
     if !has_cyrillic(locale_display_name("ru")) || !has_arabic(locale_display_name("ar")) || !has_hebrew(locale_display_name("he")) {
         return Err(String::from("locale display names for ru/ar/he must use native scripts"));
     }
-    for tag in ["en", "en-US", "es", "es-ES", "da", "da-DK"] {
+    for tag in ["en", "en-US"] {
         if is_draft_translation_locale(tag) {
-            return Err(format!("expected reviewed non-draft locale for `{tag}`"));
+            return Err(format!("expected canonical non-draft locale for `{tag}`"));
         }
     }
-    if (locale_picker_label("en").as_str(), locale_picker_label("es").as_str(), locale_picker_label("da").as_str())
-        != ("English (en)", "Español (es)", "Dansk (da)")
-    {
-        return Err(String::from("unexpected reviewed locale picker labels"));
+    if locale_picker_label("en") != "English (en)" {
+        return Err(String::from("unexpected canonical English locale picker label"));
     }
     for &loc in LOCALES.get(1..).unwrap_or(&[]) {
-        let expect_draft = !matches!(loc, "es" | "da");
-        if is_draft_translation_locale(loc) != expect_draft {
-            return Err(format!("unexpected draft status for `{loc}`"));
+        if !is_draft_translation_locale(loc) {
+            return Err(format!("expected draft status for `{loc}`"));
         }
-        let suffix = if expect_draft { " [Draft]" } else { "" };
-        let expected_label = format!("{} ({loc}){suffix}", locale_display_name(loc));
+        let expected_label = format!("{} ({loc}) [Draft]", locale_display_name(loc));
         if locale_picker_label(loc) != expected_label {
             return Err(format!("unexpected picker label for `{loc}`: expected `{expected_label}`"));
         }
@@ -742,16 +740,19 @@ fn verify_non_latin_catalog_keys() -> Result<(), String> {
         if matches!(key, "table.xy" | "w5.grid_core.n_col" | "w5.grid_core.x_col" | "w5.grid_core.row_number_header") {
             continue;
         }
-        let ru = try_tr("ru", key).ok_or_else(|| format!("missing ru translation for `{key}`"))?;
-        let ar = try_tr("ar", key).ok_or_else(|| format!("missing ar translation for `{key}`"))?;
-        let he = try_tr("he", key).ok_or_else(|| format!("missing he translation for `{key}`"))?;
-        if !has_cyrillic(ru) {
+        if let Some(ru) = try_tr("ru", key)
+            && !has_cyrillic(ru)
+        {
             return Err(format!("expected Cyrillic in ru:{key}"));
         }
-        if !has_arabic(ar) {
+        if let Some(ar) = try_tr("ar", key)
+            && !has_arabic(ar)
+        {
             return Err(format!("expected Arabic script in ar:{key}"));
         }
-        if !has_hebrew(he) {
+        if let Some(he) = try_tr("he", key)
+            && !has_hebrew(he)
+        {
             return Err(format!("expected Hebrew script in he:{key}"));
         }
     }
@@ -760,10 +761,17 @@ fn verify_non_latin_catalog_keys() -> Result<(), String> {
 
 fn verify_single_command_entry(command_id: &str, english_label: &str, missing: &mut Vec<String>) -> Result<(), String> {
     match try_tr_command("en", command_id) {
-        Some(en) if en == english_label => {}
-        other => missing.push(format!("en:{command_id} (expected `{english_label}`, got {other:?})")),
+        Some(en) if en == english_label => {
+            if command_label("en", command_id, "") != english_label {
+                return Err(format!("command_label mismatch for en:{command_id}"));
+            }
+        }
+        other => {
+            missing.push(format!("en:{command_id} (expected `{english_label}`, got {other:?})"));
+            return Ok(());
+        }
     }
-    for &locale in LOCALES {
+    for &locale in LOCALES.get(1..).unwrap_or(&[]) {
         match try_tr_command(locale, command_id) {
             Some(text) if !text.trim().is_empty() => {
                 if command_label(locale, command_id, "") != text {
@@ -773,7 +781,11 @@ fn verify_single_command_entry(command_id: &str, english_label: &str, missing: &
                     return Err(format!("empty label translation for `{english_label}` in {locale}"));
                 }
             }
-            _ => missing.push(format!("{locale}:{command_id}")),
+            _ => {
+                if command_label(locale, command_id, "") != english_label {
+                    return Err(format!("command_label fallback mismatch for {locale}:{command_id}"));
+                }
+            }
         }
     }
     Ok(())
@@ -821,10 +833,27 @@ fn verify_catalog_metadata_and_presets() -> Result<(), String> {
         if preset.locale != locale || preset.is_rtl() != matches!(locale, "ar" | "he") || locale_display_name(locale).is_empty() {
             return Err(format!("invalid LocalePreset metadata for `{locale}`"));
         }
+        let is_draft = is_draft_translation_locale(locale);
         for key in all_keys() {
-            let direct = try_tr(locale, key).ok_or_else(|| format!("missing translation for {locale}:{key}"))?;
-            if tr(locale, key) != direct {
-                return Err(format!("tr({locale}, {key}) differed from try_tr"));
+            let en = try_tr("en", key).ok_or_else(|| format!("missing English translation for en:{key}"))?;
+            if is_draft {
+                match try_tr(locale, key) {
+                    Some(direct) => {
+                        if tr(locale, key) != direct {
+                            return Err(format!("tr({locale}, {key}) differed from try_tr"));
+                        }
+                    }
+                    None => {
+                        if tr(locale, key) != en {
+                            return Err(format!("tr({locale}, {key}) did not fall back to en"));
+                        }
+                    }
+                }
+            } else {
+                let direct = try_tr(locale, key).ok_or_else(|| format!("missing translation for {locale}:{key}"))?;
+                if tr(locale, key) != direct {
+                    return Err(format!("tr({locale}, {key}) differed from try_tr"));
+                }
             }
         }
     }
@@ -838,13 +867,21 @@ pub fn verify_untranslated_report_for_commands(commands: &[(&str, &str)]) -> Res
     verify_command_catalog_coverage(commands)?;
     verify_rtl_and_non_latin_scripts()?;
     verify_placeholder_tokens()?;
+    let total_keys = catalog_len();
+    let draft_stats: Vec<String> = LOCALES
+        .iter()
+        .copied()
+        .filter(|&loc| is_draft_translation_locale(loc))
+        .map(|loc| {
+            let translated = all_keys().filter(|k| try_tr(loc, k).is_some()).count();
+            format!("{loc} {translated}/{total_keys}")
+        })
+        .collect();
     Ok(format!(
-        "i18n: {} locale(s) registered ({}); {} locales x {} keys = {} translations verified; 0 missing catalog or command keys",
+        "i18n: {} locale(s) registered ({}); en {total_keys}/{total_keys} verified; 0 missing catalog or command keys; draft coverage: {}",
         LOCALES.len(),
         LOCALES.join(", "),
-        LOCALES.len(),
-        catalog_len(),
-        LOCALES.len() * catalog_len()
+        draft_stats.join(", "),
     ))
 }
 

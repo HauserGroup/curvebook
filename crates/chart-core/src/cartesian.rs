@@ -331,14 +331,14 @@ pub(crate) fn compute_y_left_margin_pt_with_style(
     };
     let y_title = y_title_override.unwrap_or(&spec.y_axis.title);
     let has_y_title = !y_title.trim().is_empty();
-    let spine_offset = if matches!(spec.frame_preset, FramePreset::OffsetRangeTufte) { 4.0 } else { 0.0 };
+    let spine_offset = if matches!(spec.frame_preset, FramePreset::OffsetRangeTufte) { style.spacing_sm_pt } else { 0.0 };
     let title_clearance = if !suppress_y_axis_labels && has_y_title {
         let title_rich = parse_markup(y_title);
         let (title_left_ext, title_right_ext) = y_title_horizontal_extents_pt(&title_rich, axis_title_pt, typography);
         let title_x = (title_left_ext + 3.0).max(14.0);
-        title_x + title_right_ext + 4.0
+        title_x + title_right_ext + style.spacing_sm_pt
     } else {
-        4.0
+        style.spacing_sm_pt
     };
     let y_title_space = if !suppress_y_axis_labels && has_y_title { (5.0 + axis_title_pt).max(15.0) } else { 0.0 };
     let measured_left = title_clearance + spine_offset + 6.5 + max_y_w;
@@ -528,6 +528,7 @@ pub(crate) fn update_plot_rect_for_labels_with_y_title(
         cfg.legend_box_width_pt,
         cfg.has_colorbar,
         cfg.extra_right_pt,
+        style.spacing_xl_pt,
     )
     .max(cfg.min_right_pt.min(scene.width_pt * 0.45));
 

@@ -19,8 +19,8 @@ use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_l
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalShellSpec, show_modal_shell};
-use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+use super::ui_kit::{ModalShellSpec, TooltipMode, TooltipSpec, show_modal_shell, show_tooltip_with_mode};
+use super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub(crate) use plate_reshape::default_plate_roles;
 
@@ -540,6 +540,7 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
         footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
             let finish_lbl = if is_wizard { tr(tokens.locale, "btn.import") } else { tr(tokens.locale, "btn.ok") };
             let can_finish = !is_wizard || (cx.state.wizard.unstack_error.is_none() && cx.state.wizard.parse_error.is_none());
+            let finish_disabled_reason = (!can_finish).then(|| tr(tokens.locale, "tooltip.import.disabled.fix_parse_errors"));
             let (ok_resp, ok_clicked) = crate::egui_shell::ui_kit::primary_button(
                 rhs,
                 tokens,
@@ -547,7 +548,16 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
                 crate::egui_shell::ui_kit::ButtonSpec::new(finish_lbl).with_enabled(can_finish),
             );
             if let Some(r) = ok_resp.as_ref() {
-                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(r, "modal.ok", "button", finish_lbl, None, can_finish);
+                if let Some(reason) = finish_disabled_reason {
+                    attach_modal_disabled_tooltip(r, tokens, finish_lbl, reason);
+                }
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal_entry(
+                    r,
+                    FrameInspectEntryInput {
+                        disabled_reason: finish_disabled_reason,
+                        ..FrameInspectEntryInput::modal("modal.ok", "button", finish_lbl, None, can_finish)
+                    },
+                );
             }
             if ok_clicked && can_finish {
                 if is_wizard {
@@ -561,11 +571,21 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
                 let idx = ImportWizardStep::ALL.iter().position(|s| *s == cx.state.wizard.active_step).unwrap_or(0);
                 let has_next = idx + 1 < ImportWizardStep::ALL.len();
                 let next_lbl = tr(tokens.locale, "import.btn.next");
+                let next_disabled_reason = (!has_next).then(|| tr(tokens.locale, "tooltip.import.disabled.last_step"));
                 let next_r = rhs.add_enabled(
                     has_next,
                     crate::egui_shell::ui_kit::egui_button(rhs, next_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
                 );
-                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&next_r, "modal.next", "button", next_lbl, None, has_next);
+                if let Some(reason) = next_disabled_reason {
+                    attach_modal_disabled_tooltip(&next_r, tokens, next_lbl, reason);
+                }
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal_entry(
+                    &next_r,
+                    FrameInspectEntryInput {
+                        disabled_reason: next_disabled_reason,
+                        ..FrameInspectEntryInput::modal("modal.next", "button", next_lbl, None, has_next)
+                    },
+                );
                 if next_r.clicked() && has_next {
                     cx.state.wizard.active_step = ImportWizardStep::ALL[idx + 1];
                     cx.wiz.to_mut().stage = cx.state.wizard.active_step.sync_backend_stage();
@@ -574,11 +594,21 @@ fn render_wizard_footer(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, is_wizard:
 
                 let has_back = idx > 0;
                 let back_lbl = tr(tokens.locale, "import.btn.back");
+                let back_disabled_reason = (!has_back).then(|| tr(tokens.locale, "tooltip.import.disabled.first_step"));
                 let back_r = rhs.add_enabled(
                     has_back,
                     crate::egui_shell::ui_kit::egui_button(rhs, back_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
                 );
-                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal(&back_r, "modal.back", "button", back_lbl, None, has_back);
+                if let Some(reason) = back_disabled_reason {
+                    attach_modal_disabled_tooltip(&back_r, tokens, back_lbl, reason);
+                }
+                FormCtx::modal(rhs, cx.tokens, cx.meta).record_modal_entry(
+                    &back_r,
+                    FrameInspectEntryInput {
+                        disabled_reason: back_disabled_reason,
+                        ..FrameInspectEntryInput::modal("modal.back", "button", back_lbl, None, has_back)
+                    },
+                );
                 if back_r.clicked() && has_back {
                     cx.state.wizard.active_step = ImportWizardStep::ALL[idx - 1];
                     cx.wiz.to_mut().stage = cx.state.wizard.active_step.sync_backend_stage();
@@ -613,6 +643,26 @@ pub(super) fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspect
     if clicked {
         intents.push(UiIntent::PasteClipboardIntoImportReshape);
     }
+}
+
+pub(super) fn import_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, text: &str, tooltip_key: &str) {
+    let r = ui.add(egui::Label::new(text).sense(egui::Sense::hover()));
+    let title = text.trim_end_matches([':', '：', ' ']);
+    let _ = show_tooltip_with_mode(&r, tokens, TooltipSpec::new(title).with_summary(tr(tokens.locale, tooltip_key)), TooltipMode::ModalAlwaysOpen);
+}
+
+pub(super) fn import_strong_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, text: &str, tooltip_key: &str) {
+    let r = ui.add(egui::Label::new(RichText::new(text).strong().color(tokens.text_primary)).sense(egui::Sense::hover()));
+    let title = text.trim_end_matches([':', '：', ' ']);
+    let _ = show_tooltip_with_mode(&r, tokens, TooltipSpec::new(title).with_summary(tr(tokens.locale, tooltip_key)), TooltipMode::ModalAlwaysOpen);
+}
+
+pub(super) fn attach_modal_tooltip(resp: &egui::Response, tokens: &Tokens, label: &str, tooltip_key: &str) {
+    let _ = show_tooltip_with_mode(resp, tokens, TooltipSpec::new(label).with_summary(tr(tokens.locale, tooltip_key)), TooltipMode::ModalAlwaysOpen);
+}
+
+pub(super) fn attach_modal_disabled_tooltip(resp: &egui::Response, tokens: &Tokens, label: &str, reason: &str) {
+    show_tooltip_with_mode(resp, tokens, TooltipSpec::new(label).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen);
 }
 
 pub(super) use super::ui_kit::choice_pill;

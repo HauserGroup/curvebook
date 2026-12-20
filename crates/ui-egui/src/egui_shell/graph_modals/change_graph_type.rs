@@ -20,7 +20,10 @@ use crate::theme::UiThemeMode;
 
 use super::super::Tokens;
 use super::super::tex_cache::TexCache;
-use super::helpers::{ButtonEntry, GraphModalCtx, layout_elided, record_button, rgba_to_color32};
+use super::helpers::{
+    ButtonEntry, GraphModalCtx, layout_elided, modal_label_with_tooltip, modal_strong_label_with_tooltip, record_button, record_button_with_tooltip,
+    rgba_to_color32,
+};
 use super::state::{CachedPreviewScenePolys, GraphModalEguiState, GraphTypeFamily, GraphTypePreviewCache};
 
 #[cfg(test)]
@@ -55,7 +58,14 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
             }
         }
         let show_all_lbl = tr(gctx.locale, "cgt.show_all");
-        if gctx.form(ui).modal_checkbox("graph_type.show_all", show_all_lbl, state.graph_type_show_all, &ControlEnablement::enabled()) {
+        let show_all_tip = tr(gctx.locale, "tooltip.graph.cgt.show_all");
+        if gctx.form(ui).modal_checkbox_with_tooltip(
+            "graph_type.show_all",
+            show_all_lbl,
+            state.graph_type_show_all,
+            &ControlEnablement::enabled(),
+            show_all_tip,
+        ) {
             state.graph_type_show_all = !state.graph_type_show_all;
             state.graph_type_family = if state.graph_type_show_all { GraphTypeFamily::All } else { GraphTypeFamily::Recommended };
         }
@@ -148,13 +158,13 @@ pub(super) fn render_change_graph_type_body(ui: &mut Ui, state: &mut GraphModalE
 fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.summary")).strong());
-        for (slug, lbl, val) in [
-            ("mean", "Mean", SummaryMeasure::Mean),
-            ("median", "Median", SummaryMeasure::Median),
-            ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean),
+        modal_strong_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "w5.graph_type.summary"), tr(gctx.locale, "tooltip.graph.cgt.summary"));
+        for (slug, lbl, val, tip_key) in [
+            ("mean", "Mean", SummaryMeasure::Mean, "tooltip.graph.cgt.sum_mean"),
+            ("median", "Median", SummaryMeasure::Median, "tooltip.graph.cgt.sum_median"),
+            ("geomean", "Geom. Mean", SummaryMeasure::GeometricMean, "tooltip.graph.cgt.sum_geomean"),
         ] {
-            if record_button(
+            if record_button_with_tooltip(
                 ui,
                 gctx.meta,
                 ButtonEntry {
@@ -166,6 +176,7 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
                     disabled_reason: None,
                 },
                 gctx.tokens,
+                tr(gctx.locale, tip_key),
             )
             .clicked()
             {
@@ -177,15 +188,20 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.error_bars")).strong());
-        for (slug, lbl, metric) in [
-            ("sd", "SD", ErrorBarMetric::Sd),
-            ("sem", "SEM", ErrorBarMetric::Sem),
-            ("ci95", "95% CI", ErrorBarMetric::ConfidenceInterval95),
-            ("iqr", "IQR", ErrorBarMetric::InterquartileRange),
-            ("range", "Range", ErrorBarMetric::Range),
+        modal_strong_label_with_tooltip(
+            ui,
+            gctx.tokens,
+            tr(gctx.locale, "w5.graph_type.error_bars"),
+            tr(gctx.locale, "tooltip.graph.cgt.error_bars"),
+        );
+        for (slug, lbl, metric, tip_key) in [
+            ("sd", "SD", ErrorBarMetric::Sd, "tooltip.graph.cgt.eb_sd"),
+            ("sem", "SEM", ErrorBarMetric::Sem, "tooltip.graph.cgt.eb_sem"),
+            ("ci95", "95% CI", ErrorBarMetric::ConfidenceInterval95, "tooltip.graph.cgt.eb_ci95"),
+            ("iqr", "IQR", ErrorBarMetric::InterquartileRange, "tooltip.graph.cgt.eb_iqr"),
+            ("range", "Range", ErrorBarMetric::Range, "tooltip.graph.cgt.eb_range"),
         ] {
-            if record_button(
+            if record_button_with_tooltip(
                 ui,
                 gctx.meta,
                 ButtonEntry {
@@ -197,6 +213,7 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
                     disabled_reason: None,
                 },
                 gctx.tokens,
+                tr(gctx.locale, tip_key),
             )
             .clicked()
             {
@@ -210,7 +227,7 @@ fn render_cgt_summary_and_error_bars(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, 
 fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut ChangeGraphTypeState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new("Survival Y:").strong());
+        modal_strong_label_with_tooltip(ui, gctx.tokens, "Survival Y:", tr(gctx.locale, "tooltip.graph.cgt.survival_y"));
         for (slug, lbl, metric) in [
             ("pct_survival", "% Survival", SurvivalDisplayMetric::PercentSurvival),
             ("pct_event", "% Event", SurvivalDisplayMetric::PercentCumulativeEvent),
@@ -239,7 +256,7 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        ui.label(egui::RichText::new("Curve:").strong());
+        modal_strong_label_with_tooltip(ui, gctx.tokens, "Curve:", tr(gctx.locale, "tooltip.graph.cgt.survival_curve"));
         for (slug, lbl, stair) in [("staircase", "Staircase", true), ("point_to_point", "Point-to-point", false)] {
             if record_button(
                 ui,
@@ -260,7 +277,7 @@ fn render_cgt_survival_options(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft:
                 *dirty = true;
             }
         }
-        ui.label("Error:");
+        modal_label_with_tooltip(ui, gctx.tokens, "Error:", tr(gctx.locale, "tooltip.graph.cgt.survival_error"));
         for (slug, lbl, err_opt) in
             [("none", "None", None), ("sem", "SEM", Some(ErrorBarMetric::Sem)), ("ci95", "95% CI", Some(ErrorBarMetric::ConfidenceInterval95))]
         {
@@ -353,9 +370,12 @@ fn render_graph_type_card(
     ui.painter().galley(Pos2::new(text_x, rect.top() + 24.0), sub_galley, gctx.tokens.text_muted);
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, opt.label));
-    if elided || resp.hovered() {
-        resp.clone().on_hover_text(format!("{}\n{}", opt.label, opt.subtitle));
-    }
+    let resp = crate::egui_shell::ui_kit::show_tooltip_with_mode(
+        &resp,
+        gctx.tokens,
+        crate::egui_shell::ui_kit::TooltipSpec::new(opt.label).with_summary(opt.subtitle),
+        crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
+    );
     if rect.intersect(vis_clip).is_positive() {
         gctx.form(ui).record_modal_entry(
             &resp,
@@ -466,12 +486,29 @@ struct CgtPreviewTexKey {
 const MAX_CACHED_CGT_PREVIEW_TEXTURES: usize = 4;
 
 pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut GraphModalEguiState, paper: Rect) {
-    let paper_w_q = (paper.width() * 2.0).round() as i32;
-    let paper_h_q = (paper.height() * 2.0).round() as i32;
+    // Fit the compiled scene's natural aspect ratio inside `paper` instead of stretching it to the
+    // full banner width.
+    let fitted = state
+        .graph_type_preview_cache
+        .as_ref()
+        .and_then(|c| c.compiled.as_ref().ok())
+        .filter(|s| s.width_pt.is_finite() && s.height_pt.is_finite() && s.width_pt > 0.0 && s.height_pt > 0.0)
+        .map_or(paper, |scene| {
+            #[allow(clippy::cast_possible_truncation)]
+            let sw = scene.width_pt as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            let sh = scene.height_pt as f32;
+            let scale = (paper.width() / sw).min(paper.height() / sh).max(0.01);
+            let draw_w = (sw * scale).min(paper.width()).max(1.0);
+            let draw_h = (sh * scale).min(paper.height()).max(1.0);
+            Rect::from_center_size(paper.center(), Vec2::new(draw_w, draw_h))
+        });
+    let paper_w_q = (fitted.width() * 2.0).round() as i32;
+    let paper_h_q = (fitted.height() * 2.0).round() as i32;
     let ctx = ui_painter.ctx();
     let ppp = ctx.pixels_per_point().max(1.0);
-    let width_px = ((paper.width().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
-    let height_px = ((paper.height().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
+    let width_px = ((fitted.width().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
+    let height_px = ((fitted.height().max(1.0) * ppp).round() as u32).clamp_or_lo(16, 1024);
 
     let cache_id = egui::Id::unique("cb_cgt_preview_raster_tex");
     let tex_key = state.graph_type_preview_cache.as_ref().map(|c| CgtPreviewTexKey {
@@ -529,7 +566,7 @@ pub(super) fn paint_cached_preview_scene(ui_painter: &egui::Painter, state: &mut
 
     let clipped = ui_painter.with_clip_rect(paper);
     if let Some(tex) = cached_tex {
-        clipped.image(tex.id(), paper, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
+        clipped.image(tex.id(), fitted, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), rgba_to_color32(Rgba8::WHITE));
     }
 }
 
@@ -537,7 +574,7 @@ fn render_live_dataset_preview(ui: &mut Ui, state: &mut GraphModalEguiState, gct
     ui.label(egui::RichText::new(tr(gctx.locale, "w5.graph_type.preview")).strong());
     ui.add_space(3.0);
     let preview_w = gctx.body_w;
-    let preview_h = 96.0_f32;
+    let preview_h = 140.0_f32;
     let vis_clip = if gctx.meta.viewport_rect.is_positive() { ui.clip_rect().intersect(gctx.meta.viewport_rect) } else { ui.clip_rect() };
     let row_top = ui.cursor().top();
     if row_top >= vis_clip.bottom() || row_top + preview_h <= vis_clip.top() {

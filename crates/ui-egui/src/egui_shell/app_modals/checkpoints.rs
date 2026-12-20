@@ -10,7 +10,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds};
+use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds};
 
 pub(super) fn render_checkpoints_modal(
     ctx: &Context,
@@ -51,7 +51,7 @@ pub(super) fn render_checkpoints_modal(
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
-            ui.label(egui::RichText::new("Create Checkpoint").strong());
+            FormCtx::modal(ui, tokens, meta).section_title_with_tooltip("Create Checkpoint", tr(locale, "tooltip.app.checkpoints.create"));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(tr(locale, "modal.label.name"));
@@ -76,7 +76,7 @@ pub(super) fn render_checkpoints_modal(
             });
             ui.add_space(6.0);
             let can_create = !name_draft.trim().is_empty();
-            let create_resp = app_button(
+            let create_resp = app_button_with_tooltip(
                 ui,
                 meta,
                 AppBtn {
@@ -88,6 +88,7 @@ pub(super) fn render_checkpoints_modal(
                     disabled_reason: (!can_create).then_some("Enter a checkpoint name"),
                 },
                 tokens,
+                tr(locale, "tooltip.app.checkpoints.create"),
             );
             if create_resp.clicked() && can_create {
                 intents.push(UiIntent::SetCheckpointsDraft { name: Some(name_draft.clone()), note: Some(note_draft.clone()) });
@@ -97,7 +98,7 @@ pub(super) fn render_checkpoints_modal(
             ui.add_space(10.0);
             ui.separator();
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Saved Checkpoints").strong());
+            FormCtx::modal(ui, tokens, meta).section_title_with_tooltip("Saved Checkpoints", tr(locale, "tooltip.app.checkpoints.saved"));
             ui.add_space(4.0);
 
             if doc.checkpoints.is_empty() {
@@ -170,7 +171,7 @@ pub(super) fn render_checkpoints_modal(
                                             .small()
                                             .color(tokens.text_muted),
                                     );
-                                } else if app_button(
+                                } else if app_button_with_tooltip(
                                     ui,
                                     meta,
                                     AppBtn {
@@ -182,12 +183,13 @@ pub(super) fn render_checkpoints_modal(
                                         disabled_reason: None,
                                     },
                                     tokens,
+                                    tr(locale, "tooltip.app.checkpoints.restore"),
                                 )
                                 .clicked()
                                 {
                                     state.checkpoint_pending_restore_id = Some(cp.id.clone());
                                 }
-                                if app_button(
+                                if app_button_with_tooltip(
                                     ui,
                                     meta,
                                     AppBtn {
@@ -199,6 +201,7 @@ pub(super) fn render_checkpoints_modal(
                                         disabled_reason: None,
                                     },
                                     tokens,
+                                    tr(locale, "tooltip.app.checkpoints.delete"),
                                 )
                                 .clicked()
                                 {

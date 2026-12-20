@@ -55,13 +55,13 @@ fn is_valid_command_id_format(id: &str) -> bool {
 fn registry_matches_command_id_category_effect_and_schema_spec() {
     let built = cmd::build_registry().expect("registry build must succeed with zero duplicates");
     let reg = cmd::registry();
-    assert_eq!(built.len(), 138, "expected 138 registered commands");
-    assert_eq!(reg.len(), 138);
+    assert_eq!(built.len(), 139, "expected 139 registered commands");
+    assert_eq!(reg.len(), 139);
 
     let built_ids: BTreeSet<&str> = built.specs().map(|s| s.id).collect();
     let reg_ids: BTreeSet<&str> = reg.specs().map(|s| s.id).collect();
     assert_eq!(built_ids, reg_ids, "cmd::build_registry() IDs must match cmd::registry() 1:1");
-    assert_eq!(reg_ids.len(), 138, "command IDs must be unique across all 138 commands");
+    assert_eq!(reg_ids.len(), 139, "command IDs must be unique across all 139 commands");
 
     let mut group_total = 0usize;
     for &group in CommandGroup::all() {
@@ -70,7 +70,7 @@ fn registry_matches_command_id_category_effect_and_schema_spec() {
         assert!(!group_specs.is_empty(), "group `{}` has zero commands", group.as_str());
         group_total += group_specs.len();
     }
-    assert_eq!(group_total, 138, "CommandGroup::all() partition must sum to 138");
+    assert_eq!(group_total, 139, "CommandGroup::all() partition must sum to 139");
 
     let markdown = cmd::render_commands_markdown();
     assert!(markdown.starts_with("# CurveBook Command Reference\n"));
@@ -898,7 +898,7 @@ mod sheet_schemas_closed {
     #[test]
     fn fa_sec11_08_all_sheet_schemas_publish_additional_properties_false_and_reject_unknown_keys() -> TestResult {
         let sheet_specs: Vec<_> = cmd::registry().specs().filter(|s| s.id.starts_with("sheet.")).collect();
-        assert_eq!(sheet_specs.len(), 16);
+        assert_eq!(sheet_specs.len(), 17);
         for spec in &sheet_specs {
             assert_eq!((spec.input_schema)().get("additionalProperties"), Some(&json!(false)), "`{}`", spec.id);
         }
@@ -924,6 +924,7 @@ mod sheet_schemas_closed {
             ("sheet.applyPipeline", json!({ "donor_sheet_id": "s1", "sheet_id": "s2", "bogus": 1 })),
             ("sheet.freeze", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.unfreeze", json!({ "sheet_id": "s1", "bogus": 1 })),
+            ("sheet.setColorTag", json!({ "sheet_id": "s1", "color": "#FF4D4F", "bogus": 1 })),
             ("sheet.reorder", json!({ "sheet_id": "s1", "index": 0, "bogus": 1 })),
             ("sheet.select", json!({ "sheet_id": "s1", "bogus": 1 })),
             ("sheet.extractResultTab", json!({ "result_sheet_id": "r1", "bogus": 1 })),

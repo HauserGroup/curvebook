@@ -745,4 +745,55 @@ mod tests {
         let last_t = 100.0 + (MAX_CACHED_ODE_KNOTS as f64);
         assert_eq!(side.lookup_point(last_t.to_bits()), Some(last_t));
     }
+
+    #[test]
+    fn ode_fit_budget_remaining_consume_and_closure_rhs_guards() {
+        assert_eq!(ode_fit_remaining_budget(), None);
+
+        {
+            let _guard = enter_ode_fit_budget(2);
+            let init_ops = 2 * ODE_VM_OPS_PER_NOMINAL_STEP;
+            assert_eq!(ode_fit_remaining_budget(), Some((2, init_ops)));
+
+            assert!(consume_ode_fit_step());
+            assert_eq!(ode_fit_remaining_budget(), Some((1, init_ops - 64)));
+
+            assert!(consume_ode_fit_step());
+            assert_eq!(ode_fit_remaining_budget(), Some((0, init_ops - 128)));
+            assert_eq!(ode_fit_budget_exceeded(), None);
+
+            assert!(!consume_ode_fit_step());
+            assert_eq!(ode_fit_budget_exceeded(), Some(2));
+        }
+
+        assert_eq!(ode_fit_remaining_budget(), None);
+
+        {
+            let _guard = enter_ode_fit_budget(1);
+            let mut rhs = ClosureOdeRhs(|_t: f64, y: f64| Some(-y));
+            assert!(!rhs.budget_exceeded());
+            assert!(rhs.charge_fit_step());
+            assert!(!rhs.budget_exceeded());
+            assert!(!rhs.charge_fit_step());
+            assert!(rhs.budget_exceeded());
+        }
+    }
+
+    #[test]
+    fn trajectory_side_thin_if_needed_bounds_frontier_and_preserves_endpoints() {
+        let mut side = TrajectorySide::default();
+        for i in 0..MAX_CACHED_ODE_KNOTS {
+            let d = i as f64;
+            side.frontier.push(OdeKnot { dist: d, t: d, y: d, h: 0.1, y_ref: 1.0 });
+        }
+        side.thin_if_needed();
+        assert_eq!(side.frontier.len(), MAX_CACHED_ODE_KNOTS, "at-cap frontier must not be thinned");
+
+        let extra = MAX_CACHED_ODE_KNOTS as f64;
+        side.frontier.push(OdeKnot { dist: extra, t: extra, y: extra, h: 0.1, y_ref: 1.0 });
+        side.thin_if_needed();
+        assert!(side.frontier.len() < MAX_CACHED_ODE_KNOTS, "over-cap frontier must be thinned, got {}", side.frontier.len());
+        assert_eq!(side.frontier.first().map(|k| k.dist), Some(0.0));
+        assert_eq!(side.frontier.last().map(|k| k.dist), Some(extra));
+    }
 }

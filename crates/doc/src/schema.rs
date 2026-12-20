@@ -609,6 +609,7 @@ impl JsonSchema for ResultStatus {
             const_string_schema("UpToDate"),
             const_string_schema("Imported"),
             const_string_schema("ImportedStale"),
+            const_string_schema("FrozenStale"),
             failed_variant,
         ])
         .with_title("ResultStatus")
@@ -1026,6 +1027,8 @@ fn layout_spec_schema() -> SchemaNode {
             ("unit", enum_schema(&["Millimeters", "Centimeters", "Inches", "Points"])),
             ("orientation", enum_schema(&["Portrait", "Landscape"])),
             ("grid_template", nullable_schema(grid)),
+            ("row_gutter_pt", number_schema().with_minimum_f64(0.0)),
+            ("col_gutter_pt", number_schema().with_minimum_f64(0.0)),
             ("align_plot_origins", bool_schema()),
             ("panel_badges", enum_schema(&["UpperCaseLetters", "LowerCaseLetters", "None"])),
             ("background_fill", nullable_schema(ref_schema("Rgba8"))),
@@ -1176,6 +1179,7 @@ fn result_sheet_schema() -> SchemaNode {
             ("id", ref_schema(SheetId::schema_name())),
             ("analysis", ref_schema("AnalysisSpec")),
             ("status", ref_schema(ResultStatus::schema_name())),
+            ("frozen", bool_schema()),
             ("provenance", ref_schema(ResultProvenance::schema_name())),
             ("analyzable_data", nullable_schema(ref_schema("DataSheet"))),
             ("tabs", array_schema(ref_schema("ResultTab"))),
@@ -1247,54 +1251,50 @@ fn layout_sheet_schema() -> SchemaNode {
 }
 
 fn figure_style_schema() -> SchemaNode {
-    let opt_pos = || number_schema().with_minimum_f64(f64::MIN_POSITIVE);
+    let pos_obj = |keys: &[&str]| object_schema(keys.iter().map(|&k| (k, number_schema().with_minimum_f64(f64::MIN_POSITIVE))).collect(), &[], false);
+    let marker_shape_schema = enum_schema(&[
+        "Circle",
+        "Square",
+        "TriangleUp",
+        "TriangleDown",
+        "Diamond",
+        "Cross",
+        "Plus",
+        "Star",
+        "Hexagon",
+        "HorizontalBar",
+        "VerticalBar",
+    ]);
+    let marker_role_schema = object_schema(
+        vec![
+            ("diameter_pt", number_schema().with_minimum_f64(f64::MIN_POSITIVE)),
+            ("outline_pt", number_schema().with_minimum_f64(f64::MIN_POSITIVE)),
+            ("shape_cycle", SchemaNode { min_items: Some(1), max_items: Some(16), ..array_schema(marker_shape_schema) }),
+        ],
+        &[],
+        false,
+    );
     object_schema(
         vec![
             ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
-            (
-                "type_roles",
-                object_schema(
-                    vec![
-                        ("title_pt", opt_pos()),
-                        ("axis_title_pt", opt_pos()),
-                        ("tick_pt", opt_pos()),
-                        ("legend_pt", opt_pos()),
-                        ("annotation_pt", opt_pos()),
-                        ("dense_pt", opt_pos()),
-                        ("badge_pt", opt_pos()),
-                    ],
-                    &[],
-                    false,
-                ),
-            ),
+            ("type_roles", pos_obj(&["title_pt", "axis_title_pt", "tick_pt", "legend_pt", "annotation_pt", "dense_pt", "badge_pt"])),
             (
                 "stroke_roles",
-                object_schema(
-                    vec![
-                        ("axis_pt", opt_pos()),
-                        ("tick_length_pt", opt_pos()),
-                        ("error_bar_pt", opt_pos()),
-                        ("error_cap_width_pt", opt_pos()),
-                        ("data_line_pt", opt_pos()),
-                        ("fit_curve_pt", opt_pos()),
-                        ("reference_pt", opt_pos()),
-                        ("grid_pt", opt_pos()),
-                        ("arrow_pt", opt_pos()),
-                        ("leader_pt", opt_pos()),
-                    ],
-                    &[],
-                    false,
-                ),
+                pos_obj(&[
+                    "axis_pt",
+                    "tick_length_pt",
+                    "error_bar_pt",
+                    "error_cap_width_pt",
+                    "data_line_pt",
+                    "fit_curve_pt",
+                    "reference_pt",
+                    "grid_pt",
+                    "arrow_pt",
+                    "leader_pt",
+                ]),
             ),
-            ("marker_role", object_schema(vec![("diameter_pt", opt_pos()), ("outline_pt", opt_pos())], &[], false)),
-            (
-                "spacing",
-                object_schema(
-                    vec![("xs_pt", opt_pos()), ("sm_pt", opt_pos()), ("md_pt", opt_pos()), ("lg_pt", opt_pos()), ("xl_pt", opt_pos())],
-                    &[],
-                    false,
-                ),
-            ),
+            ("marker_role", marker_role_schema),
+            ("spacing", pos_obj(&["xs_pt", "sm_pt", "md_pt", "lg_pt", "xl_pt"])),
         ],
         &[],
         false,

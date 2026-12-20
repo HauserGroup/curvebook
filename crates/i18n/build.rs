@@ -57,8 +57,12 @@ fn parse_catalog_tsv(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
             continue;
         }
         let cols: Vec<&str> = line.split('\t').collect();
-        if cols.len() != LOCALE_COUNT + 1 {
-            return Err(format!("locales/catalog.tsv:{line_no}: expected {} tab-separated columns, found {}", LOCALE_COUNT + 1, cols.len()));
+        if cols.len() < 2 || cols.len() > LOCALE_COUNT + 1 {
+            return Err(format!(
+                "locales/catalog.tsv:{line_no}: expected between 2 and {} tab-separated columns, found {}",
+                LOCALE_COUNT + 1,
+                cols.len()
+            ));
         }
         let key = unescape_tsv_field(cols[0], line_no, 0)?;
         if key.trim().is_empty() {
@@ -70,11 +74,12 @@ fn parse_catalog_tsv(src: &str) -> Result<Vec<(String, Vec<String>)>, String> {
         let mut translations = Vec::with_capacity(LOCALE_COUNT);
         for (loc_idx, raw_val) in cols[1..].iter().enumerate() {
             let val = unescape_tsv_field(raw_val, line_no, loc_idx + 1)?;
-            if val.trim().is_empty() {
-                return Err(format!("locales/catalog.tsv:{line_no}: empty translation for key `{key}` at locale column {loc_idx}"));
+            if loc_idx == 0 && val.trim().is_empty() {
+                return Err(format!("locales/catalog.tsv:{line_no}: empty English (`en`) translation for key `{key}`"));
             }
             translations.push(val);
         }
+        translations.resize(LOCALE_COUNT, String::new());
         entries.push((key, translations));
     }
 

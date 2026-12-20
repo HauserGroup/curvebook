@@ -2,7 +2,7 @@
 
 use curvebook_doc::{MultiplicityMethod, ProjectDocument, SheetId, TableArchetype};
 use curvebook_math::SafeClamp;
-use egui::{Color32, FontId, Response, Sense, Ui, Vec2};
+use egui::{Color32, FontId, Response, Ui};
 use serde_json::json;
 
 use crate::egui_shell::ui_kit::record_widget;
@@ -101,6 +101,7 @@ pub(super) fn render_multiplicity_dropdown(
         ("none", MultiplicityMethod::None),
     ];
 
+    let tokens = form.tokens;
     let cb = dropdown(salt, selected_text).width((form.ui.available_width() - 8.0).clamp_or_lo(120.0, 260.0)).emphasized_border(true).show_ui(
         form.ui,
         |ui| {
@@ -112,11 +113,12 @@ pub(super) fn render_multiplicity_dropdown(
                     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_hidden());
                 }
                 let tip = multiplicity_hover_help(rc.locale, method);
-                let resp = if let Some(reason) = en.disabled_reason.as_deref() {
-                    resp.on_disabled_hover_text(format!("{tip}\n{reason}"))
+                let spec = if let Some(reason) = en.disabled_reason.as_deref() {
+                    crate::egui_shell::ui_kit::TooltipSpec::new(lbl).with_disabled_reason(reason)
                 } else {
-                    resp.on_hover_text(tip)
+                    crate::egui_shell::ui_kit::TooltipSpec::new(lbl).with_summary(tip)
                 };
+                let resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, spec);
                 if en.enabled && resp.clicked() {
                     intents.push(UiIntent::StatParams(StatParamsIntent::SetMultiplicityMethod { slug: slug.to_owned() }));
                 }
@@ -197,46 +199,15 @@ pub(super) fn modal_clipped_text(form: &mut FormCtx<'_>, widget_id: &str, role: 
     });
 }
 
-pub(in crate::egui_shell) struct ClippedTextSpec<'a> {
-    pub(in crate::egui_shell) widget_id: &'a str,
-    pub(in crate::egui_shell) role: &'a str,
-    pub(in crate::egui_shell) text: &'a str,
-    pub(in crate::egui_shell) font_size: f32,
-    pub(in crate::egui_shell) color: Color32,
-    pub(in crate::egui_shell) z_layer: ZLayer,
-    pub(in crate::egui_shell) tooltip: Option<&'a str>,
-    pub(in crate::egui_shell) record_meta: bool,
-}
-
-pub(in crate::egui_shell) fn render_clipped_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedTextSpec<'_>) -> Response {
-    crate::egui_shell::ui_kit::clipped_label(
-        ui,
-        meta,
-        crate::egui_shell::ui_kit::ClippedLabelSpec {
-            widget_id: spec.widget_id,
-            role: spec.role,
-            text: spec.text,
-            max_w: ui.available_width().max(24.0),
-            fixed_width: false,
-            min_h: 18.0,
-            font: FontId::proportional(spec.font_size),
-            color: spec.color,
-            z_layer: spec.z_layer,
-            tooltip: spec.tooltip,
-            record_meta: spec.record_meta,
-            record_value: true,
-            skip_offscreen: false,
-        },
-    )
-    .unwrap_or_else(|| ui.allocate_exact_size(Vec2::ZERO, Sense::hover()).1)
-}
+pub(in crate::egui_shell) use curvebook_ui_kit::widgets::{ClippedTextSpec, render_clipped_text};
 
 /// Render a wrapping, selectable status/warning/error label with `FrameInspectMeta` registration
 /// so users can highlight and copy modal diagnostics (`Cmd/Ctrl+C`).
 pub(in crate::egui_shell) fn render_selectable_status_text(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedTextSpec<'_>) -> Response {
     let mut resp = ui.add(egui::Label::new(egui::RichText::new(spec.text).size(spec.font_size).color(spec.color)).wrap().selectable(true));
     if let Some(tip) = spec.tooltip {
-        resp = resp.on_hover_text(tip);
+        let tokens = crate::egui_shell::Tokens::get(ui.ctx());
+        resp = crate::egui_shell::ui_kit::show_tooltip(&resp, &tokens, crate::egui_shell::ui_kit::TooltipSpec::new(tip));
     }
     if spec.record_meta {
         record_widget(

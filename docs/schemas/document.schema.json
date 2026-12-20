@@ -560,6 +560,27 @@
             "outline_pt": {
               "minimum": 2.2250738585072014e-308,
               "type": "number"
+            },
+            "shape_cycle": {
+              "items": {
+                "enum": [
+                  "Circle",
+                  "Square",
+                  "TriangleUp",
+                  "TriangleDown",
+                  "Diamond",
+                  "Cross",
+                  "Plus",
+                  "Star",
+                  "Hexagon",
+                  "HorizontalBar",
+                  "VerticalBar"
+                ],
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
             }
           },
           "type": "object"
@@ -1121,6 +1142,10 @@
             }
           ]
         },
+        "col_gutter_pt": {
+          "minimum": 0.0,
+          "type": "number"
+        },
         "col_labels": {
           "items": {
             "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
@@ -1269,6 +1294,10 @@
             }
           },
           "type": "object"
+        },
+        "row_gutter_pt": {
+          "minimum": 0.0,
+          "type": "number"
         },
         "row_labels": {
           "items": {
@@ -2296,6 +2325,9 @@
           "maxItems": 64,
           "type": "array"
         },
+        "frozen": {
+          "type": "boolean"
+        },
         "id": {
           "$ref": "#/$defs/SheetId"
         },
@@ -2386,6 +2418,10 @@
         },
         {
           "const": "ImportedStale",
+          "type": "string"
+        },
+        {
+          "const": "FrozenStale",
           "type": "string"
         },
         {
@@ -3097,7 +3133,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 15,
+      "maximum": 17,
       "minimum": 1,
       "type": "integer"
     },

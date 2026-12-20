@@ -1,0 +1,114 @@
+use crate::types::DataPoint;
+
+use super::{ReplicateRow, RunsTestResult, exact_runs_two_sided, group_pure_error_ss, replicates_lack_of_fit, stratified_runs_pmf};
+
+fn runs_stratum(n_above: usize, n_below: usize) -> RunsTestResult {
+    RunsTestResult { runs: 0, n_above, n_below, expected_runs: 0.0, p_too_few_runs: 1.0, p_two_sided: 1.0, deviates_significantly: false }
+}
+
+#[test]
+fn replicates_lack_of_fit_guards_non_finite_and_extreme_n() {
+    let inf_pts = vec![
+        DataPoint {
+            x: vec![1.0],
+            y: 2.0,
+            sd: Some(0.5),
+            n: Some(f64::INFINITY),
+            explicit_weight: None,
+            source_subcolumn: 0,
+            data_set_index: 0,
+            row: 0,
+        },
+        DataPoint {
+            x: vec![2.0],
+            y: 3.0,
+            sd: Some(0.5),
+            n: Some(f64::INFINITY),
+            explicit_weight: None,
+            source_subcolumn: 0,
+            data_set_index: 0,
+            row: 1,
+        },
+    ];
+    assert!(replicates_lack_of_fit(&inf_pts, 10.0, 4).is_none());
+
+    let huge_pts = vec![
+        DataPoint { x: vec![1.0], y: 2.0, sd: Some(0.5), n: Some(1e10), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 0 },
+        DataPoint { x: vec![2.0], y: 3.0, sd: Some(0.5), n: Some(3.0), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 1 },
+    ];
+    assert!(replicates_lack_of_fit(&huge_pts, 10.0, 4).is_none());
+
+    let valid_pts = vec![
+        DataPoint { x: vec![1.0], y: 2.0, sd: Some(0.5), n: Some(1.0), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 0 },
+        DataPoint { x: vec![2.0], y: 3.0, sd: Some(0.5), n: Some(3.0), explicit_weight: None, source_subcolumn: 0, data_set_index: 0, row: 1 },
+    ];
+    let res = replicates_lack_of_fit(&valid_pts, 5.0, 4).unwrap();
+    assert_eq!(res.df_pure_error, 2);
+    assert_eq!(res.df_lack_of_fit, 2);
+}
+
+#[test]
+fn stratified_runs_pmf_exact_convolution_and_degenerate_strata() {
+    // Empty input -> point mass at 0 runs.
+    assert_eq!(stratified_runs_pmf(&[]), vec![1.0]);
+
+    // Empty stratum (0, 0) is ignored; one-sided strata (k, 0) and (0, k) shift runs by +1.
+    let shifted = stratified_runs_pmf(&[runs_stratum(0, 0), runs_stratum(3, 0), runs_stratum(0, 4)]);
+    assert_eq!(shifted.len(), 3);
+    assert!((shifted[0] - 0.0).abs() < 1e-15);
+    assert!((shifted[1] - 0.0).abs() < 1e-15);
+    assert!((shifted[2] - 1.0).abs() < 1e-15);
+
+    // Exact Wald-Wolfowitz (1940) convolution of two non-trivial strata:
+    // Stratum 1: (n1=2, n2=3) -> max_r = 5, P(2)=0.2, P(3)=0.3, P(4)=0.4, P(5)=0.1.
+    // Stratum 2: (n1=2, n2=2) -> max_r = 4, P(2)=1/3, P(3)=1/3, P(4)=1/3.
+    let pmf = stratified_runs_pmf(&[runs_stratum(2, 3), runs_stratum(2, 2)]);
+    assert_eq!(pmf.len(), 10);
+    let expected = [0.0, 0.0, 0.0, 0.0, 0.2 / 3.0, (0.2 + 0.3) / 3.0, (0.2 + 0.3 + 0.4) / 3.0, (0.3 + 0.4 + 0.1) / 3.0, (0.4 + 0.1) / 3.0, 0.1 / 3.0];
+    let sum: f64 = pmf.iter().sum();
+    assert!((sum - 1.0).abs() < 1e-12, "PMF sum = {sum}");
+    for (r, (&got, &exp)) in pmf.iter().zip(expected.iter()).enumerate() {
+        assert!((got - exp).abs() < 1e-12, "r={r}: got {got}, expected {exp}");
+    }
+}
+
+#[test]
+fn exact_runs_two_sided_matches_wald_wolfowitz_table() {
+    // n1=2, n2=3: P(2)=0.2, P(3)=0.3, P(4)=0.4, P(5)=0.1.
+    assert!((exact_runs_two_sided(5, 2, 3) - 0.1).abs() < 1e-12);
+    assert!((exact_runs_two_sided(2, 2, 3) - 0.3).abs() < 1e-12);
+    assert!((exact_runs_two_sided(3, 2, 3) - 0.6).abs() < 1e-12);
+    assert!((exact_runs_two_sided(4, 2, 3) - 1.0).abs() < 1e-12);
+
+    // Symmetric case n1=3, n2=3: P(2)=P(6)=0.1, P(3)=P(5)=0.2, P(4)=0.4.
+    assert!((exact_runs_two_sided(2, 3, 3) - 0.2).abs() < 1e-12);
+    assert!((exact_runs_two_sided(3, 3, 3) - 0.6).abs() < 1e-12);
+    assert!((exact_runs_two_sided(4, 3, 3) - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn group_pure_error_ss_partitions_within_and_between_and_guards_invalid() {
+    // Empty and single-row groups return within_ss clamped to >= 0.
+    assert_eq!(group_pure_error_ss(&[]), Some(0.0));
+    assert_eq!(group_pure_error_ss(&[ReplicateRow { y: 3.0, n_f: 2.0, ss_within: 2.5 }]), Some(2.5));
+    assert_eq!(group_pure_error_ss(&[ReplicateRow { y: 3.0, n_f: 2.0, ss_within: -0.25 }]), Some(0.0));
+    assert_eq!(group_pure_error_ss(&[ReplicateRow { y: 3.0, n_f: 2.0, ss_within: f64::NAN }]), None);
+
+    // Multi-row exact Draper & Smith (1998) pure-error partition:
+    // n_sum = 2 + 4 = 6, y_bar = (2*2 + 4*5)/6 = 4.0,
+    // ss_between = 2*(2-4)^2 + 4*(5-4)^2 = 12.0, ss_within = 1.5 + 3.0 = 4.5, total = 16.5.
+    let rows = [ReplicateRow { y: 2.0, n_f: 2.0, ss_within: 1.5 }, ReplicateRow { y: 5.0, n_f: 4.0, ss_within: 3.0 }];
+    let total = group_pure_error_ss(&rows).unwrap();
+    assert!((total - 16.5).abs() < 1e-12, "got {total}");
+
+    // Degenerate guards: non-positive n_sum, non-finite n_sum, non-finite y_bar.
+    assert_eq!(group_pure_error_ss(&[ReplicateRow { y: 1.0, n_f: 0.0, ss_within: 0.0 }, ReplicateRow { y: 2.0, n_f: 0.0, ss_within: 0.0 }]), None);
+    assert_eq!(
+        group_pure_error_ss(&[ReplicateRow { y: 1.0, n_f: f64::INFINITY, ss_within: 0.0 }, ReplicateRow { y: 2.0, n_f: 1.0, ss_within: 0.0 }]),
+        None
+    );
+    assert_eq!(
+        group_pure_error_ss(&[ReplicateRow { y: f64::INFINITY, n_f: 1.0, ss_within: 0.0 }, ReplicateRow { y: 2.0, n_f: 1.0, ss_within: 0.0 }]),
+        None
+    );
+}

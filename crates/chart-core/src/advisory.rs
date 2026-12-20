@@ -479,7 +479,7 @@ fn check_one_sided_diverging(spec: &GraphSpec, doc: &ProjectDocument) -> Option<
         return None;
     }
     let mv = spec.multivariate.as_ref()?;
-    let ColorChannelMapping::Continuous { column, ramp, .. } = &mv.color else {
+    let ColorChannelMapping::Continuous { column, ramp, center, .. } = &mv.color else {
         return None;
     };
     let ColorRamp::Named { id, .. } = ramp else {
@@ -490,7 +490,7 @@ fn check_one_sided_diverging(spec: &GraphSpec, doc: &ProjectDocument) -> Option<
     }
 
     let ds = resolve_data_sheet_or_upstream(doc, &spec.primary_source_sheet_id)?;
-    let center = 0.0_f64;
+    let center = center.filter(|c| c.is_finite()).unwrap_or(0.0);
     let mut min_v = f64::INFINITY;
     let mut max_v = f64::NEG_INFINITY;
 
