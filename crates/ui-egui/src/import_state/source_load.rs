@@ -4,12 +4,7 @@ use std::path::Path;
 
 use curvebook_doc::SheetId;
 use curvebook_engine::ExternalPathPolicy;
-use curvebook_format::{
-    CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxImportOptions, decode_delimited_text_bytes, import_xlsx_bytes_with_options,
-    list_xlsx_sheets,
-};
-
-use crate::grid_view::total_flat_data_subcolumns;
+use curvebook_format::{CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, decode_delimited_text_bytes, list_xlsx_sheets};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::ImportWizardStage;
@@ -154,22 +149,12 @@ impl ImportState {
             self.load_error = Some(msg.clone());
             msg
         })?;
-        let preview_report = import_xlsx_bytes_with_options(
-            bytes,
-            &XlsxImportOptions { include_hidden: true, has_header: true, header_rows: self.header_rows.max(1), ..XlsxImportOptions::default() },
-        )
-        .ok();
         let any_visible = infos.iter().any(|s| s.state.as_deref() != Some("hidden") && s.state.as_deref() != Some("veryHidden"));
         let sheets: Vec<XlsxSheetInfo> = infos
             .into_iter()
-            .enumerate()
-            .map(|(pos, info)| {
+            .map(|info| {
                 let hidden = matches!(info.state.as_deref(), Some("hidden" | "veryHidden"));
-                let (rows, cols) = preview_report
-                    .as_ref()
-                    .and_then(|rep| rep.document.data_sheets.iter().find(|ds| ds.title == info.name).or_else(|| rep.document.data_sheets.get(pos)))
-                    .map_or((0, 0), |ds| (ds.archetype.row_count(), total_flat_data_subcolumns(&ds.archetype)));
-                XlsxSheetInfo { index: info.index, name: info.name, rows, cols, hidden, selected: !any_visible || !hidden }
+                XlsxSheetInfo { index: info.index, name: info.name, rows: 0, cols: 0, hidden, selected: !any_visible || !hidden }
             })
             .collect();
         let count = sheets.len();

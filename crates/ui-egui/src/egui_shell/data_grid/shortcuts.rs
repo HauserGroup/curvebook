@@ -160,23 +160,11 @@ pub(super) fn push_x_cell_text_paste_intents(
     intents.push(UiIntent::PasteXCellText { sheet_id: ds.id.clone(), x_row: start_row, x_subcol: start_subcol, text: text.to_owned() });
 }
 
-fn take_workspace_copy_intent(intents: &mut PendingUiIntents) -> bool {
-    if !intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopy { .. })) {
+fn take_matching_intent(intents: &mut PendingUiIntents, pred: impl Fn(&UiIntent) -> bool) -> bool {
+    if !intents.intents().iter().any(&pred) {
         return false;
     }
-    let kept: Vec<UiIntent> = intents.intents().iter().filter(|it| !matches!(it, UiIntent::WorkspaceCopy { .. })).cloned().collect();
-    intents.clear();
-    for it in kept {
-        intents.push(it);
-    }
-    true
-}
-
-fn take_grid_cut_intent(intents: &mut PendingUiIntents) -> bool {
-    if !intents.intents().iter().any(|it| matches!(it, UiIntent::GridCutSelection)) {
-        return false;
-    }
-    let kept: Vec<UiIntent> = intents.intents().iter().filter(|it| !matches!(it, UiIntent::GridCutSelection)).cloned().collect();
+    let kept: Vec<UiIntent> = intents.intents().iter().filter(|it| !pred(it)).cloned().collect();
     intents.clear();
     for it in kept {
         intents.push(it);
@@ -189,13 +177,13 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
     let ds = mctx.ds;
     let label_has_selection = crate::egui_shell::has_label_text_selection(ui.ctx());
     let has_workspace_copy = fstate.intents.intents().iter().any(|it| matches!(it, UiIntent::WorkspaceCopy { .. }));
-    let is_primary_shortcut = |m: egui::Modifiers| !m.shift && !m.alt && m.command && (!cfg!(target_os = "macos") || !m.ctrl);
+    let edit_copy_combo = app.shortcuts.active_combo("edit.copy").unwrap_or("Cmd+C");
     let copy_key = !label_has_selection
-        && (ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Copy)))
-            || pressed_key_event_modifiers(ui, Key::C).is_some_and(is_primary_shortcut));
+        && ((ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Copy))) && edit_copy_combo == "Cmd+C")
+            || pressed_shortcut_matches_combo(ui, edit_copy_combo));
     if !label_has_selection && (has_workspace_copy || copy_key) {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
-            let _ = take_workspace_copy_intent(fstate.intents);
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::WorkspaceCopy { .. }));
             copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             return true;
         }
@@ -212,19 +200,19 @@ fn handle_multi_clipboard_shortcuts(ui: &Ui, mctx: &MultiGridCtx<'_>, fstate: &m
         || pressed_shortcut_matches_combo(ui, edit_cut_combo);
     if has_grid_cut || cut_key {
         if let Some((xr0, xr1, xs0, xs1)) = fstate.aux.selected_x_bounds() {
-            let _ = take_grid_cut_intent(fstate.intents);
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::GridCutSelection));
             copy_x_range_to_clipboard(ui, app, ds, xr0, xr1, xs0, xs1);
             push_x_range_clear_intents(ds, xr0, xr1, xs0, xs1, fstate.intents);
             return true;
         }
         if ds.frozen {
-            let _ = take_grid_cut_intent(fstate.intents);
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::GridCutSelection));
             return true;
         }
         if let Some(active) = app.grid.active_cell_for_sheet(&ds.id)
             && let Some(reg) = linked_region_for_cell_subcol(ds, active.row, active.col, active.subcol)
         {
-            let _ = take_grid_cut_intent(fstate.intents);
+            let _ = take_matching_intent(fstate.intents, |it| matches!(it, UiIntent::GridCutSelection));
             open_link_popover(fstate.state, reg, mctx.locale);
             ui.ctx().request_repaint();
             return true;

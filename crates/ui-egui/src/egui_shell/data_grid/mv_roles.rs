@@ -33,13 +33,106 @@ pub(super) fn active_mv_formula_operands(app: &UiApp, ds: &DataSheet) -> HashSet
         None
     };
     let Some(formula) = formula_opt else { return out };
-    for (idx, var) in mv.variables.iter().enumerate() {
-        let bracketed = format!("[{}]", var.title);
-        if formula.contains(&bracketed) || formula.contains(&var.title) {
-            out.insert(idx);
+    collect_mv_formula_operands(formula, &mv.variables, &mut out);
+    out
+}
+
+fn resolve_mv_column_name(vars: &[VariableColumn], name: &str) -> Option<usize> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    vars.iter()
+        .position(|v| !v.title.trim().is_empty() && v.title == trimmed)
+        .or_else(|| vars.iter().position(|v| !v.title.trim().is_empty() && v.title.trim().eq_ignore_ascii_case(trimmed)))
+}
+
+fn collect_mv_formula_operands(formula: &str, vars: &[VariableColumn], out: &mut HashSet<usize>) {
+    if let Ok(expr) = curvebook_transform::parse_formula(formula) {
+        for dep in curvebook_transform::extract_dependencies(&expr) {
+            match dep {
+                curvebook_transform::DependencyTarget::ColumnIndex(idx) if idx < vars.len() => {
+                    out.insert(idx);
+                }
+                curvebook_transform::DependencyTarget::ColumnName(name) => {
+                    if let Some(idx) = resolve_mv_column_name(vars, &name) {
+                        out.insert(idx);
+                    }
+                }
+                curvebook_transform::DependencyTarget::ColumnIndex(_) | curvebook_transform::DependencyTarget::InfoConstant(_) => {}
+            }
+        }
+        return;
+    }
+    scan_formula_operands_fallback(formula, vars, out);
+}
+
+fn scan_formula_operands_fallback(formula: &str, vars: &[VariableColumn], out: &mut HashSet<usize>) {
+    let bytes = formula.as_bytes();
+    let mut i = 0usize;
+    while let Some(rest) = formula.get(i..) {
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch == '"' || ch == '\'' {
+            let quote = ch;
+            i += ch.len_utf8();
+            while let Some(qrest) = formula.get(i..) {
+                let Some(c) = qrest.chars().next() else {
+                    break;
+                };
+                i += c.len_utf8();
+                if c == '\\'
+                    && let Some(esc) = formula.get(i..).and_then(|s| s.chars().next())
+                {
+                    i += esc.len_utf8();
+                } else if c == quote {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == '[' {
+            let start = i + 1;
+            if let Some(after_open) = formula.get(start..)
+                && let Some(rel_end) = after_open.find(']')
+            {
+                if let Some(inner) = after_open.get(..rel_end)
+                    && let Some(idx) = resolve_mv_column_name(vars, inner)
+                {
+                    out.insert(idx);
+                }
+                i = start + rel_end + 1;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if ch.is_alphabetic() || ch == '_' {
+            let start = i;
+            i += ch.len_utf8();
+            while let Some(irest) = formula.get(i..) {
+                let Some(c) = irest.chars().next() else {
+                    break;
+                };
+                if c.is_alphanumeric() || c == '_' {
+                    i += c.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            let ident = formula.get(start..i).unwrap_or("");
+            let is_call = formula.get(i..).is_some_and(|tail| tail.trim_start().starts_with('('));
+            if !is_call && let Some(idx) = resolve_mv_column_name(vars, ident) {
+                out.insert(idx);
+            }
+            continue;
+        }
+        i += ch.len_utf8();
+        if i >= bytes.len() {
+            break;
         }
     }
-    out
 }
 
 pub(super) fn render_mv_tier2_role_chip(
@@ -241,5 +334,32 @@ pub(super) fn render_mv_role_menu_popup(ui: &mut Ui, mctx: &MultiGridCtx<'_>, fs
         }
     } else if out.dismissed {
         fstate.aux.active_role_menu_col = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_var(title: &str) -> VariableColumn {
+        VariableColumn::new(title, 1).expect("var")
+    }
+
+    #[test]
+    fn hv124_mv_formula_operands_skip_empty_titles_and_enforce_boundaries() {
+        let vars = vec![mk_var(""), mk_var("   "), mk_var("A"), mk_var("log"), mk_var("Area"), mk_var("B")];
+
+        let mut ops = HashSet::new();
+        collect_mv_formula_operands("=log10([Area]) + max(B, 1)", &vars, &mut ops);
+        assert!(ops.contains(&4), "must match bracketed [Area]");
+        assert!(ops.contains(&5), "must match bare identifier B");
+        assert!(!ops.contains(&0) && !ops.contains(&1), "must never match empty/whitespace titles");
+        assert!(!ops.contains(&2), "must not match 'A' inside 'max' or '[Area]'");
+        assert!(!ops.contains(&3), "must not match 'log' inside 'log10'");
+
+        // Incomplete in-progress draft in the formula bar falls back to boundary-aware scan.
+        let mut draft_ops = HashSet::new();
+        collect_mv_formula_operands("=log10([Area]) + max(B, ", &vars, &mut draft_ops);
+        assert_eq!(draft_ops, HashSet::from([4, 5]));
     }
 }

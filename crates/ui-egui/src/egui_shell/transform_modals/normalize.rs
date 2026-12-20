@@ -40,13 +40,17 @@ fn push_normalize_edit_draft(
     if let AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set }) = &mut spec.kind {
         if let Some(z) = zero_override {
             *zero_anchor = z;
-        } else if matches!(zero_anchor, NormalizeAnchor::ColumnMin | NormalizeAnchor::FirstRow | NormalizeAnchor::FixedValue(0.0)) {
-            *zero_anchor = normalize_zero_anchor_from_idx(state.normalize.zero_idx);
+        } else if let Some(idx) = state.normalize.zero_idx
+            && matches!(zero_anchor, NormalizeAnchor::ColumnMin | NormalizeAnchor::FirstRow | NormalizeAnchor::FixedValue(0.0))
+        {
+            *zero_anchor = normalize_zero_anchor_from_idx(idx);
         }
         if let Some(h) = hundred_override {
             *hundred_anchor = h;
-        } else if matches!(hundred_anchor, NormalizeAnchor::ColumnMax | NormalizeAnchor::ColumnSum | NormalizeAnchor::LastRow) {
-            *hundred_anchor = normalize_hundred_anchor_from_idx(state.normalize.hundred_idx);
+        } else if let Some(idx) = state.normalize.hundred_idx
+            && matches!(hundred_anchor, NormalizeAnchor::ColumnMax | NormalizeAnchor::ColumnSum | NormalizeAnchor::LastRow)
+        {
+            *hundred_anchor = normalize_hundred_anchor_from_idx(idx);
         }
         *output_percent = state.normalize.percent;
         *per_data_set = state.normalize.per_dataset;
@@ -62,26 +66,58 @@ pub(super) fn render_normalize_body(form: &mut FormCtx<'_>, cx: &mut TransformMo
     let state = &mut *cx.state;
     let intents = &mut *cx.intents;
     form.ui.label(RichText::new(format!("Normalize Series ({})", ds.map_or("Sheet", |s| s.title.as_str()))).strong().color(tokens.text_primary));
+    let custom_anchors = if from_edit
+        && let Some(AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, .. })) =
+            app.canvas_dialogs.edit_params.draft.as_ref().map(|d| &d.kind)
+    {
+        (Some(zero_anchor.clone()), Some(hundred_anchor.clone()))
+    } else {
+        (None, None)
+    };
     form.horizontal_wrapped(|row| {
         row.ui.label("0% Anchor:");
         for (idx, lbl) in [(0usize, "Smallest value"), (1, "First row"), (2, "Fixed 0.0")] {
-            if modal_pill_with_val(row, &format!("edit.transform.norm_zero.{idx}"), "radio", lbl, (state.normalize.zero_idx == idx, false)) {
-                state.normalize.zero_idx = idx;
+            if modal_pill_with_val(row, &format!("edit.transform.norm_zero.{idx}"), "radio", lbl, (state.normalize.zero_idx == Some(idx), false)) {
+                state.normalize.zero_idx = Some(idx);
                 if from_edit {
                     push_normalize_edit_draft(app, state, Some(normalize_zero_anchor_from_idx(idx)), None, intents);
                 }
             }
         }
+        if state.normalize.zero_idx.is_none()
+            && let Some(anchor) = &custom_anchors.0
+        {
+            let custom_lbl = match anchor {
+                NormalizeAnchor::FixedValue(v) => format!("(Custom: {})", crate::grid_view::format_localized_draft_f64(*v, &app.locale_preset)),
+                other => format!("(Custom: {other:?})"),
+            };
+            row.ui.label(RichText::new(custom_lbl).color(tokens.text_muted).size(tokens.metrics.font_ui_small_pt));
+        }
     });
     form.horizontal_wrapped(|row| {
         row.ui.label("100% Anchor:");
         for (idx, lbl) in [(0usize, "Largest value"), (1, "Sum of column"), (2, "Last row")] {
-            if modal_pill_with_val(row, &format!("edit.transform.norm_hundred.{idx}"), "radio", lbl, (state.normalize.hundred_idx == idx, false)) {
-                state.normalize.hundred_idx = idx;
+            if modal_pill_with_val(
+                row,
+                &format!("edit.transform.norm_hundred.{idx}"),
+                "radio",
+                lbl,
+                (state.normalize.hundred_idx == Some(idx), false),
+            ) {
+                state.normalize.hundred_idx = Some(idx);
                 if from_edit {
                     push_normalize_edit_draft(app, state, None, Some(normalize_hundred_anchor_from_idx(idx)), intents);
                 }
             }
+        }
+        if state.normalize.hundred_idx.is_none()
+            && let Some(anchor) = &custom_anchors.1
+        {
+            let custom_lbl = match anchor {
+                NormalizeAnchor::FixedValue(v) => format!("(Custom: {})", crate::grid_view::format_localized_draft_f64(*v, &app.locale_preset)),
+                other => format!("(Custom: {other:?})"),
+            };
+            row.ui.label(RichText::new(custom_lbl).color(tokens.text_muted).size(tokens.metrics.font_ui_small_pt));
         }
     });
     form.horizontal_wrapped(|row| {
@@ -105,12 +141,27 @@ pub(super) fn render_normalize_body(form: &mut FormCtx<'_>, cx: &mut TransformMo
         if ds_resp.changed() && from_edit {
             push_normalize_edit_draft(app, state, None, None, intents);
         }
+        let graph_already_exists = from_edit
+            && !app.canvas_dialogs.edit_params.pending_create
+            && matches!(
+                &app.canvas_dialogs.active_dialog,
+                crate::dialogs_canvas::ActiveDialog::EditAnalysisParameters { result_sheet_id }
+                    if app.document().graph_sheets.iter().any(|g| g.spec.primary_source_sheet_id == *result_sheet_id)
+            );
+        if graph_already_exists {
+            state.create_new_graph = false;
+        }
+        let create_graph_enablement = if graph_already_exists {
+            ControlEnablement::disabled("A graph of these normalized results already exists")
+        } else {
+            ControlEnablement::enabled()
+        };
         let _ = modal_checkbox(
             row,
             "edit.transform.normalize.create_graph",
             "Create new graph of normalized results",
             &mut state.create_new_graph,
-            &ControlEnablement::enabled(),
+            &create_graph_enablement,
         );
     });
 }

@@ -336,21 +336,47 @@ struct RowCtxDispatch<'a> {
     mv_calc_target_col: Option<usize>,
 }
 
+fn resolve_style_points_for_graph(
+    ds: &DataSheet,
+    graph: &curvebook_doc::GraphSheet,
+    row: usize,
+    cell_ctx: Option<ContextCellTarget>,
+) -> Vec<serde_json::Value> {
+    if let Some(tgt) = cell_ctx
+        && !tgt.is_x
+    {
+        let direct = graph.spec.series.iter().position(|s| s.source_sheet_id == ds.id && s.data_set_index == tgt.col);
+        let resolved = direct.or_else(|| {
+            let has_direct_series = graph.spec.series.iter().any(|s| s.source_sheet_id == ds.id);
+            (!has_direct_series).then(|| graph.spec.series.iter().position(|s| s.data_set_index == tgt.col)).flatten()
+        });
+        let Some(series_index) = resolved else {
+            return Vec::new();
+        };
+        let subcol_count = crate::grid_view::data_set_subcolumn_count(&ds.archetype, tgt.col);
+        let mut pt = json!({ "series_index": series_index, "point_index": row });
+        if subcol_count > 1
+            && let Some(map) = pt.as_object_mut()
+        {
+            map.insert(String::from("subcol"), json!(tgt.subcol));
+        }
+        return vec![pt];
+    }
+    if let Some(series_index) = graph.spec.series.iter().position(|s| s.source_sheet_id == ds.id) {
+        vec![json!({ "series_index": series_index, "point_index": row })]
+    } else if !graph.spec.series.is_empty() {
+        vec![json!({ "series_index": 0, "point_index": row })]
+    } else {
+        Vec::new()
+    }
+}
+
 fn dispatch_row_context_menu_click(ui: &Ui, wid: &str, d: &RowCtxDispatch<'_>, intents: &mut PendingUiIntents) -> Option<LinkedDataRegion> {
     let &RowCtxDispatch { app, ds, row, cell_ctx, selected_x_bounds, linked_graph, row_override_points, mv_calc_target_col } = d;
     match wid {
         "grid.ctx.style_points" => {
             if let Some(g) = linked_graph {
-                let points: Vec<serde_json::Value> = if let Some(tgt) = cell_ctx
-                    && !tgt.is_x
-                    && tgt.col < g.spec.series.len()
-                {
-                    vec![json!({ "series_index": tgt.col, "point_index": row })]
-                } else if !g.spec.series.is_empty() {
-                    vec![json!({ "series_index": 0, "point_index": row })]
-                } else {
-                    Vec::new()
-                };
+                let points = resolve_style_points_for_graph(ds, g, row, cell_ctx);
                 intents.push_ui("ui.formatPoints.open", json!({ "sheet_id": g.id.as_str(), "points": points }));
             }
         }
@@ -728,4 +754,41 @@ fn handle_grid_ctx_cut(
     clear_x_clipboard_cache(ui);
     intents.push(UiIntent::GridCutSelection);
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hv430_style_points_resolves_series_by_source_and_dataset_and_preserves_subcol() {
+        let mut app = UiApp::new();
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-other", "kind": "xy", "cols": 1, "rows": 2, "subcolumn_mode": "single" }))
+            .expect("create other");
+        app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "ds-main", "kind": "xy", "cols": 3, "rows": 3, "subcolumn_mode": "raw_replicates", "replicates": 2 }),
+        )
+        .expect("create main");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-1", "data_sheet_id": "ds-main", "initialized": true })).expect("create graph");
+
+        let ds_main = app.document().data_sheet(&curvebook_doc::SheetId::new("ds-main")).expect("ds-main").clone();
+        let mut graph = app.document().graph_sheet(&curvebook_doc::SheetId::new("g-1")).expect("g-1").clone();
+        assert!(graph.spec.series.len() >= 3);
+        // Reorder and mix another source table:
+        // series[0]: ds-other col 0, series[1]: ds-main col 2, series[2]: ds-main col 0 (col 1 omitted).
+        let mut s_other = graph.spec.series[0].clone();
+        s_other.source_sheet_id = curvebook_doc::SheetId::new("ds-other");
+        s_other.data_set_index = 0;
+        let s_col2 = graph.spec.series[2].clone();
+        let s_col0 = graph.spec.series[0].clone();
+        graph.spec.series = vec![s_other, s_col2, s_col0];
+
+        let pts = resolve_style_points_for_graph(&ds_main, &graph, 1, Some(ContextCellTarget { row: 1, col: 2, subcol: 1, is_x: false }));
+        assert_eq!(pts, vec![json!({ "series_index": 1, "point_index": 1, "subcol": 1 })]);
+
+        // Unplotted column (col 1) must not silently fall back to series 0 (ds-other).
+        let unplotted = resolve_style_points_for_graph(&ds_main, &graph, 1, Some(ContextCellTarget { row: 1, col: 1, subcol: 0, is_x: false }));
+        assert!(unplotted.is_empty());
+    }
 }

@@ -361,6 +361,37 @@ fn cell_value_matches_parsed(cell: Option<&curvebook_doc::Cell>, parsed: &Parsed
     }
 }
 
+fn current_column_title(arch: &curvebook_doc::TableArchetype, col: usize) -> Option<&str> {
+    match arch {
+        curvebook_doc::TableArchetype::Column(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        curvebook_doc::TableArchetype::Xy(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        curvebook_doc::TableArchetype::Grouped(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        curvebook_doc::TableArchetype::Contingency(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        curvebook_doc::TableArchetype::Survival(t) => t.cohorts.get(col).map(|d| d.title.as_str()),
+        curvebook_doc::TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
+        curvebook_doc::TableArchetype::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.as_str()),
+        curvebook_doc::TableArchetype::Nested(t) => t.groups.get(col).map(|g| g.title.as_str()),
+    }
+}
+
+fn current_x_title(arch: &curvebook_doc::TableArchetype) -> Option<&str> {
+    match arch {
+        curvebook_doc::TableArchetype::Xy(xy) => Some(xy.x_title.as_str()),
+        curvebook_doc::TableArchetype::Survival(s) => Some(s.time_title.as_str()),
+        _ => None,
+    }
+}
+
+fn current_subcolumn_title(arch: &curvebook_doc::TableArchetype, col: usize, subcol: usize) -> Option<&str> {
+    match arch {
+        curvebook_doc::TableArchetype::Nested(t) => t.groups.get(col).and_then(|g| g.subcolumn_titles.get(subcol)).map(String::as_str),
+        curvebook_doc::TableArchetype::Xy(t) => t.data_sets.get(col).and_then(|d| d.subcolumn_titles.get(subcol)).map(String::as_str),
+        curvebook_doc::TableArchetype::Grouped(t) => t.data_sets.get(col).and_then(|d| d.subcolumn_titles.get(subcol)).map(String::as_str),
+        curvebook_doc::TableArchetype::Column(t) => t.data_sets.get(col).and_then(|d| d.subcolumn_titles.get(subcol)).map(String::as_str),
+        _ => None,
+    }
+}
+
 pub fn commit_standard_inline_edit(app: &UiApp, ds: &DataSheet, target: GridInlineEditTarget, draft: String, intents: &mut PendingUiIntents) {
     match target {
         GridInlineEditTarget::Cell(coord) => {
@@ -383,10 +414,23 @@ pub fn commit_standard_inline_edit(app: &UiApp, ds: &DataSheet, target: GridInli
             );
         }
         GridInlineEditTarget::ColumnTitle { col } => {
-            intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), "col": col, "title": draft.trim() }));
+            let trimmed = draft.trim();
+            if current_column_title(&ds.archetype, col).is_some_and(|cur| {
+                cur.trim() == trimmed
+                    || (matches!(&ds.archetype, curvebook_doc::TableArchetype::Column(_))
+                        && cur.is_empty()
+                        && trimmed == curvebook_doc::default_column_label(col))
+            }) {
+                return;
+            }
+            intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), "col": col, "title": trimmed }));
         }
         GridInlineEditTarget::RowTitle { row } => {
-            intents.push_engine("table.setRowTitles", json!({ "sheet_id": ds.id.as_str(), "row": row, "title": draft.trim() }));
+            let trimmed = draft.trim();
+            if super::headers::row_title_at(&ds.archetype, row).trim() == trimmed {
+                return;
+            }
+            intents.push_engine("table.setRowTitles", json!({ "sheet_id": ds.id.as_str(), "row": row, "title": trimmed }));
         }
     }
 }
@@ -429,11 +473,83 @@ fn commit_aux_inline_edit(
             }
         }
         AuxInlineTarget::XTitle { .. } => {
-            intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), "x_title": draft.trim() }));
+            let trimmed = draft.trim();
+            if current_x_title(&ds.archetype).is_some_and(|cur| cur.trim() == trimmed) {
+                return;
+            }
+            intents.push_engine("table.setTitles", json!({ "sheet_id": ds.id.as_str(), "x_title": trimmed }));
         }
         AuxInlineTarget::SubcolumnTitle { col, subcol } => {
-            intents
-                .push_engine("table.setSubcolumnTitles", json!({ "sheet_id": ds.id.as_str(), "col": col, "subcol": subcol, "title": draft.trim() }));
+            let trimmed = draft.trim();
+            let stored = current_subcolumn_title(&ds.archetype, col, subcol).map(str::trim).unwrap_or("");
+            if stored == trimmed
+                || (matches!(&ds.archetype, curvebook_doc::TableArchetype::Nested(_))
+                    && stored.is_empty()
+                    && trimmed == format!("Unit {}", subcol + 1))
+            {
+                return;
+            }
+            intents.push_engine("table.setSubcolumnTitles", json!({ "sheet_id": ds.id.as_str(), "col": col, "subcol": subcol, "title": trimmed }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{DataSheet, NestedTable, SubcolumnMode, TableArchetype, XyTable};
+
+    use super::*;
+
+    #[test]
+    fn hv125_unchanged_inline_title_edits_emit_no_mutating_intents() {
+        let app = UiApp::new();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy table");
+        xy.x_title = String::from("Time");
+        xy.data_sets[0].title = String::from("Signal");
+        xy.row_titles = vec![String::from("R1"), String::new()];
+        let ds_xy = DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).expect("ds xy");
+
+        let mut intents = PendingUiIntents::default();
+        commit_standard_inline_edit(&app, &ds_xy, GridInlineEditTarget::ColumnTitle { col: 0 }, String::from(" Signal "), &mut intents);
+        commit_standard_inline_edit(&app, &ds_xy, GridInlineEditTarget::RowTitle { row: 0 }, String::from("R1"), &mut intents);
+        commit_standard_inline_edit(&app, &ds_xy, GridInlineEditTarget::RowTitle { row: 1 }, String::from("   "), &mut intents);
+        let mut aux = MultiGridAuxState::default();
+        commit_aux_inline_edit(&app, &ds_xy, &mut aux, &AuxInlineTarget::XTitle { subcol: 0 }, String::from("Time"), &mut intents);
+        assert!(intents.is_empty(), "unchanged titles must not emit mutating commands");
+
+        let mut nested = NestedTable::new(1, 2, 2).expect("nested table");
+        nested.groups[0].subcolumn_titles = vec![String::from("Mouse A"), String::new()];
+        let ds_nest = DataSheet::new("nest-1", "Nested", TableArchetype::Nested(nested)).expect("ds nested");
+        commit_aux_inline_edit(
+            &app,
+            &ds_nest,
+            &mut aux,
+            &AuxInlineTarget::SubcolumnTitle { col: 0, subcol: 0 },
+            String::from("Mouse A"),
+            &mut intents,
+        );
+        commit_aux_inline_edit(
+            &app,
+            &ds_nest,
+            &mut aux,
+            &AuxInlineTarget::SubcolumnTitle { col: 0, subcol: 1 },
+            String::from("Unit 2"),
+            &mut intents,
+        );
+        assert!(intents.is_empty(), "unchanged nested subcolumn titles must not emit mutating commands");
+
+        // Changed titles must still emit their respective commands.
+        commit_standard_inline_edit(&app, &ds_xy, GridInlineEditTarget::ColumnTitle { col: 0 }, String::from("Fluorescence"), &mut intents);
+        commit_standard_inline_edit(&app, &ds_xy, GridInlineEditTarget::RowTitle { row: 0 }, String::from("Baseline"), &mut intents);
+        commit_aux_inline_edit(&app, &ds_xy, &mut aux, &AuxInlineTarget::XTitle { subcol: 0 }, String::from("Minutes"), &mut intents);
+        commit_aux_inline_edit(
+            &app,
+            &ds_nest,
+            &mut aux,
+            &AuxInlineTarget::SubcolumnTitle { col: 0, subcol: 0 },
+            String::from("Mouse B"),
+            &mut intents,
+        );
+        assert_eq!(intents.intents().len(), 4);
     }
 }

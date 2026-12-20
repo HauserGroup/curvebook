@@ -1228,3 +1228,55 @@ fn cb_1286_and_cb_1332_se_context_reuses_cached_arc_and_gc_evicts_when_omitted()
     assert!(!Arc::ptr_eq(&mutated, &rebuilt), "EguiMemoryGc must evict CachedResultSeContext after an omitted frame");
     Ok(())
 }
+
+#[test]
+fn hv215_results_view_resize_handles_expose_labeled_splitter_accesskit_nodes() {
+    let (doc, _rs_id) = make_nl_test_sheet();
+    let app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let mut views = crate::egui_shell::EguiShellViewState::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = crate::egui_shell::PendingUiIntents::default();
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        crate::egui_shell::inspect_bridge::render_egui_shell_frame_with_host(ui, &app, &mut views, &mut meta, &mut intents, false);
+    });
+    out.textures_delta.clear();
+
+    let update = out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    let splitter_labels: Vec<&str> =
+        update.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Splitter).filter_map(|(_, n)| n.label()).collect();
+    assert!(splitter_labels.contains(&"Resize Row Stub Column"), "missing row-stub splitter label: {splitter_labels:?}");
+    assert!(splitter_labels.iter().any(|l| l.starts_with("Resize Best-fit value Column")), "missing column splitter label: {splitter_labels:?}");
+}
+
+#[test]
+fn hv373_results_find_matches_localized_status_text_and_se_aligned_decimals() {
+    use crate::egui_shell::sheet_find_bar::find_matches_in_result_sheet_with_locale;
+
+    let (doc, sid) = make_nl_test_sheet();
+    let rs = doc.result_sheet(&sid).expect("nl result sheet");
+    // In German locale, "Unstable" renders as "Instabil" and must be found by Cmd+F.
+    let de_hits = find_matches_in_result_sheet_with_locale(rs, 0, false, "Instabil", false, true, "de");
+    assert!(!de_hits.is_empty(), "German Cmd+F must match localized 'Instabil'");
+
+    // SE-aligned decimals: Estimate = 1.23456789 with Std. Error = 0.03412345 renders as "1.235".
+    let mut se_rs = rs.clone();
+    se_rs.tabs = vec![ResultTab {
+        id: String::from("t-se"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error")],
+        row_labels: vec![String::from("Slope")],
+        rows: vec![vec![
+            ResultCell::Number { value: 1.234_567_89, prefix: None, units: None },
+            ResultCell::Number { value: 0.034_123_45, prefix: None, units: None },
+        ]],
+        footnotes: Vec::new(),
+    }]
+    .into();
+    let se_hits = find_matches_in_result_sheet_with_locale(&se_rs, 0, false, "1.235", false, true, "en");
+    assert_eq!(se_hits.len(), 1, "Cmd+F must match SE-aligned formatted decimal '1.235'");
+}

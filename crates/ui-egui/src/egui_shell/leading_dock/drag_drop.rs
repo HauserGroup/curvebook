@@ -57,7 +57,13 @@ pub(super) fn paint_navigator_row_drag_drop(
 ) {
     let NavRowDragPaintCtx { doc, entry, section_index, tokens } = ctx;
     let pointer_pos = ui.ctx().input(|i| i.pointer.latest_pos().or_else(|| i.pointer.hover_pos()));
-    if !(pointer_pos.is_some_and(|p| rect.contains(p)) && state.dragging_sheet_id.is_some()) {
+    let Some(pos) = pointer_pos else {
+        return;
+    };
+    if !rect.contains(pos) || state.dragging_sheet_id.is_none() {
+        return;
+    }
+    if ui.ctx().layer_id_at(pos).is_some_and(|top| top != ui.layer_id() && top.order > ui.layer_id().order) {
         return;
     }
     match evaluate_drag_drop_outcome(doc, state.dragging_sheet_id.as_ref(), entry, section_index) {
@@ -205,10 +211,15 @@ pub(super) fn evaluate_drag_drop_outcome(
 pub(super) fn finalize_drag_state(
     ui: &egui::Ui,
     app: &UiApp,
+    enabled: bool,
     state: &mut LeadingDockEguiState,
     signals: &NavFrameSignals,
     intents: &mut PendingUiIntents,
 ) {
+    if !enabled || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.dragging_sheet_id = None;
+        return;
+    }
     if let Some(ref drag_id) = state.dragging_sheet_id
         && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
     {

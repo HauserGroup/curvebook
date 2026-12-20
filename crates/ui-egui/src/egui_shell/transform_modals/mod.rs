@@ -165,7 +165,7 @@ pub fn render_transform_modal(
 
             if modal_cx.state.values.hook_picker_open {
                 form.ui.add_space(6.0);
-                render_inline_hook_picker(form.ui, modal_cx.app, modal_cx.state, form.tokens, form.meta);
+                render_inline_hook_picker(form.ui, &mut modal_cx, form.tokens, form.meta);
             }
 
             if let Some(err) = &modal_cx.state.validation_error {
@@ -310,14 +310,16 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
         }
         Some(AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, per_data_set })) => {
             state.normalize.zero_idx = match zero_anchor {
-                NormalizeAnchor::FirstRow => 1,
-                NormalizeAnchor::FixedValue(_) => 2,
-                _ => 0,
+                NormalizeAnchor::ColumnMin => Some(0),
+                NormalizeAnchor::FirstRow => Some(1),
+                NormalizeAnchor::FixedValue(v) if *v == 0.0 => Some(2),
+                _ => None,
             };
             state.normalize.hundred_idx = match hundred_anchor {
-                NormalizeAnchor::ColumnSum => 1,
-                NormalizeAnchor::LastRow => 2,
-                _ => 0,
+                NormalizeAnchor::ColumnMax => Some(0),
+                NormalizeAnchor::ColumnSum => Some(1),
+                NormalizeAnchor::LastRow => Some(2),
+                _ => None,
             };
             state.normalize.percent = *output_percent;
             state.normalize.per_dataset = *per_data_set;
@@ -573,8 +575,8 @@ fn build_standalone_transform_params(
             let mut obj = json!({
                 "source_sheet_id": ds.id.as_str(),
                 "kind": "normalize",
-                "zero_anchor": match state.normalize.zero_idx { 1 => json!("first_row"), 2 => json!({ "FixedValue": 0.0 }), _ => json!("smallest") },
-                "hundred_anchor": match state.normalize.hundred_idx { 1 => "column_sum", 2 => "last_row", _ => "largest" },
+                "zero_anchor": match state.normalize.zero_idx.unwrap_or(0) { 1 => json!("first_row"), 2 => json!({ "FixedValue": 0.0 }), _ => json!("smallest") },
+                "hundred_anchor": match state.normalize.hundred_idx.unwrap_or(0) { 1 => "column_sum", 2 => "last_row", _ => "largest" },
                 "as_fraction": !state.normalize.percent,
                 "per_data_set": state.normalize.per_dataset,
             });

@@ -283,7 +283,7 @@ pub fn render_leading_dock(
         // Advance parent UI cursor cleanly over allocated dock body.
         let _ = ui.allocate_rect(full_rect, Sense::hover());
 
-        finalize_drag_state(ui, app, state, &signals, intents);
+        finalize_drag_state(ui, app, ctx_in.enabled, state, &signals, intents);
         hovered_family_this_frame = signals.any_row_hovered_family;
     });
 

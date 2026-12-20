@@ -10,18 +10,12 @@ fn build_canvas_paste_bounds(anchor_pt: Option<[f64; 2]>, w: f64, h: f64) -> Opt
     anchor_pt.map(|[x, y]| vec![x.max(4.0), y.max(4.0), w, h])
 }
 
-pub(super) fn execute_paste_image_from_clipboard(
+fn execute_paste_image_bytes(
     app: &mut UiApp,
     target_sheet_id: &SheetId,
     anchor_pt: Option<[f64; 2]>,
+    bytes: Vec<u8>,
 ) -> Result<UiIntentOutcome, EngineError> {
-    let img_bytes = app
-        .read_clipboard_image()
-        .map_err(|msg| EngineError::with_code(ErrorCode::Conflict, msg))?
-        .or_else(|| app.interaction.last_clipboard_image_png.clone());
-    let Some(bytes) = img_bytes else {
-        return Err(EngineError::with_code(ErrorCode::Conflict, "No PNG, JPEG, or TIFF image found on clipboard"));
-    };
     let mut params = serde_json::Map::new();
     params.insert(String::from("target_sheet_id"), serde_json::json!(target_sheet_id.as_str()));
     params.insert(String::from("bytes_base64"), serde_json::json!(curvebook_platform::base64::encode(&bytes)));
@@ -34,10 +28,25 @@ pub(super) fn execute_paste_image_from_clipboard(
     Ok(UiIntentOutcome::Engine { command_id: String::from("edit.pasteImage"), outcome })
 }
 
+pub(super) fn execute_paste_image_from_clipboard(
+    app: &mut UiApp,
+    target_sheet_id: &SheetId,
+    anchor_pt: Option<[f64; 2]>,
+) -> Result<UiIntentOutcome, EngineError> {
+    let img_bytes = app
+        .read_clipboard_image()
+        .map_err(|msg| EngineError::with_code(ErrorCode::Conflict, msg))?
+        .or_else(|| app.interaction.last_clipboard_image_png.clone());
+    let Some(bytes) = img_bytes else {
+        return Err(EngineError::with_code(ErrorCode::Conflict, "No PNG, JPEG, or TIFF image found on clipboard"));
+    };
+    execute_paste_image_bytes(app, target_sheet_id, anchor_pt, bytes)
+}
+
 pub(super) fn execute_canvas_paste(app: &mut UiApp, target_sheet_id: &SheetId, anchor_pt: Option<[f64; 2]>) -> Result<UiIntentOutcome, EngineError> {
     if let Ok(Some(bytes)) = app.read_clipboard_image() {
-        app.interaction.last_clipboard_image_png = Some(bytes);
-        return execute_paste_image_from_clipboard(app, target_sheet_id, anchor_pt);
+        app.interaction.last_clipboard_image_png = Some(bytes.clone());
+        return execute_paste_image_bytes(app, target_sheet_id, anchor_pt, bytes);
     }
     if let Some(copied) = app.interaction.last_copied_result_table.clone() {
         if copied.has_unselected_cells {

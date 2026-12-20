@@ -262,6 +262,9 @@ pub(super) fn compute_or_reuse_table_layout(
     let sig_figs = rs.analysis.kind.output_significant_digits();
     let p_fmt = rs.analysis.p_value_format;
     let locale = app.locale.as_str();
+    if crate::egui_shell::sheet_find_bar::set_active_find_locale(&rs.id, &app.locale_preset) {
+        ui.ctx().request_repaint();
+    }
 
     let obs_matches = observed_numeric_widths.as_ref().is_some_and(|obs| {
         obs.sheet_id == rs.id

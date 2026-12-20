@@ -375,3 +375,81 @@ fn cb_1155_rebinding_a_shortcut_refreshes_cached_search_rows_without_a_document_
     assert_ne!(after, before, "cached row must show the rebound shortcut, not `{before}`");
     assert_eq!(Some(after), undo_shortcut(&query_unified(&app, ">undo", 10, &recents)), "cache must match an uncached query");
 }
+
+#[test]
+fn hv462_query_cache_invalidates_on_pending_studio_edit_and_refreshes_recent_metadata() {
+    use crate::egui_shell::trailing_studio::{GraphStudioTab, PendingStudioEdit, PendingStudioEditOp, StudioContextSurface, StudioEditContextKey};
+
+    let mut app = make_test_app_with_rich_doc();
+    let mut recents = SearchRecents::new();
+    let mut cache = UnifiedQueryCache::default();
+
+    // Record a sheet and a command into SearchRecents.
+    let sheet_item = query_unified(&app, "@Enzyme", 10, &recents)
+        .into_iter()
+        .find(|i| matches!(&i.action, UnifiedSearchAction::ActivateSheet(id) if id.as_str() == "data-1"))
+        .expect("sheet hit");
+    recents.record(&sheet_item);
+    let undo_item = query_unified(&app, ">undo", 10, &recents)
+        .into_iter()
+        .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo"))
+        .expect("undo hit");
+    recents.record(&undo_item);
+
+    // 1. Renaming a sheet, changing locale, and rebinding a shortcut refresh Recent rows live.
+    app.execute_command("sheet.rename", serde_json::json!({ "sheet_id": "data-1", "title": "Renamed Kinetics" })).expect("rename sheet");
+    app.locale = String::from("de");
+    app.shortcuts.set_shortcut("edit.undo", "Ctrl+Alt+F8").expect("rebind undo");
+    let empty_rows = cache.query(&app, "", 10, &recents);
+    let recent_sheet =
+        empty_rows.iter().find(|i| matches!(&i.action, UnifiedSearchAction::ActivateSheet(id) if id.as_str() == "data-1")).expect("recent sheet row");
+    assert_eq!(recent_sheet.title, "Renamed Kinetics", "recent sheet title must reflect live rename");
+    let recent_undo = empty_rows
+        .iter()
+        .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo"))
+        .expect("recent undo row");
+    assert_eq!(recent_undo.shortcut, "Ctrl+Alt+F8", "recent command shortcut must reflect live binding");
+    assert_eq!(recent_undo.title, crate::i18n::tr("de", "menu.edit.undo"), "recent command label must reflect live locale");
+
+    // 2. Staging a pending studio edit flips `edit.undo`/`edit.redo` enablement without bumping `mutation_seq`.
+    let mut app2 = make_test_app_with_rich_doc();
+    assert_eq!(app2.session().undo_depth(), 0);
+    let recents2 = SearchRecents::new();
+    let mut cache2 = UnifiedQueryCache::default();
+    let undo_enabled_before = cache2
+        .query(&app2, ">undo", 10, &recents2)
+        .iter()
+        .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo"))
+        .map(|i| i.enabled);
+    assert_eq!(undo_enabled_before, Some(false));
+
+    let seq_before = app2.mutation_seq();
+    let graph_id = curvebook_doc::SheetId::new("graph-1");
+    let cur_gap = app2.document().graph_sheet(&graph_id).expect("graph-1").spec.heatmap_labels.cell_gap_pt;
+    let next_gap = if (cur_gap - 5.0).abs() < 0.1 { 6.0 } else { 5.0 };
+    app2.egui_views.trailing_studio.buffered.pending_edit = Some(PendingStudioEdit {
+        control_id: "graph.heatmap_cell_gap",
+        context: StudioEditContextKey {
+            target_sheet_id: Some(graph_id.clone()),
+            surface: StudioContextSurface::GraphInspector,
+            graph_tab: GraphStudioTab::Data,
+            series_index: 0,
+            apply_all_series: false,
+            axis_target: 1,
+            axis_segment: 0,
+        },
+        op: PendingStudioEditOp::GraphSpec { sheet_id: graph_id, field: "heatmap_cell_gap", value: next_gap, anchor: cur_gap },
+        last_input_time: 0.0,
+        is_stepper: true,
+        flush_failed_once: false,
+        reset_timer_on_next_frame: false,
+    });
+    assert_eq!(app2.mutation_seq(), seq_before, "pending studio edit does not bump mutation_seq");
+    assert!(app2.egui_views.trailing_studio.has_effective_pending_edit(app2.document()));
+    let undo_enabled_after = cache2
+        .query(&app2, ">undo", 10, &recents2)
+        .iter()
+        .find(|i| matches!(&i.action, UnifiedSearchAction::RunCommand { command_id, .. } if command_id == "edit.undo"))
+        .map(|i| i.enabled);
+    assert_eq!(undo_enabled_after, Some(true), "UnifiedQueryCache must invalidate on pending studio edit");
+}

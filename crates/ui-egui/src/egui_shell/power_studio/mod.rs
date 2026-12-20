@@ -319,6 +319,13 @@ pub fn render_power_studio_modal(
         },
     );
 
+    let can_enter_submit = if is_edit_mode {
+        can_ok_edit.enabled
+    } else if pw.stage == PowerWizardStage::Results {
+        can_create.enabled
+    } else {
+        can_next.enabled
+    };
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         reset_results_transient_state(state);
         if is_edit_mode {
@@ -326,21 +333,18 @@ pub fn render_power_studio_modal(
         } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("cancel") });
         }
-    } else if !wants_kb_before
+    } else if can_enter_submit
+        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
     {
         if is_edit_mode {
-            if can_ok_edit.enabled {
-                reset_results_transient_state(state);
-                intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
-            }
+            reset_results_transient_state(state);
+            intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         } else if pw.stage == PowerWizardStage::Results {
-            if can_create.enabled {
-                reset_results_transient_state(state);
-                intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
-            }
-        } else if can_next.enabled {
+            reset_results_transient_state(state);
+            intents.push(UiIntent::CommitPowerWizard { action: String::from("create") });
+        } else {
             intents.push(UiIntent::CommitPowerWizard { action: String::from("next") });
         }
     }

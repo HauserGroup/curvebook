@@ -97,6 +97,7 @@ struct FindCellMatch {
     pos_key: (usize, bool, usize, usize),
     target: FindCellTarget,
     next_value: Option<String>,
+    excluded: bool,
 }
 
 fn replace_matched_cell_text(raw: &str, find_query: &str, query_cmp: &str, replace_with: &str, match_case: bool, match_entire_cell: bool) -> String {
@@ -146,52 +147,63 @@ pub(super) fn apply_find_replace_on_active_sheet(
     let Some(ds_id) = app.session.document().active_sheet_id.as_ref().filter(|id| app.session.document().data_sheet(id).is_some()).cloned() else {
         return Ok(UiIntentOutcome::ShellUpdated);
     };
-    let Some(ds) = app.session.document().data_sheet(&ds_id).cloned() else {
-        return Ok(UiIntentOutcome::ShellUpdated);
-    };
-
     let query_cmp = if match_case { find_query.to_owned() } else { find_query.to_ascii_lowercase() };
-    let rows = ds.archetype.row_count();
-    let cols = ds.archetype.column_count();
-    let x_is_generated_seq = matches!(
-        &ds.archetype,
-        curvebook_doc::TableArchetype::Xy(xy) if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
-    );
-
     let mut matches: Vec<FindCellMatch> = Vec::new();
-    for r in 0..rows {
-        if !x_is_generated_seq {
-            for xs in 0usize.. {
-                let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
-                    break;
-                };
-                if let Some(raw) = cell_raw_find_text(cell) {
+    {
+        let Some(ds) = app.session.document().data_sheet(&ds_id) else {
+            return Ok(UiIntentOutcome::ShellUpdated);
+        };
+        let rows = ds.archetype.row_count();
+        let cols = ds.archetype.column_count();
+        let x_is_generated_seq = matches!(
+            &ds.archetype,
+            curvebook_doc::TableArchetype::Xy(xy) if matches!(xy.x_mode, curvebook_doc::XColumnMode::GeneratedSequence { .. })
+        );
+
+        for r in 0..rows {
+            if !x_is_generated_seq {
+                for xs in 0usize.. {
+                    let Some(cell) = ds.archetype.x_or_time_cell(r, xs) else {
+                        break;
+                    };
+                    if let Some(raw) = cell_raw_find_text(cell) {
+                        let hay = if match_case { raw.clone() } else { raw.to_ascii_lowercase() };
+                        let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
+                        if matched {
+                            let next_value = replace_all
+                                .then(|| replace_matched_cell_text(&raw, find_query, &query_cmp, replace_with, match_case, match_entire_cell));
+                            matches.push(FindCellMatch {
+                                pos_key: (r, false, 0, xs),
+                                target: FindCellTarget::XCell { row: r, subcol: xs },
+                                next_value,
+                                excluded: cell.excluded,
+                            });
+                        }
+                    }
+                }
+            }
+            for c in 0..cols {
+                let subcols = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).max(1);
+                for s in 0..subcols {
+                    let coord = CellCoord::new(r, c, s);
+                    let Some(cell) = ds.archetype.data_cell(coord) else {
+                        continue;
+                    };
+                    let Some(raw) = cell_raw_find_text(cell) else {
+                        continue;
+                    };
                     let hay = if match_case { raw.clone() } else { raw.to_ascii_lowercase() };
                     let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
                     if matched {
                         let next_value =
                             replace_all.then(|| replace_matched_cell_text(&raw, find_query, &query_cmp, replace_with, match_case, match_entire_cell));
-                        matches.push(FindCellMatch { pos_key: (r, false, 0, xs), target: FindCellTarget::XCell { row: r, subcol: xs }, next_value });
+                        matches.push(FindCellMatch {
+                            pos_key: (r, true, c, s),
+                            target: FindCellTarget::DataCell { coord },
+                            next_value,
+                            excluded: cell.excluded,
+                        });
                     }
-                }
-            }
-        }
-        for c in 0..cols {
-            let subcols = crate::grid_view::data_set_subcolumn_count(&ds.archetype, c).max(1);
-            for s in 0..subcols {
-                let coord = CellCoord::new(r, c, s);
-                let Some(cell) = ds.archetype.data_cell(coord) else {
-                    continue;
-                };
-                let Some(raw) = cell_raw_find_text(cell) else {
-                    continue;
-                };
-                let hay = if match_case { raw.clone() } else { raw.to_ascii_lowercase() };
-                let matched = if match_entire_cell { hay == query_cmp } else { hay.contains(&query_cmp) };
-                if matched {
-                    let next_value =
-                        replace_all.then(|| replace_matched_cell_text(&raw, find_query, &query_cmp, replace_with, match_case, match_entire_cell));
-                    matches.push(FindCellMatch { pos_key: (r, true, c, s), target: FindCellTarget::DataCell { coord }, next_value });
                 }
             }
         }
@@ -226,6 +238,7 @@ pub(super) fn apply_find_replace_on_active_sheet(
     }
 
     if replace_all {
+        let dec_sep = app.locale_preset.decimal_separator.to_string();
         let mut x_edits = Vec::new();
         let mut data_edits = Vec::new();
         for m in matches {
@@ -234,10 +247,25 @@ pub(super) fn apply_find_replace_on_active_sheet(
             };
             match m.target {
                 FindCellTarget::XCell { row, subcol } => {
-                    x_edits.push(serde_json::json!({ "row": row, "subcol": subcol, "value": val }));
+                    x_edits.push(serde_json::json!({
+                        "row": row,
+                        "subcol": subcol,
+                        "value": val,
+                        "excluded": m.excluded,
+                        "decimal_separator": &dec_sep,
+                        "parse_asterisk_exclusion": false,
+                    }));
                 }
                 FindCellTarget::DataCell { coord } => {
-                    data_edits.push(serde_json::json!({ "row": coord.row, "col": coord.col, "subcol": coord.subcol, "value": val }));
+                    data_edits.push(serde_json::json!({
+                        "row": coord.row,
+                        "col": coord.col,
+                        "subcol": coord.subcol,
+                        "value": val,
+                        "excluded": m.excluded,
+                        "decimal_separator": &dec_sep,
+                        "parse_asterisk_exclusion": false,
+                    }));
                 }
             }
         }

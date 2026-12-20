@@ -3,7 +3,6 @@
 use curvebook_doc::{AnalysisKind, AnalysisSpec, ErrorPropagationMode, MathTransformPreset, PharmacologyTransformPreset, TransformAnalysisSpec};
 use egui::{RichText, Stroke, Ui, vec2};
 
-use crate::UiApp;
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::tr;
 
@@ -324,13 +323,11 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
     );
 }
 
-pub(super) fn render_inline_hook_picker(
-    ui: &mut Ui,
-    app: &UiApp,
-    state: &mut TransformModalsEguiState,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-) {
+pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) {
+    let app = cx.app;
+    let from_edit = cx.from_edit;
+    let state = &mut *cx.state;
+    let intents = &mut *cx.intents;
     egui::Frame::new().fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.accent)).corner_radius(4.0).inner_margin(vec2(8.0, 6.0)).show(
         ui,
         |box_ui| {
@@ -355,6 +352,13 @@ pub(super) fn render_inline_hook_picker(
                             state.values.hook_picker_open = false;
                             state.validation_error =
                                 validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, &app.locale_preset);
+                            if from_edit
+                                && let Some(k_op) = state.values.selected_k_op
+                                && let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset)
+                            {
+                                let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
+                                apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
+                            }
                         }
                     }
                 }

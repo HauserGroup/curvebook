@@ -145,14 +145,27 @@ pub(super) fn summarize_sheet_links(app: &UiApp, focused_sheet_id: Option<&Sheet
         };
         if let Some(src_id) = rs.analysis.source_sheet_id.as_ref() {
             let src_title = doc_sheet_title(doc, src_id).unwrap_or_else(|| src_id.as_str()).to_owned();
-            let badge_text = if src_title == rs.title() { tr(loc, "status.link.source_data").to_owned() } else { src_title.clone() };
-            let tooltip = tr(loc, "status.link.upstream_source").replace("{title}", &src_title).replace("{status}", status_tag);
+            let missing = doc.sheet_section(src_id).is_none();
+            let link_accent = if missing { tokens.link_red } else { accent };
+            let badge_text = if missing {
+                tr(loc, "status.link.broken_single").replace("{title}", &src_title)
+            } else if src_title == rs.title() {
+                tr(loc, "status.link.source_data").to_owned()
+            } else {
+                src_title.clone()
+            };
+            let status_word = if missing { tr(loc, "status.link.missing") } else { status_tag };
+            let tooltip = if missing {
+                tr(loc, "status.link.primary_source_missing").replace("{title}", &src_title)
+            } else {
+                tr(loc, "status.link.upstream_source").replace("{title}", &src_title).replace("{status}", status_tag)
+            };
             return Some(LinkHealthSummary {
                 badge_text,
                 tooltip,
-                accent,
-                broken: matches!(rs.status, ResultStatus::Failed { .. }),
-                upstream_links: vec![(src_title, String::from(status_tag), Some(src_id.clone()), accent)],
+                accent: link_accent,
+                broken: matches!(rs.status, ResultStatus::Failed { .. }) || missing,
+                upstream_links: vec![(src_title, String::from(status_word), (!missing).then_some(src_id.clone()), link_accent)],
             });
         }
         let tooltip = tr(loc, "status.link.result_unlinked").replace("{status}", status_tag);
@@ -284,4 +297,30 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
     };
     let tooltip = upstream_links.iter().map(|(name, st, _, _)| format!("{name} ({st})")).collect::<Vec<_>>().join(" • ");
     LinkHealthSummary { badge_text, tooltip, accent, broken: has_broken || has_red, upstream_links }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ProjectDocument, ResultSheet, SheetId};
+    use curvebook_engine::Session;
+
+    use super::summarize_sheet_links;
+    use crate::UiApp;
+    use crate::egui_shell::tokens::Tokens;
+
+    #[test]
+    fn result_sheet_missing_upstream_source_flags_broken_and_disables_navigation() {
+        let mut doc = ProjectDocument::new("Missing Upstream").unwrap();
+        let rs_id = SheetId::new("res-orphan");
+        let missing_src = SheetId::new("ds-deleted");
+        let spec = AnalysisSpec::new(rs_id.as_str(), missing_src.as_str(), AnalysisKind::DescriptiveStats(Default::default())).unwrap();
+        doc.result_sheets.push(ResultSheet::new(spec).unwrap());
+        let app = UiApp::from_session(Session::from_document(doc));
+        let tokens = Tokens::for_mode(crate::theme::UiThemeMode::Light);
+        let summary = summarize_sheet_links(&app, Some(&rs_id), &tokens).expect("summary");
+        assert!(summary.broken);
+        assert_eq!(summary.accent, tokens.link_red);
+        assert_eq!(summary.upstream_links.len(), 1);
+        assert_eq!(summary.upstream_links[0].2, None, "missing upstream sheet must not be navigable");
+    }
 }

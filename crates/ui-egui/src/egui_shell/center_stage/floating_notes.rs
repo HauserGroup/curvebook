@@ -19,28 +19,19 @@ pub(super) fn collect_visible_floating_notes<'a>(
     note_pinned: &BTreeMap<(SheetId, String), bool>,
 ) -> Vec<VisibleFloatingNote<'a>> {
     let mut visible = Vec::new();
+    let has_pinned = note_pinned.values().any(|&p| p);
     if let Some(active_id) = active_sheet_id {
         for note in active_sheet_floating_notes(doc, active_id) {
-            let key = (active_id.clone(), note.id.as_str().to_owned());
-            let pinned = note_pinned.get(&key).copied().unwrap_or(false);
+            let pinned = has_pinned && note_pinned.iter().any(|((sid, nid), &p)| p && sid == active_id && nid == note.id.as_str());
             visible.push(VisibleFloatingNote { sheet_id: active_id.clone(), note, pinned });
         }
     }
-    let all_sheets = doc
-        .data_sheets
-        .iter()
-        .map(|s| (&s.id, s.floating_notes.as_slice()))
-        .chain(doc.info_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())))
-        .chain(doc.result_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())))
-        .chain(doc.graph_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())))
-        .chain(doc.layout_sheets.iter().map(|s| (&s.id, s.floating_notes.as_slice())));
-    for (owner_id, notes) in all_sheets {
-        if active_sheet_id == Some(owner_id) {
-            continue;
-        }
-        for note in notes {
-            let key = (owner_id.clone(), note.id.as_str().to_owned());
-            if note_pinned.get(&key).copied().unwrap_or(false) {
+    if has_pinned {
+        for ((owner_id, note_id), &is_pinned) in note_pinned {
+            if !is_pinned || active_sheet_id == Some(owner_id) {
+                continue;
+            }
+            if let Some(note) = active_sheet_floating_notes(doc, owner_id).iter().find(|n| n.id.as_str() == note_id.as_str()) {
                 visible.push(VisibleFloatingNote { sheet_id: owner_id.clone(), note, pinned: true });
             }
         }
@@ -922,5 +913,44 @@ mod tests {
         // Resolves small result value (< 5e-5) without collapsing to 0.0000 and with German comma decimal.
         let res_out = resolve_hook_preview(&doc, None, &de, "result:res-1:IC50").expect("result hook");
         assert!(res_out.contains("1,23") && res_out.contains('e'), "expected localized scientific notation in `{res_out}`");
+    }
+
+    #[test]
+    fn collect_visible_floating_notes_skips_other_sheets_when_unpinned_and_includes_cross_sheet_pinned() {
+        use std::collections::BTreeMap;
+
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, FloatingNote, RectPt, SheetId, TableArchetype};
+
+        use super::collect_visible_floating_notes;
+
+        let mut doc = ProjectDocument::new("notes").unwrap();
+        let mut ds1 = DataSheet::new(
+            SheetId::new("ds-1"),
+            "Data 1",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap()),
+        )
+        .unwrap();
+        ds1.floating_notes.push(FloatingNote::new("n1", RectPt::new(0.0, 0.0, 100.0, 80.0), "local"));
+        let mut ds2 = DataSheet::new(
+            SheetId::new("ds-2"),
+            "Data 2",
+            TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 1).unwrap()),
+        )
+        .unwrap();
+        ds2.floating_notes.push(FloatingNote::new("n2", RectPt::new(0.0, 0.0, 100.0, 80.0), "remote"));
+        doc.data_sheets = vec![ds1, ds2];
+
+        let mut pinned = BTreeMap::new();
+        let unpinned_vis = collect_visible_floating_notes(&doc, Some(&SheetId::new("ds-1")), &pinned);
+        assert_eq!(unpinned_vis.len(), 1);
+        assert_eq!(unpinned_vis[0].note.id.as_str(), "n1");
+        assert!(!unpinned_vis[0].pinned);
+
+        pinned.insert((SheetId::new("ds-2"), String::from("n2")), true);
+        let pinned_vis = collect_visible_floating_notes(&doc, Some(&SheetId::new("ds-1")), &pinned);
+        assert_eq!(pinned_vis.len(), 2);
+        assert!(!pinned_vis[0].pinned);
+        assert!(pinned_vis[1].pinned);
+        assert_eq!(pinned_vis[1].sheet_id.as_str(), "ds-2");
     }
 }

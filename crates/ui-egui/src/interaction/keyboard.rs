@@ -1,6 +1,6 @@
 use curvebook_doc::{CellCoord, SheetCellRange, SheetId};
 use curvebook_tools::GridCellCoord;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::UiApp;
 use crate::dialogs_canvas::ActiveDialog;
@@ -510,24 +510,7 @@ fn handle_modal_key_down(
     }
 
     if !modifiers.alt && matches!(trimmed, "Enter" | "Return") {
-        let out = crate::control_io::host_routing::commit_active_modal_dialog(app, |app, cmd_id| {
-            if let Some(res) = crate::control_io::dispatch_ui_command_as_ui(app, cmd_id, &Value::Null).map_err(|e| e.to_string())? {
-                return Ok(UiEventOutcome {
-                    handled: true,
-                    action: format!("palette:{cmd_id}"),
-                    command_id: Some(cmd_id.to_owned()),
-                    command_result: Some(res),
-                });
-            }
-            let outcome = app.execute_command(cmd_id, Value::Null).map_err(|e| e.to_string())?;
-            Ok(UiEventOutcome {
-                handled: true,
-                action: format!("palette:{cmd_id}"),
-                command_id: Some(cmd_id.to_owned()),
-                command_result: Some(outcome.payload),
-            })
-        })
-        .map_err(UiError::DialogBlocked)?;
+        let out = crate::control_io::host_routing::commit_active_modal_dialog(app).map_err(UiError::DialogBlocked)?;
         if app.canvas_dialogs.active_dialog == ActiveDialog::None {
             clear_context_menu_state(app);
         }
