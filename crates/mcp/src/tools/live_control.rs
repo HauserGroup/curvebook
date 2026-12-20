@@ -332,8 +332,6 @@ pub(super) mod control_client {
     /// Proactively recycle idle pooled sockets below the server's `2s` `CONTROL_CLIENT_IDLE_TIMEOUT`.
     pub(crate) const POOL_IDLE_RECYCLE: Duration = Duration::from_millis(1_500);
     pub(crate) const MAX_CONTROL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
-    const MAX_CONTROL_TOKEN_BYTES: usize = 512;
-    const MAX_CONTROL_TOKEN_FILE_BYTES: usize = 1024;
 
     pub(crate) fn io_timeout_for_method_with_env(
         method: &str,
@@ -392,16 +390,7 @@ pub(super) mod control_client {
     }
 
     pub(crate) fn validate_control_token(raw: &str) -> Result<String, String> {
-        if raw.is_empty() {
-            return Err(String::from("control token must not be empty"));
-        }
-        if raw.len() > MAX_CONTROL_TOKEN_BYTES {
-            return Err(format!("control token length {} exceeds maximum {MAX_CONTROL_TOKEN_BYTES} bytes", raw.len()));
-        }
-        if raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
-            return Err(String::from("control token must not contain whitespace or control characters"));
-        }
-        Ok(raw.to_owned())
+        curvebook_platform::ControlAuth::from_token(raw).map(|auth| auth.as_str().to_owned()).map_err(|err| err.to_string())
     }
 
     fn map_platform_error(err: curvebook_platform::PlatformError) -> StructuredErrorPayload {
@@ -462,7 +451,8 @@ pub(super) mod control_client {
             }
             return Err(map_platform_error(err));
         }
-        let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(&path, MAX_CONTROL_TOKEN_FILE_BYTES).map_err(map_platform_error)?
+        let Some(buf) = curvebook_platform::private_fs::read_private_secret_file(&path, curvebook_platform::private_fs::MAX_CONTROL_TOKEN_FILE_BYTES)
+            .map_err(map_platform_error)?
         else {
             return Ok(None);
         };

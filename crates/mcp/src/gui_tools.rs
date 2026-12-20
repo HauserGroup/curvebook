@@ -7,15 +7,16 @@
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::cmd::Effects;
+use curvebook_engine::services::serialized_json_len_bounded;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::errors::{self, StructuredErrorPayload};
-use crate::formats;
+use crate::formats::{self, MAX_INLINE_EXPORT_BYTES};
 use crate::tools::{
-    ContentBlock, McpServerState, ToolCallError, ToolCallResult, ToolDefinition, deserialize_args, dispatch_gui_backend, trim_opt_non_empty,
-    trim_required_non_empty,
+    ContentBlock, MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, ToolDefinition, deserialize_args, dispatch_gui_backend,
+    trim_opt_non_empty, trim_required_non_empty,
 };
 use crate::toolsets::ToolAnnotations;
 
@@ -468,11 +469,29 @@ fn format_screenshot_result(raw: Value) -> Result<ToolCallResult, ToolCallError>
     let meta_text = serde_json::to_string_pretty(&meta_val).unwrap_or_default();
 
     if let Some(data) = b64_opt {
-        return Ok(ToolCallResult {
+        let estimated_raw_bytes = data.trim().len().div_ceil(4).saturating_mul(3);
+        if estimated_raw_bytes > MAX_INLINE_EXPORT_BYTES {
+            let payload = StructuredErrorPayload::new(
+                ErrorCode::ResourceLimit,
+                format!("ui_screenshot PNG (~{estimated_raw_bytes} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"),
+            )
+            .with_remediation("Pass `path` to write the PNG screenshot to disk, or lower `width_px`, `height_px`, or `dpi`.");
+            return Ok(errors::result_from_payload(&payload));
+        }
+        let result = ToolCallResult {
             content: vec![ContentBlock::Image { data, mime_type: String::from("image/png") }, ContentBlock::Text { text: meta_text }],
             is_error: false,
             structured_content: Some(meta_val),
-        });
+        };
+        if serialized_json_len_bounded(&result, MAX_TOOL_RESULT_WIRE_BYTES).is_none() {
+            let payload = StructuredErrorPayload::new(
+                ErrorCode::ResourceLimit,
+                format!("ui_screenshot response exceeds maximum MCP wire budget ({MAX_TOOL_RESULT_WIRE_BYTES} bytes)"),
+            )
+            .with_remediation("Pass `path` to write the PNG screenshot to disk, or lower `width_px`, `height_px`, or `dpi`.");
+            return Ok(errors::result_from_payload(&payload));
+        }
+        return Ok(result);
     }
 
     // When the live backend wrote the PNG directly to `path` and omitted inline base64 to respect
@@ -836,5 +855,29 @@ pub(crate) fn reject_unknown_args(tool_name: &str, args: &Map<String, Value>, al
 fn insert_opt_f64(map: &mut Map<String, Value>, key: &str, value: Option<f64>) {
     if let Some(v) = value {
         map.insert(key.to_owned(), json!(v));
+    }
+}
+
+#[cfg(test)]
+mod screenshot_budget_tests {
+    use super::{MAX_INLINE_EXPORT_BYTES, format_screenshot_result};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn format_screenshot_result_rejects_oversized_inline_png_with_resource_limit() {
+        let oversized_b64_len = (MAX_INLINE_EXPORT_BYTES / 3 + 4) * 4;
+        let raw = json!({
+            "data_base64": "A".repeat(oversized_b64_len),
+            "width_px": 4096,
+            "height_px": 4096,
+        });
+        let res = format_screenshot_result(raw).expect("structured resource limit result");
+        assert!(res.is_error, "oversized inline screenshot must set is_error = true");
+        let sc = res.structured_content.as_ref().and_then(Value::as_object).expect("structured error");
+        assert_eq!(sc.get("code"), Some(&json!("resource_limit")));
+        assert!(
+            sc.get("remediation").and_then(Value::as_str).is_some_and(|r| r.contains("path")),
+            "remediation must guide callers to pass `path`: {sc:?}"
+        );
     }
 }

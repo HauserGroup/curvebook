@@ -934,3 +934,101 @@ fn diverging_color_center_and_reverse_legend_order_roundtrip_and_validation() {
     let rev_rt: LegendSpec = serde_json::from_value(serde_json::to_value(rev_leg).expect("ser")).expect("de");
     assert!(rev_rt.reverse_order);
 }
+
+#[test]
+fn graph_spec_validate_bounds_annotations_labels_stops_and_domain_clamp() {
+    use crate::{
+        BracketLabelMode, BracketStyle, ColorChannelMapping, EmbeddedTableStyle, GraphAnnotation, MultivariateGraphEncoding, MultivariatePlotMode,
+        PairwiseBracketSpec, SizeChannelMapping,
+    };
+    use curvebook_palette::{ColorRamp, ColorStop, Rgba8};
+
+    let mv = crate::MultipleVariablesTable::new(3, 3).expect("mv");
+    let ds = DataSheet::new(SheetId::new("mv_bounds"), "MV", TableArchetype::MultipleVariables(mv)).expect("ds");
+    let base = GraphSpec::default_for_data_sheet(&ds);
+    assert!(base.validate().is_ok());
+
+    // Inverted domain_clamp rejected.
+    let mut inv_clamp = base.clone();
+    inv_clamp.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::continuous(2, ColorRamp::default(), Some((10.0, 1.0))),
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    assert!(inv_clamp.validate().is_err());
+
+    // Excess custom ColorRamp stops rejected.
+    let mut bad_stops = base.clone();
+    let stops = (0..257).map(|i| ColorStop { position: f64::from(i) / 256.0, color: Rgba8::BLACK }).collect();
+    bad_stops.multivariate = Some(MultivariateGraphEncoding {
+        plot_mode: MultivariatePlotMode::BubbleScatter,
+        x_column: 0,
+        y_column: 1,
+        color: ColorChannelMapping::continuous(2, ColorRamp::Custom { stops }, None),
+        size: SizeChannelMapping::Constant { radius_pt: 4.0 },
+        label_column: None,
+        x_level_order_override: None,
+        show_convex_hulls: false,
+        show_confidence_ellipses: false,
+    });
+    assert!(bad_stops.validate().is_err());
+
+    // Oversized TextBox markdown rejected.
+    let mut bad_md = base.clone();
+    bad_md.annotations.push(GraphAnnotation::TextBox {
+        bounds_pt: crate::RectPt::new(0.0, 0.0, 100.0, 40.0),
+        markdown: "m".repeat(crate::MAX_FLOATING_NOTE_BODY_BYTES + 1),
+        bordered: false,
+    });
+    assert!(matches!(bad_md.validate(), Err(crate::DocError::TitleTooLong { .. })));
+
+    // Oversized EmbeddedResultTable tab_id rejected.
+    let mut bad_tab = base.clone();
+    bad_tab.annotations.push(GraphAnnotation::EmbeddedResultTable {
+        result_sheet_id: SheetId::new("res-1"),
+        tab_id: Some("t".repeat(crate::MAX_TITLE_BYTES + 1)),
+        bounds_pt: crate::RectPt::new(0.0, 0.0, 100.0, 40.0),
+        selected_rows: None,
+        selected_cols: None,
+        style: EmbeddedTableStyle::default(),
+    });
+    assert!(matches!(bad_tab.validate(), Err(crate::DocError::TitleTooLong { .. })));
+
+    // Oversized EmbeddedImage asset_id rejected.
+    let mut bad_img = base.clone();
+    bad_img.annotations.push(GraphAnnotation::EmbeddedImage {
+        asset_id: "a".repeat(crate::MAX_TITLE_BYTES + 1),
+        bounds_pt: crate::RectPt::new(0.0, 0.0, 50.0, 50.0),
+        rotation_deg: 0.0,
+        lock_aspect_ratio: true,
+        crop: crate::CropInsetsPt::default(),
+        border: None,
+    });
+    assert!(matches!(bad_img.validate(), Err(crate::DocError::TitleTooLong { .. })));
+
+    // Oversized series legend_label and BracketLabelMode::Custom rejected.
+    let mut bad_legend = base.clone();
+    if let Some(s) = bad_legend.series.first_mut() {
+        s.legend_label = Some("l".repeat(crate::MAX_TITLE_BYTES + 1));
+        assert!(matches!(bad_legend.validate(), Err(crate::DocError::TitleTooLong { .. })));
+    }
+    let mut bad_bracket = base;
+    bad_bracket.comparisons.push(PairwiseBracketSpec {
+        result_sheet_id: SheetId::new("res-1"),
+        group_a: 0,
+        group_b: 1,
+        style: BracketStyle::Square,
+        label_mode: BracketLabelMode::Custom("b".repeat(crate::MAX_TITLE_BYTES + 1)),
+        hide_if_non_significant: false,
+        stroke_width_pt: 1.0,
+        font_size_pt: 8.0,
+        bracket_step_pt: 4.0,
+    });
+    assert!(matches!(bad_bracket.validate(), Err(crate::DocError::TitleTooLong { .. })));
+}

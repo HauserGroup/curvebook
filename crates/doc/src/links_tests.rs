@@ -179,3 +179,74 @@ fn large_exclusion_notes_and_plate_well_origins_use_binary_search() {
     assert_eq!(rt.exclusion_note(CellCoord::new(rows + 5, 0, 0)), None);
     assert_eq!(rt.plate_well_origin(CellCoord::new(rows + 5, 1, 0)), None);
 }
+
+#[test]
+fn add_linked_region_sorts_sparse_owned_cells_for_binary_search() {
+    let col = crate::archetypes::ColumnTable::new(crate::archetypes::ColumnDesignHint::UnpairedReplicates, 2, 10).expect("col");
+    let mut ds = DataSheet::new("ds-link-sort", "Link Sort", TableArchetype::Column(col)).expect("ds");
+    let unsorted = vec![CellCoord::new(7, 1, 0), CellCoord::new(2, 0, 0), CellCoord::new(5, 0, 0), CellCoord::new(2, 0, 0)];
+    let region = LinkedDataRegion {
+        id: String::from("reg-1"),
+        spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+        target_range: SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(7, 1, 0)),
+        provenance_summary: String::from("Sparse paste"),
+        owned_cells: Some(unsorted),
+    };
+    ds.add_linked_region(region).expect("add_linked_region");
+    let stored = &ds.linked_regions[0];
+    assert_eq!(stored.owned_cells.as_deref(), Some(&[CellCoord::new(2, 0, 0), CellCoord::new(5, 0, 0), CellCoord::new(7, 1, 0)][..]));
+    assert!(stored.owns_coord(CellCoord::new(2, 0, 0)));
+    assert!(stored.owns_coord(CellCoord::new(5, 0, 0)));
+    assert!(stored.owns_coord(CellCoord::new(7, 1, 0)));
+    assert!(!stored.owns_coord(CellCoord::new(3, 0, 0)));
+    assert!(stored.overlaps_cell_box(SheetCellRange::new(CellCoord::new(4, 0, 0), CellCoord::new(6, 0, 0))));
+    assert!(!stored.overlaps_cell_box(SheetCellRange::new(CellCoord::new(3, 0, 0), CellCoord::new(4, 1, 0))));
+}
+
+#[test]
+fn linked_regions_validation_and_total_cell_text_bytes_include_notes_and_origins() {
+    let col = crate::archetypes::ColumnTable::new(crate::archetypes::ColumnDesignHint::UnpairedReplicates, 1, 2).expect("col");
+    let base_ds = DataSheet::new("ds-lr", "LR", TableArchetype::Column(col)).expect("ds");
+    let make_region = |id: &str| LinkedDataRegion {
+        id: id.to_owned(),
+        spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+        provenance_summary: String::from("ok"),
+        owned_cells: None,
+    };
+
+    // Empty region id rejected.
+    let mut bad = base_ds.clone();
+    bad.linked_regions.push(make_region("   "));
+    assert!(matches!(bad.validate(), Err(DocError::EmptyIdentifier)));
+
+    // Oversized provenance summary rejected.
+    let mut bad_prov = base_ds.clone();
+    let mut r = make_region("r1");
+    r.provenance_summary = "x".repeat(crate::MAX_TITLE_BYTES + 1);
+    bad_prov.linked_regions.push(r);
+    assert!(matches!(bad_prov.validate(), Err(DocError::TitleTooLong { .. })));
+
+    // Too many missing sentinels rejected.
+    let mut bad_sent = base_ds.clone();
+    let mut r = make_region("r1");
+    r.spec.filter.missing_sentinels = vec![String::from("NA"); 129];
+    bad_sent.linked_regions.push(r);
+    assert!(matches!(bad_sent.validate(), Err(DocError::TooManyCells { .. })));
+
+    // Too many linked regions rejected.
+    let mut bad_count = base_ds.clone();
+    for i in 0..257 {
+        bad_count.linked_regions.push(make_region(&format!("r-{i}")));
+    }
+    assert!(matches!(bad_count.validate(), Err(DocError::TooManyCells { .. })));
+
+    // total_cell_text_bytes includes exclusion_notes and plate_well_origins.
+    let mut doc = crate::ProjectDocument::new("Notes Budget").expect("doc");
+    let mut ds_notes = base_ds;
+    ds_notes.set_excluded_with_reason(CellCoord::new(0, 0, 0), "outlier", "a".repeat(120), "2026-01-01T00:00:00Z").expect("note");
+    ds_notes.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: String::from("A01") });
+    doc.add_data_sheet(ds_notes).expect("add");
+    let bytes = doc.total_cell_text_bytes().expect("bytes");
+    assert_eq!(bytes, "outlier".len() + 120 + "2026-01-01T00:00:00Z".len() + "A01".len());
+}

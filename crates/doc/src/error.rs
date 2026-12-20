@@ -31,6 +31,10 @@ pub const MAX_SHEETS_PER_PROJECT: usize = 500;
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single data table sheet.
 pub const MAX_SHEET_CELLS: usize = 30_000_000;
 
+/// Hard ceiling on total cells imported from a single external tabular source (delimited text,
+/// spreadsheet, clipboard paste, or structured import) prior to table construction.
+pub const MAX_IMPORT_CELLS: usize = 10_000_000;
+
 /// Hard ceiling on total allocated [`crate::Cell`] slots within a single [`crate::ResultTab`].
 ///
 /// Set well below the 20M streamed JSON sequence budget in `curvebook-format` so one pathological
