@@ -27,9 +27,9 @@ pub(crate) use segmented_axis::{
 pub use series::compile_xy_graph_with_options_and_typography;
 pub use series::{compile_xy_graph, compile_xy_graph_with_options};
 pub(crate) use summary_stats::summarize_subcells;
-use summary_stats::summarize_xy_subcells;
 #[doc(hidden)]
 pub use summary_stats::{AxisErrorTarget, compute_central_tendency, compute_raw_error_bounds, emit_directional_error_bar};
+use summary_stats::{should_omit_default_xy_small_n_error_bar, summarize_xy_subcells};
 
 #[cfg(test)]
 mod tests;
