@@ -12,6 +12,7 @@ libfuzzer-sys = "0.4"
 curvebook-doc = { path = "../crates/doc" }
 curvebook-fit = { path = "../crates/fit" }
 curvebook-format = { path = "../crates/format" }
+curvebook-transform-formula = { path = "../crates/transform-formula" }
 
 # Keep the fuzz crate isolated from the root workspace so nightly libfuzzer-sys
 # never interferes with pinned stable builds, cargo-deny, or xtask layer checks.
@@ -63,6 +64,13 @@ bench = false
 [[bin]]
 name = "fit_dsl"
 path = "fuzz_targets/fit_dsl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "transform_formula"
+path = "fuzz_targets/transform_formula.rs"
 test = false
 doc = false
 bench = false

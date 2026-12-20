@@ -81,7 +81,6 @@ jobs:
               "CONTRIBUTING.md",
               "AGENTS.md",
               "CLAUDE.md",
-              "ROADMAP.md",
               "SECURITY.md",
           }
           FREEBSD_EXACT = {"Cargo.toml", "rust-toolchain.toml", "packaging/env.sh"}
@@ -90,7 +89,7 @@ jobs:
           def is_docs_only_path(path: str) -> bool:
               if path in ROOT_DOCS or path == ".agents/skills.json":
                   return True
-              if path.startswith(("plan/", ".claude/skills/", ".agents/skills/", "site/search-worker/", "scripts/", ".githooks/")):
+              if path.startswith((".claude/skills/", "site/search-worker/", "scripts/", ".githooks/")):
                   return True
               if path.startswith("docs/"):
                   if path == "docs/control-protocol.md" or path.startswith("docs/schemas/"):
@@ -106,8 +105,8 @@ jobs:
           needs_freebsd = is_pr and not is_dependabot and any(p in FREEBSD_EXACT or p.startswith("packaging/freebsd/") for p in files)
           needs_win_arm64 = is_pr and not is_dependabot and any(p in WIN_ARM64_EXACT or p.startswith("packaging/windows/") for p in files)
           # Search tests (search.yml): search code, site templates/publishing, brand list, landing pages, and manual guides.
-          SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", ".github/workflows/search", "docs/reference/")
-          SEARCH_EXACT = {"xtask/src/pages_site.rs", "xtask/src/brands.rs", "docs/mcp-for-beginners.md"}
+          SEARCH_PREFIXES = ("site/search-worker/", "xtask/src/docs_site/", "xtask/src/brands/", ".github/workflows/search", "docs/reference/")
+          SEARCH_EXACT = {"xtask/src/pages_site.rs", "docs/mcp-for-beginners.md"}
           needs_search = any(
               p.startswith(SEARCH_PREFIXES) or p in SEARCH_EXACT or (p.startswith("docs/") and p.endswith(".html") and p.count("/") == 1)
               for p in files
@@ -564,18 +563,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          RUN_SUFFIX: -${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          for prefix in "v0-rust-ci-build-" "v0-rust-ci-release-" "v0-rust-renders-" "v0-rust-msix-x64-" "v0-rust-msix-licenses-" "v0-rust-release-licenses-" "v0-rust-linux-" "v0-rust-windows-" "v0-rust-macos-" "v0-rust-freebsd-" "v0-rust-ci-linux-v2-"; do
+          for prefix in "v0-rust-ci-build-" "v0-rust-ci-release-" "v0-rust-renders-" "v0-rust-export-parity-" "v0-rust-package-msix-x64-" "v0-rust-release-licenses-" "v0-rust-publish-" "v0-rust-linux-" "v0-rust-windows-" "v0-rust-macos-" "v0-rust-freebsd-"; do
             json="$(gh cache list --repo "$REPO" --key "$prefix" --sort created_at --order desc --limit 100 --json id,key,ref,createdAt)"
             ids="$(
-              JSON_DATA="$json" PREFIX="$prefix" RUN_SUFFIX="$RUN_SUFFIX" python3 - <<'PY'
+              JSON_DATA="$json" PREFIX="$prefix" python3 - <<'PY'
           import datetime, json, os
 
           entries = json.loads(os.environ["JSON_DATA"])
           prefix = os.environ["PREFIX"]
-          run_suffix = os.environ["RUN_SUFFIX"]
           now = datetime.datetime.now(datetime.timezone.utc)
 
           def parse_age_hours(entry):
@@ -585,17 +582,13 @@ jobs:
               dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
               return (now - dt).total_seconds() / 3600.0
 
-          if prefix == "v0-rust-ci-linux-v2-":
-              for e in entries:
-                  if e.get("ref") == "refs/heads/main" or parse_age_hours(e) >= 2.0:
-                      print(e["id"])
-          elif prefix in ("v0-rust-msix-x64-", "v0-rust-msix-licenses-", "v0-rust-release-licenses-"):
+          if prefix in ("v0-rust-package-msix-x64-", "v0-rust-release-licenses-", "v0-rust-publish-"):
               entries.sort(key=lambda e: e.get("createdAt", ""), reverse=True)
               keep_id = entries[0]["id"] if entries else None
               for e in entries:
                   if e["id"] != keep_id:
                       print(e["id"])
-          elif prefix in ("v0-rust-renders-", "v0-rust-linux-", "v0-rust-windows-", "v0-rust-macos-", "v0-rust-freebsd-"):
+          elif prefix in ("v0-rust-renders-", "v0-rust-export-parity-", "v0-rust-linux-", "v0-rust-windows-", "v0-rust-macos-", "v0-rust-freebsd-"):
               # Keep the single newest renders or release-platform cache per OS/arch slot globally across refs.
               slots = {}
               for e in entries:

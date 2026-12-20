@@ -58,14 +58,18 @@ jobs:
           git diff "$BASE_SHA" HEAD -- \
             crates/math/src \
             crates/stats/src \
+            'crates/stats-*/src' \
             crates/fit/src \
-            crates/transform/src > "$RUNNER_TEMP/weekly.diff"
+            crates/fit-models/src \
+            crates/monte-carlo/src \
+            crates/transform/src \
+            'crates/transform-*/src' > "$RUNNER_TEMP/weekly.diff"
           if [ ! -s "$RUNNER_TEMP/weekly.diff" ]; then
             echo "has_diff=false" >> "$GITHUB_OUTPUT"
             {
               echo "## Weekly Mutation Testing"
               echo ""
-              echo "No changes in \`crates/{math,stats,fit,transform}/src\` over the last ${RAW_DAYS} days (base \`${BASE_SHA:0:8}\`)."
+              echo "No changes in numerical crates (\`crates/{math,stats*,fit*,monte-carlo,transform*}/src\`) over the last ${RAW_DAYS} days (base \`${BASE_SHA:0:8}\`)."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

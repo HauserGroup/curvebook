@@ -95,6 +95,22 @@ has_exact_version() {
   esac
 }
 
+manual_install_hint() {
+  local name="$1"
+  local version="$2"
+  if [ "$OS" = "Darwin" ]; then
+    case "$name" in
+      actionlint) printf 'brew install actionlint' ;;
+      *) printf 'cargo install --locked %s@%s' "$name" "$version" ;;
+    esac
+  else
+    case "$name" in
+      actionlint) printf 'go install github.com/rhysd/actionlint/cmd/actionlint@v%s' "$version" ;;
+      *) printf 'cargo install --locked %s@%s' "$name" "$version" ;;
+    esac
+  fi
+}
+
 install_prebuilt_linux() {
   local name="$1"
   local version="$2"
@@ -115,7 +131,7 @@ install_prebuilt_linux() {
   fi
 
   if [ "$OS" != "Linux" ] || [ "$ARCH" != "x86_64" ]; then
-    printf '  [manual] %s %s (prebuilt script targets Linux x86_64; install via cargo/package manager)\n' "$name" "$version"
+    printf '  [manual] %s %s (try: %s)\n' "$name" "$version" "$(manual_install_hint "$name" "$version")"
     MISSING=$((MISSING + 1))
     return 0
   fi
@@ -155,12 +171,28 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git config core.hooksPath .githooks
     printf '  [configured] core.hooksPath = .githooks\n'
   fi
+  if [ -f "${SCRIPT_DIR}/../.githooks/pre-push" ]; then
+    printf '  [ok] optional pre-push hook enabled\n'
+  elif [ -f "${SCRIPT_DIR}/../.githooks/pre-push.sample" ]; then
+    printf '  [optional] enable pre-push hook with: cp .githooks/pre-push.sample .githooks/pre-push && chmod +x .githooks/pre-push\n'
+  fi
 else
   printf '  [skip] not inside a git worktree\n'
 fi
 
-printf '\nOptional local build accelerators & linters\n'
-for tool in shellcheck clang ld.lld mold sccache; do
+printf '\nWorkflow shell linter (used alongside actionlint by cargo xtask workflows)\n'
+if command -v shellcheck >/dev/null 2>&1; then
+  printf '  [ok] shellcheck (%s)\n' "$(command -v shellcheck)"
+else
+  if [ "$OS" = "Darwin" ]; then
+    printf '  [recommended] shellcheck not found on PATH (try: brew install shellcheck)\n'
+  else
+    printf '  [recommended] shellcheck not found on PATH (install via your distro package manager)\n'
+  fi
+fi
+
+printf '\nOptional local build accelerators\n'
+for tool in clang ld.lld mold sccache; do
   if command -v "$tool" >/dev/null 2>&1; then
     printf '  [ok] %s (%s)\n' "$tool" "$(command -v "$tool")"
   else

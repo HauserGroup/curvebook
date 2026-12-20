@@ -8,7 +8,7 @@
 
     <Icon Id="CurveBookIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="CurveBookIcon.ico" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/HauserGroup/curvebook" />
+    <Property Id="ARPURLINFOABOUT" Value="https://curvebook.org" />
     <Property Id="ARPURLUPDATEINFO" Value="https://github.com/HauserGroup/curvebook/releases" />
     <Property Id="ARPHELPLINK" Value="https://github.com/HauserGroup/curvebook/issues" />
 
@@ -96,15 +96,21 @@
             <Verb Id="open" Command="Open" TargetFile="CurveBookExe" Argument="-- &quot;%1&quot;" />
           </Extension>
         </ProgId>
-        <!-- Register .pzfx/.prism strictly via OpenWithProgids so CurveBook coexists without stealing existing default handlers. -->
+        <!-- Register .pzfx/.prism/.xlsx/.csv/.tsv strictly via OpenWithProgids so CurveBook coexists without stealing existing default handlers. -->
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx" Value="CurveBook .pzfx file" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Pzfx\shell\open\command" Value="&quot;[#CurveBookExe]&quot; -- &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive" Value="CurveBook .prism file" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Archive\shell\open\command" Value="&quot;[#CurveBookExe]&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Tabular" Value="CurveBook Tabular Data" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Tabular\DefaultIcon" Value="[#CurveBookExe],0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\CurveBook.Tabular\shell\open\command" Value="&quot;[#CurveBookExe]&quot; -- &quot;%1&quot;" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.pzfx\OpenWithProgids" Name="CurveBook.Pzfx" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.prism\OpenWithProgids" Name="CurveBook.Archive" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.xlsx\OpenWithProgids" Name="CurveBook.Tabular" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.csv\OpenWithProgids" Name="CurveBook.Tabular" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\.tsv\OpenWithProgids" Name="CurveBook.Tabular" Value="" Type="string" />
       </Component>
 
       <Component Id="CurveBookCli">

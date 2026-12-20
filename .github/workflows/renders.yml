@@ -7,7 +7,15 @@ on:
     paths:
       - ".github/workflows/renders.yml"
       - "apps/curvebook/**"
+      - "crates/chart/**"
+      - "crates/chart-core/**"
+      - "crates/i18n/**"
+      - "crates/palette/**"
+      - "crates/render/**"
       - "crates/ui-egui/**"
+      - "crates/ui-kit/**"
+      - "crates/ui-nav/**"
+      - "crates/ui-os/**"
 
 permissions:
   contents: read
