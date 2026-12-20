@@ -1085,7 +1085,7 @@ pub(super) fn push_menu_command_intent(app: &UiApp, command_id: &str, variant: O
         intents.push_ui(command_id, json!({}));
         return;
     }
-    let is_ui = command_id.starts_with("ui.") || command_id.starts_with("app.");
+    let is_ui = command_id.starts_with("ui.") || command_id.starts_with("app.") || command_id == "view.zoomActualSize";
     match crate::egui_shell::command_palette::resolve_shell_command_route(app, command_id, is_ui) {
         Some(crate::egui_shell::command_palette::PaletteCommandRoute::UiCommand { command_id, params }) => {
             intents.push_ui(command_id, params);

@@ -59,12 +59,8 @@ impl eframe::App for CurveBookNativeApp {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let minimized = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
-        if let Some(flag) = &self.graphics.window_minimized {
-            flag.store(minimized, Ordering::Release);
-        }
+        let _hidden = self.sync_window_hidden_state(ctx);
         let beacon = crate::hang_watch::global_hang_beacon();
-        beacon.set_paused(minimized);
         beacon.enter_phase(crate::hang_watch::HangPhase::Logic);
         self.step_logic(ctx);
     }
@@ -118,6 +114,20 @@ pub(super) enum UiScaleAdjust {
 }
 
 impl CurveBookNativeApp {
+    /// Detect whether the root viewport is minimized or occluded, update `window_hidden`, and pause
+    /// `global_hang_beacon()` whenever the window is hidden (`minimized || occluded`).
+    pub(super) fn sync_window_hidden_state(&self, ctx: &egui::Context) -> bool {
+        let hidden = ctx.input(|i| {
+            let v = i.viewport();
+            v.minimized == Some(true) || v.occluded == Some(true)
+        });
+        if let Some(flag) = &self.graphics.window_hidden {
+            flag.store(hidden, Ordering::Release);
+        }
+        crate::hang_watch::global_hang_beacon().set_paused(hidden);
+        hidden
+    }
+
     fn run_exit_hook(&mut self) {
         let beacon = crate::hang_watch::global_hang_beacon();
         beacon.enter_phase(crate::hang_watch::HangPhase::Exit);
@@ -982,12 +992,12 @@ pub fn run_native_desktop_with_control_and_presentation(
 
     gpu_sentinel.arm();
     let first_frame_seq = Arc::new(AtomicU64::new(0));
-    let window_minimized = Arc::new(AtomicBool::new(false));
+    let window_hidden = Arc::new(AtomicBool::new(false));
     let first_frame_guard =
-        super::gpu_startup::FirstFrameHangGuard::spawn(Arc::clone(&gpu_sentinel), Arc::clone(&first_frame_seq), Arc::clone(&window_minimized));
+        super::gpu_startup::FirstFrameHangGuard::spawn(Arc::clone(&gpu_sentinel), Arc::clone(&first_frame_seq), Arc::clone(&window_hidden));
     let app_sentinel = Arc::clone(&gpu_sentinel);
     let app_first_frame_seq = Arc::clone(&first_frame_seq);
-    let app_window_minimized = Arc::clone(&window_minimized);
+    let app_window_hidden = Arc::clone(&window_hidden);
     let font_bytes = extra_ttf;
     let run_result = eframe::run_native(
         "CurveBook",
@@ -1021,7 +1031,7 @@ pub fn run_native_desktop_with_control_and_presentation(
                 .with_device_lost_slot(pending_device_lost, interactive_dialogs)
                 .with_uncaptured_gpu_error_slot(pending_uncaptured_error)
                 .with_gpu_startup_sentinel(app_sentinel)
-                .with_first_frame_trackers(app_first_frame_seq, app_window_minimized)
+                .with_first_frame_trackers(app_first_frame_seq, app_window_hidden)
                 .with_hang_watchdog(hang_watchdog, prior_hang_notice)
                 .with_interactive_accesskit_gating(true)
                 .with_async_background_tasks(true);

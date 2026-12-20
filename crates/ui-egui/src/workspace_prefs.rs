@@ -67,6 +67,51 @@ pub fn write_ui_scale_to_preferences_extra(extra: &mut serde_json::Map<String, s
     }
 }
 
+/// Minimum allowed manual display PPI calibration override (`48.0` PPI).
+pub const MIN_DISPLAY_PPI_OVERRIDE: f64 = 48.0;
+/// Maximum allowed manual display PPI calibration override (`600.0` PPI).
+pub const MAX_DISPLAY_PPI_OVERRIDE: f64 = 600.0;
+
+/// Validate and normalize an optional `display_ppi_override` calibration preference.
+#[must_use]
+pub fn sanitize_display_ppi_override(ppi: Option<f64>) -> Option<f64> {
+    let val = ppi?;
+    if !val.is_finite() || !(MIN_DISPLAY_PPI_OVERRIDE..=MAX_DISPLAY_PPI_OVERRIDE).contains(&val) {
+        return None;
+    }
+    Some((val * 10.0).round() / 10.0)
+}
+
+/// Extract an optional `display_ppi_override` calibration value from `PreferencesFile.extra`.
+///
+/// # Errors
+/// Returns an error if a present `"display_ppi_override"` entry is not a finite number within
+/// `[MIN_DISPLAY_PPI_OVERRIDE, MAX_DISPLAY_PPI_OVERRIDE]`.
+pub fn extract_display_ppi_override_from_preferences_extra(extra: &serde_json::Map<String, serde_json::Value>) -> Result<Option<f64>, String> {
+    let Some(val) = extra.get("display_ppi_override") else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(num) = val.as_f64() else {
+        return Err(String::from("`display_ppi_override` preference must be a finite positive number"));
+    };
+    if !num.is_finite() || !(MIN_DISPLAY_PPI_OVERRIDE..=MAX_DISPLAY_PPI_OVERRIDE).contains(&num) {
+        return Err(format!("`display_ppi_override` preference `{num}` must lie in [{MIN_DISPLAY_PPI_OVERRIDE}, {MAX_DISPLAY_PPI_OVERRIDE}]"));
+    }
+    Ok(sanitize_display_ppi_override(Some(num)))
+}
+
+/// Store or clear `display_ppi_override` inside `PreferencesFile.extra`.
+pub fn write_display_ppi_override_to_preferences_extra(extra: &mut serde_json::Map<String, serde_json::Value>, ppi: Option<f64>) {
+    if let Some(clean) = sanitize_display_ppi_override(ppi) {
+        extra.insert(String::from("display_ppi_override"), serde_json::json!(clean));
+    } else {
+        extra.remove("display_ppi_override");
+    }
+}
+
 /// Extract a persisted Descriptive Statistics default [`curvebook_doc::DescriptiveSpec`] from a
 /// `PreferencesFile.extra` map.
 ///

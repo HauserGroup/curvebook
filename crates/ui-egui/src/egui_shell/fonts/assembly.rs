@@ -2,17 +2,31 @@
 
 use super::{
     ALIGNED_NUMERAL_FONT_FAMILY, APPLE_SYMBOLS_FONT_SCALE, Arc, BOLD_FONT_FAMILY, BuiltEguiFonts, CLEANROOM_SANS_FALLBACK_FONT_NAME,
-    FontDiscoveryReport, HashMap, HashSet, NumeralFontStrategy, Path, SYMBOL_FALLBACK_FONT_NAME, SharedFontBlob, TargetFontPlatform,
-    append_cleanroom_sans_fallback, append_symbol_fallback, discover_env_fonts_in_dir, face_has_uniform_ascii_digits, primary_face_tweaks,
+    CjkFontPrecedence, FontDiscoveryReport, HashMap, HashSet, NumeralFontStrategy, Path, SYMBOL_FALLBACK_FONT_NAME, SharedFontBlob,
+    TargetFontPlatform, append_cleanroom_sans_fallback, append_symbol_fallback, discover_env_fonts_in_dir, face_has_uniform_ascii_digits,
+    primary_face_tweaks,
 };
 
+#[cfg(test)]
 pub(super) fn assemble_font_definitions_for_platform(
+    db: &fontdb::Database,
+    env_ids: &[fontdb::ID],
+    bundled_ids: &[fontdb::ID],
+    os_ids: &[fontdb::ID],
+    report: FontDiscoveryReport,
+    platform: TargetFontPlatform,
+) -> BuiltEguiFonts {
+    assemble_font_definitions_for_platform_and_precedence(db, env_ids, bundled_ids, os_ids, report, platform, CjkFontPrecedence::Default)
+}
+
+pub(super) fn assemble_font_definitions_for_platform_and_precedence(
     db: &fontdb::Database,
     env_ids: &[fontdb::ID],
     bundled_ids: &[fontdb::ID],
     os_ids: &[fontdb::ID],
     mut report: FontDiscoveryReport,
     platform: TargetFontPlatform,
+    cjk_precedence: CjkFontPrecedence,
 ) -> BuiltEguiFonts {
     let mut defs = egui::FontDefinitions::empty();
     let mut id_keys: HashMap<fontdb::ID, String> = HashMap::new();
@@ -63,7 +77,7 @@ pub(super) fn assemble_font_definitions_for_platform(
         }
     }
 
-    for (idx, family_name) in OS_CJK_FAMILIES.iter().enumerate() {
+    for (idx, family_name) in os_cjk_families_for(cjk_precedence).iter().enumerate() {
         let query = fontdb::Query {
             families: &[fontdb::Family::Name(family_name)],
             weight: fontdb::Weight::NORMAL,
@@ -458,6 +472,47 @@ const OS_CJK_FAMILIES: &[&str] = &[
     "Apple SD Gothic Neo",
     "Noto Sans CJK JP",
     "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK KR",
+    "Microsoft YaHei",
+    "Microsoft JhengHei",
+    "MS Gothic",
+    "Malgun Gothic",
+    "Arial Unicode MS",
+    "AppleGothic",
+];
+
+const OS_CJK_FAMILIES_JA: &[&str] = &[
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "Yu Gothic",
+    "Meiryo",
+    "MS Gothic",
+    "Hiragino Sans GB",
+    "PingFang SC",
+    "PingFang TC",
+    "Noto Sans CJK SC",
+    "Noto Sans CJK TC",
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK KR",
+    "Microsoft YaHei",
+    "Microsoft JhengHei",
+    "Malgun Gothic",
+    "Arial Unicode MS",
+    "AppleGothic",
+];
+
+const OS_CJK_FAMILIES_ZH_TW: &[&str] = &[
+    "PingFang TC",
+    "Noto Sans CJK TC",
+    "Microsoft JhengHei",
+    "Hiragino Sans CNS",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Noto Sans CJK SC",
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "Apple SD Gothic Neo",
     "Noto Sans CJK KR",
     "Microsoft YaHei",
     "MS Gothic",
@@ -465,6 +520,52 @@ const OS_CJK_FAMILIES: &[&str] = &[
     "Arial Unicode MS",
     "AppleGothic",
 ];
+
+const OS_CJK_FAMILIES_ZH_CN: &[&str] = &[
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    "Microsoft YaHei",
+    "Hiragino Sans GB",
+    "PingFang TC",
+    "Noto Sans CJK TC",
+    "Microsoft JhengHei",
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK KR",
+    "MS Gothic",
+    "Malgun Gothic",
+    "Arial Unicode MS",
+    "AppleGothic",
+];
+
+const OS_CJK_FAMILIES_KO: &[&str] = &[
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK KR",
+    "Malgun Gothic",
+    "AppleGothic",
+    "Hiragino Sans",
+    "Noto Sans CJK JP",
+    "PingFang SC",
+    "Noto Sans CJK SC",
+    "PingFang TC",
+    "Noto Sans CJK TC",
+    "Hiragino Sans GB",
+    "Microsoft YaHei",
+    "Microsoft JhengHei",
+    "MS Gothic",
+    "Arial Unicode MS",
+];
+
+pub(super) const fn os_cjk_families_for(precedence: CjkFontPrecedence) -> &'static [&'static str] {
+    match precedence {
+        CjkFontPrecedence::Default => OS_CJK_FAMILIES,
+        CjkFontPrecedence::Japanese => OS_CJK_FAMILIES_JA,
+        CjkFontPrecedence::TraditionalChinese => OS_CJK_FAMILIES_ZH_TW,
+        CjkFontPrecedence::SimplifiedChinese => OS_CJK_FAMILIES_ZH_CN,
+        CjkFontPrecedence::Korean => OS_CJK_FAMILIES_KO,
+    }
+}
 
 const OS_RTL_FAMILIES: &[&str] = &[
     "Geeza Pro",

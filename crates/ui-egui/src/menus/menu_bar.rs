@@ -376,6 +376,7 @@ fn build_view_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut zoom_children, app, "ui.zoom.out", None);
     zoom_children.push(CuratedMenuNode::Separator);
     push_action(&mut zoom_children, app, "ui.zoom.fitSheet", Some("menu.view.zoom_fit"));
+    push_action(&mut zoom_children, app, "view.zoomActualSize", None);
     nodes.push(submenu_node("menu.view.zoom", "menu.view.zoom", app, zoom_children));
     nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.theme.set", Some("menu.view.theme"));

@@ -8,7 +8,7 @@ use super::{ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, parse_control_por
 
 #[test]
 fn ui_commands_table_covers_parity_surface() {
-    assert_eq!(UI_COMMANDS.len(), 110);
+    assert_eq!(UI_COMMANDS.len(), 111);
     for required in [
         "ui.project.openExample",
         "ui.import.data.open",
@@ -38,6 +38,7 @@ fn ui_commands_table_covers_parity_surface() {
         "ui.zoom.in",
         "ui.zoom.out",
         "ui.zoom.fitSheet",
+        "view.zoomActualSize",
         "ui.gallery.toggle",
         "ui.rulers.toggle",
         "ui.pane.cycle",
