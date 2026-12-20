@@ -1,4 +1,4 @@
-# Quick static checks for the release pipeline (seconds, no Rust build): workflow syntax,
+# Quick static checks for the release pipeline (seconds, no Rust build):
 # packaging shell/PowerShell scripts, and the Linux desktop and AppStream metadata.
 name: Packaging lint
 
@@ -43,7 +43,7 @@ jobs:
           set -euo pipefail
           desktop-file-validate packaging/linux/org.curvebook.CurveBook.desktop
           work="$(mktemp -d)"
-          sed -e 's/@VERSION@/0.1.0/g' -e 's/@DATE@/2026-11-13/g' \
+          sed -e 's/@VERSION@/0.2.0/g' -e 's/@DATE@/2026-12-16/g' \
             packaging/linux/org.curvebook.CurveBook.metainfo.xml.in \
             >"$work/org.curvebook.CurveBook.metainfo.xml"
           appstreamcli validate --no-net "$work/org.curvebook.CurveBook.metainfo.xml"

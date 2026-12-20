@@ -69,6 +69,7 @@ const FORMULA_SEEDS: &[&str] = &[
     "mean(X) + stdev(Y) - median(A)",
     "round(exp(A * 0.5), 3) + clamp(X, 0, 10)",
     "coalesce(B, X, 1.0) + pow(2, 3)",
+    "sum(Y) OVER (ORDER BY X ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
 ];
 
 fn main() -> Result<(), BoxError> {
@@ -117,6 +118,7 @@ fn accepted(target: &str, bytes: &[u8], registry: &FormatRegistry) -> bool {
         "import_foreign_archive" => registry.supported_import_formats().iter().any(|desc| {
             desc.kind == FormatKind::ForeignProject
                 && desc.id != "pzfx"
+                && desc.id != "xlsx"
                 && registry.importer_by_format(desc.id).is_some_and(|imp| imp.import_bytes(bytes, &ImportOptions::default()).is_ok())
         }),
         _ => false,
@@ -159,7 +161,6 @@ fn seed_from_project(seeds: &mut Seeds, path: &Path, tag: &str) -> Result<(), Bo
             let xlsx = xlsx_from_rows(&sheet.title, &rows, shared)?;
             let name = format!("{tag}-s{i:02}-{variant}.xlsx");
             seeds.put("import_xlsx", &name, &xlsx)?;
-            seeds.put("import_foreign_archive", &name, &xlsx)?;
             if i == 0 {
                 seeds.put_xml_entries(&format!("{tag}-xlsx-{variant}"), &xlsx)?;
             }

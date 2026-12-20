@@ -11,6 +11,7 @@ on:
       - Cargo.lock
       - rust-toolchain.toml
       - 'crates/platform/**'
+      - 'crates/ui-os/**'
       - 'crates/format/src/**'
       - 'crates/format-*/src/**'
       - 'crates/engine/src/**'
@@ -48,5 +49,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
       - name: Run platform unit tests
         run: cargo test --locked -p curvebook-platform --lib
+      - name: Run desktop OS-integration unit tests
+        run: cargo test --locked -p curvebook-ui-os --lib
       - name: Run engine path-policy tests
         run: cargo test --locked -p curvebook-engine --test core_suite path_policy

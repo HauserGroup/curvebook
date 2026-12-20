@@ -51,10 +51,27 @@ jobs:
           # failures here still produce a report instead of failing the run.
           cargo llvm-cov --no-report --ignore-run-fail \
             --package curvebook-math \
+            --package curvebook-stats-core \
+            --package curvebook-stats-anova \
+            --package curvebook-stats-categorical \
+            --package curvebook-stats-power \
+            --package curvebook-stats-regression \
+            --package curvebook-stats-multivariate \
+            --package curvebook-stats-survival \
             --package curvebook-stats \
+            --package curvebook-fit-models \
             --package curvebook-fit \
+            --package curvebook-monte-carlo \
+            --package curvebook-transform-core \
+            --package curvebook-transform-curve \
+            --package curvebook-transform-formula \
             --package curvebook-transform \
+            --package curvebook-format-core \
+            --package curvebook-format-pzfx \
+            --package curvebook-format-archive \
+            --package curvebook-format-xlsx \
             --package curvebook-format \
+            --package curvebook-methods-report \
             --package curvebook-doc \
             --package curvebook-engine \
             --lib --tests

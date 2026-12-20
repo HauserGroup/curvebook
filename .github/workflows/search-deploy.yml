@@ -63,16 +63,28 @@ jobs:
               "docs/clean-room.md",
               "docs/command-ids.md",
               "docs/design-language.md",
+              "docs/figure-design.md",
               "docs/interface-design.md",
               "docs/localization.md",
               "docs/documentation-design.md",
               "docs/gui-workflows.md",
+              "docs/gui-polish-inbox.md",
               "docs/file-formats.md",
               "docs/licences.md",
           }
-          DOCS_EXCLUDED_PREFIXES = ("docs/evidence/", "docs/implementation/", "docs/pitfalls")
+          DOCS_EXCLUDED_PREFIXES = (
+              "docs/evidence/",
+              "docs/implementation/",
+              "docs/audit/",
+              "docs/drafts/",
+              "docs/release/",
+              "docs/pitfalls",
+              "docs/design-philosophy",
+              "docs/statistical-philosophy",
+          )
           PAGES_PREFIXES = (
               "xtask/src/docs_site/",
+              "xtask/src/brands/",
               "crates/doc/src/",
               "crates/engine/src/cmd/",
               "crates/fit/src/",
@@ -89,7 +101,6 @@ jobs:
           PAGES_EXACT = {
               "xtask/src/pages_site.rs",
               "skills/curvebook/SKILL.md",
-              "xtask/src/brands.rs",
               "xtask/Cargo.toml",
               "crates/format/src/registry.rs",
               "crates/ui-egui/examples/doc_screenshots.rs",

@@ -171,6 +171,11 @@ if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     git config core.hooksPath .githooks
     printf '  [configured] core.hooksPath = .githooks\n'
   fi
+  if [ -f "${SCRIPT_DIR}/../.githooks/pre-push" ]; then
+    printf '  [ok] optional pre-push hook enabled\n'
+  elif [ -f "${SCRIPT_DIR}/../.githooks/pre-push.sample" ]; then
+    printf '  [optional] enable pre-push hook with: cp .githooks/pre-push.sample .githooks/pre-push && chmod +x .githooks/pre-push\n'
+  fi
 else
   printf '  [skip] not inside a git worktree\n'
 fi

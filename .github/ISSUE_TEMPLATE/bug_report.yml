@@ -31,7 +31,6 @@ body:
       multiple: true
       options:
         - Desktop app
-        - Web app (WebAssembly)
         - Command-line interface
         - MCP server
         - Control channel (--control)
@@ -49,7 +48,7 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Operating system and version, and the browser if this is the web app.
+      description: Operating system, version, and architecture.
       placeholder: macOS 15.2 on Apple silicon
     validations:
       required: true
