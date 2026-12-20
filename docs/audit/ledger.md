@@ -837,3 +837,74 @@ _Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved v
 - **Evidence:** `139d4968` added stats-core copies (`bky_2006_def6_and_r_padjust_oracles`, `multiplicity_zero_variance_and_nan_preservation`, `bky_sub_1e6_welch_posthoc_scaling_and_scalar_studentized_range_sf`) of tests it left in `crates/stats` (`audit_40_81_…`, `audit_r1_s02_07_zero_variance_posthoc_and_bky_edge`, `multiplicity_aud05_08_09_…`). The stats-core zero-variance copy drops TukeyKramer, Bonferroni, Dunnett, DunnettT3, GamesHowell, and NewmanKeuls from its loop.
 - **Trigger / Impact:** The copies drift independently, the owning crate has weaker zero-variance coverage than the leftover `audit_*`-named copy, and deleting the old copies as "already moved" would silently lose that coverage.
 - **Suggested Fix:** Restore the full procedure list in the stats-core zero-variance loop, delete the `crates/stats` copies, and drop the `audit_*` naming.
+
+#### Area: engine, MCP, CLI, path policy, control protocol
+
+##### Pass 1 — Bugs and unintended behaviour
+
+### CB-1359 — Incomplete fix of CB-1259: the default user equation library splits in two under disjoint `SplitRoots` (save/delete use the write root, list/get/fit use the read root)
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/analysis/regression_fit/mod.rs:231-290` (`resolve_user_equation_library_for_read`, `resolve_user_equation_library_with_direction`), `crates/engine/src/cmd/analysis/regression_fit/mod.rs:431`, `crates/engine/src/cmd/analysis/regression_fit/overrides.rs:211`, `crates/engine/src/services/equation_library.rs:261-266` (`load_store`, `load_store_with_direction`)
+- **Evidence:** With `dir` omitted, `is_write` selects `roots.write.first()` for save/delete/clone and `roots.read.first()` for list/get and for fit shorthand and `reconcile_updated_nonlinear_equation_id` (both via `resolve_user_equation_library_for_read(path_policy, None)`). Saves therefore persist `<write_root>/user_equations.json` while reads load `<read_root>/user_equations.json`.
+- **Trigger / Impact:** With `--automation-read-root /raw --automation-write-root /out`, `fit.saveUserEquation {id: "myeq"}` succeeds but `fit.listUserEquations`/`fit.getUserEquation` do not see it, a fit naming `user:myeq` cannot resolve it, and deleting an equation listed from `/raw` returns `deleted: false`. The `PathEscape` from CB-1259 is gone, but the library is silently split.
+- **Suggested Fix:** Use one store location for both directions under `SplitRoots` (or let reads fall back to / merge the write-root store) and add a save → list → get round-trip test under disjoint roots.
+
+### CB-1360 — `explicit_spec_column_indices` treats factor-level control indices (factorial ANOVA, ANCOVA) as table column indices behind a wildcard arm
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/result/scope.rs:125-150` (`explicit_spec_column_indices`), consumed by `crates/methods-report/src/accounting.rs:361-412` (`format_exclusion_reasons_sentence`, `resolve_exclusion_counts`)
+- **Evidence:** The CB-1253 fix adds `multiplicity.effective_control_column()` to the analysed columns for `FactorialAnova` and `Ancova`, but there it is a factor-level / group-level index (the methods report labels it from `row_titles`, and post-hoc code uses it as a level index). The match ends in `_ => {}` inside a scope helper (pitfall #18).
+- **Trigger / Impact:** A grouped two-way ANOVA with `selected_data_sets: [1, 2]` and a Dunnett control on row level 0 reports analysed columns `[0, 1, 2]`, so exclusions in the unanalysed data set 0 appear in the methods report's "exclusion reasons by group" and documented-exclusion counts. Statistics are unaffected; the fingerprint over-hashes harmlessly.
+- **Suggested Fix:** Add the control index only where it is a column index (one-way/RM ANOVA, nested, Kaplan–Meier cohorts) and replace the wildcard with an exhaustive match.
+
+##### Pass 2 — Hardening and robustness
+
+### CB-1361 — No-follow reader rejects every Windows reparse-point file, not only symlinks and mount points
+- **Severity:** `P2`
+- **Location:** `crates/platform/src/fs/read.rs:151-196` (`open_no_follow_regular_file`), `crates/platform/src/private_fs/mod.rs:468-475` (`is_unsafe_symlink_or_reparse`); consumers include `crates/ui-egui/src/egui_shell/welcome_hub/recent_summary.rs:538-547`, the user equation store, and the embedded-preview thumbnail open
+- **Evidence:** `1717c6ed` replaced the `is_symlink()` pre-check with `is_unsafe_symlink_or_reparse`, which on Windows rejects any file with `FILE_ATTRIBUTE_REPARSE_POINT`, and re-checks the handle opened with `FILE_FLAG_OPEN_REPARSE_POINT`. Reparse points that are not name surrogates (cloud-file placeholders, deduplicated files) are rejected as unsafe along with symlinks.
+- **Trigger / Impact:** On Windows, where a project folder is synced by a cloud-file provider (or stored on a deduplicated volume) and the reparse attribute is exposed to the process, recent-project cards degrade to `file_available: false` with no counts or thumbnail, embedded-preview thumbnails fail, and a user equation store in that folder cannot be read.
+- **Suggested Fix:** Reject only name-surrogate reparse tags (symlink, mount point) and do not open non-surrogate reparse files with `FILE_FLAG_OPEN_REPARSE_POINT`.
+
+### CB-1362 — Incomplete fix of CB-1269: `curvebook-cli thumbnail` fallback re-opens the input with a symlink-following read after the up-front check
+- **Severity:** `P3`
+- **Location:** `apps/curvebook-cli/src/cmd_thumbnail.rs:120-137` (`run_thumbnail`), `crates/engine/src/services/formats.rs:247-252` (`read_regular_file_for_import`)
+- **Evidence:** `1717c6ed` made only the embedded-preview fast path open without following symlinks. For `.pzfx` inputs or archives without `preview.png`, the fallback calls `load_project_from_path_with_xlsx_options`, which reads through `curvebook_platform::fs::read_regular_file_bytes` (symlink-following) after `validate_regular_input_file` checked `symlink_metadata`.
+- **Trigger / Impact:** The same check-then-open race described by CB-1269: swapping `in.pzfx` for a symlink between the check and the read makes the OS thumbnailer read and parse the link target.
+- **Suggested Fix:** Read the fallback input once through the no-follow reader and pass the bytes to the loader.
+
+##### Pass 4 — Simplification and maintainability
+
+### CB-1363 — New catalog IDs `file.saveAs` / `file.openUnpackedDir` differ from the IDs the menu bar and shortcuts emit, duplicated across hard-coded lists
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/menus/ui_commands.rs:1177-1195`, `crates/ui-egui/src/menus/menu_bar.rs:112-116,240`, `crates/ui-egui/src/menus/shortcuts.rs:141,734`, `crates/ui-egui/src/menus/mod.rs:34-39,108-112`, `crates/ui-egui/src/menus/tooltips.rs:215-216`
+- **Evidence:** `UI_COMMANDS` and the MCP catalog gain `file.saveAs` (with an empty shortcut) and `file.openUnpackedDir`, while the File menu, tooltips, and the `Cmd+Shift+S` binding emit `file.save_as` / `file.open_unpacked_dir`, which are not in `UI_COMMANDS`. Both spellings are then added to several hard-coded match lists (native-dialog trigger, desktop-host dispatch, routing, `command_needs_more_input`, `DESKTOP_HOST_ROUTED_COMMANDS`).
+- **Trigger / Impact:** The MCP catalog advertises Save As with no shortcut under an ID the menu never emits, and any future list that misses one spelling silently breaks that entry point.
+- **Suggested Fix:** Keep one canonical ID with the real shortcut and map the other spelling once through `COMMAND_ALIASES`.
+
+### CB-1364 — `tasks/result` duplicates `tasks/get`'s session-commit and conflict logic and drops the typed conflict payload
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/tasks.rs:515-570` (`get_task_result`) vs `crates/mcp/src/protocol/tasks.rs:376-448` (`get_task`)
+- **Evidence:** The new handler copy-pastes the `PendingCommit` enum, generation check, `updated_session.take()`, conflict-to-`Failed` rewrite, and `install_session` / `queue_resources_list_changed` sequence, and on conflict returns bare `ERR_INTERNAL_ERROR` text instead of the structured `error_payload` that `tasks/get` returns.
+- **Trigger / Impact:** The session-commit path that pitfall #24 requires to stay single-sourced now has two copies; a locking or generation fix to one can miss the other, and `tasks/result` clients lose the typed conflict error.
+- **Suggested Fix:** Extract a shared commit helper used by both handlers and keep `error_payload` in the `tasks/result` error data.
+
+### CB-1365 — Batch schema hard-codes the raster dimension cap separately from `curvebook_render::MAX_RASTER_DIM_PX`
+- **Severity:** `P3`
+- **Location:** `crates/format/src/schemas.rs:32,256` (`MAX_BATCH_RASTER_DIM_PX`), `crates/render/src/rasterizer/mod.rs:24` (`MAX_RASTER_DIM_PX`), `apps/curvebook-cli/src/cmd_run_batch/manifest.rs:247-248`, `apps/curvebook-cli/src/cmd_convert.rs:880-893`
+- **Evidence:** The published `width_px`/`height_px` maximum comes from a private literal `16_384`, while the CLI parsers enforce `curvebook_render::MAX_RASTER_DIM_PX`. `cargo xtask schemas --check` compares generated against committed schema only, so drift from the render constant is not caught.
+- **Trigger / Impact:** Changing the render cap makes the published batch schema disagree with what the CLI accepts.
+- **Suggested Fix:** Derive the schema bound from the shared render constant (or a constant both crates import).
+
+### CB-1366 — Methods-report crate re-implements the engine's source-sheet resolver instead of sharing it
+- **Severity:** `P3`
+- **Location:** `crates/methods-report/src/lib.rs:222-239` (`resolve_source_data_sheet`) vs `crates/engine/src/cmd/graph/helpers.rs:129-158` (`resolve_source_data_sheet_slices`)
+- **Evidence:** Before the extraction the methods report delegated to the engine resolver; the extraction pasted a second copy of the same upstream walk (data sheet → result `analyzable_data` → `source_sheet_id`, with cycle guard and `Failed` cut-off) instead of moving it to a shared crate.
+- **Trigger / Impact:** A future change to source-table resolution can make the methods report describe a different table than the engine analysed.
+- **Suggested Fix:** Move the resolver into `curvebook-doc` and call it from the engine, methods report, and other copies.
+
+### CB-1367 — `impl From<MonteCarloExecError> for EngineError` is never used and duplicates the mapping hard-coded in `recompute_result_sheet`
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/error.rs:644-652`, `crates/engine/src/dag/recalc.rs:729-733`
+- **Evidence:** No call site converts through the impl; `recalc.rs` matches `MonteCarloExecError::{Cancelled, Domain}` and rebuilds the `Cancelled` / `SolverFailed` errors itself. The extraction also changed the cancelled variant to carry a `String`, so a downstream cancellation no longer carries the original error's code details.
+- **Trigger / Impact:** Two mappings to keep in sync, one of them dead.
+- **Suggested Fix:** Use `EngineError::from` in `recalc.rs`, or delete the impl.
