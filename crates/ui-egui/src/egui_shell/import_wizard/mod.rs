@@ -658,15 +658,13 @@ pub(super) fn render_paste_clipboard_button(ui: &mut Ui, meta: &mut FrameInspect
 }
 
 pub(super) fn import_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, text: &str, tooltip_key: &str) {
-    let r = ui.add(egui::Label::new(text).sense(egui::Sense::hover()));
-    let title = text.trim_end_matches([':', '：', ' ']);
-    let _ = show_tooltip_with_mode(&r, tokens, TooltipSpec::new(title).with_summary(tr(tokens.locale, tooltip_key)), TooltipMode::ModalAlwaysOpen);
+    let mut meta = FrameInspectMeta::default();
+    FormCtx::modal(ui, tokens, &mut meta).label_with_tooltip(text, tr(tokens.locale, tooltip_key));
 }
 
 pub(super) fn import_strong_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, text: &str, tooltip_key: &str) {
-    let r = ui.add(egui::Label::new(RichText::new(text).strong().color(tokens.text_primary)).sense(egui::Sense::hover()));
-    let title = text.trim_end_matches([':', '：', ' ']);
-    let _ = show_tooltip_with_mode(&r, tokens, TooltipSpec::new(title).with_summary(tr(tokens.locale, tooltip_key)), TooltipMode::ModalAlwaysOpen);
+    let mut meta = FrameInspectMeta::default();
+    FormCtx::modal(ui, tokens, &mut meta).strong_label_with_tooltip(text, tr(tokens.locale, tooltip_key));
 }
 
 pub(super) fn attach_modal_tooltip(resp: &egui::Response, tokens: &Tokens, label: &str, tooltip_key: &str) {

@@ -756,7 +756,7 @@ pub(super) fn render_pairwise_brackets_oriented(
     let style = crate::resolve_figure_style(doc, &graph.spec);
     let legacy_v1 = matches!(style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let planned = plan_vertical_brackets(resolved, bounds, scene.plot_rect_pt.bottom(), legacy_v1, typography);
-    let subtitle_floor = crate::scales::dispersion::dispersion_subtitle_bottom_y(&graph.spec, doc, &style).unwrap_or(0.0);
+    let subtitle_floor = crate::scales::dispersion::dispersion_subtitle_bottom_y(&graph.spec, doc, &style, typography, scene).unwrap_or(0.0);
     let ceiling_y = (title_floor_y + 3.0).max(subtitle_floor + 3.0);
     let params = compute_vertical_bracket_compression(&planned, ceiling_y, legacy_v1);
 

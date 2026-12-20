@@ -94,7 +94,7 @@ fn metric_key_for_effect(effect: EstimationEffectSize, is_lognormal: bool) -> &'
 
 fn lookup_result_sheet_bootstrap(q: &BootstrapQuery<'_>) -> Option<BootstrapDistributionResult> {
     let rs = q.linked_res?;
-    if !rs.is_computed_up_to_date() {
+    if !rs.is_computed_readable() {
         return None;
     }
     let AnalysisKind::TwoGroupComparison(tg) = &rs.analysis.kind else {

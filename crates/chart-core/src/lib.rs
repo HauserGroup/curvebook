@@ -291,7 +291,7 @@ pub fn clamp_f64_safe(value: f64, min: f64, max: f64) -> f64 {
 /// silently rendered (`GAP-01-03` / `R19.5`).
 #[must_use]
 pub fn resolve_data_sheet<'a>(doc: &'a ProjectDocument, id: &curvebook_doc::SheetId) -> Option<&'a curvebook_doc::DataSheet> {
-    doc.data_sheet(id).or_else(|| doc.result_sheet(id).filter(|res| res.is_computed_up_to_date()).and_then(|res| res.analyzable_data.as_ref()))
+    doc.data_sheet(id).or_else(|| doc.result_sheet(id).filter(|res| res.is_computed_readable()).and_then(|res| res.analyzable_data.as_ref()))
 }
 
 /// Resolve a [`curvebook_doc::DataSheet`] for `id`, checking top-level `data_sheets` first, then

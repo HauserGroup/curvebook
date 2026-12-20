@@ -386,5 +386,6 @@ pub(super) fn render_footer_popovers(
         }
     } else {
         views.status_footer.stats_popover_open = false;
+        crate::egui_shell::ui_kit::clear_popover_opener(ui.ctx(), egui::Id::unique("egui_shell.footer.stats_popover"));
     }
 }

@@ -105,7 +105,7 @@ pub(crate) fn describe_manova(s: &ManovaSpec, source_ds: Option<&DataSheet>) -> 
 }
 
 pub(super) fn result_has_posthoc_ci(res: &ResultSheet) -> bool {
-    if !res.is_computed_up_to_date() {
+    if !res.is_computed_readable() {
         return true;
     }
     let mc_tabs: Vec<&ResultTab> = res.tabs.iter().filter(|t| t.kind == ResultTabKind::MultipleComparisons).collect();

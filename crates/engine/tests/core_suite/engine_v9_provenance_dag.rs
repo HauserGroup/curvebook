@@ -355,3 +355,50 @@ fn v9_xy_mean_sd_to_column_conversion_keeps_downstream_graph_column_indices_alig
         "downstream graph series indices must not shift off-by-one"
     );
 }
+
+#[test]
+fn frozen_result_guards_clone_freeze_and_archetype_conversion() {
+    let mut doc = ProjectDocument::new("Frozen Result Guards").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap();
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 5.0);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-frz", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    let created = session.execute("analysis.run", json!({ "source_sheet_id": "ds-frz", "kind": "unpaired_t", "sheet_id": "res-frz" })).unwrap();
+    assert_eq!(created.command_id, "analysis.run");
+
+    // Refuse freezing a Dirty/Failed computed result.
+    let mut failed_doc = session.document().clone();
+    if let Some(rs) = failed_doc.result_sheet_mut(&SheetId::new("res-frz")) {
+        rs.status = ResultStatus::Failed { code: ErrorCode::Conflict, message: String::from("boom") };
+    }
+    let mut failed_session = Session::from_document(failed_doc);
+    let fail_err = failed_session.execute("sheet.freeze", json!({ "sheet_id": "res-frz" })).unwrap_err();
+    assert_eq!(fail_err.code, ErrorCode::Conflict, "must refuse freezing Failed result");
+
+    // Restore UpToDate via recalc and freeze cleanly.
+    session.execute("project.recalculate", json!({})).unwrap();
+    session.execute("sheet.freeze", json!({ "sheet_id": "res-frz" })).unwrap();
+    assert!(session.document().result_sheet(&SheetId::new("res-frz")).unwrap().frozen);
+
+    // Duplicate family must clear frozen on cloned result sheets.
+    let clone_out = session.execute("sheet.duplicateFamily", json!({ "sheet_id": "ds-frz" })).unwrap();
+    let cloned_res_ids = clone_out.payload["result_sheet_ids"].as_array().cloned().unwrap_or_default();
+    assert!(!cloned_res_ids.is_empty(), "expected cloned result sheet in duplicateFamily payload");
+    for id_val in cloned_res_ids {
+        if let Some(id_str) = id_val.as_str() {
+            let rs = session.document().result_sheet(&SheetId::new(id_str)).expect("cloned result sheet");
+            assert!(!rs.frozen, "cloned result sheet `{id_str}` must not inherit frozen flag");
+        }
+    }
+
+    // Lossy archetype conversion that would break a frozen result must return FrozenSheet.
+    let conv_err =
+        session.execute("table.convertArchetype", json!({ "sheet_id": "ds-frz", "target_kind": "Contingency", "allow_lossy": true })).unwrap_err();
+    assert_eq!(conv_err.code, ErrorCode::FrozenSheet, "must refuse breaking frozen result: {conv_err:?}");
+    let preserved = session.document().result_sheet(&SheetId::new("res-frz")).unwrap();
+    assert!(preserved.frozen && !preserved.tabs.is_empty(), "frozen snapshot must remain untouched");
+}

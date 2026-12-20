@@ -153,23 +153,24 @@ fn finalize_cauchy_weighted_residuals_recomputes_cauchy_weights_and_handles_non_
     assert_eq!(out.status, FitStatus::Converged);
     assert_eq!(out.weighted_res.len(), obs.len());
 
-    let w_y_scale = obs.iter().map(|o| (o.point.y * o.sqrt_weight).abs()).fold(0.0_f64, f64::max).max(f64::MIN_POSITIVE);
-    let abs_res: Vec<f64> = obs.iter().zip(y_hat.iter()).map(|(o, yh)| ((o.point.y - yh) * o.sqrt_weight).abs()).collect();
-    let rsdr = compute_rsdr(&abs_res, k_free).max(1e-12 * w_y_scale);
-    let mut expected_ss = 0.0_f64;
-    for (i, (rec, &yh)) in obs.iter().zip(y_hat.iter()).enumerate() {
-        let z = abs_res[i] / rsdr;
-        let expected_r = (rec.point.y - yh) * rec.sqrt_weight / (1.0 + z * z).sqrt();
+    // Independent hand-derived oracle (Motulsky & Brown 2006 Cauchy robust weights):
+    // raw weighted residuals: [0.0, 0.2, -0.1, 6.0, 0.0] => |r| sorted = [0.0, 0.0, 0.1, 0.2, 6.0].
+    // Type-7 quantile at P68_NORMAL_PROB = 0.682689492 (idx = 2.730757968):
+    //   q68 = 0.1730757968, RSDR = q68 * 5 / 3 = 0.2884596613333333.
+    // Cauchy-weighted residuals r_i / sqrt(1 + (|r_i| / RSDR)^2):
+    let expected_res = [0.0, 0.16435915904974238, -0.09448355388638488, 0.28812687099478385, 0.0];
+    let expected_ss = 0.11895816890778471;
+    for (i, &expected_r) in expected_res.iter().enumerate() {
         assert!((out.weighted_res[i] - expected_r).abs() < 1e-12, "idx={i}: got={} expected={expected_r}", out.weighted_res[i]);
-        expected_ss += expected_r * expected_r;
     }
-    assert!((out.weighted_ss - expected_ss).abs() < 1e-12);
+    assert!((out.weighted_ss - expected_ss).abs() < 1e-12, "got={} expected={expected_ss}", out.weighted_ss);
 
     // Non-finite prediction triggers ImpossibleWeights without overwriting weighted_res.
     let mut bad_out = out.clone();
     bad_out.y_hat[2] = f64::INFINITY;
     finalize_cauchy_weighted_residuals(&obs, &mut bad_out, k_free);
     assert_eq!(bad_out.status, FitStatus::ImpossibleWeights);
+    assert_eq!(bad_out.weighted_res, out.weighted_res, "non-finite branch must leave weighted_res unchanged");
 }
 
 #[test]

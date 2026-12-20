@@ -2,14 +2,6 @@ use super::*;
 use crate::dsl::ast::UnaryOp;
 
 #[test]
-fn ode_derivative_lhs_uses_t_axis_matches_t_variants_only() {
-    assert!(!OdeDerivativeLhs::DyDx.uses_t_axis());
-    assert!(OdeDerivativeLhs::DyDt.uses_t_axis());
-    assert!(!OdeDerivativeLhs::YPrime { uses_t_axis: false }.uses_t_axis());
-    assert!(OdeDerivativeLhs::YPrime { uses_t_axis: true }.uses_t_axis());
-}
-
-#[test]
 fn expr_ast_nodes_counts_every_expression_variant() {
     assert_eq!(expr_ast_nodes(&Expr::Num(1.0)), 1);
     assert_eq!(expr_ast_nodes(&Expr::Ident("X".to_owned())), 1);

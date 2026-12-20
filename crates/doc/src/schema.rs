@@ -1274,25 +1274,14 @@ fn figure_style_schema() -> SchemaNode {
         &[],
         false,
     );
+    let stroke_keys = "axis_pt tick_length_pt error_bar_pt error_cap_width_pt data_line_pt fit_curve_pt reference_pt grid_pt arrow_pt leader_pt";
+    let mut stroke_props: Vec<(&str, SchemaNode)> = stroke_keys.split(' ').map(|k| (k, number_schema().with_minimum_f64(0.001))).collect();
+    stroke_props.insert(4, ("error_bar_dash", enum_schema(&["Solid", "Dashed", "Dotted", "DashDot"])));
     object_schema(
         vec![
             ("profile", enum_schema(&["UnifiedV1", "LegacyV1"])),
             ("type_roles", pos_obj(&["title_pt", "axis_title_pt", "tick_pt", "legend_pt", "annotation_pt", "dense_pt", "badge_pt"])),
-            (
-                "stroke_roles",
-                pos_obj(&[
-                    "axis_pt",
-                    "tick_length_pt",
-                    "error_bar_pt",
-                    "error_cap_width_pt",
-                    "data_line_pt",
-                    "fit_curve_pt",
-                    "reference_pt",
-                    "grid_pt",
-                    "arrow_pt",
-                    "leader_pt",
-                ]),
-            ),
+            ("stroke_roles", object_schema(stroke_props, &[], false)),
             ("marker_role", marker_role_schema),
             ("spacing", pos_obj(&["xs_pt", "sm_pt", "md_pt", "lg_pt", "xl_pt"])),
         ],

@@ -22,7 +22,7 @@ pub(super) fn describe_competing_risks(s: &CompetingRisksSpec, res: &ResultSheet
     } else {
         "linear symmetric Wald confidence intervals clipped to [0, 1]"
     };
-    let gray_clause = if !res.is_computed_up_to_date() || res.tabs.iter().any(|t| t.id == "cr-gray-test") {
+    let gray_clause = if !res.is_computed_readable() || res.tabs.iter().any(|t| t.id == "cr-gray-test") {
         format!(
             " Between-group equality of primary-event CIFs was evaluated using Gray's K-sample weighted subdistribution test (Gray 1988; Fine & Gray 1999) with weight exponent rho = {}.",
             format_exact_float(s.gray_rho)
@@ -272,7 +272,7 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                     mv_group_columns.len().max(usize::from(mv_group_column.is_some()))
                 )));
             }
-            if res.is_computed_up_to_date() && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
+            if res.is_computed_readable() && !res.tabs.iter().any(|t| t.id == "survival-pairwise") {
                 runs.push(plain(" Fewer than three active cohorts were analyzed, so pairwise log-rank post-hoc comparisons were not computed."));
             } else {
                 runs.extend(describe_survival_pairwise_runs(multiplicity, source_ds));
@@ -311,8 +311,8 @@ pub(super) fn describe_survival(s: &SurvivalAnalysisSpec, res: &ResultSheet, sou
                 ") using {tie_lbl} tie handling. Reported outputs include regression coefficients (beta), Wald z-statistics, hazard ratios with confidence intervals, Harrell's concordance index (C-index), likelihood-ratio omnibus test, and Schoenfeld residual proportional-hazards tests."
             )));
             if *ci_method == RegressionCiMethod::ProfileLikelihood {
-                let recorded_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };
-                let non_converged = res.is_computed_up_to_date() && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
+                let recorded_ci = if res.is_computed_readable() { tab_first_row_text(res, "cox-beta-cis", "CI method") } else { None };
+                let non_converged = res.is_computed_readable() && res.scalars.iter().any(|sc| sc.key == "Converged" && sc.value == 0.0);
                 if recorded_ci == Some("Wald") {
                     if non_converged {
                         runs.push(plain(
@@ -418,7 +418,7 @@ fn tab_first_row_text<'a>(res: &'a ResultSheet, tab_id: &str, header: &str) -> O
 }
 
 pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
-    let recorded_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, "roc-summary", "CI method") } else { None };
+    let recorded_ci = if res.is_computed_readable() { tab_first_row_text(res, "roc-summary", "CI method") } else { None };
 
     let ci_method = match recorded_ci {
         Some("Wilson score") => "Wilson score interval",
@@ -449,7 +449,7 @@ pub(super) fn describe_roc(s: &RocSpec, res: &ResultSheet) -> Vec<ReportBlock> {
         ),
         None => String::new(),
     };
-    let optimism_clause = if res.is_computed_up_to_date()
+    let optimism_clause = if res.is_computed_readable()
         && res.checklist.iter().any(|c| c.assumption == "Youden J cutpoint (exploratory)" && c.explanation.contains("Ewald 2006"))
     {
         " Because min(n_cases, n_controls) <= 50, in-sample sensitivity and specificity at the data-driven Youden's J cutpoint carry optimism bias (Ewald 2006)."
@@ -508,7 +508,7 @@ pub(super) fn describe_glm(s: &GlmSpec, res: &ResultSheet, source_ds: Option<&Da
                 GlmFamily::NegativeBinomial => "glm-negbin-ratios",
                 GlmFamily::Linear | GlmFamily::Poisson => "glm-poisson-ratios",
             };
-            let tab_ci = if res.is_computed_up_to_date() { tab_first_row_text(res, tab_id, "CI method") } else { None };
+            let tab_ci = if res.is_computed_readable() { tab_first_row_text(res, tab_id, "CI method") } else { None };
             let used_profile = match tab_ci {
                 Some("Profile likelihood") => true,
                 Some("Wald") => false,
@@ -652,7 +652,7 @@ pub(super) fn describe_multivariate(s: &MultivariateSpec, res: &ResultSheet, sou
                     KMeansAlgorithm::MacQueen => " using the MacQueen (1967) incremental update algorithm",
                 }
             };
-            let kmeans_seed = if res.is_computed_up_to_date() {
+            let kmeans_seed = if res.is_computed_readable() {
                 res.scalars.iter().find(|sc| sc.key == "KMeansSeed").map_or(curvebook_stats::multivariate::KMEANS_DEFAULT_SEED, |sc| sc.value as u64)
             } else {
                 curvebook_stats::multivariate::KMEANS_DEFAULT_SEED

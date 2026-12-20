@@ -66,12 +66,32 @@ pub fn apply_diverging_center_domain(ramp: &ColorRamp, scale: ColorScale, center
                 (10.0_f64.powf(log_c - half_log), 10.0_f64.powf(log_c + half_log))
             }
         }
-        ColorScale::Linear | ColorScale::Symlog10 { .. } => {
+        ColorScale::Linear => {
             if !lo.is_finite() || !hi.is_finite() {
                 return (c - 1.0, c + 1.0);
             }
             let half_width = (lo - c).abs().max((hi - c).abs());
             if !half_width.is_finite() || half_width == 0.0 { (c - 1.0, c + 1.0) } else { (c - half_width, c + half_width) }
+        }
+        ColorScale::Symlog10 { linthresh } => {
+            let eff_lt = if linthresh.is_finite() && linthresh > 0.0 { linthresh } else { 1.0 };
+            let symlog = ColorScale::Symlog10 { linthresh: eff_lt };
+            let axis_scale = curvebook_doc::AxisScale::Symlog10 { linthresh: eff_lt };
+            let inv_pair = |a: f64, b: f64| match (crate::scales::scale_inverse(axis_scale, a), crate::scales::scale_inverse(axis_scale, b)) {
+                (Some(x), Some(y)) if x.is_finite() && y.is_finite() && x < y => (x, y),
+                _ => (lo, hi),
+            };
+            let Some(t_c) = symlog.transform(c) else {
+                return (lo, hi);
+            };
+            if !lo.is_finite() || !hi.is_finite() {
+                return inv_pair(t_c - 1.0, t_c + 1.0);
+            }
+            let (Some(t_lo), Some(t_hi)) = (symlog.transform(lo), symlog.transform(hi)) else {
+                return inv_pair(t_c - 1.0, t_c + 1.0);
+            };
+            let half_t = (t_lo - t_c).abs().max((t_hi - t_c).abs());
+            if !half_t.is_finite() || half_t == 0.0 { inv_pair(t_c - 1.0, t_c + 1.0) } else { inv_pair(t_c - half_t, t_c + half_t) }
         }
     }
 }
@@ -555,5 +575,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn symlog_diverging_center_maps_reference_to_midpoint() {
+        let ramp = curvebook_palette::ColorRamp::Named { id: curvebook_palette::ColormapId::DivergingBlueRed, reversed: false };
+        let scale = curvebook_doc::ColorScale::Symlog10 { linthresh: 1.0 };
+        let (lo, hi) = super::apply_diverging_center_domain(&ramp, scale, Some(10.0), 0.0, 20.0);
+        let t_lo = scale.transform(lo).expect("t_lo");
+        let t_hi = scale.transform(hi).expect("t_hi");
+        let t_c = scale.transform(10.0).expect("t_c");
+        let t_5 = scale.transform(5.0).expect("t_5");
+        let frac_c = (t_c - t_lo) / (t_hi - t_lo);
+        let frac_5 = (t_5 - t_lo) / (t_hi - t_lo);
+        assert!((frac_c - 0.5).abs() < 1e-12, "center=10 must map to midpoint 0.5, got {frac_c}");
+        assert!(frac_5 < 0.5, "value=5 below center=10 must map below 0.5, got {frac_5}");
     }
 }

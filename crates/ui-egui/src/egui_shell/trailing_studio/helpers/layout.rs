@@ -23,6 +23,15 @@ pub(in crate::egui_shell::trailing_studio) struct StudioTooltipInput<'a> {
     pub(in crate::egui_shell::trailing_studio) tooltip: Option<&'a str>,
 }
 
+/// Canonical fallback for disabled studio controls.
+pub(in crate::egui_shell::trailing_studio) fn effective_disabled_reason<'a>(
+    enabled: bool,
+    reason: Option<&'a str>,
+    locale: &'a str,
+) -> Option<&'a str> {
+    (!enabled).then(|| reason.unwrap_or_else(|| tr(locale, "studio.disabled.modal_dialog_active")))
+}
+
 /// Attach either an actionable disabled reason or a domain/ellipsized tooltip to a workspace control.
 pub(in crate::egui_shell::trailing_studio) fn studio_resolved_tooltip(
     resp: egui::Response,
@@ -30,8 +39,15 @@ pub(in crate::egui_shell::trailing_studio) fn studio_resolved_tooltip(
     input: StudioTooltipInput<'_>,
 ) -> egui::Response {
     if !input.enabled {
+        let mut spec = ui_kit::TooltipSpec::new(input.label);
+        if let Some(tip) = input.tooltip.filter(|s| !s.trim().is_empty()) {
+            spec = spec.with_summary(tip);
+        }
         if let Some(reason) = input.disabled_reason {
-            return ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(input.label).with_disabled_reason(reason));
+            spec = spec.with_disabled_reason(reason);
+        }
+        if spec.summary.is_some() || spec.disabled_reason.is_some() || input.ellipsized {
+            return ui_kit::show_tooltip(&resp, tokens, spec);
         }
         return resp;
     }
@@ -427,17 +443,6 @@ pub(in crate::egui_shell::trailing_studio) fn studio_two_col_row(
     enabled: bool,
     add_right: impl FnOnce(&mut egui::Ui, f32),
 ) {
-    studio_two_col_row_inner(ui, tokens, label, None, enabled, add_right);
-}
-
-fn studio_two_col_row_inner(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    label: &str,
-    tooltip: Option<&str>,
-    enabled: bool,
-    add_right: impl FnOnce(&mut egui::Ui, f32),
-) {
     let m = tokens.metrics;
     let gap = studio_two_col_gap(tokens);
     let avail_w = ui.available_width().max(110.0);
@@ -469,10 +474,7 @@ fn studio_two_col_row_inner(
                 lbl_rect.center().y - galley.size().y * 0.5
             };
             row.painter().with_clip_rect(lbl_rect.intersect(row.clip_rect())).galley(Pos2::new(lbl_rect.left(), y), galley, fg);
-            if let Some(tip) = tooltip {
-                let _ =
-                    ui_kit::show_domain_tooltip(&lbl_resp, tokens, clean_label, ellipsized, ui_kit::TooltipSpec::new(clean_label).with_summary(tip));
-            } else if ellipsized {
+            if ellipsized {
                 let _ = ui_kit::show_tooltip(&lbl_resp, tokens, ui_kit::TooltipSpec::new(clean_label));
             }
         }
@@ -665,8 +667,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_switch_patch_row(
     let clicked = if spec.disabled_reason.is_none() {
         FormCtx::workspace(ui, tokens, meta).workspace_switch_row(spec.widget_id, spec.label, spec.checked, spec.tooltip, spec.enabled)
     } else {
-        let disabled_reason =
-            (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+        let disabled_reason = effective_disabled_reason(spec.enabled, spec.disabled_reason, tokens.locale);
         ui_kit::switch_row(
             ui,
             tokens,

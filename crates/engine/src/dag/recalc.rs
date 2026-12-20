@@ -608,7 +608,7 @@ fn recompute_result_sheet(doc: &mut ProjectDocument, res_idx: usize, ctx: &mut R
                 || ctx.mutated_upstream.contains(up_id)
                 || ctx.upstream_edit_closure.is_some_and(|closure| closure.contains(up_id))
         });
-        if should_mark_stale && existing.status != ResultStatus::FrozenStale {
+        if should_mark_stale && existing.status == ResultStatus::UpToDate {
             ctx.invalidate_fingerprint(&existing_id);
             if let Some(target) = doc.result_sheets.get_mut(res_idx) {
                 target.status = ResultStatus::FrozenStale;
@@ -862,6 +862,12 @@ fn preserve_result_sheet_metadata(computed: &mut ResultSheet, target: &mut Resul
     std::mem::swap(&mut computed.origin, &mut target.origin);
     std::mem::swap(&mut computed.floating_notes, &mut target.floating_notes);
     std::mem::swap(&mut computed.color_tag, &mut target.color_tag);
+    if let (Some(comp_az), Some(tgt_az)) = (&mut computed.analyzable_data, &mut target.analyzable_data) {
+        std::mem::swap(&mut comp_az.floating_notes, &mut tgt_az.floating_notes);
+        if comp_az.info_sheet_id.is_none() {
+            comp_az.info_sheet_id = tgt_az.info_sheet_id.take();
+        }
+    }
     if !computed.analysis.show_significance_stars && !matches!(computed.analysis.kind, AnalysisKind::ImportedSnapshot(_)) && !computed.is_imported() {
         clear_pvalue_stars(computed);
     }

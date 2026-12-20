@@ -641,12 +641,19 @@ fn remap_result_sheet(
             outlier.sheet_id = mapped.clone();
         }
     }
+    // Never leak a donor's frozen lock into cloned/pipeline-applied result sheets.
+    res.frozen = false;
     if clear_results {
         res.clear_computed_outputs();
         res.status = ResultStatus::Dirty;
-    } else if let Some(analyzable) = &mut res.analyzable_data {
-        analyzable.id = res.id.clone();
-        remap_analyzable_data_references(analyzable, id_map);
+    } else {
+        if res.status == ResultStatus::FrozenStale {
+            res.status = ResultStatus::Dirty;
+        }
+        if let Some(analyzable) = &mut res.analyzable_data {
+            analyzable.id = res.id.clone();
+            remap_analyzable_data_references(analyzable, id_map);
+        }
     }
     Ok(res)
 }

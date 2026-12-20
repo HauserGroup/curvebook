@@ -111,6 +111,13 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
                 .doc
                 .result_sheet_mut(&id)
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{id}` not found")))?;
+            if frozen && !rs.is_imported() && rs.status != ResultStatus::UpToDate {
+                return Err(EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!("cannot freeze result sheet `{id}` while its status is `{:?}`", rs.status),
+                )
+                .with_remediation("Recalculate the result sheet until it is up to date before freezing it."));
+            }
             rs.frozen = frozen;
             if !frozen {
                 ctx.session.recalc_fingerprints.remove(&id);

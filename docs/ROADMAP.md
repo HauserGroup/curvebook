@@ -65,7 +65,7 @@ Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 (ri
 
 ## Statistical Philosophy implementation (R33)
 
-Brings the shipped product in line with the adopted [statistical specification](statistical-philosophy.md); [`statistical-philosophy-scope.md`](statistical-philosophy-scope.md) says what users get from each wave. Items run in wave order: Wave 1 (`R33.1`–`R33.8`) changes no persisted fields; Wave 2 (`R33.9`–`R33.14`) starts with the `R33.9` guard, and its first item that persists a new field or enum variant bumps the document schema to v13 (later items in the same release extend that migration); Wave 3 (`R33.15`–`R33.19`) follows. Curve-fitting work stays under [Parked](#parked). Every item that changes calculations adds `D1` oracle cases; every item that changes the GUI adds a five-stage `WorkflowRun` test plus `ui_screenshot` and `ui_inspect` ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)); new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`.
+Brings the shipped product in line with the adopted [statistical specification](statistical-philosophy.md); [`statistical-philosophy-scope.md`](statistical-philosophy-scope.md) says what users get from each wave. Items run in wave order: Wave 1 (`R33.1`–`R33.8`) changes no persisted fields; Wave 2 (`R33.9`–`R33.14`) starts with the `R33.9` guard, and its first item that persists a new field or enum variant bumps the document schema to v13 (later items in the same release extend that migration); Wave 3 (`R33.15`–`R33.19`) follows. Curve-fitting work stays under [Parked](#parked). Every item that changes calculations adds `D1` oracle cases; every item that changes the GUI adds a five-stage `WorkflowRun` test plus `ui_screenshot` and `ui_inspect` ([`interface-design.md` §9.1](interface-design.md#91-known-accessibility-failure-modes)); new user-facing strings go through `crates/i18n/locales/catalog.tsv`.
 
 ### R33.1 Report non-rejecting assumption checks as information everywhere
 Owner: agent · Status: done — #464 · Was: statistical-philosophy plan review 2026-12-13 · Depends on: none · Gate: post-Beta (non-blocking)
@@ -228,7 +228,7 @@ Owner: agent · Status: done — #466 · Was: statistical-philosophy plan review
 
 ## Spec-vs-code gap closure (R34)
 
-Closes concrete bugs, style-cloning and pipeline-cloning gaps, headless-only desktop GUI gaps, accessibility/localization defects, `.pzfx`/`.prism` import drops, and specification drift identified during the 2026-12-14 specification-vs-implementation audit across `docs/` and `crates/*` / `apps/*`. Items are scoped to one pull request each; any change that alters persisted schema follows [`file-formats.md`](file-formats.md#3-adding-a-versionstep-migration--updating-schemas), any new statistical calculation adds `D1` oracles, and new user-facing strings go through `crates/ui-egui/locales/catalog.tsv`.
+Closes concrete bugs, style-cloning and pipeline-cloning gaps, headless-only desktop GUI gaps, accessibility/localization defects, `.pzfx`/`.prism` import drops, and specification drift identified during the 2026-12-14 specification-vs-implementation audit across `docs/` and `crates/*` / `apps/*`. Items are scoped to one pull request each; any change that alters persisted schema follows [`file-formats.md`](file-formats.md#3-adding-a-versionstep-migration--updating-schemas), any new statistical calculation adds `D1` oracles, and new user-facing strings go through `crates/i18n/locales/catalog.tsv`.
 
 ### R34.1 Fix broken modal presets, stubbed controls, dead checkboxes and picker aliases
 Owner: claimed: r34-1, 2026-12-16, branch bugfix/R34.1-modal-presets-and-aliases · Status: done — branch bugfix/R34.1-modal-presets-and-aliases · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
@@ -416,13 +416,13 @@ Group loose positional parameters into small typed context structs across the re
 - [ ] Once empty, remove `ALLOWED_TOO_MANY_ARGS_BASELINE` so `allow(clippy::too_many_arguments)` is strictly forbidden across all production code, verified by `cargo xtask layers` and workspace `clippy`.
 
 ### R35.5 Self-expiring allowlist & ratchet checks
-Owner: open · Status: todo · Was: Rerun engineering audit follow-up 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: jsture · Status: done · Was: Rerun engineering audit follow-up 2026-12-16 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Make static policy allowlists and exemption comments self-expiring so cleaned-up files cannot silently leave stale escape hatches behind.
 
-- [ ] Fail `cargo xtask layers` when any entry in `LEGACY_INDEXING_ALLOWLIST`, `ALLOWED_TOO_MANY_ARGS_BASELINE`, `ALLOWED_RAW_PROCESS_BASELINE`, `ALLOWED_RAW_AMBIENT_FS_BASELINE`, `ALLOWED_UI_IO_BASELINE`, or `xtask/file-size-baseline.tsv` is stale/unused (file no longer exists, no longer triggers the exempted pattern, or is now below the default size cap).
-- [ ] Fail `cargo xtask design-tokens` on stale `// design-token-exempt:` comments (no exempted colour/size/font construct on the guarded line) and require a non-empty `: <reason>` suffix on every exemption comment.
-- [ ] Reuse `WorkspaceRsCache` and `xtask/src/scan_util.rs` without adding new `xtask` subcommands, and cover stale-entry and missing-reason rejections with `xtask` unit tests.
+- [x] Fail `cargo xtask layers` when any entry in `LEGACY_INDEXING_ALLOWLIST`, `ALLOWED_TOO_MANY_ARGS_BASELINE`, `ALLOWED_RAW_PROCESS_BASELINE`, `ALLOWED_RAW_AMBIENT_FS_BASELINE`, `ALLOWED_UI_IO_BASELINE`, or `xtask/file-size-baseline.tsv` is stale/unused (file no longer exists, no longer triggers the exempted pattern, or is now below the default size cap).
+- [x] Fail `cargo xtask design-tokens` on stale `// design-token-exempt:` comments (no exempted colour/size/font construct on the guarded line), stale whole-file exemption entries (`EXEMPT_FILES`, `POPUP_PRIMITIVE_FILES`, `CHART_EXEMPT_FILES`), and require a non-empty `: <reason>` suffix on every exemption comment.
+- [x] Reuse `WorkspaceRsCache` and `xtask/src/scan_util.rs` without adding new `xtask` subcommands, and cover stale-entry and missing-reason rejections with `xtask` unit tests.
 
 ---
 

@@ -669,7 +669,8 @@ pub fn emit_directional_error_bar(scene: &mut ChartScene, fixed_pt: f64, center_
     let color = spec.color.unwrap_or(default_color);
     let stroke_w = target.style.resolve_error_bar_stroke_pt(spec.stroke_width_pt);
     let cap_w = target.style.resolve_error_cap_width_pt(spec.cap_width_pt);
-    let stroke = stroke_with_dash(color, stroke_w, spec.dash_style);
+    let dash = target.style.resolve_error_bar_dash(spec.dash_style);
+    let stroke = stroke_with_dash(color, stroke_w, dash);
     let half_cap = 0.5 * cap_w.max(0.0);
 
     let draw_lo = !matches!(spec.direction, ErrorBarDirection::UpperOnly);

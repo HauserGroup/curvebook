@@ -745,6 +745,10 @@ pub struct ChartScene {
     /// so `detect_inlay_overlaps` never harvests an inlay's own swatches/borders as data curves.
     #[serde(skip)]
     pub(crate) inlay_primitive_spans: Vec<std::ops::Range<usize>>,
+    /// In-memory indices into [`ChartScene::plotted_points`] whose markers were already rendered
+    /// with translucent fill (e.g. small-`n` replicate overlays) to mitigate overplotting.
+    #[serde(skip)]
+    pub overplotting_mitigated_points: std::collections::HashSet<usize>,
     /// Optional contiguous primitive ranges marked for selective rasterization in vector
     /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -788,6 +792,7 @@ impl ChartScene {
             legend_entries: Vec::new(),
             inlay_bounds: Vec::new(),
             inlay_primitive_spans: Vec::new(),
+            overplotting_mitigated_points: std::collections::HashSet::new(),
             raster_layers: Vec::new(),
         }
     }

@@ -85,7 +85,7 @@ fn describe_frequency_distribution(s: &FrequencyDistributionSpec, res: &ResultSh
         FrequencyBinningRule::AutoFreedmanDiaconis => String::from("the Freedman-Diaconis interquartile-range rule (Freedman & Diaconis, 1981)"),
         FrequencyBinningRule::ExplicitWidth { width } => format!("an explicit uniform bin width of {}", format_exact_float(width)),
     };
-    let effective_note = if res.is_computed_up_to_date() {
+    let effective_note = if res.is_computed_readable() {
         res.checklist.iter().find(|c| c.assumption == "Binning rule" && c.status == ChecklistStatus::Warn).map(|c| c.explanation.as_str())
     } else {
         None
@@ -245,7 +245,7 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     const NORM_DESC: &str = " Normality and lognormality were evaluated using D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov (Lilliefors), and Anderson-Darling tests.";
 
     let summary_mode = source_ds.and_then(|ds| ds.archetype.primary_subcolumn_mode()).filter(|m| m.is_pre_summarized());
-    let summary_tab_id = if res.is_computed_up_to_date() {
+    let summary_tab_id = if res.is_computed_readable() {
         res.tabs
             .iter()
             .find(|t| {
@@ -258,20 +258,20 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     } else {
         None
     };
-    let is_summary = summary_tab_id.is_some() || (!res.is_computed_up_to_date() && summary_mode.is_some());
-    let has_normality = if res.is_computed_up_to_date() {
+    let is_summary = summary_tab_id.is_some() || (!res.is_computed_readable() && summary_mode.is_some());
+    let has_normality = if res.is_computed_readable() {
         res.tabs.iter().any(|t| t.id == "normality")
     } else {
         !is_summary && (s.run_normality_battery || s.normality_only)
     };
-    let has_qq = if res.is_computed_up_to_date() {
+    let has_qq = if res.is_computed_readable() {
         res.tabs.iter().any(|t| t.id == "normal-qq" || t.id == "lognormal-qq")
     } else {
         !is_summary && (s.emit_qq_tabs || s.normality_only)
     };
-    let one_sample_tab = if res.is_computed_up_to_date() { res.tabs.iter().find(|t| t.id == "one-sample") } else { None };
+    let one_sample_tab = if res.is_computed_readable() { res.tabs.iter().find(|t| t.id == "one-sample") } else { None };
     let has_one_sample =
-        if res.is_computed_up_to_date() { one_sample_tab.is_some() } else { !is_summary && !s.normality_only && s.hypothetical_value.is_some() };
+        if res.is_computed_readable() { one_sample_tab.is_some() } else { !is_summary && !s.normality_only && s.hypothetical_value.is_some() };
 
     let qq_note = if has_qq { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
     let norm = if has_normality { NORM_DESC } else { "" };
@@ -336,7 +336,7 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         }
     });
     let robust_spread_note = if s.visible_metrics.robust_spread
-        && (!res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "MadUnscaled"))
+        && (!res.is_computed_readable() || res.scalars.iter().any(|sc| sc.key == "MadUnscaled"))
     {
         String::from(
             " Robust measures of data dispersion (unscaled MAD, consistency-scaled MAD = 1.4826 * MAD [Hampel, 1974], and Rousseeuw & Croux [1993] S_n and Q_n with finite-sample corrections) were reported to describe the spread of observations rather than the sampling precision of a location estimate.",
@@ -360,14 +360,14 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         let target_label = match s.quantile_estimator {
             curvebook_doc::QuantileEstimator::HyndmanFanType6 => "the sample median",
             curvebook_doc::QuantileEstimator::HarrellDavis => {
-                if !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapQ1Lower") {
+                if !res.is_computed_readable() || res.scalars.iter().any(|sc| sc.key == "BootstrapQ1Lower") {
                     "the Harrell-Davis median and quartiles"
                 } else {
                     "the Harrell-Davis median"
                 }
             }
         };
-        let computed = !res.is_computed_up_to_date() || res.scalars.iter().any(|sc| sc.key == "BootstrapMedianLower");
+        let computed = !res.is_computed_readable() || res.scalars.iter().any(|sc| sc.key == "BootstrapMedianLower");
         if computed {
             format!(
                 " Nonparametric {method_name} bootstrap confidence intervals for {target_label} were computed (B = {} resamples, seed = {}; Efron, 1987; Efron & Tibshirani, 1993).",
@@ -381,7 +381,7 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         }
     });
     let trimmed_note = if s.visible_metrics.trimmed_mean {
-        let up_to_date = res.is_computed_up_to_date();
+        let up_to_date = res.is_computed_readable();
         let trim_prop = if up_to_date {
             res.scalars.iter().find(|sc| sc.key == "TrimProportion").map_or(s.trim_proportion, |sc| sc.value)
         } else {

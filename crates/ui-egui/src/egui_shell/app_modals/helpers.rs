@@ -3,6 +3,7 @@
 use curvebook_math::SafeClamp;
 use egui::{Context, Response, Ui};
 
+use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{ButtonRole, TooltipMode, TooltipSpec, egui_button, show_tooltip_with_mode};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
@@ -83,20 +84,14 @@ pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn
 }
 
 pub(super) fn app_button_with_tooltip(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens, tooltip: &str) -> Response {
-    let enabled = entry.enabled;
-    let label = entry.label;
+    let (enabled, label) = (entry.enabled, entry.label);
     let resp = app_button(ui, meta, entry, tokens);
-    if enabled && !tooltip.trim().is_empty() {
-        show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(label).with_summary(tooltip), TooltipMode::ModalAlwaysOpen)
-    } else {
-        resp
-    }
+    FormCtx::modal(ui, tokens, meta).attach_button_tooltip(resp, label, enabled, tooltip)
 }
 
 pub(super) fn modal_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, label: &str, tooltip: &str) {
-    let resp = ui.add(egui::Label::new(label).sense(egui::Sense::hover()));
-    let title = label.trim_end_matches([':', '：', ' ']);
-    let _ = show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(title).with_summary(tooltip), TooltipMode::ModalAlwaysOpen);
+    let mut meta = FrameInspectMeta::default();
+    FormCtx::modal(ui, tokens, &mut meta).label_with_tooltip(label, tooltip);
 }
 
 pub(super) fn app_destructive_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {

@@ -641,13 +641,4 @@ mod tests {
         }
         assert_eq!(explicit_fit_remaining_budget(), None);
     }
-
-    #[test]
-    fn unreachable_is_defined_distinguishes_finite_and_non_finite() {
-        assert_eq!(unreachable_is_defined(0.0), 1.0);
-        assert_eq!(unreachable_is_defined(-42.5), 1.0);
-        assert_eq!(unreachable_is_defined(f64::NAN), 0.0);
-        assert_eq!(unreachable_is_defined(f64::INFINITY), 0.0);
-        assert_eq!(unreachable_is_defined(f64::NEG_INFINITY), 0.0);
-    }
 }

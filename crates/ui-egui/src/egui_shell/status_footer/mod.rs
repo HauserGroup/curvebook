@@ -351,6 +351,9 @@ fn render_footer_center_readout(
             let next = !views.status_footer.stats_popover_open;
             close_all_footer_popovers(&mut views.status_footer);
             views.status_footer.stats_popover_open = next;
+            if !next {
+                crate::egui_shell::ui_kit::clear_popover_opener(ui.ctx(), egui::Id::unique("egui_shell.footer.stats_popover"));
+            }
         }
         return (Some(resp.rect), Some(stats));
     }

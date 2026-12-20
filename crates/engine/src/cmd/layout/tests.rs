@@ -200,7 +200,7 @@ fn layout_set_spec_orientation_resize_and_skip_serializing_resets() {
     let (rx, ry) = after_resize.shared_legend.explicit_position_pt.expect("explicit_position_pt preserved");
     assert!(rx < 300.0 && rx > 0.0, "expected rescaled x < 300, got {rx}");
     assert!(ry < 200.0 && ry > 0.0, "expected rescaled y < 200, got {ry}");
-    assert!(after_resize.protrusion_grid.col_gap_pt < 20.0, "expected rescaled col_gap_pt");
+    assert!(after_resize.protrusion_grid.col_gap_pt.is_some_and(|v| v < 20.0), "expected rescaled col_gap_pt");
 
     // partial patch with explicit `null` clears `title` while keeping omitted `explicit_position_pt` and `enabled`.
     s.execute("layout.setSpec", json!({ "sheet_id": "lay-w13", "spec": { "shared_legend": { "title": null } } })).unwrap();

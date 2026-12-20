@@ -123,6 +123,15 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
     ensure_sheet_not_frozen(target_ds)?;
     let old_ds = target_ds.clone();
     let impact = plan_conversion_impacts(doc, &old_ds, target_kind);
+    for (rid, reason) in &impact.broken_result_reasons {
+        if doc.result_sheet(rid).is_some_and(|rs| rs.frozen) {
+            return Err(EngineError::with_code(
+                ErrorCode::FrozenSheet,
+                format!("cannot convert `{}` because frozen result sheet `{rid}` would break: {reason}", sheet_id.as_str()),
+            )
+            .with_remediation(format!("Unfreeze result sheet `{rid}` before converting `{}`.", sheet_id.as_str())));
+        }
+    }
     ensure_no_frozen_downstream_link_matching(doc, &sheet_id, |ds_id, region| {
         impact.broken_link_ids.iter().any(|(sid, rid)| sid == ds_id && rid == &region.id)
             || matches!(
@@ -185,7 +194,7 @@ fn remap_result_and_graph_dependents(
 ) {
     let mut scratch_warnings = Vec::new();
     for rs in &mut doc.result_sheets {
-        if rs.is_imported() {
+        if rs.is_imported() || rs.frozen {
             continue;
         }
         if analysis_references_sheet(&rs.analysis, target_sheet_id) {
@@ -298,7 +307,9 @@ fn apply_conversion_dependents(doc: &mut ProjectDocument, target_sheet_id: &Shee
 
 fn finalize_broken_dependents(doc: &mut ProjectDocument, impact: &ConversionImpact, recalc: &mut super::super::project::RecalcSummary) {
     for (rid, reason) in &impact.broken_result_reasons {
-        if let Some(rs) = doc.result_sheet_mut(rid) {
+        if let Some(rs) = doc.result_sheet_mut(rid)
+            && !rs.frozen
+        {
             dag::clear_failed_result_sheet(rs, ErrorCode::Conflict, reason.clone());
         }
     }

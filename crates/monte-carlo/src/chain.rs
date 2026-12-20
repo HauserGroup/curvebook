@@ -219,7 +219,13 @@ pub(super) fn assemble_scratch_doc(
     }
     for cid in ordered {
         if let Some(rs) = doc.result_sheet(cid) {
-            scratch.result_sheets.push(rs.clone());
+            let mut copy = rs.clone();
+            // Never let a frozen snapshot bypass Monte Carlo recalculation in the scratch doc.
+            copy.frozen = false;
+            if copy.status == ResultStatus::FrozenStale {
+                copy.status = ResultStatus::Dirty;
+            }
+            scratch.result_sheets.push(copy);
         }
     }
     Ok(scratch)
@@ -464,4 +470,35 @@ pub(super) fn evaluate_hit_rules(rules: &[MonteCarloHitRule], values: &[f64]) ->
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, ColumnTable, DataSheet, ResultSheet, TableArchetype, TwoGroupSpec};
+
+    #[test]
+    fn assemble_scratch_doc_unfreezes_chain_result_sheets() {
+        let mut col = ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col");
+        for r in 0..3 {
+            col.data_sets[0].cells[r][0] = Cell::number(r as f64);
+            col.data_sets[1].cells[r][0] = Cell::number((r + 1) as f64);
+        }
+        let ds = DataSheet::new("ds-mc", "MC Data", TableArchetype::Column(col)).expect("ds");
+        let spec = AnalysisSpec::new("res-mc", "ds-mc", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).expect("spec");
+        let mut rs = ResultSheet::new(spec).expect("rs");
+        rs.frozen = true;
+        rs.status = ResultStatus::FrozenStale;
+
+        let mut doc = ProjectDocument::default();
+        doc.add_data_sheet(ds).expect("add ds");
+        doc.add_result_sheet(rs).expect("add rs");
+
+        let ordered = [SheetId::new("res-mc")];
+        let chain_set: HashSet<SheetId> = ordered.iter().cloned().collect();
+        let scratch = assemble_scratch_doc(&doc, &SheetId::new("ds-mc"), &chain_set, &ordered).expect("scratch");
+        let chain_rs = scratch.result_sheet(&SheetId::new("res-mc")).expect("chain rs");
+        assert!(!chain_rs.frozen, "Monte Carlo scratch doc must clear frozen on chain result sheets");
+        assert_eq!(chain_rs.status, ResultStatus::Dirty, "FrozenStale chain member must normalize to Dirty in scratch doc");
+    }
 }

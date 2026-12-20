@@ -275,7 +275,8 @@ fn check_overplotting(spec: &GraphSpec, scene: &ChartScene) -> Option<ChartWarni
         return None;
     }
     let pts = &scene.plotted_points;
-    if pts.len() < 30 {
+    let unmitigated_count = pts.len().saturating_sub(scene.overplotting_mitigated_points.len());
+    if unmitigated_count < 30 {
         return None;
     }
     // Skip if all plotted series markers are already open circles or semi-transparent.
@@ -289,11 +290,15 @@ fn check_overplotting(spec: &GraphSpec, scene: &ChartScene) -> Option<ChartWarni
     }
 
     // Bounded spatial grid check (sample at most 2,000 points evenly to stay O(N)).
-    let stride = (pts.len() / 2_000).max(1);
-    let mut sampled: Vec<(f64, f64, f64)> = Vec::with_capacity(pts.len().min(2_000));
+    let stride = (unmitigated_count / 2_000).max(1);
+    let mut sampled: Vec<(f64, f64, f64)> = Vec::with_capacity(unmitigated_count.min(2_000));
     let mut total_marker_area = 0.0_f64;
     let mut sum_r = 0.0_f64;
-    for (idx, p) in pts.iter().filter(|p| p.center_pt.x.is_finite() && p.center_pt.y.is_finite()).enumerate() {
+    for (idx, p) in pts
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !scene.overplotting_mitigated_points.contains(i) && p.center_pt.x.is_finite() && p.center_pt.y.is_finite())
+    {
         let r = if p.radius_pt.is_finite() && p.radius_pt > 0.0 { p.radius_pt } else { 2.5 };
         total_marker_area += std::f64::consts::PI * r * r;
         if idx % stride == 0 {
@@ -350,10 +355,10 @@ fn check_overplotting(spec: &GraphSpec, scene: &ChartScene) -> Option<ChartWarni
 
     let overlap_frac = (overlapping as f64) / (sampled.len() as f64);
     let area_ratio = total_marker_area / plot_area;
-    if (overlap_frac >= 0.50 && overlapping >= 25) || (area_ratio >= 0.35 && pts.len() >= 60) {
+    if (overlap_frac >= 0.50 && overlapping >= 25) || (area_ratio >= 0.35 && unmitigated_count >= 60) {
         return Some(ChartWarning::advisory(
             ADVISORY_OVERPLOTTING,
-            format!("Heavy marker overplotting detected ({} plotted points with high overlap)", pts.len()),
+            format!("Heavy marker overplotting detected ({unmitigated_count} plotted points with high overlap)"),
             "Use open circles, lower marker opacity, or smaller marker sizes to reveal point density.",
         ));
     }

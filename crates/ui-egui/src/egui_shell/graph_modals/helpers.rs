@@ -7,7 +7,7 @@ use egui::{Color32, FontId, Response, Ui};
 use crate::UiApp;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::{ModalButtonSpec, TooltipMode, TooltipSpec, show_tooltip_with_mode};
+use super::super::ui_kit::ModalButtonSpec;
 use super::super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::state::{GraphModalEguiState, GraphTypeFamily};
@@ -80,26 +80,19 @@ pub(super) fn record_button_with_tooltip(
     tokens: &Tokens,
     tooltip: &str,
 ) -> Response {
-    let enabled = entry.enabled;
-    let label = entry.label;
+    let (enabled, label) = (entry.enabled, entry.label);
     let resp = record_button(ui, meta, entry, tokens);
-    if enabled && !tooltip.trim().is_empty() {
-        show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(label).with_summary(tooltip), TooltipMode::ModalAlwaysOpen)
-    } else {
-        resp
-    }
+    FormCtx::modal(ui, tokens, meta).attach_button_tooltip(resp, label, enabled, tooltip)
 }
 
 pub(super) fn modal_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, label: &str, tooltip: &str) {
-    let resp = ui.add(egui::Label::new(label).sense(egui::Sense::hover()));
-    let title = label.trim_end_matches([':', '：', ' ']);
-    let _ = show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(title).with_summary(tooltip), TooltipMode::ModalAlwaysOpen);
+    let mut meta = FrameInspectMeta::default();
+    FormCtx::modal(ui, tokens, &mut meta).label_with_tooltip(label, tooltip);
 }
 
 pub(super) fn modal_strong_label_with_tooltip(ui: &mut Ui, tokens: &Tokens, label: &str, tooltip: &str) {
-    let resp = ui.add(egui::Label::new(egui::RichText::new(label).strong()).sense(egui::Sense::hover()));
-    let title = label.trim_end_matches([':', '：', ' ']);
-    let _ = show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(title).with_summary(tooltip), TooltipMode::ModalAlwaysOpen);
+    let mut meta = FrameInspectMeta::default();
+    FormCtx::modal(ui, tokens, &mut meta).strong_label_with_tooltip(label, tooltip);
 }
 
 pub(in crate::egui_shell) struct LengthSpinnerSpec<'a> {

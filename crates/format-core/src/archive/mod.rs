@@ -591,6 +591,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         info.origin = None;
     }
     for res in &mut out.result_sheets {
+        res.frozen = false;
         res.status = ResultStatus::Dirty;
         res.analyzable_data = None;
         res.tabs.clear();

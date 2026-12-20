@@ -340,7 +340,7 @@ fn spec_uses_predicted_y_irls(s: &NonlinearFitSpec) -> bool {
 }
 
 fn result_withheld_likelihood_criteria_in_predicted_y_irls(s: &NonlinearFitSpec, res: &ResultSheet) -> bool {
-    if !res.is_computed_up_to_date() {
+    if !res.is_computed_readable() {
         return false;
     }
     if res
@@ -951,7 +951,7 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
         s.effective_comparison(),
         Some((_, ModelComparisonQuestion::ParameterInvarianceAcrossDatasets { .. } | ModelComparisonQuestion::SingleGlobalCurveVsSeparate))
     );
-    let has_runtime_tab = res.is_computed_up_to_date() && res.tabs.iter().any(|t| t.id == "curve_parameter_contrasts");
+    let has_runtime_tab = res.is_computed_readable() && res.tabs.iter().any(|t| t.id == "curve_parameter_contrasts");
     if s.parameter_contrasts.is_none() && !has_runtime_tab && !is_curve_comp {
         return None;
     }
@@ -1032,7 +1032,7 @@ fn describe_parameter_contrasts_runs(s: &NonlinearFitSpec, res: &ResultSheet, ma
 }
 
 fn runtime_model_comparison_override(res: &ResultSheet, manuscript: bool) -> Option<Vec<TextRun>> {
-    if !res.is_computed_up_to_date() {
+    if !res.is_computed_readable() {
         return None;
     }
     if res.tabs.iter().any(|t| t.id == "model_comparison_well_defined") {
