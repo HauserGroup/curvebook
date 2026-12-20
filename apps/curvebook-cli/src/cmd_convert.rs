@@ -1,6 +1,7 @@
 //! Document loading helpers and `curvebook-cli convert <in> <out>` implementation.
 
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus, SheetId};
 use curvebook_engine::EngineError;
@@ -81,6 +82,7 @@ pub struct ExportRequest<'a> {
     pub embedded_truetype_font: Option<&'a [u8]>,
     pub experimental: bool,
     pub advanced: AdvancedExportOptions,
+    pub cancelled: Option<&'a AtomicBool>,
 }
 
 /// Summary metadata produced after writing an export artifact.
@@ -231,6 +233,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             embedded_truetype_font: font_bytes.as_deref(),
             experimental: parsed.experimental,
             advanced: parsed.advanced.clone(),
+            cancelled: None,
         })?;
 
         if parsed.json {
@@ -572,7 +575,7 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         }
 
         let (artifact_req, sheet_id) = build_cli_export_request(req)?;
-        let artifact = export_document_artifact(req.doc, &artifact_req, None, "cli.export_from_document")?;
+        let artifact = export_document_artifact(req.doc, &artifact_req, req.cancelled, "cli.export_from_document")?;
 
         let out_str = req.out_path.to_string_lossy();
         let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
@@ -724,10 +727,19 @@ fn parse_export_or_convert_args(args: &[String], cmd_name: &str) -> Result<Conve
     let mut experimental = false;
     let mut advanced = AdvancedExportOptions::default();
     let mut json = false;
+    let mut after_double_dash = false;
     let mut cursor = crate::FlagCursor::new(args);
 
     while let Some(arg) = cursor.peek() {
-        if cursor.take_bool("--json") {
+        if after_double_dash {
+            if let Some(pos) = cursor.next_arg() {
+                positionals.push(pos.to_owned());
+            }
+            continue;
+        }
+        if cursor.take_bool("--") {
+            after_double_dash = true;
+        } else if cursor.take_bool("--json") {
             json = true;
         } else if cursor.take_bool("--experimental") {
             experimental = true;

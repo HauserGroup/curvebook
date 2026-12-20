@@ -166,7 +166,7 @@ pub enum SummaryPointError {
     MissingSpread,
     /// Mean value was entered, but sample size `N` is missing or non-numeric.
     MissingSampleSize,
-    /// Sample size `N` is `< 1.0`, non-finite, or non-integer.
+    /// Sample size `N` is `< 1.0`, `> u32::MAX`, non-finite, or non-integer.
     SampleSizeBelowOne {
         /// Invalid sample size `N` read from the third subcolumn.
         n: f64,
@@ -186,7 +186,9 @@ impl fmt::Display for SummaryPointError {
             }
             Self::MissingSpread => f.write_str("pre-summarized point is missing its SD/SEM/%CV spread value"),
             Self::MissingSampleSize => f.write_str("pre-summarized point is missing sample size N"),
-            Self::SampleSizeBelowOne { n } => write!(f, "pre-summarized sample size N must be an integer >= 1, got {n}"),
+            Self::SampleSizeBelowOne { n } => {
+                write!(f, "pre-summarized sample size N must be an integer >= 1 and <= {}, got {n}", u32::MAX)
+            }
             Self::NegativeSpread { spread } => write!(f, "pre-summarized spread must be >= 0, got {spread}"),
         }
     }

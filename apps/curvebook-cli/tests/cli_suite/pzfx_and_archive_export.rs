@@ -142,4 +142,26 @@ fn cli_export_and_convert_suppress_stderr_warnings_under_json_and_surface_them_i
     assert!(plain_out.status.success());
     let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
     assert!(plain_stderr.contains("warning:") && plain_stderr.contains("DroppedContent"), "plain stderr: {plain_stderr}");
+
+    // Batch non-JSON mode must also print `.pzfx` export data-loss warnings to stderr (HV-500).
+    let batch_manifest = dir.child("batch_warn.json");
+    fs::write(
+        &batch_manifest,
+        serde_json::to_vec_pretty(&json!({
+            "schema": "curvebook.batch.v1",
+            "project": cb_path.file_name().unwrap().to_str().unwrap(),
+            "exports": [
+                { "out": "batch_plain_warn.pzfx", "format": "pzfx" }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let batch_plain = CliHarness::run(&["batch", batch_manifest.to_str().unwrap()]).unwrap();
+    assert!(batch_plain.status.success(), "stderr={}", String::from_utf8_lossy(&batch_plain.stderr));
+    let batch_plain_stderr = String::from_utf8_lossy(&batch_plain.stderr);
+    assert!(
+        batch_plain_stderr.contains("warning:") && batch_plain_stderr.contains("DroppedContent"),
+        "batch plain mode must print .pzfx export_warnings to stderr, got: {batch_plain_stderr}"
+    );
 }

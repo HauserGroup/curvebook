@@ -240,7 +240,8 @@ fn result_cell_json(cell: &ResultCell) -> Value {
 fn format_ci_bound(bound: curvebook_doc::CiBound) -> Value {
     match bound {
         curvebook_doc::CiBound::Finite(v) => json!(v),
-        curvebook_doc::CiBound::Open | curvebook_doc::CiBound::Unavailable => Value::Null,
+        curvebook_doc::CiBound::Open => Value::String(String::from("Open")),
+        curvebook_doc::CiBound::Unavailable => Value::String(String::from("Unavailable")),
     }
 }
 
@@ -368,12 +369,15 @@ fn parse_info_args(args: &[String]) -> Result<InfoArgs, CliError> {
     let mut file = None;
     let mut list_sheets = false;
     let mut json = false;
+    let mut after_double_dash = false;
     for arg in args {
-        if arg == "--json" {
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+        } else if !after_double_dash && arg == "--json" {
             json = true;
-        } else if arg == "--list-sheets" {
+        } else if !after_double_dash && arg == "--list-sheets" {
             list_sheets = true;
-        } else if arg.starts_with('-') {
+        } else if !after_double_dash && arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown flag `{arg}` for `info`")));
         } else if file.is_none() {
             file = Some(arg.clone());
@@ -385,4 +389,62 @@ fn parse_info_args(args: &[String]) -> Result<InfoArgs, CliError> {
         return Err(CliError::Usage(String::from("usage: curvebook-cli info <file> [--list-sheets] [--json]")));
     };
     Ok(InfoArgs { file, list_sheets, json })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, CiBound, DescriptiveSpec, ProjectDocument, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+    use serde_json::json;
+
+    use super::{build_info_json, format_ci_bound, parse_info_args};
+    use crate::cmd_convert::LoadedProject;
+
+    #[test]
+    fn info_json_distinguishes_open_and_unavailable_ci_bounds() {
+        assert_eq!(format_ci_bound(CiBound::Finite(1.5)), json!(1.5));
+        assert_eq!(format_ci_bound(CiBound::Open), json!("Open"));
+        assert_eq!(format_ci_bound(CiBound::Unavailable), json!("Unavailable"));
+
+        let mut doc = ProjectDocument::new("CI Bounds").unwrap();
+        let mut res =
+            ResultSheet::new(AnalysisSpec::new("res-ci", "d1", AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap()).unwrap();
+        res.tabs.push(ResultTab {
+            id: String::from("ci_tab"),
+            title: String::from("CIs"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("CI")],
+            row_labels: vec![String::from("OpenHi"), String::from("Unavail")],
+            rows: vec![
+                vec![ResultCell::ConfidenceInterval { lower: CiBound::Finite(0.5), upper: CiBound::Open }],
+                vec![ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable }],
+            ],
+            footnotes: Vec::new(),
+        });
+        doc.add_result_sheet(res).unwrap();
+
+        let loaded = LoadedProject { doc, format_tag: "curvebook", warnings: Vec::new() };
+        let report = build_info_json("study.curvebook", &loaded).unwrap();
+        let rows = &report["analyses"][0]["tabs"][0]["rows"];
+        assert_eq!(rows[0][0], json!({ "type": "ci", "lower": 0.5, "upper": "Open" }));
+        assert_eq!(rows[1][0], json!({ "type": "ci", "lower": "Unavailable", "upper": "Unavailable" }));
+    }
+
+    #[test]
+    fn parse_info_args_supports_posix_double_dash_separator() {
+        let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let p1 = parse_info_args(&args(&["--", "-study.curvebook"])).unwrap();
+        assert_eq!(p1.file, "-study.curvebook");
+        assert!(!p1.json && !p1.list_sheets);
+
+        let p2 = parse_info_args(&args(&["--json", "--", "--json"])).unwrap();
+        assert_eq!(p2.file, "--json");
+        assert!(p2.json);
+
+        let p3 = parse_info_args(&args(&["--", "--json"])).unwrap();
+        assert_eq!(p3.file, "--json");
+        assert!(!p3.json);
+
+        assert!(parse_info_args(&args(&["-study.curvebook"])).is_err());
+    }
 }

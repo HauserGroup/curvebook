@@ -208,12 +208,16 @@ pub(super) fn execute_batch_exports(
                 embedded_truetype_font: ttf_font_bytes.as_deref(),
                 experimental: exp.experimental,
                 advanced: exp.advanced.clone(),
+                cancelled: Some(&budget.cancelled),
             },
             policy,
         )?;
         exports_written = exports_written.saturating_add(1);
         if !retain_results {
             for w in &summary.warnings {
+                eprintln!("warning: {w}");
+            }
+            for w in &summary.export_warnings {
                 eprintln!("warning: {w}");
             }
         }

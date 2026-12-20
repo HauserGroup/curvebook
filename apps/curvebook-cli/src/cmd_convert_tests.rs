@@ -95,6 +95,7 @@ fn export_reports_pending_fit_as_figure_warning() {
         embedded_truetype_font: None,
         experimental: false,
         advanced: super::AdvancedExportOptions::default(),
+        cancelled: None,
     })
     .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
@@ -300,6 +301,7 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
         embedded_truetype_font: None,
         experimental: false,
         advanced: super::AdvancedExportOptions::default(),
+        cancelled: None,
     })
     .unwrap();
     assert!(svg_summary.warnings.iter().any(|w| w.starts_with("pending_embedded_result_table: ")), "warnings: {:?}", svg_summary.warnings);
@@ -319,6 +321,7 @@ fn gap_01_03_cli_convert_recalculates_dirty_analysis_and_warns_on_direct_dirty_t
         embedded_truetype_font: None,
         experimental: false,
         advanced: super::AdvancedExportOptions::default(),
+        cancelled: None,
     })
     .unwrap();
     assert!(csv_summary.warnings.iter().any(|w| w.starts_with("pending_result_sheet: ")), "csv warnings: {:?}", csv_summary.warnings);
@@ -447,4 +450,65 @@ fn parse_convert_args_supports_advanced_export_flags() {
 
     let tidy_args: Vec<String> = ["in.curvebook", "out.csv", "--tidy"].into_iter().map(String::from).collect();
     assert_eq!(super::parse_convert_args(&tidy_args).unwrap().advanced.tidy, Some(true));
+}
+
+#[test]
+fn parse_convert_args_supports_posix_double_dash_separator() {
+    let args = |xs: &[&str]| xs.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let parsed = super::parse_convert_args(&args(&["--format", "svg", "--", "-in.curvebook", "-out.svg"])).unwrap();
+    assert_eq!(parsed.input_path, "-in.curvebook");
+    assert_eq!(parsed.output_path, "-out.svg");
+    assert_eq!(parsed.format, Some(ExportFormat::Document(DocumentExportFormat::Svg)));
+    assert!(!parsed.json);
+
+    // Flags appearing after `--` must be treated as positional paths, not options.
+    let literal_flag = super::parse_convert_args(&args(&["-o", "out.svg", "--", "--json"])).unwrap();
+    assert_eq!(literal_flag.input_path, "--json");
+    assert_eq!(literal_flag.output_path, "out.svg");
+    assert!(!literal_flag.json);
+
+    assert!(super::parse_convert_args(&args(&["-in.curvebook", "out.svg"])).is_err());
+}
+
+#[test]
+fn export_from_document_honors_cooperative_cancellation_flag() {
+    use std::sync::atomic::AtomicBool;
+
+    let mut doc = ProjectDocument::new("Cancel Export").unwrap();
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+    xy.x_cells[0][0] = Cell::number(1.0);
+    xy.x_cells[1][0] = Cell::number(2.0);
+    xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+    xy.data_sets[0].cells[1][0] = Cell::number(20.0);
+    let ds = DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap();
+    let mut graph = GraphSheet::new_uninitialized_for_data(SheetId::new("graph-1"), &ds).unwrap();
+    graph.initialized = true;
+    doc.add_data_sheet(ds).unwrap();
+    doc.add_graph_sheet(graph).unwrap();
+
+    let dir = unique_temp_dir("cancel-export");
+    let out_path = dir.join("cancelled.svg");
+    let cancelled = AtomicBool::new(true);
+    let err = super::export_from_document(&super::ExportRequest {
+        doc: &doc,
+        out_path: &out_path,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: super::AdvancedExportOptions::default(),
+        cancelled: Some(&cancelled),
+    })
+    .unwrap_err();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(err, CliError::Interrupted(ref msg) if msg.contains("cli.export_from_document")),
+        "expected Interrupted cancellation error, got {err:?}"
+    );
+    assert_eq!(err.exit_code(), crate::error::EXIT_INTERRUPTED);
+    assert!(!out_path.exists(), "cancelled export must not write output file");
 }

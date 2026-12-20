@@ -355,6 +355,9 @@ impl AxisSpec {
         if self.stroke_width_pt < 0.0 {
             return Err(DocError::InvalidGraphSpec { field: "axis.stroke_width_pt", reason: "axis.stroke_width_pt must be >= 0" });
         }
+        if self.gap_width_pt < 0.0 {
+            return Err(DocError::InvalidGraphSpec { field: "axis.gap_width_pt", reason: "axis.gap_width_pt must be >= 0" });
+        }
         if let Some((lo_m, hi_m)) = self.autolimit_margin
             && (lo_m < 0.0 || hi_m < 0.0)
         {
@@ -379,6 +382,12 @@ impl AxisSpec {
             }
             if seg.length_share <= 0.0 {
                 return Err(DocError::InvalidGraphSpec { field: "axis.segments.length_share", reason: "axis.segments.length_share must be > 0" });
+            }
+            if seg.major_tick_interval.is_some_and(|v| v <= 0.0) {
+                return Err(DocError::InvalidGraphSpec {
+                    field: "axis.segments.major_tick_interval",
+                    reason: "axis.segments.major_tick_interval must be > 0",
+                });
             }
             if let (Some(lo), Some(hi)) = (seg.min, seg.max)
                 && lo >= hi

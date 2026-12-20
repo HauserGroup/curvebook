@@ -199,13 +199,16 @@ pub const fn analysis_uses_xy_x(kind: &AnalysisKind) -> bool {
         | AnalysisKind::PassingBablok(_)
         | AnalysisKind::GeneralizedLinearModel(_)
         | AnalysisKind::Ancova(_)
-        | AnalysisKind::Multivariate(_) => true,
+        | AnalysisKind::Multivariate(_)
+        | AnalysisKind::RowStatistics(_) => true,
         AnalysisKind::BlandAltman(ba) => matches!(ba.xy_compare_x_vs_y, Some(true)),
         AnalysisKind::Transform(tx) => matches!(
             tx,
             TransformAnalysisSpec::Math { x_transform: Some(_), .. }
                 | TransformAnalysisSpec::Math { pharmacology_preset: Some(_), .. }
                 | TransformAnalysisSpec::Math { interchange_xy: true, .. }
+                | TransformAnalysisSpec::Math { zero_x_substitute: Some(_), .. }
+                | TransformAnalysisSpec::SelectAndTransform { .. }
                 | TransformAnalysisSpec::RemoveBaseline { baseline_kind: Some(BaselineKind::OlsLinearWithX { .. }), .. }
                 | TransformAnalysisSpec::Transpose { .. }
                 | TransformAnalysisSpec::PruneRows { .. }
