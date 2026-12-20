@@ -958,3 +958,35 @@ _Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved v
 - **Evidence:** The test `include_str!`s `windows-paths.yml` and asserts the substrings `"branches: [main]"` and `"types: [opened, synchronize, reopened, ready_for_review]"`; the install-script test counts a literal function header (pitfall #15).
 - **Trigger / Impact:** Equivalent YAML (block-style lists, reordered types) fails CI, while a removed filter whose text survives in a comment still passes.
 - **Suggested Fix:** Move the PR draft/branch-scoping rule into the `cargo xtask workflows` gate as a parsed check over all PR-triggered workflows.
+
+#### Area: egui UI (`ui-egui`, `ui-nav`, `ui-kit`)
+
+##### Pass 4 — Simplification, maintainability, and test quality
+
+### CB-1374 — Dead `ToggleDiag` / `CycleContingencyCi` intents and constant diagnostics/CI-method draft state left after R34.1 removed their controls
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/mod.rs:33,42,98,104` (`ContingencyCiTarget`, `DiagToggleFlag`, `StatParamsIntent::{CycleContingencyCi, ToggleDiag}`), `crates/ui-egui/src/egui_shell/intents/stat_params.rs:448,489` (`cycle_contingency_ci`, `toggle_diag_flag`), `crates/ui-egui/src/dialogs_canvas/edit_params/commit_intents.rs:165-182` (`unsupported_contingency_ci_error`)
+- **Evidence:** `4718f062` deleted the only production senders of `ToggleDiag` (the ANOVA/two-group diagnostics check-lists) and `CycleContingencyCi` (the contingency segmented row); the only remaining sender is a test (`crates/ui-egui/tests/ui_shell_suite/welcome_and_nav.rs:1152`). `cycle_contingency_ci` now re-assigns the default method strings, so `unsupported_contingency_ci_error` can never return an error, yet it is still consulted from several modal predicates and commit paths. The commit also added `#[allow(dead_code)]` on unused `with_definition` builders (`choices.rs:63,112,161`).
+- **Trigger / Impact:** No user-visible effect; roughly a hundred lines of unreachable intent, handler, and state remain, plus an error path that cannot fire (anti-bloat rule 7).
+- **Suggested Fix:** Delete both intent variants, enums, handlers, the `contingency_*_ci_method` fields, and `unsupported_contingency_ci_error`; render the fixed method names as constants; remove the unused builders or their `allow` attributes.
+
+### CB-1375 — Hardcoded English strings replace previously localized diagnostics labels
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stat_anova_modal/options_diagnostics.rs:57-75` (`render_tab_residuals`), `crates/ui-egui/src/egui_shell/stats_modals/stat_params_tabs.rs:172` (`render_stat_diagnostics_tab`), `crates/ui-egui/src/egui_shell/stats_modals/contingency.rs:149`, `crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs:152`
+- **Evidence:** The ANOVA Diagnostics tab previously labelled its controls with `tr(rc.locale, "stat_params.label.qq_diagnostics")` and `"stat_params.label.residuals_table"`; the R34.1 replacement uses English literals ("Residual plots, Q-Q normality checks, … generated automatically on ResultSheet tabs.", "Homogeneity of variances (Brown–Forsythe / Bartlett) — computed automatically"). Further literals: the two-group diagnostics note, "Read-only indicator: computed automatically by the engine for 2×2 tables.", and (from `21c19724`) the Analyze picker's "Search box is empty" disabled reason.
+- **Trigger / Impact:** In every non-English locale these tabs, chips, and tooltips show English; the ANOVA tab regressed from localized text (same class as CB-1321).
+- **Suggested Fix:** Add catalog keys in `crates/i18n/locales/catalog.tsv` and look them up with `tr(locale, …)`.
+
+### CB-1376 — Bottom-banner height measurement duplicates the render-time summary text builder
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs:376-414` (`bottom_banner_summary_text`, `measure_bottom_banner_height_pt`) vs `crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs:416-512` (`render_bottom_banner`)
+- **Evidence:** `21c19724` added `bottom_banner_summary_text`, a line-for-line copy of the summary arms of `render_bottom_banner`'s `match kind`; `render_center_stage` sizes `banner_rect` from the copy while the (now wrapping) label renders the original.
+- **Trigger / Impact:** Editing one copy's wording or adding a banner kind without the other makes the banner reserve the wrong height, clipping its second line or leaving blank space.
+- **Suggested Fix:** In `render_bottom_banner`, take the summary from `bottom_banner_summary_text(app, kind)` and keep only the per-kind "why" text and widget-ID prefix in the render match.
+
+### CB-1377 — New adversarial and sanity GUI sweeps contain assertions that cannot fail
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/tests/ui_shell_suite/adversarial_sweeps.rs:620-654` (`adversarial_downstream_graph_result_and_column_delete`), `crates/ui-egui/tests/ui_shell_suite/adversarial_sweeps.rs:474-545` (`adversarial_keyboard_focus_trap_and_shortcut_leak`), `crates/ui-egui/tests/ui_shell_suite/gui_sanity_sweeps.rs:1372-1450` (`vision_qa_capture_pack`)
+- **Evidence:** (a) The first block deletes the publication layout's first graph with `cascade: false` and asserts only `if non_cascade.is_ok()`; the example embeds that graph in a layout, so `has_live_dependents` always rejects the delete and the dangling-reference, render, and undo checks never run (the cascade case named in the doc comment is never exercised). (b) For the Find/Replace modal the Escape check reads `active_dialog != ActiveDialog::None`, but Find/Replace is tracked by `app_modals.find_replace_open` and never sets `active_dialog`; the shortcut-leak checks are skipped silently when no textbox is found (`if let Some(tb)`, pitfall #7). (c) `vision_qa_capture_pack` renders twelve full-window screenshots and asserts only a non-empty PNG with non-zero size.
+- **Trigger / Impact:** CI stays green if non-cascade deletion leaves dangling layout references or Escape stops closing Find/Replace; the capture pack spends suite time without testing behaviour ("Earn every test").
+- **Suggested Fix:** (a) Assert the `Conflict` error, then run the integrity checks after `cascade: true`; (b) check `find_replace_open` for that modal and return `Err` when no textbox is found; (c) make the capture pack opt-in QA tooling or give it real pixel/contrast assertions.
