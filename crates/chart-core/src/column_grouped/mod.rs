@@ -220,15 +220,16 @@ fn configure_vertical_plot_rect(
     layout: VerticalPlotLayout<'_>,
     typography: &curvebook_text::ExportTypography,
 ) {
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, layout.top_extra_pt);
-    let y_preview_axis = SegmentedAxis::build(
+    let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
         &graph.spec.y_axis,
         crate::scales::AxisOrientation::Vertical,
-        y_prev_bot,
-        y_prev_top,
+        (y_prev_bot, y_prev_top),
         layout.val_vals,
         layout.include_zero,
         layout.headroom,
+        legacy_v1,
     );
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     let mut y_margin_layout = YTickMarginLayout {
@@ -265,15 +266,12 @@ fn build_category_axis(
     px_end: f64,
     cat_vals: &[f64],
     has_categorical_ticks: bool,
+    legacy_v1: bool,
 ) -> SegmentedAxis {
     // Categorical axes use synthetic `[0.0, N]` slot bounds padded symmetrically on both sides;
     // do not let numeric-data `clamp_positive_min_at_zero` clip the left pad to `0.0` while
     // padding the right side (which shifts clusters asymmetrically left).
-    if has_categorical_ticks {
-        crate::scales::with_legacy_v1_axis_mode(true, || SegmentedAxis::build(spec, orientation, px_start, px_end, cat_vals, false, 0.0))
-    } else {
-        SegmentedAxis::build(spec, orientation, px_start, px_end, cat_vals, false, 0.0)
-    }
+    SegmentedAxis::build_with_legacy_v1_mode(spec, orientation, (px_start, px_end), cat_vals, false, 0.0, has_categorical_ticks || legacy_v1)
 }
 
 fn build_oriented_axes(
@@ -281,15 +279,16 @@ fn build_oriented_axes(
     r: crate::scene::RectPt,
     domains: &OrientedAxisDomains<'_>,
 ) -> (SegmentedAxis, SegmentedAxis, Option<SegmentedAxis>) {
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     if domains.is_horizontal {
-        let x_axis = SegmentedAxis::build(
+        let x_axis = SegmentedAxis::build_with_legacy_v1_mode(
             &graph.spec.x_axis,
             crate::scales::AxisOrientation::Horizontal,
-            r.x,
-            r.right(),
+            (r.x, r.right()),
             domains.val_vals,
             domains.include_zero,
             domains.headroom,
+            legacy_v1,
         );
         let y_axis = build_category_axis(
             &graph.spec.y_axis,
@@ -298,10 +297,19 @@ fn build_oriented_axes(
             r.y,
             domains.cat_vals,
             domains.has_categorical_ticks,
+            legacy_v1,
         );
         let y2_axis = domains.has_y2.then(|| {
             let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
-            build_category_axis(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, domains.cat_vals, domains.has_categorical_ticks)
+            build_category_axis(
+                &y2_spec,
+                crate::scales::AxisOrientation::Vertical,
+                r.bottom(),
+                r.y,
+                domains.cat_vals,
+                domains.has_categorical_ticks,
+                legacy_v1,
+            )
         });
         (x_axis, y_axis, y2_axis)
     } else {
@@ -312,20 +320,29 @@ fn build_oriented_axes(
             r.right(),
             domains.cat_vals,
             domains.has_categorical_ticks,
+            legacy_v1,
         );
-        let y_axis = SegmentedAxis::build(
+        let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
             &graph.spec.y_axis,
             crate::scales::AxisOrientation::Vertical,
-            r.bottom(),
-            r.y,
+            (r.bottom(), r.y),
             domains.val_vals,
             domains.include_zero,
             domains.headroom,
+            legacy_v1,
         );
         let y2_axis = domains.has_y2.then(|| {
             let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
             let source = if domains.y2_vals.is_empty() { domains.val_vals } else { domains.y2_vals };
-            SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, source, domains.include_zero, domains.headroom)
+            SegmentedAxis::build_with_legacy_v1_mode(
+                &y2_spec,
+                crate::scales::AxisOrientation::Vertical,
+                (r.bottom(), r.y),
+                source,
+                domains.include_zero,
+                domains.headroom,
+                legacy_v1,
+            )
         });
         (x_axis, y_axis, y2_axis)
     }

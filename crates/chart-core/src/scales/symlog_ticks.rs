@@ -26,7 +26,7 @@ pub(super) fn symlog_or_asinh_major_minor(
 
     if let Some(req) = seg.major_tick_interval.filter(|s| s.is_finite() && *s > 0.0) {
         if in_small_core {
-            let (majors, step, _) = compute_safe_linear_ticks(lo, hi, Some(req), target_major, warnings);
+            let (majors, step, _) = compute_safe_linear_ticks(lo, hi, Some(req), target_major, false, warnings);
             let minors = compute_linear_minors(lo, hi, &majors, step, seg.minor_ticks_per_interval);
             return (majors, minors, Some(step));
         }
@@ -56,7 +56,7 @@ pub(super) fn symlog_or_asinh_major_minor(
     }
 
     if in_small_core {
-        let (majors, step, _) = compute_safe_linear_ticks(lo, hi, None, target_major, warnings);
+        let (majors, step, _) = compute_safe_linear_ticks(lo, hi, None, target_major, false, warnings);
         let minors = compute_linear_minors(lo, hi, &majors, step, seg.minor_ticks_per_interval);
         return (majors, minors, Some(step));
     }
@@ -93,7 +93,7 @@ pub(super) fn symlog_or_asinh_major_minor(
     }
 
     if majors.len() < 2 {
-        let (lin_maj, lin_step, _) = compute_safe_linear_ticks(lo, hi, None, 4, warnings);
+        let (lin_maj, lin_step, _) = compute_safe_linear_ticks(lo, hi, None, 4, false, warnings);
         if lin_maj.len() >= 2 {
             return (lin_maj, Vec::new(), Some(lin_step));
         }

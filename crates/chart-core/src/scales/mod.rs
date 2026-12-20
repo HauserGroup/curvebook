@@ -38,6 +38,7 @@ pub use dispersion::{collect_graph_dispersion_labels, dispersion_caption_for_gra
 pub use legend_merge::merge_and_dedupe_legend_entries;
 pub use mapping::{AxisMapping, ErrorBarMappedPt, ScaleDiagnostics, scale_inverse, scale_transform};
 pub use position::{DodgedSlot, deterministic_beeswarm_offsets, dodge_cluster_slots, dodge_contingency_bars, dodge_span_interval, stack_intervals};
+pub(crate) use segments::SampleAxisPolicy;
 #[doc(hidden)]
 pub use segments::sanitize_linear_range;
 pub use segments::{
@@ -45,9 +46,7 @@ pub use segments::{
     SegmentIntervalPt, SegmentedErrorBar, SegmentedPointMatch, segment_cell_rect, segment_has_manual_limits, segment_is_auto_range,
     split_polyline_across_segments,
 };
-pub(crate) use segments::{
-    clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect, with_legacy_v1_axis_mode,
-};
+pub(crate) use segments::{clip_edge_for_area_top, clip_edge_to_segment_cell, clip_point_segment_for_area_top, clip_point_segment_to_rect};
 #[cfg(test)]
 pub(crate) use segments::{resolve_exact_domain_with_warnings, resolve_sample_segment_domain};
 pub use shapes::{draw_arrow, summarize_warnings};
@@ -424,6 +423,7 @@ mod tests {
             major_tick_interval: None,
             minor_ticks_per_interval: 0,
             auto_log_minor_ticks: true,
+            legacy_v1_axis_mode: false,
         };
         let policy = LocaleNumberPolicy::publication();
         let tick_cfg =
@@ -482,7 +482,7 @@ mod tests {
         let un_q1 = ex_map.unmap_coord(50.0, 0.0, 200.0).expect("unmap quarter coord");
         assert!((un_q1 - (-5e307)).abs() / 5e307 < 1e-9, "un_q1={un_q1:e}");
 
-        let (ext_ticks, ext_step, _) = compute_safe_linear_ticks(-1e308, 1e308, None, 6, &mut w_ext);
+        let (ext_ticks, ext_step, _) = compute_safe_linear_ticks(-1e308, 1e308, None, 6, false, &mut w_ext);
         assert!(ext_step.is_finite() && ext_step > 0.0 && ext_ticks.len() >= 2);
         assert!(ext_ticks.iter().all(|v| v.is_finite()));
         assert!(ext_ticks.iter().any(|&v| v < 0.0) && ext_ticks.iter().any(|&v| v > 0.0));
@@ -501,6 +501,7 @@ mod tests {
             major_tick_interval: None,
             minor_ticks_per_interval: 0,
             auto_log_minor_ticks: false,
+            legacy_v1_axis_mode: false,
         };
 
         // Ascending Linear, Log10, and Reciprocal: +inf -> span_end_pt, -inf/NaN -> span_start_pt.
@@ -630,7 +631,7 @@ mod tests {
             assert!(w <= 55.0 + 1e-6, "line '{line}' exceeded width 55.0: {w}");
         }
 
-        // HV-043: an overlong non-first word must never remain in `cur` to produce mid-line `…` or `……`.
+        // an overlong non-first word must never remain in `cur` to produce mid-line `…` or `……`.
         let overlong = super::wrap_plain_lines_bounded("Hi SuperLongUnbreakableIdentifierXYZ a b", 48.0, 3, 10.0, typo);
         for line in &overlong {
             assert!(!line.contains("\u{2026}\u{2026}"), "double ellipsis in line: {overlong:?}");
@@ -639,7 +640,7 @@ mod tests {
             }
         }
 
-        // HV-044: shared truncator guards non-finite and non-positive max_w cleanly.
+        // shared truncator guards non-finite and non-positive max_w cleanly.
         assert_eq!(super::truncate_plain_to_width_pt("Hello", f64::NAN, 10.0, typo), "Hello");
         assert_eq!(super::truncate_plain_to_width_pt("Hello", 0.0, 10.0, typo), "Hello");
         let bold_trunc = super::truncate_plain_to_width_pt_with_weight("VeryLongBoldHeaderLabel", 35.0, 10.0, curvebook_text::SpanWeight::Bold, typo);
@@ -677,7 +678,7 @@ mod tests {
             "fractional interval < 0.5 must emit major_tick_interval_ignored: {warnings:?}"
         );
 
-        // HV-410: explicit interval 1.0 honors seg.auto_log_minor_ticks = false, rejects Asinh log10 minors, and caps > 12 decades.
+        // explicit interval 1.0 honors seg.auto_log_minor_ticks = false, rejects Asinh log10 minors, and caps > 12 decades.
         spec.segments[0].major_tick_interval = Some(1.0);
         spec.segments[0].auto_log_minor_ticks = false;
         spec.segments[0].minor_ticks_per_interval = 0;
@@ -729,7 +730,7 @@ mod tests {
         use curvebook_doc::{AxisSegment, AxisSpec};
         use curvebook_math::AxisScale;
 
-        // HV-411: Log10 segment + Linear segment should classify -5.0 as out_of_segment_skipped, not non_positive_on_log_axis.
+        // Log10 segment + Linear segment should classify -5.0 as out_of_segment_skipped, not non_positive_on_log_axis.
         let mut spec = AxisSpec::linear("Y");
         spec.segments = vec![
             AxisSegment { scale: AxisScale::Log10, min: Some(1.0), max: Some(10.0), length_share: 0.5, ..AxisSegment::default() },
@@ -749,7 +750,7 @@ mod tests {
         assert_eq!(diag.non_positive_log_skipped, 0, "mixed Log10+Linear axis must not misclassify -5.0 as log rejection");
         assert_eq!(diag.out_of_segment_skipped, 1);
 
-        // HV-412: Reciprocal tiny same-sign values (< 1e-154) and extreme near-f64::MAX values stay valid.
+        // Reciprocal tiny same-sign values (< 1e-154) and extreme near-f64::MAX values stay valid.
         let mut rec_small = AxisSpec::linear("Y");
         rec_small.segments = vec![AxisSegment { scale: AxisScale::Reciprocal, min: Some(1e-200), max: None, ..AxisSegment::default() }];
         let ax_small = super::ResolvedAxis::resolve_from_samples(
@@ -809,7 +810,7 @@ mod tests {
             .any(|p| matches!(p, crate::scene::ScenePrimitive::Text(t) if t.rich.spans.iter().any(|s| s.slope == SpanSlope::Italic)));
         assert!(has_sup && has_italic, "bottom multi-column legend must preserve superscript and italic RichText spans");
 
-        // HV-269: Log10 colorbar parses TeX tick superscripts and non-HTML TeX titles.
+        // Log10 colorbar parses TeX tick superscripts and non-HTML TeX titles.
         let mut cb_scene = crate::scene::ChartScene::new("cb-log", "CB", 240.0, 200.0, Some(Rgba8::WHITE));
         let style = crate::UNIFIED_V1_STYLE;
         let spec = super::ContinuousColorSpec {

@@ -620,44 +620,25 @@ pub(crate) fn is_task_eligible_tool(tool_name: &str, arguments: &Value) -> bool 
 /// or a step it cannot classify, runs synchronously instead (`CB-1112`). Malformed batches are not
 /// task-eligible either, so the synchronous path reports their validation errors.
 fn is_task_eligible_batch(arguments: &Value) -> bool {
-    let Some(obj) = arguments.as_object() else {
+    let Ok(parsed) = serde_json::from_value::<crate::tools::CommandBatchArgs>(arguments.clone()) else {
         return false;
     };
-    // Mirror `CommandBatchArgs` (`#[serde(deny_unknown_fields)]`) so malformed batches take the
-    // synchronous validation path and return immediate JSON-RPC `InvalidParams` (`HV-664`).
-    if obj.keys().any(|k| !matches!(k.as_str(), "commands" | "atomic")) {
+    let _ = parsed.atomic;
+    if parsed.commands.len() > crate::tools::MAX_BATCH_COMMANDS {
         return false;
     }
-    if let Some(atomic) = obj.get("atomic")
-        && !(atomic.is_null() || atomic.is_boolean())
-    {
-        return false;
-    }
-    let Some(commands) = obj.get("commands").and_then(Value::as_array) else {
-        return false;
-    };
-    if commands.len() > crate::tools::MAX_BATCH_COMMANDS {
-        return false;
-    }
-    commands.iter().all(|step| {
-        let Some(step_obj) = step.as_object() else {
+    parsed.commands.into_iter().all(|step| {
+        if !step.is_object() {
+            return false;
+        }
+        let Ok(item_args) = serde_json::from_value::<crate::tools::CommandRunArgs>(step) else {
             return false;
         };
-        if step_obj.keys().any(|k| !matches!(k.as_str(), "command_id" | "params")) {
+        if !matches!(item_args.params, None | Some(Value::Null | Value::Object(_))) {
             return false;
         }
-        if let Some(params) = step_obj.get("params")
-            && !(params.is_null() || params.is_object())
-        {
-            return false;
-        }
-        step_obj
-            .get("command_id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .and_then(|id| registry().get(id))
-            .is_some_and(|spec| !has_irreversible_side_effect(spec.effects))
+        let id = item_args.command_id.trim();
+        !id.is_empty() && registry().get(id).is_some_and(|spec| !has_irreversible_side_effect(spec.effects))
     })
 }
 
@@ -743,7 +724,7 @@ mod tests {
             "atomic": true,
             "commands": [{ "command_id": "sheet.createData", "params": { "title": "A" } }]
         })));
-        // Unknown top-level key (`HV-664`)
+        // Unknown top-level key
         assert!(!is_task_eligible_batch(&json!({
             "commands": [{ "command_id": "sheet.createData" }],
             "extra": 1

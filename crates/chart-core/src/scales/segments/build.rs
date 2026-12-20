@@ -15,6 +15,7 @@ pub(super) fn resolve_all_segment_domains(
     shares: &[f64],
     source: DomainResolveSource<'_>,
     axis_title: &str,
+    legacy_v1_axis_mode: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Vec<(f64, f64)> {
     let n = raw_segments.len();
@@ -27,7 +28,15 @@ pub(super) fn resolve_all_segment_domains(
                 resolve_segment_domain(seg, data_bounds, autolimit_margin, None, axis_title, warnings)
             }
             DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin } => {
-                resolve_sample_segment_domain_with_margin(seg, data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin, warnings)
+                resolve_sample_segment_domain_with_margin(
+                    seg,
+                    data_values,
+                    include_zero_if_linear,
+                    top_headroom_frac,
+                    autolimit_margin,
+                    legacy_v1_axis_mode,
+                    warnings,
+                )
             }
         };
         return vec![domain];
@@ -52,7 +61,7 @@ pub(super) fn resolve_all_segment_domains(
         return out;
     }
 
-    let overall = compute_overall_multi_segment_bounds(raw_segments, source, warnings);
+    let overall = compute_overall_multi_segment_bounds(raw_segments, source, legacy_v1_axis_mode, warnings);
     let partitioned = partition_multi_segment_bounds(raw_segments, shares, &exp_mins, &exp_maxs, overall);
 
     let mut prev_hi = None;
@@ -69,6 +78,7 @@ pub(super) fn resolve_all_segment_domains(
 fn compute_overall_multi_segment_bounds(
     raw_segments: &[AxisSegment],
     source: DomainResolveSource<'_>,
+    legacy_v1_axis_mode: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> Option<(f64, f64)> {
     let first_seg = raw_segments.first()?;
@@ -112,9 +122,9 @@ fn compute_overall_multi_segment_bounds(
                 return None;
             }
             let mut ov_lo = if !valid_lo.is_empty() {
-                sample_auto_domain_min(&valid_lo, first_scale, include_zero_if_linear, autolimit_margin)
+                sample_auto_domain_min(&valid_lo, first_scale, include_zero_if_linear, autolimit_margin, legacy_v1_axis_mode)
             } else {
-                sample_auto_domain_min(&valid_hi, last_scale, include_zero_if_linear, autolimit_margin)
+                sample_auto_domain_min(&valid_hi, last_scale, include_zero_if_linear, autolimit_margin, legacy_v1_axis_mode)
             };
             let mut ov_hi = if !valid_hi.is_empty() {
                 sample_auto_domain_max(&valid_hi, last_scale, top_headroom_frac, autolimit_margin)
@@ -707,7 +717,7 @@ pub(crate) fn resolve_sample_segment_domain(
     top_headroom_frac: f64,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
-    resolve_sample_segment_domain_with_margin(seg, data_values, include_zero_if_linear, top_headroom_frac, None, warnings)
+    resolve_sample_segment_domain_with_margin(seg, data_values, include_zero_if_linear, top_headroom_frac, None, false, warnings)
 }
 
 pub(crate) fn resolve_sample_segment_domain_with_margin(
@@ -716,6 +726,7 @@ pub(crate) fn resolve_sample_segment_domain_with_margin(
     include_zero_if_linear: bool,
     top_headroom_frac: f64,
     autolimit_margin: Option<(f64, f64)>,
+    legacy_v1_axis_mode: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (f64, f64) {
     let scale = seg.scale;
@@ -725,7 +736,8 @@ pub(crate) fn resolve_sample_segment_domain_with_margin(
     let explicit_min = parse_explicit_bound(seg.min, scale, "minimum", warnings);
     let explicit_max = parse_explicit_bound(seg.max, scale, "maximum", warnings);
 
-    let mut dmin = explicit_min.unwrap_or_else(|| sample_auto_domain_min(&seg_valid, scale, include_zero_if_linear, autolimit_margin));
+    let mut dmin =
+        explicit_min.unwrap_or_else(|| sample_auto_domain_min(&seg_valid, scale, include_zero_if_linear, autolimit_margin, legacy_v1_axis_mode));
     let mut dmax = explicit_max.unwrap_or_else(|| sample_auto_domain_max(&seg_valid, scale, top_headroom_frac, autolimit_margin));
 
     if explicit_min.is_none()
@@ -770,7 +782,7 @@ pub(crate) fn resolve_sample_segment_domain_with_margin(
         let neg: Vec<f64> = seg_valid.iter().copied().filter(|&v| v < 0.0).collect();
         let chosen = if !pos.is_empty() { &pos } else { &neg };
         if !chosen.is_empty() {
-            let mut rmin = sample_auto_domain_min(chosen, AxisScale::Reciprocal, false, None);
+            let mut rmin = sample_auto_domain_min(chosen, AxisScale::Reciprocal, false, None, legacy_v1_axis_mode);
             let mut rmax = sample_auto_domain_max(chosen, AxisScale::Reciprocal, top_headroom_frac, None);
             if is_degenerate_domain(rmin, rmax, AxisScale::Reciprocal) {
                 (rmin, rmax) = expand_degenerate_domain(rmin, AxisScale::Reciprocal);

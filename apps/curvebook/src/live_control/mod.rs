@@ -26,6 +26,7 @@ use serde_json::Value;
 
 use crate::desktop_host::LiveControlFrameOutput;
 
+pub(crate) use transport::is_fatal_unix_accept_errno;
 #[cfg(test)]
 use transport::{promote_current_live_control_slot, serve_live_control_io_with_slot};
 pub use transport::{
@@ -262,7 +263,7 @@ fn closing_window_error_output(err: &str) -> LiveControlFrameOutput {
 }
 
 /// UI-thread callback invoked after each live-control request executes, carrying the active
-/// window's stable `preference_baseline_id` (`HV-235`).
+/// window's stable `preference_baseline_id`.
 pub type LiveControlPostHook = Box<dyn FnMut(u64, &UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
 
 /// One inbound control request queued for execution on the live UI thread.

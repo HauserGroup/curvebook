@@ -219,6 +219,11 @@ fn open_no_follow_regular_file(path: &Path, max_bytes: usize, allow_missing: boo
         // If a normal file turned into a non-surrogate reparse point (e.g. cloud placeholder)
         // between `symlink_metadata` and `open`, reopen once without `FILE_FLAG_OPEN_REPARSE_POINT`
         // so the cloud/dedup filter driver serves hydrated contents instead of raw reparse metadata.
+        // Residual window note: because `curvebook-platform` enforces `#![forbid(unsafe_code)]`,
+        // stable safe Rust cannot call `GetFileInformationByHandle` to verify
+        // `(VolumeSerialNumber, FileIndex)` identity across the reopen; the pre-open and post-open
+        // `symlink_metadata` + `fd_meta` checks below are the tightest defense possible without
+        // breaking cloud-placeholder hydration or introducing `unsafe`.
         if open_reparse_raw && crate::private_fs::is_non_surrogate_reparse_point(&fd_meta) {
             drop(file);
             let Some(hydrated) = open_once(false)? else {

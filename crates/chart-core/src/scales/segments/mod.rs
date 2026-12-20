@@ -14,9 +14,8 @@ pub(crate) use self::build::resolve_sample_segment_domain;
 pub use self::build::sanitize_linear_range;
 #[cfg(test)]
 pub(super) use self::ticks::nice_linear_bounds;
-pub(crate) use self::ticks::with_legacy_v1_axis_mode;
 pub use self::ticks::{AutoRangeHeadroomPolicy, DEFAULT_AUTORANGE_HEADROOM, segment_has_manual_limits, segment_is_auto_range};
-pub(super) use self::ticks::{legacy_v1_axis_mode, prev_nice_linear_step, target_major_ticks_for_span};
+pub(super) use self::ticks::{prev_nice_linear_step, target_major_ticks_for_span};
 
 use self::build::{default_domain_for_scale, normalize_length_shares, normalize_segment_slice, resolve_all_segment_domains};
 
@@ -66,6 +65,9 @@ pub struct ResolvedSegment {
     pub minor_ticks_per_interval: u8,
     /// Whether `Log10` segments with `minor_ticks_per_interval == 0` draw conventional `2..=9 × 10^k` minor ticks.
     pub auto_log_minor_ticks: bool,
+    /// When `true`, preserve LegacyV1 linear auto-range/tick behavior (no zero-clamp or prev-step alignment).
+    #[doc(hidden)]
+    pub legacy_v1_axis_mode: bool,
 }
 
 impl ResolvedSegment {
@@ -251,6 +253,13 @@ pub(super) enum DomainResolveSource<'a> {
     Samples { data_values: &'a [f64], include_zero_if_linear: bool, top_headroom_frac: f64, autolimit_margin: Option<(f64, f64)> },
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SampleAxisPolicy {
+    pub(crate) include_zero_if_linear: bool,
+    pub(crate) top_headroom_frac: f64,
+    pub(crate) legacy_v1_axis_mode: bool,
+}
+
 impl ResolvedAxis {
     /// Resolve an [`AxisSpec`] over `plot_rect` along `orientation`, clamping invalid domains and
     /// normalizing `length_share` weights into `length_fraction`.
@@ -272,17 +281,19 @@ impl ResolvedAxis {
             axis_start_pt,
             axis_end_pt,
             DomainResolveSource::Bounds { data_bounds, autolimit_margin: spec.autolimit_margin },
+            false,
             warnings,
         )
     }
 
-    /// Resolve an [`AxisSpec`] over an explicit point span `span_pt = (start_pt, end_pt)` using exact domain bounds.
+    /// Resolve an [`AxisSpec`] over an explicit point span with explicit LegacyV1 axis policy.
     #[must_use]
-    pub(crate) fn resolve_exact(
+    pub(crate) fn resolve_exact_with_legacy_v1_mode(
         spec: &AxisSpec,
         orientation: AxisOrientation,
         span_pt: (f64, f64),
         exact_bounds: (f64, f64),
+        legacy_v1_axis_mode: bool,
         warnings: &mut Vec<ChartWarning>,
     ) -> Self {
         if spec.segments.len() <= 1 {
@@ -301,6 +312,7 @@ impl ResolvedAxis {
                     major_tick_interval: seg.and_then(|s| s.major_tick_interval),
                     minor_ticks_per_interval: seg.map_or(0, |s| s.minor_ticks_per_interval),
                     auto_log_minor_ticks: seg.is_none_or(|s| s.auto_log_minor_ticks),
+                    legacy_v1_axis_mode,
                 }],
                 breaks: Vec::new(),
                 axis_start_pt: span_pt.0,
@@ -313,6 +325,7 @@ impl ResolvedAxis {
                 span_pt.0,
                 span_pt.1,
                 DomainResolveSource::Bounds { data_bounds: Some(exact_bounds), autolimit_margin: spec.autolimit_margin },
+                legacy_v1_axis_mode,
                 warnings,
             )
         }
@@ -329,12 +342,38 @@ impl ResolvedAxis {
         top_headroom_frac: f64,
         warnings: &mut Vec<ChartWarning>,
     ) -> Self {
+        Self::resolve_from_samples_with_policy(
+            spec,
+            orientation,
+            span_pt,
+            data_values,
+            SampleAxisPolicy { include_zero_if_linear, top_headroom_frac, legacy_v1_axis_mode: false },
+            warnings,
+        )
+    }
+
+    /// Resolve a segmented axis from raw samples with explicit LegacyV1 axis policy.
+    #[must_use]
+    pub(crate) fn resolve_from_samples_with_policy(
+        spec: &AxisSpec,
+        orientation: AxisOrientation,
+        span_pt: (f64, f64),
+        data_values: &[f64],
+        policy: SampleAxisPolicy,
+        warnings: &mut Vec<ChartWarning>,
+    ) -> Self {
         Self::resolve_with_source(
             spec,
             orientation,
             span_pt.0,
             span_pt.1,
-            DomainResolveSource::Samples { data_values, include_zero_if_linear, top_headroom_frac, autolimit_margin: spec.autolimit_margin },
+            DomainResolveSource::Samples {
+                data_values,
+                include_zero_if_linear: policy.include_zero_if_linear,
+                top_headroom_frac: policy.top_headroom_frac,
+                autolimit_margin: spec.autolimit_margin,
+            },
+            policy.legacy_v1_axis_mode,
             warnings,
         )
     }
@@ -345,6 +384,7 @@ impl ResolvedAxis {
         axis_start_pt: f64,
         axis_end_pt: f64,
         source: DomainResolveSource<'_>,
+        legacy_v1_axis_mode: bool,
         warnings: &mut Vec<ChartWarning>,
     ) -> Self {
         let raw_segments = normalize_segment_slice(&spec.segments, &spec.title, warnings);
@@ -358,7 +398,7 @@ impl ResolvedAxis {
         let usable_len = (total_len - gap_pt * (num_gaps as f64)).max(1.0);
 
         let shares = normalize_length_shares(&raw_segments);
-        let domains = resolve_all_segment_domains(&raw_segments, &shares, source, &spec.title, warnings);
+        let domains = resolve_all_segment_domains(&raw_segments, &shares, source, &spec.title, legacy_v1_axis_mode, warnings);
         let mut resolved = Vec::with_capacity(n);
         let mut breaks = Vec::with_capacity(num_gaps);
         let mut cursor = axis_start_pt;
@@ -381,6 +421,7 @@ impl ResolvedAxis {
                 major_tick_interval: seg.major_tick_interval,
                 minor_ticks_per_interval: seg.minor_ticks_per_interval,
                 auto_log_minor_ticks: seg.auto_log_minor_ticks,
+                legacy_v1_axis_mode,
             });
 
             if idx + 1 < n {
@@ -1033,6 +1074,7 @@ mod tests {
                 major_tick_interval: None,
                 minor_ticks_per_interval: 0,
                 auto_log_minor_ticks: false,
+                legacy_v1_axis_mode: false,
             }],
             breaks: Vec::new(),
             axis_start_pt: 0.0,
