@@ -96,54 +96,24 @@ pub(crate) fn run_rm_one_way_reml(
         MixedModelDfMethod::KenwardRoger => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Kenward-Roger df", df_resid),
         MixedModelDfMethod::Satterthwaite => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Satterthwaite df", df_resid),
     };
-    let f_trt = trt_term.f_statistic.unwrap_or(0.0);
-    let p_trt = trt_term.p_value.unwrap_or(1.0);
-    push_scalar(out, "F (treatment)", None, f_trt);
-    push_scalar(out, "P value", None, p_trt);
-    push_scalar(out, "Denominator df", None, denom_df);
-    if let Some(pe) = trt_term.partial_eta_squared {
-        push_scalar(out, "Partial eta squared", None, pe);
-    }
-
-    let mut headers = vec!["SS", "df", "MS", "F", "P value", "Denom df"];
-    if anova_spec.compute_effect_sizes {
-        headers.push("Partial eta squared");
-    }
-    let ss_res = sigma2_e * denom_df;
-    let mut row_trt = vec![
-        num_cell(trt_term.ss),
-        num_cell(trt_term.df),
-        num_cell(trt_term.ms),
-        num_cell(f_trt),
-        p_cell_at_alpha(p_trt, p_fmt, confidence.alpha()),
-        num_cell(denom_df),
-    ];
-    let mut row_res = vec![num_cell(ss_res), num_cell(denom_df), num_cell(sigma2_e), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
-    if anova_spec.compute_effect_sizes {
-        row_trt.push(opt_num_cell(trt_term.partial_eta_squared));
-        row_res.push(ResultCell::Empty);
-    }
     let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
     let gg_not_applied_under_cs = matches!(
         anova_spec.method,
         OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
     ) && anova_spec.residual_covariance == ResidualCovariance::CompoundSymmetry;
-    let rm_title = if is_lognormal { "Lognormal RM one-way ANOVA (Mixed-effects REML)" } else { "RM one-way ANOVA (Mixed-effects REML)" };
-    let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)
-        .headers(headers)
-        .row("Treatment (between columns)", row_trt)
-        .row("Residual (REML)", row_res);
-    if is_lognormal {
-        rm_tab.push_footnote(
-            "Lognormal RM mixed-effects REML evaluated on ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
-        );
-    }
-    if gg_not_applied_under_cs {
-        rm_tab.push_footnote(
-            "Warning: Geisser-Greenhouse non-sphericity adjustment was not applied under CompoundSymmetry REML (which assumes equal within-subject variance and correlation); Unstructured residual covariance models arbitrary within-subject covariances without assuming sphericity.",
-        );
-    }
-    out.tabs.push(rm_tab.build());
+    emit_rm_one_way_reml_anova_summary(
+        out,
+        trt_term,
+        RmOneWayRemlSummaryOpts {
+            sigma2_e,
+            denom_df,
+            compute_effect_sizes: anova_spec.compute_effect_sizes,
+            is_lognormal,
+            gg_not_applied_under_cs,
+            confidence,
+            p_fmt,
+        },
+    );
     if is_lognormal {
         let mut cond_inputs = Vec::with_capacity(k);
         for (pos, &col_idx) in indices.iter().enumerate() {
@@ -294,7 +264,7 @@ pub(crate) fn run_rm_one_way_reml(
             &[(String::from("Selected columns"), scan.non_numeric_cells)],
         );
     }
-    append_small_sample_note(&mut out.checklist, &[scan.blocks.len()], "subjects");
+    append_small_sample_note(&mut out.checklist, &[n_subjects], "subjects");
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
     Ok(out.clone())
@@ -729,4 +699,108 @@ fn run_grouped_run_blocked_anova_sheet(
     append_uncheckable_assumptions(&mut out.checklist, None);
     sanitize_result_sheet_floats(out)?;
     Ok(out.clone())
+}
+
+struct RmOneWayRemlSummaryOpts {
+    sigma2_e: f64,
+    denom_df: f64,
+    compute_effect_sizes: bool,
+    is_lognormal: bool,
+    gg_not_applied_under_cs: bool,
+    confidence: ConfidenceLevel,
+    p_fmt: PValueFormat,
+}
+
+fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::results::FactorialAnovaTerm, opts: RmOneWayRemlSummaryOpts) {
+    let RmOneWayRemlSummaryOpts { sigma2_e, denom_df, compute_effect_sizes, is_lognormal, gg_not_applied_under_cs, confidence, p_fmt } = opts;
+    if let Some(f_trt) = trt_term.f_statistic {
+        push_scalar(out, "F (treatment)", None, f_trt);
+    }
+    if let Some(p_trt) = trt_term.p_value {
+        push_scalar(out, "P value", None, p_trt);
+    }
+    push_scalar(out, "Denominator df", None, denom_df);
+    if let Some(pe) = trt_term.partial_eta_squared {
+        push_scalar(out, "Partial eta squared", None, pe);
+    }
+
+    let mut headers = vec!["SS", "df", "MS", "F", "P value", "Denom df"];
+    if compute_effect_sizes {
+        headers.push("Partial eta squared");
+    }
+    let ss_res = sigma2_e * denom_df;
+    let mut row_trt = vec![
+        num_cell(trt_term.ss),
+        num_cell(trt_term.df),
+        num_cell(trt_term.ms),
+        opt_num_cell(trt_term.f_statistic),
+        trt_term.p_value.map_or(ResultCell::Empty, |p| p_cell_at_alpha(p, p_fmt, confidence.alpha())),
+        num_cell(denom_df),
+    ];
+    let mut row_res = vec![num_cell(ss_res), num_cell(denom_df), num_cell(sigma2_e), ResultCell::Empty, ResultCell::Empty, ResultCell::Empty];
+    if compute_effect_sizes {
+        row_trt.push(opt_num_cell(trt_term.partial_eta_squared));
+        row_res.push(ResultCell::Empty);
+    }
+    let rm_title = if is_lognormal { "Lognormal RM one-way ANOVA (Mixed-effects REML)" } else { "RM one-way ANOVA (Mixed-effects REML)" };
+    let mut rm_tab = TabBuilder::new("rm-one-way-anova", rm_title, ResultTabKind::AnovaTable)
+        .headers(headers)
+        .row("Treatment (between columns)", row_trt)
+        .row("Residual (REML)", row_res);
+    if is_lognormal {
+        rm_tab.push_footnote(
+            "Lognormal RM mixed-effects REML evaluated on ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
+        );
+    }
+    if gg_not_applied_under_cs {
+        rm_tab.push_footnote(
+            "Warning: Geisser-Greenhouse non-sphericity adjustment was not applied under CompoundSymmetry REML (which assumes equal within-subject variance and correlation); Unstructured residual covariance models arbitrary within-subject covariances without assuming sphericity.",
+        );
+    }
+    out.tabs.push(rm_tab.build());
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{RmOneWayRemlSummaryOpts, emit_rm_one_way_reml_anova_summary};
+    use crate::results::FactorialAnovaTerm;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, OneWayAnovaSpec, PValueFormat, ResultCell, ResultSheet, SheetId};
+    use curvebook_math::ConfidenceLevel;
+
+    #[test]
+    fn rm_one_way_reml_summary_omits_f_and_p_when_undefined() {
+        let spec = AnalysisSpec::new(SheetId::new("res"), SheetId::new("data"), AnalysisKind::OneWayAnova(OneWayAnovaSpec::default())).unwrap();
+        let mut out = ResultSheet::new(spec).unwrap();
+        let trt_term = FactorialAnovaTerm {
+            name: String::from("Treatment (between columns)"),
+            ss: 0.0,
+            df: 0.0,
+            ms: 0.0,
+            f_statistic: None,
+            p_value: None,
+            den_df: None,
+            partial_eta_squared: None,
+            partial_eta_squared_ci: None,
+            eta_squared: None,
+        };
+        emit_rm_one_way_reml_anova_summary(
+            &mut out,
+            &trt_term,
+            RmOneWayRemlSummaryOpts {
+                sigma2_e: 1.5,
+                denom_df: 10.0,
+                compute_effect_sizes: true,
+                is_lognormal: false,
+                gg_not_applied_under_cs: false,
+                confidence: ConfidenceLevel::DEFAULT_95,
+                p_fmt: PValueFormat::default(),
+            },
+        );
+        assert!(out.scalars.iter().all(|s| s.key != "F (treatment)" && s.key != "P value"), "must not fabricate F/P scalars: {:?}", out.scalars);
+        let tab = out.tabs.iter().find(|t| t.id == "rm-one-way-anova").expect("rm-one-way-anova tab");
+        assert_eq!(tab.rows[0][3], ResultCell::Empty, "F cell must be Empty");
+        assert_eq!(tab.rows[0][4], ResultCell::Empty, "P cell must be Empty");
+    }
 }

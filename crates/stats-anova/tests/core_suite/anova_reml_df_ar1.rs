@@ -852,3 +852,100 @@ fn all_three_reml_solvers_preserve_scale_invariance_at_1e_pm_160() {
         }
     }
 }
+
+#[test]
+fn rm_one_way_reml_small_sample_checklist_counts_all_fitted_subjects() {
+    use curvebook_doc::{Cell, ColumnDesignHint, ColumnTable, DataSheet, OneWayAnovaSpec, OneWayMethod, TableArchetype};
+    use curvebook_stats_core::assumptions::SMALL_SAMPLE_NOTE_TITLE;
+
+    let build_all_incomplete = |n_subjects: usize| {
+        let mut ct = ColumnTable::new(ColumnDesignHint::default(), 3, n_subjects).unwrap();
+        for (idx, lbl) in ["T0", "T1", "T2"].iter().enumerate() {
+            ct.data_sets[idx].title = (*lbl).to_owned();
+        }
+        for s in 0..n_subjects {
+            let missing_col = s % 3;
+            for c in 0..3 {
+                if c != missing_col {
+                    ct.data_sets[c].cells[s][0] = Cell::number(10.0 + (s as f64) * 1.1 + (c as f64) * 3.0 + ((s * c) as f64) * 0.2);
+                }
+            }
+        }
+        DataSheet::new("rm-reml-incomplete", "RM REML Incomplete", TableArchetype::Column(ct)).unwrap()
+    };
+
+    let spec = OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false });
+
+    // 6 subjects, every subject missing 1 timepoint (scan.blocks.len() == 0, n_subjects == 6) -> NO small-sample warning.
+    let rs6 = run_kind(&build_all_incomplete(6), AnalysisKind::OneWayAnova(spec.clone())).unwrap();
+    assert!(
+        rs6.checklist.iter().all(|c| c.assumption != SMALL_SAMPLE_NOTE_TITLE),
+        "6 fitted REML subjects must not emit small-sample warning: {:?}",
+        rs6.checklist
+    );
+
+    // 4 subjects, every subject missing 1 timepoint (scan.blocks.len() == 0, n_subjects == 4) -> warns 4 subjects, NOT 0 / omitted.
+    let rs4 = run_kind(&build_all_incomplete(4), AnalysisKind::OneWayAnova(spec)).unwrap();
+    let note4 = rs4.checklist.iter().find(|c| c.assumption == SMALL_SAMPLE_NOTE_TITLE).expect("4 subjects should emit small sample note");
+    let metric4 = note4.diagnostic_metric.as_deref().unwrap_or("");
+    assert_eq!(metric4, "min n = 4 (subjects)", "expected 4 subjects in metric, got {metric4}");
+}
+
+#[test]
+fn ar1_and_random_intercept_reml_preserve_kr_and_satterthwaite_at_extreme_scales() {
+    use curvebook_doc::MixedModelDfMethod;
+    use curvebook_math::linalg::DenseMatrix;
+    use curvebook_stats_anova::{fit_ar1_rm_reml_with_df_method, fit_random_intercept_reml_with_df_method};
+
+    let mut x_data = Vec::new();
+    let mut y_base = Vec::new();
+    let mut c_ids = Vec::new();
+    let mut t_ids = Vec::new();
+    for subj in 0..8_usize {
+        let re = (subj as f64 - 3.5) * 2.2;
+        for tp in 0..3_usize {
+            let x1 = if tp == 1 { 1.0 } else { 0.0 };
+            let x2 = if tp == 2 { 1.0 } else { 0.0 };
+            let eps = (((subj * 11 + tp * 7) % 9) as f64 - 4.0) * 0.25;
+            x_data.extend_from_slice(&[1.0, x1, x2]);
+            y_base.push(15.0 + re + 1.8 * x1 + 4.1 * x2 + eps);
+            c_ids.push(subj);
+            t_ids.push(tp);
+        }
+    }
+    let n = y_base.len();
+    let x = DenseMatrix::from_row_major(n, 3, x_data).unwrap();
+    let labels = vec!["0".to_owned(), "1".to_owned(), "2".to_owned()];
+
+    for df_method in [MixedModelDfMethod::KenwardRoger, MixedModelDfMethod::Satterthwaite] {
+        let ar1_base = fit_ar1_rm_reml_with_df_method(&x, &y_base, &c_ids, &t_ids, &labels, &[("Time", 1, 2)], df_method).unwrap();
+        let ri_base = fit_random_intercept_reml_with_df_method(&x, &y_base, &c_ids, &[("Time", 1, 2)], df_method).unwrap();
+
+        for &scale in &[1e-16_f64, 1e-100_f64, 1e100_f64] {
+            let y_s: Vec<f64> = y_base.iter().map(|&v| v * scale).collect();
+            let ar1_s = fit_ar1_rm_reml_with_df_method(&x, &y_s, &c_ids, &t_ids, &labels, &[("Time", 1, 2)], df_method).unwrap();
+            assert_approx_eq(ar1_s.rho, ar1_base.rho, 1e-6, 1e-6, "AR1 rho scale invariance");
+            assert_approx_eq(
+                ar1_s.fixed_terms[0].f_statistic.unwrap(),
+                ar1_base.fixed_terms[0].f_statistic.unwrap(),
+                1e-6,
+                1e-6,
+                "AR1 F scale invariance",
+            );
+            assert_approx_eq(ar1_s.kenward_roger_df[0], ar1_base.kenward_roger_df[0], 1e-6, 1e-6, "AR1 KR df scale invariance");
+            assert_approx_eq(ar1_s.satterthwaite_df[0], ar1_base.satterthwaite_df[0], 1e-6, 1e-6, "AR1 Sat df scale invariance");
+
+            let ri_s = fit_random_intercept_reml_with_df_method(&x, &y_s, &c_ids, &[("Time", 1, 2)], df_method).unwrap();
+            assert_approx_eq(ri_s.icc, ri_base.icc, 1e-8, 1e-8, "RI ICC scale invariance");
+            assert_approx_eq(
+                ri_s.fixed_terms[0].f_statistic.unwrap(),
+                ri_base.fixed_terms[0].f_statistic.unwrap(),
+                1e-8,
+                1e-8,
+                "RI F scale invariance",
+            );
+            assert_approx_eq(ri_s.kenward_roger_df[0], ri_base.kenward_roger_df[0], 1e-8, 1e-8, "RI KR df scale invariance");
+            assert_approx_eq(ri_s.satterthwaite_df[0], ri_base.satterthwaite_df[0], 1e-8, 1e-8, "RI Sat df scale invariance");
+        }
+    }
+}

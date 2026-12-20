@@ -485,3 +485,79 @@ fn executed_one_way_multiplicity_method_matches_all_runtime_fallbacks() {
         assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::TrimmedMeansAnova, keep)), keep);
     }
 }
+
+#[test]
+fn reml_dunnett_factor_loadings_stay_exact_at_extreme_y_scales() {
+    use super::families::factor_loadings_from_cov_vectors;
+    use super::{RemlContrastModel, factorial_design_vector};
+    use curvebook_doc::MixedModelDfMethod;
+    use curvebook_math::linalg::DenseMatrix;
+    use std::collections::BTreeSet;
+
+    // 3-group model with unequal treatment precision and shared control variance -> exact rank-1 correlation structure.
+    let basis = vec![vec![vec![0.0, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]]];
+    let subsets = vec![vec![0]];
+    let observed: BTreeSet<Vec<usize>> = (0..3).map(|g| vec![g]).collect();
+    let phi = DenseMatrix::from_row_major(3, 3, vec![0.5, -0.5, -0.5, -0.5, 0.9, 0.5, -0.5, 0.5, 1.1]).unwrap();
+    let w_info_inv = DenseMatrix::from_row_major(1, 1, vec![1.0]).unwrap();
+    let pmp = DenseMatrix::zeros(3, 3).unwrap();
+
+    let eval_at_scale = |y_scale: f64| {
+        let model = RemlContrastModel {
+            factor_levels: vec![3],
+            factor_basis: basis.clone(),
+            subsets: subsets.clone(),
+            total_cols: 3,
+            row_proj: DenseMatrix::identity(3).unwrap(),
+            col_map: vec![Some(0), Some(1), Some(2)],
+            beta: vec![1.0, 0.5, -0.3],
+            phi: phi.clone(),
+            phi_a: phi.clone(),
+            w_info_inv: w_info_inv.clone(),
+            phi_m_phi: vec![pmp.clone()],
+            n_minus_p: 24.0,
+            y_scale,
+            df_method: MixedModelDfMethod::KenwardRoger,
+            observed_cells: observed.clone(),
+        };
+        let w0 = factorial_design_vector(3, &subsets, &basis, &[0]);
+        let w1 = factorial_design_vector(3, &subsets, &basis, &[1]);
+        let w2 = factorial_design_vector(3, &subsets, &basis, &[2]);
+        let p1 = model.eval_weight_vecs(&w1, &w0).unwrap().unwrap();
+        let p2 = model.eval_weight_vecs(&w2, &w0).unwrap().unwrap();
+        factor_loadings_from_cov_vectors(&[(1, 0, p1), (2, 0, p2)]).expect("must not downgrade to SMM")
+    };
+
+    let base = eval_at_scale(1.0);
+    for &scale in &[1e-180_f64, 1e180_f64] {
+        let got = eval_at_scale(scale);
+        assert_eq!(got.len(), base.len());
+        for (a, b) in got.iter().zip(base.iter()) {
+            assert!((a - b).abs() < 1e-12, "scale={scale:e}: got {got:?} vs base {base:?}");
+        }
+    }
+}
+
+#[test]
+fn independent_contrast_sidak_ci_avoids_cancellation_at_small_alpha() {
+    use super::NamedSliceContrast;
+    use super::families::compare_independent_contrast_family;
+    use curvebook_math::dist::student_t_two_sided_isf;
+    use curvebook_stats_core::multiplicity::MultiplicityProcedure;
+
+    let m = 100_usize;
+    let ci_alpha = 1e-9_f64;
+    let df = 30.0_f64;
+    let entries: Vec<NamedSliceContrast<'_>> =
+        (0..m).map(|idx| NamedSliceContrast { id_a: idx, id_b: m, label_a: "T", label_b: "C", diff: 2.0, se: 1.0, df }).collect();
+    let expected_alpha = -((-ci_alpha).ln_1p() / (m as f64)).exp_m1();
+    let expected_half = student_t_two_sided_isf(expected_alpha, df).unwrap();
+
+    for proc in [MultiplicityProcedure::Sidak, MultiplicityProcedure::TamhaneT2] {
+        let out = compare_independent_contrast_family(&entries, proc, 0.05, ci_alpha, true).unwrap();
+        let (lo, hi) = out[0].ci.expect("Sidak/TamhaneT2 CI");
+        let got_half = 0.5 * (hi - lo);
+        let rel_err = (got_half - expected_half).abs() / expected_half;
+        assert!(rel_err < 1e-12, "proc={proc:?}: got_half={got_half}, expected={expected_half}, rel_err={rel_err}");
+    }
+}

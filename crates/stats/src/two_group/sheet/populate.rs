@@ -532,7 +532,8 @@ pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPai
         AlternativeHypothesis::Less => "One-sided: Less (H1: mu_t,A < mu_t,B)",
     };
 
-    let tab = KvTabBuilder::new("yuen-t", "Yuen's trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
+    let ci_lbl = ci_prefix(pct, out.alternative);
+    let mut tab = KvTabBuilder::new("yuen-t", "Yuen's trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
         .p("P value", out.p_value, p_fmt, alpha)
         .text("Hypothesis alternative", alt_label)
         .text("Target estimand", "Difference of population trimmed means (mu_t,A - mu_t,B)")
@@ -543,7 +544,7 @@ pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPai
         .num(format!("Trimmed mean ({lbl_b})"), out.trimmed_mean_b)
         .num("Difference of trimmed means (A - B)", out.difference)
         .num("SE of trimmed-mean difference", out.se_difference)
-        .ci(format!("{pct}% CI of trimmed-mean difference"), out.ci.0, out.ci.1)
+        .ci(format!("{ci_lbl} CI of trimmed-mean difference"), out.ci.0, out.ci.1)
         .num(format!("Winsorized SD ({lbl_a})"), out.winsorized_sd_a)
         .num(format!("Winsorized SD ({lbl_b})"), out.winsorized_sd_b)
         .num(format!("Values trimmed per tail ({lbl_a})"), out.trimmed_per_tail_a as f64)
@@ -555,9 +556,11 @@ pub(super) fn populate_unpaired_yuen_sheet(res: &mut ResultSheet, pair: GroupPai
         .footnote(format!(
             "Yuen's unpaired trimmed-mean t test (Yuen 1974; Wilcox 2017, §5.3) compares population trimmed means (not arithmetic means) with {trim_pct:.1}% trimmed from each tail ({} trimmed per tail in {lbl_a}, effective h = {}; {} trimmed per tail in {lbl_b}, effective h = {}).",
             out.trimmed_per_tail_a, out.effective_n_a, out.trimmed_per_tail_b, out.effective_n_b
-        ))
-        .build();
-    res.tabs.push(tab);
+        ));
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(alternative_footnote(alt_label, "0"));
+    }
+    res.tabs.push(tab.build());
     res.p_value_method = Some(curvebook_doc::RuntimePValueMethod::SatterthwaiteT);
 
     push_scalar(res, "PValue", None, out.p_value);
@@ -628,7 +631,8 @@ pub(super) fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairM
         ),
     };
 
-    let tab = KvTabBuilder::new("paired-yuen-t", "Paired Yuen trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
+    let ci_lbl = ci_prefix(pct, out.alternative);
+    let mut tab = KvTabBuilder::new("paired-yuen-t", "Paired Yuen trimmed-mean t test", ResultTabKind::MainSummary, format!("{lbl_a} vs. {lbl_b}"))
         .p("P value", out.p_value, p_fmt, alpha)
         .text("Hypothesis alternative", alt_label)
         .text("Target estimand", estimand_label)
@@ -637,7 +641,7 @@ pub(super) fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairM
         .num("Trimming proportion per tail", out.trim_proportion)
         .num("Trimmed-mean contrast estimate", out.estimate)
         .num("SE of estimate", out.se_estimate)
-        .ci(format!("{pct}% CI of trimmed-mean contrast"), out.ci.0, out.ci.1)
+        .ci(format!("{ci_lbl} CI of trimmed-mean contrast"), out.ci.0, out.ci.1)
         .num(format!("Marginal trimmed mean ({lbl_a})"), out.trimmed_mean_a)
         .num(format!("Marginal trimmed mean ({lbl_b})"), out.trimmed_mean_b)
         .num("Winsorized SD of paired contrast", out.winsorized_sd_diff)
@@ -647,9 +651,11 @@ pub(super) fn populate_paired_yuen_sheet(res: &mut ResultSheet, pair: GroupPairM
         .footnote(format!(
             "Paired Yuen trimmed-mean t test (Wilcox 2017, §5.9) targets the {estimand_label} (not arithmetic means) with {trim_pct:.1}% trimmed from each tail ({} trimmed per tail out of {} pairs, effective h = {}, df = {}).",
             out.trimmed_per_tail, out.n_pairs, out.effective_n, out.df
-        ))
-        .build();
-    res.tabs.push(tab);
+        ));
+    if out.alternative != AlternativeHypothesis::TwoSided {
+        tab.push_footnote(alternative_footnote(alt_label, "0"));
+    }
+    res.tabs.push(tab.build());
 
     push_scalar(res, "PValue", None, out.p_value);
     push_scalar(res, "TStatistic", None, out.t_statistic);

@@ -170,7 +170,17 @@ fn compute_unpaired_effect_sizes_f(
         (None, None)
     };
 
-    let r_sq = if df_test > 0.0 { (t_stat * t_stat) / (t_stat * t_stat + df_test) } else { 0.0 };
+    let r_sq = if t_stat.is_nan() {
+        f64::NAN
+    } else if df_test <= 0.0 {
+        0.0
+    } else if t_stat.is_infinite() {
+        1.0
+    } else {
+        let t2 = t_stat * t_stat;
+        let denom = t2 + df_test;
+        if t2.is_infinite() || (denom.is_infinite() && df_test.is_finite()) { 1.0 } else { t2 / denom }
+    };
     Ok(TwoGroupEffectSizes { cohens_d: d, cohens_d_ci: d_ci, hedges_g: g, hedges_g_ci: g_ci, glass_delta, glass_delta_ci, r_squared: r_sq })
 }
 

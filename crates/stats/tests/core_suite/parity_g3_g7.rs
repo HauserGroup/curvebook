@@ -503,6 +503,34 @@ fn multiple_row_tests_student_nonparametric_and_mv_archetypes() {
     )
     .unwrap();
     assert_eq!(tab_by_kind(&wil, ResultTabKind::MultipleComparisons).rows.len(), 3);
+
+    // HV-120: nonparametric multiple-row tables report group Medians and label Hodges-Lehmann shift / pseudomedian honestly.
+    let skew_sheet = grouped_sheet(
+        "mr-np-skew",
+        SubcolumnMode::RawReplicates(5),
+        &["FeatSkew"],
+        &[("GroupA", &[&[1.0, 2.0, 3.0, 4.0, 100.0]]), ("GroupB", &[&[10.0, 11.0, 12.0, 13.0, 200.0]])],
+    );
+    for (paired, expected_hdr) in [(false, "Hodges-Lehmann shift (A - B)"), (true, "Hodges-Lehmann pseudomedian (A - B)")] {
+        let res = run_kind(
+            &skew_sheet,
+            AnalysisKind::MultipleRowTTests(MultipleRowTestsSpec {
+                paired,
+                nonparametric: true,
+                assume_equal_sd: false,
+                multiplicity: MultiplicitySpec::default(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let tab = tab_by_kind(&res, ResultTabKind::MultipleComparisons);
+        assert!(tab.column_headers[0].starts_with("Median ("), "got {}", tab.column_headers[0]);
+        assert!(tab.column_headers[1].starts_with("Median ("), "got {}", tab.column_headers[1]);
+        assert_eq!(tab.column_headers[2], expected_hdr);
+        // Group A median = 3.0 (mean = 22.0); Group B median = 12.0 (mean = 49.2).
+        assert_approx_eq(cell_num(&tab.rows[0][0]), 3.0, 1e-12, 1e-12, "median A");
+        assert_approx_eq(cell_num(&tab.rows[0][1]), 12.0, 1e-12, 1e-12, "median B");
+    }
 }
 
 #[test]

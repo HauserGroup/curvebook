@@ -16,4 +16,4 @@ pub mod multiplicity;
 pub mod primitives;
 pub mod series_extract;
 
-pub use error::{CancellableStatsError, StatsError};
+pub use error::{CancellableStatsError, StatsError, is_cancelled};

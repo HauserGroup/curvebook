@@ -65,33 +65,43 @@ pub fn grubbs_outliers(values: &[f64], alpha: f64, iterative: bool) -> Result<Gr
     if values.len() < 3 {
         return Err(StatsError::InsufficientSampleSize { context: "Grubbs outlier test", required: 3, actual: values.len() });
     }
-    let mut active: Vec<(usize, f64)> = values.iter().copied().enumerate().collect();
+    let mut removed = vec![false; values.len()];
+    let mut n_active = values.len();
+    let mut scratch = Vec::with_capacity(values.len());
     let mut outliers = Vec::new();
 
     loop {
-        let n = active.len();
-        if n < 3 {
+        if n_active < 3 {
             break;
         }
-        let slice: Vec<f64> = active.iter().map(|&(_, v)| v).collect();
-        let moments = SummaryMoments::from_slice(&slice)?;
+        scratch.clear();
+        for (idx, &v) in values.iter().enumerate() {
+            if !removed[idx] {
+                scratch.push(v);
+            }
+        }
+        let moments = SummaryMoments::from_slice(&scratch)?;
         let sd = moments.sample_sd()?;
         if sd == 0.0 {
             break;
         }
-        let mut max_pos = 0_usize;
+        let mut max_idx = 0_usize;
         let mut max_g = -1.0_f64;
-        for (pos, &(_, v)) in active.iter().enumerate() {
+        for (idx, &v) in values.iter().enumerate() {
+            if removed[idx] {
+                continue;
+            }
             let g = (v - moments.mean).abs() / sd;
             if g > max_g {
                 max_g = g;
-                max_pos = pos;
+                max_idx = idx;
             }
         }
-        let g_crit = grubbs_critical_value(n, alpha)?;
+        let g_crit = grubbs_critical_value(n_active, alpha)?;
         if max_g > g_crit {
-            let (orig_idx, val) = active.remove(max_pos);
-            outliers.push(OutlierFlag { index: orig_idx, value: val, score: max_g, threshold_or_p: g_crit });
+            removed[max_idx] = true;
+            n_active -= 1;
+            outliers.push(OutlierFlag { index: max_idx, value: values[max_idx], score: max_g, threshold_or_p: g_crit });
             if !iterative {
                 break;
             }
@@ -100,7 +110,7 @@ pub fn grubbs_outliers(values: &[f64], alpha: f64, iterative: bool) -> Result<Gr
         }
     }
 
-    let cleaned_values = active.into_iter().map(|(_, v)| v).collect();
+    let cleaned_values = values.iter().enumerate().filter_map(|(idx, &v)| (!removed[idx]).then_some(v)).collect();
     Ok(GrubbsResult { n: values.len(), alpha, iterative, outliers, cleaned_values })
 }
 
@@ -112,7 +122,7 @@ fn grubbs_critical_value(n: usize, alpha: f64) -> Result<f64, StatsError> {
 
 #[cfg(test)]
 mod tests {
-    use super::grubbs_critical_value;
+    use super::{grubbs_critical_value, grubbs_outliers, rout_outliers};
 
     #[test]
     fn grubbs_critical_value_stays_finite_for_stringent_alpha_with_huge_t_crit() {
@@ -121,6 +131,49 @@ mod tests {
         assert!(g_crit.is_finite(), "g_crit must not overflow to NaN when t_crit > 1e154");
         let bound = 2.0 / 3.0_f64.sqrt();
         assert!((g_crit - bound).abs() <= 1e-12, "got {g_crit}, want {bound}");
+    }
+
+    #[test]
+    fn rout_outliers_handles_large_magnitude_without_overflow_and_is_scale_invariant_at_femtomolar() {
+        // HV-246: valid finite data near 1e308 must not overflow sum(w * x) to +Inf.
+        let huge = [
+            1.0e308 - 2.0e305,
+            1.0e308 - 1.0e305,
+            1.0e308 - 5.0e304,
+            1.0e308,
+            1.0e308 + 5.0e304,
+            1.0e308 + 1.0e305,
+            1.0e308 + 2.0e305,
+            1.0e308 + 5.0e307,
+        ];
+        let huge_res = rout_outliers(&huge, 1.0).expect("ROUT near 1e308");
+        assert!(huge_res.robust_center.is_finite(), "robust_center overflowed: {}", huge_res.robust_center);
+        assert!((huge_res.robust_center - 1.0e308).abs() < 1.0e306);
+        assert_eq!(huge_res.outliers.len(), 1);
+        assert_eq!(huge_res.outliers[0].index, 7);
+
+        // HV-396: asymmetric sample where Cauchy IRLS moves meaningfully from initial median across multiple iterations.
+        let base = [0.0, 0.1, 0.2, 0.25, 0.3, 0.35, 0.8, 1.2, 1.6, 5.0, 12.0];
+        let base_res = rout_outliers(&base, 1.0).expect("base ROUT");
+        let scale = 1.0e-15_f64;
+        let femtomolar: Vec<f64> = base.iter().map(|&x| x * scale).collect();
+        let femto_res = rout_outliers(&femtomolar, 1.0).expect("femtomolar ROUT");
+        let rescaled_center = femto_res.robust_center / scale;
+        assert!(
+            (rescaled_center - base_res.robust_center).abs() <= 1e-11 * base_res.robust_center.abs(),
+            "ROUT IRLS aborted prematurely on femtomolar data: rescaled={rescaled_center}, base={}",
+            base_res.robust_center
+        );
+        assert_eq!(femto_res.outliers.len(), base_res.outliers.len());
+    }
+
+    #[test]
+    fn iterative_grubbs_preserves_original_order_and_indices() {
+        let data = [10.0, 100.0, 10.2, 9.8, 10.1, 500.0, 9.9, 10.3, 10.0, 9.7];
+        let res = grubbs_outliers(&data, 0.05, true).expect("iterative Grubbs");
+        let flagged: Vec<usize> = res.outliers.iter().map(|o| o.index).collect();
+        assert_eq!(flagged, vec![5, 1]);
+        assert_eq!(res.cleaned_values, vec![10.0, 10.2, 9.8, 10.1, 9.9, 10.3, 10.0, 9.7]);
     }
 }
 
@@ -156,33 +209,48 @@ pub fn rout_outliers(values: &[f64], fdr_q_percent: f64) -> Result<RoutResult, S
     }
     let sorted = sorted_finite(values);
     let mut center = quantile_type6_sorted(&sorted, 0.5).or_else(|| sorted.first().copied()).ok_or(StatsError::EmptyInput)?;
-    let abs_from_center = |c: f64| -> Vec<f64> { values.iter().map(|&v| (v - c).abs()).collect() };
-    let init_scale = curvebook_math::rout::compute_rsdr(&abs_from_center(center), 1);
+    let mut abs_buf: Vec<f64> = Vec::with_capacity(n);
+    abs_buf.extend(values.iter().map(|&v| (v - center).abs()));
+    let init_scale = curvebook_math::rout::compute_rsdr(&abs_buf, 1);
 
     if init_scale > 0.0 {
-        // Cauchy/Lorentzian IRLS refinement of location M (`K = 1`).
+        // Cauchy/Lorentzian IRLS refinement of location M (`K = 1`), using shift-invariant
+        // centered updates `sum(w * (x - center)) / sum(w)` to avoid overflow on large magnitudes
+        // and a scale-invariant convergence tolerance `1e-12 * scale` for sub-picomolar data.
         let mut scale = init_scale;
         for _ in 0..25 {
             let mut num = NeumaierSum::new();
             let mut den = NeumaierSum::new();
             for &x in values {
-                let r = (x - center) / scale;
-                let w = 1.0 / (1.0 + r * r);
-                num.add(w * x);
-                den.add(w);
+                let dx = x - center;
+                let r = dx / scale;
+                if r.is_finite() {
+                    let r2 = r * r;
+                    if r2.is_finite() {
+                        let w = 1.0 / (1.0 + r2);
+                        num.add(w * dx);
+                        den.add(w);
+                    }
+                }
             }
             let d = den.total();
-            if d <= 0.0 {
+            if !d.is_finite() || d <= 0.0 {
                 break;
             }
-            let next_center = num.total() / d;
-            let shift = (next_center - center).abs();
+            let delta = num.total() / d;
+            let next_center = center + delta;
+            if !next_center.is_finite() {
+                break;
+            }
+            let shift = delta.abs();
             center = next_center;
-            let next_rsdr = curvebook_math::rout::compute_rsdr(&abs_from_center(center), 1);
+            abs_buf.clear();
+            abs_buf.extend(values.iter().map(|&v| (v - center).abs()));
+            let next_rsdr = curvebook_math::rout::compute_rsdr(&abs_buf, 1);
             if next_rsdr > 0.0 {
                 scale = next_rsdr;
             }
-            if shift <= 1e-12 * scale.max(1.0) {
+            if shift <= 1e-12 * scale {
                 break;
             }
         }

@@ -309,8 +309,13 @@ fn unpaired_welch_and_bootstrap_hedges_g_are_scale_invariant_at_extreme_scales()
 fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
     use std::sync::atomic::AtomicBool;
 
-    use curvebook_doc::{AnalysisSpec, ContingencySpec, ContingencyTable, EquivalenceBoundsUnit, EquivalenceSpec, PowerAnalysisSpec, SheetId};
+    use curvebook_doc::{
+        AnalysisSpec, ContingencySpec, ContingencyTable, CorrelationMethod, EquivalenceBoundsUnit, EquivalenceSpec, MultiplicitySpec,
+        MultivariateSpec, PassingBablokSpec, PowerAnalysisSpec, SheetId, SurvivalAnalysisSpec,
+    };
     use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
+
+    use crate::common::{survival_sheet, xy_sheet};
 
     // HV-506: paired t and ratio paired t push CohensDz, HedgesGz, and GeometricMeanRatio scalars.
     let sheet = col_sheet("paired-sc", &[("A", &[10.0, 12.0, 14.0, 16.0, 18.0]), ("B", &[8.0, 9.0, 11.0, 12.0, 13.0])]);
@@ -367,4 +372,98 @@ fn paired_t_scalars_tost_adaptive_formatting_and_dispatcher_delegation() {
     .expect("spec");
     assert!(matches!(run_analysis_cancellable(&sheet, &pwr_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
     assert!(run_analysis_cancellable(&sheet, &pwr_spec, None).is_ok());
+
+    // CB-1342: remaining 3 delegated families (regression, multivariate, survival) honor cancellation and match crate dispatchers.
+    let xy_reg = xy_sheet("reg-xy", &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[2.1, 3.9, 6.2, 7.8, 10.1, 12.0]);
+    let pb_spec = AnalysisSpec::new("a-pb", xy_reg.id.clone(), AnalysisKind::PassingBablok(PassingBablokSpec::default())).expect("pb spec");
+    assert!(matches!(run_analysis_cancellable(&xy_reg, &pb_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+    assert!(run_analysis_cancellable(&xy_reg, &pb_spec, None).is_ok());
+
+    let mv_corr = col_sheet("mv-corr", &[("X", &[1.0, 2.0, 3.0, 4.0, 5.0]), ("Y", &[2.0, 4.1, 5.9, 8.2, 9.8])]);
+    let mv_spec = AnalysisSpec::new(
+        "a-mv",
+        mv_corr.id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: false, method: Some(CorrelationMethod::Pearson) }),
+    )
+    .expect("mv spec");
+    assert!(matches!(run_analysis_cancellable(&mv_corr, &mv_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+    assert!(run_analysis_cancellable(&mv_corr, &mv_spec, None).is_ok());
+
+    let surv_sheet = survival_sheet("surv-1", &[("C0", &[(1.0, true), (2.0, false), (3.0, true), (4.0, true)])]);
+    let surv_spec = AnalysisSpec::new(
+        "a-surv",
+        surv_sheet.id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: MultiplicitySpec::default(),
+            mv_time_column: None,
+            mv_status_column: None,
+            mv_group_column: None,
+            event_code: None,
+            censored_code: None,
+            treat_other_as: Default::default(),
+            ratio_median_ci: false,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .expect("surv spec");
+    assert!(matches!(run_analysis_cancellable(&surv_sheet, &surv_spec, Some(&cancel)), Err(CancellableStatsError::Cancelled)));
+    assert!(run_analysis_cancellable(&surv_sheet, &surv_spec, None).is_ok());
+}
+
+#[test]
+fn unpaired_effect_size_r_squared_handles_extreme_t_stat_and_geom_ratio_bootstrap_uses_jacobian_and_ratio_se() {
+    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
+    use curvebook_stats::two_group::welch_t_test;
+
+    // HV-395: |t_stat| > 1e154 overflows t_stat^2 -> r_squared must equal 1.0 (not NaN).
+    let extreme_a = [1.0e160, 1.0e160 + 1.0, 1.0e160 - 1.0, 1.0e160 + 0.5];
+    let extreme_b = [0.0, 1.0, -1.0, 0.5];
+    let res_t = welch_t_test(&extreme_a, &extreme_b, true, ConfidenceLevel::DEFAULT_95).expect("extreme welch t");
+    assert!(res_t.t_statistic.abs() > 1.0e154);
+    assert_eq!(res_t.effect_sizes.r_squared, 1.0);
+
+    // HV-118: geom_ratio bootstrap distribution applies change-of-variables Jacobian 1/y and ratio-scale SE.
+    let log_sheet = col_sheet("log-boot", &[("Treated", &[40.0, 52.0, 61.0, 48.0, 75.0, 88.0]), ("Control", &[5.0, 6.2, 4.8, 7.1, 5.5, 6.8])]);
+    let log_res = run_kind(
+        &log_sheet,
+        AnalysisKind::TwoGroupComparison(TwoGroupSpec {
+            method: TwoGroupMethod::LognormalUnpairedT,
+            bootstrap_ci: Some(BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 400, seed: 19 }),
+            ..Default::default()
+        }),
+    )
+    .expect("lognormal bootstrap");
+    log_res.validate().expect("lognormal bootstrap ResultSheet must validate cleanly");
+    let mean_dist = log_res.bootstrap_distributions.iter().find(|d| d.metric == "mean_diff").expect("mean_diff dist");
+    let ratio_dist = log_res.bootstrap_distributions.iter().find(|d| d.metric == "geom_ratio").expect("geom_ratio dist");
+    let expected_ratio_se = ratio_dist.estimate * mean_dist.bootstrap_se;
+    assert!(
+        (ratio_dist.bootstrap_se - expected_ratio_se).abs() <= 1e-12 * expected_ratio_se,
+        "geom_ratio SE must be ratio-scale delta-method SE {}, got {} (log SE was {})",
+        expected_ratio_se,
+        ratio_dist.bootstrap_se,
+        mean_dist.bootstrap_se
+    );
+    let peak = ratio_dist.density_points.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max);
+    assert!((peak - 1.0).abs() < 1e-12, "renormalized Jacobian peak must be 1.0, got {peak}");
+    // Verify Jacobian ratio d_y / (d_x / y) is constant across all positive-density points.
+    let mut ratios = Vec::new();
+    for (&(x, dx), &(y, dy)) in mean_dist.density_points.iter().zip(ratio_dist.density_points.iter()) {
+        assert!((y - x.exp()).abs() <= 1e-11 * y);
+        if dx > 1e-4 {
+            ratios.push(dy / (dx / y));
+        }
+    }
+    assert!(ratios.len() >= 5);
+    let ref_c = ratios[0];
+    for c in &ratios {
+        assert!((*c - ref_c).abs() <= 1e-10 * ref_c, "Jacobian proportionality violated: {c} vs {ref_c}");
+    }
 }

@@ -35,8 +35,11 @@ pub const EXACT_MIN_P_CHECKLIST_LABEL: &str = "Exact test minimum attainable P v
 /// floating-point representation noise.
 const ALPHA_BOUNDARY_EPS: f64 = 1e-12;
 
-/// Exact integer binomial coefficient `C(n, k)` when it fits in `u128`.
-fn exact_binom_u128(n: usize, k: usize) -> Option<u128> {
+/// Exact integer binomial coefficient `C(n, k)` when `k <= n` and the result fits in `u128`.
+///
+/// Returns `None` when `k > n` or when `C(n, k)` overflows `u128`.
+#[must_use]
+pub fn exact_binom_u128(n: usize, k: usize) -> Option<u128> {
     if k > n {
         return None;
     }
@@ -65,7 +68,9 @@ fn exact_factorial_u128(n: usize) -> Option<u128> {
     Some(acc)
 }
 
-const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+/// Greatest common divisor of two non-negative `u128` integers via the Euclidean algorithm.
+#[must_use]
+pub const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let r = a % b;
         a = b;
@@ -413,6 +418,11 @@ mod tests {
         // Invalid k > n and u128 overflow return None.
         assert_eq!(exact_binom_u128(3, 4), None);
         assert_eq!(exact_binom_u128(140, 70), None);
+        // Shared gcd_u128 edge cases and Euclidean identities.
+        assert_eq!(gcd_u128(0, 0), 0);
+        assert_eq!(gcd_u128(0, 42), 42);
+        assert_eq!(gcd_u128(48, 18), 6);
+        assert_eq!(gcd_u128(17, 31), 1);
     }
 
     #[test]

@@ -406,22 +406,24 @@ pub fn gaussian_kde_profile_sorted(
         return None;
     }
 
-    let inv_norm = 1.0 / ((n as f64) * h * (2.0 * std::f64::consts::PI).sqrt());
     let inv_h = 1.0 / h;
+    let use_inv_h = inv_h.is_finite();
+    let grid_span = hi - lo;
+    let grid_span_finite = grid_span.is_finite();
     let mut raw = Vec::with_capacity(samples);
     let mut max_d = 0.0_f64;
 
     if n <= 5_000 {
         for i in 0..samples {
-            let y = lo + (hi - lo) * ((i as f64) / ((samples - 1) as f64));
+            let frac = (i as f64) / ((samples - 1) as f64);
+            let y = if grid_span_finite { lo + grid_span * frac } else { lo * (1.0 - frac) + hi * frac };
             let mut sum_k = 0.0_f64;
             for &obs in sorted {
-                let z = (y - obs) * inv_h;
+                let z = if use_inv_h { (y - obs) * inv_h } else { (y - obs) / h };
                 sum_k += (-0.5 * z * z).exp();
             }
-            let d = sum_k * inv_norm;
-            max_d = max_d.max(d);
-            raw.push((y, d));
+            max_d = max_d.max(sum_k);
+            raw.push((y, sum_k));
         }
     } else {
         // Linear-binned KDE approximation (512 bins over [min_v, max_v]) keeps O(N + G * B) fast for huge replicate counts.
@@ -445,17 +447,17 @@ pub fn gaussian_kde_profile_sorted(
             }
         }
         for i in 0..samples {
-            let y = lo + (hi - lo) * ((i as f64) / ((samples - 1) as f64));
+            let frac = (i as f64) / ((samples - 1) as f64);
+            let y = if grid_span_finite { lo + grid_span * frac } else { lo * (1.0 - frac) + hi * frac };
             let mut sum_k = 0.0_f64;
             for (&c, &w) in centers.iter().zip(weights.iter()) {
                 if w > 0.0 {
-                    let z = (y - c) * inv_h;
+                    let z = if use_inv_h { (y - c) * inv_h } else { (y - c) / h };
                     sum_k += w * (-0.5 * z * z).exp();
                 }
             }
-            let d = sum_k * inv_norm;
-            max_d = max_d.max(d);
-            raw.push((y, d));
+            max_d = max_d.max(sum_k);
+            raw.push((y, sum_k));
         }
     }
 
@@ -484,7 +486,7 @@ fn finalize_bootstrap_interval_core(
     }
     let moments = SummaryMoments::from_slice(&replicates)?;
     let bootstrap_se = moments.sample_sd().unwrap_or(0.0);
-    replicates.sort_by(f64::total_cmp);
+    replicates.sort_unstable_by(f64::total_cmp);
 
     let (alpha1, alpha2, bias_correction_z0, acceleration_a) = match spec.method {
         BootstrapCiMethod::Percentile => {
@@ -944,6 +946,12 @@ where
 // Fast O(n) / O(n log n) Built-In Kernels & Closed-Form Jackknife Accelerators
 // ============================================================================
 
+#[inline]
+fn safe_midpoint(lo: f64, hi: f64) -> f64 {
+    let diff = hi - lo;
+    if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi }
+}
+
 fn median_in_place(buf: &mut [f64]) -> Result<f64, StatsError> {
     let n = buf.len();
     if n == 0 {
@@ -955,7 +963,7 @@ fn median_in_place(buf: &mut [f64]) -> Result<f64, StatsError> {
         Ok(*pivot)
     } else {
         let lo = left.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        Ok(lo + 0.5 * (*pivot - lo))
+        Ok(safe_midpoint(lo, *pivot))
     }
 }
 
@@ -972,9 +980,9 @@ fn jackknife_one_sample_medians(values: &[f64]) -> Vec<f64> {
     let k = n / 2;
     let mut jack = Vec::with_capacity(n);
     if n % 2 == 1 {
-        let med_lo = sorted[k] + 0.5 * (sorted[k + 1] - sorted[k]);
-        let med_mid = sorted[k - 1] + 0.5 * (sorted[k + 1] - sorted[k - 1]);
-        let med_hi = sorted[k - 1] + 0.5 * (sorted[k] - sorted[k - 1]);
+        let med_lo = safe_midpoint(sorted[k], sorted[k + 1]);
+        let med_mid = safe_midpoint(sorted[k - 1], sorted[k + 1]);
+        let med_hi = safe_midpoint(sorted[k - 1], sorted[k]);
         jack.resize(k, med_lo);
         jack.push(med_mid);
         jack.resize(n, med_hi);
@@ -1196,7 +1204,7 @@ pub fn bootstrap_one_sample_harrell_davis_quantile(
         confidence,
         spec,
         |buf| {
-            buf.sort_by(f64::total_cmp);
+            buf.sort_unstable_by(f64::total_cmp);
             Ok(harrell_davis_dot_sorted(buf, &weights)?)
         },
         |vals| {
@@ -1272,7 +1280,7 @@ pub(crate) fn bootstrap_one_sample_harrell_davis_quantiles_sorted(
                 let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
                 *slot = values[idx];
             }
-            sample_buf.sort_by(f64::total_cmp);
+            sample_buf.sort_unstable_by(f64::total_cmp);
             for state_res in &mut states {
                 let Ok(st) = state_res else {
                     continue;
@@ -1345,7 +1353,7 @@ fn cliffs_delta_in_place(a: &[f64], b: &mut [f64]) -> Result<f64, StatsError> {
     if a.is_empty() || b.is_empty() {
         return Err(StatsError::EmptyInput);
     }
-    b.sort_by(f64::total_cmp);
+    b.sort_unstable_by(f64::total_cmp);
     let mut gt: u64 = 0;
     let mut lt: u64 = 0;
     for &x in a {
@@ -1800,7 +1808,7 @@ fn finalize_studentized_bootstrap(
     if valid < min_valid_bootstrap_replicates(requested) {
         return Err(StatsError::ZeroVariance { context: "studentized bootstrap-t (too many degenerate resamples with zero Winsorized variance)" });
     }
-    t_stars.sort_by(f64::total_cmp);
+    t_stars.sort_unstable_by(f64::total_cmp);
     let alpha = confidence.alpha();
     let p_lo = (alpha * 0.5).clamp_or_lo(1e-12, 0.5);
     let p_hi = (1.0 - alpha * 0.5).clamp_or_lo(0.5, 1.0 - 1e-12);

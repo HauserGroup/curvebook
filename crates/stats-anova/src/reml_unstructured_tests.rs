@@ -59,3 +59,39 @@ fn unstructured_reduce_design_mgs_fallback_keeps_extreme_scale_columns() {
         assert_eq!(x_red.ncols(), 2);
     }
 }
+
+#[test]
+fn unstructured_build_fisher_mats_caches_per_pattern_and_is_permutation_invariant() {
+    use super::{UnstructuredClusterBlock, unstructured_build_fisher_mats};
+    use curvebook_math::linalg::DenseMatrix;
+
+    let sigma = DenseMatrix::from_row_major(3, 3, vec![2.0, 0.7, 0.3, 0.7, 1.5, 0.5, 0.3, 0.5, 1.2]).unwrap();
+    let phi = DenseMatrix::from_row_major(2, 2, vec![0.4, -0.1, -0.1, 0.6]).unwrap();
+
+    // Mix repeated full-pattern [0, 1, 2] subjects (cache hits) with distinct incomplete patterns [0, 2] and [1, 2].
+    let mk_block = |tps: Vec<usize>, shift: f64| {
+        let m = tps.len();
+        let mut x = Vec::with_capacity(m * 2);
+        let mut y = Vec::with_capacity(m);
+        for (i, &t) in tps.iter().enumerate() {
+            x.extend_from_slice(&[1.0, (t as f64) + shift]);
+            y.push(1.0 + 0.5 * (i as f64) + shift);
+        }
+        UnstructuredClusterBlock { tps, x_c: DenseMatrix::from_row_major(m, 2, x).unwrap(), y_c: y }
+    };
+    let specs = [(vec![0, 1, 2], 0.0), (vec![0, 2], 0.25), (vec![0, 1, 2], -0.5), (vec![1, 2], 0.75), (vec![0, 1, 2], 1.0), (vec![0, 2], -0.25)];
+    let blocks: Vec<UnstructuredClusterBlock> = specs.iter().map(|(tps, s)| mk_block(tps.clone(), *s)).collect();
+    let rev_blocks: Vec<UnstructuredClusterBlock> = specs.iter().rev().map(|(tps, s)| mk_block(tps.clone(), *s)).collect();
+
+    let f_fwd = unstructured_build_fisher_mats(&blocks, &sigma, &phi, 2).unwrap();
+    let f_rev = unstructured_build_fisher_mats(&rev_blocks, &sigma, &phi, 2).unwrap();
+    assert_eq!(f_fwd.info_e.nrows(), 6);
+    assert_eq!(f_fwd.m_mats.len(), 6);
+    for r in 0..6 {
+        for c in 0..6 {
+            let a = f_fwd.info_e.get(r, c).unwrap();
+            let b = f_rev.info_e.get(r, c).unwrap();
+            assert!((a - b).abs() < 1e-12, "info_e({r},{c}) differed under permutation: {a} vs {b}");
+        }
+    }
+}

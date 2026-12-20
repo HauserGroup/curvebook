@@ -63,6 +63,60 @@ pub(crate) fn f_ratio_p(ms_num: f64, ms_den: f64, df1: f64, df2: f64) -> Result<
     }
 }
 
+struct NormalizedAnovaSs {
+    ss_effect: f64,
+    ss_error: f64,
+    ss_total: f64,
+    ms_error: f64,
+    eta2: f64,
+    partial_eta2: f64,
+    omega2: f64,
+    cohens_f: f64,
+    is_one_way_ss: bool,
+}
+
+fn nan_effect_sizes() -> AnovaEffectSizes {
+    AnovaEffectSizes {
+        eta_squared: f64::NAN,
+        eta_squared_ci: None,
+        partial_eta_squared: f64::NAN,
+        partial_eta_squared_ci: None,
+        omega_squared: f64::NAN,
+        omega_squared_ci: None,
+        cohens_f: f64::NAN,
+        cohens_f_ci: None,
+    }
+}
+
+fn normalize_and_compute_point_effect_sizes(
+    ss_effect: f64,
+    ss_error: f64,
+    ss_total: f64,
+    df_effect: f64,
+    df_error: f64,
+) -> Option<NormalizedAnovaSs> {
+    if !ss_effect.is_finite() || !ss_error.is_finite() || !ss_total.is_finite() || !df_effect.is_finite() || !df_error.is_finite() {
+        return None;
+    }
+    let scale = ss_effect.abs().max(ss_error.abs()).max(ss_total.abs());
+    let (se_n, sr_n, st_n) = if scale > 0.0 { (ss_effect / scale, ss_error / scale, ss_total / scale) } else { (0.0, 0.0, 0.0) };
+    let ms_error = if df_error > 0.0 { sr_n / df_error } else { 0.0 };
+    let eta2 = if st_n > 0.0 { (se_n / st_n).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let partial_denom = se_n + sr_n;
+    let partial_eta2 = if partial_denom > 0.0 { (se_n / partial_denom).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let omega2_denom = st_n + ms_error;
+    let omega2 = if omega2_denom > 0.0 { ((se_n - df_effect * ms_error) / omega2_denom).clamp_or_lo(0.0, 1.0) } else { 0.0 };
+    let cohens_f = if partial_eta2 < 1.0 {
+        (partial_eta2 / (1.0 - partial_eta2)).sqrt()
+    } else if partial_eta2 > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    };
+    let is_one_way_ss = ((se_n + sr_n) - st_n).abs() <= 1e-9 * st_n.max(1e-30);
+    Some(NormalizedAnovaSs { ss_effect: se_n, ss_error: sr_n, ss_total: st_n, ms_error, eta2, partial_eta2, omega2, cohens_f, is_one_way_ss })
+}
+
 /// Compute ANOVA effect sizes (`eta^2`, `partial eta^2`, `omega^2`, Cohen's `f`) and exact
 /// noncentral-*F* confidence intervals for one-way designs.
 ///
@@ -84,33 +138,22 @@ pub fn compute_anova_effect_sizes(
     df_error: f64,
     confidence: ConfidenceLevel,
 ) -> AnovaEffectSizes {
-    let is_one_way = ((ss_effect + ss_error) - ss_total).abs() <= 1e-9 * ss_total.max(1e-30);
-    if is_one_way {
+    let Some(norm) = normalize_and_compute_point_effect_sizes(ss_effect, ss_error, ss_total, df_effect, df_error) else {
+        return nan_effect_sizes();
+    };
+    if norm.is_one_way_ss {
         let total_n = (df_effect + df_error + 1.0).round().max(1.0) as usize;
         return compute_anova_effect_sizes_for_n(ss_effect, ss_error, ss_total, df_effect, df_error, total_n, confidence);
     }
 
-    let ms_error = if df_error > 0.0 { ss_error / df_error } else { 0.0 };
-    let eta2 = if ss_total > 0.0 { (ss_effect / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let partial_eta2 = if ss_effect + ss_error > 0.0 { (ss_effect / (ss_effect + ss_error)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let omega2_denom = ss_total + ms_error;
-    let omega2 = if omega2_denom > 0.0 { ((ss_effect - df_effect * ms_error) / omega2_denom).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let cohens_f = if partial_eta2 < 1.0 {
-        (partial_eta2 / (1.0 - partial_eta2)).sqrt()
-    } else if partial_eta2 > 0.0 {
-        f64::INFINITY
-    } else {
-        0.0
-    };
-
     AnovaEffectSizes {
-        eta_squared: eta2,
+        eta_squared: norm.eta2,
         eta_squared_ci: None,
-        partial_eta_squared: partial_eta2,
+        partial_eta_squared: norm.partial_eta2,
         partial_eta_squared_ci: None,
-        omega_squared: omega2,
+        omega_squared: norm.omega2,
         omega_squared_ci: None,
-        cohens_f,
+        cohens_f: norm.cohens_f,
         cohens_f_ci: None,
     }
 }
@@ -134,22 +177,14 @@ pub fn compute_anova_effect_sizes_for_n(
     total_n: usize,
     confidence: ConfidenceLevel,
 ) -> AnovaEffectSizes {
-    let ms_error = if df_error > 0.0 { ss_error / df_error } else { 0.0 };
-    let eta2 = if ss_total > 0.0 { (ss_effect / ss_total).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let partial_eta2 = if ss_effect + ss_error > 0.0 { (ss_effect / (ss_effect + ss_error)).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let omega2_denom = ss_total + ms_error;
-    let omega2 = if omega2_denom > 0.0 { ((ss_effect - df_effect * ms_error) / omega2_denom).clamp_or_lo(0.0, 1.0) } else { 0.0 };
-    let cohens_f = if partial_eta2 < 1.0 {
-        (partial_eta2 / (1.0 - partial_eta2)).sqrt()
-    } else if partial_eta2 > 0.0 {
-        f64::INFINITY
-    } else {
-        0.0
+    let Some(norm) = normalize_and_compute_point_effect_sizes(ss_effect, ss_error, ss_total, df_effect, df_error) else {
+        return nan_effect_sizes();
     };
+    let _ = (norm.ss_error, norm.ss_total);
 
-    let f_obs = if ms_error > 0.0 && df_effect > 0.0 {
-        (ss_effect / df_effect) / ms_error
-    } else if ss_effect > 0.0 && df_effect > 0.0 {
+    let f_obs = if norm.ms_error > 0.0 && df_effect > 0.0 {
+        (norm.ss_effect / df_effect) / norm.ms_error
+    } else if norm.ss_effect > 0.0 && df_effect > 0.0 {
         f64::INFINITY
     } else {
         0.0
@@ -171,17 +206,16 @@ pub fn compute_anova_effect_sizes_for_n(
         let f_hi = if p_hi < 1.0 { (p_hi / (1.0 - p_hi)).sqrt() } else { f64::INFINITY };
         (f_lo, f_hi)
     });
-    let is_one_way =
-        ((ss_effect + ss_error) - ss_total).abs() <= 1e-9 * ss_total.max(1e-30) && (df_effect + df_error + 1.0 - total_n_f).abs() <= 1e-9;
+    let is_one_way = norm.is_one_way_ss && (df_effect + df_error + 1.0 - total_n_f).abs() <= 1e-9;
 
     AnovaEffectSizes {
-        eta_squared: eta2,
+        eta_squared: norm.eta2,
         eta_squared_ci: if is_one_way { partial_eta_ci } else { None },
-        partial_eta_squared: partial_eta2,
+        partial_eta_squared: norm.partial_eta2,
         partial_eta_squared_ci: partial_eta_ci,
-        omega_squared: omega2,
+        omega_squared: norm.omega2,
         omega_squared_ci: if is_one_way { partial_eta_ci } else { None },
-        cohens_f,
+        cohens_f: norm.cohens_f,
         cohens_f_ci,
     }
 }
@@ -289,4 +323,48 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
         brown_forsythe_p: bf.p_value,
         available: true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{compute_anova_effect_sizes, compute_anova_effect_sizes_for_n};
+    use curvebook_math::ConfidenceLevel;
+
+    #[test]
+    fn compute_anova_effect_sizes_avoids_ss_sum_overflow_and_propagates_nonfinite_as_nan() {
+        // Overflowing finite sum ss_effect + ss_error = 2e308 > f64::MAX must still yield partial_eta2 = 0.5 and cohens_f = 1.0.
+        let huge = compute_anova_effect_sizes(1e308, 1e308, 1e308, 2.0, 27.0, ConfidenceLevel::DEFAULT_95);
+        assert!((huge.partial_eta_squared - 0.5).abs() < 1e-12, "partial_eta2={}", huge.partial_eta_squared);
+        assert!((huge.cohens_f - 1.0).abs() < 1e-12, "cohens_f={}", huge.cohens_f);
+
+        let huge_n = compute_anova_effect_sizes_for_n(1e308, 1e308, 1e308, 2.0, 27.0, 30, ConfidenceLevel::DEFAULT_95);
+        assert!((huge_n.partial_eta_squared - 0.5).abs() < 1e-12, "partial_eta2={}", huge_n.partial_eta_squared);
+        assert!((huge_n.cohens_f - 1.0).abs() < 1e-12, "cohens_f={}", huge_n.cohens_f);
+        assert!(huge_n.partial_eta_squared_ci.is_some());
+
+        // Extreme finite one-way and subnormal SS must match unit scale, including Steiger CIs.
+        let unit = compute_anova_effect_sizes(0.6, 0.4, 1.0, 2.0, 27.0, ConfidenceLevel::DEFAULT_95);
+        for &(s, tol) in &[(1e308_f64, 1e-12), (1e-300_f64, 1e-12), (1e-318_f64, 1e-5)] {
+            let scaled = compute_anova_effect_sizes(0.6 * s, 0.4 * s, 1.0 * s, 2.0, 27.0, ConfidenceLevel::DEFAULT_95);
+            assert!((scaled.eta_squared - unit.eta_squared).abs() < tol, "scale={s:e}");
+            assert!((scaled.partial_eta_squared - unit.partial_eta_squared).abs() < tol, "scale={s:e}");
+            assert!((scaled.omega_squared - unit.omega_squared).abs() < tol, "scale={s:e}");
+            assert!((scaled.cohens_f - unit.cohens_f).abs() < tol, "scale={s:e}");
+            let (u_lo, u_hi) = unit.partial_eta_squared_ci.unwrap();
+            let (s_lo, s_hi) = scaled.partial_eta_squared_ci.expect("scaled one-way CI");
+            assert!((s_lo - u_lo).abs() < tol.max(1e-10) && (s_hi - u_hi).abs() < tol.max(1e-10), "scale={s:e}: ({s_lo},{s_hi}) vs ({u_lo},{u_hi})");
+        }
+
+        // Non-finite SS inputs must propagate NaN rather than masking Inf/Inf into 0.0.
+        for &(se, sr, st) in &[(f64::INFINITY, 10.0, f64::INFINITY), (10.0, f64::INFINITY, f64::INFINITY), (f64::NAN, 10.0, 20.0)] {
+            let r1 = compute_anova_effect_sizes(se, sr, st, 2.0, 27.0, ConfidenceLevel::DEFAULT_95);
+            assert!(r1.eta_squared.is_nan() && r1.partial_eta_squared.is_nan() && r1.omega_squared.is_nan() && r1.cohens_f.is_nan());
+            assert!(r1.partial_eta_squared_ci.is_none() && r1.cohens_f_ci.is_none());
+            let r2 = compute_anova_effect_sizes_for_n(se, sr, st, 2.0, 27.0, 30, ConfidenceLevel::DEFAULT_95);
+            assert!(r2.eta_squared.is_nan() && r2.partial_eta_squared.is_nan() && r2.omega_squared.is_nan() && r2.cohens_f.is_nan());
+            assert!(r2.partial_eta_squared_ci.is_none() && r2.cohens_f_ci.is_none());
+        }
+    }
 }

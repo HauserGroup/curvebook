@@ -1086,17 +1086,27 @@ pub(crate) fn unstructured_build_fisher_mats(
     let mut tr_phi_q = checked_dense_vec(k_dim, k_dim)?;
     let mut tr_ww = checked_dense_vec(k_dim, k_dim)?;
     let mut cache = Vec::with_capacity(blocks.len());
+    let mut tp_index: std::collections::HashMap<&[usize], usize> = std::collections::HashMap::new();
+    let mut tp_w_c: Vec<DenseMatrix> = Vec::new();
 
     for block in blocks {
         let m = block.tps.len();
-        let mut v_data = Vec::with_capacity(m * m);
-        for &ti in &block.tps {
-            for &tj in &block.tps {
-                v_data.push(sigma.get(ti, tj).unwrap_or(0.0));
+        let tp_idx = if let Some(&existing) = tp_index.get(block.tps.as_slice()) {
+            existing
+        } else {
+            let mut v_data = Vec::with_capacity(m * m);
+            for &ti in &block.tps {
+                for &tj in &block.tps {
+                    v_data.push(sigma.get(ti, tj).unwrap_or(0.0));
+                }
             }
-        }
-        let chol_v = cholesky(&symmetrize_dense(&DenseMatrix::from_row_major(m, m, v_data)?)?)?;
-        let w_c = chol_v.inverse()?;
+            let chol_v = cholesky(&symmetrize_dense(&DenseMatrix::from_row_major(m, m, v_data)?)?)?;
+            let idx = tp_w_c.len();
+            tp_w_c.push(chol_v.inverse()?);
+            tp_index.insert(block.tps.as_slice(), idx);
+            idx
+        };
+        let w_c = &tp_w_c[tp_idx];
         let w_c_x_c = w_c.matmul(&block.x_c)?;
 
         let mut w_tilde = vec![0.0_f64; t_obs * t_obs];

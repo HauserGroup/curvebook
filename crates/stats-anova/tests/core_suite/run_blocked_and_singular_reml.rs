@@ -373,3 +373,44 @@ fn checklist_formats_small_variance_components_and_tiny_p_values_adaptively() {
         }
     }
 }
+
+#[test]
+fn nested_anova_small_sample_checklist_counts_biological_units_not_technical_replicates() {
+    use curvebook_doc::{NestedAnalysisSpec, NestedTable};
+    use curvebook_stats_core::assumptions::SMALL_SAMPLE_NOTE_TITLE;
+
+    // Case A: 2 biological units per group, 8 technical replicates per biological unit -> must warn n = 2 biological units.
+    let mut nt_few_bio = NestedTable::new(2, 2, 8).expect("nt_few_bio");
+    for g in 0..2 {
+        for b in 0..2 {
+            for r in 0..8 {
+                nt_few_bio.groups[g].cells[r][b] = Cell::number(10.0 + (g as f64) * 4.0 + (b as f64) * 0.8 + (r as f64) * 0.05);
+            }
+        }
+    }
+    let sh_few = DataSheet::new("nested-few-bio", "Few bio units", TableArchetype::Nested(nt_few_bio)).unwrap();
+    let rs_few = run_kind(&sh_few, AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap();
+    let note_few = rs_few
+        .checklist
+        .iter()
+        .find(|c| c.assumption == SMALL_SAMPLE_NOTE_TITLE)
+        .expect("2 biological units per group must trigger small-sample note despite 8 technical replicates");
+    let metric_few = note_few.diagnostic_metric.as_deref().unwrap_or("");
+    assert_eq!(metric_few, "min n = 2 (biological units per group)", "unexpected metric: {metric_few}");
+
+    // Case B: 6 biological units per group, 2 technical replicates per biological unit -> must NOT warn small sample size.
+    let mut nt_many_bio = NestedTable::new(2, 6, 2).expect("nt_many_bio");
+    for g in 0..2 {
+        for b in 0..6 {
+            for r in 0..2 {
+                nt_many_bio.groups[g].cells[r][b] = Cell::number(10.0 + (g as f64) * 4.0 + (b as f64) * 0.6 + (r as f64) * 0.1);
+            }
+        }
+    }
+    let sh_many = DataSheet::new("nested-many-bio", "Many bio units", TableArchetype::Nested(nt_many_bio)).unwrap();
+    let rs_many = run_kind(&sh_many, AnalysisKind::NestedComparison(NestedAnalysisSpec::default())).unwrap();
+    assert!(
+        rs_many.checklist.iter().all(|c| c.assumption != SMALL_SAMPLE_NOTE_TITLE),
+        "6 biological units per group must not emit small-sample note (even with 2 technical replicates)"
+    );
+}

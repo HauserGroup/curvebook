@@ -724,12 +724,13 @@ pub fn count_subsets_sum_le(weights: &[usize], k: usize, cap: usize, max_cells: 
     let scaled_cap = cap / g;
     ws.sort_unstable();
 
-    let min_possible: usize = ws.iter().take(k).sum();
-    if scaled_cap < min_possible {
+    let scaled_cap_u128 = scaled_cap as u128;
+    let min_possible: u128 = ws.iter().take(k).try_fold(0_u128, |acc, &w| acc.checked_add(w as u128))?;
+    if scaled_cap_u128 < min_possible {
         return Some(0.0);
     }
-    let max_possible: usize = ws.iter().rev().take(k).sum();
-    if scaled_cap >= max_possible {
+    let max_possible: u128 = ws.iter().rev().take(k).try_fold(0_u128, |acc, &w| acc.checked_add(w as u128))?;
+    if scaled_cap_u128 >= max_possible {
         return Some(binom_f64(n, k));
     }
 

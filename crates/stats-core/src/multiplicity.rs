@@ -74,7 +74,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, PairwiseComparisonRecord, ResultTab};
 use curvebook_math::dist::{
-    StudentizedRangeCache, dunnett_loadings_from_sizes, dunnett_two_sided_crit, dunnett_two_sided_p, f_isf, f_sf, norm_two_sided_p,
+    StudentizedRangeCache, dunnett_loadings_from_sizes, dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_isf, f_sf, norm_two_sided_p,
     student_t_two_sided_isf, student_t_two_sided_p, studentized_range_sf,
 };
 use curvebook_math::sum::NeumaierSum;
@@ -1176,7 +1176,7 @@ fn compare_pooled_or_fdr(
 
     let per_comp_alpha = match procedure {
         MultiplicityProcedure::Bonferroni => Some(ci_alpha / (m as f64)),
-        MultiplicityProcedure::Sidak => Some(1.0 - (1.0 - ci_alpha).powf(1.0 / (m as f64))),
+        MultiplicityProcedure::Sidak => Some(sidak_per_comparison_alpha(ci_alpha, m as f64)),
         MultiplicityProcedure::None | MultiplicityProcedure::FisherLsd => Some(ci_alpha),
         _ => None,
     };
@@ -1489,7 +1489,7 @@ fn compare_dunnett(
     }
     let treat_sizes: Vec<f64> = treatments.iter().map(|g| g.n).collect();
     let loadings = dunnett_loadings_from_sizes(ctrl.n, &treat_sizes)?;
-    let d_crit = if report_ci { Some(dunnett_two_sided_crit(ci_alpha, df_error, ctrl.n, &treat_sizes)?) } else { None };
+    let d_crit = if report_ci { Some(dunnett_two_sided_crit_loadings(ci_alpha, df_error, &loadings)?) } else { None };
 
     let mut out = Vec::with_capacity(treatments.len());
     for tr in treatments {
@@ -1499,7 +1499,7 @@ fn compare_dunnett(
             let t = diff / se;
             let rp = student_t_two_sided_p(t, df_error)?;
             // Exact Dunnett multivariate-t p-value for this comparison against all m loadings.
-            let ap = if loadings.len() == 1 { rp } else { dunnett_two_sided_p(t.abs(), df_error, ctrl.n, &treat_sizes)? };
+            let ap = if loadings.len() == 1 { rp } else { dunnett_two_sided_p_loadings(t.abs(), df_error, &loadings)? };
             (t, rp, ap)
         } else {
             let (stat, p) = zero_se_stat_p(diff, true);
@@ -1590,6 +1590,21 @@ fn compare_games_howell(
     Ok(out)
 }
 
+/// Cancellation-free Šidák (1967) per-comparison significance level `1 - (1 - alpha)^(1/m)`.
+#[inline]
+fn sidak_per_comparison_alpha(alpha: f64, m: f64) -> f64 {
+    if !alpha.is_finite() || !m.is_finite() || m <= 0.0 {
+        return alpha;
+    }
+    if alpha <= 0.0 {
+        return 0.0;
+    }
+    if alpha >= 1.0 {
+        return 1.0;
+    }
+    -((-alpha).ln_1p() / m).exp_m1()
+}
+
 /// Tamhane (1979) T2 unequal-variance pairwise comparisons: per-pair Welch *t* tests with a Šidák
 /// adjustment over the `m` comparisons (`m = k(k-1)/2` for all-pairs, `m = k - 1` when
 /// `control_column` is specified, or `m = selected_pairs.len()` for planned comparisons;
@@ -1606,7 +1621,7 @@ fn compare_tamhane_t2(
         return Ok(Vec::new());
     }
     let m = pair_indices.len() as f64;
-    let alpha_sidak = 1.0 - (1.0 - ci_alpha).powf(1.0 / m);
+    let alpha_sidak = sidak_per_comparison_alpha(ci_alpha, m);
     let mut out = Vec::with_capacity(pair_indices.len());
     for (i, j) in pair_indices {
         let ga = &groups[i];

@@ -31,6 +31,9 @@ pub fn compute_vifs(x: &DenseMatrix, weights: Option<&[f64]>, has_intercept: boo
     }
     let weighted = match weights {
         Some(w) => {
+            if w.len() != n || !w.iter().all(|&wi| wi.is_finite() && wi >= 0.0) {
+                return vifs;
+            }
             let w_sum: f64 = w.iter().sum();
             if !w_sum.is_finite() || w_sum <= 0.0 {
                 return vifs;
@@ -172,5 +175,24 @@ mod tests {
         let hi = solve_profile_ci_bound(b0, se, z, ll_max, thresh, 1.0, eval_diff);
         assert!((lo - (b0 - z * se)).abs() < 1e-9);
         assert!((hi - (b0 + z * se)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn compute_vifs_rejects_short_oversized_negative_and_nonfinite_weights_without_panicking() {
+        let x_orth = DenseMatrix::from_row_major(4, 3, vec![1.0, -1.0, -1.0, 1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0]).unwrap();
+        // Short weights (previously panicked out-of-bounds).
+        assert_eq!(compute_vifs(&x_orth, Some(&[1.0, 1.0]), true, &[false; 3]), vec![None; 3]);
+        // Oversized weights.
+        assert_eq!(compute_vifs(&x_orth, Some(&[1.0; 5]), true, &[false; 3]), vec![None; 3]);
+        // Negative weight with positive sum (previously propagated NaN via sqrt).
+        assert_eq!(compute_vifs(&x_orth, Some(&[-1.0, 2.0, 2.0, 2.0]), true, &[false; 3]), vec![None; 3]);
+        // Non-finite weight.
+        assert_eq!(compute_vifs(&x_orth, Some(&[1.0, f64::NAN, 1.0, 1.0]), true, &[false; 3]), vec![None; 3]);
+        assert_eq!(compute_vifs(&x_orth, Some(&[1.0, f64::INFINITY, 1.0, 1.0]), true, &[false; 3]), vec![None; 3]);
+        // Valid equal positive weights preserve orthogonal VIF = 1.0.
+        let weighted = compute_vifs(&x_orth, Some(&[2.0, 2.0, 2.0, 2.0]), true, &[false; 3]);
+        assert_eq!(weighted[0], None);
+        assert!((weighted[1].expect("vif1") - 1.0).abs() < 1e-12);
+        assert!((weighted[2].expect("vif2") - 1.0).abs() < 1e-12);
     }
 }

@@ -13,8 +13,8 @@ use crate::results::OneWayAnovaResult;
 use curvebook_stats_core::common::{TabBuilder, checklist_item, num_cell, p_cell_at_alpha, push_scalar, rank_with_ties, welch_satterthwaite_terms};
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::{
-    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_groups_pairwise_with_confidence, compare_groups_with_confidence,
-    try_adjust_p_values, welch_pair_se_df,
+    GroupComparisonInput, MultiplicityProcedure, PairwiseComparisonDetail, compare_groups_pairwise_with_confidence, try_adjust_p_values,
+    welch_pair_se_df,
 };
 use curvebook_stats_core::primitives::normality::shapiro_wilk;
 
@@ -200,16 +200,9 @@ pub(super) fn append_welch_multiplicity(
             Ok(())
         }
         MultiplicityProcedure::TukeyKramer | MultiplicityProcedure::NewmanKeuls | MultiplicityProcedure::Duncan => {
-            let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
-            let details = compare_groups_with_confidence(
-                inputs,
-                base.ms_within,
-                base.df_within,
-                MultiplicityProcedure::GamesHowell,
-                sig_alpha,
-                mult.report_confidence_intervals,
-                confidence,
-            )?;
+            let mut fallback_mult = mult.clone();
+            fallback_mult.method = MultiplicityMethod::GamesHowell;
+            let details = compare_groups_pairwise_with_confidence(inputs, base.ms_within, base.df_within, &fallback_mult, confidence)?;
             let note = String::from(
                 "Pooled equal-variance studentized-range post-hoc procedure is invalid for Welch/Brown-Forsythe ANOVA; mapped to Games-Howell unequal-variance comparisons.",
             );
@@ -766,14 +759,7 @@ pub(crate) fn append_group_normality_checklist(checklist: &mut Vec<ChecklistItem
     }
 }
 
-pub(crate) fn append_one_way_checklist(
-    out: &mut ResultSheet,
-    res: &OneWayAnovaResult,
-    inputs: &[GroupComparisonInput],
-    raw_slices: &[Vec<f64>],
-    is_welch: bool,
-    alpha: f64,
-) {
+pub(crate) fn append_one_way_checklist(out: &mut ResultSheet, res: &OneWayAnovaResult, raw_slices: &[Vec<f64>], is_welch: bool, alpha: f64) {
     if res.variance_tests.available && res.variance_tests.brown_forsythe_p.is_finite() {
         let equal_var_ok = res.variance_tests.brown_forsythe_p >= alpha;
         let (var_status, var_explanation) = if equal_var_ok {
@@ -822,10 +808,6 @@ pub(crate) fn append_one_way_checklist(
         ));
     }
     append_group_normality_checklist(&mut out.checklist, raw_slices, alpha, "Group normality (Shapiro-Wilk)");
-    let _ = res.total_n;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let group_ns: Vec<usize> = inputs.iter().map(|g| g.n.max(0.0).round() as usize).collect();
-    curvebook_stats_core::common::append_small_sample_note(&mut out.checklist, &group_ns, "per group");
 }
 
 /// Pairwise Yuen (1974) trimmed-mean contrasts with Welch-type degrees of freedom

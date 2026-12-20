@@ -369,10 +369,14 @@ pub(crate) fn compare_independent_contrast_family_with_memo(
         _ => {
             let eff_proc = if matches!(proc_req, MultiplicityProcedure::TamhaneT2) { MultiplicityProcedure::Sidak } else { proc_req };
             let (adj_p, is_fdr) = try_adjust_p_values(&raw_p, eff_proc, threshold)?;
-            let per_alpha = match eff_proc {
-                MultiplicityProcedure::Bonferroni => Some(ci_alpha / (m as f64)),
-                MultiplicityProcedure::Sidak => Some(1.0 - (1.0 - ci_alpha).powf(1.0 / (m as f64))),
-                _ => None,
+            let per_alpha = if report_ci {
+                match eff_proc {
+                    MultiplicityProcedure::Bonferroni => Some(ci_alpha / (m as f64)),
+                    MultiplicityProcedure::Sidak => Some(-((-ci_alpha).ln_1p() / (m as f64)).exp_m1()),
+                    _ => None,
+                }
+            } else {
+                None
             };
             let mut out = Vec::with_capacity(m);
             for (idx, e) in entries.iter().enumerate() {

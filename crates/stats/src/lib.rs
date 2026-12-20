@@ -51,7 +51,7 @@ pub mod pvalue_stack;
 pub mod two_group;
 pub mod variance_homogeneity;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec, DataSheet, ResultSheet};
 
@@ -102,84 +102,104 @@ pub fn run_analysis_cancellable(
     spec: &AnalysisSpec,
     cancelled: Option<&AtomicBool>,
 ) -> Result<ResultSheet, CancellableStatsError> {
-    if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+    if curvebook_stats_core::is_cancelled(cancelled) {
         return Err(CancellableStatsError::Cancelled);
     }
-    if matches!(
-        spec.kind,
-        AnalysisKind::Contingency(_) | AnalysisKind::CochranMantelHaenszel(_) | AnalysisKind::RocCurve(_) | AnalysisKind::FrequencyDistribution(_)
-    ) {
-        return curvebook_stats_categorical::run_categorical_analysis_cancellable(sheet, spec, cancelled);
-    }
-    if matches!(spec.kind, AnalysisKind::PowerAnalysis(_)) {
-        return curvebook_stats_power::run_power_analysis_sheet(sheet, spec).map_err(CancellableStatsError::from);
-    }
-    if !matches!(
-        spec.kind,
-        AnalysisKind::Transform(_)
-            | AnalysisKind::FitSplineLowess(_)
-            | AnalysisKind::AreaUnderCurve(_)
-            | AnalysisKind::RowStatistics(_)
-            | AnalysisKind::FractionOfTotal(_)
-            | AnalysisKind::CurveCalculus(_)
-            | AnalysisKind::MonteCarloSimulation(_)
-            | AnalysisKind::LinearRegression(_)
-            | AnalysisKind::NonlinearRegression(_)
-            | AnalysisKind::ImportedSnapshot(_)
-    ) {
-        common::enforce_summary_mode_matrix(sheet, &spec.kind)?;
-    }
-    let mut out = match &spec.kind {
-        AnalysisKind::DescriptiveStats(d) => column::run_descriptive_analysis(sheet, spec, d).map_err(CancellableStatsError::from),
-        AnalysisKind::OutlierDetection(o) => column::run_outlier_analysis(sheet, spec, *o).map_err(CancellableStatsError::from),
-        AnalysisKind::TwoGroupComparison(t) => two_group::run_two_group_analysis_cancellable(sheet, spec, t, cancelled),
-        AnalysisKind::BlandAltman(ba) => two_group::run_bland_altman_analysis(sheet, spec, ba).map_err(CancellableStatsError::from),
-        AnalysisKind::MultipleRowTTests(mr) => two_group::run_multiple_row_t_tests_analysis(sheet, spec, mr).map_err(CancellableStatsError::from),
-        AnalysisKind::PassingBablok(pb) => regression::run_passing_bablok_analysis_cancellable(sheet, spec, pb, cancelled),
-        AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
-        AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
-        AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),
+    match &spec.kind {
         AnalysisKind::Contingency(_)
         | AnalysisKind::CochranMantelHaenszel(_)
         | AnalysisKind::RocCurve(_)
         | AnalysisKind::FrequencyDistribution(_) => {
             return curvebook_stats_categorical::run_categorical_analysis_cancellable(sheet, spec, cancelled);
         }
-        AnalysisKind::Survival(s) => survival::run_survival_analysis(sheet, spec, s).map_err(CancellableStatsError::from),
-        AnalysisKind::GeneralizedLinearModel(g) => regression::run_glm_analysis_cancellable(sheet, spec, g, cancelled),
-        AnalysisKind::Multivariate(m) => multivariate::run_multivariate_analysis_cancellable(sheet, spec, m, cancelled),
+        AnalysisKind::PowerAnalysis(_) => {
+            return curvebook_stats_power::run_power_analysis_sheet(sheet, spec).map_err(CancellableStatsError::from);
+        }
+        AnalysisKind::PassingBablok(_) | AnalysisKind::GeneralizedLinearModel(_) | AnalysisKind::SimpleLogisticRegression(_) => {
+            return curvebook_stats_regression::run_regression_analysis_cancellable(sheet, spec, cancelled);
+        }
+        AnalysisKind::Multivariate(_) | AnalysisKind::Manova(_) => {
+            return curvebook_stats_multivariate::run_multivariate_and_manova_analysis_cancellable(sheet, spec, cancelled);
+        }
+        AnalysisKind::Survival(_) | AnalysisKind::CompetingRisks(_) => {
+            return curvebook_stats_survival::run_survival_and_cif_analysis_cancellable(sheet, spec, cancelled);
+        }
         AnalysisKind::Transform(_)
         | AnalysisKind::FitSplineLowess(_)
         | AnalysisKind::AreaUnderCurve(_)
         | AnalysisKind::RowStatistics(_)
         | AnalysisKind::FractionOfTotal(_)
-        | AnalysisKind::CurveCalculus(_) => Err(CancellableStatsError::Stats(StatsError::IncompatibleTable {
-            analysis: "transform (handled by curvebook-transform)",
-            actual: sheet.archetype.kind(),
-        })),
-        AnalysisKind::MonteCarloSimulation(_) => Err(CancellableStatsError::Stats(StatsError::IncompatibleTable {
-            analysis: "monte carlo (handled by curvebook-engine)",
-            actual: sheet.archetype.kind(),
-        })),
+        | AnalysisKind::CurveCalculus(_) => {
+            return Err(CancellableStatsError::Stats(StatsError::IncompatibleTable {
+                analysis: "transform (handled by curvebook-transform)",
+                actual: sheet.archetype.kind(),
+            }));
+        }
+        AnalysisKind::MonteCarloSimulation(_) => {
+            return Err(CancellableStatsError::Stats(StatsError::IncompatibleTable {
+                analysis: "monte carlo (handled by curvebook-engine)",
+                actual: sheet.archetype.kind(),
+            }));
+        }
         AnalysisKind::LinearRegression(_) | AnalysisKind::NonlinearRegression(_) => {
-            Err(CancellableStatsError::Stats(StatsError::IncompatibleTable {
+            return Err(CancellableStatsError::Stats(StatsError::IncompatibleTable {
                 analysis: "curve fitting (handled by curvebook-fit)",
                 actual: sheet.archetype.kind(),
-            }))
+            }));
         }
+        AnalysisKind::ImportedSnapshot(_) => {
+            return Err(CancellableStatsError::Stats(StatsError::IncompatibleAnalysisSpec {
+                expected: "computed statistical analysis (imported snapshot)",
+            }));
+        }
+        AnalysisKind::DescriptiveStats(_)
+        | AnalysisKind::OutlierDetection(_)
+        | AnalysisKind::TwoGroupComparison(_)
+        | AnalysisKind::BlandAltman(_)
+        | AnalysisKind::MultipleRowTTests(_)
+        | AnalysisKind::OneWayAnova(_)
+        | AnalysisKind::FactorialAnova(_)
+        | AnalysisKind::NestedComparison(_)
+        | AnalysisKind::PValueStack(_)
+        | AnalysisKind::LeveneTest(_)
+        | AnalysisKind::Ancova(_) => {}
+    }
+    common::enforce_summary_mode_matrix(sheet, &spec.kind)?;
+    let mut out = match &spec.kind {
+        AnalysisKind::DescriptiveStats(d) => column::run_descriptive_analysis(sheet, spec, d).map_err(CancellableStatsError::from),
+        AnalysisKind::OutlierDetection(o) => column::run_outlier_analysis(sheet, spec, *o).map_err(CancellableStatsError::from),
+        AnalysisKind::TwoGroupComparison(t) => two_group::run_two_group_analysis_cancellable(sheet, spec, t, cancelled),
+        AnalysisKind::BlandAltman(ba) => two_group::run_bland_altman_analysis(sheet, spec, ba).map_err(CancellableStatsError::from),
+        AnalysisKind::MultipleRowTTests(mr) => two_group::run_multiple_row_t_tests_analysis(sheet, spec, mr).map_err(CancellableStatsError::from),
+        AnalysisKind::OneWayAnova(a) => anova::run_one_way_anova(sheet, spec, a).map_err(CancellableStatsError::from),
+        AnalysisKind::FactorialAnova(f) => anova::run_factorial_anova(sheet, spec, f).map_err(CancellableStatsError::from),
+        AnalysisKind::NestedComparison(n) => anova::run_nested_analysis(sheet, spec, n).map_err(CancellableStatsError::from),
         AnalysisKind::PValueStack(ps) => pvalue_stack::run_pvalue_stack_analysis(sheet, spec, ps).map_err(CancellableStatsError::from),
-        AnalysisKind::PowerAnalysis(_) => {
-            return curvebook_stats_power::run_power_analysis_sheet(sheet, spec).map_err(CancellableStatsError::from);
-        }
-        AnalysisKind::SimpleLogisticRegression(sl) => {
-            simple_logistic::run_simple_logistic_analysis(sheet, spec, sl).map_err(CancellableStatsError::from)
-        }
         AnalysisKind::LeveneTest(lt) => variance_homogeneity::run_levene_analysis(sheet, spec, lt).map_err(CancellableStatsError::from),
         AnalysisKind::Ancova(anc) => anova::run_ancova_analysis(sheet, spec, anc).map_err(CancellableStatsError::from),
-        AnalysisKind::Manova(m) => manova::run_manova_analysis(sheet, spec, m).map_err(CancellableStatsError::from),
-        AnalysisKind::CompetingRisks(cr) => competing_risks::run_competing_risks_analysis(sheet, spec, cr).map_err(CancellableStatsError::from),
-        AnalysisKind::ImportedSnapshot(_) => {
-            Err(CancellableStatsError::Stats(StatsError::IncompatibleAnalysisSpec { expected: "computed statistical analysis (imported snapshot)" }))
+        AnalysisKind::Contingency(_)
+        | AnalysisKind::CochranMantelHaenszel(_)
+        | AnalysisKind::RocCurve(_)
+        | AnalysisKind::FrequencyDistribution(_)
+        | AnalysisKind::PowerAnalysis(_)
+        | AnalysisKind::PassingBablok(_)
+        | AnalysisKind::GeneralizedLinearModel(_)
+        | AnalysisKind::SimpleLogisticRegression(_)
+        | AnalysisKind::Multivariate(_)
+        | AnalysisKind::Manova(_)
+        | AnalysisKind::Survival(_)
+        | AnalysisKind::CompetingRisks(_)
+        | AnalysisKind::Transform(_)
+        | AnalysisKind::FitSplineLowess(_)
+        | AnalysisKind::AreaUnderCurve(_)
+        | AnalysisKind::RowStatistics(_)
+        | AnalysisKind::FractionOfTotal(_)
+        | AnalysisKind::CurveCalculus(_)
+        | AnalysisKind::MonteCarloSimulation(_)
+        | AnalysisKind::LinearRegression(_)
+        | AnalysisKind::NonlinearRegression(_)
+        | AnalysisKind::ImportedSnapshot(_) => {
+            Err(CancellableStatsError::Stats(StatsError::IncompatibleAnalysisSpec { expected: "local statistical analysis" }))
         }
     }?;
     common::finalize_result_sheet(&mut out, &spec.kind);
