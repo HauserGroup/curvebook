@@ -126,10 +126,11 @@ pub(super) fn check_d1_test_oracles(
         file.ensure_blanked_and_includes();
         let raw = &file.raw;
         let blanked = file.blanked_ref();
+        let no_comments = file.no_comments_ref();
         let include_strs = file.include_strs_ref();
         let ranges = test_code_ranges(blanked, whole_file);
         let has_valid_comment = check_oracle_comments_in_ranges(&rel, raw, &ranges, violations);
-        if is_d1 && !file_loads_reference_oracles(raw, include_strs) {
+        if is_d1 && !file_loads_reference_oracles(no_comments, include_strs) {
             for (ln, lit) in find_unannotated_d1_oracle_assertions(raw, blanked, &ranges) {
                 push_cit(
                     violations,
@@ -144,9 +145,9 @@ pub(super) fn check_d1_test_oracles(
         if is_d1 {
             let (mut has_non_reg, mut has_reg) = (
                 has_valid_comment
-                    || raw.contains("nist_strd")
-                    || raw.contains("nist/GEAR.DAT")
-                    || raw.contains("curvebook_testkit::relations")
+                    || no_comments.contains("nist_strd")
+                    || no_comments.contains("nist/GEAR.DAT")
+                    || no_comments.contains("curvebook_testkit::relations")
                     || rel.ends_with("/relations.rs"),
                 false,
             );
@@ -209,10 +210,10 @@ pub(super) fn check_d1_oracle_coverage(
     }
 }
 
-fn file_loads_reference_oracles(raw: &str, include_strs: &[String]) -> bool {
-    ["tests/reference", "tests/oracles", "nist_strd", "load_reference", "read_to_string", "oracle_dataset", "reference_dir", "load_oracle"]
+fn file_loads_reference_oracles(no_comments: &str, include_strs: &[String]) -> bool {
+    ["tests/reference", "tests/oracles", "nist_strd", "load_reference", "oracle_dataset", "reference_dir", "load_oracle"]
         .iter()
-        .any(|m| raw.contains(m))
+        .any(|m| no_comments.contains(m))
         || include_strs.iter().any(|p| p.contains("oracles/") || p.contains("reference/") || p.contains("nist"))
 }
 

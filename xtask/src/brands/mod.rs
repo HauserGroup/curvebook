@@ -22,7 +22,7 @@ mod tests;
 use binary::try_scan_doc_binary_metadata;
 pub(crate) use binary::{
     check_gif_metadata_checked, check_icon_container_metadata_checked, check_png_metadata_checked, check_raster_metadata_checked,
-    detect_binary_asset_magic, scan_binary_or_svg_asset_metadata_checked,
+    detect_binary_asset_magic, scan_binary_or_svg_asset_metadata_checked, scan_binary_runtime_bytes,
 };
 use dist::scan_brand_bytes_checked;
 #[cfg(feature = "docs-site")]

@@ -71,7 +71,7 @@ pub fn check_citation_cff(root: &Path) -> Result<(), String> {
     }
     let date = cff_raw
         .lines()
-        .find_map(|line| line.strip_prefix("date-released:").map(|v| strip_yaml_inline_comment(v).trim().trim_matches(['"', '\''])))
+        .find_map(|line| line.strip_prefix("date-released:").map(|v| crate::scan_util::strip_hash_comment(v, true).trim().trim_matches(['"', '\''])))
         .ok_or_else(|| format!("{CITATION_CFF_REL}: missing top-level `date-released`"))?;
     if !is_iso_date_yyyy_mm_dd(date) {
         return Err(format!("{CITATION_CFF_REL}: invalid `date-released` `{date}` (expected YYYY-MM-DD)"));
@@ -89,37 +89,6 @@ fn is_iso_date_yyyy_mm_dd(s: &str) -> bool {
         && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
         && two(5).is_some_and(|m| (1..=12).contains(&m))
         && two(8).is_some_and(|d| (1..=31).contains(&d))
-}
-
-fn strip_yaml_inline_comment(raw: &str) -> &str {
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut escaped = false;
-    let mut prev_ws = true;
-    for (idx, ch) in raw.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' if prev_ws => return raw.get(..idx).unwrap_or(raw),
-                _ => {}
-            }
-        }
-        prev_ws = ch.is_ascii_whitespace();
-    }
-    raw
 }
 
 fn line_ending(line: &str) -> &'static str {
@@ -140,7 +109,7 @@ pub(crate) fn read_workspace_version_from_root(root: &Path) -> Result<String, St
 pub fn read_citation_cff_version(cff: &str) -> Result<String, String> {
     for line in cff.lines() {
         if let Some(rhs) = line.strip_prefix("version:") {
-            let unquoted = strip_yaml_inline_comment(rhs).trim().trim_matches(['"', '\'']);
+            let unquoted = crate::scan_util::strip_hash_comment(rhs, true).trim().trim_matches(['"', '\'']);
             if !unquoted.is_empty() {
                 return Ok(unquoted.to_owned());
             }

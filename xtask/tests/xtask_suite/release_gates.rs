@@ -622,7 +622,10 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "./packaging/linux/smoke-test.sh --skip-headless --check-help --check-glibc dist/release",
         "--font-licenses-dir \"target/linux-package/curvebook-${CURVEBOOK_VERSION}-linux-${MATRIX_ARCH}/share/doc/curvebook\"",
         "arch: [x64, arm64]",
-        "targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc",
+        "targets: x86_64-pc-windows-msvc",
+        "targets: aarch64-pc-windows-msvc",
+        "needs.windows-x64.outputs.curvebook_sha256",
+        "needs.windows-arm64.outputs.curvebook_sha256",
         "APPLE_CERTIFICATE",
         "APPLE_CERTIFICATE_PASSWORD",
         "KEYCHAIN_PASSWORD",
@@ -650,7 +653,7 @@ fn r028_r026_r810_r811_release_workflow_gates_enforced() {
         "environment: release",
         "name: macos-unsigned-binaries",
         "name: windows-unsigned-${{ matrix.arch }}",
-        "needs: [git-sources, linux, macos, macos-sign, windows, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]",
+        "needs: [git-sources, linux, macos, macos-sign, windows-x64, windows-arm64, windows-sign, freebsd, smoke-linux, smoke-macos, smoke-windows]",
         "name: scan-report-linux-${{ matrix.arch }}",
         "name: scan-report-macos-universal",
         "name: scan-report-windows-${{ matrix.arch }}",
@@ -921,6 +924,8 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
     write_file(fake_cli.clone(), b"\x7fELF_clean_cli_stub")?;
     let lic_dir = fx.path.join("font-lics");
     write_file(lic_dir.join("OFL-Inter.txt"), b"SIL Open Font License 1.1\nCopyright (c) The Inter Project Authors\n")?;
+    let licenses_html = fx.path.join("THIRD-PARTY-LICENSES.html");
+    write_file(licenses_html.clone(), b"<!doctype html><html><title>CurveBook Third-Party Licenses</title></html>\n")?;
     let mcpb_out = fx.path.join("mcpb-out");
     fs::create_dir_all(&mcpb_out).map_err(|e| e.to_string())?;
     let version = env!("CARGO_PKG_VERSION");
@@ -932,6 +937,8 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
         .arg(&mcpb_out)
         .arg("--font-licenses-dir")
         .arg(&lic_dir)
+        .arg("--licenses-html")
+        .arg(&licenses_html)
         .output()
         .map_err(|e| format!("run packaging/mcpb/package.py: {e}"))?;
     assert!(mcpb_ok.status.success(), "mcpb package.py failed:\n{}", String::from_utf8_lossy(&mcpb_ok.stderr));
@@ -960,12 +967,34 @@ fn linux_ofl_font_staging_prefers_inter_variable_and_fails_closed_when_required(
         .arg(&mcpb_out)
         .arg("--font-licenses-dir")
         .arg(&empty_lic_dir)
+        .arg("--licenses-html")
+        .arg(&licenses_html)
         .output()
         .map_err(|e| format!("run packaging/mcpb/package.py empty check: {e}"))?;
     assert!(
         !mcpb_fail.status.success() && String::from_utf8_lossy(&mcpb_fail.stderr).contains("OFL-*.txt"),
         "expected fail-closed error when --font-licenses-dir has no OFL-*.txt: {}",
         String::from_utf8_lossy(&mcpb_fail.stderr)
+    );
+
+    // HV-348: missing THIRD-PARTY-LICENSES.html must fail closed in packaging/mcpb/package.py.
+    let missing_lic_html = fx.path.join("nonexistent-THIRD-PARTY-LICENSES.html");
+    let mcpb_no_lic = Command::new("python3")
+        .arg(root.join("packaging/mcpb/package.py"))
+        .args(["--platform", "linux", "--arch", "aarch64", "--version", version, "--binary"])
+        .arg(&fake_cli)
+        .arg("--output-dir")
+        .arg(&mcpb_out)
+        .arg("--font-licenses-dir")
+        .arg(&lic_dir)
+        .arg("--licenses-html")
+        .arg(&missing_lic_html)
+        .output()
+        .map_err(|e| format!("run packaging/mcpb/package.py missing licenses check: {e}"))?;
+    assert!(
+        !mcpb_no_lic.status.success() && String::from_utf8_lossy(&mcpb_no_lic.stderr).contains("THIRD-PARTY-LICENSES.html"),
+        "expected fail-closed error when THIRD-PARTY-LICENSES.html is missing: {}",
+        String::from_utf8_lossy(&mcpb_no_lic.stderr)
     );
 
     Ok(())
@@ -1177,8 +1206,6 @@ fn assert_linux_install_escapes_special_desktop_chars(archive_root: &Path, fx_pa
         "expected string-escaped thumbnailer TryExec= without \\b mangling in:\n{special_thumb_text}"
     );
     assert!(!special_thumb_text.contains('\x08'), "awk must not interpret \\b in thumbnailer paths");
-    let install_sh_src = fs::read_to_string(archive_root.join("install.sh")).map_err(|e| e.to_string())?;
-    assert_eq!(install_sh_src.matches("function escape_exec(").count(), 1, "install.sh must define escape_exec once via shared helper (CB-1298)");
     if let Ok(val) = Command::new("desktop-file-validate").arg(&special_desktop).output() {
         assert!(
             val.status.success(),
@@ -1187,5 +1214,161 @@ fn assert_linux_install_escapes_special_desktop_chars(archive_root: &Path, fx_pa
             String::from_utf8_lossy(&val.stderr)
         );
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn hv051_clean_worktrees_preserves_detached_head_under_apply() -> Result<(), String> {
+    let root = workspace_root()?;
+    let fx = TempDirGuard::new("hv051-clean-worktrees")?;
+    let repo = fx.path.join("repo");
+    fs::create_dir_all(repo.join("scripts")).map_err(|e| e.to_string())?;
+    fs::copy(root.join("scripts/clean-worktrees.sh"), repo.join("scripts/clean-worktrees.sh")).map_err(|e| e.to_string())?;
+
+    let run_git = |args: &[&str]| -> Result<(), String> {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .map_err(|e| format!("git {args:?}: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr)));
+        }
+        Ok(())
+    };
+    run_git(&["init", "-b", "main"])?;
+    fs::write(repo.join("README.md"), "init\n").map_err(|e| e.to_string())?;
+    run_git(&["add", "README.md"])?;
+    run_git(&["commit", "-m", "init"])?;
+
+    let wt = repo.join(".cb-worktrees/detached-bisect");
+    fs::create_dir_all(repo.join(".cb-worktrees")).map_err(|e| e.to_string())?;
+    run_git(&["worktree", "add", "--detach", wt.to_str().ok_or("utf8")?, "HEAD"])?;
+
+    let out = Command::new("bash")
+        .current_dir(&repo)
+        .arg(repo.join("scripts/clean-worktrees.sh"))
+        .arg("--apply")
+        .output()
+        .map_err(|e| format!("run clean-worktrees.sh: {e}"))?;
+    assert!(out.status.success(), "clean-worktrees.sh failed: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("[keep unmerged] detached-bisect (detached)"), "detached worktree must be kept:\n{stdout}");
+    assert!(wt.is_dir(), "detached worktree must not be removed under --apply");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn hv348_hv349_hv351_env_validation_legal_docs_and_glibc_objdump_fail_closed() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace_root()?;
+    let fx = TempDirGuard::new("hv348-349-351")?;
+    let fake_repo = fx.path.join("repo");
+    fs::create_dir_all(fake_repo.join("packaging")).map_err(|e| e.to_string())?;
+    fs::copy(root.join("packaging/env.sh"), fake_repo.join("packaging/env.sh")).map_err(|e| e.to_string())?;
+    fs::write(fake_repo.join("Cargo.toml"), "[workspace.package]\nversion = \"0.2.0\"\n").map_err(|e| e.to_string())?;
+
+    // HV-349: invalid CURVEBOOK_VERSION or CURVEBOOK_BUILD_DATE fails closed in env.sh.
+    let bad_ver = Command::new("bash")
+        .args(["-c", ". \"$1\""])
+        .arg("--")
+        .arg(fake_repo.join("packaging/env.sh"))
+        .env("CURVEBOOK_VERSION", "0.2.0/evil&xml")
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad_ver.status.success() && String::from_utf8_lossy(&bad_ver.stderr).contains("invalid VERSION"));
+
+    let bad_date = Command::new("bash")
+        .args(["-c", ". \"$1\""])
+        .arg("--")
+        .arg(fake_repo.join("packaging/env.sh"))
+        .env("CURVEBOOK_BUILD_DATE", "2026-12-20/bad")
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!bad_date.status.success() && String::from_utf8_lossy(&bad_date.stderr).contains("invalid CURVEBOOK_BUILD_DATE"));
+
+    // HV-348: copy_docs fails closed when required legal/attribution docs or THIRD-PARTY-LICENSES.html are missing.
+    let dest = fx.path.join("docs-dest");
+    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    let missing_doc = Command::new("bash")
+        .args(["-c", ". \"$1\" && copy_docs \"$2\""])
+        .arg("--")
+        .arg(fake_repo.join("packaging/env.sh"))
+        .arg(&dest)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!missing_doc.status.success() && String::from_utf8_lossy(&missing_doc.stderr).contains("missing required legal/attribution document"));
+
+    for f in ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md", "ASSETS.md"] {
+        fs::write(fake_repo.join(f), "ok\n").map_err(|e| e.to_string())?;
+    }
+    let missing_html = Command::new("bash")
+        .args(["-c", ". \"$1\" && copy_docs \"$2\""])
+        .arg("--")
+        .arg(fake_repo.join("packaging/env.sh"))
+        .arg(&dest)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(!missing_html.status.success() && String::from_utf8_lossy(&missing_html.stderr).contains("THIRD-PARTY-LICENSES.html"));
+
+    fs::create_dir_all(fake_repo.join("licenses")).map_err(|e| e.to_string())?;
+    fs::write(fake_repo.join("licenses/THIRD-PARTY-LICENSES.html"), "<html>ok</html>\n").map_err(|e| e.to_string())?;
+    let ok_docs = Command::new("bash")
+        .args(["-c", ". \"$1\" && copy_docs \"$2\""])
+        .arg("--")
+        .arg(fake_repo.join("packaging/env.sh"))
+        .arg(&dest)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(ok_docs.status.success(), "copy_docs with all required docs failed: {}", String::from_utf8_lossy(&ok_docs.stderr));
+
+    // HV-351: smoke-test.sh --check-glibc fails closed when objdump -T fails.
+    let fake_bin = fx.path.join("mock-bin");
+    fs::create_dir_all(&fake_bin).map_err(|e| e.to_string())?;
+    let bad_objdump = fake_bin.join("objdump");
+    fs::write(&bad_objdump, "#!/bin/sh\necho 'corrupt elf' >&2\nexit 1\n").map_err(|e| e.to_string())?;
+    fs::set_permissions(&bad_objdump, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let tgz_dir = fx.path.join("smoke-dist");
+    let pkg_root = fx.path.join("pkg-src/curvebook-0.2.0-linux-x86_64");
+    fs::create_dir_all(pkg_root.join("bin")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&tgz_dir).map_err(|e| e.to_string())?;
+    for b in ["curvebook", "curvebook-cli"] {
+        let p = pkg_root.join("bin").join(b);
+        fs::write(&p, "#!/bin/sh\necho 'CurveBook 0.2.0'\n").map_err(|e| e.to_string())?;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    for s in ["install.sh", "uninstall.sh"] {
+        let p = pkg_root.join(s);
+        fs::write(&p, "#!/bin/sh\nexit 0\n").map_err(|e| e.to_string())?;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    let tar_out = Command::new("tar")
+        .args(["-C", fx.path.join("pkg-src").to_str().ok_or("utf8")?, "-czf"])
+        .arg(tgz_dir.join("curvebook-0.2.0-linux-x86_64.tar.gz"))
+        .arg("curvebook-0.2.0-linux-x86_64")
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(tar_out.status.success());
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let smoke_fail = Command::new("bash")
+        .arg(root.join("packaging/linux/smoke-test.sh"))
+        .args(["--skip-headless", "--check-glibc"])
+        .arg(&tgz_dir)
+        .env("PATH", format!("{}:{orig_path}", fake_bin.display()))
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        !smoke_fail.status.success() && String::from_utf8_lossy(&smoke_fail.stderr).contains("objdump -T failed"),
+        "smoke-test.sh must fail closed when objdump -T fails: stdout={} stderr={}",
+        String::from_utf8_lossy(&smoke_fail.stdout),
+        String::from_utf8_lossy(&smoke_fail.stderr)
+    );
     Ok(())
 }

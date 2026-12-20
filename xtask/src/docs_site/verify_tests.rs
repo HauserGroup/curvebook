@@ -218,4 +218,27 @@ fn snapshots_and_readability() {
     );
     let err_html = super::check_guide_readability(t2.path()).unwrap_err();
     assert!(err_html.contains("Tier 2 user reference contains repo-internal path `apps/`"), "{err_html}");
+
+    // HV-332: Tier 1 Markdown guides and Tier 1 HTML landing pages must also reject repo-internal paths.
+    t2.write(
+        "docs/privacy.html",
+        "<!doctype html>\n<!-- Audience: Tier 2 Technical Reference (explanation) -->\n<html lang=\"en\"><body><main><p>Clean privacy note.</p></main></body></html>\n",
+    );
+    t2.write(
+        "docs/reference/get-started.md",
+        "# Get Started\n\n<!-- Audience: Tier 1 Scientist Guide (tutorial) -->\n\nSee `crates/engine/src` for details.\n",
+    );
+    let err_t1_md = super::check_guide_readability(t2.path()).unwrap_err();
+    assert!(err_t1_md.contains("Tier 1 scientist guide contains repo-internal path `crates/`"), "{err_t1_md}");
+
+    t2.write(
+        "docs/reference/get-started.md",
+        "# Get Started\n\n<!-- Audience: Tier 1 Scientist Guide (tutorial) -->\n\nOpen CurveBook and create a table.\n",
+    );
+    t2.write(
+        "docs/index.html",
+        "<!doctype html>\n<!-- Audience: Tier 1 Scientist Guide (explanation) -->\n<html lang=\"en\"><body><main><p>Source lives under xtask/src/docs_site.</p></main></body></html>\n",
+    );
+    let err_t1_html = super::check_guide_readability(t2.path()).unwrap_err();
+    assert!(err_t1_html.contains("Tier 1 landing page contains repo-internal path `xtask/`"), "{err_t1_html}");
 }

@@ -158,7 +158,7 @@ fn tool_dispatch_and_expect_beta_set_verify_containers_detach_dmg_and_cross_os_r
         &dir,
         "mock-bin/unsquashfs",
         &format!(
-            "#!/bin/sh\nset -eu\noff=\"\"; dest=\"\"; src=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -no-progress) shift ;; -o) off=\"$2\"; shift 2 ;; -d) dest=\"$2\"; shift 2 ;; *) src=\"$1\"; shift ;; esac; done\n[ \"$off\" = \"512\" ] || exit 2\nmkdir -p \"$dest/usr/share/doc/curvebook\"\ncase \"$src\" in *dirty*) printf '{planted}\\n' > \"$dest/usr/share/doc/curvebook/README.txt\" ;; *) printf 'CurveBook clean\\n' > \"$dest/usr/share/doc/curvebook/README.txt\" ;; esac\n"
+            "#!/bin/sh\nset -eu\nlist=0; off=\"\"; dest=\"\"; src=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in -ll) list=1; shift ;; -no-progress) shift ;; -o) off=\"$2\"; shift 2 ;; -d) dest=\"$2\"; shift 2 ;; *) src=\"$1\"; shift ;; esac; done\n[ \"$off\" = \"512\" ] || exit 2\nif [ \"$list\" = \"1\" ]; then\n  printf '%s\\n' 'Parallel unsquashfs: Using 1 processor'\n  printf '%s\\n' '2 inodes (1 blocks) to write'\n  printf '\\n'\n  printf '%s\\n' 'drwxr-xr-x root/root 0 2026-12-20 00:00 squashfs-root'\n  printf '%s\\n' '-rw-r--r-- root/root 16 2026-12-20 00:00 squashfs-root/usr/share/doc/curvebook/README.txt'\n  exit 0\nfi\nmkdir -p \"$dest/usr/share/doc/curvebook\"\ncase \"$src\" in *dirty*) printf '{planted}\\n' > \"$dest/usr/share/doc/curvebook/README.txt\" ;; *) printf 'CurveBook clean\\n' > \"$dest/usr/share/doc/curvebook/README.txt\" ;; esac\n"
         ),
     );
     let hdiutil = write_exec_script(
@@ -288,6 +288,28 @@ fn tool_dispatch_and_expect_beta_set_verify_containers_detach_dmg_and_cross_os_r
     let cat = crate::assets::load_repo_asset_catalog(&root).unwrap();
     let res = scan_dist_tree_combined(Some(&cat), combo.path(), &cfg, |_| true).unwrap();
     assert_eq!((res.stats.files, res.stats.archive_entries), (3, 2));
+
+    // HV-330: AppImage ELF runtime stub is scanned for brands (not only cleanroom).
+    let mut branded_stub_app = vec![0x7f, b'E', b'L', b'F'];
+    branded_stub_app.extend_from_slice(planted.as_bytes());
+    branded_stub_app.resize(512, 0);
+    branded_stub_app.extend_from_slice(&build_squashfs_v4_superblock(131_072, 17, 1));
+    dir.write_bytes("stub-brand/cb-stub.AppImage", &branded_stub_app);
+    write_checksums(&dir.join("stub-brand"));
+    let stub_err = scan_release_dir_with_tools(&root, &mk_opts(dir.join("stub-brand")), &tools).unwrap_err();
+    assert!(stub_err.contains("cb-stub.AppImage#runtime") && stub_err.contains("[brands]"), "expected runtime stub brand hit: {stub_err}");
+
+    // HV-331: SquashFS pre-listing enforces per-entry size and entry-count caps before extraction.
+    let bomb_unsquashfs = write_exec_script(
+        &dir,
+        "mock-bin/unsquashfs-bomb",
+        "#!/bin/sh\nset -eu\nif [ \"$1\" = \"-ll\" ]; then\n  printf '%s\\n' 'Parallel unsquashfs: Using 1 processor' '1 inodes (1 blocks) to write' '-rw-r--r-- root/root 999999999999 2026-12-20 00:00 squashfs-root/huge.bin'\n  exit 0\nfi\nexit 99\n",
+    );
+    let bomb_tools = ToolConfig { unsquashfs_bin: bomb_unsquashfs.to_string_lossy().into_owned(), ..tools };
+    dir.write_bytes("bomb/cb-bomb.AppImage", &app_bytes);
+    write_checksums(&dir.join("bomb"));
+    let bomb_err = scan_release_dir_with_tools(&root, &mk_opts(dir.join("bomb")), &bomb_tools).unwrap_err();
+    assert!(bomb_err.contains("exceeds per-entry cap"), "expected SquashFS pre-listing cap rejection: {bomb_err}");
     assert!(res.brand_hits.iter().any(|h| h.path == "nested.zip!note.txt" && h.brand == planted.to_ascii_lowercase()));
     assert!(res.cleanroom_hits.iter().any(|h| h.path == "nested.zip!note.txt"));
     assert!(res.asset_violations.iter().any(|v| v.contains("nested.zip!pic.png")));

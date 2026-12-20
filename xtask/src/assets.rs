@@ -432,8 +432,21 @@ pub fn verify_repo_provenance(root: &Path, files: &[String], assets_md: &str, at
     );
     for path in files {
         let full = root.join(path);
-        if !is_regular_file(&full) {
-            continue;
+        match std::fs::symlink_metadata(&full) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                errors.push(format!("{path}: tracked symlink is forbidden by asset provenance policy"));
+                continue;
+            }
+            Ok(meta) if meta.is_dir() => continue,
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                errors.push(format!("{path}: unsupported non-regular tracked file (cannot verify zero-font/archive policy)"));
+                continue;
+            }
+            Err(err) => {
+                errors.push(format!("{path}: cannot stat tracked file ({err}); cannot verify zero-font/archive policy"));
+                continue;
+            }
         }
         let ext = lower_ext(path);
         let is_meta_ext =
@@ -842,5 +855,20 @@ mod tests {
         let (_, dist_errs) = scan_dist_artefacts(&cat, dist.path()).unwrap();
         assert!(dist_errs.iter().any(|e| e.contains("poly.bin") && e.contains("originpro")), "{dist_errs:?}");
         assert!(!dist_errs.iter().any(|e| e.contains("ok.png")), "clean attributed PNG must pass dist scan: {dist_errs:?}");
+    }
+
+    #[test]
+    fn hv209_verify_repo_provenance_rejects_missing_and_symlinked_tracked_files() {
+        let root = TestDir::new("assets-hv209");
+        let err_missing = verify_repo_provenance(root.path(), &[String::from("src/ghost.rs")], "", "", "CurveBook").unwrap_err();
+        assert!(err_missing.contains("src/ghost.rs") && err_missing.contains("cannot stat tracked file"), "{err_missing}");
+
+        #[cfg(unix)]
+        {
+            root.write_bytes("target_font.bin", b"wOF2font");
+            std::os::unix::fs::symlink(root.join("target_font.bin"), root.join("linked.bin")).unwrap();
+            let err_sym = verify_repo_provenance(root.path(), &[String::from("linked.bin")], "", "", "CurveBook").unwrap_err();
+            assert!(err_sym.contains("linked.bin") && err_sym.contains("tracked symlink is forbidden"), "{err_sym}");
+        }
     }
 }

@@ -338,7 +338,9 @@ fn check_lint_policy_cached_with_baselines(
             push_hyg(violations, "Cargo.toml", 1, "lint-policy", pattern);
         }
     }
-    require_workspace_lints(root, "xtask", violations);
+    if std::fs::symlink_metadata(root.join("xtask")).is_ok() {
+        require_workspace_lints(root, "xtask", violations);
+    }
     if std::fs::symlink_metadata(root.join("xtask/src/lib.rs")).is_ok() {
         require_doc_test_forbid_unsafe(root, "xtask/src/lib.rs", cache, violations);
     }
@@ -501,7 +503,16 @@ fn check_stale_legacy_indexing_allowlist(
 /// panic denies bind it; a crate without `[lints] workspace = true` silently opts out.
 fn require_workspace_lints(root: &Path, pkg_rel: &str, violations: &mut Vec<HygieneViolation>) {
     let rel = format!("{pkg_rel}/Cargo.toml");
-    let Ok(src) = std::fs::read_to_string(root.join(&rel)) else { return };
+    let full = root.join(&rel);
+    if std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_symlink()) {
+        return push_hyg(violations, rel, 1, "io-error", "symlinked Cargo.toml");
+    }
+    let src = match std::fs::read_to_string(&full) {
+        Ok(src) => src,
+        Err(_) => {
+            return push_hyg(violations, rel, 1, "io-error", "unreadable Cargo.toml (cannot verify `[lints] workspace = true`)");
+        }
+    };
     if !parse_toml_entries(&src)
         .iter()
         .any(|e| matches!(e, TomlEntry::Leaf { path, value: TomlVal::Other(v), .. } if *path == ["lints", "workspace"] && v == "true"))
@@ -770,6 +781,21 @@ mod tests {
             doc_test_paths,
             ["crates/cfg_only/src/lib.rs", "crates/deny_only/src/lib.rs", "crates/missing/src/lib.rs"],
             "expected missing, deny-only, and cfg-gated crates to fail while unconditional forbid passes: {violations:?}"
+        );
+    }
+
+    #[test]
+    fn hv211_require_workspace_lints_fails_closed_on_missing_or_unreadable_cargo_toml() {
+        let dir = TestDir::new("lint-policy-hv211");
+        dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
+        dir.write(
+            "crates/no_manifest/src/lib.rs",
+            "#![forbid(unsafe_code)]\n#![doc(test(attr(forbid(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\n",
+        );
+        let violations = check_lint_policy(dir.path());
+        assert!(
+            violations.iter().any(|v| v.rule == "io-error" && v.path == "crates/no_manifest/Cargo.toml"),
+            "missing member Cargo.toml must fail closed with io-error: {violations:?}"
         );
     }
 }
