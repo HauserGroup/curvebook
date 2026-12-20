@@ -1,6 +1,6 @@
 use curvebook_chart::{LineCap, LineJoin, StrokePaint};
 use curvebook_palette::{LineDashStyle, Rgba8};
-use curvebook_text::{SpanSlope, SpanWeight};
+use curvebook_text::{FontFamilyKind, SpanSlope, SpanWeight};
 
 use crate::rasterizer::RenderError;
 
@@ -228,7 +228,12 @@ impl EmfWriter {
         payload.push(0); // OUT_DEFAULT_PRECIS
         payload.push(0); // CLIP_DEFAULT_PRECIS
         payload.push(4); // ANTIALIASED_QUALITY
-        payload.push(0x22); // VARIABLE_PITCH | FF_SWISS
+        let pitch_and_family: u8 = match FontFamilyKind::from_family_name(family) {
+            FontFamilyKind::UiMono => 0x31,                               // FIXED_PITCH | FF_MODERN
+            FontFamilyKind::ScientificSerif => 0x12,                      // VARIABLE_PITCH | FF_ROMAN
+            FontFamilyKind::UiSans | FontFamilyKind::GridTabular => 0x22, // VARIABLE_PITCH | FF_SWISS
+        };
+        payload.push(pitch_and_family);
         push_utf16_fixed(&mut payload, family, 32); // lfFaceName[32] (64 bytes)
         // EXTLOGFONTW extension (228 bytes):
         push_utf16_fixed(&mut payload, family, 64); // elfFullName[64] (128 bytes)

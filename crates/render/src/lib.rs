@@ -29,7 +29,8 @@ pub use rasterizer::{
 };
 pub use selective_layer::{
     MAX_SELECTIVE_RASTER_LAYERS, MAX_SELECTIVE_RASTER_TOTAL_PIXELS, ResolvedRasterLayer, rasterize_layer_with_renderer,
-    resolve_selective_raster_layers, resolve_selective_raster_layers_with_renderer, validate_selective_raster_layers,
+    resolve_selective_raster_layers, resolve_selective_raster_layers_with_renderer, resolve_selective_raster_layers_with_renderer_and_budget,
+    validate_selective_raster_layers,
 };
 pub use tiff::{TiffCompression, encode_tiff};
 

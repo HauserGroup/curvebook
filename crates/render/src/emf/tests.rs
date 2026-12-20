@@ -218,3 +218,63 @@ fn bounds_rect_and_point_is_finite_guards() {
     assert!(!point_is_finite(PointPt::new(0.0, f64::INFINITY)));
     assert!(!point_is_finite(PointPt::new(f64::NEG_INFINITY, 1.0)));
 }
+
+#[test]
+fn emf_rejects_excessive_clip_nesting_and_non_finite_path_vertices() {
+    use super::{MAX_EMF_CLIP_DEPTH, encode_emf};
+    use curvebook_chart::{RectPt, ScenePrimitive};
+
+    let mut deep = ChartScene::new("emf-clip", "DeepClip", 100.0, 100.0, Some(Rgba8::WHITE));
+    for _ in 0..=MAX_EMF_CLIP_DEPTH {
+        deep.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(0.0, 0.0, 50.0, 50.0) });
+    }
+    let err = encode_emf(&deep).expect_err("exceeding MAX_EMF_CLIP_DEPTH must fail");
+    assert!(matches!(err, crate::RenderError::InvalidTarget { .. }), "expected InvalidTarget, got {err:?}");
+
+    let mut bad_path = ChartScene::new("emf-nan", "NanPath", 100.0, 100.0, Some(Rgba8::WHITE));
+    bad_path.primitives.push(ScenePrimitive::Path {
+        path: Path2D { commands: vec![PathCmd::MoveTo(PointPt::new(10.0, 10.0)), PathCmd::LineTo(PointPt::new(f64::NAN, 20.0))] },
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+    let err = encode_emf(&bad_path).expect_err("non-finite path vertex must fail");
+    assert!(matches!(err, crate::RenderError::InvalidTarget { .. }), "expected InvalidTarget, got {err:?}");
+}
+
+#[test]
+fn emf_font_pitch_and_family_reflects_monospace_serif_and_sans() {
+    use super::{EMR_EXTCREATEFONTINDIRECTW, encode_emf};
+    use curvebook_chart::{PositionedText, ScenePrimitive, TextAnchor};
+    use curvebook_text::RichText;
+
+    let mut scene = ChartScene::new("emf-fonts", "Fonts", 240.0, 120.0, Some(Rgba8::WHITE));
+    for (idx, fam) in ["Courier New", "Times New Roman", "Arial"].into_iter().enumerate() {
+        let mut span = RichSpan::plain("iiiMMM");
+        span.font_family = Some(String::from(fam));
+        scene.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::new(vec![span]),
+            anchor_pt: PointPt::new(10.0, 20.0 + (idx as f64) * 25.0),
+            anchor: TextAnchor::Start,
+            font_size_pt: 12.0,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+    }
+    let bytes = encode_emf(&scene).expect("encode emf fonts");
+    let mut pitches = Vec::new();
+    let mut off = 0_usize;
+    while off + 8 <= bytes.len() {
+        let rec_type = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        let rec_size = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]) as usize;
+        if rec_type == EMR_EXTCREATEFONTINDIRECTW && off + 40 < bytes.len() {
+            // Header (8) + ihFont (4) + LOGFONTW offset 27 = lfPitchAndFamily (byte offset 39 from record start).
+            pitches.push(bytes[off + 39]);
+        }
+        if rec_size < 8 || off + rec_size > bytes.len() {
+            break;
+        }
+        off += rec_size;
+    }
+    assert_eq!(pitches, vec![0x31, 0x12, 0x22], "expected FIXED|MODERN, VARIABLE|ROMAN, VARIABLE|SWISS");
+}

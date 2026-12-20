@@ -155,7 +155,10 @@ impl EmfWriter {
 
         for cmd in &path.commands {
             match *cmd {
-                PathCmd::MoveTo(pt) if point_is_finite(pt) => {
+                PathCmd::MoveTo(pt) => {
+                    if !point_is_finite(pt) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite MoveTo vertex") });
+                    }
                     if !pending_beziers.is_empty() {
                         commit_moveto_if_pending(self, &mut began, &mut pending_moveto, &mut dev_bounds)?;
                         self.flush_polybezier_to(bezier_start.take(), &mut pending_beziers, &mut dev_bounds)?;
@@ -165,7 +168,10 @@ impl EmfWriter {
                     cur_pt = Some(pt);
                     subpath_start = Some(pt);
                 }
-                PathCmd::LineTo(to) if point_is_finite(to) => {
+                PathCmd::LineTo(to) => {
+                    if !point_is_finite(to) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite LineTo vertex") });
+                    }
                     if cur_pt.is_none() {
                         continue;
                     }
@@ -180,7 +186,10 @@ impl EmfWriter {
                     cur_pt = Some(to);
                     has_segments = true;
                 }
-                PathCmd::QuadTo { control, to } if point_is_finite(control) && point_is_finite(to) => {
+                PathCmd::QuadTo { control, to } => {
+                    if !point_is_finite(control) || !point_is_finite(to) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite QuadTo vertex") });
+                    }
                     let Some(p0) = cur_pt else {
                         continue;
                     };
@@ -198,7 +207,10 @@ impl EmfWriter {
                     }
                     cur_pt = Some(to);
                 }
-                PathCmd::CubicTo { c1, c2, to } if point_is_finite(c1) && point_is_finite(c2) && point_is_finite(to) => {
+                PathCmd::CubicTo { c1, c2, to } => {
+                    if !point_is_finite(c1) || !point_is_finite(c2) || !point_is_finite(to) {
+                        return Err(RenderError::InvalidTarget { message: String::from("EMF path contains non-finite CubicTo vertex") });
+                    }
                     let Some(p0) = cur_pt else {
                         continue;
                     };
@@ -225,7 +237,6 @@ impl EmfWriter {
                         has_segments = true;
                     }
                 }
-                _ => {}
             }
         }
 

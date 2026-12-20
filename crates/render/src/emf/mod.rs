@@ -26,6 +26,9 @@ pub const MAX_EMF_PRIMITIVES: usize = 500_000;
 /// Hard ceiling on emitted EMF byte length (320 MiB, accommodating a full `MAX_RASTER_PIXELS` DIB).
 pub const MAX_EMF_OUTPUT_BYTES: usize = 320 * 1024 * 1024;
 
+/// Hard ceiling on nested `PushClip` depth in EMF output (matching raster `MAX_RASTER_CLIP_DEPTH`).
+pub const MAX_EMF_CLIP_DEPTH: usize = 64;
+
 /// Maximum buffered cubic control points before flushing an `EMR_POLYBEZIERTO` chunk
 /// (3,072 points = 1,024 cubic segments = ~24 KiB record), keeping pre-budget memory bounded.
 const MAX_EMF_BEZIER_CHUNK_POINTS: usize = 3 * 1024;
@@ -380,6 +383,9 @@ impl EmfWriter {
     }
 
     fn push_clip(&mut self, rect: RectPt) -> Result<(), RenderError> {
+        if self.clip_depth >= MAX_EMF_CLIP_DEPTH {
+            return Err(RenderError::InvalidTarget { message: format!("EMF clip nesting depth exceeds maximum {MAX_EMF_CLIP_DEPTH}") });
+        }
         let logical_rect = if rect_is_finite(rect) { rect_to_logical(rect) } else { [0, 0, 0, 0] };
         self.emit_empty_record(EMR_SAVEDC)?;
         self.saved_dc_states.push(self.active_dc);

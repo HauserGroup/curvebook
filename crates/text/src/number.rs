@@ -167,7 +167,7 @@ pub fn format_axis_tick_series_with_options(
                     if clean == 0.0 {
                         String::from("0")
                     } else {
-                        format_power_of_ten(clean, policy)
+                        format_power_of_ten(clean, sig_frac, policy)
                     }
                 }
                 AxisTickFormat::ScientificE => {
@@ -181,7 +181,7 @@ pub fn format_axis_tick_series_with_options(
                     if clean == 0.0 {
                         String::from("0")
                     } else {
-                        format_engineering_si(clean, policy)
+                        format_engineering_si(clean, sig_frac, policy)
                     }
                 }
             }
@@ -347,9 +347,9 @@ pub fn format_axis_tick_with_format(value: f64, _scale: AxisScale, tick_format: 
     match tick_format {
         AxisTickFormat::Decimal => format_decimal_value_sig(clean, 9, -9, 12, policy),
         AxisTickFormat::Antilog => format_decimal_value_sig(clean, 9, -12, 12, policy),
-        AxisTickFormat::PowerOfTenSuperscript => format_power_of_ten(clean, policy),
+        AxisTickFormat::PowerOfTenSuperscript => format_power_of_ten(clean, 9, policy),
         AxisTickFormat::ScientificE => format_scientific_e(clean, policy),
-        AxisTickFormat::EngineeringSi => format_engineering_si(clean, policy),
+        AxisTickFormat::EngineeringSi => format_engineering_si(clean, 9, policy),
     }
 }
 
@@ -561,10 +561,10 @@ fn push_grouped_integer(out: &mut String, int_digits: &str, separator: Option<ch
     }
 }
 
-fn format_power_of_ten(value: f64, policy: &LocaleNumberPolicy) -> String {
+fn format_power_of_ten(value: f64, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative();
     let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs(abs) else {
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
         return String::from("NaN");
     };
     let mut out = String::new();
@@ -630,10 +630,10 @@ fn format_scientific_e_dp(value: f64, mantissa_dp: usize, policy: &LocaleNumberP
     out
 }
 
-fn format_engineering_si(value: f64, policy: &LocaleNumberPolicy) -> String {
+fn format_engineering_si(value: f64, sig_frac_digits: usize, policy: &LocaleNumberPolicy) -> String {
     let is_neg = value.is_sign_negative();
     let abs = value.abs();
-    let Some((digits, exp)) = decompose_scientific_abs(abs) else {
+    let Some((digits, exp)) = decompose_scientific_abs_with_sig(abs, sig_frac_digits) else {
         return String::from("NaN");
     };
     let exp3 = exp.div_euclid(3) * 3;
@@ -690,4 +690,23 @@ fn apply_policy_simple(raw: &str, policy: &LocaleNumberPolicy) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_math::AxisScale;
+
+    use super::{AxisTickFormat, LocaleNumberPolicy, format_axis_tick_series_with_options};
+
+    #[test]
+    fn power_of_ten_and_engineering_si_honor_max_sig_digits() {
+        let policy = LocaleNumberPolicy::default();
+        let vals = [1.234_567_89e-6, 9.876_543_21e3];
+
+        let p10 = format_axis_tick_series_with_options(&vals, AxisScale::Log10, Some(AxisTickFormat::PowerOfTenSuperscript), Some(3), &policy);
+        assert_eq!(p10, vec![String::from("1.23\u{00D7}10^{-6}"), String::from("9.88\u{00D7}10^{3}")]);
+
+        let eng = format_axis_tick_series_with_options(&vals, AxisScale::Linear, Some(AxisTickFormat::EngineeringSi), Some(3), &policy);
+        assert_eq!(eng, vec![String::from("1.23\u{03BC}"), String::from("9.88k")]);
+    }
 }

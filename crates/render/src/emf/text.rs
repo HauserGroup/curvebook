@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use curvebook_chart::{PointPt, PositionedText};
 use curvebook_palette::Rgba8;
 use curvebook_text::{
-    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, char_advance_pt_with_typography, effective_span_scale,
+    ExportFallbackEvent, ExportTypography, RICH_TEXT_LINE_HEIGHT_MULT, RichSpan, RichText, SpanScript, effective_span_scale,
     measure_text_pt_with_typography,
     metrics::{reorder_rich_text_bidi, rich_contains_rtl, split_rich_text_lines},
     script_baseline_offset_pt,
@@ -99,13 +99,30 @@ impl EmfWriter {
         let mut utf16_units: Vec<u16> = Vec::with_capacity(needed_units);
         let mut dx_logical: Vec<u32> = Vec::with_capacity(needed_units);
         let mut total_adv_pt = 0.0_f64;
+        let mut single_char = RichText::new(vec![RichSpan {
+            text: String::with_capacity(4),
+            weight: span.weight,
+            slope: span.slope,
+            script: SpanScript::default(),
+            underline: false,
+            scale: 1.0,
+            color: None,
+            font_family: span.font_family.clone(),
+        }]);
+        let mut measure_char_adv = |ch: char| -> f64 {
+            if let Some(s) = single_char.spans.first_mut() {
+                s.text.clear();
+                s.text.push(ch);
+            }
+            measure_text_pt_with_typography(&single_char, size_pt, typography, None).width_pt.max(0.0)
+        };
 
         for ch in span.text.chars() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
             if ch == '\t' {
-                let space_adv_pt = char_advance_pt_with_typography(' ', size_pt, span.weight, span.slope, typography).max(0.0);
+                let space_adv_pt = measure_char_adv(' ');
                 let space_adv_log = scale_logical(space_adv_pt).max(0) as u32;
                 for _ in 0..4 {
                     utf16_units.push(u16::from(b' '));
@@ -114,8 +131,8 @@ impl EmfWriter {
                 total_adv_pt += 4.0 * space_adv_pt;
                 continue;
             }
-            let adv_pt = char_advance_pt_with_typography(ch, size_pt, span.weight, span.slope, typography);
-            let adv_log = scale_logical(adv_pt.max(0.0)).max(0) as u32;
+            let adv_pt = measure_char_adv(ch);
+            let adv_log = scale_logical(adv_pt).max(0) as u32;
             let mut u16_buf = [0u16; 2];
             let encoded = ch.encode_utf16(&mut u16_buf);
             if let Some(&first) = encoded.first() {
@@ -126,7 +143,7 @@ impl EmfWriter {
                 utf16_units.push(second);
                 dx_logical.push(0);
             }
-            total_adv_pt += adv_pt.max(0.0);
+            total_adv_pt += adv_pt;
         }
 
         let family = normalize_emf_font_family(span.font_family.as_deref());

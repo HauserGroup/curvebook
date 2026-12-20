@@ -25,8 +25,6 @@ use self::fonts::{
     EmbeddedFaceUsage, EmbeddedTrueTypeFace, PdfFontId, Type0FontObjIds, is_truetype_sfnt, prepare_doc_embedded_face, resolve_embedded_pdf_fonts,
     write_pdf_bytes_literal, write_type0_truetype_font_objects,
 };
-#[cfg(test)]
-use self::images::fnv1a_64;
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
 use self::stream::encode_page_stream;
 
@@ -290,11 +288,12 @@ fn render_pdf_page_refs_with_limits_and_typography(
         }
     };
 
-    // Validate bounds, layer budgets, primitive counts, and command counts across ALL pages
-    // before allocating or rasterizing any selective raster layers (`CB-1325`).
+    // Validate bounds, layer counts, primitive counts, and command counts across ALL pages
+    // before allocating or rasterizing any selective raster layers (`CB-1325`, `CB-1339`).
     let mut total_primitives = 0_usize;
     let mut total_path_commands = 0_usize;
-    let mut cumulative_raster_pixels = 0_u64;
+    let mut page_raster_pixels: Vec<u64> = Vec::with_capacity(pages.len());
+    let mut cumulative_raster_pixels = 0_u128;
     for scene in pages {
         validate_scene_bounds(scene)?;
         if let Some(trim) = options.trim_pt {
@@ -307,18 +306,11 @@ fn render_pdf_page_refs_with_limits_and_typography(
         let ordered_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
             let (ordered, page_pixels) =
                 curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
-            cumulative_raster_pixels = cumulative_raster_pixels.checked_add(page_pixels).ok_or_else(|| PdfError::ResourceLimit {
-                message: format!("PDF cumulative selective raster pixel count overflows budget {MAX_PDF_SELECTIVE_RASTER_TOTAL_PIXELS}"),
-            })?;
-            if cumulative_raster_pixels > MAX_PDF_SELECTIVE_RASTER_TOTAL_PIXELS {
-                return Err(PdfError::ResourceLimit {
-                    message: format!(
-                        "PDF cumulative selective raster pixel count {cumulative_raster_pixels} exceeds budget {MAX_PDF_SELECTIVE_RASTER_TOTAL_PIXELS}"
-                    ),
-                });
-            }
+            page_raster_pixels.push(page_pixels);
+            cumulative_raster_pixels = cumulative_raster_pixels.saturating_add(u128::from(page_pixels));
             ordered
         } else {
+            page_raster_pixels.push(0);
             Vec::new()
         };
 
@@ -374,10 +366,28 @@ fn render_pdf_page_refs_with_limits_and_typography(
     let mut layer_renderer = curvebook_render::SceneRenderer::new();
     let mut text_ctx = curvebook_text::TextLayoutContext::new();
 
-    for scene in pages {
+    let doc_raster_budget = u128::from(MAX_PDF_SELECTIVE_RASTER_TOTAL_PIXELS);
+    for (page_idx, scene) in pages.iter().enumerate() {
         let page_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
-            curvebook_render::resolve_selective_raster_layers_with_renderer(&mut layer_renderer, scene, options.raster_layer_dpi, typography)
-                .map_err(map_render_err)?
+            let page_px = page_raster_pixels.get(page_idx).copied().unwrap_or(0);
+            let page_budget = if cumulative_raster_pixels > doc_raster_budget && page_px > 0 {
+                let scaled = (u128::from(page_px).saturating_mul(doc_raster_budget)) / cumulative_raster_pixels;
+                curvebook_math::SafeClamp::clamp_or_lo(
+                    u64::try_from(scaled).unwrap_or(u64::MAX),
+                    1,
+                    curvebook_render::MAX_SELECTIVE_RASTER_TOTAL_PIXELS,
+                )
+            } else {
+                curvebook_render::MAX_SELECTIVE_RASTER_TOTAL_PIXELS
+            };
+            curvebook_render::resolve_selective_raster_layers_with_renderer_and_budget(
+                &mut layer_renderer,
+                scene,
+                options.raster_layer_dpi,
+                page_budget,
+                typography,
+            )
+            .map_err(map_render_err)?
         } else {
             Vec::new()
         };
