@@ -84,7 +84,7 @@ pub fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_pa
         let plat_sc = crate::shortcut_format::format_shortcut_for_platform(edit_params_combo);
         let shortcut_suffix = if plat_sc.is_empty() { String::from("explicitly") } else { format!("explicitly via {plat_sc}") };
         return format!(
-            "{} flagged {}{}: statistical assumptions may not hold as tested; review Residuals / Normal Q-Q / Diagnostics tabs or adjust parameters {shortcut_suffix}.",
+            "{} flagged {}{}: statistical assumptions may not hold as tested; review the diagnostic tabs on this result sheet or adjust parameters {shortcut_suffix}.",
             item.assumption,
             match item.status {
                 ChecklistStatus::Violated => "violation",
@@ -389,6 +389,9 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
         "metric",
         "group",
         "summary",
+        "lower",
+        "upper",
+        "dependency",
     ];
     if EXACT_OR_PREFIX_METRICS.iter().any(|&exact| lower == exact) {
         return true;
@@ -397,6 +400,7 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
         "best-fit",
         "std. error",
         "std error",
+        "confidence interval",
         "95% ci",
         "90% ci",
         "99% ci",
@@ -412,6 +416,8 @@ fn is_generic_metric_col_header(hdr: &str) -> bool {
         "parameter",
         "metric",
         "ambiguous",
+        "hougaard",
+        "identifiability",
     ];
     if MULTIWORD_METRICS.iter().any(|term| lower.contains(term)) {
         return true;
@@ -510,6 +516,30 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
         }
     }
 
+    if failing_datasets.is_empty() {
+        let mut row_datasets: Vec<String> = Vec::new();
+        for tab in &rs.tabs {
+            if matches!(tab.kind, ResultTabKind::Diagnostics | ResultTabKind::CovarianceMatrix | ResultTabKind::Residuals | ResultTabKind::NormalQq) {
+                continue;
+            }
+            for (r, row) in tab.rows.iter().enumerate() {
+                let Some(label) = tab.row_labels.get(r).and_then(|lbl| extract_bracketed_dataset_name(lbl)) else {
+                    continue;
+                };
+                if !row_datasets.iter().any(|d| d == label) {
+                    row_datasets.push(label.to_owned());
+                }
+                if row.iter().any(is_ambiguous_nl_cell) && !failing_datasets.iter().any(|d| d == label) {
+                    failing_datasets.push(label.to_owned());
+                }
+            }
+            if !failing_datasets.is_empty() {
+                total_dataset_cols = total_dataset_cols.max(row_datasets.len());
+                break;
+            }
+        }
+    }
+
     let curve_total = rs.fitted_curves.iter().map(|c| c.data_set_index).collect::<std::collections::BTreeSet<_>>().len();
     let total_ds = total_dataset_cols.max(curve_total).max(failing_datasets.len());
     if let Some(first_ds) = failing_datasets.first() {
@@ -547,6 +577,14 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
     .to_owned()
 }
 
+fn extract_bracketed_dataset_name(row_label: &str) -> Option<&str> {
+    let trimmed = row_label.trim();
+    let without_close = trimmed.strip_suffix(']')?;
+    let open_idx = without_close.rfind('[')?;
+    let name = without_close.get(open_idx + 1..)?.trim();
+    (!name.is_empty()).then_some(name)
+}
+
 // ============================================================================
 // Unified CanvasDialogState
 // ============================================================================
@@ -554,6 +592,68 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_oriented_nl_ambiguity_banner_names_datasets_not_confidence_interval_header() {
+        use curvebook_doc::{AnalysisKind, AnalysisSpec, NonlinearFitSpec, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+        let spec = AnalysisSpec::new(
+            "res-nl",
+            "Fit",
+            AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("log_agonist_vs_response_variable_slope"))),
+        )
+        .expect("nl spec");
+        let mut rs = ResultSheet::new(spec).expect("result sheet");
+        let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
+        rs.tabs.push(ResultTab {
+            id: String::from("best_fit"),
+            title: String::from("Best-fit values & confidence intervals"),
+            kind: ResultTabKind::ParametersAndConfidenceIntervals,
+            column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("Confidence Interval")],
+            row_labels: vec![
+                String::from("LogEC50 [Control]"),
+                String::from("LogEC50 [Drug A]"),
+                String::from("LogEC50 [Drug B]"),
+                String::from("LogEC50 [Drug C]"),
+            ],
+            rows: vec![
+                vec![num(-6.2), num(0.1), ResultCell::Text(String::from("-6.4 to -6.0"))],
+                vec![num(-5.1), ResultCell::Text(String::from("Ambiguous")), ResultCell::Text(String::from("Unbounded"))],
+                vec![num(-7.0), num(0.2), ResultCell::Text(String::from("-7.4 to -6.6"))],
+                vec![num(-4.8), ResultCell::Text(String::from("Ambiguous")), ResultCell::Text(String::from("(Very wide)"))],
+            ],
+            footnotes: Vec::new(),
+        });
+
+        let headline = format_nl_ambiguity_headline(&rs, None, "en");
+        assert!(!headline.contains("Confidence Interval"), "metric header must never be reported as a dataset name: {headline}");
+        assert_eq!(headline, "Ambiguous / unbounded fits in 2 of 4 datasets (Drug A, Drug C).");
+    }
+
+    #[test]
+    fn hougaard_nonlinearity_text_does_not_reference_phantom_normal_qq_tab() {
+        let item = ChecklistItem {
+            assumption: String::from("Hougaard's skewness (nonlinearity)"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(String::from("max |g1| = 1.649")),
+            explanation: String::from(
+                "Strong parameter nonlinearity (|g1| > 1); symmetric asymptotic CIs may be inaccurate compared with profile-likelihood CIs.",
+            ),
+            remediation: None,
+        };
+        let sanitized = sanitize_diagnostics_only_text(&item);
+        assert!(sanitized.contains("profile-likelihood CIs"), "factual explanation should be preserved: {sanitized}");
+        assert!(!sanitized.contains("Normal Q-Q"), "must not point to phantom Normal Q-Q tab: {sanitized}");
+
+        let prescriptive_item = ChecklistItem {
+            assumption: String::from("Normality"),
+            status: ChecklistStatus::Warn,
+            diagnostic_metric: Some(String::from("W = 0.88")),
+            explanation: String::from("Consider switching to a nonparametric test."),
+            remediation: None,
+        };
+        let rewritten = sanitize_diagnostics_only_text(&prescriptive_item);
+        assert!(!rewritten.contains("Normal Q-Q"), "generic rewrite must not hardcode missing tabs: {rewritten}");
+    }
 
     #[test]
     fn details_drawer_universal_caveats_never_trigger_banner() {

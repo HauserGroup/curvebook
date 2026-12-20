@@ -242,7 +242,7 @@ fn parameter_identifiability_checklist_items(fit: &NonlinearFitResult, is_robust
             explanation: if fit.parameters.is_empty() {
                 "No free parameters were fitted; identifiability diagnostics are not applicable.".to_owned()
             } else {
-                "Parameter identifiability checks were not run for this fit (enable identify_unstable_parameters to assess).".to_owned()
+                "Parameter identifiability checks were not run for this fit (choose Unstable or Ambiguous under Diagnostics › Identifiability in Parameters to assess).".to_owned()
             },
             remediation: None,
         }
@@ -284,7 +284,8 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
             assumption: "Hougaard's skewness (nonlinearity)".to_owned(),
             status: ChecklistStatus::Warn,
             diagnostic_metric: Some(format!("max |g1| = {max_g1:.3}")),
-            explanation: "Strong parameter nonlinearity; profile-likelihood CIs are strongly recommended over symmetric CIs.".to_owned(),
+            explanation: "Strong parameter nonlinearity (|g1| > 1); symmetric asymptotic CIs may be inaccurate compared with profile-likelihood CIs."
+                .to_owned(),
             remediation: None,
         });
     }
