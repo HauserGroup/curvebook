@@ -629,22 +629,14 @@ mod tests {
             }
         }
 
-        assert_eq!(
-            extract_py_strings(search_deploy_yml, "DOCS_EXCLUDED_EXACT"),
-            expected_docs_excl_exact,
-            "search-deploy.yml DOCS_EXCLUDED_EXACT drifted from pages.yml"
-        );
-        assert_eq!(
-            extract_py_strings(search_deploy_yml, "DOCS_EXCLUDED_PREFIXES"),
-            expected_docs_excl_prefixes,
-            "search-deploy.yml DOCS_EXCLUDED_PREFIXES drifted from pages.yml"
-        );
-        assert_eq!(
-            extract_py_strings(search_deploy_yml, "PAGES_PREFIXES"),
-            expected_prefixes,
-            "search-deploy.yml PAGES_PREFIXES drifted from pages.yml"
-        );
-        assert_eq!(extract_py_strings(search_deploy_yml, "PAGES_EXACT"), expected_exact, "search-deploy.yml PAGES_EXACT drifted from pages.yml");
+        for (name, expected) in [
+            ("DOCS_EXCLUDED_EXACT", expected_docs_excl_exact),
+            ("DOCS_EXCLUDED_PREFIXES", expected_docs_excl_prefixes),
+            ("PAGES_PREFIXES", expected_prefixes),
+            ("PAGES_EXACT", expected_exact),
+        ] {
+            assert_eq!(extract_py_strings(search_deploy_yml, name), expected, "search-deploy.yml {name} drifted from pages.yml");
+        }
     }
 
     #[cfg(unix)]
@@ -652,20 +644,9 @@ mod tests {
     fn clean_worktrees_script_respects_registered_worktrees_and_idle_targets() {
         use std::process::{Command, Stdio};
 
-        struct TempDirGuard(std::path::PathBuf);
-        impl Drop for TempDirGuard {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-
         let root = crate::workspace_root().expect("workspace root");
         let script = root.join("scripts/clean-worktrees.sh");
-        let base = std::env::temp_dir().join(format!("cb-clean-wt-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).expect("create temp dir");
-        let _guard = TempDirGuard(base.clone());
-
+        let base = crate::scan_util::test_support::TestDir::new("clean-wt-test");
         let repo = base.join("repo");
         std::fs::create_dir_all(&repo).expect("create repo dir");
         let git = |cwd: &Path, args: &[&str]| {
@@ -695,24 +676,22 @@ mod tests {
         std::fs::create_dir_all(scratch.join("target")).expect("create scratch target");
         std::fs::write(scratch.join("target/artifact"), "keep").expect("write scratch artifact");
 
-        // 2. Dirty merged worktree with a target dir.
-        let dirty_wt = wt_root.join("dirty-merged");
-        git(&repo, &["worktree", "add", "-b", "branch-dirty", dirty_wt.to_str().expect("utf8")]);
+        // 2-5. Registered worktrees (dirty-merged, clean-unmerged, clean-merged-busy, clean-merged-idle).
+        let add_wt = |name: &str, branch: &str| {
+            let dir = wt_root.join(name);
+            git(&repo, &["worktree", "add", "-b", branch, dir.to_str().expect("utf8")]);
+            std::fs::create_dir_all(dir.join("target")).expect("create wt target");
+            dir
+        };
+        let dirty_wt = add_wt("dirty-merged", "branch-dirty");
         std::fs::write(dirty_wt.join("dirty.txt"), "uncommitted").expect("write dirty file");
-        std::fs::create_dir_all(dirty_wt.join("target")).expect("create dirty target");
 
-        // 3. Clean unmerged worktree with a target dir.
-        let unmerged_wt = wt_root.join("clean-unmerged");
-        git(&repo, &["worktree", "add", "-b", "branch-unmerged", unmerged_wt.to_str().expect("utf8")]);
+        let unmerged_wt = add_wt("clean-unmerged", "branch-unmerged");
         std::fs::write(unmerged_wt.join("feature.txt"), "work").expect("write feature");
         git(&unmerged_wt, &["add", "feature.txt"]);
         git(&unmerged_wt, &["commit", "-m", "unmerged work"]);
-        std::fs::create_dir_all(unmerged_wt.join("target")).expect("create unmerged target");
 
-        // 4. Clean merged worktree with an active (busy) target dir holding an open file.
-        let busy_wt = wt_root.join("clean-merged-busy");
-        git(&repo, &["worktree", "add", "-b", "branch-busy", busy_wt.to_str().expect("utf8")]);
-        std::fs::create_dir_all(busy_wt.join("target")).expect("create busy target");
+        let busy_wt = add_wt("clean-merged-busy", "branch-busy");
         let busy_lock = busy_wt.join("target/.cargo-lock");
         std::fs::write(&busy_lock, "").expect("create busy lock");
         let mut holder = Command::new("bash")
@@ -724,23 +703,23 @@ mod tests {
             .stderr(Stdio::null())
             .spawn()
             .expect("spawn fd holder");
-        // Give the child process a brief moment to open the descriptor.
         std::thread::sleep(std::time::Duration::from_millis(150));
 
-        // 5. Clean merged worktree with an idle target dir.
-        let idle_wt = wt_root.join("clean-merged-idle");
-        git(&repo, &["worktree", "add", "-b", "branch-idle", idle_wt.to_str().expect("utf8")]);
-        std::fs::create_dir_all(idle_wt.join("target")).expect("create idle target");
+        let idle_wt = add_wt("clean-merged-idle", "branch-idle");
 
         let dry_out = Command::new("bash").arg(&script).current_dir(&repo).output().expect("run dry-run");
         let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
         assert!(dry_out.status.success(), "dry-run failed: {}", String::from_utf8_lossy(&dry_out.stderr));
-        assert!(dry_stdout.contains("[skip non-worktree] scratch-folder"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[keep target] dirty-merged/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[keep target] clean-unmerged/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[keep busy target] clean-merged-busy/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[would clean target] clean-merged-idle/target"), "dry-run output:\n{dry_stdout}");
-        assert!(dry_stdout.contains("[would remove merged worktree] clean-merged-idle"), "dry-run output:\n{dry_stdout}");
+        for needle in [
+            "[skip non-worktree] scratch-folder",
+            "[keep target] dirty-merged/target",
+            "[keep target] clean-unmerged/target",
+            "[keep busy target] clean-merged-busy/target",
+            "[would clean target] clean-merged-idle/target",
+            "[would remove merged worktree] clean-merged-idle",
+        ] {
+            assert!(dry_stdout.contains(needle), "dry-run missing `{needle}`:\n{dry_stdout}");
+        }
 
         // When lsof is unavailable, idle state cannot be established and target must be retained.
         let bin_no_lsof = base.join("bin-no-lsof");
@@ -771,12 +750,17 @@ mod tests {
         let _ = holder.kill();
         let _ = holder.wait();
         assert!(apply_out.status.success(), "apply failed: {}", String::from_utf8_lossy(&apply_out.stderr));
-        assert!(apply_stdout.contains("[cleaned target] clean-merged-idle/target"), "apply output:\n{apply_stdout}");
-        assert!(apply_stdout.contains("[removed merged worktree] clean-merged-idle"), "apply output:\n{apply_stdout}");
-        assert!(scratch.join("target/artifact").exists(), "scratch folder must not be touched");
-        assert!(dirty_wt.join("target").exists(), "dirty worktree target must be retained");
-        assert!(unmerged_wt.join("target").exists(), "unmerged worktree target must be retained");
-        assert!(busy_wt.join("target").exists(), "busy worktree target must be retained");
+        for needle in ["[cleaned target] clean-merged-idle/target", "[removed merged worktree] clean-merged-idle"] {
+            assert!(apply_stdout.contains(needle), "apply missing `{needle}`:\n{apply_stdout}");
+        }
+        for (path, label) in [
+            (scratch.join("target/artifact"), "scratch folder must not be touched"),
+            (dirty_wt.join("target"), "dirty worktree target must be retained"),
+            (unmerged_wt.join("target"), "unmerged worktree target must be retained"),
+            (busy_wt.join("target"), "busy worktree target must be retained"),
+        ] {
+            assert!(path.exists(), "{label}");
+        }
         assert!(!idle_wt.exists(), "clean merged idle worktree should be removed");
     }
 }

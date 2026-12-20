@@ -7,7 +7,7 @@ use std::path::Path;
 
 use curvebook_platform::write_atomic;
 
-use super::markdown::{parse_code_span_len, parse_fence_open};
+use super::markdown::{for_each_fenced_line, parse_code_span_len};
 use super::seo::{SITE_BASE_URL, manual_canonical_url, published_url};
 use super::sitemap::{AZ_INDEX_PAGE, MANUAL_GUIDES, MANUAL_HUB_PAGES, MANUAL_REGISTRY_PAGES};
 use crate::pages_site::{LANDING_PAGE_SPECS, LandingPageSpec};
@@ -253,25 +253,6 @@ fn strip_links_segment(seg: &str, internal_refs: &BTreeSet<String>) -> String {
     out
 }
 
-fn for_each_fenced_line<'a>(md: &'a str, mut on_line: impl FnMut(&'a str, bool)) {
-    let mut fence = None::<(u8, usize)>;
-    for line in md.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches('\n').trim();
-        if let Some((ch, min_len)) = fence {
-            on_line(line, true);
-            let n = trimmed.bytes().take_while(|&b| b == ch).count();
-            if n >= min_len && trimmed.get(n..).is_some_and(|r| r.trim().is_empty()) {
-                fence = None;
-            }
-        } else if let Some(open) = parse_fence_open(trimmed) {
-            fence = Some(open);
-            on_line(line, true);
-        } else {
-            on_line(line, false);
-        }
-    }
-}
-
 fn strip_internal_doc_links(md: &str) -> String {
     let (mut kept, mut internal_refs) = (String::with_capacity(md.len()), BTreeSet::new());
     for_each_fenced_line(md, |line, in_fence| {
@@ -323,7 +304,7 @@ fn resolve_card_version(root: &Path, version: Option<&str>) -> String {
     if let Some(v) = version.map(|s| s.trim().trim_start_matches('v')).filter(|s| !s.is_empty()) {
         return v.to_owned();
     }
-    crate::version::read_workspace_version_from_root(root).unwrap_or_else(|_| String::from(env!("CARGO_PKG_VERSION")))
+    crate::scan_util::workspace_version_or_pkg(root)
 }
 
 pub fn build_mcp_server_card_json(root: &Path, version: Option<&str>) -> Result<String, String> {

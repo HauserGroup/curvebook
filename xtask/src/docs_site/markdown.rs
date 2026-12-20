@@ -512,6 +512,29 @@ pub(super) fn parse_fence_open(trimmed: &str) -> Option<(u8, usize)> {
     (count >= 3 && !(first == b'`' && trimmed.get(count..).is_some_and(|i| i.contains('`')))).then_some((first, count))
 }
 
+pub(super) fn is_fence_close(trimmed: &str, ch: u8, min_len: usize) -> bool {
+    let n = trimmed.bytes().take_while(|&b| b == ch).count();
+    n >= min_len && trimmed.get(n..).is_some_and(|r| r.trim().is_empty())
+}
+
+pub(super) fn for_each_fenced_line<'a>(md: &'a str, mut on_line: impl FnMut(&'a str, bool)) {
+    let mut fence = None::<(u8, usize)>;
+    for line in md.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+        if let Some((ch, min_len)) = fence {
+            on_line(line, true);
+            if is_fence_close(trimmed, ch, min_len) {
+                fence = None;
+            }
+        } else if let Some(open) = parse_fence_open(trimmed) {
+            fence = Some(open);
+            on_line(line, true);
+        } else {
+            on_line(line, false);
+        }
+    }
+}
+
 fn leading_indent_cols(line: &str) -> usize {
     line.bytes().take_while(|&b| b == b' ' || b == b'\t').map(|b| if b == b'\t' { 4 } else { 1 }).sum()
 }
@@ -539,9 +562,7 @@ fn protect_math_spans(input: &str, sentinel_open: &str) -> (String, Vec<MathSlot
             } else {
                 out.push_str(line);
                 out.push('\n');
-                let t = inner.trim();
-                let n = t.bytes().take_while(|&b| b == ch).count();
-                if q_depth == fq && n >= min_len && t.get(n..).is_some_and(|r| r.trim().is_empty()) {
+                if q_depth == fq && is_fence_close(inner.trim(), ch, min_len) {
                     fence = None;
                 }
                 idx += 1;

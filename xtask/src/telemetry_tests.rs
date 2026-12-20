@@ -125,3 +125,256 @@ fn bans_http_ws_quic_families_and_single_label_non_loopback_hosts() {
         assert_eq!(check_non_loopback_host_or_ip(ok_host), None, "unexpected hit for loopback `{ok_host}`");
     }
 }
+
+#[cfg(unix)]
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "CurveBook Test")
+        .env("GIT_AUTHOR_EMAIL", "test@curvebook.invalid")
+        .env("GIT_COMMITTER_NAME", "CurveBook Test")
+        .env("GIT_COMMITTER_EMAIL", "test@curvebook.invalid")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[cfg(unix)]
+fn run_bash_gate(dir: &std::path::Path, script: &std::path::Path, clear: &[&str], envs: &[(&str, &str)]) -> std::process::Output {
+    let mut cmd = std::process::Command::new("bash");
+    cmd.arg(script).current_dir(dir);
+    for &k in clear {
+        cmd.env_remove(k);
+    }
+    for &(k, v) in envs {
+        cmd.env(k, v);
+    }
+    cmd.output().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn release_ref_gate_rejects_unapproved_branch_and_off_main_tag() {
+    const CLEAR: &[&str] =
+        &["GITHUB_EVENT_NAME", "GITHUB_REF", "GITHUB_REF_TYPE", "GITHUB_REF_NAME", "GITHUB_SHA", "ALPHA_RELEASE", "RELEASE_PROTECTED_REF"];
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("packaging/verify-release-ref.sh");
+    assert!(script.is_file(), "missing {}", script.display());
+
+    let repo = TestDir::new("rel-ref-gate");
+    let git = |args: &[&str]| git_in(repo.path(), args);
+    git(&["init", "-b", "main"]);
+    repo.write("README.md", "main commit\n");
+    git(&["add", "README.md"]);
+    git(&["commit", "-m", "main commit"]);
+    let main_sha = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "refs/remotes/origin/main", &main_sha]);
+    git(&["tag", "-a", "v0.1.0-beta.1", "-m", "beta 1", &main_sha]);
+
+    // Create an unapproved side branch commit not reachable from origin/main.
+    git(&["checkout", "-b", "feature/unapproved"]);
+    repo.write("README.md", "unapproved branch commit\n");
+    git(&["add", "README.md"]);
+    git(&["commit", "-m", "unapproved branch commit"]);
+    let side_sha = git(&["rev-parse", "HEAD"]);
+    git(&["tag", "v0.1.0-rc.1", &side_sha]);
+    git(&["tag", "-a", "v0.1.0-rc.2", "-m", "off-main annotated", &side_sha]);
+
+    type RefGateCase<'a> = (&'a str, &'a [(&'a str, &'a str)], Result<String, &'a str>);
+    let cases: &[RefGateCase<'_>] = &[
+        (
+            "unapproved-non-alpha",
+            &[
+                ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF", "refs/heads/feature/unapproved"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "feature/unapproved"),
+                ("GITHUB_SHA", &side_sha),
+                ("ALPHA_RELEASE", "false"),
+            ],
+            Err("refs/heads/main"),
+        ),
+        (
+            "unapproved-alpha",
+            &[
+                ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF", "refs/heads/feature/unapproved"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "feature/unapproved"),
+                ("GITHUB_SHA", &side_sha),
+                ("ALPHA_RELEASE", "true"),
+            ],
+            Ok(String::from("allow_signing=false\nallow_publish=false\napproved_sha=\n")),
+        ),
+        (
+            "off-main-lightweight-tag",
+            &[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF", "refs/tags/v0.1.0-rc.1"),
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", "v0.1.0-rc.1"),
+                ("GITHUB_SHA", &side_sha),
+            ],
+            Err("not reachable from protected ref"),
+        ),
+        (
+            "off-main-annotated-tag",
+            &[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF", "refs/tags/v0.1.0-rc.2"),
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", "v0.1.0-rc.2"),
+                ("GITHUB_SHA", &side_sha),
+            ],
+            Err("not reachable from protected ref"),
+        ),
+        (
+            "mismatched-tag-sha",
+            &[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF", "refs/tags/v0.1.0-beta.1"),
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", "v0.1.0-beta.1"),
+                ("GITHUB_SHA", &side_sha),
+            ],
+            Err("disagrees with GITHUB_SHA"),
+        ),
+        (
+            "ok-tag",
+            &[
+                ("GITHUB_EVENT_NAME", "push"),
+                ("GITHUB_REF", "refs/tags/v0.1.0-beta.1"),
+                ("GITHUB_REF_TYPE", "tag"),
+                ("GITHUB_REF_NAME", "v0.1.0-beta.1"),
+                ("GITHUB_SHA", &main_sha),
+            ],
+            Ok(format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n")),
+        ),
+        (
+            "main-alpha",
+            &[
+                ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF", "refs/heads/main"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
+                ("GITHUB_SHA", &main_sha),
+                ("ALPHA_RELEASE", "true"),
+            ],
+            Ok(format!("allow_signing=false\nallow_publish=true\napproved_sha={main_sha}\n")),
+        ),
+        (
+            "main-non-alpha",
+            &[
+                ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+                ("GITHUB_REF", "refs/heads/main"),
+                ("GITHUB_REF_TYPE", "branch"),
+                ("GITHUB_REF_NAME", "main"),
+                ("GITHUB_SHA", &main_sha),
+                ("ALPHA_RELEASE", "false"),
+            ],
+            Ok(format!("allow_signing=true\nallow_publish=true\napproved_sha={main_sha}\n")),
+        ),
+    ];
+    for (label, envs, expected) in cases {
+        let out = run_bash_gate(repo.path(), &script, CLEAR, envs);
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        match expected {
+            Ok(exp_out) => {
+                assert!(out.status.success(), "{label}: {stderr}");
+                assert_eq!(stdout, *exp_out, "{label}");
+            }
+            Err(needle) => {
+                assert!(!out.status.success(), "{label}: expected failure");
+                assert!(out.stdout.is_empty(), "{label}: failed gate must not emit outputs");
+                assert!(stderr.contains(needle), "{label}: expected `{needle}` in `{stderr}`");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn draft_release_binding_rejects_commit_mismatch_and_peels_annotated_and_lightweight_tags() {
+    const CLEAR: &[&str] = &["RELEASE_TAG", "EXPECTED_SHA", "DRAFT_EXISTS", "DRAFT_IS_DRAFT", "DRAFT_TARGET_COMMITISH"];
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("packaging/verify-draft-binding.sh");
+    assert!(script.is_file(), "missing {}", script.display());
+
+    let repo = TestDir::new("draft-binding-gate");
+    let git = |args: &[&str]| git_in(repo.path(), args);
+    git(&["init", "-b", "main"]);
+    repo.write("README.md", "commit A\n");
+    git(&["add", "README.md"]);
+    git(&["commit", "-m", "commit A"]);
+    let sha_a = git(&["rev-parse", "HEAD"]);
+    repo.write("README.md", "commit B\n");
+    git(&["add", "README.md"]);
+    git(&["commit", "-m", "commit B"]);
+    let sha_b = git(&["rev-parse", "HEAD"]);
+    assert_ne!(sha_a, sha_b);
+
+    let check = |label: &str, envs: &[(&str, &str)], err_needle: Option<&str>| {
+        let out = run_bash_gate(repo.path(), &script, CLEAR, envs);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        match err_needle {
+            None => assert!(out.status.success(), "{label}: {stderr}"),
+            Some(needle) => {
+                assert!(!out.status.success(), "{label}: expected failure");
+                assert!(stderr.contains(needle), "{label}: expected `{needle}` in `{stderr}`");
+            }
+        }
+    };
+
+    for (label, envs, err_needle) in [
+        ("fresh", &[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", sha_a.as_str()), ("DRAFT_EXISTS", "false")][..], None),
+        (
+            "draft-mismatch",
+            &[
+                ("RELEASE_TAG", "v0.1.0"),
+                ("EXPECTED_SHA", &sha_b),
+                ("DRAFT_EXISTS", "true"),
+                ("DRAFT_IS_DRAFT", "true"),
+                ("DRAFT_TARGET_COMMITISH", &sha_a),
+            ],
+            Some("targetCommitish"),
+        ),
+        (
+            "draft-match",
+            &[
+                ("RELEASE_TAG", "v0.1.0"),
+                ("EXPECTED_SHA", &sha_a),
+                ("DRAFT_EXISTS", "true"),
+                ("DRAFT_IS_DRAFT", "true"),
+                ("DRAFT_TARGET_COMMITISH", &sha_a),
+            ],
+            None,
+        ),
+    ] {
+        check(label, envs, err_needle);
+    }
+
+    // Lightweight tag v0.1.0 at commit A: rerun from B fails; rerun from A succeeds.
+    git(&["tag", "v0.1.0", &sha_a]);
+    check("lw-mismatch", &[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_b), ("DRAFT_EXISTS", "false")], Some("peels to"));
+    check("lw-match", &[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")], None);
+    git(&["tag", "-d", "v0.1.0"]);
+
+    // Annotated tag v0.1.0 at commit A (tag object SHA != commit A): peeled ^{commit} == A.
+    git(&["tag", "-a", "v0.1.0", "-m", "annotated release v0.1.0", &sha_a]);
+    assert_ne!(git(&["rev-parse", "refs/tags/v0.1.0"]), sha_a, "annotated tag object SHA must differ from commit SHA");
+    check("ann-match", &[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_a), ("DRAFT_EXISTS", "false")], None);
+    check("ann-mismatch", &[("RELEASE_TAG", "v0.1.0"), ("EXPECTED_SHA", &sha_b), ("DRAFT_EXISTS", "false")], Some("peels to"));
+
+    // Already-published release (DRAFT_IS_DRAFT=false) -> fails closed even when commit matches.
+    check(
+        "already-published",
+        &[
+            ("RELEASE_TAG", "v0.1.0"),
+            ("EXPECTED_SHA", &sha_a),
+            ("DRAFT_EXISTS", "true"),
+            ("DRAFT_IS_DRAFT", "false"),
+            ("DRAFT_TARGET_COMMITISH", &sha_a),
+        ],
+        Some("already-published"),
+    );
+}

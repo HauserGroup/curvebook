@@ -98,21 +98,6 @@ fn kebab_id(raw: &str) -> String {
     out.trim_matches('-').to_owned()
 }
 
-fn push_heading(toc: &mut Vec<TocHeading>, out: &mut String, level: u8, id: &str, text: &str) {
-    toc.push(TocHeading { level, id: id.to_owned(), text: text.to_owned() });
-    let _ = writeln!(out, "<h{level} id=\"{}\" tabindex=\"-1\">{}</h{level}>", eh(id), eh(text));
-}
-
-fn write_table(out: &mut String, headers: &[&str], rows: impl FnOnce(&mut String)) {
-    out.push_str("<div class=\"table-wrap\"><table>\n<thead><tr>");
-    headers.iter().for_each(|h| {
-        let _ = write!(out, "<th>{h}</th>");
-    });
-    out.push_str("</tr></thead>\n<tbody>\n");
-    rows(out);
-    out.push_str("</tbody>\n</table></div>\n");
-}
-
 fn write_tr(out: &mut String, id: Option<&str>, cells_html: &[&str]) {
     match id {
         Some(i) => {
@@ -130,44 +115,93 @@ fn code(s: &str) -> String {
     format!("<code>{}</code>", eh(s))
 }
 
-fn push_az(az: &mut Vec<AzEntry>, term: impl Into<String>, category: impl Into<String>, rel_href: String) {
-    az.push(AzEntry { term: term.into(), category: category.into(), rel_href });
+struct PageBuilder<'a> {
+    rel_path: &'static str,
+    title: &'static str,
+    description: &'static str,
+    toc: Vec<TocHeading>,
+    body: String,
+    az: &'a mut Vec<AzEntry>,
 }
 
-fn reg_page(title: &str, description: &str, rel_path: &str, toc_headings: Vec<TocHeading>, body_html: String) -> RegistryPageSpec {
-    RegistryPageSpec {
-        title: title.to_owned(),
-        description: description.to_owned(),
-        rel_path: rel_path.to_owned(),
-        h1: title.to_owned(),
-        toc_headings,
-        body_html,
+impl<'a> PageBuilder<'a> {
+    fn new(rel_path: &'static str, title: &'static str, description: &'static str, cap: usize, az: &'a mut Vec<AzEntry>) -> Self {
+        Self { rel_path, title, description, toc: Vec::new(), body: String::with_capacity(cap), az }
+    }
+
+    fn heading(&mut self, level: u8, id: &str, text: &str) {
+        self.toc.push(TocHeading { level, id: id.to_owned(), text: text.to_owned() });
+        let _ = writeln!(self.body, "<h{level} id=\"{}\" tabindex=\"-1\">{}</h{level}>", eh(id), eh(text));
+    }
+
+    fn table(&mut self, headers: &[&str], rows: impl FnOnce(&mut Self)) {
+        self.body.push_str("<div class=\"table-wrap\"><table>\n<thead><tr>");
+        headers.iter().for_each(|h| {
+            let _ = write!(self.body, "<th>{h}</th>");
+        });
+        self.body.push_str("</tr></thead>\n<tbody>\n");
+        rows(self);
+        self.body.push_str("</tbody>\n</table></div>\n");
+    }
+
+    fn tr(&mut self, id: Option<&str>, cells_html: &[&str]) {
+        write_tr(&mut self.body, id, cells_html);
+    }
+
+    fn az(&mut self, term: impl Into<String>, category: impl Into<String>, anchor: &str) {
+        self.az.push(AzEntry { term: term.into(), category: category.into(), rel_href: format!("{}#{anchor}", self.rel_path) });
+    }
+
+    fn record(&mut self, bucket: &mut Vec<String>, anchor: String, term: impl Into<String>, category: impl Into<String>) -> String {
+        self.az(term, category, &anchor);
+        bucket.push(anchor.clone());
+        anchor
+    }
+
+    fn finish(self) -> RegistryPageSpec {
+        RegistryPageSpec {
+            title: self.title.to_owned(),
+            description: self.description.to_owned(),
+            rel_path: self.rel_path.to_owned(),
+            h1: self.title.to_owned(),
+            toc_headings: self.toc,
+            body_html: self.body,
+        }
     }
 }
 
 fn build_commands_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
     let specs: Vec<_> = curvebook_engine::cmd::registry().specs().collect();
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(32_768));
+    let mut p = PageBuilder::new(
+        "registry/commands.html",
+        "Engine and UI command registry",
+        "Complete registry of CurveBook engine commands, JSON input schemas, effect masks, and UI commands.",
+        32_768,
+        az,
+    );
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Complete catalog of <strong>{}</strong> engine commands compiled from <code>curvebook_engine::cmd::registry()</code> and <strong>{}</strong> desktop shell commands from <code>UI_COMMANDS</code>.</p>\n<p>For wire execution syntax across MCP, CLI, and loopback <code>--control</code>, see <a href=\"../automation/mcp.html\">MCP server reference</a>, <a href=\"../automation/cli.html\">CLI reference</a>, and <a href=\"mcp-tools.html\">MCP tools registry</a>.</p>",
         specs.len(),
         UI_COMMANDS.len()
     );
-    push_heading(&mut toc, &mut body, 2, "engine-commands", "Engine Commands (cmd::registry)");
+    p.heading(2, "engine-commands", "Engine Commands (cmd::registry)");
     for group in curvebook_engine::cmd::CommandGroup::all() {
         let group_specs: Vec<_> = specs.iter().copied().filter(|s| s.group == *group).collect();
-        push_heading(&mut toc, &mut body, 3, &format!("group-{}", group.as_str()), &format!("{} ({})", group.title(), group_specs.len()));
+        p.heading(3, &format!("group-{}", group.as_str()), &format!("{} ({})", group.title(), group_specs.len()));
         for s in group_specs {
-            let anchor = format!("cmd-{}", kebab_id(s.id).replace('_', "-"));
-            expected.engine_commands.push(anchor.clone());
-            push_az(az, s.id, format!("Command ({})", group.as_str()), format!("registry/commands.html#{anchor}"));
+            let anchor = p.record(
+                &mut expected.engine_commands,
+                format!("cmd-{}", kebab_id(s.id).replace('_', "-")),
+                s.id,
+                format!("Command ({})", group.as_str()),
+            );
             let (mcp, eff) = (curvebook_mcp::toolsets::command_id_to_mcp_tool_name(s.id), s.effects.flag_names());
             let eff_s = if eff.is_empty() { String::from("none") } else { eff.join(", ") };
             let schema = serde_json::to_string_pretty(&(s.input_schema)()).unwrap_or_else(|_| String::from("{}"));
             let (menu, sc) = (if s.menu_path.is_empty() { "—" } else { s.menu_path }, if s.shortcut.is_empty() { "—" } else { s.shortcut });
             let _ = writeln!(
-                body,
+                p.body,
                 "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4><code>{}</code> — {}</h4>\n  <p>{}</p>\n  <div class=\"badge-row\">\n    <span class=\"badge\">group: {}</span>\n    <span class=\"badge\">effects: {}</span>\n    <span class=\"badge\">menu: {}</span>\n    <span class=\"badge\">shortcut: {}</span>\n  </div>\n  <p>MCP tool: <a href=\"mcp-tools.html#mcp-tool-{}\"><code>{}</code></a> · CLI: <code>curvebook-cli {} [flags]</code></p>\n  <pre><code class=\"language-json\">{}</code></pre>\n</div>",
                 eh(s.id),
                 eh(s.label),
@@ -183,23 +217,21 @@ fn build_commands_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -
             );
         }
     }
-    push_heading(&mut toc, &mut body, 2, "ui-commands", "Desktop UI Commands (UI_COMMANDS)");
-    write_table(&mut body, &["ID", "Label", "Shortcut", "Params", "Summary"], |body| {
+    p.heading(2, "ui-commands", "Desktop UI Commands (UI_COMMANDS)");
+    p.table(&["ID", "Label", "Shortcut", "Params", "Summary"], |p| {
         for ui in UI_COMMANDS {
-            let anchor = format!("ui-cmd-{}", kebab_id(ui.id).replace('_', "-"));
-            expected.ui_commands.push(anchor.clone());
-            push_az(az, ui.id, "UI Command", format!("registry/commands.html#{anchor}"));
+            let anchor = p.record(&mut expected.ui_commands, format!("ui-cmd-{}", kebab_id(ui.id).replace('_', "-")), ui.id, "UI Command");
             let sc = if ui.shortcut.is_empty() { "—" } else { ui.shortcut };
-            write_tr(body, Some(&anchor), &[&code(ui.id), &eh(ui.label), &eh(sc), &code(ui.params_doc), &eh(ui.summary)]);
+            p.tr(Some(&anchor), &[&code(ui.id), &eh(ui.label), &eh(sc), &code(ui.params_doc), &eh(ui.summary)]);
         }
     });
-    reg_page(
-        "Engine and UI command registry",
-        "Complete registry of CurveBook engine commands, JSON input schemas, effect masks, and UI commands.",
-        "registry/commands.html",
-        toc,
-        body,
-    )
+    p.finish()
+}
+
+fn push_shortcut_row(p: &mut PageBuilder<'_>, bucket: &mut Vec<String>, id: &str, label: &str, combo: &str, tail: [&str; 2]) {
+    let anchor = p.record(bucket, format!("shortcut-{}", kebab_id(id).replace('_', "-")), format!("{label} ({combo})"), "Keyboard Shortcut");
+    let (mac, win) = (format_shortcut_for_os(combo, true), format_shortcut_for_os(combo, false));
+    p.tr(Some(&anchor), &[&eh(label), &code(&mac), &code(&win), tail[0], tail[1]]);
 }
 
 fn build_shortcuts_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
@@ -212,67 +244,58 @@ fn build_shortcuts_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
         .filter_map(|id| reg.get(id).filter(|b| !b.default_combo.trim().is_empty()))
         .collect();
     let total_shortcuts = ui_with_shortcut.len() + engine_with_shortcut.len() + host_app_shortcuts.len();
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(24_576));
+    let mut p = PageBuilder::new(
+        "registry/shortcuts.html",
+        "Keyboard shortcuts and UI commands",
+        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
+        24_576,
+        az,
+    );
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Auto-generated keyboard shortcuts and desktop actions compiled directly from <code>UI_COMMANDS</code> (<strong>{}</strong> desktop commands, <strong>{}</strong> default shortcuts total across UI, project, and analysis commands).</p>\n<p>See <a href=\"../using-the-app.html\">Using the desktop application</a> for workspace navigation and <a href=\"../settings.html\">Settings, shortcuts and languages</a> to customize bindings.</p>",
         UI_COMMANDS.len(),
         total_shortcuts
     );
 
-    push_heading(&mut toc, &mut body, 2, "desktop-ui-shortcuts", "Desktop Workspace & Dialog Shortcuts (UI_COMMANDS)");
-    write_table(&mut body, &["Action", "macOS", "Windows / Linux", "Command ID", "Description"], |body| {
+    p.heading(2, "desktop-ui-shortcuts", "Desktop Workspace & Dialog Shortcuts (UI_COMMANDS)");
+    p.table(&["Action", "macOS", "Windows / Linux", "Command ID", "Description"], |p| {
         for ui in &ui_with_shortcut {
-            let anchor = format!("shortcut-{}", kebab_id(ui.id).replace('_', "-"));
-            expected.ui_shortcuts.push(anchor.clone());
-            push_az(az, format!("{} ({})", ui.label, ui.shortcut), "Keyboard Shortcut", format!("registry/shortcuts.html#{anchor}"));
-            let mac = format_shortcut_for_os(ui.shortcut, true);
-            let win = format_shortcut_for_os(ui.shortcut, false);
-            write_tr(body, Some(&anchor), &[&eh(ui.label), &code(&mac), &code(&win), &code(ui.id), &eh(ui.beginner)]);
+            push_shortcut_row(p, &mut expected.ui_shortcuts, ui.id, ui.label, ui.shortcut, [&code(ui.id), &eh(ui.beginner)]);
         }
     });
 
-    push_heading(&mut toc, &mut body, 2, "engine-and-app-shortcuts", "Project, Editing & Analysis Shortcuts");
-    write_table(&mut body, &["Action", "macOS", "Windows / Linux", "Menu", "Command ID"], |body| {
+    p.heading(2, "engine-and-app-shortcuts", "Project, Editing & Analysis Shortcuts");
+    p.table(&["Action", "macOS", "Windows / Linux", "Menu", "Command ID"], |p| {
         for spec in &engine_with_shortcut {
-            let anchor = format!("shortcut-{}", kebab_id(spec.id).replace('_', "-"));
-            expected.ui_shortcuts.push(anchor.clone());
-            push_az(az, format!("{} ({})", spec.label, spec.shortcut), "Keyboard Shortcut", format!("registry/shortcuts.html#{anchor}"));
-            let mac = format_shortcut_for_os(spec.shortcut, true);
-            let win = format_shortcut_for_os(spec.shortcut, false);
             let menu = if spec.menu_path.is_empty() { "—" } else { spec.menu_path };
-            write_tr(body, Some(&anchor), &[&eh(spec.label), &code(&mac), &code(&win), &eh(menu), &code(spec.id)]);
+            push_shortcut_row(p, &mut expected.ui_shortcuts, spec.id, spec.label, spec.shortcut, [&eh(menu), &code(spec.id)]);
         }
         for b in &host_app_shortcuts {
-            let anchor = format!("shortcut-{}", kebab_id(&b.command_id).replace('_', "-"));
-            expected.ui_shortcuts.push(anchor.clone());
-            push_az(az, format!("{} ({})", b.label, b.default_combo), "Keyboard Shortcut", format!("registry/shortcuts.html#{anchor}"));
-            let mac = format_shortcut_for_os(&b.default_combo, true);
-            let win = format_shortcut_for_os(&b.default_combo, false);
             let menu = match b.command_id.as_str() {
                 "app.preferences" => "CurveBook / Edit › Settings",
                 "window.close" => "File › Close Window",
                 "app.quit" => "CurveBook / File › Quit",
                 _ => "—",
             };
-            write_tr(body, Some(&anchor), &[&eh(&b.label), &code(&mac), &code(&win), &eh(menu), &code(&b.command_id)]);
+            push_shortcut_row(p, &mut expected.ui_shortcuts, &b.command_id, &b.label, &b.default_combo, [&eh(menu), &code(&b.command_id)]);
         }
     });
 
-    push_heading(&mut toc, &mut body, 2, "all-ui-commands", "All Desktop UI Commands (UI_COMMANDS)");
-    write_table(&mut body, &["Action", "Default Shortcut", "Command ID", "Description"], |body| {
+    p.heading(2, "all-ui-commands", "All Desktop UI Commands (UI_COMMANDS)");
+    p.table(&["Action", "Default Shortcut", "Command ID", "Description"], |p| {
         for ui in UI_COMMANDS {
             let sc = if ui.shortcut.trim().is_empty() {
                 String::from("—")
             } else {
                 format!("{} / {}", code(&format_shortcut_for_os(ui.shortcut, true)), code(&format_shortcut_for_os(ui.shortcut, false)))
             };
-            write_tr(body, None, &[&eh(ui.label), &sc, &code(ui.id), &eh(ui.beginner)]);
+            p.tr(None, &[&eh(ui.label), &sc, &code(ui.id), &eh(ui.beginner)]);
         }
     });
 
-    push_heading(&mut toc, &mut body, 2, "navigation-and-accessibility-keys", "Navigation & Accessibility Keys");
-    write_table(&mut body, &["Key", "Where it works", "Behavior"], |body| {
+    p.heading(2, "navigation-and-accessibility-keys", "Navigation & Accessibility Keys");
+    p.table(&["Key", "Where it works", "Behavior"], |p| {
         for &(key, scope, desc) in &[
             (
                 "F6 / Shift+F6",
@@ -288,47 +311,41 @@ fn build_shortcuts_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
             ),
             ("Shift + Drag", "Graph & layout images", "Unlock image aspect ratio while resizing, or snap rotation to 15° increments."),
         ] {
-            write_tr(body, None, &[&code(key), &eh(scope), &eh(desc)]);
+            p.tr(None, &[&code(key), &eh(scope), &eh(desc)]);
         }
     });
 
-    reg_page(
-        "Keyboard shortcuts and UI commands",
-        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
-        "registry/shortcuts.html",
-        toc,
-        body,
-    )
+    p.finish()
 }
 
 fn build_mcp_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(65_536));
+    let mut p = PageBuilder::new(
+        "registry/mcp-tools.html",
+        "MCP tools, toolsets, resources and prompts",
+        "Machine-generated schemas, tool annotations, single-call JSON examples, resources, and prompts for CurveBook MCP.",
+        65_536,
+        az,
+    );
     let (core_tools, gui_tools, groups) = (list_tools(), list_gui_tools(), curvebook_engine::cmd::CommandGroup::all());
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Complete MCP JSON-RPC 2.0 surface generated from <code>curvebook-mcp</code>: <strong>{}</strong> core tools, <strong>{}</strong> interactive <code>gui</code> tools, <strong>{}</strong> dynamic <code>CommandGroup</code> toolsets, resources, and prompts.</p>\n<p>See <a href=\"../automation/mcp.html\">MCP server reference</a> for transport framing and live attachment details.</p>",
         core_tools.len(),
         gui_tools.len(),
         groups.len()
     );
-    push_heading(&mut toc, &mut body, 2, "core-tools", "Core MCP Tools");
-    core_tools.iter().for_each(|t| render_mcp_tool_card(t, "MCP Core Tool", az, expected, &mut body));
-    push_heading(&mut toc, &mut body, 2, "mcp-toolsets", "Dynamic CommandGroup Toolsets");
+    p.heading(2, "core-tools", "Core MCP Tools");
+    core_tools.iter().for_each(|t| render_mcp_tool_card(t, "MCP Core Tool", &mut p, expected));
+    p.heading(2, "mcp-toolsets", "Dynamic CommandGroup Toolsets");
     for group in groups {
         let group_tools = list_tools_for_group(*group);
-        push_heading(
-            &mut toc,
-            &mut body,
-            3,
-            &format!("mcp-toolset-{}", group.as_str()),
-            &format!("Toolset: {} ({})", group.as_str(), group_tools.len()),
-        );
-        group_tools.iter().for_each(|t| render_mcp_tool_card(t, &format!("MCP Toolset ({})", group.as_str()), az, expected, &mut body));
+        p.heading(3, &format!("mcp-toolset-{}", group.as_str()), &format!("Toolset: {} ({})", group.as_str(), group_tools.len()));
+        group_tools.iter().for_each(|t| render_mcp_tool_card(t, &format!("MCP Toolset ({})", group.as_str()), &mut p, expected));
     }
-    push_heading(&mut toc, &mut body, 2, "gui-toolset", "Interactive GUI Toolset (gui)");
-    gui_tools.iter().for_each(|t| render_mcp_tool_card(t, "MCP GUI Tool", az, expected, &mut body));
+    p.heading(2, "gui-toolset", "Interactive GUI Toolset (gui)");
+    gui_tools.iter().for_each(|t| render_mcp_tool_card(t, "MCP GUI Tool", &mut p, expected));
 
-    push_heading(&mut toc, &mut body, 2, "mcp-resources", "Resource URI Schemes");
+    p.heading(2, "mcp-resources", "Resource URI Schemes");
     let mut sample_resources: Vec<ResourceDescriptor> = Vec::new();
     if let Ok(mut doc) = curvebook_doc::ProjectDocument::new("Sample") {
         if let Ok(xy) = curvebook_doc::XyTable::new(SubcolumnMode::Single, 1, 2)
@@ -338,54 +355,47 @@ fn build_mcp_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> Reg
         }
         sample_resources = list_resources(&doc);
     }
-    write_table(&mut body, &["URI Scheme", "MIME Type", "Sample Descriptor"], |body| {
+    p.table(&["URI Scheme", "MIME Type", "Sample Descriptor"], |p| {
         for r in &sample_resources {
-            write_tr(body, None, &[&code(&r.uri), &code(&r.mime_type), &format!("{} — {}", eh(&r.name), eh(&r.description))]);
+            p.tr(None, &[&code(&r.uri), &code(&r.mime_type), &format!("{} — {}", eh(&r.name), eh(&r.description))]);
         }
-        body.push_str("<tr><td><code>result://&lt;id&gt;</code></td><td><code>application/json</code></td><td>Serialized computed <code>ResultSheet</code> tabs and diagnostics</td></tr>\n");
+        p.body.push_str("<tr><td><code>result://&lt;id&gt;</code></td><td><code>application/json</code></td><td>Serialized computed <code>ResultSheet</code> tabs and diagnostics</td></tr>\n");
     });
 
-    push_heading(&mut toc, &mut body, 2, "mcp-prompts", "Built-in Workflow Prompts");
-    for p in list_prompts() {
-        let anchor = format!("mcp-prompt-{}", p.name);
-        expected.mcp_prompts.push(anchor.clone());
-        push_az(az, p.name.clone(), "MCP Prompt", format!("registry/mcp-tools.html#{anchor}"));
-        let heading_html = match p.title.as_deref().filter(|t| !t.trim().is_empty()) {
-            Some(title) => format!("<code>{}</code> — {}", eh(&p.name), eh(title)),
-            None => format!("<code>{}</code>", eh(&p.name)),
+    p.heading(2, "mcp-prompts", "Built-in Workflow Prompts");
+    for pr in list_prompts() {
+        let anchor = p.record(&mut expected.mcp_prompts, format!("mcp-prompt-{}", pr.name), pr.name.clone(), "MCP Prompt");
+        let heading_html = match pr.title.as_deref().filter(|t| !t.trim().is_empty()) {
+            Some(title) => format!("<code>{}</code> — {}", eh(&pr.name), eh(title)),
+            None => format!("<code>{}</code>", eh(&pr.name)),
         };
-        let _ =
-            writeln!(body, "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4>{heading_html}</h4>\n  <p>{}</p>", eh(&p.description));
-        if !p.arguments.is_empty() {
-            body.push_str("  <ul>\n");
-            for a in &p.arguments {
+        let _ = writeln!(
+            p.body,
+            "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4>{heading_html}</h4>\n  <p>{}</p>",
+            eh(&pr.description)
+        );
+        if !pr.arguments.is_empty() {
+            p.body.push_str("  <ul>\n");
+            for a in &pr.arguments {
                 let _ = writeln!(
-                    body,
+                    p.body,
                     "    <li><code>{}</code> ({}): {}</li>",
                     eh(&a.name),
                     if a.required { "required" } else { "optional" },
                     eh(&a.description)
                 );
             }
-            body.push_str("  </ul>\n");
+            p.body.push_str("  </ul>\n");
         }
-        let req = serde_json::to_string(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": p.name}}))
+        let req = serde_json::to_string(&serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "prompts/get", "params": {"name": pr.name}}))
             .unwrap_or_else(|_| String::from("{}"));
-        let _ = writeln!(body, "  <pre><code class=\"language-json\">{}</code></pre>\n</div>", eh(&req));
+        let _ = writeln!(p.body, "  <pre><code class=\"language-json\">{}</code></pre>\n</div>", eh(&req));
     }
-    reg_page(
-        "MCP tools, toolsets, resources and prompts",
-        "Machine-generated schemas, tool annotations, single-call JSON examples, resources, and prompts for CurveBook MCP.",
-        "registry/mcp-tools.html",
-        toc,
-        body,
-    )
+    p.finish()
 }
 
-fn render_mcp_tool_card(tool: &ToolDefinition, az_category: &str, az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage, body: &mut String) {
-    let anchor = format!("mcp-tool-{}", tool.name);
-    expected.mcp_tools.push(anchor.clone());
-    push_az(az, tool.name.clone(), az_category, format!("registry/mcp-tools.html#{anchor}"));
+fn render_mcp_tool_card(tool: &ToolDefinition, az_category: &str, p: &mut PageBuilder<'_>, expected: &mut ExpectedCoverage) {
+    let anchor = p.record(&mut expected.mcp_tools, format!("mcp-tool-{}", tool.name), tool.name.clone(), az_category);
     let ann = &tool.annotations;
     let req = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool.name, "arguments": minimal_example_args(&tool.input_schema)}});
     let content = if matches!(tool.name.as_str(), "render_preview" | "ui_screenshot") {
@@ -406,7 +416,7 @@ fn render_mcp_tool_card(tool: &ToolDefinition, az_category: &str, az: &mut Vec<A
         None => String::new(),
     };
     let _ = writeln!(
-        body,
+        p.body,
         "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h4>{heading_html}</h4>\n  <p>{}</p>\n  <div class=\"badge-row\">\n    <span class=\"badge\">readOnlyHint: {}</span>\n    <span class=\"badge\">destructiveHint: {}</span>\n    <span class=\"badge\">idempotentHint: {}</span>\n    <span class=\"badge\">openWorldHint: {}</span>\n  </div>\n  <p><strong>Input schema:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>{output_schema_html}\n  <p><strong>Single-call request / response syntax:</strong></p>\n  <pre><code class=\"language-json\">{}</code></pre>\n  <pre><code class=\"language-json\">{}</code></pre>\n</div>",
         eh(&tool.description),
         ann.read_only_hint,
@@ -460,70 +470,64 @@ fn escape_inline_backticks(raw: &str) -> String {
 }
 
 fn build_cli_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(16_384));
+    let mut p = PageBuilder::new(
+        "registry/cli.html",
+        "CLI subcommands and flags registry",
+        "Generated subcommand usage, flags, defaults, and exit codes for curvebook-cli.",
+        16_384,
+        az,
+    );
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Typed command and flag catalog shared between <code>curvebook-cli --help</code> and this manual page (<strong>{}</strong> subcommands, <strong>{}</strong> exit codes).</p>\n<p>See <a href=\"../automation/cli.html\">CLI reference</a> for direct command flag mapping rules and error envelopes.</p>",
         cli_catalog::CLI_COMMANDS.len(),
         cli_catalog::CLI_EXIT_CODES.len()
     );
-    push_heading(&mut toc, &mut body, 2, "cli-global-flags", "Global Options");
-    write_table(&mut body, &["Flags", "Default", "Description"], |body| {
+    p.heading(2, "cli-global-flags", "Global Options");
+    p.table(&["Flags", "Default", "Description"], |p| {
         for opt in cli_catalog::CLI_GLOBAL_FLAGS {
             let label = opt.short.map_or_else(|| opt.long.to_owned(), |s| format!("{s}, {}", opt.long));
-            write_tr(body, None, &[&code(&label), &escape_inline_backticks(opt.default_value), &escape_inline_backticks(opt.description)]);
+            p.tr(None, &[&code(&label), &escape_inline_backticks(opt.default_value), &escape_inline_backticks(opt.description)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "cli-subcommands", "Subcommands");
+    p.heading(2, "cli-subcommands", "Subcommands");
     for cmd in cli_catalog::CLI_COMMANDS {
-        let anchor = format!("cli-{}", cmd.id);
-        expected.cli_commands.push(anchor.clone());
-        push_az(az, format!("curvebook-cli {}", cmd.id), "CLI Subcommand", format!("registry/cli.html#{anchor}"));
+        let anchor = p.record(&mut expected.cli_commands, format!("cli-{}", cmd.id), format!("curvebook-cli {}", cmd.id), "CLI Subcommand");
         let _ = writeln!(
-            body,
+            p.body,
             "<div class=\"entry-card\" id=\"{anchor}\" tabindex=\"-1\">\n  <h3><code>{}</code></h3>\n  <p>{}</p>\n  <pre><code class=\"language-sh\">curvebook-cli {}</code></pre>",
             eh(cmd.id),
             escape_inline_backticks(cmd.summary),
             eh(cmd.usage_line)
         );
         if !cmd.positionals.is_empty() {
-            write_table(&mut body, &["Argument", "Required", "Description"], |body| {
-                for p in cmd.positionals {
-                    write_tr(
-                        body,
-                        None,
-                        &[&code(p.syntax), if p.required { "required" } else { "optional" }, &escape_inline_backticks(p.description)],
-                    );
+            p.table(&["Argument", "Required", "Description"], |p| {
+                for pos in cmd.positionals {
+                    p.tr(None, &[&code(pos.syntax), if pos.required { "required" } else { "optional" }, &escape_inline_backticks(pos.description)]);
                 }
             });
         }
         if !cmd.flags.is_empty() {
-            write_table(&mut body, &["Flag", "Default", "Description"], |body| {
+            p.table(&["Flag", "Default", "Description"], |p| {
                 for f in cmd.flags {
                     let mut label = f.short.map_or_else(|| f.long.to_owned(), |s| format!("{s}, {}", f.long));
                     if let Some(ph) = f.value_placeholder {
                         label.push(' ');
                         label.push_str(ph);
                     }
-                    write_tr(body, None, &[&code(&label), &escape_inline_backticks(f.default_value), &escape_inline_backticks(f.description)]);
+                    p.tr(None, &[&code(&label), &escape_inline_backticks(f.default_value), &escape_inline_backticks(f.description)]);
                 }
             });
         }
-        body.push_str("</div>\n");
+        p.body.push_str("</div>\n");
     }
-    push_heading(&mut toc, &mut body, 2, "cli-exit-codes", "Exit Codes");
-    write_table(&mut body, &["Code", "Constant", "Condition"], |body| {
+    p.heading(2, "cli-exit-codes", "Exit Codes");
+    p.table(&["Code", "Constant", "Condition"], |p| {
         for ec in cli_catalog::CLI_EXIT_CODES {
-            write_tr(body, None, &[&format!("<code>{}</code>", ec.code), &code(ec.name), &escape_inline_backticks(ec.meaning)]);
+            p.tr(None, &[&format!("<code>{}</code>", ec.code), &code(ec.name), &escape_inline_backticks(ec.meaning)]);
         }
     });
-    reg_page(
-        "CLI subcommands and flags registry",
-        "Generated subcommand usage, flags, defaults, and exit codes for curvebook-cli.",
-        "registry/cli.html",
-        toc,
-        body,
-    )
+    p.finish()
 }
 
 fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
@@ -546,9 +550,15 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
     let entries = list_builtin_equations();
     let sample_pts: Vec<_> =
         [(0.1, 1.0), (1.0, 2.5), (10.0, 6.0), (100.0, 9.0), (1000.0, 9.8), (10_000.0, 10.0)].into_iter().map(|(x, y)| DataPoint::xy(x, y)).collect();
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(49_152));
+    let mut p = PageBuilder::new(
+        "registry/equations.html",
+        "Parametric equations and fitting registry",
+        "Complete built-in curve fitting equations, formulas, parameter bounds, fitting methods, and weighting schemes.",
+        49_152,
+        az,
+    );
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Complete catalog of <strong>{}</strong> built-in parametric models compiled from <code>curvebook_fit::list_builtin_equations()</code>, together with fitting methods, weighting schemes, and solver defaults.</p>\n<p>See <a href=\"../fitting.html\">Curve fitting reference</a> for statistical theory, custom DSL equations, ODE models, and outlier handling.</p>",
         entries.len()
     );
@@ -557,61 +567,55 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
         if cat_items.is_empty() {
             continue;
         }
-        push_heading(&mut toc, &mut body, 2, cat_id, &format!("{cat_title} ({})", cat_items.len()));
-        write_table(
-            &mut body,
-            &["Equation ID", "Name", "Formula", "TeX", "Parameters &amp; Default Bounds", "Analytical Gradient &amp; Initial Guess"],
-            |body| {
-                for entry in cat_items {
-                    let anchor = format!("eq-{}", entry.id);
-                    expected.fit_equations.push(anchor.clone());
-                    push_az(az, entry.name.clone(), format!("Fit Equation ({cat_title})"), format!("registry/equations.html#{anchor}"));
-                    push_az(az, entry.id.clone(), format!("Fit Equation ID ({cat_title})"), format!("registry/equations.html#{anchor}"));
-                    let tex = format_model_equation_tex(&entry.id, None, &[], false, 4);
-                    let (param_summary, grad_initial) = if let Some(model) = get_builtin_model(&entry.id) {
-                        let (bounds, guesses) = (model.default_bounds(), model.initial_guess(&sample_pts));
-                        let has_grad = model.grad(&[1.0, 1.0, 1.0, 1.0], &guesses, 0, &mut vec![0.0; model.param_count()]);
-                        let init_ok = guesses.len() == model.param_count() && guesses.iter().all(|v| v.is_finite());
-                        let params = model
-                            .param_names()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, p)| match bounds.get(i).copied().unwrap_or((None, None)) {
-                                (None, None) => (*p).clone(),
-                                (Some(lo), None) => format!("{p} (>= {})", format_bound_f64(lo)),
-                                (None, Some(hi)) => format!("{p} (<= {})", format_bound_f64(hi)),
-                                (Some(lo), Some(hi)) => format!("{p} ([{}, {}])", format_bound_f64(lo), format_bound_f64(hi)),
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        (
-                            params,
-                            format!(
-                                "{}; initial heuristic: {}",
-                                if has_grad { "analytical Jacobian" } else { "central finite differences" },
-                                if init_ok { "finite sample estimate" } else { "domain-dependent estimate" }
-                            ),
-                        )
-                    } else {
-                        (entry.param_names.join(", "), String::from("central finite differences"))
-                    };
-                    write_tr(
-                        body,
-                        Some(&anchor),
-                        &[&code(&entry.id), &eh(&entry.name), &render_math_html(&tex), &code(&tex), &eh(&param_summary), &eh(&grad_initial)],
-                    );
-                }
-            },
-        );
+        p.heading(2, cat_id, &format!("{cat_title} ({})", cat_items.len()));
+        p.table(&["Equation ID", "Name", "Formula", "TeX", "Parameters &amp; Default Bounds", "Analytical Gradient &amp; Initial Guess"], |p| {
+            for entry in cat_items {
+                let anchor =
+                    p.record(&mut expected.fit_equations, format!("eq-{}", entry.id), entry.name.clone(), format!("Fit Equation ({cat_title})"));
+                p.az(entry.id.clone(), format!("Fit Equation ID ({cat_title})"), &anchor);
+                let tex = format_model_equation_tex(&entry.id, None, &[], false, 4);
+                let (param_summary, grad_initial) = if let Some(model) = get_builtin_model(&entry.id) {
+                    let (bounds, guesses) = (model.default_bounds(), model.initial_guess(&sample_pts));
+                    let has_grad = model.grad(&[1.0, 1.0, 1.0, 1.0], &guesses, 0, &mut vec![0.0; model.param_count()]);
+                    let init_ok = guesses.len() == model.param_count() && guesses.iter().all(|v| v.is_finite());
+                    let params = model
+                        .param_names()
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| match bounds.get(i).copied().unwrap_or((None, None)) {
+                            (None, None) => (*name).clone(),
+                            (Some(lo), None) => format!("{name} (>= {})", format_bound_f64(lo)),
+                            (None, Some(hi)) => format!("{name} (<= {})", format_bound_f64(hi)),
+                            (Some(lo), Some(hi)) => format!("{name} ([{}, {}])", format_bound_f64(lo), format_bound_f64(hi)),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (
+                        params,
+                        format!(
+                            "{}; initial heuristic: {}",
+                            if has_grad { "analytical Jacobian" } else { "central finite differences" },
+                            if init_ok { "finite sample estimate" } else { "domain-dependent estimate" }
+                        ),
+                    )
+                } else {
+                    (entry.param_names.join(", "), String::from("central finite differences"))
+                };
+                p.tr(
+                    Some(&anchor),
+                    &[&code(&entry.id), &eh(&entry.name), &render_math_html(&tex), &code(&tex), &eh(&param_summary), &eh(&grad_initial)],
+                );
+            }
+        });
     }
-    push_heading(&mut toc, &mut body, 2, "fitting-methods", "Fitting Methods, Weighting & Solver Defaults");
+    p.heading(2, "fitting-methods", "Fitting Methods, Weighting & Solver Defaults");
     let cfg = curvebook_fit::SolverConfig::default();
     let _ = writeln!(
-        body,
+        p.body,
         "<p>Default <code>SolverConfig</code>: method <code>least_squares</code>, weighting <code>none</code>, confidence <code>95%</code>, max iterations <code>{}</code>, profile CIs enabled ({}), Hougaard skewness enabled ({}), confidence bands enabled ({}), simplex warm start enabled ({}), curve overlay segments <code>{}</code>.</p>",
         cfg.max_iters, cfg.compute_profile_ci, cfg.compute_hougaard, cfg.compute_bands, cfg.use_simplex_warm_start, cfg.curve_overlay_segments
     );
-    write_table(&mut body, &["FitMethod", "Key", "Description"], |body| {
+    p.table(&["FitMethod", "Key", "Description"], |p| {
         for m in
             [FitMethod::LeastSquares, FitMethod::PoissonDeviance, FitMethod::RobustCauchy, FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }]
         {
@@ -624,11 +628,11 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
                     "Two-stage Cauchy robust fit + Benjamini–Hochberg FDR outlier masking followed by OLS/weighted refit.",
                 ),
             };
-            let _ = writeln!(body, "<tr><td><code>{k}</code></td><td><code>FitMethod::{k}</code></td><td>{}</td></tr>", eh(d));
+            p.tr(None, &[&code(k), &format!("<code>FitMethod::{k}</code>"), &eh(d)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "weighting-schemes", "Weighting Schemes & Parameter Scopes");
-    write_table(&mut body, &["WeightingScheme", "Formula / Rule"], |body| {
+    p.heading(2, "weighting-schemes", "Weighting Schemes & Parameter Scopes");
+    p.table(&["WeightingScheme", "Formula / Rule"], |p| {
         for w in [
             WeightingScheme::None,
             WeightingScheme::RelativeSquare,
@@ -647,10 +651,10 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
                 WeightingScheme::InverseX2 => ("inverse_x2", "1 / X^2 inverse squared predictor weighting."),
                 WeightingScheme::ObservedSd => ("observed_sd", "Empirical replicate variance weighting 1 / SD_i^2."),
             };
-            let _ = writeln!(body, "<tr><td><code>{k}</code></td><td>{}</td></tr>", eh(d));
+            p.tr(None, &[&code(k), &eh(d)]);
         }
     });
-    write_table(&mut body, &["ParameterScope", "Behavior"], |body| {
+    p.table(&["ParameterScope", "Behavior"], |p| {
         let hook =
             curvebook_doc::HookSource::InfoConstant { info_sheet_id: Some(curvebook_doc::SheetId::new("info-1")), constant_name: String::from("K") };
         for s in [
@@ -669,16 +673,10 @@ fn build_equations_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) 
                 ParameterScope::PerDatasetConstant(_) => ("per_dataset_constant", "Fix per-dataset constants while leaving unlisted datasets free."),
                 ParameterScope::ColumnTitleConstant => ("column_title_constant", "Fix per dataset from the numeric token in each column header."),
             };
-            let _ = writeln!(body, "<tr><td><code>{k}</code></td><td>{}</td></tr>", eh(d));
+            p.tr(None, &[&code(k), &eh(d)]);
         }
     });
-    reg_page(
-        "Parametric equations and fitting registry",
-        "Complete built-in curve fitting equations, formulas, parameter bounds, fitting methods, and weighting schemes.",
-        "registry/equations.html",
-        toc,
-        body,
-    )
+    p.finish()
 }
 
 fn build_tables_page(
@@ -686,7 +684,16 @@ fn build_tables_page(
     az: &mut Vec<AzEntry>,
     expected: &mut ExpectedCoverage,
 ) -> RegistryPageSpec {
-    let (mut toc, mut body, analysis_meta) = (Vec::new(), String::with_capacity(24_576), all_analysis_kinds_meta());
+    let (mut p, analysis_meta) = (
+        PageBuilder::new(
+            "registry/tables.html",
+            "Tables, analyses and error codes registry",
+            "Registry of CurveBook table archetypes, subcolumn modes, analysis kinds, info keys, and error codes.",
+            24_576,
+            az,
+        ),
+        all_analysis_kinds_meta(),
+    );
     let submodes = [
         (SubcolumnMode::Single, "single"),
         (SubcolumnMode::RawReplicates(3), "raw_replicates"),
@@ -700,7 +707,7 @@ fn build_tables_page(
         (SubcolumnMode::MedianIqr, "median_iqr"),
     ];
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Typed definitions from <code>curvebook-doc</code> and <code>curvebook-stats</code>: <strong>{}</strong> table archetypes, <strong>{}</strong> subcolumn modes, <strong>{}</strong> analysis kinds, <strong>{}</strong> info keys, and <strong>{}</strong> canonical engine error codes.</p>",
         TableKind::ALL.len(),
         submodes.len(),
@@ -708,8 +715,8 @@ fn build_tables_page(
         STANDARD_INFO_KEYS.len(),
         ErrorCode::ALL.len()
     );
-    push_heading(&mut toc, &mut body, 2, "table-archetypes", "Table Archetypes (TableKind)");
-    write_table(&mut body, &["Kind ID", "Display Label", "Supported Subcolumn Modes"], |body| {
+    p.heading(2, "table-archetypes", "Table Archetypes (TableKind)");
+    p.table(&["Kind ID", "Display Label", "Supported Subcolumn Modes"], |p| {
         for kind in TableKind::ALL {
             let slug = match kind {
                 TableKind::Xy => "xy",
@@ -721,73 +728,71 @@ fn build_tables_page(
                 TableKind::MultipleVariables => "multiple_variables",
                 TableKind::Nested => "nested",
             };
-            let anchor = format!("table-{slug}");
-            expected.table_kinds.push(anchor.clone());
-            push_az(az, format!("{} table", kind.label()), "Table Archetype", format!("registry/tables.html#{anchor}"));
+            let anchor = p.record(&mut expected.table_kinds, format!("table-{slug}"), format!("{} table", kind.label()), "Table Archetype");
             let allowed: Vec<&str> = submodes.iter().filter(|(m, _)| kind.allows_subcolumn_mode(*m)).map(|(_, id)| *id).collect();
-            write_tr(body, Some(&anchor), &[&format!("<code>{slug}</code>"), &eh(kind.label()), &eh(&allowed.join(", "))]);
+            p.tr(Some(&anchor), &[&code(slug), &eh(kind.label()), &eh(&allowed.join(", "))]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "subcolumn-modes", "Subcolumn Modes (SubcolumnMode)");
-    write_table(&mut body, &["Mode", "Subcolumns", "Pre-summarized", "Parametric Moments", "Headers"], |body| {
+    p.heading(2, "subcolumn-modes", "Subcolumn Modes (SubcolumnMode)");
+    p.table(&["Mode", "Subcolumns", "Pre-summarized", "Parametric Moments", "Headers"], |p| {
         for (mode, id) in submodes {
             let (n, pre, pm) =
                 (mode.subcolumn_count().to_string(), mode.is_pre_summarized().to_string(), mode.supports_parametric_moments().to_string());
-            write_tr(
-                body,
-                Some(&format!("subcolumn-{id}")),
-                &[&format!("<code>{id}</code>"), &n, &pre, &pm, &eh(&mode.subcolumn_labels().join(", "))],
-            );
+            p.tr(Some(&format!("subcolumn-{id}")), &[&code(id), &n, &pre, &pm, &eh(&mode.subcolumn_labels().join(", "))]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "analysis-kinds", "Analysis Kinds (AnalysisKind)");
-    write_table(&mut body, &["Analysis Kind", "Reference Link", "Scope Summary"], |body| {
+    p.heading(2, "analysis-kinds", "Analysis Kinds (AnalysisKind)");
+    p.table(&["Analysis Kind", "Reference Link", "Scope Summary"], |p| {
         for (slug, title, summary) in analysis_meta {
             let (reg_a, doc_a) = (format!("analysis-kind-{slug}"), format!("analysis-{slug}"));
             let target_page = defined_analysis_anchors.get(&doc_a);
             expected.analysis_kinds.push((*slug).to_owned());
-            push_az(az, title, "Analysis Kind", target_page.map_or_else(|| format!("registry/tables.html#{reg_a}"), |p| format!("{p}#{doc_a}")));
-            let cell_href = target_page.map_or_else(|| format!("#{reg_a}"), |p| format!("../{p}#{doc_a}"));
-            write_tr(body, Some(&reg_a), &[&format!("<code>{slug}</code>"), &format!("<a href=\"{cell_href}\">{}</a>", eh(title)), &eh(summary)]);
+            p.az.push(AzEntry {
+                term: title.to_owned(),
+                category: String::from("Analysis Kind"),
+                rel_href: target_page.map_or_else(|| format!("registry/tables.html#{reg_a}"), |pg| format!("{pg}#{doc_a}")),
+            });
+            let cell_href = target_page.map_or_else(|| format!("#{reg_a}"), |pg| format!("../{pg}#{doc_a}"));
+            p.tr(Some(&reg_a), &[&code(slug), &format!("<a href=\"{cell_href}\">{}</a>", eh(title)), &eh(summary)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "analysis-catalog", "Interactive Analysis Catalog Entries");
-    write_table(&mut body, &["Catalog ID", "Label", "Category", "Summary"], |body| {
+    p.heading(2, "analysis-catalog", "Interactive Analysis Catalog Entries");
+    p.table(&["Catalog ID", "Label", "Category", "Summary"], |p| {
         for item in ANALYSIS_CATALOG {
-            write_tr(body, None, &[&code(item.id), &eh(item.label), &eh(item.category().label()), &eh(item.summary)]);
+            p.tr(None, &[&code(item.id), &eh(item.label), &eh(item.category().label()), &eh(item.summary)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "power-families", "Statistical Power Test Families");
-    write_table(&mut body, &["Family", "Default Standardized Effect Size"], |body| {
+    p.heading(2, "power-families", "Statistical Power Test Families");
+    p.table(&["Family", "Default Standardized Effect Size"], |p| {
         for fam in PowerTestFamily::ALL {
-            write_tr(body, None, &[&eh(fam.label()), &code(fam.default_effect_label())]);
+            p.tr(None, &[&eh(fam.label()), &code(fam.default_effect_label())]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "info-keys", "Standard Info Sheet Keys");
-    body.push_str("<ul>\n");
+    p.heading(2, "info-keys", "Standard Info Sheet Keys");
+    p.body.push_str("<ul>\n");
     STANDARD_INFO_KEYS.iter().for_each(|k| {
-        let _ = writeln!(body, "  <li><code>{}</code></li>", eh(k));
+        let _ = writeln!(p.body, "  <li><code>{}</code></li>", eh(k));
     });
-    body.push_str("</ul>\n");
-    push_heading(&mut toc, &mut body, 2, "error-codes", "Engine Error Codes (ErrorCode)");
-    write_table(&mut body, &["Code", "Category"], |body| {
+    p.body.push_str("</ul>\n");
+    p.heading(2, "error-codes", "Engine Error Codes (ErrorCode)");
+    p.table(&["Code", "Category"], |p| {
         for code_v in ErrorCode::ALL {
             let id = format!("error-{}", code_v.as_str());
-            push_az(az, code_v.as_str(), format!("ErrorCode ({})", code_v.category().as_str()), format!("registry/tables.html#{id}"));
-            write_tr(body, Some(&id), &[&code(code_v.as_str()), &code(code_v.category().as_str())]);
+            p.az(code_v.as_str(), format!("ErrorCode ({})", code_v.category().as_str()), &id);
+            p.tr(Some(&id), &[&code(code_v.as_str()), &code(code_v.category().as_str())]);
         }
     });
-    reg_page(
-        "Tables, analyses and error codes registry",
-        "Registry of CurveBook table archetypes, subcolumn modes, analysis kinds, info keys, and error codes.",
-        "registry/tables.html",
-        toc,
-        body,
-    )
+    p.finish()
 }
 
 fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> RegistryPageSpec {
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(20_480));
+    let mut p = PageBuilder::new(
+        "registry/graphs.html",
+        "Graphs, scales and palettes registry",
+        "Registry of CurveBook graph kinds, style presets, axis scales, qualitative palettes, and colormaps.",
+        20_480,
+        az,
+    );
     let kinds: Vec<(&str, &str, &str)> = [
         GraphKind::Xy,
         GraphKind::Column,
@@ -843,32 +848,28 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
     })
     .collect();
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Registry of <strong>{}</strong> primary and diagnostic graph kinds, <strong>{}</strong> graph preset options, axis scales, frame presets, qualitative colour palettes, and continuous colormaps.</p>",
         kinds.len(),
         GRAPH_TYPE_OPTIONS.len()
     );
-    push_heading(&mut toc, &mut body, 2, "graph-kinds", "Graph Kinds & Diagnostic Plots");
-    write_table(&mut body, &["Slug", "Graph Kind", "Description"], |body| {
+    p.heading(2, "graph-kinds", "Graph Kinds & Diagnostic Plots");
+    p.table(&["Slug", "Graph Kind", "Description"], |p| {
         for (slug, label, desc) in kinds {
-            let anchor = format!("graph-{slug}");
-            expected.graph_kinds.push(anchor.clone());
-            push_az(az, label, "Graph Kind", format!("registry/graphs.html#{anchor}"));
-            write_tr(body, Some(&anchor), &[&format!("<code>{slug}</code>"), &eh(label), &eh(desc)]);
+            let anchor = p.record(&mut expected.graph_kinds, format!("graph-{slug}"), label, "Graph Kind");
+            p.tr(Some(&anchor), &[&code(slug), &eh(label), &eh(desc)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "graph-type-options", "Graph Type Chooser Options (GRAPH_TYPE_OPTIONS)");
-    write_table(&mut body, &["Option ID", "Label", "Compatible Tables", "Summary"], |body| {
+    p.heading(2, "graph-type-options", "Graph Type Chooser Options (GRAPH_TYPE_OPTIONS)");
+    p.table(&["Option ID", "Label", "Compatible Tables", "Summary"], |p| {
         for opt in GRAPH_TYPE_OPTIONS {
-            let anchor = format!("graph-option-{}", kebab_id(opt.id));
-            expected.graph_options.push(anchor.clone());
-            push_az(az, opt.label, "Graph Style Option", format!("registry/graphs.html#{anchor}"));
+            let anchor = p.record(&mut expected.graph_options, format!("graph-option-{}", kebab_id(opt.id)), opt.label, "Graph Style Option");
             let tables: Vec<&str> = opt.compatible_tables.iter().map(|t| t.label()).collect();
-            write_tr(body, Some(&anchor), &[&code(opt.id), &eh(opt.label), &eh(&tables.join(", ")), &eh(opt.subtitle)]);
+            p.tr(Some(&anchor), &[&code(opt.id), &eh(opt.label), &eh(&tables.join(", ")), &eh(opt.subtitle)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "frame-presets", "Axis Frame Presets (FramePreset)");
-    write_table(&mut body, &["Preset", "Geometry"], |body| {
+    p.heading(2, "frame-presets", "Axis Frame Presets (FramePreset)");
+    p.table(&["Preset", "Geometry"], |p| {
         for f in [
             FramePreset::OpenL,
             FramePreset::OffsetRangeTufte,
@@ -883,11 +884,11 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
                 FramePreset::DualYSecondaryRight => ("dual-y-secondary-right", "Left primary Y axis paired with an independent right Y2 axis."),
                 FramePreset::OriginCrossing => ("origin-crossing", "Axes intersecting directly at data coordinate (0, 0)."),
             };
-            let _ = writeln!(body, "<tr id=\"frame-{id}\" tabindex=\"-1\"><td><code>{id}</code></td><td>{}</td></tr>", eh(desc));
+            p.tr(Some(&format!("frame-{id}")), &[&code(id), &eh(desc)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "axis-scales", "Axis Scale Bijections (AxisScale)");
-    write_table(&mut body, &["Scale", "Domain &amp; Transform"], |body| {
+    p.heading(2, "axis-scales", "Axis Scale Bijections (AxisScale)");
+    p.table(&["Scale", "Domain &amp; Transform"], |p| {
         for s in [
             AxisScale::Linear,
             AxisScale::Log10,
@@ -912,28 +913,24 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
                 AxisScale::Symlog10 { .. } => ("symlog10", "Bi-symmetric base-10 log sgn(u) log10(1 + |u| / linthresh) over finite reals."),
                 AxisScale::Asinh { .. } => ("asinh", "Inverse hyperbolic sine asinh(u / scale) over finite reals."),
             };
-            let _ = writeln!(body, "<tr id=\"scale-{id}\" tabindex=\"-1\"><td><code>{id}</code></td><td>{}</td></tr>", eh(desc));
+            p.tr(Some(&format!("scale-{id}")), &[&code(id), &eh(desc)]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "palettes", "Qualitative Colour Palettes (PaletteId)");
-    write_table(&mut body, &["Palette", "Swatches (Hex)"], |body| {
+    p.heading(2, "palettes", "Qualitative Colour Palettes (PaletteId)");
+    p.table(&["Palette", "Swatches (Hex)"], |p| {
         for pal in PaletteId::ALL {
             let hexes: Vec<String> = pal.swatches().iter().map(|c| format!("#{:02X}{:02X}{:02X}", c.r, c.g, c.b)).collect();
-            write_tr(body, Some(&format!("palette-{}", kebab_id(pal.label()))), &[&eh(pal.label()), &code(&hexes.join(" "))]);
+            p.tr(Some(&format!("palette-{}", kebab_id(pal.label()))), &[&eh(pal.label()), &code(&hexes.join(" "))]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "colormaps", "Continuous Perceptual Colormaps (ColormapId)");
-    write_table(&mut body, &["Colormap", "Control Stops"], |body| {
+    p.heading(2, "colormaps", "Continuous Perceptual Colormaps (ColormapId)");
+    p.table(&["Colormap", "Control Stops"], |p| {
         for cm in ColormapId::ALL {
-            write_tr(
-                body,
-                Some(&format!("colormap-{}", kebab_id(cm.label()))),
-                &[&eh(cm.label()), &format!("{} uniform Oklab stops", cm.stops().len())],
-            );
+            p.tr(Some(&format!("colormap-{}", kebab_id(cm.label()))), &[&eh(cm.label()), &format!("{} uniform Oklab stops", cm.stops().len())]);
         }
     });
-    push_heading(&mut toc, &mut body, 2, "graph-layout-features", "Graphing, Annotation & Page Layout Capabilities");
-    body.push_str("<p>See <a href=\"../graphs.html\">Graphs &amp; Page Layouts</a> for full engine command and workflow guidance across the features below:</p>\n<ul>\n");
+    p.heading(2, "graph-layout-features", "Graphing, Annotation & Page Layout Capabilities");
+    p.body.push_str("<p>See <a href=\"../graphs.html\">Graphs &amp; Page Layouts</a> for full engine command and workflow guidance across the features below:</p>\n<ul>\n");
     for (title, detail) in [
         (
             "Composite XY, series nudging &amp; spaghetti trajectories",
@@ -964,16 +961,10 @@ fn build_graphs_page(az: &mut Vec<AzEntry>, expected: &mut ExpectedCoverage) -> 
             "Equalize inner plot scaling across panels with <code>layout.equalizeScaling</code> (<code>MatchSmallest</code>, <code>MatchLargest</code>, <code>ExplicitPercent</code>), adjust panel depth with <code>layout.reorderPanel</code>, and layer transparent axis-free inset graphs.",
         ),
     ] {
-        let _ = writeln!(body, "  <li><strong>{title}:</strong> {detail}</li>");
+        let _ = writeln!(p.body, "  <li><strong>{title}:</strong> {detail}</li>");
     }
-    body.push_str("</ul>\n");
-    reg_page(
-        "Graphs, scales and palettes registry",
-        "Registry of CurveBook graph kinds, style presets, axis scales, qualitative palettes, and colormaps.",
-        "registry/graphs.html",
-        toc,
-        body,
-    )
+    p.body.push_str("</ul>\n");
+    p.finish()
 }
 
 fn format_bound_f64(val: f64) -> String {
@@ -1002,18 +993,22 @@ fn build_formats_page(root: &Path, az: &mut Vec<AzEntry>, expected: &mut Expecte
         export_ids.insert(DESC_PLATE_MAP.id);
         merged.push(DESC_PLATE_MAP);
     }
-    let (mut toc, mut body) = (Vec::new(), String::with_capacity(24_576));
+    let mut p = PageBuilder::new(
+        "registry/formats.html",
+        "Formats, schemas and locales registry",
+        "Registered import/export file formats, JSON Schemas (preferences, batch-v1, document, archive, journal, plate-map), and supported locales.",
+        24_576,
+        az,
+    );
     let _ = writeln!(
-        body,
+        p.body,
         "<p class=\"lead\">Import/export format descriptors compiled from <code>FormatRegistry::default_registry()</code> and <code>DESC_PLATE_MAP</code> (<strong>{}</strong> formats) alongside persisted JSON Schemas and supported UI locales.</p>",
         merged.len()
     );
-    push_heading(&mut toc, &mut body, 2, "formats", "Registered Import & Export Formats");
-    write_table(&mut body, &["Format ID", "Label", "Extensions", "Category", "Import", "Export"], |body| {
+    p.heading(2, "formats", "Registered Import & Export Formats");
+    p.table(&["Format ID", "Label", "Extensions", "Category", "Import", "Export"], |p| {
         for d in &merged {
-            let anchor = format!("format-{}", kebab_id(d.id));
-            expected.formats.push(anchor.clone());
-            push_az(az, d.label, "File Format", format!("registry/formats.html#{anchor}"));
+            let anchor = p.record(&mut expected.formats, format!("format-{}", kebab_id(d.id)), d.label, "File Format");
             let exts: Vec<String> = d.extensions.iter().map(|e| format!(".{e}")).collect();
             let kind_label = if d.id == DESC_PLATE_MAP.id {
                 "Plate Map Layout"
@@ -1029,8 +1024,7 @@ fn build_formats_page(root: &Path, az: &mut Vec<AzEntry>, expected: &mut Expecte
                     FormatKind::FigureRaster => "Raster Publication Figure",
                 }
             };
-            write_tr(
-                body,
+            p.tr(
                 Some(&anchor),
                 &[
                     &code(d.id),
@@ -1053,41 +1047,34 @@ fn build_formats_page(root: &Path, az: &mut Vec<AzEntry>, expected: &mut Expecte
     ] {
         let raw = std::fs::read_to_string(root.join("docs/schemas").join(file)).map_err(|e| format!("read docs/schemas/{file}: {e}"))?;
         let val: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("parse docs/schemas/{file}: {e}"))?;
-        push_heading(&mut toc, &mut body, 2, anchor, title);
+        p.heading(2, anchor, title);
         if let Some(desc) = val.get("description").and_then(serde_json::Value::as_str) {
-            let _ = writeln!(body, "<p>{}</p>", eh(desc));
+            let _ = writeln!(p.body, "<p>{}</p>", eh(desc));
         }
         if let Some(props) = val.get("properties").and_then(serde_json::Value::as_object) {
-            write_table(&mut body, &["Property Key", "Schema Type / Details"], |body| {
+            p.table(&["Property Key", "Schema Type / Details"], |p| {
                 for (key, pv) in props {
                     let row_id = prefix.map(|pfx| {
                         let pid = format!("{pfx}{}", github_slug(key));
                         if file == "preferences.schema.json" {
-                            expected.preference_keys.push(pid.clone());
-                            push_az(az, format!("preference: {key}"), "Setting Key", format!("registry/formats.html#{pid}"));
+                            p.record(&mut expected.preference_keys, pid.clone(), format!("preference: {key}"), "Setting Key");
                         }
                         eh(&pid)
                     });
-                    write_tr(body, row_id.as_deref(), &[&code(key), &code(&serde_json::to_string(pv).unwrap_or_else(|_| String::from("{}")))]);
+                    p.tr(row_id.as_deref(), &[&code(key), &code(&serde_json::to_string(pv).unwrap_or_else(|_| String::from("{}")))]);
                 }
             });
         }
-        let _ = writeln!(body, "<pre><code class=\"language-json\">{}</code></pre>", eh(&serde_json::to_string_pretty(&val).unwrap_or(raw)));
+        let _ = writeln!(p.body, "<pre><code class=\"language-json\">{}</code></pre>", eh(&serde_json::to_string_pretty(&val).unwrap_or(raw)));
     }
-    push_heading(&mut toc, &mut body, 2, "locales", "Supported Interface Locales (LOCALES)");
+    p.heading(2, "locales", "Supported Interface Locales (LOCALES)");
     let locales_html = LOCALES.iter().map(|t| code(t)).collect::<Vec<_>>().join(", ");
     let _ = writeln!(
-        body,
+        p.body,
         "<p>Registered locale tags compiled in <code>curvebook_ui_egui::i18n::LOCALES</code> (<strong>{}</strong> entries):</p>\n<p>{locales_html}</p>",
         LOCALES.len()
     );
-    Ok(reg_page(
-        "Formats, schemas and locales registry",
-        "Registered import/export file formats, JSON Schemas (preferences, batch-v1, document, archive, journal, plate-map), and supported locales.",
-        "registry/formats.html",
-        toc,
-        body,
-    ))
+    Ok(p.finish())
 }
 
 #[cfg(test)]

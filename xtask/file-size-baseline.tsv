@@ -106,5 +106,3 @@ crates/ui-egui/tests/ui_shell_suite/stats_and_fit_modals.rs	4022
 crates/ui-egui/tests/ui_shell_suite/studio_and_footer.rs	4201
 crates/ui-egui/tests/ui_shell_suite/welcome_and_nav.rs	1632
 crates/ui-kit/src/icons/svg_parser.rs	1208
-xtask/src/docs_site/verify.rs	1426
-xtask/src/telemetry.rs	1356

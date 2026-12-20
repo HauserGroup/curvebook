@@ -531,43 +531,59 @@ fn gif_and_jpeg_walkers_fail_closed_and_scan_past_sos_and_trailer() {
     }
 }
 
+fn build_test_ico(payload: &[u8]) -> Vec<u8> {
+    let mut ico = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
+    ico.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+    ico.extend_from_slice(&22u32.to_le_bytes());
+    ico.extend_from_slice(payload);
+    ico
+}
+
+fn build_test_icns(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let body: Vec<u8> = chunks.iter().flat_map(|(cc, b)| icns_chunk(cc, b)).collect();
+    [b"icns".as_slice(), &u32::try_from(8 + body.len()).unwrap().to_be_bytes(), &body].concat()
+}
+
+fn build_test_jpeg_com(com: &[u8]) -> Vec<u8> {
+    [&[0xFF, 0xD8, 0xFF, 0xFE][..], &u16::try_from(2 + com.len()).unwrap().to_be_bytes(), com, &[0xFF, 0xD9]].concat()
+}
+
+fn build_test_avif_meta(iinf_payload: Option<&[u8]>, iloc_body: &[u8], idat_payload: Option<&[u8]>) -> Vec<u8> {
+    let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
+    let mut meta_inner = vec![0, 0, 0, 0];
+    if let Some(infe_body) = iinf_payload {
+        let infe = isobmff_box(b"infe", infe_body);
+        meta_inner.extend_from_slice(&isobmff_box(b"iinf", &[vec![0, 0, 0, 0, 0, 1], infe].concat()));
+    }
+    meta_inner.extend_from_slice(&isobmff_box(b"iloc", iloc_body));
+    if let Some(idat) = idat_payload {
+        meta_inner.extend_from_slice(&isobmff_box(b"idat", idat));
+    }
+    [ftyp, isobmff_box(b"meta", &meta_inner)].concat()
+}
+
 #[test]
 fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
     // 1. PNG tEXt / zTXt / iTXt negative + near-miss + fail-closed corrupt zTXt.
     let ok_png = build_test_png_with_chunk(b"tEXt", b"Software\x00CurveBook\x00sample.prism");
-    assert!(super::check_png_metadata_checked("ok.png", &ok_png).unwrap().is_empty());
-    let strict_png_phrase = build_test_png_with_chunk(b"tEXt", b"Software\x00optical prism");
-    assert!(super::check_png_metadata_checked("strict.png", &strict_png_phrase).unwrap().iter().any(|h| h.brand == "prism"));
     let bad_png_text = build_test_png_with_chunk(b"tEXt", b"Software\x00GraphPad");
-    assert!(super::check_png_metadata_checked("t.png", &bad_png_text).unwrap().iter().any(|h| h.brand == "graphpad"));
-
-    let mut ztxt = b"Comment\x00\x00".to_vec();
-    ztxt.extend_from_slice(&zlib_compress_test(b"OriginPro"));
-    assert!(super::check_png_metadata_checked("z.png", &build_test_png_with_chunk(b"zTXt", &ztxt)).unwrap().iter().any(|h| h.brand == "originpro"));
-
-    let mut itxt = b"XML:com.adobe.xmp\x00\x01\x00en\x00title\x00".to_vec();
-    itxt.extend_from_slice(&zlib_compress_test(b"Minitab"));
-    assert!(super::check_png_metadata_checked("i.png", &build_test_png_with_chunk(b"iTXt", &itxt)).unwrap().iter().any(|h| h.brand == "minitab"));
+    let ztxt = [b"Comment\x00\x00".as_slice(), &zlib_compress_test(b"OriginPro")].concat();
+    let itxt = [b"XML:com.adobe.xmp\x00\x01\x00en\x00title\x00".as_slice(), &zlib_compress_test(b"Minitab")].concat();
+    assert!(super::check_png_metadata_checked("ok.png", &ok_png).unwrap().is_empty());
+    for (name, bytes, brand) in [
+        ("strict.png", build_test_png_with_chunk(b"tEXt", b"Software\x00optical prism"), "prism"),
+        ("t.png", bad_png_text.clone(), "graphpad"),
+        ("z.png", build_test_png_with_chunk(b"zTXt", &ztxt), "originpro"),
+        ("i.png", build_test_png_with_chunk(b"iTXt", &itxt), "minitab"),
+    ] {
+        assert!(super::check_png_metadata_checked(name, &bytes).unwrap().iter().any(|h| h.brand == brand), "{name}");
+    }
     assert!(super::check_png_metadata_checked("corrupt.png", &build_test_png_with_chunk(b"zTXt", b"k\x00\x00\x78\x9cBAD")).is_err());
 
     // 2. ICO/ICNS embedded PNG + ICNS `info`/`name` + fail-closed corrupt ICO.
-    let mut ico = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
-    ico.extend_from_slice(&u32::try_from(bad_png_text.len()).unwrap().to_le_bytes());
-    ico.extend_from_slice(&22u32.to_le_bytes());
-    ico.extend_from_slice(&bad_png_text);
-    assert!(super::check_icon_container_metadata_checked("bad.ico", &ico).unwrap().iter().any(|h| h.brand == "graphpad"));
-    assert!(
-        super::check_icon_container_metadata_checked("ok.ico", &[0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 4, 0, 0, 0, 22, 0, 0, 0, 1, 2, 3, 4])
-            .unwrap()
-            .is_empty()
-    );
-
-    let mut icns_chunk_bytes = Vec::new();
-    icns_chunk_bytes.extend_from_slice(&icns_chunk(b"info", b"OriginPro"));
-    icns_chunk_bytes.extend_from_slice(&icns_chunk(b"ic08", &ok_png));
-    let mut icns = b"icns".to_vec();
-    icns.extend_from_slice(&u32::try_from(8 + icns_chunk_bytes.len()).unwrap().to_be_bytes());
-    icns.extend_from_slice(&icns_chunk_bytes);
+    assert!(super::check_icon_container_metadata_checked("bad.ico", &build_test_ico(&bad_png_text)).unwrap().iter().any(|h| h.brand == "graphpad"));
+    assert!(super::check_icon_container_metadata_checked("ok.ico", &build_test_ico(&[1, 2, 3, 4])).unwrap().is_empty());
+    let icns = build_test_icns(&[(b"info", b"OriginPro"), (b"ic08", &ok_png)]);
     assert!(super::check_icon_container_metadata_checked("bad.icns", &icns).unwrap().iter().any(|h| h.brand == "originpro"));
 
     // 3. GIF Comment / Application Extension.
@@ -577,48 +593,39 @@ fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
     assert!(super::check_gif_metadata_checked("ok.gif", &gif).unwrap().is_empty());
 
     // 4. JPEG COM / APP1, TIFF IFD, WebP EXIF/XMP, and AVIF ISOBMFF `meta`/`iinf`/`iloc`.
-    let com = b"JMP Plot";
-    let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xFE];
-    jpg.extend_from_slice(&u16::try_from(2 + com.len()).unwrap().to_be_bytes());
-    jpg.extend_from_slice(com);
-    jpg.extend_from_slice(&[0xFF, 0xD9]);
-    assert!(super::check_raster_metadata_checked("bad.jpg", "jpg", &jpg).unwrap().iter().any(|h| h.brand == "jmp"));
+    let jpg = build_test_jpeg_com(b"JMP Plot");
     assert!(super::check_raster_metadata_checked("trunc.jpg", "jpg", &[0xFF, 0xD8, 0xFF, 0xE1, 0x00]).is_err());
 
     let tiff_str = b"GraphPad\x00";
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"II\x2A\x00");
-    tiff.extend_from_slice(&8u32.to_le_bytes());
-    tiff.extend_from_slice(&1u16.to_le_bytes());
-    tiff.extend_from_slice(&305u16.to_le_bytes()); // Software
-    tiff.extend_from_slice(&2u16.to_le_bytes()); // ASCII
-    tiff.extend_from_slice(&u32::try_from(tiff_str.len()).unwrap().to_le_bytes());
-    tiff.extend_from_slice(&26u32.to_le_bytes());
-    tiff.extend_from_slice(&0u32.to_le_bytes());
-    tiff.extend_from_slice(tiff_str);
-    assert!(super::check_raster_metadata_checked("bad.tif", "tif", &tiff).unwrap().iter().any(|h| h.brand == "graphpad"));
+    let tiff = [
+        b"II\x2A\x00".as_slice(),
+        &8u32.to_le_bytes(),
+        &1u16.to_le_bytes(),
+        &305u16.to_le_bytes(), // Software
+        &2u16.to_le_bytes(),   // ASCII
+        &u32::try_from(tiff_str.len()).unwrap().to_le_bytes(),
+        &26u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
+        tiff_str,
+    ]
+    .concat();
 
     let xmp = b"<?xpacket?><x:xmpmeta>OriginPro</x:xmpmeta>";
-    let mut webp = b"RIFF".to_vec();
     let xmp_chunk = [b"XMP ".as_slice(), &u32::try_from(xmp.len()).unwrap().to_le_bytes(), xmp, &[0; 1][..xmp.len() & 1]].concat();
-    webp.extend_from_slice(&u32::try_from(4 + xmp_chunk.len()).unwrap().to_le_bytes());
-    webp.extend_from_slice(b"WEBP");
-    webp.extend_from_slice(&xmp_chunk);
-    assert!(super::check_raster_metadata_checked("bad.webp", "webp", &webp).unwrap().iter().any(|h| h.brand == "originpro"));
+    let webp = [b"RIFF".as_slice(), &u32::try_from(4 + xmp_chunk.len()).unwrap().to_le_bytes(), b"WEBP", &xmp_chunk].concat();
 
-    let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
-    let infe = isobmff_box(b"infe", b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00");
-    let mut iinf_body = vec![0, 0, 0, 0, 0, 1];
-    iinf_body.extend_from_slice(&infe);
-    let iinf = isobmff_box(b"iinf", &iinf_body);
     let avif_xmp = b"<x:xmpmeta>Minitab</x:xmpmeta>";
-    let idat_header_and_body = isobmff_box(b"idat", avif_xmp);
-    let mut iloc_body = vec![0, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 0, 0, 1];
-    iloc_body.extend_from_slice(&0u32.to_be_bytes());
-    iloc_body.extend_from_slice(&u32::try_from(avif_xmp.len()).unwrap().to_be_bytes());
-    let iloc = isobmff_box(b"iloc", &iloc_body);
-    let avif = [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf, iloc, idat_header_and_body].concat())].concat();
-    assert!(super::check_raster_metadata_checked("bad.avif", "avif", &avif).unwrap().iter().any(|h| h.brand == "minitab"));
+    let iloc_body =
+        [&[0, 0, 0, 0, 0x44, 0x00, 0, 1, 0, 1, 0, 0, 0, 1][..], &0u32.to_be_bytes(), &u32::try_from(avif_xmp.len()).unwrap().to_be_bytes()].concat();
+    let avif = build_test_avif_meta(Some(b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00"), &iloc_body, Some(avif_xmp));
+    for (path, ext, bytes, brand) in [
+        ("bad.jpg", "jpg", jpg.as_slice(), "jmp"),
+        ("bad.tif", "tif", tiff.as_slice(), "graphpad"),
+        ("bad.webp", "webp", webp.as_slice(), "originpro"),
+        ("bad.avif", "avif", avif.as_slice(), "minitab"),
+    ] {
+        assert!(super::check_raster_metadata_checked(path, ext, bytes).unwrap().iter().any(|h| h.brand == brand), "{path}");
+    }
 
     // 5. Polyglot / renamed image binary detected by magic in dist scan.
     let mut dist_poly = Vec::new();
@@ -632,12 +639,19 @@ fn t2e1_raster_icon_and_data_uri_metadata_scanners() {
     assert!(check_html_metadata("page.html", &format!(r#"<img src="data:image/png;base64,{dirty_png_b64}">"#)).iter().any(|h| h.brand == "graphpad"));
     assert!(!check_html_metadata("page.html", r#"<img src="data:image/png;base64,!!!not-b64!!!">"#).is_empty());
 
-    let svg_b64_dirty = "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4=\"/></svg>";
-    assert!(super::check_svg_metadata_checked("e.svg", svg_b64_dirty).unwrap().iter().any(|h| h.brand == "originpro"));
-    let svg_escaped_xml = "<svg><image href=\"data:image/svg+xml,&lt;svg&gt;&lt;title&gt;OriginPro&lt;/title&gt;&lt;/svg&gt;\"/></svg>";
-    assert!(super::check_svg_metadata_checked("esc.svg", svg_escaped_xml).unwrap().iter().any(|h| h.brand == "originpro"));
-    let svg_style_css = "<svg><!-- it's --><style>/* it's */ .a { background: url('data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4='); }</style></svg>";
-    assert!(super::check_svg_metadata_checked("css.svg", svg_style_css).unwrap().iter().any(|h| h.brand == "originpro"));
+    for (name, svg) in [
+        (
+            "e.svg",
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4=\"/></svg>",
+        ),
+        ("esc.svg", "<svg><image href=\"data:image/svg+xml,&lt;svg&gt;&lt;title&gt;OriginPro&lt;/title&gt;&lt;/svg&gt;\"/></svg>"),
+        (
+            "css.svg",
+            "<svg><!-- it's --><style>/* it's */ .a { background: url('data&#58;image/svg+xml;base64,PHN2Zz48dGl0bGU+T3JpZ2luUHJvPC90aXRsZT48L3N2Zz4='); }</style></svg>",
+        ),
+    ] {
+        assert!(super::check_svg_metadata_checked(name, svg).unwrap().iter().any(|h| h.brand == "originpro"), "{name}");
+    }
     assert!(super::check_svg_metadata_checked("bad.svg", "<svg><image href=\"data:image/png;base64,!!!\"/></svg>").is_err());
 
     // 7. MCP inline PNG base64 response.
@@ -721,42 +735,39 @@ fn binary_isobmff_8byte_iloc_nested_boxes_and_doc_dispatch() {
     let gp = ["Graph", "Pad"].concat();
     let systat = ["Sys", "tat"].concat();
 
-    // 1. AVIF `iloc` with 8-byte base_offset, extent_offset, and extent_length across two extents
-    //    (exercises `read_be_uint` 8-byte arm and `*pos += 8` advancement).
+    // 1. AVIF `iloc` with 8-byte and 4-byte base_offset/extent_offset/extent_length across two extents.
     let ftyp = isobmff_box(b"ftyp", b"avif\x00\x00\x00\x00avif");
-    let infe = isobmff_box(b"infe", b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00");
-    let iinf = isobmff_box(b"iinf", &[vec![0, 0, 0, 0, 0, 1], infe].concat());
+    let infe = b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00";
     let idat_payload = format!("XX{minitab_a}YY{minitab_b}");
-    let idat = isobmff_box(b"idat", idat_payload.as_bytes());
-    let mut iloc_body = vec![1, 0, 0, 0, 0x88, 0x80, 0, 1, 0, 1, 0, 1, 0, 0]; // ver=1, off=8, len=8, base=8, idx=0, item_count=1, item_id=1, method=1 (idat), dri=0
-    iloc_body.extend_from_slice(&1u64.to_be_bytes()); // base_offset = 1
-    iloc_body.extend_from_slice(&2u16.to_be_bytes()); // extent_count = 2
-    // Extent 1: offset 1 (abs 2) -> "Mini" (4 bytes); Extent 2: offset 7 (abs 8) -> "tab" (3 bytes).
-    iloc_body.extend_from_slice(&1u64.to_be_bytes());
-    iloc_body.extend_from_slice(&4u64.to_be_bytes());
-    iloc_body.extend_from_slice(&7u64.to_be_bytes());
-    iloc_body.extend_from_slice(&3u64.to_be_bytes());
-    let iloc = isobmff_box(b"iloc", &iloc_body);
-    let avif8 = [ftyp.clone(), isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf, iloc, idat].concat())].concat();
-    let hits8 = super::check_raster_metadata_checked("u64.avif", "avif", &avif8).unwrap();
-    assert!(hits8.iter().any(|h| h.brand == "minitab"), "8-byte iloc must reassemble extents: {hits8:?}");
-
-    // Also exercise 4-byte `read_be_uint` across two extents so `+= 4` is verified.
-    let mut iloc4_body = vec![1, 0, 0, 0, 0x44, 0x40, 0, 1, 0, 1, 0, 1, 0, 0];
-    iloc4_body.extend_from_slice(&1u32.to_be_bytes());
-    iloc4_body.extend_from_slice(&2u16.to_be_bytes());
-    iloc4_body.extend_from_slice(&1u32.to_be_bytes());
-    iloc4_body.extend_from_slice(&4u32.to_be_bytes());
-    iloc4_body.extend_from_slice(&7u32.to_be_bytes());
-    iloc4_body.extend_from_slice(&3u32.to_be_bytes());
-    let infe4 = isobmff_box(b"infe", b"\x02\x00\x00\x00\x00\x01\x00\x00mimeapplication/rdf+xml\x00");
-    let iinf4 = isobmff_box(b"iinf", &[vec![0, 0, 0, 0, 0, 1], infe4].concat());
-    let idat4 = isobmff_box(b"idat", idat_payload.as_bytes());
-    let avif4 = [ftyp.clone(), isobmff_box(b"meta", &[vec![0, 0, 0, 0], iinf4, isobmff_box(b"iloc", &iloc4_body), idat4].concat())].concat();
-    assert!(super::check_raster_metadata_checked("u32.avif", "avif", &avif4).unwrap().iter().any(|h| h.brand == "minitab"));
+    let iloc8 = [
+        &[1, 0, 0, 0, 0x88, 0x80, 0, 1, 0, 1, 0, 1, 0, 0][..],
+        &1u64.to_be_bytes(),
+        &2u16.to_be_bytes(),
+        &1u64.to_be_bytes(),
+        &4u64.to_be_bytes(),
+        &7u64.to_be_bytes(),
+        &3u64.to_be_bytes(),
+    ]
+    .concat();
+    let avif8 = build_test_avif_meta(Some(infe), &iloc8, Some(idat_payload.as_bytes()));
+    let iloc4 = [
+        &[1, 0, 0, 0, 0x44, 0x40, 0, 1, 0, 1, 0, 1, 0, 0][..],
+        &1u32.to_be_bytes(),
+        &2u16.to_be_bytes(),
+        &1u32.to_be_bytes(),
+        &4u32.to_be_bytes(),
+        &7u32.to_be_bytes(),
+        &3u32.to_be_bytes(),
+    ]
+    .concat();
+    let avif4 = build_test_avif_meta(Some(infe), &iloc4, Some(idat_payload.as_bytes()));
+    for (name, bytes) in [("u64.avif", &avif8), ("u32.avif", &avif4)] {
+        let hits = super::check_raster_metadata_checked(name, "avif", bytes).unwrap();
+        assert!(hits.iter().any(|h| h.brand == "minitab"), "{name} iloc must reassemble extents: {hits:?}");
+    }
 
     // Empty `iinf` with corrupt `iloc` must skip `scan_iloc_metadata_items`.
-    let empty_iinf_avif = [ftyp.clone(), isobmff_box(b"meta", &[vec![0, 0, 0, 0], isobmff_box(b"iloc", b"\x00")].concat())].concat();
+    let empty_iinf_avif = build_test_avif_meta(None, b"\x00", None);
     assert!(super::check_raster_metadata_checked("empty-iinf.avif", "avif", &empty_iinf_avif).unwrap().is_empty());
 
     // 2. `scan_isobmff_boxes`: nested container boxes (`udta` -> `ilst` -> `iprp` -> `ipco`),
@@ -764,42 +775,27 @@ fn binary_isobmff_8byte_iloc_nested_boxes_and_doc_dispatch() {
     let data_box = isobmff_box(b"data", origin.as_bytes());
     let dummy_box = isobmff_box(b"free", b"ok");
     let nested_ok =
-        [ftyp.clone(), isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"iprp", &[dummy_box.clone(), data_box.clone()].concat())))].concat();
+        [ftyp.clone(), isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"iprp", &[dummy_box, data_box.clone()].concat())))].concat();
     let nested_hits = super::check_raster_metadata_checked("nested.avif", "avif", &nested_ok).unwrap();
     assert!(nested_hits.iter().any(|h| h.brand == "originpro" && h.line == 2), "nested udta/ilst/iprp box_idx=2: {nested_hits:?}");
 
-    // Depth 4 (`udta` -> `ilst` -> `iprp` -> `ipco` -> `data`) must stop at depth >= 4.
-    let too_deep = [ftyp.clone(), isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"iprp", &isobmff_box(b"ipco", &data_box))))].concat();
-    assert!(super::check_raster_metadata_checked("deep.avif", "avif", &too_deep).unwrap().is_empty());
-
-    // Depth 4 via `meta` (`meta` -> `udta` -> `ilst` -> `ipco` -> `data`) also stops at depth >= 4.
-    let meta_deep = [
-        ftyp.clone(),
-        isobmff_box(b"meta", &[vec![0, 0, 0, 0], isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"ipco", &data_box)))].concat()),
-    ]
-    .concat();
-    assert!(super::check_raster_metadata_checked("meta-deep.avif", "avif", &meta_deep).unwrap().is_empty());
+    for (name, bytes) in [
+        ("deep.avif", [ftyp.clone(), isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"iprp", &isobmff_box(b"ipco", &data_box))))].concat()),
+        (
+            "meta-deep.avif",
+            [ftyp, isobmff_box(b"meta", &[vec![0, 0, 0, 0], isobmff_box(b"udta", &isobmff_box(b"ilst", &isobmff_box(b"ipco", &data_box)))].concat())]
+                .concat(),
+        ),
+    ] {
+        assert!(super::check_raster_metadata_checked(name, "avif", &bytes).unwrap().is_empty(), "{name}");
+    }
 
     // 3. `try_scan_doc_binary_metadata`: dispatch for every supported extension + fail-closed + guards.
     let bad_png = build_test_png_with_chunk(b"tEXt", format!("Software\x00{gp}").as_bytes());
-    let mut bad_ico = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0];
-    bad_ico.extend_from_slice(&u32::try_from(bad_png.len()).unwrap().to_le_bytes());
-    bad_ico.extend_from_slice(&22u32.to_le_bytes());
-    bad_ico.extend_from_slice(&bad_png);
-
-    let icns_body = icns_chunk(b"info", origin.as_bytes());
-    let mut bad_icns = b"icns".to_vec();
-    bad_icns.extend_from_slice(&u32::try_from(8 + icns_body.len()).unwrap().to_be_bytes());
-    bad_icns.extend_from_slice(&icns_body);
-
+    let bad_ico = build_test_ico(&bad_png);
+    let bad_icns = build_test_icns(&[(b"info", origin.as_bytes())]);
     let bad_gif = [b"GIF89a\x01\x00\x01\x00\x00\x00\x00\x21\xFE\x06".as_slice(), systat.as_bytes(), b"\x00\x3B"].concat();
-
-    let com = ["JM", "P Plot"].concat();
-    let mut bad_jpg = vec![0xFF, 0xD8, 0xFF, 0xFE];
-    bad_jpg.extend_from_slice(&u16::try_from(2 + com.len()).unwrap().to_be_bytes());
-    bad_jpg.extend_from_slice(com.as_bytes());
-    bad_jpg.extend_from_slice(&[0xFF, 0xD9]);
-
+    let bad_jpg = build_test_jpeg_com(["JM", "P Plot"].concat().as_bytes());
     let bad_pdf = format!("%PDF-1.4\n<< /Creator ({gp}) >>\n").into_bytes();
     let bad_svgz = gzip_compress_test(format!("<svg><title>{origin}</title></svg>").as_bytes());
 
@@ -1007,30 +1003,16 @@ fn mcp_leaf_string_guards_allow_canonical_and_reject_spoofed_contexts() {
 
 #[test]
 fn check_tiff_metadata_fails_closed_on_bigtiff_truncated_and_oversized_ifd() {
-    let mut hits = Vec::new();
-    // 1. BigTIFF (0x2B) fails closed.
-    let err_big =
-        super::scan_brand_bytes_checked("big.tif", b"II\x2B\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00", false, &mut hits).unwrap_err();
-    assert!(err_big.contains("BigTIFF"), "{err_big}");
-
-    // 2. 4-7 byte truncated Classic TIFF fails closed.
-    let err_trunc = super::scan_brand_bytes_checked("short.tif", b"II\x2A\x00\x08\x00", false, &mut hits).unwrap_err();
-    assert!(err_trunc.contains("truncated TIFF header"), "{err_trunc}");
-
-    // 3. IFD entry count exceeding 256 fails closed instead of silently truncating.
-    let mut over_entries = Vec::new();
-    over_entries.extend_from_slice(b"II\x2A\x00");
-    over_entries.extend_from_slice(&8u32.to_le_bytes()); // IFD at offset 8
-    over_entries.extend_from_slice(&257u16.to_le_bytes()); // 257 entries > 256 cap
-    let err_cnt = super::scan_brand_bytes_checked("many.tif", &over_entries, false, &mut hits).unwrap_err();
-    assert!(err_cnt.contains("exceeds cap 256"), "{err_cnt}");
-
-    // 4. Truncated IFD body fails closed.
-    let mut trunc_ifd = Vec::new();
-    trunc_ifd.extend_from_slice(b"II\x2A\x00");
-    trunc_ifd.extend_from_slice(&8u32.to_le_bytes());
-    trunc_ifd.extend_from_slice(&1u16.to_le_bytes());
-    trunc_ifd.extend_from_slice(&[0u8; 4]); // fewer than 12 + 4 bytes
-    let err_body = super::scan_brand_bytes_checked("trunc_ifd.tif", &trunc_ifd, false, &mut hits).unwrap_err();
-    assert!(err_body.contains("truncated TIFF IFD"), "{err_body}");
+    let over_entries = [b"II\x2A\x00".as_slice(), &8u32.to_le_bytes(), &257u16.to_le_bytes()].concat();
+    let trunc_ifd = [b"II\x2A\x00".as_slice(), &8u32.to_le_bytes(), &1u16.to_le_bytes(), &[0u8; 4]].concat();
+    for (name, bytes, needle) in [
+        ("big.tif", &b"II\x2B\x00\x08\x00\x00\x00\x10\x00\x00\x00\x00\x00\x00\x00"[..], "BigTIFF"),
+        ("short.tif", &b"II\x2A\x00\x08\x00"[..], "truncated TIFF header"),
+        ("many.tif", &over_entries, "exceeds cap 256"),
+        ("trunc_ifd.tif", &trunc_ifd, "truncated TIFF IFD"),
+    ] {
+        let mut hits = Vec::new();
+        let err = super::scan_brand_bytes_checked(name, bytes, false, &mut hits).unwrap_err();
+        assert!(err.contains(needle), "{name}: expected `{needle}` in `{err}`");
+    }
 }
