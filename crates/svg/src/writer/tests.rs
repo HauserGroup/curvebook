@@ -501,3 +501,70 @@ fn svg_path_preserves_zero_length_stroked_subpath_dot() {
     validate_svg_structure(&svg).expect("valid dot svg");
     assert!(svg.contains("d=\"M10 20 h0 M50 60 h0\""), "zero-length stroked subpaths must retain segment for cap rendering:\n{svg}");
 }
+
+#[test]
+fn svg_rejects_over_primitive_budget_before_rasterizing_selective_layers() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, RasterLayer, RectPt, ScenePrimitive, StrokePaint};
+    use curvebook_palette::Rgba8;
+
+    use super::{MAX_SVG_PRIMITIVES, SvgError, SvgExportOptions, render_svg};
+
+    let mut scene = ChartScene::new("svg-over-budget-layer", "Over Budget", 100.0, 100.0, Some(Rgba8::WHITE));
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(0.0, 0.0, 100.0, 100.0)),
+        fill: Some(curvebook_chart::FillPaint::solid(Rgba8::WHITE)),
+        stroke: None,
+        clip: None,
+    });
+    let line = ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(1.0, 1.0), PointPt::new(10.0, 10.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    };
+    scene.primitives.resize(MAX_SVG_PRIMITIVES + 10, line);
+    scene.raster_layers.push(RasterLayer {
+        id: String::from("layer-0"),
+        primitive_start: 0,
+        primitive_end: 5,
+        bounds_pt: RectPt::new(0.0, 0.0, 5000.0, 5000.0),
+        clip: None,
+        dpi: 600,
+    });
+
+    let opts = SvgExportOptions { transparent_bg: true, rasterize_layers: true, ..SvgExportOptions::default() };
+    let t0 = std::time::Instant::now();
+    let err = render_svg(&scene, &opts).expect_err("must reject effective_prim_count > MAX_SVG_PRIMITIVES");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "expected ResourceLimit, got {err:?}");
+    assert!(t0.elapsed().as_millis() < 500, "budget check should reject before rasterizing selective layer: {:?}", t0.elapsed());
+}
+
+#[test]
+fn svg_editable_text_enforces_output_budget_per_span_before_entity_expansion() {
+    use curvebook_chart::{ChartScene, Path2D, PointPt, PositionedText, ScenePrimitive, StrokePaint, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::RichText;
+
+    use super::{SvgError, SvgExportOptions, render_svg_with_limits};
+
+    let mut scene = ChartScene::new("svg-text-budget", "Text Budget", 200.0, 100.0, None);
+    // 100 '&' chars expand to 500 bytes of `&amp;` in XML.
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("&".repeat(100)),
+        anchor_pt: PointPt::new(10.0, 20.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    // Trailing invalid primitive proves write_editable_text aborted before returning to render_svg_core.
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(f64::NAN, 0.0), PointPt::new(5.0, 5.0)),
+        fill: None,
+        stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
+        clip: None,
+    });
+
+    let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 400).expect_err("must reject XML-expanded span");
+    assert!(matches!(err, SvgError::ResourceLimit { .. }), "expected ResourceLimit inside write_editable_text, got {err:?}");
+}

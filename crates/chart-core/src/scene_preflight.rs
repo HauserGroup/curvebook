@@ -221,7 +221,10 @@ fn clipped_bounds_overflow_edges(bounds: PrimitiveBounds, scene: &ChartScene, ef
 
 fn text_overflow_edges(t: &PositionedText, scene: &ChartScene, active_clip: Option<RectPt>, typography: &ExportTypography) -> Vec<&'static str> {
     let mut edges = Vec::new();
-    if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() {
+    if active_clip.is_some_and(|c| c.width <= 0.0 || c.height <= 0.0) {
+        return edges;
+    }
+    if !t.anchor_pt.x.is_finite() || !t.anchor_pt.y.is_finite() || !t.font_size_pt.is_finite() {
         push_unique_edge(&mut edges, "non-finite");
         return edges;
     }
@@ -288,6 +291,24 @@ pub fn preflight_check_scene_for_raster(
     preflight_check_scene_scaled(scene, typography, export_scale)
 }
 
+fn track_min_font_size(t: &PositionedText, export_scale: f64, min_font_found: &mut Option<f64>) {
+    if !t.font_size_pt.is_finite() || t.font_size_pt <= 0.0 {
+        return;
+    }
+    let eff_base = t.font_size_pt * export_scale;
+    if eff_base < 5.0 {
+        *min_font_found = Some(min_font_found.map_or(eff_base, |m| m.min(eff_base)));
+    }
+    for span in &t.rich.spans {
+        if !span.text.trim().is_empty() && span.color.unwrap_or(t.color).a > 0 {
+            let eff_pt = eff_base * effective_span_scale(span);
+            if eff_pt > 0.0 && eff_pt < 5.0 {
+                *min_font_found = Some(min_font_found.map_or(eff_pt, |m| m.min(eff_pt)));
+            }
+        }
+    }
+}
+
 fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypography, export_scale: f64) -> Vec<PreflightIssue> {
     let mut issues = Vec::new();
     let mut min_font_found: Option<f64> = None;
@@ -311,20 +332,10 @@ fn preflight_check_scene_scaled(scene: &ChartScene, typography: &ExportTypograph
                 clip_stack.pop();
             }
             ScenePrimitive::Text(t) if text_is_visible(t) => {
-                if t.font_size_pt > 0.0 {
-                    let eff_base = t.font_size_pt * export_scale;
-                    if eff_base < 5.0 {
-                        min_font_found = Some(min_font_found.map_or(eff_base, |m| m.min(eff_base)));
-                    }
-                    for span in &t.rich.spans {
-                        if !span.text.trim().is_empty() && span.color.unwrap_or(t.color).a > 0 {
-                            let eff_pt = eff_base * effective_span_scale(span);
-                            if eff_pt > 0.0 && eff_pt < 5.0 {
-                                min_font_found = Some(min_font_found.map_or(eff_pt, |m| m.min(eff_pt)));
-                            }
-                        }
-                    }
+                if clip_stack.last().is_some_and(|c| c.width <= 0.0 || c.height <= 0.0) {
+                    continue;
                 }
+                track_min_font_size(t, export_scale, &mut min_font_found);
                 let edges = text_overflow_edges(t, scene, clip_stack.last().copied(), typography);
                 if !edges.is_empty() {
                     clipped_text_count += 1;

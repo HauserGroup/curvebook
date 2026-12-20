@@ -478,7 +478,7 @@ impl ResolvedAxis {
         if let Some(matched) = self.map_value(value) {
             return Some(matched);
         }
-        if self.segments.first().is_some_and(|first| scale_transform(first.scale, value).is_none()) {
+        if !self.segments.is_empty() && self.segments.iter().all(|seg| scale_transform(seg.scale, value).is_none()) {
             if let Some(first) = self.segments.first() {
                 diag.record_domain_rejection(first.scale, value);
             }

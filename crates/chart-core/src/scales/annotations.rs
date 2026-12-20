@@ -256,18 +256,18 @@ struct BottomLegendPlan {
     col_w: f64,
     font_size: f64,
     row_line_h: f64,
-    wrapped_lines: Vec<Vec<String>>,
+    wrapped_lines: Vec<Vec<RichText>>,
     row_heights: Vec<f64>,
     box_w: f64,
     box_h: f64,
 }
 
-fn wrap_rich_plain_lines(text: &str, max_w: f64, font_size: f64, typography: &ExportTypography) -> Vec<String> {
-    super::wrap_plain_lines_bounded(text, max_w, 3, font_size, typography)
+fn wrap_rich_legend_lines(rich: &RichText, max_w: f64, font_size: f64, typography: &ExportTypography) -> Vec<RichText> {
+    super::wrap_rich_lines_bounded(rich, max_w, 3, font_size, typography)
 }
 
 fn plan_bottom_legend_layout(
-    labels: &[String],
+    labels: &[RichText],
     canvas_w_pt: f64,
     avail_h_pt: f64,
     metrics: LegendMetrics,
@@ -293,7 +293,7 @@ fn plan_bottom_legend_layout(
             let eff_cols = cols.min(n);
             let col_w = ((max_box_w - pad * 2.0 - col_gap * ((eff_cols - 1) as f64)) / (eff_cols as f64)).max(44.0);
             let max_text_w = (col_w - chrome_w).max(20.0);
-            let wrapped: Vec<Vec<String>> = labels.iter().map(|l| wrap_rich_plain_lines(l, max_text_w, font_size, typography)).collect();
+            let wrapped: Vec<Vec<RichText>> = labels.iter().map(|l| wrap_rich_legend_lines(l, max_text_w, font_size, typography)).collect();
             let rows = n.div_ceil(eff_cols);
             let mut row_heights = Vec::with_capacity(rows);
             for r in 0..rows {
@@ -311,7 +311,7 @@ fn plan_bottom_legend_layout(
                 let actual_max = wrapped
                     .iter()
                     .flat_map(|ls| ls.iter())
-                    .map(|l| measure_text_pt_with_typography(&curvebook_text::RichText::plain(l), font_size, typography, None).width_pt)
+                    .map(|l| measure_text_pt_with_typography(l, font_size, typography, None).width_pt)
                     .fold(12.0_f64, f64::max);
                 (pad * 2.0 + chrome_w + actual_max).min(max_box_w)
             } else {
@@ -465,7 +465,7 @@ pub fn auto_legend_reserve<'a>(
     }
 
     let max_bottom_band = (canvas_h_pt * 0.52).max(48.0);
-    let plan = plan_bottom_legend_layout(&expanded, canvas_w_pt, max_bottom_band, metrics, typography);
+    let plan = plan_bottom_legend_layout(&rich_labels, canvas_w_pt, max_bottom_band, metrics, typography);
     Some(AutoLegendReserve::BottomBand(plan.box_h + metrics.outside_gap_pt))
 }
 
@@ -618,8 +618,8 @@ pub fn render_legend_with_placement(
         let below_off = if placement.below_axis_offset_pt > 0.0 { placement.below_axis_offset_pt } else { 34.0 };
         let by0 = (scene.plot_rect_pt.bottom() + below_off).min((scene.height_pt - 24.0).max(scene.plot_rect_pt.bottom() + 4.0));
         let avail_h = (scene.height_pt - by0 - 4.0).max(20.0);
-        let plain_labels: Vec<String> = active_entries.iter().map(|(_, _, rich)| rich.plain_text()).collect();
-        let plan = plan_bottom_legend_layout(&plain_labels, scene.width_pt, avail_h, metrics, typography);
+        let rich_labels: Vec<RichText> = active_entries.iter().map(|(_, _, rich)| rich.clone()).collect();
+        let plan = plan_bottom_legend_layout(&rich_labels, scene.width_pt, avail_h, metrics, typography);
         let clamped_w = plan.box_w.min((scene.width_pt - 4.0).max(0.0));
         let clamped_h = plan.box_h.min((scene.height_pt - 4.0).max(0.0));
         let bx = ((scene.width_pt - clamped_w) * 0.5).clamp_or_lo(2.0, (scene.width_pt - clamped_w - 2.0).max(2.0));
@@ -651,9 +651,9 @@ pub fn render_legend_with_placement(
                 let row_cy = cur_y + row_ht * 0.5;
                 emit_legend_swatch(entry, sx0, row_cy, swatch_w, placement.marker_sizing, scene);
                 let line_block_top = row_cy - ((lines.len() as f64) * plan.row_line_h) * 0.5 + plan.font_size * 0.85;
-                for (li, line_text) in lines.iter().enumerate() {
+                for (li, line_rich) in lines.iter().enumerate() {
                     scene.primitives.push(ScenePrimitive::Text(PositionedText {
-                        rich: curvebook_text::RichText::plain(line_text),
+                        rich: line_rich.clone(),
                         anchor_pt: PointPt::new(sx0 + swatch_w + metrics.swatch_text_gap_pt, line_block_top + (li as f64) * plan.row_line_h),
                         anchor: TextAnchor::Start,
                         font_size_pt: plan.font_size,

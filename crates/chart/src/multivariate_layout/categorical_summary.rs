@@ -383,7 +383,7 @@ fn build_categorical_slots(
     (slots, data_lo, data_hi)
 }
 
-fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataObject, line_centers: &[(f64, f64)], clip_rect: RectPt) {
+fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataObject, line_centers: &[(usize, f64, f64)], clip_rect: RectPt) {
     let line_stroke_opt = match gdo {
         GraphicalDataObject::ScatterAndLine { line: Some(ls), .. } if ls.stroke_width_pt.is_finite() && ls.stroke_width_pt > 0.0 => {
             Some(solid_stroke(ls.color, ls.stroke_width_pt, ls.dash_style))
@@ -394,15 +394,29 @@ fn emit_categorical_connecting_line(scene: &mut ChartScene, gdo: &GraphicalDataO
         _ => None,
     };
     if let Some(stroke) = line_stroke_opt
-        && let Some(&(x0, y0)) = line_centers.first()
         && line_centers.len() >= 2
     {
         let mut p = Path2D::new();
-        path_move(&mut p, PointPt::new(x0, y0));
-        for &(x, y) in line_centers.iter().skip(1) {
-            path_line(&mut p, PointPt::new(x, y));
+        let mut run_start = 0usize;
+        while run_start < line_centers.len() {
+            let Some(&(seg, _, _)) = line_centers.get(run_start) else { break };
+            let mut run_end = run_start + 1;
+            while line_centers.get(run_end).is_some_and(|&(s, _, _)| s == seg) {
+                run_end += 1;
+            }
+            if run_end - run_start >= 2
+                && let Some(&(_, x0, y0)) = line_centers.get(run_start)
+            {
+                path_move(&mut p, PointPt::new(x0, y0));
+                for &(_, x, y) in line_centers.get(run_start + 1..run_end).unwrap_or_default() {
+                    path_line(&mut p, PointPt::new(x, y));
+                }
+            }
+            run_start = run_end;
         }
-        scene.primitives.push(ScenePrimitive::Path { path: p, fill: None, stroke: Some(stroke), clip: Some(clip_rect) });
+        if !p.is_empty() {
+            scene.primitives.push(ScenePrimitive::Path { path: p, fill: None, stroke: Some(stroke), clip: Some(clip_rect) });
+        }
     }
 }
 
@@ -580,9 +594,9 @@ pub(super) fn compile_categorical_summary(
             val_ext_pt: top_y_pt,
         });
         if let Some(center_y) = slot.center_opt
-            && let Some((_, yc)) = y_axis.map_value(center_y)
+            && let Some((y_seg, yc)) = y_axis.map_value(center_y)
         {
-            line_centers.push((cx, yc));
+            line_centers.push((y_seg, cx, yc));
         }
     }
 

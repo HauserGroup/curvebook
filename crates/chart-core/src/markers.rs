@@ -68,7 +68,11 @@ pub fn ellipse_path(r: RectPt) -> Path2D {
 /// rotated clockwise by `angle_rad` radians.
 #[must_use]
 pub fn rotated_ellipse_path(cx: f64, cy: f64, rx: f64, ry: f64, angle_rad: f64) -> Path2D {
-    let (sin_a, cos_a) = angle_rad.sin_cos();
+    if !cx.is_finite() || !cy.is_finite() || !rx.is_finite() || !ry.is_finite() {
+        return Path2D::new();
+    }
+    let safe_angle = if angle_rad.is_finite() { angle_rad } else { 0.0 };
+    let (sin_a, cos_a) = safe_angle.sin_cos();
     let xf = |lx: f64, ly: f64| PointPt::new(cx + lx * cos_a - ly * sin_a, cy + lx * sin_a + ly * cos_a);
     let ox = rx * ELLIPSE_KAPPA;
     let oy = ry * ELLIPSE_KAPPA;
@@ -106,7 +110,10 @@ pub fn build_marker_path(center: PointPt, radius: f64, shape: MarkerShape) -> Pa
 /// `center` with nominal circle radius `radius` under an explicit [`MarkerSizingMode`] (`F2.5`, `F2.11`).
 #[must_use]
 pub fn build_marker_path_with_mode(center: PointPt, radius: f64, shape: MarkerShape, mode: MarkerSizingMode) -> Path2D {
-    let base_r = radius.max(0.5);
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return Path2D::new();
+    }
+    let base_r = if radius.is_finite() { radius.max(0.5) } else { 0.5 };
     let r = marker_effective_radius(base_r, shape, mode);
     let tri_hb = match mode {
         MarkerSizingMode::EqualArea => SQRT_3_OVER_2,
@@ -185,13 +192,17 @@ pub fn emit_marker_with_mode(
     clip: Option<RectPt>,
     mode: MarkerSizingMode,
 ) {
-    let base_r = (style.size_pt * 0.5).max(0.5);
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return;
+    }
+    let base_r = if style.size_pt.is_finite() { (style.size_pt * 0.5).max(0.5) } else { 0.5 };
     let eff_r = marker_effective_radius(base_r, style.shape, mode);
     let path = build_marker_path_with_mode(center, base_r, style.shape, mode);
-    let stroke = (style.stroke_width_pt > 0.0).then(|| StrokePaint::solid(style.stroke_color, style.stroke_width_pt));
+    let safe_stroke_w = if style.stroke_width_pt.is_finite() { style.stroke_width_pt } else { 0.0 };
+    let stroke = (safe_stroke_w > 0.0).then(|| StrokePaint::solid(style.stroke_color, safe_stroke_w));
 
     if is_open_stroke_shape(style.shape) {
-        let line_stroke = Some(StrokePaint::solid(style.stroke_color, style.stroke_width_pt.max(1.0)));
+        let line_stroke = Some(StrokePaint::solid(style.stroke_color, safe_stroke_w.max(1.0)));
         primitives.push(ScenePrimitive::Path { path, fill: None, stroke: line_stroke, clip });
         return;
     }
@@ -300,6 +311,44 @@ mod tests {
         for shape in shapes {
             let path = build_marker_path(PointPt::new(10.0, 20.0), 4.0, shape);
             assert!(!path.commands.is_empty(), "{shape:?} produced empty path");
+        }
+    }
+
+    #[test]
+    fn non_finite_marker_and_ellipse_inputs_never_emit_non_finite_coords_or_strokes() {
+        use crate::scene::PathCmd;
+
+        let ell_nan_angle = super::rotated_ellipse_path(10.0, 20.0, 5.0, 3.0, f64::NAN);
+        assert!(!ell_nan_angle.commands.is_empty());
+        for cmd in &ell_nan_angle.commands {
+            if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) | PathCmd::CubicTo { to: p, .. } = *cmd {
+                assert!(p.x.is_finite() && p.y.is_finite());
+            }
+        }
+        assert!(super::rotated_ellipse_path(f64::NAN, 0.0, 5.0, 5.0, 0.0).commands.is_empty());
+
+        let inf_path = super::build_marker_path(PointPt::new(10.0, 10.0), f64::INFINITY, MarkerShape::Square);
+        for cmd in &inf_path.commands {
+            if let PathCmd::MoveTo(p) | PathCmd::LineTo(p) = *cmd {
+                assert!(p.x.is_finite() && p.y.is_finite());
+            }
+        }
+
+        let mut prims = Vec::new();
+        let bad_style = MarkerStyle {
+            shape: MarkerShape::Cross,
+            size_pt: f64::INFINITY,
+            fill_mode: MarkerFillMode::Filled,
+            fill_color: Rgba8::BLACK,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: f64::INFINITY,
+        };
+        emit_marker(&mut prims, PointPt::new(15.0, 15.0), &bad_style, None);
+        assert_eq!(prims.len(), 1);
+        if let ScenePrimitive::Path { stroke: Some(s), .. } = &prims[0] {
+            assert!(s.width_pt.is_finite() && s.width_pt > 0.0);
+        } else {
+            panic!("expected stroked cross marker");
         }
     }
 }

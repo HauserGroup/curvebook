@@ -157,7 +157,9 @@ pub fn measure_tex_inline_box(id: u64, byte_index: usize, tex: &str, font_size_p
     if nodes.is_empty() {
         return None;
     }
-    let ctx = layout::LayoutCtx { style: layout::MathStyle::Text, base_font: font_size_pt, color: Rgba8::BLACK, depth: 0, typography };
+    let text_ctx = std::cell::RefCell::new(curvebook_text::TextLayoutContext::new());
+    let ctx =
+        layout::LayoutCtx { style: layout::MathStyle::Text, base_font: font_size_pt, color: Rgba8::BLACK, depth: 0, typography, text_ctx: &text_ctx };
     let laid = layout::layout_nodes(&nodes, ctx);
     if !laid.width.is_finite() || !laid.height.is_finite() || !laid.depth.is_finite() {
         return None;
@@ -841,5 +843,33 @@ mod tests {
             assert!(!scene.primitives.is_empty(), "expected rendered primitives for {input:?}");
             assert!(scene.primitives.len() < 5_000, "unexpected primitive explosion for {input:?}: {}", scene.primitives.len());
         }
+    }
+
+    #[test]
+    fn edge_clamped_equation_box_hit_bounds_match_clamped_rendered_box() {
+        // HV-041: explicit-sized, auto-sized bordered, and auto-sized borderless edge-clamped boxes remain selectable.
+        let mut s_explicit = empty_scene();
+        let exp_req = DocRectPt::new(390.0, 290.0, 80.0, 30.0);
+        render_tex_equation_box(&mut s_explicit, exp_req, "y = a x + b", 10.0, true);
+        let exp_hit = super::resolve_model_equation_hit_bounds(&s_explicit, exp_req, 10.0, true).expect("explicit hit bounds");
+        assert!(exp_hit.x >= 2.0 && exp_hit.right() <= s_explicit.width_pt - 2.0 + 1e-6, "explicit hit bounds not clamped X: {exp_hit:?}");
+        assert!(exp_hit.y >= 2.0 && exp_hit.bottom() <= s_explicit.height_pt - 2.0 + 1e-6, "explicit hit bounds not clamped Y: {exp_hit:?}");
+
+        for bordered in [true, false] {
+            let mut s_auto = empty_scene();
+            let auto_req = DocRectPt::new(390.0, 290.0, 0.0, 0.0);
+            render_tex_equation_box(&mut s_auto, auto_req, r"y = \frac{a x}{b + x}", 10.0, bordered);
+            let auto_hit = super::resolve_model_equation_hit_bounds(&s_auto, auto_req, 10.0, bordered)
+                .expect("edge-clamped auto-sized box must resolve hit bounds");
+            assert!(auto_hit.x >= 2.0 && auto_hit.right() <= s_auto.width_pt - 2.0 + 1e-6, "auto(bordered={bordered}) X: {auto_hit:?}");
+            assert!(auto_hit.y >= 2.0 && auto_hit.bottom() <= s_auto.height_pt - 2.0 + 1e-6, "auto(bordered={bordered}) Y: {auto_hit:?}");
+        }
+
+        // HV-304: wrapped TeX layout assembles multi-line boxes cleanly with shared TextLayoutContext.
+        let mut s_wrap = empty_scene();
+        render_tex_equation_box(&mut s_wrap, DocRectPt::new(10.0, 10.0, 70.0, 0.0), "y = a + b x + c x^2 + d x^3", 10.0, true);
+        let text_ys: Vec<f64> =
+            s_wrap.primitives.iter().filter_map(|p| if let crate::scene::ScenePrimitive::Text(t) = p { Some(t.anchor_pt.y) } else { None }).collect();
+        assert!(text_ys.len() >= 2 && text_ys.iter().all(|y| y.is_finite()));
     }
 }

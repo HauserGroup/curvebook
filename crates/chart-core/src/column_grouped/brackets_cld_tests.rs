@@ -131,3 +131,71 @@ fn six_bracket_unified_v1_vertical_legs_never_intersect_lower_labels() {
         }
     }
 }
+
+#[test]
+fn factorial_anova_cld_places_letters_on_exact_row_colon_col_bar_for_symmetric_names() {
+    use curvebook_doc::{CompactLetterDisplaySpec, FactorialAnovaSpec, GroupedTable, PairwiseDisplayMode, SubcolumnMode};
+
+    // HV-357: row factor levels ["A", "B"] and column factor levels ["A", "B"] produce symmetric
+    // "A:B" (row A, col B) and "B:A" (row B, col A) cells with very different heights.
+    let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 2, 2).expect("grp");
+    grp.row_titles = vec![String::from("A"), String::from("B")];
+    grp.data_sets[0].title = String::from("A");
+    grp.data_sets[1].title = String::from("B");
+    // Row 0 ("A"), Col 0 ("A") = 10; Row 0 ("A"), Col 1 ("B") = 90 (tallest -> letter "a")
+    // Row 1 ("B"), Col 0 ("A") = 20 (short -> letter "b"); Row 1 ("B"), Col 1 ("B") = 30
+    for sc in 0..2 {
+        grp.data_sets[0].cells[0][sc] = Cell::number(10.0);
+        grp.data_sets[1].cells[0][sc] = Cell::number(90.0);
+        grp.data_sets[0].cells[1][sc] = Cell::number(20.0);
+        grp.data_sets[1].cells[1][sc] = Cell::number(30.0);
+    }
+    let ds_id = SheetId::new("grp-sym");
+    let ds = DataSheet::new(ds_id.clone(), "Symmetric", TableArchetype::Grouped(grp)).expect("ds");
+    let rs_id = SheetId::new("res-fact");
+    let spec = AnalysisSpec::new(rs_id.clone(), ds_id.clone(), AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).expect("spec");
+    let mut rs = ResultSheet::new(spec).expect("rs");
+    rs.status = ResultStatus::UpToDate;
+    // Factorial ANOVA emits "row:col" labels: "A:B" (90) significantly > "B:A" (20).
+    let labels = ["A:A", "A:B", "B:A", "B:B"];
+    let means = [10.0, 90.0, 20.0, 30.0];
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            rs.pairwise_comparisons.push(PairwiseComparisonRecord {
+                group_a: i,
+                group_b: j,
+                label_a: labels[i].to_owned(),
+                label_b: labels[j].to_owned(),
+                raw_p_or_q: if i == 1 || j == 1 { 0.0001 } else { 0.5 },
+                significant: i == 1 || j == 1,
+                is_fdr_q: false,
+                estimate_diff: Some(means[i] - means[j]),
+            });
+        }
+    }
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone()).expect("add ds");
+    doc.add_result_sheet(rs).expect("add rs");
+
+    let mut gs = GraphSheet::new_uninitialized_for_data("g-fact-cld", &ds).expect("gs");
+    gs.spec.pairwise_display_mode = PairwiseDisplayMode::CompactLetterDisplayOnly;
+    gs.spec.compact_letter_display = Some(CompactLetterDisplaySpec::new(rs_id));
+    let scene = compile_graph(&gs, &doc).expect("compile factorial cld");
+
+    // In grouped layout, Row 0 ("A") bars sit in the left half of plot_rect_pt; Row 1 ("B") in the right half.
+    // "A:B" (height 90, left half) gets CLD letter "a" and must sit in the LEFT half of the plot.
+    let mid_x = scene.plot_rect_pt.x + 0.5 * scene.plot_rect_pt.width;
+    let letter_a = scene
+        .primitives
+        .iter()
+        .find_map(|p| match p {
+            ScenePrimitive::Text(t) if t.rich.plain_text() == "a" && t.anchor_pt.y < scene.plot_rect_pt.bottom() => Some(t.anchor_pt),
+            _ => None,
+        })
+        .expect("expected CLD letter 'a' for tallest cell A:B");
+    assert!(
+        letter_a.x < mid_x,
+        "Factorial ANOVA CLD letter 'a' for A:B (row A, col B) must be placed in left half (< {mid_x:.1}), got x={:.1}",
+        letter_a.x
+    );
+}

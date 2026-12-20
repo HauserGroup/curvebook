@@ -441,12 +441,18 @@ fn encode_emf_emits_valid_ecma234_records_paths_clips_and_unicode_text() {
         clip: None,
     });
 
-    // Simple solid Butt/Miter path (exercises EMR_CREATEPEN alongside EMR_EXTCREATEPEN above).
+    // Simple solid Round/Round path (exercises compact EMR_CREATEPEN alongside EMR_EXTCREATEPEN above).
     let axis = Path2D::line(PointPt::new(50.0, 240.0), PointPt::new(360.0, 240.0));
     scene.primitives.push(ScenePrimitive::Path {
         path: axis,
         fill: None,
-        stroke: Some(StrokePaint::solid(Rgba8::rgba(30, 30, 30, 255), 1.0)),
+        stroke: Some(StrokePaint {
+            color: Rgba8::rgba(30, 30, 30, 255),
+            width_pt: 1.0,
+            dash: LineDashStyle::Solid,
+            cap: LineCap::Round,
+            join: LineJoin::Round,
+        }),
         clip: Some(RectPt::new(45.0, 230.0, 320.0, 20.0)),
     });
 
@@ -602,18 +608,33 @@ fn emf_thick_non_round_solid_uses_extcreatepen_and_normalizes_css_font_stack() {
     assert_eq!(thick_parsed.ext_pen_styles, vec![0x0001_2200]);
     assert_eq!(thick_parsed.font_face_names, vec![String::from("Helvetica Neue")]);
 
-    // 2. Narrow <=1pt Butt/Miter solid stroke stays on compact EMR_CREATEPEN.
-    let mut thin_scene = ChartScene::new("emf-thin-pen", "Thin Pen", 160.0, 100.0, None);
-    thin_scene.primitives.push(ScenePrimitive::Path {
+    // 2. Narrow <=1pt Butt/Miter solid stroke also upgrades to geometric EMR_EXTCREATEPEN so GDI
+    //    never rounds caps/joins at 96+ DPI (1.0 pt = 1.33 px at 96 DPI).
+    let mut thin_butt_scene = ChartScene::new("emf-thin-butt-pen", "Thin Butt Pen", 160.0, 100.0, None);
+    thin_butt_scene.primitives.push(ScenePrimitive::Path {
         path: Path2D::line(PointPt::new(10.0, 20.0), PointPt::new(150.0, 20.0)),
         fill: None,
         stroke: Some(StrokePaint::solid(Rgba8::BLACK, 1.0)),
         clip: None,
     });
-    let thin_emf = encode_emf(&thin_scene).expect("thin EMF");
-    let thin_parsed = parse_and_validate_emf(&thin_emf);
-    assert_eq!(thin_parsed.record_counts.get(&EMR_CREATEPEN).copied().unwrap_or(0), 1);
-    assert_eq!(thin_parsed.record_counts.get(&EMR_EXTCREATEPEN).copied().unwrap_or(0), 0);
+    let thin_butt_emf = encode_emf(&thin_butt_scene).expect("thin butt EMF");
+    let thin_butt_parsed = parse_and_validate_emf(&thin_butt_emf);
+    assert_eq!(thin_butt_parsed.record_counts.get(&EMR_EXTCREATEPEN).copied().unwrap_or(0), 1);
+    assert_eq!(thin_butt_parsed.record_counts.get(&EMR_CREATEPEN).copied().unwrap_or(0), 0);
+    assert_eq!(thin_butt_parsed.ext_pen_styles, vec![0x0001_2200]);
+
+    // 3. Solid Round/Round stroke stays on compact EMR_CREATEPEN.
+    let mut round_scene = ChartScene::new("emf-round-pen", "Round Pen", 160.0, 100.0, None);
+    round_scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(10.0, 20.0), PointPt::new(150.0, 20.0)),
+        fill: None,
+        stroke: Some(StrokePaint { color: Rgba8::BLACK, width_pt: 1.0, dash: LineDashStyle::Solid, cap: LineCap::Round, join: LineJoin::Round }),
+        clip: None,
+    });
+    let round_emf = encode_emf(&round_scene).expect("round EMF");
+    let round_parsed = parse_and_validate_emf(&round_emf);
+    assert_eq!(round_parsed.record_counts.get(&EMR_CREATEPEN).copied().unwrap_or(0), 1);
+    assert_eq!(round_parsed.record_counts.get(&EMR_EXTCREATEPEN).copied().unwrap_or(0), 0);
 }
 
 #[test]

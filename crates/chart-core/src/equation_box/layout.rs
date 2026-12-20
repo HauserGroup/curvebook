@@ -3,9 +3,14 @@
 //! pp. 441–447): eight cramped/uncramped math styles, fontdimens, Rule 11 radicals,
 //! Rules 15a–15e fractions/binomials, Rules 18a–18f scripts, and Rule 19 scaled delimiters.
 
+use std::cell::RefCell;
+
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
-use curvebook_text::{ExportTypography, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, measure_text_pt_with_typography};
+use curvebook_text::{
+    ExportTypography, RichSpan, RichText, SpanScript, SpanSlope, SpanWeight, TextLayoutContext, measure_text_pt_with_typography,
+    measure_text_pt_with_typography_and_ctx,
+};
 
 use super::parser::{DelimKind, FractionKind, MathNode};
 use super::{MAX_TEX_DEPTH, MIN_RULE_THICKNESS_PT};
@@ -155,6 +160,7 @@ pub(super) struct LayoutCtx<'a> {
     pub(super) color: Rgba8,
     pub(super) depth: usize,
     pub(super) typography: &'a ExportTypography,
+    pub(super) text_ctx: &'a RefCell<TextLayoutContext>,
 }
 
 impl LayoutCtx<'_> {
@@ -164,6 +170,14 @@ impl LayoutCtx<'_> {
 
     pub(super) fn dimens(self) -> TeXMathDimens {
         TeXMathDimens::for_style(self.style, self.base_font)
+    }
+
+    fn measure_rich(self, rich: &RichText, font_size_pt: f64) -> curvebook_text::TextMetricsPt {
+        if let Ok(mut guard) = self.text_ctx.try_borrow_mut() {
+            measure_text_pt_with_typography_and_ctx(rich, font_size_pt, self.typography, None, &mut guard)
+        } else {
+            measure_text_pt_with_typography(rich, font_size_pt, self.typography, None)
+        }
     }
 }
 
@@ -186,6 +200,27 @@ pub(super) struct LayoutBox {
 impl LayoutBox {
     fn empty() -> Self {
         Self { width: 0.0, height: 0.0, depth: 0.0, is_single_char: false, italic_end: false, ops: Vec::new() }
+    }
+
+    pub(super) fn from_horizontal(mut boxes: Vec<Self>, em: f64) -> Self {
+        if boxes.is_empty() {
+            return Self::empty();
+        }
+        if boxes.len() == 1
+            && let Some(single) = boxes.pop()
+        {
+            return single;
+        }
+        let mut out = Self { width: 0.0, height: 0.15 * em, depth: 0.15 * em, is_single_char: false, italic_end: false, ops: Vec::new() };
+        for child in boxes {
+            let child_x = out.width;
+            out.width += child.width;
+            out.height = out.height.max(child.height);
+            out.depth = out.depth.max(child.depth);
+            out.italic_end = child.italic_end;
+            out.push_shifted(&child, child_x, 0.0);
+        }
+        out
     }
 
     fn push_shifted(&mut self, other: &Self, dx: f64, dy: f64) {
@@ -259,8 +294,11 @@ fn layout_text_leaf(text: &str, weight: SpanWeight, slope: SpanSlope, is_single_
     let d = ctx.dimens();
     let span =
         RichSpan { text: text.to_owned(), script: SpanScript::Baseline, weight, slope, underline: false, color: None, font_family: None, scale: 1.0 };
-    let rich = RichText { spans: vec![span.clone()] };
-    let m = measure_text_pt_with_typography(&rich, d.em, ctx.typography, None);
+    let mut rich = RichText { spans: vec![span] };
+    let m = ctx.measure_rich(&rich, d.em);
+    let Some(span) = rich.spans.pop() else {
+        return LayoutBox::empty();
+    };
     let width = if m.width_pt.is_finite() { m.width_pt.max(0.0) } else { 0.0 };
     let height = if m.ascent_pt.is_finite() && m.ascent_pt > 0.0 { m.ascent_pt } else { 0.80 * d.em };
     let depth = if m.descent_pt.is_finite() && m.descent_pt >= 0.0 { m.descent_pt } else { 0.20 * d.em };
@@ -292,8 +330,12 @@ fn layout_space_node(width_em: f64, ctx: LayoutCtx<'_>) -> LayoutBox {
         font_family: None,
         scale: 1.0,
     };
-    let space_w = measure_text_pt_with_typography(&RichText { spans: vec![space_span.clone()] }, d.em, ctx.typography, None).width_pt;
-    if space_w.is_finite() && (target_w - space_w).abs() <= 0.05 * d.em {
+    let mut rich = RichText { spans: vec![space_span] };
+    let space_w = ctx.measure_rich(&rich, d.em).width_pt;
+    if space_w.is_finite()
+        && (target_w - space_w).abs() <= 0.05 * d.em
+        && let Some(space_span) = rich.spans.pop()
+    {
         LayoutBox {
             width: space_w,
             height: 0.0,

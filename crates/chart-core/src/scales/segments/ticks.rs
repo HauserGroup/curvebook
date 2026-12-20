@@ -220,9 +220,11 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_min(raw_min, 1.0, scale),
         AxisScale::Reciprocal => {
             if raw_min > 0.0 {
-                raw_min * 0.85
+                let padded = raw_min * 0.85;
+                if padded > 0.0 { padded } else { raw_min }
             } else {
-                raw_min * 1.15
+                let padded = raw_min * 1.15;
+                if padded.is_finite() { padded } else { raw_min }
             }
         }
     }
@@ -273,9 +275,11 @@ pub(super) fn sample_auto_domain_max(valid: &[f64], scale: AxisScale, top_headro
         AxisScale::Logit(LogitDomain::Proportion) => prob_auto_domain_max(raw_max, 1.0, scale),
         AxisScale::Reciprocal => {
             if raw_max > 0.0 {
-                raw_max * 1.15
+                let padded = raw_max * 1.15;
+                if padded.is_finite() { padded } else { raw_max }
             } else {
-                raw_max * 0.85
+                let padded = raw_max * 0.85;
+                if padded < 0.0 { padded } else { raw_max }
             }
         }
     }

@@ -1,4 +1,4 @@
-use curvebook_chart::{LineCap, LineJoin, StrokePaint};
+use curvebook_chart::{LineCap, LineJoin, RectPt, StrokePaint};
 use curvebook_palette::{LineDashStyle, Rgba8};
 use curvebook_text::{FontFamilyKind, SpanSlope, SpanWeight};
 
@@ -94,15 +94,18 @@ impl EmfWriter {
         Ok(handle)
     }
 
-    pub(super) fn acquire_pen(&mut self, stroke: StrokePaint) -> Result<(u32, bool), RenderError> {
+    pub(super) fn acquire_pen(&mut self, stroke: StrokePaint, path_box: Option<RectPt>) -> Result<(u32, bool), RenderError> {
         let width_log = scale_logical(stroke.width_pt).max(1);
-        let color = blend_over_bg(stroke.color, self.bg_color);
+        let color = if stroke.color.a == u8::MAX {
+            stroke.color
+        } else {
+            let under_color = self.effective_under_color(path_box);
+            blend_over_bg(stroke.color, under_color)
+        };
         // Windows GDI `EMR_CREATEPEN` (`PS_SOLID`) forces round caps and joins for strokes wider
-        // than 1 device pixel, so thick solid strokes with flat/square caps or miter/bevel joins
-        // must use geometric `EMR_EXTCREATEPEN`. Keep `EMR_CREATEPEN` for narrow <=1pt Butt/Miter
-        // or Round/Round solid pens.
-        let non_round_thick = stroke.width_pt > 1.0 && (stroke.cap != LineCap::Round || stroke.join != LineJoin::Round);
-        let use_ext = stroke.dash != LineDashStyle::Solid || stroke.cap == LineCap::Square || stroke.join == LineJoin::Bevel || non_round_thick;
+        // than 1 device pixel (already >1 px at 1.0 pt on 96+ DPI displays), so any non-round cap
+        // or join must use geometric `EMR_EXTCREATEPEN`.
+        let use_ext = stroke.dash != LineDashStyle::Solid || stroke.cap != LineCap::Round || stroke.join != LineJoin::Round;
         let key = PenKey { colorref: colorref(color), width_log, use_ext, dash: stroke.dash, cap: stroke.cap, join: stroke.join };
         if let Some(&handle) = self.pen_cache.get(&key) {
             return Ok((handle, true));

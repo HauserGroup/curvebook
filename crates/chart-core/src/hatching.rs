@@ -300,7 +300,7 @@ fn emit_scanline_segments(polygons: &[Vec<PointPt>], basis: ScanlineBasis, d: f6
     if hits.len() < 2 {
         return;
     }
-    hits.sort_by(f64::total_cmp);
+    hits.sort_unstable_by(f64::total_cmp);
     for &[s0, s1] in hits.as_chunks::<2>().0 {
         if s1 - s0 > 1e-3 {
             let p0 = PointPt::new(d * nx + s0 * tx, d * ny + s0 * ty);

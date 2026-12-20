@@ -269,9 +269,25 @@ fn upstream_coefficient_and_model_edits_refresh_svg_without_stale_content() -> T
     validate_svg_structure(&svg_l2_a)?;
     assert_ne!(svg_l1, svg_l2_a, "layout SVG must refresh after upstream edits");
 
-    // Verify stale numbers disappeared and updated values & expanded bounds appeared.
+    // Verify stale equation numbers disappeared from SVG text content (ignoring unrelated
+    // geometric path coordinates like `56.25` in `<path d="...">`) and updated values appeared.
+    let extract_svg_text = |svg: &str| -> String {
+        let mut out = String::new();
+        let mut rest = svg;
+        while let Some((_, after_open)) = rest.split_once("<tspan") {
+            let Some((_, after_gt)) = after_open.split_once('>') else { break };
+            let Some((inner, after_close)) = after_gt.split_once("</tspan>") else { break };
+            out.push_str(inner);
+            out.push('\n');
+            rest = after_close;
+        }
+        out
+    };
+    let g1_text = extract_svg_text(&svg_g1);
+    let g2_text = extract_svg_text(&svg_g2_a);
     for stale in ["98.2", "6.25", "2.5 "] {
-        assert!(!svg_g2_a.contains(stale), "stale value `{stale}` remained in refreshed SVG");
+        assert!(g1_text.contains(stale), "expected initial value `{stale}` in SVG text content");
+        assert!(!g2_text.contains(stale), "stale value `{stale}` remained in refreshed SVG text content");
     }
     for fresh in ["1840", "4.375", "1.625", "-3.75", "7.25", "77.5", "0.45"] {
         assert!(svg_g2_a.contains(fresh), "refreshed value `{fresh}` missing from SVG");

@@ -526,81 +526,12 @@ pub fn compile_histogram_graph_with_typography(
 
     match graph.spec.histogram.display_style {
         HistogramDisplayStyle::Bars => {
-            let dodged = series_count >= 2 && matches!(graph.spec.histogram.multi_series_mode, HistogramMultiSeriesMode::SideBySide);
-            for (s_pos, s) in data.series.iter().enumerate() {
-                let fill_color = s.color.with_alpha(alpha_u8);
-                let stroke = StrokePaint::solid(s.border_color, style.data_line_pt);
-                for (b_idx, bin) in s.bins.iter().enumerate() {
-                    if !bin_overlaps_x(bin.edge_low, bin.edge_high) {
-                        continue;
-                    }
-                    let (_, x0_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_low);
-                    let (_, x1_raw, _) = x_axis.map_clamped_to_nearest(bin.edge_high);
-                    let (mut bx0, mut bx1) = if x0_raw <= x1_raw { (x0_raw, x1_raw) } else { (x1_raw, x0_raw) };
-                    if (bx1 - bx0) <= 1e-6 {
-                        continue;
-                    }
-                    if dodged {
-                        (bx0, bx1) = crate::scales::position::dodge_span_interval(bx0, bx1, s_pos, series_count, 0.04);
-                    }
-                    let (_, y_val_pt, _) = y_axis.map_clamped_to_nearest(bin.value);
-                    let top = y_val_pt.min(y_zero_pt);
-                    let height = (y_zero_pt - y_val_pt).abs();
-                    let width = bx1 - bx0;
-                    if width > 0.05 && height > 0.05 {
-                        let rect = RectPt::new(bx0, top, width, height);
-                        crate::hatching::emit_patterned_rect(
-                            &mut scene.primitives,
-                            rect,
-                            fill_color,
-                            s.fill_pattern,
-                            Some(stroke),
-                            Some(r),
-                            crate::hatching::HatchMetrics::PLOT,
-                        );
-                    }
-                    scene.plotted_points.push(PlottedPointMeta {
-                        source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
-                        center_pt: PointPt::new(0.5 * (bx0 + bx1), y_val_pt),
-                        radius_pt: 4.0,
-                        series_label: s.label.clone(),
-                        value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
-                    });
-                }
-            }
+            let bar_style =
+                HistogramBarStyle { alpha_u8, data_line_pt: style.data_line_pt, multi_series_mode: graph.spec.histogram.multi_series_mode };
+            render_histogram_bars(scene, &data, (&x_axis, &y_axis), r, bar_style, &source_id);
         }
         HistogramDisplayStyle::XyCurve => {
-            for s in &data.series {
-                let mut poly = Vec::with_capacity(s.bins.len());
-                let curve_color = s.color.with_alpha(255);
-                let marker = MarkerStyle {
-                    shape: MarkerShape::Circle,
-                    fill_mode: MarkerFillMode::Filled,
-                    size_pt: 2.6,
-                    fill_color: curve_color,
-                    stroke_color: curve_color,
-                    stroke_width_pt: 0.6,
-                };
-                for (b_idx, bin) in s.bins.iter().enumerate() {
-                    let Some((_, cx)) = x_axis.map_value(bin.center) else {
-                        continue;
-                    };
-                    let (_, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
-                    let pt = PointPt::new(cx, cy);
-                    poly.push(pt);
-                    scene.plotted_points.push(PlottedPointMeta {
-                        source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
-                        center_pt: pt,
-                        radius_pt: 4.0,
-                        series_label: s.label.clone(),
-                        value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
-                    });
-                }
-                emit_clipped_polyline(scene, &poly, StrokePaint::solid(curve_color, style.fit_curve_pt), r);
-                for &pt in &poly {
-                    emit_marker(&mut scene.primitives, pt, &marker, Some(r));
-                }
-            }
+            render_histogram_xy_curve(scene, &data, (&x_axis, &y_axis), r, style.fit_curve_pt, &source_id);
         }
         HistogramDisplayStyle::StepOutline => {
             for s in &data.series {
@@ -658,6 +589,157 @@ pub fn compile_histogram_graph_with_typography(
     let final_legend = if show_legend { legend_items.as_slice() } else { &[] };
     render_legend_and_annotations(scene, graph, doc, final_legend, typography)?;
     Ok(())
+}
+
+fn histogram_cell_clip(seg_x: &crate::scales::ResolvedSegment, seg_y: &crate::scales::ResolvedSegment, plot_rect: RectPt) -> Option<RectPt> {
+    let x0 = seg_x.span_start_pt.min(seg_x.span_end_pt).max(plot_rect.x);
+    let x1 = seg_x.span_start_pt.max(seg_x.span_end_pt).min(plot_rect.right());
+    let y0 = seg_y.span_start_pt.min(seg_y.span_end_pt).max(plot_rect.y);
+    let y1 = seg_y.span_start_pt.max(seg_y.span_end_pt).min(plot_rect.bottom());
+    (x1 > x0 && y1 > y0).then(|| RectPt::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+struct HistogramBarStyle {
+    alpha_u8: u8,
+    data_line_pt: f64,
+    multi_series_mode: HistogramMultiSeriesMode,
+}
+
+fn render_histogram_bars(
+    scene: &mut ChartScene,
+    data: &CompiledHistogramData,
+    axes: (&SegmentedAxis, &SegmentedAxis),
+    r: RectPt,
+    bar_style: HistogramBarStyle,
+    source_id: &SheetId,
+) {
+    let (x_axis, y_axis) = axes;
+    let series_count = data.series.len();
+    let dodged = series_count >= 2 && matches!(bar_style.multi_series_mode, HistogramMultiSeriesMode::SideBySide);
+    for (s_pos, s) in data.series.iter().enumerate() {
+        let fill_color = s.color.with_alpha(bar_style.alpha_u8);
+        let stroke = StrokePaint::solid(s.border_color, bar_style.data_line_pt);
+        for (b_idx, bin) in s.bins.iter().enumerate() {
+            let (bin_x_lo, bin_x_hi) = (bin.edge_low.min(bin.edge_high), bin.edge_low.max(bin.edge_high));
+            let (bin_y_lo, bin_y_hi) = (0.0_f64.min(bin.value), 0.0_f64.max(bin.value));
+            let mut meta_pt: Option<PointPt> = None;
+            for seg_x in &x_axis.segments {
+                let (sx_lo, sx_hi) = (seg_x.domain_min.min(seg_x.domain_max), seg_x.domain_min.max(seg_x.domain_max));
+                if bin_x_hi <= sx_lo || bin_x_lo >= sx_hi {
+                    continue;
+                }
+                let (x0_raw, _) = seg_x.map_clamped(bin_x_lo);
+                let (x1_raw, _) = seg_x.map_clamped(bin_x_hi);
+                let (mut bx0, mut bx1) = if x0_raw <= x1_raw { (x0_raw, x1_raw) } else { (x1_raw, x0_raw) };
+                if (bx1 - bx0) <= 1e-6 {
+                    continue;
+                }
+                if dodged {
+                    (bx0, bx1) = crate::scales::position::dodge_span_interval(bx0, bx1, s_pos, series_count, 0.04);
+                }
+                for seg_y in &y_axis.segments {
+                    let (sy_lo, sy_hi) = (seg_y.domain_min.min(seg_y.domain_max), seg_y.domain_min.max(seg_y.domain_max));
+                    let (y_val_pt, _) = seg_y.map_clamped(bin.value);
+                    if bin_y_hi > sy_lo && bin_y_lo < sy_hi {
+                        let (y_seg_zero_pt, _) = seg_y.map_clamped(0.0);
+                        let (top, height, width) = (y_val_pt.min(y_seg_zero_pt), (y_seg_zero_pt - y_val_pt).abs(), bx1 - bx0);
+                        if width > 0.05
+                            && height > 0.05
+                            && let Some(seg_clip) = histogram_cell_clip(seg_x, seg_y, r)
+                        {
+                            crate::hatching::emit_patterned_rect(
+                                &mut scene.primitives,
+                                RectPt::new(bx0, top, width, height),
+                                fill_color,
+                                s.fill_pattern,
+                                Some(stroke),
+                                Some(seg_clip),
+                                crate::hatching::HatchMetrics::PLOT,
+                            );
+                        }
+                    }
+                    if meta_pt.is_none() || (bin.value >= sy_lo && bin.value <= sy_hi) {
+                        meta_pt = Some(PointPt::new(0.5 * (bx0 + bx1), y_val_pt));
+                    }
+                }
+            }
+            if let Some(center_pt) = meta_pt {
+                scene.plotted_points.push(PlottedPointMeta {
+                    source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
+                    center_pt,
+                    radius_pt: 4.0,
+                    series_label: s.label.clone(),
+                    value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+                });
+            }
+        }
+    }
+}
+
+fn render_histogram_xy_curve(
+    scene: &mut ChartScene,
+    data: &CompiledHistogramData,
+    axes: (&SegmentedAxis, &SegmentedAxis),
+    r: RectPt,
+    fit_curve_pt: f64,
+    source_id: &SheetId,
+) {
+    let (x_axis, y_axis) = axes;
+    let y_broken = y_axis.segments.len() > 1;
+    for s in &data.series {
+        let mut runs: Vec<(Option<RectPt>, Vec<PointPt>)> = Vec::new();
+        let mut cur_key: Option<(usize, usize)> = None;
+        let curve_color = s.color.with_alpha(255);
+        let marker = MarkerStyle {
+            shape: MarkerShape::Circle,
+            fill_mode: MarkerFillMode::Filled,
+            size_pt: 2.6,
+            fill_color: curve_color,
+            stroke_color: curve_color,
+            stroke_width_pt: 0.6,
+        };
+        for (b_idx, bin) in s.bins.iter().enumerate() {
+            let Some((x_seg_idx, cx)) = x_axis.map_value(bin.center) else {
+                cur_key = None;
+                continue;
+            };
+            let mapped_y = if y_broken {
+                y_axis.map_value(bin.value)
+            } else {
+                let (ys, cy, _) = y_axis.map_clamped_to_nearest(bin.value);
+                Some((ys, cy))
+            };
+            let Some((y_seg_idx, cy)) = mapped_y else {
+                cur_key = None;
+                continue;
+            };
+            let pt = PointPt::new(cx, cy);
+            let key = (x_seg_idx, y_seg_idx);
+            if cur_key != Some(key) || runs.is_empty() {
+                let clip = x_axis.segments.get(x_seg_idx).zip(y_axis.segments.get(y_seg_idx)).and_then(|(sx, sy)| histogram_cell_clip(sx, sy, r));
+                runs.push((clip, Vec::new()));
+                cur_key = Some(key);
+            }
+            if let Some((_, pts)) = runs.last_mut() {
+                pts.push(pt);
+            }
+            scene.plotted_points.push(PlottedPointMeta {
+                source_cell: SourceCellId { sheet_id: source_id.clone(), row: b_idx, col: s.data_set_index, subcol: 0 },
+                center_pt: pt,
+                radius_pt: 4.0,
+                series_label: s.label.clone(),
+                value_summary: format!("bin {} = {}", format_point_value(bin.center), format_point_value(bin.value)),
+            });
+        }
+        let stroke = StrokePaint::solid(curve_color, fit_curve_pt);
+        for (seg_clip, pts) in runs {
+            let clip_rect = seg_clip.unwrap_or(r);
+            emit_clipped_polyline(scene, &pts, stroke, clip_rect);
+            for &pt in &pts {
+                emit_marker(&mut scene.primitives, pt, &marker, Some(clip_rect));
+            }
+        }
+    }
 }
 
 fn draw_histogram_excluded_marks(

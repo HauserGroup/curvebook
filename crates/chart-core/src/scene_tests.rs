@@ -30,7 +30,7 @@ fn preflight_checks_paths_images_nonfinite_anchors_transparency_and_negative_cli
         asset_id: String::from("img-1"),
         media_type: ImageMimeKind::Png,
         pixel_size: (2, 2),
-        rgba: vec![255; 16],
+        rgba: curvebook_doc::SharedVec::from_vec(vec![255; 16]),
         bounds_pt: RectPt::new(75.0, 35.0, 24.0, 30.0),
         crop: CropInsetsPt::default(),
         rotation_deg: 45.0,
@@ -270,4 +270,41 @@ fn inset_fit_summary_and_ungrouped_legend_do_not_self_collide_in_preflight() {
         hit_issues.iter().any(|i| i.code == "inlay_overlaps_data"),
         "inset FitSummary crossing real curve must still report inlay_overlaps_data: {hit_issues:?}"
     );
+}
+
+#[test]
+fn preflight_skips_empty_clipped_text_and_flags_non_finite_font_size_and_path_bbox_works() {
+    // HV-413: invisible text inside empty clip emits zero preflight warnings.
+    let mut s_empty_clip = ChartScene::new("pf-empty-clip", "Empty Clip", 100.0, 100.0, Some(Rgba8::WHITE));
+    s_empty_clip.primitives.push(ScenePrimitive::PushClip { rect: RectPt::new(10.0, 10.0, 0.0, 0.0) });
+    s_empty_clip.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Hidden Tiny"),
+        anchor_pt: PointPt::new(50.0, 50.0),
+        font_size_pt: 2.0,
+        anchor: TextAnchor::Start,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    s_empty_clip.primitives.push(ScenePrimitive::PopClip);
+    assert!(preflight_check_scene(&s_empty_clip).is_empty(), "empty-clipped text must not trigger preflight issues");
+
+    // HV-413: visible text with non-finite font_size_pt is flagged as clipped/non-finite.
+    for bad_fs in [f64::NAN, f64::INFINITY] {
+        let mut s_bad_fs = ChartScene::new("pf-bad-fs", "Bad FS", 100.0, 100.0, Some(Rgba8::WHITE));
+        s_bad_fs.primitives.push(ScenePrimitive::Text(PositionedText {
+            rich: RichText::plain("Corrupt"),
+            anchor_pt: PointPt::new(20.0, 20.0),
+            font_size_pt: bad_fs,
+            anchor: TextAnchor::Start,
+            rotation_deg: 0.0,
+            color: Rgba8::BLACK,
+        }));
+        let issues = preflight_check_scene(&s_bad_fs);
+        assert!(issues.iter().any(|i| i.message.contains("non-finite")), "non-finite font_size_pt ({bad_fs}) must emit preflight issue: {issues:?}");
+    }
+
+    // HV-287: Path2D::bbox_pt returns None for empty/non-finite and tight control-point box for finite paths.
+    assert_eq!(Path2D::new().bbox_pt(), None);
+    let r = Path2D::rect(RectPt::new(5.0, 10.0, 20.0, 30.0)).bbox_pt().expect("rect bbox");
+    assert!((r.x - 5.0).abs() < 1e-12 && (r.y - 10.0).abs() < 1e-12 && (r.width - 20.0).abs() < 1e-12 && (r.height - 30.0).abs() < 1e-12);
 }

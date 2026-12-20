@@ -682,15 +682,39 @@ fn render_svg_core(
         return Err(SvgError::InvalidScene { message: String::from("SVG raster_layer_dpi must be positive") });
     }
     let start_idx = if options.transparent_bg { scene.background.map_or(0, |bg| scene.leading_full_bg_primitive_count(bg)) } else { 0 };
-    let resolved_layers = if options.rasterize_layers && !scene.raster_layers.is_empty() {
-        let map_render_err = |err: curvebook_render::RenderError| match err {
-            curvebook_render::RenderError::InvalidTarget { message } => SvgError::InvalidScene { message },
-            curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
-                SvgError::EncodingFailed { message: err.to_string() }
+    let map_render_err = |err: curvebook_render::RenderError| match err {
+        curvebook_render::RenderError::InvalidTarget { message } => SvgError::InvalidScene { message },
+        curvebook_render::RenderError::BufferSizeMismatch { .. } | curvebook_render::RenderError::EncodingFailed { .. } => {
+            SvgError::EncodingFailed { message: err.to_string() }
+        }
+    };
+    let use_raster_layers = options.rasterize_layers && !scene.raster_layers.is_empty();
+    let (rasterized_prim_count, active_layer_count) = if use_raster_layers {
+        let (ordered_layers, _) = curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
+        ordered_layers.iter().fold((0_usize, 0_usize), |(prims, count), l| {
+            if l.primitive_end <= start_idx {
+                (prims, count)
+            } else {
+                let eff_start = l.primitive_start.max(start_idx);
+                if eff_start < l.primitive_end {
+                    (prims.saturating_add(l.primitive_end.saturating_sub(eff_start)), count.saturating_add(1))
+                } else {
+                    (prims, count)
+                }
             }
-        };
+        })
+    } else {
+        (0, 0)
+    };
+    let effective_prim_count =
+        scene.primitives.len().saturating_sub(start_idx).saturating_sub(rasterized_prim_count).saturating_add(active_layer_count);
+    if effective_prim_count > MAX_SVG_PRIMITIVES {
+        return Err(SvgError::ResourceLimit {
+            message: format!("SVG scene primitive count {effective_prim_count} exceeds maximum {MAX_SVG_PRIMITIVES}"),
+        });
+    }
+    let resolved_layers = if use_raster_layers && active_layer_count > 0 {
         let layer_scene: Cow<'_, ChartScene> = if start_idx > 0 && scene.raster_layers.iter().any(|l| l.primitive_start < start_idx) {
-            let _ = curvebook_render::validate_selective_raster_layers(scene, options.raster_layer_dpi).map_err(map_render_err)?;
             let mut cloned = scene.clone();
             cloned.raster_layers = cloned
                 .raster_layers
@@ -714,15 +738,6 @@ fn render_svg_core(
     } else {
         Vec::new()
     };
-    let rasterized_prim_count: usize =
-        resolved_layers.iter().filter(|l| l.primitive_start >= start_idx).map(|l| l.primitive_end.saturating_sub(l.primitive_start)).sum();
-    let effective_prim_count =
-        scene.primitives.len().saturating_sub(start_idx).saturating_sub(rasterized_prim_count).saturating_add(resolved_layers.len());
-    if effective_prim_count > MAX_SVG_PRIMITIVES {
-        return Err(SvgError::ResourceLimit {
-            message: format!("SVG scene primitive count {effective_prim_count} exceeds maximum {MAX_SVG_PRIMITIVES}"),
-        });
-    }
     let prec = usize::from(options.precision.min(MAX_PRECISION));
     let w = format_scalar(scene.width_pt, prec)?;
     let h = format_scalar(scene.height_pt, prec)?;

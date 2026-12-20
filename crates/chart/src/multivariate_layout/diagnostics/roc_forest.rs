@@ -927,30 +927,8 @@ fn compute_pooled_forest_entry(
 }
 
 fn fit_forest_text(label: &str, bold: bool, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    let measure = |s: &str| {
-        let mut rich = RichText::plain(s);
-        if bold {
-            for sp in &mut rich.spans {
-                sp.weight = curvebook_text::SpanWeight::Bold;
-            }
-        }
-        curvebook_text::measure_text_pt_with_typography(&rich, font_pt, typography, None).width_pt
-    };
-    if measure(label) <= max_w {
-        return label.to_owned();
-    }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if measure(&cand) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
+    let weight = if bold { curvebook_text::SpanWeight::Bold } else { curvebook_text::SpanWeight::Regular };
+    crate::scales::truncate_plain_to_width_pt_with_weight(label, max_w, font_pt, weight, typography)
 }
 
 #[cfg(test)]

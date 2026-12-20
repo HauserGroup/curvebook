@@ -586,7 +586,7 @@ fn issue_cb956_emf_non_finite_local_clip_draws_nothing() -> TestResult {
             asset_id: String::from("img"),
             media_type: ImageMimeKind::Png,
             pixel_size: (2, 2),
-            rgba: vec![255; 16],
+            rgba: curvebook_doc::SharedVec::from_vec(vec![255; 16]),
             bounds_pt: RectPt::new(20.0, 20.0, 40.0, 40.0),
             crop: CropInsetsPt::default(),
             rotation_deg: 0.0,

@@ -9,6 +9,8 @@
 
 pub mod multivariate_layout;
 
+pub use multivariate_layout::rotated_cropped_aabb_pt;
+
 pub use curvebook_chart_core::{
     AnnotationPrimitiveSpan, BorderOrientation, ChartError, ChartScene, ChartWarning, ChartWarningSeverity, CompileOptions,
     DEFAULT_DENSE_SCATTER_RASTER_THRESHOLD, DEFAULT_FIGURE_TYPOGRAPHY, DEFAULT_RASTER_LAYER_DPI, DirectLabelMeta, EXCLUDED_POINT_STROKE_COLOR,
@@ -84,7 +86,7 @@ pub fn compile_graph_for_export(
 /// # Errors
 /// Returns [`ChartError::InvalidSpec`] or [`ChartError::ResourceLimit`] when layout parameters are invalid.
 pub fn compile_layout_for_export(layout: &LayoutSheet, doc: &ProjectDocument, typography: &ExportTypography) -> Result<ChartScene, ChartError> {
-    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || multivariate_layout::compile_layout_scene_with_typography(layout, doc, typography))
+    scene::with_hover_meta_mode(scene::HoverMetaMode::Disabled, || compile_layout_with_typography(layout, doc, typography))
 }
 
 pub(crate) fn compile_graph_internal(
@@ -208,5 +210,18 @@ mod tests {
         let t_right = find_title(&right).expect("right title");
         assert_eq!(t_right.anchor, TextAnchor::End);
         assert!((t_right.anchor_pt.x - right.plot_rect_pt.right()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn compile_layout_for_export_rejects_invalid_page_dimensions() {
+        let doc = ProjectDocument::default();
+        let typo = curvebook_text::ExportTypography::bundled_only();
+        for (w, h) in [(0.0, 100.0), (100.0, -5.0), (f64::NAN, 100.0), (100.0, f64::INFINITY)] {
+            let mut layout = LayoutSheet::new(SheetId::new("l-bad"), "Bad", LayoutSpec::default()).expect("layout");
+            layout.spec.width = w;
+            layout.spec.height = h;
+            let err = super::compile_layout_for_export(&layout, &doc, typo).expect_err("invalid page size must fail");
+            assert!(matches!(err, super::ChartError::InvalidSpec { .. }), "expected InvalidSpec for ({w}, {h}), got {err:?}");
+        }
     }
 }

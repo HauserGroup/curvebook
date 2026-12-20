@@ -121,7 +121,7 @@ mod export_interop_suite {
             asset_id: String::from("stress-png-rot"),
             media_type: ImageMimeKind::Png,
             pixel_size: (rw, rh),
-            rgba: rgba_img.into_raw(),
+            rgba: curvebook_doc::SharedVec::from_vec(rgba_img.into_raw()),
             bounds_pt: RectPt::new(280.0, 24.0, 96.0, 72.0),
             crop: CropInsetsPt { left_pt: 8.0, right_pt: 6.0, top_pt: 5.0, bottom_pt: 5.0 },
             rotation_deg: 22.5,

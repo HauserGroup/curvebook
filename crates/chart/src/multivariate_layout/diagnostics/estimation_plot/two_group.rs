@@ -388,17 +388,18 @@ fn render_floating_difference_axis(
     let diff_axis = SegmentedAxis::build_exact(&diff_axis_spec, crate::scales::AxisOrientation::Vertical, y_d_lo_pt, y_d_hi_pt, (d_lo, d_hi));
 
     let d_span = (d_hi - d_lo).abs();
+    let bound_tol = 1e-9 * (max_diff_hi - max_diff_lo).abs();
     let mut tick_vals: Vec<f64> = Vec::new();
     let mut dummy_w = Vec::new();
     if let Some(seg) = diff_axis.segments.first() {
         let (majors, _) = compute_segment_tick_values(seg, None, false, &mut dummy_w);
-        tick_vals.extend(majors.into_iter().filter(|&v| v >= max_diff_lo - 1e-9 && v <= max_diff_hi + 1e-9));
+        tick_vals.extend(majors.into_iter().filter(|&v| v >= max_diff_lo - bound_tol && v <= max_diff_hi + bound_tol));
     }
-    if !tick_vals.iter().any(|&v| (v - baseline).abs() <= 1e-9 * d_span.max(1.0)) && (max_diff_lo..=max_diff_hi).contains(&baseline) {
+    if !tick_vals.iter().any(|&v| (v - baseline).abs() <= 1e-9 * d_span) && (max_diff_lo..=max_diff_hi).contains(&baseline) {
         tick_vals.push(baseline);
     }
     tick_vals.sort_by(f64::total_cmp);
-    tick_vals.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * d_span.max(1.0));
+    tick_vals.dedup_by(|a, b| (*a - *b).abs() <= 1e-9 * d_span);
 
     let spine_d_lo = tick_vals.first().copied().unwrap_or(d_lo).min(d_lo).max(max_diff_lo);
     let spine_d_hi = tick_vals.last().copied().unwrap_or(d_hi).max(d_hi).min(max_diff_hi);
@@ -414,7 +415,7 @@ fn render_floating_difference_axis(
     });
 
     let policy = LocaleNumberPolicy::default();
-    let clean_vals: Vec<f64> = tick_vals.iter().map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span.max(1.0) { 0.0 } else { tv }).collect();
+    let clean_vals: Vec<f64> = tick_vals.iter().map(|&tv| if !is_ratio && tv.abs() < 1e-12 * d_span { 0.0 } else { tv }).collect();
     let rich_labels = format_tick_series_rich(&clean_vals, diff_scale, graph.spec.y_axis.tick_format, &policy);
     let raw_max_lbl_w = rich_labels.iter().map(|r| text_metrics(&r.plain_text(), style.tick_pt, typography).width_pt).fold(0.0_f64, f64::max);
     let avail_tick_w = (right_avail_x1 - (right_spine_x + 6.5)).max(8.0);
@@ -477,7 +478,7 @@ fn render_floating_difference_axis(
     } else {
         style.tick_pt
     };
-    let fitted_right_title = truncate_estimation_label(&right_title, max_title_span, title_font_pt, typography);
+    let fitted_right_title = crate::scales::truncate_plain_to_width_pt(&right_title, max_title_span, title_font_pt, typography);
     let half_title_h = 0.5 * text_metrics(&fitted_right_title, title_font_pt, typography).width_pt;
     let title_x = (right_spine_x + 12.0 + max_lbl_w + 8.0).min((right_avail_x1 - 0.5 * title_font_pt).max(0.0));
     let title_y_lo = (2.0 + half_title_h).min(scene.height_pt * 0.5);
@@ -543,7 +544,7 @@ fn render_floating_difference_axis(
     } else {
         style.dense_pt
     };
-    let fitted_delta_lbl = truncate_estimation_label(&delta_lbl, max_delta_w, delta_font_pt, typography);
+    let fitted_delta_lbl = crate::scales::truncate_plain_to_width_pt(&delta_lbl, max_delta_w, delta_font_pt, typography);
     let half_delta_w = 0.5 * text_metrics(&fitted_delta_lbl, delta_font_pt, typography).width_pt;
     let delta_x_lo = (2.0 + half_delta_w).min(scene.width_pt * 0.5);
     let delta_x_hi = (scene.width_pt - 2.0 - half_delta_w).max(delta_x_lo);
@@ -557,24 +558,6 @@ fn render_floating_difference_axis(
         rotation_deg: 0.0,
         color: Rgba8::rgb(45, 50, 58),
     }));
-}
-
-fn truncate_estimation_label(label: &str, max_w: f64, font_pt: f64, typography: &curvebook_text::ExportTypography) -> String {
-    if text_metrics(label, font_pt, typography).width_pt <= max_w {
-        return label.to_owned();
-    }
-    let chars: Vec<char> = label.chars().collect();
-    let (mut lo, mut hi) = (0_usize, chars.len());
-    while lo < hi {
-        let mid = lo + (hi - lo).div_ceil(2);
-        let cand: String = chars.iter().take(mid).copied().chain(std::iter::once('…')).collect();
-        if text_metrics(&cand, font_pt, typography).width_pt <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    if lo == 0 { String::from("…") } else { chars.into_iter().take(lo).chain(std::iter::once('…')).collect() }
 }
 
 fn summarize_unpaired_estimation(

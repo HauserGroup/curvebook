@@ -26,14 +26,17 @@ fn aud11_15_pdf_image_registry_verifies_byte_equality_on_hash_bucket_collision()
         asset_id: String::new(),
         media_type: ImageMimeKind::Png,
         pixel_size: (2, 2),
-        rgba: vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255],
+        rgba: curvebook_doc::SharedVec::from_vec(vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]),
         bounds_pt: RectPt::new(0.0, 0.0, 20.0, 20.0),
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,
         clip: None,
         content_hash: Default::default(),
     };
-    let img_b = SceneRasterImage { rgba: vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255], ..img_a.clone() };
+    let img_b = SceneRasterImage {
+        rgba: curvebook_doc::SharedVec::from_vec(vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255]),
+        ..img_a.clone()
+    };
     let opts = PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() };
     let mut reg = PdfImageRegistry::default();
     let mut cum = 0usize;
@@ -150,7 +153,7 @@ fn check_finite_rect_rejects_non_finite_raster_bounds_even_when_fully_cropped() 
             asset_id: String::from("img"),
             media_type: ImageMimeKind::Png,
             pixel_size: (1, 1),
-            rgba: vec![255, 0, 0, 255],
+            rgba: curvebook_doc::SharedVec::from_vec(vec![255, 0, 0, 255]),
             bounds_pt: rect,
             crop: CropInsetsPt { left_pt: 100.0, right_pt: 0.0, top_pt: 0.0, bottom_pt: 0.0 },
             rotation_deg: 0.0,

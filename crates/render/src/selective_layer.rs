@@ -205,7 +205,7 @@ fn rasterize_layer_with_target(
         asset_id: format!("raster-layer-{}", layer.id),
         media_type: ImageMimeKind::Png,
         pixel_size: (img.width_px, img.height_px),
-        rgba: img.rgba,
+        rgba: curvebook_doc::SharedVec::from_vec(img.rgba),
         bounds_pt: layer.bounds_pt,
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,

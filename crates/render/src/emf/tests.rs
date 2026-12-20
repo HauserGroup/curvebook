@@ -49,7 +49,7 @@ fn collect_emf_records(bytes: &[u8]) -> Vec<(u32, &[u8])> {
 fn emf_underline_alpha_blend_nonfinite_clip_and_handle_cache_invariants() {
     use super::{
         BLENDFUNCTION_SRC_ALPHA, EMR_ALPHABLEND, EMR_CREATEBRUSHINDIRECT, EMR_CREATEPEN, EMR_DELETEOBJECT, EMR_EXTCREATEFONTINDIRECTW,
-        EMR_INTERSECTCLIPRECT, EMR_RESTOREDC, EMR_SAVEDC, EMR_STRETCHDIBITS, encode_emf,
+        EMR_EXTCREATEPEN, EMR_INTERSECTCLIPRECT, EMR_RESTOREDC, EMR_SAVEDC, EMR_STRETCHDIBITS, encode_emf,
     };
     use curvebook_chart::{FillPaint, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, TextAnchor};
     use curvebook_text::{RichText, SpanScript, SpanSlope, SpanWeight};
@@ -88,7 +88,7 @@ fn emf_underline_alpha_blend_nonfinite_clip_and_handle_cache_invariants() {
             asset_id: String::from("img"),
             media_type: curvebook_doc::ImageMimeKind::Png,
             pixel_size: (2, 1),
-            rgba,
+            rgba: curvebook_doc::SharedVec::from_vec(rgba),
             bounds_pt: RectPt::new(10.0, 10.0, 20.0, 10.0),
             crop: curvebook_doc::CropInsetsPt::default(),
             rotation_deg: 0.0,
@@ -183,7 +183,7 @@ fn emf_underline_alpha_blend_nonfinite_clip_and_handle_cache_invariants() {
     let d_bytes = encode_emf(&dense_scene).expect("dense emf");
     let d_recs = collect_emf_records(&d_bytes);
     let created_brushes = d_recs.iter().filter(|&&(t, _)| t == EMR_CREATEBRUSHINDIRECT).count();
-    let created_pens = d_recs.iter().filter(|&&(t, _)| t == EMR_CREATEPEN).count();
+    let created_pens = d_recs.iter().filter(|&&(t, _)| t == EMR_CREATEPEN || t == EMR_EXTCREATEPEN).count();
     let created_fonts = d_recs.iter().filter(|&&(t, _)| t == EMR_EXTCREATEFONTINDIRECTW).count();
     let deleted_objs = d_recs.iter().filter(|&&(t, _)| t == EMR_DELETEOBJECT).count();
     assert!(created_brushes <= 2, "expected cached brushes <= 2, got {created_brushes}");
@@ -277,4 +277,62 @@ fn emf_font_pitch_and_family_reflects_monospace_serif_and_sans() {
         off += rec_size;
     }
     assert_eq!(pitches, vec![0x31, 0x12, 0x22], "expected FIXED|MODERN, VARIABLE|ROMAN, VARIABLE|SWISS");
+}
+
+#[test]
+fn emf_translucent_stroke_and_text_blend_over_filled_layer_and_narrow_non_round_uses_extpen() {
+    use super::{EMR_CREATEPEN, EMR_EXTCREATEPEN, EMR_SETTEXTCOLOR, encode_emf};
+    use curvebook_chart::{FillPaint, LineCap, LineJoin, PositionedText, RectPt, ScenePrimitive, TextAnchor};
+    use curvebook_palette::LineDashStyle;
+    use curvebook_text::RichText;
+
+    let mut scene = ChartScene::new("emf-under-blend", "Under Blend", 120.0, 100.0, Some(Rgba8::WHITE));
+    // Dark filled rectangle covering [10..90, 10..90] on a WHITE canvas background.
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::rect(RectPt::new(10.0, 10.0, 80.0, 80.0)),
+        fill: Some(FillPaint::solid(Rgba8::BLACK)),
+        stroke: None,
+        clip: None,
+    });
+    // Translucent white 0.75 pt Butt/Miter stroke inside the dark rectangle.
+    scene.primitives.push(ScenePrimitive::Path {
+        path: Path2D::line(PointPt::new(20.0, 30.0), PointPt::new(70.0, 30.0)),
+        fill: None,
+        stroke: Some(StrokePaint {
+            color: Rgba8::rgba(255, 255, 255, 128),
+            width_pt: 0.75,
+            dash: LineDashStyle::Solid,
+            cap: LineCap::Butt,
+            join: LineJoin::Miter,
+        }),
+        clip: None,
+    });
+    // Translucent white text inside the dark rectangle.
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("OverDark"),
+        anchor_pt: PointPt::new(20.0, 60.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 10.0,
+        rotation_deg: 0.0,
+        color: Rgba8::rgba(255, 255, 255, 128),
+    }));
+
+    let bytes = encode_emf(&scene).expect("encode under-blend emf");
+    let recs = collect_emf_records(&bytes);
+    assert_eq!(recs.iter().filter(|&&(t, _)| t == EMR_CREATEPEN).count(), 0, "0.75 pt Butt/Miter must use EMR_EXTCREATEPEN");
+    let ext_pens: Vec<&[u8]> = recs.iter().filter(|&&(t, _)| t == EMR_EXTCREATEPEN).map(|&(_, p)| p).collect();
+    assert_eq!(ext_pens.len(), 1);
+    // EXTLOGPEN layout inside EMR_EXTCREATEPEN payload:
+    // handle(4) + offBmi(4) + cbBmi(4) + offBits(4) + cbBits(4) + elpPenStyle(4) + elpWidth(4) + elpBrushStyle(4) + elpColor(4)
+    let pen_style = u32::from_le_bytes(ext_pens[0][20..24].try_into().expect("pen_style"));
+    let pen_colorref = u32::from_le_bytes(ext_pens[0][32..36].try_into().expect("pen_colorref"));
+    assert_eq!(pen_style, 0x0001_2200, "expected PS_GEOMETRIC | PS_ENDCAP_FLAT | PS_JOIN_MITER");
+    let pen_r = (pen_colorref & 0xFF) as u8;
+    assert!((120..=136).contains(&pen_r), "translucent white stroke over black must blend near 128, got COLORREF {pen_colorref:#010X}");
+
+    let text_colors: Vec<u32> =
+        recs.iter().filter(|&&(t, _)| t == EMR_SETTEXTCOLOR).map(|&(_, p)| u32::from_le_bytes(p[0..4].try_into().expect("text_colorref"))).collect();
+    assert_eq!(text_colors.len(), 1);
+    let txt_r = (text_colors[0] & 0xFF) as u8;
+    assert!((120..=136).contains(&txt_r), "translucent white text over black must blend near 128, got COLORREF {:#010X}", text_colors[0]);
 }

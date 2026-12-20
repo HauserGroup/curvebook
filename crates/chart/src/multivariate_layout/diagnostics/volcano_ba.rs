@@ -492,7 +492,7 @@ fn rasterize_volcano_ns_cloud(coords: &[(f64, f64)], plot_rect: RectPt, color: R
         asset_id: String::from("volcano-ns-cloud"),
         media_type: ImageMimeKind::Png,
         pixel_size: (px_w, px_h),
-        rgba,
+        rgba: curvebook_doc::SharedVec::from_vec(rgba),
         bounds_pt: plot_rect,
         crop: CropInsetsPt::default(),
         rotation_deg: 0.0,

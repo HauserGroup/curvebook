@@ -76,9 +76,27 @@ pub const DEFAULT_GRID_COLOR: Rgba8 = Rgba8::rgba(210, 210, 210, 180);
 const MIN_FINITE_AXIS_SPAN: f64 = f64::MIN_POSITIVE * 4.0;
 
 /// Truncate plain `text` with a trailing ellipsis so its measured width fits within `max_w`.
-pub(crate) fn truncate_plain_to_width_pt(text: &str, max_w: f64, font_size: f64, typography: &curvebook_text::ExportTypography) -> String {
-    let measure =
-        |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
+pub fn truncate_plain_to_width_pt(text: &str, max_w: f64, font_size: f64, typography: &curvebook_text::ExportTypography) -> String {
+    truncate_plain_to_width_pt_with_weight(text, max_w, font_size, curvebook_text::SpanWeight::Regular, typography)
+}
+
+/// Truncate plain `text` rendered with `weight` using a trailing ellipsis so its measured width fits within `max_w`.
+pub fn truncate_plain_to_width_pt_with_weight(
+    text: &str,
+    max_w: f64,
+    font_size: f64,
+    weight: curvebook_text::SpanWeight,
+    typography: &curvebook_text::ExportTypography,
+) -> String {
+    let measure = |s: &str| {
+        let mut rich = curvebook_text::RichText::plain(s);
+        if weight != curvebook_text::SpanWeight::Regular {
+            for sp in &mut rich.spans {
+                sp.weight = weight;
+            }
+        }
+        curvebook_text::measure_text_pt_with_typography(&rich, font_size, typography, None).width_pt
+    };
     if !max_w.is_finite() || max_w <= 0.0 || measure(text) <= max_w {
         return text.to_owned();
     }
@@ -105,63 +123,133 @@ pub(crate) fn truncate_plain_to_width_pt(text: &str, max_w: f64, font_size: f64,
 
 /// Word-wrap plain `text` into at most `max_lines` lines, each bounded to `max_w` points.
 /// Single overlong words and overflow past `max_lines` are ellipsized to stay inside `max_w`.
-pub(crate) fn wrap_plain_lines_bounded(
+pub fn wrap_plain_lines_bounded(
     text: &str,
     max_w: f64,
     max_lines: usize,
     font_size: f64,
     typography: &curvebook_text::ExportTypography,
 ) -> Vec<String> {
-    let measure =
-        |s: &str| curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(s), font_size, typography, None).width_pt;
-    if !max_w.is_finite() || max_w <= 0.0 || measure(text) <= max_w {
-        return vec![text.to_owned()];
+    wrap_rich_lines_bounded(&curvebook_text::RichText::plain(text), max_w, max_lines, font_size, typography)
+        .into_iter()
+        .map(|rt| rt.plain_text())
+        .collect()
+}
+
+/// Truncate `rich` text with a trailing ellipsis so its measured width fits within `max_w`,
+/// preserving span styles (scripts, italics, bold, colour, font family) on all kept characters.
+pub(crate) fn truncate_rich_to_width_pt(
+    rich: &curvebook_text::RichText,
+    max_w: f64,
+    font_size: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> curvebook_text::RichText {
+    let measure = |rt: &curvebook_text::RichText| curvebook_text::measure_text_pt_with_typography(rt, font_size, typography, None).width_pt;
+    if !max_w.is_finite() || max_w <= 0.0 || measure(rich) <= max_w {
+        return rich.clone();
+    }
+    let plain = rich.plain_text();
+    let char_ends: Vec<usize> = plain.char_indices().map(|(idx, ch)| idx + ch.len_utf8()).collect();
+    let mut lo = 0usize;
+    let mut hi = char_ends.len();
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let mut cand = char_ends
+            .get(mid.saturating_sub(1))
+            .map_or_else(|| curvebook_text::RichText::new(Vec::new()), |&end| curvebook_text::slice_spans(rich, 0, end));
+        cand.spans.push(curvebook_text::RichSpan::plain("\u{2026}"));
+        if measure(&cand) <= max_w {
+            lo = mid;
+        } else {
+            hi = mid.saturating_sub(1);
+        }
+    }
+    if lo == 0 {
+        return curvebook_text::RichText::plain("\u{2026}");
+    }
+    let mut out = char_ends
+        .get(lo.saturating_sub(1))
+        .map_or_else(|| curvebook_text::RichText::new(Vec::new()), |&end| curvebook_text::slice_spans(rich, 0, end));
+    out.spans.push(curvebook_text::RichSpan::plain("\u{2026}"));
+    out
+}
+
+/// Word-wrap `rich` text into at most `max_lines` lines, each bounded to `max_w` points,
+/// preserving span styles across every wrapped line.
+pub(crate) fn wrap_rich_lines_bounded(
+    rich: &curvebook_text::RichText,
+    max_w: f64,
+    max_lines: usize,
+    font_size: f64,
+    typography: &curvebook_text::ExportTypography,
+) -> Vec<curvebook_text::RichText> {
+    let measure = |rt: &curvebook_text::RichText| curvebook_text::measure_text_pt_with_typography(rt, font_size, typography, None).width_pt;
+    if !max_w.is_finite() || max_w <= 0.0 || measure(rich) <= max_w {
+        return vec![rich.clone()];
     }
     let cap = max_lines.max(1);
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let plain = rich.plain_text();
+    let mut words: Vec<(usize, usize)> = Vec::new();
+    let mut word_start: Option<usize> = None;
+    for (idx, ch) in plain.char_indices() {
+        if ch.is_whitespace() {
+            if let Some(start) = word_start.take() {
+                words.push((start, idx));
+            }
+        } else if word_start.is_none() {
+            word_start = Some(idx);
+        }
+    }
+    if let Some(start) = word_start {
+        words.push((start, plain.len()));
+    }
     if words.is_empty() {
-        return vec![String::new()];
+        return vec![curvebook_text::RichText::plain("")];
     }
     if words.len() == 1 || cap == 1 {
-        return vec![truncate_plain_to_width_pt(text, max_w, font_size, typography)];
+        return vec![truncate_rich_to_width_pt(rich, max_w, font_size, typography)];
     }
-    let mut lines: Vec<String> = Vec::with_capacity(cap);
-    let mut cur = String::new();
-    for (idx, &w) in words.iter().enumerate() {
+    let last_word_end = words.last().map_or(plain.len(), |&(_, e)| e);
+    let mut lines: Vec<curvebook_text::RichText> = Vec::with_capacity(cap);
+    let mut cur_range: Option<(usize, usize)> = None;
+    for &(ws, we) in &words {
         let on_last = lines.len() + 1 >= cap;
-        if cur.is_empty() {
-            if measure(w) <= max_w {
-                cur.push_str(w);
-            } else if on_last {
-                lines.push(truncate_plain_to_width_pt(w, max_w, font_size, typography));
-                return lines;
+        let Some((cs, ce)) = cur_range else {
+            let word_rt = curvebook_text::slice_spans(rich, ws, we);
+            if measure(&word_rt) <= max_w {
+                cur_range = Some((ws, we));
             } else {
-                lines.push(truncate_plain_to_width_pt(w, max_w, font_size, typography));
+                lines.push(truncate_rich_to_width_pt(&word_rt, max_w, font_size, typography));
+                if lines.len() >= cap {
+                    return lines;
+                }
             }
             continue;
-        }
-        let cand = format!("{cur} {w}");
+        };
+        let cand = curvebook_text::slice_spans(rich, cs, we);
         if measure(&cand) <= max_w {
-            cur = cand;
+            cur_range = Some((cs, we));
         } else if on_last {
-            let mut tail = cand;
-            for &rem in words.get(idx + 1..).unwrap_or_default() {
-                tail.push(' ');
-                tail.push_str(rem);
-            }
-            lines.push(truncate_plain_to_width_pt(&tail, max_w, font_size, typography));
+            let tail = curvebook_text::slice_spans(rich, cs, last_word_end);
+            lines.push(truncate_rich_to_width_pt(&tail, max_w, font_size, typography));
             return lines;
         } else {
-            lines.push(cur);
-            if measure(w) <= max_w {
-                cur = String::from(w);
+            lines.push(curvebook_text::slice_spans(rich, cs, ce));
+            let word_rt = curvebook_text::slice_spans(rich, ws, we);
+            if measure(&word_rt) <= max_w {
+                cur_range = Some((ws, we));
             } else {
-                cur = truncate_plain_to_width_pt(w, max_w, font_size, typography);
+                lines.push(truncate_rich_to_width_pt(&word_rt, max_w, font_size, typography));
+                cur_range = None;
+                if lines.len() >= cap {
+                    return lines;
+                }
             }
         }
     }
-    if !cur.is_empty() {
-        lines.push(if measure(&cur) <= max_w { cur } else { truncate_plain_to_width_pt(&cur, max_w, font_size, typography) });
+    if let Some((cs, ce)) = cur_range {
+        let rem = curvebook_text::slice_spans(rich, cs, ce);
+        lines.push(if measure(&rem) <= max_w { rem } else { truncate_rich_to_width_pt(&rem, max_w, font_size, typography) });
     }
     lines
 }
@@ -541,5 +629,211 @@ mod tests {
             let w = curvebook_text::measure_text_pt_with_typography(&curvebook_text::RichText::plain(line), 10.0, typo, None).width_pt;
             assert!(w <= 55.0 + 1e-6, "line '{line}' exceeded width 55.0: {w}");
         }
+
+        // HV-043: an overlong non-first word must never remain in `cur` to produce mid-line `…` or `……`.
+        let overlong = super::wrap_plain_lines_bounded("Hi SuperLongUnbreakableIdentifierXYZ a b", 48.0, 3, 10.0, typo);
+        for line in &overlong {
+            assert!(!line.contains("\u{2026}\u{2026}"), "double ellipsis in line: {overlong:?}");
+            if let Some(pos) = line.find('\u{2026}') {
+                assert_eq!(pos + '\u{2026}'.len_utf8(), line.len(), "mid-line ellipsis in '{line}': {overlong:?}");
+            }
+        }
+
+        // HV-044: shared truncator guards non-finite and non-positive max_w cleanly.
+        assert_eq!(super::truncate_plain_to_width_pt("Hello", f64::NAN, 10.0, typo), "Hello");
+        assert_eq!(super::truncate_plain_to_width_pt("Hello", 0.0, 10.0, typo), "Hello");
+        let bold_trunc = super::truncate_plain_to_width_pt_with_weight("VeryLongBoldHeaderLabel", 35.0, 10.0, curvebook_text::SpanWeight::Bold, typo);
+        assert!(bold_trunc.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn symlog_explicit_interval_warns_below_half_and_honors_minor_and_decade_caps() {
+        use curvebook_doc::{AxisSegment, AxisSpec};
+        use curvebook_math::AxisScale;
+
+        let mut spec = AxisSpec::linear("Y");
+        spec.segments = vec![AxisSegment {
+            scale: AxisScale::Symlog10 { linthresh: 1.0 },
+            min: Some(-100.0),
+            max: Some(100.0),
+            major_tick_interval: Some(0.2),
+            auto_log_minor_ticks: true,
+            ..AxisSegment::default()
+        }];
+        let axis = super::ResolvedAxis::resolve_from_samples(
+            &spec,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[-100.0, 100.0],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        let mut warnings = Vec::new();
+        let (majors, _) = super::compute_segment_tick_values(&axis.segments[0], Some(6), true, &mut warnings);
+        assert!(majors.len() >= 2);
+        assert!(
+            warnings.iter().any(|w| w.code == "major_tick_interval_ignored"),
+            "fractional interval < 0.5 must emit major_tick_interval_ignored: {warnings:?}"
+        );
+
+        // HV-410: explicit interval 1.0 honors seg.auto_log_minor_ticks = false, rejects Asinh log10 minors, and caps > 12 decades.
+        spec.segments[0].major_tick_interval = Some(1.0);
+        spec.segments[0].auto_log_minor_ticks = false;
+        spec.segments[0].minor_ticks_per_interval = 0;
+        let axis_no_minor = super::ResolvedAxis::resolve_from_samples(
+            &spec,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[-100.0, 100.0],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        let (_, minors_disabled) = super::compute_segment_tick_values(&axis_no_minor.segments[0], Some(6), true, &mut Vec::new());
+        assert!(minors_disabled.is_empty(), "seg.auto_log_minor_ticks = false must suppress explicit-interval minors: {minors_disabled:?}");
+
+        spec.segments[0].scale = AxisScale::Asinh { scale: 1.0 };
+        spec.segments[0].minor_ticks_per_interval = 4;
+        let axis_asinh = super::ResolvedAxis::resolve_from_samples(
+            &spec,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[-100.0, 100.0],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        let (_, minors_asinh) = super::compute_segment_tick_values(&axis_asinh.segments[0], Some(6), true, &mut Vec::new());
+        assert!(minors_asinh.is_empty(), "Asinh must not emit log10 decade minors: {minors_asinh:?}");
+
+        spec.segments[0].scale = AxisScale::Symlog10 { linthresh: 1.0 };
+        spec.segments[0].min = Some(1.0);
+        spec.segments[0].max = Some(1e20);
+        spec.segments[0].auto_log_minor_ticks = true;
+        let axis_wide = super::ResolvedAxis::resolve_from_samples(
+            &spec,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[1.0, 1e20],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        let (_, minors_wide) = super::compute_segment_tick_values(&axis_wide.segments[0], Some(6), true, &mut Vec::new());
+        assert!(minors_wide.is_empty(), "wide > 12 decade span must suppress minors: {minors_wide:?}");
+    }
+
+    #[test]
+    fn mixed_scale_broken_axis_classifies_rejections_and_reciprocal_avoids_underflow_overflow() {
+        use curvebook_doc::{AxisSegment, AxisSpec};
+        use curvebook_math::AxisScale;
+
+        // HV-411: Log10 segment + Linear segment should classify -5.0 as out_of_segment_skipped, not non_positive_on_log_axis.
+        let mut spec = AxisSpec::linear("Y");
+        spec.segments = vec![
+            AxisSegment { scale: AxisScale::Log10, min: Some(1.0), max: Some(10.0), length_share: 0.5, ..AxisSegment::default() },
+            AxisSegment { scale: AxisScale::Linear, min: Some(100.0), max: Some(200.0), length_share: 0.5, ..AxisSegment::default() },
+        ];
+        let axis = super::ResolvedAxis::resolve_from_samples(
+            &spec,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[2.0, 150.0],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        let mut diag = super::ScaleDiagnostics::default();
+        assert!(axis.map_value_tracked(-5.0, &mut diag).is_none());
+        assert_eq!(diag.non_positive_log_skipped, 0, "mixed Log10+Linear axis must not misclassify -5.0 as log rejection");
+        assert_eq!(diag.out_of_segment_skipped, 1);
+
+        // HV-412: Reciprocal tiny same-sign values (< 1e-154) and extreme near-f64::MAX values stay valid.
+        let mut rec_small = AxisSpec::linear("Y");
+        rec_small.segments = vec![AxisSegment { scale: AxisScale::Reciprocal, min: Some(1e-200), max: None, ..AxisSegment::default() }];
+        let ax_small = super::ResolvedAxis::resolve_from_samples(
+            &rec_small,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[1e-200, 2e-200],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        assert!(ax_small.segments[0].domain_max <= 1e-190, "tiny reciprocal values must not be dropped by underflow: {:?}", ax_small.segments[0]);
+
+        let mut rec_huge = AxisSpec::linear("Y");
+        rec_huge.segments = vec![AxisSegment { scale: AxisScale::Reciprocal, min: None, max: None, ..AxisSegment::default() }];
+        let ax_huge = super::ResolvedAxis::resolve_from_samples(
+            &rec_huge,
+            super::AxisOrientation::Vertical,
+            (200.0, 20.0),
+            &[1e308, 1.5e308],
+            false,
+            0.0,
+            &mut Vec::new(),
+        );
+        assert!(
+            ax_huge.segments[0].domain_max.is_finite() && ax_huge.segments[0].domain_max >= 1e308,
+            "huge reciprocal domain overflowed: {:?}",
+            ax_huge.segments[0]
+        );
+    }
+
+    #[test]
+    fn bottom_legend_preserves_rich_markup_and_log10_colorbar_parses_ticks_and_title() {
+        use curvebook_doc::{ColorScale, LegendSpec, ProjectDocument};
+        use curvebook_palette::{ColorRamp, ColormapId, Rgba8};
+        use curvebook_text::{ExportTypography, SpanScript, SpanSlope};
+
+        let typo = ExportTypography::bundled_only();
+        let doc = ProjectDocument::default();
+        let mut scene = crate::scene::ChartScene::new("leg-rich", "Legend", 220.0, 180.0, Some(Rgba8::WHITE));
+        scene.plot_rect_pt = crate::scene::RectPt::new(35.0, 20.0, 175.0, 90.0);
+        let entries = vec![
+            super::LegendEntry::line(String::from("10^{-6} M compound"), Rgba8::rgb(0, 114, 178), curvebook_palette::LineDashStyle::Solid),
+            super::LegendEntry::line(String::from("<i>E. coli</i> K-12 strain"), Rgba8::rgb(213, 94, 0), curvebook_palette::LineDashStyle::Solid),
+        ];
+        let legend = LegendSpec { visible: true, bordered: true, position_pt: None, reverse_order: false, ..LegendSpec::default() };
+        let placement = super::LegendPlacement { outside_right: true, ..Default::default() };
+        let rect = super::render_legend_with_placement(&legend, &entries, &doc, None, placement, &mut scene, typo);
+        assert!(rect.is_some());
+        let has_sup = scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, crate::scene::ScenePrimitive::Text(t) if t.rich.spans.iter().any(|s| s.script == SpanScript::Superscript)));
+        let has_italic = scene
+            .primitives
+            .iter()
+            .any(|p| matches!(p, crate::scene::ScenePrimitive::Text(t) if t.rich.spans.iter().any(|s| s.slope == SpanSlope::Italic)));
+        assert!(has_sup && has_italic, "bottom multi-column legend must preserve superscript and italic RichText spans");
+
+        // HV-269: Log10 colorbar parses TeX tick superscripts and non-HTML TeX titles.
+        let mut cb_scene = crate::scene::ChartScene::new("cb-log", "CB", 240.0, 200.0, Some(Rgba8::WHITE));
+        let style = crate::UNIFIED_V1_STYLE;
+        let spec = super::ContinuousColorSpec {
+            ramp: ColorRamp::Named { id: ColormapId::Viridis, reversed: false },
+            dom_lo: 1e-6,
+            dom_hi: 1e6,
+            scale: ColorScale::Log10,
+            color_bins: None,
+            lowclip: None,
+            highclip: None,
+            nan_color: None,
+            center: None,
+        };
+        super::colorbar::draw_colorbar(&mut cb_scene, &spec, "Conc (10^{-6} M)", crate::scene::RectPt::new(170.0, 25.0, 12.0, 140.0), &style);
+        let cb_texts: Vec<_> =
+            cb_scene.primitives.iter().filter_map(|p| if let crate::scene::ScenePrimitive::Text(t) = p { Some(t) } else { None }).collect();
+        assert!(!cb_texts.iter().any(|t| t.rich.plain_text().contains("^{")), "raw TeX braces leaked into colorbar: {cb_texts:?}");
+        assert!(
+            cb_texts.iter().any(|t| t.rich.plain_text().contains("Conc") && t.rich.spans.iter().any(|s| s.script == SpanScript::Superscript)),
+            "colorbar TeX title must parse superscripts"
+        );
+        assert!(
+            cb_texts.iter().any(|t| !t.rich.plain_text().contains("Conc") && t.rich.spans.iter().any(|s| s.script == SpanScript::Superscript)),
+            "log10 colorbar ticks must emit parsed superscript spans"
+        );
     }
 }

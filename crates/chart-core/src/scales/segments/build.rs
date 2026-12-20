@@ -514,7 +514,7 @@ pub(super) fn expand_degenerate_domain(center: f64, scale: AxisScale) -> (f64, f
 
 fn filter_reciprocal_segment_values(seg: &AxisSegment, valid: &[f64], warnings: &mut Vec<ChartWarning>) -> Vec<f64> {
     if let Some(anchor) = seg.min.filter(|v| v.is_finite() && *v != 0.0).or_else(|| seg.max.filter(|v| v.is_finite() && *v != 0.0)) {
-        return valid.iter().copied().filter(|&v| v * anchor > 0.0).collect();
+        return valid.iter().copied().filter(|&v| v != 0.0 && v.signum() == anchor.signum()).collect();
     }
     let has_pos = valid.iter().any(|&v| v > 0.0);
     let has_neg = valid.iter().any(|&v| v < 0.0);

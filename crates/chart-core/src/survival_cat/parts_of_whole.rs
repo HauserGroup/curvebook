@@ -6,9 +6,7 @@ use curvebook_doc::{GraphSheet, GraphSpec, GraphicalDataObject, PartsOfWholeLayo
 use curvebook_palette::{FillPattern, LineDashStyle, Rgba8};
 use curvebook_text::{RichText, parse_markup};
 
-use super::shared::{
-    PlotMarginConfig, resolve_fresh_data_sheet_or_upstream, solid_stroke, trim_trailing_zeros, update_plot_rect_for_labels, wedge_path,
-};
+use super::shared::{PlotMarginConfig, resolve_fresh_data_sheet_or_upstream, solid_stroke, update_plot_rect_for_labels, wedge_path};
 use crate::markers::MarkerSizingMode;
 use crate::scales::{LegendEntry, LegendPlacement, render_legend_with_placement};
 use crate::scene::{ChartError, ChartScene, ChartWarning, Path2D, PointPt, PositionedText, RectPt, ScenePrimitive, TextAnchor};
@@ -185,8 +183,7 @@ fn render_pie_or_donut(
     }
 
     if show_center_total && inner_ratio > 0.05 {
-        let mut num_str = format!("{total_val:.2}");
-        trim_trailing_zeros(&mut num_str);
+        let num_str = crate::xy::format_point_value(total_val);
         scene.primitives.push(ScenePrimitive::Text(PositionedText {
             rich: parse_markup(&format!("<b>Total: {num_str}</b>")),
             anchor_pt: PointPt::new(cx, cy + 3.5),

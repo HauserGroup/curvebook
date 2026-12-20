@@ -203,6 +203,45 @@ impl Path2D {
     pub fn tight_bounds_pt(&self) -> Option<RectPt> {
         crate::curve_geom::path_tight_bounds_pt(self)
     }
+
+    /// Axis-aligned control-point bounding box of all finite vertices in this path.
+    ///
+    /// Returns `None` if the path contains no finite vertices.
+    #[must_use]
+    pub fn bbox_pt(&self) -> Option<RectPt> {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut include = |p: PointPt| {
+            if p.x.is_finite() && p.y.is_finite() {
+                min_x = min_x.min(p.x);
+                min_y = min_y.min(p.y);
+                max_x = max_x.max(p.x);
+                max_y = max_y.max(p.y);
+            }
+        };
+        for cmd in &self.commands {
+            match *cmd {
+                PathCmd::MoveTo(p) | PathCmd::LineTo(p) => include(p),
+                PathCmd::QuadTo { control, to } => {
+                    include(control);
+                    include(to);
+                }
+                PathCmd::CubicTo { c1, c2, to } => {
+                    include(c1);
+                    include(c2);
+                    include(to);
+                }
+                PathCmd::Close => {}
+            }
+        }
+        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+            Some(RectPt::new(min_x, min_y, (max_x - min_x).max(0.0), (max_y - min_y).max(0.0)))
+        } else {
+            None
+        }
+    }
 }
 
 /// Polygon winding rule used when rasterizing a filled [`ScenePrimitive::Path`].
@@ -354,7 +393,7 @@ pub struct SceneRasterImage {
     pub asset_id: String,
     pub media_type: curvebook_doc::ImageMimeKind,
     pub pixel_size: (u32, u32),
-    pub rgba: Vec<u8>,
+    pub rgba: curvebook_doc::SharedVec<u8>,
     pub bounds_pt: RectPt,
     #[serde(default)]
     pub crop: curvebook_doc::CropInsetsPt,
