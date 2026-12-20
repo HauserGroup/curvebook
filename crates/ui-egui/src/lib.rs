@@ -117,6 +117,8 @@ pub use shell_state::{
 #[cfg(test)]
 mod tests;
 
+pub use curvebook_ui_state::{FIGURE_EXPORT_WARNING_PREFIX, format_figure_export_warnings_banner, is_figure_export_command};
+
 #[cfg(test)]
 mod reset_ephemeral_tests {
     use curvebook_doc::SheetId;
@@ -210,5 +212,3 @@ mod reset_ephemeral_tests {
         assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
     }
 }
-
-pub use curvebook_ui_state::{FIGURE_EXPORT_WARNING_PREFIX, format_figure_export_warnings_banner, is_figure_export_command};

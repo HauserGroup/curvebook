@@ -19,7 +19,7 @@ use crate::workspace_nav::WorkspaceNavState;
 use crate::workspace_prefs::RecentItemsPreferences;
 use crate::{egui_shell, i18n, os_integration};
 
-pub use curvebook_ui_state::{FIGURE_EXPORT_WARNING_PREFIX, format_figure_export_warnings_banner, is_figure_export_command};
+pub use curvebook_ui_state::{format_figure_export_warnings_banner, is_figure_export_command};
 
 /// Format a concise post-export status summary for data-only `.pzfx` and `.prism` exports
 /// repeating exported sheet, dropped item, and warning counts (§4.2, §6.3).
