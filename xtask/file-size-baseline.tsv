@@ -20,7 +20,6 @@ crates/chart/tests/chart_suite/equations_and_overlays.rs	1576
 crates/chart/tests/chart_suite/scales_axes.rs	2590
 crates/chart/tests/chart_suite/survival_diagnostics_and_multivariate.rs	2107
 crates/chart/tests/chart_suite/xy_col.rs	3724
-crates/doc/src/analysis/descriptor.rs	1954
 crates/doc/src/links.rs	1318
 crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
@@ -36,7 +35,6 @@ crates/engine/tests/core_suite/path_policy_regression.rs	1977
 crates/engine/tests/core_suite/statistical_analyses_and_validation.rs	1801
 crates/engine/tests/core_suite/table_conversion_and_mutations.rs	3499
 crates/fit-models/src/dsl/statements/filters.rs	1359
-crates/fit-models/src/library/curves.rs	3186
 crates/fit-models/src/library/pharma/binding.rs	1658
 crates/fit-models/src/tex_format.rs	1833
 crates/fit-models/src/types.rs	1396
@@ -67,13 +65,11 @@ crates/mcp/tests/mcp_suite/protocol_and_usability.rs	1646
 crates/pdf/tests/pdf_suite/pdf17_truetype_embed.rs	1778
 crates/platform/src/process.rs	1528
 crates/render/src/rasterizer/vello_backend.rs	1525
-crates/stats-core/src/multiplicity.rs	1915
 crates/stats-anova/src/ancova.rs	1405
 crates/stats-anova/src/reml_unstructured.rs	1345
 crates/stats-multivariate/src/multivariate/kmeans_consensus.rs	1732
 crates/stats-survival/src/competing_risks.rs	1216
 crates/stats-survival/src/survival/cox.rs	1332
-crates/stats/src/bootstrap.rs	2014
 crates/stats/src/column/sheet.rs	1723
 crates/stats/src/two_group/nonparametric.rs	1369
 crates/stats/tests/core_suite/d1_reference_oracles.rs	3392

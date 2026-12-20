@@ -73,6 +73,10 @@ pub const ALLOWLIST: &[AllowlistedModule] = &[
     allow("crates/stats-core/src/lib.rs", "Crate-root module declarations and public re-exports only"),
     allow("crates/stats-core/src/error.rs", "Structured StatsError enum and Display/Error trait implementations only"),
     allow("crates/stats-core/src/primitives/mod.rs", "Primitives submodule declarations and re-exports only"),
+    allow(
+        "crates/stats-core/src/multiplicity/types.rs",
+        "MultiplicityProcedure enum, comparison input/detail structs, and record conversion helpers without numerical routines",
+    ),
     allow("crates/stats-core/src/series_extract.rs", "DataSheet series extraction plumbing for descriptive and frequency analyses"),
     allow("crates/stats-anova/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
     allow("crates/stats-categorical/src/lib.rs", "Crate-root module declarations, public re-exports, and AnalysisKind dispatch to cited submodules"),
@@ -146,7 +150,7 @@ pub const ORACLE_COVERAGE_ALLOWLIST: &[AllowlistedModule] = &[
         "ResultSheet wrapper delegating numerical computation to oracle-verified two_group submodules via run_analysis",
     ),
     allow(
-        "crates/fit-models/src/library/curves.rs",
+        "crates/fit-models/src/library/curves/mod.rs",
         "Model-library lookup table exercised through library::resolve_model by oracle-verified fit suites",
     ),
     allow(
