@@ -87,7 +87,7 @@ jobs:
       - name: Install cargo-mutants
         if: steps.diff.outputs.has_diff == 'true'
         timeout-minutes: 10
-        run: cargo install --locked cargo-mutants
+        run: cargo install --locked cargo-mutants --version 27.1.0
 
       - name: Run diff-scoped cargo-mutants
         if: steps.diff.outputs.has_diff == 'true'
