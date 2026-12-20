@@ -11,8 +11,10 @@ use curvebook_doc::{
     LinearRegressionSpec, ObservationAccounting, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind,
 };
 
+use curvebook_math::format_adaptive_scalar;
+
 use super::auc::append_auc_scalars_and_tab;
-use super::{ci_bounds_cell, format_percent_label};
+use super::{ci_bounds_cell, format_p_eq_or_lt, format_percent_label};
 use crate::linear::{
     DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha, deming_regression, fit_linear_points,
     linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
@@ -114,7 +116,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         result.checklist.push(ChecklistItem {
             assumption: format!("Linearity (Runs test — {})", ds.label),
             status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-            diagnostic_metric: Some(format!("p = {:.4}, runs = {}", runs.p_too_few_runs, runs.runs)),
+            diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(runs.p_too_few_runs), runs.runs)),
             explanation: if runs.deviates_significantly {
                 "Points deviate systematically from a straight line (too few runs).".to_owned()
             } else {
@@ -126,7 +128,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             result.checklist.push(ChecklistItem {
                 assumption: format!("Replicates lack-of-fit ({})", ds.label),
                 status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-                diagnostic_metric: Some(format!("F = {:.3}, p = {:.4}", lof.f_stat, lof.p_value)),
+                diagnostic_metric: Some(format!("F = {}, {}", format_adaptive_scalar(lof.f_stat, 4), format_p_eq_or_lt(lof.p_value))),
                 explanation: if lof.significant_lack_of_fit {
                     "Scatter around the line significantly exceeds pure replicate variation.".to_owned()
                 } else {
@@ -198,7 +200,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             let mut tab = TabBuilder::new("linear_comparison", "Comparison of Lines (ANCOVA)", ResultTabKind::ModelComparison)
                 .headers(headers)
                 .row("Are slopes equal?", slope_cells)
-                .footnote(format!("Pooled slope = {:.6}", cmp.pooled_slope));
+                .footnote(format!("Pooled slope = {}", format_adaptive_scalar(cmp.pooled_slope, 6)));
             if let (Some(fi), Some(dfi), Some(pi), Some(sig_i)) =
                 (cmp.f_intercepts, cmp.df_intercepts, cmp.p_intercepts, cmp.intercepts_significantly_different)
             {
@@ -235,7 +237,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
                 for item in items {
                     has_rows = true;
                     tab.push_row(
-                        format!("{lbl} ({dir}={:.4})", item.input_value),
+                        format!("{lbl} ({dir}={})", format_adaptive_scalar(item.input_value, 6)),
                         [
                             num_cell(item.input_value),
                             num_cell(item.estimate),
@@ -366,10 +368,15 @@ fn build_deming_result_sheet(
     let error_footnote = match lin_spec.deming_error {
         DemingErrorSpec::EqualError => String::from("Orthogonal Deming regression uses equal error variances (lambda = 1.0)."),
         DemingErrorSpec::StandardDeviations { sd_x, sd_y } => {
-            format!("Deming regression uses SD_X = {sd_x}, SD_Y = {sd_y} (variance ratio lambda = {lambda:.6}).")
+            format!(
+                "Deming regression uses SD_X = {}, SD_Y = {} (variance ratio lambda = {}).",
+                format_adaptive_scalar(sd_x, 6),
+                format_adaptive_scalar(sd_y, 6),
+                format_adaptive_scalar(lambda, 6)
+            )
         }
         DemingErrorSpec::VarianceRatio { .. } => {
-            format!("Deming regression uses error variance ratio lambda = sigma_X^2 / sigma_Y^2 = {lambda:.6}.")
+            format!("Deming regression uses error variance ratio lambda = sigma_X^2 / sigma_Y^2 = {}.", format_adaptive_scalar(lambda, 6))
         }
     };
     let mut tab = TabBuilder::new("deming_summary", "Deming (Model II) linear regression", ResultTabKind::MainSummary)

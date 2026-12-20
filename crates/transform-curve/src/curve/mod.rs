@@ -28,7 +28,143 @@ pub use smooth::{
     MAX_SAVITZKY_GOLAY_WINDOW, SmoothMethod, savitzky_golay_derivative, savitzky_golay_derivative_cancellable, smooth_xy, smooth_xy_cancellable,
 };
 
+use curvebook_doc::result_builder::{is_ignored_non_numeric_cell, record_omitted_row_reason};
+use curvebook_doc::{Cell, ObservationAccounting, ObservationAccountingKind, SummarizedPoint, XColumnMode, XyTable};
+use curvebook_math::sum;
 use curvebook_transform_core::TransformError;
+
+/// Pool tied parametric `(mean, sd, n)` points at the same *X* using scale-invariant sum-of-squares
+/// so neither `1e-160` nor `1e160`/`1e308` underflows or overflows (`HV-566`).
+pub(super) fn pool_parametric_auc_group(group: &[(f64, SummarizedPoint)]) -> (f64, Option<f64>) {
+    let mut n_acc = sum::NeumaierSum::new();
+    let mut max_abs_mean = 0.0_f64;
+    let mut max_sd = 0.0_f64;
+    for &(_, pt) in group {
+        n_acc.add(pt.n);
+        max_abs_mean = max_abs_mean.max(pt.mean.abs());
+        max_sd = max_sd.max(pt.sd.abs());
+    }
+    let n_tot = n_acc.total();
+    let mean_p = if max_abs_mean == 0.0 {
+        0.0
+    } else {
+        let mut wmean_acc = sum::NeumaierSum::new();
+        for &(_, pt) in group {
+            wmean_acc.add((pt.n / n_tot) * (pt.mean / max_abs_mean));
+        }
+        max_abs_mean * wmean_acc.total()
+    };
+    let se = if n_tot >= 2.0 {
+        let df = n_tot - 1.0;
+        let diff_ovf = group.iter().any(|&(_, pt)| !(pt.mean - mean_p).is_finite());
+        let max_d = if diff_ovf { max_abs_mean } else { group.iter().map(|&(_, pt)| (pt.mean - mean_p).abs()).fold(0.0_f64, f64::max) };
+        let scale = max_sd.max(max_d);
+        if scale == 0.0 {
+            Some(0.0)
+        } else if !scale.is_finite() {
+            Some(scale)
+        } else {
+            let mut acc = sum::NeumaierSum::new();
+            for &(_, pt) in group {
+                let sd_s = pt.sd / scale;
+                let d_s = if diff_ovf { pt.mean / scale - mean_p / scale } else { (pt.mean - mean_p) / scale };
+                acc.add((pt.df_within / df) * (sd_s * sd_s));
+                acc.add((pt.n / df) * (d_s * d_s));
+            }
+            Some(scale * (acc.total().max(0.0) / n_tot).sqrt())
+        }
+    } else {
+        None
+    };
+    (mean_p, se)
+}
+
+/// Compute structured [`ObservationAccounting`] for an XY curve analysis (`HV-571`).
+pub(crate) fn compute_xy_observation_accounting(
+    xy: &XyTable,
+    active_cols: &[usize],
+    analyzed: usize,
+    allow_blank_unknowns: bool,
+) -> ObservationAccounting {
+    let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, analyzed);
+    let is_gen_seq = matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. });
+    let n_rows = xy.row_count();
+    let mut x_audits = Vec::with_capacity(n_rows);
+    for row in 0..n_rows {
+        let audit = xy.x_cell_audit_at(row);
+        if is_gen_seq {
+            if audit.0 {
+                accounting.excluded_cells += 1;
+            }
+        } else if let Some(subs) = xy.x_cells.get(row) {
+            for c in subs {
+                if c.excluded {
+                    accounting.excluded_cells += 1;
+                } else if is_ignored_non_numeric_cell(c) {
+                    accounting.ignored_non_numeric_cells += 1;
+                }
+            }
+        }
+        x_audits.push(audit);
+    }
+
+    let mut row_had_any_y_entry = vec![false; n_rows];
+    let is_pre_sum = xy.y_subcolumn_mode.is_pre_summarized();
+    for &ds_idx in active_cols {
+        let Some(ds) = xy.data_sets.get(ds_idx) else {
+            continue;
+        };
+        for row in 0..n_rows {
+            let subcells = ds.cells.get(row).map_or(&[][..], Vec::as_slice);
+            let y_excl = subcells.iter().filter(|c| c.excluded).count();
+            let y_non_num = subcells.iter().filter(|c| is_ignored_non_numeric_cell(c)).count();
+            let y_has_entry = subcells.iter().any(|c| c.excluded || !c.is_empty());
+            if y_has_entry && let Some(flag) = row_had_any_y_entry.get_mut(row) {
+                *flag = true;
+            }
+            accounting.excluded_cells += y_excl;
+            accounting.ignored_non_numeric_cells += y_non_num;
+
+            let (x_excl, x_non_num, x_has_entry) = x_audits.get(row).copied().unwrap_or((false, false, false));
+            let x_ok = xy.x_summary_at(row).ok().flatten().is_some_and(f64::is_finite);
+            if is_pre_sum {
+                let y_ok = subcells.first().and_then(Cell::active_number).is_some();
+                if !(x_ok && y_ok) && y_has_entry {
+                    if !x_ok && !x_has_entry && y_ok && allow_blank_unknowns {
+                        continue;
+                    }
+                    record_omitted_row_reason(&mut accounting, x_excl || y_excl > 0, x_non_num || y_non_num > 0, false);
+                }
+            } else {
+                for cell in subcells {
+                    if cell.excluded {
+                        record_omitted_row_reason(&mut accounting, true, false, false);
+                    } else if is_ignored_non_numeric_cell(cell) {
+                        record_omitted_row_reason(&mut accounting, x_excl, true, false);
+                    } else if cell.active_number().is_some() && !x_ok {
+                        if !x_has_entry && allow_blank_unknowns {
+                            continue;
+                        }
+                        record_omitted_row_reason(&mut accounting, x_excl, x_non_num, false);
+                    }
+                }
+            }
+        }
+    }
+
+    if !is_gen_seq {
+        for (row, &had_y) in row_had_any_y_entry.iter().enumerate() {
+            if had_y {
+                continue;
+            }
+            let (x_excl, x_non_num, x_has_entry) = x_audits.get(row).copied().unwrap_or((false, false, false));
+            if x_has_entry && (x_excl || x_non_num || !allow_blank_unknowns) {
+                record_omitted_row_reason(&mut accounting, x_excl, x_non_num, false);
+            }
+        }
+    }
+    accounting
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct CurvePoint {

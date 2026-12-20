@@ -169,6 +169,6 @@ fn all_builtin_models_analytic_grad_matches_fd_and_derived_transforms_are_finite
     // Guard against any model's `grad` or `derived_transforms` silently regressing to `false`/`vec![]`.
     assert!(missing_x.is_empty(), "missing valid x for {} models: {missing_x:?}", missing_x.len());
     assert_eq!(analytic_grad_models.len(), 119, "analytic gradient count changed (expected 119 across {} built-ins)", catalog.len());
-    assert_eq!(derived_models.len(), 70, "derived_transforms count changed (expected 70 across {} built-ins)", catalog.len());
-    assert_eq!(derived_for_ds_models.len(), 70, "derived_transforms_for_dataset count changed (expected 70 across {} built-ins)", catalog.len());
+    assert_eq!(derived_models.len(), 75, "derived_transforms count changed (expected 75 across {} built-ins)", catalog.len());
+    assert_eq!(derived_for_ds_models.len(), 75, "derived_transforms_for_dataset count changed (expected 75 across {} built-ins)", catalog.len());
 }

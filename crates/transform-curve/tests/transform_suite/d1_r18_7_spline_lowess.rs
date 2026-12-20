@@ -221,3 +221,109 @@ fn solve_inverse_tiny_y_underflow_finds_root() {
     assert_eq!(spline_roots.len(), 1, "expected 1 spline root, got {spline_roots:?}");
     assert!((spline_roots[0] - 0.25).abs() < 1e-10, "spline_root={}", spline_roots[0]);
 }
+
+#[test]
+fn smoothing_spline_affine_x_normalization_and_scaled_rmse_and_accounting() {
+    // HV-567: Reinsch smoothing spline succeeds on tiny X (h = 1e-160 < 1e-154) and huge X (h = 1e160),
+    // matching affine-rescaled unit-domain smoothing spline to 1e-12.
+    let unit_pts: Vec<(f64, f64)> = [(0.0, 0.2), (0.25, 1.1), (0.5, 0.7), (0.75, 2.3), (1.0, 1.8)].to_vec();
+    let unit_fit = fit_smoothing_spline(&unit_pts, None, Some(3.5)).expect("unit smoothing spline");
+
+    // Tiny X spacing h = 2.5e-161 (< 1e-154) with Y scaled so cubic coefficients stay finite in f64:
+    let x_tiny = 1e-160_f64;
+    let y_tiny = 1e-200_f64;
+    let tiny_pts: Vec<(f64, f64)> = unit_pts.iter().map(|&(u, y)| (u * x_tiny, y * y_tiny)).collect();
+    let tiny_fit = fit_smoothing_spline(&tiny_pts, None, Some(3.5)).expect("tiny X smoothing spline");
+    assert!((tiny_fit.effective_df - unit_fit.effective_df).abs() < 1e-9);
+    for &(u, _) in &unit_pts {
+        let got = tiny_fit.model.eval(u * x_tiny);
+        let exp = unit_fit.model.eval(u) * y_tiny;
+        assert!(got.is_finite() && (got - exp).abs() <= 1e-11 * exp.abs(), "tiny u={u}: got={got:e} exp={exp:e}");
+    }
+    // Linear limit (df = 2.0) also succeeds at tiny X spacing.
+    let tiny_lin = fit_smoothing_spline(&tiny_pts, None, Some(2.0)).expect("tiny X linear limit");
+    assert!((tiny_lin.effective_df - 2.0).abs() < 1e-9 && tiny_lin.model.eval(0.5 * x_tiny).is_finite());
+
+    // Huge X spacing h = 2.5e159 with Y scaled to 1e200 (so cubic d ~ y / x^3 ~ 1e-280 stays normal in f64):
+    let x_huge = 1e160_f64;
+    let y_huge = 1e200_f64;
+    let huge_pts: Vec<(f64, f64)> = unit_pts.iter().map(|&(u, y)| (u * x_huge, y * y_huge)).collect();
+    let huge_fit = fit_smoothing_spline(&huge_pts, None, Some(3.5)).expect("huge X smoothing spline");
+    assert!((huge_fit.effective_df - unit_fit.effective_df).abs() < 1e-9);
+    for &(u, _) in &unit_pts {
+        let got = huge_fit.model.eval(u * x_huge);
+        let exp = unit_fit.model.eval(u) * y_huge;
+        assert!(got.is_finite() && (got - exp).abs() <= 1e-11 * exp.abs(), "huge u={u}: got={got:e} exp={exp:e}");
+    }
+
+    // HV-568 & HV-569: scaled RMSE at 1e-160 (no underflow to 0.0) and 1e160 (finite RMSE, no non-finite rss scalar/cell).
+    let make_xy = |id: &str, y_scale: f64| {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+        xy.data_sets[0].title = String::from("Y");
+        for (r, &(u, y)) in unit_pts.iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(u)).unwrap();
+            xy.data_sets[0].cells[r][0] = Cell::number(y * y_scale);
+        }
+        DataSheet::new(id, id, TableArchetype::Xy(xy)).unwrap()
+    };
+    let spec = SplineLowessSpec { method: SplineLowessMethod::SmoothingSpline, smoothing_df: Some(3.0), ..SplineLowessSpec::default() };
+    let res_unit =
+        execute_spline_lowess(&make_xy("ss-u", 1.0), &AnalysisSpec::new("an-u", "ss-u", AnalysisKind::FitSplineLowess(spec.clone())).unwrap(), &spec)
+            .unwrap();
+    let base_rmse = res_unit.lookup_scalar("rmse", Some(0)).unwrap();
+    assert!(base_rmse > 0.0);
+
+    let res_lo = execute_spline_lowess(
+        &make_xy("ss-lo", 1e-160),
+        &AnalysisSpec::new("an-lo", "ss-lo", AnalysisKind::FitSplineLowess(spec.clone())).unwrap(),
+        &spec,
+    )
+    .unwrap();
+    let rmse_lo = res_lo.lookup_scalar("rmse", Some(0)).unwrap();
+    assert!(rmse_lo > 0.0 && (rmse_lo - base_rmse * 1e-160).abs() <= 1e-11 * (base_rmse * 1e-160));
+
+    let res_hi = execute_spline_lowess(
+        &make_xy("ss-hi", 1e160),
+        &AnalysisSpec::new("an-hi", "ss-hi", AnalysisKind::FitSplineLowess(spec.clone())).unwrap(),
+        &spec,
+    )
+    .unwrap();
+    let rmse_hi = res_hi.lookup_scalar("rmse", Some(0)).unwrap();
+    assert!(rmse_hi.is_finite() && (rmse_hi - base_rmse * 1e160).abs() <= 1e-11 * (base_rmse * 1e160));
+    assert!(res_hi.lookup_scalar("rss", Some(0)).is_none(), "overflowing rss must be omitted from scalars");
+    assert!(res_hi.scalars.iter().all(|s| s.value.is_finite()));
+    for tab in &res_hi.tabs {
+        for row in &tab.rows {
+            for cell in row {
+                if let ResultCell::Number { value, .. } = cell {
+                    assert!(value.is_finite(), "non-finite ResultCell::Number in spline tab {}: {value}", tab.id);
+                }
+            }
+        }
+    }
+
+    // HV-571: execute_spline_lowess populates observation_accounting.
+    let mut xy_acc = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    for r in 0..5 {
+        xy_acc.set_x_cell(r, Cell::number(r as f64)).unwrap();
+    }
+    xy_acc.data_sets[0].cells[0][0] = Cell::number(0.0);
+    xy_acc.data_sets[0].cells[1][0] = Cell { value: curvebook_doc::CellValue::Number(1.0), excluded: true };
+    xy_acc.data_sets[0].cells[2][0] = Cell::number(4.0);
+    xy_acc.data_sets[0].cells[3][0] = Cell::text("bad");
+    xy_acc.data_sets[0].cells[4][0] = Cell::number(16.0);
+    let sh_acc = DataSheet::new("ss-acc", "SS Acc", TableArchetype::Xy(xy_acc)).unwrap();
+    let nat_spec = SplineLowessSpec { method: SplineLowessMethod::NaturalCubicSpline, ..SplineLowessSpec::default() };
+    let res_acc = execute_spline_lowess(
+        &sh_acc,
+        &AnalysisSpec::new("an-ss-acc", "ss-acc", AnalysisKind::FitSplineLowess(nat_spec.clone())).unwrap(),
+        &nat_spec,
+    )
+    .unwrap();
+    let acc = res_acc.observation_accounting.expect("Spline/LOWESS must populate observation_accounting");
+    assert_eq!(acc.analyzed, 3);
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.ignored_non_numeric_cells, 1);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_non_numeric, 1);
+}

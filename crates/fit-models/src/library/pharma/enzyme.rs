@@ -4,7 +4,7 @@
 //! Menten (1913), Haldane (1930), Morrison (1969), Cornish-Bowden (1974), and Segel (1975).
 
 use super::binding::eval_hill_binding;
-use super::estimate_positive_x_midpoint;
+use super::{estimate_positive_x_midpoint, positive_or_default};
 use crate::library::{ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, data_x_min_max, data_y_min_max};
 use crate::types::{DataPoint, EquationCategory};
 
@@ -82,7 +82,7 @@ impl ParametricModel for MichaelisMenten {
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        let v_init = if ymax > 0.0 && ymax.is_finite() { ymax } else { 1.0 };
+        let v_init = positive_or_default(ymax, 1.0);
         let km = estimate_positive_x_midpoint(points, 1e-30);
         if self.kcat_mode { vec![v_init, km, 1.0] } else { vec![v_init, km] }
     }
@@ -119,7 +119,7 @@ impl ParametricModel for AllostericSigmoidal {
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        vec![ymax.max(1.0), estimate_positive_x_midpoint(points, 1e-30), 1.5]
+        vec![positive_or_default(ymax, 1.0), estimate_positive_x_midpoint(points, 1e-30), 1.5]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let h = ctx.val("h", "h");
@@ -157,8 +157,8 @@ impl ParametricModel for SubstrateInhibition {
         let (_, ymax) = data_y_min_max(points);
         let (_, xmax) = data_x_min_max(points);
         let km = estimate_positive_x_midpoint(points, 1e-30);
-        let ki = if xmax.is_finite() && xmax > 0.0 { xmax.max(1e-30) } else { 1.0 };
-        vec![ymax.max(1.0) * 1.5, km, ki]
+        let ki = positive_or_default(xmax, 1.0).max(1e-30);
+        vec![positive_or_default(ymax, 1.0) * 1.5, km, ki]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
@@ -251,10 +251,11 @@ impl ParametricModel for EnzymeInhibition {
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
+        let vmax = positive_or_default(ymax, 1.0);
         let km = estimate_positive_x_midpoint(points, 1e-30);
         match self.mode {
-            EnzymeInhibMode::Mixed => vec![ymax.max(1.0), km, 1.0, 1.0, 0.0],
-            _ => vec![ymax.max(1.0), km, 1.0, 0.0],
+            EnzymeInhibMode::Mixed => vec![vmax, km, 1.0, 1.0, 0.0],
+            _ => vec![vmax, km, 1.0, 0.0],
         }
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
@@ -326,7 +327,7 @@ impl ParametricModel for MorrisonKi {
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
-        vec![ymax.max(1.0), 1.0, 0.1, 1.0, 1.0]
+        vec![positive_or_default(ymax, 1.0), 1.0, 0.1, 1.0, 1.0]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let vo = ctx.val("Vo", "V_0");

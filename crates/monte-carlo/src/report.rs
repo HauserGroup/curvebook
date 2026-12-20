@@ -13,11 +13,11 @@ pub(super) struct DistSummary {
     n: usize,
     pub(super) mean: f64,
     pub(super) sd: Option<f64>,
-    sem: Option<f64>,
+    pub(super) sem: Option<f64>,
     pub(super) median: f64,
     q1: f64,
     q3: f64,
-    iqr: f64,
+    pub(super) iqr: Option<f64>,
     min: f64,
     max: f64,
     p025: f64,
@@ -34,25 +34,19 @@ pub(super) fn summarize_distribution(values: &[f64]) -> Option<DistSummary> {
         return None;
     }
     let n = sorted.len();
-    let mut mean = 0.0_f64;
-    let mut m2 = 0.0_f64;
-    for (idx, &x) in sorted.iter().enumerate() {
-        let k = (idx + 1) as f64;
-        let delta = x - mean;
-        mean += delta / k;
-        let delta2 = x - mean;
-        m2 += delta * delta2;
-    }
-    let sd = if n >= 2 { Some((m2 / ((n - 1) as f64)).max(0.0).sqrt()) } else { None };
-    let sem = sd.map(|s| s / (n as f64).sqrt());
+    let moments = curvebook_math::sum::SummaryMoments::from_slice(&sorted).ok()?;
+    let mean = moments.mean;
+    let sd = moments.sample_sd().ok().filter(|v| v.is_finite());
+    let sem = moments.sem().ok().filter(|v| v.is_finite());
     let min = *sorted.first()?;
     let max = *sorted.last()?;
     let median = quantile_type6_sorted(&sorted, 0.5).unwrap_or(min);
     let q1 = quantile_type6_sorted(&sorted, 0.25).unwrap_or(min);
     let q3 = quantile_type6_sorted(&sorted, 0.75).unwrap_or(max);
+    let iqr = Some(q3 - q1).filter(|v| v.is_finite());
     let p025 = quantile_type6_sorted(&sorted, 0.025).unwrap_or(min);
     let p975 = quantile_type6_sorted(&sorted, 0.975).unwrap_or(max);
-    Some(DistSummary { n, mean, sd, sem, median, q1, q3, iqr: q3 - q1, min, max, p025, p975 })
+    Some(DistSummary { n, mean, sd, sem, median, q1, q3, iqr, min, max, p025, p975 })
 }
 
 /// Aggregated inputs for [`build_monte_carlo_result_sheet`].
@@ -170,25 +164,30 @@ pub(super) fn build_monte_carlo_result_sheet(input: MonteCarloSummaryInput<'_>) 
         scalar_entry("HitRate", hit_rate, None),
         scalar_entry("HitRatePercent", hit_rate_pct, Some("%")),
     ]);
+    let mut push_finite_scalar = |key: String, value: f64| {
+        if value.is_finite() {
+            result.scalars.push(scalar_entry(&key, value, None));
+        }
+    };
     for (idx, ts) in tracked.iter().enumerate() {
         if let Some(samples) = all_samples.get(idx)
             && let Some(s) = summarize_distribution(samples)
         {
-            result.scalars.push(scalar_entry(&format!("{} (All Mean)", ts.label), s.mean, None));
+            push_finite_scalar(format!("{} (All Mean)", ts.label), s.mean);
             if let Some(sd) = s.sd {
-                result.scalars.push(scalar_entry(&format!("{} (All SD)", ts.label), sd, None));
+                push_finite_scalar(format!("{} (All SD)", ts.label), sd);
             }
-            result.scalars.push(scalar_entry(&format!("{} (All Median)", ts.label), s.median, None));
+            push_finite_scalar(format!("{} (All Median)", ts.label), s.median);
         }
         if let Some(samples) = hit_samples.get(idx)
             && let Some(s) = summarize_distribution(samples)
         {
-            result.scalars.push(scalar_entry(&format!("{} (Hits Mean)", ts.label), s.mean, None));
+            push_finite_scalar(format!("{} (Hits Mean)", ts.label), s.mean);
         }
         if let Some(samples) = not_hit_samples.get(idx)
             && let Some(s) = summarize_distribution(samples)
         {
-            result.scalars.push(scalar_entry(&format!("{} (Not Hits Mean)", ts.label), s.mean, None));
+            push_finite_scalar(format!("{} (Not Hits Mean)", ts.label), s.mean);
         }
     }
 
@@ -271,7 +270,7 @@ fn build_summary_tab(id: &str, title: &str, tracked: &[ResolvedTrackedScalar], s
                 num_cell(s.median),
                 num_cell(s.q1),
                 num_cell(s.q3),
-                num_cell(s.iqr),
+                opt_num_cell(s.iqr),
                 num_cell(s.min),
                 num_cell(s.max),
                 num_cell(s.p025),
@@ -370,7 +369,7 @@ fn build_analyzable_mc_table(existing: &ResultSheet, tracked: &[ResolvedTrackedS
         }
         for (s_idx, &v) in vals.iter().enumerate() {
             if let Some(cell) = scalar_cols.get_mut(s_idx).and_then(|c| c.cells.get_mut(r_idx)) {
-                *cell = Cell::number(v);
+                *cell = if v.is_finite() { Cell::number(v) } else { Cell::empty() };
             }
         }
     }
@@ -390,8 +389,8 @@ fn build_analyzable_mc_table(existing: &ResultSheet, tracked: &[ResolvedTrackedS
     DataSheet::new(out_id, out_title, TableArchetype::MultipleVariables(mv)).ok()
 }
 
-const fn num_cell(value: f64) -> ResultCell {
-    ResultCell::Number { value, prefix: None, units: None }
+fn num_cell(value: f64) -> ResultCell {
+    if value.is_finite() { ResultCell::Number { value, prefix: None, units: None } } else { ResultCell::Empty }
 }
 
 fn opt_num_cell(value: Option<f64>) -> ResultCell {

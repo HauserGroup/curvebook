@@ -9,7 +9,7 @@ use curvebook_doc::{
 };
 use curvebook_math::sum;
 
-use super::{TransformContext, TransformOutput, build_summary_tab, snapshot_calculated_variables};
+use super::{TransformContext, TransformOutput, build_summary_tab, resolve_selected_columns, snapshot_calculated_variables};
 use crate::error::TransformError;
 use crate::sheet_helpers::remap_rows;
 
@@ -50,7 +50,7 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             if target_points == 0 {
                 return Err(TransformError::InvalidSpec { message: String::from("LogarithmicSpacing target_points must be >= 1") });
             }
-            let idxs = select_log_spaced_indices(&source.archetype, target_points);
+            let idxs = select_log_spaced_indices(&source.archetype, target_points)?;
             let mut out = clone_sheet_subset_rows(source, SheetId::new(id), title, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
             out.prune_stale_exclusion_notes();
@@ -74,7 +74,7 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             if k == 0 {
                 return Err(TransformError::InvalidSpec { message: String::from("MinMaxBins width k must be >= 1") });
             }
-            let idxs = select_minmax_bin_indices(&source.archetype, k);
+            let idxs = select_minmax_bin_indices(&source.archetype, k, &ctx.selected_data_sets)?;
             let mut out = clone_sheet_subset_rows(source, SheetId::new(id), title, &idxs)?;
             snapshot_calculated_variables(&mut out.archetype);
             out.prune_stale_exclusion_notes();
@@ -115,17 +115,25 @@ fn remap_binned_exclusion_notes(sheet: &mut DataSheet, k: usize) {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-fn select_log_spaced_indices(arch: &TableArchetype, target_points: usize) -> Vec<usize> {
+fn select_log_spaced_indices(arch: &TableArchetype, target_points: usize) -> Result<Vec<usize>, TransformError> {
     let n = arch.row_count();
     if n <= target_points || n <= 1 {
-        return (0..n).collect();
+        return Ok((0..n).collect());
     }
     if target_points == 1 {
-        return vec![0];
+        return Ok(vec![0]);
     }
 
     if let TableArchetype::Xy(xy) = arch {
-        let mut xs: Vec<(usize, f64)> = (0..n).filter_map(|r| xy.x_value_at(r).filter(|&x| x.is_finite() && x > 0.0).map(|x| (r, x.ln()))).collect();
+        let mut xs: Vec<(usize, f64)> = Vec::with_capacity(n);
+        for r in 0..n {
+            if let Some(x) = xy.x_summary_at(r)?
+                && x.is_finite()
+                && x > 0.0
+            {
+                xs.push((r, x.ln()));
+            }
+        }
         xs.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         if let (Some(&(_, log_min)), Some(&(_, log_max))) = (xs.first(), xs.last())
             && xs.len() >= 2
@@ -149,7 +157,7 @@ fn select_log_spaced_indices(arch: &TableArchetype, target_points: usize) -> Vec
                 };
                 selected.insert(best_r);
             }
-            return selected.into_iter().collect();
+            return Ok(selected.into_iter().collect());
         }
     }
 
@@ -159,26 +167,45 @@ fn select_log_spaced_indices(arch: &TableArchetype, target_points: usize) -> Vec
         let log_pos = ((n as f64).powf(frac) - 1.0).round() as usize;
         out.insert(log_pos.min(n - 1));
     }
-    out.into_iter().collect()
+    Ok(out.into_iter().collect())
 }
 
-fn select_minmax_bin_indices(arch: &TableArchetype, bin_width: usize) -> Vec<usize> {
+fn resolve_minmax_column(arch: &TableArchetype, selected_data_sets: &[usize]) -> Result<Option<usize>, TransformError> {
+    let col_count = arch.column_count();
+    let candidates = if selected_data_sets.is_empty() {
+        (0..col_count).collect::<Vec<_>>()
+    } else {
+        resolve_selected_columns(col_count, selected_data_sets, &[])?
+    };
     let n = arch.row_count();
+    for &col in &candidates {
+        if (0..n).any(|r| row_scalar_for_column(arch, col, r).is_some()) {
+            return Ok(Some(col));
+        }
+    }
+    Ok(candidates.first().copied())
+}
+
+fn select_minmax_bin_indices(arch: &TableArchetype, bin_width: usize, selected_data_sets: &[usize]) -> Result<Vec<usize>, TransformError> {
+    let n = arch.row_count();
+    let target_col = resolve_minmax_column(arch, selected_data_sets)?;
     let mut out = Vec::new();
     let mut start = 0;
     while start < n {
         let end = (start + bin_width).min(n);
         let mut min_pair: Option<(usize, f64)> = None;
         let mut max_pair: Option<(usize, f64)> = None;
-        for r in start..end {
-            let Some(v) = primary_row_scalar(arch, r) else {
-                continue;
-            };
-            if min_pair.is_none_or(|(_, cur)| v < cur) {
-                min_pair = Some((r, v));
-            }
-            if max_pair.is_none_or(|(_, cur)| v > cur) {
-                max_pair = Some((r, v));
+        if let Some(col) = target_col {
+            for r in start..end {
+                let Some(v) = row_scalar_for_column(arch, col, r) else {
+                    continue;
+                };
+                if min_pair.is_none_or(|(_, cur)| v < cur) {
+                    min_pair = Some((r, v));
+                }
+                if max_pair.is_none_or(|(_, cur)| v > cur) {
+                    max_pair = Some((r, v));
+                }
             }
         }
         match (min_pair, max_pair) {
@@ -197,7 +224,7 @@ fn select_minmax_bin_indices(arch: &TableArchetype, bin_width: usize) -> Vec<usi
         }
         start = end;
     }
-    out
+    Ok(out)
 }
 
 pub(super) fn dataset_row_active_scalar(data_sets: &[DataSetColumn], col: usize, row: usize, mode: SubcolumnMode) -> Option<f64> {
@@ -221,17 +248,17 @@ pub(super) fn dataset_row_has_active(data_sets: &[DataSetColumn], col: usize, ro
     }
 }
 
-fn primary_row_scalar(arch: &TableArchetype, row: usize) -> Option<f64> {
+fn row_scalar_for_column(arch: &TableArchetype, col: usize, row: usize) -> Option<f64> {
     match arch {
-        TableArchetype::Xy(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.y_subcolumn_mode),
-        TableArchetype::Column(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.subcolumn_mode),
-        TableArchetype::Grouped(t) => dataset_row_active_scalar(&t.data_sets, 0, row, t.subcolumn_mode),
-        TableArchetype::Contingency(t) => t.data_sets.first()?.cells.get(row)?.first()?.active_number(),
-        TableArchetype::Survival(t) => t.cohorts.first()?.cells.get(row)?.first()?.active_number(),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.first()?.cells.get(row)?.first()?.active_number(),
-        TableArchetype::MultipleVariables(mv) => mv.variables.first()?.cells.get(row)?.active_number(),
+        TableArchetype::Xy(t) => dataset_row_active_scalar(&t.data_sets, col, row, t.y_subcolumn_mode),
+        TableArchetype::Column(t) => dataset_row_active_scalar(&t.data_sets, col, row, t.subcolumn_mode),
+        TableArchetype::Grouped(t) => dataset_row_active_scalar(&t.data_sets, col, row, t.subcolumn_mode),
+        TableArchetype::Contingency(t) => t.data_sets.get(col)?.cells.get(row)?.first()?.active_number(),
+        TableArchetype::Survival(t) => t.cohorts.get(col)?.cells.get(row)?.first()?.active_number(),
+        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col)?.cells.get(row)?.first()?.active_number(),
+        TableArchetype::MultipleVariables(mv) => mv.variables.get(col)?.cells.get(row)?.active_number(),
         TableArchetype::Nested(t) => {
-            let active: Vec<f64> = t.groups.first()?.cells.get(row)?.iter().filter_map(Cell::active_number).collect();
+            let active: Vec<f64> = t.groups.get(col)?.cells.get(row)?.iter().filter_map(Cell::active_number).collect();
             sum::mean(&active).ok()
         }
     }
@@ -774,4 +801,65 @@ pub(crate) fn retain_rows(arch: &mut TableArchetype, indices: &[usize]) {
 
 fn retain_strings(items: &[String], indices: &[usize]) -> Vec<String> {
     indices.iter().map(|&r| items.get(r).cloned().unwrap_or_default()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PruneMethod, execute_prune};
+    use crate::ops::TransformContext;
+    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, SubcolumnMode, TableArchetype, VariableRole, XColumnMode, XyTable};
+
+    #[test]
+    fn minmax_bins_skips_label_first_column_and_respects_selected_data_sets() {
+        // HV-578: Label-first MultipleVariables table must find the first numeric column instead of degenerating to EveryNth.
+        let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
+        mv.variables[0].lock_role(VariableRole::Label);
+        mv.variables[1].lock_role(VariableRole::Continuous);
+        let vals = [5.0, 1.0, 9.0, 5.0, 8.0, 2.0];
+        for (r, &v) in vals.iter().enumerate() {
+            mv.variables[0].cells[r] = Cell::text(format!("L{r}"));
+            mv.variables[1].cells[r] = Cell::number(v);
+        }
+        let mv_sheet = DataSheet::new("mv-mm", "MV", TableArchetype::MultipleVariables(mv)).unwrap();
+        let out = execute_prune(&mv_sheet, PruneMethod::MinMaxBins(3), &TransformContext::default()).unwrap();
+        let TableArchetype::MultipleVariables(out_mv) = &out.data_sheet.archetype else { panic!("expected MV") };
+        let kept: Vec<f64> = out_mv.variables[1].cells.iter().filter_map(Cell::active_number).collect();
+        // Bin 0 [5, 1, 9] -> min=1 (r=1), max=9 (r=2); Bin 1 [5, 8, 2] -> max=8 (r=4), min=2 (r=5).
+        assert_eq!(kept, vec![1.0, 9.0, 8.0, 2.0]);
+
+        // Respect ctx.selected_data_sets on multi-series XY table.
+        let mut xy = XyTable::new(SubcolumnMode::Single, 2, 4).unwrap();
+        for (r, (y0, y1)) in [(1.0, 5.0), (2.0, 100.0), (3.0, -50.0), (4.0, 5.0)].into_iter().enumerate() {
+            xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+            xy.data_sets[0].cells[r][0] = Cell::number(y0);
+            xy.data_sets[1].cells[r][0] = Cell::number(y1);
+        }
+        let xy_sheet = DataSheet::new("xy-mm", "XY", TableArchetype::Xy(xy)).unwrap();
+        let ctx = TransformContext { selected_data_sets: vec![1], ..TransformContext::default() };
+        let out_xy = execute_prune(&xy_sheet, PruneMethod::MinMaxBins(4), &ctx).unwrap();
+        let TableArchetype::Xy(res_xy) = &out_xy.data_sheet.archetype else { panic!("expected XY") };
+        let kept_x: Vec<f64> = (0..res_xy.row_count()).filter_map(|r| res_xy.x_value_at(r)).collect();
+        // Column 1 has max at row 1 (100.0) and min at row 2 (-50.0).
+        assert_eq!(kept_x, vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn log_spaced_prune_uses_x_summary_at_for_replicate_x_subcolumns() {
+        // HV-579: RawReplicates(2) X where subcol 0 is empty/excluded must still use x_summary_at(r).
+        let mut xy =
+            XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 5).unwrap();
+        let xs = [1.0_f64, 10.0, 100.0, 1000.0, 10_000.0];
+        for (r, &x) in xs.iter().enumerate() {
+            // Put empty/excluded in subcol 0 and the real X in subcol 1!
+            xy.set_x_subcell(r, 0, Cell::empty()).unwrap();
+            xy.set_x_subcell(r, 1, Cell::number(x)).unwrap();
+            xy.data_sets[0].cells[r][0] = Cell::number(r as f64);
+        }
+        let sheet = DataSheet::new("xy-log-x", "LogX", TableArchetype::Xy(xy)).unwrap();
+        let out = execute_prune(&sheet, PruneMethod::LogarithmicSpacing { target_points: 3 }, &TransformContext::default()).unwrap();
+        let TableArchetype::Xy(res_xy) = &out.data_sheet.archetype else { panic!("expected XY") };
+        let kept_x: Vec<f64> = (0..res_xy.row_count()).filter_map(|r| res_xy.x_summary_at(r).ok().flatten()).collect();
+        // Uniform in log10(X) over [1, 1e4] with 3 points -> 1, 100, 10000 (rows 0, 2, 4).
+        assert_eq!(kept_x, vec![1.0, 100.0, 10_000.0]);
+    }
 }
