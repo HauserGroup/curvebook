@@ -8,8 +8,7 @@ use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{
-    FONT_SIZE_STOPS, MARKER_SIZE_STOPS, STROKE_WIDTH_STOPS, ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field,
-    studio_label_galley,
+    FONT_SIZE_STOPS, STROKE_WIDTH_STOPS, ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field, studio_label_galley,
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, ui_kit};
 use crate::i18n::tr;
@@ -450,7 +449,6 @@ fn preset_stops_for_field(field: &str) -> &'static [f64] {
         | "gridline_width_pt"
         | "axis_line_width_pt"
         | "tick_width_pt" => STROKE_WIDTH_STOPS,
-        "symbol_size_pt" | "marker_size_pt" => MARKER_SIZE_STOPS,
         "font_size_pt" | "title_font_size_pt" | "label_font_size_pt" => FONT_SIZE_STOPS,
         _ => &[],
     }
