@@ -267,7 +267,7 @@ impl ExternalArchiveZipBuilder {
 }
 
 #[must_use]
-pub fn prism_post_test_params(design: &str, md: Option<&str>, pairwise_design: Value, mc: Value) -> Value {
+pub fn archive_post_test_params(design: &str, md: Option<&str>, pairwise_design: Value, mc: Value) -> Value {
     let mut pw = Map::new();
     pw.insert(String::from("pairwiseDesign"), pairwise_design);
     pw.insert(String::from("multipleComparisons"), mc);
@@ -278,7 +278,7 @@ pub fn prism_post_test_params(design: &str, md: Option<&str>, pairwise_design: V
 }
 
 #[must_use]
-pub fn prism_stat_mc(test: &str, alpha: Option<f64>, adj: Option<bool>) -> Value {
+pub fn archive_stat_mc(test: &str, alpha: Option<f64>, adj: Option<bool>) -> Value {
     let mut st = Map::new();
     st.insert(String::from("test"), json!(test));
     if let Some(a) = alpha {
@@ -291,7 +291,7 @@ pub fn prism_stat_mc(test: &str, alpha: Option<f64>, adj: Option<bool>) -> Value
 }
 
 #[must_use]
-pub fn prism_fdr_mc(test: &str, q: Option<f64>, dl: Option<f64>) -> Value {
+pub fn archive_fdr_mc(test: &str, q: Option<f64>, dl: Option<f64>) -> Value {
     let mut fdr = Map::new();
     fdr.insert(String::from("test"), json!(test));
     let mut opts = Map::new();
@@ -308,15 +308,15 @@ pub fn prism_fdr_mc(test: &str, q: Option<f64>, dl: Option<f64>) -> Value {
 }
 
 #[must_use]
-pub fn prism_mc(mc_type: &str, test: &str) -> Value {
+pub fn archive_mc(mc_type: &str, test: &str) -> Value {
     match mc_type {
         "NO_CORRECTION" => json!({"type": "NO_CORRECTION"}),
-        "FDR" => prism_fdr_mc(test, None, None),
-        _ => prism_stat_mc(test, None, None),
+        "FDR" => archive_fdr_mc(test, None, None),
+        _ => archive_stat_mc(test, None, None),
     }
 }
 
 #[must_use]
-pub fn prism_pairwise_result(model_key: &str, outer: usize, inner: usize, val: Value) -> Value {
+pub fn archive_pairwise_result(model_key: &str, outer: usize, inner: usize, val: Value) -> Value {
     json!({"content": {model_key: {"multipleComparisons": {"tests": {"u0": {"id": {"col": {"idx": outer}}, "value": {"u1": {"id": {"col": {"idx": inner}}, "value": val}}}}}}}})
 }

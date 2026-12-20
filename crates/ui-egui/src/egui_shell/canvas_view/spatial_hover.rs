@@ -418,16 +418,7 @@ pub(super) fn resolve_graph_canvas_double_click(
 }
 
 pub(super) fn hover_row_title(arch: &curvebook_doc::TableArchetype, row: usize) -> Option<&str> {
-    match arch {
-        curvebook_doc::TableArchetype::Xy(t) => t.row_titles.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::Column(t) => t.row_titles.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::Grouped(t) => t.row_titles.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::Contingency(t) => t.row_titles.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::Survival(t) => t.row_titles.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::PartsOfWhole(t) => t.slice_labels.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::MultipleVariables(t) => t.row_titles.get(row).map(String::as_str),
-        curvebook_doc::TableArchetype::Nested(t) => t.row_titles.get(row).map(String::as_str),
-    }
+    arch.row_title(row)
 }
 
 pub(super) fn rect_pt_contains(r: RectPt, pt: PointPt) -> bool {

@@ -22,8 +22,7 @@ mod tests;
 use std::fmt::Write as _;
 
 use curvebook_doc::{
-    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId,
-    StudyIntent, TableArchetype,
+    AnalysisKind, CURVEBOOK_CITATION, DataSheet, ErrorCode, FitMethod, PValueFormat, ProjectDocument, ResultSheet, ResultStatus, SheetId, StudyIntent,
 };
 use curvebook_math::{SafeClamp, format_exact_float};
 
@@ -194,7 +193,7 @@ pub fn build_methods_report_blocks(
         return Err(MethodsReportError::EmptyResultId);
     }
     let res = doc.result_sheet(result_sheet_id).ok_or_else(|| MethodsReportError::ResultSheetNotFound(result_sheet_id.clone()))?;
-    let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| resolve_source_data_sheet(doc, sid));
+    let source_ds = res.analysis.source_sheet_id.as_ref().and_then(|sid| doc.resolve_source_data_sheet(sid));
     let blocks = match scope {
         ReportScope::Methods => build_manuscript_methods_blocks(doc, res, source_ds, software),
         ReportScope::FullReport => build_report_blocks(doc, res, source_ds, software),
@@ -217,25 +216,6 @@ pub fn generate_methods_report_for_software(
 ) -> Result<String, MethodsReportError> {
     let blocks = build_methods_report_blocks(doc, result_sheet_id, scope, software)?;
     Ok(render_blocks(&blocks, format))
-}
-
-fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &SheetId) -> Option<&'a DataSheet> {
-    let mut cursor = source_id;
-    let mut visited = std::collections::HashSet::new();
-    while visited.insert(cursor) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return Some(ds);
-        }
-        let res = doc.result_sheet(cursor)?;
-        if matches!(res.status, ResultStatus::Failed { .. }) {
-            return None;
-        }
-        if let Some(ref analyzable) = res.analyzable_data {
-            return Some(analyzable);
-        }
-        cursor = res.analysis.source_sheet_id.as_ref()?;
-    }
-    None
 }
 
 // ---------------------------------------------------------------------------
@@ -531,7 +511,7 @@ fn describe_upstream_normalisation_provenance(doc: &ProjectDocument, res: &Resul
         let Some(up) = doc.result_sheet(sid) else {
             break;
         };
-        let origin_ds = up.analysis.source_sheet_id.as_ref().and_then(|osid| resolve_source_data_sheet(doc, osid));
+        let origin_ds = up.analysis.source_sheet_id.as_ref().and_then(|osid| doc.resolve_source_data_sheet(osid));
         let origin_label = origin_ds.map_or_else(|| String::from("upstream table"), |d| format!("'{}'", d.title));
         match &up.analysis.kind {
             AnalysisKind::Transform(TransformAnalysisSpec::Normalize { zero_anchor, hundred_anchor, output_percent, .. }) => {
@@ -1020,20 +1000,7 @@ pub(crate) fn selected_column_labels(ds: &DataSheet, selected: &[usize]) -> Vec<
 }
 
 pub(crate) fn column_title_at(source_ds: Option<&DataSheet>, col_idx: usize) -> String {
-    let Some(ds) = source_ds else {
-        return format!("Column {}", col_idx + 1);
-    };
-    let raw = match &ds.archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col_idx).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col_idx).map(|g| g.title.as_str()),
-    };
-    match raw {
+    match source_ds.and_then(|ds| ds.archetype.column_title(col_idx)) {
         Some(t) if !t.trim().is_empty() => t.to_owned(),
         _ => format!("Column {}", col_idx + 1),
     }

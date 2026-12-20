@@ -4,9 +4,9 @@ use curvebook_math::SafeClamp;
 use std::collections::HashSet;
 
 use curvebook_doc::{
-    AnalysisKind, BracketLabelMode, BracketStyle, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, DataSheet, EquationDisplayMode,
-    GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec,
-    PairwiseDisplayMode, ProjectDocument, RectPt, ResultSheet, ResultStatus, SheetId, SizeChannelMapping, TableArchetype,
+    AnalysisKind, BracketLabelMode, BracketStyle, CldOrdering, ColorChannelMapping, CompactLetterDisplaySpec, EquationDisplayMode, GraphAnnotation,
+    GraphKind, GraphSheet, GraphSpec, GroupedArrangement, MultivariateGraphEncoding, MultivariatePlotMode, PairwiseBracketSpec, PairwiseDisplayMode,
+    ProjectDocument, RectPt, ResultSheet, ResultStatus, SheetId, SizeChannelMapping, TableArchetype,
 };
 use curvebook_palette::{ColorRamp, ColormapId, PaletteId, Rgba8};
 
@@ -579,27 +579,6 @@ impl PairwiseComparisonsState {
     }
 }
 
-// TODO(wave15): delegate to ProjectDocument::resolve_source_data_sheet
-pub(super) fn resolve_primary_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &'a SheetId) -> Option<&'a DataSheet> {
-    let mut visited = HashSet::new();
-    let mut cursor = source_id;
-    while visited.insert(cursor) {
-        if let Some(ds) = doc.data_sheet(cursor) {
-            return Some(ds);
-        }
-        let rs = doc.result_sheet(cursor)?;
-        if matches!(rs.status, ResultStatus::Failed { .. }) {
-            return None;
-        }
-        if let Some(analyzable) = rs.analyzable_data.as_ref() {
-            return Some(analyzable);
-        }
-        let next = rs.analysis.source_sheet_id.as_ref()?;
-        cursor = next;
-    }
-    None
-}
-
 /// 5-channel `MultipleVariables` Bubble Plot inspector (`X`, `Y`, `Color`, `Size`, `Label`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BubblePlotInspectorState {
@@ -638,8 +617,7 @@ impl Default for BubblePlotInspectorState {
 impl BubblePlotInspectorState {
     /// Load 5-channel encodings and typed source columns for `graph`.
     pub fn sync_from_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
-        let available_columns =
-            resolve_primary_source_data_sheet(doc, &graph.spec.primary_source_sheet_id).map_or_else(Vec::new, collect_variable_candidates);
+        let available_columns = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id).map_or_else(Vec::new, collect_variable_candidates);
         *self = Self { graph_sheet_id: Some(graph.id.clone()), available_columns, ..Self::default() };
         if let Some(mv) = &graph.spec.multivariate {
             self.plot_mode = mv.plot_mode.clone();

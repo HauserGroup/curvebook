@@ -67,7 +67,7 @@ fn choice_row_inner(
     let row_top = ui.cursor().top();
     let row_bot = row_top + row_height;
     if row_top > vis_clip.bottom() || row_bot < vis_clip.top() {
-        ui.allocate_space(Vec2::new(avail_w, row_height));
+        ui.allocate_space(Vec2::new(0.0, row_height));
         return false;
     }
 

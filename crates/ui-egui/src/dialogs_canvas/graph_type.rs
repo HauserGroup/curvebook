@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::edit_params::default_true_flag;
-use super::graph_overlays::resolve_primary_source_data_sheet;
 
 pub use curvebook_ui_kit::ThumbnailGlyphKind;
 
@@ -292,7 +291,7 @@ impl ChangeGraphTypeState {
             let d = doc?;
             let gid = self.graph_sheet_id.as_ref()?;
             let gs = d.graph_sheet(gid)?;
-            resolve_primary_source_data_sheet(d, &gs.spec.primary_source_sheet_id).map(DataSheet::kind)
+            d.resolve_source_data_sheet(&gs.spec.primary_source_sheet_id).map(DataSheet::kind)
         })
     }
 
@@ -313,7 +312,7 @@ impl ChangeGraphTypeState {
     /// Synchronize chooser state when opening or first visiting `graph`.
     pub fn open_for_graph(&mut self, graph: &GraphSheet, doc: &ProjectDocument) {
         self.graph_sheet_id = Some(graph.id.clone());
-        let src = resolve_primary_source_data_sheet(doc, &graph.spec.primary_source_sheet_id);
+        let src = doc.resolve_source_data_sheet(&graph.spec.primary_source_sheet_id);
         self.source_table_kind = src.map(DataSheet::kind);
         self.column_design_hint = src.and_then(|ds| match &ds.archetype {
             TableArchetype::Column(c) => Some(c.design_hint),

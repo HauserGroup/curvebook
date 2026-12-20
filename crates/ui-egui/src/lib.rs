@@ -1462,12 +1462,8 @@ impl UiApp {
     /// project switch, checkpoint restore, or undo/redo history jump.
     pub(crate) fn reset_ephemeral_project_state(&mut self) {
         self.egui_views.info_view.reset_project_drafts();
-        self.egui_views.column_grid.inline_edit = None;
-        self.egui_views.column_grid.factor_title_edit = None;
-        self.egui_views.column_grid.active_link_popover = None;
-        self.egui_views.center_stage.secondary_column_grid.inline_edit = None;
-        self.egui_views.center_stage.secondary_column_grid.factor_title_edit = None;
-        self.egui_views.center_stage.secondary_column_grid.active_link_popover = None;
+        self.egui_views.column_grid.clear_ephemeral_state();
+        self.egui_views.center_stage.secondary_column_grid.clear_ephemeral_state();
         let clear_canvas = |cv: &mut egui_shell::canvas_view::CanvasViewEguiState| {
             cv.inline_text_session = None;
             cv.inline_symbol_popover_open = false;
@@ -2096,5 +2092,62 @@ mod reset_ephemeral_tests {
         assert!(app.egui_views.center_stage.secondary_canvas_view.inline_text_session.is_none());
         assert!(app.egui_views.canvas_view.graph_context_menu.is_none());
         assert!(app.egui_views.canvas_view.layout_context_menu.is_none());
+
+        // HV-264: cached multi-archetype `aux_edit` (X-cell inline editor) must also clear
+        // across both primary and secondary panes on reset even if the next project reuses the same SheetId.
+        let xy = curvebook_doc::XyTable::new(curvebook_doc::SubcolumnMode::Single, 1, 2).unwrap();
+        let mut xy_doc = curvebook_doc::ProjectDocument::new("Aux Reset").unwrap();
+        let xy_id = SheetId::new("xy-aux-reset");
+        xy_doc.add_data_sheet(curvebook_doc::DataSheet::new(xy_id.clone(), "XY", curvebook_doc::TableArchetype::Xy(xy)).unwrap()).unwrap();
+        xy_doc.active_sheet_id = Some(xy_id.clone());
+        let mut xy_app = UiApp::from_session(curvebook_engine::Session::from_document(xy_doc));
+
+        let ctx = egui::Context::default();
+        egui_shell::data_grid::seed_aux_x_edit_for_test(&ctx, "primary", &xy_id, "42.5");
+        egui_shell::data_grid::seed_aux_x_edit_for_test(&ctx, "secondary", &xy_id, "99.5");
+        assert!(egui_shell::data_grid::has_aux_edit_for_test(&ctx, "primary", &xy_id));
+        assert!(egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
+
+        xy_app.reset_ephemeral_project_state();
+        assert_eq!(xy_app.egui_views.column_grid.aux_reset_epoch, 1);
+        assert_eq!(xy_app.egui_views.center_stage.secondary_column_grid.aux_reset_epoch, 1);
+
+        let tokens = egui_shell::Tokens::default();
+        let mut primary_state = std::mem::take(&mut xy_app.egui_views.column_grid);
+        let mut secondary_state = std::mem::take(&mut xy_app.egui_views.center_stage.secondary_column_grid);
+        let mut meta = egui_shell::FrameInspectMeta::default();
+        let mut intents = egui_shell::PendingUiIntents::default();
+        let output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 480.0))), ..Default::default() },
+            |ui| {
+                let left = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 480.0));
+                let right = egui::Rect::from_min_size(egui::pos2(400.0, 0.0), egui::vec2(400.0, 480.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                    let _ = egui_shell::data_grid::render_data_grid_for_sheet(
+                        ui,
+                        &xy_app,
+                        Some(&xy_id),
+                        &mut primary_state,
+                        egui_shell::data_grid::DataGridRenderContext::new(&tokens, false).with_pane_salt("primary"),
+                        &mut meta,
+                        &mut intents,
+                    );
+                });
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                    let _ = egui_shell::data_grid::render_data_grid_for_sheet(
+                        ui,
+                        &xy_app,
+                        Some(&xy_id),
+                        &mut secondary_state,
+                        egui_shell::data_grid::DataGridRenderContext::new(&tokens, false).with_pane_salt("secondary"),
+                        &mut meta,
+                        &mut intents,
+                    );
+                });
+            },
+        );
+        output.drop_without_applying_deltas();
+        assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "primary", &xy_id));
+        assert!(!egui_shell::data_grid::has_aux_edit_for_test(&ctx, "secondary", &xy_id));
     }
 }

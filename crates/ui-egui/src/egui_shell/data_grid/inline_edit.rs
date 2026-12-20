@@ -362,16 +362,7 @@ fn cell_value_matches_parsed(cell: Option<&curvebook_doc::Cell>, parsed: &Parsed
 }
 
 fn current_column_title(arch: &curvebook_doc::TableArchetype, col: usize) -> Option<&str> {
-    match arch {
-        curvebook_doc::TableArchetype::Column(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
-        curvebook_doc::TableArchetype::Xy(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
-        curvebook_doc::TableArchetype::Grouped(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
-        curvebook_doc::TableArchetype::Contingency(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
-        curvebook_doc::TableArchetype::Survival(t) => t.cohorts.get(col).map(|d| d.title.as_str()),
-        curvebook_doc::TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map(|d| d.title.as_str()),
-        curvebook_doc::TableArchetype::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.as_str()),
-        curvebook_doc::TableArchetype::Nested(t) => t.groups.get(col).map(|g| g.title.as_str()),
-    }
+    arch.column_title(col)
 }
 
 fn current_x_title(arch: &curvebook_doc::TableArchetype) -> Option<&str> {

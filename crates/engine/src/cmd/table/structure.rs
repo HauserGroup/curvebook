@@ -689,19 +689,12 @@ pub(crate) fn exec_duplicate_column(ctx: &mut Ctx<'_>, p: DuplicateColumnParams)
             }
             validate_project_cells(other_cells, next_sheet_slots)?;
 
-            let src_title = match &ds.archetype {
-                TableArchetype::Xy(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Column(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Grouped(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Contingency(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::PartsOfWhole(t) => t.data_sets.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Survival(t) => t.cohorts.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::MultipleVariables(mv) => mv.variables.get(src_col).map(|c| c.title.as_str()),
-                TableArchetype::Nested(t) => t.groups.get(src_col).map(|g| g.title.as_str()),
-            }
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| default_column_label(src_col), str::to_owned);
+            let src_title = ds
+                .archetype
+                .column_title(src_col)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map_or_else(|| default_column_label(src_col), str::to_owned);
 
             let title = if let Some(req) = requested_title {
                 req

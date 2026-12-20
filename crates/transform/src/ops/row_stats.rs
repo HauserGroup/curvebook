@@ -103,7 +103,7 @@ impl RowMetrics {
 
         scratch.sorted.clear();
         scratch.sorted.extend_from_slice(values);
-        scratch.sorted.sort_by(f64::total_cmp);
+        scratch.sorted.sort_unstable_by(f64::total_cmp);
         let min = scratch.sorted.first().copied().filter(|v| v.is_finite());
         let max = scratch.sorted.last().copied().filter(|v| v.is_finite());
         let range = match (min, max) {

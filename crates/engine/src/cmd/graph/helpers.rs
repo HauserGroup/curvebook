@@ -200,18 +200,7 @@ pub(crate) fn resolve_graph_create_source_sheet<'a>(
 }
 
 pub(super) fn dataset_display_title(ds: &curvebook_doc::DataSheet, idx: usize) -> Option<&str> {
-    match &ds.archetype {
-        curvebook_doc::TableArchetype::Xy(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Column(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Grouped(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Contingency(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::Survival(t) => t.cohorts.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::PartsOfWhole(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        curvebook_doc::TableArchetype::MultipleVariables(t) => t.variables.get(idx).map(|v| v.title.as_str()),
-        curvebook_doc::TableArchetype::Nested(t) => t.groups.get(idx).map(|g| g.title.as_str()),
-    }
-    .map(str::trim)
-    .filter(|s| !s.is_empty())
+    ds.archetype.column_title(idx).map(str::trim).filter(|s| !s.is_empty())
 }
 
 fn validate_source_sheet_ref(

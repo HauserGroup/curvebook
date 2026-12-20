@@ -416,11 +416,33 @@ fn render_floating_bar_shell(
         return;
     }
     let max_bar_w = (ov.mat_rect.width() - BAR_MARGIN_PX * 2.0).max(80.0);
-    let est_w = 24.0 + actions.iter().map(|a| ((a.label.chars().count() as f32) * 7.2 + 22.0).max(52.0)).sum::<f32>() + BAR_PAD_X_PX * 2.0;
-    let wrapped = est_w > max_bar_w;
-    let rows = if wrapped { (est_w / max_bar_w).ceil().clamp_or_lo(2.0, 3.0) } else { 1.0 };
-    let bar_h = (rows * BAR_HEIGHT_PX).min((ov.mat_rect.height() - BAR_MARGIN_PX * 2.0).max(BAR_HEIGHT_PX));
-    let bar_size = vec2(est_w.min(max_bar_w), bar_h);
+    let max_inner_w = (max_bar_w - BAR_PAD_X_PX * 2.0).max(60.0);
+    let btn_pad = ui.spacing().button_padding;
+    let spacing_x = 4.0_f32;
+    let spacing_y = 3.0_f32;
+    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let mut row_w = 12.0_f32; // drag grip width
+    let mut max_row_w = row_w;
+    let mut rows = 1_usize;
+    let mut row_h = (BAR_HEIGHT_PX - 6.0).max(16.0);
+    for a in actions {
+        let galley = ui.painter().layout_no_wrap(a.label.to_owned(), font_id.clone(), ov.tokens.text_primary);
+        let bw = (galley.size().x + btn_pad.x * 2.0 + 4.0).ceil();
+        let bh = (galley.size().y + btn_pad.y * 2.0 + 2.0).ceil();
+        row_h = row_h.max(bh);
+        if row_w > 0.0 && row_w + spacing_x + bw > max_inner_w {
+            max_row_w = max_row_w.max(row_w);
+            rows += 1;
+            row_w = bw;
+        } else {
+            row_w += spacing_x + bw;
+        }
+    }
+    max_row_w = max_row_w.max(row_w);
+    let bar_w = (max_row_w + BAR_PAD_X_PX * 2.0 + 4.0).min(max_bar_w);
+    let needed_h = (rows as f32) * row_h + ((rows.saturating_sub(1)) as f32) * spacing_y + 8.0;
+    let bar_h = needed_h.max(BAR_HEIGHT_PX).min((ov.mat_rect.height() - BAR_MARGIN_PX * 2.0).max(BAR_HEIGHT_PX));
+    let bar_size = vec2(bar_w, bar_h);
     let place = state.task_bar_place.for_key(sheet_id, is_layout);
     let bar_rect = compute_task_bar_rect(anchor, bar_size, ov.mat_rect, vec2(place.offset_px[0], place.offset_px[1]));
     let tokens: &Tokens = ov.tokens;

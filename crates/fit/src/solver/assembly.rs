@@ -219,7 +219,7 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
     };
     // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
     let mut sample_xs = [p_lo, p_lo + 0.25 * (p_hi - p_lo), 0.5 * (p_lo + p_hi), p_lo + 0.75 * (p_hi - p_lo), p_hi];
-    sample_xs.sort_by(f64::total_cmp);
+    sample_xs.sort_unstable_by(f64::total_cmp);
     let mut sample_ys = [0.0_f64; 5];
     for (dst, &sx) in sample_ys.iter_mut().zip(sample_xs.iter()) {
         let Some(sy) = eval_at(sx) else {

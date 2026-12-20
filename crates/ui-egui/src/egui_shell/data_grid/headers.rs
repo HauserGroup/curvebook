@@ -1036,19 +1036,8 @@ fn x_subcolumn_label(arch: &TableArchetype, subcol: usize, locale: &str) -> Stri
 }
 
 fn data_column_title(arch: &TableArchetype, col: usize) -> String {
-    match arch {
-        TableArchetype::Column(t) => {
-            let raw = t.data_sets.get(col).map_or("", |d| d.title.as_str());
-            if raw.is_empty() { default_column_label(col) } else { raw.to_owned() }
-        }
-        TableArchetype::Xy(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map_or_else(String::new, |d| d.title.clone()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map_or_else(String::new, |v| v.title.clone()),
-        TableArchetype::Nested(t) => t.groups.get(col).map_or_else(String::new, |g| g.title.clone()),
-    }
+    let raw = arch.column_title(col).unwrap_or("");
+    if matches!(arch, TableArchetype::Column(_)) && raw.is_empty() { default_column_label(col) } else { raw.to_owned() }
 }
 
 fn data_subcolumn_header_label(ds: &DataSheet, col: usize, subcol: usize, locale: &str) -> String {
@@ -1071,15 +1060,5 @@ fn data_subcolumn_header_label(ds: &DataSheet, col: usize, subcol: usize, locale
 }
 
 pub(super) fn row_title_at(arch: &TableArchetype, row: usize) -> String {
-    let slice = match arch {
-        TableArchetype::Column(t) => &t.row_titles,
-        TableArchetype::Xy(t) => &t.row_titles,
-        TableArchetype::Grouped(t) => &t.row_titles,
-        TableArchetype::Contingency(t) => &t.row_titles,
-        TableArchetype::Survival(t) => &t.row_titles,
-        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
-        TableArchetype::MultipleVariables(t) => &t.row_titles,
-        TableArchetype::Nested(t) => &t.row_titles,
-    };
-    slice.get(row).cloned().unwrap_or_default()
+    arch.row_title(row).unwrap_or_default().to_owned()
 }

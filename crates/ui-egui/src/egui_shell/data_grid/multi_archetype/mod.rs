@@ -69,8 +69,8 @@ pub(super) fn render_multi_archetype_grid(
     });
     let aux_id = Id::unique(("r15_4_multi_grid_aux", render_ctx.pane_salt, ds.id.as_str()));
     let mut aux: MultiGridAuxState = ui.ctx().data_mut(|d| d.get_temp::<MultiGridAuxState>(aux_id).unwrap_or_default());
-    if aux.sheet_id.as_ref() != Some(&ds.id) {
-        aux = MultiGridAuxState { sheet_id: Some(ds.id.clone()), ..MultiGridAuxState::default() };
+    if aux.sheet_id.as_ref() != Some(&ds.id) || aux.reset_epoch != state.aux_reset_epoch {
+        aux = MultiGridAuxState { sheet_id: Some(ds.id.clone()), reset_epoch: state.aux_reset_epoch, ..MultiGridAuxState::default() };
     }
     if prev_sheet.as_ref().is_some_and(|prev| prev != &ds.id) {
         state.inline_edit = None;

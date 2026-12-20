@@ -37,49 +37,14 @@ use crate::common::{contingency_sheet, ok_cmd, rs, session_with};
 /// ledger entry is removed as soon as the tracked bug is fixed.
 static XFAIL_ENTRIES: &[XfailEntry] = &[
     XfailEntry {
-        id: "CB-R28-17-01",
-        case_key: "two_group/unpaired_t/scale_y/stress/8e270",
-        reason: "unpaired_t squares deviations without max-abs pre-scaling, overflowing at 2^900",
-    },
-    XfailEntry {
-        id: "CB-R28-17-01",
-        case_key: "two_group/unpaired_t/scale_y/stress/1e-200",
-        reason: "unpaired_t squares deviations without max-abs pre-scaling, underflowing variance to 0 at 1e-200",
-    },
-    XfailEntry {
-        id: "CB-R28-17-02",
-        case_key: "two_group/welch_t/scale_y/stress/8e270",
-        reason: "welch_t squares deviations without max-abs pre-scaling, overflowing df to NaN at 2^900",
-    },
-    XfailEntry {
         id: "CB-R28-17-03",
         case_key: "one_way/ordinary_anova/scale_y/stress/8e270",
         reason: "ordinary_anova SS overflows to Inf/NaN at 2^900 without max-abs pre-scaling",
     },
     XfailEntry {
-        id: "CB-R28-17-03",
-        case_key: "one_way/ordinary_anova/scale_y/stress/1e-200",
-        reason: "ordinary_anova SS underflows to 0/0 (P=1) at 1e-200 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-04",
-        case_key: "one_way/welch_anova/scale_y/stress/8e270",
-        reason: "welch_anova variance overflows at 2^900 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-04",
-        case_key: "one_way/brown_forsythe_and_welch/scale_y/stress/8e270",
-        reason: "brown_forsythe_and_welch variance overflows at 2^900 without max-abs pre-scaling",
-    },
-    XfailEntry {
         id: "CB-R28-17-05",
         case_key: "one_way/repeated_measures/scale_y/stress/8e270",
         reason: "repeated_measures covariance matrix overflows at 2^900 without max-abs pre-scaling",
-    },
-    XfailEntry {
-        id: "CB-R28-17-05",
-        case_key: "one_way/repeated_measures/scale_y/stress/1e-200",
-        reason: "repeated_measures SS underflows to 0/0 (P=1) at 1e-200 without max-abs pre-scaling",
     },
 ];
 

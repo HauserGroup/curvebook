@@ -62,6 +62,13 @@ fn sample_budget_constants_match_doc_limits() {
     assert!(matches!(validate_sample_budget(usize::MAX, 2), Err(MonteCarloExecError::Domain(_))));
 }
 
+fn mc_result_sheet_unchecked(source_id: &SheetId, mc: MonteCarloSpec) -> ResultSheet {
+    let valid = AnalysisSpec::new(SheetId::new("res-mc"), source_id.clone(), AnalysisKind::MonteCarloSimulation(MonteCarloSpec::default())).unwrap();
+    let mut rs = ResultSheet::new(valid).unwrap();
+    rs.analysis.kind = AnalysisKind::MonteCarloSimulation(mc);
+    rs
+}
+
 #[test]
 fn hostile_tracked_scalars_exceeding_count_limit_rejected_before_iterations() {
     let (doc, source_ds, down_id) = fixture_with_downstream();
@@ -74,7 +81,14 @@ fn hostile_tracked_scalars_exceeding_count_limit_rejected_before_iterations() {
             hit_rules: Vec::new(),
             exclude_flagged_fits: false,
         };
-        let existing = mc_result_sheet(&source_ds.id, mc);
+        assert!(
+            matches!(
+                AnalysisSpec::new(SheetId::new("res-mc"), source_ds.id.clone(), AnalysisKind::MonteCarloSimulation(mc.clone())),
+                Err(curvebook_doc::DocError::TooManyDataSets { count, max }) if count == scalar_count && max == MAX_MC_TRACKED_SCALARS
+            ),
+            "AnalysisSpec::new must reject {scalar_count} tracked_scalars at construction"
+        );
+        let existing = mc_result_sheet_unchecked(&source_ds.id, mc);
         // Passing a pre-set cancellation flag proves validation fails before entering the iteration loop.
         let cancelled = AtomicBool::new(true);
         let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, Some(&cancelled), stub_descriptive_executor);
@@ -118,7 +132,14 @@ fn hit_rules_exceeding_limit_rejected_cleanly() {
         hit_rules,
         exclude_flagged_fits: false,
     };
-    let existing = mc_result_sheet(&source_ds.id, mc);
+    assert!(
+        matches!(
+            AnalysisSpec::new(SheetId::new("res-mc"), source_ds.id.clone(), AnalysisKind::MonteCarloSimulation(mc.clone())),
+            Err(curvebook_doc::DocError::TooManyDataSets { count: 65, max }) if max == MAX_MC_HIT_RULES
+        ),
+        "AnalysisSpec::new must reject 65 hit_rules at construction"
+    );
+    let existing = mc_result_sheet_unchecked(&source_ds.id, mc);
     let res = run_monte_carlo_with_executor(&doc, &existing, &source_ds, None, stub_descriptive_executor);
     assert!(
         matches!(res, Err(MonteCarloExecError::Domain(ref msg)) if msg.contains("hit_rules")),

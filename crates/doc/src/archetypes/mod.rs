@@ -192,6 +192,42 @@ impl TableArchetype {
         }
     }
 
+    /// Raw column title for primary data-set / cohort / variable / group column `col`,
+    /// or `None` when `col` is out of bounds.
+    #[must_use]
+    pub fn column_title(&self, col: usize) -> Option<&str> {
+        if let Some(cols) = self.data_set_columns() {
+            return cols.get(col).map(|c| c.title.as_str());
+        }
+        match self {
+            Self::MultipleVariables(t) => t.variables.get(col).map(|v| v.title.as_str()),
+            Self::Nested(t) => t.groups.get(col).map(|g| g.title.as_str()),
+            Self::Xy(_) | Self::Column(_) | Self::Grouped(_) | Self::Contingency(_) | Self::Survival(_) | Self::PartsOfWhole(_) => None,
+        }
+    }
+
+    /// Borrow the row-title slice (`slice_labels` for [`TableArchetype::PartsOfWhole`],
+    /// `row_titles` for all other archetypes).
+    #[must_use]
+    pub fn row_titles(&self) -> &[String] {
+        match self {
+            Self::Xy(t) => &t.row_titles,
+            Self::Column(t) => &t.row_titles,
+            Self::Grouped(t) => &t.row_titles,
+            Self::Contingency(t) => &t.row_titles,
+            Self::Survival(t) => &t.row_titles,
+            Self::PartsOfWhole(t) => &t.slice_labels,
+            Self::MultipleVariables(t) => &t.row_titles,
+            Self::Nested(t) => &t.row_titles,
+        }
+    }
+
+    /// Raw row title (or slice label for [`TableArchetype::PartsOfWhole`]) at `row`, if present.
+    #[must_use]
+    pub fn row_title(&self, row: usize) -> Option<&str> {
+        self.row_titles().get(row).map(String::as_str)
+    }
+
     /// Resolve the [`crate::CellParseMode`] for newly entered, pasted, or imported cells in
     /// column `col` (`docs/design-philosophy.md` §1.1, `DP4`, `R36.8`).
     ///
@@ -759,5 +795,59 @@ mod shift_rows_tests {
                 PlateCellOrigin { coord: CellCoord::new(1, 0, 0), well: String::from("A01") },
             ]
         );
+    }
+
+    #[test]
+    fn column_and_row_title_accessors_cover_all_eight_archetypes() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).unwrap();
+        xy.data_sets[0].title = String::from("XY-Y");
+        xy.row_titles = vec![String::from("r0"), String::from("r1")];
+
+        let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap();
+        col.data_sets[0].title = String::from("Col-A");
+        col.row_titles = vec![String::from("c0"), String::from("c1")];
+
+        let mut grp = GroupedTable::new(SubcolumnMode::RawReplicates(2), 1, 2).unwrap();
+        grp.data_sets[0].title = String::from("Grp-A");
+        grp.row_titles = vec![String::from("g0"), String::from("g1")];
+
+        let mut cont = ContingencyTable::new(1, 2).unwrap();
+        cont.data_sets[0].title = String::from("Cont-A");
+        cont.row_titles = vec![String::from("ct0"), String::from("ct1")];
+
+        let mut surv = SurvivalTable::new(1, 2).unwrap();
+        surv.cohorts[0].title = String::from("Cohort-1");
+        surv.row_titles = vec![String::from("s0"), String::from("s1")];
+
+        let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
+        pow.data_sets[0].title = String::from("Slice-Val");
+        pow.slice_labels = vec![String::from("Slice-0"), String::from("Slice-1")];
+
+        let mut mv = MultipleVariablesTable::new(1, 2).unwrap();
+        mv.variables[0].title = String::from("Var-1");
+        mv.row_titles = vec![String::from("m0"), String::from("m1")];
+
+        let mut nested = NestedTable::new(1, 2, 2).unwrap();
+        nested.groups[0].title = String::from("Nest-1");
+        nested.row_titles = vec![String::from("n0"), String::from("n1")];
+
+        let cases = [
+            (TableArchetype::Xy(xy), "XY-Y", "r0", "r1"),
+            (TableArchetype::Column(col), "Col-A", "c0", "c1"),
+            (TableArchetype::Grouped(grp), "Grp-A", "g0", "g1"),
+            (TableArchetype::Contingency(cont), "Cont-A", "ct0", "ct1"),
+            (TableArchetype::Survival(surv), "Cohort-1", "s0", "s1"),
+            (TableArchetype::PartsOfWhole(pow), "Slice-Val", "Slice-0", "Slice-1"),
+            (TableArchetype::MultipleVariables(mv), "Var-1", "m0", "m1"),
+            (TableArchetype::Nested(nested), "Nest-1", "n0", "n1"),
+        ];
+        for (arch, expected_col, expected_r0, expected_r1) in cases {
+            assert_eq!(arch.column_title(0), Some(expected_col));
+            assert_eq!(arch.column_title(1), None);
+            assert_eq!(arch.row_title(0), Some(expected_r0));
+            assert_eq!(arch.row_title(1), Some(expected_r1));
+            assert_eq!(arch.row_title(2), None);
+            assert_eq!(arch.row_titles(), &[String::from(expected_r0), String::from(expected_r1)]);
+        }
     }
 }

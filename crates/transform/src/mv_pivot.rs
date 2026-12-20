@@ -598,7 +598,7 @@ struct ReplicateSlotMapper {
 impl ReplicateSlotMapper {
     fn from_values<I: IntoIterator<Item = f64>>(vals: I) -> Self {
         let mut sorted: Vec<f64> = vals.into_iter().filter(|v| v.is_finite()).map(normalize_zero).collect();
-        sorted.sort_by(f64::total_cmp);
+        sorted.sort_unstable_by(f64::total_cmp);
         sorted.dedup_by(|a, b| a.to_bits() == b.to_bits());
         let all_int = sorted.iter().all(|&v| v.fract() == 0.0 && v >= 0.0 && v <= (MAX_SUBCOLUMNS as f64));
         let one_based_int = !sorted.is_empty() && all_int && sorted.iter().all(|&v| v >= 1.0);

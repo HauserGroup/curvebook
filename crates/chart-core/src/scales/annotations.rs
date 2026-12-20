@@ -171,16 +171,7 @@ pub fn legend_entries_from_graph_spec(graph: &GraphSpec, doc: &ProjectDocument) 
 }
 
 pub(crate) fn data_set_title(archetype: &TableArchetype, idx: usize) -> Option<&str> {
-    match archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(idx).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(idx).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(idx).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(idx).map(|g| g.title.as_str()),
-    }
+    archetype.column_title(idx)
 }
 
 pub(crate) fn entry_from_gdo(label: String, gdo: &curvebook_doc::GraphicalDataObject, fallback: Rgba8) -> LegendEntry {

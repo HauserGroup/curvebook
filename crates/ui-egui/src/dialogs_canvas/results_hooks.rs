@@ -614,32 +614,12 @@ fn collect_column_title_hooks(doc: &ProjectDocument, preset: &crate::LocalePrese
     }
 }
 
-// TODO(wave15): move to curvebook_doc::TableArchetype::{column_title,row_title} and delegate data_grid/headers.rs, methods-report, and tools
 pub(crate) fn data_column_title(sheet: &DataSheet, col_idx: usize) -> Option<&str> {
-    match &sheet.archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col_idx).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col_idx).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col_idx).map(|g| g.title.as_str()),
-    }
+    sheet.archetype.column_title(col_idx)
 }
 
-// TODO(wave15): move to curvebook_doc::TableArchetype::row_title and delegate data_grid/headers.rs
 pub(crate) fn data_row_title(arch: &TableArchetype, row_idx: usize) -> Option<&str> {
-    match arch {
-        TableArchetype::Xy(t) => t.row_titles.get(row_idx).map(String::as_str),
-        TableArchetype::Column(t) => t.row_titles.get(row_idx).map(String::as_str),
-        TableArchetype::Grouped(t) => t.row_titles.get(row_idx).map(String::as_str),
-        TableArchetype::Contingency(t) => t.row_titles.get(row_idx).map(String::as_str),
-        TableArchetype::Survival(t) => t.row_titles.get(row_idx).map(String::as_str),
-        TableArchetype::PartsOfWhole(t) => t.slice_labels.get(row_idx).map(String::as_str),
-        TableArchetype::MultipleVariables(t) => t.row_titles.get(row_idx).map(String::as_str),
-        TableArchetype::Nested(t) => t.row_titles.get(row_idx).map(String::as_str),
-    }
+    arch.row_title(row_idx)
 }
 
 /// Serialize a [`ResultSheet`] selection (or full active tab when `force_full` is true) into TSV

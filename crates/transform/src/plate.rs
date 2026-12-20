@@ -458,7 +458,7 @@ fn build_treatment_grid(treatments: &[TreatmentPoint]) -> Result<TreatmentGrid, 
     }
 
     let mut x_values: Vec<f64> = x_by_bits.into_values().collect();
-    x_values.sort_by(f64::total_cmp);
+    x_values.sort_unstable_by(f64::total_cmp);
 
     let x_row_by_bits: BTreeMap<u64, usize> = x_values.iter().enumerate().map(|(r, &x)| (normalize_zero(x).to_bits(), r)).collect();
     let rep_slot_map: BTreeMap<usize, usize> = rep_set.into_iter().enumerate().map(|(s, rep)| (rep, s)).collect();

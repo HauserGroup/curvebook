@@ -1667,7 +1667,7 @@ pub fn lilliefors_ks_test_at_alpha(values: &[f64], alpha: f64) -> Option<Normali
     if n < 5 {
         return None;
     }
-    sorted.sort_by(f64::total_cmp);
+    sorted.sort_unstable_by(f64::total_cmp);
     let d_max = lilliefors_d_from_sorted(&sorted).ok()?;
     let p_value = lilliefors_p_value(d_max, n).ok()?;
 

@@ -974,16 +974,7 @@ fn build_group_slice(sheet: &DataSheet, spec: &GroupSliceSpec) -> VisibleGroupHe
 }
 
 fn group_title(arch: &TableArchetype, col: usize) -> &str {
-    match arch {
-        TableArchetype::Xy(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(col).map_or("", |d| d.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(col).map_or("", |v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(col).map_or("", |g| g.title.as_str()),
-    }
+    arch.column_title(col).unwrap_or("")
 }
 
 /// O(1) subcolumn label lookup avoiding allocating `Vec<String>` across `RawReplicates(1000)`.

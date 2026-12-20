@@ -23,8 +23,8 @@ use curvebook_palette::Rgba8;
 use serde_json::json;
 
 use super::common::{
-    ExternalArchiveZipBuilder, RawZipEntry, build_raw_zip, build_zip_entries, encode_rgba_png, prism_fdr_mc, prism_mc, prism_pairwise_result,
-    prism_post_test_params, prism_stat_mc,
+    ExternalArchiveZipBuilder, RawZipEntry, archive_fdr_mc, archive_mc, archive_pairwise_result, archive_post_test_params, archive_stat_mc,
+    build_raw_zip, build_zip_entries, encode_rgba_png,
 };
 
 #[test]
@@ -439,10 +439,12 @@ fn external_archive_design_key_normalization_and_evidence_bar() {
     );
     let no_post_stat_none = extract_analysis_design_key(
         "ONE_WAY_ANOVA",
-        &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_stat_mc("NO_TEST", None, None)),
+        &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_stat_mc("NO_TEST", None, None)),
     );
-    let no_post_fdr_none =
-        extract_analysis_design_key("ONE_WAY_ANOVA", &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_fdr_mc("NONE", None, None)));
+    let no_post_fdr_none = extract_analysis_design_key(
+        "ONE_WAY_ANOVA",
+        &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_fdr_mc("NONE", None, None)),
+    );
     assert_eq!((no_post_absent.post_test_family.as_deref(), no_post_absent.post_test.as_deref()), (None, None));
     assert_eq!(no_post_absent, no_post_explicit);
     assert_eq!(no_post_absent, no_post_stat_none);
@@ -450,7 +452,7 @@ fn external_archive_design_key_normalization_and_evidence_bar() {
 
     let uncorrected = extract_analysis_design_key(
         "ONE_WAY_ANOVA",
-        &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), json!({"type": "NO_CORRECTION", "statistical": {"test": "TUKEY"}})),
+        &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), json!({"type": "NO_CORRECTION", "statistical": {"test": "TUKEY"}})),
     );
     assert_eq!((uncorrected.post_test_family.as_deref(), uncorrected.post_test.as_deref()), (Some("ALL_VS_ALL"), Some("NO_CORRECTION")));
     assert_ne!(uncorrected, no_post_absent);
@@ -458,18 +460,18 @@ fn external_archive_design_key_normalization_and_evidence_bar() {
 
     let tukey = extract_analysis_design_key(
         "ONE_WAY_ANOVA",
-        &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_stat_mc("TUKEY_HSD", None, None)),
+        &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_stat_mc("TUKEY_HSD", None, None)),
     );
     assert_eq!((tukey.post_test_family.as_deref(), tukey.post_test.as_deref()), (Some("ALL_VS_ALL"), Some("TUKEY")));
     assert_eq!(tukey.canonical_label(), format!("{tukey}"));
 
     let dunnett = extract_analysis_design_key(
         "ONE_WAY_ANOVA",
-        &prism_post_test_params(
+        &archive_post_test_params(
             "ORDINARY_ANOVA",
             None,
             json!({"type": "CONTROL_VS_ALL", "controlID": {"col": {"idx": 0}}}),
-            prism_stat_mc("DUNNET", None, None),
+            archive_stat_mc("DUNNET", None, None),
         ),
     );
     assert_eq!((dunnett.post_test_family.as_deref(), dunnett.post_test.as_deref()), (Some("CONTROL_VS_ALL"), Some("DUNNETT")));
@@ -507,7 +509,7 @@ fn external_archive_design_key_normalization_and_evidence_bar() {
 #[test]
 fn external_archive_verified_designs_promote_clean_and_block_unverified() {
     let mk_post = |design: &str, family: &str, mc_type: &str, test: &str| {
-        prism_post_test_params(
+        archive_post_test_params(
             design,
             None,
             json!({"type": family, "controlID": {"col": {"idx": 0}}}),
@@ -533,11 +535,11 @@ fn external_archive_verified_designs_promote_clean_and_block_unverified() {
         ("ONE_WAY_ANOVA", mk_post("ORDINARY_ANOVA", "CONTROL_VS_ALL", "STATISTICAL", "DUNNET")),
         (
             "ONE_WAY_ANOVA",
-            prism_post_test_params(
+            archive_post_test_params(
                 "ORDINARY_ANOVA",
                 None,
                 json!({"type": "SELECTED_VS_SELECTED", "selectedPairIDList": [[{"col": {"idx": 0}}, {"col": {"idx": 1}}]]}),
-                prism_stat_mc("BONFERRONI_SIDAK", None, None),
+                archive_stat_mc("BONFERRONI_SIDAK", None, None),
             ),
         ),
         ("ONE_WAY_ANOVA", mk_post("KRUSKAL_WALLIS_TEST", "CONTROL_VS_ALL", "STATISTICAL", "DUNN")),
@@ -625,7 +627,7 @@ fn external_archive_source_sheet_option_compatibility_blocks_multi_subcolumn_ave
 
 #[test]
 fn external_archive_pairwise_p_abs_tol_accepts_as190_tail_noise_and_keeps_mean_diff_strict() {
-    let mut results = prism_pairwise_result(
+    let mut results = archive_pairwise_result(
         "ordinaryAnovaModel",
         0,
         1,
@@ -771,7 +773,7 @@ fn issue_77_bonferroni_sidak_maps_to_sidak_across_anova_designs() {
 
     let make_params = |class: &str, design: &str, family: &str, test: &str, adj: bool| {
         let md = (class == "TWO_WAY_ANOVA" && family == "ALL_VS_ALL").then_some("COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SEPARATE_FAMILIES");
-        prism_post_test_params(design, md, json!({"type": family, "controlID": {"col": {"idx": 0}}}), prism_stat_mc(test, Some(0.05), Some(adj)))
+        archive_post_test_params(design, md, json!({"type": family, "controlID": {"col": {"idx": 0}}}), archive_stat_mc(test, Some(0.05), Some(adj)))
     };
 
     type Case = (&'static str, &'static str, &'static str, &'static str, &'static str, bool, Option<M>);
@@ -822,7 +824,7 @@ fn issue_78_control_vs_all_one_way_and_two_way_translation_and_selection_validat
     use curvebook_doc::{FactorialAnovaSpec, FactorialComparisonFamilyMode as Fam, MultiplicityMethod as M, OneWayAnovaSpec};
 
     let one_way_params = |design: &str, mc_type: &str, test: &str, ctrl_col: usize| {
-        prism_post_test_params(design, None, json!({"type": "CONTROL_VS_ALL", "controlID": {"col": {"idx": ctrl_col}}}), prism_mc(mc_type, test))
+        archive_post_test_params(design, None, json!({"type": "CONTROL_VS_ALL", "controlID": {"col": {"idx": ctrl_col}}}), archive_mc(mc_type, test))
     };
 
     // One-way CONTROL_VS_ALL: every supported family translates with sheet control_column preserved.
@@ -869,7 +871,7 @@ fn issue_78_control_vs_all_one_way_and_two_way_translation_and_selection_validat
 
     // Two-way CONTROL_VS_ALL: meansDesignType + controlID.{col|row}.idx -> (control_factor, mode).
     let two_way_params = |md: &str, mc_type: &str, test: &str, ctrl_id: serde_json::Value| {
-        prism_post_test_params("ORDINARY_ANOVA", Some(md), json!({"type": "CONTROL_VS_ALL", "controlID": ctrl_id}), prism_mc(mc_type, test))
+        archive_post_test_params("ORDINARY_ANOVA", Some(md), json!({"type": "CONTROL_VS_ALL", "controlID": ctrl_id}), archive_mc(mc_type, test))
     };
     const CR_S: &str = "COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SEPARATE_FAMILIES";
     const RC_S: &str = "COMPARE_CELLS_BY_ROWS_WITHIN_COLUMNS_SEPARATE_FAMILIES";
@@ -925,7 +927,7 @@ fn issue_76_selected_pairs_one_way_and_two_way_translation_and_selection_validat
     let col_pair = |a: usize, b: usize| json!([{"col": {"idx": a}}, {"col": {"idx": b}}]);
     let row_pair = |a: usize, b: usize| json!([{"row": {"idx": a}}, {"row": {"idx": b}}]);
     let one_way_params = |design: &str, mc_type: &str, test: &str, pair_list: serde_json::Value| {
-        prism_post_test_params(design, None, json!({"type": "SELECTED_VS_SELECTED", "selectedPairIDList": pair_list}), prism_mc(mc_type, test))
+        archive_post_test_params(design, None, json!({"type": "SELECTED_VS_SELECTED", "selectedPairIDList": pair_list}), archive_mc(mc_type, test))
     };
 
     // One-way SELECTED_VS_SELECTED: every supported method translates cleanly and preserves exact sheet pairs.
@@ -991,11 +993,11 @@ fn issue_76_selected_pairs_one_way_and_two_way_translation_and_selection_validat
 
     // Two-way SELECTED_VS_SELECTED: supported 1D row/col designs translate cleanly.
     let two_way_params = |md: &str, mc_type: &str, test: &str, pair_list: serde_json::Value| {
-        prism_post_test_params(
+        archive_post_test_params(
             "ORDINARY_ANOVA",
             Some(md),
             json!({"type": "SELECTED_VS_SELECTED", "selectedPairIDList": pair_list}),
-            prism_mc(mc_type, test),
+            archive_mc(mc_type, test),
         )
     };
 
@@ -1212,7 +1214,7 @@ fn external_archive_pairwise_crosswalk_matches_unordered_pairs_and_skips_invalid
 
 #[test]
 fn external_archive_pairwise_crosswalk_fdr_q_and_individual_p() {
-    let fdr_kw_json = prism_pairwise_result(
+    let fdr_kw_json = archive_pairwise_result(
         "kruskalWallisTestModel",
         0,
         1,
@@ -1245,7 +1247,7 @@ fn external_archive_pairwise_crosswalk_fdr_q_and_individual_p() {
     assert_eq!((fdr_diag.pairwise_compared_count, fdr_diag.pairwise_disagreements), (1, 1));
     assert_eq!((fdr_diag.disagreements[0].key.as_str(), fdr_diag.disagreements[0].symbol.as_str()), ("Pairwise FDR q", "q"));
 
-    let indiv_json = prism_pairwise_result(
+    let indiv_json = archive_pairwise_result(
         "brownForsytheAnovaModel",
         0,
         2,
@@ -2875,7 +2877,7 @@ fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_threshol
     // 1. Two-way ALL_VS_ALL maps meansDesignType, blocks COMPARE_CELLS & missing meansDesignType & DUNN.
     let two_way_ok = translate_analysis_parameters(
         "TWO_WAY_ANOVA",
-        &prism_post_test_params(
+        &archive_post_test_params(
             "ORDINARY_ANOVA",
             Some("COMPARE_CELLS_BY_COLUMNS_WITHIN_ROWS_SEPARATE_FAMILIES"),
             all_vs_all(),
@@ -2895,14 +2897,14 @@ fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_threshol
     assert!((multiplicity.threshold - 0.01).abs() < 1e-12);
 
     for (md, test) in [(Some("COMPARE_CELLS"), "TUKEY"), (Some("COMPARE_COLUMNS"), "DUNN"), (None, "TUKEY")] {
-        let p = prism_post_test_params("ORDINARY_ANOVA", md, all_vs_all(), prism_stat_mc(test, None, None));
+        let p = archive_post_test_params("ORDINARY_ANOVA", md, all_vs_all(), archive_stat_mc(test, None, None));
         assert!(!translate_analysis_parameters("TWO_WAY_ANOVA", &p).unwrap().blocking_options.is_empty(), "expected blocking for {md:?}/{test}");
     }
 
     // 2. FDR Q option and invalid thresholds.
     let fdr_q = translate_analysis_parameters(
         "ONE_WAY_ANOVA",
-        &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_fdr_mc("TWO_STAGE_BKY", Some(0.1), None)),
+        &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_fdr_mc("TWO_STAGE_BKY", Some(0.1), None)),
     )
     .unwrap();
     assert!(fdr_q.blocking_options.is_empty());
@@ -2911,7 +2913,7 @@ fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_threshol
 
     let bad_alpha = translate_analysis_parameters(
         "ONE_WAY_ANOVA",
-        &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_stat_mc("TUKEY", Some(1.5), None)),
+        &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_stat_mc("TUKEY", Some(1.5), None)),
     )
     .unwrap();
     assert!(!bad_alpha.blocking_options.is_empty());
@@ -2920,7 +2922,7 @@ fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_threshol
     for pct in [1.0_f64, 5.0, 10.0] {
         let tr = translate_analysis_parameters(
             "ONE_WAY_ANOVA",
-            &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_fdr_mc("TWO_STAGE_BKY", None, Some(pct))),
+            &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_fdr_mc("TWO_STAGE_BKY", None, Some(pct))),
         )
         .unwrap();
         assert!(tr.blocking_options.is_empty(), "pct={pct}: {:?}", tr.blocking_options);
@@ -2931,7 +2933,7 @@ fn prism_multiplicity_fixes_no_correction_two_way_means_design_dunn_and_threshol
     for bad_pct in [0.0_f64, 100.0, -5.0] {
         let tr = translate_analysis_parameters(
             "ONE_WAY_ANOVA",
-            &prism_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), prism_fdr_mc("TWO_STAGE_BKY", None, Some(bad_pct))),
+            &archive_post_test_params("ORDINARY_ANOVA", None, all_vs_all(), archive_fdr_mc("TWO_STAGE_BKY", None, Some(bad_pct))),
         )
         .unwrap();
         assert!(!tr.blocking_options.is_empty(), "expected blocking for invalid discoveryLevel={bad_pct}");

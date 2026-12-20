@@ -897,7 +897,7 @@ fn build_scan_grid(lo: f64, hi: f64, anchor: Option<f64>) -> Vec<f64> {
     {
         grid.push(a);
     }
-    grid.sort_by(f64::total_cmp);
+    grid.sort_unstable_by(f64::total_cmp);
     grid.dedup_by(|a, b| (*a - *b).abs() <= 1e-15 * a.abs().max(b.abs()).max(f64::MIN_POSITIVE));
     grid
 }

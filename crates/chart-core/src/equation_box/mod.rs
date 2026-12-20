@@ -34,7 +34,6 @@ mod render;
 
 use curvebook_doc::{
     AnalysisKind, EquationDisplayMode, IdentifiabilityMode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTabKind, SheetId,
-    TableArchetype,
 };
 use curvebook_fit::tex_format::{
     format_linear_regression_equation_tex, format_model_equation_tex_for_dataset, format_number_sig_figs, format_polynomial_equation_tex,
@@ -187,16 +186,7 @@ pub const fn is_parametric_equation_analysis(kind: &AnalysisKind) -> bool {
 pub(crate) fn dataset_title_for_result<'a>(doc: &'a ProjectDocument, res: &ResultSheet, data_set_index: usize) -> Option<&'a str> {
     let src = res.analysis.source_sheet_id.as_ref()?;
     let ds = crate::resolve_data_sheet_or_upstream(doc, src)?;
-    let raw = match &ds.archetype {
-        TableArchetype::Xy(t) => t.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Column(t) => t.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Grouped(t) => t.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Contingency(t) => t.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::Survival(t) => t.cohorts.get(data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::PartsOfWhole(t) => t.data_sets.get(data_set_index).map(|c| c.title.as_str()),
-        TableArchetype::MultipleVariables(t) => t.variables.get(data_set_index).map(|v| v.title.as_str()),
-        TableArchetype::Nested(t) => t.groups.get(data_set_index).map(|g| g.title.as_str()),
-    }?;
+    let raw = ds.archetype.column_title(data_set_index)?;
     let trimmed = raw.trim();
     (!trimmed.is_empty()).then_some(trimmed)
 }

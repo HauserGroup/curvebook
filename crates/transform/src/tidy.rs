@@ -481,7 +481,7 @@ fn pivot_tidy_to_xy(
     let x_row_excluded = |bits: u64| x_any_excluded_bits.contains(&bits) && !x_any_active_bits.contains(&bits);
 
     let mut x_vals: Vec<f64> = x_by_bits.into_values().collect();
-    x_vals.sort_by(f64::total_cmp);
+    x_vals.sort_unstable_by(f64::total_cmp);
     let x_row_by_bits: BTreeMap<u64, usize> = x_vals.iter().enumerate().map(|(r, &x)| (normalize_zero(x).to_bits(), r)).collect();
 
     let (use_named_reps, rep_slots) = build_replicate_slot_map(records, mapping.replicate_col.is_some(), decimal_sep)?;
