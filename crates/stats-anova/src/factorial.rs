@@ -120,7 +120,7 @@ pub(crate) struct TermSpec {
 #[derive(Debug, Clone)]
 pub(crate) struct CellSampleStats {
     pub(crate) count: usize,
-    pub(crate) var_unbiased: f64,
+    pub(crate) sd_unbiased: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -132,7 +132,7 @@ pub(crate) struct OlsPostHocModel {
     pub(crate) beta: Vec<f64>,
     pub(crate) cov_unscaled: DenseMatrix,
     pub(crate) row_proj: DenseMatrix,
-    pub(crate) ms_resid: f64,
+    pub(crate) sd_resid: f64,
     pub(crate) df_resid: f64,
     pub(crate) cell_stats: std::collections::BTreeMap<Vec<usize>, CellSampleStats>,
 }
@@ -177,8 +177,8 @@ pub(crate) fn build_cell_stats_map(rows: &[(Vec<usize>, f64)]) -> Result<std::co
     for (cell, vals) in grouped {
         let count = vals.len();
         let m = SummaryMoments::from_slice(&vals)?;
-        let var_unbiased = if count >= 2 && m.css.is_finite() { (m.css / ((count - 1) as f64)).max(0.0) } else { 0.0 };
-        out.insert(cell, CellSampleStats { count, var_unbiased });
+        let sd_unbiased = if count >= 2 { m.sample_sd()? } else { 0.0 };
+        out.insert(cell, CellSampleStats { count, sd_unbiased });
     }
     Ok(out)
 }
@@ -286,14 +286,18 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
 
     let total_cols = cols.len();
     let full_x = columns_to_matrix(&cols, n_obs)?;
-    let (full_sol, _) = solve_linear_least_squares(&full_x, &y)?;
-    let ss_resid = full_sol.rss.max(0.0);
+    let (y_scale, y_m2) = y_moments.scaled_m2();
+    let y_mean = y_moments.mean;
+    let rescale_y = y_scale != 1.0 || y_m2 == 0.0;
+    let y_work: Vec<f64> = if rescale_y { y.iter().map(|&v| (v - y_mean) / y_scale).collect() } else { y };
+    let (full_sol, _) = solve_linear_least_squares(&full_x, &y_work)?;
+    let ss_resid_s = full_sol.rss.max(0.0);
     let df_resid = full_sol.df_residual as f64;
     if df_resid <= 0.0 {
         return Err(StatsError::InsufficientSampleSize { context: "factorial ANOVA design df", required: total_cols + 1, actual: n_obs });
     }
-    let ms_resid = ss_resid / df_resid;
-    let ss_total = y_moments.css.max(ss_resid);
+    let ms_resid_s = ss_resid_s / df_resid;
+    let ss_total_s = y_m2.max(ss_resid_s);
 
     let unbalanced = is_design_unbalanced(&data.rows, &data.factor_levels);
     let mut out_terms = Vec::with_capacity(terms.len());
@@ -308,26 +312,40 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
                     }
                 }
                 let red_x = columns_to_matrix(&dropped_cols, n_obs)?;
-                let (red_sol, _) = solve_linear_least_squares(&red_x, &y)?;
-                let ss_t = (red_sol.rss - ss_resid).max(0.0);
+                let (red_sol, _) = solve_linear_least_squares(&red_x, &y_work)?;
+                let ss_t_s = (red_sol.rss - ss_resid_s).max(0.0);
                 let df_t = full_sol.rank.saturating_sub(red_sol.rank) as f64;
-                out_terms.push(build_factorial_term(&t.name, ss_t, df_t, ms_resid, ss_resid, ss_total)?);
+                out_terms.push(build_factorial_term_scaled(&t.name, ss_t_s, df_t, ms_resid_s, ss_resid_s, ss_total_s, y_scale)?);
             }
         }
         SumOfSquaresType::TypeI => {
             let mut prev_cols = vec![cols[0].clone()];
-            let mut prev_rss = y_moments.css;
+            let mut prev_rss = y_m2;
             let mut prev_rank = 1_usize;
             for t in &terms {
                 prev_cols.extend_from_slice(&cols[t.col_start..(t.col_start + t.col_count)]);
                 let seq_x = columns_to_matrix(&prev_cols, n_obs)?;
-                let (seq_sol, _) = solve_linear_least_squares(&seq_x, &y)?;
-                let ss_t = (prev_rss - seq_sol.rss).max(0.0);
+                let (seq_sol, _) = solve_linear_least_squares(&seq_x, &y_work)?;
+                let ss_t_s = (prev_rss - seq_sol.rss).max(0.0);
                 let df_t = seq_sol.rank.saturating_sub(prev_rank) as f64;
                 prev_rss = seq_sol.rss;
                 prev_rank = seq_sol.rank;
-                out_terms.push(build_factorial_term(&t.name, ss_t, df_t, ms_resid, ss_resid, ss_total)?);
+                out_terms.push(build_factorial_term_scaled(&t.name, ss_t_s, df_t, ms_resid_s, ss_resid_s, ss_total_s, y_scale)?);
             }
+        }
+    }
+
+    let ss_resid = (ss_resid_s * y_scale) * y_scale;
+    let ms_resid = (ms_resid_s * y_scale) * y_scale;
+    let ss_total = (ss_total_s * y_scale) * y_scale;
+    let sd_resid = y_scale * ms_resid_s.sqrt();
+    let mut beta = full_sol.coefficients;
+    if rescale_y {
+        for b in &mut beta {
+            *b *= y_scale;
+        }
+        if let Some(b0) = beta.first_mut() {
+            *b0 += y_mean;
         }
     }
 
@@ -351,23 +369,24 @@ pub(crate) fn fit_factorial_anova_with_model_and_subsets(
         factor_basis,
         subsets,
         total_cols,
-        beta: full_sol.coefficients,
+        beta,
         cov_unscaled,
         row_proj,
-        ms_resid,
+        sd_resid,
         df_resid,
         cell_stats,
     };
     Ok((res, model))
 }
 
-pub(crate) fn build_factorial_term(
+fn build_factorial_term_scaled(
     name: &str,
-    ss: f64,
+    ss_s: f64,
     df: f64,
-    ms_resid: f64,
-    ss_resid: f64,
-    ss_total: f64,
+    ms_resid_s: f64,
+    ss_resid_s: f64,
+    ss_total_s: f64,
+    scale: f64,
 ) -> Result<FactorialAnovaTerm, StatsError> {
     if df <= 0.0 {
         return Ok(FactorialAnovaTerm {
@@ -383,25 +402,25 @@ pub(crate) fn build_factorial_term(
             eta_squared: None,
         });
     }
-    let ms = ss / df;
-    let f_val = if ms_resid > 0.0 {
-        ms / ms_resid
-    } else if ms > 0.0 {
+    let ms_s = ss_s / df;
+    let f_val = if ms_resid_s > 0.0 {
+        ms_s / ms_resid_s
+    } else if ms_s > 0.0 {
         f64::INFINITY
     } else {
         0.0
     };
     Ok(FactorialAnovaTerm {
         name: name.to_owned(),
-        ss,
+        ss: (ss_s * scale) * scale,
         df,
-        ms,
+        ms: (ms_s * scale) * scale,
         f_statistic: Some(f_val),
         p_value: None,
         den_df: None,
-        partial_eta_squared: Some(if ss + ss_resid > 0.0 { ss / (ss + ss_resid) } else { 0.0 }),
+        partial_eta_squared: Some(if ss_s + ss_resid_s > 0.0 { ss_s / (ss_s + ss_resid_s) } else { 0.0 }),
         partial_eta_squared_ci: None,
-        eta_squared: Some(if ss_total > 0.0 { ss / ss_total } else { 0.0 }),
+        eta_squared: Some(if ss_total_s > 0.0 { ss_s / ss_total_s } else { 0.0 }),
     })
 }
 

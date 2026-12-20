@@ -233,7 +233,13 @@ pub fn student_t_ln_pdf(t: f64, df: f64) -> Result<f64, MathError> {
         return Ok(f64::NEG_INFINITY);
     }
     let r = t.abs() / df.sqrt();
-    let ln_kernel = if r <= 1.0 { -0.5 * (df + 1.0) * (r * r).ln_1p() } else { -0.5 * (df + 1.0) * (2.0 * r.ln() + (1.0 / (r * r)).ln_1p()) };
+    let ln_kernel = if r <= 1.0 {
+        -0.5 * (df + 1.0) * (r * r).ln_1p()
+    } else {
+        let log_r = t.abs().ln() - 0.5 * df.ln();
+        let inv_r2 = if r.is_finite() { 1.0 / (r * r) } else { 0.0 };
+        -0.5 * (df + 1.0) * (2.0 * log_r + inv_r2.ln_1p())
+    };
     Ok(ln_kernel - 0.5 * df.ln() - ln_beta(0.5 * df, 0.5)?)
 }
 

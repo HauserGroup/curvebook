@@ -194,7 +194,7 @@ fn sample_ols_2x2_model(row_proj_diag: [f64; 4]) -> crate::factorial::OlsPostHoc
         beta: vec![10.0, 2.0, 3.0, 1.0],
         cov_unscaled: DenseMatrix::from_row_major(4, 4, cov).unwrap(),
         row_proj: DenseMatrix::from_row_major(4, 4, proj).unwrap(),
-        ms_resid: 1.5,
+        sd_resid: 1.5_f64.sqrt(),
         df_resid: 12.0,
         cell_stats: BTreeMap::new(),
     }
@@ -402,4 +402,162 @@ fn factorial_posthoc_context_level_mean_estimate_dispatches_all_variants() {
 
     let ctx_reml = FactorialPostHocContext::Reml(sample_reml_2x2_model(MixedModelDfMethod::Satterthwaite, true));
     assert!((ctx_reml.level_mean_estimate(1, 0).unwrap().unwrap() - 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn resolve_dunnett_loadings_rejects_mismatched_small_scale_control_variances() {
+    use super::ContrastEstimate;
+    use super::families::resolve_dunnett_loadings;
+
+    // Nanomolar scale control variances differing by 100x must NOT pass as equal (HV-194).
+    let mismatched = vec![
+        (1, 0, ContrastEstimate { diff: 1e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-12)), cov_vectors: None }),
+        (2, 0, ContrastEstimate { diff: 2e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-10)), cov_vectors: None }),
+    ];
+    assert!(resolve_dunnett_loadings(&mismatched).is_none());
+
+    // Equal nanomolar control variances still resolve exact single-factor loadings.
+    let matched = vec![
+        (1, 0, ContrastEstimate { diff: 1e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-12)), cov_vectors: None }),
+        (2, 0, ContrastEstimate { diff: 2e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((3e-12, 1e-12)), cov_vectors: None }),
+    ];
+    let loadings = resolve_dunnett_loadings(&matched).expect("equal small-scale vc should resolve");
+    assert!((loadings[0] - (0.5_f64).sqrt()).abs() < 1e-12);
+    assert!((loadings[1] - (0.25_f64).sqrt()).abs() < 1e-12);
+}
+
+#[test]
+fn paired_diff_stats_scales_cleanly_at_extreme_magnitudes() {
+    let base = [1.0, 2.0, 4.0, 5.0];
+    let (m0, se0, df0) = super::paired_diff_stats(&base).unwrap();
+    for &scale in &[1e-160_f64, 1e160_f64] {
+        let scaled: Vec<f64> = base.iter().map(|&x| x * scale).collect();
+        let (m, se, df) = super::paired_diff_stats(&scaled).unwrap();
+        assert_eq!(df, df0);
+        assert!((m - m0 * scale).abs() <= 1e-12 * (m0 * scale).abs());
+        assert!(se.is_finite() && se > 0.0, "scale={scale:e}: se={se}");
+        assert!((se - se0 * scale).abs() <= 1e-12 * (se0 * scale).abs(), "scale={scale:e}: got {se}, expected {}", se0 * scale);
+    }
+}
+
+#[test]
+fn executed_one_way_multiplicity_method_matches_all_runtime_fallbacks() {
+    use super::executed_one_way_multiplicity_method;
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+    let spec_for = |method: OneWayMethod, mult: MultiplicityMethod| OneWayAnovaSpec {
+        method,
+        multiplicity: MultiplicitySpec { method: mult, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::for_method(method)
+    };
+
+    // Rank methods -> DunnRankSum (except None, DunnRankSum, FDR).
+    for rank_m in [OneWayMethod::KruskalWallis, OneWayMethod::Friedman] {
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::TukeyHsd)), MultiplicityMethod::DunnRankSum);
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::None)), MultiplicityMethod::None);
+        assert_eq!(
+            executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::BenjaminiHochbergFdr)),
+            MultiplicityMethod::BenjaminiHochbergFdr
+        );
+    }
+    // Welch/BF -> GamesHowell for pooled studentized-range methods.
+    for w_m in [OneWayMethod::WelchAnova, OneWayMethod::BrownForsytheAndWelch] {
+        for req in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan] {
+            assert_eq!(executed_one_way_multiplicity_method(&spec_for(w_m, req)), MultiplicityMethod::GamesHowell);
+        }
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(w_m, MultiplicityMethod::DunnettT3)), MultiplicityMethod::DunnettT3);
+    }
+    // TrimmedMeansAnova -> DunnettT3 for TukeyHsd, GamesHowell, Dunnett, NewmanKeuls, Duncan.
+    for req in [
+        MultiplicityMethod::TukeyHsd,
+        MultiplicityMethod::GamesHowell,
+        MultiplicityMethod::Dunnett { control_column: 0 },
+        MultiplicityMethod::NewmanKeuls,
+        MultiplicityMethod::Duncan,
+    ] {
+        assert_eq!(
+            executed_one_way_multiplicity_method(&spec_for(OneWayMethod::TrimmedMeansAnova, req)),
+            MultiplicityMethod::DunnettT3,
+            "TrimmedMeansAnova + {req:?} must execute DunnettT3"
+        );
+    }
+    for keep in [MultiplicityMethod::HolmBonferroni, MultiplicityMethod::Bonferroni, MultiplicityMethod::Scheffe, MultiplicityMethod::None] {
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::TrimmedMeansAnova, keep)), keep);
+    }
+}
+
+#[test]
+fn reml_dunnett_factor_loadings_stay_exact_at_extreme_y_scales() {
+    use super::families::factor_loadings_from_cov_vectors;
+    use super::{RemlContrastModel, factorial_design_vector};
+    use curvebook_doc::MixedModelDfMethod;
+    use curvebook_math::linalg::DenseMatrix;
+    use std::collections::BTreeSet;
+
+    // 3-group model with unequal treatment precision and shared control variance -> exact rank-1 correlation structure.
+    let basis = vec![vec![vec![0.0, 0.0], vec![1.0, 0.0], vec![0.0, 1.0]]];
+    let subsets = vec![vec![0]];
+    let observed: BTreeSet<Vec<usize>> = (0..3).map(|g| vec![g]).collect();
+    let phi = DenseMatrix::from_row_major(3, 3, vec![0.5, -0.5, -0.5, -0.5, 0.9, 0.5, -0.5, 0.5, 1.1]).unwrap();
+    let w_info_inv = DenseMatrix::from_row_major(1, 1, vec![1.0]).unwrap();
+    let pmp = DenseMatrix::zeros(3, 3).unwrap();
+
+    let eval_at_scale = |y_scale: f64| {
+        let model = RemlContrastModel {
+            factor_levels: vec![3],
+            factor_basis: basis.clone(),
+            subsets: subsets.clone(),
+            total_cols: 3,
+            row_proj: DenseMatrix::identity(3).unwrap(),
+            col_map: vec![Some(0), Some(1), Some(2)],
+            beta: vec![1.0, 0.5, -0.3],
+            phi: phi.clone(),
+            phi_a: phi.clone(),
+            w_info_inv: w_info_inv.clone(),
+            phi_m_phi: vec![pmp.clone()],
+            n_minus_p: 24.0,
+            y_scale,
+            df_method: MixedModelDfMethod::KenwardRoger,
+            observed_cells: observed.clone(),
+        };
+        let w0 = factorial_design_vector(3, &subsets, &basis, &[0]);
+        let w1 = factorial_design_vector(3, &subsets, &basis, &[1]);
+        let w2 = factorial_design_vector(3, &subsets, &basis, &[2]);
+        let p1 = model.eval_weight_vecs(&w1, &w0).unwrap().unwrap();
+        let p2 = model.eval_weight_vecs(&w2, &w0).unwrap().unwrap();
+        factor_loadings_from_cov_vectors(&[(1, 0, p1), (2, 0, p2)]).expect("must not downgrade to SMM")
+    };
+
+    let base = eval_at_scale(1.0);
+    for &scale in &[1e-180_f64, 1e180_f64] {
+        let got = eval_at_scale(scale);
+        assert_eq!(got.len(), base.len());
+        for (a, b) in got.iter().zip(base.iter()) {
+            assert!((a - b).abs() < 1e-12, "scale={scale:e}: got {got:?} vs base {base:?}");
+        }
+    }
+}
+
+#[test]
+fn independent_contrast_sidak_ci_avoids_cancellation_at_small_alpha() {
+    use super::NamedSliceContrast;
+    use super::families::compare_independent_contrast_family;
+    use curvebook_math::dist::student_t_two_sided_isf;
+    use curvebook_stats_core::multiplicity::MultiplicityProcedure;
+
+    let m = 100_usize;
+    let ci_alpha = 1e-9_f64;
+    let df = 30.0_f64;
+    let entries: Vec<NamedSliceContrast<'_>> =
+        (0..m).map(|idx| NamedSliceContrast { id_a: idx, id_b: m, label_a: "T", label_b: "C", diff: 2.0, se: 1.0, df }).collect();
+    let expected_alpha = -((-ci_alpha).ln_1p() / (m as f64)).exp_m1();
+    let expected_half = student_t_two_sided_isf(expected_alpha, df).unwrap();
+
+    for proc in [MultiplicityProcedure::Sidak, MultiplicityProcedure::TamhaneT2] {
+        let out = compare_independent_contrast_family(&entries, proc, 0.05, ci_alpha, true).unwrap();
+        let (lo, hi) = out[0].ci.expect("Sidak/TamhaneT2 CI");
+        let got_half = 0.5 * (hi - lo);
+        let rel_err = (got_half - expected_half).abs() / expected_half;
+        assert!(rel_err < 1e-12, "proc={proc:?}: got_half={got_half}, expected={expected_half}, rel_err={rel_err}");
+    }
 }

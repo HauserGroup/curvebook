@@ -216,3 +216,10 @@ impl From<SummaryModeViolation> for CancellableStatsError {
         Self::Stats(StatsError::from(value))
     }
 }
+
+/// Returns `true` if a cooperative cancellation flag is present and has been raised.
+#[inline]
+#[must_use]
+pub fn is_cancelled(flag: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+}

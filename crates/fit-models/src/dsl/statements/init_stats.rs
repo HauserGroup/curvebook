@@ -38,6 +38,51 @@ const INIT_STAT_NAMES: [&str; 21] = [
     "SLOPEATXMAX",
 ];
 
+fn scaled_mean_slice(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return f64::NAN;
+    }
+    let mut max_abs = 0.0_f64;
+    for &v in values {
+        if !v.is_finite() {
+            return f64::NAN;
+        }
+        let a = v.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    let inv = 1.0 / max_abs;
+    let sum_s: f64 = values.iter().map(|&v| curvebook_math::scale_div(v, max_abs, inv)).sum();
+    (sum_s / values.len() as f64) * max_abs
+}
+
+fn scaled_mean_pts(pts: &[(f64, f64)], pick: impl Fn((f64, f64)) -> f64) -> f64 {
+    if pts.is_empty() {
+        return f64::NAN;
+    }
+    let mut max_abs = 0.0_f64;
+    for &p in pts {
+        let v = pick(p);
+        if !v.is_finite() {
+            return f64::NAN;
+        }
+        let a = v.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    if max_abs == 0.0 {
+        return 0.0;
+    }
+    let inv = 1.0 / max_abs;
+    let sum_s: f64 = pts.iter().map(|&p| curvebook_math::scale_div(pick(p), max_abs, inv)).sum();
+    (sum_s / pts.len() as f64) * max_abs
+}
+
 fn ols_slope(pts: &[(f64, f64)]) -> f64 {
     if pts.len() < 2 {
         return f64::NAN;
@@ -46,24 +91,68 @@ fn ols_slope(pts: &[(f64, f64)]) -> f64 {
         let (Some(&(x0, y0)), Some(&(x1, y1))) = (pts.first(), pts.get(1)) else {
             return f64::NAN;
         };
-        let dx = x1 - x0;
-        if dx == 0.0 || !dx.is_finite() {
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
             return f64::NAN;
         }
-        let slope = (y1 - y0) / dx;
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let slope = if dx.is_finite() && dy.is_finite() {
+            if dx == 0.0 {
+                return f64::NAN;
+            }
+            dy / dx
+        } else {
+            let hdx = 0.5 * x1 - 0.5 * x0;
+            if hdx == 0.0 || !hdx.is_finite() {
+                return f64::NAN;
+            }
+            (0.5 * y1 - 0.5 * y0) / hdx
+        };
         return if slope.is_finite() { slope } else { f64::NAN };
     }
-    let nf = pts.len() as f64;
-    let mx = pts.iter().map(|&(x, _)| x).sum::<f64>() / nf;
-    let my = pts.iter().map(|&(_, y)| y).sum::<f64>() / nf;
+    let mx = scaled_mean_pts(pts, |(x, _)| x);
+    let my = scaled_mean_pts(pts, |(_, y)| y);
+    if !mx.is_finite() || !my.is_finite() {
+        return f64::NAN;
+    }
+    let hx = if pts.iter().any(|&(x, _)| !(x - mx).is_finite()) { 0.5 } else { 1.0 };
+    let hy = if pts.iter().any(|&(_, y)| !(y - my).is_finite()) { 0.5 } else { 1.0 };
+    let (hmx, hmy) = (hx * mx, hy * my);
+    let mut max_dx = 0.0_f64;
+    let mut max_dy = 0.0_f64;
+    for &(x, y) in pts {
+        let adx = (hx * x - hmx).abs();
+        let ady = (hy * y - hmy).abs();
+        if adx > max_dx {
+            max_dx = adx;
+        }
+        if ady > max_dy {
+            max_dy = ady;
+        }
+    }
+    if max_dx == 0.0 || !max_dx.is_finite() || !max_dy.is_finite() {
+        return f64::NAN;
+    }
+    if max_dy == 0.0 {
+        return 0.0;
+    }
+    let inv_dx = 1.0 / max_dx;
+    let inv_dy = 1.0 / max_dy;
     let mut sxx = 0.0_f64;
     let mut sxy = 0.0_f64;
     for &(x, y) in pts {
-        let dx = x - mx;
-        sxx += dx * dx;
-        sxy += dx * (y - my);
+        let u = curvebook_math::scale_div(hx * x - hmx, max_dx, inv_dx);
+        let v = curvebook_math::scale_div(hy * y - hmy, max_dy, inv_dy);
+        sxx += u * u;
+        sxy += u * v;
     }
-    if sxx > 0.0 && sxx.is_finite() && sxy.is_finite() { sxy / sxx } else { f64::NAN }
+    if !(sxx > 0.0 && sxx.is_finite() && sxy.is_finite()) {
+        return f64::NAN;
+    }
+    let ratio = sxy / sxx;
+    let scale_ratio = max_dy / max_dx;
+    let slope = if scale_ratio.is_finite() { ratio * scale_ratio * (hx / hy) } else { ((ratio * max_dy) / max_dx) * (hx / hy) };
+    if slope.is_finite() { slope } else { f64::NAN }
 }
 
 fn collapse_replicate_knots(sorted_pts: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
@@ -73,21 +162,18 @@ fn collapse_replicate_knots(sorted_pts: &[(f64, f64)], eps: f64) -> Vec<(f64, f6
         let Some(&(x_base, _)) = sorted_pts.get(i) else {
             break;
         };
-        let mut sum_x = 0.0_f64;
-        let mut sum_y = 0.0_f64;
-        let mut count = 0_usize;
-        while let Some(&(x, y)) = sorted_pts.get(i) {
+        let start = i;
+        while let Some(&(x, _)) = sorted_pts.get(i) {
             if (x - x_base).abs() <= eps {
-                sum_x += x;
-                sum_y += y;
-                count += 1;
                 i += 1;
             } else {
                 break;
             }
         }
-        if count > 0 {
-            knots.push((sum_x / count as f64, sum_y / count as f64));
+        if i > start
+            && let Some(group) = sorted_pts.get(start..i)
+        {
+            knots.push((scaled_mean_pts(group, |(x, _)| x), scaled_mean_pts(group, |(_, y)| y)));
         }
     }
     knots
@@ -106,10 +192,20 @@ fn interpolate_y_at_x_knots(knots: &[(f64, f64)], x_target: f64) -> f64 {
         };
         if x0 <= x_target && x_target <= x1 {
             let dx = x1 - x0;
-            if dx.abs() <= 1e-15 {
-                return 0.5 * (y0 + y1);
+            if dx == 0.0 {
+                return 0.5 * y0 + 0.5 * y1;
             }
-            return y0 + (y1 - y0) * ((x_target - x0) / dx);
+            let frac = if dx.is_finite() {
+                (x_target - x0) / dx
+            } else {
+                let hdx = 0.5 * x1 - 0.5 * x0;
+                if hdx == 0.0 || !hdx.is_finite() {
+                    return 0.5 * y0 + 0.5 * y1;
+                }
+                (0.5 * x_target - 0.5 * x0) / hdx
+            };
+            let dy = y1 - y0;
+            return if dy.is_finite() { y0 + dy * frac } else { (1.0 - frac) * y0 + frac * y1 };
         }
     }
     knots.last().map_or(first_y, |&(_, y)| y)
@@ -192,14 +288,15 @@ pub(in crate::dsl) fn compute_dataset_stats(points: &[DataPoint], column_titles:
             x_at_ymax = x;
         }
     }
-    let eps = 1e-12 * (xmax - xmin).max(1e-12);
+    let x_span = xmax - xmin;
+    let eps = if x_span.is_finite() { 1e-12 * x_span } else { 2e-12 * (0.5 * xmax - 0.5 * xmin) };
     let knots = collapse_replicate_knots(&finite_pts, eps);
     let left_vals: Vec<f64> = finite_pts.iter().filter(|&&(x, _)| (x - xmin).abs() <= eps).map(|&(_, y)| y).collect();
     let right_vals: Vec<f64> = finite_pts.iter().filter(|&&(x, _)| (xmax - x).abs() <= eps).map(|&(_, y)| y).collect();
-    let y_at_xmin = if left_vals.is_empty() { finite_pts[0].1 } else { left_vals.iter().sum::<f64>() / left_vals.len() as f64 };
-    let y_at_xmax = if right_vals.is_empty() { finite_pts[finite_pts.len() - 1].1 } else { right_vals.iter().sum::<f64>() / right_vals.len() as f64 };
-    let xmid = 0.5 * (xmin + xmax);
-    let ymid = 0.5 * (ymin + ymax);
+    let y_at_xmin = if left_vals.is_empty() { finite_pts[0].1 } else { scaled_mean_slice(&left_vals) };
+    let y_at_xmax = if right_vals.is_empty() { finite_pts[finite_pts.len() - 1].1 } else { scaled_mean_slice(&right_vals) };
+    let xmid = 0.5 * xmin + 0.5 * xmax;
+    let ymid = 0.5 * ymin + 0.5 * ymax;
     let y_at_xmid = interpolate_y_at_x_knots(&knots, xmid);
     let span = ymax - ymin;
     let sign = if y_at_xmax >= y_at_xmin { 1.0 } else { -1.0 };
@@ -546,4 +643,59 @@ pub(super) fn collect_free_idents_with_declared_locals(
 pub(in crate::dsl) fn collect_free_idents(expr: &Expr, bound_locals: &BTreeSet<String>, seen: &mut BTreeSet<String>, order: &mut Vec<String>) {
     let empty_declared = HashSet::new();
     collect_free_idents_with_declared_locals(expr, bound_locals, &empty_declared, seen, order);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ols_slope_is_scale_invariant_across_extreme_and_subnormal_regimes() {
+        // oracle: exact linear relation y = 2.5 * x across normal (1e-300..1e307) and subnormal (1e-315) scales
+        for &(scale, rel_tol) in &[(1e-315_f64, 1e-8), (1e-300, 1e-12), (1e-160, 1e-12), (1e-26, 1e-12), (1.0, 1e-12), (1e160, 1e-12), (1e307, 1e-12)]
+        {
+            let pts: Vec<(f64, f64)> = (1..=6).map(|i| (i as f64 * scale, 2.5 * i as f64 * scale)).collect();
+            let s = ols_slope(&pts);
+            assert!(s.is_finite(), "ols_slope must be finite at scale {scale:e}, got {s}");
+            assert!((s - 2.5).abs() <= rel_tol * 2.5, "ols_slope mismatch at scale {scale:e}: got {s}");
+        }
+
+        // Near-overflow opposite-sign span [-1.5e308, 1.5e308] where x - mx can overflow unscaled.
+        let wide_pts = [(-1.5e308, -1.5e308), (-1.5e308, -1.5e308), (1.5e308, 1.5e308)];
+        let s_wide = ols_slope(&wide_pts);
+        assert!(s_wide.is_finite() && (s_wide - 1.0).abs() <= 1e-12, "wide slope={s_wide}");
+
+        // Degenerate cases: < 2 pts, constant X -> NaN; constant Y -> 0.0.
+        assert!(ols_slope(&[]).is_nan());
+        assert!(ols_slope(&[(1.0, 2.0)]).is_nan());
+        assert!(ols_slope(&[(3.0, 1.0), (3.0, 2.0), (3.0, 3.0)]).is_nan());
+        assert_eq!(ols_slope(&[(1.0, 7.0), (2.0, 7.0), (4.0, 7.0)]), 0.0);
+    }
+
+    #[test]
+    fn compute_dataset_stats_preserves_interpolation_knots_and_midpoints_at_extreme_scales() {
+        // Femtomolar non-uniform spacing: xmid falls asymmetrically between knots[0] and knots[1].
+        let femto_pts = [DataPoint::xy(0.0, 0.0), DataPoint::xy(4e-16, 4.0), DataPoint::xy(1e-15, 10.0)];
+        let femto_stats = compute_dataset_stats(&femto_pts, &[]);
+        // XMID = 5e-16 lies 1/6 of the way from 4e-16 (y=4) to 1e-15 (y=10) -> YATXMID = 5.0.
+        assert!((femto_stats[4] - 5e-16).abs() <= 1e-28, "femto XMID={}", femto_stats[4]);
+        assert!((femto_stats[11] - 5.0).abs() <= 1e-12, "femto YATXMID must interpolate, got {}", femto_stats[11]);
+
+        // Yoctomolar scale (|x| <= 1e-24): knots must not collapse and empirical slopes stay exact.
+        let yocto_pts: Vec<DataPoint> = (1..=5).map(|i| DataPoint::xy(i as f64 * 1e-26, 3.0 * i as f64 * 1e-26)).collect();
+        let yocto_stats = compute_dataset_stats(&yocto_pts, &[]);
+        for idx in [18, 19, 20] {
+            assert!(yocto_stats[idx].is_finite() && (yocto_stats[idx] - 3.0).abs() <= 1e-12, "yocto SLOPEAT*[{idx}]={}", yocto_stats[idx]);
+        }
+
+        // Near-overflow scale (~1e308): XMID and YMID must not overflow to +Inf.
+        let huge_pts = [DataPoint::xy(1.0e308, 1.0e308), DataPoint::xy(1.2e308, 1.2e308), DataPoint::xy(1.4e308, 1.4e308)];
+        let huge_stats = compute_dataset_stats(&huge_pts, &[]);
+        assert!(huge_stats[4].is_finite() && (huge_stats[4] - 1.2e308).abs() <= 1e296, "huge XMID={}", huge_stats[4]);
+        assert!(huge_stats[5].is_finite() && (huge_stats[5] - 1.2e308).abs() <= 1e296, "huge YMID={}", huge_stats[5]);
+        assert!(huge_stats[11].is_finite() && (huge_stats[11] - 1.2e308).abs() <= 1e296, "huge YATXMID={}", huge_stats[11]);
+        for idx in [18, 19, 20] {
+            assert!(huge_stats[idx].is_finite() && (huge_stats[idx] - 1.0).abs() <= 1e-12, "huge SLOPEAT*[{idx}]={}", huge_stats[idx]);
+        }
+    }
 }

@@ -126,3 +126,43 @@ fn piepho_2004_table1_verbatim_twenty_variety_wheat_cld() {
         assert_eq!(asg.letters, expected_token);
     }
 }
+
+#[test]
+fn cld_source_caption_matches_executed_trimmed_means_dunnett_t3_fallback() {
+    use curvebook_doc::{AnalysisKind, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+    use curvebook_stats::cld::describe_cld_source;
+
+    use crate::common::{col_sheet, run_kind};
+
+    let sheet = col_sheet(
+        "trimmed-cld",
+        &[
+            ("A", &[1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]),
+            ("B", &[5.0, 6.0, 6.5, 7.0, 7.5, 8.0, 9.0]),
+            ("C", &[10.0, 11.0, 11.5, 12.0, 12.5, 13.0, 14.0]),
+        ],
+    );
+    for requested in [
+        MultiplicityMethod::TukeyHsd,
+        MultiplicityMethod::GamesHowell,
+        MultiplicityMethod::Dunnett { control_column: 0 },
+        MultiplicityMethod::NewmanKeuls,
+        MultiplicityMethod::Duncan,
+    ] {
+        let rs = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::TrimmedMeansAnova,
+                multiplicity: MultiplicitySpec { method: requested, threshold: 0.05, ..MultiplicitySpec::default() },
+                ..Default::default()
+            }),
+        )
+        .expect("trimmed-means ANOVA with SMM fallback");
+        let meta = describe_cld_source(&rs, None);
+        assert!(
+            meta.test_name.contains("Dunnett") && meta.test_name.contains("T3"),
+            "requested {requested:?} on TrimmedMeansAnova must credit Dunnett's T3 in CLD caption, got {:?}",
+            meta.test_name
+        );
+    }
+}

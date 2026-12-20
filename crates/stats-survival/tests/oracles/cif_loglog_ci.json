@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats-survival/tests/reference/cif_loglog_ci_oracle.R",
+  "notes": "Independent R 4.6.1 survival::survfit(conf.type=\"log-log\") complementary log-log CI oracles on 1 - I(t) (Choudhury 2002).",
+  "cases": [
+    {
+      "id": "cif_loglog_pointwise_04_006",
+      "kind": "tool",
+      "source": "crates/stats-survival/tests/reference/cif_loglog_ci_oracle.R (R 4.6.1 survival:::survfit_confint on S = 1 - I, conf.type = log-log)",
+      "inputs": {
+        "cif": 0.4,
+        "se": 0.06,
+        "z": 1.96
+      },
+      "settings": {
+        "conf_type": "log-log"
+      },
+      "assertions": [
+        { "name": "ci_lower", "expected": 0.29393386282302214, "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "ci_upper", "expected": 0.52750862661324516, "comparator": { "kind": "abs", "tol": 1e-13 } }
+      ]
+    },
+    {
+      "id": "cif_loglog_survfit_n10",
+      "kind": "tool",
+      "source": "crates/stats-survival/tests/reference/cif_loglog_ci_oracle.R (R 4.6.1 survival::survfit(Surv(1:10, ...), conf.type = log-log))",
+      "inputs": {
+        "cif": 0.40000000000000002,
+        "se": 0.15491933384829665,
+        "z": 1.9599639845400536
+      },
+      "settings": {
+        "conf_type": "log-log",
+        "conf_level": 0.95
+      },
+      "assertions": [
+        { "name": "ci_lower", "expected": 0.17277903297148844, "comparator": { "kind": "abs", "tol": 1e-13 } },
+        { "name": "ci_upper", "expected": 0.74733110299610628, "comparator": { "kind": "abs", "tol": 1e-13 } }
+      ]
+    }
+  ]
+}

@@ -380,7 +380,7 @@ pub const NESTED_EQUATION_EDGES: &[NestedEquationEdge] = &[
     NestedEquationEdge::new("one_site_fit_logic50", "two_sites_fit_logic50", "FractionHi = 1"),
     NestedEquationEdge::new("classic_one_site_binding", "classic_two_site_binding", "Bmax2 = 0"),
     NestedEquationEdge::new("horizontal_line", "classic_one_site_competition", "Top = Bottom"),
-    NestedEquationEdge::new("classic_one_site_competition", "classic_two_site_competition", "Fraction1 = 1"),
+    NestedEquationEdge::new("classic_one_site_competition", "classic_two_site_competition", "Fraction_1 = 1"),
     // --- Enzyme Kinetics ---
     NestedEquationEdge::new("michaelis_menten", "allosteric_sigmoidal_kinetics", "h = 1"),
     NestedEquationEdge::new("noncompetitive_inhibition", "mixed_model_inhibition", "Alpha = 1"),
@@ -425,7 +425,7 @@ pub const NESTED_EQUATION_EDGES: &[NestedEquationEdge] = &[
     NestedEquationEdge::new("gaussian", "gaussian_baseline", "Baseline = 0"),
     NestedEquationEdge::new("horizontal_line", "gaussian_baseline", "Amplitude = 0"),
     NestedEquationEdge::new("gaussian", "sum_of_two_gaussians", "Amp2 = 0"),
-    NestedEquationEdge::new("lorentzian", "sum_of_two_lorentzians", "Amp2 = 0"),
+    NestedEquationEdge::new("lorentzian", "sum_of_two_lorentzians", "Amplitude2 = 0"),
     NestedEquationEdge::new("horizontal_line", "cumulative_gaussian", "Top = Bottom"),
     NestedEquationEdge::new("standard_sine_wave", "sine_wave", "Baseline = 0"),
     NestedEquationEdge::new("horizontal_line", "sine_wave", "Amplitude = 0"),
@@ -547,6 +547,12 @@ pub(crate) fn data_y_min_max(points: &[DataPoint]) -> (f64, f64) {
         }
     }
     if !y_min.is_finite() || !y_max.is_finite() { (0.0, 1.0) } else { (y_min, y_max) }
+}
+
+/// Return `v` when it is finite and strictly positive, otherwise `fallback`.
+#[inline]
+pub(crate) fn positive_or_default(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() && v > 0.0 { v } else { fallback }
 }
 
 pub(crate) fn data_x_min_max(points: &[DataPoint]) -> (f64, f64) {
@@ -706,5 +712,33 @@ mod tests {
         assert!(decay_partners.contains(&"three_phase_decay"));
         assert!(decay_partners.contains(&"horizontal_line"));
         assert!(!decay_partners.contains(&"straight_line"));
+    }
+
+    #[test]
+    fn nesting_registry_restrictions_reference_valid_complex_parameters() {
+        for edge in super::NESTED_EQUATION_EDGES {
+            let complex = get_builtin_model(edge.complex_id).unwrap();
+            let params = complex.param_names();
+            for token in edge.restriction.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+                if token.is_empty() || token == "or" || token.chars().all(|c| c.is_ascii_digit()) {
+                    continue;
+                }
+                assert!(
+                    params.iter().any(|p| p == token),
+                    "nesting edge {} -> {} restriction `{}` cites nonexistent parameter `{token}` (valid: {:?})",
+                    edge.simpler_id,
+                    edge.complex_id,
+                    edge.restriction,
+                    params,
+                );
+            }
+        }
+        let classic_comp = super::NESTED_EQUATION_EDGES
+            .iter()
+            .find(|e| e.simpler_id == "classic_one_site_competition" && e.complex_id == "classic_two_site_competition")
+            .unwrap();
+        assert_eq!(classic_comp.restriction, "Fraction_1 = 1");
+        let two_lor = super::NESTED_EQUATION_EDGES.iter().find(|e| e.simpler_id == "lorentzian" && e.complex_id == "sum_of_two_lorentzians").unwrap();
+        assert_eq!(two_lor.restriction, "Amplitude2 = 0");
     }
 }

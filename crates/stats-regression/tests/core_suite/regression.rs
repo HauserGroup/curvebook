@@ -1100,3 +1100,127 @@ fn mv_glm_high_cardinality_categorical_and_oos_scale_cleanly() {
         assert_approx(cell_num(&oos_tab.rows[lvl * reps][0]), expected, 1e-8, "high-cardinality OOS prediction");
     }
 }
+
+#[test]
+fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
+    use curvebook_doc::{GlmFamily, GlmSpec, ResultCell, SequenceProgression, SubcolumnMode, XColumnMode, XyTable};
+    use curvebook_math::DenseMatrix;
+    use curvebook_stats_regression::glm_ext::predict_linear_oos;
+
+    // 1. HV-377: predict_linear_oos flags non-zero sub-picomolar query (1e-15) on an aliased/NaN beta as NaN,
+    //    while an exact 0.0 query on the aliased column stays finite.
+    let x_new = DenseMatrix::from_row_major(2, 2, vec![1.0, 1e-15, 1.0, 0.0]).unwrap();
+    let beta = [2.0, f64::NAN];
+    let cov = vec![vec![0.25, 0.0], vec![0.0, 0.0]];
+    let preds = predict_linear_oos(&x_new, &beta, &cov, 1.0, 10.0, ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(preds[0].fit.is_nan() && preds[0].se_fit.is_nan(), "sub-picomolar query on aliased column must be NaN");
+    assert!((preds[1].fit - 2.0).abs() < 1e-12 && preds[1].se_fit.is_finite(), "exact zero on aliased column stays finite");
+
+    // 2. HV-514: Constant-predictor linear GLM (aliased with intercept -> df_model == 0) emits ResultCell::Empty for Regression MS.
+    let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for r in 0..6 {
+        xy0.x_cells[r][0] = Cell::number(5.0);
+        xy0.data_sets[0].cells[r][0] = Cell::number((r + 1) as f64 * 2.0 + (r % 2) as f64);
+    }
+    let sh0 = DataSheet::new(SheetId::new("xy-df0"), "DF0", TableArchetype::Xy(xy0)).unwrap();
+    let res_df0 = run_kind(
+        &sh0,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![0],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let anova_tab = tab_by_id(&res_df0, "glm-linear-anova");
+    assert_eq!(anova_tab.rows[0][2], ResultCell::Empty, "Regression MS must be Empty when df_model == 0");
+
+    // 3. HV-613: XY GLM on GeneratedSequence table honors excluded X cells in excluded_cells and omitted_excluded.
+    let mut xy_gen = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    xy_gen.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic };
+    for r in 0..6 {
+        xy_gen.data_sets[0].cells[r][0] = Cell::number(((r + 1) * 3) as f64 + (r % 2) as f64);
+    }
+    xy_gen.x_cells[2][0].excluded = true;
+    let sh_gen = DataSheet::new(SheetId::new("xy-gen-glm"), "GenSeq GLM", TableArchetype::Xy(xy_gen)).unwrap();
+    let res_gen = run_kind(
+        &sh_gen,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Linear,
+            response_column: 0,
+            predictor_columns: vec![0],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let acc = res_gen.observation_accounting.as_ref().expect("accounting");
+    assert_eq!(acc.analyzed, 5);
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_missing, 0);
+
+    // 4. HV-511 & HV-514: Logistic GLM checklist never fabricates AUC = 0.500 when roc_auc is unavailable,
+    //    and never emits "P = < 0.0001".
+    let mut xy_log = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
+    for r in 0..10 {
+        xy_log.x_cells[r][0] = Cell::number((r + 1) as f64);
+        xy_log.data_sets[0].cells[r][0] = Cell::number(if r >= 5 { 1.0 } else { 0.0 });
+    }
+    let sh_log = DataSheet::new(SheetId::new("xy-log-sep"), "Sep Log", TableArchetype::Xy(xy_log)).unwrap();
+    let res_log = run_kind(
+        &sh_log,
+        AnalysisKind::GeneralizedLinearModel(GlmSpec {
+            family: GlmFamily::Logistic,
+            response_column: 0,
+            predictor_columns: vec![0],
+            ..Default::default()
+        }),
+    )
+    .unwrap();
+    let log_item = res_log.checklist.iter().find(|c| c.assumption == "Logistic separation & calibration").expect("logistic checklist");
+    let log_metric = log_item.diagnostic_metric.as_deref().expect("metric");
+    assert!(!log_metric.contains("P = <"), "must never emit 'P = <': {log_metric}");
+    assert!(!log_metric.contains("NaN"), "must never print raw NaN: {log_metric}");
+
+    // 5. HV-376: GLM profile-likelihood CI remains scale-invariant for femtomolar (1e-16) and extreme (1e-160 / 1e160) nuisance predictors.
+    let y_pr = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0];
+    let x1_pr = [-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 0.2, 2.5, 3.0];
+    let x2_pr = [1.0, -1.0, 2.0, -2.0, 1.5, -0.5, 0.5, -1.5, 1.0, -1.0, 0.5, 2.0, -0.5, 1.0];
+    let run_profile_with_nuisance_scale = |nuisance_scale: f64| {
+        let mut mv = curvebook_doc::MultipleVariablesTable::new(3, y_pr.len()).unwrap();
+        mv.variables[0].title = String::from("Y");
+        mv.variables[1].title = String::from("X1");
+        mv.variables[2].title = String::from("Nuisance");
+        for i in 0..y_pr.len() {
+            mv.variables[0].cells[i] = Cell::number(y_pr[i]);
+            mv.variables[1].cells[i] = Cell::number(x1_pr[i]);
+            mv.variables[2].cells[i] = Cell::number(x2_pr[i] * nuisance_scale);
+        }
+        let sh = DataSheet::new(SheetId::new("glm-prof-nuis"), "Prof Nuis", TableArchetype::MultipleVariables(mv)).unwrap();
+        let res = run_kind(
+            &sh,
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Logistic,
+                response_column: 0,
+                predictor_columns: vec![1, 2],
+                ci_method: curvebook_doc::RegressionCiMethod::ProfileLikelihood,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        let ratios_tab = tab_by_id(&res, "glm-logistic-ratios");
+        let ci_col = ratios_tab.column_headers.iter().position(|h| h.contains("CI (beta)")).expect("beta CI column");
+        // Row 1 is X1.
+        match &ratios_tab.rows[1][ci_col] {
+            ResultCell::ConfidenceInterval { lower: curvebook_doc::CiBound::Finite(lo), upper: curvebook_doc::CiBound::Finite(hi) } => (*lo, *hi),
+            other => panic!("scale={nuisance_scale:e}: expected finite profile CI for X1, got {other:?}"),
+        }
+    };
+    let (base_lo, base_hi) = run_profile_with_nuisance_scale(1.0);
+    for scale in [1e-16_f64, 1e-160_f64, 1e160_f64] {
+        let (lo, hi) = run_profile_with_nuisance_scale(scale);
+        assert_approx(lo, base_lo, 1e-5, &format!("HV-376 profile CI lo at scale={scale:e}"));
+        assert_approx(hi, base_hi, 1e-5, &format!("HV-376 profile CI hi at scale={scale:e}"));
+    }
+}

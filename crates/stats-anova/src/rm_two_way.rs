@@ -978,6 +978,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
     let bet_prod: f64 = (1..=3).filter(|&b_i| (bet_mask & (1 << b_i)) != 0).map(|b_i| dims[b_i] as f64).product::<f64>();
     let wth_mask_3 = wth_mask >> 1;
     let mut stratum_ms_df = [(0.0_f64, 1.0_f64); 8];
+    let mut stratum_ss_df = [(0.0_f64, 1.0_f64); 8];
     for (u_mask, slot) in stratum_ms_df.iter_mut().enumerate() {
         if (u_mask & wth_mask_3) != u_mask {
             continue;
@@ -992,6 +993,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         let wth_df: f64 = (1..=3).filter(|&b_i| (e_wth & (1 << b_i)) != 0).map(|b_i| (dims[b_i] - 1) as f64).product();
         let e_df = bet_prod * ((s_count - 1) as f64) * wth_df;
         *slot = (e_ss / e_df.max(1.0), e_df.max(1.0));
+        stratum_ss_df[u_mask] = (e_ss, e_df);
     }
 
     let mut terms = Vec::with_capacity(7);
@@ -1047,6 +1049,27 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         }
     }
 
+    let error_strata = if wth_mask_3 == 0 {
+        Vec::new()
+    } else {
+        let bet_label = (0..3).filter(|&f| !rm_factors[f]).map(|f| factor_names[f]).collect::<Vec<_>>().join(" × ");
+        let mut active_masks: Vec<usize> = (0..8_usize).filter(|&u| (u & wth_mask_3) == u).collect();
+        active_masks.sort_by_key(|&u| (u.count_ones(), u));
+        active_masks
+            .into_iter()
+            .map(|u_mask| {
+                let (e_ss, e_df) = stratum_ss_df[u_mask];
+                let name = if u_mask == 0 {
+                    if bet_label.is_empty() { String::from("Subjects") } else { format!("Subjects ({bet_label})") }
+                } else {
+                    let wth_label = (0..3).filter(|&f| (u_mask & (1 << f)) != 0).map(|f| factor_names[f]).collect::<Vec<_>>().join(" × ");
+                    if u_mask == wth_mask_3 { format!("Residual ({wth_label} × Subjects)") } else { format!("{wth_label} × Subjects") }
+                };
+                crate::results::FactorialErrorStratum { name, ss: e_ss, df: e_df, ms: e_ss / e_df.max(1.0) }
+            })
+            .collect()
+    };
+
     let ss_resid = *term_error_ss.last().unwrap_or(&0.0);
     let df_resid = *term_error_dfs.last().unwrap_or(&1.0);
     let ms_resid = ss_resid / df_resid.max(1.0);
@@ -1055,7 +1078,7 @@ pub(crate) fn fit_rm_three_way_anova_with_posthoc(
         ss_residual: ss_resid,
         df_residual: df_resid,
         ms_residual: ms_resid,
-        error_strata: Vec::new(),
+        error_strata,
         ss_total,
         df_total: (total_n - 1) as f64,
         total_n,

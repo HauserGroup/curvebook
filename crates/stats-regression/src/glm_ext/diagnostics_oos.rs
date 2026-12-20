@@ -280,8 +280,9 @@ fn poisson_row_stats(yi: f64, mui: f64) -> (f64, f64, f64, f64) {
 /// Compute Negative Binomial (NB2, log link) row-level influence diagnostics (leverage, Pearson
 /// and deviance residuals, standardized residuals, Cook's distance, and DFBETAs) at dispersion
 /// parameter `theta` (`Var(Y) = mu + mu^2 / theta`). The dispersion is treated as estimated, so
-/// DFBETAs use the leave-one-out Pearson dispersion. When `theta` is non-finite (Poisson limit),
-/// the Poisson row statistics are used with the same DFBETA scale.
+/// DFBETAs use the leave-one-out Pearson dispersion. When `theta == +Inf` (Poisson limit),
+/// the Poisson row statistics are used with the same DFBETA scale; `NaN`, `-Inf`, or `theta <= 0`
+/// returns [`StatsError::InvalidParameter`].
 pub fn compute_negbin_diagnostics(
     x: &DenseMatrix,
     y: &[f64],
@@ -289,10 +290,13 @@ pub fn compute_negbin_diagnostics(
     cov_canonical: &DenseMatrix,
     theta: f64,
 ) -> Result<GlmRowDiagnostics, StatsError> {
-    if !theta.is_finite() {
+    if theta.is_infinite() && theta.is_sign_positive() {
         return compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, poisson_row_stats);
     }
-    let th = theta.max(1e-12);
+    if !theta.is_finite() || theta <= 0.0 {
+        return Err(StatsError::InvalidParameter { name: "negbin_theta", value: theta });
+    }
+    let th = theta;
     compute_glm_row_diagnostics(x, y, mus, cov_canonical, 1.0, DfbetaScale::LeaveOneOutPearson, |yi, mui| {
         let mu = mui.max(1e-12);
         let var_y = mu + (mu * mu) / th;
@@ -422,7 +426,7 @@ pub fn predict_linear_oos(
         let mut var_fit = 0.0_f64;
         for j in 0..p {
             let xj = x_new.get(r, j).unwrap_or(0.0);
-            if !xj.is_finite() || (!beta[j].is_finite() && xj.abs() > 1e-12) {
+            if !xj.is_finite() || (!beta[j].is_finite() && xj != 0.0) {
                 non_estimable = true;
                 break;
             }
@@ -431,13 +435,13 @@ pub fn predict_linear_oos(
             }
             for k in 0..p {
                 let xk = x_new.get(r, k).unwrap_or(0.0);
-                if !xk.is_finite() || (!beta[k].is_finite() && xk.abs() > 1e-12) {
+                if !xk.is_finite() || (!beta[k].is_finite() && xk != 0.0) {
                     non_estimable = true;
                     break;
                 }
                 let cjk = cov_beta[j].get(k).copied().unwrap_or(0.0);
                 if !cjk.is_finite() {
-                    if xj.abs() > 1e-12 && xk.abs() > 1e-12 {
+                    if xj != 0.0 && xk != 0.0 {
                         non_estimable = true;
                         break;
                     }

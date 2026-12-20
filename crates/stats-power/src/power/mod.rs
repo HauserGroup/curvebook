@@ -602,8 +602,13 @@ pub fn cohens_f_from_means(group_means: &[f64], within_sd: f64) -> Result<f64, S
         return Err(StatsError::InvalidParameter { name: "within_sd", value: within_sd });
     }
     let moments = SummaryMoments::from_slice(group_means)?;
-    let sigma_m = (moments.css / (group_means.len() as f64)).sqrt();
-    Ok(sigma_m / within_sd)
+    let (scale, css_s) = moments.scaled_m2();
+    if css_s == 0.0 {
+        return Ok(0.0);
+    }
+    let sigma_m_scaled = (css_s / (group_means.len() as f64)).sqrt();
+    let f = (scale / within_sd) * sigma_m_scaled;
+    Ok(if f.is_finite() { f } else { (scale * sigma_m_scaled) / within_sd })
 }
 
 /// Compute Cohen's `h = 2 * asin(sqrt(p1)) - 2 * asin(sqrt(p2))` (Cohen 1988, ch. 6).

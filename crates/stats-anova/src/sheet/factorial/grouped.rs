@@ -7,7 +7,7 @@
 
 use curvebook_doc::{
     ChecklistStatus, FactorialAnovaSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance,
-    ResultSheet, ResultTab, ResultTabKind, SubcolumnMode,
+    ResultCell, ResultSheet, ResultTab, ResultTabKind, SubcolumnMode,
 };
 use curvebook_math::SafeClamp;
 
@@ -143,9 +143,13 @@ pub(crate) fn build_rm_sphericity_tab(
         if s.mauchly_df <= 0.0 {
             continue;
         }
-        let f_val = term.f_statistic.unwrap_or(0.0);
-        let p_gg = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::GreenhouseGeisser)?;
-        let p_hf = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::HuynhFeldt)?;
+        let (p_gg_cell, p_hf_cell) = if let Some(f_val) = term.f_statistic {
+            let p_gg = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::GreenhouseGeisser)?;
+            let p_hf = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::HuynhFeldt)?;
+            (p_cell_at_alpha(p_gg, p_fmt, alpha), p_cell_at_alpha(p_hf, p_fmt, alpha))
+        } else {
+            (ResultCell::Empty, ResultCell::Empty)
+        };
         tab.push_row(
             label,
             [
@@ -155,8 +159,8 @@ pub(crate) fn build_rm_sphericity_tab(
                 p_cell_at_alpha(s.mauchly_p, p_fmt, alpha),
                 num_cell(s.greenhouse_geisser_eps),
                 num_cell(s.huynh_feldt_eps),
-                p_cell_at_alpha(p_gg, p_fmt, alpha),
-                p_cell_at_alpha(p_hf, p_fmt, alpha),
+                p_gg_cell,
+                p_hf_cell,
             ],
         );
         row_count += 1;
@@ -185,8 +189,8 @@ pub(crate) fn push_rm_sphericity_outputs(
         worst_gg = worst_gg.min(s.greenhouse_geisser_eps);
         push_scalar(out, format!("{name}: G-G epsilon"), None, s.greenhouse_geisser_eps);
         push_scalar(out, format!("{name}: H-F epsilon"), None, s.huynh_feldt_eps);
-        let mauchly_lbl = if s.mauchly_p.is_finite() { format!("{:.4}", s.mauchly_p) } else { String::from("n/a") };
-        summary_parts.push(format!("{name}: eps_GG={:.4}, eps_HF={:.4}, P={mauchly_lbl}", s.greenhouse_geisser_eps, s.huynh_feldt_eps));
+        let mauchly_clause = crate::format_mauchly_p_clause("P", s.mauchly_p, true);
+        summary_parts.push(format!("{name}: eps_GG={:.4}, eps_HF={:.4}, {mauchly_clause}", s.greenhouse_geisser_eps, s.huynh_feldt_eps));
     }
     if !summary_parts.is_empty() {
         out.checklist.push(checklist_item(
@@ -245,7 +249,7 @@ pub(super) fn append_spearman_heteroscedasticity(
     }
     let mut fitted = Vec::with_capacity(obs.rows.len());
     let mut abs_resid = Vec::with_capacity(obs.rows.len());
-    let mut y_scale = 1.0_f64;
+    let mut y_scale = 0.0_f64;
     for (lvls, y) in &obs.rows {
         y_scale = y_scale.max(y.abs());
         let yhat = post_hoc.predict_cell(lvls);
@@ -254,9 +258,11 @@ pub(super) fn append_spearman_heteroscedasticity(
     }
     // Snap sub-1e-11 solver rounding jitter so identical cell means and symmetric residuals
     // receive exact mathematical mid-ranks independent of contrast coding or row order.
-    let tie_tol = 1e-11 * y_scale;
-    snap_near_ties(&mut fitted, tie_tol);
-    snap_near_ties(&mut abs_resid, tie_tol);
+    if y_scale > 0.0 && y_scale.is_finite() {
+        let tie_tol = 1e-11 * y_scale;
+        snap_near_ties(&mut fitted, tie_tol);
+        snap_near_ties(&mut abs_resid, tie_tol);
+    }
     if let Ok(sp) = spearman_correlation(&fitted, &abs_resid) {
         push_scalar(out, "Heteroscedasticity Spearman rho", None, sp.r);
         push_scalar(out, "Heteroscedasticity P", None, sp.p_value);
@@ -282,7 +288,7 @@ pub(super) fn append_spearman_heteroscedasticity(
         out.checklist.push(checklist_item(
             "Homoscedasticity (Spearman rank test)",
             if homoscedastic { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("rho = {:.4}, P = {:.4}", sp.r, sp.p_value)),
+            Some(format!("rho = {:.4}, {}", sp.r, crate::format_checklist_p_clause("P", sp.p_value))),
             if homoscedastic {
                 "No violation detected by the Spearman test of fitted values against residual magnitude."
             } else {
@@ -323,11 +329,15 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
             continue;
         }
         let df_err = rm3.term_error_dfs.get(idx).copied().unwrap_or(rm3.anova.df_residual);
-        let f_val = term.f_statistic.unwrap_or(0.0);
-        let p_gg = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::GreenhouseGeisser)?;
-        let p_hf = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::HuynhFeldt)?;
-        let mauchly_lbl = if s.mauchly_p.is_finite() { format!("{:.4}", s.mauchly_p) } else { String::from("n/a") };
-        summary_parts.push(format!("{}: eps_GG={:.4}, eps_HF={:.4}, P={mauchly_lbl}", term.name, s.greenhouse_geisser_eps, s.huynh_feldt_eps));
+        let (p_gg_cell, p_hf_cell) = if let Some(f_val) = term.f_statistic {
+            let p_gg = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::GreenhouseGeisser)?;
+            let p_hf = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::HuynhFeldt)?;
+            (p_cell_at_alpha(p_gg, p_fmt, alpha), p_cell_at_alpha(p_hf, p_fmt, alpha))
+        } else {
+            (ResultCell::Empty, ResultCell::Empty)
+        };
+        let mauchly_clause = crate::format_mauchly_p_clause("P", s.mauchly_p, true);
+        summary_parts.push(format!("{}: eps_GG={:.4}, eps_HF={:.4}, {mauchly_clause}", term.name, s.greenhouse_geisser_eps, s.huynh_feldt_eps));
         tab.push_row(
             term.name.clone(),
             [
@@ -337,8 +347,8 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
                 p_cell_at_alpha(s.mauchly_p, p_fmt, alpha),
                 num_cell(s.greenhouse_geisser_eps),
                 num_cell(s.huynh_feldt_eps),
-                p_cell_at_alpha(p_gg, p_fmt, alpha),
-                p_cell_at_alpha(p_hf, p_fmt, alpha),
+                p_gg_cell,
+                p_hf_cell,
             ],
         );
         row_count += 1;
@@ -371,6 +381,36 @@ pub(super) fn effective_three_way_rm_factors(fac_spec: &FactorialAnovaSpec) -> [
 
 pub(super) fn active_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize]) -> Vec<usize> {
     (0..grouped.row_count()).filter(|&r| selected_cols.iter().any(|&c| !grouped.active_replicates(r, c).is_empty())).collect()
+}
+
+fn collect_dropped_row_tp_labels(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<String> {
+    let first_active = active_rows.first().copied().unwrap_or(0);
+    let last_active = active_rows.last().copied().unwrap_or(0);
+    let row_count = grouped.row_count();
+    let mut is_active = vec![false; row_count];
+    for &r in active_rows {
+        if let Some(slot) = is_active.get_mut(r) {
+            *slot = true;
+        }
+    }
+    (0..row_count)
+        .filter(|&r| {
+            if is_active[r] {
+                return false;
+            }
+            let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
+            let has_entry = selected_cols.iter().any(|&c| {
+                grouped
+                    .data_sets
+                    .get(c)
+                    .and_then(|ds| ds.cells.get(r))
+                    .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
+            });
+            let is_interior = r > first_active && r < last_active;
+            has_title || has_entry || is_interior
+        })
+        .map(|r| grouped.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
+        .collect()
 }
 
 pub(super) fn active_grouped_cols(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<usize> {
@@ -650,6 +690,11 @@ pub(crate) fn run_grouped_factorial(
                     ignored_non_numeric,
                 });
             }
+            let dropped_tp_labels = if rm_flags[2] && fac_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
+                collect_dropped_row_tp_labels(grouped, &selected_cols, &active_rows)
+            } else {
+                Vec::new()
+            };
             return run_rm_grouped_reml(
                 grouped,
                 out,
@@ -660,7 +705,7 @@ pub(crate) fn run_grouped_factorial(
                     active_subs: &active_subs,
                     fac_spec,
                     has_missing: has_missing_selected,
-                    dropped_tp_labels: &[],
+                    dropped_tp_labels: &dropped_tp_labels,
                     p_fmt,
                     alpha,
                 },
@@ -760,35 +805,7 @@ pub(crate) fn run_grouped_factorial(
                     RepeatedMeasuresDesign::ColumnFactorMatched => {
                         selected_cols.iter().filter(|c| !active_cols.contains(c)).map(|&c| grouped.data_sets[c].title.clone()).collect()
                     }
-                    RepeatedMeasuresDesign::RowFactorMatched => {
-                        let first_active = active_rows.first().copied().unwrap_or(0);
-                        let last_active = active_rows.last().copied().unwrap_or(0);
-                        let row_count = grouped.row_count();
-                        let mut is_active = vec![false; row_count];
-                        for &r in &active_rows {
-                            if let Some(slot) = is_active.get_mut(r) {
-                                *slot = true;
-                            }
-                        }
-                        (0..row_count)
-                            .filter(|&r| {
-                                if is_active[r] {
-                                    return false;
-                                }
-                                let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
-                                let has_entry = selected_cols.iter().any(|&c| {
-                                    grouped
-                                        .data_sets
-                                        .get(c)
-                                        .and_then(|ds| ds.cells.get(r))
-                                        .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
-                                });
-                                let is_interior = r > first_active && r < last_active;
-                                has_title || has_entry || is_interior
-                            })
-                            .map(|r| grouped.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
-                            .collect()
-                    }
+                    RepeatedMeasuresDesign::RowFactorMatched => collect_dropped_row_tp_labels(grouped, &selected_cols, &active_rows),
                     _ => Vec::new(),
                 }
             } else {
@@ -946,4 +963,92 @@ pub(crate) fn run_grouped_factorial(
         accounting,
         ignored_non_numeric,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{build_rm_sphericity_tab, push_rm_three_way_sphericity_outputs};
+    use crate::results::{
+        FactorialAnovaResult, FactorialAnovaTerm, RmSphericityCorrection, RmThreeWayAnovaResult, RmTwoWayAnovaResult, RmTwoWaySphericities,
+        SphericityResult,
+    };
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, FactorialAnovaSpec, PValueFormat, RepeatedMeasuresDesign, ResultCell, ResultSheet, SheetId, SumOfSquaresType,
+    };
+
+    fn sample_sphericity() -> SphericityResult {
+        SphericityResult { mauchly_w: 0.72, mauchly_chi2: 3.1, mauchly_df: 2.0, mauchly_p: 0.21, greenhouse_geisser_eps: 0.78, huynh_feldt_eps: 0.89 }
+    }
+
+    fn undefined_term(name: &str) -> FactorialAnovaTerm {
+        FactorialAnovaTerm {
+            name: name.to_owned(),
+            ss: 0.0,
+            df: 2.0,
+            ms: 0.0,
+            f_statistic: None,
+            p_value: None,
+            den_df: Some(0.0),
+            partial_eta_squared: None,
+            partial_eta_squared_ci: None,
+            eta_squared: None,
+        }
+    }
+
+    #[test]
+    fn rm_sphericity_tabs_emit_empty_gg_hf_p_when_f_statistic_is_none() {
+        let sph = sample_sphericity();
+        let rm2 = RmTwoWayAnovaResult {
+            anova: FactorialAnovaResult {
+                terms: vec![undefined_term("Row"), undefined_term("Col"), undefined_term("Row × Col")],
+                ss_residual: 0.0,
+                df_residual: 0.0,
+                ms_residual: 0.0,
+                error_strata: Vec::new(),
+                ss_total: 0.0,
+                df_total: 10.0,
+                total_n: 11,
+                unbalanced: false,
+                ss_type: SumOfSquaresType::TypeIII,
+            },
+            design: RepeatedMeasuresDesign::ColumnFactorMatched,
+            sphericities: RmTwoWaySphericities { row: None, column: Some(sph.clone()), interaction: None },
+            correction: RmSphericityCorrection::GreenhouseGeisser,
+            term_error_dfs: [4.0, 0.0, 0.0],
+        };
+        let tab2 = build_rm_sphericity_tab("Row", "Col", &rm2, PValueFormat::default(), 0.05).unwrap().expect("rm2 sphericity tab");
+        assert_eq!(tab2.rows.len(), 2);
+        for row in &tab2.rows {
+            assert_eq!(row[6], ResultCell::Empty, "G-G P must be Empty when F is None, got {:?}", row[6]);
+            assert_eq!(row[7], ResultCell::Empty, "H-F P must be Empty when F is None, got {:?}", row[7]);
+        }
+
+        let rm3 = RmThreeWayAnovaResult {
+            anova: FactorialAnovaResult {
+                terms: vec![undefined_term("A"), undefined_term("B")],
+                ss_residual: 0.0,
+                df_residual: 0.0,
+                ms_residual: 0.0,
+                error_strata: Vec::new(),
+                ss_total: 0.0,
+                df_total: 10.0,
+                total_n: 11,
+                unbalanced: false,
+                ss_type: SumOfSquaresType::TypeIII,
+            },
+            rm_factors: [true, false, false],
+            correction: RmSphericityCorrection::GreenhouseGeisser,
+            term_error_dfs: vec![0.0, 4.0],
+            term_error_ss: vec![0.0, 1.0],
+            term_sphericities: vec![Some(sph), None],
+        };
+        let spec = AnalysisSpec::new(SheetId::new("r"), SheetId::new("d"), AnalysisKind::FactorialAnova(FactorialAnovaSpec::default())).unwrap();
+        let mut out = ResultSheet::new(spec).unwrap();
+        let tab3 = push_rm_three_way_sphericity_outputs(&mut out, &rm3, PValueFormat::default(), 0.05).unwrap().expect("rm3 sphericity tab");
+        assert_eq!(tab3.rows.len(), 1);
+        assert_eq!(tab3.rows[0][6], ResultCell::Empty, "3-way G-G P must be Empty when F is None");
+        assert_eq!(tab3.rows[0][7], ResultCell::Empty, "3-way H-F P must be Empty when F is None");
+    }
 }

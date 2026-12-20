@@ -28,14 +28,14 @@ use curvebook_doc::{
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{f_sf, student_t_two_sided_p};
-use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd, sym_eigen};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::format_adaptive_scalar;
+use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_sum_squares};
 use serde::{Deserialize, Serialize};
 
 use crate::effect_sizes::compute_anova_effect_sizes_for_n;
 use crate::factorial::checked_dense_vec;
 use crate::posthoc::{ContrastEstimate, ContrastFamilyEval, collect_factor_pairs, compare_contrast_family};
-use crate::reml::symmetrize_dense;
 use curvebook_stats_core::common::{
     append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, build_tab, checklist_item,
     enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, is_ignored_non_numeric_cell, mv_cell_token, num_cell, opt_num_cell,
@@ -230,51 +230,6 @@ fn matrix_numerical_rank(x: &DenseMatrix) -> Result<usize, StatsError> {
     Ok(dec.singular_values.iter().filter(|&&s| s > tol).count())
 }
 
-fn invert_spd_full_rank(x: &DenseMatrix) -> Result<DenseMatrix, StatsError> {
-    let p = x.ncols();
-    let xtx = symmetrize_dense(&x.transpose().matmul(x)?)?;
-    // Symmetrically equilibrate D^{-1/2} (X^T X) D^{-1/2} to unit diagonal before eigendecomposition
-    // so extreme covariate unit scales do not lose precision or trigger spurious singularity.
-    let mut inv_sqrt_d = vec![0.0_f64; p];
-    for i in 0..p {
-        let d = xtx.get(i, i).unwrap_or(0.0);
-        if !d.is_finite() || d <= 0.0 {
-            return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: 0, expected_rank: p }));
-        }
-        inv_sqrt_d[i] = 1.0 / d.sqrt();
-    }
-    let mut corr_data = checked_dense_vec(p, p)?;
-    for i in 0..p {
-        for j in 0..p {
-            corr_data[i * p + j] = xtx.get(i, j).unwrap_or(0.0) * inv_sqrt_d[i] * inv_sqrt_d[j];
-        }
-    }
-    let corr = symmetrize_dense(&DenseMatrix::from_row_major(p, p, corr_data)?)?;
-    let eig = sym_eigen(&corr)?;
-    let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
-    if !max_ev.is_finite() || max_ev <= 0.0 {
-        return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: 0, expected_rank: p }));
-    }
-    let tol = max_ev * (p.max(1) as f64) * 1e-11;
-    let rank = eig.eigenvalues.iter().filter(|&&ev| ev.is_finite() && ev > tol).count();
-    if rank < p {
-        return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank, expected_rank: p }));
-    }
-    let mut inv_data = checked_dense_vec(p, p)?;
-    for (k, &ev) in eig.eigenvalues.iter().enumerate() {
-        let inv_ev = 1.0 / ev;
-        for i in 0..p {
-            let vi = eig.eigenvectors.get(i, k).unwrap_or(0.0) * inv_sqrt_d[i];
-            for j in 0..p {
-                let vj = eig.eigenvectors.get(j, k).unwrap_or(0.0) * inv_sqrt_d[j];
-                inv_data[i * p + j] += vi * inv_ev * vj;
-            }
-        }
-    }
-    let inv = DenseMatrix::from_row_major(p, p, inv_data)?;
-    symmetrize_dense(&inv)
-}
-
 /// Fit general one-way / *k*-group ANCOVA with `q >= 1` continuous covariates.
 ///
 /// Validates finite observations, at least `2` groups with observations in every level, at least `1`
@@ -340,12 +295,8 @@ pub fn fit_general_ancova(
     // invariant to covariate unit scaling (e.g. <= 1e-6 or >= 1e5); slopes and SEs are unscaled below.
     let mut cov_scales = Vec::with_capacity(q);
     for (j, &cm) in cov_means.iter().enumerate() {
-        let mut ss = NeumaierSum::new();
-        for (_, covs, _) in &obs.rows {
-            let d = covs[j] - cm;
-            ss.add(d * d);
-        }
-        let rms = (ss.total() / nf).sqrt();
+        let (scale, ss_scaled) = scaled_sum_squares(obs.rows.iter().map(|(_, covs, _)| covs[j] - cm));
+        let rms = scale * (ss_scaled / nf).sqrt();
         if !rms.is_finite() || rms <= 0.0 {
             return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: k, expected_rank: p_add }));
         }
@@ -365,12 +316,10 @@ pub fn fit_general_ancova(
         }
     }
     let z_add = DenseMatrix::from_row_major(n, p_add, z_add_data)?;
-    let rank_add = matrix_numerical_rank(&z_add)?;
-    if rank_add < p_add {
-        return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: rank_add, expected_rank: p_add }));
+    let (sol_add, xtx_inv) = solve_linear_least_squares(&z_add, &y_vec)?;
+    if sol_add.rank < p_add || !xtx_inv.all_finite() {
+        return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: sol_add.rank, expected_rank: p_add }));
     }
-    let xtx_inv = invert_spd_full_rank(&z_add)?;
-    let (sol_add, _) = solve_linear_least_squares(&z_add, &y_vec)?;
     let theta = sol_add.coefficients;
 
     let mut fitted = Vec::with_capacity(n);
@@ -524,8 +473,8 @@ pub fn fit_general_ancova(
             l_vec[a] = 1.0;
             l_vec[b] = -1.0;
             let mut cov_l = vec![0.0_f64; k];
-            for col in 0..k {
-                cov_l[col] = ms_error * (xtx_inv.get(a, col).unwrap_or(0.0) - xtx_inv.get(b, col).unwrap_or(0.0));
+            for (col, slot) in cov_l.iter_mut().enumerate() {
+                *slot = xtx_inv.get(a, col).unwrap_or(0.0) - xtx_inv.get(b, col).unwrap_or(0.0);
             }
             Ok(Some(ContrastEstimate { diff, se, df: df_error, ctrl_var_pair: None, cov_vectors: Some((l_vec, cov_l)) }))
         })?;
@@ -968,13 +917,13 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         .map(|(lo, hi)| format!(" Group partial eta^2 {}% CI: [{lo:.4}, {hi:.4}].", spec.confidence_level.percent()))
         .unwrap_or_default();
     ancova_tab.footnotes.push(format!(
-        "Additive ANCOVA model: {} ~ {} + {}; R^2 = {:.4}, Adjusted R^2 = {:.4}, Residual SD = {:.4}.{eff_ci_note}",
+        "Additive ANCOVA model: {} ~ {} + {}; R^2 = {:.4}, Adjusted R^2 = {:.4}, Residual SD = {}.{eff_ci_note}",
         obs.response_name,
         obs.group_name,
         obs.covariate_names.join(" + "),
         res.r_squared,
         res.adjusted_r_squared,
-        res.ms_error.sqrt()
+        format_adaptive_scalar(res.ms_error.sqrt(), 4)
     ));
     out.tabs.push(ancova_tab);
 
@@ -985,7 +934,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         .iter()
         .map(|m| vec![num_cell(m.n as f64), num_cell(m.unadjusted_mean), num_cell(m.adjusted_mean), num_cell(m.se), finite_ci_cell(m.ci.0, m.ci.1)])
         .collect();
-    let cov_at_desc: Vec<String> = res.covariate_slopes.iter().map(|c| format!("{} = {:.4}", c.name, c.grand_mean)).collect();
+    let cov_at_desc: Vec<String> = res.covariate_slopes.iter().map(|c| format!("{} = {}", c.name, format_adaptive_scalar(c.grand_mean, 4))).collect();
     let mut adj_tab = build_tab(
         "ancova-adjusted-means",
         "Covariate-adjusted group means (EMMs)",
@@ -1067,7 +1016,13 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         out.checklist.push(checklist_item(
             "Homogeneity of regression slopes",
             if parallel_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("F({:.0}, {:.0}) = {:.4}, P = {:.4}", hom.df_interaction, hom.df_residual_full, hom.f_statistic, hom.p_value)),
+            Some(format!(
+                "F({:.0}, {:.0}) = {:.4}, {}",
+                hom.df_interaction,
+                hom.df_residual_full,
+                hom.f_statistic,
+                crate::format_checklist_p_clause("P", hom.p_value)
+            )),
             if parallel_ok {
                 "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power."
             } else {
@@ -1162,7 +1117,7 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
         Ok(sw) => checklist_item(
             "Residual normality (Shapiro-Wilk)",
             if sw.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("Shapiro-Wilk W = {:.4}, P = {:.4}", sw.statistic, sw.p_value)),
+            Some(format!("Shapiro-Wilk W = {:.4}, {}", sw.statistic, crate::format_checklist_p_clause("P", sw.p_value))),
             if sw.passed {
                 "No violation detected by Shapiro-Wilk on the ANCOVA residuals. Small samples can give this check low power."
             } else {

@@ -14,7 +14,7 @@ use curvebook_math::SafeClamp;
 use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::special::{deviance_bd0, ln_gamma};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, scaled_sum_squares};
 
 use crate::diagnostics::{
     AiccComparisonResult, CovarianceDiagnostics, HomoscedasticityResult, InformationCriteria, LackOfFitResult, NormalityTestResult,
@@ -28,40 +28,62 @@ use crate::solver::results::{FittedDatasetResult, PoissonNonlinearGof, SolverCon
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::DataPoint;
 
-pub(in crate::solver) fn obs_y_ss(obs: &[ObsRecord]) -> f64 {
-    let mut acc = NeumaierSum::new();
-    for o in obs {
-        acc.add(o.sqrt_weight * o.sqrt_weight * o.point.y * o.point.y);
+fn weighted_mean_scaled<'a>(iter: impl Iterator<Item = &'a ObsRecord> + Clone) -> Option<f64> {
+    let mut sw_max = 0.0_f64;
+    let mut y_max = 0.0_f64;
+    for o in iter.clone() {
+        if !o.sqrt_weight.is_finite() || o.sqrt_weight < 0.0 || !o.point.y.is_finite() {
+            return None;
+        }
+        sw_max = sw_max.max(o.sqrt_weight);
+        y_max = y_max.max(o.point.y.abs());
     }
-    acc.total().max(f64::MIN_POSITIVE)
+    if sw_max <= 0.0 {
+        return None;
+    }
+    if y_max == 0.0 {
+        return Some(0.0);
+    }
+    let mut w_sum = NeumaierSum::new();
+    let mut wy_sum = NeumaierSum::new();
+    for o in iter {
+        let sw_s = o.sqrt_weight / sw_max;
+        let w_s = sw_s * sw_s;
+        w_sum.add(w_s);
+        wy_sum.add(w_s * (o.point.y / y_max));
+    }
+    let total_w = w_sum.total();
+    if !total_w.is_finite() || total_w <= 0.0 {
+        return None;
+    }
+    let y_bar = (wy_sum.total() / total_w) * y_max;
+    y_bar.is_finite().then_some(y_bar)
+}
+
+pub(in crate::solver) fn obs_y_ss(obs: &[ObsRecord]) -> f64 {
+    let (scale, ssq) = scaled_sum_squares(obs.iter().map(|o| o.sqrt_weight * o.point.y));
+    if !scale.is_finite() {
+        return scale;
+    }
+    if scale == 0.0 {
+        return f64::MIN_POSITIVE;
+    }
+    let total = (scale * scale) * ssq;
+    if total.is_finite() { total.max(f64::MIN_POSITIVE) } else { total }
 }
 
 /// Centred weighted total sum of squares `Σ w_i (y_i - y_bar_w)^2`, where
 /// `y_bar_w = (Σ w_i y_i) / (Σ w_i)`. Falls back to [`obs_y_ss`] when responses are constant
 /// or total weight is non-positive so zero-variance datasets do not collapse the denominator.
 pub(in crate::solver) fn obs_y_centered_ss(obs: &[ObsRecord]) -> f64 {
-    let mut w_sum = NeumaierSum::new();
-    let mut wy_sum = NeumaierSum::new();
-    for o in obs {
-        let w = o.sqrt_weight * o.sqrt_weight;
-        w_sum.add(w);
-        wy_sum.add(w * o.point.y);
-    }
-    let total_w = w_sum.total();
-    if !total_w.is_finite() || total_w <= 0.0 {
+    let Some(y_bar) = weighted_mean_scaled(obs.iter()) else {
+        return obs_y_ss(obs);
+    };
+    let (scale, ssq) = scaled_sum_squares(obs.iter().map(|o| o.sqrt_weight * (o.point.y - y_bar)));
+    if !scale.is_finite() || scale == 0.0 {
         return obs_y_ss(obs);
     }
-    let y_bar = wy_sum.total() / total_w;
-    if !y_bar.is_finite() {
-        return obs_y_ss(obs);
-    }
-    let mut tss = NeumaierSum::new();
-    for o in obs {
-        let w = o.sqrt_weight * o.sqrt_weight;
-        let d = o.point.y - y_bar;
-        tss.add(w * d * d);
-    }
-    let total_tss = tss.total();
+    let total_tss = (scale * scale) * ssq;
     if total_tss.is_finite() && total_tss > 0.0 { total_tss } else { obs_y_ss(obs) }
 }
 
@@ -211,24 +233,18 @@ pub(in crate::solver) fn compute_weighted_gof(obs: &[ObsRecord], weighted_ss: f6
     if obs.is_empty() || n_obs == 0 || !weighted_ss.is_finite() || weighted_ss < 0.0 {
         return WeightedGofMetrics::default();
     }
-    let mut sum_w = NeumaierSum::new();
-    let mut sum_wy = NeumaierSum::new();
     for rec in obs {
-        let w = rec.sqrt_weight * rec.sqrt_weight;
-        if !w.is_finite() || w < 0.0 || !rec.point.y.is_finite() {
+        if !rec.sqrt_weight.is_finite() || rec.sqrt_weight < 0.0 || !rec.point.y.is_finite() {
             return WeightedGofMetrics::default();
         }
-        sum_w.add(w);
-        sum_wy.add(w * rec.point.y);
     }
-    let w_tot = sum_w.total();
-    let weighted_r_squared = if n_obs > 1 && w_tot > 0.0 && w_tot.is_finite() {
-        let y_bar_w = sum_wy.total() / w_tot;
+    let weighted_r_squared = if n_obs > 1
+        && let Some(y_bar_w) = weighted_mean_scaled(obs.iter())
+    {
         let mut wtss_acc = NeumaierSum::new();
         for rec in obs {
-            let w = rec.sqrt_weight * rec.sqrt_weight;
-            let d = rec.point.y - y_bar_w;
-            wtss_acc.add(w * d * d);
+            let wd = rec.sqrt_weight * (rec.point.y - y_bar_w);
+            wtss_acc.add(wd * wd);
             wtss_acc.add(rec.ss_within);
         }
         let wtss = wtss_acc.total();
@@ -415,32 +431,24 @@ pub(in crate::solver) fn compare_poisson_aicc(aicc_a: f64, aicc_b: f64) -> Resul
 
 pub(in crate::solver) fn group_pure_error_ss_ls(obs: &[ObsRecord], idxs: &[usize]) -> Option<f64> {
     let mut sum_within = 0.0_f64;
-    let mut sum_w = 0.0_f64;
-    let mut sum_wy = 0.0_f64;
     for &i in idxs {
-        let w = obs[i].sqrt_weight * obs[i].sqrt_weight;
+        let sw = obs[i].sqrt_weight;
         let y = obs[i].point.y;
-        if !w.is_finite() || w < 0.0 || !y.is_finite() || !obs[i].ss_within.is_finite() || obs[i].ss_within < 0.0 {
+        if !sw.is_finite() || sw < 0.0 || !y.is_finite() || !obs[i].ss_within.is_finite() || obs[i].ss_within < 0.0 {
             return None;
         }
         sum_within += obs[i].ss_within;
-        sum_w += w;
-        sum_wy += w * y;
     }
     if idxs.len() <= 1 {
         return Some(sum_within);
     }
-    if !sum_w.is_finite() || sum_w <= 0.0 || !sum_wy.is_finite() {
-        return None;
-    }
-    let y_bar_w = sum_wy / sum_w;
-    let mut ss_between = 0.0_f64;
+    let y_bar_w = weighted_mean_scaled(idxs.iter().map(|&i| &obs[i]))?;
+    let mut ss_between = NeumaierSum::new();
     for &i in idxs {
-        let w = obs[i].sqrt_weight * obs[i].sqrt_weight;
-        let diff = obs[i].point.y - y_bar_w;
-        ss_between += w * diff * diff;
+        let wd = obs[i].sqrt_weight * (obs[i].point.y - y_bar_w);
+        ss_between.add(wd * wd);
     }
-    let total = sum_within + ss_between;
+    let total = sum_within + ss_between.total();
     total.is_finite().then_some(total)
 }
 

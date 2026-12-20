@@ -851,11 +851,12 @@ impl CompiledDslModel {
             }
         }
         pos_probes.sort_by(f64::total_cmp);
-        pos_probes.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0));
+        pos_probes.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * a.abs().max(b.abs()));
 
         let refine = |lo: f64, hi: f64| -> Option<f64> {
-            let scale = lo.abs().max(hi.abs()).max(1.0);
-            let root = brent_root(&g, lo, hi, RootOptions { abs_tol: 1e-13 * scale, rel_tol: 1e-12, max_iters: 120 }).ok()?;
+            let scale = lo.abs().max(hi.abs());
+            let abs_tol = (1e-13 * scale).max(f64::MIN_POSITIVE * 1e6);
+            let root = brent_root(&g, lo, hi, RootOptions { abs_tol, rel_tol: 1e-12, max_iters: 120 }).ok()?;
             if !root.is_finite() || exhausted.get() {
                 return None;
             }
@@ -865,7 +866,7 @@ impl CompiledDslModel {
             if !r_val.is_finite() || !f_lo.is_finite() || !f_hi.is_finite() {
                 return None;
             }
-            let ref_mag = f_lo.abs().max(f_hi.abs()).max(y_target.abs()).max(1.0);
+            let ref_mag = f_lo.abs().max(f_hi.abs()).max(y_target.abs()).max(f64::MIN_POSITIVE);
             (r_val.abs() <= 1e-6 * ref_mag).then_some(root)
         };
 

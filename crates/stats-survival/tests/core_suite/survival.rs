@@ -248,7 +248,7 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     assert_approx_eq(scalar(&r0, "Comparable pairs"), 0.0, 1e-12, 1e-12, "0 pairs");
     assert!(matches!(tab_by_id(&r0, "cox-ph").kind, ResultTabKind::ParametersAndConfidenceIntervals));
 
-    // 2. Monotone separation & collinearity -> converged=false, NaN SE/CI, Empty/Open cells (R1-S02-05).
+    // 2. Monotone separation & collinearity -> converged=false, NaN SE/CI, Empty/Unavailable cells (R1-S02-05, HV-476).
     let sep: Vec<_> = (1..=6).map(|i| CoxSubject { time: i as f64, event: i <= 3, x: vec![(7 - i) as f64] }).collect();
     let fs = cox_ph_regression(&sep, &["X".into()], CoxTieMethod::Breslow, conf).unwrap();
     assert!(!fs.converged && fs.covariates[0].se.is_nan() && fs.covariates[0].hr_ci.0.is_nan() && fs.likelihood_ratio_p.is_finite());
@@ -267,7 +267,7 @@ fn audit_16_cox_concordance_separation_schoenfeld_time_and_complete_case() {
     let ct = tab_by_id(&r_sep, "cox-ph");
     assert!(
         matches!(ct.rows[0][1], ResultCell::Empty)
-            && matches!(ct.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Open, upper: CiBound::Open })
+            && matches!(ct.rows[0][5], ResultCell::ConfidenceInterval { lower: CiBound::Unavailable, upper: CiBound::Unavailable })
     );
 
     // 3. Schoenfeld PH non-estimable when events < 3 or all events tied (RV-32) + time == 0 ok / < 0 err (FA-SEC06-11).
@@ -1328,4 +1328,101 @@ fn survival_hazard_ratio_and_pairwise_tabs_pair_median_survival_and_ci() {
     assert_eq!(pw.rows[0][6], km3.rows[0][4]);
     assert_eq!(pw.rows[0][7], km3.rows[1][3]);
     assert_eq!(pw.rows[0][8], km3.rows[1][4]);
+}
+
+#[test]
+fn km_pairwise_unadjusted_honors_selected_pairs_and_control_vs_all() {
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec};
+
+    let sheet = exclusion_sheet(ArmC::Present);
+
+    // Baseline: AllPairs with MultiplicityMethod::None gives unadjusted pairwise log-rank P values.
+    let mut base_kind = km_kind();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) = &mut base_kind {
+        *multiplicity = MultiplicitySpec::unadjusted();
+    }
+    let base_res = run_kind(&sheet, base_kind).unwrap();
+    let base_pw = tab_by_id(&base_res, "survival-pairwise");
+    let p_cell = |row: &[ResultCell], col: usize| match &row[col] {
+        ResultCell::PValue { raw, .. } => *raw,
+        other => panic!("expected PValue at col {col}, got {other:?}"),
+    };
+    let p_ab = p_cell(&base_pw.rows[0], 1);
+    let p_ac = p_cell(&base_pw.rows[1], 1);
+    assert_close(p_cell(&base_pw.rows[0], 2), p_ab, 1e-12, "AllPairs None adjusted P == raw P");
+
+    // SelectedPairs with FisherLsd (unadjusted) keeps exact raw pairwise log-rank P without Bonferroni.
+    let mut sel_kind = km_kind();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) = &mut sel_kind {
+        let mut m = MultiplicitySpec::unadjusted();
+        m.method = MultiplicityMethod::FisherLsd;
+        m.selected_pairs = Some(vec![(0, 1), (0, 2)]);
+        *multiplicity = m;
+    }
+    let sel_res = run_kind(&sheet, sel_kind).unwrap();
+    let sel_pw = tab_by_id(&sel_res, "survival-pairwise");
+    assert_eq!(sel_pw.rows.len(), 2);
+    assert_close(p_cell(&sel_pw.rows[0], 2), p_ab, 1e-12, "SelectedPairs FisherLsd must keep unadjusted A vs B P");
+    assert_close(p_cell(&sel_pw.rows[1], 2), p_ac, 1e-12, "SelectedPairs FisherLsd must keep unadjusted A vs C P");
+    assert!(
+        !sel_pw.footnotes.iter().any(|f| f.contains("ANOVA") || f.contains("Bonferroni")),
+        "SelectedPairs FisherLsd must not emit ANOVA/Bonferroni fallback footnote: {:?}",
+        sel_pw.footnotes
+    );
+
+    // ControlVsAll with FisherLsd (unadjusted) keeps exact raw pairwise log-rank P without Bonferroni.
+    let mut ctrl_kind = km_kind();
+    if let AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { multiplicity, .. }) = &mut ctrl_kind {
+        let mut m = MultiplicitySpec::unadjusted();
+        m.method = MultiplicityMethod::FisherLsd;
+        m.control_column = Some(0);
+        *multiplicity = m;
+    }
+    let ctrl_res = run_kind(&sheet, ctrl_kind).unwrap();
+    let ctrl_pw = tab_by_id(&ctrl_res, "survival-pairwise");
+    assert_eq!(ctrl_pw.rows.len(), 2);
+    assert_close(p_cell(&ctrl_pw.rows[0], 2), p_ab, 1e-12, "ControlVsAll FisherLsd must keep unadjusted B vs A P");
+    assert_close(p_cell(&ctrl_pw.rows[1], 2), p_ac, 1e-12, "ControlVsAll FisherLsd must keep unadjusted C vs A P");
+    assert!(
+        !ctrl_pw.footnotes.iter().any(|f| f.contains("ANOVA") || f.contains("Bonferroni")),
+        "ControlVsAll FisherLsd must not emit ANOVA/Bonferroni fallback footnote: {:?}",
+        ctrl_pw.footnotes
+    );
+}
+
+#[test]
+fn compare_rmst_groups_validates_inputs_and_guards_ratio_ci_overflow() {
+    use curvebook_stats_survival::survival::RmstGroupResult;
+
+    let make_grp = |label: &str, rmst: f64, se: f64| RmstGroupResult {
+        label: String::from(label),
+        tau: 10.0,
+        rmst,
+        se,
+        ci: (0.0, 10.0),
+        confidence_level: ConfidenceLevel::DEFAULT_95,
+    };
+
+    // Invalid NaN / negative RMST or SE must return InvalidParameter instead of propagating.
+    assert!(matches!(
+        compare_rmst_groups(&make_grp("A", f64::NAN, 0.5), &make_grp("B", 5.0, 0.5), ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "rmst_a", .. })
+    ));
+    assert!(matches!(
+        compare_rmst_groups(&make_grp("A", 5.0, 0.5), &make_grp("B", -1.0, 0.5), ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "rmst_b", .. })
+    ));
+    assert!(matches!(
+        compare_rmst_groups(&make_grp("A", 5.0, -0.1), &make_grp("B", 5.0, 0.5), ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "rmst_se_a", .. })
+    ));
+    assert!(matches!(
+        compare_rmst_groups(&make_grp("A", 5.0, 0.5), &make_grp("B", 5.0, f64::INFINITY), ConfidenceLevel::DEFAULT_95),
+        Err(StatsError::InvalidParameter { name: "rmst_se_b", .. })
+    ));
+
+    // Huge relative SE causes `exp(log_r + z * log_se)` to overflow to `+Inf`: ratio_ci must be None.
+    let cmp = compare_rmst_groups(&make_grp("A", 1e-4, 1.0), &make_grp("B", 1.0, 0.1), ConfidenceLevel::DEFAULT_95).unwrap();
+    assert!(cmp.ratio.is_some());
+    assert_eq!(cmp.ratio_ci, None, "overflowing RMST ratio CI must be omitted as None");
 }

@@ -387,7 +387,9 @@ impl Session {
         self.session_id
     }
 
-    /// Create an empty session that skips undo snapshot cloning during one-shot or bulk construction.
+    /// Create an empty session that does not retain undo snapshots during one-shot or bulk construction.
+    ///
+    /// Failed mutating commands still roll back `self.doc` atomically; only undo-stack retention is skipped.
     #[must_use]
     pub fn new_without_undo() -> Self {
         let mut session = Self::new();
@@ -1256,9 +1258,9 @@ impl Session {
         let before_cp_verified = self.baseline_verified;
         let before_cp_len = self.doc.checkpoints.len();
         let before_assets_len = self.doc.image_assets.len();
-        let taken_checkpoints = (self.record_undo && omit_checkpoints).then(|| std::mem::take(&mut self.doc.checkpoints));
-        let taken_image_assets = (self.record_undo && omit_image_assets).then(|| std::mem::take(&mut self.doc.image_assets));
-        let before = self.record_undo.then(|| self.doc.clone());
+        let taken_checkpoints = omit_checkpoints.then(|| std::mem::take(&mut self.doc.checkpoints));
+        let taken_image_assets = omit_image_assets.then(|| std::mem::take(&mut self.doc.image_assets));
+        let before = self.doc.clone();
         if let Some(cps) = taken_checkpoints {
             self.doc.checkpoints = cps;
         }
@@ -1270,24 +1272,21 @@ impl Session {
         let before_dirty = self.dirty;
         let before_authorized = self.authorized_external_link_paths.clone();
         let before_cached_text_bytes = self.cached_cell_text_bytes;
-        let restore_before =
-            |session: &mut Self, before_doc: Option<ProjectDocument>, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
-                if let Some(mut before_doc) = before_doc {
-                    if omit_checkpoints {
-                        before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
-                    }
-                    if omit_image_assets {
-                        before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
-                    }
-                    session.doc = before_doc;
-                }
-                session.file_path = path;
-                session.file_fingerprint = fingerprint;
-                session.dirty = before_dirty;
-                session.authorized_external_link_paths = before_authorized;
-                session.cached_cell_text_bytes = before_cached_text_bytes;
-                session.recalc_fingerprints.clear();
-            };
+        let restore_before = |session: &mut Self, mut before_doc: ProjectDocument, path: Option<PathBuf>, fingerprint: Option<FileFingerprint>| {
+            if omit_checkpoints {
+                before_doc.checkpoints = std::mem::take(&mut session.doc.checkpoints);
+            }
+            if omit_image_assets {
+                before_doc.image_assets = std::mem::take(&mut session.doc.image_assets);
+            }
+            session.doc = before_doc;
+            session.file_path = path;
+            session.file_fingerprint = fingerprint;
+            session.dirty = before_dirty;
+            session.authorized_external_link_paths = before_authorized;
+            session.cached_cell_text_bytes = before_cached_text_bytes;
+            session.recalc_fingerprints.clear();
+        };
         let outcome = invoke_typed_command(self, command, caller, cancelled);
 
         match outcome {
@@ -1332,7 +1331,7 @@ impl Session {
                     self.cached_cell_text_bytes = None;
                     let before_snapshot_verified = before_cp_verified && !may_modify_checkpoints && !cp_len_changed;
                     let metadata = UndoMetadata::from_command_outcome(spec, &res.payload, self.doc.active_sheet_id.as_ref());
-                    if let Some(before) = before {
+                    if self.record_undo {
                         self.push_undo_entry(UndoEntry::from_snapshot_with_omitted(
                             before,
                             before_path,

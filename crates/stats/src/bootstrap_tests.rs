@@ -356,3 +356,41 @@ fn two_group_median_diff_and_paired_hedges_gz_match_closed_form_and_reject_degen
     assert!(matches!(paired_hedges_gz_stat(&[5.0, 6.0, 7.0], &[3.0, 4.0, 5.0]), Err(StatsError::ZeroVariance { .. })));
     assert!(paired_hedges_gz_stat(&[1.0, f64::INFINITY, 3.0], &[0.0, 1.0, 2.0]).is_err());
 }
+
+#[test]
+fn median_bootstrap_and_jackknife_do_not_overflow_on_extreme_opposite_sign_values() {
+    let bca_spec = BootstrapCiSpec { method: BootstrapCiMethod::Bca, resamples: 200, seed: 42 };
+    let pct_spec = BootstrapCiSpec { method: BootstrapCiMethod::Percentile, resamples: 200, seed: 42 };
+    // Odd-length sample with [-1e308, ..., 1e308]: jackknife med_mid = midpoint(-1e308, 1e308) = 0.0 (previously overflowed to +Inf).
+    let odd = [-1.0e308, -1.0e308, 0.0, 1.0e308, 1.0e308];
+    let jack = jackknife_one_sample_medians(&odd);
+    assert!(jack.iter().all(|v| v.is_finite()), "jackknife medians overflowed: {jack:?}");
+    let res_odd = bootstrap_one_sample_median(&odd, ConfidenceLevel::DEFAULT_95, bca_spec).expect("odd extreme median BCa");
+    assert!(res_odd.estimate.is_finite() && res_odd.lower.is_finite() && res_odd.upper.is_finite());
+    assert!(res_odd.acceleration_a.is_some_and(f64::is_finite));
+
+    // Even-length sample with [-1e308, 1e308]: median_in_place midpoint must not overflow hi - lo to +Inf.
+    let mut even = [-1.0e308, -1.0e308, 1.0e308, 1.0e308];
+    assert_eq!(median_in_place(&mut even).expect("even extreme median_in_place"), 0.0);
+    let res_even = bootstrap_one_sample_median(&even, ConfidenceLevel::DEFAULT_95, pct_spec).expect("even extreme median percentile");
+    assert!(res_even.estimate.is_finite() && res_even.lower.is_finite() && res_even.upper.is_finite());
+    assert_eq!(res_even.estimate, 0.0);
+}
+
+#[test]
+fn gaussian_kde_profile_survives_subnormal_and_near_overflow_scales() {
+    // Extreme tiny scale (subnormal bandwidth h ~ 1e-311) and near-overflow scale (h ~ 1e305)
+    // must still produce a normalized peak-1.0 density profile instead of silently returning None.
+    let base = [1.0, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0, 6.0];
+    let base_kde = gaussian_kde_profile_sorted(&base, 32, false, None).expect("base KDE");
+    for scale in [1.0e-310_f64, 1.0e305_f64] {
+        let scaled: Vec<f64> = base.iter().map(|&x| x * scale).collect();
+        let kde = gaussian_kde_profile_sorted(&scaled, 32, false, None).expect("extreme-scale KDE");
+        assert_eq!(kde.points.len(), base_kde.points.len());
+        let peak = kde.points.iter().map(|&(_, d)| d).fold(0.0_f64, f64::max);
+        assert!((peak - 1.0).abs() < 1e-12, "scale {scale:e} peak={peak}");
+        for (&(_, db), &(_, ds)) in base_kde.points.iter().zip(kde.points.iter()) {
+            assert!((db - ds).abs() < 1e-6, "scale {scale:e} density mismatch: base={db}, scaled={ds}");
+        }
+    }
+}

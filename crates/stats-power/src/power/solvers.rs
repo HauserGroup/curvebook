@@ -1,10 +1,13 @@
+use curvebook_math::SafeClamp;
 use curvebook_math::dist::{
     chi2_isf, f_isf, freedman_logrank_detectable_hr, freedman_logrank_events, ncchi2_sf, ncf_sf, norm_ppf, schoenfeld_logrank_detectable_hr,
     schoenfeld_logrank_events, survival_sample_size_from_events,
 };
 use curvebook_math::roots::brent_root;
 
-use super::context::{ResolvedContext, ResolvedEffect, f64_to_checked_usize, survival_arm_event_probs, survival_pooled_event_prob};
+use super::context::{
+    ResolvedContext, ResolvedEffect, f64_to_checked_usize, scaled_welch_effective_sd, survival_arm_event_probs, survival_pooled_event_prob,
+};
 use super::evaluators::{
     correlation_power, eval_power_at, survival_power_from_events, t_power, two_proportions_h_power, two_proportions_p_power, welch_exact_power,
     z_critical_value,
@@ -249,8 +252,8 @@ pub(super) fn solve_continuous_n(ctx: &ResolvedContext) -> Result<f64, StatsErro
     }
 
     let guess = asymptotic_n_guess(ctx, target_power).max(n_min + 1.0);
-    let mut lo = (0.25 * guess).max(n_min);
-    let mut hi = (2.0 * guess).max(n_min + 4.0);
+    let mut lo = (0.25 * guess).clamp_or_lo(n_min, MAX_CONTINUOUS_N);
+    let mut hi = (2.0 * guess).clamp_or_lo((n_min + 4.0).min(MAX_CONTINUOUS_N), MAX_CONTINUOUS_N);
 
     let eval = |n: f64| -> f64 { eval_power_at(ctx, n, None).map_or(f64::NAN, |e| e.power - target_power) };
 
@@ -277,13 +280,17 @@ pub(super) fn solve_continuous_n(ctx: &ResolvedContext) -> Result<f64, StatsErro
             return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
         }
         if f_hi >= 0.0 {
-            return Ok(brent_root(eval, lo, hi, ROOT_TOL)?);
+            let n_cont = if (hi - lo).abs() == 0.0 { hi } else { brent_root(eval, lo, hi, ROOT_TOL)? };
+            if !n_cont.is_finite() || n_cont > MAX_CONTINUOUS_N {
+                return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
+            }
+            return Ok(n_cont);
         }
-        lo = hi;
-        hi *= 2.0;
-        if hi > MAX_CONTINUOUS_N {
+        if hi >= MAX_CONTINUOUS_N {
             return Err(StatsError::NotConverged { algorithm: "solve_continuous_n" });
         }
+        lo = hi;
+        hi = (hi * 2.0).min(MAX_CONTINUOUS_N);
         f_hi = eval(hi);
     }
     Err(StatsError::NotConverged { algorithm: "solve_continuous_n" })
@@ -395,7 +402,7 @@ fn solve_t_delta(df: f64, alpha: f64, tail_mode: TailMode, target_power: f64) ->
 
 fn solve_welch_mean_diff(n1: f64, n2: f64, sd1: f64, sd2: f64, alpha: f64, tail_mode: TailMode, target_power: f64) -> Result<f64, StatsError> {
     let p_zero = welch_exact_power(n1, n2, 0.0, sd1, sd2, alpha, tail_mode)?.power;
-    let se = ((sd1 * sd1) / n1 + (sd2 * sd2) / n2).sqrt();
+    let se = (sd1 / n1.sqrt()).hypot(sd2 / n2.sqrt());
     let eval = |delta: f64| -> f64 { welch_exact_power(n1, n2, delta * se, sd1, sd2, alpha, tail_mode).map_or(f64::NAN, |e| e.power - target_power) };
     Ok(bracket_and_solve_signed_effect(p_zero, tail_mode, target_power, "solve_welch_mean_diff", eval)? * se)
 }
@@ -534,7 +541,7 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
         ResolvedEffect::UnpairedT { d, welch_sds, .. } => {
             if let Some((mean_diff, sd1, sd2)) = welch_sds {
                 *mean_diff = solve_welch_mean_diff(n1, n2, *sd1, *sd2, ctx.alpha, ctx.tail_mode, target_power)?;
-                let eff_sd = ((ctx.allocation_ratio * *sd1 * *sd1 + *sd2 * *sd2) / (ctx.allocation_ratio + 1.0)).sqrt();
+                let eff_sd = scaled_welch_effective_sd(ctx.allocation_ratio, *sd1, *sd2);
                 *d = *mean_diff / eff_sd;
             } else {
                 let df = n1 + n2 - 2.0;
@@ -591,8 +598,8 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
                 n2 / n1
             };
             let hr_gt1 = match ctx.tail_mode {
-                TailMode::OneSided(OneSidedDirection::Greater) => true,
-                TailMode::OneSided(OneSidedDirection::Less) => false,
+                TailMode::OneSided(OneSidedDirection::Greater) => target_power >= ctx.alpha,
+                TailMode::OneSided(OneSidedDirection::Less) => target_power < ctx.alpha,
                 TailMode::TwoSided => *hint_hr_gt1,
             };
             let fixed_events = match (ctx.target_events, *p_e1, *p_e2) {
@@ -602,13 +609,49 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
                 _ => None,
             };
             if let Some(total_events) = fixed_events {
-                let solved_hr = match ctx.survival_method {
-                    SurvivalPowerMethod::Schoenfeld => {
-                        schoenfeld_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?
+                if !total_events.is_finite() || total_events <= 0.0 {
+                    return Err(StatsError::InvalidParameter { name: "target_events", value: total_events });
+                }
+                if !two_sided && (target_power - ctx.alpha).abs() <= 1e-13 {
+                    *hr = 1.0;
+                } else if !two_sided && target_power < ctx.alpha {
+                    // One-sided opposite-direction detectable HR solving `Phi(±signed_drift - z_crit) = target_power`.
+                    let z_crit = z_critical_value(ctx.alpha, ctx.tail_mode)?;
+                    let req_abs_drift = -(z_crit + norm_ppf(target_power)?);
+                    let solved_hr = match ctx.survival_method {
+                        SurvivalPowerMethod::Schoenfeld => {
+                            let mag = req_abs_drift * (1.0 + k_eff) / (total_events * k_eff).sqrt();
+                            let ln_hr = if hr_gt1 { mag } else { -mag };
+                            ln_hr.exp()
+                        }
+                        SurvivalPowerMethod::Freedman => {
+                            let signed_target = if hr_gt1 { req_abs_drift } else { -req_abs_drift };
+                            let r = signed_target / (total_events * k_eff).sqrt();
+                            let num = 1.0 + r;
+                            let den = 1.0 - r * k_eff;
+                            if num <= 0.0 || den <= 0.0 {
+                                return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
+                            }
+                            num / den
+                        }
+                    };
+                    if !solved_hr.is_finite() || solved_hr <= 0.0 {
+                        return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
                     }
-                    SurvivalPowerMethod::Freedman => freedman_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?,
-                };
-                *hr = solved_hr;
+                    *hr = solved_hr;
+                } else {
+                    let solved_hr = match ctx.survival_method {
+                        SurvivalPowerMethod::Schoenfeld => {
+                            schoenfeld_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?
+                        }
+                        SurvivalPowerMethod::Freedman => {
+                            freedman_logrank_detectable_hr(total_events, ctx.alpha, target_power, k_eff, two_sided, hr_gt1)?
+                        }
+                    };
+                    *hr = solved_hr;
+                }
+            } else if !two_sided && (target_power - ctx.alpha).abs() <= 1e-13 {
+                *hr = 1.0;
             } else {
                 // Fixed sample sizes (n1, n2) with only one arm event probability supplied:
                 // total expected events D(HR) depends on HR via S_2 = S_1^HR (or S_1 = S_2^(1/HR)).
@@ -622,7 +665,7 @@ pub(super) fn solve_detectable_effect(ctx: &mut ResolvedContext, n1: f64, n2_exp
                 let (lo, hi) = if hr_gt1 { (0.0, 20.0) } else { (-20.0, 0.0) };
                 let f_lo = eval_ln_hr(lo);
                 let f_hi = eval_ln_hr(hi);
-                if !f_lo.is_finite() || !f_hi.is_finite() || f_lo * f_hi > 0.0 {
+                if !f_lo.is_finite() || !f_hi.is_finite() || ((f_lo > 0.0) == (f_hi > 0.0) && f_lo != 0.0 && f_hi != 0.0) {
                     return Err(StatsError::InvalidParameter { name: "target_power", value: target_power });
                 }
                 let solved_ln_hr = brent_root(eval_ln_hr, lo, hi, ROOT_TOL)?;

@@ -668,6 +668,7 @@ fn persist_session_output(session: &Session, out_path: &Path, format: ExportForm
             embedded_truetype_font: None,
             experimental: false,
             advanced: crate::cmd_convert::AdvancedExportOptions::default(),
+            cancelled: None,
         },
         session.path_policy(),
     )?;

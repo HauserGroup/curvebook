@@ -411,7 +411,7 @@ fn bessel_i_asymptotic(m: u32, x: f64) -> f64 {
             break;
         }
     }
-    let ln_val = x - 0.5 * (TAU * x).ln() + sum.ln();
+    let ln_val = x - 0.5 * (TAU.ln() + x.ln()) + sum.ln();
     ln_val.exp()
 }
 
@@ -776,5 +776,16 @@ mod tests {
             let expected = 2.0 / (PI * x);
             assert!((w - expected).abs() <= 1e-13 * expected, "Hankel Wronskian at x={x:e}: got {w:e} vs {expected:e}");
         }
+    }
+
+    #[test]
+    fn bessel_i_asymptotic_overflows_to_infinity_past_f64_max_over_tau() {
+        // oracle: analytical DLMF §10.40.1 (I_n(x) ~ e^x / sqrt(2 pi x) -> +Inf for x > 710;
+        // TAU * x overflows f64 for x > f64::MAX / TAU ~ 2.86e307).
+        assert_eq!(bessel_i(0, 3e307).unwrap(), f64::INFINITY);
+        assert_eq!(bessel_i(1, 3e307).unwrap(), f64::INFINITY);
+        assert_eq!(bessel_i(0, f64::MAX).unwrap(), f64::INFINITY);
+        assert_eq!(bessel_i(0, -3e307).unwrap(), f64::INFINITY);
+        assert_eq!(bessel_i(1, -3e307).unwrap(), f64::NEG_INFINITY);
     }
 }

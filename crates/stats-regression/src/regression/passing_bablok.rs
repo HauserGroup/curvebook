@@ -98,7 +98,7 @@ fn kolmogorov_cusum_p(lambda: f64) -> f64 {
 fn passing_bablok_cusum(x: &[f64], y: &[f64], slope: f64, intercept: f64, residuals: &[f64]) -> (f64, f64, f64) {
     let scale_y = y.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
     let scale_x = x.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
-    let tol = 1e-12 * (1.0 + scale_y + (slope * scale_x).abs());
+    let tol = 1e-12 * scale_y.max((slope * scale_x).abs());
 
     let pos_count = residuals.iter().filter(|&&r| r > tol).count();
     let neg_count = residuals.iter().filter(|&&r| r < -tol).count();
@@ -108,12 +108,12 @@ fn passing_bablok_cusum(x: &[f64], y: &[f64], slope: f64, intercept: f64, residu
 
     let pos_score = ((neg_count as f64) / (pos_count as f64)).sqrt();
     let neg_score = -((pos_count as f64) / (neg_count as f64)).sqrt();
-    let denom = (1.0 + slope * slope).sqrt();
+    let denom = 1.0_f64.hypot(slope);
 
     let mut proj_scores: Vec<(f64, f64)> = Vec::with_capacity(x.len());
     let mut d_max_abs = 0.0_f64;
     for i in 0..x.len() {
-        let d_i = (x[i] + slope * (y[i] - intercept)) / denom;
+        let d_i = (x[i] / denom) + (slope / denom) * (y[i] - intercept);
         d_max_abs = d_max_abs.max(d_i.abs());
         let score = if residuals[i] > tol {
             pos_score
@@ -126,7 +126,7 @@ fn passing_bablok_cusum(x: &[f64], y: &[f64], slope: f64, intercept: f64, residu
     }
     proj_scores.sort_by(|a, b| a.0.total_cmp(&b.0));
 
-    let d_tol = 1e-12 * (1.0 + d_max_abs);
+    let d_tol = 1e-12 * d_max_abs;
     let mut cum = 0.0_f64;
     let mut h_raw = 0.0_f64;
     let mut idx = 0_usize;
@@ -481,7 +481,11 @@ fn extract_pb_xy_pairs(t: &curvebook_doc::XyTable, selected: &[usize], x_col: us
     };
     let col_has_entry_row = |row: usize, col: usize| -> bool {
         if col == 0 {
-            !is_gen_seq && t.x_cells.get(row).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
+            if is_gen_seq {
+                t.x_cell_audit_at(row).0
+            } else {
+                t.x_cells.get(row).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
+            }
         } else {
             t.data_sets[col - 1].cells.get(row).is_some_and(|subs| subs.iter().any(|c| !c.is_empty() || c.excluded))
         }
@@ -490,9 +494,7 @@ fn extract_pb_xy_pairs(t: &curvebook_doc::XyTable, selected: &[usize], x_col: us
     let mut acc = PbRawAccumulator::default();
     if let Some(end_row) = (0..t.row_count()).rfind(|&r| col_has_entry_row(r, x_col) || col_has_entry_row(r, y_col)) {
         for r in 0..=end_row {
-            let shared_x_cell = if x_raw_subs == 1 && !is_gen_seq { t.x_cells.get(r).and_then(|s| s.first()) } else { None };
-            let shared_x_excl = shared_x_cell.is_some_and(|c| c.excluded);
-            let shared_x_non_num = shared_x_cell.is_some_and(is_ignored_non_numeric_cell);
+            let (shared_x_excl, shared_x_non_num, _) = if x_raw_subs == 1 { t.x_cell_audit_at(r) } else { (false, false, false) };
             if (x_col == 0 || y_col == 0) && shared_x_excl {
                 acc.excluded_cells += 1;
             }
@@ -516,7 +518,8 @@ fn extract_pb_xy_pairs(t: &curvebook_doc::XyTable, selected: &[usize], x_col: us
                     acc.ys.push(y_val);
                     acc.row_labels.push(if n_subs > 1 { format!("Row {} (rep {})", r + 1, sub + 1) } else { format!("Row {}", r + 1) });
                 } else {
-                    let shared_x_entry = !is_gen_seq && sub == 0 && cell_has_entry(t.x_cells.get(r).and_then(|s| s.first()));
+                    let shared_x_entry =
+                        sub == 0 && if is_gen_seq { shared_x_excl } else { cell_has_entry(t.x_cells.get(r).and_then(|s| s.first())) };
                     let x_entry = if x_col == 0 && x_raw_subs == 1 { shared_x_entry } else { cell_has_entry(cx) };
                     let y_entry = if y_col == 0 && x_raw_subs == 1 { shared_x_entry } else { cell_has_entry(cy) };
                     if x_entry || y_entry {
@@ -678,7 +681,12 @@ pub fn run_passing_bablok_analysis_cancellable(
     out.checklist.push(checklist_item(
         "Linearity assumption (Passing-Bablok CUSUM)",
         if res.linearity_passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-        Some(format!("H = {:.3}, z_H = {:.3}, P = {:.4}", res.cusum_h, res.cusum_statistic, res.cusum_p_value)),
+        Some(format!(
+            "H = {}, z_H = {}, {}",
+            curvebook_math::format_adaptive_scalar(res.cusum_h, 4),
+            curvebook_math::format_adaptive_scalar(res.cusum_statistic, 4),
+            crate::format_checklist_p_clause("P", res.cusum_p_value)
+        )),
         if res.linearity_passed {
             "No violation detected by the CUSUM linearity test. The scatter and residual plots show departures the test may miss."
         } else {
@@ -688,7 +696,11 @@ pub fn run_passing_bablok_analysis_cancellable(
     out.checklist.push(checklist_item(
         "Method equivalence against Y = X",
         ChecklistStatus::Info,
-        Some(format!("slope = {:.4}, intercept = {:.4}", res.slope, res.intercept)),
+        Some(format!(
+            "slope = {}, intercept = {}",
+            curvebook_math::format_adaptive_scalar(res.slope, 4),
+            curvebook_math::format_adaptive_scalar(res.intercept, 4)
+        )),
         if prop_ok && sys_ok {
             "Slope CI includes 1 and intercept CI includes 0, indicating no evidence of proportional or constant systematic bias."
         } else {

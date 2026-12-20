@@ -411,3 +411,58 @@ fn simple_logistic_aud05_profile_ci_scales_replicates_guards_and_roc_overlays() 
     let auc: f64 = rpts.windows(2).map(|w| 0.5 * (w[1].0 - w[0].0) * (w[0].1 + w[1].1)).sum();
     assert_close(auc, rs_m.lookup_scalar("ROC_AUC", Some(0)).unwrap(), 1e-10, "SL ROC overlay AUC ds0");
 }
+
+#[test]
+fn simple_logistic_scale_invariance_1e160_and_generated_seq_accounting_and_p_format() {
+    use curvebook_doc::{SequenceProgression, SheetId, XColumnMode};
+
+    // HV-611: Scale invariance of simple_logistic_regression across 1e-160 and 1e160 predictor scales.
+    let x_unit = [-4.0, -3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0];
+    let y = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let conf = ConfidenceLevel::DEFAULT_95;
+    let base = simple_logistic_regression(&x_unit, &y, &[], 0.5, conf).unwrap();
+    assert!(base.converged && base.wald_z_beta1.is_finite() && base.wald_z_beta1.abs() > 1.0);
+
+    for scale in [1e-160_f64, 1e160_f64] {
+        let xs: Vec<f64> = x_unit.iter().map(|&v| v * scale).collect();
+        let res = simple_logistic_regression(&xs, &y, &[], 0.5, conf).unwrap();
+        assert!(res.converged, "scale={scale:e} must converge");
+        assert!(res.se_beta1.is_finite() && res.se_beta1 > 0.0, "scale={scale:e} se_beta1={}", res.se_beta1);
+        assert_close(res.beta0, base.beta0, 1e-10, "beta0 scale invariance");
+        assert_close(res.se_beta0, base.se_beta0, 1e-10, "se_beta0 scale invariance");
+        assert_close(res.wald_z_beta0, base.wald_z_beta0, 1e-10, "wald_z_beta0 scale invariance");
+        assert_close(res.wald_p_beta0, base.wald_p_beta0, 1e-10, "wald_p_beta0 scale invariance");
+        assert_close(res.wald_z_beta1, base.wald_z_beta1, 1e-10, "wald_z_beta1 scale invariance");
+        assert_close(res.wald_p_beta1, base.wald_p_beta1, 1e-10, "wald_p_beta1 scale invariance");
+        assert_close(res.se_beta1 * scale, base.se_beta1, 1e-10, "se_beta1 * scale invariance");
+    }
+
+    // HV-509 & HV-514: GeneratedSequence X exclusion accounting & checklist P < 0.0001 formatting.
+    let n = 40_usize;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, n + 1).unwrap();
+    xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic };
+    for r in 0..n {
+        let yv = if r < 18 {
+            0.0
+        } else if r == 18 || r == 20 {
+            1.0
+        } else if r == 19 || r == 21 {
+            0.0
+        } else {
+            1.0
+        };
+        xy.data_sets[0].cells[r][0] = Cell::number(yv);
+    }
+    xy.x_cells[n][0].excluded = true;
+    xy.data_sets[0].cells[n][0] = Cell::number(1.0);
+    let ds = DataSheet::new(SheetId::new("sl-gen"), "SL Gen", TableArchetype::Xy(xy)).unwrap();
+    let rs = run_kind(&ds, AnalysisKind::SimpleLogisticRegression(SimpleLogisticSpec::default())).unwrap();
+    let acc = rs.observation_accounting.as_ref().expect("accounting");
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_missing, 0);
+    let item = rs.checklist.iter().find(|c| c.assumption.starts_with("Simple logistic convergence")).expect("convergence checklist");
+    let metric = item.diagnostic_metric.as_deref().expect("metric");
+    assert!(metric.contains("P < 0.0001"), "expected 'P < 0.0001' without '=', got: {metric}");
+    assert!(!metric.contains("P = <"), "must never emit 'P = <', got: {metric}");
+}

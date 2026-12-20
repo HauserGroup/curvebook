@@ -183,3 +183,85 @@ fn poisson_glm_result_sheet_matches_r_with_explicit_reference_and_zeros() {
         ],
     );
 }
+
+#[test]
+fn poisson_and_negbin_rare_event_means_below_1e12_are_not_clamped() {
+    use curvebook_doc::{GlmFamily, GlmSpec};
+
+    // Rare-event Poisson GLM: steep positive slope drives early fitted means mu < 1e-12 (eta ~ -35).
+    // Verify pearson_chi2, dispersion_pearson, and row residuals use exact positive mu rather than
+    // clamping mu up to 1e-12 (HV-512, HV-614).
+    let xs_p = [-25.0, -24.0, -23.0, -22.0, -21.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5];
+    let ys_p = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 12.0, 4.0, 60.0, 40.0, 350.0, 150.0, 900.0];
+    let mut mv_p = MultipleVariablesTable::new(2, xs_p.len()).unwrap();
+    mv_p.variables[0].title = String::from("Count");
+    mv_p.variables[1].title = String::from("X");
+    for i in 0..xs_p.len() {
+        mv_p.variables[0].cells[i] = Cell::number(ys_p[i]);
+        mv_p.variables[1].cells[i] = Cell::number(xs_p[i]);
+    }
+    let sh_p = DataSheet::new(SheetId::new("pois-rare"), "Rare Poisson", TableArchetype::MultipleVariables(mv_p)).unwrap();
+    let res_p = run_analysis(
+        &sh_p,
+        &AnalysisSpec::new(
+            SheetId::new("rare-p"),
+            sh_p.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::Poisson,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let resid_p = tab_by_id(&res_p, "glm-poisson-residuals").expect("poisson residuals tab");
+    let mu0 = cell_num(&resid_p.rows[0][1], "mu0");
+    assert!(mu0 > 0.0 && mu0 < 1e-12, "Poisson: expected sub-1e-12 fitted mean, got mu0={mu0:e}");
+    let pearson0 = cell_num(&resid_p.rows[0][2], "pearson0");
+    let dev0 = cell_num(&resid_p.rows[0][3], "dev0");
+    // Exact analytical y = 0 Poisson residual: pearson = -sqrt(mu0), deviance = -sqrt(2 * mu0).
+    // oracle: exact analytical closed-form residual at y = 0
+    assert!((pearson0 + mu0.sqrt()).abs() <= 1e-9 * mu0.sqrt(), "Poisson pearson0={pearson0:e}, expected={:e}", -mu0.sqrt());
+    assert!((dev0 + (2.0 * mu0).sqrt()).abs() <= 1e-9 * (2.0 * mu0).sqrt(), "Poisson dev0={dev0:e}");
+    let expected_pearson_chi2: f64 = resid_p.rows.iter().map(|r| cell_num(&r[2], "p").powi(2)).sum();
+    let got_pearson_chi2 = scalar_val(&res_p, "Pearson chi-square").expect("Pearson chi-square");
+    assert_approx_eq(got_pearson_chi2, expected_pearson_chi2, 1e-9, 1e-9, "Poisson pearson_chi2 matches unclamped residuals");
+
+    // Overdispersed NB2 GLM where Poisson init stays inside eta >= -25 while NB2 reweighting drives
+    // the rare-event fitted mean mu0 < 1e-12 (HV-512, HV-614).
+    let xs_nb = [-11.0, -10.5, -10.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
+    let ys_nb = [0.0, 0.0, 0.0, 1.0, 1.0, 8.0, 2.0, 40.0, 12.0, 150.0, 60.0, 500.0];
+    let mut mv_nb = MultipleVariablesTable::new(2, xs_nb.len()).unwrap();
+    mv_nb.variables[0].title = String::from("Count");
+    mv_nb.variables[1].title = String::from("X");
+    for i in 0..xs_nb.len() {
+        mv_nb.variables[0].cells[i] = Cell::number(ys_nb[i]);
+        mv_nb.variables[1].cells[i] = Cell::number(xs_nb[i]);
+    }
+    let sh_nb = DataSheet::new(SheetId::new("nb-rare"), "Rare NB2", TableArchetype::MultipleVariables(mv_nb)).unwrap();
+    let res_nb = run_analysis(
+        &sh_nb,
+        &AnalysisSpec::new(
+            SheetId::new("rare-nb"),
+            sh_nb.id.clone(),
+            AnalysisKind::GeneralizedLinearModel(GlmSpec {
+                family: GlmFamily::NegativeBinomial,
+                response_column: 0,
+                predictor_columns: vec![1],
+                ..Default::default()
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let resid_nb = tab_by_id(&res_nb, "glm-negbin-residuals").expect("negbin residuals tab");
+    let expected_nb_chi2: f64 = resid_nb.rows.iter().map(|r| cell_num(&r[2], "p").powi(2)).sum();
+    let got_nb_chi2 = scalar_val(&res_nb, "Pearson chi-square").expect("NB2 Pearson chi-square");
+    assert_approx_eq(got_nb_chi2, expected_nb_chi2, 1e-9, 1e-9, "NB2 pearson_chi2 matches unclamped residuals");
+    let nb_item = res_nb.checklist.iter().find(|c| c.assumption.contains("Overdispersion vs Poisson")).expect("NB2 LRT checklist");
+    let nb_metric = nb_item.diagnostic_metric.as_deref().expect("metric");
+    assert!(!nb_metric.contains("P = <"), "NB2 checklist must never emit 'P = <': {nb_metric}");
+    assert!(!nb_metric.contains("NaN"), "NB2 checklist must never print raw NaN: {nb_metric}");
+}

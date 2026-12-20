@@ -319,9 +319,9 @@ pub(super) struct StandardizedLogisticFit {
     s11: f64,
     beta0: f64,
     beta1: f64,
-    cov00: f64,
+    se_beta0: f64,
+    se_beta1: f64,
     cov01: f64,
-    cov11: f64,
     converged: bool,
 }
 
@@ -338,9 +338,9 @@ impl StandardizedLogisticFit {
             s11: f64::NAN,
             beta0: f64::NAN,
             beta1: f64::NAN,
-            cov00: f64::NAN,
+            se_beta0: f64::NAN,
+            se_beta1: f64::NAN,
             cov01: f64::NAN,
-            cov11: f64::NAN,
             converged: false,
         }
     }
@@ -451,14 +451,20 @@ fn fit_irls_standardized(x: &[f64], y: &[f64], n_events: usize) -> StandardizedL
 
     // Back-transform: beta1 = t1 / sd_x, beta0 = t0 - mean_x * beta1.
     // Jacobian J = [[1, -mean_x / sd_x], [0, 1 / sd_x]].
-    let beta1 = t1 / sd_x;
-    let beta0 = t0 - mean_x * beta1;
+    // Normalize the intercept Jacobian row `[1, a]` by `hypot(1, a)` and divide `sqrt(s11)` by
+    // `sd_x` directly so extreme predictor scales (`sd_x ~ 1e±160`, `|mean_x/sd_x| > 1e154`)
+    // never overflow or underflow `se_beta0`, `se_beta1`, or Wald statistics.
     let a = -mean_x / sd_x;
-    let b = 1.0 / sd_x;
-    let cov00 = (s00 + 2.0 * a * s01 + a * a * s11).max(0.0);
-    let cov01 = b * (s01 + a * s11);
-    let cov11 = (b * b * s11).max(0.0);
-    StandardizedLogisticFit { mean_x, sd_x, z, t0, t1, s00, s01, s11, beta0, beta1, cov00, cov01, cov11, converged }
+    let beta1 = t1 / sd_x;
+    let beta0 = t0 + a * t1;
+    let norm_a = 1.0_f64.hypot(a);
+    let c0 = 1.0 / norm_a;
+    let c1 = a / norm_a;
+    let quad0 = c0 * c0 * s00 + 2.0 * c0 * c1 * s01 + c1 * c1 * s11;
+    let se_beta0 = if quad0.is_finite() { norm_a * quad0.max(0.0).sqrt() } else { f64::NAN };
+    let se_beta1 = if s11.is_finite() { s11.max(0.0).sqrt() / sd_x } else { f64::NAN };
+    let cov01 = (s01 + a * s11) / sd_x;
+    StandardizedLogisticFit { mean_x, sd_x, z, t0, t1, s00, s01, s11, beta0, beta1, se_beta0, se_beta1, cov01, converged }
 }
 
 /// Evaluate log-likelihood, score, and observed Fisher information for a 1D affine linear
@@ -808,15 +814,14 @@ pub(super) fn simple_logistic_regression_rows(
     }
     let beta0 = fit.beta0;
     let beta1 = fit.beta1;
-    let cov00 = fit.cov00;
     let cov01 = fit.cov01;
-    let cov11 = fit.cov11;
 
-    let se_beta0 = cov00.sqrt();
-    let se_beta1 = cov11.sqrt();
-    let wald_z_beta0 = if se_beta0 > 0.0 { beta0 / se_beta0 } else { 0.0 };
+    let se_beta0 = fit.se_beta0;
+    let se_beta1 = fit.se_beta1;
+    let se_t1 = if fit.s11.is_finite() { fit.s11.max(0.0).sqrt() } else { f64::NAN };
+    let wald_z_beta0 = if se_beta0.is_finite() && se_beta0 > 0.0 { beta0 / se_beta0 } else { 0.0 };
     let wald_p_beta0 = norm_two_sided_p(wald_z_beta0);
-    let wald_z_beta1 = if se_beta1 > 0.0 { beta1 / se_beta1 } else { 0.0 };
+    let wald_z_beta1 = if se_t1.is_finite() && se_t1 > 0.0 { fit.t1 / se_t1 } else { 0.0 };
     let wald_p_beta1 = norm_two_sided_p(wald_z_beta1);
 
     let ll_model = log_likelihood(&fit.z, &y, fit.t0, fit.t1);

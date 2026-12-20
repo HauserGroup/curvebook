@@ -378,7 +378,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         placement: &Ips::default(),
         needs_literal_reparse: false,
         promote_first_row_header: false,
-        track_stage2_exclusions: false,
+        promote_post_transpose_header: false,
     };
     let s2_no_reparse = apply_stage2_filter(
         with_raw.grid.clone(),
@@ -391,23 +391,75 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
         None,
     )
     .unwrap();
-    assert_eq!(s2_no_reparse.grid, vec![vec![Cell::number(10.0)]]);
-    assert!(s2_no_reparse.raw_fields.is_empty());
-    assert!(s2_no_reparse.stage2_excluded.is_empty());
+    assert_eq!(s2_no_reparse, vec![vec![Cell::number(10.0)]]);
 
-    // Stage 2 reparses & drops raw_fields early for non-transposed MultipleVariables LiteralText imports.
+    // Stage 2 reparses LiteralText columns early (both normal and transposed) before returning grid.
     let ctx_reparse = Stage2TargetContext {
         target: &mv_cat,
         placement: &Ips::default(),
         needs_literal_reparse: true,
         promote_first_row_header: false,
-        track_stage2_exclusions: false,
+        promote_post_transpose_header: false,
     };
     let s2_reparse =
         apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &Ifs::default(), &opts, &mut header_row, &mut row_headers, &ctx_reparse, None)
             .unwrap();
-    assert_eq!(s2_reparse.grid[0][0], Cell::text("01"));
-    assert!(s2_reparse.raw_fields.is_empty());
+    assert_eq!(s2_reparse[0][0], Cell::text("01"));
+}
+
+#[test]
+fn cb_1337_transposed_stage2_filters_see_literal_text_na_and_leading_zero_tokens() {
+    // Transposed import into Categorical col 0 + Continuous col 1:
+    // filter_pattern="Na" and exclude_row_predicate matching "007" must see LiteralText parses in Stage 2.
+    let mut target = mv_dst("mv-tx-cb1337", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let spec = clip(
+        Ifs {
+            parse_asterisk_exclusions: true,
+            filter_pattern: Some(String::from("Na")),
+            exclude_row_predicate: Some(String::from("B == \"007\"")),
+            ..Default::default()
+        },
+        Ips { transpose: true, ..Default::default() },
+    );
+    // Row 0 -> dest col 0 (Categorical): "123*", "007", "Na" -> row predicate matches B=="007" (whole row 0 excluded? Let's test separately too!).
+    csv(&mut target, &spec, "123*,Na,ok\n10*,20,30\n").unwrap();
+    assert_eq!(target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("123*"));
+    assert_eq!(target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("Na")), excluded: true });
+    assert_eq!(target.cell(Cc::new(2, 0, 0)).unwrap(), &Cell::text("ok"));
+    assert_eq!(target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell { value: CellValue::Number(10.0), excluded: true });
+    assert_eq!(target.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(20.0));
+    assert_eq!(target.cell(Cc::new(2, 1, 0)).unwrap(), &Cell::number(30.0));
+
+    // Row predicate matching literal "007" on transposed Categorical row 0 excludes all cells of row 0, not row 1.
+    let mut pred_target = mv_dst("mv-tx-cb1337-pred", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let pred_spec = clip(
+        Ifs { parse_asterisk_exclusions: true, exclude_row_predicate: Some(String::from("A == \"007\"")), ..Default::default() },
+        Ips { transpose: true, ..Default::default() },
+    );
+    csv(&mut pred_target, &pred_spec, "007,keep\n7,9\n").unwrap();
+    assert_eq!(pred_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("007")), excluded: true });
+    assert_eq!(pred_target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("keep")), excluded: true });
+    assert_eq!(pred_target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(7.0));
+    assert_eq!(pred_target.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(9.0));
+
+    // filter_pattern="007" alone matches transposed LiteralText "007" without matching numeric 7.
+    let mut pat007_target = mv_dst("mv-tx-cb1337-007", &[VariableRole::Categorical, VariableRole::Continuous], 1);
+    let pat007_spec = clip(Ifs { filter_pattern: Some(String::from("007")), ..Default::default() }, Ips { transpose: true, ..Default::default() });
+    csv(&mut pat007_target, &pat007_spec, "007,keep\n7,9\n").unwrap();
+    assert_eq!(pat007_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("007")), excluded: true });
+    assert_eq!(pat007_target.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::text("keep"));
+    assert_eq!(pat007_target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(7.0));
+
+    // Transposed + skip_contiguous_blanks: dropped blank row shifts pre-transpose row 2 into Categorical dest col 1 before filter_pattern="Na".
+    let mut blank_target = mv_dst("mv-tx-cb1337-blanks", &[VariableRole::Continuous, VariableRole::Categorical], 1);
+    let blank_spec = clip(
+        Ifs { filter_pattern: Some(String::from("Na")), ..Default::default() },
+        Ips { transpose: true, skip_contiguous_blanks: true, ..Default::default() },
+    );
+    csv(&mut blank_target, &blank_spec, "\n\nNa,007\n").unwrap();
+    assert_eq!(blank_target.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::empty());
+    assert_eq!(blank_target.cell(Cc::new(0, 1, 0)).unwrap(), &Cell { value: CellValue::Text(String::from("Na")), excluded: true });
+    assert_eq!(blank_target.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::text("007"));
 }
 
 #[test]

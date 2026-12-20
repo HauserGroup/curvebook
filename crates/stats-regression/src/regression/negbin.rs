@@ -16,8 +16,8 @@ use curvebook_math::linalg::{DenseMatrix, svd};
 use curvebook_math::sum::NeumaierSum;
 
 use super::logistic::{
-    build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, standardize_glm_design,
-    transform_cov_from_standardized, uncenter_beta,
+    build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, se_from_standardized_cov,
+    standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
 };
 use super::poisson::{PoissonIrlsSolution, run_count_glm_irls_loop, run_poisson_irls_loop};
 use super::{GlmFitOpts, MultipleNegBinResult};
@@ -351,6 +351,30 @@ pub fn multiple_negbin_regression(
     Ok(bundle.result)
 }
 
+fn negbin_fisher_weights_and_pearson_chi2(y_counts: &[f64], mus: &[f64], theta_hat: f64, poisson_limit_reached: bool) -> (Vec<f64>, f64) {
+    let mut info_weights = Vec::with_capacity(y_counts.len());
+    let mut pearson_acc = NeumaierSum::new();
+    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
+        let mu_pos = if mur.is_finite() && mur > 0.0 { mur } else { 0.0 };
+        let (w_i, var_i) = if poisson_limit_reached {
+            (mu_pos, mu_pos)
+        } else if mu_pos > 0.0 && theta_hat.is_finite() && theta_hat > 0.0 {
+            let factor = 1.0 + mu_pos / theta_hat;
+            (mu_pos / factor, mu_pos * factor)
+        } else {
+            (0.0, 0.0)
+        };
+        info_weights.push(w_i);
+        if var_i > 0.0 {
+            let diff = yr - mu_pos;
+            pearson_acc.add(diff * (diff / var_i));
+        } else if yr != 0.0 {
+            pearson_acc.add(f64::INFINITY);
+        }
+    }
+    (info_weights, pearson_acc.total())
+}
+
 pub(super) fn multiple_negbin_regression_with_options(
     x: &DenseMatrix,
     y_counts: &[f64],
@@ -532,16 +556,7 @@ pub(super) fn multiple_negbin_regression_with_options(
     };
 
     // Fisher information & Pearson chi-square at final (mu, theta).
-    let mut info_weights = Vec::with_capacity(n);
-    let mut pearson_acc = NeumaierSum::new();
-    for (&yr, &mur) in y_counts.iter().zip(mus.iter()) {
-        let mu_c = mur.max(1e-12);
-        let (w_i, var_i) =
-            if poisson_limit_reached { (mur.max(0.0), mu_c) } else { ((theta_hat * mu_c) / (theta_hat + mu_c), mu_c + (mu_c * mu_c) / theta_hat) };
-        info_weights.push(w_i);
-        pearson_acc.add((yr - mu_c).powi(2) / var_i);
-    }
-    let pearson_chi2 = pearson_acc.total();
+    let (info_weights, pearson_chi2) = negbin_fisher_weights_and_pearson_chi2(y_counts, &mus, theta_hat, poisson_limit_reached);
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
     let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
@@ -549,8 +564,8 @@ pub(super) fn multiple_negbin_regression_with_options(
     let df_resid = (n - p) as f64;
     let dispersion = pearson_chi2 / df_resid.max(1.0);
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
-    let cov_effective = match dispersion_mode {
-        GlmDispersionMode::Canonical => cov_canonical.clone(),
+    let (cov_z_effective, cov_effective) = match dispersion_mode {
+        GlmDispersionMode::Canonical | GlmDispersionMode::QuasiPoisson => (cov_z.clone(), cov_canonical.clone()),
         GlmDispersionMode::RobustSandwich => {
             let score_res: Vec<f64> = y_counts
                 .iter()
@@ -558,13 +573,14 @@ pub(super) fn multiple_negbin_regression_with_options(
                 .map(|(&y, &m)| if poisson_limit_reached { y - m } else { (theta_hat / (theta_hat + m)) * (y - m) })
                 .collect();
             let hc1 = nf / df_resid.max(1.0);
-            compute_glm_sandwich_cov(x, &score_res, &cov_canonical, hc1)?
+            let cov_z_sand = compute_glm_sandwich_cov(&z_mat, &score_res, &cov_z, hc1)?;
+            let cov_eff = transform_cov_from_standardized(&cov_z_sand, &means, &scales, has_const_intercept)?;
+            (cov_z_sand, cov_eff)
         }
-        GlmDispersionMode::QuasiPoisson => cov_canonical.clone(),
     };
 
     let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
-    let se_effective: Vec<f64> = (0..p).map(|j| cov_effective.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
+    let se_effective = se_from_standardized_cov(&cov_z_effective, &means, &scales, has_const_intercept);
 
     let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
         &beta,

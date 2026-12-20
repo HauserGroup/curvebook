@@ -49,7 +49,8 @@ struct ExtractedXyBinaryBatch {
 fn scan_xy_shared_x_audit(xy: &curvebook_doc::XyTable, is_gen_seq: bool) -> (String, usize, usize) {
     let x_title = if xy.x_title.trim().is_empty() { String::from("X") } else { xy.x_title.clone() };
     if is_gen_seq {
-        return (x_title, 0, 0);
+        let x_excluded_cells = (0..xy.row_count()).filter(|&row| xy.x_cell_audit_at(row).0).count();
+        return (x_title, x_excluded_cells, 0);
     }
     let mut x_excluded_cells = 0_usize;
     let mut x_non_numeric_cells = 0_usize;
@@ -94,9 +95,7 @@ fn extract_xy_binary_datasets(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<
 
         for row in 0..n_rows {
             let x_val = xy.x_summary_at(row)?;
-            let x_subs = if is_gen_seq { &[][..] } else { xy.x_cells.get(row).map(Vec::as_slice).unwrap_or(&[]) };
-            let x_excl = x_subs.iter().any(|c| c.excluded);
-            let x_non_num = x_subs.iter().any(is_ignored_non_numeric_cell);
+            let (x_excl, x_non_num, _) = xy.x_cell_audit_at(row);
             let y_cell = col.cells.get(row).and_then(|r| r.first());
             let y_has_entry = y_cell.is_some_and(|c| c.excluded || !c.is_empty());
             let y_excl = y_cell.is_some_and(|c| c.excluded);
@@ -164,20 +163,16 @@ fn extract_xy_binary_datasets(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<
     }
 
     let mut x_only_omitted = ObservationAccounting::new(ObservationAccountingKind::Regression, 0);
-    if !is_gen_seq {
-        for (row, &had_y) in row_had_any_y_entry.iter().enumerate() {
-            if had_y {
-                continue;
-            }
-            let x_subs = xy.x_cells.get(row).map(Vec::as_slice).unwrap_or(&[]);
-            if !x_subs.iter().any(|c| c.excluded || !c.is_empty()) {
-                continue;
-            }
-            if xy.x_summary_at(row)?.filter(|v| v.is_finite()).is_none() {
-                let x_excl = x_subs.iter().any(|c| c.excluded);
-                let x_non_num = x_subs.iter().any(is_ignored_non_numeric_cell);
-                record_omitted_row_reason(&mut x_only_omitted, x_excl, x_non_num, false);
-            }
+    for (row, &had_y) in row_had_any_y_entry.iter().enumerate() {
+        if had_y {
+            continue;
+        }
+        let (x_excl, x_non_num, x_has_entry) = xy.x_cell_audit_at(row);
+        if !x_has_entry {
+            continue;
+        }
+        if xy.x_summary_at(row)?.filter(|v| v.is_finite()).is_none() {
+            record_omitted_row_reason(&mut x_only_omitted, x_excl, x_non_num, false);
         }
     }
 
@@ -407,7 +402,11 @@ pub fn run_simple_logistic_analysis(sheet: &DataSheet, spec: &AnalysisSpec, sl_s
             out.checklist.push(checklist_item(
                 format!("Simple logistic convergence ({})", ds.title),
                 ChecklistStatus::Info,
-                Some(format!("G^2 = {:.3}, P = {:.4}", res.lr_chi2, res.lr_p)),
+                Some(format!(
+                    "G^2 = {}, {}",
+                    curvebook_math::format_adaptive_scalar(res.lr_chi2, 4),
+                    crate::format_checklist_p_clause("P", res.lr_p)
+                )),
                 res.separation.explanation(),
             ));
             if res.n_events.min(res.n_non_events) < 10 {

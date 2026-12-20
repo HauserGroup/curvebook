@@ -220,11 +220,15 @@ fn finalize_categorical_mixed(profile: &mut ColumnProfile) {
     }
 }
 
-fn used_rows_for_slice_above(rows: &[Vec<Cell>], current_max: usize) -> usize {
+fn used_rows_for_slice_above_by(rows: &[Vec<Cell>], current_max: usize, pred: impl Fn(&Cell) -> bool) -> usize {
     let Some(tail) = rows.get(current_max..) else {
         return current_max;
     };
-    tail.iter().rposition(|row| row.iter().any(cell_is_populated)).map_or(current_max, |off| current_max + off + 1)
+    tail.iter().rposition(|row| row.iter().any(&pred)).map_or(current_max, |off| current_max + off + 1)
+}
+
+fn used_rows_for_slice_above(rows: &[Vec<Cell>], current_max: usize) -> usize {
+    used_rows_for_slice_above_by(rows, current_max, cell_is_populated)
 }
 
 fn used_rows_for_flat_above(cells: &[Cell], current_max: usize) -> usize {
@@ -247,7 +251,9 @@ fn sheet_used_rows(arch: &TableArchetype) -> usize {
     }
     match arch {
         TableArchetype::Xy(xy) => {
-            if !matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
+            if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
+                max_rows = used_rows_for_slice_above_by(&xy.x_cells, max_rows, |cell| cell.excluded);
+            } else {
                 max_rows = used_rows_for_slice_above(&xy.x_cells, max_rows);
             }
         }
@@ -298,19 +304,27 @@ fn profile_dataset_column(cells: &[Vec<Cell>], used_rows: usize, kind: ColumnPro
 pub fn profile_x_column(ds: &DataSheet, used_rows: usize, subcol: usize) -> Option<ColumnProfile> {
     match &ds.archetype {
         TableArchetype::Xy(xy) => {
+            if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
+                if subcol != 0 {
+                    return None;
+                }
+                let mut profile = ColumnProfile { kind: ColumnProfileKind::IndependentX, ..ColumnProfile::default() };
+                for row in 0..used_rows.min(xy.row_count()) {
+                    let cell = xy.materialized_x_cell_at(row);
+                    if !cell.excluded && cell.is_empty() {
+                        // Under GeneratedSequence, materialized_x_cell_at returns Empty iff the
+                        // generated recurrence overflowed to non-finite.
+                        let overflow = Cell { value: CellValue::Number(f64::INFINITY), excluded: false };
+                        accumulate_cell(&mut profile, &overflow, CellDomainRule::Standard);
+                    } else {
+                        accumulate_cell(&mut profile, &cell, CellDomainRule::Standard);
+                    }
+                }
+                return Some(profile);
+            }
             let x_subs = xy.x_mode.subcolumn_count();
             if subcol >= x_subs {
                 return None;
-            }
-            if matches!(xy.x_mode, XColumnMode::GeneratedSequence { .. }) {
-                return Some(ColumnProfile {
-                    kind: ColumnProfileKind::IndependentX,
-                    total_slots: used_rows,
-                    non_empty_count: used_rows,
-                    valid_count: used_rows,
-                    numeric_count: used_rows,
-                    ..ColumnProfile::default()
-                });
             }
             let mut profile = ColumnProfile { kind: ColumnProfileKind::IndependentX, ..ColumnProfile::default() };
             let empty = Cell { value: CellValue::Empty, excluded: false };
@@ -392,7 +406,10 @@ pub fn profile_data_column(ds: &DataSheet, used_rows: usize, col: usize) -> Opti
 pub fn profile_data_sheet(ds: &DataSheet) -> SheetColumnProfiles {
     let used_rows = sheet_populated_row_count(ds);
     let x_count = match &ds.archetype {
-        TableArchetype::Xy(xy) => xy.x_mode.subcolumn_count(),
+        TableArchetype::Xy(xy) => match xy.x_mode {
+            XColumnMode::GeneratedSequence { .. } => 1,
+            _ => xy.x_mode.subcolumn_count(),
+        },
         TableArchetype::Survival(_) => 1,
         _ => 0,
     };
@@ -558,5 +575,44 @@ mod tests {
         assert_eq!(p.mixed_type_count, 2);
         assert_eq!(p.valid_count, 2, "numeric cells in mixed categorical column must not double-count as valid");
         assert_eq!(p.valid_count + p.mixed_type_count, p.total_slots);
+    }
+
+    #[test]
+    fn generated_sequence_x_profile_and_used_rows_honor_exclusions_and_overflows() {
+        use crate::{SequenceProgression, SubcolumnMode, XyTable};
+
+        let mut xy = XyTable::new_with_x_mode(
+            XColumnMode::GeneratedSequence { start: 1.0, step: 1e200, progression: SequenceProgression::Geometric },
+            SubcolumnMode::Single,
+            1,
+            6,
+        )
+        .unwrap();
+        // Only rows 0..3 have Y data; row 4 has an excluded X cell beyond the last populated Y row.
+        xy.data_sets[0].cells[0][0] = Cell::number(10.0);
+        xy.data_sets[0].cells[1][0] = Cell::number(20.0);
+        xy.data_sets[0].cells[2][0] = Cell::number(30.0);
+        let mut ds = DataSheet::new(SheetId::new("xy-gen-prof"), "GenProf", TableArchetype::Xy(xy)).unwrap();
+        ds.set_x_or_time_excluded(1, 0, true).unwrap();
+        ds.set_x_or_time_excluded(4, 0, true).unwrap();
+
+        let snap = profile_data_sheet(&ds);
+        // Row 4 is excluded in X, so used_rows must be 5 (rows 0..=4), not 3.
+        assert_eq!(snap.used_rows, 5);
+        assert_eq!(snap.x_columns.len(), 1);
+        let xp = &snap.x_columns[0];
+        // Row 0: finite (1.0) -> valid
+        // Row 1: excluded (1e200) -> excluded
+        // Row 2: overflow (Inf) -> anomaly
+        // Row 3: overflow (Inf) -> anomaly
+        // Row 4: excluded overflow -> excluded
+        assert_eq!(xp.total_slots, 5);
+        assert_eq!(xp.valid_count, 1);
+        assert_eq!(xp.numeric_count, 1);
+        assert_eq!(xp.excluded_count, 2);
+        assert_eq!(xp.anomaly_count, 2);
+        assert_eq!(xp.missing_count, 0);
+        assert_eq!(xp.severity(), ColumnProfileSeverity::Warning);
+        assert_eq!(profile_x_column(&ds, 5, 1), None);
     }
 }

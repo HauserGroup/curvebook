@@ -996,7 +996,7 @@ fn compute_contrast_profile_ci(eval: SolverEvalCtx<'_>, req: &ContrastProfileReq
     };
     let other_obj_const = coupled.as_ref().map_or(0.0, |sub| sub.other_obj_const);
 
-    let base_step = (crit * se_diff).max(1e-12 * delta_hat.abs().max(1.0));
+    let base_step = (crit * se_diff).max(1e-12 * delta_hat.abs().max(f64::MIN_POSITIVE));
     let var_diff = se_diff * se_diff;
     let mut solve_at = |d: f64, seed: &[f64]| -> Option<ProfileStep> {
         if is_cancelled(cancelled) {
@@ -1078,7 +1078,7 @@ where
     F: FnMut(f64, &[f64]) -> Option<ProfileStep>,
 {
     let target_rise = (ray.ss_crit - ray.ss_min).max(0.0);
-    let mono_tol = 1e-4 * target_rise.max(1e-12 * ray.ss_min.max(1.0));
+    let mono_tol = 1e-4 * target_rise.max(1e-12 * ray.ss_min.max(f64::MIN_POSITIVE));
     let mut prev_d = ray.delta_hat;
     let mut prev_diff = ray.ss_min - ray.ss_crit;
     let mut prev_warm = ray.theta_hat.to_vec();
@@ -1174,7 +1174,7 @@ where
             if !verified.converged || !verified.objective.is_finite() {
                 return CiBound::Open;
             }
-            let scale = target_rise.max(1e-12 * ray.ss_crit.max(1.0));
+            let scale = target_rise.max(1e-12 * ray.ss_crit.max(f64::MIN_POSITIVE));
             if (verified.objective - ray.ss_crit).abs() > 1e-3 * scale {
                 return CiBound::Open;
             }
@@ -1243,7 +1243,7 @@ fn build_reparameterized_jacobian(
     eval_indices.extend_from_slice(reparam.reduced_indices);
     eval_indices.push(reparam.slot_b);
     let j_eval = compute_jacobian_subset_ordered(
-        SolverEvalCtx::new(eval.model, eval.layout, eval.obs, None),
+        SolverEvalCtx::new(eval.model, eval.layout, eval.obs, eval.cancelled),
         work,
         y_hat,
         reparam.full_bounds,

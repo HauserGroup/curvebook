@@ -233,7 +233,8 @@ pub(super) fn populate_logistic_glm_sheet(
         out.tabs.push(oos_tab.build());
     }
 
-    let hl_str = if res.hosmer_lemeshow_p.is_finite() { format!("{:.4}", res.hosmer_lemeshow_p) } else { String::from("unavailable") };
+    let hl_clause = crate::format_checklist_p_clause("Hosmer-Lemeshow P", res.hosmer_lemeshow_p);
+    let auc_str = res.roc_auc.filter(|v| v.is_finite()).map_or_else(|| String::from("unavailable"), |v| format!("{v:.3}"));
     let status = if res.separation_detected || !res.converged { ChecklistStatus::Warn } else { ChecklistStatus::Info };
     let explanation = match (res.converged, res.separation_detected) {
         (true, false) => "IRLS converged without separation; Hosmer-Lemeshow P and ROC AUC summarize calibration and discrimination.",
@@ -244,7 +245,7 @@ pub(super) fn populate_logistic_glm_sheet(
     out.checklist.push(checklist_item(
         "Logistic separation & calibration",
         status,
-        Some(format!("converged = {}, Hosmer-Lemeshow P = {}, AUC = {:.3}", res.converged, hl_str, res.roc_auc.unwrap_or(0.5))),
+        Some(format!("converged = {}, {hl_clause}, AUC = {auc_str}", res.converged)),
         explanation,
     ));
     Ok(())
@@ -312,8 +313,9 @@ pub(super) fn populate_poisson_glm_sheet(
     }
     if glm_spec.dispersion_mode == GlmDispersionMode::QuasiPoisson {
         params_tab.push_footnote(format!(
-            "Quasi-Poisson dispersion scaling applied (phi = {:.4}, Student-t on df = {:.0}).",
-            res.dispersion_pearson, res.df_residual
+            "Quasi-Poisson dispersion scaling applied (phi = {}, Student-t on df = {:.0}).",
+            curvebook_math::format_adaptive_scalar(res.dispersion_pearson, 4),
+            res.df_residual
         ));
     } else if glm_spec.dispersion_mode == GlmDispersionMode::RobustSandwich {
         params_tab.push_footnote("Standard errors, Wald z, P values, and CIs use Huber-White HC1 robust sandwich covariance.");
@@ -340,10 +342,19 @@ pub(super) fn populate_poisson_glm_sheet(
     let mut resid_tab = TabBuilder::new("glm-poisson-residuals", "Poisson regression Pearson and deviance residuals", ResultTabKind::Residuals)
         .headers(["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
     for (lbl, (&yi, &mui)) in design.row_labels.iter().zip(design.y_vec.iter().zip(res.predicted_means.iter())) {
-        let mu = mui.max(1e-12);
-        let pearson = (yi - mui) / mu.sqrt();
-        let dev_sq = if yi > 0.0 { 2.0 * (yi * (yi / mu).ln() - (yi - mu)) } else { 2.0 * mu };
-        let dev_res = if yi >= mui { dev_sq.max(0.0).sqrt() } else { -dev_sq.max(0.0).sqrt() };
+        let (pearson, dev_res) = if mui.is_finite() && mui > 0.0 {
+            let p_r = (yi - mui) / mui.sqrt();
+            let dev_sq = if yi > 0.0 { 2.0 * (yi * (yi / mui).ln() - (yi - mui)) } else { 2.0 * mui };
+            let d_r = if dev_sq.is_finite() {
+                let mag = dev_sq.max(0.0).sqrt();
+                if yi >= mui { mag } else { -mag }
+            } else {
+                f64::NAN
+            };
+            (p_r, d_r)
+        } else {
+            (f64::NAN, f64::NAN)
+        };
         resid_tab.push_row(lbl.clone(), [num_cell(yi), num_cell(mui), num_cell(pearson), num_cell(dev_res)]);
     }
     out.tabs.push(resid_tab.build());
@@ -426,7 +437,7 @@ pub(super) fn populate_poisson_glm_sheet(
     out.checklist.push(checklist_item(
         "Equidispersion assumption (Poisson)",
         if overdispersed { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-        Some(format!("Pearson chi2 / df = {:.3}", res.dispersion_pearson)),
+        Some(format!("Pearson chi2 / df = {}", curvebook_math::format_adaptive_scalar(res.dispersion_pearson, 4))),
         if overdispersed {
             "Overdispersion detected (Pearson chi2 / df > 1.5); Poisson variance assumptions understate dispersion and standard errors."
         } else {
@@ -499,21 +510,24 @@ pub(super) fn populate_negbin_glm_sheet(
         confidence,
         p_fmt,
     );
-    let p_lrt_fmt = if res.lrt_vs_poisson_p < 1.0e-4 { format!("{:.3e}", res.lrt_vs_poisson_p) } else { format!("{:.4}", res.lrt_vs_poisson_p) };
+    let p_lrt_bm = crate::format_checklist_p_clause("boundary-mixture P", res.lrt_vs_poisson_p);
+    let p_lrt_short = crate::format_checklist_p_clause("P", res.lrt_vs_poisson_p);
+    let theta_str = curvebook_math::format_adaptive_scalar(res.theta, 4);
+    let se_theta_str = curvebook_math::format_adaptive_scalar(res.se_theta, 4);
+    let lrt_str = curvebook_math::format_adaptive_scalar(res.lrt_vs_poisson_chi2, 4);
     if res.poisson_limit_reached {
         params_tab.push_footnote(
             "Profile-likelihood MLE reached the Poisson limit (theta -> inf); no overdispersion detected and estimates match Poisson GLM.",
         );
     } else {
         params_tab.push_footnote(format!(
-            "NB2 dispersion theta = {:.4} (SE = {:.4}); Poisson vs NB2 LRT chi2 = {:.4}, boundary-mixture P = {p_lrt_fmt} (Self & Liang 1987).",
-            res.theta, res.se_theta, res.lrt_vs_poisson_chi2
+            "NB2 dispersion theta = {theta_str} (SE = {se_theta_str}); Poisson vs NB2 LRT chi2 = {lrt_str}, {p_lrt_bm} (Self & Liang 1987).",
         ));
     }
     if res.theta_null.is_finite() {
         params_tab.push_footnote(format!(
-            "Omnibus LR test compares the full NB2 model against the freely fitted intercept-only NB2 model (theta_0 = {:.4}); conditional null deviance is evaluated at the full-model theta.",
-            res.theta_null
+            "Omnibus LR test compares the full NB2 model against the freely fitted intercept-only NB2 model (theta_0 = {}); conditional null deviance is evaluated at the full-model theta.",
+            curvebook_math::format_adaptive_scalar(res.theta_null, 4)
         ));
     } else {
         params_tab.push_footnote(
@@ -548,19 +562,34 @@ pub(super) fn populate_negbin_glm_sheet(
     let mut resid_tab = TabBuilder::new("glm-negbin-residuals", "Negative Binomial Pearson and deviance residuals", ResultTabKind::Residuals)
         .headers(["Observed Y", "Predicted count", "Pearson residual", "Deviance residual"]);
     for (lbl, (&yi, &mui)) in design.row_labels.iter().zip(design.y_vec.iter().zip(res.predicted_means.iter())) {
-        let mu = mui.max(1e-12);
-        let (pearson, dev_sq) = if res.poisson_limit_reached {
-            let p_r = (yi - mui) / mu.sqrt();
-            let d_sq = if yi > 0.0 { 2.0 * (yi * (yi / mu).ln() - (yi - mu)) } else { 2.0 * mu };
-            (p_r, d_sq)
+        let (pearson, dev_res) = if mui.is_finite() && mui > 0.0 {
+            let (p_r, dev_sq) = if res.poisson_limit_reached {
+                let p_r = (yi - mui) / mui.sqrt();
+                let d_sq = if yi > 0.0 { 2.0 * (yi * (yi / mui).ln() - (yi - mui)) } else { 2.0 * mui };
+                (p_r, d_sq)
+            } else if res.theta.is_finite() && res.theta > 0.0 {
+                let th = res.theta;
+                let var = mui * (1.0 + mui / th);
+                let p_r = if var.is_finite() && var > 0.0 { (yi - mui) / var.sqrt() } else { f64::NAN };
+                let d_sq = if yi > 0.0 {
+                    2.0 * (yi * (yi / mui).ln() - (yi + th) * ((yi - mui) / (mui + th)).ln_1p())
+                } else {
+                    2.0 * th * (mui / th).ln_1p()
+                };
+                (p_r, d_sq)
+            } else {
+                (f64::NAN, f64::NAN)
+            };
+            let d_r = if dev_sq.is_finite() {
+                let mag = dev_sq.max(0.0).sqrt();
+                if yi >= mui { mag } else { -mag }
+            } else {
+                f64::NAN
+            };
+            (p_r, d_r)
         } else {
-            let th = res.theta.max(1e-12);
-            let p_r = (yi - mui) / (mu + (mu * mu) / th).sqrt();
-            let d_sq =
-                if yi > 0.0 { 2.0 * (yi * (yi / mu).ln() - (yi + th) * ((yi - mu) / (mu + th)).ln_1p()) } else { 2.0 * th * (mu / th).ln_1p() };
-            (p_r, d_sq)
+            (f64::NAN, f64::NAN)
         };
-        let dev_res = if yi >= mui { dev_sq.max(0.0).sqrt() } else { -dev_sq.max(0.0).sqrt() };
         resid_tab.push_row(lbl.clone(), [num_cell(yi), num_cell(mui), num_cell(pearson), num_cell(dev_res)]);
     }
     out.tabs.push(resid_tab.build());
@@ -636,7 +665,7 @@ pub(super) fn populate_negbin_glm_sheet(
         checklist_item(
             "Overdispersion vs Poisson (NB2 LRT)",
             ChecklistStatus::Info,
-            Some(format!("theta = {:.3} (SE {:.3}), LRT = {:.3}, P = {p_lrt_fmt}", res.theta, res.se_theta, res.lrt_vs_poisson_chi2)),
+            Some(format!("theta = {theta_str} (SE {se_theta_str}), LRT = {lrt_str}, {p_lrt_short}")),
             if sig {
                 "Boundary LRT (0.5*chi2_0 + 0.5*chi2_1) suggests overdispersion relative to Poisson; inspect dispersion diagnostics and residuals, as the NB2 dispersion parameter theta appears warranted."
             } else {

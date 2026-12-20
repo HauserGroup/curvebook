@@ -98,7 +98,8 @@ pub(crate) fn fit_random_intercept_reml_with_policy_and_core(
     }
     let n_minus_p = (n - p_eff) as f64;
     let y_moments = SummaryMoments::from_slice(y)?;
-    let y_scale_raw = (y_moments.css / (n as f64)).sqrt();
+    let (y_s, y_m2) = y_moments.scaled_m2();
+    let y_scale_raw = y_s * (y_m2 / (n as f64)).sqrt();
     let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
     let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
 
@@ -248,22 +249,31 @@ pub(crate) fn fit_random_intercept_reml_with_policy_and_core(
         1.0
     };
 
-    let sigma2_e = sigma2_e_scaled * y_scale * y_scale;
-    let sigma2_u = tau_hat * sigma2_e;
-    let icc = if sigma2_u + sigma2_e > 0.0 { sigma2_u / (sigma2_u + sigma2_e) } else { 0.0 };
+    let sigma2_u_scaled = tau_hat * sigma2_e_scaled;
+    let icc = if sigma2_u_scaled + sigma2_e_scaled > 0.0 { sigma2_u_scaled / (sigma2_u_scaled + sigma2_e_scaled) } else { 0.0 };
     let reml_log_lik = opt_ll - n_minus_p * y_scale.ln();
-    let beta: Vec<f64> = beta_scaled.into_iter().map(|b| b * y_scale).collect();
-    let phi = scale_dense(&xtvx_rel_inv, sigma2_e)?;
+    let phi_scaled = scale_dense(&xtvx_rel_inv, sigma2_e_scaled)?;
 
     let drop_to_ols = tau_hat == 0.0 && matches!(policy, RemlZeroVariancePolicy::DropZeroRandomTerm | RemlZeroVariancePolicy::LegacyFallback);
     let fisher = if drop_to_ols {
         OwnedRemlFisherMats { info_e: DenseMatrix::zeros(0, 0)?, w_info_inv: None, m_mats: Vec::new(), q_term: RemlFisherQ::None }
     } else {
-        ri_build_fisher_mats(&clusters, p_eff, n, tau_hat, sigma2_e, &xtvx_rel_inv)?
+        ri_build_fisher_mats(&clusters, p_eff, n, tau_hat, sigma2_e_scaled, &xtvx_rel_inv)?
     };
-    let ((fixed_terms, satterthwaite_df, kenward_roger_df), mut core) =
-        eval_reml_wald_terms_for_df(&phi, &beta, sigma2_e, &fisher, &reduced_terms, n_minus_p, df_method)?;
+    let ((mut fixed_terms, satterthwaite_df, kenward_roger_df), mut core) =
+        eval_reml_wald_terms_for_df(&phi_scaled, &beta_scaled, sigma2_e_scaled, &fisher, &reduced_terms, n_minus_p, df_method)?;
+    core.y_scale = y_scale;
     core.col_map = col_map;
+
+    let sigma2_e = (sigma2_e_scaled * y_scale) * y_scale;
+    let sigma2_u = tau_hat * sigma2_e;
+    for term in &mut fixed_terms {
+        if let Some(f_val) = term.f_statistic {
+            let ms = f_val * sigma2_e;
+            term.ms = ms;
+            term.ss = ms * term.df;
+        }
+    }
 
     let (aic, bic) = reml_aic_bic(reml_log_lik, n_minus_p, p_eff, if drop_to_ols { 1 } else { 2 });
     let res = MixedRemlResult {

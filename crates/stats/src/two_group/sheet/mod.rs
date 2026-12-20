@@ -53,7 +53,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, ChecklistStatus, DataSheet, ObservationAccounting, PValueFormat,
     ResultBootstrapDistribution, ResultCell, ResultSheet, ResultTabKind, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
+use curvebook_math::{ConfidenceLevel, SafeClamp};
 
 use super::bayes::{
     JZS_DEFAULT_PRIOR_SCALE_R, JZS_ULTRAWIDE_PRIOR_SCALE_R, JZS_WIDE_PRIOR_SCALE_R, jzs_robustness_curve_partial, jzs_t_bayes_factor,
@@ -845,29 +845,47 @@ fn append_two_group_bootstrap_tab(
         pair.lbl_a, pair.lbl_b, scale_note, method_label, boot_spec.resamples, boot_spec.seed
     )];
 
-    fn push_dist_record(res: &mut ResultSheet, metric: &str, dist: &crate::bootstrap::BootstrapDistributionResult, transform: impl Fn(f64) -> f64) {
-        let est = transform(dist.ci.estimate);
-        let lo = transform(dist.ci.lower);
-        let hi = transform(dist.ci.upper);
-        if !est.is_finite() || !lo.is_finite() || !hi.is_finite() {
+    fn push_dist_record(res: &mut ResultSheet, metric: &str, dist: &crate::bootstrap::BootstrapDistributionResult, is_exp_ratio: bool) {
+        let (est, lo, hi, bootstrap_se) = if is_exp_ratio {
+            let est = dist.ci.estimate.exp();
+            // First-order delta-method ratio-scale SE: SE(exp(theta_hat)) = exp(theta_hat) * SE(theta_hat).
+            (est, dist.ci.lower.exp(), dist.ci.upper.exp(), est * dist.ci.bootstrap_se)
+        } else {
+            (dist.ci.estimate, dist.ci.lower, dist.ci.upper, dist.ci.bootstrap_se)
+        };
+        if !est.is_finite() || !lo.is_finite() || !hi.is_finite() || !bootstrap_se.is_finite() || bootstrap_se < 0.0 {
             return;
         }
         let Some(ref density) = dist.density else {
             return;
         };
-        let smin = transform(density.support_min);
-        let smax = transform(density.support_max);
+        let (smin, smax) =
+            if is_exp_ratio { (density.support_min.exp(), density.support_max.exp()) } else { (density.support_min, density.support_max) };
         if !smin.is_finite() || !smax.is_finite() || smax < smin {
             return;
         }
-        let pts: Vec<(f64, f64)> = density
-            .points
-            .iter()
-            .filter_map(|&(x, d)| {
-                let tx = transform(x);
-                (tx.is_finite() && d.is_finite()).then_some((tx, d))
-            })
-            .collect();
+        let pts: Vec<(f64, f64)> = if is_exp_ratio {
+            // Change-of-variables Jacobian for Y = exp(X): f_Y(y) = f_X(ln y) / y.
+            // Scaling by exp(ci.estimate) keeps exp(ci.estimate - x) well-conditioned before peak renormalization.
+            let mut raw = Vec::with_capacity(density.points.len());
+            let mut max_d = 0.0_f64;
+            for &(x, d) in &density.points {
+                let tx = x.exp();
+                let dy = d * (dist.ci.estimate - x).exp();
+                if tx.is_finite() && tx > 0.0 && dy.is_finite() && dy >= 0.0 {
+                    if dy > max_d {
+                        max_d = dy;
+                    }
+                    raw.push((tx, dy));
+                }
+            }
+            if !max_d.is_finite() || max_d <= 0.0 {
+                return;
+            }
+            raw.into_iter().map(|(tx, dy)| (tx, (dy / max_d).clamp_or_lo(0.0, 1.0))).collect()
+        } else {
+            density.points.iter().filter_map(|&(x, d)| (x.is_finite() && d.is_finite()).then_some((x, d))).collect()
+        };
         if pts.len() < 2 {
             return;
         }
@@ -876,7 +894,7 @@ fn append_two_group_bootstrap_tab(
             estimate: est,
             lower: lo,
             upper: hi,
-            bootstrap_se: dist.ci.bootstrap_se,
+            bootstrap_se,
             confidence_percent: dist.ci.confidence_percent,
             resamples: dist.ci.resamples,
             seed: dist.ci.seed,
@@ -922,7 +940,7 @@ fn append_two_group_bootstrap_tab(
                 push_scalar(res, format!("{scalar_prefix}Lower"), None, ci.lower);
                 push_scalar(res, format!("{scalar_prefix}Upper"), None, ci.upper);
                 push_scalar(res, format!("{scalar_prefix}Se"), None, ci.bootstrap_se);
-                push_dist_record(res, metric_key, dist, |v| v);
+                push_dist_record(res, metric_key, dist, false);
                 if ci.dropped_resamples > 0 {
                     footnotes.push(format!("{label}: {} degenerate resample(s) out of {} were omitted.", ci.dropped_resamples, ci.resamples));
                 }
@@ -991,7 +1009,7 @@ fn append_two_group_bootstrap_tab(
             );
             push_scalar(res, "BootstrapGeometricMeanRatioLower", None, ratio_lo);
             push_scalar(res, "BootstrapGeometricMeanRatioUpper", None, ratio_hi);
-            push_dist_record(res, "geom_ratio", dist, f64::exp);
+            push_dist_record(res, "geom_ratio", dist, true);
         }
     }
     push_metric(

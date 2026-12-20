@@ -11,6 +11,14 @@
 //!   variance: Analysis and recommendations. *The American Statistician*, 37(3), 242-247.
 //! - Ogita, T., Rump, S. M., & Oishi, S. (2005). Accurate sum and dot product.
 //!   *SIAM Journal on Scientific Computing*, 26(6), 1955-1988.
+//! - Blue, J. L. (1978). A portable Fortran program to find the Euclidean norm of a vector.
+//!   *ACM Transactions on Mathematical Software*, 4(1), 15-23. `doi:10.1145/355769.355771`.
+//! - Anderson, E. (2017). Algorithm 978: Safe scaling in the level 1 BLAS.
+//!   *ACM Transactions on Mathematical Software*, 44(1), Article 12. `doi:10.1145/3061665`.
+//! - Cohen, J. (1988). *Statistical Power Analysis for the Behavioral Sciences* (2nd ed., §2.2).
+//!   Lawrence Erlbaum Associates.
+//! - Hedges, L. V., & Olkin, I. (1985). *Statistical Methods for Meta-Analysis* (Ch. 5).
+//!   Academic Press.
 
 use crate::SafeClamp;
 use crate::error::MathError;
@@ -123,6 +131,168 @@ pub fn dot(a: &[f64], b: &[f64]) -> Result<f64, MathError> {
     }
     let primary = prod_acc.total();
     if primary.is_finite() { Ok(primary + err_acc.total()) } else { Ok(primary) }
+}
+
+/// Exact base-2 exponent `e` in `-1074..=1023` for finite positive `ax > 0.0` such that
+/// `ax * 2^{-e} in [1.0, 2.0)` (IEEE Std 754-2019 binary64 layout).
+#[inline]
+const fn f64_pow2_exp(ax: f64) -> i32 {
+    let bits = ax.to_bits();
+    let biased = ((bits >> 52) & 0x7ff) as i32;
+    if biased != 0 {
+        biased - 1023
+    } else {
+        let mant = bits & ((1_u64 << 52) - 1);
+        let lz = mant.leading_zeros() as i32;
+        (63 - lz) - 1074
+    }
+}
+
+/// Overflow- and underflow-safe single-pass sum of squares returning `(scale, sum_sq_scaled)`
+/// satisfying `sum_i x_i^2 = scale^2 * sum_sq_scaled` with exact power-of-two rescaling and
+/// FMA-compensated Neumaier summation (Blue 1978; Anderson 2017; Neumaier 1974).
+///
+/// - Propagates `NaN`: returns `(f64::NAN, f64::NAN)` if any element is `NaN` (even when `±Inf`
+///   also appears in the stream).
+/// - Returns `(f64::INFINITY, 1.0)` if any element is `±Inf` and none are `NaN`.
+/// - Returns `(0.0, 0.0)` for empty or all-zero inputs.
+/// - For finite non-zero inputs, `scale` is an exact power of two in `[5e-324, 2^1023]` and
+///   `sum_sq_scaled >= 1.0`, avoiding overflow and underflow across `[5e-324, f64::MAX]`.
+#[must_use]
+pub fn scaled_sum_squares(values: impl IntoIterator<Item = f64>) -> (f64, f64) {
+    let mut scale_exp: Option<i32> = None;
+    let mut ssq = NeumaierSum::new();
+    let mut has_inf = false;
+
+    for x in values {
+        if x.is_nan() {
+            return (f64::NAN, f64::NAN);
+        }
+        let ax = x.abs();
+        if ax == 0.0 {
+            continue;
+        }
+        if ax.is_infinite() {
+            has_inf = true;
+            continue;
+        }
+        if has_inf {
+            continue;
+        }
+        let e = f64_pow2_exp(ax);
+        let cur_e = match scale_exp {
+            None => {
+                scale_exp = Some(e);
+                e
+            }
+            Some(prev_e) if e > prev_e => {
+                let shift = 2 * (prev_e - e);
+                ssq.sum = scale_pow2(ssq.sum, shift);
+                ssq.compensation = scale_pow2(ssq.compensation, shift);
+                scale_exp = Some(e);
+                e
+            }
+            Some(prev_e) => prev_e,
+        };
+        let u = scale_pow2(ax, -cur_e);
+        let sq = u * u;
+        ssq.add(sq);
+        let sq_err = u.mul_add(u, -sq);
+        if sq_err.is_finite() {
+            ssq.add(sq_err);
+        }
+    }
+
+    if has_inf {
+        return (f64::INFINITY, 1.0);
+    }
+    let Some(cur_e) = scale_exp else {
+        return (0.0, 0.0);
+    };
+    let total = ssq.total();
+    if total.is_nan() {
+        return (f64::NAN, f64::NAN);
+    }
+    (scale_pow2(1.0, cur_e), total.max(0.0))
+}
+
+/// Overflow- and underflow-safe Euclidean 2-norm `sqrt(sum_i x_i^2)` using power-of-two scaling
+/// and FMA-compensated Neumaier summation (Blue 1978; Anderson 2017; Neumaier 1974).
+///
+/// - Returns `f64::NAN` if any element is `NaN` (including alongside `±Inf`).
+/// - Returns `f64::INFINITY` if any element is `±Inf` and no element is `NaN`.
+/// - Returns `0.0` for empty or all-zero slices.
+/// - Never overflows or underflows on representable vectors at extreme scales such as `1e±160`,
+///   `1e±200`, subnormals (`5e-324`), or single-element `[f64::MAX]`.
+#[must_use]
+pub fn scaled_norm2(values: &[f64]) -> f64 {
+    let (scale, sum_sq_scaled) = scaled_sum_squares(values.iter().copied());
+    if !scale.is_finite() {
+        return scale;
+    }
+    if scale == 0.0 {
+        return 0.0;
+    }
+    scale * sum_sq_scaled.sqrt()
+}
+
+/// Overflow- and underflow-safe pooled standard deviation across `(df, sd)` groups:
+/// `s_pooled = s_max * sqrt((sum_i (df_i / df_max) * (sd_i / s_max)^2) / (sum_i df_i / df_max))`,
+/// where `s_max = max_{df_i > 0} sd_i` (Cohen 1988, §2.2; Hedges & Olkin 1985, Ch. 5; Blue 1978).
+///
+/// Groups with `df == 0.0` are permitted (and validated for finite non-negative `sd`) as long as
+/// the total degrees of freedom across all groups is strictly positive.
+///
+/// # Errors
+/// Returns [`MathError::EmptyInput`] if `groups` is empty, or [`MathError::InvalidParameter`] if
+/// any `df` or `sd` is non-finite or negative, or if the total degrees of freedom is zero.
+pub fn scaled_pooled_sd(groups: &[(f64, f64)]) -> Result<f64, MathError> {
+    if groups.is_empty() {
+        return Err(MathError::EmptyInput);
+    }
+    let mut df_max = 0.0_f64;
+    let mut s_max = 0.0_f64;
+    for &(df, sd) in groups {
+        if !df.is_finite() || df < 0.0 {
+            return Err(MathError::InvalidParameter { name: "df", value: df });
+        }
+        if !sd.is_finite() || sd < 0.0 {
+            return Err(MathError::InvalidParameter { name: "sd", value: sd });
+        }
+        if df > 0.0 {
+            df_max = df_max.max(df);
+            s_max = s_max.max(sd);
+        }
+    }
+    if df_max == 0.0 {
+        return Err(MathError::InvalidParameter { name: "df", value: 0.0 });
+    }
+    if s_max == 0.0 {
+        return Ok(0.0);
+    }
+    let mut num_acc = NeumaierSum::new();
+    let mut den_acc = NeumaierSum::new();
+    for &(df, sd) in groups {
+        if df == 0.0 {
+            continue;
+        }
+        let w = df / df_max;
+        let r = sd / s_max;
+        let r2 = r * r;
+        let prod = w * r2;
+        num_acc.add(prod);
+        let prod_err = w.mul_add(r2, -prod);
+        if prod_err.is_finite() {
+            num_acc.add(prod_err);
+        }
+        den_acc.add(w);
+    }
+    let den = den_acc.total();
+    let num = num_acc.total();
+    if !den.is_finite() || den <= 0.0 || !num.is_finite() {
+        return Err(MathError::InvalidParameter { name: "df", value: den });
+    }
+    Ok(s_max * (num / den).max(0.0).sqrt())
 }
 
 #[inline]
@@ -449,7 +619,11 @@ pub fn lag1_autocorrelation(values: &[f64]) -> Result<f64, MathError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NeumaierSum, SummaryMoments, covariance, dot, lag1_autocorrelation, pearson_r, sample_sd, sum, sum_iter};
+    use super::{
+        NeumaierSum, SummaryMoments, covariance, dot, lag1_autocorrelation, pearson_r, sample_sd, scaled_norm2, scaled_pooled_sd, scaled_sum_squares,
+        sum, sum_iter,
+    };
+    use crate::error::MathError;
 
     #[test]
     fn neumaier_beats_cancellation() {
@@ -658,5 +832,86 @@ mod tests {
         dst.merge(nan_acc);
         assert_eq!(dst.count(), 5);
         assert!(dst.total().is_nan());
+    }
+
+    #[test]
+    fn scaled_norm2_and_sum_squares_preserve_scale_invariance_and_nan_semantics() {
+        // Empty and signed-zero inputs yield exact +0.0.
+        assert_eq!(scaled_norm2(&[]), 0.0);
+        assert_eq!(scaled_norm2(&[0.0, -0.0, 0.0]), 0.0);
+        assert_eq!(scaled_sum_squares(std::iter::empty()), (0.0, 0.0));
+        assert_eq!(scaled_sum_squares([0.0, -0.0]), (0.0, 0.0));
+
+        // Exact Pythagorean triples and extreme scale equivariance across 400+ orders of magnitude.
+        for &c in &[1e-200_f64, 1e-160, 1e-10, 1.0, 1e10, 1e160, 1e200] {
+            let v = [3.0 * c, -4.0 * c];
+            let expected = 5.0 * c;
+            let got = scaled_norm2(&v);
+            assert!((got - expected).abs() <= 2e-15 * expected, "scale={c:e}: got {got:e} vs {expected:e}");
+
+            let (s, ssq) = scaled_sum_squares(v);
+            assert!(s.is_finite() && s > 0.0 && ssq.is_finite() && ssq >= 1.0);
+            let recon = s * ssq.sqrt();
+            assert!((recon - expected).abs() <= 2e-15 * expected, "scale={c:e}: recon {recon:e} vs {expected:e}");
+        }
+
+        // Subnormal and near-MAX boundary preservation without overflow or underflow.
+        let tiny = f64::from_bits(1); // 5e-324
+        assert_eq!(scaled_norm2(&[tiny]), tiny);
+        assert_eq!(scaled_norm2(&[f64::MIN_POSITIVE, f64::MIN_POSITIVE]), f64::MIN_POSITIVE * 2.0_f64.sqrt());
+        assert_eq!(scaled_norm2(&[f64::MAX]), f64::MAX);
+        let hi_pair = scaled_norm2(&[1e308, 1e308]);
+        let exp_hi = 1e308 * 2.0_f64.sqrt();
+        assert!((hi_pair - exp_hi).abs() <= 2e-15 * exp_hi, "hi_pair={hi_pair:e}");
+
+        // Streaming rescaling across increasing magnitudes matches descending order.
+        let asc = [1e-200_f64, 1e-100, 1.0, 1e100, 3e200, 4e200];
+        let desc = [4e200_f64, 3e200, 1e100, 1.0, 1e-100, 1e-200];
+        assert!((scaled_norm2(&asc) - 5e200).abs() <= 2e-15 * 5e200);
+        assert_eq!(scaled_norm2(&asc), scaled_norm2(&desc));
+
+        // NaN always propagates (even alongside +-Inf); +-Inf without NaN returns +Inf.
+        assert!(scaled_norm2(&[f64::NAN]).is_nan());
+        assert!(scaled_norm2(&[1.0, f64::NAN]).is_nan());
+        assert!(scaled_norm2(&[f64::INFINITY, f64::NAN]).is_nan());
+        assert!(scaled_norm2(&[f64::NAN, f64::NEG_INFINITY]).is_nan());
+        assert_eq!(scaled_norm2(&[1.0, f64::INFINITY]), f64::INFINITY);
+        assert_eq!(scaled_norm2(&[1.0, f64::NEG_INFINITY]), f64::INFINITY);
+
+        let (sn, ssqn) = scaled_sum_squares([f64::INFINITY, f64::NAN]);
+        assert!(sn.is_nan() && ssqn.is_nan());
+        assert_eq!(scaled_sum_squares([1.0, f64::NEG_INFINITY]), (f64::INFINITY, 1.0));
+    }
+
+    #[test]
+    fn scaled_pooled_sd_preserves_scale_invariance_and_validates_inputs() {
+        // Exact analytical pooled SD: sqrt((3 * 3^2 + 3 * 4^2) / 6) = sqrt(12.5) across 1e+-200.
+        let base_expected = 12.5_f64.sqrt();
+        for &c in &[1e-200_f64, 1e-160, 1.0, 1e160, 1e200] {
+            let got = scaled_pooled_sd(&[(3.0, 3.0 * c), (3.0, 4.0 * c)]).unwrap();
+            let expected = base_expected * c;
+            assert!((got - expected).abs() <= 2e-15 * expected, "scale={c:e}: got {got:e} vs {expected:e}");
+        }
+
+        // Subnormal, f64::MAX, huge df, and zero-df auxiliary group handling.
+        let tiny = f64::from_bits(1);
+        assert_eq!(scaled_pooled_sd(&[(4.0, tiny), (4.0, tiny)]).unwrap(), tiny);
+        assert_eq!(scaled_pooled_sd(&[(4.0, f64::MAX), (4.0, f64::MAX)]).unwrap(), f64::MAX);
+        assert!((scaled_pooled_sd(&[(1e308, 2.0), (1e308, 2.0)]).unwrap() - 2.0).abs() <= 1e-15);
+        // Zero-df group with huge SD must not pollute s_max of active groups.
+        assert_eq!(scaled_pooled_sd(&[(0.0, 1e200), (5.0, 2e-200)]).unwrap(), 2e-200);
+        // All-zero SDs with positive df return exact 0.0.
+        assert_eq!(scaled_pooled_sd(&[(4.0, 0.0), (6.0, 0.0)]).unwrap(), 0.0);
+
+        // Input rejection.
+        assert!(matches!(scaled_pooled_sd(&[]), Err(MathError::EmptyInput)));
+        assert!(matches!(scaled_pooled_sd(&[(0.0, 1.0), (0.0, 2.0)]), Err(MathError::InvalidParameter { name: "df", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(-1.0, 1.0)]), Err(MathError::InvalidParameter { name: "df", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(f64::NAN, 1.0)]), Err(MathError::InvalidParameter { name: "df", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(f64::INFINITY, 1.0)]), Err(MathError::InvalidParameter { name: "df", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(5.0, -0.5)]), Err(MathError::InvalidParameter { name: "sd", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(5.0, f64::NAN)]), Err(MathError::InvalidParameter { name: "sd", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(5.0, f64::INFINITY)]), Err(MathError::InvalidParameter { name: "sd", .. })));
+        assert!(matches!(scaled_pooled_sd(&[(0.0, f64::NAN), (5.0, 1.0)]), Err(MathError::InvalidParameter { name: "sd", .. })));
     }
 }

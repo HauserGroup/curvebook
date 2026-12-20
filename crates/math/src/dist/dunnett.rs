@@ -271,8 +271,13 @@ fn dunnett_two_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
 
     // Bracketed tightly between single-comparison Student-t and Bonferroni Student-t!
     let m = scales.len() as f64;
-    let mut lo = (0.99 * student_t_two_sided_isf(alpha, df)?).max(0.0);
-    let mut hi = 1.02 * student_t_two_sided_isf((alpha / m).max(f64::MIN_POSITIVE), df)? + 0.05;
+    let lo_base = student_t_two_sided_isf(alpha, df)?;
+    if !lo_base.is_finite() {
+        return Ok(f64::INFINITY);
+    }
+    let hi_base = student_t_two_sided_isf((alpha / m).max(f64::MIN_POSITIVE), df)?;
+    let mut lo = (0.99 * lo_base).max(0.0);
+    let mut hi = if hi_base.is_finite() { (1.02 * hi_base + 0.05).min(f64::MAX) } else { f64::MAX };
 
     let mut lo_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
@@ -291,7 +296,10 @@ fn dunnett_two_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
             hi_ok = true;
             break;
         }
-        hi *= 1.5;
+        if hi == f64::MAX {
+            return Ok(f64::INFINITY);
+        }
+        hi = (hi * 1.5).min(f64::MAX);
     }
     if !(lo_ok || dunnett_two_sided_p_scales(lo, df, scales)? >= alpha) || !(hi_ok || dunnett_two_sided_p_scales(hi, df, scales)? <= alpha) {
         return Err(MathError::NotConverged { algorithm: "dunnett_two_sided_crit_loadings", iterations: MAX_BRACKET_STEPS });
@@ -344,9 +352,14 @@ fn dunnett_one_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
 
     let m = scales.len() as f64;
     let t_single = student_t_isf(alpha, df)?;
+    if t_single.is_infinite() && t_single.is_sign_positive() {
+        return Ok(f64::INFINITY);
+    }
     let t_bonf = student_t_isf((alpha / m).max(f64::MIN_POSITIVE), df)?;
-    let mut lo = t_single.min(t_bonf) - 0.5;
-    let mut hi = t_single.max(t_bonf) + 0.5;
+    let lo_raw = t_single.min(t_bonf) - 0.5;
+    let hi_raw = t_single.max(t_bonf) + 0.5;
+    let mut lo = lo_raw.clamp_or_lo(-f64::MAX, f64::MAX);
+    let mut hi = hi_raw.clamp_or_lo(-f64::MAX, f64::MAX);
 
     let mut lo_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
@@ -354,7 +367,11 @@ fn dunnett_one_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
             lo_ok = true;
             break;
         }
-        lo -= lo.abs() + 2.0;
+        if lo == -f64::MAX {
+            return Ok(f64::NEG_INFINITY);
+        }
+        let next = lo - (lo.abs() + 2.0);
+        lo = if next.is_finite() { next } else { -f64::MAX };
     }
     let mut hi_ok = false;
     for _ in 0..MAX_BRACKET_STEPS {
@@ -362,7 +379,11 @@ fn dunnett_one_sided_crit_scales(alpha: f64, df: f64, scales: &[(f64, f64)]) -> 
             hi_ok = true;
             break;
         }
-        hi += hi.abs() + 2.0;
+        if hi == f64::MAX {
+            return Ok(f64::INFINITY);
+        }
+        let next = hi + (hi.abs() + 2.0);
+        hi = if next.is_finite() { next } else { f64::MAX };
     }
     if !(lo_ok || dunnett_one_sided_p_scales(lo, df, scales)? >= alpha) || !(hi_ok || dunnett_one_sided_p_scales(hi, df, scales)? <= alpha) {
         return Err(MathError::NotConverged { algorithm: "dunnett_one_sided_crit_loadings", iterations: MAX_BRACKET_STEPS });
@@ -459,5 +480,18 @@ mod tests {
         let p_back = dunnett_two_sided_p(d_unequal, 28.0, 12.0, &[5.0, 8.0, 15.0, 4.0]).unwrap();
         assert!((p_back - 0.01).abs() < 1e-10);
         assert!(dunnett_one_sided_p_loadings(0.0, 10.0, &[0.5, 0.5]).unwrap() > 0.5);
+    }
+
+    #[test]
+    fn dunnett_extreme_tail_brackets_never_fail_on_inf() {
+        for &(alpha, df) in &[(1e-200_f64, 0.5_f64), (1e-100, 0.2), (1e-150, 0.5)] {
+            let d2 = dunnett_two_sided_crit(alpha, df, 5.0, &[5.0, 5.0, 5.0]).unwrap();
+            assert!(d2 > 0.0 && !d2.is_nan(), "two-sided alpha={alpha:e} df={df}: d2={d2}");
+            let d1 = dunnett_one_sided_crit(alpha, df, 5.0, &[5.0, 5.0, 5.0]).unwrap();
+            assert!(d1 > 0.0 && !d1.is_nan(), "one-sided upper alpha={alpha:e} df={df}: d1={d1}");
+        }
+        // Extreme lower tail for one-sided Dunnett (alpha close to 1.0, tiny df).
+        let d_lo = dunnett_one_sided_crit(1.0 - 1e-12, 0.2, 5.0, &[5.0, 5.0]).unwrap();
+        assert!(!d_lo.is_nan() && d_lo < 0.0, "one-sided lower: d_lo={d_lo}");
     }
 }

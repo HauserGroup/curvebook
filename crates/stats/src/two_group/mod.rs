@@ -149,15 +149,19 @@ pub(super) fn sample_median_unsorted(values: &[f64]) -> f64 {
         return f64::NAN;
     }
     let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
+    sorted.sort_unstable_by(f64::total_cmp);
     let m = sorted.len();
-    if m % 2 == 1 { sorted[m / 2] } else { 0.5 * (sorted[m / 2 - 1] + sorted[m / 2]) }
+    if m % 2 == 1 {
+        sorted[m / 2]
+    } else {
+        let lo = sorted[m / 2 - 1];
+        let hi = sorted[m / 2];
+        let diff = hi - lo;
+        if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi }
+    }
 }
 
-#[inline]
-pub(super) fn is_cancelled(flag: Option<&std::sync::atomic::AtomicBool>) -> bool {
-    flag.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
-}
+pub(super) use curvebook_stats_core::is_cancelled;
 
 pub(super) const fn legacy_two_tailed_to_alternative(two_tailed: bool) -> curvebook_doc::analysis::AlternativeHypothesis {
     if two_tailed { curvebook_doc::analysis::AlternativeHypothesis::TwoSided } else { curvebook_doc::analysis::AlternativeHypothesis::Greater }

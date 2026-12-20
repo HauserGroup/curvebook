@@ -3,3 +3,4 @@
 
 mod dsl_and_pharma_oracles;
 mod pharma_binding_and_dsl;
+mod scale_and_model_invariants;

@@ -46,20 +46,51 @@ pub struct GreedyHessianReduction {
 /// Assemble the converged objective Hessian `H in R^{K x K}` from the weighted Jacobian `J_w`:
 /// `H = 2 J_w^T J_w` under weighted least squares, or `H = J_w^T J_w` (exact Fisher information)
 /// under Poisson deviance regression (§2.5.1).
+///
+/// Columns are normalized by their overflow-safe Euclidean norms (`col_norm2`) before forming
+/// off-diagonal inner products so extreme-unit cross-products (`||J_a|| > 1e154`, `||J_b|| < 1e-100`)
+/// do not overflow intermediates while preserving exact raw Hessian magnitudes.
 pub fn assemble_objective_hessian(j_mat: &DenseMatrix, is_poisson: bool) -> Result<DenseMatrix, FitError> {
     let n = j_mat.nrows();
     let k = j_mat.ncols();
     let scale = if is_poisson { 1.0 } else { 2.0 };
+    let col_norms: Vec<f64> = (0..k).map(|c| j_mat.col_norm2(c)).collect();
     let mut data = vec![0.0_f64; k * k];
     for a in 0..k {
-        for b in a..k {
+        let na = col_norms[a];
+        data[a * k + a] = if na.is_finite() {
+            scale * na * na
+        } else {
             let mut acc = NeumaierSum::new();
             for i in 0..n {
                 let ja = j_mat.get(i, a).unwrap_or(0.0);
-                let jb = j_mat.get(i, b).unwrap_or(0.0);
-                acc.add(ja * jb);
+                acc.add(ja * ja);
             }
-            let val = scale * acc.total();
+            scale * acc.total()
+        };
+        for b in (a + 1)..k {
+            let nb = col_norms[b];
+            let val = if na.is_finite() && nb.is_finite() {
+                if na == 0.0 || nb == 0.0 {
+                    0.0
+                } else {
+                    let mut acc = NeumaierSum::new();
+                    for i in 0..n {
+                        let ja = j_mat.get(i, a).unwrap_or(0.0) / na;
+                        let jb = j_mat.get(i, b).unwrap_or(0.0) / nb;
+                        acc.add(ja * jb);
+                    }
+                    ((scale * acc.total()) * na) * nb
+                }
+            } else {
+                let mut acc = NeumaierSum::new();
+                for i in 0..n {
+                    let ja = j_mat.get(i, a).unwrap_or(0.0);
+                    let jb = j_mat.get(i, b).unwrap_or(0.0);
+                    acc.add(ja * jb);
+                }
+                scale * acc.total()
+            };
             data[a * k + b] = val;
             data[b * k + a] = val;
         }
@@ -135,27 +166,84 @@ pub(crate) fn submatrix_columns(j_mat: &DenseMatrix, cols: &[usize]) -> Result<D
 fn equilibrate_hessian_for_reduction(h: &DenseMatrix) -> Result<(DenseMatrix, Vec<usize>), FitError> {
     let k = h.nrows();
     let mut bad = Vec::new();
-    let mut inv_sqrt_d = vec![0.0_f64; k];
+    let mut sqrt_d = vec![0.0_f64; k];
     for i in 0..k {
         let d = h.get(i, i).unwrap_or(f64::NAN);
         let row_finite = (0..k).all(|j| h.get(i, j).is_some_and(f64::is_finite));
         if !row_finite || !d.is_finite() || d <= 0.0 {
             bad.push(i);
         } else {
-            inv_sqrt_d[i] = 1.0 / d.sqrt();
+            sqrt_d[i] = d.sqrt();
         }
     }
     let mut data = vec![0.0_f64; k * k];
     for i in 0..k {
-        let si = inv_sqrt_d[i];
+        let si = sqrt_d[i];
         for j in 0..k {
-            let sj = inv_sqrt_d[j];
+            let sj = sqrt_d[j];
             if si > 0.0 && sj > 0.0 {
-                data[i * k + j] = if i == j { 1.0 } else { h.get(i, j).unwrap_or(0.0) * si * sj };
+                data[i * k + j] = if i == j { 1.0 } else { (h.get(i, j).unwrap_or(0.0) / si) / sj };
             }
         }
     }
     Ok((DenseMatrix::from_row_major(k, k, data)?, bad))
+}
+
+/// Equilibrate a weighted Jacobian `J` directly by its overflow-safe column 2-norms
+/// (`J_eq[:, c] = J[:, c] / ||J[:, c]||_2`) and form the correlation-scale Gram matrix
+/// `H_eq = J_eq^T J_eq` without squaring raw Jacobian entries (Golub & Van Loan 2013, §3.5.2).
+///
+/// This preserves full unit invariance even when `|J_ij| >= 1.34e154` or `|J_ij| <= 1e-162`,
+/// where forming raw `J^T J` first would overflow or underflow `H_jj` before equilibration.
+fn equilibrate_jacobian_for_reduction(j_mat: &DenseMatrix) -> Result<(DenseMatrix, Vec<f64>, Vec<usize>), FitError> {
+    let n = j_mat.nrows();
+    let k = j_mat.ncols();
+    let mut col_norms = Vec::with_capacity(k);
+    let mut bad = Vec::new();
+    for c in 0..k {
+        let cn = j_mat.col_norm2(c);
+        if !cn.is_finite() || cn <= 0.0 {
+            bad.push(c);
+            col_norms.push(if cn.is_finite() { cn.abs() } else { -1.0 });
+        } else {
+            col_norms.push(cn);
+        }
+    }
+    let mut data = vec![0.0_f64; k * k];
+    for a in 0..k {
+        let na = col_norms[a];
+        if na <= 0.0 {
+            continue;
+        }
+        data[a * k + a] = 1.0;
+        for b in (a + 1)..k {
+            let nb = col_norms[b];
+            if nb <= 0.0 {
+                continue;
+            }
+            let mut acc = NeumaierSum::new();
+            for i in 0..n {
+                let ja = j_mat.get(i, a).unwrap_or(0.0) / na;
+                let jb = j_mat.get(i, b).unwrap_or(0.0) / nb;
+                acc.add(ja * jb);
+            }
+            let val = acc.total();
+            data[a * k + b] = val;
+            data[b * k + a] = val;
+        }
+    }
+    Ok((DenseMatrix::from_row_major(k, k, data)?, col_norms, bad))
+}
+
+/// Greedily delete columns directly from a column-equilibrated weighted Jacobian `J` until
+/// `kappa(J_eq^T J_eq) <= threshold` (§2.5.1; Golub & Van Loan 2013).
+///
+/// Unlike assembling raw `J^T J` first, equilibrating columns via `col_norm2` before forming the
+/// Gram matrix prevents overflow/underflow false `"Unstable"` classifications on extreme parameter
+/// or data units (`|J_ij| >= 1.34e154` or `|J_ij| <= 1e-162`).
+pub fn greedy_hessian_reduction_from_jacobian(j_mat: &DenseMatrix, threshold: f64) -> Result<GreedyHessianReduction, FitError> {
+    let (h_eq, diag_order, bad_diags) = equilibrate_jacobian_for_reduction(j_mat)?;
+    greedy_reduce_equilibrated(&h_eq, &diag_order, bad_diags, threshold)
 }
 
 /// Greedily delete rows/columns from symmetrically equilibrated Hessian `H_eq = D^{-1/2} H D^{-1/2}`
@@ -174,8 +262,19 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
         return Err(FitError::InvalidParameter { name: "hessian", reason: format!("Hessian must be square, got {}x{}", h.nrows(), h.ncols()) });
     }
     let (h_eq, bad_diags) = equilibrate_hessian_for_reduction(h)?;
+    let diag_order: Vec<f64> = (0..k).map(|i| h.get(i, i).map_or(-1.0, |d| if d.is_finite() { d.abs() } else { -1.0 })).collect();
+    greedy_reduce_equilibrated(&h_eq, &diag_order, bad_diags, threshold)
+}
+
+fn greedy_reduce_equilibrated(
+    h_eq: &DenseMatrix,
+    diag_order: &[f64],
+    bad_diags: Vec<usize>,
+    threshold: f64,
+) -> Result<GreedyHessianReduction, FitError> {
+    let k = h_eq.nrows();
     let mut active: Vec<usize> = (0..k).collect();
-    let initial_kappa = if !bad_diags.is_empty() { f64::INFINITY } else { hessian_condition_number(&h_eq)? };
+    let initial_kappa = if !bad_diags.is_empty() { f64::INFINITY } else { hessian_condition_number(h_eq)? };
     let mut current_kappa = initial_kappa;
     let mut unstable_indices = Vec::new();
     let mut steps = Vec::new();
@@ -183,20 +282,23 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
     // Drop zero, negative, or non-finite diagonal entries immediately in O(K) before SVD search.
     if !bad_diags.is_empty() {
         let mut sorted_bad = bad_diags;
+        let bad_set: HashSet<usize> = sorted_bad.iter().copied().collect();
+        let mut remaining_bad = bad_set;
         sorted_bad.sort_by(|&a, &b| {
-            let da = h.get(a, a).map_or(-1.0, f64::abs);
-            let db = h.get(b, b).map_or(-1.0, f64::abs);
+            let da = diag_order.get(a).copied().unwrap_or(-1.0);
+            let db = diag_order.get(b).copied().unwrap_or(-1.0);
             da.total_cmp(&db).then_with(|| b.cmp(&a))
         });
         for dropped in sorted_bad {
             if let Some(pos) = active.iter().position(|&idx| idx == dropped) {
                 active.remove(pos);
+                remaining_bad.remove(&dropped);
                 let next_kappa = if active.is_empty() {
                     1.0
-                } else if active.iter().any(|&idx| !h.get(idx, idx).is_some_and(|d| d.is_finite() && d > 0.0)) {
+                } else if !remaining_bad.is_empty() {
                     f64::INFINITY
                 } else {
-                    let sub = principal_submatrix(&h_eq, &active)?;
+                    let sub = principal_submatrix(h_eq, &active)?;
                     hessian_condition_number(&sub)?
                 };
                 unstable_indices.push(dropped);
@@ -228,10 +330,10 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
                         candidate.push(orig);
                     }
                 }
-                let sub = principal_submatrix(&h_eq, &candidate)?;
+                let sub = principal_submatrix(h_eq, &candidate)?;
                 let cand_kappa = hessian_condition_number(&sub)?;
                 let orig_idx = active[pos];
-                let diag = h.get(orig_idx, orig_idx).unwrap_or(0.0).abs();
+                let diag = diag_order.get(orig_idx).copied().unwrap_or(0.0).max(0.0);
 
                 let strictly_better = if cand_kappa.is_finite() && !best_kappa.is_finite() {
                     true
@@ -240,11 +342,15 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
                 } else if cand_kappa.is_finite() && best_kappa.is_finite() {
                     let scale = cand_kappa.abs().max(best_kappa.abs()).max(1.0);
                     if (cand_kappa - best_kappa).abs() <= 1e-12 * scale {
-                        if (diag - best_diag).abs() <= 1e-12 * diag.max(best_diag).max(1.0) { orig_idx > best_orig_idx } else { diag < best_diag }
+                        if (diag - best_diag).abs() <= 1e-12 * diag.max(best_diag).max(f64::MIN_POSITIVE) {
+                            orig_idx > best_orig_idx
+                        } else {
+                            diag < best_diag
+                        }
                     } else {
                         cand_kappa < best_kappa
                     }
-                } else if (diag - best_diag).abs() <= 1e-12 * diag.max(best_diag).max(1.0) {
+                } else if (diag - best_diag).abs() <= 1e-12 * diag.max(best_diag).max(f64::MIN_POSITIVE) {
                     orig_idx > best_orig_idx
                 } else {
                     diag < best_diag
@@ -261,7 +367,7 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
         } else {
             // Single-SVD O(K^3) pivot selection for large K > 32: drop the parameter with the
             // largest loading in the smallest singular vector of H_eq_active.
-            let sub_all = principal_submatrix(&h_eq, &active)?;
+            let sub_all = principal_submatrix(h_eq, &active)?;
             let spectrum = svd(&sub_all)?;
             let last_col = active.len() - 1;
             let mut best_pos = 0_usize;
@@ -270,9 +376,13 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
             let mut best_orig_idx = 0_usize;
             for (pos, &orig_idx) in active.iter().enumerate() {
                 let loading = spectrum.v.get(pos, last_col).map_or(0.0, f64::abs);
-                let diag = h.get(orig_idx, orig_idx).unwrap_or(0.0).abs();
+                let diag = diag_order.get(orig_idx).copied().unwrap_or(0.0).max(0.0);
                 let better = if (loading - best_loading).abs() <= 1e-12 * loading.max(best_loading).max(1.0) {
-                    if (diag - best_diag).abs() <= 1e-12 * diag.max(best_diag).max(1.0) { orig_idx > best_orig_idx } else { diag < best_diag }
+                    if (diag - best_diag).abs() <= 1e-12 * diag.max(best_diag).max(f64::MIN_POSITIVE) {
+                        orig_idx > best_orig_idx
+                    } else {
+                        diag < best_diag
+                    }
                 } else {
                     loading > best_loading
                 };
@@ -284,7 +394,7 @@ pub fn greedy_hessian_reduction(h: &DenseMatrix, threshold: f64) -> Result<Greed
                 }
             }
             let candidate: Vec<usize> = active.iter().enumerate().filter_map(|(i, &orig)| (i != best_pos).then_some(orig)).collect();
-            let next_sub = principal_submatrix(&h_eq, &candidate)?;
+            let next_sub = principal_submatrix(h_eq, &candidate)?;
             let next_kappa = hessian_condition_number(&next_sub)?;
             (best_pos, next_kappa)
         };
@@ -693,5 +803,23 @@ mod tests {
         let expected = e / (1.0_f64.hypot(e) + 1.0);
         assert!((rcond / expected - 1.0).abs() < 1e-8, "{rcond} vs {expected}");
         assert_eq!(weak.len(), 2);
+    }
+
+    #[test]
+    fn greedy_hessian_reduction_from_jacobian_is_unit_invariant_at_extreme_scales() {
+        // HV-253: scaling a Jacobian column to 1e160 or 1e-200 must never overflow/underflow
+        // before equilibration or falsely flag the parameter as Unstable.
+        let xs: Vec<f64> = (0..12).map(f64::from).collect();
+        let j_unit = DenseMatrix::from_row_major(xs.len(), 3, xs.iter().flat_map(|&x| [x, 1.0, x * x]).collect()).unwrap();
+        let red_unit = super::greedy_hessian_reduction_from_jacobian(&j_unit, super::hessian_kappa_threshold()).unwrap();
+        assert!(red_unit.unstable_indices.is_empty());
+
+        for scale in [1e160_f64, 1e-200_f64] {
+            let j_scaled = DenseMatrix::from_row_major(xs.len(), 3, xs.iter().flat_map(|&x| [x, 1.0, scale * x * x]).collect()).unwrap();
+            let red_scaled = super::greedy_hessian_reduction_from_jacobian(&j_scaled, super::hessian_kappa_threshold()).unwrap();
+            assert!(red_scaled.unstable_indices.is_empty(), "scale={scale:e} falsely flagged {:?}", red_scaled.unstable_indices);
+            assert_eq!(red_scaled.stable_indices, vec![0, 1, 2]);
+            assert!((red_scaled.final_kappa / red_unit.final_kappa - 1.0).abs() < 1e-9, "scale={scale:e}");
+        }
     }
 }

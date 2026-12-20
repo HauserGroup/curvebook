@@ -11,7 +11,7 @@ use crate::solver::inference::obs_y_ss;
 use crate::solver::irls::{PoissonStepHalvingSpec, assign_poisson_irls_weights, poisson_deviance, poisson_deviance_step_halving_reduced};
 use crate::solver::layout::{ObsRecord, ParameterLayout, SolverEvalCtx, is_cancelled, project_theta};
 use crate::solver::lm::{
-    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order, eval_residuals,
+    LmDampWorkspace, LmStepContext, LmSubproblemFactor, TrStepOutcome, compute_jacobian_subset_ordered, compute_sweep_order,
     eval_residuals_with_domain_ordered, project_tr_trial, quadratic_pred_num, scaled_l2_norm, stalled_lm_status, update_lm_diag_and_projected_grad,
     update_lm_diag_and_projected_grad_with_layout, update_tr_radius_more,
 };
@@ -454,7 +454,16 @@ pub(in crate::solver) fn solve_profile_subproblem(
     }
     let mut target = ProfileTarget::new(eval.layout, seed, fixed_idx, fixed_val, extra_fixed)?;
     if target.map_indices.is_empty() {
-        let (_, _, ss) = eval_residuals(eval.model, target.eval_layout.as_ref(), eval.obs, &target.params)?;
+        let sweep_order = compute_sweep_order(eval.obs);
+        let (_, _, ss) = eval_residuals_with_domain_ordered(
+            eval.model,
+            target.eval_layout.as_ref(),
+            eval.obs,
+            &target.params,
+            false,
+            sweep_order.as_deref(),
+            eval.cancelled,
+        )?;
         return Some(ProfileStep { objective: ss + ss_within, theta: target.into_full_theta(), converged: true });
     }
     let state = run_reduced_lm_with_domain(

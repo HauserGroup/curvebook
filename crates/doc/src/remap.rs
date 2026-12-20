@@ -346,8 +346,8 @@ pub fn pin_unscoped_info_hooks_with_id(doc: &mut ProjectDocument, fallback_info_
         }
     }
     for info in &mut doc.info_sheets {
-        pin_unscoped_info_tokens(&mut info.notes_markdown, &default_info_id);
-        visit_floating_notes_mut(&mut info.floating_notes, |text| pin_unscoped_info_tokens(text, &default_info_id));
+        pin_unscoped_info_tokens(&mut info.notes_markdown, &info.id);
+        visit_floating_notes_mut(&mut info.floating_notes, |text| pin_unscoped_info_tokens(text, &info.id));
     }
     for (rs, unpaired) in doc.result_sheets.iter_mut().zip(rs_unpaired) {
         if unpaired {

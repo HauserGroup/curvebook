@@ -686,3 +686,45 @@ fn r34_aud05_trailing_rows_and_bfgs_restart() {
     assert!(fit5.converged && fit5.fallback_reason.is_none());
     assert!(fit5.kenward_roger_df[0].is_finite() && fit5.kenward_roger_df[0] > 1.0 && fit5.fixed_terms[0].f_statistic.is_some_and(f64::is_finite));
 }
+
+#[test]
+fn three_way_rm_unstructured_reml_warns_on_all_missing_within_subject_row_timepoint() {
+    // 2x2 between-subject columns x 4 row timepoints where Row 3 ("Week 3") is completely missing (HV-485).
+    let mut g = GroupedTable::new(SubcolumnMode::RawReplicates(5), 4, 4).unwrap();
+    g.three_way_grouping = Some(curvebook_doc::ThreeWayColumnGrouping {
+        factor_1_name: String::from("Drug"),
+        factor_1_levels: [String::from("Vehicle"), String::from("Active")],
+        factor_2_name: String::from("Sex"),
+        factor_2_levels: [String::from("Female"), String::from("Male")],
+    });
+    g.row_factor_title = String::from("Week");
+    g.row_titles = vec![String::from("Week 1"), String::from("Week 2"), String::from("Week 3"), String::from("Week 4")];
+    for r in [0_usize, 1, 3] {
+        for c in 0..4 {
+            for s in 0..5 {
+                let v = 10.0
+                    + 1.8 * (r as f64)
+                    + 2.2 * ((c / 2) as f64)
+                    + 0.9 * ((c % 2) as f64)
+                    + 0.7 * (s as f64)
+                    + (((r * 3 + c * 5 + s) % 4) as f64 - 1.5) * 0.25;
+                g.data_sets[c].cells[r][s] = Cell::number(v);
+            }
+        }
+    }
+    let sh = DataSheet::new("rm3-drop-tp", "3-way RM drop TP", TableArchetype::Grouped(g)).unwrap();
+    let kind = AnalysisKind::FactorialAnova(FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        three_way_rm_factors: Some([false, false, true]),
+        residual_covariance: ResidualCovariance::Unstructured,
+        ..Default::default()
+    });
+    let rs = run_kind(&sh, kind).expect("three-way RM Unstructured REML");
+    let cl = rs.checklist.iter().find(|c| c.assumption == "Unstructured covariance REML").expect("Unstructured checklist");
+    assert_eq!(cl.status, ChecklistStatus::Warn, "all-missing timepoint must warn in 3-way RM REML: {cl:?}");
+    assert!(cl.explanation.contains("Week 3"), "expected dropped timepoint 'Week 3' in checklist: {}", cl.explanation);
+    for tab_id in ["unstructured-reml-covariance", "unstructured-reml-correlation"] {
+        let tab = tab_by_id(&rs, tab_id);
+        assert!(tab.footnotes.iter().any(|f| f.contains("Week 3")), "expected dropped timepoint 'Week 3' in {tab_id} footnotes: {:?}", tab.footnotes);
+    }
+}

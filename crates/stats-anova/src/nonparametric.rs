@@ -75,42 +75,18 @@ const KW_EXACT_KGE4_MAX_SPLITS: u128 = 50_000;
 /// bail out cleanly to asymptotic $\chi^2(k - 1)$ within interactive latency.
 const KW_EXACT_KGE4_MAX_DP_OPS: u64 = 40_000_000;
 
-const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let r = a % b;
-        a = b;
-        b = r;
-    }
-    a
-}
-
 fn lcm_u128(a: u128, b: u128) -> Option<u128> {
     if a == 0 || b == 0 {
         return None;
     }
-    (a / gcd_u128(a, b)).checked_mul(b)
-}
-
-fn binom_u128(n: usize, k: usize) -> Option<u128> {
-    if k > n {
-        return Some(0);
-    }
-    let k_eff = k.min(n - k);
-    let mut acc = 1_u128;
-    for j in 1..=k_eff {
-        let num = (n - k_eff + j) as u128;
-        let den = j as u128;
-        let g = gcd_u128(acc, den);
-        acc = (acc / g).checked_mul(num / (den / g))?;
-    }
-    Some(acc)
+    (a / curvebook_stats_core::exact_min_p::gcd_u128(a, b)).checked_mul(b)
 }
 
 fn multinomial_u128(ns: &[usize]) -> Option<u128> {
     let mut rem = ns.iter().try_fold(0_usize, |acc, &ni| acc.checked_add(ni))?;
     let mut acc = 1_u128;
     for &ni in ns {
-        acc = acc.checked_mul(binom_u128(rem, ni)?)?;
+        acc = acc.checked_mul(curvebook_stats_core::exact_min_p::exact_binom_u128(rem, ni)?)?;
         rem = rem.checked_sub(ni)?;
     }
     Some(acc)
@@ -512,7 +488,7 @@ fn k4_mitm_multiset_dfs(
     let t_max = m_i.min(need);
     let mut hits = 0_u128;
     for t in t_min..=t_max {
-        let next_w = mult_weight.checked_mul(binom_u128(m_i, t)?)?;
+        let next_w = mult_weight.checked_mul(curvebook_stats_core::exact_min_p::exact_binom_u128(m_i, t)?)?;
         take.push(t);
         let sub = k4_mitm_multiset_dfs(ctx, idx + 1, need - t, next_w, take, scratch, work_remaining)?;
         take.pop();
@@ -544,7 +520,8 @@ fn count_k4_mitm(
     if q_target == 0 {
         return multinomial_u128(&ns);
     }
-    let ways_ab = binom_u128(m_a, n0)?.checked_mul(binom_u128(m_b, n2)?)?;
+    let ways_ab =
+        curvebook_stats_core::exact_min_p::exact_binom_u128(m_a, n0)?.checked_mul(curvebook_stats_core::exact_min_p::exact_binom_u128(m_b, n2)?)?;
     let sym_halves = n0 == n2 && n1 == n3;
 
     // Collect distinct value runs to exploit tie multiplicities when ties exist.
@@ -638,7 +615,11 @@ fn estimate_kge4_splits(ns: &[usize], mults: &[usize]) -> Option<u128> {
         return count_multiset_k4_splits(mults, n0 + n1, n0 == n2 && n1 == n3);
     }
     let all_equal = ns.first() == ns.last();
-    let branch = if all_equal { binom_u128(n - 1, ns[0] - 1)? } else { binom_u128(n, ns[0])? };
+    let branch = if all_equal {
+        curvebook_stats_core::exact_min_p::exact_binom_u128(n - 1, ns[0] - 1)?
+    } else {
+        curvebook_stats_core::exact_min_p::exact_binom_u128(n, ns[0])?
+    };
     let sub = estimate_kge4_splits_untied(ns.get(1..)?)?;
     branch.checked_mul(sub)
 }
@@ -648,11 +629,15 @@ fn estimate_kge4_splits_untied(ns: &[usize]) -> Option<u128> {
     let n: usize = ns.iter().try_fold(0_usize, |acc, &x| acc.checked_add(x))?;
     if k == 4 {
         let [n0, n1, n2, n3] = [ns[0], ns[1], ns[2], ns[3]];
-        let c = binom_u128(n, n0 + n1)?;
+        let c = curvebook_stats_core::exact_min_p::exact_binom_u128(n, n0 + n1)?;
         return Some(if n0 == n2 && n1 == n3 { c / 2 } else { c });
     }
     let all_equal = ns.first() == ns.last();
-    let branch = if all_equal { binom_u128(n - 1, ns[0] - 1)? } else { binom_u128(n, ns[0])? };
+    let branch = if all_equal {
+        curvebook_stats_core::exact_min_p::exact_binom_u128(n - 1, ns[0] - 1)?
+    } else {
+        curvebook_stats_core::exact_min_p::exact_binom_u128(n, ns[0])?
+    };
     let sub = estimate_kge4_splits_untied(ns.get(1..)?)?;
     branch.checked_mul(sub)
 }

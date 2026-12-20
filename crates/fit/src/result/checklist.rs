@@ -3,9 +3,10 @@
 //! Reference: Ratkowsky, D. A. (1990). *Handbook of Nonlinear Regression Models*. Marcel Dekker.
 
 use curvebook_doc::{ChecklistItem, ChecklistStatus, DataSheet, ResultSheet, TableArchetype};
+use curvebook_math::format_adaptive_scalar;
 
-use super::format_percent_label;
 use super::tabs::{dataset_display_names, dataset_failure_short_status};
+use super::{format_p_eq_or_lt, format_percent_label};
 use crate::solver::{FittedDatasetResult, NonlinearFitResult};
 use curvebook_fit_models::error::{FitIdentifiability, FitStatus, ParameterNote};
 
@@ -35,6 +36,7 @@ pub(super) fn append_midpoint_extrapolation_checks(result: &mut ResultSheet, fit
     if !fit.status.is_converged_or_ambiguous() && !fit.has_partial_independent_convergence() {
         return;
     }
+    let ds_names = dataset_display_names(fit);
     for param in &fit.parameters {
         if !matches!(param.name.as_str(), "EC50" | "IC50" | "LogEC50" | "LogIC50") || !param.estimate.is_finite() {
             continue;
@@ -48,8 +50,9 @@ pub(super) fn append_midpoint_extrapolation_checks(result: &mut ResultSheet, fit
             if (min..=max).contains(&param.estimate) {
                 continue;
             }
+            let ds_name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
             result.checklist.push(ChecklistItem {
-                assumption: format!("{} outside observed X range ({})", param.name, ds.label),
+                assumption: format!("{} outside observed X range ({ds_name})", param.name),
                 status: ChecklistStatus::Warn,
                 diagnostic_metric: Some(format!("{} = {}, observed X [{min}, {max}]", param.name, param.estimate)),
                 explanation: format!("The fitted {} estimate lies outside the X range of observations used for this dataset.", param.name),
@@ -287,15 +290,17 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
     }
 
     if fit.datasets.len() > 1 {
+        let ds_names = dataset_display_names(fit);
         for ds in &fit.datasets {
             if !ds.is_converged_or_ambiguous() {
                 continue;
             }
             if let Some(ds_runs) = &ds.runs_test {
+                let ds_name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
                 result.checklist.push(ChecklistItem {
-                    assumption: format!("Runs test for systematic deviation ({})", ds.label),
+                    assumption: format!("Runs test for systematic deviation ({ds_name})"),
                     status: if ds_runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-                    diagnostic_metric: Some(format!("p = {:.4}, runs = {}", ds_runs.p_too_few_runs, ds_runs.runs)),
+                    diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(ds_runs.p_too_few_runs), ds_runs.runs)),
                     explanation: if ds_runs.deviates_significantly {
                         "Residuals show non-random runs along X within this dataset.".to_owned()
                     } else {
@@ -316,7 +321,7 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(ChecklistItem {
             assumption,
             status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-            diagnostic_metric: Some(format!("p = {:.4}, runs = {}", runs.p_too_few_runs, runs.runs)),
+            diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(runs.p_too_few_runs), runs.runs)),
             explanation: if runs.deviates_significantly {
                 "Residuals show non-random runs along X.".to_owned()
             } else {
@@ -330,7 +335,7 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(ChecklistItem {
             assumption: format!("Normality of residuals ({})", norm.test_name),
             status: if norm.passed { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
-            diagnostic_metric: Some(format!("stat = {:.4}, p = {:.4}", norm.statistic, norm.p_value)),
+            diagnostic_metric: Some(format!("stat = {}, {}", format_adaptive_scalar(norm.statistic, 4), format_p_eq_or_lt(norm.p_value))),
             explanation: if norm.passed {
                 "Residuals pass Gaussian normality check.".to_owned()
             } else {
@@ -344,7 +349,7 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(ChecklistItem {
             assumption: "Homoscedasticity (Spearman rank |residual| vs Y_hat)".to_owned(),
             status: if homo.homoscedastic { ChecklistStatus::Pass } else { ChecklistStatus::Warn },
-            diagnostic_metric: Some(format!("rho = {:.4}, p = {:.4}", homo.spearman_rho, homo.p_value)),
+            diagnostic_metric: Some(format!("rho = {}, {}", format_adaptive_scalar(homo.spearman_rho, 4), format_p_eq_or_lt(homo.p_value))),
             explanation: if homo.homoscedastic {
                 "Residual magnitude shows no significant trend with fitted response.".to_owned()
             } else {
@@ -358,7 +363,7 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(ChecklistItem {
             assumption: "Replicates test for lack of fit".to_owned(),
             status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-            diagnostic_metric: Some(format!("F = {:.3}, p = {:.4}", lof.f_stat, lof.p_value)),
+            diagnostic_metric: Some(format!("F = {}, {}", format_adaptive_scalar(lof.f_stat, 4), format_p_eq_or_lt(lof.p_value))),
             explanation: if lof.significant_lack_of_fit {
                 "Model deviates significantly beyond pure replicate error.".to_owned()
             } else {
@@ -378,7 +383,11 @@ pub(super) fn append_nonlinear_checklist(result: &mut ResultSheet, fit: &Nonline
         result.checklist.push(ChecklistItem {
             assumption: "ROUT outlier detection".to_owned(),
             status: ChecklistStatus::Info,
-            diagnostic_metric: Some(format!("Q = {q_label}%, RSDR = {:.4}, outliers = {}", rout.rsdr, rout.outlier_indices.len())),
+            diagnostic_metric: Some(format!(
+                "Q = {q_label}%, RSDR = {}, outliers = {}",
+                format_adaptive_scalar(rout.rsdr, 6),
+                rout.outlier_indices.len()
+            )),
             explanation,
             remediation: None,
         });

@@ -117,3 +117,62 @@ fn sp8_6_simultaneous_marginal_fdr_and_unadjusted_labels_and_full_reporting() {
     assert_eq!(MultiplicityMethod::FisherLsd.interval_coverage(), IntervalCoverage::Marginal);
     assert_eq!(MultiplicityMethod::HolmBonferroni.interval_coverage(), IntervalCoverage::Omitted);
 }
+
+#[test]
+fn welch_games_howell_fallback_rejects_control_column_and_selected_pairs() {
+    use curvebook_stats_core::error::StatsError;
+
+    let sheet = col_sheet(
+        "welch-fallback-family",
+        &[("Ctrl", &[10.0, 10.5, 9.8, 10.2, 10.1]), ("Low", &[12.0, 12.6, 11.7, 12.3, 12.1]), ("High", &[16.0, 17.2, 15.4, 16.5, 16.1])],
+    );
+    for anova_method in [OneWayMethod::WelchAnova, OneWayMethod::BrownForsytheAndWelch] {
+        for mult_method in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan] {
+            let with_ctrl = OneWayAnovaSpec {
+                method: anova_method,
+                multiplicity: MultiplicitySpec { method: mult_method, control_column: Some(0), ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(anova_method)
+            };
+            let err_ctrl = run_kind(&sheet, AnalysisKind::OneWayAnova(with_ctrl))
+                .expect_err("control_column must not be silently dropped by Games-Howell fallback");
+            assert!(matches!(err_ctrl, StatsError::IncompatibleAnalysisSpec { .. }), "got {err_ctrl:?}");
+
+            let with_sel = OneWayAnovaSpec {
+                method: anova_method,
+                multiplicity: MultiplicitySpec { method: mult_method, selected_pairs: Some(vec![(0, 2)]), ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(anova_method)
+            };
+            let err_sel = run_kind(&sheet, AnalysisKind::OneWayAnova(with_sel))
+                .expect_err("selected_pairs must not be silently dropped by Games-Howell fallback");
+            assert!(matches!(err_sel, StatsError::IncompatibleAnalysisSpec { .. }), "got {err_sel:?}");
+
+            // All-pairs still maps cleanly to Games-Howell fallback.
+            let all_pairs = OneWayAnovaSpec {
+                method: anova_method,
+                multiplicity: MultiplicitySpec { method: mult_method, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::for_method(anova_method)
+            };
+            let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(all_pairs)).expect("all-pairs fallback succeeds");
+            assert_eq!(tab_by_id(&rs, "multiple-comparisons").rows.len(), 3);
+        }
+    }
+}
+
+#[test]
+fn parametric_one_way_anova_emits_single_small_sample_checklist_note() {
+    use curvebook_stats_core::assumptions::SMALL_SAMPLE_NOTE_TITLE;
+
+    let sheet = col_sheet("ow-small-n", &[("A", &[10.0, 11.0, 12.0]), ("B", &[14.0, 15.0, 16.0]), ("C", &[19.0, 20.0, 21.0])]);
+    for method in [
+        OneWayMethod::OrdinaryAnova,
+        OneWayMethod::LognormalOrdinary,
+        OneWayMethod::WelchAnova,
+        OneWayMethod::BrownForsytheAndWelch,
+        OneWayMethod::LognormalWelch,
+        OneWayMethod::LognormalWelchBf,
+    ] {
+        let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(method))).unwrap();
+        let small_n_count = rs.checklist.iter().filter(|c| c.assumption == SMALL_SAMPLE_NOTE_TITLE).count();
+        assert_eq!(small_n_count, 1, "method={method:?} emitted {small_n_count} small-sample checklist entries");
+    }
+}

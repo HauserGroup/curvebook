@@ -196,16 +196,18 @@ fn describe_fraction_of_total(s: &FractionOfTotalSpec, conf_percent: f64) -> Vec
 }
 
 fn describe_monte_carlo(s: &MonteCarloSpec) -> Vec<ReportBlock> {
-    let mut parts = vec![format!(
+    let mut runs = vec![plain(format!(
         "A deterministic chained Monte Carlo simulation (Metropolis & Ulam 1949; Robert & Casella 2004) executed {} iteration(s) from master seed {} using SplitMix64/Xoshiro256** per-iteration seed derivation.",
         s.iterations, s.seed
-    )];
+    ))];
     if let Some(ref ds_id) = s.downstream_result_sheet_id {
-        parts.push(format!("Each simulated dataset re-evaluated downstream analysis sheet `{}`.", ds_id.as_str()));
+        runs.push(plain(" Each simulated dataset re-evaluated downstream analysis sheet "));
+        runs.push(code(ds_id.as_str()));
+        runs.push(plain("."));
     }
     if !s.tracked_scalars.is_empty() {
         let labels: Vec<&str> = s.tracked_scalars.iter().map(|t| t.label.as_str()).collect();
-        parts.push(format!("Tracked scalars recorded per iteration: {}.", labels.join(", ")));
+        runs.push(plain(format!(" Tracked scalars recorded per iteration: {}.", labels.join(", "))));
     }
     if !s.hit_rules.is_empty() {
         let rule_descs: Vec<String> = s
@@ -224,15 +226,17 @@ fn describe_monte_carlo(s: &MonteCarloSpec) -> Vec<ReportBlock> {
                 }
             })
             .collect();
-        parts
-            .push(format!("Iterations were partitioned into Hits, Not Hits, and All summaries under the conjunction: {}.", rule_descs.join(" AND ")));
+        runs.push(plain(format!(
+            " Iterations were partitioned into Hits, Not Hits, and All summaries under the conjunction: {}.",
+            rule_descs.join(" AND ")
+        )));
     } else {
-        parts.push(String::from("Summary statistics and per-iteration tables were emitted for All, Hits, and Not Hits partitions."));
+        runs.push(plain(" Summary statistics and per-iteration tables were emitted for All, Hits, and Not Hits partitions."));
     }
     if s.exclude_flagged_fits {
-        parts.push(String::from("Iterations with flagged, ambiguous, or non-converged downstream nonlinear fits were excluded from summaries."));
+        runs.push(plain(" Iterations with flagged, ambiguous, or non-converged downstream nonlinear fits were excluded from summaries."));
     }
-    vec![ReportBlock::Paragraph(vec![plain(parts.join(" "))])]
+    vec![ReportBlock::Paragraph(runs)]
 }
 
 fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Option<&DataSheet>) -> Vec<ReportBlock> {
@@ -540,13 +544,13 @@ fn describe_transform(s: &TransformAnalysisSpec, source_ds: Option<&DataSheet>) 
                 extra.push(String::from("complete-case row filtering"));
             }
             if let Some(col) = subject_column {
-                extra.push(format!("subject/block column {col}"));
+                extra.push(format!("subject/block column '{}'", column_title_at(source_ds, *col)));
             }
             if let Some(col) = row_title_column {
-                extra.push(format!("row-title column {col}"));
+                extra.push(format!("row-title column '{}'", column_title_at(source_ds, *col)));
             }
             if let Some(col) = contingency_count_column {
-                extra.push(format!("contingency count column {col}"));
+                extra.push(format!("contingency count column '{}'", column_title_at(source_ds, *col)));
             }
             if *include_variable_name_prefixes {
                 extra.push(String::from("variable-name column prefixes"));
@@ -677,10 +681,10 @@ pub(super) fn describe_normalize_division(
 
 pub(super) fn describe_baseline_source(baseline_columns: &[usize], baseline_kind: Option<&BaselineKind>, source_ds: Option<&DataSheet>) -> String {
     let fmt_cols = |cols: &[usize]| -> String {
-        if source_ds.is_some() && !cols.is_empty() {
-            cols.iter().map(|&c| format!("'{}'", column_title_at(source_ds, c))).collect::<Vec<_>>().join(", ")
+        if cols.is_empty() {
+            String::from("none")
         } else {
-            format!("{cols:?}")
+            cols.iter().map(|&c| format!("'{}'", column_title_at(source_ds, c))).collect::<Vec<_>>().join(", ")
         }
     };
     match baseline_kind {
@@ -688,7 +692,9 @@ pub(super) fn describe_baseline_source(baseline_columns: &[usize], baseline_kind
         Some(BaselineKind::ColumnsRowWise(cols)) => format!("row-wise mean of baseline column(s) {}", fmt_cols(cols)),
         Some(BaselineKind::ColumnsMean(cols)) => format!("grand mean of baseline column(s) {}", fmt_cols(cols)),
         Some(BaselineKind::Constant(v)) => format!("constant scalar baseline {}", format_exact_float(*v)),
-        Some(BaselineKind::RowRangeMean { start_row, end_row }) => format!("per-column mean across rows {start_row}..={end_row}"),
+        Some(BaselineKind::RowRangeMean { start_row, end_row }) => {
+            format!("per-column mean across rows {}..={}", start_row + 1, end_row + 1)
+        }
         Some(BaselineKind::FirstAndLastLinear { first_k, last_k }) => {
             format!("linear baseline interpolated across first {first_k} and last {last_k} rows")
         }

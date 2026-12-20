@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::{ConvergenceStrictness, FitMethod};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr, qr_col_pivoted};
-use curvebook_math::sum::NeumaierSum;
+use curvebook_math::sum::{NeumaierSum, scaled_sum_squares};
 
 use crate::solver::inference::{obs_y_centered_ss, obs_y_ss};
 use crate::solver::layout::{
@@ -846,8 +846,8 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
     let theta_orig = layout.u_to_theta(theta_u);
     let any_child_orig_bound_active = layout.free_slots.iter().enumerate().any(|(j, slot)| {
         !layout.rel_parents[j].is_empty()
-            && (slot.lower.is_some_and(|l| (theta_orig[j] - l).abs() <= 1e-9 * l.abs().max(1.0))
-                || slot.upper.is_some_and(|u| (u - theta_orig[j]).abs() <= 1e-9 * u.abs().max(1.0)))
+            && (slot.lower.is_some_and(|l| (theta_orig[j] - l).abs() <= 1e-9 * l.abs().max(f64::MIN_POSITIVE))
+                || slot.upper.is_some_and(|u| (u - theta_orig[j]).abs() <= 1e-9 * u.abs().max(f64::MIN_POSITIVE)))
     });
     if !any_child_orig_bound_active {
         return u_g_cos;
@@ -883,7 +883,7 @@ pub(in crate::solver) fn project_tr_trial(
     let mut actual_step: Vec<f64> = trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
     let mut p_norm = scaled_l2_norm(ctx.diag, &actual_step);
     let needs_face_step = has_active_bound_step(ctx.theta, step, bounds)
-        && (p_norm <= 1e-14 * delta.max(1.0) || quadratic_pred_num(ctx.j_mat, ctx.w_res, &actual_step) <= 0.0);
+        && (p_norm <= 1e-14 * delta.max(f64::MIN_POSITIVE) || quadratic_pred_num(ctx.j_mat, ctx.w_res, &actual_step) <= 0.0);
     if needs_face_step && let Some((face_step, face_lam)) = solve_active_face_subproblem(ctx, step, bounds, delta, *lambda)? {
         let mut face_trial: Vec<f64> = ctx.theta.iter().zip(face_step.iter()).map(|(a, b)| a + b).collect();
         if let Some(lay) = layout {
@@ -1019,18 +1019,21 @@ impl LmSubproblemFactor {
         };
 
         // Scaled gradient norm ||D^{-1} J^T r||_2 using J^T r = S P R_eq^T qtf_head.
-        let mut grad_scaled_ss = 0.0_f64;
-        for (c, &orig_j) in perm.iter().enumerate().take(k) {
+        let (gn_scale, gn_ssq) = scaled_sum_squares(perm.iter().enumerate().take(k).map(|(c, &orig_j)| {
             let mut g_eq = 0.0_f64;
             let row_end = m.min(c + 1);
             for (i, &qi) in qtf_head.iter().enumerate().take(row_end) {
                 g_eq += mat_get(&r_eq, i, c) * qi;
             }
-            let g_j = col_scales[orig_j] * g_eq;
-            let s = g_j / diag[orig_j];
-            grad_scaled_ss += s * s;
-        }
-        let gnorm = grad_scaled_ss.sqrt();
+            (col_scales[orig_j] / diag[orig_j]) * g_eq
+        }));
+        let gnorm = if !gn_scale.is_finite() {
+            gn_scale
+        } else if gn_scale == 0.0 {
+            0.0
+        } else {
+            gn_scale * gn_ssq.sqrt()
+        };
 
         Ok(Self { m, k, rank, r_eq, perm, col_scales, qtf_head, p_gn, gnorm })
     }
@@ -1167,14 +1170,17 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
     let mut s = vec![0.0_f64; k];
     for j in 0..k {
         let orig_j = perm.map_or(j, |pm| pm[j]);
-        let mut sum = (diag[orig_j] * diag[orig_j] * p[orig_j]) / p_norm;
-        if let Some(cs) = col_scales {
+        let d = diag[orig_j];
+        let dp_unit = (d * p[orig_j]) / p_norm;
+        let mut sum = if let Some(cs) = col_scales {
             let c = cs[orig_j];
             if !c.is_finite() || c <= 0.0 {
                 return None;
             }
-            sum /= c;
-        }
+            (d / c) * dp_unit
+        } else {
+            d * dp_unit
+        };
         for (i, &si) in s.iter().enumerate().take(j) {
             sum -= mat_get(r_mat, i, j) * si;
         }
@@ -1184,7 +1190,14 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
         }
         s[j] = sum / rjj;
     }
-    let norm_sq: f64 = s.iter().map(|v| v * v).sum();
+    let (s_scale, s_ssq) = scaled_sum_squares(s.iter().copied());
+    let norm_sq = if !s_scale.is_finite() {
+        s_scale
+    } else if s_scale == 0.0 {
+        0.0
+    } else {
+        (s_scale * s_scale) * s_ssq
+    };
     (norm_sq.is_finite() && norm_sq > 0.0).then_some(norm_sq)
 }
 
@@ -1248,12 +1261,14 @@ pub(in crate::solver) fn solve_active_face_subproblem(
 }
 
 pub(in crate::solver) fn scaled_l2_norm(diag: &[f64], v: &[f64]) -> f64 {
-    let mut s = NeumaierSum::new();
-    for (&d, &x) in diag.iter().zip(v.iter()) {
-        let prod = d * x;
-        s.add(prod * prod);
+    let (scale, ssq) = scaled_sum_squares(diag.iter().zip(v.iter()).map(|(&d, &x)| d * x));
+    if !scale.is_finite() {
+        scale
+    } else if scale == 0.0 {
+        0.0
+    } else {
+        scale * ssq.sqrt()
     }
-    s.total().sqrt()
 }
 
 pub(in crate::solver) fn run_trust_region_lm(
@@ -1338,7 +1353,7 @@ pub(in crate::solver) fn solve_with_warm_start_with_domain(
             || out.final_max_g_cos > g_tol
             || out.weighted_ss > ss_frac * centered_tss
     };
-    if config.use_simplex_warm_start && needs_rescue(&best, 0.25, 1e-8) {
+    if config.use_simplex_warm_start && config.max_iters > 1 && needs_rescue(&best, 0.25, 1e-8) {
         match run_trust_region_lm_with_options(model, layout, obs, &start, make_opts(1.0)) {
             Ok(alt1)
                 if alt1.weighted_ss < best.weighted_ss

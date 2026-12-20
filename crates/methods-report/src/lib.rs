@@ -696,7 +696,14 @@ fn build_figure_dispersion_paragraph(doc: &ProjectDocument, res: &ResultSheet) -
         if !linked {
             continue;
         }
-        let (error_bars, whiskers) = curvebook_chart::scales::collect_graph_dispersion_labels(&gs.spec, doc);
+        let (mut error_bars, whiskers) = curvebook_chart::scales::collect_graph_dispersion_labels(&gs.spec, doc);
+        if !error_bars.is_empty()
+            && gs.spec.kind != curvebook_doc::GraphKind::Survival
+            && let Ok(scene) = curvebook_chart::compile_graph(gs, doc)
+            && !scene.primitives.iter().any(|p| matches!(p, curvebook_chart::ScenePrimitive::PushGroup { id } if id == "error-bars"))
+        {
+            error_bars.clear();
+        }
         if error_bars.is_empty() && whiskers.is_empty() {
             continue;
         }
@@ -902,6 +909,58 @@ fn build_analysis_lead_runs(
                 runs.push(plain(summary_fmt_note));
             }
             runs
+        }
+        AnalysisKind::PValueStack(ps) => {
+            let is_fdr = matches!(
+                ps.method,
+                curvebook_doc::PValueStackMethod::BenjaminiHochberg
+                    | curvebook_doc::PValueStackMethod::TwoStageBky
+                    | curvebook_doc::PValueStackMethod::BenjaminiYekutieli
+            );
+            let thresh = format_exact_float(eff_alpha);
+            if spec.show_significance_stars && full_report {
+                let (t2_raw, t3_raw, t4_raw) = PValueFormat::star_thresholds(eff_alpha);
+                let t2 = format_exact_float(clean_alpha_cutoff(t2_raw));
+                let t3 = format_exact_float(clean_alpha_cutoff(t3_raw));
+                let t4 = format_exact_float(clean_alpha_cutoff(t4_raw));
+                let (sym, tex_sym, metric_sym, desc) = if is_fdr {
+                    ("Q", "Q", "q", "false discovery rate threshold ")
+                } else {
+                    ("alpha", "\\alpha", "p", "nominal significance threshold ")
+                };
+                let mut star_legend = format!(
+                    "ns for {metric_sym} > {thresh}, * for {metric_sym} <= {thresh}, ** for {metric_sym} <= {t2}, *** for {metric_sym} <= {t3}"
+                );
+                if spec.p_value_format.star_ceiling() >= 4 {
+                    let _ = write!(star_legend, ", **** for {metric_sym} <= {t4}");
+                }
+                vec![
+                    plain(format!("Analyses were conducted in {software_tag} with {desc}")),
+                    math_pm(format!("{sym} = {thresh}"), format!("{tex_sym} = {thresh}")),
+                    plain(format!(" (significance stars at {sym} = {thresh}: {star_legend}), using stored P-value formatting rule ")),
+                    plain(p_format_label(spec.p_value_format)),
+                    plain(format!(".{summary_fmt_note}")),
+                ]
+            } else if spec.show_significance_stars {
+                let (sym, tex_sym, desc) = if is_fdr {
+                    ("Q", "Q", "a false discovery rate threshold of ")
+                } else {
+                    ("alpha", "\\alpha", "a nominal significance threshold of ")
+                };
+                vec![
+                    plain(format!("Statistical analyses were performed in {software_tag} with {desc}")),
+                    math_pm(format!("{sym} = {thresh}"), format!("{tex_sym} = {thresh}")),
+                    plain("."),
+                ]
+            } else if full_report {
+                vec![
+                    plain(format!("Analyses were conducted in {software_tag} reporting adjusted P values, using stored P-value formatting rule ")),
+                    plain(p_format_label(spec.p_value_format)),
+                    plain(format!(".{summary_fmt_note}")),
+                ]
+            } else {
+                vec![plain(format!("Statistical analyses were performed in {software_tag} reporting adjusted P values."))]
+            }
         }
         _ if spec.show_significance_stars && full_report => {
             let alpha = format_exact_float(eff_alpha);

@@ -11,8 +11,8 @@ use curvebook_doc::{
     NonlinearFitSpec, OutlierHandling, ResultCell, ResultCellDetail, ResultScalarEntry, ResultSheet, ResultTabKind, SourceCellId, SubcolumnMode,
     TableArchetype, XColumnMode, XyTable, format_significant_digits,
 };
-use curvebook_math::PValueFormat;
 use curvebook_math::dist::norm_ppf;
+use curvebook_math::{PValueFormat, format_adaptive_scalar};
 
 use super::tabs::{
     dataset_ci_unavailable, dataset_display_names, dataset_failure_cell_text, dataset_failure_detail, derived_scalar_ci_cell,
@@ -611,21 +611,34 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
         return;
     }
 
-    let mut raw_list = Vec::with_capacity(total_pts);
+    let use_weighted = !fit.is_robust_cauchy();
+    let mut finite_order: Vec<(usize, f64)> = Vec::with_capacity(total_pts);
+    let mut scan_idx = 0_usize;
     for ds in &active_datasets {
-        for &r in &ds.residuals {
-            raw_list.push(r);
+        for i in 0..ds.y_hat.len() {
+            let val = if use_weighted {
+                ds.weighted_residuals.get(i).copied().or_else(|| ds.residuals.get(i).copied()).unwrap_or(f64::NAN)
+            } else {
+                ds.residuals.get(i).copied().unwrap_or(f64::NAN)
+            };
+            if val.is_finite() {
+                finite_order.push((scan_idx, val));
+            }
+            scan_idx += 1;
         }
     }
-    let mut order: Vec<usize> = (0..total_pts).collect();
-    order.sort_by(|&a, &b| raw_list[a].total_cmp(&raw_list[b]));
-    let mut qq_quantiles = vec![0.0_f64; total_pts];
-    let denom = (total_pts as f64) + 0.25;
-    for (rank, &orig_idx) in order.iter().enumerate() {
-        let prob = ((rank as f64) + 0.625) / denom;
-        qq_quantiles[orig_idx] = norm_ppf(prob).unwrap_or(0.0);
+    finite_order.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let mut qq_quantiles = vec![f64::NAN; total_pts];
+    let n_finite = finite_order.len();
+    if n_finite > 0 {
+        let denom = (n_finite as f64) + 0.25;
+        for (rank, &(orig_idx, _)) in finite_order.iter().enumerate() {
+            let prob = ((rank as f64) + 0.625) / denom;
+            qq_quantiles[orig_idx] = norm_ppf(prob).unwrap_or(f64::NAN);
+        }
     }
 
+    let ds_names = dataset_display_names(fit);
     let multi_ds = fit.datasets.len() > 1;
     let mut tab = TabBuilder::new("nonlinear_residuals", "Residuals", ResultTabKind::Residuals).headers([
         "Predicted Y",
@@ -637,9 +650,9 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
     ]);
     let mut flat_idx = 0_usize;
     for ds in &active_datasets {
-        let ds_label = if ds.label.trim().is_empty() { format!("DS{}", ds.data_set_index + 1) } else { ds.label.clone() };
+        let ds_label = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
         for i in 0..ds.y_hat.len() {
-            let lbl = if multi_ds { format!("{} #{}", ds.label, i + 1) } else { format!("Pt {}", i + 1) };
+            let lbl = if multi_ds { format!("{ds_label} #{}", i + 1) } else { format!("Pt {}", i + 1) };
             let yh = ds.y_hat[i];
             let res = ds.residuals.get(i).copied().unwrap_or(f64::NAN);
             let w_res = ds.weighted_residuals.get(i).copied().unwrap_or(f64::NAN);
@@ -654,12 +667,11 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
         }
     }
     if partial {
-        let ds_names = dataset_display_names(fit);
         let omitted: Vec<String> = fit
             .datasets
             .iter()
             .filter(|ds| !ds.is_converged_or_ambiguous())
-            .map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| ds.label.clone()))
+            .map(|ds| ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1)))
             .collect();
         if !omitted.is_empty() {
             tab.push_footnote(format!("Unconverged dataset(s) omitted from residuals and Q-Q quantiles: {}.", omitted.join(", ")));
@@ -717,7 +729,7 @@ pub(super) fn append_nonlinear_outliers_tab(result: &mut ResultSheet, fit: &Nonl
     let q_label = format_percent_label(rout.q_threshold_percent);
     let mut tab = TabBuilder::new("nonlinear_outliers", "Outliers", ResultTabKind::Diagnostics)
         .headers(["Dataset", "Row", "X", "Y", "Weighted Residual", "Status"])
-        .footnote(format!("ROUT outlier detection (Q = {q_label}%, RSDR = {:.4}, df = {}).", rout.rsdr, rout.df));
+        .footnote(format!("ROUT outlier detection (Q = {q_label}%, RSDR = {}, df = {}).", format_adaptive_scalar(rout.rsdr, 6), rout.df));
 
     let mut per_ds_counts: HashMap<usize, usize> = HashMap::new();
     let mut count = 0_usize;
@@ -930,12 +942,9 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
             if let Some(ds) = xy.data_sets.first_mut() {
                 ds.title = "Input Y".to_owned();
             }
+            let ds_names = dataset_display_names(fit);
             for (r, item) in dual_rows.iter().enumerate() {
-                let lbl = fit
-                    .datasets
-                    .iter()
-                    .find(|d| d.data_set_index == item.data_set_index)
-                    .map_or_else(|| format!("DS{}", item.data_set_index + 1), |d| d.label.clone());
+                let lbl = ds_names.get(&item.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", item.data_set_index + 1));
                 let source = if let Some(subcol) = item.replicate_subcolumn {
                     format!("row {}, replicate {}", item.row + 1, subcol + 1)
                 } else if let Some(count) = item.replicate_mean_count {
@@ -1000,19 +1009,16 @@ pub(super) fn append_interpolated_tab<'a>(
     let mut has_rows = false;
     let mut has_robust_ci_suppression = false;
 
+    let ds_names = dataset_display_names(fit);
     for (item, direction) in rows {
         has_rows = true;
-        let lbl = fit
-            .datasets
-            .iter()
-            .find(|d| d.data_set_index == item.data_set_index)
-            .map_or_else(|| format!("DS{}", item.data_set_index + 1), |d| d.label.clone());
+        let lbl = ds_names.get(&item.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", item.data_set_index + 1));
         let source = if let Some(subcol) = item.replicate_subcolumn {
             format!("row {}, replicate {}", item.row + 1, subcol + 1)
         } else if let Some(count) = item.replicate_mean_count {
             format!("row {}, mean of {count}", item.row + 1)
         } else {
-            format!("{direction}={:.4}", item.input_value)
+            format!("{direction}={}", format_adaptive_scalar(item.input_value, 6))
         };
         let ds_entry = fit.datasets.iter().find(|d| d.data_set_index == item.data_set_index);
         let ds_converged = ds_entry.map_or(fit.status.is_converged_or_ambiguous(), FittedDatasetResult::is_converged_or_ambiguous);

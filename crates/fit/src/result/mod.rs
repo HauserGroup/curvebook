@@ -113,3 +113,9 @@ pub(super) fn bounded_suffixed_str(base: &str, suffix: &str, max_bytes: usize) -
 pub(super) fn canonical_zero(x: f64) -> f64 {
     if x == 0.0 { 0.0 } else { x }
 }
+
+/// Format a diagnostic *P*-value for checklist/flag prose without emitting `"p = < 0.0001"`.
+pub(super) fn format_p_eq_or_lt(p: f64) -> String {
+    let formatted = curvebook_math::format_checklist_p_value(p);
+    if formatted.starts_with('<') { format!("p {formatted}") } else { format!("p = {formatted}") }
+}

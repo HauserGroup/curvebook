@@ -122,8 +122,12 @@ impl ParametricModel for GaddumSchild {
     }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
-        if !self.log_x && params.len() >= 3 {
-            if params[2].is_finite() && params[2] > 0.0 {
+        if params.len() >= 3 {
+            if self.log_x {
+                if let Some(ec50) = safe_pow10(params[2]) {
+                    push_finite_scalar(&mut out, "EC50", ec50);
+                }
+            } else if params[2].is_finite() && params[2] > 0.0 {
                 push_finite_scalar(&mut out, "LogEC50", params[2].log10());
             }
             if params[0].is_finite() && params[1].is_finite() {
@@ -829,26 +833,29 @@ impl ParametricModel for Ec50ShiftRatio {
         out
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        if self.log_x {
-            Some(format!(
-                "Y = {} + \\frac{{{} - {}}}{{1 + 10^{{({} + \\log({}) - X) \\cdot {}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("LogEC50Control", "\\log\\text{EC}_{50,\\text{ctrl}}"),
-                ctx.val("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}"),
-                ctx.factor("HillSlope", "\\text{HillSlope}"),
-            ))
+        let bot = ctx.val("Bottom", "\\text{Bottom}");
+        let top = ctx.val("Top", "\\text{Top}");
+        let (ctrl_rhs, shift_rhs) = if self.log_x {
+            let log_ctrl = ctx.val("LogEC50Control", "\\log\\text{EC}_{50,\\text{ctrl}}");
+            let ratio = ctx.val("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}");
+            let hill = ctx.factor("HillSlope", "\\text{HillSlope}");
+            (
+                format!("{bot} + \\frac{{{top} - {bot}}}{{1 + 10^{{({log_ctrl} - X) \\cdot {hill}}}}}"),
+                format!("{bot} + \\frac{{{top} - {bot}}}{{1 + 10^{{({log_ctrl} + \\log({ratio}) - X) \\cdot {hill}}}}}"),
+            )
         } else {
-            Some(format!(
-                "Y = {} + \\frac{{{} - {}}}{{1 + ({} \\cdot {} / X)^{{{}}}}}",
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("Top", "\\text{Top}"),
-                ctx.val("Bottom", "\\text{Bottom}"),
-                ctx.val("EC50Control", "\\text{EC}_{50,\\text{ctrl}}"),
-                ctx.factor("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}"),
-                ctx.val("HillSlope", "\\text{HillSlope}"),
-            ))
+            let ctrl = ctx.val("EC50Control", "\\text{EC}_{50,\\text{ctrl}}");
+            let ratio = ctx.factor("EC50Ratio", "\\text{EC}_{50\\text{Ratio}}");
+            let hill = ctx.val("HillSlope", "\\text{HillSlope}");
+            (
+                format!("{bot} + \\frac{{{top} - {bot}}}{{1 + ({ctrl} / X)^{{{hill}}}}}"),
+                format!("{bot} + \\frac{{{top} - {bot}}}{{1 + ({ctrl} \\cdot {ratio} / X)^{{{hill}}}}}"),
+            )
+        };
+        match ctx.data_set_index() {
+            Some(0) => Some(format!("Y = {ctrl_rhs}")),
+            Some(_) => Some(format!("Y = {shift_rhs}")),
+            None => Some(format!("Y_{{\\text{{ctrl}}}} = {ctrl_rhs}, \\quad Y_{{\\text{{shifted}}}} = {shift_rhs}")),
         }
     }
 }

@@ -32,7 +32,7 @@ fn check_equal_spacing(positions: &[f64]) -> Result<(), StatsError> {
     if !d0.is_finite() || d0 <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", value: d0 });
     }
-    let tol = 1e-6 * d0.abs().max(1.0);
+    let tol = 1e-6 * d0.abs();
     for w in positions.windows(2).skip(1) {
         let di = w[1] - w[0];
         if !di.is_finite() || di <= 0.0 {
@@ -465,24 +465,17 @@ pub(crate) fn fit_ar1_rm_reml_with_options_and_core(spec: &Ar1RemlSpec<'_>) -> R
     };
     let _ = eta_hat;
 
-    let var_scale = prep.y_scale * prep.y_scale;
-    let sigma2 = sigma2_scaled * var_scale;
+    let sigma2 = (sigma2_scaled * prep.y_scale) * prep.y_scale;
     let reml_log_lik = opt_ll - n_minus_p * prep.y_scale.ln();
     let n_cov_params = if rho_identifiable { 2 } else { 1 };
     let (aic, bic) = reml_aic_bic(reml_log_lik, n_minus_p, prep.p_eff, n_cov_params);
-    let beta: Vec<f64> = beta_scaled.into_iter().map(|b| b * prep.y_scale).collect();
-    let phi = scale_dense(&phi_rel, sigma2)?;
     let phi_scaled = scale_dense(&phi_rel, sigma2_scaled)?;
 
     let fisher_scaled = ar1_build_fisher_mats(&prep, rho_hat, sigma2_scaled, &phi_scaled, rho_identifiable, rho_sign_unidentifiable)?;
-    let inv_scale2 = 1.0 / var_scale;
-    let inv_scale4 = inv_scale2 * inv_scale2;
-    let beta_scaled_for_wald: Vec<f64> = beta.iter().map(|&b| b / prep.y_scale).collect();
     let ((mut fixed_terms, satterthwaite_df, kenward_roger_df), mut core) =
-        eval_reml_wald_terms_for_df(&phi_scaled, &beta_scaled_for_wald, sigma2_scaled, &fisher_scaled, &prep.reduced_terms, n_minus_p, df_method)?;
+        eval_reml_wald_terms_for_df(&phi_scaled, &beta_scaled, sigma2_scaled, &fisher_scaled, &prep.reduced_terms, n_minus_p, df_method)?;
     core.y_scale = prep.y_scale;
     core.col_map = prep.col_map;
-    let _ = (phi, inv_scale4);
     for term in &mut fixed_terms {
         if let Some(f_val) = term.f_statistic {
             let ms = f_val * sigma2;

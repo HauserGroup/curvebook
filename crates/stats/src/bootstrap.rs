@@ -406,22 +406,24 @@ pub fn gaussian_kde_profile_sorted(
         return None;
     }
 
-    let inv_norm = 1.0 / ((n as f64) * h * (2.0 * std::f64::consts::PI).sqrt());
     let inv_h = 1.0 / h;
+    let use_inv_h = inv_h.is_finite();
+    let grid_span = hi - lo;
+    let grid_span_finite = grid_span.is_finite();
     let mut raw = Vec::with_capacity(samples);
     let mut max_d = 0.0_f64;
 
     if n <= 5_000 {
         for i in 0..samples {
-            let y = lo + (hi - lo) * ((i as f64) / ((samples - 1) as f64));
+            let frac = (i as f64) / ((samples - 1) as f64);
+            let y = if grid_span_finite { lo + grid_span * frac } else { lo * (1.0 - frac) + hi * frac };
             let mut sum_k = 0.0_f64;
             for &obs in sorted {
-                let z = (y - obs) * inv_h;
+                let z = if use_inv_h { (y - obs) * inv_h } else { (y - obs) / h };
                 sum_k += (-0.5 * z * z).exp();
             }
-            let d = sum_k * inv_norm;
-            max_d = max_d.max(d);
-            raw.push((y, d));
+            max_d = max_d.max(sum_k);
+            raw.push((y, sum_k));
         }
     } else {
         // Linear-binned KDE approximation (512 bins over [min_v, max_v]) keeps O(N + G * B) fast for huge replicate counts.
@@ -445,17 +447,17 @@ pub fn gaussian_kde_profile_sorted(
             }
         }
         for i in 0..samples {
-            let y = lo + (hi - lo) * ((i as f64) / ((samples - 1) as f64));
+            let frac = (i as f64) / ((samples - 1) as f64);
+            let y = if grid_span_finite { lo + grid_span * frac } else { lo * (1.0 - frac) + hi * frac };
             let mut sum_k = 0.0_f64;
             for (&c, &w) in centers.iter().zip(weights.iter()) {
                 if w > 0.0 {
-                    let z = (y - c) * inv_h;
+                    let z = if use_inv_h { (y - c) * inv_h } else { (y - c) / h };
                     sum_k += w * (-0.5 * z * z).exp();
                 }
             }
-            let d = sum_k * inv_norm;
-            max_d = max_d.max(d);
-            raw.push((y, d));
+            max_d = max_d.max(sum_k);
+            raw.push((y, sum_k));
         }
     }
 
@@ -484,7 +486,7 @@ fn finalize_bootstrap_interval_core(
     }
     let moments = SummaryMoments::from_slice(&replicates)?;
     let bootstrap_se = moments.sample_sd().unwrap_or(0.0);
-    replicates.sort_by(f64::total_cmp);
+    replicates.sort_unstable_by(f64::total_cmp);
 
     let (alpha1, alpha2, bias_correction_z0, acceleration_a) = match spec.method {
         BootstrapCiMethod::Percentile => {
@@ -944,6 +946,12 @@ where
 // Fast O(n) / O(n log n) Built-In Kernels & Closed-Form Jackknife Accelerators
 // ============================================================================
 
+#[inline]
+fn safe_midpoint(lo: f64, hi: f64) -> f64 {
+    let diff = hi - lo;
+    if diff.is_finite() { lo + 0.5 * diff } else { 0.5 * lo + 0.5 * hi }
+}
+
 fn median_in_place(buf: &mut [f64]) -> Result<f64, StatsError> {
     let n = buf.len();
     if n == 0 {
@@ -955,7 +963,7 @@ fn median_in_place(buf: &mut [f64]) -> Result<f64, StatsError> {
         Ok(*pivot)
     } else {
         let lo = left.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        Ok(lo + 0.5 * (*pivot - lo))
+        Ok(safe_midpoint(lo, *pivot))
     }
 }
 
@@ -972,9 +980,9 @@ fn jackknife_one_sample_medians(values: &[f64]) -> Vec<f64> {
     let k = n / 2;
     let mut jack = Vec::with_capacity(n);
     if n % 2 == 1 {
-        let med_lo = sorted[k] + 0.5 * (sorted[k + 1] - sorted[k]);
-        let med_mid = sorted[k - 1] + 0.5 * (sorted[k + 1] - sorted[k - 1]);
-        let med_hi = sorted[k - 1] + 0.5 * (sorted[k] - sorted[k - 1]);
+        let med_lo = safe_midpoint(sorted[k], sorted[k + 1]);
+        let med_mid = safe_midpoint(sorted[k - 1], sorted[k + 1]);
+        let med_hi = safe_midpoint(sorted[k - 1], sorted[k]);
         jack.resize(k, med_lo);
         jack.push(med_mid);
         jack.resize(n, med_hi);
@@ -992,18 +1000,24 @@ fn jackknife_paired_hedges_gz_accel(diffs: &[f64]) -> Result<f64, StatsError> {
         return Ok(0.0);
     }
     let m = SummaryMoments::from_slice(diffs)?;
+    let (scale, css_s) = m.scaled_m2();
+    if !scale.is_finite() || scale <= 0.0 || !css_s.is_finite() || css_s <= 0.0 {
+        return Ok(0.0);
+    }
     let nf = n as f64;
     let nm1 = (n - 1) as f64;
     let nm2 = (n - 2) as f64;
     let j_loo = hedges_j_factor(nm2)?;
-    let css_tol = 64.0 * f64::EPSILON * m.css;
+    let css_tol = 64.0 * f64::EPSILON * css_s;
+    let mean_s = m.mean / scale;
     let mut jack = Vec::with_capacity(n);
     for &d in diffs {
-        let delta = d - m.mean;
-        let mean_i = m.mean - delta / nm1;
-        let css_i = m.css - (nf / nm1) * delta * delta;
-        if css_i > css_tol && css_i.is_finite() {
-            let gz_i = j_loo * (mean_i / (css_i / nm2).sqrt());
+        let raw_delta = d - m.mean;
+        let delta_s = if raw_delta.is_finite() { raw_delta / scale } else { d / scale - mean_s };
+        let mean_i_s = mean_s - delta_s / nm1;
+        let css_i_s = css_s - (nf / nm1) * delta_s * delta_s;
+        if css_i_s > css_tol && css_i_s.is_finite() {
+            let gz_i = j_loo * (mean_i_s / (css_i_s / nm2).sqrt());
             if gz_i.is_finite() {
                 jack.push(gz_i);
             }
@@ -1022,22 +1036,40 @@ fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, Stats
     if df_loo < 2.0 {
         return Ok(0.0);
     }
+    let (sa, css_a_raw) = ma.scaled_m2();
+    let (sb, css_b_raw) = mb.scaled_m2();
+    let scale = match (css_a_raw > 0.0, css_b_raw > 0.0) {
+        (true, true) => sa.max(sb),
+        (true, false) => sa,
+        (false, true) => sb,
+        (false, false) => return Ok(0.0),
+    };
+    if !scale.is_finite() || scale <= 0.0 {
+        return Ok(0.0);
+    }
+    let ra = if css_a_raw > 0.0 { sa / scale } else { 0.0 };
+    let rb = if css_b_raw > 0.0 { sb / scale } else { 0.0 };
+    let css_a_s = css_a_raw * (ra * ra);
+    let css_b_s = css_b_raw * (rb * rb);
     let j_loo = hedges_j_factor(df_loo)?;
-    let css_a_tol = 64.0 * f64::EPSILON * ma.css;
-    let css_b_tol = 64.0 * f64::EPSILON * mb.css;
-    let css_total_tol = 64.0 * f64::EPSILON * (ma.css + mb.css);
+    let css_a_tol = 64.0 * f64::EPSILON * css_a_s;
+    let css_b_tol = 64.0 * f64::EPSILON * css_b_s;
+    let css_total_tol = 64.0 * f64::EPSILON * (css_a_s + css_b_s);
+    let raw_mean_diff = ma.mean - mb.mean;
+    let mean_diff_s = if raw_mean_diff.is_finite() { raw_mean_diff / scale } else { ma.mean / scale - mb.mean / scale };
     let naf = na as f64;
     let nam1 = (na - 1) as f64;
     let mut jack_a = Vec::with_capacity(na);
     for &x in a {
-        let delta = x - ma.mean;
-        let mean_ai = ma.mean - delta / nam1;
-        let raw_css_ai = ma.css - (naf / nam1) * delta * delta;
+        let raw_delta = x - ma.mean;
+        let delta_s = if raw_delta.is_finite() { raw_delta / scale } else { x / scale - ma.mean / scale };
+        let diff_i_s = mean_diff_s - delta_s / nam1;
+        let raw_css_ai = css_a_s - (naf / nam1) * delta_s * delta_s;
         let css_ai = if raw_css_ai > css_a_tol { raw_css_ai } else { 0.0 };
-        let pooled_css = css_ai + mb.css;
+        let pooled_css = css_ai + css_b_s;
         let sp_sq = pooled_css / df_loo;
         if pooled_css > css_total_tol && sp_sq > 0.0 && sp_sq.is_finite() {
-            let g_i = j_loo * (mean_ai - mb.mean) / sp_sq.sqrt();
+            let g_i = j_loo * diff_i_s / sp_sq.sqrt();
             if g_i.is_finite() {
                 jack_a.push(g_i);
             }
@@ -1047,14 +1079,15 @@ fn jackknife_two_group_hedges_g_accel(a: &[f64], b: &[f64]) -> Result<f64, Stats
     let nbm1 = (nb - 1) as f64;
     let mut jack_b = Vec::with_capacity(nb);
     for &y in b {
-        let delta = y - mb.mean;
-        let mean_bi = mb.mean - delta / nbm1;
-        let raw_css_bi = mb.css - (nbf / nbm1) * delta * delta;
+        let raw_delta = y - mb.mean;
+        let delta_s = if raw_delta.is_finite() { raw_delta / scale } else { y / scale - mb.mean / scale };
+        let diff_i_s = mean_diff_s + delta_s / nbm1;
+        let raw_css_bi = css_b_s - (nbf / nbm1) * delta_s * delta_s;
         let css_bi = if raw_css_bi > css_b_tol { raw_css_bi } else { 0.0 };
-        let pooled_css = ma.css + css_bi;
+        let pooled_css = css_a_s + css_bi;
         let sp_sq = pooled_css / df_loo;
         if pooled_css > css_total_tol && sp_sq > 0.0 && sp_sq.is_finite() {
-            let g_i = j_loo * (ma.mean - mean_bi) / sp_sq.sqrt();
+            let g_i = j_loo * diff_i_s / sp_sq.sqrt();
             if g_i.is_finite() {
                 jack_b.push(g_i);
             }
@@ -1171,7 +1204,7 @@ pub fn bootstrap_one_sample_harrell_davis_quantile(
         confidence,
         spec,
         |buf| {
-            buf.sort_by(f64::total_cmp);
+            buf.sort_unstable_by(f64::total_cmp);
             Ok(harrell_davis_dot_sorted(buf, &weights)?)
         },
         |vals| {
@@ -1247,7 +1280,7 @@ pub(crate) fn bootstrap_one_sample_harrell_davis_quantiles_sorted(
                 let idx = rng.gen_index(n).ok_or(StatsError::EmptyInput)?;
                 *slot = values[idx];
             }
-            sample_buf.sort_by(f64::total_cmp);
+            sample_buf.sort_unstable_by(f64::total_cmp);
             for state_res in &mut states {
                 let Ok(st) = state_res else {
                     continue;
@@ -1320,7 +1353,7 @@ fn cliffs_delta_in_place(a: &[f64], b: &mut [f64]) -> Result<f64, StatsError> {
     if a.is_empty() || b.is_empty() {
         return Err(StatsError::EmptyInput);
     }
-    b.sort_by(f64::total_cmp);
+    b.sort_unstable_by(f64::total_cmp);
     let mut gt: u64 = 0;
     let mut lt: u64 = 0;
     for &x in a {
@@ -1372,12 +1405,16 @@ pub fn two_group_hedges_g_stat(a: &[f64], b: &[f64]) -> Result<f64, StatsError> 
     if na < 2 || nb < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "Hedges' g bootstrap", required: 2, actual: na.min(nb) });
     }
-    let df = (na + nb - 2) as f64;
-    let s_pooled_sq = (ma.css + mb.css) / df;
-    if !s_pooled_sq.is_finite() || s_pooled_sq <= 0.0 {
+    let df_a = (na - 1) as f64;
+    let df_b = (nb - 1) as f64;
+    let df = df_a + df_b;
+    let sd_a = ma.sample_sd()?;
+    let sd_b = mb.sample_sd()?;
+    let sp = curvebook_math::scaled_pooled_sd(&[(df_a, sd_a), (df_b, sd_b)])?;
+    if !sp.is_finite() || sp <= 0.0 {
         return Err(StatsError::ZeroVariance { context: "Hedges' g pooled SD" });
     }
-    let d = (ma.mean - mb.mean) / s_pooled_sq.sqrt();
+    let d = (ma.mean - mb.mean) / sp;
     let j = hedges_j_factor(df)?;
     Ok(j * d)
 }
@@ -1771,7 +1808,7 @@ fn finalize_studentized_bootstrap(
     if valid < min_valid_bootstrap_replicates(requested) {
         return Err(StatsError::ZeroVariance { context: "studentized bootstrap-t (too many degenerate resamples with zero Winsorized variance)" });
     }
-    t_stars.sort_by(f64::total_cmp);
+    t_stars.sort_unstable_by(f64::total_cmp);
     let alpha = confidence.alpha();
     let p_lo = (alpha * 0.5).clamp_or_lo(1e-12, 0.5);
     let p_hi = (1.0 - alpha * 0.5).clamp_or_lo(0.5, 1.0 - 1e-12);
@@ -1913,9 +1950,7 @@ pub fn bootstrap_yuen_paired_studentized_t_cancellable(
     }
     let n = xs.len();
     validate_bootstrap_budget(spec, n, n.saturating_mul(2))?;
-    let (estimate, observed_se) = yuen_paired_estimate_and_se(xs, ys, trim_proportion, estimand).ok_or(StatsError::ZeroVariance {
-        context: "paired Yuen studentized bootstrap-t (insufficient remaining pairs or zero Winsorized variance)",
-    })?;
+    let (estimate, observed_se) = yuen_paired_estimate_and_se(xs, ys, trim_proportion, estimand)?;
 
     let b = spec.resamples as usize;
     let estimand_salt = match estimand {
@@ -1939,7 +1974,7 @@ pub fn bootstrap_yuen_paired_studentized_t_cancellable(
             buf_x[slot] = xs[idx];
             buf_y[slot] = ys[idx];
         }
-        if let Some((theta_b, se_b)) = yuen_paired_estimate_and_se(&buf_x, &buf_y, trim_proportion, estimand) {
+        if let Ok((theta_b, se_b)) = yuen_paired_estimate_and_se(&buf_x, &buf_y, trim_proportion, estimand) {
             let t_b = (theta_b - estimate) / se_b;
             if t_b.is_finite() {
                 t_stars.push(t_b);

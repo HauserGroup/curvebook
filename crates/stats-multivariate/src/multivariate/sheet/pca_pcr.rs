@@ -298,17 +298,31 @@ pub(super) fn run_pcr_branch(
     back_names.extend(pred_labels.iter().cloned());
 
     for a_row in &transform {
-        let est: f64 = a_row.iter().zip(&gamma).map(|(a, g)| a * g).sum();
+        // Aliased zero-variance PCs carry `term.estimate == NaN` and zeroed `cov_beta` rows/cols;
+        // omit them from the linear back-transformation (while preserving a non-finite intercept).
+        let est: f64 = a_row.iter().zip(&gamma).enumerate().map(|(idx, (&a, &g))| if idx > 0 && !g.is_finite() { 0.0 } else { a * g }).sum();
         let var_est = if pc_reg.cov_beta.len() == k_ret + 1 {
             let mut v = 0.0_f64;
             for (a_idx, &ai) in a_row.iter().enumerate() {
+                if a_idx > 0 && !gamma[a_idx].is_finite() {
+                    continue;
+                }
                 for (b_idx, &bi) in a_row.iter().enumerate() {
+                    if b_idx > 0 && !gamma[b_idx].is_finite() {
+                        continue;
+                    }
                     v += ai * pc_reg.cov_beta[a_idx][b_idx] * bi;
                 }
             }
-            v.max(0.0)
+            if v.is_finite() { v.max(0.0) } else { f64::NAN }
         } else {
-            a_row.iter().zip(&pc_reg.terms).map(|(a, t)| (a * t.se).powi(2)).sum()
+            let v: f64 = a_row
+                .iter()
+                .zip(&pc_reg.terms)
+                .enumerate()
+                .map(|(idx, (&a, t))| if idx > 0 && !t.estimate.is_finite() { 0.0 } else { (a * t.se).powi(2) })
+                .sum();
+            if v.is_finite() { v.max(0.0) } else { f64::NAN }
         };
         let se = var_est.sqrt();
         let t_stat = if se > 0.0 { est / se } else { f64::NAN };

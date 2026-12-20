@@ -537,4 +537,57 @@ mod tests {
         assert_eq!(top_meta.target_objects, vec![String::from("cell:4,0,0")]);
         Ok(())
     }
+
+    #[test]
+    fn record_undo_false_rolls_back_document_on_command_and_hook_errors() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::AtomicBool;
+
+        use curvebook_doc::ErrorCode;
+
+        use crate::{Caller, EngineError};
+
+        let mut session = Session::new_without_undo();
+        session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "First", "kind": "xy" }))?;
+        session.execute("sheet.createData", json!({ "sheet_id": "d2", "title": "Second", "kind": "xy" }))?;
+        session.execute("project.createCheckpoint", json!({ "name": "CP-1", "note": "keep" }))?;
+        assert_eq!(session.undo_depth(), 0, "record_undo=false must not push undo entries");
+
+        let before_doc = session.document().clone();
+        let before_dirty = session.is_dirty();
+
+        // 1. Mid-handler failure after draining `doc.data_sheets` (`sheet.reorder` invalid order).
+        let reorder_err =
+            session.execute("sheet.reorder", json!({ "folder": "data", "order": ["d1", "missing-sheet"] })).expect_err("invalid order must fail");
+        assert_eq!(reorder_err.code, ErrorCode::BadInput);
+        assert_eq!(session.document(), &before_doc, "failed mutating command with record_undo=false must roll back self.doc");
+        assert_eq!(session.document().data_sheets.len(), 2);
+        assert_eq!(session.document().checkpoints.len(), 1);
+        assert_eq!(session.is_dirty(), before_dirty);
+        assert_eq!(session.undo_depth(), 0);
+
+        // 2. Post-handler `after_commit` hook failure on a mutating command with `record_undo=false`.
+        let cancel = AtomicBool::new(false);
+        let hook_err = session
+            .execute_with_caller_and_hook("sheet.rename", json!({ "sheet_id": "d1", "title": "Mutated Title" }), Caller::Cli, &cancel, |_, _| {
+                Err(EngineError::with_code(ErrorCode::IoError, "forced after_commit failure"))
+            })
+            .expect_err("forced hook failure must fail");
+        assert_eq!(hook_err.code, ErrorCode::IoError);
+        assert_eq!(session.document(), &before_doc, "after_commit hook error with record_undo=false must roll back self.doc");
+        assert_eq!(session.is_dirty(), before_dirty);
+        assert_eq!(session.undo_depth(), 0);
+
+        // 3. Caught inner command failure inside `execute_atomic_group` must also roll back that failed step.
+        let mut group_session = Session::new();
+        group_session.execute("sheet.createData", json!({ "sheet_id": "g1", "title": "G1", "kind": "xy" }))?;
+        group_session.execute("sheet.createData", json!({ "sheet_id": "g2", "title": "G2", "kind": "xy" }))?;
+        let group_before = group_session.document().clone();
+        group_session.execute_atomic_group(|s| -> Result<(), EngineError> {
+            let err = s.execute("sheet.reorder", json!({ "folder": "data", "order": ["g1", "g1"] })).expect_err("duplicate order must fail");
+            assert_eq!(err.code, ErrorCode::BadInput);
+            Ok(())
+        })?;
+        assert_eq!(group_session.document(), &group_before, "caught inner error inside execute_atomic_group must leave doc intact");
+        Ok(())
+    }
 }

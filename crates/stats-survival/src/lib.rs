@@ -28,11 +28,6 @@ pub fn run_survival_and_cif_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> 
     }
 }
 
-/// Alias for [`run_survival_and_cif_analysis`] dispatching survival and competing-risks analyses.
-pub fn run_survival_analysis(sheet: &DataSheet, spec: &AnalysisSpec) -> Result<ResultSheet, StatsError> {
-    run_survival_and_cif_analysis(sheet, spec)
-}
-
 /// Dispatch any survival or competing-risks [`AnalysisSpec`] handled by
 /// `curvebook-stats-survival` with cooperative cancellation checked via `cancelled`.
 pub fn run_survival_and_cif_analysis_cancellable(
@@ -55,4 +50,11 @@ pub fn run_survival_and_cif_analysis_cancellable(
     }?;
     common::finalize_result_sheet(&mut out, &spec.kind);
     Ok(out)
+}
+
+/// Format a checklist *P*-value clause (`"P = 0.0423"`, `"P < 0.0001"`, or `"P = unavailable"`),
+/// omitting `=` whenever [`curvebook_math::format_checklist_p_value`] returns a `< ...` bound.
+pub(crate) fn format_checklist_p_clause(label: &str, p: f64) -> String {
+    let val = curvebook_math::format_checklist_p_value(p);
+    if val.starts_with('<') || val.starts_with('>') { format!("{label} {val}") } else { format!("{label} = {val}") }
 }

@@ -26,7 +26,7 @@ use curvebook_stats_core::primitives::regression::compute_vifs;
 // Multiple Logistic Regression (IRLS + Separation Safeguard)
 // ============================================================================
 
-fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64) -> (f64, Vec<f64>, Vec<f64>) {
+fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64, penalize_from: usize) -> (f64, Vec<f64>, Vec<f64>) {
     let n = y_binary.len();
     let mut ll = 0.0_f64;
     let mut probs = Vec::with_capacity(n);
@@ -44,7 +44,7 @@ fn eval_logistic_ll(x: &DenseMatrix, y_binary: &[f64], b: &[f64], ridge: f64) ->
         weights.push((muc * (1.0 - muc)).max(1e-12));
     }
     if ridge > 0.0 {
-        let pen: f64 = b.iter().skip(1).map(|&v| v * v).sum();
+        let pen: f64 = b.iter().skip(penalize_from).map(|&v| v * v).sum();
         ll -= 0.5 * ridge * pen;
     }
     (ll, probs, weights)
@@ -188,6 +188,28 @@ pub(super) fn transform_cov_from_standardized(
     Ok(DenseMatrix::from_row_major(p, p, out)?)
 }
 
+pub(super) fn se_from_standardized_cov(cov_z: &DenseMatrix, means: &[f64], scales: &[f64], has_const_intercept: bool) -> Vec<f64> {
+    let p = cov_z.nrows();
+    let mut ses = vec![0.0_f64; p];
+    let start = usize::from(has_const_intercept);
+    if has_const_intercept && p > 0 {
+        let mut var0 = cov_z.get(0, 0).unwrap_or(0.0);
+        for j in 1..p {
+            let rj = means[j] / scales[j];
+            var0 -= 2.0 * rj * cov_z.get(0, j).unwrap_or(0.0);
+            for k in 1..p {
+                let rk = means[k] / scales[k];
+                var0 += rj * rk * cov_z.get(j, k).unwrap_or(0.0);
+            }
+        }
+        ses[0] = var0.max(0.0).sqrt();
+    }
+    for j in start..p {
+        ses[j] = cov_z.get(j, j).unwrap_or(0.0).max(0.0).sqrt() / scales[j];
+    }
+    ses
+}
+
 pub(super) fn uncenter_beta(beta_c: &[f64], means: &[f64], scales: &[f64], has_const_intercept: bool) -> Vec<f64> {
     let p = beta_c.len();
     let mut beta = vec![0.0_f64; p];
@@ -205,14 +227,21 @@ pub(super) fn uncenter_beta(beta_c: &[f64], means: &[f64], scales: &[f64], has_c
     beta
 }
 
-fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64], ridge: f64, max_iters: usize) -> Result<(bool, bool), StatsError> {
+fn run_logistic_irls_solver(
+    x: &DenseMatrix,
+    y_binary: &[f64],
+    beta: &mut [f64],
+    ridge: f64,
+    penalize_from: usize,
+    max_iters: usize,
+) -> Result<(bool, bool), StatsError> {
     let p = beta.len();
-    let (mut ll_curr, mut probs, _) = eval_logistic_ll(x, y_binary, beta, ridge);
+    let (mut ll_curr, mut probs, _) = eval_logistic_ll(x, y_binary, beta, ridge, penalize_from);
     let mut converged = false;
     let mut cholesky_failed = false;
 
     for _iter in 0..max_iters {
-        let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta));
+        let ridge_opt = (ridge > 0.0).then_some((ridge, &*beta, penalize_from));
         let (grad, info_mat) = accumulate_glm_grad_and_info(x, y_binary, &probs, ridge_opt, |yr, mu| {
             let muc = mu.clamp_or_lo(1e-12, 1.0 - 1e-12);
             (yr - mu, (muc * (1.0 - muc)).max(1e-12))
@@ -233,7 +262,7 @@ fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64],
         let mut accepted = false;
         for _ in 0..16 {
             let cand: Vec<f64> = (0..p).map(|j| beta[j] + scale * step[j]).collect();
-            let (ll_cand, p_cand, _) = eval_logistic_ll(x, y_binary, &cand, ridge);
+            let (ll_cand, p_cand, _) = eval_logistic_ll(x, y_binary, &cand, ridge, penalize_from);
             if ll_cand.is_finite() && ll_cand >= ll_curr - 1.0e-10 {
                 let delta = (ll_cand - ll_curr).abs();
                 beta.copy_from_slice(&cand);
@@ -250,7 +279,7 @@ fn run_logistic_irls_solver(x: &DenseMatrix, y_binary: &[f64], beta: &mut [f64],
         if ridge <= 0.0
             && (has_logistic_separation(x, y_binary, beta)
                 || has_logistic_separation(x, y_binary, &step)
-                || beta.iter().skip(1).any(|b| b.abs() > 25.0))
+                || beta.iter().skip(penalize_from).any(|b| b.abs() > 25.0))
         {
             break;
         }
@@ -271,16 +300,16 @@ fn logistic_irls_loop(
 ) -> Result<(Vec<f64>, bool, bool), StatsError> {
     let p = beta_z.len();
     let init_b0 = if has_const_intercept && p > 0 { beta_z[0] } else { 0.0 };
+    let penalize_from = usize::from(has_const_intercept);
 
     // Phase 1: Pure unpenalized IRLS on affine-standardized coordinates so predictor unit
     // rescaling cannot trigger spurious separation or ridge bias on well-specified fits.
-    let (p1_converged, p1_chol_failed) = run_logistic_irls_solver(z_mat, y_binary, beta_z, 0.0, 60)?;
-    let (_, p1_probs, _) = eval_logistic_ll(z_mat, y_binary, beta_z, 0.0);
+    let (p1_converged, p1_chol_failed) = run_logistic_irls_solver(z_mat, y_binary, beta_z, 0.0, penalize_from, 60)?;
+    let (_, p1_probs, _) = eval_logistic_ll(z_mat, y_binary, beta_z, 0.0, penalize_from);
     // Only treat fitted probabilities as saturated separation when every event is near 1 AND
     // every non-event is near 0 (true perfect classification, not low/high base prevalence).
     let probs_saturated = p1_probs.iter().zip(y_binary.iter()).all(|(&pr, &yv)| if yv == 1.0 { pr > 1.0 - 1.0e-4 } else { pr < 1.0e-4 });
-    let start = usize::from(has_const_intercept);
-    let std_slope_diverged = beta_z.iter().skip(start).any(|b| b.abs() > 25.0);
+    let std_slope_diverged = beta_z.iter().skip(penalize_from).any(|b| b.abs() > 25.0);
     let separated = p1_chol_failed || std_slope_diverged || probs_saturated || has_logistic_separation(z_mat, y_binary, beta_z);
 
     if !separated {
@@ -295,7 +324,7 @@ fn logistic_irls_loop(
     if has_const_intercept && p > 0 {
         beta_z_p2[0] = init_b0;
     }
-    let _ = run_logistic_irls_solver(z_mat, y_binary, &mut beta_z_p2, 1.0e-2, 60)?;
+    let _ = run_logistic_irls_solver(z_mat, y_binary, &mut beta_z_p2, 1.0e-2, penalize_from, 60)?;
     let beta_p2 = uncenter_beta(&beta_z_p2, means, scales, has_const_intercept);
     beta_z.copy_from_slice(&beta_z_p2);
     Ok((beta_p2, false, true))
@@ -393,23 +422,25 @@ pub(super) fn multiple_logistic_regression_with_options(
     // Recompute unpenalized log-likelihood & Fisher information covariance matrix I_z(theta)^{-1}
     // in standardized coordinates (McCullagh & Nelder 1989, §2.5 & §4.3; Albert & Anderson 1984)
     // and back-transform Cov(beta) = J I_z^{-1} J^T so shifted predictors never fail conditioning.
-    let (ll_unpen, probs_final, _weights_final) = eval_logistic_ll(&z_mat, y_binary, &beta_z, 0.0);
+    let (ll_unpen, probs_final, _weights_final) = eval_logistic_ll(&z_mat, y_binary, &beta_z, 0.0, usize::from(has_const_intercept));
     let info_weights: Vec<f64> = probs_final.iter().map(|&pr| (pr * (1.0 - pr)).max(0.0)).collect();
     let info_z_mat = accumulate_weighted_xtx(&z_mat, &info_weights)?;
     let cov_z = invert_glm_fisher_information(&info_z_mat, &diag_null_z, 1e-8)?;
     let cov_canonical = transform_cov_from_standardized(&cov_z, &means, &scales, has_const_intercept)?;
-    let cov_effective = if dispersion_mode == GlmDispersionMode::RobustSandwich {
+    let (cov_z_effective, cov_effective) = if dispersion_mode == GlmDispersionMode::RobustSandwich {
         let score_res: Vec<f64> = y_binary.iter().zip(probs_final.iter()).map(|(&y, &pr)| y - pr).collect();
         let hc1 = nf / ((n - p).max(1) as f64);
-        compute_glm_sandwich_cov(x, &score_res, &cov_canonical, hc1)?
+        let cov_z_sand = compute_glm_sandwich_cov(&z_mat, &score_res, &cov_z, hc1)?;
+        let cov_eff = transform_cov_from_standardized(&cov_z_sand, &means, &scales, has_const_intercept)?;
+        (cov_z_sand, cov_eff)
     } else {
-        cov_canonical.clone()
+        (cov_z.clone(), cov_canonical.clone())
     };
 
     let z_crit = norm_two_sided_isf(confidence.alpha())?;
     let vifs = if compute_vif { compute_vifs(x, None, has_const_intercept, &vec![false; p]) } else { vec![None; p] };
-    let se_effective: Vec<f64> = (0..p).map(|j| cov_effective.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
-    let se_canonical: Vec<f64> = (0..p).map(|j| cov_canonical.get(j, j).unwrap_or(0.0).max(0.0).sqrt()).collect();
+    let se_effective = se_from_standardized_cov(&cov_z_effective, &means, &scales, has_const_intercept);
+    let se_canonical = se_from_standardized_cov(&cov_z, &means, &scales, has_const_intercept);
 
     let (beta_cis, used_profile_ci) = resolve_glm_beta_cis(
         &beta,
