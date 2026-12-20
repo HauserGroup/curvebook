@@ -402,8 +402,21 @@ impl CurveBookNativeApp {
                                         outcome,
                                         prev_active: task.prev_active_id.clone(),
                                     });
-                                    if res.is_ok() && !task.post_intents.is_empty() {
-                                        let _ = task.post_intents.commit_all_if_settled(win.app_mut(), false);
+                                    if let Ok(ref committed_outcome) = res {
+                                        if cmd_id.starts_with("table.import") {
+                                            let source_label = task
+                                                .params
+                                                .get("path")
+                                                .and_then(|v| v.as_str())
+                                                .map(|p| std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p))
+                                                .or_else(|| task.params.get("source_label").and_then(|v| v.as_str()))
+                                                .or_else(|| task.params.get("title").and_then(|v| v.as_str()))
+                                                .unwrap_or(&cmd_id);
+                                            win.app_mut().record_import_warnings(&cmd_id, source_label, committed_outcome);
+                                        }
+                                        if !task.post_intents.is_empty() {
+                                            let _ = task.post_intents.commit_all_if_settled(win.app_mut(), false);
+                                        }
                                     }
                                     res
                                 });
@@ -784,6 +797,48 @@ mod tests {
         }
         assert!(!app.has_active_background_task());
         assert!(app.runtime.window(win_id)?.app().document().result_sheet(&curvebook_doc::SheetId::from("res-guard")).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn hv_166_poll_background_task_records_import_warnings_for_offloaded_import() -> Result<(), Box<dyn std::error::Error>> {
+        let viewport = ViewportMetrics::new(1024.0, 720.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            in_window_menus: true,
+            new_instance: true,
+            initial_viewport: viewport,
+            ..DesktopHostConfig::default()
+        });
+        let win_id = rt.open_window_with_session(Session::new(), viewport, false)?;
+        let ctx = egui::Context::default();
+        let mut app = CurveBookNativeApp::new(rt, win_id, None).with_async_background_tasks(true).with_busy_card_delay_ms(0);
+
+        // XY CSV with temporal X dates produces non-fatal import warnings (`collect_xy_temporal_x_warnings`).
+        assert!(app.spawn_background_command(
+            &ctx,
+            win_id,
+            String::from("table.importCsv"),
+            json!({
+                "sheet_id": "ds-warn",
+                "title": "assay.csv",
+                "archetype": "xy",
+                "csv": "Date,Y\n2025-01-01,10\n2025-01-02,20\n"
+            }),
+            PendingUiIntents::default(),
+        ));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.has_active_background_task() && Instant::now() < deadline {
+            run_frame(&ctx, &mut app);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.has_active_background_task());
+        let win = app.runtime.window(win_id)?;
+        assert!(win.app().document().data_sheet(&curvebook_doc::SheetId::from("ds-warn")).is_some());
+        assert!(
+            !win.app().import_warnings.warnings.is_empty(),
+            "HV-166: background-offloaded table.importCsv must surface non-fatal import warnings"
+        );
         Ok(())
     }
 }

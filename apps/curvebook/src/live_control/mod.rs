@@ -261,8 +261,9 @@ fn closing_window_error_output(err: &str) -> LiveControlFrameOutput {
     LiveControlFrameOutput { response_bytes, quit: true, close_connection: true, auth_succeeded: None }
 }
 
-/// UI-thread callback invoked after each live-control request executes.
-pub type LiveControlPostHook = Box<dyn FnMut(&UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
+/// UI-thread callback invoked after each live-control request executes, carrying the active
+/// window's stable `preference_baseline_id` (`HV-235`).
+pub type LiveControlPostHook = Box<dyn FnMut(u64, &UiApp, &ControlPostRequestContext<'_>) -> Result<(), String>>;
 
 /// One inbound control request queued for execution on the live UI thread.
 pub struct LiveControlRequest {

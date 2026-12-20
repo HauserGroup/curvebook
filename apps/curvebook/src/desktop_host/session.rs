@@ -20,7 +20,7 @@ use serde_json::Value;
 use super::DesktopHostError;
 use super::recovery::{
     BoxedJournalBackend, abort_journal_lease_best_effort, clean_native_archive_path, cleanup_isolated_instance_dir_best_effort,
-    maybe_renew_journal_lease_checked, maybe_renew_journal_lease_periodically, sync_journal_document_path,
+    maybe_renew_journal_lease_checked, maybe_renew_journal_lease_periodically, read_verified_clean_native_archive_bytes, sync_journal_document_path,
 };
 use super::types::{
     BASE_LOGICAL_DPI, ControlFrameKind, DesktopFrameOutput, DesktopHostConfig, DesktopMenuChromeState, DesktopWindowId, IN_WINDOW_MENU_BAR_HEIGHT_PT,
@@ -336,7 +336,11 @@ where
         .map_err(|err| DesktopHostError::io("control dispatch I/O error", err))?;
     if journal_hook_ok && let Some(saved_path) = last_saved_path {
         let final_path = win.app().session().file_path().map(Path::to_path_buf).unwrap_or(saved_path);
-        win.app_mut().session_mut().set_file_path(Some(final_path.clone()), clean_after_save);
+        let already_clean_at_path =
+            clean_after_save && win.app().session().file_path() == Some(final_path.as_path()) && !win.app().session().is_dirty();
+        if !already_clean_at_path {
+            win.app_mut().session_mut().set_file_path(Some(final_path.clone()), clean_after_save);
+        }
         win.refresh_cached_file_identity();
         if clean_after_save {
             win.dirty_commands.clear();
@@ -403,6 +407,7 @@ pub struct DesktopWindowSession {
     pub(super) recovery_journal: Option<CrashRecoveryJournal<BoxedJournalBackend>>,
     pub(super) last_checkpoint_mutation_seq: Option<u64>,
     pub(super) deferred_journal_seed: bool,
+    pub(super) allow_archive_byte_reuse: bool,
     pub(super) recovered_from_crash: bool,
     pub(super) recovered_unsaved_checkpoint: bool,
     pub(super) recovery_warnings: Vec<JournalRecoveryWarning>,
@@ -527,7 +532,11 @@ impl DesktopWindowSession {
         let file_path = self.app.session().file_path().map(Path::to_path_buf);
         if let Some(journal) = &mut self.recovery_journal {
             maybe_renew_journal_lease_checked(journal)?;
-            let raw_archive_bytes = clean_native_archive_path(self.app.session()).and_then(|p| std::fs::read(p).ok());
+            let raw_archive_bytes = if self.allow_archive_byte_reuse {
+                clean_native_archive_path(self.app.session()).and_then(|p| read_verified_clean_native_archive_bytes(self.app.session(), p))
+            } else {
+                None
+            };
             if let Some(bytes) = raw_archive_bytes {
                 checkpoint_bytes_into_journal(&bytes, journal, &mut self.recovery_warnings, "seed deferred recovery snapshot")?;
             } else {
@@ -826,14 +835,13 @@ impl DesktopWindowSession {
     }
 
     /// Checkpoint the recovery journal after a clean `project.save`, reusing the just-written
-    /// `.curvebook` archive bytes when available to avoid re-serializing the document (`CB-1210`).
+    /// `.curvebook` archive bytes only when size-bounded and verified against `FileFingerprint`
+    /// (`CB-1210`, `HV-020`).
     pub(super) fn checkpoint_recovery_journal_from_saved_file(&mut self, saved_path: &Path) -> Result<(), DesktopHostError> {
         if self.recovery_journal.is_none() {
             return Ok(());
         }
-        let is_archive_file =
-            saved_path.is_file() && saved_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook"));
-        if is_archive_file && let Ok(raw_bytes) = std::fs::read(saved_path) {
+        if let Some(raw_bytes) = read_verified_clean_native_archive_bytes(self.app.session(), saved_path) {
             let file_path = self.app.session().file_path().map(Path::to_path_buf);
             if let Some(journal) = &mut self.recovery_journal {
                 maybe_renew_journal_lease_checked(journal)?;
@@ -841,6 +849,7 @@ impl DesktopWindowSession {
                 sync_journal_document_path(journal, file_path.as_deref());
                 self.last_checkpoint_mutation_seq = Some(self.app.mutation_seq());
                 self.deferred_journal_seed = false;
+                self.allow_archive_byte_reuse = true;
             }
             return Ok(());
         }

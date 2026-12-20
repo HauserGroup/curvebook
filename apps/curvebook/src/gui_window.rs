@@ -166,10 +166,15 @@ struct MacMenuFingerprint {
     is_dirty: bool,
     has_active_grid_cell: bool,
     has_pending_studio_edit: bool,
+    layout_panel_reorder_enabled: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
 impl MacMenuFingerprint {
+    fn layout_panel_reorder_enabled(app: &curvebook_ui_egui::UiApp) -> bool {
+        curvebook_ui_egui::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(app, &app.egui_views).layout_panel_reorder_enabled
+    }
+
     fn capture(win: &crate::desktop_host::DesktopWindowSession) -> Self {
         let app = win.app();
         Self {
@@ -185,6 +190,7 @@ impl MacMenuFingerprint {
             is_dirty: app.session().is_dirty(),
             has_active_grid_cell: app.grid.tool.active.is_some(),
             has_pending_studio_edit: app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
+            layout_panel_reorder_enabled: Self::layout_panel_reorder_enabled(app),
         }
     }
 
@@ -202,6 +208,7 @@ impl MacMenuFingerprint {
             && self.is_dirty == app.session().is_dirty()
             && self.has_active_grid_cell == app.grid.tool.active.is_some()
             && self.has_pending_studio_edit == app.egui_views.trailing_studio.has_effective_pending_edit(app.document())
+            && self.layout_panel_reorder_enabled == Self::layout_panel_reorder_enabled(app)
     }
 }
 
@@ -528,7 +535,9 @@ impl CurveBookNativeApp {
                 self.mac_menu.last_mac_menu_fingerprint = self.runtime.window(bar_window_id).ok().map(MacMenuFingerprint::capture);
             }
             while let Some(cmd_id) = self.mac_menu.mac_menu_host.poll_triggered_command_id() {
-                self.execute_menu_command(Some(ctx), bar_window_id, &cmd_id);
+                if !self.dispatch_queued_mac_menu_command(Some(ctx), &cmd_id) {
+                    break;
+                }
             }
         }
         let _ = self.drain_os_open_files(Some(ctx));
@@ -576,7 +585,7 @@ impl CurveBookNativeApp {
         }
 
         let input_window_id = self.active_window_id();
-        let ppp = ctx.pixels_per_point().max(1.0);
+        let ppp = ctx.pixels_per_point().clamp_or_lo(0.5, 8.0);
         let available_rect = ui.available_rect_before_wrap();
         let active_sheet_id = self.runtime.window(input_window_id).map(|w| w.app().document().active_sheet_id.clone()).unwrap_or(None);
 
@@ -829,8 +838,18 @@ impl CurveBookNativeApp {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn dispatch_queued_mac_menu_command(&mut self, ctx: Option<&egui::Context>, cmd_id: &str) -> bool {
+        if self.lifecycle.close_confirmed || self.runtime.window_count() == 0 {
+            return false;
+        }
+        let target_window_id = self.active_window_id();
+        self.execute_menu_command(ctx, target_window_id, cmd_id);
+        !self.lifecycle.close_confirmed && self.runtime.window_count() > 0
+    }
+
     fn sync_canvas_viewport(&mut self, window_id: DesktopWindowId, canvas_rect: egui::Rect, ppp: f32) {
-        let clamped_ppp = ppp.max(1.0);
+        let clamped_ppp = ppp.clamp_or_lo(0.5, 8.0);
         if (clamped_ppp - self.frame.last_scale_factor).abs() > 0.001 {
             self.frame.last_scale_factor = clamped_ppp;
             let _ = self.runtime.dispatch(DesktopHostEvent::ScaleFactorChanged { window_id, scale_factor: clamped_ppp });

@@ -512,17 +512,15 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
         return;
     }
 
-    // WAI-ARIA APG keyboard flow: pressing Tab once from the focused trigger while its popover is
-    // open jumps directly to the drill-up Method Reference link; Shift+Tab from the link returns
-    // to the trigger.
-    let (tab_forward, tab_backward) = ctx.input(|i| (i.key_pressed(Key::Tab) && !i.modifiers.shift, i.key_pressed(Key::Tab) && i.modifiers.shift));
-    if active.pinned
-        && tab_forward
-        && active.was_trigger_focused
-        && let Some(link_id) = active.link_egui_id
+    // WAI-ARIA APG keyboard flow: pressing plain Tab once from the focused trigger while its
+    // popover is open jumps directly to the drill-up Method Reference link; Shift+Tab from the
+    // link returns to the trigger. Use exact modifier matching via `consume_key_if_ctx` so modal
+    // shortcuts like `Ctrl+Tab` / `Ctrl+Shift+Tab` are never matched or consumed (`HV-068`).
+    if let Some(link_id) = active.link_egui_id
+        && consume_key_if_ctx(ctx, active.pinned && active.was_trigger_focused, Modifiers::NONE, Key::Tab)
     {
         ctx.memory_mut(|mem| mem.request_focus(link_id));
-    } else if active.pinned && tab_backward && active.was_link_focused {
+    } else if consume_key_if_ctx(ctx, active.pinned && active.was_link_focused, Modifiers::SHIFT, Key::Tab) {
         let trigger_id = active.trigger_egui_id;
         ctx.memory_mut(|mem| mem.request_focus(trigger_id));
     }
@@ -788,5 +786,65 @@ mod tests {
         assert!(pointer_in_hover_bridge(Pos2::new(526.0, 246.0), anchor, right_pop, 8.0));
         let below_pop = Rect::from_min_size(Pos2::new(270.0, 328.0), Vec2::new(280.0, 120.0));
         assert!(pointer_in_hover_bridge(Pos2::new(512.0, 290.0), anchor, below_pop, 8.0));
+    }
+
+    #[test]
+    fn ctrl_tab_does_not_steal_focus_into_pinned_term_popover() {
+        let ctx = Context::default();
+        let tokens = Tokens::for_mode(UiThemeMode::Light);
+        let trigger_id = Id::unique("hv068_trigger");
+        let link_id = Id::unique("hv068_link");
+        let state_key = Id::unique(ACTIVE_POPOVER_ID);
+
+        let seed_active = |pass_nr: u64, was_trigger_focused: bool, was_link_focused: bool| ActiveTermPopover {
+            trigger_widget_id: String::from("term.trigger"),
+            trigger_egui_id: trigger_id,
+            link_egui_id: Some(link_id),
+            term: String::from("Holm-Sidak"),
+            definition: String::from("Step-down multiple-comparisons correction."),
+            reference_detail: None,
+            locale: "en",
+            anchor_rect: Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(20.0, 20.0)),
+            control_rect: Rect::from_min_size(Pos2::new(120.0, 200.0), Vec2::new(176.0, 20.0)),
+            pinned: true,
+            opened_pass: 0,
+            last_seen_pass: pass_nr,
+            last_popover_rect: None,
+            was_trigger_focused,
+            was_link_focused,
+        };
+
+        // Ctrl+Tab with trigger focused must NOT move focus to the popover link.
+        let mut ctrl_tab = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0))),
+            events: vec![egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::CTRL }],
+            ..Default::default()
+        };
+        let mut out1 = ctx.run_ui(ctrl_tab.take(), |ui| {
+            let ctx = ui.ctx();
+            ctx.memory_mut(|m| m.request_focus(trigger_id));
+            let pass_nr = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(state_key, seed_active(pass_nr, true, false)));
+            let mut meta = FrameInspectMeta::default();
+            render_active_term_definition_popover(ctx, &tokens, &mut meta);
+        });
+        out1.textures_delta.clear();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(trigger_id), "Ctrl+Tab must not jump focus to popover link");
+
+        // Plain Tab with trigger focused DOES move focus to the popover link.
+        let mut plain_tab = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 768.0))),
+            events: vec![egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        };
+        let mut out2 = ctx.run_ui(plain_tab.take(), |ui| {
+            let ctx = ui.ctx();
+            let pass_nr = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(state_key, seed_active(pass_nr, true, false)));
+            let mut meta = FrameInspectMeta::default();
+            render_active_term_definition_popover(ctx, &tokens, &mut meta);
+        });
+        out2.textures_delta.clear();
+        assert_eq!(ctx.memory(|m| m.focused()), Some(link_id), "plain Tab must jump focus to popover link");
     }
 }

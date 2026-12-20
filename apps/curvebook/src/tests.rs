@@ -521,7 +521,7 @@ fn control_token_cli_env_override_and_restricted_file_cleanup() -> Result<(), Bo
 
     super::write_control_token_file(&token_path, &auth)?;
     {
-        let _guard = super::ControlTokenFileGuard { path: token_path.clone() };
+        let _guard = super::ControlTokenFileGuard { path: token_path.clone(), expected_token: auth.as_str().to_owned() };
         assert_eq!(std::fs::read_to_string(&token_path)?, auth.as_str());
         #[cfg(unix)]
         {
@@ -814,7 +814,7 @@ fn live_window_control_server_roundtrip_and_token_cleanup() -> Result<(), Box<dy
     let token_path = super::control_token_file_path(&app_paths.config_dir, addr.port());
     let auth = ControlAuth::generate()?;
     super::write_control_token_file(&token_path, &auth)?;
-    let token_guard = super::ControlTokenFileGuard { path: token_path.clone() };
+    let token_guard = super::ControlTokenFileGuard { path: token_path.clone(), expected_token: auth.as_str().to_owned() };
 
     let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: true, initial_viewport: vp, ..DesktopHostConfig::default() });
@@ -1138,9 +1138,9 @@ fn r10_41_workspace_layout_preferences_persist_reset_and_version_safety() -> Res
     // 3. `ui.workspace.reset` restores defaults (Navigator open, Family open, default widths) and persists cleanly.
     let mut ctrl_rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
     let ctrl_win = ctrl_rt.open_window(None, vp)?;
-    super::configure_window_preferences(ctrl_rt.window_mut(ctrl_win)?.app_mut(), &app_paths, &LaunchConfig::default(), false);
+    let w = ctrl_rt.window_mut(ctrl_win)?;
+    super::configure_window_preferences_for_window(w.preference_baseline_id(), w.app_mut(), &app_paths, &LaunchConfig::default(), false);
     assert!(!ctrl_rt.window(ctrl_win)?.app().family_open);
-
     let auth_tok = ControlAuth::generate()?;
     let script = [
         json!({"id": 1, "method": "auth", "params": {"token": auth_tok.as_str()}}).to_string(),
@@ -1194,9 +1194,9 @@ fn control_plane_export_default_change_persists_to_preferences() -> Result<(), B
     let vp = ViewportMetrics::new(1280.0, 800.0, 1.0);
     let mut rt = DesktopHostRuntime::new(DesktopHostConfig { initial_viewport: vp, ..DesktopHostConfig::default() });
     let win = rt.open_window(None, vp)?;
-    super::configure_window_preferences(rt.window_mut(win)?.app_mut(), &app_paths, &LaunchConfig::default(), false);
+    let w = rt.window_mut(win)?;
+    super::configure_window_preferences_for_window(w.preference_baseline_id(), w.app_mut(), &app_paths, &LaunchConfig::default(), false);
     assert!(rt.window(win)?.app().saved_export_figure_default().is_none());
-
     let emf_default = ExportFigureState { format: ExportFigureFormat::Emf, ..ExportFigureState::default() };
     super::serve_control_with_pref_persistence(rt.window_mut(win)?, &app_paths, false, |app_ref, hook| {
         // A successful control-plane export commit updates only the in-memory sticky default.

@@ -47,6 +47,9 @@ impl DesktopHostRuntime {
         if win.app.inline_editor.active {
             win.app.inline_editor.buffer.clear();
             win.app.inline_editor.caret_byte = 0;
+            if matches!(win.app.inline_editor.target, Some(InlineEditorTarget::GridCell { .. } | InlineEditorTarget::GridXCell { .. })) {
+                win.app.grid.tool.editing_buffer = Some(win.app.inline_editor.buffer.clone());
+            }
         } else if let Some(sheet_id) = win.app.document().active_sheet_id.clone()
             && let Some(ds) = win.app.document().data_sheet(&sheet_id).cloned()
             && !ds.frozen
@@ -347,5 +350,39 @@ impl DesktopHostRuntime {
             command_result,
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop_host::DesktopHostConfig;
+    use curvebook_ui_egui::{StubPlatformClipboardAdapter, ViewportMetrics};
+    use std::sync::Arc;
+
+    #[test]
+    fn hv_393_cut_selection_syncs_grid_tool_editing_buffer() -> Result<(), Box<dyn std::error::Error>> {
+        let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig {
+            clipboard_adapter: Some(Arc::new(StubPlatformClipboardAdapter::new())),
+            initial_viewport: vp,
+            ..DesktopHostConfig::default()
+        });
+        let win_id = rt.open_window(None, vp)?;
+        {
+            let win = rt.window_mut(win_id)?;
+            win.app.inline_editor.active = true;
+            win.app.inline_editor.buffer = String::from("42.5");
+            win.app.inline_editor.caret_byte = 4;
+            win.app.inline_editor.target =
+                Some(InlineEditorTarget::GridCell { sheet_id: SheetId::from("ds-1"), coord: curvebook_ui_egui::GridCellCoord::new(0, 0, 0) });
+            win.app.grid.tool.editing_buffer = Some(String::from("42.5"));
+        }
+        let outcome = rt.cut_selection(win_id)?;
+        assert!(outcome.handled);
+        let win = rt.window(win_id)?;
+        assert!(win.app.inline_editor.buffer.is_empty());
+        assert_eq!(win.app.grid.tool.editing_buffer.as_deref(), Some(""), "HV-393: cut_selection must clear grid.tool.editing_buffer");
+        Ok(())
     }
 }

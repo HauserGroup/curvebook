@@ -878,10 +878,11 @@ impl DesktopHostRuntime {
         }
         let final_path = win.app().session().file_path().map_or_else(|| target_path.clone(), Path::to_path_buf);
         let final_path_str = final_path.to_string_lossy().into_owned();
-        // A clean post-save session was already checkpointed by `finish_desktop_command_bookkeeping`
-        // with identical content; only checkpoint again when that pass skipped it (still dirty).
+        // Clean post-save sessions already hold `file_path` + `file_fingerprint` and WAL checkpoint (`HV-168`).
         let already_checkpointed = !win.app().session().is_dirty();
-        win.app_mut().session_mut().set_file_path(Some(final_path), true);
+        if !(win.app().session().file_path() == Some(final_path.as_path()) && already_checkpointed) {
+            win.app_mut().session_mut().set_file_path(Some(final_path), true);
+        }
         win.refresh_cached_file_identity();
         win.app_mut().record_recent_file(&final_path_str);
         win.dirty_commands.clear();
@@ -1384,7 +1385,7 @@ impl DesktopHostRuntime {
         };
         let (session, startup_warnings) = open_document_from_files_with_warnings(&files)?;
         let attach_recovery = self.config.recovery_root.is_some();
-        let id = self.open_window_with_session(session, viewport, attach_recovery)?;
+        let id = self.open_window_with_session_and_reuse(session, viewport, attach_recovery, startup_warnings.is_none())?;
         if let Some(sw) = startup_warnings {
             self.record_startup_import_warnings(id, &sw);
         }

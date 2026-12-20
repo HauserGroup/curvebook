@@ -53,6 +53,7 @@ fn configure_window_preferences_with_key(key: PreferenceBaselineKey, app: &mut U
     app.sync_views();
 }
 
+#[cfg(test)]
 pub(crate) fn persist_window_preferences_best_effort(app: &UiApp, app_paths: &AppPaths, no_prefs: bool) {
     persist_window_preferences_best_effort_with_key(PreferenceBaselineKey::DirectPtr(std::ptr::from_ref(app) as usize), app, app_paths, no_prefs);
 }
@@ -312,6 +313,7 @@ impl PreferenceBaseline {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum PreferenceBaselineKey {
     WindowId(u64),
+    #[cfg(test)]
     DirectPtr(usize),
 }
 

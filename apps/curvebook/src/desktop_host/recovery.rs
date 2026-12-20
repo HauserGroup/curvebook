@@ -296,6 +296,33 @@ pub(super) fn clean_native_archive_path(session: &Session) -> Option<&Path> {
     if path.is_file() && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) { Some(path) } else { None }
 }
 
+/// Read on-disk `.curvebook` bytes for WAL snapshot seeding only when `session` is clean, the path
+/// matches `session.file_path()`, the read stays within [`curvebook_format::MAX_ARCHIVE_FILE_BYTES`],
+/// and the read bytes match the captured [`curvebook_platform::FileFingerprint`] length and SHA-256
+/// digest (`HV-020`).
+pub(super) fn read_verified_clean_native_archive_bytes(session: &Session, archive_path: &Path) -> Option<Vec<u8>> {
+    if session.is_dirty() || session.file_path() != Some(archive_path) {
+        return None;
+    }
+    if !archive_path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("curvebook")) {
+        return None;
+    }
+    let expected_fp = session.file_fingerprint()?;
+    let max_bytes = curvebook_format::MAX_ARCHIVE_FILE_BYTES;
+    let max_bytes_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    if expected_fp.len > max_bytes_u64 {
+        return None;
+    }
+    let raw_bytes = curvebook_platform::fs::read_regular_file_bytes(archive_path, max_bytes).ok()?;
+    if u64::try_from(raw_bytes.len()).ok() != Some(expected_fp.len) {
+        return None;
+    }
+    if curvebook_platform::sha256::sha256_bytes(&raw_bytes) != expected_fp.sha256 {
+        return None;
+    }
+    Some(raw_bytes)
+}
+
 /// Remove an isolated `instance-*` recovery directory after its lease has been cleanly released (`CB-1212`).
 pub(super) fn cleanup_isolated_instance_dir_best_effort(dir: &Path) {
     if dir.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("instance-")) {
@@ -326,6 +353,7 @@ pub(super) struct SeededJournalOpenSpec<'a> {
     pub(super) ttl_ms: u64,
     pub(super) now_epoch_ms: u64,
     pub(super) defer_clean_native_snapshot: bool,
+    pub(super) allow_archive_byte_reuse: bool,
 }
 
 pub fn open_fresh_journal_for_seeded_session(
@@ -338,7 +366,16 @@ pub fn open_fresh_journal_for_seeded_session(
     session: &Session,
 ) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>), DesktopHostError> {
     open_fresh_journal_for_seeded_session_with_options(
-        &SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot: false },
+        &SeededJournalOpenSpec {
+            root,
+            candidate_dir,
+            window_id,
+            owner_id,
+            ttl_ms,
+            now_epoch_ms,
+            defer_clean_native_snapshot: false,
+            allow_archive_byte_reuse: false,
+        },
         session,
     )
     .map(|(dir, journal, _deferred)| (dir, journal))
@@ -348,7 +385,16 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
     spec: &SeededJournalOpenSpec<'_>,
     session: &Session,
 ) -> Result<(PathBuf, CrashRecoveryJournal<DirectoryJournalBackend>, bool), DesktopHostError> {
-    let SeededJournalOpenSpec { root, candidate_dir, window_id, owner_id, ttl_ms, now_epoch_ms, defer_clean_native_snapshot } = *spec;
+    let SeededJournalOpenSpec {
+        root,
+        candidate_dir,
+        window_id,
+        owner_id,
+        ttl_ms,
+        now_epoch_ms,
+        defer_clean_native_snapshot,
+        allow_archive_byte_reuse,
+    } = *spec;
     let (candidate_dir_owned, journal, report) = match Session::open_dir_journal_lease_only(candidate_dir, owner_id, ttl_ms, now_epoch_ms) {
         Ok((journal, report)) => (candidate_dir.to_path_buf(), journal, report),
         Err(err) => {
@@ -379,14 +425,16 @@ pub(super) fn open_fresh_journal_for_seeded_session_with_options(
         (candidate_dir_owned, journal)
     };
 
-    let clean_archive = clean_native_archive_path(session);
-    // Only defer snapshot seeding on a snapshot-free directory; if a prior session left a
-    // snapshot behind in this directory, overwrite it now so it cannot resurrect (`HV-389`).
+    let clean_archive = allow_archive_byte_reuse.then(|| clean_native_archive_path(session)).flatten();
+    // Only defer snapshot seeding on a snapshot-free directory when on-disk archive reuse is
+    // permitted (`HV-020`); if a prior session left a snapshot behind in this directory,
+    // overwrite it now so it cannot resurrect (`HV-389`).
     let did_defer = defer_clean_native_snapshot && clean_archive.is_some() && !final_dir.join(curvebook_format::SNAPSHOT_FILE_NAME).exists();
     if !did_defer {
-        // For clean native `.curvebook` opens, reuse the already-compressed archive bytes directly
-        // instead of re-serializing the full `ProjectDocument` (`CB-1210`).
-        let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| std::fs::read(p).ok()) {
+        // For clean native `.curvebook` opens with no load-time normalization, reuse the verified,
+        // size-bounded on-disk archive bytes only when the captured FileFingerprint still matches
+        // (`CB-1210`, `HV-020`).
+        let seed_res = if let Some(raw_bytes) = clean_archive.and_then(|p| read_verified_clean_native_archive_bytes(session, p)) {
             final_journal.checkpoint(&raw_bytes).map(|_| ()).map_err(|err| err.to_string())
         } else {
             session.checkpoint_journal(&mut final_journal).map_err(|err| err.to_string())
@@ -531,4 +579,37 @@ pub fn claim_isolated_journal_dir(
         return Ok(base_candidate);
     }
     allocate_fresh_isolated_journal_dir(root, window_id, now_epoch_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hv_020_read_verified_clean_native_archive_bytes_rejects_external_tampering() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = std::env::temp_dir().join(format!("cb-hv020-wal-{}-{}", std::process::id(), current_epoch_ms()));
+        std::fs::create_dir_all(&dir)?;
+        let archive_path = dir.join("baseline.curvebook");
+
+        let mut session = Session::new();
+        session
+            .execute("sheet.createData", serde_json::json!({ "sheet_id": "ds-1", "title": "Original", "kind": "column", "cols": 1, "rows": 2 }))?;
+        session.execute("project.save", serde_json::json!({ "path": archive_path.to_string_lossy() }))?;
+        assert!(!session.is_dirty());
+        assert!(session.file_fingerprint().is_some());
+
+        // Matching on-disk archive succeeds and returns verified bytes.
+        let verified = read_verified_clean_native_archive_bytes(&session, &archive_path);
+        assert!(verified.is_some(), "clean session with matching FileFingerprint must reuse archive bytes");
+
+        // External replacement on disk breaks FileFingerprint verification -> returns None (forcing session serialization).
+        std::fs::write(&archive_path, b"tampered-external-bytes")?;
+        assert!(
+            read_verified_clean_native_archive_bytes(&session, &archive_path).is_none(),
+            "HV-020: externally modified archive must fail FileFingerprint check"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

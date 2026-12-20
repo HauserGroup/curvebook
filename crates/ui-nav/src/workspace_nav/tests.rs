@@ -231,3 +231,39 @@ fn hv606_607_608_frozen_stale_imported_badge_ancestor_expand_and_unicode_sort() 
     let titles: Vec<&str> = nav.gallery.cards.iter().map(|c| c.title.as_str()).collect();
     assert_eq!(titles, vec!["alpha", "äpfel", "Über"]);
 }
+
+#[test]
+fn portfolio_current_family_filter_uses_family_anchor_sheet_id() {
+    let mut doc = ProjectDocument::new("Family Anchor Test").unwrap();
+    let d1 =
+        DataSheet::new(SheetId::from("d1"), "Data 1", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).unwrap())).unwrap();
+    let r_sib = ResultSheet::new(AnalysisSpec::new("r1", "d1", AnalysisKind::OneWayAnova(Default::default())).unwrap()).unwrap();
+    let g_sib = GraphSheet {
+        id: SheetId::from("g1"),
+        title: String::from("Graph Sibling"),
+        initialized: true,
+        spec: GraphSpec::default_for_data_sheet(&d1),
+        floating_notes: Vec::new(),
+        color_tag: None,
+        origin: None,
+    };
+    let d_other =
+        DataSheet::new(SheetId::from("d2"), "Unrelated Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::default(), 2, 2).unwrap()))
+            .unwrap();
+    doc.data_sheets.push(d1);
+    doc.data_sheets.push(d_other);
+    doc.result_sheets.push(r_sib);
+    doc.graph_sheets.push(g_sib);
+    // Simulate clicking sibling graph `g1` in the Family pane while anchor stays pinned on `d1`.
+    doc.family_anchor_sheet_id = Some(SheetId::from("d1"));
+    doc.active_sheet_id = Some(SheetId::from("g1"));
+
+    let mut nav = WorkspaceNavState::default();
+    nav.sync_from_document(&doc);
+    let cards = nav.build_gallery_cards_with(&doc, "", GallerySortOrder::NavigatorOrder, true);
+    let card_ids: BTreeSet<&str> = cards.iter().map(|c| c.sheet_id.as_str()).collect();
+    assert!(card_ids.contains("d1"), "anchor data sheet must be present");
+    assert!(card_ids.contains("g1"), "active graph sheet must be present");
+    assert!(card_ids.contains("r1"), "sibling result sheet under family anchor must remain visible");
+    assert!(!card_ids.contains("d2"), "unrelated sheet must be filtered out");
+}

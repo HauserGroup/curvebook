@@ -102,7 +102,17 @@ impl DesktopHostRuntime {
         viewport: ViewportMetrics,
         attach_recovery: bool,
     ) -> Result<DesktopWindowId, DesktopHostError> {
-        self.open_window_internal(session, None, viewport, attach_recovery, current_epoch_ms())
+        self.open_window_with_session_and_reuse(session, viewport, attach_recovery, true)
+    }
+
+    pub(super) fn open_window_with_session_and_reuse(
+        &mut self,
+        session: Session,
+        viewport: ViewportMetrics,
+        attach_recovery: bool,
+        allow_archive_byte_reuse: bool,
+    ) -> Result<DesktopWindowId, DesktopHostError> {
+        self.open_window_internal(session, None, viewport, attach_recovery, current_epoch_ms(), allow_archive_byte_reuse)
     }
 
     /// Open a new desktop window wrapping a pre-constructed [`Session`] and an already-opened
@@ -234,6 +244,7 @@ impl DesktopHostRuntime {
         viewport: ViewportMetrics,
         attach_recovery: bool,
         now_epoch_ms: u64,
+        allow_archive_byte_reuse: bool,
     ) -> Result<DesktopWindowId, DesktopHostError> {
         let id = DesktopWindowId(self.next_window_id);
         let recovery = if attach_recovery {
@@ -265,7 +276,7 @@ impl DesktopHostRuntime {
                     }
                     return Ok(win_id);
                 }
-                let deferred_seed = clean_native_archive_path(&session).is_some();
+                let deferred_seed = allow_archive_byte_reuse && clean_native_archive_path(&session).is_some();
                 let (final_dir, final_journal, seeded_deferred) = open_fresh_journal_for_seeded_session_with_options(
                     &SeededJournalOpenSpec {
                         root: &dir,
@@ -275,12 +286,14 @@ impl DesktopHostRuntime {
                         ttl_ms: DEFAULT_RECOVERY_LOCK_TTL_MS,
                         now_epoch_ms,
                         defer_clean_native_snapshot: deferred_seed,
+                        allow_archive_byte_reuse,
                     },
                     &session,
                 )?;
                 let win_id = self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)))?;
                 if seeded_deferred && let Ok(win) = self.window_mut(win_id) {
                     win.deferred_journal_seed = true;
+                    win.allow_archive_byte_reuse = true;
                     win.last_checkpoint_mutation_seq = None;
                 }
                 return Ok(win_id);
@@ -564,6 +577,7 @@ impl DesktopHostRuntime {
             recovery_journal,
             last_checkpoint_mutation_seq: initial_checkpoint_seq,
             deferred_journal_seed: false,
+            allow_archive_byte_reuse: false,
             recovered_from_crash,
             recovered_unsaved_checkpoint,
             recovery_warnings,
@@ -890,16 +904,24 @@ impl DesktopHostRuntime {
     ) -> Result<DesktopEventOutcome, DesktopHostError> {
         let resolved_path = self.validate_host_path_for_window(Some(window_id), &path)?;
         let viewport = self.window(window_id)?.viewport;
-        let LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } =
-            classify_and_load_path(&resolved_path)?
+        let LoadedPathPayload::Project {
+            doc,
+            archive_path,
+            file_fingerprint,
+            clean_archive,
+            archive_bytes_match_doc,
+            import_warnings,
+            import_command_id,
+        } = classify_and_load_path(&resolved_path)?
         else {
             return Err(DesktopHostError::UnsupportedFile {
                 path: resolved_path.clone(),
                 reason: format!("file `{}` did not yield a project document", resolved_path.display()),
             });
         };
-        let session = session_from_loaded_project(*doc, archive_path, clean_archive);
-        let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
+        let session = session_from_loaded_project(*doc, archive_path, file_fingerprint, clean_archive);
+        let new_id =
+            self.open_window_internal(session, None, viewport, self.config.recovery_root.is_some(), current_epoch_ms(), archive_bytes_match_doc)?;
         if let Ok(new_win) = self.window_mut(new_id) {
             Self::record_loaded_project_import_warnings(new_win.app_mut(), &resolved_path, import_command_id, &import_warnings);
             new_win.app_mut().record_recent_file(&resolved_path.to_string_lossy());
@@ -1014,14 +1036,29 @@ impl DesktopHostRuntime {
                 }
                 Ok(DesktopEventOutcome::command(window_id, "file.dropped_imported_table", "table.importCsv", Some(outcome.payload)))
             }
-            LoadedPathPayload::Project { doc, archive_path, clean_archive, import_warnings, import_command_id } => {
+            LoadedPathPayload::Project {
+                doc,
+                archive_path,
+                file_fingerprint,
+                clean_archive,
+                archive_bytes_match_doc,
+                import_warnings,
+                import_command_id,
+            } => {
                 let (open_new, viewport) = {
                     let win = self.window(window_id)?;
                     (force_new_window || self.config.new_instance || win.has_unsaved_changes() || win.app().has_open_modal(), win.viewport)
                 };
-                let session = session_from_loaded_project(*doc, archive_path, clean_archive);
+                let session = session_from_loaded_project(*doc, archive_path, file_fingerprint, clean_archive);
                 if open_new {
-                    let new_id = self.open_window_with_session(session, viewport, self.config.recovery_root.is_some())?;
+                    let new_id = self.open_window_internal(
+                        session,
+                        None,
+                        viewport,
+                        self.config.recovery_root.is_some(),
+                        current_epoch_ms(),
+                        archive_bytes_match_doc,
+                    )?;
                     if let Ok(new_win) = self.window_mut(new_id) {
                         Self::record_loaded_project_import_warnings(new_win.app_mut(), &path, import_command_id, &import_warnings);
                         new_win.app_mut().record_recent_file(&path.to_string_lossy());
@@ -1059,7 +1096,8 @@ impl DesktopHostRuntime {
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.recovered_unsaved_checkpoint = false;
-                if let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
+                win.allow_archive_byte_reuse = archive_bytes_match_doc;
+                if archive_bytes_match_doc && let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
                     if win.recovery_journal.is_some() {
                         // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
                         // recovery dir so a crash or clean-close restart never resurrects it (`HV-389`).

@@ -179,6 +179,12 @@ pub(super) fn open_verified_lock_file_in(lock_dir: &Path, file_name: &str) -> Re
                 opts.custom_flags(flag);
             }
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
         let file = opts.open(&lock_path).map_err(|err| {
             if is_unix_eloop(&err) {
                 PlatformError::InvalidPath { reason: format!("refusing unsafe symlink write lock file `{}`", lock_path.display()) }

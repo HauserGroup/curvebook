@@ -595,11 +595,55 @@ fn clipboard_bundle_from_scene_with_flavors_encodes_only_requested_formats() -> 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         assert!(!platform.png_bytes.is_empty());
-        assert!(!platform.pdf_bytes.is_empty());
-        assert!(!platform.svg.is_empty());
+        assert!(platform.pdf_bytes.is_empty());
+        assert!(platform.svg.is_empty());
         assert!(platform.html.is_empty());
         assert!(platform.tiff_bytes.is_none());
         assert!(platform.emf_bytes.is_none());
     }
+
+    // HV-150: HTML-only bundle uses the raster PNG data URI without encoding discarded SVG.
+    let html_only = ClipboardBundle::from_scene_with_flavors(
+        &scene,
+        144,
+        super::ClipboardFlavors { pdf: false, svg: false, html: true, png: false, tiff: false, emf: false },
+    )?;
+    assert!(html_only.svg.is_empty());
+    assert!(html_only.png_bytes.is_empty());
+    assert!(html_only.html.contains("data:image/png;base64,"));
+    assert!(!html_only.html.contains("<svg"));
     Ok(())
+}
+
+#[test]
+fn windows_and_linux_clipboard_helpers_meet_hv149_hv275_hv276() {
+    // HV-149: Windows EMF clipboard script empties clipboard when EMF-only, checks SetClipboardData
+    // return handle, and frees HENHMETAFILE via DeleteEnhMetaFile when ownership is not transferred.
+    let ps_script = super::clipboard::windows::PS_WRITE_PASTEBOARD;
+    assert!(ps_script.contains("DeleteEnhMetaFile"));
+    assert!(ps_script.contains("EmptyClipboard"));
+    assert!(ps_script.contains("$setHandle = [LcEmfClip]::SetClipboardData(14, $hemf)"));
+    assert!(ps_script.contains("if (-not $transferred)"));
+
+    // HV-275: Windows text clipboard prefers UTF-8 PowerShell Set-Clipboard / Get-Clipboard -Raw.
+    let win_write = super::clipboard::windows_pasteboard_write_candidates();
+    assert_eq!(win_write.first().map(|c| c.program.as_str()), Some("powershell"));
+    let write_cmd = win_write[0].args.last().map(String::as_str).unwrap_or("");
+    assert!(write_cmd.contains("InputEncoding = [System.Text.Encoding]::UTF8"));
+    assert!(write_cmd.contains("Set-Clipboard"));
+    assert_eq!(win_write.get(1).map(|c| c.program.as_str()), Some("clip"));
+
+    let win_read = super::clipboard::windows_pasteboard_read_candidates();
+    assert_eq!(win_read.first().map(|c| c.program.as_str()), Some("powershell"));
+    let read_cmd = win_read[0].args.last().map(String::as_str).unwrap_or("");
+    assert!(read_cmd.contains("OutputEncoding = [System.Text.Encoding]::UTF8"));
+    assert!(read_cmd.contains("Get-Clipboard -Raw"));
+
+    // HV-276: Linux clipboard image candidates include PNG, JPEG, and TIFF for Wayland and X11.
+    let linux_img = super::clipboard::linux_clipboard_image_candidates(true, true);
+    let mimes: Vec<&str> = linux_img
+        .iter()
+        .filter_map(|c| c.args.windows(2).find_map(|w| if w[0] == "--type" || w[0] == "-t" { Some(w[1].as_str()) } else { None }))
+        .collect();
+    assert_eq!(mimes, vec!["image/png", "image/png", "image/jpeg", "image/jpeg", "image/tiff", "image/tiff"]);
 }

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use curvebook_platform::fs::{read_regular_file_bytes_if_exists, read_regular_file_utf8};
+use curvebook_platform::fs::{read_regular_file_bytes_if_exists, read_regular_file_bytes_no_symlink_if_exists};
 
 pub const MAX_FONT_FILE_BYTES: usize = 48 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -31,14 +31,15 @@ pub fn is_sfnt_extension(path: &Path) -> bool {
 }
 
 pub fn read_font_bytes_bounded(path: &Path, remaining_budget: &mut usize, reject_symlink: bool) -> Option<Arc<Vec<u8>>> {
-    if reject_symlink && !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file()) {
-        return None;
-    }
     let max_bytes = MAX_FONT_FILE_BYTES.min(*remaining_budget);
     if max_bytes == 0 {
         return None;
     }
-    let bytes = read_regular_file_bytes_if_exists(path, max_bytes).ok()??;
+    let bytes = if reject_symlink {
+        read_regular_file_bytes_no_symlink_if_exists(path, max_bytes).ok()??
+    } else {
+        read_regular_file_bytes_if_exists(path, max_bytes).ok()??
+    };
     if bytes.is_empty() {
         return None;
     }
@@ -59,10 +60,9 @@ pub fn discover_env_fonts_in_dir(dir: &Path) -> Vec<DiscoveredFont> {
         let Ok(canonical_base) = std::fs::canonicalize(&base_dir) else {
             continue;
         };
-        if !std::fs::symlink_metadata(&manifest_path).is_ok_and(|meta| meta.file_type().is_file()) {
-            continue;
-        }
-        if let Ok(text) = read_regular_file_utf8(&manifest_path, MAX_MANIFEST_BYTES) {
+        if let Ok(Some(manifest_bytes)) = read_regular_file_bytes_no_symlink_if_exists(&manifest_path, MAX_MANIFEST_BYTES)
+            && let Ok(text) = String::from_utf8(manifest_bytes)
+        {
             for line in text.lines() {
                 if out.len() >= MAX_ENV_FONT_FILES || remaining_budget == 0 {
                     break;
@@ -445,5 +445,37 @@ mod tests {
             _ => None,
         });
         assert_eq!(abs_dirs.first(), Some(&PathBuf::from("/opt/xdg/share/fonts")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_font_discovery_rejects_symlink_manifest_and_font_file() {
+        use std::os::unix::fs::symlink;
+
+        let base = std::env::temp_dir().join(format!(
+            "cb-font-symlink-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        let env_dir = base.join("env");
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&env_dir).expect("create env dir");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+
+        let real_font = outside_dir.join("Real.ttf");
+        std::fs::write(&real_font, b"sfnt-bytes").expect("write outside font");
+        let real_manifest = outside_dir.join("manifest.txt");
+        std::fs::write(&real_manifest, "Real.ttf\n").expect("write outside manifest");
+
+        let sym_font = env_dir.join("Linked.ttf");
+        let sym_manifest = env_dir.join("manifest.txt");
+        symlink(&real_font, &sym_font).expect("symlink font");
+        symlink(&real_manifest, &sym_manifest).expect("symlink manifest");
+
+        let mut budget = super::MAX_TOTAL_FONT_BYTES;
+        assert!(super::read_font_bytes_bounded(&sym_font, &mut budget, true).is_none(), "HV-277: symlink font must be rejected");
+        assert!(super::discover_env_fonts_in_dir(&env_dir).is_empty(), "HV-277: symlink manifest and font must be rejected");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

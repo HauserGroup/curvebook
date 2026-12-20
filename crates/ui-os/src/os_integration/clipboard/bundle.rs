@@ -53,7 +53,8 @@ impl ClipboardFlavors {
     /// Platform-native flavor set matching what the host OS clipboard adapter actually consumes:
     /// - **macOS:** `PDF`, `SVG`, `HTML`, `PNG`, `TIFF` (skips `EMF`).
     /// - **Windows:** `SVG`, `HTML`, `PNG`, `EMF` (skips `PDF`, `TIFF`).
-    /// - **Linux / other Unix:** `PNG`, `PDF`, `SVG` (skips `TIFF`, `HTML`, `EMF`).
+    /// - **Linux / other Unix:** `PNG` (single-selection `wl-copy`/`xclip` adapter returns on the
+    ///   first submitted flavor, so encoding `PDF`/`SVG` would always be discarded; `HV-150`).
     #[must_use]
     pub const fn platform_default() -> Self {
         #[cfg(target_os = "macos")]
@@ -66,7 +67,7 @@ impl ClipboardFlavors {
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            Self { pdf: true, svg: true, html: false, png: true, tiff: false, emf: false }
+            Self { pdf: false, svg: false, html: false, png: true, tiff: false, emf: false }
         }
     }
 }
@@ -126,7 +127,9 @@ impl ClipboardBundle {
             None
         };
         let html = if flavors.html {
-            if flavors.svg {
+            if !raw_png_bytes.is_empty() {
+                build_html_clipboard_wrapper(&scene.title, &raw_png_bytes, "", scene.width_pt, scene.height_pt)
+            } else if flavors.svg {
                 build_html_clipboard_wrapper(&scene.title, &raw_png_bytes, &svg, scene.width_pt, scene.height_pt)
             } else {
                 let svg_for_html = render_svg(scene, &SvgExportOptions::default()).map_err(|err| format!("clipboard SVG encode failed: {err}"))?;

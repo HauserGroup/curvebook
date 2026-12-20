@@ -76,14 +76,19 @@ pub(super) fn layout_is_warning_or_stale_indexed(index: &curvebook_doc::SheetInd
 
 pub(super) fn collect_current_family_ids_with_index(doc: &ProjectDocument, index: &curvebook_doc::SheetIndex<'_>) -> BTreeSet<SheetId> {
     let mut ids = BTreeSet::new();
-    let Some(active) = doc.active_sheet_id.as_ref() else {
+    let Some(anchor) = doc.family_anchor_sheet_id.as_ref().or(doc.active_sheet_id.as_ref()) else {
         return ids;
     };
-    ids.insert(active.clone());
+    ids.insert(anchor.clone());
     let upstream = index.all_upstream_dependencies();
     let downstream = build_downstream_map(&upstream);
-    ids.extend(collect_transitive(active, &upstream));
-    ids.extend(collect_transitive(active, &downstream));
+    ids.extend(collect_transitive(anchor, &upstream));
+    ids.extend(collect_transitive(anchor, &downstream));
+    if let Some(active) = doc.active_sheet_id.as_ref()
+        && active != anchor
+    {
+        ids.insert(active.clone());
+    }
     ids
 }
 
