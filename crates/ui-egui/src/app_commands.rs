@@ -558,7 +558,7 @@ impl UiApp {
         interaction::dispatch_ui_event(self, event, metrics)
     }
 
-    /// Save the active [`ProjectDocument`] into `self.virtual_workspace` (`QOL-10`, in-memory).
+    /// Save the active [`ProjectDocument`](curvebook_doc::ProjectDocument) into `self.virtual_workspace` (`QOL-10`, in-memory).
     ///
     /// # Errors
     /// Returns [`UiError`] if serialization fails.

@@ -1,9 +1,9 @@
-//! Declarative per-[`AnalysisKind`] metadata table and exhaustive compile-time dispatch guards.
+//! Declarative per-[`AnalysisKind`](super::AnalysisKind) metadata table and exhaustive compile-time dispatch guards.
 //!
 //! [`ALL_ANALYSIS_DESCRIPTORS`] centralizes routing, domain ownership, table compatibility,
 //! engine shorthand aliases, canonical parameter keys, UI categorization, and documentation-site
 //! anchors in one pure L1 table. [`AnalysisKindId::from_kind`] and [`AnalysisKindId::descriptor`]
-//! match exhaustively with zero wildcards so adding a new [`AnalysisKind`] variant fails to compile
+//! match exhaustively with zero wildcards so adding a new [`AnalysisKind`](super::AnalysisKind) variant fails to compile
 //! until its descriptor record is registered here.
 
 mod lookup;

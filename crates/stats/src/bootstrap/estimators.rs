@@ -222,7 +222,7 @@ fn jackknife_two_group_cliffs_delta_accel(a: &[f64], b: &[f64]) -> Result<f64, S
 }
 
 /// Fast one-sample bootstrap CI for the sample median using `O(n)` in-place selection per resample
-/// and an exact `O(n log n)` closed-form BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`]).
+/// and an exact `O(n log n)` closed-form BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`](super::MAX_BOOTSTRAP_SAMPLE_SIZE)).
 pub fn bootstrap_one_sample_median(values: &[f64], confidence: ConfidenceLevel, spec: BootstrapCiSpec) -> Result<BootstrapCiResult, StatsError> {
     bootstrap_ci_one_sample_impl(values, confidence, spec, median_in_place, |vals| {
         let jack = jackknife_one_sample_medians(vals);
@@ -281,7 +281,7 @@ pub(super) fn jackknife_one_sample_harrell_davis_sorted(sorted: &[f64], p: f64) 
 
 /// Fast one-sample bootstrap CI for the Harrell–Davis (1982) quantile estimator at probability
 /// `p in [0.0, 1.0]`, precomputing the beta weight vector once and using an exact `O(n log n)`
-/// prefix/suffix BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`]).
+/// prefix/suffix BCa jackknife (safe up to [`MAX_BOOTSTRAP_SAMPLE_SIZE`](super::MAX_BOOTSTRAP_SAMPLE_SIZE)).
 ///
 /// Reference: Harrell, F. E., & Davis, C. E. (1982). A new distribution-free quantile estimator.
 /// *Biometrika*, 69(3), 635-640. `doi:10.1093/biomet/69.3.635`.

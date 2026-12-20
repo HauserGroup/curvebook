@@ -4,7 +4,7 @@ use curvebook_doc::{DataSheet, ResultCell, ResultTab, TableArchetype};
 use curvebook_ui_state::dialogs_canvas::ResultSheetViewState;
 use serde_json::json;
 
-/// Serialize a [`ResultSheet`] selection (or full active tab when `force_full` is true) into TSV
+/// Serialize a [`ResultSheet`](curvebook_doc::ResultSheet) selection (or full active tab when `force_full` is true) into TSV
 /// and publish it to `app`'s internal and OS clipboard state.
 ///
 /// Copies in visible-row terms (`R10.56`): rows hidden inside collapsed sections are omitted so
