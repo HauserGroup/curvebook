@@ -535,8 +535,8 @@ fn v5_8_cap_height_centering_adjusts_asymmetric_metrics_only() {
 }
 
 #[test]
-fn cjk_locale_precedence_reorders_fallback_families_and_follow_locale_is_memoized() {
-    use super::{CjkFontPrecedence, assemble_font_definitions_for_platform_and_precedence, follow_locale, os_cjk_families_for};
+fn cjk_locale_precedence_reorders_fallback_families() {
+    use super::{CjkFontPrecedence, assemble_font_definitions_for_platform_and_precedence, os_cjk_families_for};
 
     assert_eq!(CjkFontPrecedence::from_locale("ja"), CjkFontPrecedence::Japanese);
     assert_eq!(CjkFontPrecedence::from_locale("ja-JP"), CjkFontPrecedence::Japanese);
@@ -581,6 +581,11 @@ fn cjk_locale_precedence_reorders_fallback_families_and_follow_locale_is_memoize
     assert!(first_cjk_for(CjkFontPrecedence::SimplifiedChinese).contains("noto_sans_cjk_sc"));
     assert!(first_cjk_for(CjkFontPrecedence::TraditionalChinese).contains("noto_sans_cjk_tc"));
     assert!(first_cjk_for(CjkFontPrecedence::Korean).contains("noto_sans_cjk_kr"));
+}
+
+#[test]
+fn follow_locale_is_memoized_by_cjk_precedence_group() {
+    use super::follow_locale;
 
     // Verify follow_locale is memoized in ctx.data_mut by CjkFontPrecedence group.
     let ctx = egui::Context::default();

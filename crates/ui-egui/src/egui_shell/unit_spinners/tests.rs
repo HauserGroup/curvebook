@@ -292,8 +292,7 @@ fn parse_relative_percent_draft_supports_dot_and_comma_locales_and_clamps() {
 #[test]
 fn scrub_unit_field_commits_relative_percent_draft_and_steps_through_preset_stops() {
     let ctx = egui::Context::default();
-    let mut tokens = Tokens::default();
-    tokens.locale = "de";
+    let tokens = Tokens { locale: "de", ..Tokens::default() };
 
     // 1. Typing "125,5%" in a Points field starting at 8.0 commits 10.04 pt.
     let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
