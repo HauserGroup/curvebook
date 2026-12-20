@@ -148,6 +148,11 @@ pub fn read_regular_file_bytes_no_symlink_if_exists(path: &Path, max_bytes: usiz
     Ok(Some(bytes))
 }
 
+#[cfg(any(windows, test))]
+pub(super) const fn should_open_windows_reparse_point_raw(file_attributes: u32, is_symlink: bool) -> bool {
+    !crate::private_fs::is_windows_non_surrogate_reparse_attrs(file_attributes, is_symlink)
+}
+
 fn open_no_follow_regular_file(path: &Path, max_bytes: usize, allow_missing: bool) -> Result<Option<(File, Metadata)>, PlatformError> {
     if path.as_os_str().is_empty() {
         return Err(PlatformError::InvalidPath { reason: String::from("file path must not be empty") });
@@ -166,30 +171,75 @@ fn open_no_follow_regular_file(path: &Path, max_bytes: usize, allow_missing: boo
     }
     validate_regular_file_meta(path, &pre_meta, max_bytes)?;
 
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        let flags = unix_o_nonblock().unwrap_or(0) | unix_o_nofollow().unwrap_or(0);
-        if flags != 0 {
-            opts.custom_flags(flags);
+    #[cfg(windows)]
+    let open_reparse_raw = !crate::private_fs::is_non_surrogate_reparse_point(&pre_meta);
+
+    let open_once = |#[cfg(windows)] raw_reparse: bool| -> Result<Option<File>, PlatformError> {
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            let flags = unix_o_nonblock().unwrap_or(0) | unix_o_nofollow().unwrap_or(0);
+            if flags != 0 {
+                opts.custom_flags(flags);
+            }
         }
+        #[cfg(windows)]
+        if raw_reparse {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        match opts.open(path) {
+            Ok(file) => Ok(Some(file)),
+            Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => Ok(None),
+            Err(err) if is_unix_eloop(&err) => Err(symlink_err()),
+            Err(err) => Err(io_err(&format!("open file `{}`", path.display()), &err)),
+        }
+    };
+
+    #[cfg(windows)]
+    let mut file = match open_once(open_reparse_raw)? {
+        Some(file) => file,
+        None => return Ok(None),
+    };
+    #[cfg(not(windows))]
+    let file = match open_once()? {
+        Some(file) => file,
+        None => return Ok(None),
+    };
+
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
+    if crate::private_fs::is_unsafe_symlink_or_reparse(&fd_meta) {
+        return Err(symlink_err());
     }
     #[cfg(windows)]
     {
-        use std::os::windows::fs::OpenOptionsExt as _;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = match opts.open(path) {
-        Ok(file) => file,
-        Err(err) if allow_missing && err.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(err) if is_unix_eloop(&err) => return Err(symlink_err()),
-        Err(err) => return Err(io_err(&format!("open file `{}`", path.display()), &err)),
-    };
-    let fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
-    if crate::private_fs::is_unsafe_symlink_or_reparse(&fd_meta) {
-        return Err(symlink_err());
+        // If a normal file turned into a non-surrogate reparse point (e.g. cloud placeholder)
+        // between `symlink_metadata` and `open`, reopen once without `FILE_FLAG_OPEN_REPARSE_POINT`
+        // so the cloud/dedup filter driver serves hydrated contents instead of raw reparse metadata.
+        if open_reparse_raw && crate::private_fs::is_non_surrogate_reparse_point(&fd_meta) {
+            drop(file);
+            let Some(hydrated) = open_once(false)? else {
+                return Ok(None);
+            };
+            file = hydrated;
+            fd_meta = file.metadata().map_err(|err| io_err(&format!("inspect open file `{}`", path.display()), &err))?;
+            if crate::private_fs::is_unsafe_symlink_or_reparse(&fd_meta) {
+                return Err(symlink_err());
+            }
+            if let Ok(post_lmeta) = std::fs::symlink_metadata(path)
+                && crate::private_fs::is_unsafe_symlink_or_reparse(&post_lmeta)
+            {
+                return Err(symlink_err());
+            }
+        } else if !open_reparse_raw
+            && let Ok(post_lmeta) = std::fs::symlink_metadata(path)
+            && crate::private_fs::is_unsafe_symlink_or_reparse(&post_lmeta)
+        {
+            return Err(symlink_err());
+        }
     }
     validate_regular_file_meta(path, &fd_meta, max_bytes)?;
     Ok(Some((file, fd_meta)))

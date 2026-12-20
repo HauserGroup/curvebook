@@ -11,6 +11,9 @@ description = "Core archive, delimited, XML, ZIP, image-asset, and diagnostic pr
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 crc32fast = { workspace = true }
 flate2 = { workspace = true }

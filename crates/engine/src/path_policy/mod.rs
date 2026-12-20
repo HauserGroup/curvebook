@@ -60,6 +60,15 @@ impl WriteTargetKind {
     }
 }
 
+/// Structured outcome of [`ExternalPathPolicy::save_project_via_policy`] (`HV-449`).
+pub(crate) struct SavedProjectViaPolicy {
+    pub(crate) used_unpacked: bool,
+    pub(crate) archive_bytes: Vec<u8>,
+    pub(crate) bytes_len: usize,
+    pub(crate) saved_path: PathBuf,
+    pub(crate) saved_fingerprint: Option<FileFingerprint>,
+}
+
 /// Guard inputs passed to the shared engine write choke point (`R30.1`, `CB-179`..`CB-181`).
 #[derive(Debug, Clone, Default)]
 pub struct WriteGuardContext<'a> {
@@ -735,11 +744,12 @@ impl ExternalPathPolicy {
     }
 
     /// Save `doc` (`.curvebook` archive or `.curvebook.d/` unpacked directory) strictly through
-    /// this path policy, returning `(used_unpacked, archive_bytes, saved_path, saved_fingerprint)`.
+    /// this path policy, returning a typed [`SavedProjectViaPolicy`] outcome.
     ///
     /// When `pre_serialized` is `Some(bytes)`, packed saves reuse those serialized archive bytes
     /// without re-serializing and unpacked saves return them verbatim; when `None`, unpacked saves
-    /// skip archive serialization and return an empty `Vec`.
+    /// skip archive serialization and return an empty `Vec` while reporting the actual written
+    /// unpacked byte total in `bytes_len` (`HV-449`).
     pub(crate) fn save_project_via_policy(
         &self,
         doc: &ProjectDocument,
@@ -747,7 +757,7 @@ impl ExternalPathPolicy {
         explicit_unpacked: bool,
         pre_serialized: Option<Vec<u8>>,
         guard: &WriteGuardContext<'_>,
-    ) -> Result<(bool, Vec<u8>, PathBuf, Option<FileFingerprint>), EngineError> {
+    ) -> Result<SavedProjectViaPolicy, EngineError> {
         validate_raw_path(raw_path, "output path")?;
         match self.guard_for_write(raw_path)? {
             Some(wg) => {
@@ -766,10 +776,16 @@ impl ExternalPathPolicy {
                     }
                     let dir = wg.create_dir_all_and_open(raw_path).map_err(|err| map_write_platform_err(err, raw_path))?;
                     self.guard_unpacked_project_write_in(&dir, raw_path, guard)?;
-                    save_project_unpacked_dir_in(doc, &dir)?;
-                    let fp = capture_unpacked_project_fingerprint_in(&dir).ok().flatten();
-                    let bytes = pre_serialized.unwrap_or_default();
-                    Ok((true, bytes, dir.display_root().to_path_buf(), fp))
+                    let bytes_len = save_project_unpacked_dir_in(doc, &dir)?;
+                    let saved_fingerprint = capture_unpacked_project_fingerprint_in(&dir).ok().flatten();
+                    let archive_bytes = pre_serialized.unwrap_or_default();
+                    Ok(SavedProjectViaPolicy {
+                        used_unpacked: true,
+                        archive_bytes,
+                        bytes_len,
+                        saved_path: dir.display_root().to_path_buf(),
+                        saved_fingerprint,
+                    })
                 } else {
                     if wg.is_dir(raw_path).map_err(|err| map_write_platform_err(err, raw_path))? {
                         if let Ok(existing_dir) = wg.open_dir(raw_path)
@@ -785,29 +801,37 @@ impl ExternalPathPolicy {
                         )
                         .with_details(json!({ "path": raw_path })));
                     }
-                    let bytes = match pre_serialized {
+                    let archive_bytes = match pre_serialized {
                         Some(bytes) => bytes,
                         None => save_project_bytes(doc)?,
                     };
-                    let fp = self.write_guarded_bytes(raw_path, &bytes, WriteTargetKind::ProjectArchive, guard)?;
-                    Ok((false, bytes, display_path, Some(fp)))
+                    let bytes_len = archive_bytes.len();
+                    let fp = self.write_guarded_bytes(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
+                    Ok(SavedProjectViaPolicy {
+                        used_unpacked: false,
+                        archive_bytes,
+                        bytes_len,
+                        saved_path: display_path,
+                        saved_fingerprint: Some(fp),
+                    })
                 }
             }
             None => {
                 let (resolved, use_unpacked) = self.resolve_project_save_target(raw_path, explicit_unpacked)?;
                 if use_unpacked {
                     self.guard_unpacked_project_write(&resolved, raw_path, guard)?;
-                    save_project_unpacked_dir(doc, &resolved)?;
-                    let fp = capture_project_fingerprint(&resolved, true);
-                    let bytes = pre_serialized.unwrap_or_default();
-                    Ok((true, bytes, resolved, fp))
+                    let bytes_len = save_project_unpacked_dir(doc, &resolved)?;
+                    let saved_fingerprint = capture_project_fingerprint(&resolved, true);
+                    let archive_bytes = pre_serialized.unwrap_or_default();
+                    Ok(SavedProjectViaPolicy { used_unpacked: true, archive_bytes, bytes_len, saved_path: resolved, saved_fingerprint })
                 } else {
-                    let bytes = match pre_serialized {
+                    let archive_bytes = match pre_serialized {
                         Some(bytes) => bytes,
                         None => save_project_bytes(doc)?,
                     };
-                    let fp = self.write_guarded_bytes(raw_path, &bytes, WriteTargetKind::ProjectArchive, guard)?;
-                    Ok((false, bytes, resolved, Some(fp)))
+                    let bytes_len = archive_bytes.len();
+                    let fp = self.write_guarded_bytes(raw_path, &archive_bytes, WriteTargetKind::ProjectArchive, guard)?;
+                    Ok(SavedProjectViaPolicy { used_unpacked: false, archive_bytes, bytes_len, saved_path: resolved, saved_fingerprint: Some(fp) })
                 }
             }
         }

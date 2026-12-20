@@ -750,3 +750,240 @@ fn result_sheet_freeze_pauses_recalc_tracks_stale_and_unfreezes_cleanly() {
     let g_err = exec_cmd(&mut session, "sheet.freeze", Caller::Ui, json!({ "sheet_id": g_id.as_str() })).unwrap_err();
     assert_eq!(g_err.code, ErrorCode::BadInput);
 }
+
+#[test]
+fn wave13_sheet_pipeline_prune_clone_reorder_fingerprint_and_self_cycle() {
+    // HV-017: `sheet.applyPipeline` preserves explicit `BlandAltmanSpec.xy_compare_x_vs_y`.
+    let mut s = new_session("Wave13 Sheet");
+    exec_cmd(&mut s, "sheet.createData", Caller::Ui, json!({ "sheet_id": "xy-donor", "kind": "xy", "cols": 2, "rows": 4 })).unwrap();
+    exec_cmd(&mut s, "sheet.createData", Caller::Ui, json!({ "sheet_id": "xy-target", "kind": "xy", "cols": 2, "rows": 4 })).unwrap();
+    for sid in ["xy-donor", "xy-target"] {
+        exec_cmd(&mut s, "table.setXCells", Caller::Ui, json!({ "sheet_id": sid, "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0] })).unwrap();
+        exec_cmd(
+            &mut s,
+            "table.setCells",
+            Caller::Ui,
+            json!({
+                "sheet_id": sid,
+                "edits": [
+                    { "row": 0, "col": 0, "value": 1.1 }, { "row": 1, "col": 0, "value": 2.2 },
+                    { "row": 2, "col": 0, "value": 2.9 }, { "row": 3, "col": 0, "value": 4.1 },
+                    { "row": 0, "col": 1, "value": 10.0 }, { "row": 1, "col": 1, "value": 20.0 },
+                    { "row": 2, "col": 1, "value": 30.0 }, { "row": 3, "col": 1, "value": 40.0 }
+                ]
+            }),
+        )
+        .unwrap();
+    }
+    exec_cmd(
+        &mut s,
+        "stats.run",
+        Caller::Ui,
+        json!({ "sheet_id": "ba-donor", "source_sheet_id": "xy-donor", "kind": "bland_altman", "xy_compare_x_vs_y": true }),
+    )
+    .unwrap();
+    let app =
+        exec_cmd(&mut s, "sheet.applyPipeline", Caller::Ui, json!({ "donor_sheet_id": "xy-donor", "target_sheet_ids": ["xy-target"] })).unwrap();
+    let cloned_res_id = app.payload["targets"][0]["result_sheet_ids"][0].as_str().unwrap();
+    let cloned_rs = s.document().result_sheet(&SheetId::new(cloned_res_id)).unwrap();
+    match &cloned_rs.analysis.kind {
+        curvebook_doc::AnalysisKind::BlandAltman(ba) => assert_eq!(ba.xy_compare_x_vs_y, Some(true)),
+        other => panic!("expected BlandAltman, got {other:?}"),
+    }
+
+    // HV-230 + HV-231: `sheet.delete` prunes MonteCarloSimulation refs, protrusion_grid placements, keep_own_axis_label_panel_ids, and legacy_unverified_links.
+    let mut s_del = new_session("Wave13 Prune");
+    exec_cmd(&mut s_del, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d1", "kind": "column", "cols": 1, "rows": 3 })).unwrap();
+    exec_cmd(&mut s_del, "table.setCells", Caller::Ui, json!({ "sheet_id": "d1", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 }] })).unwrap();
+    exec_cmd(&mut s_del, "stats.run", Caller::Ui, json!({ "sheet_id": "r-target", "source_sheet_id": "d1", "kind": "descriptive" })).unwrap();
+    exec_cmd(&mut s_del, "graph.create", Caller::Ui, json!({ "sheet_id": "g-del", "data_sheet_id": "d1" })).unwrap();
+    exec_cmd(&mut s_del, "layout.create", Caller::Ui, json!({ "sheet_id": "l-1", "title": "L1" })).unwrap();
+    exec_cmd(&mut s_del, "layout.addPanel", Caller::Ui, json!({ "sheet_id": "l-1", "kind": "graph", "graph_sheet_id": "g-del" })).unwrap();
+    let panel_id = s_del.document().layout_sheet(&SheetId::new("l-1")).unwrap().spec.items[0].id().to_owned();
+    {
+        let mut doc = s_del.document().clone();
+        let mut mc_spec = curvebook_doc::MonteCarloSpec { downstream_result_sheet_id: Some(SheetId::new("r-target")), ..Default::default() };
+        mc_spec.tracked_scalars.push(curvebook_doc::MonteCarloTrackedScalar {
+            label: String::from("mean"),
+            parameter_key: String::from("mean"),
+            data_set_index: Some(0),
+            result_sheet_id: Some(SheetId::new("r-target")),
+        });
+        let mc_rs = curvebook_doc::ResultSheet::new(
+            curvebook_doc::AnalysisSpec::new("r-mc", "d1", curvebook_doc::AnalysisKind::MonteCarloSimulation(mc_spec)).unwrap(),
+        )
+        .unwrap();
+        doc.add_result_sheet(mc_rs).unwrap();
+        let lay = doc.layout_sheet_mut(&SheetId::new("l-1")).unwrap();
+        lay.spec.protrusion_grid.placements.push(curvebook_doc::GridPanelPlacement::new(panel_id.clone(), 0, 0));
+        lay.spec.keep_own_axis_label_panel_ids.push(panel_id.clone());
+        doc.legacy_unverified_links.push(curvebook_doc::LegacyLinkRef { sheet_id: SheetId::new("g-del"), region_id: String::from("reg-1") });
+        s_del = crate::Session::from_document(doc);
+    }
+    {
+        let mut doc = s_del.document().clone();
+        let to_del: std::collections::HashSet<SheetId> = [SheetId::new("r-target")].into_iter().collect();
+        super::create_delete::prune_deleted_sheets(&mut doc, &to_del);
+        if let curvebook_doc::AnalysisKind::MonteCarloSimulation(mc) = &doc.result_sheet(&SheetId::new("r-mc")).unwrap().analysis.kind {
+            assert_eq!(mc.downstream_result_sheet_id, None);
+            assert_eq!(mc.tracked_scalars[0].result_sheet_id, None);
+        } else {
+            panic!("expected MonteCarloSimulation");
+        }
+    }
+    exec_cmd(&mut s_del, "sheet.delete", Caller::Ui, json!({ "sheet_id": "g-del", "cascade": true })).unwrap();
+    let lay = s_del.document().layout_sheet(&SheetId::new("l-1")).unwrap();
+    assert!(lay.spec.protrusion_grid.placements.is_empty());
+    assert!(lay.spec.keep_own_axis_label_panel_ids.is_empty());
+    assert!(s_del.document().legacy_unverified_links.is_empty());
+
+    // HV-232: `sheet.duplicateFamily { clear_data: false }` remaps `analyzable_data.{info_sheet_id, linked_regions, floating_notes}`.
+    let mut s_fam = new_session("Wave13 Family");
+    exec_cmd(
+        &mut s_fam,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "df1", "kind": "column", "cols": 1, "rows": 2, "auto_info": true, "info_sheet_id": "inf1" }),
+    )
+    .unwrap();
+    exec_cmd(
+        &mut s_fam,
+        "table.setCells",
+        Caller::Ui,
+        json!({ "sheet_id": "df1", "edits": [{ "row": 0, "col": 0, "value": 2.0 }, { "row": 1, "col": 0, "value": 4.0 }] }),
+    )
+    .unwrap();
+    exec_cmd(&mut s_fam, "transform.run", Caller::Ui, json!({ "sheet_id": "tr1", "source_sheet_id": "df1", "kind": "normalize" })).unwrap();
+    {
+        let mut doc = s_fam.document().clone();
+        let rs = doc.result_sheet_mut(&SheetId::new("tr1")).unwrap();
+        rs.frozen = true;
+        let az = rs.analyzable_data.as_mut().unwrap();
+        az.info_sheet_id = Some(SheetId::new("inf1"));
+        az.floating_notes.push(curvebook_doc::FloatingNote::new("n1", curvebook_doc::RectPt::new(0.0, 0.0, 50.0, 20.0), "Hook {{info:inf1:K}}"));
+        s_fam = crate::Session::from_document(doc);
+    }
+    let dup = exec_cmd(&mut s_fam, "sheet.duplicateFamily", Caller::Ui, json!({ "sheet_id": "df1", "clear_data": false })).unwrap();
+    let new_info = dup.payload["info_sheet_id"].as_str().unwrap();
+    let new_res = dup.payload["result_sheet_ids"][0].as_str().unwrap();
+    let az_cloned = s_fam.document().result_sheet(&SheetId::new(new_res)).unwrap().analyzable_data.as_ref().unwrap();
+    assert_eq!(az_cloned.info_sheet_id.as_ref().map(SheetId::as_str), Some(new_info));
+    assert!(az_cloned.floating_notes[0].body_markdown.contains(new_info));
+
+    // HV-238: `sheet.reorder` on Info sheets recalculates dependent sheets when `info_sheets[0]` changes.
+    let mut s_reord = new_session("Wave13 Reorder");
+    exec_cmd(
+        &mut s_reord,
+        "sheet.createData",
+        Caller::Ui,
+        json!({ "sheet_id": "d-unpaired", "kind": "column", "cols": 1, "rows": 2, "auto_info": false }),
+    )
+    .unwrap();
+    exec_cmd(
+        &mut s_reord,
+        "table.setCells",
+        Caller::Ui,
+        json!({ "sheet_id": "d-unpaired", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }] }),
+    )
+    .unwrap();
+    {
+        let mut doc = s_reord.document().clone();
+        doc.add_info_sheet(curvebook_doc::InfoSheet::new_preseeded("i-a", "Info A").unwrap()).unwrap();
+        doc.add_info_sheet(curvebook_doc::InfoSheet::new_preseeded("i-b", "Info B").unwrap()).unwrap();
+        let spec = curvebook_doc::AnalysisSpec::new(
+            "tr-hook",
+            "d-unpaired",
+            curvebook_doc::AnalysisKind::Transform(curvebook_doc::TransformAnalysisSpec::Normalize {
+                zero_anchor: curvebook_doc::NormalizeAnchor::Hooked(curvebook_doc::HookSource::InfoConstant {
+                    info_sheet_id: None,
+                    constant_name: String::from("K"),
+                }),
+                hundred_anchor: curvebook_doc::NormalizeAnchor::FixedValue(100.0),
+                output_percent: true,
+                per_data_set: true,
+            }),
+        )
+        .unwrap();
+        let mut rs = curvebook_doc::ResultSheet::new(spec).unwrap();
+        rs.status = ResultStatus::UpToDate;
+        doc.add_result_sheet(rs).unwrap();
+        s_reord = crate::Session::from_document(doc);
+    }
+    exec_cmd(&mut s_reord, "info.setConstant", Caller::Ui, json!({ "sheet_id": "i-a", "name": "K", "value": 1.0 })).unwrap();
+    exec_cmd(&mut s_reord, "info.setConstant", Caller::Ui, json!({ "sheet_id": "i-b", "name": "K", "value": 5.0 })).unwrap();
+    let reord_out = exec_cmd(&mut s_reord, "sheet.reorder", Caller::Ui, json!({ "section": "info", "order": ["i-b", "i-a"] })).unwrap();
+    assert_eq!(
+        reord_out.payload.get("failed_count").and_then(serde_json::Value::as_u64),
+        Some(1),
+        "reordering info_sheets[0] must trigger recalculation of unscoped InfoConstant dependents: {:?}",
+        reord_out.payload
+    );
+    assert!(matches!(s_reord.document().result_sheet(&SheetId::new("tr-hook")).unwrap().status, ResultStatus::Failed { .. }));
+
+    // HV-175: `ColumnTitleValue` hooks on MultipleVariables, Nested, Survival, Contingency, and PartsOfWhole invalidate early-cutoff fingerprint on rename.
+    for (sid, kind) in
+        [("mv-ct", "multiple_variables"), ("ne-ct", "nested"), ("su-ct", "survival"), ("co-ct", "contingency"), ("pw-ct", "parts_of_whole")]
+    {
+        let mut s_fp = new_session("Wave13 FP");
+        exec_cmd(&mut s_fp, "sheet.createData", Caller::Ui, json!({ "sheet_id": sid, "kind": kind, "cols": 1, "rows": 2 })).unwrap();
+        exec_cmd(&mut s_fp, "sheet.createData", Caller::Ui, json!({ "sheet_id": "d-src", "kind": "column", "cols": 1, "rows": 2 })).unwrap();
+        exec_cmd(
+            &mut s_fp,
+            "table.setCells",
+            Caller::Ui,
+            json!({ "sheet_id": "d-src", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }] }),
+        )
+        .unwrap();
+        exec_cmd(&mut s_fp, "table.setTitles", Caller::Ui, json!({ "sheet_id": sid, "titles": ["2"] })).unwrap();
+        exec_cmd(
+            &mut s_fp,
+            "transform.run",
+            Caller::Ui,
+            json!({
+                "sheet_id": "tr-ct",
+                "source_sheet_id": "d-src",
+                "kind": "normalize",
+                "zero_anchor": { "Hooked": { "ColumnTitleValue": { "data_sheet_id": sid, "data_set_index": 0 } } },
+                "hundred_anchor": { "FixedValue": 100.0 }
+            }),
+        )
+        .unwrap();
+        let before = s_fp
+            .document()
+            .result_sheet(&SheetId::new("tr-ct"))
+            .unwrap()
+            .analyzable_data
+            .as_ref()
+            .unwrap()
+            .cell(curvebook_doc::CellCoord::new(0, 0, 0))
+            .unwrap()
+            .active_number()
+            .unwrap();
+        assert!((before - (10.0 - 2.0) / 98.0 * 100.0).abs() < 1e-6, "initial hook value failed for {kind}");
+        exec_cmd(&mut s_fp, "table.setTitles", Caller::Ui, json!({ "sheet_id": sid, "titles": ["7"] })).unwrap();
+        let after = s_fp
+            .document()
+            .result_sheet(&SheetId::new("tr-ct"))
+            .unwrap()
+            .analyzable_data
+            .as_ref()
+            .unwrap()
+            .cell(curvebook_doc::CellCoord::new(0, 0, 0))
+            .unwrap()
+            .active_number()
+            .unwrap();
+        assert!((after - (10.0 - 7.0) / 93.0 * 100.0).abs() < 1e-6, "early-cutoff fingerprint missed column title rename on {kind}");
+    }
+
+    // HV-239: topological_order still rejects self-cycles after removing redundant pre-pass.
+    let mut cyc_doc = curvebook_doc::ProjectDocument::new("SelfCyc").unwrap();
+    let mut ds = curvebook_doc::DataSheet::new(
+        "d1",
+        "D1",
+        curvebook_doc::TableArchetype::Column(curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::default(), 1, 1).unwrap()),
+    )
+    .unwrap();
+    ds.info_sheet_id = Some(SheetId::new("d1"));
+    cyc_doc.add_data_sheet(ds).unwrap();
+    assert_eq!(crate::dag::topological_order(&cyc_doc).unwrap_err().code, ErrorCode::CycleDetected);
+}

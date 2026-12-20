@@ -20,11 +20,12 @@ use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson,
     FLOATING_NOTE_COLORS, IdLookup, MAX_ARCHIVE_CELL_ATTR_RANGES, has_ext_ci, is_external_indexed_document,
     looks_like_external_indexed_document_bytes, parse_archive_color, parse_note_position, parse_rich_text_value, parse_strict_iso8601_date,
+    resolve_sheet_title,
 };
 use curvebook_format_core::archive::{
-    BoundedJsonOutcome, MAX_ARCHIVE_FILE_BYTES, StreamedDocumentOutcome, clamp_peek_schema_version, count_legacy_waffle_layouts_in_json,
-    finalize_and_migrate_streamed_document, migrate_document_json, parse_bounded_json_outcome, parse_streamed_document_outcome,
-    validate_archive_save_limits, validate_project_document_with_mode,
+    ArchiveDocumentRef, BoundedJsonOutcome, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_FILE_BYTES, MAX_ARCHIVE_UNCOMPRESSED_BYTES, StreamedDocumentOutcome,
+    clamp_peek_schema_version, count_legacy_waffle_layouts_in_json, finalize_and_migrate_streamed_document, migrate_document_json,
+    parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits, validate_project_document_with_mode,
 };
 use curvebook_format_core::csv::{CsvOptions, import_csv_to_datasheet_with_budget, parse_cell_token, parse_delimited_records};
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -33,7 +34,7 @@ use curvebook_format_core::import_common::{
     NormalizedDatasetColumn, NormalizedInfoSheetInput, NormalizedTableInput, build_info_sheet, build_table_archetype_from_normalized,
     link_info_to_data_sheet,
 };
-use curvebook_format_core::zip::{BoundedByteCounter, MAX_ZIP_UNCOMPRESSED_BYTES, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
+use curvebook_format_core::zip::{BoundedByteCounter, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
 use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title, import_pzfx_bytes_with_used_cells};
 
 /// Maximum cumulative dense `Cell` entries allocated across all tables of a `.prism` import.
@@ -80,9 +81,10 @@ fn validate_promoted_fallback_save_budget(report: &ImportReport) -> Result<(), F
     }
 
     let assets_bytes: u64 = report.document.image_assets.iter().map(|a| a.bytes.len() as u64).sum();
-    let doc_cap = curvebook_format_core::archive::MAX_ARCHIVE_ENTRY_BYTES.min(MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(assets_bytes));
+    let doc_cap = MAX_ARCHIVE_ENTRY_BYTES.min(MAX_ARCHIVE_UNCOMPRESSED_BYTES.saturating_sub(assets_bytes));
     let mut counter = BoundedByteCounter::new(doc_cap);
-    if let Err(err) = serde_json::to_writer(&mut counter, &report.document) {
+    let doc_view = ArchiveDocumentRef::from_doc(&report.document);
+    if let Err(err) = serde_json::to_writer(&mut counter, &doc_view) {
         if counter.exceeded() {
             return Err(FormatError::ZipBomb { reason: format!("archive document + promoted fallback exceeds save entry budget ({doc_cap} bytes)") });
         }
@@ -565,10 +567,7 @@ fn import_external_data_sheet(
     }
 
     let attr = doc_index.sheet_attrs.get(sheet_uid);
-    let raw_title = attr
-        .and_then(|a| a.title.clone())
-        .or_else(|| sheet_meta.title.clone())
-        .filter(|s| !s.trim().is_empty())
+    let raw_title = resolve_sheet_title(attr.and_then(|a| a.title.as_deref()), sheet_meta.title.as_deref(), sheet_meta.title_plain.as_deref())
         .unwrap_or_else(|| format!("Table {}", idx + 1));
     let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(sheet_uid), "data", idx + 1, used_ids, buf));
     let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
@@ -1059,6 +1058,20 @@ fn apply_generated_x_excluded_flags(xy: &mut curvebook_doc::XyTable, x_set: Opti
     }
 }
 
+fn parse_x_cell(raw: &str, r: usize, s: usize, elapsed_unit: Option<&str>, inp: &ExternalBuildInput<'_>) -> Cell {
+    let mut cell = parse_cell_token(raw, inp.csv_opts);
+    if let Some(unit_label) = elapsed_unit
+        && let CellValue::Text(ref text) = cell.value
+        && let Some(parsed) = crate::schema::parse_elapsed_hms_to_unit(text, unit_label)
+    {
+        cell.value = CellValue::Number(parsed);
+    }
+    if inp.x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
+        cell.excluded = true;
+    }
+    cell
+}
+
 fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, warnings: &mut Vec<ImportWarning>) -> Vec<Vec<Cell>> {
     if x_csv_cols == 0 {
         return Vec::new();
@@ -1073,17 +1086,7 @@ fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_c
     for (r, rec) in inp.records.iter().enumerate() {
         for (s, subcol) in subcolumns.iter_mut().enumerate() {
             let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
-            let mut cell = parse_cell_token(raw, inp.csv_opts);
-            if let Some(unit_label) = elapsed_unit
-                && let CellValue::Text(ref text) = cell.value
-                && let Some(parsed) = crate::schema::parse_elapsed_hms_to_unit(text, unit_label)
-            {
-                cell.value = CellValue::Number(parsed);
-            }
-            if inp.x_set.and_then(|xs| xs.replicates.get(s)).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
-                cell.excluded = true;
-            }
-            subcol.push(cell);
+            subcol.push(parse_x_cell(raw, r, s, elapsed_unit, inp));
         }
         if x_csv_cols > expected_x_subs && rec.get(rt_cols + expected_x_subs).is_some_and(|tok| !tok.trim().is_empty()) {
             dropped_date_se = true;
@@ -1108,27 +1111,30 @@ fn extract_survival_time_subcolumns(
     x_mode: &XColumnMode,
 ) -> Vec<Vec<Cell>> {
     if let XColumnMode::GeneratedSequence { start, step, .. } = x_mode {
-        let mut times = vec![Cell::empty(); row_count];
-        for (r, slot) in times.iter_mut().enumerate() {
-            let val = start + (r as f64) * step;
-            if val.is_finite() {
-                *slot = Cell::number(val);
-            }
-        }
+        let x_rep = inp.x_set.and_then(|xs| xs.replicates.first());
+        let times = (0..row_count)
+            .map(|r| {
+                let val = start + (r as f64) * step;
+                let mut cell = if val.is_finite() { Cell::number(val) } else { Cell::empty() };
+                cell.excluded = x_rep.is_some_and(|rep| rep.excluded_rows.contains(&r));
+                cell
+            })
+            .collect();
         return vec![times];
     }
     if x_csv_cols == 0 {
         return Vec::new();
     }
-    let mut times = Vec::with_capacity(inp.records.len());
-    for (r, rec) in inp.records.iter().enumerate() {
-        let raw = rec.get(rt_cols).map(String::as_str).unwrap_or("");
-        let mut cell = parse_cell_token(raw, inp.csv_opts);
-        if inp.x_set.and_then(|xs| xs.replicates.first()).is_some_and(|rep| rep.excluded_rows.contains(&r)) {
-            cell.excluded = true;
-        }
-        times.push(cell);
-    }
+    let elapsed_unit = match x_mode {
+        XColumnMode::DateOrElapsedTime { unit_label } => Some(unit_label.as_str()),
+        _ => None,
+    };
+    let times = inp
+        .records
+        .iter()
+        .enumerate()
+        .map(|(r, rec)| parse_x_cell(rec.get(rt_cols).map(String::as_str).unwrap_or(""), r, 0, elapsed_unit, inp))
+        .collect();
     vec![times]
 }
 
@@ -1165,17 +1171,13 @@ fn extract_standard_normalized_datasets(
     let is_text_mode =
         inp.sheet_meta.table.data_format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("text") || f.eq_ignore_ascii_case("text_replicates"));
 
+    let uses_own_titles = inp.sheet_meta.uses_own_subcolumn_titles();
     let mut out = Vec::with_capacity(ds_count);
     let mut csv_col_base = y_start;
     for col_idx in 0..ds_count {
         let ds_meta = inp.y_sets.get(col_idx);
         let title = ds_meta.and_then(|m| m.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings));
         let display_decimals = ds_meta.and_then(|m| m.replicates.first()).and_then(|r| r.decimals_length);
-        let subcolumn_titles = inp
-            .subcol_titles
-            .and_then(|st| st.titles_for_column(col_idx, target_subs))
-            .map(|raw| raw.into_iter().map(|t| clamp_title(&t, inp.sheet_uid, warnings)).collect());
-
         let ds_reps = ds_meta.map_or(0, |m| m.replicates.len());
         let ds_width = if ds_reps > 0 { ds_reps } else { stride };
         let use_swap_3 = match inp.plan.offset_mapping {
@@ -1183,6 +1185,16 @@ fn extract_standard_normalized_datasets(
             OffsetSubcolMapping::PlusMinusPerDataset => ds_reps >= 3,
             OffsetSubcolMapping::Direct => false,
         };
+        let mut subcolumn_titles = inp
+            .subcol_titles
+            .and_then(|st| st.titles_for_column(col_idx, target_subs, uses_own_titles))
+            .map(|raw| raw.into_iter().map(|t| clamp_title(&t, inp.sheet_uid, warnings)).collect::<Vec<String>>());
+        if use_swap_3
+            && let Some(titles) = subcolumn_titles.as_mut()
+            && titles.len() >= 3
+        {
+            titles.swap(1, 2);
+        }
         let use_dup_2 = matches!(inp.plan.offset_mapping, OffsetSubcolMapping::PlusMinusPerDataset) && !use_swap_3;
 
         let subcol_count = if use_swap_3 || use_dup_2 { 3 } else { ds_width.min(target_subs) };
@@ -1260,6 +1272,8 @@ fn extract_mv_normalized_datasets(
                 Some(VariableRole::Categorical)
             } else if ct.eq_ignore_ascii_case("label") {
                 Some(VariableRole::Label)
+            } else if ct.eq_ignore_ascii_case("continuous") || ct.eq_ignore_ascii_case("continues") {
+                Some(VariableRole::Continuous)
             } else {
                 None
             }
@@ -1272,7 +1286,7 @@ fn extract_mv_normalized_datasets(
             subcolumn_titles: None,
             subcolumns: vec![cells],
             mv_role,
-            mv_role_locked: false,
+            mv_role_locked: ds_meta.is_some_and(|m| m.is_manual),
             nested_units: None,
         });
     }
@@ -1286,13 +1300,14 @@ fn extract_nested_normalized_datasets(
     warnings: &mut Vec<ImportWarning>,
 ) -> Vec<NormalizedDatasetColumn> {
     let units = inp.plan.subcolumn_mode.subcolumn_count().max(1);
+    let uses_own_titles = inp.sheet_meta.uses_own_subcolumn_titles();
     let mut out = Vec::with_capacity(ds_count);
     let mut csv_col_base = y_start;
     for col_idx in 0..ds_count {
         let ds_meta = inp.y_sets.get(col_idx);
         let title = ds_meta.and_then(|m| m.title_markup.as_deref()).map(|t| clamp_title(t, inp.sheet_uid, warnings));
         let effective_title = title.clone().unwrap_or_else(|| default_column_label(col_idx));
-        let subcolumn_titles = inp.subcol_titles.and_then(|st| st.titles_for_column(col_idx, units)).map(|raw| {
+        let subcolumn_titles = inp.subcol_titles.and_then(|st| st.titles_for_column(col_idx, units, uses_own_titles)).map(|raw| {
             raw.into_iter()
                 .enumerate()
                 .map(|(u, t)| if t.trim().is_empty() { format!("{effective_title}:{}", u + 1) } else { clamp_title(&t, inp.sheet_uid, warnings) })
@@ -1398,8 +1413,8 @@ fn import_external_info_sheets(
         };
 
         let attr = doc_index.sheet_attrs.get(info_uid);
-        let raw_title =
-            attr.and_then(|a| a.title.clone()).or(info_meta.title).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| format!("Info {}", idx + 1));
+        let raw_title = resolve_sheet_title(attr.and_then(|a| a.title.as_deref()), info_meta.title.as_deref(), info_meta.title_plain.as_deref())
+            .unwrap_or_else(|| format!("Info {}", idx + 1));
         let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(info_uid), "info", idx + 1, used_ids, buf));
         let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 

@@ -273,8 +273,8 @@ pub(super) fn parse_rotation_deg(val: Option<f64>, current: f64) -> Result<f64, 
     let Some(deg) = val else {
         return Ok(current);
     };
-    if !deg.is_finite() {
-        return Err(bad_input_ptr("/rotation_deg", "`rotation_deg` must be finite"));
+    if !deg.is_finite() || !(-3600.0..=3600.0).contains(&deg) {
+        return Err(bad_input_ptr("/rotation_deg", "`rotation_deg` must be a finite number in [-3600, 3600]"));
     }
     Ok(deg)
 }

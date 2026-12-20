@@ -88,7 +88,9 @@ pub fn resolve_json_target_by_name_or_id(doc: &ProjectDocument, sheet: Option<&s
     if let Some(needle) = sheet {
         let found = find_sheet_id_by_name(&doc.result_sheets, needle, |r| &r.id, |r| r.title())
             .or_else(|| find_sheet_id_by_name(&doc.data_sheets, needle, |d| &d.id, |d| &d.title))
-            .or_else(|| find_sheet_id_by_name(&doc.info_sheets, needle, |s| &s.id, |s| &s.title));
+            .or_else(|| find_sheet_id_by_name(&doc.info_sheets, needle, |s| &s.id, |s| &s.title))
+            .or_else(|| find_sheet_id_by_name(&doc.graph_sheets, needle, |g| &g.id, |g| &g.title))
+            .or_else(|| find_sheet_id_by_name(&doc.layout_sheets, needle, |l| &l.id, |l| &l.title));
         let id = found.ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("sheet `{needle}` not found for JSON export")))?;
         let label = id.as_str().to_owned();
         return Ok((ExportTarget::Explicit(id), Some(label)));

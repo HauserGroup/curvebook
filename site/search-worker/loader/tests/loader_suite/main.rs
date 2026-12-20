@@ -141,6 +141,11 @@ fn urls_resolve_against_the_staged_path() {
     assert_eq!(resolve("manual/latest/a.html", "./b.html").as_deref(), Some("https://curvebook.org/manual/latest/b.html"));
     assert_eq!(resolve("manual/latest/a.html", "#top").as_deref(), Some("https://curvebook.org/manual/latest/a.html#top"));
     assert_eq!(resolve("manual/latest/a.html", "/faq.html").as_deref(), Some("https://curvebook.org/faq.html"));
+    assert_eq!(resolve("manual/latest/az-index.html", "../../index.html").as_deref(), Some("https://curvebook.org/"));
+    assert_eq!(resolve("manual/latest/az-index.html", "../../index.html#features").as_deref(), Some("https://curvebook.org/#features"));
+    assert_eq!(resolve("index.html", "/index.html").as_deref(), Some("https://curvebook.org/"));
+    assert_eq!(resolve("index.html", "/index.html#features").as_deref(), Some("https://curvebook.org/#features"));
+    assert_eq!(resolve("manual/latest/az-index.html", "index.html").as_deref(), Some("https://curvebook.org/manual/latest/index.html"));
     assert_eq!(
         resolve("manual/latest/az-index.html", "registry/commands.html#cmd:create").as_deref(),
         Some("https://curvebook.org/manual/latest/registry/commands.html#cmd:create")

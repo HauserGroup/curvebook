@@ -312,7 +312,7 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
         std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)).expect("chmod tempdir 0700");
     }
     let port = 52411;
-    let fake_env = |key: &str| -> Option<OsString> {
+    let fake_env = |key: &str| -> Option<std::ffi::OsString> {
         match key {
             "HOME" | "USERPROFILE" | "APPDATA" | "XDG_CONFIG_HOME" => Some(tmp_dir.as_os_str().to_os_string()),
             _ => None,
@@ -623,4 +623,40 @@ fn ok_json_enforces_default_wire_budget_and_returns_structured_resource_limit_er
         serialized_json_len_bounded(&res, MAX_TOOL_RESULT_WIRE_BYTES).is_some(),
         "returned structured error must fit within MAX_TOOL_RESULT_WIRE_BYTES"
     );
+}
+
+#[test]
+fn control_token_file_uses_platform_4096_limit_and_control_auth_validation() {
+    let tmp_dir = std::env::temp_dir().join(format!("cb-mcp-tok-4096-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+    }
+    let port = 49_876_u16;
+    let fake_env = |key: &str| -> Option<std::ffi::OsString> {
+        match key {
+            "HOME" | "USERPROFILE" | "APPDATA" | "XDG_CONFIG_HOME" => Some(tmp_dir.as_os_str().to_os_string()),
+            _ => None,
+        }
+    };
+    let tok_path = super::live_control::control_token_file_path_with_env(port, &fake_env).expect("token path");
+    // 2048-byte file (between legacy 1024 and platform 4096 limit) with valid trimmed token succeeds.
+    let mut padded = b"valid-token-4096".to_vec();
+    padded.resize(2048, b'\n');
+    curvebook_platform::private_fs::write_private_secret_file(&tok_path, &padded).expect("write 2048B token file");
+    assert_eq!(
+        super::live_control::resolve_default_control_token_with_env(port, &fake_env).expect("accept 2048B token file"),
+        Some(String::from("valid-token-4096"))
+    );
+
+    // > MAX_CONTROL_TOKEN_FILE_BYTES (4096) rejected.
+    let mut oversized = b"valid-token-4096".to_vec();
+    oversized.resize(curvebook_platform::private_fs::MAX_CONTROL_TOKEN_FILE_BYTES + 1, b'\n');
+    curvebook_platform::private_fs::write_private_secret_file(&tok_path, &oversized).expect("write oversized token file");
+    assert!(super::live_control::resolve_default_control_token_with_env(port, &fake_env).is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

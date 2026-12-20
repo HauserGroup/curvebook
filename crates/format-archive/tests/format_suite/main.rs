@@ -5,3 +5,4 @@
 mod common;
 
 mod external_archive_interop;
+mod prism_import_export;

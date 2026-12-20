@@ -25,6 +25,12 @@ const MAX_FIGURE_DIM_EMU: i64 = 100 * EMU_PER_INCH;
 /// DrawingML extension URI for embedded SVG vector blips (`asvg:svgBlip`).
 pub(crate) const SVG_BLIP_EXT_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 
+/// XML namespace for DrawingML (`a:`).
+pub(crate) const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// XML namespace for Office Open XML relationships (`r:`).
+pub(crate) const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
 /// XML namespace for `asvg:svgBlip` vector extensions inside `<a:blip>`.
 pub(crate) const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 

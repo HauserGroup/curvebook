@@ -54,7 +54,8 @@ pub use categorical::{ContingencyTable, PartsOfWholeTable, SliceFraction, Surviv
 pub use column_grouped::{ColumnDesignHint, ColumnTable, GroupedTable, PairedRowsReport, ThreeWayColumnGrouping};
 pub use common::{CellCoord, DataSetColumn, SequenceProgression, default_column_label};
 pub use multivariate::{
-    CategoricalLevelSummary, LevelOrderKind, LevelOrderSpec, MultipleVariablesTable, VariableColumn, VariableRole, VariableSource,
+    CategoricalLevelSummary, LevelOrderKind, LevelOrderSpec, MAX_CALCULATED_FORMULA_BYTES, MultipleVariablesTable, VariableColumn, VariableRole,
+    VariableSource, natural_case_insensitive_cmp,
 };
 pub(crate) use nested::format_nested_subcolumn_title;
 pub use nested::{NestedGroupColumn, NestedTable};
@@ -267,14 +268,14 @@ impl TableArchetype {
     /// (`G10` single source of truth for import budget checks).
     #[must_use]
     pub fn allocated_cell_slots(&self) -> usize {
-        let dataset_slots: usize =
-            self.data_set_columns().map_or(0, |cols| cols.iter().map(|c| c.cells.len().saturating_mul(c.subcolumn_count())).sum());
+        let sum_grid = |rows: &[Vec<Cell>]| rows.iter().map(Vec::len).fold(0usize, usize::saturating_add);
+        let dataset_slots = self.data_set_columns().map_or(0, |cols| cols.iter().map(|c| sum_grid(&c.cells)).fold(0usize, usize::saturating_add));
         match self {
-            Self::Xy(t) => t.x_cells.len().saturating_mul(t.x_cells.first().map_or(0, Vec::len)).saturating_add(dataset_slots),
+            Self::Xy(t) => sum_grid(&t.x_cells).saturating_add(dataset_slots),
             Self::Survival(t) => t.times.len().saturating_add(dataset_slots),
             Self::Column(_) | Self::Grouped(_) | Self::Contingency(_) | Self::PartsOfWhole(_) => dataset_slots,
-            Self::MultipleVariables(t) => t.variables.iter().map(|v| v.cells.len()).sum(),
-            Self::Nested(t) => t.groups.iter().map(|g| g.cells.len().saturating_mul(g.cells.first().map_or(0, Vec::len))).sum(),
+            Self::MultipleVariables(t) => t.variables.iter().map(|v| v.cells.len()).fold(0usize, usize::saturating_add),
+            Self::Nested(t) => t.groups.iter().map(|g| sum_grid(&g.cells)).fold(0usize, usize::saturating_add),
         }
     }
 

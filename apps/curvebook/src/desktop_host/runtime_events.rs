@@ -266,7 +266,7 @@ impl DesktopHostRuntime {
                     return Ok(win_id);
                 }
                 let deferred_seed = clean_native_archive_path(&session).is_some();
-                let (final_dir, final_journal) = open_fresh_journal_for_seeded_session_with_options(
+                let (final_dir, final_journal, seeded_deferred) = open_fresh_journal_for_seeded_session_with_options(
                     &SeededJournalOpenSpec {
                         root: &dir,
                         candidate_dir: &journal_dir,
@@ -279,7 +279,7 @@ impl DesktopHostRuntime {
                     &session,
                 )?;
                 let win_id = self.install_window_session(id, session, viewport, Some((final_dir, final_journal, None)))?;
-                if deferred_seed && let Ok(win) = self.window_mut(win_id) {
+                if seeded_deferred && let Ok(win) = self.window_mut(win_id) {
                     win.deferred_journal_seed = true;
                     win.last_checkpoint_mutation_seq = None;
                 }
@@ -1059,9 +1059,15 @@ impl DesktopHostRuntime {
                 win.app_mut().record_recent_file(&path.to_string_lossy());
                 win.dirty_commands.clear();
                 win.recovered_unsaved_checkpoint = false;
-                if clean_native_archive_path(win.app.session()).is_some() {
-                    win.deferred_journal_seed = true;
-                    win.last_checkpoint_mutation_seq = None;
+                if let Some(archive_path) = clean_native_archive_path(win.app.session()).map(Path::to_path_buf) {
+                    if win.recovery_journal.is_some() {
+                        // Overwrite any prior-project `snapshot.cbj` / `ops.journal` in this active
+                        // recovery dir so a crash or clean-close restart never resurrects it (`HV-389`).
+                        win.checkpoint_recovery_journal_from_saved_file(&archive_path)?;
+                    } else {
+                        win.deferred_journal_seed = true;
+                        win.last_checkpoint_mutation_seq = None;
+                    }
                 } else {
                     let _ = win.checkpoint_recovery_journal()?;
                 }

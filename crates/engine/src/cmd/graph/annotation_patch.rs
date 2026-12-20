@@ -101,6 +101,9 @@ pub(super) fn parse_annotation_shorthand(doc: &ProjectDocument, params: &Value) 
             let stroke_color = obj.get("stroke_color").filter(|v| !v.is_null()).map(parse_rgba8).transpose()?.unwrap_or(Rgba8::BLACK);
             let fill_color = obj.get("fill_color").filter(|v| !v.is_null()).map(parse_rgba8).transpose()?;
             let stroke_width_pt = opt_ann_f64(obj, "stroke_width_pt", 1.0)?;
+            if !stroke_width_pt.is_finite() || stroke_width_pt < 0.0 {
+                return Err(bad_input_ptr("/stroke_width_pt", "`stroke_width_pt` must be a finite non-negative number"));
+            }
             let dash = obj.get("dash").filter(|v| !v.is_null()).map(parse_line_dash_style).transpose()?.unwrap_or(LineDashStyle::Solid);
             Ok(GraphAnnotation::Shape { kind: shape_kind, bounds_pt, stroke_color, stroke_width_pt, dash, fill_color })
         }
@@ -564,12 +567,22 @@ struct AxisThresholdPatch {
 
 pub(super) fn parse_axis_threshold(val: &Value) -> Result<AxisThreshold, EngineError> {
     let patch: AxisThresholdPatch = deserialize_patch(val, "threshold")?;
+    if !patch.value.is_finite() {
+        return Err(bad_input_ptr("/value", "threshold `value` must be finite"));
+    }
+    if patch.shade_to.is_some_and(|v| !v.is_finite()) {
+        return Err(bad_input_ptr("/shade_to", "threshold `shade_to` must be finite"));
+    }
+    let stroke_width_pt = patch.stroke_width_pt.unwrap_or(1.0);
+    if !stroke_width_pt.is_finite() || stroke_width_pt < 0.0 {
+        return Err(bad_input_ptr("/stroke_width_pt", "`stroke_width_pt` must be a finite non-negative number"));
+    }
     Ok(AxisThreshold {
         value: patch.value,
         shade_to: patch.shade_to,
         color: patch.color.as_ref().map(parse_rgba8).transpose()?.unwrap_or_else(|| Rgba8::rgb(120, 120, 120)),
         dash_style: patch.dash_style.as_ref().map(parse_line_dash_style).transpose()?.unwrap_or(LineDashStyle::Dashed),
-        stroke_width_pt: patch.stroke_width_pt.unwrap_or(1.0),
+        stroke_width_pt,
         label: patch.label,
     })
 }

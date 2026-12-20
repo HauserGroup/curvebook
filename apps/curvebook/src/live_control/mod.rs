@@ -289,3 +289,37 @@ impl LiveControlChannel {
         self
     }
 }
+
+pub(super) fn live_request_blocked_by_background_task(method: &str, params: &Value) -> bool {
+    match method {
+        "command_batch" => true,
+        "command" | "ui.invoke_menu" => params
+            .get("command_id")
+            .or_else(|| params.get("id"))
+            .and_then(Value::as_str)
+            .is_some_and(crate::desktop_host::command_may_mutate_for_background_guard),
+        _ => false,
+    }
+}
+
+impl crate::gui_window::CurveBookNativeApp {
+    pub(crate) fn fail_deferred_live_requests(&mut self, reason: &str) {
+        if let Some(pending) = self.live.pending_live_action.take() {
+            let _ = pending.req.reply_tx.send(Err(String::from(reason)));
+        }
+        for deferred in self.live.deferred_live_requests.drain(..) {
+            let _ = deferred.req.reply_tx.send(Err(String::from(reason)));
+        }
+    }
+
+    pub(crate) fn drain_pending_control_on_exit(&mut self) {
+        self.fail_deferred_live_requests("desktop window is closing");
+        let Some(ctrl) = self.live.live_control.take() else {
+            return;
+        };
+        ctrl.shutdown.store(true, Ordering::Release);
+        while let Ok(req) = ctrl.request_rx.try_recv() {
+            let _ = req.reply_tx.send(Err(String::from("desktop window is closing")));
+        }
+    }
+}

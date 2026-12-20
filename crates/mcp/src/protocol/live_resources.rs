@@ -169,7 +169,7 @@ pub(super) fn read_live_resource(state: &mut McpServerState, uri: &str) -> Resul
             return Err(ResourceError::InvalidUri(String::from("result:// URI requires a non-empty result sheet id")));
         }
         let exported = state
-            .send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": true, "require_section": "results" }))
+            .send_live_control("doc.export", json!({ "format": "json", "sheet_id": id_str, "pretty": false, "require_section": "results" }))
             .map_err(|err| map_live_resource_error(uri, &err))?;
         if let Some(section) = exported.get("section").and_then(Value::as_str)
             && !(section.eq_ignore_ascii_case("results") || section.eq_ignore_ascii_case("analyses"))

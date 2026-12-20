@@ -260,3 +260,45 @@ test('adversarial long unknown multi-term query stays under 10 ms CPU budget', (
   assert.equal(SEARCH_OPTIONS.maxFuzzy, 2)
   assert.ok(elapsedMs < 10, `expected adversarial query < 10 ms, took ${elapsedMs.toFixed(2)} ms`)
 })
+
+test('query containing {{MAIN}} does not inject article markup into <title>', async () => {
+  const { res, html } = await search('{{MAIN}}')
+  assert.equal(res.status, 200)
+  const titleMatch = html.match(/<title>([\s\S]*?)<\/title>/)
+  assert.ok(titleMatch)
+  assert.ok(titleMatch[1].includes('{{MAIN}}'))
+  assert.ok(!titleMatch[1].includes('<article'))
+  const mainMatch = html.match(/<main id="main">([\s\S]*?)<\/main>/)
+  assert.ok(mainMatch)
+  assert.ok(mainMatch[1].includes('<article class="overview doc-body">'))
+  assert.ok(mainMatch[1].includes('<form'))
+})
+
+test('punctuation-separated queries are capped at MAX_QUERY_TERMS', () => {
+  const tokens = SEARCH_OPTIONS.tokenize('---' + Array.from({ length: 40 }, (_, i) => `term${i}`).join('-'))
+  assert.equal(tokens.length, MAX_QUERY_TERMS)
+  assert.deepEqual(tokens, ['term0', 'term1', 'term2', 'term3', 'term4', 'term5', 'term6', 'term7'])
+  // A punctuation-joined query with 10 terms ignores terms beyond MAX_QUERY_TERMS.
+  const index = makeIndex()
+  const q = Array.from({ length: MAX_QUERY_TERMS }, (_, i) => `miss${i}`).join('-') + '-welch'
+  const res = runSearch(index, q)
+  assert.equal(res.hits.length, 0)
+})
+
+test('makeSnippet never splits UTF-16 surrogate pairs at cutoff', () => {
+  // Mathematical italic sigma (U+1D70E) is a UTF-16 surrogate pair (2 code units).
+  const body = 'a'.repeat(259) + '\u{1D70E}' + 'b'.repeat(20)
+  const snippet = makeSnippet(body, new Set())
+  assert.ok(snippet.endsWith(' …'))
+  // No unpaired high surrogate (0xD800..=0xDBFF) or low surrogate (0xDC00..=0xDFFF).
+  for (let i = 0; i < snippet.length; i++) {
+    const code = snippet.charCodeAt(i)
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = snippet.charCodeAt(i + 1)
+      assert.ok(next >= 0xDC00 && next <= 0xDFFF, `lone high surrogate at index ${i}`)
+      i += 1
+    } else {
+      assert.ok(code < 0xDC00 || code > 0xDFFF, `lone low surrogate at index ${i}`)
+    }
+  }
+})

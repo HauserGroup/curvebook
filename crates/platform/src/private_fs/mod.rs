@@ -41,8 +41,8 @@ pub use unix::{
 #[cfg(windows)]
 pub(crate) use windows::{apply_windows_private_acl, current_windows_user_sid, verify_windows_sddl};
 
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+#[cfg(any(windows, test))]
+pub(crate) const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 /// Resolved directory for storing per-port CurveBook control authentication tokens.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -465,15 +465,27 @@ pub(super) fn io_err(context: &str, err: &std::io::Error) -> PlatformError {
     PlatformError::Io { context: context.to_owned(), message: err.to_string() }
 }
 
+/// Return `true` if `meta` is a symlink or (on Windows) a name-surrogate reparse point
+/// (symbolic link, directory junction, or volume mount point).
+///
+/// Rust's `std::fs::FileType::is_symlink()` on Windows queries `FileAttributeTagInfo` and tests
+/// `FILE_ATTRIBUTE_REPARSE_POINT && (reparse_tag & 0x2000_0000 != 0)` (`IsReparseTagNameSurrogate`),
+/// so symlinks and mount points are rejected while non-surrogate reparse points such as cloud-file
+/// placeholders and deduplicated files remain readable (`CB-1361`).
 pub(crate) fn is_unsafe_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
+    meta.file_type().is_symlink()
+}
+
+/// Return `true` when Windows file attributes carry `FILE_ATTRIBUTE_REPARSE_POINT` without a
+/// name-surrogate tag (for example cloud-file placeholders or deduplicated files; `CB-1361`).
+#[cfg(any(windows, test))]
+pub(crate) const fn is_windows_non_surrogate_reparse_attrs(file_attributes: u32, is_symlink: bool) -> bool {
+    (file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && !is_symlink
+}
+
+#[cfg(windows)]
+pub(crate) fn is_non_surrogate_reparse_point(meta: &std::fs::Metadata) -> bool {
+    is_windows_non_surrogate_reparse_attrs(meta.file_attributes(), meta.file_type().is_symlink())
 }
 
 #[cfg(not(feature = "confined-fs"))]

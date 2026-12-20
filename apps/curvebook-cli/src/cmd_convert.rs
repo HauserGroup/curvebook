@@ -202,21 +202,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
                 };
                 if !recalc_seeds.is_empty() {
                     let budget = crate::cmd_run_batch::RunBudget::default_budget();
-                    let _watchdog = budget.start_deadline_watchdog();
-                    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(&mut loaded.doc, &recalc_seeds, Some(&budget.cancelled)) {
-                        Ok(report) => {
-                            if !report.failed_result_sheets.is_empty() {
-                                let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
-                                loaded.warnings.push(format!(
-                                    "failed_recalculation: recalculated pending analyses before export; {} failed ({failed})",
-                                    report.failed_result_sheets.len()
-                                ));
-                            }
-                        }
-                        Err(err) => {
-                            loaded.warnings.push(recalculation_failed_warning(format, &err));
-                        }
-                    }
+                    recalculate_dirty_for_export(&mut loaded.doc, &recalc_seeds, format, &budget, &mut loaded.warnings)?;
                 }
             }
         }
@@ -914,6 +900,39 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
         return Ok(false);
     }
     Ok(true)
+}
+
+fn recalculate_dirty_for_export(
+    doc: &mut ProjectDocument,
+    recalc_seeds: &[SheetId],
+    format: ExportFormat,
+    budget: &crate::cmd_run_batch::RunBudget,
+    warnings: &mut Vec<String>,
+) -> Result<(), CliError> {
+    if recalc_seeds.is_empty() {
+        return Ok(());
+    }
+    budget.check()?;
+    let _watchdog = budget.start_deadline_watchdog();
+    match curvebook_engine::dag::recalculate_dirty_with_report_cancellable(doc, recalc_seeds, Some(&budget.cancelled)) {
+        Ok(report) => {
+            budget.check()?;
+            if !report.failed_result_sheets.is_empty() {
+                let failed = report.failed_result_sheets.iter().map(SheetId::as_str).collect::<Vec<_>>().join(", ");
+                warnings.push(format!(
+                    "failed_recalculation: recalculated pending analyses before export; {} failed ({failed})",
+                    report.failed_result_sheets.len()
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.code == curvebook_doc::ErrorCode::Cancelled => Err(CliError::Engine(err)),
+        Err(err) => {
+            budget.check()?;
+            warnings.push(recalculation_failed_warning(format, &err));
+            Ok(())
+        }
+    }
 }
 
 #[cfg(test)]

@@ -131,30 +131,14 @@ pub(crate) fn resolve_source_data_sheet_slices<'a>(
     result_sheets: &'a [curvebook_doc::ResultSheet],
     source_id: &curvebook_doc::SheetId,
 ) -> Option<&'a curvebook_doc::DataSheet> {
-    let mut cursor = source_id;
-    let mut visited = std::collections::HashSet::new();
-    while visited.insert(cursor) {
-        if let Some(ds) = data_sheets.iter().find(|d| &d.id == cursor) {
-            return Some(ds);
-        }
-        let res = result_sheets.iter().find(|r| &r.id == cursor)?;
-        if matches!(res.status, curvebook_doc::ResultStatus::Failed { .. }) {
-            return None;
-        }
-        if let Some(ref analyzable) = res.analyzable_data {
-            return Some(analyzable);
-        }
-        let next_src = res.analysis.source_sheet_id.as_ref()?;
-        cursor = next_src;
-    }
-    None
+    ProjectDocument::resolve_source_data_sheet_slices(data_sheets, result_sheets, source_id)
 }
 
 /// Resolve a graph or analysis source sheet ID (`DataSheet` or `ResultSheet`) to its backing
 /// [`curvebook_doc::DataSheet`], checking a non-failed result sheet's `analyzable_data` before
 /// walking upstream sources and stopping with `None` on [`curvebook_doc::ResultStatus::Failed`].
 pub(crate) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &curvebook_doc::SheetId) -> Option<&'a curvebook_doc::DataSheet> {
-    resolve_source_data_sheet_slices(&doc.data_sheets, &doc.result_sheets, source_id)
+    doc.resolve_source_data_sheet(source_id)
 }
 
 pub(crate) fn resolve_graph_create_source_sheet<'a>(

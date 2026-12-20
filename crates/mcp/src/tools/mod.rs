@@ -39,7 +39,7 @@ pub use dispatch::{call_tool, call_tool_with_cancel};
 pub use live_control::GuiSessionHost;
 pub(crate) use live_control::{MAX_CONTROL_RESPONSE_BYTES, dispatch_gui_backend};
 
-pub(super) const MAX_BATCH_COMMANDS: usize = 1_000;
+pub(crate) const MAX_BATCH_COMMANDS: usize = 1_000;
 const MAX_PRE_CANCELLED_IDS: usize = 256;
 
 /// Maximum wire-serialized byte size permitted for a single [`ToolCallResult`] payload

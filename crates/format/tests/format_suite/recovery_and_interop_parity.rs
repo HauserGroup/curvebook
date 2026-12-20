@@ -112,7 +112,11 @@ fn directory_journal_detects_mid_journal_crc_corruption_without_leaving_phantom_
     fs::write(dir.child(JOURNAL_FILE_NAME), tampered).unwrap();
 
     assert!(matches!(open_dir_journal(dir.path(), "w2", 1_000, 5_000), Err(FormatError::CorruptCrc { .. })));
-    assert!(!dir.child(LOCKFILE_NAME).exists());
+    // HV-448: failed recovery must not leave w2's active lock behind, and must restore the evicted
+    // stale w1 lock so the crashed directory remains visible to future recovery scans.
+    let restored_lease = DirectoryJournalBackend::open_dir(dir.path()).unwrap().read_lease().unwrap().expect("stale w1 lock restored");
+    assert_eq!(restored_lease.owner_id, "w1");
+    assert!(restored_lease.is_stale(5_000));
 }
 
 #[test]

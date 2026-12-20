@@ -232,7 +232,7 @@ impl CurveBookNativeApp {
 
     /// Returns `true` when a background desktop task is currently running for `window_id`.
     #[must_use]
-    pub(super) fn has_active_background_task_on(&self, window_id: DesktopWindowId) -> bool {
+    pub(crate) fn has_active_background_task_on(&self, window_id: DesktopWindowId) -> bool {
         self.background.active.as_ref().is_some_and(|task| task.window_id == window_id)
     }
 

@@ -803,7 +803,7 @@ fn parse_table_element(
     let subcolumn_mode = widen_y_subcolumn_mode(kind, y_resolution.mode, &parsed_y)?;
     let y_err_meta = ErrorSubcolumnMeta { mode: subcolumn_mode, is_plus_minus: y_resolution.is_plus_minus, is_no_n: y_resolution.is_no_n };
     for col in &mut parsed_y {
-        normalize_error_subcolumns(&mut col.subcolumns, &col.sub_titles, y_err_meta, (id.as_str(), &col.title), warnings);
+        normalize_error_subcolumns(&mut col.subcolumns, &mut col.sub_titles, y_err_meta, (id.as_str(), &col.title), warnings);
     }
 
     let max_y_rows = parsed_y.iter().flat_map(|col| col.subcolumns.iter().map(Vec::len)).max().unwrap_or(0);
@@ -963,7 +963,7 @@ fn parse_table_x_column<'a>(
         is_plus_minus: x_resolution.is_plus_minus,
         is_no_n: x_resolution.is_no_n,
     };
-    normalize_error_subcolumns(&mut x_cols, &x_sub_titles, x_err_meta, (table_id, &x_title), warnings);
+    normalize_error_subcolumns(&mut x_cols, &mut x_sub_titles, x_err_meta, (table_id, &x_title), warnings);
 
     Ok(ParsedXColumn {
         source_el: chosen_el,
@@ -2383,7 +2383,7 @@ struct ErrorSubcolumnMeta {
 
 fn normalize_error_subcolumns(
     subcolumns: &mut Vec<Vec<Cell>>,
-    sub_titles: &[Option<String>],
+    sub_titles: &mut [Option<String>],
     meta: ErrorSubcolumnMeta,
     location: (&str, &str),
     warnings: &mut Vec<ImportWarning>,
@@ -2396,40 +2396,37 @@ fn normalize_error_subcolumns(
     if meta.is_plus_minus && non_empty_count == 2 {
         if let Some(err_col) = subcolumns.get(1).cloned() {
             subcolumns.push(err_col);
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::CoercedValue,
-                table_id,
-                format!(
-                    "table `{table_id}` column `{col_label}` used 2-subcolumn PlusMinus format; duplicated ±Error into both -Error and +Error slots"
-                ),
-            ));
+            let msg = format!(
+                "table `{table_id}` column `{col_label}` used 2-subcolumn PlusMinus format; duplicated ±Error into both -Error and +Error slots"
+            );
+            warnings.push(ImportWarning::new(ImportWarningKind::CoercedValue, table_id, msg));
         }
         return;
     }
     if non_empty_count == 2 && meta.mode.subcolumn_count() == 3 {
         if !meta.is_no_n {
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::MissingMetadata,
-                table_id,
-                format!(
-                    "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; third subcolumn (N/limit) left empty",
-                    meta.mode
-                ),
-            ));
+            let msg = format!(
+                "table `{table_id}` column `{col_label}` has 2 summary subcolumns for mode {:?}; third subcolumn (N/limit) left empty",
+                meta.mode
+            );
+            warnings.push(ImportWarning::new(ImportWarningKind::MissingMetadata, table_id, msg));
         }
         return;
     }
-    if matches!(meta.mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits) && subcolumns.len() >= 3 {
-        let first_hint = sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref()));
-        let second_hint = sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref()));
-        if first_hint == Some(true) && second_hint == Some(false) {
-            subcolumns.swap(1, 2);
-            warnings.push(ImportWarning::new(
-                ImportWarningKind::CoercedValue,
-                table_id,
-                format!("reordered asymmetric error subcolumns in table `{table_id}` column `{col_label}` to place Lower/-Error before Upper/+Error"),
-            ));
+    if matches!(meta.mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits)
+        && subcolumns.len() >= 3
+        && sub_titles.get(1).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(true)
+        && sub_titles.get(2).and_then(|o| classify_limit_sign_hint(o.as_deref())) == Some(false)
+    {
+        subcolumns.swap(1, 2);
+        if sub_titles.len() >= 3 {
+            sub_titles.swap(1, 2);
         }
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::CoercedValue,
+            table_id,
+            format!("reordered asymmetric error subcolumns in table `{table_id}` column `{col_label}` to place Lower/-Error before Upper/+Error"),
+        ));
     }
 }
 

@@ -2,10 +2,10 @@
 // so tests run it in Node without Cloudflare. Search words are used only to build the response;
 // nothing here stores or logs them.
 
-import { INDEX_OPTIONS, SEARCH_OPTIONS, WORD_RUN, foldTerm } from './options.mjs'
+import { INDEX_OPTIONS, MAX_QUERY_TERMS, SEARCH_OPTIONS, WORD_RUN, foldTerm } from './options.mjs'
 
+export { MAX_QUERY_TERMS }
 export const MAX_QUERY_CHARS = 200
-export const MAX_QUERY_TERMS = 8
 export const MAX_RESULTS = 20
 const SNIPPET_CHARS = 220
 const MAX_SNIPPET_OVERRUN = 40
@@ -56,13 +56,13 @@ export function normaliseQuery (raw) {
  */
 export function makeSnippet (body, matched) {
   if (!body) return ''
-  const re = new RegExp(WORD_RUN.source, 'gu')
+  WORD_RUN.lastIndex = 0
   const hasTerms = matched && matched.size > 0
   let first = null
   const recent = []
   let m
   if (hasTerms) {
-    while ((m = re.exec(body)) !== null) {
+    while ((m = WORD_RUN.exec(body)) !== null) {
       const wStart = m.index
       const wEnd = wStart + m[0].length
       if (matched.has(foldTerm(m[0]))) {
@@ -92,7 +92,7 @@ export function makeSnippet (body, matched) {
     if (end < body.length && first.end >= end) {
       end = Math.min(first.end, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
     } else {
-      while ((m = re.exec(body)) !== null) {
+      while ((m = WORD_RUN.exec(body)) !== null) {
         const wStart = m.index
         const wEnd = wStart + m[0].length
         let reachedEnd = false
@@ -107,14 +107,20 @@ export function makeSnippet (body, matched) {
       }
     }
   } else if (end < body.length) {
-    const cutRe = new RegExp(WORD_RUN.source, 'gu')
-    while ((m = cutRe.exec(body)) !== null) {
+    WORD_RUN.lastIndex = 0
+    while ((m = WORD_RUN.exec(body)) !== null) {
       const wEnd = m.index + m[0].length
       if (wEnd >= end) {
         end = Math.min(wEnd, start + SNIPPET_CHARS + MAX_SNIPPET_OVERRUN, body.length)
         break
       }
     }
+  }
+
+  // Avoid splitting a UTF-16 surrogate pair at the snippet cutoff.
+  if (end > start && end < body.length) {
+    const code = body.charCodeAt(end - 1)
+    if (code >= 0xD800 && code <= 0xDBFF) end -= 1
   }
 
   let html = start > 0 ? '… ' : ''
@@ -133,8 +139,11 @@ export function makeSnippet (body, matched) {
 }
 
 function fill (shell, title, main) {
-  // Function replacers, so `$` sequences in the inserted text are never interpreted.
-  return shell.replace('{{TITLE}}', () => escapeHtml(title)).replace('{{MAIN}}', () => `<article class="overview doc-body">${main}</article>`)
+  // Single-pass replacement with a function replacer so `{{MAIN}}` or `$` sequences inside `title`
+  // are never re-scanned or interpreted.
+  return shell.replace(/\{\{(TITLE|MAIN)\}\}/g, (_, key) =>
+    key === 'TITLE' ? escapeHtml(title) : `<article class="overview doc-body">${main}</article>`
+  )
 }
 
 function searchForm (query) {
@@ -215,7 +224,7 @@ export function runSearch (index, query) {
   if (strict.total > 0) {
     return { hits: strict.hits, total: strict.total, allWords: true }
   }
-  const terms = INDEX_OPTIONS.tokenize(query).filter((t) => INDEX_OPTIONS.processTerm(t) !== null)
+  const terms = SEARCH_OPTIONS.tokenize(query).filter((t) => INDEX_OPTIONS.processTerm(t) !== null)
   if (terms.length < 2) {
     return { hits: [], total: 0, allWords: false }
   }

@@ -22,7 +22,7 @@ use super::params::{
     GraphSetSpecParams,
 };
 use crate::cmd::Ctx;
-use crate::cmd::analysis::{merge_json_struct, strip_keys};
+use crate::cmd::analysis::{json_contains_null, json_object_has_all_keys, merge_json_struct, strip_keys, strip_null_default_keys};
 use crate::cmd::graph_presets::{
     GraphPreset, GraphPresetOptions, apply_graph_kind_only, apply_graph_preset, default_preset_for_kind, presets as graph_preset_catalog,
     validate_graph_preset_options,
@@ -356,6 +356,71 @@ pub(crate) fn exec_graph_set_kind(ctx: &mut Ctx<'_>, params: GraphSetKindParams)
     Ok(CommandOutcome::mutated("graph.setKind", format!("set graph `{id}` kind"), payload))
 }
 
+fn merge_graph_spec_patch(current_spec: &GraphSpec, patch_clean: &Value) -> Result<Value, EngineError> {
+    const FULL_GRAPH_SPEC_KEYS: &[&str] = &[
+        "kind",
+        "primary_source_sheet_id",
+        "palette",
+        "canvas_size_pt",
+        "title",
+        "frame_preset",
+        "x_axis",
+        "y_axis",
+        "series",
+        "annotations",
+        "comparisons",
+        "legend",
+    ];
+    const FULL_LEGEND_KEYS: &[&str] = &["visible", "position_pt", "bordered", "reverse_order"];
+    const FULL_AXIS_KEYS: &[&str] = &[
+        "title",
+        "segments",
+        "gap_width_pt",
+        "break_ornament",
+        "tick_format",
+        "tick_angle_deg",
+        "stroke_width_pt",
+        "thresholds",
+        "additional_ticks",
+        "tick_direction",
+        "show_tick_labels",
+    ];
+    const GRAPH_NULL_RESET_KEYS: &[&str] = &["custom_title", "pairwise_display_mode", "hide_excluded_points", "dismissed_advisories", "aspect_mode"];
+    const FIGURE_STYLE_SUB_KEYS: &[&str] = &["type_roles", "stroke_roles", "marker_role", "spacing"];
+
+    if json_object_has_all_keys(patch_clean, FULL_GRAPH_SPEC_KEYS) {
+        return Ok(patch_clean.clone());
+    }
+    let mut m = merge_json_struct(current_spec, patch_clean)?;
+    if let Some(m_obj) = m.as_object_mut() {
+        if let Some(leg_patch) = patch_clean.get("legend") {
+            if json_object_has_all_keys(leg_patch, FULL_LEGEND_KEYS) {
+                m_obj.insert(String::from("legend"), leg_patch.clone());
+            } else if let Some(merged_leg) = m_obj.get_mut("legend") {
+                strip_null_default_keys(merged_leg, &["mode"]);
+            }
+        }
+        for axis_key in ["x_axis", "y_axis", "y2_axis"] {
+            if let Some(axis_patch) = patch_clean.get(axis_key)
+                && json_object_has_all_keys(axis_patch, FULL_AXIS_KEYS)
+            {
+                m_obj.insert(String::from(axis_key), axis_patch.clone());
+            }
+        }
+        if let Some(fs_patch) = patch_clean.get("figure_style") {
+            if fs_patch.is_null() || fs_patch.as_object().is_some_and(serde_json::Map::is_empty) {
+                m_obj.remove("figure_style");
+            } else if fs_patch.get("profile").is_some() && !json_contains_null(fs_patch) {
+                m_obj.insert(String::from("figure_style"), fs_patch.clone());
+            } else if let Some(merged_fs) = m_obj.get_mut("figure_style") {
+                strip_null_default_keys(merged_fs, FIGURE_STYLE_SUB_KEYS);
+            }
+        }
+    }
+    strip_null_default_keys(&mut m, GRAPH_NULL_RESET_KEYS);
+    Ok(m)
+}
+
 pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams) -> Result<CommandOutcome, EngineError> {
     let id = parse_sheet_id(&params.sheet_id)?;
 
@@ -387,7 +452,7 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
     );
 
     let (kind, series_count) = mutate_graph_sheet(&mut ctx.session.doc, &id, false, true, |doc, current_spec| {
-        let mut merged = merge_json_struct(current_spec, &patch_clean)?;
+        let mut merged = merge_graph_spec_patch(current_spec, &patch_clean)?;
         if let Some(cld_val) = merged.get_mut("compact_letter_display")
             && let Some(cld_obj) = cld_val.as_object_mut()
             && let Some(enabled_val) = cld_obj.remove("enabled")
@@ -450,8 +515,10 @@ pub(crate) fn exec_graph_set_spec(ctx: &mut Ctx<'_>, params: GraphSetSpecParams)
             && !spec_overrode_title
         {
             new_spec.title = title.clone();
-            new_spec.custom_title = true;
-        } else if spec_overrode_title {
+            if patch.get("custom_title").is_none() {
+                new_spec.custom_title = true;
+            }
+        } else if spec_overrode_title && new_spec.title != current_spec.title && patch.get("custom_title").is_none() {
             new_spec.custom_title = true;
         }
         let explicit_point_overrides = patch.get("point_overrides").is_some();

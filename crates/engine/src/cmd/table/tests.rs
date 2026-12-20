@@ -259,3 +259,151 @@ fn set_x_cells_clear_range_and_duplicate_column_support_undo() -> Result<(), Str
     assert_eq!(s.document().data_sheet(&SheetId::new("xy-1")).ok_or("missing xy-1")?.archetype.column_count(), 1);
     Ok(())
 }
+
+#[test]
+fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<(), String> {
+    // HV-176: `table.importCsv` with `replace: true` + `archetype: "grouped"` on an existing XY sheet uses `effective_kind`.
+    let mut s = Session::new();
+    s.execute("sheet.createData", json!({ "sheet_id": "t-csv", "kind": "xy", "cols": 1, "rows": 2 })).map_err(|e| e.to_string())?;
+    s.execute(
+        "table.importCsv",
+        json!({
+            "sheet_id": "t-csv",
+            "replace": true,
+            "archetype": "grouped",
+            "replicates": 2,
+            "csv": "Row,A1,A2,B1,B2\nR1,1,2,3,4\nR2,5,6,7,8\n"
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(s.document().data_sheet(&SheetId::new("t-csv")).ok_or("missing t-csv")?.kind(), curvebook_doc::TableKind::Grouped);
+
+    // HV-205: Unicode case-insensitive column-header lookups in `table.importTidyLong` and `table.sortRows`.
+    s.execute(
+        "table.importTidyLong",
+        json!({
+            "sheet_id": "t-uni",
+            "title": "Unicode Tidy",
+            "target_kind": "column",
+            "csv": "Änderung,Échantillon\nGruppeA,1.5\nGruppeB,2.5\n",
+            "mapping": { "group_col": "änderung", "value_col": "échantillon" }
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    assert!(s.document().data_sheet(&SheetId::new("t-uni")).is_some());
+
+    s.execute("sheet.createData", json!({ "sheet_id": "mv-u", "kind": "multiple_variables", "cols": 2, "rows": 3 })).map_err(|e| e.to_string())?;
+    s.execute("table.setTitles", json!({ "sheet_id": "mv-u", "titles": ["Änderung", "Öl"] })).map_err(|e| e.to_string())?;
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-u",
+            "edits": [
+                { "row": 0, "col": 0, "value": 30.0 },
+                { "row": 1, "col": 0, "value": 10.0 },
+                { "row": 2, "col": 0, "value": 20.0 }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(crate::cmd::table::titles::resolve_mv_role_title_index(&[String::from("Änderung"), String::from("Öl")], "änderung"), Some(0));
+    s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-u", "col": 1, "formula": "[Änderung] * 2" })).map_err(|e| e.to_string())?;
+    s.execute("table.sortRows", json!({ "sheet_id": "mv-u", "by": "column", "col": 1, "direction": "asc" })).map_err(|e| e.to_string())?;
+    {
+        let ds = s.document().data_sheet(&SheetId::new("mv-u")).ok_or("missing mv-u")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).and_then(Cell::active_number), Some(10.0));
+        assert_eq!(ds.cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number), Some(20.0));
+    }
+
+    // HV-356: creating a new calculated variable whose title shadows an existing `[A]` default-letter formula reference fails with Conflict.
+    s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-u", "col": 1, "formula": "[A] * 2" })).map_err(|e| e.to_string())?;
+    let shadow_err = s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-u", "title": "A", "formula": "1 + 1" })).unwrap_err();
+    assert_eq!(shadow_err.code, curvebook_doc::ErrorCode::Conflict);
+
+    // HV-233: interior `table.insertColumn` shifts `spec.comparisons` and `GraphAnnotation::ModelEquation::data_set_index`.
+    s.execute("sheet.createData", json!({ "sheet_id": "col-cmp", "kind": "column", "cols": 2, "rows": 3 })).map_err(|e| e.to_string())?;
+    s.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "col-cmp",
+            "edits": [
+                { "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 2, "col": 0, "value": 3.0 },
+                { "row": 0, "col": 1, "value": 10.0 }, { "row": 1, "col": 1, "value": 11.0 }, { "row": 2, "col": 1, "value": 12.0 }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    s.execute("stats.run", json!({ "sheet_id": "res-cmp", "source_sheet_id": "col-cmp", "kind": "unpaired_t" })).map_err(|e| e.to_string())?;
+    s.execute("graph.create", json!({ "sheet_id": "g-cmp", "data_sheet_id": "col-cmp" })).map_err(|e| e.to_string())?;
+    {
+        let mut doc = s.document().clone();
+        let gs = doc.graph_sheet_mut(&SheetId::new("g-cmp")).ok_or("missing g-cmp")?;
+        gs.spec.comparisons.push(curvebook_doc::PairwiseBracketSpec {
+            result_sheet_id: SheetId::new("res-cmp"),
+            group_a: 0,
+            group_b: 1,
+            style: curvebook_doc::BracketStyle::Square,
+            label_mode: curvebook_doc::BracketLabelMode::SummaryStars,
+            hide_if_non_significant: false,
+            stroke_width_pt: 1.0,
+            font_size_pt: 9.0,
+            bracket_step_pt: 12.0,
+        });
+        gs.spec.annotations.push(curvebook_doc::GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res-cmp"),
+            data_set_index: 1,
+            mode: curvebook_doc::EquationDisplayMode::Symbolic,
+            bounds_pt: curvebook_doc::RectPt::new(10.0, 10.0, 80.0, 20.0),
+            font_size_pt: 10.0,
+            bordered: false,
+        });
+        s = Session::from_document(doc);
+    }
+    s.execute("table.insertColumn", json!({ "sheet_id": "col-cmp", "at_col": 0, "title": "Inserted" })).map_err(|e| e.to_string())?;
+    let g_after = s.document().graph_sheet(&SheetId::new("g-cmp")).ok_or("missing g-cmp after")?;
+    assert_eq!(g_after.spec.comparisons[0].group_a, 1);
+    assert_eq!(g_after.spec.comparisons[0].group_b, 2);
+    match &g_after.spec.annotations[0] {
+        curvebook_doc::GraphAnnotation::ModelEquation { data_set_index, .. } => assert_eq!(*data_set_index, 2),
+        other => return Err(format!("expected ModelEquation, got {other:?}")),
+    }
+
+    // HV-174: fast `table.setCell` skips fast path when a downstream pivot `SelectAndTransform` can remap `doc.graph_sheets`, so undo restores graph bindings.
+    let mut sp = Session::new();
+    sp.execute("sheet.createData", json!({ "sheet_id": "mv-piv", "kind": "multiple_variables", "cols": 2, "rows": 4 })).map_err(|e| e.to_string())?;
+    sp.execute("table.setTitles", json!({ "sheet_id": "mv-piv", "titles": ["Group", "Val"] })).map_err(|e| e.to_string())?;
+    sp.execute(
+        "table.setCells",
+        json!({
+            "sheet_id": "mv-piv",
+            "edits": [
+                { "row": 0, "col": 0, "value": "Beta" }, { "row": 0, "col": 1, "value": 1.0 },
+                { "row": 1, "col": 0, "value": "Beta" }, { "row": 1, "col": 1, "value": 2.0 },
+                { "row": 2, "col": 0, "value": "Gamma" }, { "row": 2, "col": 1, "value": 3.0 },
+                { "row": 3, "col": 0, "value": "Gamma" }, { "row": 3, "col": 1, "value": 4.0 }
+            ]
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    sp.execute(
+        "transform.run",
+        json!({
+            "sheet_id": "piv-res",
+            "source_sheet_id": "mv-piv",
+            "kind": "select_and_transform",
+            "target_archetype": "Column",
+            "roles": { "group": "Group", "response": "Val" }
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    sp.execute("graph.create", json!({ "sheet_id": "g-piv", "data_sheet_id": "piv-res" })).map_err(|e| e.to_string())?;
+    let series_before: Vec<usize> =
+        sp.document().graph_sheet(&SheetId::new("g-piv")).ok_or("g-piv")?.spec.series.iter().map(|s| s.data_set_index).collect();
+    // Single-cell edit introduces "Alpha" which sorts ahead of "Beta" & "Gamma", remapping graph series indices.
+    sp.execute("table.setCell", json!({ "sheet_id": "mv-piv", "row": 0, "col": 0, "value": "Alpha" })).map_err(|e| e.to_string())?;
+    sp.execute("edit.undo", json!({})).map_err(|e| e.to_string())?;
+    let series_undone: Vec<usize> =
+        sp.document().graph_sheet(&SheetId::new("g-piv")).ok_or("g-piv undo")?.spec.series.iter().map(|s| s.data_set_index).collect();
+    assert_eq!(series_undone, series_before, "undo after pivot-reordering table.setCell must restore graph series indices");
+    Ok(())
+}

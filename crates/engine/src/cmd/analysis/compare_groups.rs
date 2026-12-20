@@ -152,6 +152,9 @@ pub(super) fn validate_multiplicity_spec_semantics(
     allow_selected_pairs: bool,
     allow_control_column: bool,
 ) -> Result<(), EngineError> {
+    if !mult.threshold.is_finite() || mult.threshold <= 0.0 || mult.threshold >= 1.0 {
+        return Err(bad_input("`multiplicity.threshold` / `alpha` must lie strictly in (0, 1)"));
+    }
     if !allow_control_column && (mult.control_column.is_some() || matches!(mult.method, MultiplicityMethod::Dunnett { .. })) {
         return Err(bad_input("`control_column` and `Dunnett` are not supported for this analysis kind"));
     }
@@ -296,7 +299,7 @@ pub(super) fn validate_two_group_selected_columns(source_ds: &DataSheet, spec: &
     Ok(())
 }
 
-pub(super) const MULTIPLICITY_GATED_KEYS: &[&str] = &["multiplicity", "threshold", "report_confidence_intervals", "control_column", "selected_pairs"];
+pub(super) const MULTIPLICITY_GATED_KEYS: &[&str] = &["multiplicity", "report_confidence_intervals", "control_column", "selected_pairs"];
 
 pub(super) fn is_key_allowed_for_multiplicity(mult: &MultiplicitySpec, key: &str, allow_selected_pairs: bool, allow_control_column: bool) -> bool {
     matches!(key, "multiplicity" | "report_confidence_intervals" | "alpha")

@@ -274,7 +274,8 @@ fn resolve_mv_title_index(titles: &[String], name: &str) -> Option<usize> {
     if let Some(pos) = titles.iter().position(|t| t.trim() == needle) {
         return Some(pos);
     }
-    if let Some(pos) = titles.iter().position(|t| t.trim().eq_ignore_ascii_case(needle)) {
+    let needle_lower = needle.to_lowercase();
+    if let Some(pos) = titles.iter().position(|t| t.trim().to_lowercase() == needle_lower) {
         return Some(pos);
     }
     (0..titles.len()).find(|&i| default_column_label(i).eq_ignore_ascii_case(needle))
@@ -292,7 +293,8 @@ pub(crate) fn resolve_mv_role_title_index(titles: &[String], name: &str) -> Opti
     if exact.len() > 1 {
         return None;
     }
-    let ci: Vec<usize> = titles.iter().enumerate().filter(|(_, t)| t.trim().eq_ignore_ascii_case(needle)).map(|(i, _)| i).collect();
+    let needle_lower = needle.to_lowercase();
+    let ci: Vec<usize> = titles.iter().enumerate().filter(|(_, t)| t.trim().to_lowercase() == needle_lower).map(|(i, _)| i).collect();
     match ci.as_slice() {
         [only] => Some(*only),
         _ => None,
@@ -323,10 +325,11 @@ pub(super) fn is_derived_extract_role(name: &str, derived_columns: &[curvebook_d
     };
     derived_columns.iter().any(|column| {
         let title = column.title.trim();
+        let title_lower = title.to_lowercase();
         source_titles
             .iter()
             .position(|source| source.trim() == title)
-            .or_else(|| source_titles.iter().position(|source| source.trim().eq_ignore_ascii_case(title)))
+            .or_else(|| source_titles.iter().position(|source| source.trim().to_lowercase() == title_lower))
             == Some(bound_col)
     })
 }

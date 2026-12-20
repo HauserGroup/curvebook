@@ -684,7 +684,12 @@ mod journal_rollback_and_recovery {
         assert_eq!(missing_id_err.details.as_ref().and_then(|d| d.get("seq")).and_then(Value::as_u64), Some(2));
         assert_eq!(missing_id_err.details.as_ref().and_then(|d| d.get("replay_index")).and_then(Value::as_u64), Some(1));
         assert!(missing_id_err.remediation.as_deref().is_some_and(|r| r.contains("open_with_best_effort_recovery")));
-        assert!(!dir.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when strict recovery fails");
+        let lock_after = DirectoryJournalBackend::open_dir(&dir.path)?.read_lease()?;
+        assert_eq!(
+            lock_after.as_ref().map(|l| l.owner_id.as_str()),
+            Some("initial-writer"),
+            "failed strict recovery must restore the evicted stale lock rather than leaking strict-reader-1's 60s lease or hiding the crash dir (HV-448)"
+        );
 
         // Because `curvebook.lock` was released (not leaked with a 60s TTL!), another writer at t = 5_001ms can open immediately
         // and append a second failing record (an unknown command at seq 3) to test command-execution failure cleanup too.
@@ -712,7 +717,12 @@ mod journal_rollback_and_recovery {
         assert_eq!(cmd_err.code, ErrorCode::NotFound);
         assert_eq!(cmd_err.details.as_ref().and_then(|d| d.get("seq")).and_then(Value::as_u64), Some(1));
         assert_eq!(cmd_err.details.as_ref().and_then(|d| d.get("command_id")).and_then(Value::as_str), Some("nonexistent.command"));
-        assert!(!dir_cmd_fail.path.join(LOCKFILE_NAME).exists(), "curvebook.lock must be released when command replay fails");
+        let cmd_lock_after = DirectoryJournalBackend::open_dir(&dir_cmd_fail.path)?.read_lease()?;
+        assert_eq!(
+            cmd_lock_after.as_ref().map(|l| l.owner_id.as_str()),
+            Some("cmd-writer"),
+            "failed command replay must restore the evicted stale lock rather than leaking strict-reader-2's 60s lease or hiding the crash dir (HV-448)"
+        );
 
         // Corrupt baseline snapshot also releases `curvebook.lock`.
         let dir_bad_snap = TempDir::try_new("rv05-bad-snap")?;
@@ -1072,5 +1082,84 @@ mod checkpoint_caps_and_undo_budget {
             ok_cmd(&mut undo_sess, "table.setCell", json!({ "sheet_id": "d-big", "row": 0, "col": 0, "value": r as f64 + 2.0 }));
         }
         assert!((1..=3).contains(&undo_sess.undo_depth()), "unexpected undo_depth={}", undo_sess.undo_depth());
+    }
+
+    #[test]
+    fn failed_crash_recovery_restores_evicted_stale_lock() {
+        use curvebook_format::recovery::{
+            CrashRecoveryJournal, DirectoryJournalBackend, JournalBackend, JournalLimits, JournalLockLease, MemoryJournalBackend,
+        };
+
+        // 1. In-memory backend: stale lock + corrupt snapshot -> failed recovery restores stale lease.
+        let mut mem = MemoryJournalBackend::new();
+        let stale = JournalLockLease::new("crashed-owner", 1_000, 5_000).unwrap();
+        mem.acquire_lease(&stale, 1_000).unwrap();
+        mem.write_snapshot_atomic(b"not-a-valid-curvebook-archive").unwrap();
+        let err = Session::open_with_recovery(mem.clone(), "recover-owner", 5_000, 10_000).unwrap_err();
+        assert_eq!(err.code, ErrorCode::CorruptData);
+
+        // Using DirectoryJournalBackend so we can inspect disk state after failed open_with_recovery.
+        let dir = crate::common::TempDir::new("hv448_stale_restore");
+        let mut dir_be = DirectoryJournalBackend::open_dir(&dir.path).unwrap();
+        dir_be.acquire_lease(&stale, 1_000).unwrap();
+        dir_be.write_snapshot_atomic(b"not-a-valid-curvebook-archive").unwrap();
+        let dir_err = Session::open_dir_with_recovery(&dir.path, "recover-owner", 5_000, 10_000).unwrap_err();
+        assert_eq!(dir_err.code, ErrorCode::CorruptData);
+        let restored = DirectoryJournalBackend::open_dir(&dir.path).unwrap().read_lease().unwrap().expect("stale lock must be restored");
+        assert_eq!(restored.owner_id, "crashed-owner");
+        assert_eq!(restored.acquired_epoch_ms, 1_000);
+
+        // 2. Failure inside CrashRecoveryJournal::open_or_recover_with_limits (journal limit exceeded).
+        let dir2 = crate::common::TempDir::new("hv448_journal_limit");
+        let mut dir_be2 = DirectoryJournalBackend::open_dir(&dir2.path).unwrap();
+        dir_be2.acquire_lease(&stale, 1_000).unwrap();
+        dir_be2.append_journal_line(&"x".repeat(256)).unwrap();
+        let limits = JournalLimits { max_bytes: 32, max_line_bytes: 32, max_records: 10 };
+        let open_err = CrashRecoveryJournal::open_or_recover_with_limits(dir_be2, "recover-owner", 5_000, 10_000, limits).unwrap_err();
+        assert!(matches!(open_err, curvebook_format::FormatError::JournalLimitExceeded { .. }));
+        let restored2 = DirectoryJournalBackend::open_dir(&dir2.path).unwrap().read_lease().unwrap().expect("stale lock must survive limit error");
+        assert_eq!(restored2.owner_id, "crashed-owner");
+    }
+
+    #[test]
+    fn detached_worker_commit_preserves_concurrent_save_path_and_fingerprint() {
+        let dir = crate::common::TempDir::new("cb1369_worker_save");
+        let save_path = dir.child("saved_during_worker.curvebook");
+        let mut live = Session::new();
+        ok_cmd(&mut live, "sheet.createData", json!({ "sheet_id": "d1", "title": "D", "kind": "xy" }));
+        ok_cmd(&mut live, "table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }));
+        assert!(live.file_path().is_none());
+
+        // Spawn detached-history worker before live session is saved.
+        let mut worker = live.clone_without_history();
+        let worker_out = ok_cmd(&mut worker, "table.setCell", json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 2.0 }));
+        assert!(worker_out.mutated);
+
+        // Concurrent save on live session assigns path, fingerprint, clean_epoch, and clears dirty.
+        ok_cmd(&mut live, "project.save", json!({ "path": save_path.to_string_lossy() }));
+        let saved_path = live.file_path().expect("live path set").to_path_buf();
+        let saved_clean_epoch = live.clean_epoch();
+        assert!(!live.is_dirty());
+
+        // Committing the mutating worker must preserve live path/fingerprint/clean_epoch and mark dirty=true.
+        live.commit_worker_session_with_journal::<curvebook_format::recovery::MemoryJournalBackend>(
+            worker,
+            None,
+            "table.setCell",
+            &json!({ "sheet_id": "d1", "row": 1, "col": 0, "value": 2.0 }),
+            true,
+        )
+        .expect("worker commit succeeds");
+        assert_eq!(live.file_path(), Some(saved_path.as_path()));
+        assert_eq!(live.clean_epoch(), saved_clean_epoch);
+        assert!(live.is_dirty());
+
+        // Subsequent save to the same path must succeed without false external-modification conflict.
+        ok_cmd(&mut live, "project.save", json!({ "path": save_path.to_string_lossy() }));
+        assert!(!live.is_dirty());
+
+        // Undo after concurrent save + worker commit must also keep the saved path rather than reverting to None.
+        ok_cmd(&mut live, "edit.undo", json!({}));
+        assert_eq!(live.file_path(), Some(saved_path.as_path()));
     }
 }

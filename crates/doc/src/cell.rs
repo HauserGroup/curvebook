@@ -138,6 +138,13 @@ impl Cell {
         self.value.is_empty()
     }
 
+    /// True when the cell carries any user entry: either a non-empty value or an explicit
+    /// exclusion mark (`!self.is_empty() || self.excluded`).
+    #[must_use]
+    pub fn has_entry(&self) -> bool {
+        !self.is_empty() || self.excluded
+    }
+
     /// Return `Some(x)` iff `!self.excluded` and `self.value` is a finite `f64`.
     #[must_use]
     pub fn active_number(&self) -> Option<f64> {

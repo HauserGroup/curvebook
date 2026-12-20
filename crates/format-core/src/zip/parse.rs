@@ -75,19 +75,31 @@ fn read_u64_le(bytes: &[u8], offset: usize) -> Option<u64> {
     Some(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]))
 }
 
-/// Whether the standard EOCD at the end of `bytes` carries a ZIP64 sentinel (`0xFFFF`/`0xFFFF_FFFF`) in a
-/// count, size, or offset field.
+/// Whether the standard EOCD at the end of `bytes` (honoring an optional ZIP archive comment)
+/// carries a ZIP64 sentinel (`0xFFFF`/`0xFFFF_FFFF`) in a disk, count, size, or offset field.
 pub(crate) fn has_zip64_eocd_sentinel(bytes: &[u8]) -> bool {
-    let Some(eocd_pos) = bytes.len().checked_sub(22) else {
-        return false;
-    };
-    if read_u32_le(bytes, eocd_pos) != Some(0x0605_4b50) {
+    if bytes.len() < 22 {
         return false;
     }
-    read_u16_le(bytes, eocd_pos + 8) == Some(u16::MAX)
-        || read_u16_le(bytes, eocd_pos + 10) == Some(u16::MAX)
-        || read_u32_le(bytes, eocd_pos + 12) == Some(u32::MAX)
-        || read_u32_le(bytes, eocd_pos + 16) == Some(u32::MAX)
+    let min_pos = bytes.len().saturating_sub(22 + usize::from(u16::MAX));
+    for pos in (min_pos..=bytes.len() - 22).rev() {
+        if read_u32_le(bytes, pos) != Some(0x0605_4b50) {
+            continue;
+        }
+        let Some(comment_len) = read_u16_le(bytes, pos + 20).map(usize::from) else {
+            continue;
+        };
+        if pos.saturating_add(22).saturating_add(comment_len) != bytes.len() {
+            continue;
+        }
+        return read_u16_le(bytes, pos + 4) == Some(u16::MAX)
+            || read_u16_le(bytes, pos + 6) == Some(u16::MAX)
+            || read_u16_le(bytes, pos + 8) == Some(u16::MAX)
+            || read_u16_le(bytes, pos + 10) == Some(u16::MAX)
+            || read_u32_le(bytes, pos + 12) == Some(u32::MAX)
+            || read_u32_le(bytes, pos + 16) == Some(u32::MAX);
+    }
+    false
 }
 
 /// If a trailing archive comment contains a false `PK\x05\x06` signature, find the byte offset
@@ -168,24 +180,57 @@ fn validate_eocd_strict_reader<R: ReaderAt>(reader: &R, total_len: u64, eocd_pos
     let mut loc = [0_u8; 20];
     let has_zip64_loc = eocd_pos >= 20 && reader.read_exact_at(&mut loc, eocd_pos - 20).is_ok() && read_u32_le(&loc, 0) == Some(0x0706_4b50);
     if has_zip64_loc {
-        validate_zip64_eocd_reader(reader, &loc)
+        validate_zip64_eocd_reader(reader, eocd_pos, &loc)
     } else {
         validate_zip32_eocd_fields(eocd_pos, disk, cd_disk, entries_disk, total_entries, cd_size, cd_offset)
     }
 }
 
-fn validate_zip64_eocd_reader<R: ReaderAt>(reader: &R, loc: &[u8; 20]) -> Result<(), FormatError> {
+fn validate_zip64_eocd_reader<R: ReaderAt>(reader: &R, eocd_pos: u64, loc: &[u8; 20]) -> Result<(), FormatError> {
     let z64_disk = read_u32_le(loc, 4).unwrap_or(1);
     let z64_offset = read_u64_le(loc, 8).unwrap_or(u64::MAX);
     let total_disks = read_u32_le(loc, 16).unwrap_or(2);
     if z64_disk != 0 || total_disks > 1 {
         return Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP64 archives are not supported") });
     }
+    let loc_pos = eocd_pos.saturating_sub(20);
+    if z64_offset.checked_add(56).is_none_or(|end| end > loc_pos) {
+        return Err(FormatError::InvalidZip { reason: String::from("ZIP64 EOCD record extends past locator") });
+    }
     let mut z64_eocd = [0_u8; 56];
     reader.read_exact_at(&mut z64_eocd, z64_offset).map_err(|_| FormatError::InvalidZip { reason: String::from("truncated ZIP64 EOCD record") })?;
-    let (Some(z64_cd_size), Some(z64_cd_offset)) = (read_u64_le(&z64_eocd, 40), read_u64_le(&z64_eocd, 48)) else {
+    if read_u32_le(&z64_eocd, 0) != Some(0x0606_4b50) {
+        return Err(FormatError::InvalidZip { reason: String::from("invalid ZIP64 EOCD signature") });
+    }
+    let (
+        Some(z64_record_size),
+        Some(z64_disk_num),
+        Some(z64_cd_start_disk),
+        Some(z64_entries_disk),
+        Some(z64_total_entries),
+        Some(z64_cd_size),
+        Some(z64_cd_offset),
+    ) = (
+        read_u64_le(&z64_eocd, 4),
+        read_u32_le(&z64_eocd, 16),
+        read_u32_le(&z64_eocd, 20),
+        read_u64_le(&z64_eocd, 24),
+        read_u64_le(&z64_eocd, 32),
+        read_u64_le(&z64_eocd, 40),
+        read_u64_le(&z64_eocd, 48),
+    )
+    else {
         return Err(FormatError::InvalidZip { reason: String::from("truncated ZIP64 EOCD record") });
     };
+    if z64_record_size < 44 || z64_offset.checked_add(12).and_then(|p| p.checked_add(z64_record_size)).is_none_or(|end| end > loc_pos) {
+        return Err(FormatError::InvalidZip { reason: String::from("invalid ZIP64 EOCD record size") });
+    }
+    if z64_disk_num != 0 || z64_cd_start_disk != 0 {
+        return Err(FormatError::InvalidZip { reason: String::from("multi-disk ZIP64 archives are not supported") });
+    }
+    if z64_entries_disk != z64_total_entries {
+        return Err(FormatError::InvalidZip { reason: String::from("inconsistent ZIP64 EOCD disk entry count") });
+    }
     if z64_cd_offset.checked_add(z64_cd_size).is_none_or(|end| end > z64_offset) {
         return Err(FormatError::InvalidZip { reason: String::from("ZIP64 central directory extends past ZIP64 EOCD") });
     }
@@ -557,4 +602,76 @@ fn stream_hash_bounded<R: Read>(
         hasher.update(chunk);
     }
     Ok(total_len)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{has_zip64_eocd_sentinel, open_raw_archive};
+    use crate::error::FormatError;
+    use crate::test_support::{RawZipEntry, build_raw_zip};
+
+    #[test]
+    fn has_zip64_eocd_sentinel_detects_commented_zip64_archives() {
+        let mut eocd = Vec::new();
+        eocd.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+        eocd.extend_from_slice(&0_u16.to_le_bytes());
+        eocd.extend_from_slice(&0_u16.to_le_bytes());
+        eocd.extend_from_slice(&u16::MAX.to_le_bytes());
+        eocd.extend_from_slice(&u16::MAX.to_le_bytes());
+        eocd.extend_from_slice(&u32::MAX.to_le_bytes());
+        eocd.extend_from_slice(&u32::MAX.to_le_bytes());
+        let comment = b"archive-level comment";
+        eocd.extend_from_slice(&(comment.len() as u16).to_le_bytes());
+        eocd.extend_from_slice(comment);
+        assert!(has_zip64_eocd_sentinel(&eocd), "ZIP64 sentinel must be detected even with trailing EOCD comment");
+    }
+
+    #[test]
+    fn strict_eocd_rejects_spoofed_zip64_locator_and_invalid_zip64_fields() {
+        // 1. Craft a ZIP32 archive whose central directory ends with a fake 20-byte PK\x06\x07 locator
+        //    pointing to non-ZIP64 bytes, plus an inconsistent disk entry count in standard EOCD.
+        let mut spoofed = build_raw_zip(&[RawZipEntry::stored(b"a.txt", b"hello")], b"");
+        let eocd_pos = spoofed.len() - 22;
+        let mut fake_loc = Vec::with_capacity(20);
+        fake_loc.extend_from_slice(&0x0706_4b50_u32.to_le_bytes());
+        fake_loc.extend_from_slice(&0_u32.to_le_bytes());
+        fake_loc.extend_from_slice(&0_u64.to_le_bytes());
+        fake_loc.extend_from_slice(&1_u32.to_le_bytes());
+        let mut crafted = Vec::new();
+        crafted.extend_from_slice(spoofed.get(..eocd_pos).unwrap_or(&[]));
+        crafted.extend_from_slice(&fake_loc);
+        // Corrupt entries_disk != total_entries in standard EOCD to verify fake locator cannot bypass checks.
+        if let Some(slot) = spoofed.get_mut(eocd_pos + 8..eocd_pos + 10) {
+            slot.copy_from_slice(&9_u16.to_le_bytes());
+        }
+        crafted.extend_from_slice(spoofed.get(eocd_pos..).unwrap_or(&[]));
+        let err = open_raw_archive(crafted, None).expect_err("spoofed PK\\x06\\x07 locator must be rejected");
+        assert!(matches!(err, FormatError::InvalidZip { .. }), "expected InvalidZip, got {err:?}");
+
+        // 2. Valid PK\x06\x06 signature with mismatched entries_disk != total_entries must be rejected.
+        let mut bad_z64 = Vec::new();
+        let entry_zip = build_raw_zip(&[RawZipEntry::stored(b"a.txt", b"hi")], b"");
+        let eocd_off = entry_zip.len() - 22;
+        let cd_size = u32::from_le_bytes(entry_zip.get(eocd_off + 12..eocd_off + 16).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4]));
+        let cd_off = u32::from_le_bytes(entry_zip.get(eocd_off + 16..eocd_off + 20).unwrap_or(&[0; 4]).try_into().unwrap_or([0; 4]));
+        bad_z64.extend_from_slice(entry_zip.get(..eocd_off).unwrap_or(&[]));
+        let z64_off = bad_z64.len() as u64;
+        bad_z64.extend_from_slice(&0x0606_4b50_u32.to_le_bytes());
+        bad_z64.extend_from_slice(&44_u64.to_le_bytes());
+        bad_z64.extend_from_slice(&45_u16.to_le_bytes());
+        bad_z64.extend_from_slice(&45_u16.to_le_bytes());
+        bad_z64.extend_from_slice(&0_u32.to_le_bytes());
+        bad_z64.extend_from_slice(&0_u32.to_le_bytes());
+        bad_z64.extend_from_slice(&2_u64.to_le_bytes()); // entries_disk = 2
+        bad_z64.extend_from_slice(&1_u64.to_le_bytes()); // total_entries = 1 (mismatch!)
+        bad_z64.extend_from_slice(&u64::from(cd_size).to_le_bytes());
+        bad_z64.extend_from_slice(&u64::from(cd_off).to_le_bytes());
+        bad_z64.extend_from_slice(&0x0706_4b50_u32.to_le_bytes());
+        bad_z64.extend_from_slice(&0_u32.to_le_bytes());
+        bad_z64.extend_from_slice(&z64_off.to_le_bytes());
+        bad_z64.extend_from_slice(&1_u32.to_le_bytes());
+        bad_z64.extend_from_slice(entry_zip.get(eocd_off..).unwrap_or(&[]));
+        let err2 = open_raw_archive(bad_z64, None).expect_err("mismatched ZIP64 entry counts must fail");
+        assert!(matches!(err2, FormatError::InvalidZip { .. }), "expected InvalidZip, got {err2:?}");
+    }
 }

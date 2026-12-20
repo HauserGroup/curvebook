@@ -102,11 +102,19 @@ pub struct LinearRegressionSpec {
     pub replicate_fit_mode: ReplicateFitMode,
 }
 
+/// Default number of sampled curve segments for fitted regression curves
+/// ([`LinearRegressionSpec`], [`SimpleLogisticSpec`]).
+pub const DEFAULT_PLOT_SEGMENTS: usize = 100;
+
+/// Maximum number of sampled curve segments permitted for fitted regression curves
+/// ([`LinearRegressionSpec`], [`SimpleLogisticSpec`]).
+pub const MAX_PLOT_SEGMENTS: usize = 10_000;
+
 impl LinearRegressionSpec {
     /// Number of segments when no count is specified.
-    pub const DEFAULT_PLOT_SEGMENTS: usize = 100;
+    pub const DEFAULT_PLOT_SEGMENTS: usize = DEFAULT_PLOT_SEGMENTS;
     /// Maximum number of segments for a fitted line.
-    pub const MAX_PLOT_SEGMENTS: usize = 10_000;
+    pub const MAX_PLOT_SEGMENTS: usize = MAX_PLOT_SEGMENTS;
 
     /// Effective fixed-point constraint `(X0, Y0)`, resolving [`Self::fixed_point`] first and falling back to `(0.0, 0.0)` when [`Self::force_through_origin`] is `true`.
     #[must_use]
@@ -171,9 +179,9 @@ pub struct SimpleLogisticSpec {
 
 impl SimpleLogisticSpec {
     /// Default number of segments for the fitted sigmoid probability curve.
-    pub const DEFAULT_PLOT_SEGMENTS: usize = 100;
+    pub const DEFAULT_PLOT_SEGMENTS: usize = DEFAULT_PLOT_SEGMENTS;
     /// Maximum allowed number of segments for the fitted sigmoid probability curve.
-    pub const MAX_PLOT_SEGMENTS: usize = 10_000;
+    pub const MAX_PLOT_SEGMENTS: usize = MAX_PLOT_SEGMENTS;
     /// Default classification probability threshold (`0.5`).
     pub const DEFAULT_CLASSIFICATION_CUTOFF: f64 = 0.5;
 }

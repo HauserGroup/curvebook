@@ -56,13 +56,18 @@ pub(super) fn sync_linked_axis_after_edit(
         }
     }
 
+    if new_axis.segments.len() != 1
+        && let Some(group) = doc.axis_link_groups.get_mut(group_idx)
+    {
+        group.manual_limits = None;
+    }
+
     if limits_changed {
         let (new_min, new_max) = new_limits.unwrap_or((None, None));
         if let Some(group) = doc.axis_link_groups.get_mut(group_idx) {
             group.manual_limits = match (new_min, new_max) {
                 (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && lo < hi => Some((lo, hi)),
-                (None, None) => None,
-                _ => group.manual_limits,
+                _ => None,
             };
         }
         for peer_id in &peer_ids {

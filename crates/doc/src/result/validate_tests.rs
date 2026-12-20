@@ -197,3 +197,62 @@ fn validate_bootstrap_distributions_single_faults() {
         assert!(s.validate().is_err(), "expected error for bootstrap fault: {label}");
     }
 }
+
+#[test]
+fn validate_result_tab_collection_caps_and_se_context_budget() {
+    let mut sheet = base_computed_sheet();
+    let mut tab = base_tab(Vec::new());
+    tab.column_headers = vec![String::new(); MAX_RESULT_TAB_COLUMNS + 1];
+    tab.rows.clear();
+    tab.row_labels.clear();
+    sheet.tabs.push(tab);
+    assert!(matches!(sheet.validate(), Err(DocError::TooManyDataSets { .. })));
+
+    let mut sheet_footnotes = base_computed_sheet();
+    let mut tab_fn = base_tab(Vec::new());
+    tab_fn.footnotes = vec![String::from("f"); MAX_RESULT_TAB_FOOTNOTES + 1];
+    sheet_footnotes.tabs.push(tab_fn);
+    assert!(matches!(sheet_footnotes.validate(), Err(DocError::TooManyCells { .. })));
+
+    // Sparse/ragged tab with empty rows whose rectangular rows * column_headers exceeds MAX_RESULT_TAB_CELLS.
+    let mut sheet_rect = base_computed_sheet();
+    let cols = 2_000;
+    let rows = (crate::error::MAX_RESULT_TAB_CELLS / cols) + 2;
+    let mut big_headers = vec![String::from("Est"); cols];
+    big_headers[0] = String::from("SE");
+    let big_tab = ResultTab {
+        id: String::from("tab-rect"),
+        title: String::from("Rect"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: big_headers,
+        row_labels: Vec::new(),
+        rows: vec![Vec::new(); rows],
+        footnotes: Vec::new(),
+    };
+    // ResultTabSeContext::from_tab must safely refuse OOM allocation when num_rows * num_cols > MAX_RESULT_TAB_CELLS.
+    let se_ctx = ResultTabSeContext::from_tab(&big_tab);
+    assert_eq!(se_ctx.decimals_for_cell(0, 0), None);
+
+    sheet_rect.tabs.push(big_tab);
+    assert!(matches!(sheet_rect.validate(), Err(DocError::TooManyCells { .. })));
+}
+
+#[test]
+fn cell_detail_binary_search_lookup_and_miss_without_linear_scan() {
+    let mut sheet = base_computed_sheet();
+    for r in (0..500_usize).rev() {
+        sheet.cell_details.push(ResultCellDetail {
+            tab_id: String::from("tab-1"),
+            row: r * 2,
+            col: 1,
+            raw_value: Some(r as f64),
+            detail: format!("row-{r}"),
+        });
+    }
+    sheet.sort_cell_details();
+    assert_eq!(sheet.cell_detail("tab-1", 0, 1).and_then(|d| d.raw_value), Some(0.0));
+    assert_eq!(sheet.cell_detail("tab-1", 498, 1).and_then(|d| d.raw_value), Some(249.0));
+    assert_eq!(sheet.cell_detail("tab-1", 998, 1).and_then(|d| d.raw_value), Some(499.0));
+    assert!(sheet.cell_detail("tab-1", 1, 1).is_none());
+    assert!(sheet.cell_detail("tab-missing", 0, 1).is_none());
+}

@@ -97,9 +97,12 @@ fn validate_result_sheet_finite_rejects_non_finite_outputs() {
     assert!(validate_result_sheet_finite(&r_curve, &id).is_err());
 
     let mut r_data = make_base();
-    let mut xy = XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 1).expect("xy");
-    xy.x_mode = XColumnMode::GeneratedSequence { start: 0.0, step: f64::NAN, progression: SequenceProgression::Arithmetic };
-    r_data.analyzable_data = Some(DataSheet::new("res-nf-out", "Out", TableArchetype::Xy(xy)).expect("ds"));
+    let xy = XyTable::new(curvebook_doc::SubcolumnMode::RawReplicates(1), 1, 1).expect("xy");
+    let mut ds_nf = DataSheet::new("res-nf-out", "Out", TableArchetype::Xy(xy)).expect("ds");
+    if let TableArchetype::Xy(ref mut xy_mut) = ds_nf.archetype {
+        xy_mut.x_mode = XColumnMode::GeneratedSequence { start: 0.0, step: f64::NAN, progression: SequenceProgression::Arithmetic };
+    }
+    r_data.analyzable_data = Some(ds_nf);
     assert!(validate_result_sheet_finite(&r_data, &id).is_err());
 
     let note = curvebook_doc::FloatingNote::new("note-keep", curvebook_doc::RectPt::new(10.0, 10.0, 120.0, 40.0), "Keep across transient failure");

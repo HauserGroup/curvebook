@@ -715,10 +715,23 @@ fn read_sheet_resource(doc: &ProjectDocument, uri: &str, id_str: &str, query: &R
                 "upstream_dependencies": deps,
             })
         }),
-        SheetSection::Analyses => doc.result_sheet(&target).map(|rs| {
-            let view = ResultSheetView::from_sheet(rs);
-            format_result_sheet_as_sheet_resource(uri, &view, &deps, query)
-        }),
+        SheetSection::Analyses => match doc.result_sheet(&target) {
+            Some(rs) => {
+                if let Some(target_tab) = query.tab_id.as_deref()
+                    && !rs.tabs.iter().any(|t| t.id == target_tab)
+                {
+                    let available: Vec<&str> = rs.tabs.iter().map(|t| t.id.as_str()).collect();
+                    return Err(ResourceError::NotFound(format!(
+                        "tab_id '{target_tab}' not found on '{}'; available tab_ids: {}",
+                        rs.id.as_str(),
+                        available.join(", ")
+                    )));
+                }
+                let view = ResultSheetView::from_sheet(rs);
+                Some(format_result_sheet_as_sheet_resource(uri, &view, &deps, query))
+            }
+            None => None,
+        },
         SheetSection::Graphs => doc.graph_sheet(&target).map(|gs| {
             json!({
                 "uri": uri,
