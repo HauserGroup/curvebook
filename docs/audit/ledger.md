@@ -780,3 +780,60 @@ _Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved v
 - **Evidence:** `36cbbba6` moved the in-crate chart test modules (`scene_tests.rs`, `column_grouped/tests.rs`, `brackets_cld_tests.rs`, `xy/tests.rs`, inline `curve_geom` tests) into `crates/chart-core/src` and updated `design_tokens.rs` and `layers/deps.rs`, but `ORACLE_CRATE_DIRS` still lists only `"crates/chart"`.
 - **Trigger / Impact:** New unannotated magic-float assertions in chart-core tests (pitfall #8) pass `cargo xtask citations`; the gate's coverage dropped without a decision.
 - **Suggested Fix:** Add `"crates/chart-core"` to `ORACLE_CRATE_DIRS`.
+
+#### Area: statistics — ANOVA, CLD, multiplicity, multivariate, contingency, replicate fits
+
+##### Pass 1 — Bugs and unintended behaviour
+
+### CB-1352 — Trimmed-means Yuen post-hoc runs a Studentized-maximum-modulus procedure but labels it Tukey / Games–Howell / Dunnett / Newman–Keuls / Duncan
+- **Severity:** `P2`
+- **Location:** `crates/stats-anova/src/sheet/one_way/multiplicity.rs:818-893` (`append_trimmed_means_multiplicity`), `crates/stats-anova/src/posthoc/families.rs:305-345` (`compare_independent_contrast_family_with_memo`), `crates/stats-anova/src/posthoc/families.rs:39-54` (`effective_multiplicity_spec_for_tab`), `crates/stats/src/cld.rs:698-715` (`describe_cld_source`)
+- **Evidence:** Every non-Scheffé procedure on Yuen contrasts is routed into `compare_independent_contrast_family`, where `TukeyKramer | GamesHowell | DunnettT3 | Dunnett { .. }` all compute `crit_memo.batch_max_sf(m, 2, …)` — the Studentized maximum modulus over `m` independent pairs (Dunnett's T3) — and `NewmanKeuls`/`Duncan` run a step-down SMM. `effective_multiplicity_spec_for_tab` remaps only Welch and rank methods, so the tab's correction footnote and `describe_cld_source` print the requested procedure name. The `IncompatibleAnalysisSpec` text lists no Tukey/Newman–Keuls/Duncan, yet those methods are accepted.
+- **Trigger / Impact:** Trimmed-means ANOVA with `TukeyHsd`, `GamesHowell`, `Dunnett`, `NewmanKeuls`, or `Duncan` reports adjusted P values, CIs, and CLD letters from a T3/step-down SMM computation while the tab, CLD caption, and figure credit a different procedure; for `k >= 3` the P values differ from the named method (pitfall #10).
+- **Suggested Fix:** For `TrimmedMeansAnova`, map those procedures to `DunnettT3` (the SMM that actually runs) or reject them, and record the mapping in `effective_multiplicity_spec_for_tab`, `describe_cld_source`, and a fallback footnote/checklist item as `append_welch_multiplicity` does.
+
+### CB-1353 — Incomplete fix of CB-1306: methods report omits the Yuen trimmed-mean post-hoc comparisons that now run by default
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_groups/anova.rs:259` (`append_one_way_posthoc_runs`, `OneWayMethod::TrimmedMeansAnova => {}`)
+- **Evidence:** `2650034f` made `TrimmedMeansAnova` run Holm-adjusted pairwise Yuen contrasts by default (and any requested FWER/FDR method), but the methods-report post-hoc dispatcher still has an empty arm for it, so the Methods text describes only the omnibus test while the results section counts the pairwise comparisons.
+- **Trigger / Impact:** Every Trimmed-means ANOVA report, including the default spec, omits that pairwise Yuen tests with Welch-type df and a named correction were performed, although the result sheet reports adjusted P values.
+- **Suggested Fix:** Add a `TrimmedMeansAnova` arm describing the Yuen (1974) / Wilcox (2017) pairwise contrasts and the correction that actually ran (after the CB-1352 mapping), with a methods-report test.
+
+### CB-1354 — R×C Fisher exact fails for `50,000 < N <= 1,000,000` but silently falls back to chi-square above `1,000,000`
+- **Severity:** `P2`
+- **Location:** `crates/stats-categorical/src/categorical/sheet.rs:121-137` (`resolve_contingency_primary`), `crates/stats-categorical/src/categorical/contingency.rs:46-49,650,1009-1017`
+- **Evidence:** The new large-N fallback uses one threshold, `FISHER_AUTO_CHI_SQUARE_FALLBACK_MAX_TOTAL = 1_000_000`, for every table shape. For R×C tables, `fisher_exact_p` is `None` once `total > FISHER_RXC_ANALYZE_MAX_TOTAL` (20,000), and the subsequent exact call returns `Err(fisher_exact_max_total)` for `total > FISHER_RXC_MAX_TOTAL` (50,000); the fallback branch is only taken above one million.
+- **Trigger / Impact:** A 3×3 `FisherExact` table with `N = 100,000` fails the analysis, while the same table scaled to `N = 2,000,000` succeeds via "Pearson chi-square (Fisher large-N fallback)". Behaviour is non-monotonic in `N`, and R34.15's fallback misses the R×C range where Fisher actually fails.
+- **Suggested Fix:** Use a shape-dependent threshold (fall back above `FISHER_RXC_MAX_TOTAL` for non-2×2 tables, above `1_000_000` for 2×2), keep the note and `p_value_method` stamping, and add a boundary test at `50,001`.
+
+### CB-1355 — CB-1316 fix counts asymptotic Spearman pairs as "exact test(s)" in the partial-unreachable note
+- **Severity:** `P3`
+- **Location:** `crates/stats-multivariate/src/multivariate/sheet/mod.rs:150-155`, `crates/stats-core/src/exact_min_p.rs:368-376` (`build_family_unreachable_alpha_note`)
+- **Evidence:** The fix passes the whole `adj_mins` family (asymptotic pairs entered as `0.0`) so `total` becomes the full matrix, but the message reads "`{unreachable_count} of {total} exact test(s)`". The new test asserts "2 of 3 exact test(s)" when only two of the three pairs are exact.
+- **Trigger / Impact:** Mixed exact/asymptotic Spearman matrices carry a footnote and checklist item that misstate the number of exact tests.
+- **Suggested Fix:** Pass the exact-pair count separately or reword to "pairwise test(s) (exact for n <= 9)", and update the test expectation.
+
+##### Pass 2 — Hardening and robustness
+
+### CB-1356 — Incomplete fix of CB-1273: `delta_e2000` still returns `NaN` for chroma above about `1.34e154`
+- **Severity:** `P3`
+- **Location:** `crates/testkit/src/render_parity.rs:144-158` (`delta_e2000`)
+- **Evidence:** The fix guards only the `C^7` ratio. `let c_prod = c1_prime * c2_prime;` still overflows to `+inf` once `C' > sqrt(f64::MAX)`, so with equal hues `2.0 * c_prod.sqrt() * sin(0)` is `inf * 0 = NaN`, contradicting the documented contract (NaN only for non-finite inputs). The new test only uses `1e50`.
+- **Trigger / Impact:** `delta_e2000([50.0, 1e200, 0.0], [50.0, 1e200, 0.0])` returns `NaN` instead of `0.0` (test-only utility).
+- **Suggested Fix:** Compute `c1_prime.sqrt() * c2_prime.sqrt()` instead of `c_prod.sqrt()` and add a `1e200` case.
+
+##### Pass 4 — Simplification and maintainability
+
+### CB-1357 — Executed-post-hoc mapping duplicated between `describe_cld_source` and `effective_multiplicity_spec_for_tab`
+- **Severity:** `P3`
+- **Location:** `crates/stats/src/cld.rs:698-715` (`describe_cld_source`), `crates/stats-anova/src/posthoc/families.rs:39-54` (`effective_multiplicity_spec_for_tab`)
+- **Evidence:** The CB-1257 fix re-implements the rank→Dunn and Welch+Tukey/NK/Duncan→Games–Howell mapping in `cld.rs` instead of sharing the (private) stats-anova function; both copies already miss the trimmed-means mapping (CB-1352).
+- **Trigger / Impact:** Any new runtime fallback must be added in two crates, or the CLD caption and the multiplicity tab disagree about which test ran.
+- **Suggested Fix:** Move the mapping onto `OneWayAnovaSpec` in `curvebook-doc` (e.g., `executed_multiplicity_method()`) and call it from both sites.
+
+### CB-1358 — Relocated multiplicity tests were copied rather than moved, leaving weaker duplicates in the owning crate
+- **Severity:** `P3`
+- **Location:** `crates/stats-core/tests/core_suite/multiplicity.rs:45,151,204`, `crates/stats/tests/core_suite/multiplicity.rs:46,216,294`
+- **Evidence:** `139d4968` added stats-core copies (`bky_2006_def6_and_r_padjust_oracles`, `multiplicity_zero_variance_and_nan_preservation`, `bky_sub_1e6_welch_posthoc_scaling_and_scalar_studentized_range_sf`) of tests it left in `crates/stats` (`audit_40_81_…`, `audit_r1_s02_07_zero_variance_posthoc_and_bky_edge`, `multiplicity_aud05_08_09_…`). The stats-core zero-variance copy drops TukeyKramer, Bonferroni, Dunnett, DunnettT3, GamesHowell, and NewmanKeuls from its loop.
+- **Trigger / Impact:** The copies drift independently, the owning crate has weaker zero-variance coverage than the leftover `audit_*`-named copy, and deleting the old copies as "already moved" would silently lose that coverage.
+- **Suggested Fix:** Restore the full procedure list in the stats-core zero-variance loop, delete the `crates/stats` copies, and drop the `audit_*` naming.
