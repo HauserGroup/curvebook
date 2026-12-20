@@ -536,7 +536,8 @@ pub(crate) fn write_pzfx_markup_element_with_breaks(
 /// Write a `.pzfx` `<FloatingNote>` body using corpus-conformant `<Font>` + `<BR/>` line breaks
 /// and optional `<B>` / `<I>` / `<SUP>` / `<SUB>` inline runs.
 pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) -> Result<(), FormatError> {
-    if !body.contains('\n') && tokenize_balanced_inline_markup(body).is_none() {
+    let tokens = tokenize_balanced_inline_markup(body);
+    if !body.contains('\n') && tokens.is_none() {
         writer.start_inline_element("Font", &[])?;
         writer.text(body)?;
         writer.end_element()?;
@@ -544,14 +545,19 @@ pub(crate) fn write_pzfx_floating_note_body(writer: &mut XmlWriter, body: &str) 
     }
     writer.start_inline_element("Font", &[])?;
     writer.text("")?;
-    write_inline_tokens_or_lines(writer, body)?;
+    write_inline_tokens_or_lines_with(writer, body, tokens.as_deref())?;
     writer.end_element()
 }
 
 fn write_inline_tokens_or_lines(writer: &mut XmlWriter, body: &str) -> Result<(), FormatError> {
-    if let Some(tokens) = tokenize_balanced_inline_markup(body) {
+    let tokens = tokenize_balanced_inline_markup(body);
+    write_inline_tokens_or_lines_with(writer, body, tokens.as_deref())
+}
+
+fn write_inline_tokens_or_lines_with(writer: &mut XmlWriter, body: &str, tokens: Option<&[MarkupToken]>) -> Result<(), FormatError> {
+    if let Some(tokens) = tokens {
         let mut open_tags: Vec<&'static str> = Vec::new();
-        for token in &tokens {
+        for token in tokens {
             match token {
                 MarkupToken::Open(name) => {
                     open_tags.push(*name);

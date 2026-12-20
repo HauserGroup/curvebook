@@ -3,12 +3,10 @@
 use curvebook_format_core::error::FormatError;
 
 use super::opc::{MAX_OOXML_OUTPUT_BYTES, MAX_OOXML_PARTS, OoxmlXmlWriter, OpcPackage, OpcRelationship, REL_OFFICE_DOC, build_rels_xml};
-use super::{OoxmlFigure, OoxmlFigureImage, fit_clamp_emu, write_blip_element};
+use super::{NS_A, NS_R, OoxmlFigure, OoxmlFigureImage, fit_clamp_emu, write_blip_element};
 
 const NS_W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const NS_WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
 const CT_DOCUMENT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";

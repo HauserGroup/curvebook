@@ -6,11 +6,14 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use curvebook_doc::MAX_ROWS;
+use curvebook_format_core::richtext as rt;
 use curvebook_palette::Rgba8;
 
 use curvebook_format_core::error::FormatError;
-use curvebook_format_core::richtext as rt;
 use curvebook_format_core::zip::ZipIndex;
+
+pub(crate) use crate::schema_richtext::{FLOATING_NOTE_COLORS, parse_note_position, resolve_sheet_title};
+pub use crate::schema_richtext::{parse_archive_color, parse_strict_iso8601_date};
 
 /// Maximum cumulative `(start, end)` row-index intervals accepted from `cellAttributes` within a
 /// single `.prism` dataset JSON when parsed standalone via [`ExternalDataSetJson::from_json`].
@@ -19,13 +22,6 @@ const MAX_DATASET_CELL_ATTR_RANGES: usize = 65_536;
 /// Maximum cumulative `(start, end)` row-index intervals accepted across all `.prism` datasets in
 /// a single archive import via [`ExternalDataSetJson::from_json_bounded`].
 pub(crate) const MAX_ARCHIVE_CELL_ATTR_RANGES: usize = 262_144;
-
-/// Maximum formatting runs processed per `.prism` rich-text value so adversarial JSON cannot force
-/// excessive work.
-const MAX_RICH_TEXT_FORMATTING_RUNS: usize = 65_536;
-
-/// Maximum raw UTF-8 byte length eligible for per-character rich-text markup reconstruction.
-const MAX_RICH_TEXT_STYLING_BYTES: usize = 262_144;
 
 /// Compact set of 0-based row indices stored as sorted, disjoint, inclusive `(start, end)`
 /// intervals clamped to `0..MAX_ROWS`.
@@ -542,6 +538,7 @@ pub struct ExternalTableJson {
 pub struct ExternalDataSheetJson {
     pub uid: Option<String>,
     pub title: Option<String>,
+    pub title_plain: Option<String>,
     pub flags: Vec<String>,
     pub highlight_color: Option<Rgba8>,
     pub date_time_units: Option<String>,
@@ -553,7 +550,13 @@ impl ExternalDataSheetJson {
     pub fn from_json(val: &serde_json::Value) -> Option<Self> {
         let obj = val.as_object()?;
         let uid = obj.get("uid").and_then(serde_json::Value::as_str).map(str::to_owned);
-        let title = obj.get("title").map(|v| parse_rich_text_value(v).0).filter(|s| !s.trim().is_empty());
+        let (title, title_plain) = match obj.get("title") {
+            Some(tv) => {
+                let (m, p) = parse_rich_text_value(tv);
+                ((!m.trim().is_empty()).then_some(m), (!p.trim().is_empty()).then_some(p))
+            }
+            None => (None, None),
+        };
         let flags = obj
             .get("flags")
             .and_then(serde_json::Value::as_array)
@@ -583,13 +586,18 @@ impl ExternalDataSheetJson {
             ExternalTableJson::default()
         };
 
-        Some(Self { uid, title, flags, highlight_color, date_time_units, table })
+        Some(Self { uid, title, title_plain, flags, highlight_color, date_time_units, table })
     }
 
     #[must_use]
     pub fn is_analysis_view(&self) -> bool {
         self.table.format.as_deref().is_some_and(|f| f.eq_ignore_ascii_case("view"))
             || self.flags.iter().any(|f| f.eq_ignore_ascii_case("ANALYSIS_VIEW"))
+    }
+
+    #[must_use]
+    pub fn uses_own_subcolumn_titles(&self) -> bool {
+        self.flags.iter().any(|f| f.eq_ignore_ascii_case("DATASETS_USES_OWN_TITLES"))
     }
 }
 
@@ -612,6 +620,7 @@ pub struct ExternalDataSetJson {
     pub title_plain: Option<String>,
     pub format: Option<String>,
     pub current_type: Option<String>,
+    pub is_manual: bool,
     pub date_time_units: Option<String>,
     pub replicates: Vec<Arc<ExternalReplicate>>,
 }
@@ -647,6 +656,7 @@ impl ExternalDataSetJson {
         };
         let format = obj.get("format").and_then(serde_json::Value::as_str).map(str::to_owned);
         let current_type = obj.get("currentType").and_then(serde_json::Value::as_str).map(str::to_owned);
+        let is_manual = obj.get("isManual").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let date_time_units = obj.get("dateTimeConversion").and_then(|d| d.get("units")).and_then(serde_json::Value::as_str).map(str::to_owned);
 
         let is_variable = obj.get("@class").and_then(serde_json::Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case("VariableDataSet"));
@@ -694,7 +704,7 @@ impl ExternalDataSetJson {
             Vec::new()
         };
 
-        Ok(Some(Self { title_markup, title_plain, format, current_type, date_time_units, replicates }))
+        Ok(Some(Self { title_markup, title_plain, format, current_type, is_manual, date_time_units, replicates }))
     }
 }
 
@@ -891,11 +901,11 @@ impl ExternalSubColumnTitlesJson {
         Some(Self { by_column })
     }
 
-    /// Resolve subcolumn titles for dataset `col_idx` (falling back to shared column `0` when
-    /// `col_idx` has no own titles) padded to `subcol_count`.
+    /// Resolve subcolumn titles for dataset `col_idx` (falling back to shared column `0` only
+    /// when `!uses_own_titles`) padded to `subcol_count`.
     #[must_use]
-    pub fn titles_for_column(&self, col_idx: usize, subcol_count: usize) -> Option<Vec<String>> {
-        let map = self.by_column.get(&col_idx).or_else(|| self.by_column.get(&0))?;
+    pub fn titles_for_column(&self, col_idx: usize, subcol_count: usize, uses_own_titles: bool) -> Option<Vec<String>> {
+        let map = if uses_own_titles { self.by_column.get(&col_idx)? } else { self.by_column.get(&col_idx).or_else(|| self.by_column.get(&0))? };
         if map.is_empty() || subcol_count == 0 {
             return None;
         }
@@ -916,6 +926,7 @@ impl ExternalSubColumnTitlesJson {
 #[derive(Debug, Clone, Default)]
 pub struct ExternalInfoSheetJson {
     pub title: Option<String>,
+    pub title_plain: Option<String>,
     pub experiment_date: Option<String>,
     pub notes_text: Option<String>,
     pub constants: Vec<(String, String)>,
@@ -927,7 +938,13 @@ impl ExternalInfoSheetJson {
     #[must_use]
     pub fn from_json(val: &serde_json::Value) -> Option<Self> {
         let obj = val.as_object()?;
-        let title = obj.get("title").map(|v| parse_rich_text_value(v).0).filter(|s| !s.trim().is_empty());
+        let (title, title_plain) = match obj.get("title") {
+            Some(tv) => {
+                let (m, p) = parse_rich_text_value(tv);
+                ((!m.trim().is_empty()).then_some(m), (!p.trim().is_empty()).then_some(p))
+            }
+            None => (None, None),
+        };
         let experiment_date =
             obj.get("experimentDate").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let notes_text = obj.get("notesText").map(|v| parse_rich_text_value(v).0).filter(|s| !s.is_empty());
@@ -950,7 +967,7 @@ impl ExternalInfoSheetJson {
                 constants.push((trimmed.to_owned(), value));
             }
         }
-        Some(Self { title, experiment_date, notes_text, constants, linked_data_sheet_id, highlight_color })
+        Some(Self { title, title_plain, experiment_date, notes_text, constants, linked_data_sheet_id, highlight_color })
     }
 }
 
@@ -1024,6 +1041,13 @@ pub fn parse_row_index_ranges(spec: &str, max_items: usize) -> Vec<usize> {
     }
     out
 }
+
+/// Maximum formatting runs processed per `.prism` rich-text value so adversarial JSON cannot force
+/// excessive work.
+const MAX_RICH_TEXT_FORMATTING_RUNS: usize = 65_536;
+
+/// Maximum raw UTF-8 byte length eligible for per-character rich-text markup reconstruction.
+const MAX_RICH_TEXT_STYLING_BYTES: usize = 262_144;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RichStyle {
@@ -1235,52 +1259,4 @@ fn parse_rich_text_span(range_str: &str, char_len: usize) -> Option<(usize, usiz
         return Some((single, single.saturating_add(1)));
     }
     None
-}
-
-/// Strict ISO-8601 `YYYY-MM-DD` (or leading `YYYY-MM-DD` from an ISO-8601 timestamp) validator
-/// using static per-month day bounds (`Feb <= 29`) with zero `chrono` or calendar arithmetic.
-#[must_use]
-pub fn parse_strict_iso8601_date(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let date_part = if trimmed.len() == 10 {
-        trimmed
-    } else if trimmed.len() > 10 && matches!(trimmed.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
-        trimmed.get(..10)?
-    } else {
-        return None;
-    };
-    rt::parse_iso8601_calendar_date(date_part)
-}
-
-pub(crate) const FLOATING_NOTE_COLORS: [(&str, Rgba8); 4] = [
-    ("yellow", Rgba8::rgb(255, 244, 179)),
-    ("blue", Rgba8::rgb(198, 226, 255)),
-    ("red", Rgba8::rgb(255, 205, 205)),
-    ("gray", Rgba8::rgb(224, 224, 224)),
-];
-
-pub(crate) fn parse_note_position(val: Option<&serde_json::Value>) -> Option<(f64, f64)> {
-    let (xs, ys) = val?.as_str()?.split_once(';')?;
-    let x: f64 = xs.trim().parse().ok()?;
-    let y: f64 = ys.trim().parse().ok()?;
-    (x.is_finite() && y.is_finite()).then_some((x, y))
-}
-
-/// Parse neutral hex, `rgb(...)`, `rgba(...)`, or W3C named color tags into [`Rgba8`].
-#[must_use]
-pub fn parse_archive_color(raw: &str) -> Option<Rgba8> {
-    rt::parse_color_with_palette(raw, true, |key| match key {
-        "red" => Some(Rgba8::rgb(220, 38, 38)),
-        "orange" => Some(Rgba8::rgb(234, 88, 12)),
-        "yellow" => Some(Rgba8::rgb(234, 179, 8)),
-        "green" => Some(Rgba8::rgb(22, 163, 74)),
-        "blue" => Some(Rgba8::rgb(37, 99, 235)),
-        "purple" | "violet" => Some(Rgba8::rgb(147, 51, 234)),
-        "pink" | "magenta" => Some(Rgba8::rgb(219, 39, 119)),
-        "cyan" | "teal" => Some(Rgba8::rgb(8, 145, 178)),
-        "gray" | "grey" => Some(Rgba8::rgb(107, 114, 128)),
-        "black" => Some(Rgba8::rgb(0, 0, 0)),
-        "white" => Some(Rgba8::rgb(255, 255, 255)),
-        _ => None,
-    })
 }

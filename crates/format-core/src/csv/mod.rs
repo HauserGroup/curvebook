@@ -25,7 +25,7 @@ use crate::error::{FormatError, ImportWarning, ImportWarningKind};
 const DETECT_SAMPLE_MAX_BYTES: usize = 64 * 1024;
 
 /// Maximum dense `Cell` entries allocated by delimited table import, filtering, or growth.
-pub const MAX_IMPORT_CELLS: usize = 10_000_000;
+pub const MAX_IMPORT_CELLS: usize = curvebook_doc::MAX_IMPORT_CELLS;
 
 /// Maximum byte length permitted when reading a CSV/TSV or delimited text file from disk.
 pub const MAX_CSV_FILE_BYTES: usize = 64 * 1024 * 1024;

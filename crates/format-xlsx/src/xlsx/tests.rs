@@ -708,3 +708,56 @@ fn xlsx_iso_date_t_d_cells_on_1904_workbook_emit_iso_text_warning_not_serial_shi
         report.warnings
     );
 }
+
+#[test]
+fn xlsx_skip_rows_header_merges_do_not_warn_and_dollar_refs_and_custom_numfmt_overrides_work() {
+    use curvebook_format_core::test_support::build_zip_str_entries;
+
+    // HV-087: parse_cell_ref accepts standard Excel `$`-anchored absolute A1 references and rejects malformed ones.
+    assert_eq!(super::worksheet::parse_cell_ref("$B$4", 0).unwrap(), (1, Some(3)));
+    assert_eq!(super::worksheet::parse_cell_ref("$B4", 0).unwrap(), (1, Some(3)));
+    assert_eq!(super::worksheet::parse_cell_ref("B$4", 0).unwrap(), (1, Some(3)));
+    assert_eq!(super::worksheet::parse_cell_ref("$B", 0).unwrap(), (1, None));
+    assert!(super::worksheet::parse_cell_ref("$$B4", 0).is_err());
+    assert!(super::worksheet::parse_cell_ref("B$$4", 0).is_err());
+    assert!(super::worksheet::parse_cell_ref("B$", 0).is_err());
+
+    // HV-286: `*` fill escape must not scan fill character as date token.
+    assert_eq!(super::styles::classify_custom_date_format("#,##0.00*y"), None);
+    assert_eq!(super::styles::classify_custom_date_format("0.00*m"), None);
+
+    // HV-086 + HV-087 + HV-286 end-to-end:
+    // - Row 1 has a merged title banner (`$A$1:$B$1`) skipped by `skip_rows: 1`.
+    // - Row 2 has a merged header (`$A$2:$B$2`), followed by numeric data in Row 3.
+    // - Style 1 overrides built-in date numFmtId 14 with numeric formatCode `"0.00*d"` -> must NOT be classified as date!
+    let rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
+    let wb = r#"<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let wb_rels = r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="14" formatCode="0.00*d"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
+    let ws = r#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Banner</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>X</t></is></c><c r="B2" t="inlineStr"><is><t>Y</t></is></c></row><row r="3"><c r="A3" s="1"><v>45000</v></c><c r="B3" s="1"><v>12.5</v></c></row></sheetData><mergeCells count="1"><mergeCell ref="$A$1:$B$1"/></mergeCells></worksheet>"#;
+    let bytes = build_zip_str_entries(&[
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", wb),
+        ("xl/_rels/workbook.xml.rels", wb_rels),
+        ("xl/styles.xml", styles),
+        ("xl/worksheets/sheet1.xml", ws),
+    ]);
+    let opts = super::XlsxImportOptions {
+        skip_rows: 1,
+        header_rows: 1,
+        cell_range: Some(String::from("$A$1:$B$3")),
+        table_kind: Some(TableKind::Column),
+        ..super::XlsxImportOptions::default()
+    };
+    let report = super::import_xlsx_bytes_with_options(&bytes, &opts).expect("import with $ cell_range and skip_rows");
+    assert!(
+        !report.warnings.iter().any(|w| w.message.contains("merged range(s) in data rows")),
+        "skipped preamble merge must not trigger data-row merge warning: {:?}",
+        report.warnings
+    );
+    assert!(
+        !report.warnings.iter().any(|w| w.message.contains("Excel date/time column")),
+        "explicit numeric override for numFmtId 14 must not be classified as date: {:?}",
+        report.warnings
+    );
+}

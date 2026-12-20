@@ -30,6 +30,7 @@ use curvebook_palette::{MarkerShape, Rgba8};
 use crate::analyses::ExternalDataSetPositions;
 use crate::schema::{
     ArchiveIdIndex, ExternalDocumentIndex, IdLookup, extract_media_representations, parse_archive_color, parse_note_position, parse_rich_text_value,
+    resolve_sheet_title,
 };
 use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
@@ -116,7 +117,8 @@ pub(crate) fn load_visual_sheet_assets(
     warnings: &mut BoundedImportWarnings,
 ) -> Result<VisualSheetAssets, FormatError> {
     let attr = doc_index.sheet_attrs.get(uid);
-    let mut title = attr.and_then(|a| a.title.clone()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| uid.to_owned());
+    let attr_title = attr.and_then(|a| a.title.as_deref());
+    let mut title = attr_title.filter(|s| !s.trim().is_empty()).unwrap_or(uid).to_owned();
     let mut color_tag = attr.and_then(|a| a.highlight_color);
     let mut sheet_json = None;
     let mut media_refs = Vec::new();
@@ -127,10 +129,11 @@ pub(crate) fn load_visual_sheet_assets(
             if let Some(payload) = zip_index.read_entry(&sheet_path)? {
                 match parse_bounded_json_outcome(&payload) {
                     BoundedJsonOutcome::Value(val) => {
-                        if let Some(t) = val.get("title").map(|v| parse_rich_text_value(v).1).filter(|s| !s.trim().is_empty())
-                            && title == uid
-                        {
-                            title = t;
+                        if let Some(title_val) = val.get("title") {
+                            let (markup, plain) = parse_rich_text_value(title_val);
+                            if let Some(resolved) = resolve_sheet_title(attr_title, Some(&markup), Some(&plain)) {
+                                title = resolved;
+                            }
                         }
                         if color_tag.is_none() {
                             color_tag = val.get("highlightColor").and_then(serde_json::Value::as_str).and_then(parse_archive_color);

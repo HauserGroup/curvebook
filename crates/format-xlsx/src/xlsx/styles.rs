@@ -77,7 +77,7 @@ pub(super) fn classify_custom_date_format(code: &str) -> Option<XlsxDateFormatKi
                 flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep);
                 in_quotes = true;
             }
-            '\\' | '_' => {
+            '\\' | '_' | '*' => {
                 flush_word(&mut word, &mut has_date, &mut has_time, &mut has_m_date_or_time, prev_sep);
                 let _ = chars.next();
             }
@@ -143,7 +143,7 @@ pub(super) fn load_xlsx_styles(index: &mut ZipIndex<'_>, styles_path: Option<&st
                 && let Ok(id) = id_str.trim().parse::<u32>()
                 && (apply_nf || id != 0)
             {
-                custom_formats.get(&id).copied().flatten().or_else(|| classify_builtin_num_fmt(id))
+                custom_formats.get(&id).copied().unwrap_or_else(|| classify_builtin_num_fmt(id))
             } else {
                 None
             };

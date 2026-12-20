@@ -601,16 +601,17 @@ fn record_merge_cell(start: &BytesStart<'_>, offset: usize, ws: &mut ParsedWorks
     Ok(())
 }
 
-/// Parse an Excel A1-style reference like `"C5"` into `(0-based col, Some(0-based row))`.
+/// Parse an Excel A1-style reference like `"C5"` or `"$C$5"` into `(0-based col, Some(0-based row))`.
 pub(super) fn parse_cell_ref(raw: &str, offset: usize) -> Result<(usize, Option<usize>), FormatError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(FormatError::XmlParse { offset, reason: String::from("empty cell reference") });
     }
+    let col_part = trimmed.strip_prefix('$').unwrap_or(trimmed);
     let mut col = 0_usize;
     let mut saw_col = false;
-    let mut split_idx = trimmed.len();
-    for (idx, b) in trimmed.bytes().enumerate() {
+    let mut split_idx = col_part.len();
+    for (idx, b) in col_part.bytes().enumerate() {
         if b.is_ascii_alphabetic() {
             saw_col = true;
             let val = usize::from(b.to_ascii_uppercase() - b'A') + 1;
@@ -629,12 +630,13 @@ pub(super) fn parse_cell_ref(raw: &str, offset: usize) -> Result<(usize, Option<
     if col > MAX_XLSX_SPARSE_COL {
         return Err(FormatError::Doc(DocError::TooManyDataSets { count: col, max: MAX_DATA_SETS }));
     }
-    let row_part = trimmed.get(split_idx..).unwrap_or("");
+    let row_part = col_part.get(split_idx..).unwrap_or("");
     let row = if row_part.is_empty() {
         None
     } else {
+        let row_digits = row_part.strip_prefix('$').unwrap_or(row_part);
         let r_one_based: usize =
-            row_part.parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid row index in cell reference `{raw}`") })?;
+            row_digits.parse().map_err(|_| FormatError::XmlParse { offset, reason: format!("invalid row index in cell reference `{raw}`") })?;
         if r_one_based == 0 {
             return Err(FormatError::XmlParse { offset, reason: format!("row index 0 in cell reference `{raw}` must be >= 1") });
         }
@@ -791,6 +793,7 @@ pub(super) fn decode_ooxml_escapes(raw: &str) -> String {
 pub(super) fn emit_worksheet_warnings(
     sheet_name: &str,
     ws: &ParsedWorksheet,
+    skip_rows: usize,
     header_rows: usize,
     fill_merged_cells: bool,
     parsed_range: Option<MergeRange>,
@@ -836,12 +839,13 @@ pub(super) fn emit_worksheet_warnings(
             ),
         ));
     }
+    let offset_rows = skip_rows.saturating_add(header_rows);
     let body_merges = ws
         .merges
         .iter()
         .filter(|m| {
             let in_range = parsed_range.is_none_or(|mr| m.intersects(mr));
-            let body_lo = parsed_range.map_or(header_rows, |mr| mr.r1.saturating_add(header_rows));
+            let body_lo = parsed_range.map_or(offset_rows, |mr| mr.r1.saturating_add(offset_rows));
             in_range && m.r2 >= body_lo
         })
         .count();

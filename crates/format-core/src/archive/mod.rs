@@ -22,8 +22,8 @@ use crate::error::FormatError;
 use crate::zip::{ZipLimits, sanitize_zip_path};
 
 pub use io::{
-    clamp_peek_schema_version, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes, platform_read_regular_file,
-    validate_archive_save_limits,
+    ArchiveDocumentRef, clamp_peek_schema_version, ensure_existing_archive_not_newer, ensure_existing_archive_not_newer_bytes,
+    platform_read_regular_file, validate_archive_save_limits,
 };
 pub use migration::{VersionStep, migrate_document_json, upgrade};
 pub use streaming::{

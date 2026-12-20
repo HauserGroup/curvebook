@@ -506,7 +506,15 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
         };
         let mut parsed = parse_worksheet_xml(&ws_xml, &parse_cfg, &mut cumulative_text_bytes)?;
         drop(ws_xml);
-        emit_worksheet_warnings(&sheet_info.name, &parsed, effective_header_rows, opts.fill_merged_cells, parsed_range, &mut warnings);
+        emit_worksheet_warnings(
+            &sheet_info.name,
+            &parsed,
+            opts.skip_rows,
+            effective_header_rows,
+            opts.fill_merged_cells,
+            parsed_range,
+            &mut warnings,
+        );
         if opts.fill_merged_cells {
             expand_merged_cells(&mut parsed, parsed_range, opts.skip_rows, &mut cumulative_text_bytes)?;
         }
