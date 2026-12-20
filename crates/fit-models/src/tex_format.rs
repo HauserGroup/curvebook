@@ -1484,15 +1484,13 @@ fn normalize_tex_signs(input: &str) -> String {
                     break;
                 }
             }
-            // Trim trailing spaces included at the end of the run; remember if there was space originally.
+            // Trim trailing spaces included at the end of the run.
             while j > run_start && chars[j - 1] == ' ' {
                 j -= 1;
             }
-            let had_leading_space = out.ends_with(' ');
             while out.ends_with(' ') {
                 out.pop();
             }
-            let had_trailing_space = chars.get(j) == Some(&' ');
             let prev_char = out.chars().next_back();
             let after_tex_op = ends_with_tex_op(&out);
             let is_unary = after_tex_op || is_unary_prev(prev_char);
@@ -1512,7 +1510,6 @@ fn normalize_tex_signs(input: &str) -> String {
                 }
                 out.push(sign);
                 out.push(' ');
-                let _ = (had_leading_space, had_trailing_space);
             }
 
             i = j;

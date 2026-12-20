@@ -401,7 +401,8 @@ fn rk45_step(t: f64, y: f64, h: f64, cfg: &Rk45Cfg, rhs_src: &mut dyn OdeRhsSour
 /// Design notes: the first-same-as-last stage is recomputed rather than reused (cost only), and
 /// the initial step is `0.05 * span`. Domain (`None`) or non-finite trial stages `k2..k7` reject
 /// the step and shrink `h` by 4 (Hairer, Nørsett & Wanner 1993, §II.4); integration fails (`None`)
-/// if `k1` at the current accepted state fails, below `1e-13 * max(span, 1)`, or after `MAX_ODE_STEPS` steps.
+/// if `k1` at the current accepted state fails, below `max(1e-13 * span, 4 * eps * max(|t0|, |t_end|))`,
+/// or after `MAX_ODE_STEPS` steps.
 pub fn integrate_rk45<F>(t0: f64, t_end: f64, y0: f64, rhs: F) -> Option<f64>
 where
     F: FnMut(f64, f64) -> Option<f64>,
@@ -498,8 +499,8 @@ fn advance_ode_frontier(
             side.push_frontier_knots(new_knots);
             return FrontierAdvanceOutcome::Reached;
         }
-        let t_scale = t.abs().max(t0.abs()).max(1.0);
-        let min_h = 1e-13 * t_scale;
+        let t_scale = t.abs().max(t0.abs()).max(target_dist);
+        let min_h = (1e-13 * t_scale).max(4.0 * f64::EPSILON * t.abs().max(t0.abs())).max(f64::MIN_POSITIVE);
         let cfg = Rk45Cfg { dir, rtol: 1e-8, atol_rel: 1e-15, y_ref: side.y_ref, min_h, target_t: t_end, clip_to_target: false };
         match rk45_step(t, y, h, &cfg, rhs_src) {
             Rk45StepResult::Accepted { t_next, y_next, h_next } => {
@@ -677,7 +678,7 @@ fn integrate_rk45_segment_src(
     let scale_span = total_span.max(span);
     let min_init_h = (span * 1e-6).max(1e-18).min(span);
     let mut h = if h_hint > 0.0 && h_hint.is_finite() { h_hint.max(min_init_h).min(span) } else { (span * 0.05).max(min_init_h).min(span) };
-    let min_h = (1e-13 * scale_span.max(1.0)).min(span * 0.5);
+    let min_h = (1e-13 * scale_span).max(4.0 * f64::EPSILON * t_end.abs().max(t0.abs())).min(span * 0.5);
     if min_h <= 0.0 {
         return Rk45Outcome::IntrinsicFailed;
     }

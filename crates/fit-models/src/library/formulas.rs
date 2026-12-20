@@ -159,7 +159,7 @@ static STATIC_FORMULAS: &[StaticFormulaRow] = &[
         "Y = \\mathrm{Bottom} + \\frac{\\mathrm{Top} - \\mathrm{Bottom}}{1 + (X / \\mathrm{IC50})^{\\mathrm{HillSlope}}}",
     ),
     row(&["inhibitor_vs_response_normalized"], "Y = 100 / (1 + X / IC50)"),
-    row(&["inhibitor_vs_response_normalized_var"], "Y = 100 / (1 + (X / IC50)^HillSlope)"),
+    row(&["inhibitor_vs_response_normalized_var"], "Y = 100 / (1 + (IC50 / X)^HillSlope)"),
     row(
         &["absolute_ic50_4pl"],
         "Mid = 0.5 * (Control0 + Control100)\nY = Bottom + (Top - Bottom) / (1 + ((Top - Mid) / (Mid - Bottom)) * 10^((X - LogIC50) * HillSlope))",

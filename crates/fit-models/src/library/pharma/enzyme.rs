@@ -121,6 +121,9 @@ impl ParametricModel for AllostericSigmoidal {
         let (_, ymax) = data_y_min_max(points);
         vec![positive_or_default(ymax, 1.0), estimate_positive_x_midpoint(points, 1e-30), 1.5]
     }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(Some(0.0), None), (Some(1e-30), None), (Some(1e-30), None)]
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let h = ctx.val("h", "h");
         Some(format!(
@@ -159,6 +162,9 @@ impl ParametricModel for SubstrateInhibition {
         let km = estimate_positive_x_midpoint(points, 1e-30);
         let ki = positive_or_default(xmax, 1.0).max(1e-30);
         vec![positive_or_default(ymax, 1.0) * 1.5, km, ki]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(Some(0.0), None), (Some(1e-30), None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
@@ -328,6 +334,9 @@ impl ParametricModel for MorrisonKi {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         vec![positive_or_default(ymax, 1.0), 1.0, 0.1, 1.0, 1.0]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (Some(1e-30), None), (Some(1e-30), None), (Some(0.0), None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let vo = ctx.val("Vo", "V_0");
