@@ -4,27 +4,12 @@
 //! accuracy, alpha-aware significance legends, hook formatting, and power analysis descriptions.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::fs;
 use std::process::Command;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AncovaSpec, BlandAltmanSpec, Cell, CellCoord, CellExclusionNote, CiBound, ColumnDesignHint, ColumnTable,
-    CompetingRisksSpec, ConfidenceLevel, ConstantValue, ContingencyMethod, ContingencySpec, CoxTieMethod, DataSheet, DescriptiveMetricVisibility,
-    DescriptiveSpec, ErrorCode, FactorialAnovaSpec, FitMethod, FrequencyBinningRule, FrequencyDistributionSpec, GlmDispersionMode, GlmFamily,
-    GlmSpec, HookSource, InfoSheet, LinearRegressionSpec, LognormalRowTestMode, ModelComparisonSpec, MultipleRowTestsSpec, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod,
-    PValueFormat, ParameterRule, ParameterScope, PassingBablokSpec, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode,
-    PowerTestFamily, ProjectDocument, RegressionCiMethod, RemlZeroVariancePolicy, RepeatedMeasuresDesign, ResidualCovariance, ResultCell,
-    ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, RmSphericityCorrection, RowStatisticsSpec, RowSummaryKind, SheetId,
-    SubcolumnMode, SumOfSquaresType, SurvivalAnalysisSpec, SurvivalTable, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec,
-    VariableRole, WeightingScheme, WeightingSource, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{
-    ReportFormat, ReportScope, describe_power_analysis_spec, generate_methods_report, generate_methods_report_with_scope,
-};
+use curvebook_engine::methods_report::{ReportScope, describe_power_analysis_spec, generate_methods_report_with_scope};
 use curvebook_testkit::{TempDirGuard, find_tool_on_path, rm_three_group_column_sheet, three_group_column_sheet, two_dataset_4pl_xy_sheet};
-use serde_json::json;
 
 use super::common::{
     assert_clean_room_prose, assert_report_contains, col_sheet, col_sheet_hint, contingency_sheet, err_cmd, grouped_rep_sheet, mv_sheet, ok_cmd,

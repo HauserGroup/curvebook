@@ -3,22 +3,10 @@
 
 //! Graph Inspector `Data` tab alignment, layout hygiene, and visual/a11y parity tests (`R10.65`).
 
-use curvebook_doc::{
-    Cell, ColumnDesignHint, ColumnTable, DataSheet, ErrorBarMetric, ErrorBarSpec, GraphSheet, GraphicalDataObject, ProjectDocument, SheetId,
-    SubcolumnMode, SummaryMeasure, TableArchetype, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_palette::{CanvasPreviewFilter, Rgba8};
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::Tokens;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
+use crate::prelude::*;
+use curvebook_doc::ErrorBarSpec;
+use curvebook_palette::CanvasPreviewFilter;
 use curvebook_ui_egui::inspect::inspect_ui_tree_for_metrics;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use egui::{Rect, Shape};
-use serde_json::json;
-
-use crate::common::{ShellTestState, TestRes, assert_clean_parity, make_shell_driver_with_state};
-use crate::helpers::{click_all, exec, has_widget, open_graph_inspector_driver, scroll_inspector_to, widget_value};
 
 fn build_inspector_audit_app() -> Result<UiApp, String> {
     let mut doc = ProjectDocument::new("Graph Inspector Audit").map_err(|e| e.to_string())?;

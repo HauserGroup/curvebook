@@ -5,17 +5,10 @@
 //! accepts distinct targets, distinct options/presets, and documented intentional exceptions,
 //! and passes cleanly across all inventoried CurveBook workspace surfaces.
 
-use curvebook_doc::{ColumnDesignHint, InfoSheet, ProjectDocument, SheetId};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
+use crate::prelude::*;
+use curvebook_ui_egui::egui_shell::FrameInspectNodeMeta;
 use curvebook_ui_egui::egui_shell::driver::check_duplicate_workspace_controls;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, FrameInspectNodeMeta};
-use curvebook_ui_egui::inspect::ZLayer;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use egui::{Id, Rect, pos2, vec2};
-use serde_json::json;
-
-use crate::common::{assert_clean_parity, make_shell_driver, seed_column_doc, seed_xy_doc};
+use egui::Id;
 
 type DynRes = Result<(), Box<dyn std::error::Error>>;
 

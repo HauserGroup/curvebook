@@ -1,20 +1,9 @@
 #![forbid(unsafe_code)]
 //! Dependent-sheet delete confirmation parity across in-window Menu Bar and Command Palette (`R10.52`).
 
-use curvebook_doc::SheetId;
-use curvebook_engine::Session;
+use crate::prelude::*;
 use curvebook_engine::cmd::sheet::preview_sheet_delete_dependents;
-use curvebook_ui_egui::UiApp;
 use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
-use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
-use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use egui::{Key, Modifiers};
-use serde_json::json;
-
-use crate::common::TestRes;
 
 struct DeleteConfirmHarnessState {
     app: UiApp,

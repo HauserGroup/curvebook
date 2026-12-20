@@ -2,26 +2,16 @@
 //! persistent row descriptions, and localized disabled reasons (`R36.6`).
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
-use std::path::PathBuf;
+use crate::prelude::*;
 
-use curvebook_render::RenderTargetSpec;
-use curvebook_ui_egui::dialogs_canvas::ANALYSIS_CATALOG;
-use curvebook_ui_egui::egui_shell::driver::build_driver_font_definitions;
-use curvebook_ui_egui::egui_shell::inspect_bridge::{build_ui_tree_snapshot_from_egui, render_egui_shell_frame};
-use curvebook_ui_egui::egui_shell::rasterizer::{EguiScreenshotRegions, EguiSoftwareRasterizer};
-use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer};
-use curvebook_ui_egui::menus::{COMMAND_ALIASES, UI_COMMANDS};
+use curvebook_ui_egui::egui_shell::inspect_bridge::build_ui_tree_snapshot_from_egui;
+use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
+use curvebook_ui_egui::menus::COMMAND_ALIASES;
 use curvebook_ui_egui::search_engine::{
     SearchRecents, UnifiedSearchAction, UnifiedSearchKind, analysis_english_aliases, analysis_localized_synonyms, query_unified,
 };
-use curvebook_ui_egui::{UiApp, UiThemeMode, UiThemeSpec, ViewportMetrics, tr};
-use egui::{Event, Pos2, RawInput, Rect, Vec2, ViewportId, ViewportInfo};
-use serde_json::json;
-
-use crate::common::TestRes;
-use crate::helpers::exec;
+use curvebook_ui_egui::tr;
+use egui::{RawInput, ViewportId, ViewportInfo};
 
 fn make_palette_app(locale: &str, dark: bool, with_data: bool) -> Result<UiApp, String> {
     let mut app = UiApp::new();

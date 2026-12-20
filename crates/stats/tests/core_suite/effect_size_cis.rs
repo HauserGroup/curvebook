@@ -2,20 +2,14 @@
 //! intervals (paired Cohen's d_z, one-way omega^2 and Cohen's f, factorial partial eta^2,
 //! Glass's Delta, one-sample Hedges' g, and Mann-Whitney Cliff's delta).
 
+use crate::common::{col_sheet, row_cell, run_kind, tab_by_id};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, CiBound, DataSheet, FactorialAnovaSpec, GroupedTable, OneWayAnovaSpec, OneWayMethod, ResultCell, SubcolumnMode,
     TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_stats::anova::ordinary_one_way_anova;
 use curvebook_stats::two_group::{mann_whitney_u, paired_t_test};
-use curvebook_testkit::oracle::CaseFile;
-
-use crate::common::{col_sheet, row_cell, run_kind, tab_by_id};
-
-fn load_two_group_oracles() -> CaseFile {
-    CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).expect("load two_group.json")
-}
 
 fn ci_cell(lower: f64, upper: f64) -> ResultCell {
     ResultCell::ConfidenceInterval { lower: CiBound::Finite(lower), upper: CiBound::Finite(upper) }
@@ -27,7 +21,7 @@ fn is_finite_ordered_ci(cell: &ResultCell) -> bool {
 
 #[test]
 fn paired_cohens_dz_and_hedges_gz_ci_match_r_oracle_and_surface_on_sheet() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let case = oracles.case("paired_cohens_dz_noncentral_t_ci").expect("paired_cohens_dz_noncentral_t_ci case");
     let a = case.input_f64_vec(&oracles.file, "a").expect("a");
     let b = case.input_f64_vec(&oracles.file, "b").expect("b");
@@ -69,7 +63,7 @@ fn paired_cohens_dz_and_hedges_gz_ci_match_r_oracle_and_surface_on_sheet() {
 
 #[test]
 fn one_way_omega_squared_and_cohens_f_ci_match_r_oracle_and_surface_on_sheet() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let case = oracles.case("one_way_omega_squared_noncentral_f_ci").expect("one_way_omega_squared_noncentral_f_ci case");
     let g1 = case.input_f64_vec(&oracles.file, "g1").expect("g1");
     let g2 = case.input_f64_vec(&oracles.file, "g2").expect("g2");
@@ -121,7 +115,7 @@ fn one_way_omega_squared_and_cohens_f_ci_match_r_oracle_and_surface_on_sheet() {
 
 #[test]
 fn factorial_partial_eta_squared_ci_matches_r_oracle_and_surfaces_on_sheet() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let case = oracles.case("factorial_partial_eta_squared_noncentral_f_ci").expect("factorial_partial_eta_squared_noncentral_f_ci case");
     let a1_b1 = case.input_f64_vec(&oracles.file, "a1_b1").expect("a1_b1");
     let a1_b2 = case.input_f64_vec(&oracles.file, "a1_b2").expect("a1_b2");
@@ -164,7 +158,7 @@ fn factorial_partial_eta_squared_ci_matches_r_oracle_and_surfaces_on_sheet() {
 
 #[test]
 fn cliffs_delta_ci_matches_r_oracle_and_handles_degenerate_cases() {
-    let oracles = load_two_group_oracles();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let case = oracles.case("cliffs_delta_asymmetric_ci_with_ties").expect("cliffs_delta_asymmetric_ci_with_ties case");
     let a = case.input_f64_vec(&oracles.file, "a").expect("a");
     let b = case.input_f64_vec(&oracles.file, "b").expect("b");

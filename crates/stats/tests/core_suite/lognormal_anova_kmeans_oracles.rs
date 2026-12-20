@@ -29,6 +29,11 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common::{
+    assert_all_sheet_numbers_finite, assert_diagnostics_only, cell_ci_finite, cell_num, cell_p, cell_text, col_sheet, col_sheet_opts, grouped_sheet,
+    grouped_sheet_entries, mv_cells_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, spec_for, tab_by_id,
+};
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisKind, Cell, ColumnDesignHint, CoxTieMethod, DataSheet, DescriptiveSpec, FactorialAnovaSpec, FactorialComparisonFamilyMode, FormulaTerm,
     GlmFamily, GlmSpec, LognormalRowTestMode, MixedModelDfMethod, ModelFormulaSpec, MultipleRowTestsSpec, MultiplicityMethod, MultiplicitySpec,
@@ -37,8 +42,6 @@ use curvebook_doc::{
     RmSphericityCorrection, SheetId, SubcolumnMode, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalPowerMethod, TableArchetype,
     TwoGroupMethod, TwoGroupSpec, VariableRole,
 };
-use curvebook_math::{ConfidenceLevel, DenseMatrix};
-use curvebook_stats::StatsError;
 use curvebook_stats::anova::{
     fit_multi_vc_reml_with_policy, fit_random_intercept_reml_with_policy, fit_rm_three_way_anova, fit_rm_two_way_anova_with_sphericity,
 };
@@ -52,26 +55,11 @@ use curvebook_stats::multiplicity::{GroupComparisonInput, MultiplicityProcedure,
 use curvebook_stats::multivariate::kmeans_feature_anova;
 use curvebook_stats::power::{OneSidedDirection, PowerAnalysisRequest, PowerSolveTarget, PowerTestFamily, TailMode, run_power_analysis, solve_power};
 use curvebook_stats::two_group::lognormal_unpaired_t_test;
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::oracle::{Case, CaseFile};
 
-use crate::common::{
-    assert_all_sheet_numbers_finite, assert_diagnostics_only, cell_ci_finite, cell_num, cell_p, cell_text, col_sheet, col_sheet_opts, grouped_sheet,
-    grouped_sheet_entries, mv_cells_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, spec_for, tab_by_id,
-};
-
-fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str(
-        "crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json",
-        include_str!("../oracles/lognormal_anova_kmeans_oracles.json"),
-    )
-    .expect("valid lognormal/anova/kmeans oracle case file")
-}
-
-// ============================================================================
 // 1. Normality, 4 Lognormal Tests, Relative Likelihood & Dual Blom Q-Q
-// ============================================================================
-
+fn load_oracles() -> CaseFile {
+    load_oracle("crates/stats/tests/oracles/lognormal_anova_kmeans_oracles.json", include_str!("../oracles/lognormal_anova_kmeans_oracles.json"))
+}
 #[test]
 fn oracle_normality_lognormal_battery_relative_likelihood_and_dual_qq() {
     let oracles = load_oracles();

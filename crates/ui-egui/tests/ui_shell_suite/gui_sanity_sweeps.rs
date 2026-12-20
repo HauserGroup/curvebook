@@ -8,20 +8,13 @@
 //! 4. Visible enabled buttons are not silent dead clicks (clicking changes state or visuals).
 #![forbid(unsafe_code)]
 
+use crate::prelude::*;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use curvebook_doc::{ResultStatus, SheetId};
 use curvebook_engine::{EXAMPLE_PROJECTS, ExampleOpenMode, build_example_session_with_mode};
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::driver::{EguiHumanPathDriver, extract_rendered_text_runs};
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
+use curvebook_ui_egui::egui_shell::driver::extract_rendered_text_runs;
 use egui::epaint::ClippedShape;
-use egui::{Pos2, Rect};
-use serde_json::json;
-
-use crate::common::{ShellFixture, ShellTestState, TestRes, make_shell_driver};
 
 fn shape_fingerprint_in_rect(shapes: &[ClippedShape], target: Rect) -> u64 {
     let mut hasher = DefaultHasher::new();

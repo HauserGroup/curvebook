@@ -2,11 +2,8 @@
 //! Lineweaver-Burk double-reciprocal transforms, CurveCalculus, Kendall's tau-b,
 //! standalone Dendrograms, and PCA Biplots.
 
-use curvebook_doc::{AnalysisKind, Cell, ChecklistStatus, DiagnosticPlotKind, GraphKind, MultiplicityMethod, SheetId, VariableRole};
+use crate::prelude::*;
 use curvebook_testkit::oracle::CaseFile;
-use serde_json::json;
-
-use super::common::{col_sheet, mv_sheet, session_with, xy_sheet};
 
 #[test]
 fn ancova_mv_xy_multiplicity_and_methods_report_e2e() -> Result<(), Box<dyn std::error::Error>> {

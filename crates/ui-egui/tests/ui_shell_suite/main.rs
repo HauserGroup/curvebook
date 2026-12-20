@@ -45,6 +45,7 @@ mod menu_label_hygiene;
 mod modal_hover_help;
 mod navigator_hierarchy;
 mod popup_matrix;
+mod prelude;
 mod rm_sphericity_and_reduction_ui;
 mod rv_ledger_third_pass_ui;
 mod sheet_delete_confirm;

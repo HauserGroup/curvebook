@@ -20,6 +20,7 @@
 //!   Reviews of Interventions*, §6.5.2.10 (combining summary groups).
 //! - Yeh, K. C., & Kwan, K. C. (1978). *J. Pharmacokinet. Biopharm.* 6(1):79–98.
 
+use crate::prelude::*;
 use curvebook_doc::{
     AnalysisDomainKind, AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable,
     ContingencyMethod, ContingencySpec, DataSheet, DescriptiveSpec, FactorialAnovaSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, GroupedTable,
@@ -29,12 +30,10 @@ use curvebook_doc::{
     SummaryPointError, TableArchetype, TableKind, TwoGroupMethod, TwoGroupSpec, XyTable, summary_mode_matrix_rows,
 };
 use curvebook_math::sum::SummaryMoments;
-use curvebook_stats::{StatsError, run_analysis};
 use curvebook_testkit::assert_close;
-use curvebook_testkit::oracle::CaseFile;
 
 fn load_summary_oracles() -> CaseFile {
-    CaseFile::from_json_str("summary_mode_matrix.json", include_str!("../oracles/summary_mode_matrix.json")).unwrap()
+    load_oracle("summary_mode_matrix.json", include_str!("../oracles/summary_mode_matrix.json"))
 }
 
 fn summary_cells_for_mode(mode: SubcolumnMode, mean: f64, sd: f64, n: f64) -> Vec<Cell> {

@@ -1,12 +1,8 @@
 //! Headless UI tests for status-bar notice history tooltip, AccessKit description,
 //! and opt-in performance telemetry readout (`status.banner_notice`, `status.perf_telemetry`).
 
-use curvebook_ui_egui::UiApp;
+use crate::prelude::*;
 use curvebook_ui_egui::dialogs_canvas::NoticeSeverity;
-use serde_json::json;
-
-use crate::common::{ShellFixture, TestRes, settled_widget};
-use crate::helpers::has_widget;
 
 #[test]
 fn status_banner_hover_tooltip_and_accesskit_list_recent_notices() -> TestRes {

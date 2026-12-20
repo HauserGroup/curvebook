@@ -4,20 +4,10 @@
 //! Drives every analysis through `Session::execute` and asserts typed `ResultSheet::lookup_scalar`
 //! and `ResultCell` relations rather than display-string matching.
 
+use crate::prelude::*;
 use std::collections::HashSet;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisKindId, AnalysisSpec, AncovaSpec, AreaUnderCurveSpec, BlandAltmanSpec, Cell, CmhSpec, ColumnDesignHint, CompetingRisksSpec,
-    ContingencyMethod, ContingencySpec, CorrelationMethod, CurveCalculusOp, CurveCalculusSpec, DataSheet, DescriptiveSpec, ErrorCode,
-    ErrorPropagationMode, FactorialAnovaSpec, FitMethod, FractionOfTotalSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec, GroupedTable,
-    ImportedSnapshotSpec, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MathTransformPreset, MonteCarloSpec, MultipleRowTestsSpec,
-    MultipleVariablesTable, MultiplicitySpec, MultivariateSpec, NestedAnalysisSpec, NestedTable, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod,
-    OutlierSpec, PValueStackSpec, PartsOfWholeTable, PassingBablokSpec, PcaRetentionRule, PowerAnalysisSpec, PowerEffectSpec, RepeatedMeasuresDesign,
-    ResidualCovariance, ResultCell, ResultSheet, RocSpec, RowStatisticsSpec, SheetId, SimpleLogisticSpec, SplineLowessSpec, SubcolumnMode,
-    SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+use curvebook_engine::methods_report::{ReportScope, generate_methods_report_with_scope};
 use curvebook_testkit::metamorphic::{
     ALL_CONTINGENCY_METHODS, ALL_CORRELATION_METHODS, ALL_ONE_WAY_METHODS, ALL_TWO_GROUP_METHODS, KEY_NONLINEAR_EQUATIONS, RelationKind,
     STRESS_SHIFT_X, STRESS_SHIFT_Y, ScalarCheck, ScalarExpectation, TAME_SCALE_Y, TAME_SHIFT_X, TAME_SHIFT_Y, XfailEntry, XfailLedger, XfailOutcome,
@@ -27,9 +17,6 @@ use curvebook_testkit::metamorphic::{
     transform_permute_rows, transform_scale_y, transform_shift_x, transform_shift_y, transform_swap_groups, two_group_sub_method_key,
     verify_applicability_table_exhaustiveness,
 };
-use serde_json::json;
-
-use crate::common::{contingency_sheet, ok_cmd, rs, session_with};
 
 /// Strict `xfail` ledger for open findings discovered by `R28.17`.
 ///

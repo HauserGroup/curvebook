@@ -3,51 +3,26 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::common::{
-    ShellFixture, ShellTestState, TestRes, assert_clean_parity, assert_modal_parity, cell_number, commit_shell_intents, ensure, make_default_driver,
-    make_doc_driver, make_shell_driver, open_transform_modal, png_dimensions, result_scalar, seed_column_doc, seed_xy_doc, set_textbox,
-    set_textbox_and_commit, sync_app_to_driver,
-};
-use crate::helpers::{
-    add_init_graph, assert_widget_enabled, assert_widgets, build_mv_sheet, click_all, ensure_inspector_advanced, inspector_click,
-    make_human_sync_driver, make_result_sheet, make_sync_driver, new_human_app, new_shell_app, open_edit_params_driver, open_graph_inspector,
-    run_sheet_cmd, scroll_inspector_to,
-};
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, default_viewport};
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, ChecklistStatus, ColumnDesignHint, ColumnTable, ConstantValue, ContingencySpec, ContingencyTable,
-    DataSheet, DemingErrorSpec, FactorialAnovaSpec, GlmFamily, GlmSpec, GraphKind, GroupedTable, LeveneCenter, LeveneTestSpec, LinearRegressionSpec,
-    LowessPreset, MathTransformPreset, MixedModelDfMethod, MultipleVariablesTable, MultiplicityMethod, MultivariateSpec, NestedTable,
-    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode,
-    PowerTestFamily, ProjectDocument, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId,
-    SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec, SubcolumnMode, SurvivalAnalysisSpec, TableArchetype, TableKind, TransformAnalysisSpec,
-    TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+    DemingErrorSpec, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, LowessPreset, MathTransformPreset, MixedModelDfMethod, NormalizeAnchor,
+    PowerAnalysisSpec, PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, SimpleLogisticSpec, SplineLowessMethod, SplineLowessSpec,
+    SurvivalAnalysisSpec,
 };
-use curvebook_engine::Session;
 use curvebook_fit::list_builtin_equations;
 use curvebook_stats::power::PowerTestFamily as StatsPowerTestFamily;
-use curvebook_ui_egui::dialogs_canvas::{ANALYSIS_CATALOG, ActiveDialog, default_analysis_kind_for_id};
-use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy};
+use curvebook_ui_egui::egui_shell::FrameInspectNodeMeta;
 use curvebook_ui_egui::egui_shell::fit_modal::FitModalTab;
-use curvebook_ui_egui::egui_shell::inspect_bridge::{
-    HybridCoexistenceArbiter, HybridModalSurface, check_accesskit_scrollbar_non_overlap, render_egui_shell_frame,
-};
+use curvebook_ui_egui::egui_shell::inspect_bridge::HybridModalSurface;
 use curvebook_ui_egui::egui_shell::power_studio::PowerResultsSubTab;
 use curvebook_ui_egui::egui_shell::stat_anova_modal::{AnovaModalEguiState, AnovaModalTab, render_one_way_anova_modal, resolve_one_way_anova_banner};
 use curvebook_ui_egui::egui_shell::stats_modals::render_stat_params_modal;
-use curvebook_ui_egui::egui_shell::transform_modals::TransformModalKind;
 use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_length_pt_field};
-use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens, UiIntent};
-use curvebook_ui_egui::grid_view::ImportOriginKind;
-use curvebook_ui_egui::i18n::{LOCALES, tr, try_tr};
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
+use curvebook_ui_egui::i18n::try_tr;
 use curvebook_ui_egui::modal_predicates::evaluate_dialog_widget;
 use curvebook_ui_egui::os_integration::PlatformClipboardAdapter;
-use curvebook_ui_egui::{PowerWizardStage, RenderTargetSpec, StubPlatformClipboardAdapter, UiApp, UiThemeMode};
-use egui::{Pos2, Vec2, vec2};
-use serde_json::{Value, json};
-use std::sync::Arc;
+use curvebook_ui_egui::{PowerWizardStage, StubPlatformClipboardAdapter};
 
 // ===========================================================================
 // Stats, Nonlinear Fit, Power Studio, and Analyze Picker Modals

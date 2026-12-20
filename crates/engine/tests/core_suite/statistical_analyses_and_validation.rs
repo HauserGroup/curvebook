@@ -1,24 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! End-to-end statistical analysis execution, parameter validation, Levene/Brown-Forsythe, Cox, power, and Bland-Altman tests.
 
+use crate::prelude::*;
 use curvebook_chart::{ChartScene, PathCmd, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ClusterDistance, ClusterLinkage, ColumnDesignHint, ColumnTable, ContingencyMethod,
-    ContingencySpec, CoxTieMethod, DataSheet, DemingErrorSpec, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, ErrorCode, GraphSheet,
-    GraphicalDataObject, GroupedTable, InfoSheet, KappaWeighting, LeveneCenter, LeveneTestSpec, LinearRegressionSpec, MultiplicityMethod,
-    MultiplicitySpec, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, OutlierSpec, PValueStackSpec, PowerAnalysisSpec,
-    PowerEffectSpec, PowerSolveTarget, PowerTailMode, PowerTestFamily, ProjectDocument, ResultCell, ResultStatus, ResultTabKind, SheetId,
-    SimulationNoise, SubcolumnMode, SummaryMeasure, SummaryPointError, SurvivalAnalysisSpec, TableArchetype, TransformAnalysisSpec, TwoGroupMethod,
-    TwoGroupSpec, VariableRole,
-};
-use curvebook_engine::Session;
 use curvebook_engine::dag::recalculate_project_with_report;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_math::ConfidenceLevel;
 use curvebook_stats::column::summarize_pre_summarized_points;
 use curvebook_stats::run_analysis as execute_stats_analysis;
 use curvebook_testkit::assert_approx_eq;
-use serde_json::{Value, json};
 
 use crate::common::{
     TempDir, approx_eq, assert_bad_input, assert_bad_inputs, assert_err_cases, col_sheet, col_sheet_hint, contingency_sheet, err_cmd,
@@ -52,10 +41,6 @@ fn make_single_xy(id: &str) -> DataSheet {
 
 fn make_two_xy(id: &str) -> DataSheet {
     xy_sheet(id, "Two XY", "X", &[1.0, 2.0, 3.0, 4.0, 5.0], &[("Y0", &[4.0, 5.0, 6.0, 7.0, 8.0]), ("Y1", &[201.0, 202.0, 203.0, 204.0, 205.0])])
-}
-
-fn seed_two_group_col(id: &str) -> DataSheet {
-    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
 }
 
 fn assert_reports_contain(doc: &ProjectDocument, checks: &[(&str, &[&str])]) {

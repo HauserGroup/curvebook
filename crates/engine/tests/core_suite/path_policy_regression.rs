@@ -2,20 +2,14 @@
 
 //! Regression tests for engine-level [`ExternalPathPolicy`] confinement (`R1-S12-01` / `R1-S07-02`).
 
+use crate::prelude::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    CellCoord, CellValue, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument,
-    SheetCellRange, SheetId,
-};
-use curvebook_engine::{Caller, ExternalPathPolicy, PATH_PARAM_KEYS, Session};
+use curvebook_engine::PATH_PARAM_KEYS;
 use curvebook_format::zip::ZipWriter;
 use curvebook_transform::{PlateGeometry, PlateMapTemplate, PlateWellRole};
-use serde_json::json;
-
-use super::common::{TempWorkspace, col_sheet, ok_cmd, session_with};
 
 fn build_doc_with_external_link(external_path: &str) -> ProjectDocument {
     let mut builder = Session::from_document(ProjectDocument::new("Stored Link Doc").expect("doc"));
@@ -407,14 +401,8 @@ fn fit_and_analysis_params_do_not_collide_with_path_keys_under_workdir_or_reject
 }
 
 mod fifo_and_oversized_file_guards {
-    use crate::common::TempDir;
-    use curvebook_doc::{
-        CellCoord, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument, SheetCellRange,
-        SheetId,
-    };
-    use curvebook_engine::{ExternalPathPolicy, Session};
+    use crate::prelude::*;
     use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, MAX_XML_OPAQUE_BYTES};
-    use serde_json::json;
     use std::fs::{self, File};
     use std::path::Path;
     use std::process::Command;
@@ -625,16 +613,13 @@ mod fifo_and_oversized_file_guards {
 }
 
 mod output_file_atomic_policy {
+    use crate::prelude::*;
     use std::error::Error;
     use std::fs;
 
-    use curvebook_doc::ErrorCode;
-
     use curvebook_engine::cmd::helpers::write_output_file;
-    use curvebook_engine::{ExternalPathPolicy, Session};
 
     use crate::common::{TempDir, try_cmd as ok_cmd, try_err_cmd as err_cmd};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -845,12 +830,8 @@ mod output_file_atomic_policy {
 }
 
 mod arbitrary_dir_path_policy {
+    use crate::prelude::*;
     use std::fs;
-
-    use curvebook_engine::Session;
-
-    use crate::common::{TempDir, assert_bad_input, assert_bad_inputs, ok_cmd};
-    use serde_json::json;
 
     #[test]
     fn r2_s12_02_path_policy_rejects_arbitrary_directories_without_curvebook_d() {
@@ -1086,14 +1067,11 @@ mod arbitrary_dir_path_policy {
 }
 
 mod workdir_ancestor_symlink_swap_containment {
+    use crate::prelude::*;
     use std::fs;
     use std::path::Path;
 
-    use crate::common::TempDir;
-    use curvebook_doc::{ErrorCode, ProjectDocument};
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_format::{save_project_file, save_project_unpacked_dir};
-    use serde_json::json;
 
     #[cfg(unix)]
     fn plant_dir_symlink(target: &Path, link: &Path) -> std::io::Result<bool> {
@@ -1224,17 +1202,10 @@ mod workdir_ancestor_symlink_swap_containment {
 }
 
 mod persisted_external_link_authorization {
+    use crate::prelude::*;
     use std::fs;
 
-    use curvebook_doc::{
-        CellCoord, CellValue, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, ProjectDocument, SheetCellRange,
-        SheetId,
-    };
-    use curvebook_engine::Session;
     use curvebook_format::save_project_file;
-    use serde_json::json;
-
-    use crate::common::{TempDir, ok_cmd};
 
     fn make_linked_project(links: &[(&str, &str, &str, f64)]) -> ProjectDocument {
         let mut builder = Session::from_document(ProjectDocument::new("Linked Project").expect("doc"));
@@ -1459,17 +1430,13 @@ mod persisted_external_link_authorization {
 }
 
 mod unpacked_dir_size_accounting_bounds {
+    use crate::prelude::*;
     use std::fs::{self, File};
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use curvebook_doc::ErrorCode;
-    use curvebook_engine::Session;
     use curvebook_engine::services::{MAX_DIR_SIZE_DEPTH, MAX_DIR_SIZE_ENTRIES, dir_size_bytes, load_project_from_path};
-    use serde_json::json;
-
-    use crate::common::{TempDir, ok_cmd};
 
     fn create_valid_unpacked_project(dir: &TempDir, name: &str) -> (PathBuf, usize) {
         let unpacked = dir.child(name);

@@ -3,25 +3,11 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::PathBuf;
+use crate::prelude::*;
 
-use curvebook_doc::SheetId;
 use curvebook_engine::examples::{ExampleProjectId, build_example_session};
-use curvebook_render::RenderTargetSpec;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::egui_shell::driver::{accesskit_accessible_name, build_driver_font_definitions};
-use curvebook_ui_egui::egui_shell::inspect_bridge::render_egui_shell_frame;
 use curvebook_ui_egui::egui_shell::tokens::color32_to_rgba8;
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, inspect_ui_tree};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::theme::UiThemeMode;
-use egui::{Color32, Pos2, Rect, Shape, Vec2, vec2};
-use serde_json::json;
-
-use crate::common::{
-    ShellFixture, assert_clean_parity, dclick_at, make_shell_driver, select_nav_kind_filter, settle_shell_raw_frames, widget_center,
-};
+use egui::Color32;
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 

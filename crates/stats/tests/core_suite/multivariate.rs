@@ -1,19 +1,15 @@
 //! Cross-crate multivariate / power / ROC / categorical tests retained in `curvebook-stats`.
 
-use curvebook_math::ConfidenceLevel;
+use crate::prelude::*;
 use curvebook_math::dist::{chi2_pdf, nct_cdf, nct_sf, student_t_isf, student_t_two_sided_isf};
-use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::quad::gauss_legendre_32;
 use curvebook_stats::power::{
     CorrelationPowerMethod, OneSidedDirection, PowerAnalysisRequest, PowerEffectSpec, PowerSolveTarget, PowerTestFamily, TailMode, solve_power,
 };
-use curvebook_testkit::assert_approx_eq;
 
 #[test]
 fn correlation_exact_hotelling_r_oracles_two_sided_and_one_sided() {
-    let oracles =
-        curvebook_testkit::oracle::CaseFile::from_json_str("multivariate_hotelling_r.json", include_str!("../oracles/multivariate_hotelling_r.json"))
-            .unwrap();
+    let oracles = load_oracle("multivariate_hotelling_r.json", include_str!("../oracles/multivariate_hotelling_r.json"));
     // Exact unconditional bivariate-normal distribution of sample correlation r
     // (Fisher 1915, Biometrika 10:507-521; Hotelling 1953, JRSS-B 15:193-232; Anderson 2003, Ch. 4).
     // Verified independently by both Hotelling hypergeometric PDF quadrature and chi^2_{n-1} mixture of nct(df=n-2).

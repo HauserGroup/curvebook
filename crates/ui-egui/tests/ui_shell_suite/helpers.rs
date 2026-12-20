@@ -3,8 +3,8 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, MultipleVariablesTable, ProjectDocument, ResultCell, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
+    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, LayoutItem, MultipleVariablesTable, ProjectDocument, RectPt,
+    ResultCell, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, VariableRole, XyTable,
 };
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_ui_egui::UiApp;
@@ -16,7 +16,7 @@ use egui::{Pos2, Rect, Vec2};
 use serde_json::{Value, json};
 
 pub use crate::common::suite_helpers::*;
-use crate::common::{ShellTestState, TestRes, make_shell_driver_with_state};
+use crate::common::{ShellTestState, TestRes, assert_clean_parity, ensure, make_shell_driver_with_state};
 
 pub fn exec(app: &mut UiApp, cmd: &str, params: Value) -> Result<CommandOutcome, String> {
     app.execute_command(cmd, params).map_err(|e| format!("{cmd}: {e}"))
@@ -235,4 +235,50 @@ pub fn make_result_tab(id: &str, title: &str, kind: ResultTabKind, headers: &[&s
         rows,
         footnotes: Vec::new(),
     }
+}
+
+/// Scroll an active modal dialog down (then back up) until `widget_id` appears in `frame_meta`.
+pub fn scroll_modal_until_visible(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, widget_id: &str) {
+    if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
+        return;
+    }
+    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
+        for _ in 0..12 {
+            let _ = driver.wheel_at(dlg_rect.center(), Vec2::new(0.0, -180.0));
+            if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
+                return;
+            }
+        }
+        for _ in 0..16 {
+            let _ = driver.wheel_at(dlg_rect.center(), Vec2::new(0.0, 180.0));
+            if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
+                return;
+            }
+        }
+    }
+}
+
+/// Construct a [`LayoutItem::LiveGraph`] at `bounds_pt` with 100% scale and no badge override.
+pub fn live_graph_panel(id: &str, graph_id: &str, bounds_pt: RectPt) -> LayoutItem {
+    LayoutItem::LiveGraph { id: id.to_owned(), graph_sheet_id: SheetId::new(graph_id), bounds_pt, scale_percent: 100.0, badge_override: None }
+}
+
+/// Assert no pending intent error and clean shell parity on `driver`.
+pub fn assert_clean_frame(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
+    ensure(driver.state().last_intent_error.is_none(), format!("{label}: intent error: {:?}", driver.state().last_intent_error))?;
+    assert_clean_parity(driver, label)
+}
+
+/// Clone `base` and select `sheet_opt` (or create a fresh empty [`UiApp`] when `None`), setting `host_draws_menu_bar`.
+pub fn app_for_context(base: &UiApp, sheet_opt: Option<&str>, host_draws_menu_bar: bool) -> Result<UiApp, String> {
+    let mut app = if let Some(sid) = sheet_opt {
+        let mut cloned = base.clone();
+        select_sheet_app(&mut cloned, sid)?;
+        cloned
+    } else {
+        UiApp::new()
+    };
+    app.host_draws_menu_bar = host_draws_menu_bar;
+    app.sync_views();
+    Ok(app)
 }

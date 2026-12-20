@@ -2,13 +2,13 @@
 //! RFC-6901 parameter validation errors, exhaustive `EngineError` mappings, and deterministic replay.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::ChartError;
-use curvebook_doc::{DocError, SheetFolderKind, SheetId, SubcolumnMode, SummaryPointError, TableKind};
 use curvebook_engine::cmd::{CommandGroup, Effects};
-use curvebook_engine::{Caller, EngineError, ErrorCode, Session, cmd};
+use curvebook_engine::{ErrorCode, cmd};
 use curvebook_fit::FitError;
 use curvebook_format::{FormatError, MemoryJournalBackend};
 use curvebook_math::MathError;
@@ -18,9 +18,6 @@ use curvebook_render::RenderError;
 use curvebook_stats::StatsError;
 use curvebook_svg::SvgError;
 use curvebook_transform::TransformError;
-use serde_json::{Value, json};
-
-use super::common::{assert_bad_pointer, run_cmds};
 
 fn is_valid_command_id_format(id: &str) -> bool {
     const AREAS: &[&str] = &[
@@ -659,10 +656,7 @@ fn supports_preview_only_commands_declare_schema_and_leave_document_byte_identic
 
 mod closed_command_schemas {
 
-    use curvebook_doc::{ErrorCode, InfoSheet, ProjectDocument};
-    use curvebook_engine::Session;
-
-    use serde_json::{Value, json};
+    use crate::prelude::*;
 
     fn pointer_of(err: &curvebook_engine::EngineError) -> Option<&str> {
         err.details.as_ref()?.get("pointer")?.as_str()
@@ -723,10 +717,7 @@ mod closed_command_schemas {
 
 mod retired_alias_rejection {
 
-    use curvebook_doc::{AnalysisKind, Cell, DataSheet, FitMethod, OneWayMethod, TwoGroupMethod, VariableRole};
-
-    use crate::common::{assert_bad_input, assert_bad_inputs, col_sheet, err_cmd, mv_sheet, ok_cmd, rs, run_cmds, session_with, xy_sheet};
-    use serde_json::json;
+    use crate::prelude::*;
 
     fn make_da02_col(id: &str, cols: usize, rows: usize) -> DataSheet {
         let data: Vec<(String, Vec<f64>)> =
@@ -884,14 +875,12 @@ mod retired_alias_rejection {
 }
 
 mod sheet_schemas_closed {
+    use crate::prelude::*;
     use std::error::Error;
 
     use curvebook_engine::cmd;
 
-    use curvebook_engine::Session;
-
     use crate::common::{assert_bad_pointer, ds, try_cmd as ok_cmd};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn Error>>;
 
@@ -946,29 +935,14 @@ mod sheet_schemas_closed {
 }
 
 mod table_schemas_closed {
-    use curvebook_doc::{Cell, DataSheet, ErrorCode, NestedTable, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
+    use crate::prelude::*;
     use curvebook_engine::cmd::table;
     use std::collections::BTreeSet;
     use std::error::Error;
 
     use crate::common::{assert_bad_inputs, col_sheet, mv_sheet, session_with, try_err_cmd as err_cmd};
-    use serde_json::{Value, json};
 
     type TestResult = Result<(), Box<dyn Error>>;
-
-    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
-        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
-        let subs = y_sub.subcolumn_count();
-        for r in 0..rows {
-            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-            for c in 0..data_sets {
-                for s in 0..subs {
-                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-                }
-            }
-        }
-        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
-    }
 
     #[test]
     fn fa_sec12_07_all_30_table_schemas_closed_and_flatten_commands_reject_unknown_keys() -> TestResult {
@@ -1075,9 +1049,7 @@ mod table_schemas_closed {
 
 mod sheet_id_validation {
     use crate::common::{ok_payload as ok_cmd, try_err_cmd as err_cmd};
-    use curvebook_doc::{ErrorCode, SheetId};
-    use curvebook_engine::Session;
-    use serde_json::json;
+    use crate::prelude::*;
     use std::error::Error;
 
     type TestResult = Result<(), Box<dyn Error>>;

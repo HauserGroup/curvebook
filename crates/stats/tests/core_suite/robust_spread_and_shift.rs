@@ -2,20 +2,15 @@
 //! Rousseeuw–Croux `S_n` and `Q_n`), Harrell–Davis (1982) quantiles with bootstrap CIs,
 //! and Doksum's (1974) decile shift function (`R26.14`).
 
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveMetricVisibility,
-    DescriptiveSpec, QuantileEstimator, SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveMetricVisibility, DescriptiveSpec, QuantileEstimator,
+    SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::quantile::{quantile_harrell_davis_sorted, sorted_finite};
 use curvebook_stats::bootstrap::bootstrap_one_sample_harrell_davis_quantile;
 use curvebook_stats::column::{mad_scaled, mad_unscaled, qn_scale, robust_spread_summary, run_descriptive_analysis, sn_scale};
 use curvebook_stats::two_group::{doksum_shift_function, run_two_group_analysis};
-use curvebook_testkit::oracle::{ActualValue, CaseFile};
-
-fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("robust_spread_quantiles.json", include_str!("../oracles/robust_spread_quantiles.json")).unwrap()
-}
 
 fn make_column_sheet(columns: &[(&str, &[f64])]) -> DataSheet {
     let max_rows = columns.iter().map(|(_, vals)| vals.len()).max().unwrap_or(1);
@@ -31,7 +26,7 @@ fn make_column_sheet(columns: &[(&str, &[f64])]) -> DataSheet {
 
 #[test]
 fn mad_unscaled_and_scaled_match_scipy_oracle() {
-    let oracles = load_oracles();
+    let oracles = load_oracle("robust_spread_quantiles.json", include_str!("../oracles/robust_spread_quantiles.json"));
     let case = oracles.case("mad_unscaled_and_scaled_scipy").unwrap();
     let odd = case.input_f64_vec(&oracles.file, "odd_sample").unwrap();
     let even = case.input_f64_vec(&oracles.file, "even_sample").unwrap();
@@ -49,7 +44,7 @@ fn mad_unscaled_and_scaled_match_scipy_oracle() {
 
 #[test]
 fn harrell_davis_quantiles_match_scipy_oracle() {
-    let oracles = load_oracles();
+    let oracles = load_oracle("robust_spread_quantiles.json", include_str!("../oracles/robust_spread_quantiles.json"));
     let case = oracles.case("harrell_davis_quantiles_scipy").unwrap();
     let odd = sorted_finite(&case.input_f64_vec(&oracles.file, "odd_sample").unwrap());
     let even = sorted_finite(&case.input_f64_vec(&oracles.file, "even_sample").unwrap());
@@ -70,7 +65,7 @@ fn harrell_davis_quantiles_match_scipy_oracle() {
 
 #[test]
 fn rousseeuw_croux_sn_and_qn_match_published_oracle() {
-    let oracles = load_oracles();
+    let oracles = load_oracle("robust_spread_quantiles.json", include_str!("../oracles/robust_spread_quantiles.json"));
     let case = oracles.case("rousseeuw_croux_1993_sn_qn_published").unwrap();
     let odd = case.input_f64_vec(&oracles.file, "odd_sample").unwrap();
     let even = case.input_f64_vec(&oracles.file, "even_sample").unwrap();
@@ -94,7 +89,7 @@ fn rousseeuw_croux_sn_and_qn_match_published_oracle() {
 
 #[test]
 fn doksum_shift_function_deciles_match_scipy_oracle() {
-    let oracles = load_oracles();
+    let oracles = load_oracle("robust_spread_quantiles.json", include_str!("../oracles/robust_spread_quantiles.json"));
     let case = oracles.case("doksum_shift_function_hd_deciles_scipy").unwrap();
     let group_a = case.input_f64_vec(&oracles.file, "group_a").unwrap();
     let group_b = case.input_f64_vec(&oracles.file, "group_b").unwrap();

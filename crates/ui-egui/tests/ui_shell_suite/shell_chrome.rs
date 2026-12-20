@@ -3,70 +3,42 @@
 //! growable dropdown, kittest idle-repaint, Phase 1 intent pipeline, `R10.23` desktop
 //! gaps/shortcuts/copy, control-stream (`R1-S10-09`), and `SEC-16` regression tests.
 
-use std::collections::{BTreeMap, HashSet};
-use std::io::{self, Cursor};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use crate::prelude::*;
+use std::collections::BTreeMap;
+use std::io;
+use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ColumnDesignHint, ColumnTable, ConstantValue, CurveSamplePoint, DataSheet,
-    DescriptiveSpec, EquationDisplayMode, ErrorCode, FittedCurveOverlay, FloatingNote, GraphAnnotation, GraphKind, GraphSheet, HookSource,
-    ImportLinkSpec, InfoSheet, InternalLinkKind, LayoutItem, LayoutSheet, LayoutSpec, LinkSource, LinkedDataRegion, MultipleVariablesTable,
-    MultiplicityMethod, NonlinearFitSpec, OneWayAnovaSpec, ParameterRule, ParameterScope, PlateCellOrigin, ProjectDocument, RectPt,
-    ResultScalarEntry, ResultSheet, ResultStatus, SheetCellRange, SheetFolderKind, SheetId, TableArchetype, VariableRole,
-};
-use curvebook_engine::{Session, cmd as engine_cmd};
+use curvebook_doc::{FloatingNote, ParameterRule, ParameterScope, PlateCellOrigin};
+use curvebook_engine::cmd as engine_cmd;
 use curvebook_platform::sync::RwLock;
-use curvebook_tools::GridCellCoord;
 use curvebook_ui_egui::control_io::{ControlAuth, MAX_CONTROL_LINE_BYTES, serve_control_stream};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::egui_shell::canvas_view::{
-    CanvasViewContext, CanvasViewEguiState, canvas_async_worker_busy, canvas_async_worker_stats, render_canvas_view, render_canvas_view_for_sheet,
-};
+use curvebook_ui_egui::egui_shell::canvas_view::{canvas_async_worker_busy, canvas_async_worker_stats, render_canvas_view_for_sheet};
 use curvebook_ui_egui::egui_shell::center_stage::{CenterStageContext, CenterStageFrameReport, render_center_stage};
 use curvebook_ui_egui::egui_shell::command_palette::filter_palette_commands;
-use curvebook_ui_egui::egui_shell::driver::{
-    AccessKitRoleBounds, BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, accesskit_accessible_name, build_driver_font_definitions,
-    check_role_bounds_scrollbar_non_overlap,
-};
-use curvebook_ui_egui::egui_shell::fonts::{self, FontDiscoveryConfig, build_egui_font_definitions, build_egui_font_definitions_with_config};
-use curvebook_ui_egui::egui_shell::inspect_bridge::{
-    HybridCoexistenceArbiter, HybridModalSurface, ShellAboutFrameReport, inspect_live_egui_snapshot, render_egui_shell_frame,
-};
+use curvebook_ui_egui::egui_shell::driver::{AccessKitRoleBounds, check_role_bounds_scrollbar_non_overlap};
+use curvebook_ui_egui::egui_shell::fonts;
+use curvebook_ui_egui::egui_shell::fonts::{FontDiscoveryConfig, build_egui_font_definitions, build_egui_font_definitions_with_config};
+use curvebook_ui_egui::egui_shell::inspect_bridge::{HybridModalSurface, ShellAboutFrameReport, inspect_live_egui_snapshot};
 use curvebook_ui_egui::egui_shell::stat_anova_modal::resolve_one_way_anova_banner;
 use curvebook_ui_egui::egui_shell::trailing_studio::GraphStudioTab;
 use curvebook_ui_egui::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
-use curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode;
 use curvebook_ui_egui::egui_shell::widgets::dropdown;
-use curvebook_ui_egui::egui_shell::{
-    EguiShellViewState, FrameInspectEntryInput, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent,
-    color32_to_rgba8, rgba8_to_color32,
-};
-use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, LOCALES, is_draft_translation_locale, locale_display_name, locale_picker_label};
-use curvebook_ui_egui::inspect::{ScreenshotRegionTarget, ZLayer, inspect_ui_tree};
-use curvebook_ui_egui::interaction::{KeyModifiers, PointerButton, ViewportMetrics};
-use curvebook_ui_egui::os_integration::{OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter, StubPlatformClipboardAdapter};
+use curvebook_ui_egui::egui_shell::{FrameInspectEntryInput, color32_to_rgba8, rgba8_to_color32};
+use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, is_draft_translation_locale, locale_display_name, locale_picker_label};
+use curvebook_ui_egui::interaction::PointerButton;
+use curvebook_ui_egui::os_integration::{OsAdapterAvailability, OsAdapterStatus, PlatformClipboardAdapter};
 use curvebook_ui_egui::search_engine::{SearchRecents, UnifiedSearchAction, UnifiedSearchItem, UnifiedSearchKind, query_unified};
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec, wcag_contrast_ratio};
-use curvebook_ui_egui::workspace_nav::ActiveWorkspacePane;
+use curvebook_ui_egui::theme::wcag_contrast_ratio;
 use curvebook_ui_egui::{
-    ClipboardBundle, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, EguiSurfaceScanner, FontBook, RenderTargetSpec, UI_COMMANDS,
-    UiApp, WorkspaceLayoutPreferences, curated_menu_bar, dispatch_gui_action, dispatch_ui_command, format_shortcut_for_os,
-    is_desktop_host_routed_command, menu_bar_tooltips, tr,
+    ClipboardBundle, CuratedMenuNode, CuratedMenuSection, DESKTOP_HOST_ROUTED_COMMANDS, EguiSurfaceScanner, FontBook, UI_COMMANDS,
+    WorkspaceLayoutPreferences, curated_menu_bar, format_shortcut_for_os, is_desktop_host_routed_command, menu_bar_tooltips, tr,
 };
-use egui::{Key, Modifiers, Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use serde_json::{Value, json};
 
-use crate::common::{
-    PNG_SIGNATURE, ShellFixture, ShellTestState, TestRes, assert_clean_parity, call_control, cell_number, double_click_and_commit, ensure,
-    fill_col_values, make_default_driver, make_shell_driver, make_shell_driver_with_state, replace_focused_text, seed_xy_data_and_graph_app,
-    select_nav_kind_filter, set_textbox, settled_widget, widget_center, widget_rect,
-};
-use crate::helpers::{dclick_at, exec, has_widget, run_panel_driver, select_sheet_app as select_sheet, ui_cmd, widget_label};
+use crate::helpers::select_sheet_app as select_sheet;
 use crate::human_wf_common::{EguiWfHarness, assert_input_to_paint_budget, assert_zero_shortcut_compliance, default_viewport};
 
 // === Shared suite helpers ===

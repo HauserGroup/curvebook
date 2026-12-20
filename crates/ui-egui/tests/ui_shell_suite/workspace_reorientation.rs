@@ -6,22 +6,12 @@
 //!   and `DP6` privacy boundary keeping session dismissal state out of saved projects & methods reports)
 //! - Situated `Info`-sheet summary cue inside Leading Dock Family pane.
 
+use crate::prelude::*;
 use std::io::Cursor;
-use std::path::Path;
 
-use curvebook_doc::{ResultStatus, SheetId};
-use curvebook_engine::Session;
 use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_format::save_project_file_with_preview;
 use curvebook_math::SafeClamp;
-use curvebook_render::RenderTargetSpec;
-use curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode;
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::theme::UiThemeMode;
-use curvebook_ui_egui::{UiApp, inspect_ui_tree};
-use serde_json::json;
-
-use crate::common::{commit_shell_intents, ensure, make_default_driver};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;
 

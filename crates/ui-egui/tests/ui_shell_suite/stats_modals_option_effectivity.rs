@@ -7,22 +7,13 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeSet;
+use crate::prelude::*;
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AreaUnderCurveSpec, BlandAltmanSpec, Cell, CmhSpec, ColumnDesignHint, CompetingRisksSpec, ContingencySpec,
-    CurveCalculusSpec, DataSheet, DescriptiveSpec, FactorialAnovaSpec, FractionOfTotalSpec, FrequencyDistributionSpec, GlmFamily, GlmSpec,
-    GroupedTable, LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MultipleRowTestsSpec, NestedAnalysisSpec, NestedTable, OneWayAnovaSpec,
-    PValueStackSpec, PassingBablokSpec, ProjectDocument, ResultSheet, RocSpec, RowStatisticsSpec, SheetId, SimpleLogisticSpec, SplineLowessSpec,
-    SubcolumnMode, TableArchetype, TwoGroupSpec, VariableRole, XyTable,
+    AreaUnderCurveSpec, BlandAltmanSpec, CmhSpec, CompetingRisksSpec, CurveCalculusSpec, FractionOfTotalSpec, FrequencyDistributionSpec,
+    LeveneTestSpec, LinearRegressionSpec, ManovaSpec, MultipleRowTestsSpec, NestedAnalysisSpec, PValueStackSpec, PassingBablokSpec, RocSpec,
+    RowStatisticsSpec, SimpleLogisticSpec, SplineLowessSpec,
 };
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::default_analysis_kind_for_id;
-use serde_json::json;
-
-use crate::common::{ShellFixture, TestRes, sync_app_to_driver};
-use crate::helpers::{make_sync_driver, open_edit_params_driver};
 
 /// Minimal explicit allowlist of controls in `stats_modals` that are intentionally no-ops when
 /// clicked in the default baseline state (e.g. `"edit.dataset.all"` when all datasets are already

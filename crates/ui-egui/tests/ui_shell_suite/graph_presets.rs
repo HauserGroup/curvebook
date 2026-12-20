@@ -1,14 +1,9 @@
 //! Desktop-picker vs headless `graph.setKind` preset parity, single-undo atomicity, and rejection tests (`R16.20`).
 #![forbid(unsafe_code)]
 
-use curvebook_doc::{DiagnosticPlotKind, ErrorBarMetric, ErrorCode, GraphKind, GroupedArrangement, HistogramDisplayStyle, SheetId, SummaryMeasure};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
+use crate::prelude::*;
+use curvebook_doc::{GroupedArrangement, HistogramDisplayStyle};
 use curvebook_ui_egui::control_io::host_routing::commit_active_modal_dialog;
-use serde_json::json;
-
-use crate::common::TestRes;
-use crate::helpers::{exec, gui};
 
 fn assert_r16_20_rejection_atomicity(app: &mut UiApp, headless: &mut Session) -> TestRes {
     let xy_id = SheetId::from("g-xy");

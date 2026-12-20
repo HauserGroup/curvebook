@@ -2,17 +2,10 @@
 //! merge renumbering tests for schema v9 (§3.2, §3.4, §10.2).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CURRENT_SCHEMA_VERSION, Cell, ColumnDesignHint, ColumnTable, DataSheet, DescriptiveSpec, ErrorCode, FloatingNote,
-    GraphSheet, GraphSpec, HookSource, InfoSheet, NormalizeAnchor, NoteId, ProjectDocument, RectPt, ResultCell, ResultScalarEntry, ResultSheet,
-    ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, TransformAnalysisSpec, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+use crate::prelude::*;
 use curvebook_engine::services::{load_project_from_bytes, load_project_from_path};
 use curvebook_format::{save_project_bytes, save_project_unpacked_dir};
 use curvebook_palette::Rgba8;
-use serde_json::json;
 
 fn ieee_crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;

@@ -2,14 +2,11 @@
 //! `R10.10` (`stats.pvalueStack` undo/redo and methods-report integration).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::time::Instant;
 
-use curvebook_doc::{AnalysisKind, DataSheet, MultipleVariablesTable, PValueStackMethod, PValueStackSpec, ResultStatus, SheetId, TableArchetype};
-use curvebook_engine::{MAX_UNDO_CELL_BUDGET, MAX_UNDO_ENTRIES, Session};
+use curvebook_engine::{MAX_UNDO_CELL_BUDGET, MAX_UNDO_ENTRIES};
 use curvebook_testkit::{TempDirGuard, two_dataset_4pl_xy_sheet};
-use serde_json::{Value, json};
-
-use super::common::{assert_clean_room_prose, cell_num, col_sheet, ds, err_cmd, ok_cmd, rs, run_cmds, session_with};
 
 #[test]
 fn g12_read_only_commands_preserve_redo_stack_and_undo_depth() {

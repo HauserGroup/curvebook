@@ -6,23 +6,21 @@ use crate::common::{
     mv_cells_sheet, mv_num_sheet, presum_col_sheet, row_cell, run_kind, run_kind_sel, scalar, scalar_ds, scalar_opt, tab_by_id, tab_by_kind,
     xy_multi_sheet,
 };
+use crate::prelude::*;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, ConfidenceLevel, DataSheet,
-    MultipleRowTestsSpec, MultiplicitySpec, ResultCell, ResultTabKind, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod,
-    TwoGroupSpec, VariableRole, XColumnMode, XyTable,
+    AnalysisKind, AnalysisSpec, BlandAltmanSpec, Cell, ChecklistStatus, CiBound, ColumnDesignHint, ColumnTable, DataSheet, MultipleRowTestsSpec,
+    MultiplicitySpec, ResultCell, ResultTabKind, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, TwoGroupMethod, TwoGroupSpec,
+    VariableRole, XColumnMode, XyTable,
 };
 use curvebook_math::dist::norm_sf;
 use curvebook_math::{MathError, SafeClamp};
-use curvebook_stats::StatsError;
 use curvebook_stats::column::{one_sample_t_test, one_sample_wilcoxon};
 use curvebook_stats::multiplicity::MultiplicityProcedure;
-use curvebook_stats::run_analysis;
 use curvebook_stats::two_group::{
     MannWhitneyPMethod, bland_altman, f_test_variances, mann_whitney_u, mann_whitney_u_with_method, multiple_row_t_tests,
     one_sample_t_test_from_summary, paired_sign_test, paired_t_test, ratio_paired_t_test, unpaired_t_test, unpaired_t_test_from_summary,
     welch_t_test, welch_t_test_from_summary, wilcoxon_matched_pairs,
 };
-use curvebook_testkit::assert_approx_eq;
 
 #[test]
 fn audit_04_104_bland_altman_xy_modes_replicates_percent_and_scale() {
@@ -477,7 +475,6 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
     assert_close(wil_l.hodges_lehmann_pseudomedian, 0.5 * (walsh[(walsh.len() - 1) / 2] + walsh[walsh.len() / 2]), 1e-12, "1-sample Walsh HL");
 
     // 4. One-tailed rank directional alternatives (exact, tied, asymptotic) + paired_sign_test overflow.
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
     use curvebook_stats::two_group::wilcoxon_matched_pairs_with_alternative;
 
@@ -517,9 +514,6 @@ fn audit_21_wilcoxon_pratt_hl_exact_ties_one_tailed_and_sign_overflow() {
         run_kind(&ovf_sh, AnalysisKind::TwoGroupComparison(TwoGroupSpec { method: TwoGroupMethod::PairedSignTest, ..Default::default() })).is_err()
     );
 }
-fn conf(percent: f64) -> ConfidenceLevel {
-    ConfidenceLevel::new(percent).unwrap()
-}
 fn raw_col_sheet(cols: &[(&str, &[f64])]) -> curvebook_doc::DataSheet {
     let max_len = cols.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
     let mut tab = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, cols.len(), max_len).unwrap();
@@ -543,7 +537,7 @@ fn summary_mean_sd_n_sheet(cols: &[(&str, (f64, f64, f64))]) -> curvebook_doc::D
 }
 #[test]
 fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("welch_noncentral_t_ci_pooled_df").unwrap();
     let a = c.input_f64_vec(&oracles.file, "a").unwrap();
     let b = c.input_f64_vec(&oracles.file, "b").unwrap();
@@ -575,7 +569,7 @@ fn r35_tg_welch_noncentral_t_ci_pooled_df_oracle() {
 }
 #[test]
 fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("pratt_wilcoxon_no_zero_double_counting").unwrap();
     let a = c.input_f64_vec(&oracles.file, "a").unwrap();
     let b = c.input_f64_vec(&oracles.file, "b").unwrap();
@@ -594,7 +588,7 @@ fn r35_tg_pratt_wilcoxon_oracle_no_zero_double_counting() {
 }
 #[test]
 fn r35_tg_hodges_lehmann_large_n_oracle() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     // Exact O(mn) sorted pairwise difference distribution + R 4.5.2 stats::wilcox.test
     // on m = 210, n = 210 (m * n = 44_100 > 40_000 cutoff).
     let la: Vec<f64> = (0..210).map(|i| 10.0 + ((i * 37) % 101) as f64 * 0.13 + (i as f64) * 0.01).collect();
@@ -614,7 +608,7 @@ fn r35_tg_hodges_lehmann_large_n_oracle() {
 }
 #[test]
 fn r35_tg_pairing_correlation_two_sided_and_boundaries() {
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let c = oracles.case("pairing_correlation_two_sided").unwrap();
     let x = c.input_f64_vec(&oracles.file, "x").unwrap();
     let y = c.input_f64_vec(&oracles.file, "y_neg").unwrap();
@@ -705,7 +699,6 @@ fn r35_tg_summary_t_tests_no_placeholder_levene_and_exact_f() {
 #[test]
 fn r35_tg_one_tailed_conventions_consistent() {
     // D1 Provenance: R 4.5.2 stats::binom.test & stats::wilcox.test exact/asymptotic directional tails.
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
 
     let ma = [1.0, 2.0, 3.0, 4.0, 5.0];
@@ -881,7 +874,6 @@ fn brunner_munzel_edge_cases_permutation_determinism_and_result_sheet() {
 
 #[test]
 fn tost_equivalence_decisions_and_sheets() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{TostDecision, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
 
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
@@ -924,7 +916,6 @@ fn tost_equivalence_decisions_and_sheets() {
 
 #[test]
 fn tost_equivalence_degenerate_error_cases() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{tost_one_sample, tost_paired, tost_unpaired_student, tost_welch};
 
     let a = [10.1, 10.4, 9.9, 10.2, 10.0, 10.3, 9.8, 10.1];
@@ -1124,7 +1115,6 @@ fn tost_decision_requires_ci_strictly_outside_bounds_for_not_equivalent() {
 
 #[test]
 fn cb006_brunner_munzel_directional_alternatives_control_fpr_and_swap_symmetry() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel, brunner_munzel_with_alternative};
 
     // 1. Reversing group order swaps Greater <-> Less P-values exactly (asymptotic & exact perm).
@@ -1264,7 +1254,6 @@ fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use curvebook_doc::AnalysisSpec;
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{BRUNNER_MUNZEL_MAX_PERMUTATION_WORK, BrunnerMunzelPMethod, brunner_munzel_with_options};
     use curvebook_stats::{CancellableStatsError, run_analysis_cancellable};
 
@@ -1367,7 +1356,6 @@ fn cb019_brunner_munzel_permutation_work_budget_and_cooperative_cancellation() {
 
 #[test]
 fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_math::dist::nct_cdf;
     use curvebook_math::rng::DeterministicRng;
     use curvebook_stats::two_group::{
@@ -1381,7 +1369,7 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
     let one_res = one_sample_t_test_from_summary(mean, 1.0, n, 0.0, true, conf(95.0)).unwrap();
     let eq_std = EquivalenceSpec::new(-1.0, 1.0, EquivalenceBoundsUnit::Standardized);
     let tost = tost_from_one_sample_result(&one_res, eq_std.clone(), conf(95.0)).unwrap();
-    let oracles = curvebook_testkit::oracle::CaseFile::from_json_str("two_group.json", include_str!("../oracles/two_group.json")).unwrap();
+    let oracles = load_oracle("two_group.json", include_str!("../oracles/two_group.json"));
     let expected_p_upper = nct_cdf(5.3, 49.0, n.sqrt()).unwrap();
     oracles.assert_single("tost_standardized_nct_probe", expected_p_upper);
     assert_close(tost.p_upper, expected_p_upper, 1e-12, "standardized TOST p_upper");
@@ -1450,7 +1438,6 @@ fn cb010_standardized_tost_uses_noncentral_t_and_controls_boundary_type1_error()
 
 #[test]
 fn cb017_ratio_and_lognormal_bootstrap_resample_on_primary_log_scale() {
-    use curvebook_doc::{BootstrapCiMethod, BootstrapCiSpec};
     use curvebook_stats::two_group::ratio_paired_t_test;
 
     // 1. Audit dataset for RatioPairedT: A = [2, 3, 4, 100, 2], B = [1, 1, 2, 200, 1].
@@ -1586,7 +1573,6 @@ fn next_comb(comb: &mut [usize], n: usize) -> bool {
 
 #[test]
 fn brunner_munzel_exact_permutation_null_fpr_bounded_by_alpha() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{BrunnerMunzelPMethod, brunner_munzel_with_alternative};
 
     // Under exchangeability (H0: F_A = F_B), conditional on the pooled multiset of size N = n_a + n_b,
@@ -1641,7 +1627,6 @@ fn brunner_munzel_exact_permutation_null_fpr_bounded_by_alpha() {
 
 #[test]
 fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::two_group::{
         PairedTResult, TostDecision, one_sample_t_test_from_summary, tost_from_one_sample_result, tost_from_paired_result, tost_from_unpaired_result,
         unpaired_t_test_from_summary,
@@ -1733,7 +1718,6 @@ fn standardized_tost_exact_null_boundary_fpr_bounded_by_alpha() {
 
 #[test]
 fn parametric_t_and_tost_ci_pvalue_inversion_duality() {
-    use curvebook_doc::{EquivalenceBoundsUnit, EquivalenceSpec};
     use curvebook_stats::column::one_sample_t_test;
     use curvebook_stats::two_group::{
         TostDecision, paired_t_test, tost_one_sample, tost_paired, tost_unpaired_student, tost_welch, unpaired_t_test, welch_t_test,
@@ -1944,7 +1928,6 @@ fn cb051_two_group_descriptor_exposes_alternative_key_and_effective_helper() {
 
 #[test]
 fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_t_test_with_alternative;
     use curvebook_stats::two_group::{
         lognormal_unpaired_t_test_with_alternative, one_sample_t_test_from_summary_with_alternative, paired_t_test_with_alternative,
@@ -2122,7 +2105,6 @@ fn cb057_parametric_t_tests_directional_alternatives_prevent_tail_snooping() {
 }
 
 fn assert_cb064_exhaustive_null_rates(c95: ConfidenceLevel) {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_wilcoxon_with_alternative;
     use curvebook_stats::two_group::mann_whitney_u_with_alternative;
 
@@ -2198,7 +2180,6 @@ fn assert_cb064_exhaustive_null_rates(c95: ConfidenceLevel) {
 
 #[test]
 fn cb064_rank_tests_explicit_alternative_and_exhaustive_null_rates() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::two_group::{mann_whitney_u_with_alternative, paired_sign_test_with_alternative, wilcoxon_matched_pairs_with_alternative};
 
     let c95 = conf(95.0);
@@ -2331,7 +2312,6 @@ fn cb147_multiple_row_tests_rejects_nonparametric_with_lognormal_mode() {
 
 #[test]
 fn cb066_one_sided_t_intervals_match_directional_p_values_across_paths() {
-    use curvebook_doc::analysis::AlternativeHypothesis;
     use curvebook_stats::column::one_sample_t_test_with_alternative;
     use curvebook_stats::two_group::{
         lognormal_unpaired_t_test_with_alternative, lognormal_welch_t_test_with_alternative, one_sample_ratio_t_test_with_alternative,

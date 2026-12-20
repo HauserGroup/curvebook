@@ -2,14 +2,8 @@
 //! spinner flush boundaries, whole-struct overlays on axes & multivariate controls, and layout
 //! margin stepper + stable-`item_id` panel-size flush on selection switch.
 
-use curvebook_doc::{Cell, DataSheet, InfoSheet, MultipleVariablesTable, ProjectDocument, SheetId, TableArchetype};
-use curvebook_engine::Session;
-use curvebook_ui_egui::egui_shell::Tokens;
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::{UiApp, ViewportMetrics};
-use serde_json::json;
+use crate::prelude::*;
 
-use crate::common::{ShellTestState, call_control, make_shell_driver_with_state, temp_dir, text_input};
 use crate::studio_and_footer::{click_studio_inspector, scroll_inspector_for_studio_test, seed_r10_40_inspector_app};
 
 type BoxRes = Result<(), Box<dyn std::error::Error>>;

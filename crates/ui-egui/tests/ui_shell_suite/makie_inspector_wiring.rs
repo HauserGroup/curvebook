@@ -5,21 +5,9 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use curvebook_doc::{
-    AspectMode, ColorChannelMapping, ColorScale, ColumnDesignHint, GraphAxisScale, GraphicalDataObject, SharedLegendPosition, SheetId,
-};
-use curvebook_palette::Rgba8;
-use curvebook_ui_egui::{KeyModifiers, PointerButton, UiApp};
-use serde_json::json;
-
-use crate::common::{ShellTestState, TestRes, assert_clean_parity, ensure};
-use crate::helpers::{exec, make_sync_driver, scroll_inspector_to, seed_column_app, seed_xy_app, select_sheet_app_synced};
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-
-fn assert_clean_frame(driver: &EguiHumanPathDriver<'_, ShellTestState>, label: &str) -> TestRes {
-    ensure(driver.state().last_intent_error.is_none(), format!("{label}: intent error: {:?}", driver.state().last_intent_error))?;
-    assert_clean_parity(driver, label)
-}
+use crate::prelude::*;
+use curvebook_doc::{AspectMode, ColorScale, GraphAxisScale, SharedLegendPosition};
+use curvebook_ui_egui::PointerButton;
 
 #[test]
 fn raincloud_preset_gallery_card_creates_raincloud_gdo() -> TestRes {

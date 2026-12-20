@@ -1,26 +1,16 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Reactive DAG recalculation, paste-link, external delimited links, info hooks, and result-tab extraction tests.
 
+use crate::prelude::*;
 use std::collections::HashSet;
 use std::fs;
 
 use curvebook_chart::{ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisSpec, BaselineOperation, Cell, CellCoord, CellValue, ChecklistItem, ChecklistStatus, ColumnDesignHint,
-    ColumnTable, ConstantValue, CurveSamplePoint, DataSheet, EmbeddedTableStyle, ErrorCode, FitMethod, FittedCurveOverlay, FloatingNote,
-    GraphAnnotation, GraphSheet, GroupedTable, HookSource, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind,
-    LinearRegressionSpec, LinkSource, LinkedDataRegion, MultipleVariablesTable, NonlinearFitSpec, NormalizeAnchor, PairwiseComparisonRecord,
-    ParameterRule, ParameterScope, ProjectDocument, RectPt, RegressionOverlaySpec, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus,
-    ResultTab, ResultTabKind, SheetCellRange, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TransformAnalysisSpec, VariableRole,
-    WeightingScheme, XColumnMode, XyTable,
-};
-use curvebook_engine::Session;
 use curvebook_engine::cmd::{self, Effects};
 use curvebook_engine::dag::{self, recalculate_project_with_report};
 use curvebook_fit::HookContext;
 use curvebook_testkit::metrics::assert_approx_eq;
 use curvebook_transform::TransformContext;
-use serde_json::{Value, json};
 
 use crate::common::{
     TempDir, approx_eq, assert_bad_input, assert_err_cases, assert_err_code, cell_num, col_opt_nums, col_sheet, ds, grouped_rep_sheet, mv_sheet,
@@ -60,18 +50,10 @@ fn has_sentinel(session: &Session, res_id: &str) -> bool {
     rs(session, res_id).scalars.iter().any(|s| s.key == "__untouched__")
 }
 
-fn hook_rule(name: &str, h: HookSource) -> ParameterRule {
-    ParameterRule { name: name.into(), scope: ParameterScope::HookedConstant(h), initial_override: None, lower_bound: None, upper_bound: None }
-}
-
 fn find_tab_metric(session: &Session, res_id: &str, metric_label: &str) -> Option<f64> {
     let tab = rs(session, res_id).tabs.first()?;
     let idx = tab.row_labels.iter().position(|lbl| lbl.eq_ignore_ascii_case(metric_label))?;
     tab.rows.get(idx)?.iter().find_map(ResultCell::as_f64)
-}
-
-fn seed_two_group_col(id: &str) -> DataSheet {
-    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
 }
 
 fn setup_s07_12_session() -> Session {

@@ -1,10 +1,7 @@
-use std::collections::BTreeSet;
+use crate::prelude::*;
 use std::fs;
-use std::path::{Path, PathBuf};
 
-use curvebook_ui_egui::dialogs_canvas::ANALYSIS_CATALOG;
-use curvebook_ui_egui::i18n::tr;
-use curvebook_ui_egui::{CuratedMenuNode, UiApp, curated_menu_bar};
+use curvebook_ui_egui::{CuratedMenuNode, curated_menu_bar};
 
 /// Non-menu-bar bold breadcrumb paths intentionally documented in `docs/reference/`
 /// (OS Settings paths and Welcome Hub screen actions rather than top-level app menus).

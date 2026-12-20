@@ -3,13 +3,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::Arc;
+use crate::prelude::*;
 
-use curvebook_ui_egui::os_integration::{StubPlatformClipboardAdapter, StubPlatformUrlOpener};
-use curvebook_ui_egui::{ActiveDialog, GITHUB_FEEDBACK_URL, UiApp, menu_bar_tooltips, validate_github_issue_url};
-use serde_json::{Value, json};
-
-use crate::common::{TestRes, call_control, make_default_driver};
+use curvebook_ui_egui::os_integration::StubPlatformUrlOpener;
+use curvebook_ui_egui::{GITHUB_FEEDBACK_URL, menu_bar_tooltips, validate_github_issue_url};
 
 #[test]
 fn help_menu_registers_app_feedback_alongside_about() {

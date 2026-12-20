@@ -1,15 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! End-to-end curve fitting, nonlinear regression, weighting, ROUT, spline/LOWESS, logistic, and model comparison tests.
 
+use crate::prelude::*;
 use curvebook_chart::{ChartScene, ScenePrimitive, compile_graph};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CiBound, ConvergenceStrictness, DataSheet, DescriptiveSpec, FitMethod, GraphKind, GraphSheet,
-    LinearRegressionSpec, ModelComparisonSpec, NonlinearFitSpec, OutlierHandling, ProjectDocument, RegressionOverlaySpec, ReplicateFitMode,
-    ResultCell, ResultStatus, ResultTabKind, SheetId, SimpleLogisticSpec, SourceCellId, SubcolumnMode, SummaryPointError, TableArchetype,
-    VariableRole, WeightingScheme, WeightingSource, XColumnMode, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
 use curvebook_fit::{
     DataPoint, DatasetSeries, HookContext, InferenceAvailability, ModelComparisonOutcome, ModelComparisonResult, NonlinearFitResult, SolverConfig,
     compare_models_checked, execute_analysis, fit_nonlinear, get_builtin_model,
@@ -17,7 +10,6 @@ use curvebook_fit::{
 use curvebook_stats::run_analysis as execute_stats_analysis;
 use curvebook_testkit::metrics::assert_approx_eq;
 use curvebook_transform::{AucOptions, CurveSheetOp, DerivativeOrder, apply_curve_calculus_to_sheet, compute_sheet_auc, evaluate_formula_for_sheet};
-use serde_json::{Value, json};
 
 use crate::common::{
     approx_eq, assert_bad_input, assert_bad_inputs, assert_report_contains, ds, err_cmd, gs, mv_sheet, ok_cmd, rs, run_wire_as_typed, scalar,

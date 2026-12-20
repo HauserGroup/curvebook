@@ -5,20 +5,10 @@
 //! Lineweaver-Burk transform wiring, CurveCalculus / Savitzky-Golay modal wiring,
 //! Kendall's tau-b correlation UI, standalone Dendrogram, and PCA Biplot UI.
 
-use super::common;
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, CorrelationMethod, CurveCalculusOp, DataSheet, DiagnosticPlotKind, GraphKind, MultipleVariablesTable,
-    MultiplicityMethod, MultivariateSpec, PharmacologyTransformPreset, ProjectDocument, SheetId, SubcolumnMode, SumOfSquaresType, TableArchetype,
-    TableKind, TransformAnalysisSpec, VariableRole, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::UiApp;
-use curvebook_ui_egui::dialogs_canvas::{ANALYSIS_CATALOG, ActiveDialog, GRAPH_TYPE_OPTIONS, default_analysis_kind_for_id};
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use serde_json::json;
-
-use common::{make_shell_driver, seed_column_doc};
+use curvebook_doc::{CorrelationMethod, CurveCalculusOp, PharmacologyTransformPreset, SumOfSquaresType};
+use curvebook_ui_egui::dialogs_canvas::GRAPH_TYPE_OPTIONS;
 
 fn seed_mv_study_doc() -> (ProjectDocument, SheetId) {
     let mut mv = MultipleVariablesTable::new(4, 9).unwrap();

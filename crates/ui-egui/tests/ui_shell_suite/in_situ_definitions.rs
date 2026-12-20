@@ -5,28 +5,14 @@
 //! keyboard accessibility (`Tab`/`Enter`/`Space`/`Esc`), and in-app Method Reference drill-up links
 //! (`DP5`, `I5.10`, `R36.7`).
 
-use std::path::{Path, PathBuf};
+use crate::prelude::*;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ColumnDesignHint, ColumnTable, DataSheet, MultipleRowTestsSpec, NonlinearFitSpec, OneWayAnovaSpec, OutlierSpec,
-    ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TwoGroupSpec, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_ui_egui::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
-use curvebook_ui_egui::egui_shell::driver::EguiHumanPathDriver;
-use curvebook_ui_egui::egui_shell::inspect_bridge::{inspect_live_egui_snapshot, render_egui_shell_frame};
-use curvebook_ui_egui::egui_shell::rasterizer::{EguiScreenshotRegions, EguiSoftwareRasterizer};
+use curvebook_doc::{MultipleRowTestsSpec, OutlierSpec};
+use curvebook_ui_egui::egui_shell::inspect_bridge::inspect_live_egui_snapshot;
+use curvebook_ui_egui::egui_shell::rasterizer::EguiScreenshotRegions;
 use curvebook_ui_egui::egui_shell::ui_kit::{
     TERM_DEF_BODY_WIDGET_ID, TERM_DEF_METHOD_REF_WIDGET_ID, TERM_DEF_POPOVER_WIDGET_ID, TERM_DEF_TITLE_WIDGET_ID,
 };
-use curvebook_ui_egui::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
-use curvebook_ui_egui::inspect::ScreenshotRegionTarget;
-use curvebook_ui_egui::interaction::ViewportMetrics;
-use curvebook_ui_egui::theme::{UiThemeMode, UiThemeSpec};
-use curvebook_ui_egui::{RenderTargetSpec, UiApp};
-use egui::{Key, Modifiers, Pos2, Rect, Vec2};
-
-use crate::common::{ShellTestState, TestRes, fill_col_values, make_doc_driver};
 
 fn seed_term_def_doc() -> ProjectDocument {
     let mut doc = ProjectDocument::new("In-Situ Term Definitions Fixtures").expect("project");
@@ -51,26 +37,6 @@ fn seed_term_def_doc() -> ProjectDocument {
     }
     doc.add_data_sheet(DataSheet::new("ds-xy", "Dose-Response", TableArchetype::Xy(xy)).unwrap()).unwrap();
     doc
-}
-
-fn scroll_modal_until_visible(driver: &mut EguiHumanPathDriver<'_, ShellTestState>, widget_id: &str) {
-    if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
-        return;
-    }
-    if let Some(dlg_rect) = driver.state().dialog_rect_pt {
-        for _ in 0..12 {
-            let _ = driver.wheel_at(dlg_rect.center(), Vec2::new(0.0, -180.0));
-            if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
-                return;
-            }
-        }
-        for _ in 0..16 {
-            let _ = driver.wheel_at(dlg_rect.center(), Vec2::new(0.0, 180.0));
-            if driver.frame_meta().find_by_widget_id(widget_id).is_some() {
-                return;
-            }
-        }
-    }
 }
 
 /// Assert that a `*.info` visual-scent trigger exists, meets WCAG 2.5.8 (`>= 24×24 pt`),

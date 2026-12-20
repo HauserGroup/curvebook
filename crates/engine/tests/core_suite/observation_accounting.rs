@@ -3,18 +3,9 @@
 //! Passing-Bablok, simple logistic, GLM), survival (Kaplan-Meier, Cox PH), and unpaired analyses.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, CoxTieMethod, DataSheet, FactorialAnovaSpec, GlmFamily, GlmSpec, GroupedTable,
-    LinearRegressionSpec, MultipleVariablesTable, MultiplicitySpec, NonlinearFitSpec, ObservationAccounting, ObservationAccountingKind,
-    OneWayAnovaSpec, OneWayMethod, PairedObservationAccounting, ProjectDocument, RegressionCiMethod, RepeatedMeasuresDesign, ResultStatus, SheetId,
-    SubcolumnMode, SurvivalAnalysisSpec, SurvivalOtherValuePolicy, SurvivalTable, TableArchetype, VariableRole, XyTable,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report, generate_methods_report_with_scope};
+use crate::prelude::*;
+use curvebook_engine::methods_report::{ReportScope, generate_methods_report_with_scope};
 use curvebook_testkit::paired_omission_column_sheet;
-use serde_json::json;
-
-use super::common::{col_sheet, ok_cmd, rs, session_with};
 
 const OVERCLAIM: &str = "all finite active observations were included";
 const EXPECTED_PAIRED: PairedObservationAccounting =

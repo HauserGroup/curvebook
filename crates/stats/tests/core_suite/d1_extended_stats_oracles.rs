@@ -46,8 +46,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::common::group_input_slice as group_input;
+use crate::prelude::*;
 use curvebook_doc::{KappaWeighting, MultiplicityMethod, MultiplicitySpec};
-use curvebook_math::ConfidenceLevel;
 use curvebook_stats::anova::{kruskal_wallis_test, ordinary_one_way_anova, unequal_variance_one_way_anova, variance_homogeneity_tests};
 use curvebook_stats::categorical::{NntKind, altman_nnt_from_rd, baptista_pike_or_ci, cohens_kappa, exact_binomial_test};
 use curvebook_stats::column::{
@@ -61,27 +62,9 @@ use curvebook_stats::multivariate::{KMeansAlgorithm, kmeans_with_centers};
 use curvebook_stats::two_group::{
     bland_altman, ks_two_sample, levene_variance_test, multiple_row_t_tests, paired_sign_test, paired_t_test, unpaired_t_test,
 };
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::oracle::CaseFile;
-
-fn scipy_oracles() -> CaseFile {
-    CaseFile::from_json_str("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"))
-        .expect("valid scipy_statsmodels_oracles.json")
-}
 
 fn legacy_oracles() -> CaseFile {
-    CaseFile::from_json_str("extended_stats.json", include_str!("../oracles/extended_stats.json")).expect("valid extended_stats.json")
-}
-
-fn conf_95() -> ConfidenceLevel {
-    ConfidenceLevel::DEFAULT_95
-}
-
-fn group_input(index: usize, label: &str, data: &[f64]) -> GroupComparisonInput {
-    let n = data.len() as f64;
-    let mean = data.iter().sum::<f64>() / n;
-    let var = data.iter().map(|&x| (x - mean) * (x - mean)).sum::<f64>() / (n - 1.0);
-    GroupComparisonInput { index, label: label.to_owned(), n, mean, sd: var.sqrt() }
+    load_oracle("extended_stats.json", include_str!("../oracles/extended_stats.json"))
 }
 
 // ============================================================================
@@ -172,7 +155,7 @@ fn oracle_heteroscedastic_posthocs_games_howell_and_dunnett_t3() {
 
 #[test]
 fn oracle_levene_grubbs_and_bland_altman_1986() {
-    let sp = scipy_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let leg = legacy_oracles();
 
     // 3a. Levene (mean-centered) & Brown-Forsythe (median-centered)
@@ -232,7 +215,7 @@ fn oracle_levene_grubbs_and_bland_altman_1986() {
 
 #[test]
 fn oracle_scipy_statsmodels_normality_dagostino_ad_lilliefors() {
-    let sp = scipy_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
 
     let dp_norm = [9.2, 9.5, 9.7, 9.8, 9.9, 10.0, 10.1, 10.1, 10.2, 10.2, 10.3, 10.4, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.1, 11.4];
     let dp_mid = [1.0, 1.3, 1.5, 1.8, 2.0, 2.2, 2.5, 2.8, 3.1, 3.5, 4.0, 4.6, 5.3, 6.2, 7.5, 9.2];
@@ -281,7 +264,7 @@ fn oracle_scipy_statsmodels_normality_dagostino_ad_lilliefors() {
 
 #[test]
 fn oracle_statsmodels_two_stage_bky_fdr() {
-    let sp = scipy_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let raw_p = [0.001, 0.004, 0.012, 0.031, 0.049, 0.120, 0.450, 0.890];
     let q05 = adjust_two_stage_bky(&raw_p, 0.05);
     let q10 = adjust_two_stage_bky(&raw_p, 0.10);
@@ -290,7 +273,7 @@ fn oracle_statsmodels_two_stage_bky_fdr() {
 
 #[test]
 fn oracle_statsmodels_cohens_kappa_unweighted_linear_quadratic() {
-    let sp = scipy_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
     let table = vec![vec![22, 5, 1], vec![3, 18, 4], vec![0, 2, 15]];
 
     let u = cohens_kappa(&table, KappaWeighting::Unweighted, conf_95()).unwrap();
@@ -328,7 +311,7 @@ fn oracle_statsmodels_cohens_kappa_unweighted_linear_quadratic() {
 
 #[test]
 fn oracle_noncentral_t_and_f_effect_size_cis() {
-    let sp = scipy_oracles();
+    let sp = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
 
     let ea = [12.4, 13.1, 11.8, 12.9, 13.5, 12.2, 12.7];
     let eb = [10.1, 10.8, 9.7, 11.0, 10.4, 10.2, 9.9, 10.6];
@@ -520,7 +503,7 @@ fn oracle_harmonic_and_quadratic_mean_cis() {
 
 #[test]
 fn oracle_brown_forsythe_f_star_and_satterthwaite_df() {
-    let file = CaseFile::from_json_str("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json")).unwrap();
+    let file = load_oracle("scipy_statsmodels_oracles.json", include_str!("../oracles/scipy_statsmodels_oracles.json"));
 
     let g1 = [10.2, 10.8, 9.9, 11.1, 10.5, 10.3];
     let g2 = [12.1, 14.8, 11.2, 15.6, 13.4, 16.2, 12.9, 14.1];

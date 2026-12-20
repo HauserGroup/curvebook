@@ -3,29 +3,16 @@
 //! cycle rejection rollback, and downstream graph style/annotation preservation.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_chart::compile_graph;
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisSpec, BracketLabelMode, BracketStyle, Cell, CellCoord, ConstantValue, DataSheet,
-    DescriptiveSpec, EmbeddedTableStyle, ErrorCode, ErrorPropagationMode, FloatingNote, GraphAnnotation, GraphSheet, GraphicalDataObject, HookSource,
-    ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InfoSheet, InternalLinkKind, LayoutItem, LayoutSheet, LayoutSpec, LegendSpec,
-    LinearRegressionSpec, LinkSource, LinkedDataRegion, MathTransformPreset, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec,
-    NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, OneWayMethod, PairwiseBracketSpec, ParameterRule, ParameterScope, PlacementMode,
-    ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, ResultStatus, SheetCellRange, SheetId, TableArchetype,
-    TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, WeightingScheme, WhiskerMethod,
-};
 use curvebook_engine::dag::{recalculate_project, recalculate_project_with_report, recalculate_project_with_report_cancellable, topological_order};
 use curvebook_engine::guard::run_guarded;
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
-use curvebook_engine::{Caller, EngineError, Session};
 use curvebook_fit::get_builtin_model;
 use curvebook_format::{open_project_bytes, save_project_bytes};
 use curvebook_palette::{MarkerFillMode, MarkerShape, MarkerStyle, PaletteId, Rgba8};
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
-use serde_json::json;
-
-use super::common::{approx_eq, assert_bad_input, assert_err_code, col_sheet, ok_cmd, rs, run_cmds, session_with, xy_sheet};
 
 fn make_dose_response_sheet(id: &str, info_id: Option<&str>, xs: &[f64], true_params: [f64; 4]) -> DataSheet {
     let model = get_builtin_model("log_agonist_vs_response_4pl").expect("4PL builtin");
@@ -33,10 +20,6 @@ fn make_dose_response_sheet(id: &str, info_id: Option<&str>, xs: &[f64], true_pa
     let mut ds = xy_sheet(id, "Dose Response", "X", xs, &[("Agonist", &ys)]);
     ds.info_sheet_id = info_id.map(SheetId::new);
     ds
-}
-
-fn hook_rule(name: &str, src: HookSource) -> ParameterRule {
-    ParameterRule { name: name.to_owned(), scope: ParameterScope::HookedConstant(src), initial_override: None, lower_bound: None, upper_bound: None }
 }
 
 fn internal_link(sheet_id: &str, kind: InternalLinkKind, end_row: usize, end_col: usize, mode: PlacementMode, transpose: bool) -> ImportLinkSpec {

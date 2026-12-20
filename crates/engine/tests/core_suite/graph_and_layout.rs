@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Graph creation, presets, styling, annotations, embedded images, point overrides, brackets, and layout command tests.
 
+use crate::prelude::*;
 use std::fs;
 use std::io::Cursor;
 use std::sync::mpsc;
@@ -8,24 +9,13 @@ use std::thread;
 use std::time::Duration;
 
 use curvebook_chart::{ChartScene, ScenePrimitive, compile_graph, compile_layout};
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AnnotationShapeKind, BracketLabelMode, BracketStyle, BreakOrnament, CartesianOrientation, Cell, CellCoord,
-    CompactLetterDisplaySpec, ConstantValue, DataSheet, DescriptiveSpec, DiagnosticPlotKind, EquationDisplayMode, ErrorBarMetric, ErrorCode,
-    FigureCanvasPreset, FramePreset, GraphAnnotation, GraphKind, GraphSheet, GraphSpec, GraphicalDataObject, GroupedArrangement,
-    HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapRowLabelMode, HistogramDisplayStyle, HookSource, InfoSheet, LayoutItem, LayoutSheet,
-    LayoutSpec, LinearRegressionSpec, NonlinearFitSpec, NormalizeAnchor, OneWayAnovaSpec, PairwiseBracketSpec, PairwiseDisplayMode,
-    PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultSheet, SeriesSpec, SheetId, SubcolumnMode,
-    SummaryMeasure, SurvivalDisplayMetric, TableArchetype, TickDirection, TickLabelFormat, TransformAnalysisSpec, XColumnMode, XyTable,
-};
 use curvebook_engine::dag::{self, recalculate_project};
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{FormatError, detect_dependency_cycles};
 use curvebook_palette::{LineDashStyle, PaletteId, Rgba8};
 use curvebook_pdf::{PdfColorSpace, PdfExportOptions, render_pdf};
 use curvebook_render::{RenderTargetSpec, encode_png, render_scene};
 use curvebook_svg::{SvgExportOptions, render_svg, validate_svg_structure};
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-use serde_json::{Value, json};
 
 use crate::common::{
     TempDir, TempWorkspace, assert_bad_input, assert_bad_inputs, assert_bad_ptr_cases, assert_err_cases, assert_err_code, col_sheet, decode_base64,
@@ -163,24 +153,6 @@ fn seed_preset_session() -> Session {
         ],
     );
     s
-}
-
-fn seed_two_group_col(id: &str) -> DataSheet {
-    col_sheet(id, "TwoGroup", &[("Ctrl", &[10.0, 11.2, 9.8, 10.5, 11.0]), ("Drug", &[15.2, 16.0, 14.8, 17.1, 15.9])])
-}
-
-fn seed_xy_grid(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> DataSheet {
-    let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows).unwrap();
-    let subs = y_sub.subcolumn_count();
-    for r in 0..rows {
-        xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-        for c in 0..data_sets {
-            for s in 0..subs {
-                xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-            }
-        }
-    }
-    DataSheet::new(id, title, TableArchetype::Xy(xy)).unwrap()
 }
 
 // ---------------------------------------------------------------------------

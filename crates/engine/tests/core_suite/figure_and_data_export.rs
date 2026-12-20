@@ -2,27 +2,18 @@
 //! Figure (PNG/SVG/PDF/TIFF/EMF) and tabular data export interoperability, bounds, and pending-fit warning tests.
 
 mod export_interop_suite {
-    use crate::common::{TempDir, col_sheet, ok_cmd};
+    use crate::prelude::*;
     use curvebook_chart::{
         ChartScene, FillPaint, LineCap, LineJoin, Path2D, PathCmd, PointPt, PositionedText, RectPt, ScenePrimitive, SceneRasterImage, StrokePaint,
         TextAnchor, compile_graph, compile_layout,
     };
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, AxisScale, AxisSegment, AxisThreshold, BracketLabelMode, BracketStyle, BreakOrnament, Cell, ConfidenceLevel,
-        ConnectingLineStyle, CropInsetsPt, CurveSamplePoint, DataSheet, DiagnosticPlotKind, EquationDisplayMode, FittedCurveOverlay, FramePreset,
-        GraphAnnotation, GraphKind, GraphSheet, GraphicalDataObject, ImageBorderSpec, ImageMimeKind, JournalWidthPreset, LayoutItem, LayoutSheet,
-        LayoutSpec, LineConnectionKind, MultipleVariablesTable, MultiplicityMethod, MultiplicitySpec, NonlinearFitSpec, OneWayAnovaSpec,
-        OneWayMethod, PValueFormat, PairwiseBracketSpec, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, RegressionOverlaySpec, ResultSheet,
-        SheetId, SubcolumnMode, TableArchetype, XyTable, content_addressed_asset_id,
-    };
-    use curvebook_engine::Session;
+    use curvebook_doc::RectPt as DocRectPt;
     use curvebook_palette::{LineDashStyle, MarkerStyle, OKABE_ITO_BLUE, OKABE_ITO_VERMILION, Rgba8};
     use curvebook_pdf::{PdfColorSpace, PdfExportOptions, PdfVersion, render_pdf, render_pdf_pages};
     use curvebook_render::{RenderTargetSpec, TiffCompression, encode_emf, encode_png, encode_raster_emf, encode_tiff, render_scene};
     use curvebook_svg::{SvgExportOptions, render_svg, validate_svg_structure};
     use curvebook_text::parse_markup;
     use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
-    use serde_json::json;
     use std::path::{Path, PathBuf};
     use std::{error::Error, fs, io::Cursor};
 
@@ -785,13 +776,7 @@ mod export_interop_suite {
 }
 
 mod pending_fit_export {
-    use crate::common::{ok_cmd, xy_sheet};
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, CurveSamplePoint, FittedCurveOverlay, GraphSheet, NonlinearFitSpec, ProjectDocument, RegressionOverlaySpec,
-        ResultSheet, ResultStatus, SheetId,
-    };
-    use curvebook_engine::{CommandOutcome, Session};
-    use serde_json::{Value, json};
+    use crate::prelude::*;
 
     #[derive(Clone, Copy)]
     enum Overlay {
@@ -880,12 +865,9 @@ mod pending_fit_export {
 
 mod export_bounds_and_policy {
 
-    use crate::common::{TempWorkspace, assert_err_cases, col_sheet, run_cmds, session_with};
-    use curvebook_doc::{DataSheet, ErrorCode};
+    use crate::prelude::*;
     use curvebook_engine::services::{ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, export_document_artifact};
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_render::{MAX_CAPPED_RASTER_DIM_PX, MAX_RASTER_PIXELS};
-    use serde_json::json;
 
     fn make_da02_col(id: &str, cols: usize, rows: usize) -> DataSheet {
         let data: Vec<(String, Vec<f64>)> =
@@ -969,31 +951,10 @@ mod export_bounds_and_policy {
 
 mod failed_result_csv_export {
 
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, DataSheet, DescriptiveSpec, ErrorCode, ProjectDocument, ResultCell, ResultSheet, ResultStatus, ResultTab,
-        ResultTabKind, SubcolumnMode, TableArchetype, XColumnMode, XyTable,
-    };
-    use curvebook_engine::Session;
+    use crate::prelude::*;
     use std::error::Error;
 
-    use crate::common::assert_bad_inputs;
-    use serde_json::json;
-
     type TestResult = Result<(), Box<dyn Error>>;
-
-    fn seed_xy_sheet(id: &str, title: &str, data_sets: usize, y_sub: SubcolumnMode, rows: usize) -> Result<DataSheet, Box<dyn Error>> {
-        let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }, y_sub, data_sets, rows)?;
-        let subs = y_sub.subcolumn_count();
-        for r in 0..rows {
-            xy.x_cells[r][0] = Cell::number((r + 1) as f64);
-            for c in 0..data_sets {
-                for s in 0..subs {
-                    xy.data_sets[c].cells[r][s] = Cell::number(((c + 1) * 10 + r) as f64 + s as f64 * 0.1);
-                }
-            }
-        }
-        Ok(DataSheet::new(id, title, TableArchetype::Xy(xy))?)
-    }
 
     #[test]
     fn fa_sec04_04_failed_result_sheet_csv_export_returns_error() -> TestResult {
@@ -1026,14 +987,10 @@ mod failed_result_csv_export {
 }
 
 mod generated_sequence_csv_and_sidecars {
+    use crate::prelude::*;
     use std::fs;
 
-    use curvebook_doc::{Cell, DataSheet, SequenceProgression, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
-
     use curvebook_format::{CsvOptions, ZipArchive, export_datasheet_to_csv, parse_delimited_records, save_project_bytes, save_project_unpacked_dir};
-
-    use crate::common::{TempDir, ok_cmd, session_with};
-    use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1074,19 +1031,11 @@ mod generated_sequence_csv_and_sidecars {
 }
 
 mod ooxml_word_and_powerpoint_export {
+    use crate::prelude::*;
     use std::fs;
 
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, CiBound, CurveSamplePoint, DataSheet, DescriptiveSpec, ErrorCode, FittedCurveOverlay, GraphSheet,
-        LayoutItem, LayoutSheet, LayoutSpec, NonlinearFitSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ResultCell, ResultProvenance,
-        ResultSheet, ResultStatus, ResultTab, ResultTabKind, SheetId, SubcolumnMode, TableArchetype, XyTable,
-    };
     use curvebook_engine::cmd::helpers::decode_base64;
-    use curvebook_engine::{ExternalPathPolicy, Session};
     use curvebook_format::ZipArchive;
-    use serde_json::json;
-
-    use crate::common::{TempWorkspace, assert_err_cases, ok_cmd};
 
     fn build_ooxml_test_doc() -> ProjectDocument {
         let mut doc = ProjectDocument::new("OOXML Study").expect("new doc");
@@ -1499,12 +1448,8 @@ mod ooxml_word_and_powerpoint_export {
 }
 
 mod export_typography_e2e {
+    use crate::prelude::*;
     use curvebook_chart::ScenePrimitive;
-    use curvebook_doc::{
-        AnalysisKind, AnalysisSpec, Cell, DataSheet, EquationDisplayMode, GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet, LayoutSpec,
-        LinearRegressionSpec, ProjectDocument, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SheetId, SizePt, SubcolumnMode, TableArchetype,
-        XyTable,
-    };
     use curvebook_engine::services::{
         ExportArtifactFormat, ExportArtifactRequest, ExportTarget, RasterSizingPolicy, compile_visual_scene_for_sheet_with_typography,
         export_document_artifact, export_document_artifact_with_typography,
@@ -1939,11 +1884,11 @@ mod export_typography_e2e {
 mod export_parity_cli;
 
 mod export_parity_regression {
+    use crate::prelude::*;
     use std::fs;
     use std::io::Cursor;
     use std::path::Path;
 
-    use crate::common::TempDir;
     use crate::figure_and_data_export::export_parity_cli::{
         compare_pdf::compare_pdf_files, fixtures::run_generate, manifest::ComparisonMetrics, run_compare_with_report,
     };

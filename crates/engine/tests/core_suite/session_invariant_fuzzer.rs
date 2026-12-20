@@ -4,23 +4,16 @@
 //! `CB-034`, `CB-038`, `CB-048`, `CB-050`, `CB-059`, `CB-063`, `CB-155`, `CB-157`–`CB-159`,
 //! `CB-166`, `CB-180`).
 
+use crate::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-use curvebook_doc::{
-    Cell, CellCoord, CellValue, DataSheet, GraphAnnotation, LayoutItem, LinkSource, ProjectDocument, ResultSheet, ResultStatus, SheetId,
-    TableArchetype, VariableRole, VariableSource,
-};
-use curvebook_engine::{CommandOutcome, EngineError, ExternalPathPolicy, Session};
 use curvebook_format::save_project_bytes;
 use proptest::collection::vec;
 use proptest::prelude::TestCaseError;
 use proptest::strategy::{BoxedStrategy, Strategy};
 use proptest::{prop_assert, prop_assert_eq, proptest};
-use serde_json::{Value, json};
-
-use super::common::{TempDir, col_sheet, encode_base64, mv_sheet, ok_cmd, xy_sheet};
 
 // ---------------------------------------------------------------------------
 // Workspace & Fixture Setup

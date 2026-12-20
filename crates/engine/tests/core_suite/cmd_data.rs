@@ -1,14 +1,9 @@
 //! Integration tests for all document, sheet, table, import/link, variable, and info commands in `cmd_data`.
 
+use crate::prelude::*;
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellCoord, CellValue, ConstantValue, ErrorCode, FramePreset, GraphSheet, HookSource, InfoSheet,
-    JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, MultipleVariablesTable, NonlinearFitSpec, ParameterRule, ParameterScope,
-    ProjectDocument, RectPt, ResultScalarEntry, ResultSheet, ResultStatus, SheetCellRange, SheetId, TableArchetype, TableKind, VariableRole,
-};
-use curvebook_engine::{Caller, Session, cmd, dag};
-use serde_json::{Value, json};
+use curvebook_engine::{cmd, dag};
 
 use super::common::{
     TempDir, assert_bad_input, assert_bad_inputs, assert_err_code, cell_num, cell_val, cleanroom_pzfx_xml, col_sheet, ds, err_cmd, gs, info, ls,

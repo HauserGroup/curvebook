@@ -7,24 +7,17 @@
 //! 4. `proptest!` random multi-step command sequences verifying zero internal panics, strict
 //!    transactional rollback on error, and exact `ProjectDocument` undo/redo equality.
 
+use crate::prelude::*;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BootstrapCiSpec, Cell, CellCoord, ColumnDesignHint, CompetingRisksSpec, ContingencyMethod, ContingencySpec,
-    ContingencyTable, CurveParameterContrastSpec, DataSheet, DescriptiveSpec, ErrorCode, FactorialAnovaSpec, GlmFamily, GlmSpec, GroupedTable,
-    InfoSheet, MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, ProjectDocument, RegressionCiMethod, ResultSheet, SubcolumnMode,
-    SurvivalAnalysisSpec, TableArchetype, TableKind, TwoGroupMethod, TwoGroupSpec, VariableRole,
-};
 use curvebook_engine::cmd;
-use curvebook_engine::{CommandOutcome, EngineError, ExternalPathPolicy, Session};
 use proptest::collection::vec;
 use proptest::prelude::TestCaseError;
 use proptest::strategy::{BoxedStrategy, Just, Strategy};
 use proptest::{prop_assert, prop_assert_eq, proptest};
-use serde_json::{Value, json};
 
 use super::common::{TempDir, col_sheet, col_sheet_opts, encode_base64, mv_sheet, unique_temp_path as next_temp_file, xy_sheet};
 

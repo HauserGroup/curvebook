@@ -9,21 +9,14 @@
 //! - Boschloo (1970); Barnard (1945/1947) CSM convexity-symmetry-maximum ordering.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{AnalysisKind, ContingencyMethod, ContingencySpec, ResultTabKind};
-use curvebook_stats::StatsError;
-use curvebook_stats::categorical::{BarnardOrdering, barnard_exact_2x2, barnard_exact_2x2_with_ordering, fisher_exact_2x2};
-use curvebook_testkit::assert_approx_eq;
-use curvebook_testkit::oracle::CaseFile;
-
 use crate::common::{contingency_sheet, run_kind, scalar as scalar_by_key, tab_by_kind};
-
-fn load_oracles() -> CaseFile {
-    CaseFile::from_json_str("barnard_pb_mi.json", include_str!("../oracles/barnard_pb_mi.json")).unwrap()
-}
+use crate::prelude::*;
+use curvebook_doc::{AnalysisKind, ContingencyMethod, ContingencySpec, ResultTabKind};
+use curvebook_stats::categorical::{BarnardOrdering, barnard_exact_2x2, barnard_exact_2x2_with_ordering, fisher_exact_2x2};
 
 #[test]
 fn barnard_exact_score_matches_exact_combinatorics() {
-    let oracles = load_oracles();
+    let oracles = load_oracle("barnard_pb_mi.json", include_str!("../oracles/barnard_pb_mi.json"));
     let r1 = barnard_exact_2x2(3, 1, 1, 3).unwrap();
     let r2 = barnard_exact_2x2(1, 7, 6, 2).unwrap();
     let r3 = barnard_exact_2x2(14, 6, 5, 15).unwrap();
@@ -38,7 +31,7 @@ fn barnard_exact_score_matches_exact_combinatorics() {
 
 #[test]
 fn barnard_exact_maximizes_over_skewed_nuisance_parameter_pi() {
-    let oracles = load_oracles();
+    let oracles = load_oracle("barnard_pb_mi.json", include_str!("../oracles/barnard_pb_mi.json"));
     let r1 = barnard_exact_2x2(1, 19, 6, 14).unwrap();
     assert!(!r1.used_asymptotic_fallback);
     oracles.assert_assertion("barnard_exact_score_tables", "p_1_19_6_14", r1.p_value);
@@ -84,7 +77,7 @@ fn barnard_exact_result_sheet_and_table_caps() {
         }),
     )
     .unwrap();
-    let oracles = load_oracles();
+    let oracles = load_oracle("barnard_pb_mi.json", include_str!("../oracles/barnard_pb_mi.json"));
     oracles.assert_assertion("barnard_exact_score_tables", "p_14_6_5_15", scalar_by_key(&res, "Barnard's exact P"));
     assert!((0.0..=1.0).contains(&scalar_by_key(&res, "Barnard nuisance pi")));
     assert!(scalar_by_key(&res, "Barnard Z-pooled").abs() > 2.5);

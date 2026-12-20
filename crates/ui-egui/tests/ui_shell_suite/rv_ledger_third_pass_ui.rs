@@ -1,18 +1,10 @@
 //! Wave 8 third-pass review ledger tests (`RV-75..RV-81` UI/UX items and Section 11 `R8` notes).
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, CellValue, ContingencySpec, MixedModelDfMethod, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod,
-    OutlierSpec, ResidualCovariance, ResultSheet, SheetId, TableArchetype, TwoGroupMethod, TwoGroupSpec,
-};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::i18n::{CATALOG, LOCALES, catalog_len};
-use curvebook_ui_egui::menus::{ShortcutRegistry, ShortcutScope, UI_COMMANDS, normalize_shortcut_combo};
+use crate::prelude::*;
+use curvebook_doc::{MixedModelDfMethod, MultiplicitySpec, OutlierSpec, ResidualCovariance};
+use curvebook_ui_egui::i18n::CATALOG;
+use curvebook_ui_egui::menus::{ShortcutRegistry, ShortcutScope, normalize_shortcut_combo};
 use curvebook_ui_egui::modal_predicates::apply_r2_gaussian_toggle;
-use curvebook_ui_egui::{KeyModifiers, UiApp, ViewportMetrics, inspect_ui_tree};
-use serde_json::json;
-
-use crate::common::{TestRes, key_down};
-use crate::helpers::{exec, gui, ui_cmd};
 
 fn build_column_app(cols: usize, rows: usize) -> Result<(UiApp, SheetId), String> {
     let mut app = UiApp::new();

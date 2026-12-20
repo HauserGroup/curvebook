@@ -1,11 +1,8 @@
 //! Session-driven methods report integration tests extracted alongside `curvebook-methods-report`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, ResultSheet, ResultStatus, SheetId, TableArchetype,
-};
-use curvebook_engine::Session;
-use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
+use crate::prelude::*;
+use curvebook_engine::methods_report::{ReportScope, generate_methods_report_with_scope};
 
 #[test]
 fn roc_and_brunner_munzel_methods_report_states_actual_method_and_falls_back_when_stale() -> Result<(), Box<dyn std::error::Error>> {

@@ -1,21 +1,16 @@
 //! Metamorphic, invariance, method-agreement, and limit relation tests for `curvebook-stats` (`R28.10`).
 
 use crate::common::col_sheet;
-use curvebook_doc::{AnalysisKind, AnalysisSpec, BootstrapCiMethod, BootstrapCiSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, SheetId};
-use curvebook_math::ConfidenceLevel;
+use crate::prelude::*;
+use curvebook_doc::{AnalysisKind, AnalysisSpec, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, SheetId};
 use curvebook_math::dist::{norm_cdf, norm_sf, student_t_cdf};
 use curvebook_stats::anova::{kruskal_wallis_test, ordinary_one_way_anova};
 use curvebook_stats::bootstrap::{bootstrap_one_sample_median, bootstrap_two_group_paired, bootstrap_two_group_unpaired};
 use curvebook_stats::column::one_sample_t_test;
-use curvebook_stats::run_analysis;
 use curvebook_stats::two_group::{
     mann_whitney_u, one_sample_t_test_from_summary, paired_t_test, unpaired_t_test, welch_t_test, wilcoxon_matched_pairs,
 };
-use curvebook_testkit::{assert_approx_eq, assert_permutation_invariant, assert_scale_invariant, assert_shift_invariant};
-
-fn conf(percent: f64) -> ConfidenceLevel {
-    ConfidenceLevel::new(percent).unwrap()
-}
+use curvebook_testkit::{assert_permutation_invariant, assert_scale_invariant, assert_shift_invariant};
 
 #[test]
 fn welch_matches_student_under_equal_variance_and_equal_size() {

@@ -3,76 +3,47 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use crate::common::{
-    PNG_SIGNATURE, ShellFixture, ShellTestState, TestRes, assert_clean_parity, assert_control_error_code, assert_modal_parity, call_control,
-    cell_number, commit_shell_intents, encode_base64, ensure, key_down, make_shell_driver_with_state, open_create_analysis, open_export_figure,
-    open_import_wizard as open_import_wizard_modal, result_scalar, seed_column_doc, seed_xy_doc, select_sheet_and_settle, set_textbox,
-    set_textbox_and_commit, sync_app_to_driver, temp_dir, widget_center, widget_rect, widget_selected,
-};
-use crate::helpers::{
-    add_init_graph, assert_widgets, build_mv_sheet, call_egui_control, click_all, dbl_click_widget, ensure_inspector_advanced, exec, gui, has_widget,
-    inspector_click, make_result_tab, make_sync_driver, new_human_app, new_shell_app, open_bubble_plot, open_edit_params_driver,
-    open_graph_inspector, open_graph_inspector_driver, open_menu_dialog, render_grid_overlay_shown, run_cmd, run_panel_driver, run_sheet_cmd,
-    scroll_inspector_to, verify_r13_matrix_and_accesskit, widget_enabled, widget_label, widget_value,
-};
+use crate::common::open_import_wizard as open_import_wizard_modal;
+use crate::prelude::*;
 use curvebook_chart::compile_graph;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, BracketLabelMode, BracketStyle, CURRENT_SCHEMA_VERSION, CategoricalTickSource, Cell, CellCoord, CellValue,
-    ChecklistItem, ChecklistStatus, ColorChannelMapping, ColumnDesignHint, ColumnTable, ConstantValue, ContingencySpec, ContingencyTable, DataSheet,
-    DiagnosticPlotKind, EquationDisplayMode, ErrorBarMetric, ErrorCode, FramePreset, GraphAnnotation, GraphAxisScale, GraphKind, GraphSheet,
-    GraphicalDataObject, HeatmapColumnLabelAngle, HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, InfoSheet, LayoutItem, LayoutSheet,
-    LayoutSpec, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultipleVariablesTable, MultivariateGraphEncoding, MultivariatePlotMode,
-    MultivariateSpec, NonlinearFitSpec, OneWayAnovaSpec, OneWayMethod, PValueStackSpec, PairwiseBracketSpec, PairwiseComparisonRecord,
-    PowerAnalysisSpec, ProjectDocument, RectPt, RegressionOverlaySpec, ReplicateLineMode, ResultCell, ResultSheet, ResultStatus, ResultTabKind,
-    SheetId, SimulationNoise, SizeChannelMapping, SubcolumnMode, SurvivalDisplayMetric, SurvivalTable, TableArchetype, TickDirection,
-    TickLabelFormat, TransformAnalysisSpec, TwoGroupMethod, TwoGroupSpec, VariableRole, XyTable,
+    BracketLabelMode, BracketStyle, CURRENT_SCHEMA_VERSION, CategoricalTickSource, FramePreset, GraphAxisScale, HeatmapColumnLabelAngle,
+    HeatmapColumnLabelMode, HeatmapLabelSpec, HeatmapRowLabelMode, LevelOrderKind, LevelOrderSpec, MAX_SHEETS_PER_PROJECT, MultivariateGraphEncoding,
+    MultivariatePlotMode, PValueStackSpec, PairwiseBracketSpec, PairwiseComparisonRecord, PowerAnalysisSpec, RegressionOverlaySpec,
+    ReplicateLineMode, SimulationNoise, SurvivalDisplayMetric, SurvivalTable, TickDirection, TickLabelFormat,
 };
-use curvebook_engine::{ExternalPathPolicy, Session};
 use curvebook_format::{ZipArchive, ingest_image_asset, save_project_bytes};
 use curvebook_math::{DenseMatrix, PValueFormat};
-use curvebook_palette::{ColorRamp, ColormapId, PaletteId, Rgba8};
+use curvebook_palette::{ColorRamp, ColormapId};
 use curvebook_platform::WorkdirGuard;
 use curvebook_render::png::encode_png;
-use curvebook_render::{RasterImage, RenderTargetSpec, render_scene};
+use curvebook_render::{RasterImage, render_scene};
 use curvebook_stats::multivariate::pca_analysis;
 use curvebook_stats::run_analysis;
 use curvebook_svg::{SvgExportOptions, render_svg};
-use curvebook_tools::GridCellCoord;
 use curvebook_tools::canvas::PhysicalUnit;
 use curvebook_ui_egui::control_io::host_routing::{
     contextual_command_params, has_non_null_path_param, is_command_read_only, is_read_only_control_method,
 };
 use curvebook_ui_egui::dialogs_canvas::InsertModelEquationDialogState;
 use curvebook_ui_egui::dialogs_canvas::{
-    ActiveDialog, AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, EditAnalysisParametersState, ExportFigureFormat,
-    PairwiseComparisonsState, PrintDialogState,
+    AnalyzeDialogState, BubblePlotInspectorState, CommandPaletteState, ExportFigureFormat, PairwiseComparisonsState, PrintDialogState,
 };
 use curvebook_ui_egui::egui_shell::app_modals::{PreferencesCategory, UnsavedCloseAction};
 use curvebook_ui_egui::egui_shell::center_stage::{CenterStageContext, render_center_stage};
-use curvebook_ui_egui::egui_shell::driver::{BETA_LOCALE_CODES, EguiHumanPathDriver, TextBleedPolicy, build_driver_font_definitions};
 use curvebook_ui_egui::egui_shell::import_wizard::{ImportWizardStep, WizardBlockReshape};
-use curvebook_ui_egui::egui_shell::inspect_bridge::{HybridCoexistenceArbiter, check_accesskit_scrollbar_non_overlap, render_egui_shell_frame};
 use curvebook_ui_egui::egui_shell::power_studio::PowerResultsSubTab;
-use curvebook_ui_egui::egui_shell::transform_modals::{MvFilterPredicateRow, TransformModalKind};
-use curvebook_ui_egui::egui_shell::{EguiShellViewState, FrameInspectMeta, LayoutMetrics, PendingUiIntents, ShellLayoutInput, Tokens, UiIntent};
-use curvebook_ui_egui::grid_view::{GridViewState, ImportOriginKind, ImportReshapeState, ImportWizardStage, MoveDirection};
-use curvebook_ui_egui::i18n::{BETA_ACTIVE_LOCALES, LOCALES, LocalePreset, catalog_len, is_rtl_locale, missing_translations, tr};
-use curvebook_ui_egui::inspect::ZLayer;
-use curvebook_ui_egui::interaction::{InlineEditorTarget, ViewportMetrics};
-use curvebook_ui_egui::menus::{UI_COMMANDS, command_tooltip};
+use curvebook_ui_egui::egui_shell::transform_modals::MvFilterPredicateRow;
+use curvebook_ui_egui::grid_view::{GridViewState, ImportReshapeState, ImportWizardStage, MoveDirection};
+use curvebook_ui_egui::i18n::BETA_ACTIVE_LOCALES;
+use curvebook_ui_egui::interaction::InlineEditorTarget;
+use curvebook_ui_egui::menus::command_tooltip;
 use curvebook_ui_egui::modal_predicates::evaluate_dialog_widget;
-use curvebook_ui_egui::os_integration::StubPlatformClipboardAdapter;
 use curvebook_ui_egui::power_wizard::{PowerEffectInputMode, PowerWizardStage, PowerWizardState};
-use curvebook_ui_egui::workspace_nav::{ActiveWorkspacePane, NavigatorNestingMode};
-use curvebook_ui_egui::{
-    KeyModifiers, UiApp, UiThemeMode, VirtualWorkspaceFolder, dispatch_gui_action, inspect_ui_tree, inspect_ui_tree_for_metrics,
-    is_desktop_host_routed_command,
-};
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
-use serde_json::{Value, json};
+use curvebook_ui_egui::workspace_nav::NavigatorNestingMode;
+use curvebook_ui_egui::{VirtualWorkspaceFolder, inspect_ui_tree_for_metrics, is_desktop_host_routed_command};
+use egui::{PointerButton, RawInput};
 use std::fs;
-use std::path::Path;
-use std::sync::Arc;
 
 // ===========================================================================
 // Graph Formatting, Axes, Export, Print, and Preferences Modals

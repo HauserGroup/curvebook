@@ -2,15 +2,9 @@
 //! dangling references on delete/rename, hostile clipboard paste bugs, and keyboard focus traps.
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
+use crate::prelude::*;
 
-use curvebook_doc::{CellValue, ResultStatus, SheetId, TableArchetype};
-use curvebook_engine::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, Session, build_example_session_with_mode};
-use curvebook_ui_egui::dialogs_canvas::ActiveDialog;
-use curvebook_ui_egui::interaction::{KeyModifiers, ViewportMetrics};
-use serde_json::{Value, json};
-
-use crate::common::{ShellFixture, TestRes, make_shell_driver};
+use curvebook_engine::{EXAMPLE_PROJECTS, ExampleOpenMode, ExampleProjectId, build_example_session_with_mode};
 
 fn first_numeric_cell(session: &Session) -> Option<(SheetId, usize, usize, usize, f64)> {
     session.document().data_sheets.first().and_then(|ds| {

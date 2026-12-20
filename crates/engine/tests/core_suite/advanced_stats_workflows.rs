@@ -4,15 +4,8 @@
 //! (Aalen–Johansen CIF + Gray's test), Scheffé post-hoc comparisons, stratified 2×2×K
 //! Cochran–Mantel–Haenszel analysis, and dual-axis Gardner–Altman estimation plots.
 
-use curvebook_doc::{
-    AnalysisKind, Cell, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticPlotKind, GraphKind, MultipleVariablesTable,
-    MultiplicityMethod, ResultStatus, SheetId, SurvivalTable, TableArchetype, VariableRole,
-};
-use curvebook_engine::methods_report::{ReportFormat, generate_methods_report};
+use crate::prelude::*;
 use curvebook_testkit::assert_approx_eq;
-use serde_json::json;
-
-use super::common::{col_sheet, ok_cmd, rs, scalar_ds, session_with};
 
 #[test]
 fn manova_competing_risks_cmh_scheffe_and_estimation_plot_end_to_end() {
