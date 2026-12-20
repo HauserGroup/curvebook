@@ -30,6 +30,18 @@ use curvebook_stats_core::common::validate_finite_slice;
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::primitives::variance::levene_variance_core;
 
+/// Exact power-of-two scaling factor for sum-of-squares accumulation so `|dev / scale|` stays
+/// safely away from `f64` squaring overflow (`> 1e154`) and underflow (`< 1e-154`), returning
+/// `1.0` across normal magnitudes for bit-identical classical precision.
+#[inline]
+pub(crate) fn pow2_ss_scale(max_dev: f64) -> f64 {
+    if max_dev == 0.0 || !max_dev.is_finite() || (max_dev > 1e-140 && max_dev < 1e130) {
+        return 1.0;
+    }
+    let exp2 = (max_dev.log2().floor() as i32).clamp_or_lo(-1000, 1000);
+    2.0_f64.powi(exp2)
+}
+
 pub(crate) fn clamp_ss_roundoff(ss: f64, data_max_abs: f64, obs_count: usize) -> f64 {
     let ss_clean = ss.max(0.0);
     if data_max_abs == 0.0 || !data_max_abs.is_finite() {
@@ -212,11 +224,11 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
     if groups.len() < 2 {
         return Err(StatsError::InsufficientSampleSize { context: "ANOVA groups", required: 2, actual: groups.len() });
     }
-    let mut group_vars = Vec::with_capacity(groups.len());
+    let mut group_sds = Vec::with_capacity(groups.len());
     let mut group_df = Vec::with_capacity(groups.len());
 
     let mut total_df = 0.0_f64;
-    let mut ss_within = NeumaierSum::new();
+    let mut s_max = 0.0_f64;
     let mut sum_inv_df = NeumaierSum::new();
 
     for &g in groups {
@@ -226,26 +238,40 @@ pub fn variance_homogeneity_tests(groups: &[&[f64]]) -> Result<VarianceHomogenei
         }
         let m = SummaryMoments::from_slice(g)?;
         let df_i = (g.len() - 1) as f64;
-        let var_i = m.sample_variance()?;
-        group_vars.push(var_i);
+        let sd_i = m.sample_sd()?;
+        if !sd_i.is_finite() {
+            return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "group_sd", value: sd_i }));
+        }
+        s_max = s_max.max(sd_i);
+        group_sds.push(sd_i);
         group_df.push(df_i);
         total_df += df_i;
-        ss_within.add(m.css);
         sum_inv_df.add(1.0 / df_i);
     }
 
     let k = groups.len() as f64;
-    let pooled_var = ss_within.total() / total_df;
-    let (bartlett_chi2, bartlett_p) = if pooled_var > 0.0 && group_vars.iter().all(|&v| v > 0.0) {
+    let (bartlett_chi2, bartlett_p) = if s_max > 0.0 && group_sds.iter().all(|&sd| sd > 0.0) {
+        let mut ss_rel = NeumaierSum::new();
         let mut sum_df_ln_v = NeumaierSum::new();
-        for (&df_i, &v_i) in group_df.iter().zip(group_vars.iter()) {
-            sum_df_ln_v.add(df_i * v_i.ln());
+        for (&df_i, &sd_i) in group_df.iter().zip(group_sds.iter()) {
+            let r_i = sd_i / s_max;
+            let v_rel_i = r_i * r_i;
+            ss_rel.add(df_i * v_rel_i);
+            sum_df_ln_v.add(df_i * 2.0 * r_i.ln());
         }
-        let num = total_df * pooled_var.ln() - sum_df_ln_v.total();
+        let pooled_v_rel = ss_rel.total() / total_df;
+        let num = total_df * pooled_v_rel.ln() - sum_df_ln_v.total();
         let c = 1.0 + (sum_inv_df.total() - 1.0 / total_df) / (3.0 * (k - 1.0));
-        let stat = (num / c).max(0.0);
+        let raw_stat = num / c;
+        let stat = if raw_stat.is_nan() {
+            return Err(StatsError::Math(curvebook_math::MathError::DomainError { name: "bartlett_chi2", value: raw_stat }));
+        } else if raw_stat < 0.0 {
+            0.0
+        } else {
+            raw_stat
+        };
         (stat, chi2_sf(stat, k - 1.0)?)
-    } else if pooled_var > 0.0 {
+    } else if s_max > 0.0 {
         (f64::INFINITY, 0.0)
     } else {
         (0.0, 1.0)

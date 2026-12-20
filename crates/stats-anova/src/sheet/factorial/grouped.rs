@@ -9,7 +9,7 @@ use curvebook_doc::{
     ChecklistStatus, FactorialAnovaSpec, ObservationAccounting, ObservationAccountingKind, PValueFormat, RepeatedMeasuresDesign, ResidualCovariance,
     ResultSheet, ResultTab, ResultTabKind, SubcolumnMode,
 };
-use curvebook_math::SafeClamp;
+use curvebook_math::{SafeClamp, format_checklist_p_value};
 
 use crate::factorial::{FactorialObservations, fit_factorial_anova_with_model_and_subsets};
 use crate::posthoc::FactorialPostHocContext;
@@ -185,7 +185,7 @@ pub(crate) fn push_rm_sphericity_outputs(
         worst_gg = worst_gg.min(s.greenhouse_geisser_eps);
         push_scalar(out, format!("{name}: G-G epsilon"), None, s.greenhouse_geisser_eps);
         push_scalar(out, format!("{name}: H-F epsilon"), None, s.huynh_feldt_eps);
-        let mauchly_lbl = if s.mauchly_p.is_finite() { format!("{:.4}", s.mauchly_p) } else { String::from("n/a") };
+        let mauchly_lbl = if s.mauchly_p.is_finite() { format_checklist_p_value(s.mauchly_p) } else { String::from("n/a") };
         summary_parts.push(format!("{name}: eps_GG={:.4}, eps_HF={:.4}, P={mauchly_lbl}", s.greenhouse_geisser_eps, s.huynh_feldt_eps));
     }
     if !summary_parts.is_empty() {
@@ -245,7 +245,7 @@ pub(super) fn append_spearman_heteroscedasticity(
     }
     let mut fitted = Vec::with_capacity(obs.rows.len());
     let mut abs_resid = Vec::with_capacity(obs.rows.len());
-    let mut y_scale = 1.0_f64;
+    let mut y_scale = 0.0_f64;
     for (lvls, y) in &obs.rows {
         y_scale = y_scale.max(y.abs());
         let yhat = post_hoc.predict_cell(lvls);
@@ -254,9 +254,11 @@ pub(super) fn append_spearman_heteroscedasticity(
     }
     // Snap sub-1e-11 solver rounding jitter so identical cell means and symmetric residuals
     // receive exact mathematical mid-ranks independent of contrast coding or row order.
-    let tie_tol = 1e-11 * y_scale;
-    snap_near_ties(&mut fitted, tie_tol);
-    snap_near_ties(&mut abs_resid, tie_tol);
+    if y_scale > 0.0 && y_scale.is_finite() {
+        let tie_tol = 1e-11 * y_scale;
+        snap_near_ties(&mut fitted, tie_tol);
+        snap_near_ties(&mut abs_resid, tie_tol);
+    }
     if let Ok(sp) = spearman_correlation(&fitted, &abs_resid) {
         push_scalar(out, "Heteroscedasticity Spearman rho", None, sp.r);
         push_scalar(out, "Heteroscedasticity P", None, sp.p_value);
@@ -282,7 +284,7 @@ pub(super) fn append_spearman_heteroscedasticity(
         out.checklist.push(checklist_item(
             "Homoscedasticity (Spearman rank test)",
             if homoscedastic { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("rho = {:.4}, P = {:.4}", sp.r, sp.p_value)),
+            Some(format!("rho = {:.4}, P = {}", sp.r, format_checklist_p_value(sp.p_value))),
             if homoscedastic {
                 "No violation detected by the Spearman test of fitted values against residual magnitude."
             } else {
@@ -326,7 +328,7 @@ pub(super) fn push_rm_three_way_sphericity_outputs(
         let f_val = term.f_statistic.unwrap_or(0.0);
         let p_gg = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::GreenhouseGeisser)?;
         let p_hf = apply_rm_sphericity_p(f_val, term.df, df_err, Some(s), RmSphericityCorrection::HuynhFeldt)?;
-        let mauchly_lbl = if s.mauchly_p.is_finite() { format!("{:.4}", s.mauchly_p) } else { String::from("n/a") };
+        let mauchly_lbl = if s.mauchly_p.is_finite() { format_checklist_p_value(s.mauchly_p) } else { String::from("n/a") };
         summary_parts.push(format!("{}: eps_GG={:.4}, eps_HF={:.4}, P={mauchly_lbl}", term.name, s.greenhouse_geisser_eps, s.huynh_feldt_eps));
         tab.push_row(
             term.name.clone(),
@@ -371,6 +373,36 @@ pub(super) fn effective_three_way_rm_factors(fac_spec: &FactorialAnovaSpec) -> [
 
 pub(super) fn active_grouped_rows(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize]) -> Vec<usize> {
     (0..grouped.row_count()).filter(|&r| selected_cols.iter().any(|&c| !grouped.active_replicates(r, c).is_empty())).collect()
+}
+
+fn collect_dropped_row_tp_labels(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<String> {
+    let first_active = active_rows.first().copied().unwrap_or(0);
+    let last_active = active_rows.last().copied().unwrap_or(0);
+    let row_count = grouped.row_count();
+    let mut is_active = vec![false; row_count];
+    for &r in active_rows {
+        if let Some(slot) = is_active.get_mut(r) {
+            *slot = true;
+        }
+    }
+    (0..row_count)
+        .filter(|&r| {
+            if is_active[r] {
+                return false;
+            }
+            let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
+            let has_entry = selected_cols.iter().any(|&c| {
+                grouped
+                    .data_sets
+                    .get(c)
+                    .and_then(|ds| ds.cells.get(r))
+                    .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
+            });
+            let is_interior = r > first_active && r < last_active;
+            has_title || has_entry || is_interior
+        })
+        .map(|r| grouped.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
+        .collect()
 }
 
 pub(super) fn active_grouped_cols(grouped: &curvebook_doc::GroupedTable, selected_cols: &[usize], active_rows: &[usize]) -> Vec<usize> {
@@ -650,6 +682,11 @@ pub(crate) fn run_grouped_factorial(
                     ignored_non_numeric,
                 });
             }
+            let dropped_tp_labels = if rm_flags[2] && fac_spec.residual_covariance != ResidualCovariance::CompoundSymmetry {
+                collect_dropped_row_tp_labels(grouped, &selected_cols, &active_rows)
+            } else {
+                Vec::new()
+            };
             return run_rm_grouped_reml(
                 grouped,
                 out,
@@ -660,7 +697,7 @@ pub(crate) fn run_grouped_factorial(
                     active_subs: &active_subs,
                     fac_spec,
                     has_missing: has_missing_selected,
-                    dropped_tp_labels: &[],
+                    dropped_tp_labels: &dropped_tp_labels,
                     p_fmt,
                     alpha,
                 },
@@ -760,35 +797,7 @@ pub(crate) fn run_grouped_factorial(
                     RepeatedMeasuresDesign::ColumnFactorMatched => {
                         selected_cols.iter().filter(|c| !active_cols.contains(c)).map(|&c| grouped.data_sets[c].title.clone()).collect()
                     }
-                    RepeatedMeasuresDesign::RowFactorMatched => {
-                        let first_active = active_rows.first().copied().unwrap_or(0);
-                        let last_active = active_rows.last().copied().unwrap_or(0);
-                        let row_count = grouped.row_count();
-                        let mut is_active = vec![false; row_count];
-                        for &r in &active_rows {
-                            if let Some(slot) = is_active.get_mut(r) {
-                                *slot = true;
-                            }
-                        }
-                        (0..row_count)
-                            .filter(|&r| {
-                                if is_active[r] {
-                                    return false;
-                                }
-                                let has_title = grouped.row_titles.get(r).is_some_and(|s| !s.trim().is_empty());
-                                let has_entry = selected_cols.iter().any(|&c| {
-                                    grouped
-                                        .data_sets
-                                        .get(c)
-                                        .and_then(|ds| ds.cells.get(r))
-                                        .is_some_and(|subs| subs.iter().any(|cell| cell.excluded || !cell.value.is_empty()))
-                                });
-                                let is_interior = r > first_active && r < last_active;
-                                has_title || has_entry || is_interior
-                            })
-                            .map(|r| grouped.row_titles.get(r).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("Row {}", r + 1)))
-                            .collect()
-                    }
+                    RepeatedMeasuresDesign::RowFactorMatched => collect_dropped_row_tp_labels(grouped, &selected_cols, &active_rows),
                     _ => Vec::new(),
                 }
             } else {

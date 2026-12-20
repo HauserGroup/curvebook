@@ -104,3 +104,69 @@ fn trimmed_means_anova_executes_pairwise_yuen_contrasts_matching_scipy_oracle() 
     let err = run_kind(&sheet, AnalysisKind::OneWayAnova(spec_bad)).expect_err("DunnRankSum incompatible with TrimmedMeansAnova");
     assert!(matches!(err, StatsError::IncompatibleAnalysisSpec { .. }));
 }
+
+#[test]
+fn trimmed_means_anova_maps_studentized_range_and_dunnett_to_dunnett_t3_honestly() {
+    use curvebook_doc::ChecklistStatus;
+    use curvebook_stats_anova::executed_one_way_multiplicity_method;
+
+    let g1 = [10.0, 10.5, 11.0, 11.5, 12.0, 12.5, 13.0, 13.5, 14.0, 14.5];
+    let g2 = [13.0, 13.4, 13.8, 14.2, 14.6, 15.0, 15.4, 15.8, 16.2, 16.6];
+    let g3 = [17.0, 17.6, 18.2, 18.8, 19.4, 20.0, 20.6, 21.2, 21.8, 22.4];
+    let sheet = col_sheet("trimmed-t3-fallback", &[("Ctrl", &g1), ("Low", &g2), ("High", &g3)]);
+
+    // Reference DunnettT3 run (all-pairs).
+    let ref_all = OneWayAnovaSpec {
+        method: OneWayMethod::TrimmedMeansAnova,
+        multiplicity: MultiplicitySpec { method: MultiplicityMethod::DunnettT3, report_confidence_intervals: true, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::for_method(OneWayMethod::TrimmedMeansAnova)
+    };
+    let rs_ref = run_kind(&sheet, AnalysisKind::OneWayAnova(ref_all)).expect("reference DunnettT3");
+    let ref_tab = tab_by_id(&rs_ref, "multiple-comparisons");
+    let ref_adj_p: Vec<f64> = (0..ref_tab.rows.len()).map(|i| cell_p(&ref_tab.rows[i][5])).collect();
+
+    for req in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::GamesHowell, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan] {
+        let spec = OneWayAnovaSpec {
+            method: OneWayMethod::TrimmedMeansAnova,
+            multiplicity: MultiplicitySpec { method: req, report_confidence_intervals: true, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::for_method(OneWayMethod::TrimmedMeansAnova)
+        };
+        assert_eq!(executed_one_way_multiplicity_method(&spec), MultiplicityMethod::DunnettT3);
+        let rs = run_kind(&sheet, AnalysisKind::OneWayAnova(spec)).expect("mapped trimmed posthoc");
+        let mc = tab_by_id(&rs, "multiple-comparisons");
+        assert!(mc.title.contains("Dunnett's T3"), "req={req:?}: unexpected title {}", mc.title);
+        let adj_p: Vec<f64> = (0..mc.rows.len()).map(|i| cell_p(&mc.rows[i][5])).collect();
+        for (a, b) in adj_p.iter().zip(ref_adj_p.iter()) {
+            assert!((a - b).abs() < 1e-12, "req={req:?}: expected exact DunnettT3 adjusted P {b}, got {a}");
+        }
+        assert!(mc.footnotes.iter().any(|f| f.contains("Dunnett's T3")), "req={req:?}: missing T3 footnote {:?}", mc.footnotes);
+        assert!(
+            rs.checklist.iter().any(|c| c.assumption == "Post-hoc multiplicity procedure"
+                && c.status == ChecklistStatus::Info
+                && c.diagnostic_metric.as_deref() == Some("Dunnett's T3 (SMM) fallback")),
+            "req={req:?}: missing fallback checklist item"
+        );
+    }
+
+    // Dunnett vs control also maps to Dunnett's T3 over the vs-control family.
+    let dunnett_spec = OneWayAnovaSpec {
+        method: OneWayMethod::TrimmedMeansAnova,
+        multiplicity: MultiplicitySpec {
+            method: MultiplicityMethod::Dunnett { control_column: 0 },
+            report_confidence_intervals: true,
+            ..MultiplicitySpec::default()
+        },
+        ..OneWayAnovaSpec::for_method(OneWayMethod::TrimmedMeansAnova)
+    };
+    assert_eq!(executed_one_way_multiplicity_method(&dunnett_spec), MultiplicityMethod::DunnettT3);
+    let rs_dun = run_kind(&sheet, AnalysisKind::OneWayAnova(dunnett_spec)).expect("trimmed Dunnett fallback");
+    let mc_dun = tab_by_id(&rs_dun, "multiple-comparisons");
+    assert_eq!(mc_dun.row_labels, vec!["Low vs. Ctrl", "High vs. Ctrl"]);
+    assert!(mc_dun.footnotes.iter().any(|f| f.contains("Dunnett's T3")));
+    assert!(
+        rs_dun
+            .checklist
+            .iter()
+            .any(|c| c.assumption == "Post-hoc multiplicity procedure" && c.diagnostic_metric.as_deref() == Some("Dunnett's T3 (SMM) fallback"))
+    );
+}

@@ -4,9 +4,9 @@ use curvebook_doc::{
     ChecklistStatus, DataSheet, MixedModelDfMethod, MultiplicityMethod, ObservationAccounting, ObservationAccountingKind, OneWayAnovaSpec,
     OneWayMethod, PValueFormat, ResidualCovariance, ResultCell, ResultSheet, ResultTabKind, TableArchetype,
 };
-use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::f_sf;
 use curvebook_math::sum::SummaryMoments;
+use curvebook_math::{ConfidenceLevel, format_checklist_p_value};
 
 use super::multiplicity::{
     append_friedman_multiplicity, append_group_normality_checklist, append_rm_non_sphericity_family_multiplicity,
@@ -31,7 +31,7 @@ use crate::run_blocked::{RunBlockInput, run_blocked_comparison};
 use curvebook_stats_core::common::{
     TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, append_small_sample_note,
     append_uncheckable_assumptions, checklist_item, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
-    sanitize_result_sheet_floats, try_resolve_selected_indices,
+    record_omitted_row_reason, sanitize_result_sheet_floats, try_resolve_selected_indices,
 };
 use curvebook_stats_core::error::StatsError;
 use curvebook_stats_core::multiplicity::GroupComparisonInput;
@@ -476,7 +476,8 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             }
 
             let sph_status = if rm.sphericity.greenhouse_geisser_eps < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Info };
-            let mauchly_p_lbl = if rm.sphericity.mauchly_p.is_finite() { format!("{:.4}", rm.sphericity.mauchly_p) } else { String::from("n/a") };
+            let mauchly_p_lbl =
+                if rm.sphericity.mauchly_p.is_finite() { format_checklist_p_value(rm.sphericity.mauchly_p) } else { String::from("n/a") };
             out.checklist.push(checklist_item(
                 "Sphericity (Mauchly / Greenhouse-Geisser)",
                 sph_status,
@@ -561,25 +562,41 @@ fn run_grouped_run_blocked_anova_sheet(
     let indices = try_resolve_selected_indices(&spec_selected_from_sheet(out), grouped.data_sets.len())?;
     let cond_labels: Vec<String> = indices.iter().map(|&c| grouped.data_sets[c].title.clone()).collect();
     let mut runs = Vec::with_capacity(grouped.row_count());
-    let mut omitted_excluded = 0_usize;
+    let mut excluded_cells = 0_usize;
     let mut non_numeric_cells = 0_usize;
+    let mut run_omissions = ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, 0);
     for r in 0..grouped.row_count() {
         let run_label = grouped.row_titles.get(r).filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| format!("Run {}", r + 1));
         let mut cond_reps = Vec::with_capacity(indices.len());
+        let mut run_has_empty_cond = false;
+        let mut empty_cond_has_excluded = false;
+        let mut empty_cond_has_non_numeric = false;
         for &c in &indices {
             let mut reps = Vec::new();
+            let mut cond_has_excluded = false;
+            let mut cond_has_non_numeric = false;
             if let Some(subs) = grouped.data_sets[c].cells.get(r) {
                 for cell in subs {
                     if let Some(v) = cell.active_number() {
                         reps.push(v);
                     } else if cell.excluded {
-                        omitted_excluded += 1;
+                        excluded_cells += 1;
+                        cond_has_excluded = true;
                     } else if curvebook_stats_core::common::is_ignored_non_numeric_cell(cell) {
                         non_numeric_cells += 1;
+                        cond_has_non_numeric = true;
                     }
                 }
             }
+            if reps.is_empty() {
+                run_has_empty_cond = true;
+                empty_cond_has_excluded |= cond_has_excluded;
+                empty_cond_has_non_numeric |= cond_has_non_numeric;
+            }
             cond_reps.push(reps);
+        }
+        if run_has_empty_cond {
+            record_omitted_row_reason(&mut run_omissions, empty_cond_has_excluded, empty_cond_has_non_numeric, false);
         }
         runs.push(RunBlockInput { run_label, condition_replicates: cond_reps });
     }
@@ -690,11 +707,11 @@ fn run_grouped_run_blocked_anova_sheet(
     out.tabs.push(contrast_tab.build());
 
     out.observation_accounting = Some(ObservationAccounting {
-        omitted_excluded,
-        omitted_non_numeric: non_numeric_cells,
-        omitted_missing: rb.omitted_runs.len(),
+        omitted_excluded: run_omissions.omitted_excluded,
+        omitted_non_numeric: run_omissions.omitted_non_numeric,
+        omitted_missing: run_omissions.omitted_missing,
         ignored_non_numeric_cells: non_numeric_cells,
-        excluded_cells: omitted_excluded,
+        excluded_cells,
         ..ObservationAccounting::new(ObservationAccountingKind::ListwiseAnova, rb.n_runs)
     });
     out.checklist.push(checklist_item(

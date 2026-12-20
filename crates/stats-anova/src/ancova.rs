@@ -29,7 +29,8 @@ use curvebook_doc::{
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::{f_sf, student_t_two_sided_p};
 use curvebook_math::linalg::{DenseMatrix, solve_linear_least_squares, svd, sym_eigen};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments, scaled_sum_squares};
+use curvebook_math::{format_adaptive_scalar, format_checklist_p_value};
 use serde::{Deserialize, Serialize};
 
 use crate::effect_sizes::compute_anova_effect_sizes_for_n;
@@ -340,12 +341,8 @@ pub fn fit_general_ancova(
     // invariant to covariate unit scaling (e.g. <= 1e-6 or >= 1e5); slopes and SEs are unscaled below.
     let mut cov_scales = Vec::with_capacity(q);
     for (j, &cm) in cov_means.iter().enumerate() {
-        let mut ss = NeumaierSum::new();
-        for (_, covs, _) in &obs.rows {
-            let d = covs[j] - cm;
-            ss.add(d * d);
-        }
-        let rms = (ss.total() / nf).sqrt();
+        let (scale, ss_scaled) = scaled_sum_squares(obs.rows.iter().map(|(_, covs, _)| covs[j] - cm));
+        let rms = scale * (ss_scaled / nf).sqrt();
         if !rms.is_finite() || rms <= 0.0 {
             return Err(StatsError::Math(curvebook_math::MathError::SingularMatrix { rank: k, expected_rank: p_add }));
         }
@@ -968,13 +965,13 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         .map(|(lo, hi)| format!(" Group partial eta^2 {}% CI: [{lo:.4}, {hi:.4}].", spec.confidence_level.percent()))
         .unwrap_or_default();
     ancova_tab.footnotes.push(format!(
-        "Additive ANCOVA model: {} ~ {} + {}; R^2 = {:.4}, Adjusted R^2 = {:.4}, Residual SD = {:.4}.{eff_ci_note}",
+        "Additive ANCOVA model: {} ~ {} + {}; R^2 = {:.4}, Adjusted R^2 = {:.4}, Residual SD = {}.{eff_ci_note}",
         obs.response_name,
         obs.group_name,
         obs.covariate_names.join(" + "),
         res.r_squared,
         res.adjusted_r_squared,
-        res.ms_error.sqrt()
+        format_adaptive_scalar(res.ms_error.sqrt(), 4)
     ));
     out.tabs.push(ancova_tab);
 
@@ -985,7 +982,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         .iter()
         .map(|m| vec![num_cell(m.n as f64), num_cell(m.unadjusted_mean), num_cell(m.adjusted_mean), num_cell(m.se), finite_ci_cell(m.ci.0, m.ci.1)])
         .collect();
-    let cov_at_desc: Vec<String> = res.covariate_slopes.iter().map(|c| format!("{} = {:.4}", c.name, c.grand_mean)).collect();
+    let cov_at_desc: Vec<String> = res.covariate_slopes.iter().map(|c| format!("{} = {}", c.name, format_adaptive_scalar(c.grand_mean, 4))).collect();
     let mut adj_tab = build_tab(
         "ancova-adjusted-means",
         "Covariate-adjusted group means (EMMs)",
@@ -1067,7 +1064,7 @@ pub fn run_ancova_analysis(sheet: &DataSheet, spec: &AnalysisSpec, ancova_spec: 
         out.checklist.push(checklist_item(
             "Homogeneity of regression slopes",
             if parallel_ok { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("F({:.0}, {:.0}) = {:.4}, P = {:.4}", hom.df_interaction, hom.df_residual_full, hom.f_statistic, hom.p_value)),
+            Some(format!("F({:.0}, {:.0}) = {:.4}, P = {}", hom.df_interaction, hom.df_residual_full, hom.f_statistic, format_checklist_p_value(hom.p_value))),
             if parallel_ok {
                 "No violation detected by the group-by-covariate interaction test. Small samples can give this check low power."
             } else {
@@ -1162,7 +1159,7 @@ fn build_ancova_residual_normality_checklist(residuals: &[f64], alpha: f64) -> c
         Ok(sw) => checklist_item(
             "Residual normality (Shapiro-Wilk)",
             if sw.passed { ChecklistStatus::Info } else { ChecklistStatus::Warn },
-            Some(format!("Shapiro-Wilk W = {:.4}, P = {:.4}", sw.statistic, sw.p_value)),
+            Some(format!("Shapiro-Wilk W = {:.4}, P = {}", sw.statistic, format_checklist_p_value(sw.p_value))),
             if sw.passed {
                 "No violation detected by Shapiro-Wilk on the ANCOVA residuals. Small samples can give this check low power."
             } else {

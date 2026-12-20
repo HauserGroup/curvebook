@@ -132,6 +132,7 @@ pub use nonparametric::{KruskalWallisPMethod, friedman_test, kruskal_wallis_test
 pub use one_way::{
     ordinary_one_way_anova, ordinary_one_way_from_summary, rm_one_way_anova, trimmed_means_one_way_anova, unequal_variance_one_way_anova,
 };
+pub use posthoc::executed_one_way_multiplicity_method;
 pub use reml::{
     fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_multi_vc_reml, fit_multi_vc_reml_with_df_method,
     fit_multi_vc_reml_with_policy, fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy,

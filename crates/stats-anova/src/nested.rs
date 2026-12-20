@@ -12,7 +12,7 @@ use curvebook_math::dist::f_sf;
 use curvebook_math::linalg::DenseMatrix;
 use curvebook_math::sum::{NeumaierSum, SummaryMoments};
 
-use crate::effect_sizes::f_ratio_p;
+use crate::effect_sizes::{f_ratio_p, pow2_ss_scale};
 use crate::factorial::checked_dense_vec;
 use crate::reml::{RemlContrastCore, fit_random_intercept_reml_with_method_and_core};
 use crate::results::NestedAnovaResult;
@@ -105,13 +105,29 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
     }
 
     let grand_mean = grand_sum.total() / (total_obs as f64);
+    let group_means: Vec<f64> = (0..g_count).map(|g_idx| group_sums[g_idx] / (group_n[g_idx] as f64)).collect();
+    let mut sub_moments = Vec::with_capacity(n_subclusters);
+    let mut max_dev = 0.0_f64;
+    for &gm in &group_means {
+        max_dev = max_dev.max((gm - grand_mean).abs());
+    }
+    for (g_idx, reps) in &subcluster_data {
+        let m = SummaryMoments::from_slice(reps)?;
+        let (s_m, m2_m) = m.scaled_m2();
+        max_dev = max_dev.max((m.mean - group_means[*g_idx]).abs());
+        if m2_m > 0.0 {
+            max_dev = max_dev.max(s_m * m2_m.sqrt());
+        }
+        sub_moments.push(m);
+    }
+    let scale = pow2_ss_scale(max_dev);
+
     let mut ss_groups = NeumaierSum::new();
     let mut ss_sub = NeumaierSum::new();
     let mut ss_err = NeumaierSum::new();
 
-    for g_idx in 0..g_count {
-        let g_mean = group_sums[g_idx] / (group_n[g_idx] as f64);
-        let d = g_mean - grand_mean;
+    for (g_idx, &g_mean) in group_means.iter().enumerate() {
+        let d = (g_mean - grand_mean) / scale;
         ss_groups.add((group_n[g_idx] as f64) * d * d);
     }
 
@@ -121,13 +137,16 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
     let mut cluster_ids = Vec::with_capacity(total_obs);
     let mut row_cursor = 0_usize;
 
-    for (cid, (g_idx, reps)) in subcluster_data.iter().enumerate() {
-        let g_mean = group_sums[*g_idx] / (group_n[*g_idx] as f64);
-        let m = SummaryMoments::from_slice(reps)?;
+    for (cid, ((g_idx, reps), m)) in subcluster_data.iter().zip(sub_moments.iter()).enumerate() {
+        let g_mean = group_means[*g_idx];
         let n_ij = reps.len() as f64;
-        let d_sub = m.mean - g_mean;
+        let d_sub = (m.mean - g_mean) / scale;
         ss_sub.add(n_ij * d_sub * d_sub);
-        ss_err.add(m.css);
+        let (s_m, m2_m) = m.scaled_m2();
+        if m2_m > 0.0 {
+            let r = s_m / scale;
+            ss_err.add(m2_m * (r * r));
+        }
 
         for &v in reps {
             x_data[row_cursor * g_count] = 1.0;
@@ -140,26 +159,33 @@ pub(crate) fn nested_one_way_anova_with_reml_status(
         }
     }
 
-    let ssg = ss_groups.total().max(0.0);
-    let sss = ss_sub.total().max(0.0);
-    let sse = ss_err.total().max(0.0);
+    let ssg_s = ss_groups.total().max(0.0);
+    let sss_s = ss_sub.total().max(0.0);
+    let sse_s = ss_err.total().max(0.0);
 
     let df1_g = (g_count - 1) as f64;
     let df1_sub = (n_subclusters - g_count) as f64;
     let df2_err = (total_obs - n_subclusters) as f64;
 
-    let msg = ssg / df1_g;
-    let mss = sss / df1_sub;
-    let mse = sse / df2_err;
+    let msg_s = ssg_s / df1_g;
+    let mss_s = sss_s / df1_sub;
+    let mse_s = sse_s / df2_err;
 
-    let (f_sub, p_sub) = f_ratio_p(mss, mse, df1_sub, df2_err)?;
+    let (f_sub, p_sub) = f_ratio_p(mss_s, mse_s, df1_sub, df2_err)?;
+
+    let ssg = (ssg_s * scale) * scale;
+    let sss = (sss_s * scale) * scale;
+    let sse = (sse_s * scale) * scale;
+    let msg = (msg_s * scale) * scale;
+    let mss = (mss_s * scale) * scale;
+    let mse = (mse_s * scale) * scale;
 
     let x_mat = DenseMatrix::from_row_major(total_obs, g_count, x_data)?;
     let (reml, core) = fit_random_intercept_reml_with_method_and_core(&x_mat, &y_vec, &cluster_ids, &[("Group", 1, g_count - 1)], df_method)?;
 
-    let f_g = reml.fixed_terms.first().and_then(|t| t.f_statistic).unwrap_or(if mss > 0.0 {
-        msg / mss
-    } else if msg > 0.0 {
+    let f_g = reml.fixed_terms.first().and_then(|t| t.f_statistic).unwrap_or(if mss_s > 0.0 {
+        msg_s / mss_s
+    } else if msg_s > 0.0 {
         f64::INFINITY
     } else {
         0.0

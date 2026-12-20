@@ -2,8 +2,8 @@ use curvebook_doc::{ChecklistItem, ChecklistStatus, MultiplicityMethod, Multipli
 use curvebook_math::dist::{
     dunnett_two_sided_crit_loadings, dunnett_two_sided_p_loadings, f_sf, norm_two_sided_p, student_t_two_sided_isf, student_t_two_sided_p,
 };
-use curvebook_math::sum::SummaryMoments;
-use curvebook_math::{ConfidenceLevel, SafeClamp};
+use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::{ConfidenceLevel, SafeClamp, format_checklist_p_value};
 
 use crate::posthoc::{
     ContrastEstimate, ContrastFamilyEval, NamedSliceContrast, compare_contrast_family, compare_independent_contrast_family, mark_pair_significance,
@@ -434,28 +434,39 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
             means_by_treat.push(mom.mean);
             diffs_by_treat.push(diffs);
         }
-        let denom = nf * df;
-        let mut cov_mat = vec![vec![0.0_f64; m]; m];
+        let mut max_abs = 0.0_f64;
         for a in 0..m {
-            for b in a..m {
-                let mut acc = 0.0_f64;
-                for s in 0..n {
-                    acc += (diffs_by_treat[a][s] - means_by_treat[a]) * (diffs_by_treat[b][s] - means_by_treat[b]);
+            let mean_a = means_by_treat[a];
+            for &v in &diffs_by_treat[a] {
+                max_abs = max_abs.max((v - mean_a).abs());
+            }
+        }
+        let denom = nf * df;
+        let mut cov_scaled = vec![vec![0.0_f64; m]; m];
+        if max_abs > 0.0 && max_abs.is_finite() {
+            for a in 0..m {
+                for b in a..m {
+                    let mut acc = NeumaierSum::new();
+                    for s in 0..n {
+                        let da = (diffs_by_treat[a][s] - means_by_treat[a]) / max_abs;
+                        let db = (diffs_by_treat[b][s] - means_by_treat[b]) / max_abs;
+                        acc.add(da * db);
+                    }
+                    let c = acc.total() / denom;
+                    cov_scaled[a][b] = c;
+                    cov_scaled[b][a] = c;
                 }
-                let c = acc / denom;
-                cov_mat[a][b] = c;
-                cov_mat[b][a] = c;
             }
         }
         let mut out_pairs = Vec::with_capacity(m);
         for (a, &tr) in treats.iter().enumerate() {
             let mut unit = vec![0.0_f64; m];
             unit[a] = 1.0;
-            let se = cov_mat[a][a].max(0.0).sqrt();
+            let se = if max_abs > 0.0 && max_abs.is_finite() { max_abs * cov_scaled[a][a].max(0.0).sqrt() } else { 0.0 };
             out_pairs.push((
                 tr,
                 ctrl_pos,
-                ContrastEstimate { diff: means_by_treat[a], se, df, ctrl_var_pair: None, cov_vectors: Some((unit, cov_mat[a].clone())) },
+                ContrastEstimate { diff: means_by_treat[a], se, df, ctrl_var_pair: None, cov_vectors: Some((unit, cov_scaled[a].clone())) },
             ));
         }
         out_pairs
@@ -465,7 +476,7 @@ pub(super) fn append_rm_non_sphericity_family_multiplicity(
         for (i, j) in pair_indices {
             let diffs: Vec<f64> = blocks.iter().map(|row| row[i] - row[j]).collect();
             let moments = SummaryMoments::from_slice(&diffs)?;
-            let se = moments.sample_sd().unwrap_or(0.0) / nf.sqrt();
+            let se = moments.sem().unwrap_or(0.0);
             out_pairs.push((i, j, ContrastEstimate { diff: moments.mean, se, df, ctrl_var_pair: None, cov_vectors: None }));
         }
         out_pairs
@@ -745,7 +756,7 @@ pub(crate) fn append_group_normality_checklist(checklist: &mut Vec<ChecklistItem
         checklist.push(checklist_item(
             assumption,
             if violated { ChecklistStatus::Warn } else { ChecklistStatus::Info },
-            Some(format!("min Shapiro-Wilk W = {:.4}, p = {:.4}", sw.statistic, sw.p_value)),
+            Some(format!("min Shapiro-Wilk W = {:.4}, p = {}", sw.statistic, format_checklist_p_value(sw.p_value))),
             if violated {
                 "Shapiro-Wilk test suggests at least one group departs from Gaussian normality; inspect group distributions and Normal Q-Q plots."
             } else {
@@ -788,7 +799,7 @@ pub(crate) fn append_one_way_checklist(
         out.checklist.push(checklist_item(
             "Homogeneity of variances (Brown-Forsythe)",
             var_status,
-            Some(format!("F = {:.3}, P = {:.4}", res.variance_tests.brown_forsythe_f, res.variance_tests.brown_forsythe_p)),
+            Some(format!("F = {:.3}, P = {}", res.variance_tests.brown_forsythe_f, format_checklist_p_value(res.variance_tests.brown_forsythe_p))),
             var_explanation,
         ));
     } else if raw_slices.is_empty() {
@@ -858,8 +869,17 @@ pub(super) fn append_trimmed_means_multiplicity(
             df,
         });
     }
+    let mapped_to_t3 = matches!(
+        mult.method,
+        MultiplicityMethod::TukeyHsd
+            | MultiplicityMethod::GamesHowell
+            | MultiplicityMethod::Dunnett { .. }
+            | MultiplicityMethod::NewmanKeuls
+            | MultiplicityMethod::Duncan
+    );
+    let exec_proc = if mapped_to_t3 { MultiplicityProcedure::DunnettT3 } else { proc_req };
     let sig_alpha = mult.effective_significance_alpha(confidence.alpha());
-    let (title, details) = if proc_req == MultiplicityProcedure::Scheffe {
+    let (title, details) = if exec_proc == MultiplicityProcedure::Scheffe {
         (
             "Multiple comparisons (Yuen trimmed-mean Scheffe)",
             crate::posthoc::eval_scheffe_contrast_entries(
@@ -872,23 +892,30 @@ pub(super) fn append_trimmed_means_multiplicity(
             )?,
         )
     } else {
-        (
-            "Multiple comparisons (Yuen trimmed-mean t tests)",
-            compare_independent_contrast_family(&entries, proc_req, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?,
-        )
+        let tab_title = if mapped_to_t3 {
+            "Multiple comparisons (Yuen trimmed-mean Dunnett's T3 fallback)"
+        } else {
+            "Multiple comparisons (Yuen trimmed-mean t tests)"
+        };
+        (tab_title, compare_independent_contrast_family(&entries, exec_proc, sig_alpha, confidence.alpha(), mult.report_confidence_intervals)?)
     };
     let trim_pct = tr.trim_proportion * 100.0;
-    push_pairwise_outputs_with_footnote(
-        out,
-        &details,
-        "multiple-comparisons",
-        title,
-        p_fmt,
-        confidence,
-        Some(format!(
-            "Pairwise Yuen (1974) trimmed-mean contrasts with Welch-type degrees of freedom (Wilcox 2017, §7.6; {trim_pct:.1}% trimmed per tail) and requested multiplicity adjustment."
-        )),
+    let base_note = format!(
+        "Pairwise Yuen (1974) trimmed-mean contrasts with Welch-type degrees of freedom (Wilcox 2017, §7.6; {trim_pct:.1}% trimmed per tail)."
     );
+    let footnote = if mapped_to_t3 {
+        let fallback_note = "Requested studentized-range / Dunnett post-hoc procedure is not defined for heteroscedastic Yuen trimmed-mean contrasts; mapped to Dunnett's T3 (Studentized maximum modulus) adjustment.";
+        out.checklist.push(checklist_item(
+            "Post-hoc multiplicity procedure",
+            ChecklistStatus::Info,
+            Some(String::from("Dunnett's T3 (SMM) fallback")),
+            fallback_note,
+        ));
+        format!("{base_note} {fallback_note}")
+    } else {
+        format!("{base_note} Multiplicity adjustment applied as specified.")
+    };
+    push_pairwise_outputs_with_footnote(out, &details, "multiple-comparisons", title, p_fmt, confidence, Some(footnote));
     Ok(())
 }
 

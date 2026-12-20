@@ -224,3 +224,146 @@ fn singular_boundary_reml_fits_flagged_across_one_way_nested_and_factorial_paths
         assert!(fac_flag.explanation.contains("Singular mixed-model fit"), "missing singular wording for {rm:?}: {}", fac_flag.explanation);
     }
 }
+
+#[test]
+fn run_blocked_observation_accounting_separates_cell_exclusions_from_omitted_runs() {
+    // 5 runs x 2 conditions x 3 technical replicates:
+    // - Run 1..3: complete, with 1 of 3 technical replicates excluded in Run 1 -> NOT an omitted run!
+    // - Run 4: all 3 replicates excluded in Cond B -> 1 omitted_excluded run (+3 excluded_cells)
+    // - Run 5: non-numeric text in Cond B -> 1 omitted_non_numeric run
+    // - Run 6: blank Cond B -> 1 omitted_missing run
+    let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 6).expect("6x2x3");
+    gt.row_titles = (1..=6).map(|r| format!("Day {r}")).collect();
+    gt.data_sets[0].title = String::from("Ctrl");
+    gt.data_sets[1].title = String::from("Drug");
+    for r in 0..3 {
+        let base = 10.0 + 2.0 * r as f64;
+        for s in 0..3 {
+            gt.data_sets[0].cells[r][s] = Cell::number(base + 0.1 * s as f64);
+            gt.data_sets[1].cells[r][s] = Cell::number(base + 4.0 + 0.1 * s as f64);
+        }
+    }
+    // Exclude 1 of 3 technical replicates in an analyzed run (Day 1, Ctrl).
+    gt.data_sets[0].cells[0][2].excluded = true;
+
+    // Day 4: Ctrl has active numbers, Drug has all 3 replicates excluded -> omitted_excluded = 1.
+    for s in 0..3 {
+        gt.data_sets[0].cells[3][s] = Cell::number(20.0 + s as f64);
+        let mut c = Cell::number(25.0 + s as f64);
+        c.excluded = true;
+        gt.data_sets[1].cells[3][s] = c;
+    }
+
+    // Day 5: Ctrl has active numbers, Drug has non-numeric text -> omitted_non_numeric = 1.
+    for s in 0..3 {
+        gt.data_sets[0].cells[4][s] = Cell::number(21.0 + s as f64);
+    }
+    gt.data_sets[1].cells[4][0] = Cell::text("ND");
+
+    // Day 6: Ctrl has active numbers, Drug is blank -> omitted_missing = 1.
+    for s in 0..3 {
+        gt.data_sets[0].cells[5][s] = Cell::number(22.0 + s as f64);
+    }
+
+    let sh = DataSheet::new("rb-acct", "RB accounting", TableArchetype::Grouped(gt)).expect("sh");
+    let spec = AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+        ..OneWayAnovaSpec::default()
+    });
+    let rs = run_kind(&sh, spec).expect("run blocked");
+    let acct = rs.observation_accounting.as_ref().expect("observation accounting");
+    assert_eq!(acct.analyzed, 3, "3 complete runs analyzed");
+    assert_eq!(acct.omitted_excluded, 1, "exactly 1 run omitted due to exclusions");
+    assert_eq!(acct.omitted_non_numeric, 1, "exactly 1 run omitted due to non-numeric cells");
+    assert_eq!(acct.omitted_missing, 1, "exactly 1 run omitted due to blank condition");
+    assert_eq!(acct.rows_omitted(), 3, "rows_omitted must equal 3 omitted runs, not cell counts");
+    assert_eq!(acct.excluded_cells, 4, "1 cell in Day 1 + 3 cells in Day 4 = 4 excluded cells");
+    assert_eq!(acct.ignored_non_numeric_cells, 1, "1 non-numeric cell in Day 5");
+}
+
+#[test]
+fn checklist_formats_small_variance_components_and_tiny_p_values_adaptively() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, ResidualCovariance};
+
+    // 1. Small-scale (1e-6 -> sigma^2 ~ 1e-12) random-intercept, unstructured, and AR(1) REML.
+    let s = 1e-6_f64;
+    let mut ct = ColumnTable::new(ColumnDesignHint::default(), 3, 6).expect("ct");
+    ct.data_sets[0].title = String::from("T1");
+    ct.data_sets[1].title = String::from("T2");
+    ct.data_sets[2].title = String::from("T3");
+    let rows: [[f64; 3]; 6] =
+        [[10.0, 12.1, 15.0], [14.0, 16.3, 18.8], [18.0, 19.8, 23.2], [22.0, 24.4, 27.1], [26.0, 27.9, 31.3], [30.0, 32.2, 35.1]];
+    for (r, row) in rows.iter().enumerate() {
+        for (c, &v) in row.iter().enumerate() {
+            ct.data_sets[c].cells[r][0] = Cell::number(v * s);
+        }
+    }
+    // Missing one cell forces REML path for CompoundSymmetry too.
+    ct.data_sets[2].cells[5][0] = Cell::empty();
+    let sh = DataSheet::new("reml-small-scale", "Small scale REML", TableArchetype::Column(ct)).expect("sh");
+
+    let rs_cs = run_kind(
+        &sh,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            residual_covariance: ResidualCovariance::CompoundSymmetry,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        }),
+    )
+    .expect("CS REML");
+    let cs_metric = rs_cs
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "REML convergence and variance boundaries")
+        .and_then(|c| c.diagnostic_metric.as_deref())
+        .expect("CS metric");
+    assert!(!cs_metric.contains("0.000000"), "small variance collapsed to 0.000000: {cs_metric}");
+    assert!(cs_metric.contains("e-"), "expected scientific notation for 1e-12 variance: {cs_metric}");
+
+    let rs_un = run_kind(
+        &sh,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            residual_covariance: ResidualCovariance::Unstructured,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        }),
+    )
+    .expect("Unstructured REML");
+    let un_metric = rs_un
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "Unstructured covariance REML")
+        .and_then(|c| c.diagnostic_metric.as_deref())
+        .expect("Unstructured metric");
+    assert!(!un_metric.contains("mean diag var = 0.0000"), "small mean diag var collapsed: {un_metric}");
+
+    let rs_ar = run_kind(
+        &sh,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            residual_covariance: ResidualCovariance::Ar1,
+            ..OneWayAnovaSpec::for_method(OneWayMethod::RepeatedMeasures { geisser_greenhouse: false })
+        }),
+    )
+    .expect("AR1 REML");
+    let ar_metric =
+        rs_ar.checklist.iter().find(|c| c.assumption == "AR(1) covariance REML").and_then(|c| c.diagnostic_metric.as_deref()).expect("AR1 metric");
+    assert!(!ar_metric.contains("sigma^2 = 0.0000"), "small AR(1) sigma^2 collapsed: {ar_metric}");
+
+    // 2. Strongly non-normal / heteroscedastic one-way groups produce `< 0.0001` (never `= 0.0000`).
+    let mut ct_p = ColumnTable::new(ColumnDesignHint::default(), 2, 20).expect("ct_p");
+    ct_p.data_sets[0].title = String::from("Tight");
+    ct_p.data_sets[1].title = String::from("WideSkew");
+    for r in 0..20 {
+        ct_p.data_sets[0].cells[r][0] = Cell::number(1.0 + 0.001 * (r as f64));
+        let v2 = if r < 18 { 1.0 } else { 1000.0 * ((r - 16) as f64) };
+        ct_p.data_sets[1].cells[r][0] = Cell::number(v2);
+    }
+    let sh_p = DataSheet::new("ow-tiny-p", "Tiny P checklist", TableArchetype::Column(ct_p)).expect("sh_p");
+    let rs_ow = run_kind(&sh_p, AnalysisKind::OneWayAnova(OneWayAnovaSpec::for_method(OneWayMethod::OrdinaryAnova))).expect("one-way");
+    let sw_metric = rs_ow
+        .checklist
+        .iter()
+        .find(|c| c.assumption == "Group normality (Shapiro-Wilk)")
+        .and_then(|c| c.diagnostic_metric.as_deref())
+        .expect("SW metric");
+    assert!(sw_metric.contains("p = < 0.0001"), "expected `< 0.0001` floor for tiny Shapiro-Wilk p: {sw_metric}");
+    assert!(!sw_metric.contains("0.0000"), "must not collapse tiny p to 0.0000: {sw_metric}");
+}

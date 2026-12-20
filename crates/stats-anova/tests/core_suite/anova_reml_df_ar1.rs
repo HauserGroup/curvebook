@@ -728,3 +728,127 @@ fn unstructured_reml_ll_only_backtracking_preserves_scale_and_cluster_permutatio
     assert_approx_eq(perm.fixed_terms[0].f_statistic.unwrap(), base.fixed_terms[0].f_statistic.unwrap(), 1e-8, 1e-8, "permutation F invariant");
     assert_approx_eq(perm.kenward_roger_df[0], base.kenward_roger_df[0], 1e-8, 1e-8, "permutation KR df invariant");
 }
+
+#[test]
+fn ar1_equal_spacing_rejects_unequal_submicrosecond_timepoints() {
+    use curvebook_stats_anova::fit_ar1_rm_reml_with_options;
+    use curvebook_stats_core::error::StatsError;
+
+    let mut c_ids = Vec::new();
+    let mut t_ids = Vec::new();
+    let mut y = Vec::new();
+    for s in 0..8_usize {
+        for t in 0..3_usize {
+            c_ids.push(s);
+            t_ids.push(t);
+            y.push(10.0 + 1.5 * (t as f64) + 0.7 * (s as f64) + (((s * 3 + t) % 4) as f64) * 0.2);
+        }
+    }
+    let x = sum_contrast_one_way_matrix(&t_ids, 3);
+    let labels = vec![String::from("T0"), String::from("T1"), String::from("T2")];
+
+    // Unequal sub-microsecond spacing [0.0, 1e-7, 5e-7] must be rejected (HV-194).
+    let err = fit_ar1_rm_reml_with_options(
+        &x,
+        &y,
+        &c_ids,
+        &t_ids,
+        &labels,
+        Some(&[0.0, 1e-7, 5e-7]),
+        &[("Time", 1, 2)],
+        MixedModelDfMethod::KenwardRoger,
+        80,
+    )
+    .expect_err("unequal sub-microsecond spacing must fail");
+    assert!(matches!(err, StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. }));
+
+    // Equal sub-microsecond spacing [0.0, 1e-7, 2e-7] must succeed.
+    let ok = fit_ar1_rm_reml_with_options(
+        &x,
+        &y,
+        &c_ids,
+        &t_ids,
+        &labels,
+        Some(&[0.0, 1e-7, 2e-7]),
+        &[("Time", 1, 2)],
+        MixedModelDfMethod::KenwardRoger,
+        80,
+    )
+    .expect("equal sub-microsecond spacing must succeed");
+    assert!(ok.converged);
+}
+
+#[test]
+fn all_three_reml_solvers_preserve_scale_invariance_at_1e_pm_160() {
+    use curvebook_math::linalg::DenseMatrix;
+    use curvebook_stats_anova::{fit_multi_vc_reml, fit_random_intercept_reml};
+
+    // 8 clusters x 3 timepoints with one missing observation (unbalanced mixed design).
+    let mut c_ids = Vec::new();
+    let mut t_ids = Vec::new();
+    let mut y_base = Vec::new();
+    let noise: [f64; 24] =
+        [0.3, -0.4, 0.2, -0.5, 0.4, -0.1, 0.6, -0.3, 0.1, -0.2, 0.5, -0.4, 0.2, -0.6, 0.3, -0.1, 0.4, -0.2, 0.5, -0.3, 0.2, -0.4, 0.1, 0.3];
+    for s in 0..8_usize {
+        for t in 0..3_usize {
+            if s == 7 && t == 2 {
+                continue;
+            }
+            c_ids.push(s);
+            t_ids.push(t);
+            y_base.push(12.0 + 2.5 * (t as f64) + 1.8 * ((s as f64) - 3.5) + noise[s * 3 + t]);
+        }
+    }
+    let n = y_base.len();
+    let x = sum_contrast_one_way_matrix(&t_ids, 3);
+    let labels = vec![String::from("T1"), String::from("T2"), String::from("T3")];
+
+    // Build block-diagonal cluster G matrix for fit_multi_vc_reml.
+    let mut g_data = vec![0.0_f64; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            if c_ids[i] == c_ids[j] {
+                g_data[i * n + j] = 1.0;
+            }
+        }
+    }
+    let g_mat = DenseMatrix::from_row_major(n, n, g_data).unwrap();
+
+    let ri_base = fit_random_intercept_reml(&x, &y_base, &c_ids, &[("Time", 1, 2)]).unwrap();
+    let mv_base = fit_multi_vc_reml(&x, &y_base, &[("Subject", g_mat.clone(), 8)], &[("Time", 1, 2)]).unwrap();
+    let un_base = fit_unstructured_rm_reml(&x, &y_base, &c_ids, &t_ids, &labels, &[("Time", 1, 2)]).unwrap();
+
+    for &scale in &[1e-160_f64, 1e160_f64] {
+        let y_s: Vec<f64> = y_base.iter().map(|&v| v * scale).collect();
+
+        let ri_s = fit_random_intercept_reml(&x, &y_s, &c_ids, &[("Time", 1, 2)]).unwrap();
+        assert_approx_eq(ri_s.icc, ri_base.icc, 1e-6, 1e-6, "RI ICC scale invariance");
+        assert_approx_eq(ri_s.fixed_terms[0].f_statistic.unwrap(), ri_base.fixed_terms[0].f_statistic.unwrap(), 1e-6, 1e-6, "RI F scale invariance");
+        assert_approx_eq(ri_s.kenward_roger_df[0], ri_base.kenward_roger_df[0], 1e-6, 1e-6, "RI KR df scale invariance");
+
+        let mv_s = fit_multi_vc_reml(&x, &y_s, &[("Subject", g_mat.clone(), 8)], &[("Time", 1, 2)]).unwrap();
+        assert_approx_eq(
+            mv_s.fixed_terms[0].f_statistic.unwrap(),
+            mv_base.fixed_terms[0].f_statistic.unwrap(),
+            1e-6,
+            1e-6,
+            "Multi-VC F scale invariance",
+        );
+        assert_approx_eq(mv_s.kenward_roger_df[0], mv_base.kenward_roger_df[0], 1e-6, 1e-6, "Multi-VC KR df scale invariance");
+
+        let un_s = fit_unstructured_rm_reml(&x, &y_s, &c_ids, &t_ids, &labels, &[("Time", 1, 2)]).unwrap();
+        assert_approx_eq(
+            un_s.fixed_terms[0].f_statistic.unwrap(),
+            un_base.fixed_terms[0].f_statistic.unwrap(),
+            1e-5,
+            1e-5,
+            "Unstructured F scale invariance",
+        );
+        assert_approx_eq(un_s.kenward_roger_df[0], un_base.kenward_roger_df[0], 1e-5, 1e-5, "Unstructured KR df scale invariance");
+        for i in 0..3 {
+            for j in 0..3 {
+                assert_approx_eq(un_s.correlation_matrix[i][j], un_base.correlation_matrix[i][j], 1e-5, 1e-5, "Unstructured Corr scale invariance");
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use curvebook_doc::{
     ChecklistItem, ChecklistStatus, MixedModelDfMethod, PValueFormat, RemlZeroVariancePolicy, ResultCell, ResultSheet, ResultTab, ResultTabKind,
 };
+use curvebook_math::format_adaptive_scalar;
 use curvebook_math::linalg::DenseMatrix;
 
 use crate::factorial::{columns_to_matrix, kronecker_term_columns, plan_factorial_design_subsets, sum_contrast_vectors};
@@ -104,7 +105,8 @@ pub(crate) fn emit_random_intercept_reml_with_policy(
 }
 
 pub(crate) fn append_reml_boundary_checklist(converged: bool, at_boundary: bool, sigma2_random: f64, sigma2_error: f64) -> ChecklistItem {
-    let metric = Some(format!("sigma^2_random = {sigma2_random:.6}, sigma^2_error = {sigma2_error:.6}"));
+    let metric =
+        Some(format!("sigma^2_random = {}, sigma^2_error = {}", format_adaptive_scalar(sigma2_random, 6), format_adaptive_scalar(sigma2_error, 6)));
     if !converged {
         checklist_item(
             "REML convergence and variance boundaries",
@@ -194,7 +196,11 @@ pub(crate) fn emit_multi_vc_rm_reml_with_policy(
         vc_tab.push_footnote(msg);
     }
     out.tabs.push(vc_tab.build());
-    let metric = Some(format!("sum sigma^2_random = {sum_rand:.6}, sigma^2_error = {:.6}", mres.sigma2_error));
+    let metric = Some(format!(
+        "sum sigma^2_random = {}, sigma^2_error = {}",
+        format_adaptive_scalar(sum_rand, 6),
+        format_adaptive_scalar(mres.sigma2_error, 6)
+    ));
     let vc_check = if !mres.converged {
         checklist_item(
             "REML convergence and variance boundaries",
@@ -310,10 +316,10 @@ pub(crate) fn emit_unstructured_rm_reml(
         "Unstructured covariance REML",
         status,
         Some(format!(
-            "t = {}, REML logL = {:.2}, mean diag var = {:.4}",
+            "t = {}, REML logL = {:.2}, mean diag var = {}",
             ures.timepoint_labels.len(),
             ures.reml_log_lik,
-            ures.mean_diagonal_variance
+            format_adaptive_scalar(ures.mean_diagonal_variance, 4)
         )),
         explanation,
     ));
@@ -439,18 +445,22 @@ pub(crate) fn emit_ar1_rm_reml(
     }
     let metric = if ares.rho_sign_unidentifiable {
         format!(
-            "|rho| = {:.4} (sign unidentifiable), rho^2 = {:.4}, sigma^2 = {:.4}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
+            "|rho| = {:.4} (sign unidentifiable), rho^2 = {:.4}, sigma^2 = {}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
             ares.rho,
             ares.rho * ares.rho,
-            ares.sigma2,
+            format_adaptive_scalar(ares.sigma2, 4),
             ares.reml_log_lik,
             ares.aic,
             ares.bic
         )
     } else {
         format!(
-            "rho = {:.4}, sigma^2 = {:.4}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
-            ares.rho, ares.sigma2, ares.reml_log_lik, ares.aic, ares.bic
+            "rho = {:.4}, sigma^2 = {}, REML logL = {:.2}, AIC = {:.2}, BIC = {:.2}",
+            ares.rho,
+            format_adaptive_scalar(ares.sigma2, 4),
+            ares.reml_log_lik,
+            ares.aic,
+            ares.bic
         )
     };
     out.checklist.push(checklist_item("AR(1) covariance REML", status, Some(metric), explanation));

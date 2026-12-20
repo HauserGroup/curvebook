@@ -16,7 +16,7 @@
 use curvebook_doc::MixedModelDfMethod;
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{Cholesky, DenseMatrix, cholesky, qr_col_pivoted, svd, sym_eigen};
-use curvebook_math::sum::SummaryMoments;
+use curvebook_math::sum::{SummaryMoments, scaled_norm2};
 
 use crate::factorial::checked_dense_vec;
 use crate::reml::{
@@ -290,33 +290,30 @@ pub(crate) fn unstructured_reduce_design(x: &DenseMatrix, terms: &[(&str, usize,
         return Ok((x.clone(), kept_terms, col_map, p));
     }
 
-    // Sequential re-orthogonalized Modified Gram-Schmidt builds a full-rank basis `X_red`
-    // (`X = X_red * T`), then constructs explicit estimable Type III contrast matrices `L_t`
-    // in `N(T_{-t}^T)` so empty-cell aliasing never contaminates main-effect Wald tests.
+    // Sequential re-orthogonalized MGS builds a scale-invariant full-rank basis `X_red` (`X = X_red * T`)
+    // and Type III estimable contrast matrices `L_t` in `N(T_{-t}^T)`.
     let mut keep = vec![false; p];
     let mut q_cols: Vec<Vec<f64>> = Vec::with_capacity(p);
     let mut kept_orig_indices: Vec<usize> = Vec::with_capacity(p);
+    let mut col_norms = vec![0.0_f64; p];
     for (j, slot) in keep.iter_mut().enumerate() {
         let mut w: Vec<f64> = (0..n).map(|r| x.get(r, j).unwrap_or(0.0)).collect();
-        let norm0 = w.iter().map(|&v| v * v).sum::<f64>().sqrt();
-        if norm0 <= 1e-14 {
+        let norm0 = scaled_norm2(&w);
+        if !norm0.is_finite() || norm0 <= 0.0 {
             continue;
         }
+        col_norms[j] = norm0;
+        w.iter_mut().for_each(|wi| *wi /= norm0);
         for _ in 0..2 {
             for qk in &q_cols {
                 let dot: f64 = w.iter().zip(qk.iter()).map(|(&a, &b)| a * b).sum();
-                for (wi, &qi) in w.iter_mut().zip(qk.iter()) {
-                    *wi -= dot * qi;
-                }
+                w.iter_mut().zip(qk.iter()).for_each(|(wi, &qi)| *wi -= dot * qi);
             }
         }
-        let norm_rem = w.iter().map(|&v| v * v).sum::<f64>().sqrt();
-        if norm_rem > 1e-10 * norm0 {
+        let norm_rem = scaled_norm2(&w);
+        if norm_rem > 1e-10 {
             *slot = true;
-            let inv = 1.0 / norm_rem;
-            for wi in &mut w {
-                *wi *= inv;
-            }
+            w.iter_mut().for_each(|wi| *wi /= norm_rem);
             q_cols.push(w);
             kept_orig_indices.push(j);
         }
@@ -346,12 +343,12 @@ pub(crate) fn unstructured_reduce_design(x: &DenseMatrix, terms: &[(&str, usize,
     }
     let x_red = DenseMatrix::from_row_major(n, p_eff, x_data)?;
 
-    // Build upper-triangular `R_red = Q_red^T X_red` and solve `X = X_red * T`.
-    let mut r_mat = vec![vec![0.0_f64; p_eff]; p_eff];
+    // Column-normalized upper-triangular `R_hat = Q_red^T X_red S_red^{-1}` -> solve `X = X_red * T`.
+    let mut r_hat = vec![vec![0.0_f64; p_eff]; p_eff];
     for (k, &orig_j) in kept_orig_indices.iter().enumerate() {
+        let s_k = col_norms[orig_j];
         for i in 0..=k {
-            let dot: f64 = q_cols[i].iter().enumerate().map(|(r, &q)| q * x.get(r, orig_j).unwrap_or(0.0)).sum();
-            r_mat[i][k] = dot;
+            r_hat[i][k] = q_cols[i].iter().enumerate().map(|(r, &q)| q * (x.get(r, orig_j).unwrap_or(0.0) / s_k)).sum();
         }
     }
     let mut t_cols: Vec<Vec<f64>> = Vec::with_capacity(p);
@@ -360,21 +357,17 @@ pub(crate) fn unstructured_reduce_design(x: &DenseMatrix, terms: &[(&str, usize,
             let mut unit = vec![0.0_f64; p_eff];
             unit[dst] = 1.0;
             t_cols.push(unit);
+        } else if col_norms[j] <= 0.0 {
+            t_cols.push(vec![0.0_f64; p_eff]);
         } else {
-            let mut rhs = vec![0.0_f64; p_eff];
-            for (i, qi) in q_cols.iter().enumerate() {
-                rhs[i] = qi.iter().enumerate().map(|(r, &q)| q * x.get(r, j).unwrap_or(0.0)).sum();
-            }
-            let mut tj = vec![0.0_f64; p_eff];
+            let s_j = col_norms[j];
+            let rhs: Vec<f64> = q_cols.iter().map(|qi| qi.iter().enumerate().map(|(r, &q)| q * (x.get(r, j).unwrap_or(0.0) / s_j)).sum()).collect();
+            let mut u = vec![0.0_f64; p_eff];
             for i in (0..p_eff).rev() {
-                let mut acc = rhs[i];
-                for m in (i + 1)..p_eff {
-                    acc -= r_mat[i][m] * tj[m];
-                }
-                let diag = r_mat[i][i];
-                tj[i] = if diag.abs() > 1e-15 { acc / diag } else { 0.0 };
+                let acc = rhs[i] - ((i + 1)..p_eff).map(|m| r_hat[i][m] * u[m]).sum::<f64>();
+                u[i] = if r_hat[i][i].abs() > 1e-15 { acc / r_hat[i][i] } else { 0.0 };
             }
-            t_cols.push(tj);
+            t_cols.push(u.iter().enumerate().map(|(i, &ui)| if ui == 0.0 { 0.0 } else { ui * (s_j / col_norms[kept_orig_indices[i]]) }).collect());
         }
     }
 
@@ -442,8 +435,8 @@ pub(crate) fn prepare_longitudinal_reml_clusters(
         return Err(StatsError::InsufficientSampleSize { context, required: p_eff + 1, actual: n });
     }
 
-    let y_moments = SummaryMoments::from_slice(y)?;
-    let y_scale_raw = (y_moments.css / (n as f64)).sqrt();
+    let (y_s, y_m2) = SummaryMoments::from_slice(y)?.scaled_m2();
+    let y_scale_raw = y_s * (y_m2 / (n as f64)).sqrt();
     let y_scale = if y_scale_raw.is_finite() && y_scale_raw > 0.0 { y_scale_raw } else { 1.0 };
     let y_scaled: Vec<f64> = y.iter().map(|&v| v / y_scale).collect();
 
@@ -1275,13 +1268,9 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
         }
     }
 
-    let mut covariance_matrix = vec![vec![0.0_f64; t_obs]; t_obs];
-    for (i, row) in covariance_matrix.iter_mut().enumerate() {
-        for (j, slot) in row.iter_mut().enumerate() {
-            *slot = sigma_scaled.get(i, j).unwrap_or(0.0) * var_scale;
-        }
-    }
-    let correlation_matrix = unstructured_corr_from_cov(&covariance_matrix);
+    let cov_scaled: Vec<Vec<f64>> = (0..t_obs).map(|i| (0..t_obs).map(|j| sigma_scaled.get(i, j).unwrap_or(0.0)).collect()).collect();
+    let correlation_matrix = unstructured_corr_from_cov(&cov_scaled);
+    let covariance_matrix: Vec<Vec<f64>> = cov_scaled.into_iter().map(|row| row.into_iter().map(|v| v * var_scale).collect()).collect();
     let reml_log_lik = st_final.ll - n_minus_p * prep.y_scale.ln();
     let n_cov_params = if fallback_reason == Some(UnstructuredFallbackReason::SingleSubject) { 1 } else { k_params };
     let (aic, bic) = reml_aic_bic(reml_log_lik, n_minus_p, prep.p_eff, n_cov_params);

@@ -32,7 +32,7 @@ fn check_equal_spacing(positions: &[f64]) -> Result<(), StatsError> {
     if !d0.is_finite() || d0 <= 0.0 {
         return Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", value: d0 });
     }
-    let tol = 1e-6 * d0.abs().max(1.0);
+    let tol = 1e-6 * d0.abs();
     for w in positions.windows(2).skip(1) {
         let di = w[1] - w[0];
         if !di.is_finite() || di <= 0.0 {

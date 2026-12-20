@@ -194,7 +194,7 @@ fn sample_ols_2x2_model(row_proj_diag: [f64; 4]) -> crate::factorial::OlsPostHoc
         beta: vec![10.0, 2.0, 3.0, 1.0],
         cov_unscaled: DenseMatrix::from_row_major(4, 4, cov).unwrap(),
         row_proj: DenseMatrix::from_row_major(4, 4, proj).unwrap(),
-        ms_resid: 1.5,
+        sd_resid: 1.5_f64.sqrt(),
         df_resid: 12.0,
         cell_stats: BTreeMap::new(),
     }
@@ -402,4 +402,86 @@ fn factorial_posthoc_context_level_mean_estimate_dispatches_all_variants() {
 
     let ctx_reml = FactorialPostHocContext::Reml(sample_reml_2x2_model(MixedModelDfMethod::Satterthwaite, true));
     assert!((ctx_reml.level_mean_estimate(1, 0).unwrap().unwrap() - 7.0).abs() < 1e-12);
+}
+
+#[test]
+fn resolve_dunnett_loadings_rejects_mismatched_small_scale_control_variances() {
+    use super::ContrastEstimate;
+    use super::families::resolve_dunnett_loadings;
+
+    // Nanomolar scale control variances differing by 100x must NOT pass as equal (HV-194).
+    let mismatched = vec![
+        (1, 0, ContrastEstimate { diff: 1e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-12)), cov_vectors: None }),
+        (2, 0, ContrastEstimate { diff: 2e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-10)), cov_vectors: None }),
+    ];
+    assert!(resolve_dunnett_loadings(&mismatched).is_none());
+
+    // Equal nanomolar control variances still resolve exact single-factor loadings.
+    let matched = vec![
+        (1, 0, ContrastEstimate { diff: 1e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((1e-12, 1e-12)), cov_vectors: None }),
+        (2, 0, ContrastEstimate { diff: 2e-6, se: 2e-6, df: 10.0, ctrl_var_pair: Some((3e-12, 1e-12)), cov_vectors: None }),
+    ];
+    let loadings = resolve_dunnett_loadings(&matched).expect("equal small-scale vc should resolve");
+    assert!((loadings[0] - (0.5_f64).sqrt()).abs() < 1e-12);
+    assert!((loadings[1] - (0.25_f64).sqrt()).abs() < 1e-12);
+}
+
+#[test]
+fn paired_diff_stats_scales_cleanly_at_extreme_magnitudes() {
+    let base = [1.0, 2.0, 4.0, 5.0];
+    let (m0, se0, df0) = super::paired_diff_stats(&base).unwrap();
+    for &scale in &[1e-160_f64, 1e160_f64] {
+        let scaled: Vec<f64> = base.iter().map(|&x| x * scale).collect();
+        let (m, se, df) = super::paired_diff_stats(&scaled).unwrap();
+        assert_eq!(df, df0);
+        assert!((m - m0 * scale).abs() <= 1e-12 * (m0 * scale).abs());
+        assert!(se.is_finite() && se > 0.0, "scale={scale:e}: se={se}");
+        assert!((se - se0 * scale).abs() <= 1e-12 * (se0 * scale).abs(), "scale={scale:e}: got {se}, expected {}", se0 * scale);
+    }
+}
+
+#[test]
+fn executed_one_way_multiplicity_method_matches_all_runtime_fallbacks() {
+    use super::executed_one_way_multiplicity_method;
+    use curvebook_doc::{MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod};
+
+    let spec_for = |method: OneWayMethod, mult: MultiplicityMethod| OneWayAnovaSpec {
+        method,
+        multiplicity: MultiplicitySpec { method: mult, ..MultiplicitySpec::default() },
+        ..OneWayAnovaSpec::for_method(method)
+    };
+
+    // Rank methods -> DunnRankSum (except None, DunnRankSum, FDR).
+    for rank_m in [OneWayMethod::KruskalWallis, OneWayMethod::Friedman] {
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::TukeyHsd)), MultiplicityMethod::DunnRankSum);
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::None)), MultiplicityMethod::None);
+        assert_eq!(
+            executed_one_way_multiplicity_method(&spec_for(rank_m, MultiplicityMethod::BenjaminiHochbergFdr)),
+            MultiplicityMethod::BenjaminiHochbergFdr
+        );
+    }
+    // Welch/BF -> GamesHowell for pooled studentized-range methods.
+    for w_m in [OneWayMethod::WelchAnova, OneWayMethod::BrownForsytheAndWelch] {
+        for req in [MultiplicityMethod::TukeyHsd, MultiplicityMethod::NewmanKeuls, MultiplicityMethod::Duncan] {
+            assert_eq!(executed_one_way_multiplicity_method(&spec_for(w_m, req)), MultiplicityMethod::GamesHowell);
+        }
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(w_m, MultiplicityMethod::DunnettT3)), MultiplicityMethod::DunnettT3);
+    }
+    // TrimmedMeansAnova -> DunnettT3 for TukeyHsd, GamesHowell, Dunnett, NewmanKeuls, Duncan.
+    for req in [
+        MultiplicityMethod::TukeyHsd,
+        MultiplicityMethod::GamesHowell,
+        MultiplicityMethod::Dunnett { control_column: 0 },
+        MultiplicityMethod::NewmanKeuls,
+        MultiplicityMethod::Duncan,
+    ] {
+        assert_eq!(
+            executed_one_way_multiplicity_method(&spec_for(OneWayMethod::TrimmedMeansAnova, req)),
+            MultiplicityMethod::DunnettT3,
+            "TrimmedMeansAnova + {req:?} must execute DunnettT3"
+        );
+    }
+    for keep in [MultiplicityMethod::HolmBonferroni, MultiplicityMethod::Bonferroni, MultiplicityMethod::Scheffe, MultiplicityMethod::None] {
+        assert_eq!(executed_one_way_multiplicity_method(&spec_for(OneWayMethod::TrimmedMeansAnova, keep)), keep);
+    }
 }
