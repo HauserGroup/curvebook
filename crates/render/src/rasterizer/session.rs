@@ -8,7 +8,7 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_text::{ExportFallbackEvent, ExportTypography, TextLayoutContext};
 use vello_cpu::kurbo::BezPath;
-use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, Resources};
+use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, ResetOptions, Resources};
 
 use crate::RenderTargetSpec;
 
@@ -97,7 +97,7 @@ impl SceneRenderer {
             if existing.width() == width && existing.height() == height {
                 existing.reset();
             } else {
-                existing.reset_and_resize(width, height);
+                existing.reset_with(ResetOptions { size: Some((width, height)), shrink: false });
             }
         }
         let ctx = self.ctx.get_or_insert_with(|| {
