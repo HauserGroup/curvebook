@@ -78,6 +78,7 @@ fn render_office_export_modal(
     }
 
     let can_export = spec.can_export;
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
     let mut edited_params: Option<Value> = None;
     let mut export_requested = false;
 
@@ -151,7 +152,11 @@ fn render_office_export_modal(
         },
     );
 
-    if can_export && !ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
+    if can_export
+        && !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
+    {
         export_requested = true;
     }
 
@@ -412,4 +417,61 @@ pub(super) fn render_export_docx_modal(
             Some(params)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_in_export_docx_title_textbox_does_not_submit_modal() {
+        let mut doc = ProjectDocument::new("Docx Enter Test").unwrap();
+        let layout = curvebook_doc::LayoutSheet::new(SheetId::try_new("layout-1").unwrap(), "L1", curvebook_doc::LayoutSpec::default()).unwrap();
+        doc.layout_sheets.push(layout);
+        let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+        let doc_snap = app.document().clone();
+        app.canvas_dialogs.export_docx.seed_for_doc(&doc_snap);
+        assert!(app.canvas_dialogs.export_docx.can_export(app.document()));
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+
+        let title_id = meta0.entries.iter().find(|e| e.widget_id == "export_docx.title").expect("title input").egui_id;
+        ctx.memory_mut(|m| m.request_focus(title_id));
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out1.textures_delta.clear();
+
+        let mut intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_export_docx_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            },
+        );
+        out2.textures_delta.clear();
+
+        assert!(
+            !intents.intents().iter().any(|i| matches!(i, UiIntent::CloseAllModals)),
+            "pressing Enter inside export_docx.title must not prematurely export and close the modal"
+        );
+    }
 }

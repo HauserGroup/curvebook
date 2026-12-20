@@ -135,14 +135,30 @@ pub(super) fn render_fit_constrain_tab(
 
             if hook_target.as_deref() == Some(p.as_str()) {
                 grp.ui.add_space(4.0);
+                let cache_hit = state.inline_hook_options_cache.as_ref().is_some_and(|c| {
+                    c.mutation_seq == tab_ctx.mutation_seq
+                        && c.result_sheet_id == *result_sheet_id
+                        && c.param_name == *p
+                        && c.decimal_separator == locale_preset.decimal_separator
+                });
+                if !cache_hit {
+                    let mut picker = ConstantHookPickerState::default();
+                    picker.open_for_document_with_locale(result_sheet_id.clone(), Some(p.clone()), doc, locale_preset);
+                    state.inline_hook_options_cache = Some(super::InlineHookOptionsCache {
+                        mutation_seq: tab_ctx.mutation_seq,
+                        result_sheet_id: result_sheet_id.clone(),
+                        param_name: p.clone(),
+                        decimal_separator: locale_preset.decimal_separator,
+                        options: picker.options,
+                    });
+                }
+                let mut close_inline_hook = false;
                 egui::Frame::NONE
                     .fill(tokens.panel_bg)
                     .stroke(Stroke::new(1.2, tokens.accent))
                     .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
                     .inner_margin(Vec2::new(8.0, 6.0))
                     .show(grp.ui, |ui| {
-                        let mut picker = ConstantHookPickerState::default();
-                        picker.open_for_document_with_locale(result_sheet_id.clone(), Some(p.clone()), doc, locale_preset);
                         let mut hook_form = FormCtx::modal(ui, tokens, grp.meta);
                         hook_form.section_title_with_tooltip(
                             &format!("Link Constant to `{p}`"),
@@ -154,20 +170,25 @@ pub(super) fn render_fit_constrain_tab(
                             .auto_shrink([false, true])
                             .show(hook_form.ui, |ui| {
                                 let mut scroll_form = FormCtx::modal(ui, tokens, hook_form.meta);
-                                for opt in &picker.options {
-                                    if scroll_form.modal_seg_btn(
-                                        &format!("fit.con.hook_opt.{p}.{}", opt.label),
-                                        &format!("{} ({})", opt.label, opt.preview_value),
-                                        false,
-                                        &en,
-                                    ) {
-                                        let source = opt.source.clone();
-                                        update_param_rule(spec, p, move |r| r.scope = ParameterScope::HookedConstant(source), intents);
-                                        state.inline_hook_param = None;
+                                if let Some(cached) = state.inline_hook_options_cache.as_ref() {
+                                    for opt in &cached.options {
+                                        if scroll_form.modal_seg_btn(
+                                            &format!("fit.con.hook_opt.{p}.{}", opt.label),
+                                            &format!("{} ({})", opt.label, opt.preview_value),
+                                            false,
+                                            &en,
+                                        ) {
+                                            let source = opt.source.clone();
+                                            update_param_rule(spec, p, move |r| r.scope = ParameterScope::HookedConstant(source), intents);
+                                            close_inline_hook = true;
+                                        }
                                     }
                                 }
                             });
                     });
+                if close_inline_hook {
+                    state.inline_hook_param = None;
+                }
             }
         });
     }
@@ -344,5 +365,54 @@ fn format_hook_source_short(src: &HookSource) -> String {
         HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => {
             format!("Title({}:col {data_set_index})", data_sheet_id.as_str())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ConstantValue, InfoConstant, InfoSheet, NonlinearFitSpec, ProjectDocument};
+
+    #[test]
+    fn inline_hook_options_cache_populates_and_invalidates_on_mutation_seq() {
+        let mut doc = ProjectDocument::new("Hook Cache").unwrap();
+        let mut info = InfoSheet::new_preseeded("info-1", "Info 1").unwrap();
+        info.constants.push(InfoConstant::new("Baseline", ConstantValue::Number(4.5), None).unwrap());
+        doc.info_sheets.push(info);
+
+        let res_id = SheetId::try_new("res-fit").unwrap();
+        let nl = NonlinearFitSpec::new("straight_line");
+        let spec =
+            AnalysisSpec::new(res_id.clone(), SheetId::try_new("xy-1").unwrap(), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let preset = crate::i18n::LocalePreset::for_locale("en");
+        let params = vec![String::from("Slope")];
+        let mut state = FitModalEguiState { inline_hook_param: Some(String::from("Slope")), ..Default::default() };
+
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let tab_ctx =
+            FitTabCtx { result_sheet_id: &res_id, doc: &doc, spec: &spec, nl: &nl, param_names: &params, locale_preset: &preset, mutation_seq: 7 };
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let ui_ctx = ui.ctx().clone();
+            render_fit_constrain_tab(&ui_ctx, ui, &tab_ctx, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+
+        let cached = state.inline_hook_options_cache.as_ref().expect("inline hook cache populated");
+        assert_eq!(cached.mutation_seq, 7);
+        assert_eq!(cached.result_sheet_id, res_id);
+        assert_eq!(cached.param_name, "Slope");
+        assert!(!cached.options.is_empty());
+
+        // Advancing mutation_seq rebuilds the cache entry.
+        let tab_ctx2 = FitTabCtx { mutation_seq: 8, ..tab_ctx };
+        let mut out2 = ctx.run_ui(raw(), |ui| {
+            let ui_ctx = ui.ctx().clone();
+            render_fit_constrain_tab(&ui_ctx, ui, &tab_ctx2, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out2.textures_delta.clear();
+        assert_eq!(state.inline_hook_options_cache.as_ref().map(|c| c.mutation_seq), Some(8));
     }
 }

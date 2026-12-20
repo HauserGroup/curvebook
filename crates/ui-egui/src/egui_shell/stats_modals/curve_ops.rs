@@ -1,8 +1,6 @@
 //! Spline / LOWESS, Area Under Curve (AUC), and Curve Calculus design controls.
 
-use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, AucBaseline, CurveCalculusOp, LowessPreset, ProjectDocument, SheetId, SplineLowessMethod, SplineLowessSpec,
-};
+use curvebook_doc::{AnalysisKind, AnalysisSpec, AucBaseline, CurveCalculusOp, LowessPreset, SheetId, SplineLowessMethod, SplineLowessSpec};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -10,7 +8,7 @@ use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use crate::egui_shell::form_ctx::{CheckItem, FormCtx, RadioItem, StepperRowSpec, edit_analysis_draft};
-use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
+use crate::egui_shell::{StatParamsIntent, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::render_dataset_checklist;
@@ -196,18 +194,10 @@ pub(super) fn render_curve_calculus_design(
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_spline_lowess_design(
-    ui: &mut Ui,
-    doc: &ProjectDocument,
-    spec: &AnalysisSpec,
-    sp: &SplineLowessSpec,
-    locale_preset: &crate::i18n::LocalePreset,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let mut form = FormCtx::modal(ui, tokens, meta);
+pub(super) fn render_spline_lowess_design(ui: &mut Ui, rcx: &mut crate::egui_shell::ShellRenderCtx<'_>, spec: &AnalysisSpec, sp: &SplineLowessSpec) {
+    let doc = rcx.app.document();
+    let locale_preset = &rcx.app.locale_preset;
+    let (mut form, intents) = rcx.split_form(ui);
     form.section_title_with_tooltip(
         "Model-Free Curve Method",
         "Smooth or interpolate X-Y curves without assuming a parametric equation (Cubic Spline, Akima, or LOWESS).",

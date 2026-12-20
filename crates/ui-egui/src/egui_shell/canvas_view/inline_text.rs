@@ -310,9 +310,9 @@ pub(super) fn render_inline_canvas_text_editor(
     let has_focus = ui.memory(|m| m.has_focus(editor_id));
 
     let mut outcome = InlineTextOutcome::Continue;
-    let mut routed_ime_or_clipboard = false;
+    let mut session_selection_mutated = false;
     if !was_just_opened && (has_focus || state.inline_symbol_popover_open) {
-        routed_ime_or_clipboard = route_inline_ime_and_clipboard_events(ui, session);
+        session_selection_mutated = route_inline_ime_and_clipboard_events(ui, session);
         let key = |mods: egui::Modifiers, k: egui::Key| crate::egui_shell::ui_kit::consume_key_if(ui, true, mods, k);
         if key(egui::Modifiers::NONE, egui::Key::Escape) {
             if state.inline_symbol_popover_open {
@@ -326,6 +326,7 @@ pub(super) fn render_inline_canvas_text_editor(
             outcome = session.handle_key(InlineTextKey::Enter, InlineTextModifiers { command: true, ..Default::default() });
         } else if key(egui::Modifiers::COMMAND, egui::Key::A) {
             outcome = session.handle_key(InlineTextKey::Char('a'), InlineTextModifiers { command: true, ..Default::default() });
+            session_selection_mutated = true;
         } else if key(egui::Modifiers::COMMAND, egui::Key::B) {
             outcome = session.handle_key(InlineTextKey::Char('b'), InlineTextModifiers { command: true, ..Default::default() });
         } else if key(egui::Modifiers::COMMAND, egui::Key::I) {
@@ -348,11 +349,16 @@ pub(super) fn render_inline_canvas_text_editor(
     let btn_radius = nested_corner_radius(m.radius_lg, strip_pad, ov.tokens);
 
     let (strip_rect, strip_above) = compute_strip_rect(ov, edit_rect);
-    let mut strip_interacted = false;
+    let mut strip_clicked = false;
+    let mut strip_hovered = false;
 
     if strip_rect.is_positive() {
-        if ui.rect_contains_pointer(strip_rect) && ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
-            strip_interacted = true;
+        if ui.rect_contains_pointer(strip_rect) {
+            if ui.input(|i| i.pointer.any_released()) {
+                strip_clicked = true;
+            } else if ui.input(|i| i.pointer.any_down()) {
+                strip_hovered = true;
+            }
         }
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
             show_float_frame(ui, ov.tokens, egui::Margin::same(strip_pad_i8), CornerRadius::same(m.radius_lg), |ui| {
@@ -408,9 +414,9 @@ pub(super) fn render_inline_canvas_text_editor(
                         );
                         if resp.clicked() {
                             let _ = session.toggle_style(ctrl.toggle);
-                            strip_interacted = true;
+                            strip_clicked = true;
                         } else if hovered || pressed {
-                            strip_interacted = true;
+                            strip_hovered = true;
                         }
                     }
 
@@ -465,9 +471,9 @@ pub(super) fn render_inline_canvas_text_editor(
                     );
                     if sym_resp.clicked() {
                         state.inline_symbol_popover_open = !state.inline_symbol_popover_open;
-                        strip_interacted = true;
+                        strip_clicked = true;
                     } else if sym_hovered || sym_pressed {
-                        strip_interacted = true;
+                        strip_hovered = true;
                     }
                 });
             });
@@ -478,8 +484,12 @@ pub(super) fn render_inline_canvas_text_editor(
     if state.inline_symbol_popover_open {
         let pop_rect = compute_symbol_popover_rect(ov, edit_rect, strip_rect, strip_above);
         if pop_rect.is_positive() {
-            if ui.rect_contains_pointer(pop_rect) && ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
-                strip_interacted = true;
+            if ui.rect_contains_pointer(pop_rect) {
+                if ui.input(|i| i.pointer.any_released()) {
+                    strip_clicked = true;
+                } else if ui.input(|i| i.pointer.any_down()) {
+                    strip_hovered = true;
+                }
             }
             #[allow(clippy::cast_possible_truncation)]
             let pop_pad_i8 = m.space_md as i8;
@@ -534,9 +544,10 @@ pub(super) fn render_inline_canvas_text_editor(
                                 if btn.clicked() {
                                     session.insert_text(glyph);
                                     state.inline_symbol_popover_open = false;
-                                    strip_interacted = true;
+                                    strip_clicked = true;
+                                    session_selection_mutated = true;
                                 } else if hovered || pressed {
-                                    strip_interacted = true;
+                                    strip_hovered = true;
                                 }
                             }
                         });
@@ -579,6 +590,7 @@ pub(super) fn render_inline_canvas_text_editor(
     if !was_just_opened
         && !composing
         && !keep_open_for_toolbar
+        && !session_selection_mutated
         && let Some(cc_range) = output.state.cursor.char_range()
     {
         session.set_selection_chars(cc_range.secondary.index.into(), cc_range.primary.index.into());
@@ -603,7 +615,7 @@ pub(super) fn render_inline_canvas_text_editor(
         },
     );
 
-    if session.needs_focus || strip_interacted || routed_ime_or_clipboard {
+    if session.needs_focus || strip_clicked || session_selection_mutated {
         output.response.request_focus();
         let (anchor_chars, caret_chars) = session.selection_chars();
         let mut te_state = output.state;
@@ -634,7 +646,8 @@ pub(super) fn render_inline_canvas_text_editor(
         }
         InlineTextOutcome::Continue => {
             if !was_just_opened
-                && !strip_interacted
+                && !strip_clicked
+                && !strip_hovered
                 && !state.inline_symbol_popover_open
                 && !keep_open_for_toolbar
                 && (output.response.lost_focus() || !output.response.has_focus())

@@ -190,11 +190,26 @@ impl ConvertArchetypeDialogState {
         self.source_kind.is_some_and(|src| src == self.target_kind) && self.source_subcolumn_mode.is_some()
     }
 
+    fn clear_preview_state(&mut self) {
+        self.allow_lossy = false;
+        self.preview_ready = false;
+        self.preview_lossy = false;
+        self.preserved_cells = 0;
+        self.dropped_cells = 0;
+        self.preserved_exclusions = 0;
+        self.dropped_exclusions = 0;
+        self.truncated_subcolumn_titles = 0;
+        self.semantic_reinterpretation = false;
+        self.has_linked_regions = false;
+        self.affected_point_overrides = 0;
+        self.preview_warnings.clear();
+    }
+
     /// Set a new target archetype, resetting stale preview state.
     pub fn set_target_kind(&mut self, target: TableKind) {
         if self.target_kind != target {
             self.target_kind = target;
-            self.preview_ready = false;
+            self.clear_preview_state();
         }
     }
 
@@ -205,7 +220,7 @@ impl ConvertArchetypeDialogState {
         }
         if self.target_subcolumn_mode != Some(target) {
             self.target_subcolumn_mode = Some(target);
-            self.preview_ready = false;
+            self.clear_preview_state();
         }
     }
 
@@ -288,5 +303,38 @@ pub(crate) const fn convert_target_wire_name(kind: TableKind) -> &'static str {
     match kind {
         TableKind::Column | TableKind::Grouped | TableKind::Xy | TableKind::MultipleVariables | TableKind::Contingency => kind.as_wire_name(),
         _ => TableKind::Column.as_wire_name(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, SheetId, TableArchetype};
+
+    #[test]
+    fn switching_target_resets_stale_lossy_and_dropped_cells() {
+        let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).expect("col");
+        let ds = DataSheet::new(SheetId::new("col-1"), "Col", TableArchetype::Column(col)).expect("ds");
+        let mut st = ConvertArchetypeDialogState::default();
+        st.open_for_sheet(&ds);
+        st.apply_preview_payload(&json!({ "lossy": true, "dropped_cells": 7, "warnings": ["loss"] }));
+        st.allow_lossy = true;
+        assert!(st.preview_ready && st.preview_lossy && st.allow_lossy && st.dropped_cells == 7);
+
+        st.set_target_kind(TableKind::Xy);
+        assert!(!st.preview_ready);
+        assert!(!st.preview_lossy);
+        assert!(!st.allow_lossy);
+        assert_eq!(st.dropped_cells, 0);
+        assert!(st.preview_warnings.is_empty());
+
+        st.set_target_kind(TableKind::Column);
+        st.apply_preview_payload(&json!({ "lossy": true, "dropped_cells": 3 }));
+        st.allow_lossy = true;
+        st.set_target_subcolumn_mode(SubcolumnMode::MeanSd);
+        assert!(!st.preview_ready);
+        assert!(!st.preview_lossy);
+        assert!(!st.allow_lossy);
+        assert_eq!(st.dropped_cells, 0);
     }
 }

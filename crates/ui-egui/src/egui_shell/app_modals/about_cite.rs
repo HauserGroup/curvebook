@@ -13,7 +13,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_modal_close_x_button};
+use super::helpers::{AppBtn, app_button, modal_bounds};
 
 fn format_about_version_line(version: &str, build_sha: Option<&str>) -> String {
     let short_sha = build_sha.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(12).collect::<String>());
@@ -187,7 +187,14 @@ pub(crate) fn render_about_modal(
                     );
                     ui.label(egui::RichText::new(&version_short).small().color(tokens.text_muted));
                 });
-                if render_modal_close_x_button(ui, "dialog.about.close", close_lbl, tokens, meta) {
+                let close_dim = tokens.metrics.min_hit_target_pt;
+                let spacer = (ui.available_width() - close_dim).max(tokens.metrics.space_sm);
+                ui.add_space(spacer);
+                let (_, close_alloc) = ui.allocate_exact_size(egui::Vec2::splat(close_dim), egui::Sense::click());
+                let close_resp = ui_kit::paint_icon_button_named(ui, close_alloc, crate::egui_shell::icons::IconId::X, close_lbl, close_lbl, false);
+                FormCtx::modal(ui, tokens, meta)
+                    .record_if_visible(&close_resp, FrameInspectEntryInput::new("dialog.about.close", "button", close_lbl));
+                if close_resp.clicked() {
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });
@@ -457,8 +464,9 @@ pub(super) fn render_cite_modal(
     spec.scroll_id_salt = Some(egui::Id::unique("app_modal.cite.scroll"));
     spec.min_size = Vec2::new(inner_w, 0.0);
     spec.max_size = Vec2::new(inner_w, max_h);
-    spec.render_default_title = false;
-    spec.header_bottom_space = 0.0;
+    spec.show_close_x = true;
+    spec.close_widget_id = Some("dialog.cite.close");
+    spec.close_label = Some(close_lbl);
     spec.post_header_space = 4.0;
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
     spec.scroll_max_height = Some((max_h - 84.0).max(120.0));
@@ -469,16 +477,7 @@ pub(super) fn render_cite_modal(
         meta,
         spec,
         intents,
-        |ui, meta, intents| {
-            ui.horizontal(|ui| {
-                ui.set_width(inner_w);
-                ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-                if render_modal_close_x_button(ui, "dialog.cite.close", close_lbl, tokens, meta) {
-                    clear_copy_flags(ctx);
-                    intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-                }
-            });
-        },
+        |_, _, _| {},
         |ui, _w, _h, meta, intents| {
             ui.label(egui::RichText::new(format!("{} {version}", CURVEBOOK_CITATION.title)).strong());
             ui.add_space(8.0);
@@ -542,7 +541,7 @@ pub(super) fn render_cite_modal(
         |_, _, _| {},
     );
 
-    if out.backdrop_clicked {
+    if out.backdrop_clicked || out.close_x_clicked {
         clear_copy_flags(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }

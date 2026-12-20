@@ -256,6 +256,7 @@ pub struct MvFormulaStudioState {
     pub draft_dirty: bool,
     pub prev_selected_col: usize,
     pub saved_new_calc_draft: Option<(String, String)>,
+    eval_cache: Option<mv_formula::MvFormulaEvalCache>,
 }
 
 impl Default for MvFormulaStudioState {
@@ -277,6 +278,7 @@ impl Default for MvFormulaStudioState {
             draft_dirty: false,
             prev_selected_col: 0,
             saved_new_calc_draft: None,
+            eval_cache: None,
         }
     }
 }
@@ -289,7 +291,7 @@ pub struct InfoHooksStudioState {
     pub value_draft: String,
     pub units_draft: String,
     pub kind_draft: u8,
-    pub synced_key: Option<(SheetId, String)>,
+    pub synced_key: Option<(SheetId, String, char)>,
     pub synced_mutation_seq: u64,
     pub refs_cache_key: Option<(SheetId, u64)>,
     pub refs_cached: Vec<InfoDownstreamRef>,

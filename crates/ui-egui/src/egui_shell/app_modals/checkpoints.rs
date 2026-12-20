@@ -32,6 +32,7 @@ pub(super) fn render_checkpoints_modal(
     let mut name_draft = app.canvas_dialogs.checkpoints.name_draft.clone();
     let mut note_draft = app.canvas_dialogs.checkpoints.note_draft.clone();
     let doc = app.document();
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_scrolled_modal(
         ctx,
@@ -237,6 +238,7 @@ pub(super) fn render_checkpoints_modal(
     );
 
     if !app.canvas_dialogs.checkpoints.name_draft.trim().is_empty()
+        && !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
         && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter)
     {
@@ -245,4 +247,57 @@ pub(super) fn render_checkpoints_modal(
     }
 
     capture
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_in_checkpoints_name_textbox_does_not_submit_modal() {
+        let mut app = UiApp::new();
+        app.canvas_dialogs.checkpoints.name_draft = String::from("Baseline");
+        let ctx = Context::default();
+        let tokens = Tokens::default();
+        let mut state = AppModalsEguiState::default();
+        let raw_plain =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+
+        let mut meta0 = FrameInspectMeta::default();
+        let mut out0 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_checkpoints_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta0, &mut PendingUiIntents::default());
+        });
+        out0.textures_delta.clear();
+
+        let name_id = meta0.entries.iter().find(|e| e.widget_id == "checkpoints.name").expect("name input").egui_id;
+        ctx.memory_mut(|m| m.request_focus(name_id));
+        let mut out1 = ctx.run_ui(raw_plain(), |ui| {
+            let _ = render_checkpoints_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out1.textures_delta.clear();
+
+        let mut intents = PendingUiIntents::default();
+        let mut out2 = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))),
+                events: vec![egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                let _ = render_checkpoints_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+            },
+        );
+        out2.textures_delta.clear();
+
+        assert!(
+            !intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "ok")),
+            "pressing Enter inside checkpoints.name must not prematurely submit Checkpoints modal"
+        );
+    }
 }

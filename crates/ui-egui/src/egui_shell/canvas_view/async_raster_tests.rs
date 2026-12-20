@@ -53,3 +53,29 @@ fn evicted_raster_can_be_resubmitted_without_forgetting_newer_work() {
         }
     }
 }
+
+#[test]
+fn kept_by_slot_enforces_lru_cap_and_prunes_deleted_sheets() {
+    let mut kept = Vec::new();
+    for idx in 0..(MAX_KEPT_SLOTS + 4) {
+        let key = (String::from("primary"), SheetId::new(format!("g-{idx}")));
+        assert!(touch_kept_slot(&mut kept, &key, MAX_KEPT_SLOTS).is_some());
+        assert!(kept.len() <= MAX_KEPT_SLOTS);
+    }
+    assert_eq!(kept.len(), MAX_KEPT_SLOTS);
+    // Oldest 4 slots (`g-0..g-3`) were evicted; touching `g-4` promotes it to MRU.
+    let promoted = (String::from("primary"), SheetId::new("g-4"));
+    assert!(touch_kept_slot(&mut kept, &promoted, MAX_KEPT_SLOTS).is_some());
+    assert_eq!(kept.last().map(|(k, _)| k), Some(&promoted));
+
+    // Inserting one more slot evicts `g-5` (now oldest), keeping `g-4`.
+    let newest = (String::from("primary"), SheetId::new("g-new"));
+    assert!(touch_kept_slot(&mut kept, &newest, MAX_KEPT_SLOTS).is_some());
+    assert!(kept.iter().any(|((_, sid), _)| sid.as_str() == "g-4"));
+    assert!(!kept.iter().any(|((_, sid), _)| sid.as_str() == "g-5"));
+
+    // Pruning retains only sheets still present in the live document.
+    let live: HashSet<SheetId> = [SheetId::new("g-4"), SheetId::new("g-new")].into_iter().collect();
+    prune_kept_slots(&mut kept, &live);
+    assert_eq!(kept.len(), 2);
+}

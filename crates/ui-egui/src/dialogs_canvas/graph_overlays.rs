@@ -542,7 +542,7 @@ impl PairwiseComparisonsState {
             ));
         }
         let res_id = self.selected_result_sheet_id.as_ref()?;
-        let mut payload = json!({
+        let payload = json!({
             "sheet_id": id.as_str(),
             "enabled": true,
             "result_sheet_id": res_id.as_str(),
@@ -552,12 +552,8 @@ impl PairwiseComparisonsState {
             "alpha_override": self.cld_alpha_override,
             "font_size_pt": self.cld_font_size_pt,
             "offset_pt": self.cld_offset_pt,
+            "color": [self.cld_color.r, self.cld_color.g, self.cld_color.b, self.cld_color.a],
         });
-        if self.cld_color != Rgba8::BLACK
-            && let Some(map) = payload.as_object_mut()
-        {
-            map.insert(String::from("color"), json!([self.cld_color.r, self.cld_color.g, self.cld_color.b, self.cld_color.a]));
-        }
         Some(ToolCommandIntent::new("graph.setCompactLetterDisplay", payload))
     }
 
@@ -583,7 +579,8 @@ impl PairwiseComparisonsState {
     }
 }
 
-fn resolve_primary_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &'a SheetId) -> Option<&'a DataSheet> {
+// TODO(wave15): delegate to ProjectDocument::resolve_source_data_sheet
+pub(super) fn resolve_primary_source_data_sheet<'a>(doc: &'a ProjectDocument, source_id: &'a SheetId) -> Option<&'a DataSheet> {
     let mut visited = HashSet::new();
     let mut cursor = source_id;
     while visited.insert(cursor) {
@@ -909,6 +906,12 @@ impl InsertModelEquationDialogState {
             self.bordered = *bordered;
             self.update_existing = true;
         } else {
+            let defaults = Self::default();
+            self.data_set_index = defaults.data_set_index;
+            self.mode = defaults.mode;
+            self.bounds_pt = defaults.bounds_pt;
+            self.font_size_pt = defaults.font_size_pt;
+            self.bordered = defaults.bordered;
             self.update_existing = false;
             if self.result_sheet_id.as_ref().is_none_or(|id| !self.available_result_ids.contains(id)) {
                 self.result_sheet_id = self.available_result_ids.first().cloned();
@@ -1032,5 +1035,34 @@ mod tests {
         let serialized = serde_json::to_string(&update_intent).unwrap();
         assert!(serialized.contains("\"ModelEquation\""));
         assert!(!serialized.contains("CompactLetterDisplay"));
+
+        // Opening on a fresh graph without an equation resets custom settings to defaults.
+        let fresh_graph = GraphSheet::new_uninitialized_for_data("g-fresh", doc.data_sheet(&"data-1".into()).unwrap()).unwrap();
+        dlg.bounds_pt = RectPt::new(99.0, 88.0, 300.0, 60.0);
+        dlg.font_size_pt = 16.0;
+        dlg.bordered = true;
+        dlg.data_set_index = 4;
+        dlg.mode = EquationDisplayMode::Symbolic;
+        dlg.open_for_graph(&fresh_graph, &doc);
+        let defaults = InsertModelEquationDialogState::default();
+        assert!(!dlg.update_existing);
+        assert_eq!(dlg.data_set_index, defaults.data_set_index);
+        assert_eq!(dlg.mode, defaults.mode);
+        assert_eq!(dlg.bounds_pt, defaults.bounds_pt);
+        assert_eq!(dlg.font_size_pt, defaults.font_size_pt);
+        assert_eq!(dlg.bordered, defaults.bordered);
+    }
+
+    #[test]
+    fn cld_commit_intent_always_includes_black_color() {
+        let st = PairwiseComparisonsState {
+            graph_sheet_id: Some(SheetId::new("g-1")),
+            selected_result_sheet_id: Some(SheetId::new("r-1")),
+            cld_enabled: true,
+            cld_color: Rgba8::BLACK,
+            ..PairwiseComparisonsState::default()
+        };
+        let intent = st.cld_commit_intent().expect("cld intent");
+        assert_eq!(intent.params.get("color"), Some(&json!([0, 0, 0, 255])));
     }
 }

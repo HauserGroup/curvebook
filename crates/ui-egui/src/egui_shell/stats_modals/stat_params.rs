@@ -682,10 +682,10 @@ pub fn render_stat_params_modal(
         }
         if let AnalysisKind::LinearRegression(lin) = &effective_spec.kind {
             let (lo, hi) = lin.x_range_filter.unwrap_or_default();
-            state.lin_x_min_draft = lo.map_or_else(String::new, |v| format!("{v}"));
-            state.lin_x_max_draft = hi.map_or_else(String::new, |v| format!("{v}"));
-            state.lin_plot_min_draft = lin.plot_x_min.map_or_else(String::new, |v| format!("{v}"));
-            state.lin_plot_max_draft = lin.plot_x_max.map_or_else(String::new, |v| format!("{v}"));
+            state.lin_x_min_draft = lo.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
+            state.lin_x_max_draft = hi.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
+            state.lin_plot_min_draft = lin.plot_x_min.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
+            state.lin_plot_max_draft = lin.plot_x_max.map_or_else(String::new, |v| crate::i18n::format_localized_draft_f64(v, &app.locale_preset));
             state.lin_segments_draft = lin.plot_segments.map_or_else(String::new, |v| format!("{v}"));
         } else {
             state.lin_x_min_draft.clear();

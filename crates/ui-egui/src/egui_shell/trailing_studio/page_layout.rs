@@ -662,12 +662,20 @@ struct DimTextDraft {
 
 struct PanelDimRowSpec<'a> {
     vis_clip: egui::Rect,
+    layout_id: &'a str,
     short_label: &'a str,
     a11y_label: &'static str,
     widget_id: &'a str,
     payload_key: &'a str,
     target_panel_idx: usize,
     enabled: bool,
+}
+
+fn panel_dim_stepper_ids(layout_id: &str, target_panel_idx: usize, widget_id: &str) -> (egui::Id, egui::Id) {
+    (
+        egui::Id::unique(("page_layout.dim_stepper.draft", layout_id, target_panel_idx, widget_id)),
+        egui::Id::unique(("page_layout.dim_stepper.edit", layout_id, target_panel_idx, widget_id)),
+    )
 }
 
 struct StepperCapSpec<'a> {
@@ -698,7 +706,7 @@ fn render_panel_dim_drag_row(
     let spin_size = Vec2::new(48.0, row_h);
     let step_btn_size = Vec2::new(24.0, row_h);
     let step_pt = 5.0_f64;
-    let draft_key = egui::Id::unique(("page_layout.dim_stepper.draft", widget_id));
+    let (draft_key, edit_id) = panel_dim_stepper_ids(spec.layout_id, target_panel_idx, widget_id);
     let dec_wid = format!("{widget_id}.dec");
     let inc_wid = format!("{widget_id}.inc");
 
@@ -740,10 +748,12 @@ fn render_panel_dim_drag_row(
         let (dragged, drag_stopped, editing, lost_focus, cancelled) = if let Some(mut draft) = existing_draft
             && enabled
         {
-            let edit_id = egui::Id::unique(("page_layout.dim_stepper.edit", widget_id));
             let was_just_opened = draft.needs_focus;
-            let escape_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
-            let enter_pressed = !was_just_opened && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
+            let has_edit_focus = ui.ctx().memory(|m| m.has_focus(edit_id));
+            let escape_pressed =
+                !was_just_opened && has_edit_focus && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
+            let enter_pressed =
+                !was_just_opened && has_edit_focus && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
 
             let (box_rect, _) = ui.allocate_exact_size(spin_size, egui::Sense::hover());
             let radius = egui::CornerRadius::same(tokens.metrics.radius_sm);
@@ -1033,6 +1043,7 @@ fn render_selected_panel_bounds_controls(
                 &app.locale_preset,
                 &PanelDimRowSpec {
                     vis_clip,
+                    layout_id: ls.id.as_str(),
                     short_label: "W",
                     a11y_label: tr(locale, "inspector.layout.panel_width"),
                     widget_id: "inspector.layout.panel.width_pt",
@@ -1048,6 +1059,7 @@ fn render_selected_panel_bounds_controls(
                 &app.locale_preset,
                 &PanelDimRowSpec {
                     vis_clip,
+                    layout_id: ls.id.as_str(),
                     short_label: "H",
                     a11y_label: tr(locale, "inspector.layout.panel_height"),
                     widget_id: "inspector.layout.panel.height_pt",
@@ -1170,3 +1182,7 @@ fn render_layout_media_controls(
         intents,
     );
 }
+
+#[cfg(test)]
+#[path = "page_layout_tests.rs"]
+mod tests;

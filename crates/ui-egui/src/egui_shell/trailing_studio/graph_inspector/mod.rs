@@ -89,7 +89,7 @@ pub struct GraphInspectorEguiState {
 
     // Axis drafts & sync tracking
     pub axes_selected_segment: usize,
-    pub axes_synced_key: Option<(SheetId, u8, usize, u64)>,
+    pub axes_synced_key: Option<(SheetId, u8, usize, u64, char)>,
     pub axis_title_draft: String,
     pub axis_min_draft: String,
     pub axis_max_draft: String,

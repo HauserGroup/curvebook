@@ -1005,7 +1005,7 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
         TrailingStudioEguiState {
             info: curvebook_ui_egui::egui_shell::trailing_studio::InfoHooksStudioState {
                 selected_constant: Some("RunDate".into()),
-                synced_key: Some((SheetId::new("info-a"), "RunDate".into())),
+                synced_key: Some((SheetId::new("info-a"), "RunDate".into(), '.')),
                 name_draft: "RunDate".into(),
                 value_draft: String::new(),
                 kind_draft: 2,

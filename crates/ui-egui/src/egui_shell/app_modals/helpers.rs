@@ -1,9 +1,8 @@
 //! Shared layout bounds, button/tab wrappers, and inspection-recording helpers for `app_modals`.
 
 use curvebook_math::SafeClamp;
-use egui::{Context, Response, Stroke, Ui};
+use egui::{Context, Response, Ui};
 
-use super::super::form_ctx::FormCtx;
 use super::super::ui_kit::{ButtonRole, TooltipMode, TooltipSpec, egui_button, show_tooltip_with_mode};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
@@ -15,30 +14,6 @@ pub(super) struct AppBtn<'a> {
     pub(super) selected: bool,
     pub(super) enabled: bool,
     pub(super) disabled_reason: Option<&'a str>,
-}
-
-pub(super) fn render_modal_close_x_button(ui: &mut Ui, widget_id: &str, close_lbl: &str, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
-    let close_dim = tokens.metrics.min_hit_target_pt;
-    let spacer = (ui.available_width() - close_dim).max(tokens.metrics.space_sm);
-    ui.add_space(spacer);
-    let (close_rect, close_resp) = ui.allocate_exact_size(egui::Vec2::splat(close_dim), egui::Sense::click());
-    if close_resp.hovered() || close_resp.has_focus() {
-        let border = if close_resp.has_focus() { Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { Stroke::NONE };
-        ui.painter().rect(close_rect, egui::CornerRadius::same(tokens.metrics.radius_md), tokens.hover_bg, border, egui::StrokeKind::Inside);
-    }
-    let fg = if close_resp.hovered() { tokens.text_primary } else { tokens.text_muted };
-    super::super::icons::paint_icon_at(
-        ui.painter(),
-        close_rect.center(),
-        super::super::icons::ICON_INLINE_PT,
-        super::super::icons::IconId::X,
-        super::super::icons::IconWeight::Regular,
-        fg,
-    );
-    let close_a11y = close_lbl.to_owned();
-    close_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, close_a11y.clone()));
-    FormCtx::modal(ui, tokens, meta).record_if_visible(&close_resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", close_lbl));
-    close_resp.clicked()
 }
 
 // ============================================================================
