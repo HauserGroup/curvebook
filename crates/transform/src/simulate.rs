@@ -759,10 +759,17 @@ fn compile_sine(parameters: &[(String, f64)]) -> Result<BuiltinEquation, Transfo
         if w == 0.0 {
             return Err(TransformError::InvalidSpec { message: String::from("sine wavelength must be non-zero, got 0") });
         }
-        std::f64::consts::TAU / w
+        let f = std::f64::consts::TAU / w;
+        if !f.is_finite() {
+            return Err(TransformError::InvalidSpec { message: format!("sine wavelength {w} produces non-finite angular frequency") });
+        }
+        f
     } else {
         1.0
     };
+    if !freq.is_finite() {
+        return Err(TransformError::InvalidSpec { message: format!("sine frequency must be finite, got {freq}") });
+    }
     let phase = param(parameters, &["phase", "phi"]).unwrap_or(0.0);
     let base = param(parameters, &["baseline", "offset", "y0"]).unwrap_or(0.0);
     Ok(BuiltinEquation::Sine { amp, freq, phase, base })
@@ -775,8 +782,13 @@ fn compile_log_dose_response(
     is_inhibition: bool,
     normalized: bool,
 ) -> Result<BuiltinEquation, TransformError> {
-    let allowed =
-        ["bottom", "min", "y0", "top", "max", "ymax", "logic50", "log_ic50", "logec50", "log_ec50", "hillslope", "hill_slope", "n", "slope"];
+    let mut allowed = vec!["logic50", "log_ic50", "logec50", "log_ec50"];
+    if !normalized {
+        allowed.extend_from_slice(&["bottom", "min", "y0", "top", "max", "ymax"]);
+    }
+    if variable_slope {
+        allowed.extend_from_slice(&["hillslope", "hill_slope", "n", "slope"]);
+    }
     reject_unknown_params(eq_id, parameters, &allowed)?;
     let (bottom, top) = if normalized {
         (0.0, 100.0)
@@ -793,25 +805,10 @@ fn compile_log_dose_response(
 }
 
 fn compile_hill(eq_id: &str, parameters: &[(String, f64)], allow_hill_slope: bool) -> Result<BuiltinEquation, TransformError> {
-    let allowed = [
-        "bottom",
-        "min",
-        "y0",
-        "top",
-        "max",
-        "ymax",
-        "logic50",
-        "logec50",
-        "log_ic50",
-        "log_ec50",
-        "ec50",
-        "ic50",
-        "k50",
-        "hillslope",
-        "hill_slope",
-        "n",
-        "slope",
-    ];
+    let mut allowed = vec!["bottom", "min", "y0", "top", "max", "ymax", "logic50", "logec50", "log_ic50", "log_ec50", "ec50", "ic50", "k50"];
+    if allow_hill_slope {
+        allowed.extend_from_slice(&["hillslope", "hill_slope", "n", "slope"]);
+    }
     reject_unknown_params(eq_id, parameters, &allowed)?;
     let bottom = param(parameters, &["bottom", "min", "y0"]).unwrap_or(0.0);
     let top = param(parameters, &["top", "max", "ymax"]).unwrap_or(100.0);
@@ -844,7 +841,10 @@ fn eval_builtin(kind: &BuiltinEquation, x: f64) -> Result<f64, TransformError> {
             eval_log_dose_response(x, bottom, top, log_c50, hill_slope, is_inhibition)
         }
         BuiltinEquation::LinearHill { bottom, top, ec50, hill_slope } => {
-            if x <= 0.0 {
+            if x < 0.0 {
+                return Err(TransformError::EvalError { message: format!("linear Hill equation requires x >= 0, got {x}") });
+            }
+            if x == 0.0 {
                 if hill_slope == 0.0 {
                     0.5 * (bottom + top)
                 } else if hill_slope > 0.0 {
@@ -962,18 +962,24 @@ mod tests {
     #[test]
     fn aud04_25_canonical_fit_library_equations_match_exact_formulas() {
         let p4 = params(&[("Bottom", 10.0), ("Top", 90.0), ("LogEC50", -6.0), ("HillSlope", 2.0)]);
+        let p3 = params(&[("Bottom", 10.0), ("Top", 90.0), ("LogEC50", -6.0)]);
+        let p_norm = params(&[("LogEC50", -6.0)]);
+        let p_norm_var = params(&[("LogEC50", -6.0), ("HillSlope", 2.0)]);
         let pi4 = params(&[("Bottom", 10.0), ("Top", 90.0), ("LogIC50", -6.0), ("HillSlope", 2.0)]);
+        let pi3 = params(&[("Bottom", 10.0), ("Top", 90.0), ("LogIC50", -6.0)]);
+        let pi_norm = params(&[("LogIC50", -6.0)]);
+        let pi_norm_var = params(&[("LogIC50", -6.0), ("HillSlope", 2.0)]);
         let (ag4, ag3) = (10.0 + 80.0 / (1.0 + 10.0_f64.powf(-2.0)), 10.0 + 80.0 / (1.0 + 10.0_f64.powf(-1.0)));
         let (inh4, inh3) = (10.0 + 80.0 / (1.0 + 10.0_f64.powf(2.0)), 10.0 + 80.0 / (1.0 + 10.0_f64.powf(1.0)));
         for (ids, ps, exp) in [
             (&["log_agonist_vs_response_4pl", "log_agonist_vs_response_variable_slope", "dose_response_4pl", "agonist_4pl"][..], &p4, ag4),
-            (&["log_agonist_vs_response_3pl", "log_agonist_vs_response"][..], &p4, ag3),
+            (&["log_agonist_vs_response_3pl", "log_agonist_vs_response"][..], &p3, ag3),
             (&["log_inhibitor_vs_response_4pl", "log_inhibitor_vs_response_variable_slope"][..], &pi4, inh4),
-            (&["log_inhibitor_vs_response_3pl", "log_inhibitor_vs_response"][..], &pi4, inh3),
-            (&["log_agonist_vs_response_normalized"][..], &p4, 100.0 / 1.1),
-            (&["log_agonist_vs_response_normalized_var"][..], &p4, 100.0 / 1.01),
-            (&["log_inhibitor_vs_response_normalized"][..], &pi4, 100.0 / 11.0),
-            (&["log_inhibitor_vs_response_normalized_var"][..], &pi4, 100.0 / 101.0),
+            (&["log_inhibitor_vs_response_3pl", "log_inhibitor_vs_response"][..], &pi3, inh3),
+            (&["log_agonist_vs_response_normalized"][..], &p_norm, 100.0 / 1.1),
+            (&["log_agonist_vs_response_normalized_var"][..], &p_norm_var, 100.0 / 1.01),
+            (&["log_inhibitor_vs_response_normalized"][..], &pi_norm, 100.0 / 11.0),
+            (&["log_inhibitor_vs_response_normalized_var"][..], &pi_norm_var, 100.0 / 101.0),
         ] {
             for &id in ids {
                 th::assert_close(evaluate_equation(id, -5.0, ps).unwrap(), exp, 1e-12);
@@ -1037,5 +1043,36 @@ mod tests {
         let first = residuals[0];
         let distinct = residuals.iter().filter(|&&d| (d - first).abs() > 1e-12).count();
         assert!(distinct >= 90, "expected independent rnd() draws across 100 rows, got only {distinct} distinct residuals");
+    }
+
+    #[test]
+    fn fixed_dose_response_params_subnormal_sine_and_negative_linear_hill_are_rejected() {
+        // HV-581: fixed parameters on normalized / 3PL models must be rejected with InvalidSpec instead of silently ignored.
+        for (eq, ps) in [
+            ("log_agonist_vs_response_normalized", params(&[("Bottom", 10.0), ("LogEC50", -6.0)])),
+            ("log_agonist_vs_response_normalized", params(&[("Top", 90.0), ("LogEC50", -6.0)])),
+            ("log_agonist_vs_response_normalized", params(&[("HillSlope", 2.0), ("LogEC50", -6.0)])),
+            ("log_agonist_vs_response_normalized_var", params(&[("Bottom", 10.0), ("LogEC50", -6.0)])),
+            ("log_inhibitor_vs_response_normalized", params(&[("Top", 80.0), ("LogIC50", -6.0)])),
+            ("log_agonist_vs_response_3pl", params(&[("LogEC50", -6.0), ("HillSlope", 2.0)])),
+            ("log_inhibitor_vs_response_3pl", params(&[("LogIC50", -6.0), ("HillSlope", 2.0)])),
+            ("hill_3pl", params(&[("EC50", 5.0), ("HillSlope", 2.0)])),
+            ("3pl", params(&[("LogEC50", -6.0), ("n", 2.0)])),
+        ] {
+            let err = evaluate_equation(eq, -5.0, &ps).unwrap_err();
+            assert!(matches!(err, TransformError::InvalidSpec { .. }), "{eq} with {ps:?}: expected InvalidSpec, got {err:?}");
+        }
+
+        // HV-582(a): subnormal sine wavelength overflowing TAU / w to +Inf must be rejected with InvalidSpec.
+        let err_sine = evaluate_equation("sine", 1.0, &params(&[("wavelength", 1e-320)])).unwrap_err();
+        assert!(matches!(err_sine, TransformError::InvalidSpec { .. }), "expected InvalidSpec for subnormal wavelength, got {err_sine:?}");
+
+        // HV-582(b): LinearHill accepts x == 0.0 as limit and rejects strictly negative x < 0.0 with EvalError.
+        let hill_pos = params(&[("Bottom", 10.0), ("Top", 90.0), ("EC50", 5.0), ("HillSlope", 2.0)]);
+        th::assert_close(evaluate_equation("hill_4pl", 0.0, &hill_pos).unwrap(), 10.0, 1e-12);
+        let hill_neg_slope = params(&[("Bottom", 10.0), ("Top", 90.0), ("EC50", 5.0), ("HillSlope", -2.0)]);
+        th::assert_close(evaluate_equation("hill_4pl", 0.0, &hill_neg_slope).unwrap(), 90.0, 1e-12);
+        let err_neg_x = evaluate_equation("hill_4pl", -1e-12, &hill_pos).unwrap_err();
+        assert!(matches!(err_neg_x, TransformError::EvalError { .. }), "expected EvalError for x < 0, got {err_neg_x:?}");
     }
 }

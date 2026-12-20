@@ -1338,7 +1338,6 @@ dependencies = [
  "curvebook-math",
  "curvebook-testkit",
  "proptest",
- "serde",
 ]
 
 [[package]]

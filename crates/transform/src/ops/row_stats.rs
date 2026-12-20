@@ -393,15 +393,23 @@ fn extract_column_row_stats(
     let mut rows = Vec::with_capacity(row_count);
     let mut non_pos = 0_usize;
     let is_pre_sum = col.subcolumn_mode.is_pre_summarized();
+    let supports_parametric = col.subcolumn_mode.supports_parametric_moments();
+    let mut read_any_pre_sum = false;
     let mut scratch = RowStatsScratch { active: Vec::with_capacity(selected.len()), ..RowStatsScratch::default() };
 
     for r in 0..row_count {
         scratch.active.clear();
         for &c in selected {
             if let Some(subcells) = col.data_sets.get(c).and_then(|ds| ds.cells.get(r)) {
-                if is_pre_sum {
+                if supports_parametric {
+                    if let Some(pt) = SummarizedPoint::reconstruct(col.subcolumn_mode, subcells)? {
+                        scratch.active.push(pt.mean);
+                        read_any_pre_sum = true;
+                    }
+                } else if is_pre_sum {
                     if let Some(v) = subcells.first().and_then(Cell::active_number) {
                         scratch.active.push(v);
+                        read_any_pre_sum = true;
                     }
                 } else {
                     for cell in subcells {
@@ -421,7 +429,7 @@ fn extract_column_row_stats(
         rows.push(m);
     }
     let labels = fallback_row_labels(&col.row_titles, row_count);
-    Ok((vec![SeriesRowStats { title: String::from("Row Summary"), rows }], labels, non_pos, false))
+    Ok((vec![SeriesRowStats { title: String::from("Row Summary"), rows }], labels, non_pos, read_any_pre_sum))
 }
 
 fn extract_mv_row_stats(
@@ -793,4 +801,39 @@ fn build_mv_row_stats_archetype(
     }
     let mv = MultipleVariablesTable { row_titles: row_labels.to_vec(), row_titles_expanded: !row_labels.is_empty(), variables };
     Ok(TableArchetype::MultipleVariables(mv))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::execute_row_statistics;
+    use crate::error::TransformError;
+    use crate::ops::TransformContext;
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, ColumnDesignHint, ColumnTable, DataSheet, RowStatisticsSpec, RowSummaryKind, SubcolumnMode, TableArchetype,
+    };
+
+    #[test]
+    fn column_row_stats_validates_parametric_summary_and_emits_pre_summarized_note() {
+        // HV-580: pre-summarized ColumnTable must validate via SummarizedPoint::reconstruct and emit footnote.
+        let mut bad_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::default(), SubcolumnMode::MeanSdN, 2, 2).unwrap();
+        bad_col.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(-1.0), Cell::number(3.0)];
+        bad_col.data_sets[1].cells[0] = vec![Cell::number(12.0), Cell::number(1.0), Cell::number(3.0)];
+        let bad_sheet = DataSheet::new("col-rs-bad", "Bad", TableArchetype::Column(bad_col)).unwrap();
+        let spec = RowStatisticsSpec { summary: RowSummaryKind::MeanSd, upper_percentile: None };
+        let an_bad = AnalysisSpec::new("an-rs-bad", bad_sheet.id.clone(), AnalysisKind::RowStatistics(spec.clone())).unwrap();
+        let err = execute_row_statistics(&bad_sheet, &an_bad, &spec, &TransformContext::default()).unwrap_err();
+        assert!(matches!(err, TransformError::SummaryPoint(_)), "expected SummaryPoint error, got {err:?}");
+
+        let mut ok_col = ColumnTable::new_with_subcolumns(ColumnDesignHint::default(), SubcolumnMode::MeanSdN, 2, 2).unwrap();
+        ok_col.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(1.0), Cell::number(3.0)];
+        ok_col.data_sets[1].cells[0] = vec![Cell::number(14.0), Cell::number(2.0), Cell::number(3.0)];
+        let ok_sheet = DataSheet::new("col-rs-ok", "Ok", TableArchetype::Column(ok_col)).unwrap();
+        let an_ok = AnalysisSpec::new("an-rs-ok", ok_sheet.id.clone(), AnalysisKind::RowStatistics(spec.clone())).unwrap();
+        let res = execute_row_statistics(&ok_sheet, &an_ok, &spec, &TransformContext::default()).unwrap();
+        assert!(
+            res.tabs[0].footnotes.iter().any(|f| f.contains("pre-summarized")),
+            "expected pre-summarized provenance footnote, got {:?}",
+            res.tabs[0].footnotes
+        );
+    }
 }

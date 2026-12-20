@@ -308,3 +308,43 @@ fn integrate_xy_collapses_duplicate_x_deterministically_and_rejects_overflow() {
     let huge = [(0.0, 1e308), (10.0, 1e308)];
     assert!(matches!(integrate_xy(&huge, 0.0), Err(TransformError::InvalidInput { .. })));
 }
+
+#[test]
+fn curve_calculus_validates_parametric_summary_y_and_populates_observation_accounting() {
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, Cell, CurveCalculusOp, CurveCalculusSpec, DataSheet, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_transform_curve::execute_curve_calculus_cancellable;
+
+    // HV-570: malformed parametric pre-summarized Y (negative SD or N = 0) must return SummaryPoint error.
+    let mut bad_xy = XyTable::new(SubcolumnMode::MeanSdN, 1, 3).unwrap();
+    for r in 0..3 {
+        bad_xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+    }
+    bad_xy.data_sets[0].cells[0] = vec![Cell::number(1.0), Cell::number(0.1), Cell::number(3.0)];
+    bad_xy.data_sets[0].cells[1] = vec![Cell::number(2.0), Cell::number(-0.5), Cell::number(3.0)];
+    bad_xy.data_sets[0].cells[2] = vec![Cell::number(3.0), Cell::number(0.1), Cell::number(3.0)];
+    let bad_sheet = DataSheet::new("calc-bad-sd", "Bad SD", TableArchetype::Xy(bad_xy)).unwrap();
+    let spec = CurveCalculusSpec { operation: CurveCalculusOp::FirstDerivative };
+    let analysis = AnalysisSpec::new("an-calc-bad", bad_sheet.id.clone(), AnalysisKind::CurveCalculus(spec)).unwrap();
+    let ctx = curvebook_transform_curve::TransformContext::default();
+    assert!(matches!(execute_curve_calculus_cancellable(&bad_sheet, &analysis, &spec, &ctx, None), Err(TransformError::SummaryPoint(_))));
+
+    // HV-571: valid curve calculus execution populates observation_accounting.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    for (r, x) in [0.0_f64, 1.0, 2.0, 3.0, 4.0].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+    }
+    xy.data_sets[0].cells[0][0] = Cell::number(0.0);
+    xy.data_sets[0].cells[1][0] = Cell { value: curvebook_doc::CellValue::Number(1.0), excluded: true };
+    xy.data_sets[0].cells[2][0] = Cell::number(4.0);
+    xy.data_sets[0].cells[3][0] = Cell::text("na-val");
+    xy.data_sets[0].cells[4][0] = Cell::number(16.0);
+    let sheet = DataSheet::new("calc-acc", "Calc Acc", TableArchetype::Xy(xy)).unwrap();
+    let an_ok = AnalysisSpec::new("an-calc-acc", sheet.id.clone(), AnalysisKind::CurveCalculus(spec)).unwrap();
+    let res = execute_curve_calculus_cancellable(&sheet, &an_ok, &spec, &ctx, None).unwrap();
+    let acc = res.observation_accounting.expect("Curve Calculus must populate observation_accounting");
+    assert_eq!(acc.analyzed, 3);
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.ignored_non_numeric_cells, 1);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_non_numeric, 1);
+}

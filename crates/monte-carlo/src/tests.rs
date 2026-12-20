@@ -206,3 +206,129 @@ fn infer_bootstrap_design_context_marks_paired_yuen_t_as_column_paired() {
     let ctx = infer_bootstrap_design_context(&doc, &[SheetId::new("res-pyuen")]);
     assert!(ctx.column_paired, "CB-811: PairedYuenT must enable paired column resampling");
 }
+
+#[test]
+fn summarize_distribution_and_result_sheet_handle_extreme_scales_without_underflow_or_non_finite_scalars() {
+    // HV-585: 1e-200 must not underflow SD/SEM to 0; 1e200 and +-1e308 must not leak +Inf/NaN into scalars/tabs.
+    let lo = crate::report::summarize_distribution(&[1e-200, 2e-200, 3e-200]).expect("lo summary");
+    assert!((lo.mean - 2e-200).abs() <= 1e-212);
+    let lo_sd = lo.sd.expect("lo sd");
+    assert!(lo_sd > 0.0 && (lo_sd - 1e-200).abs() <= 1e-212, "lo_sd={lo_sd:e}");
+    let lo_sem = lo.sem.expect("lo sem");
+    let exp_lo_sem = 1e-200 / 3.0_f64.sqrt();
+    assert!((lo_sem - exp_lo_sem).abs() <= 1e-12 * exp_lo_sem, "lo_sem={lo_sem:e}");
+
+    let hi = crate::report::summarize_distribution(&[1e200, 2e200, 3e200]).expect("hi summary");
+    assert!((hi.mean - 2e200).abs() <= 1e188);
+    let hi_sd = hi.sd.expect("hi sd");
+    assert!(hi_sd.is_finite() && (hi_sd - 1e200).abs() <= 1e188, "hi_sd={hi_sd:e}");
+
+    let ext = crate::report::summarize_distribution(&[-1e308, 1e308]).expect("ext summary");
+    assert_eq!(ext.mean, 0.0);
+    let exp_ext_sd = 2.0_f64.sqrt() * 1e308;
+    assert!((ext.sd.expect("ext sd") - exp_ext_sd).abs() <= 1e-12 * exp_ext_sd);
+    assert!(ext.iqr.is_none(), "overflowing q3 - q1 must yield None IQR, got {:?}", ext.iqr);
+
+    let ovf_sd = crate::report::summarize_distribution(&[-1.5e308, 1.5e308]).expect("ovf sd summary");
+    assert!(ovf_sd.sd.is_none(), "overflowing SD must be filtered to None");
+    assert!((ovf_sd.sem.expect("finite sem") - 1.5e308).abs() <= 1e-12 * 1.5e308);
+
+    // End-to-end result sheet with extreme samples emits zero non-finite scalars or ResultCell::Number values.
+    let (_doc, source_ds, down_id) = fixture_with_downstream();
+    let mc = MonteCarloSpec {
+        seed: 7,
+        iterations: 2,
+        downstream_result_sheet_id: Some(down_id.clone()),
+        tracked_scalars: tracked_mean(1, &down_id),
+        hit_rules: Vec::new(),
+        exclude_flagged_fits: false,
+    };
+    let existing = mc_result_sheet(&source_ds.id, mc.clone());
+    let tracked = vec![crate::ResolvedTrackedScalar {
+        target_sheet_id: Some(down_id),
+        parameter_key: String::from("Mean"),
+        data_set_index: Some(0),
+        label: String::from("ExtremeMean"),
+        builtin_fallback: None,
+    }];
+    let samples = vec![vec![-1.5e308, 1.5e308]];
+    let counts =
+        crate::MonteCarloCounts { requested: 2, completed: 2, retained: 2, excluded_flagged: 0, failed: 0, missing_scalar: 0, hits: 2, not_hits: 0 };
+    let sheet = crate::report::build_monte_carlo_result_sheet(crate::report::MonteCarloSummaryInput {
+        existing: &existing,
+        mc: &mc,
+        bootstrap_unit: None,
+        tracked: &tracked,
+        exclude_flagged: false,
+        counts: &counts,
+        all_samples: &samples,
+        hit_samples: &samples,
+        not_hit_samples: &[Vec::new()],
+        preview_all: &[],
+        preview_hits: &[],
+        preview_not_hits: &[],
+        analyzable_rows: &[(1, true, vec![-1.5e308]), (2, true, vec![1.5e308])],
+    })
+    .expect("build result sheet");
+    assert!(sheet.scalars.iter().all(|s| s.value.is_finite()), "non-finite scalar leaked into Monte Carlo result");
+    for tab in &sheet.tabs {
+        for row in &tab.rows {
+            for cell in row {
+                if let curvebook_doc::ResultCell::Number { value, .. } = cell {
+                    assert!(value.is_finite(), "non-finite ResultCell::Number in tab {}: {value}", tab.id);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sample_binomial_rare_events_and_multinomial_extreme_weights_and_dynamic_range() {
+    // HV-586: rare event p = 1e-17, n = 1e18 (np = 10) must not collapse to 0 due to (1.0 - p) rounding to 1.0.
+    let mut rng = curvebook_math::DeterministicRng::from_seed(12_345);
+    let n_trials = 1_000_000_000_000_000_000_u64;
+    let p_rare = 1e-17_f64;
+    let draws = 1_000_usize;
+    let mut total = 0_u64;
+    let mut nonzero = 0_usize;
+    for _ in 0..draws {
+        let x = crate::resample::sample_binomial(&mut rng, n_trials, p_rare);
+        total = total.saturating_add(x);
+        if x > 0 {
+            nonzero += 1;
+        }
+    }
+    let emp_mean = (total as f64) / (draws as f64);
+    assert!(nonzero > 990, "expected >99% nonzero draws for Binomial(1e18, 1e-17) ~ Poisson(10), got {nonzero}/{draws}");
+    assert!((emp_mean - 10.0).abs() < 0.6, "expected empirical mean ~10.0, got {emp_mean}");
+
+    // HV-587(a): weights summing past f64::MAX ([1e308, 1e308]) must split ~50/50 instead of dumping 100% into last cell.
+    let mut ct_huge = curvebook_doc::ContingencyTable::new(2, 1).unwrap();
+    ct_huge.data_sets[0].cells[0][0] = Cell::number(1e308);
+    ct_huge.data_sets[1].cells[0][0] = Cell::number(1e308);
+    let huge_sheet = DataSheet::new("ct-huge", "Huge", TableArchetype::Contingency(ct_huge)).unwrap();
+    let design = crate::BootstrapDesignContext { column_paired: false, grouped_rm: curvebook_doc::RepeatedMeasuresDesign::None };
+    let boot_huge = crate::resample::bootstrap_resample_datasheet(&huge_sheet, design, 99, None).unwrap();
+    let TableArchetype::Contingency(res_huge) = &boot_huge.archetype else { panic!("expected Contingency") };
+    let c0 = res_huge.data_sets[0].cells[0][0].active_number().unwrap();
+    let c1 = res_huge.data_sets[1].cells[0][0].active_number().unwrap();
+    let frac0 = c0 / (c0 + c1);
+    assert!((frac0 - 0.5).abs() < 1e-4, "expected ~50/50 split on [1e308, 1e308], got frac0={frac0}");
+
+    // HV-587(b): wide dynamic range [1e16, 1e4, 1e4] must preserve balanced 50/50 conditional split across trailing categories.
+    let mut ct_wide = curvebook_doc::ContingencyTable::new(3, 1).unwrap();
+    ct_wide.data_sets[0].cells[0][0] = Cell::number(1e16);
+    ct_wide.data_sets[1].cells[0][0] = Cell::number(1e4);
+    ct_wide.data_sets[2].cells[0][0] = Cell::number(1e4);
+    let wide_sheet = DataSheet::new("ct-wide", "Wide", TableArchetype::Contingency(ct_wide)).unwrap();
+    let mut sum1 = 0.0_f64;
+    let mut sum2 = 0.0_f64;
+    for seed in 1..=200_u64 {
+        let boot = crate::resample::bootstrap_resample_datasheet(&wide_sheet, design, seed, None).unwrap();
+        let TableArchetype::Contingency(res) = &boot.archetype else { panic!("expected Contingency") };
+        sum1 += res.data_sets[1].cells[0][0].active_number().unwrap();
+        sum2 += res.data_sets[2].cells[0][0].active_number().unwrap();
+    }
+    let tail_ratio = sum1 / (sum1 + sum2);
+    assert!(sum1 > 0.0 && sum2 > 0.0 && (tail_ratio - 0.5).abs() < 0.05, "expected balanced trailing split, got sum1={sum1}, sum2={sum2}");
+}

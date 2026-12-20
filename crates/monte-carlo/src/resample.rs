@@ -131,7 +131,7 @@ pub(super) fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> 
         let q = 1.0 - p;
         let s = p / q;
         let a = (nf + 1.0) * s;
-        let mut r = q.powf(nf);
+        let mut r = (nf * (-p).ln_1p()).exp();
         let mut u = rng.next_f64();
         let mut x = 0_u64;
         while u > r && x < n && r > 0.0 {
@@ -146,7 +146,7 @@ pub(super) fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> 
     let r_ratio = p / q;
     let ln_r = r_ratio.ln();
     let fm = np + p;
-    let m = fm.floor() as i64;
+    let m = fm.floor() as i128;
     let mf = m as f64;
     let p1 = (2.195 * (np * q).sqrt() - 4.6 * q).floor() + 0.5;
     let xm = mf + 0.5;
@@ -160,16 +160,16 @@ pub(super) fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> 
     let p2 = p1 * (1.0 + 2.0 * c);
     let p3 = p2 + c / laml;
     let p4 = p3 + c / lamr;
-    let log_m =
-        curvebook_math::special::ln_gamma(mf + 1.0).unwrap_or(0.0) + curvebook_math::special::ln_gamma((n as i64 - m) as f64 + 1.0).unwrap_or(0.0);
+    let log_m = curvebook_math::special::ln_gamma(mf + 1.0).unwrap_or(0.0)
+        + curvebook_math::special::ln_gamma((i128::from(n) - m) as f64 + 1.0).unwrap_or(0.0);
 
     for _ in 0..10_000 {
         let u = rng.next_f64() * p4;
         let mut v = rng.next_f64();
-        let y: i64;
+        let y: i128;
         if u <= p1 {
-            y = (xm - p1 * v + u).floor() as i64;
-            if y >= 0 && (y as u64) <= n {
+            y = (xm - p1 * v + u).floor() as i128;
+            if y >= 0 && y <= i128::from(n) {
                 return y as u64;
             }
             continue;
@@ -179,23 +179,23 @@ pub(super) fn sample_binomial(rng: &mut DeterministicRng, n: u64, p_in: f64) -> 
             if v > 1.0 || v <= 0.0 {
                 continue;
             }
-            y = x.floor() as i64;
+            y = x.floor() as i128;
         } else if u <= p3 {
             let x = xl + v.max(1e-18).ln() / laml;
             if x < 0.0 {
                 continue;
             }
-            y = x.floor() as i64;
+            y = x.floor() as i128;
             v *= (u - p2) * laml;
         } else {
             let x = xr - v.max(1e-18).ln() / lamr;
             if x > nf {
                 continue;
             }
-            y = x.floor() as i64;
+            y = x.floor() as i128;
             v *= (u - p3) * lamr;
         }
-        if y < 0 || (y as u64) > n {
+        if y < 0 || y > i128::from(n) {
             continue;
         }
         let yu = y as u64;
@@ -232,31 +232,40 @@ fn resample_multinomial_cols(
             }
         }
     }
-    let sum_w: f64 = weights.iter().sum();
-    if sum_w <= 0.0 || total_n == 0 || coords.is_empty() {
+    let max_w = weights.iter().copied().fold(0.0_f64, f64::max);
+    if !max_w.is_finite() || max_w <= 0.0 || total_n == 0 || coords.is_empty() {
         return Ok(());
+    }
+    let norm_w: Vec<f64> = weights.iter().map(|&w| w / max_w).collect();
+    let mut suffix_w = vec![0.0_f64; norm_w.len()];
+    let mut acc = curvebook_math::sum::NeumaierSum::new();
+    for idx in (0..norm_w.len()).rev() {
+        if let Some(&w) = norm_w.get(idx) {
+            acc.add(w);
+            if let Some(slot) = suffix_w.get_mut(idx) {
+                *slot = acc.total();
+            }
+        }
     }
     let mut counts = vec![0_u64; coords.len()];
     let mut remaining_n = total_n;
-    let mut remaining_w = sum_w;
-    for (idx, &w) in weights.iter().enumerate() {
+    for (idx, (&w, &rem_w)) in norm_w.iter().zip(suffix_w.iter()).enumerate() {
         check_cancelled(cancelled)?;
-        if remaining_n == 0 || remaining_w <= 0.0 {
+        if remaining_n == 0 || rem_w <= 0.0 {
             break;
         }
-        if idx + 1 == weights.len() {
+        if idx + 1 == norm_w.len() {
             if let Some(slot) = counts.get_mut(idx) {
                 *slot = remaining_n;
             }
             break;
         }
-        let p = (w / remaining_w).clamp_or_lo(0.0, 1.0);
+        let p = (w / rem_w).clamp_or_lo(0.0, 1.0);
         let drawn = sample_binomial(rng, remaining_n, p);
         if let Some(slot) = counts.get_mut(idx) {
             *slot = drawn;
         }
         remaining_n = remaining_n.saturating_sub(drawn);
-        remaining_w = (remaining_w - w).max(0.0);
     }
     for (&(c_idx, r_idx), &cnt) in coords.iter().zip(&counts) {
         if let Some(cell) = cols.get_mut(c_idx).and_then(|c| c.cells.get_mut(r_idx)).and_then(|r| r.first_mut()) {

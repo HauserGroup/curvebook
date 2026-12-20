@@ -638,3 +638,140 @@ fn auc_window_boundary_tolerance_rejects_sub_unit_coverage_gap() {
     let err_hi = execute_area_under_curve(&sheet, &auc_spec(sheet.id.as_str(), spec_hi.clone()).unwrap(), &spec_hi).unwrap_err();
     assert!(matches!(err_hi, TransformError::InvalidInput { ref message } if message.contains("upper X coverage failed")), "got {err_hi:?}");
 }
+
+#[test]
+fn auc_picomolar_boundary_tol_rejects_missing_coverage_and_warns_unequal_spans() {
+    // HV-195: picomolar/femtomolar X domains must scale boundary_tol by actual span, not 1.0.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3).unwrap();
+    xy.data_sets[0].title = String::from("Short");
+    xy.data_sets[1].title = String::from("Long");
+    for (r, x) in [1e-14_f64, 2e-14, 3e-14].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = if r < 2 { Cell::number(1.0) } else { Cell::empty() };
+        xy.data_sets[1].cells[r][0] = Cell::number(1.0);
+    }
+    let sheet = DataSheet::new("auc-pico", "AUC Pico", TableArchetype::Xy(xy)).unwrap();
+
+    // Missing lower coverage on [0.0, 3e-14] (gap = 1e-14 << 1e-12) must fail!
+    let spec_lo = AreaUnderCurveSpec { x_min: Some(0.0), x_max: Some(3e-14), ..AreaUnderCurveSpec::default() };
+    let err_lo = execute_area_under_curve(&sheet, &auc_spec(sheet.id.as_str(), spec_lo.clone()).unwrap(), &spec_lo).unwrap_err();
+    assert!(matches!(err_lo, TransformError::InvalidInput { ref message } if message.contains("lower X coverage failed")), "got {err_lo:?}");
+
+    // Unequal spans [1e-14, 2e-14] vs [1e-14, 3e-14] must emit Comparable integration windows warning.
+    let res = run_auc(&sheet, AreaUnderCurveSpec::default());
+    assert!(
+        res.checklist.iter().any(|c| c.status == ChecklistStatus::Warn && c.assumption.contains("Comparable integration windows")),
+        "expected unequal-span warning on picomolar X domain, got {:?}",
+        res.checklist
+    );
+}
+
+#[test]
+fn auc_bailer_se_and_tie_collapsing_are_scale_invariant_at_extreme_scales() {
+    // HV-566: scaled Bailer SE, replicate tie-collapsing SE, and parametric tie-collapsing SE
+    // must neither underflow to 0.0 at 1e-160 nor overflow to +Inf at 1e160/1e308.
+    let base_pts = [(0.0_f64, 1.0_f64, 0.2_f64), (1.0, 3.0, 0.4), (2.0, 2.0, 0.3)];
+    let base_se = compute_auc_with_se(&base_pts, &AucOptions::default()).unwrap().standard_error.unwrap();
+    for scale in [1e-160_f64, 1e160] {
+        // Keep X at unit scale and scale Y & SE by `scale` -> SE scales linearly by `scale`.
+        let scaled: Vec<(f64, f64, f64)> = base_pts.iter().map(|&(x, y, s)| (x, y * scale, s * scale)).collect();
+        let got_se = compute_auc_with_se(&scaled, &AucOptions::default()).unwrap().standard_error.unwrap();
+        let exp_se = base_se * scale;
+        assert!(got_se.is_finite() && got_se > 0.0, "scale={scale:e}: got_se={got_se:e}");
+        assert!((got_se - exp_se).abs() <= 1e-12 * exp_se, "scale={scale:e}: got={got_se:e} exp={exp_se:e}");
+    }
+
+    // Tie-collapsing SE (duplicate X): two tied points with SE = s collapse to SE = sqrt(2)*s / 2 = s / sqrt(2).
+    for scale in [1e-160_f64, 1e160, 1e307] {
+        let tied = [(0.0, 0.0, scale), (0.0, 0.0, scale), (1.0, 0.0, scale), (1.0, 0.0, scale)];
+        let got = compute_auc_with_se(&tied, &AucOptions::default()).unwrap().standard_error.unwrap();
+        // Weights w0 = 0.5, w1 = 0.5, collapsed SE = scale / sqrt(2) -> total SE = sqrt(2 * (0.5 * scale / sqrt(2))^2) = 0.5 * scale.
+        let exp = 0.5 * scale;
+        assert!(got.is_finite() && got > 0.0, "tied scale={scale:e}: got={got:e}");
+        assert!((got - exp).abs() <= 1e-12 * exp, "tied scale={scale:e}: got={got:e} exp={exp:e}");
+    }
+
+    // Parametric tie-collapsing (MeanSdN with duplicate X) at 1e-160 and large scale (mean ~ 1e160, sd ~ 1e150,
+    // where unscaled pt.n * d^2 = 4e320 overflows while SummarizedPoint::reconstruct's sd^2 stays finite).
+    let base_sheet = make_xy_mean_sd_n("param-base", &[("S", &[(0.0, 1.0, 0.2, 4.0), (0.0, 3.0, 0.4, 4.0), (2.0, 2.0, 0.3, 4.0)])]).unwrap();
+    let base_param_se = compute_sheet_auc(&base_sheet, 0, &AucOptions::default()).unwrap().standard_error.unwrap();
+    let tiny_sheet =
+        make_xy_mean_sd_n("param-tiny", &[("S", &[(0.0, 1e-160, 0.2e-160, 4.0), (0.0, 3e-160, 0.4e-160, 4.0), (2.0, 2e-160, 0.3e-160, 4.0)])])
+            .unwrap();
+    let got_tiny = compute_sheet_auc(&tiny_sheet, 0, &AucOptions::default()).unwrap().standard_error.unwrap();
+    let exp_tiny = base_param_se * 1e-160;
+    assert!(got_tiny.is_finite() && got_tiny > 0.0, "param tiny: got={got_tiny:e}");
+    assert!((got_tiny - exp_tiny).abs() <= 1e-12 * exp_tiny, "param tiny: got={got_tiny:e} exp={exp_tiny:e}");
+
+    let base_hi_ratio =
+        make_xy_mean_sd_n("param-hi-base", &[("S", &[(0.0, 1.0, 1e-10, 4.0), (0.0, 3.0, 1e-10, 4.0), (2.0, 2.0, 1e-10, 4.0)])]).unwrap();
+    let base_hi_se = compute_sheet_auc(&base_hi_ratio, 0, &AucOptions::default()).unwrap().standard_error.unwrap();
+    let huge_sheet =
+        make_xy_mean_sd_n("param-huge", &[("S", &[(0.0, 1e160, 1e150, 4.0), (0.0, 3e160, 1e150, 4.0), (2.0, 2e160, 1e150, 4.0)])]).unwrap();
+    let got_huge = compute_sheet_auc(&huge_sheet, 0, &AucOptions::default()).unwrap().standard_error.unwrap();
+    let exp_huge = base_hi_se * 1e160;
+    assert!(got_huge.is_finite() && got_huge > 0.0, "param huge: got={got_huge:e}");
+    assert!((got_huge - exp_huge).abs() <= 1e-12 * exp_huge, "param huge: got={got_huge:e} exp={exp_huge:e}");
+}
+
+#[test]
+fn auc_guards_non_finite_cells_long_sheet_id_and_populates_observation_accounting() {
+    // HV-569: Overflowed AUC (+Inf / NaN net_area) must never leak non-finite numbers into ResultTab or analyzable_data.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    xy.data_sets[0].title = String::from("Huge");
+    for (r, (x, y)) in [(0.0_f64, 1e200_f64), (1e200, 1e200), (2e200, -1e200)].into_iter().enumerate() {
+        xy.set_x_cell(r, Cell::number(x)).unwrap();
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let huge_sheet = DataSheet::new("auc-huge", "Huge", TableArchetype::Xy(xy)).unwrap();
+    let res = run_auc(&huge_sheet, AreaUnderCurveSpec::default());
+    for tab in &res.tabs {
+        for row in &tab.rows {
+            for cell in row {
+                if let ResultCell::Number { value, .. } = cell {
+                    assert!(value.is_finite(), "non-finite ResultCell::Number in tab {}: {value}", tab.id);
+                }
+            }
+        }
+    }
+    assert!(res.scalars.iter().all(|s| s.value.is_finite()), "non-finite scalar in AUC result");
+    let ad = res.analyzable_data.as_ref().expect("analyzable_data");
+    if let TableArchetype::MultipleVariables(mv) = &ad.archetype {
+        for var in &mv.variables {
+            for cell in &var.cells {
+                if let curvebook_doc::CellValue::Number(v) = cell.value {
+                    assert!(v.is_finite(), "non-finite Cell::number in analyzable_data: {v}");
+                }
+            }
+        }
+    }
+
+    // HV-571: analysis.id at MAX_SHEET_ID_BYTES must not collide with analyzable_data.id,
+    // and sheet.observation_accounting must be populated accurately.
+    let mut xy2 = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy2.data_sets[0].title = String::from("Curve");
+    xy2.set_x_cell(0, Cell::number(0.0)).unwrap();
+    xy2.set_x_cell(1, Cell::number(1.0)).unwrap();
+    xy2.set_x_cell(2, Cell::number(2.0)).unwrap();
+    xy2.set_x_cell(3, Cell::text("bad-x")).unwrap();
+    xy2.set_x_cell(4, Cell::number(4.0)).unwrap();
+    xy2.data_sets[0].cells[0][0] = Cell::number(1.0);
+    xy2.data_sets[0].cells[1][0] = Cell { value: curvebook_doc::CellValue::Number(2.0), excluded: true };
+    xy2.data_sets[0].cells[2][0] = Cell::number(3.0);
+    xy2.data_sets[0].cells[3][0] = Cell::number(4.0);
+    xy2.data_sets[0].cells[4][0] = Cell::number(5.0);
+    let src2 = DataSheet::new("auc-acc", "AUC Acc", TableArchetype::Xy(xy2)).unwrap();
+    let long_id = "a".repeat(curvebook_doc::error::MAX_SHEET_ID_BYTES);
+    let spec = AreaUnderCurveSpec::default();
+    let analysis = AnalysisSpec::new(long_id.clone(), src2.id.clone(), AnalysisKind::AreaUnderCurve(spec.clone())).unwrap();
+    let res2 = execute_area_under_curve(&src2, &analysis, &spec).unwrap();
+    let ad2 = res2.analyzable_data.as_ref().expect("analyzable_data");
+    assert_ne!(ad2.id.as_str(), long_id.as_str(), "analyzable_data ID must not collide with analysis.id");
+    assert!(ad2.id.as_str().len() <= curvebook_doc::error::MAX_SHEET_ID_BYTES);
+    let acc = res2.observation_accounting.expect("AUC must populate observation_accounting");
+    assert_eq!(acc.analyzed, 3);
+    assert_eq!(acc.excluded_cells, 1);
+    assert_eq!(acc.ignored_non_numeric_cells, 1);
+    assert_eq!(acc.omitted_excluded, 1);
+    assert_eq!(acc.omitted_non_numeric, 1);
+}
