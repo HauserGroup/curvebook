@@ -14,12 +14,7 @@
   Works offline on macOS, Windows, and Linux, and opens existing <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, and <code>.csv</code> files.
 </p>
 
-<p align="center">
-  <a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?style=flat-square&label=release&color=AF3029" alt="Latest release" /></a>
-  <img src="https://img.shields.io/badge/runs%20on-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-243752?style=flat-square" alt="Runs on macOS, Windows, and Linux" />
-  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-1C6C66?style=flat-square" alt="License: MIT or Apache-2.0" /></a>
-  <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-205EA6?style=flat-square" alt="DOI: 10.5281/zenodo.24687273" /></a>
-</p>
+<p align="center"><a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?style=flat-square&label=release&color=AF3029" alt="Latest release" /></a> <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-1C6C66?style=flat-square" alt="License: MIT or Apache-2.0" /></a> <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-205EA6?style=flat-square" alt="DOI: 10.5281/zenodo.24687273" /></a></p>
 
 <p align="center">
   <a href="#downloads"><img src="https://img.shields.io/badge/Download%20CurveBook-AF3029?style=for-the-badge" alt="Download CurveBook" height="36" /></a>
