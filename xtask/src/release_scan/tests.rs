@@ -83,6 +83,10 @@ fn cli_paths_sha256_squashfs_formats_sbom_and_listing_guards() {
         &["--expect-beta-set", "../evil", "d"],
         &["--unknown", "d"],
         &["--report"],
+        &["--report", "--no-checksums", "d"],
+        &["--report", "", "d"],
+        &["--cross-os-reports", "--report", "out.json", "d"],
+        &["--cross-os-reports", " ", "d"],
         &["a", "b"],
     ] {
         assert!(parse_args(&bad.iter().map(|&s| s.to_owned()).collect::<Vec<_>>()).is_err());

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 const USAGE: &str = "usage: cargo xtask coverage [-p <crate>]... [-- <test-runner args>]";
 const EXCLUDED_PACKAGES: &[&str] = &["xtask", "curvebook-testkit", "curvebook-interop-corpus"];
-const IGNORE_FILENAME_REGEX: &str = r"(^|[/\\])(xtask|crates[/\\]testkit)[/\\]";
+const IGNORE_FILENAME_REGEX: &str = r"(^|[/\\])(xtask|crates[/\\]testkit|tools[/\\]interop-corpus)[/\\]";
 const INSTALL_HINT: &str = "install it with `cargo install --locked cargo-llvm-cov`";
 const LLVM_TOOLS_HINT: &str = "run `rustup component add llvm-tools-preview`, or, for a toolchain without that component (for example Homebrew Rust), set `LLVM_COV` and `LLVM_PROFDATA` to the `llvm-cov` / `llvm-profdata` of an LLVM whose major version matches `rustc -vV`";
 
@@ -55,6 +55,9 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         };
         if package.is_empty() {
             return Err(format!("empty crate name\n{USAGE}"));
+        }
+        if package.starts_with('-') {
+            return Err(format!("invalid crate name `{package}` (cannot start with `-`)\n{USAGE}"));
         }
         if EXCLUDED_PACKAGES.contains(&package.as_str()) {
             return Err(format!("`{package}` is excluded from coverage reports (build automation / dev-only fixtures)"));
@@ -196,8 +199,15 @@ mod tests {
             Ok(Options { packages: strs(&["curvebook-stats", "curvebook-fit"]), runner_args: strs(&["anova", "-p"]) })
         );
         assert_eq!(parse_args(&[]), Ok(Options::default()));
-        for bad in [strs(&["-p"]), strs(&["--package="]), strs(&["--html"])] {
-            assert!(parse_args(&bad).is_err());
+        for bad in [
+            strs(&["-p"]),
+            strs(&["--package="]),
+            strs(&["--html"]),
+            strs(&["-p", "--html"]),
+            strs(&["--package", "-p"]),
+            strs(&["--package=--lcov"]),
+        ] {
+            assert!(parse_args(&bad).is_err(), "expected `{bad:?}` to be rejected");
         }
         for excluded in EXCLUDED_PACKAGES {
             assert!(parse_args(&strs(&["-p", excluded])).is_err());
@@ -223,7 +233,7 @@ mod tests {
                 ]))
             )
         );
-        assert!(IGNORE_FILENAME_REGEX.contains(r"[/\\]"));
+        assert!(IGNORE_FILENAME_REGEX.contains(r"[/\\]") && IGNORE_FILENAME_REGEX.contains(r"tools[/\\]interop-corpus"));
         for r in steps.iter().skip(2) {
             assert_eq!(r.get(..4), Some(strs(&["llvm-cov", "report", "--ignore-filename-regex", IGNORE_FILENAME_REGEX]).as_slice()));
         }

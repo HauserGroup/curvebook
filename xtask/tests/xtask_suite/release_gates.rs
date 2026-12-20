@@ -1120,6 +1120,20 @@ fn linux_tarball_install_and_uninstall_scripts_handle_spaces_and_preserve_user_d
     let bad_flag = Command::new("sh").arg(archive_root.join("install.sh")).arg("--bogus").output().map_err(|e| format!("install.sh --bogus: {e}"))?;
     assert!(!bad_flag.status.success(), "unknown flag must fail closed");
 
+    // HV-658: relative --prefix must be rejected before writing broken relative Exec=/TryExec= entries.
+    let rel_prefix = Command::new("sh")
+        .arg(archive_root.join("install.sh"))
+        .args(["--prefix", "./local-cb"])
+        .env("HOME", &home_space)
+        .output()
+        .map_err(|e| format!("install.sh relative --prefix: {e}"))?;
+    assert!(!rel_prefix.status.success(), "relative --prefix must fail closed");
+    assert!(
+        String::from_utf8_lossy(&rel_prefix.stderr).contains("absolute path"),
+        "expected absolute-path error, got: {}",
+        String::from_utf8_lossy(&rel_prefix.stderr)
+    );
+
     assert_linux_install_escapes_special_desktop_chars(&archive_root, &fx.path, &home_space)?;
 
     Ok(())

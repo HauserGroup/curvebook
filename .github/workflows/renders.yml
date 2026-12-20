@@ -8,6 +8,12 @@ on:
       - ".github/workflows/renders.yml"
       - "apps/curvebook/**"
       - "crates/ui-egui/**"
+      - "crates/ui-kit/**"
+      - "crates/ui-nav/**"
+      - "crates/chart/**"
+      - "crates/chart-core/**"
+      - "crates/render/**"
+      - "crates/palette/**"
 
 permissions:
   contents: read
@@ -42,7 +48,7 @@ jobs:
         with:
           prefix-key: v0-rust-renders
           shared-key: ${{ runner.os }}-${{ runner.arch }}
-          save-if: 'true'
+          save-if: ${{ github.event_name != 'pull_request' }}
       - name: Render screenshots at 1.0x and 2.0x
         shell: bash
         run: |

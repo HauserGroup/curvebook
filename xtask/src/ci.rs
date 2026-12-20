@@ -69,13 +69,21 @@ fn run_stage(root: &Path, stage: &str) -> Result<(), String> {
 /// is a separate rustc lint and stays off here.
 const RUSTDOC_FLAGS: &str = "-D warnings";
 
+fn merge_rustdocflags(existing: Option<&str>) -> String {
+    match existing.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(prev) => format!("{prev} {RUSTDOC_FLAGS}"),
+        None => String::from(RUSTDOC_FLAGS),
+    }
+}
+
 /// Build the workspace API docs and fail on any rustdoc warning, so doc links cannot rot silently.
 fn rustdoc(root: &Path) -> Result<(), String> {
     let args = ["doc", "--locked", "--workspace", "--no-deps"];
-    println!("+ RUSTDOCFLAGS=\"{RUSTDOC_FLAGS}\" cargo {}", args.join(" "));
-    let status = std::process::Command::new("cargo")
+    let flags = merge_rustdocflags(std::env::var("RUSTDOCFLAGS").ok().as_deref());
+    println!("+ RUSTDOCFLAGS=\"{flags}\" cargo {}", args.join(" "));
+    let status = crate::cargo_command()
         .current_dir(root)
-        .env("RUSTDOCFLAGS", RUSTDOC_FLAGS)
+        .env("RUSTDOCFLAGS", &flags)
         .args(args)
         .status()
         .map_err(|e| format!("cargo {}: {e}", args.join(" ")))?;
@@ -276,6 +284,9 @@ mod tests {
 
     #[test]
     fn archived_tests_do_not_rebuild_or_override_the_archived_feature_selection() {
+        assert_eq!(super::merge_rustdocflags(None), "-D warnings");
+        assert_eq!(super::merge_rustdocflags(Some("   ")), "-D warnings");
+        assert_eq!(super::merge_rustdocflags(Some("--cfg docsrs")), "--cfg docsrs -D warnings");
         let args = test_args(Path::new("."), false, Some("tests.tar.zst"));
         assert!(args.windows(2).any(|pair| pair == ["--archive-file", "tests.tar.zst"]));
         assert!(!args.iter().any(|arg| ["--workspace", "--all-targets", "--locked"].contains(&arg.as_str())));

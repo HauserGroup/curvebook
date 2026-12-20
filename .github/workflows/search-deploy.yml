@@ -197,7 +197,9 @@ jobs:
             test -f "$m"
             parts+=(-F "$m=@$m;filename=$m;type=application/javascript+module")
           done
-          http_code="$(curl -sS -K "$cfg" -X PUT \
+          http_code="$(curl -sS --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 --retry 3 --retry-delay 2 \
+            -K "$cfg" -X PUT \
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/curvebook-search" \
             "${parts[@]}" -o "$resp" -w '%{http_code}')"
           python3 - "$http_code" "$resp" <<'PY'

@@ -139,14 +139,14 @@ fn check_source_hygiene_cached_with_baselines(
             }
             if !exempt_process {
                 scan_patterns(&rel, prod, "raw-thread-spawn", &[RAW_THREAD_SPAWN_PATTERNS], RAW_THREAD_SPAWN_PREFILTER, violations);
-                scan_use_statements(&rel, prod, "raw-thread-spawn", &[RAW_THREAD_SPAWN_PATTERNS], "", violations);
+                scan_use_statements(&rel, prod, "raw-thread-spawn", &[RAW_THREAD_SPAWN_PATTERNS, "std::thread::*"], "std::thread thread", violations);
             }
             if in_ambient_fs_scope {
                 let in_baseline = baselines.raw_ambient_fs.contains(&rel.as_str());
                 let mut probe = Vec::new();
                 let target = if in_baseline { &mut probe } else { &mut *violations };
                 scan_patterns(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], RAW_AMBIENT_FS_PREFILTER, target);
-                scan_use_statements(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS], "", target);
+                scan_use_statements(&rel, prod, "raw-ambient-fs", &[RAW_AMBIENT_FS_PATTERNS, "std::fs::*"], "std::fs fs", target);
                 scan_canonicalize_method_calls(&rel, prod, target);
                 if in_baseline && !probe.is_empty() {
                     used_raw_ambient_fs.insert(rel.clone());
@@ -490,6 +490,9 @@ mod tests {
         dir.write("crates/mcp/src/bad_method.rs", "pub fn f(p: &std::path::Path) { let _ = p\n    .canonicalize ();\n}\n");
         dir.write("crates/engine/src/bad_file_options.rs", "pub fn f() { let _ = std::fs::File::options().write(true); }\n");
         dir.write("crates/format/src/bad_assoc.rs", "use std::path::Path;\npub fn f(p: &Path) { let _ = Some(p).map(Path::canonicalize); }\n");
+        // HV-631: module aliases and glob imports of std::fs must not bypass raw-ambient-fs.
+        dir.write("crates/engine/src/bad_fs_alias.rs", "use std::fs as f;\npub fn g() { let _ = f::OpenOptions::new(); }\n");
+        dir.write("crates/engine/src/bad_fs_glob.rs", "use std::fs::*;\npub fn g() { let _ = OpenOptions::new(); }\n");
         dir.write(
             "crates/engine/src/ok_field.rs",
             "pub struct S { canonicalize: fn(&str) -> &str }\npub fn f(s: &S) { let _ = (s.canonicalize)(\"x\"); }\n",
@@ -514,6 +517,8 @@ mod tests {
             "crates/mcp/src/bad_method.rs",
             "crates/engine/src/bad_file_options.rs",
             "crates/format/src/bad_assoc.rs",
+            "crates/engine/src/bad_fs_alias.rs",
+            "crates/engine/src/bad_fs_glob.rs",
         ] {
             assert!(hyg.iter().any(|v| v.path == expected && v.rule == "raw-ambient-fs"), "expected raw-ambient-fs for {expected}, got {hyg:?}");
         }
@@ -535,12 +540,21 @@ mod tests {
         dir.write("crates/engine/src/bad_std.rs", "pub fn f() { let _ = std::thread::spawn(|| {}); }\n");
         dir.write("crates/engine/src/bad_short.rs", "use std::thread;\npub fn f() { let _ = thread::spawn(|| {}); }\n");
         dir.write("crates/engine/src/bad_use.rs", "use std::thread::{self, spawn};\npub fn f() { let _ = spawn(|| {}); }\n");
+        // HV-631: module aliases and glob imports of std::thread must not bypass raw-thread-spawn.
+        dir.write("crates/engine/src/bad_alias.rs", "use std::thread as t;\npub fn f() { let _ = t::spawn(|| {}); }\n");
+        dir.write("crates/engine/src/bad_glob.rs", "use std::thread::*;\npub fn f() { let _ = spawn(|| {}); }\n");
         dir.write("crates/engine/src/ok_builder.rs", "pub fn f() { let _ = std::thread::Builder::new().name(\"w\".into()).spawn(|| {}); }\n");
         dir.write("crates/engine/src/ok_test.rs", "#[cfg(test)] mod t { fn f() { let _ = std::thread::spawn(|| {}); } }\n");
         dir.write("crates/platform/src/ok_platform.rs", "pub fn f() { let _ = std::thread::spawn(|| {}); }\n");
         dir.write("crates/engine/tests/ok_integ.rs", "fn f() { let _ = std::thread::spawn(|| {}); }\n");
         let hyg = check_source_hygiene(dir.path());
-        for expected in ["crates/engine/src/bad_std.rs", "crates/engine/src/bad_short.rs", "crates/engine/src/bad_use.rs"] {
+        for expected in [
+            "crates/engine/src/bad_std.rs",
+            "crates/engine/src/bad_short.rs",
+            "crates/engine/src/bad_use.rs",
+            "crates/engine/src/bad_alias.rs",
+            "crates/engine/src/bad_glob.rs",
+        ] {
             assert!(hyg.iter().any(|v| v.path == expected && v.rule == "raw-thread-spawn"), "expected raw-thread-spawn for {expected}, got {hyg:?}");
         }
         for allowed in [

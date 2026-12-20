@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::scan_util::{collect_files_no_symlinks, has_ext_ci, read_dir_paths_sorted, rel_slash_lossy, walk_rel_files};
+use crate::scan_util::{collect_files_no_symlinks, has_ext_ci, read_dir_paths_sorted, rel_slash_lossy, strip_hash_comment, walk_rel_files};
 
 const ACTIONLINT_CONFIG: &str = ".github/actionlint.yaml";
 const REQUIRE_WORKFLOW_LINT_ENV: &str = "CURVEBOOK_REQUIRE_WORKFLOW_LINT";
@@ -86,7 +86,7 @@ pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String
     for rel in workflows.iter().chain(actions.iter()) {
         let text = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
         for (idx, line) in text.lines().enumerate() {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let trimmed = strip_hash_comment(line, true).trim();
             if let Some(val) = trimmed.strip_prefix("toolchain:") {
                 let v = val.trim().trim_matches(|c| c == '\'' || c == '"');
                 if !v.is_empty() && !v.contains("${{") && v != "nightly" && v != "stable" && v != "beta" {
@@ -97,9 +97,13 @@ pub fn check_toolchain_pins(root: &Path, workflows: &[String], actions: &[String
                     ));
                 }
             }
-            if let Some(rest) = trimmed.split("--default-toolchain").nth(1) {
-                let tok = rest.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
-                if !tok.is_empty() && !tok.starts_with('$') && tok != "nightly" {
+            for rest in trimmed.split("--default-toolchain").skip(1) {
+                if !rest.starts_with('=') && !rest.starts_with(char::is_whitespace) {
+                    continue;
+                }
+                let after_eq = rest.strip_prefix('=').unwrap_or(rest);
+                let tok = after_eq.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '\'' || c == '"');
+                if !tok.is_empty() && !tok.starts_with('$') && !tok.contains("${{") && tok != "nightly" {
                     return Err(format!(
                         "{}:{}: hardcoded `--default-toolchain {tok}` (rust-toolchain.toml pins `{pinned}`); derive it from `rust-toolchain.toml` instead",
                         rel,
@@ -339,6 +343,27 @@ mod tests {
                 .unwrap_err()
                 .contains("hardcoded `--default-toolchain")
         );
+        // HV-654: parameterized `--default-toolchain=$VAR` passes, while `#` inside quotes cannot hide a hardcoded pin.
+        dir.write(
+            ".github/workflows/a.yml",
+            "name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: rustup-init --default-toolchain=\"$TOOLCHAIN\" --default-toolchain=${{ env.TC }}\n",
+        );
+        assert!(check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions).is_ok());
+        for bad_line in [
+            "echo \"a # b\" && rustup-init --default-toolchain 1.85.0",
+            "rustup-init --default-toolchain=\"$TOOLCHAIN\" && rustup-init --default-toolchain=1.85.0",
+        ] {
+            dir.write(
+                ".github/workflows/a.yml",
+                &format!("name: A\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {bad_line}\n"),
+            );
+            assert!(
+                check_toolchain_pins(dir.path(), &[String::from(".github/workflows/a.yml")], &actions)
+                    .unwrap_err()
+                    .contains("hardcoded `--default-toolchain"),
+                "expected hardcoded pin error for `{bad_line}`"
+            );
+        }
 
         assert!(report_lint_outcome(false, false, 1, 0).unwrap_err().contains("actionlint"));
         assert!(report_lint_outcome(false, false, 1, 2).unwrap_err().contains("neither `actionlint` nor `shellcheck`"));
