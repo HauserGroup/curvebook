@@ -650,7 +650,7 @@ _34 verified findings (`CB-1301`–`CB-1334`; 0 `P0`, 4 `P1`, 12 `P2`, 18 `P3`).
 
 ### Audit wave `8bef31c5..c58b00b4` (Passes 1–4)
 
-_Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved verbatim by the crate-extraction PRs (moved code was audited in the previous wave), plus completeness checks of the `CB-1252`–`CB-1334` remediation PRs (#538–#545). Findings are recorded as each review area is verified; this block grows until all areas are covered._
+_Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved verbatim by the crate-extraction PRs (moved code was audited in the previous wave), plus completeness checks of the `CB-1252`–`CB-1334` remediation PRs (#538–#545). All seven review areas completed Passes 1–4: 43 verified findings (`CB-1335`–`CB-1377`; 0 `P0`, 0 `P1`, 12 `P2`, 31 `P3`; 12 Pass 1, 6 Pass 2, 2 Pass 3, 23 Pass 4), including 9 incomplete fixes of earlier findings (`CB-1255`, `CB-1256`, `CB-1259`, `CB-1269`, `CB-1273`, `CB-1305`, `CB-1306`, `CB-1314`, `CB-1325`) and 2 side effects of the `CB-1253` and `CB-1316` fixes. Passes with no verified finding in an area are omitted from that area's block._
 
 #### Area: rendering, charts, text, SVG/PDF, figure integrity · file formats, import, transforms · statistics core/categorical/regression/survival, scales
 
