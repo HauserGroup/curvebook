@@ -726,7 +726,7 @@ mod tests {
         std::fs::create_dir_all(&unreadable_tests).unwrap();
         std::fs::set_permissions(&unreadable_tests, std::fs::Permissions::from_mode(0o000)).unwrap();
         let _guard_tests = ChmodGuard(unreadable_tests.clone());
-        if std::fs::read_dir(&unreadable_tests).is_ok() {
+        if crate::scan_util::read_dir_paths_sorted(&unreadable_tests).is_ok() {
             return; // running as root ignores 0o000 permissions
         }
 

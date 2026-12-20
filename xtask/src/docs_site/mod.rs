@@ -9,12 +9,12 @@ pub mod template;
 pub mod verify;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use curvebook_platform::{read_regular_file_bytes, write_atomic};
 
 use crate::pages_site::resolve_path_for_containment;
-use crate::scan_util::{collect_files_no_symlinks, is_real_dir, is_regular_file};
+use crate::scan_util::{ScratchDir, collect_files_no_symlinks, is_real_dir, is_regular_file, workspace_version_or_pkg};
 use sitemap::{GeneratedSite, assemble_site};
 use template::{ManualSnapshotEntry, SiteMeta, render_manual_versions_index};
 use verify::{SnapshotDir, collect_snapshot_dirs, verify_manual_snapshot_build, verify_site};
@@ -47,7 +47,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
         }
         seo::write_not_found_page(root)?;
         let manual_dir = crate::pages_site::default_manual_dir(root);
-        let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, None)?;
+        let built = build_manual_into(root, &workspace_version_or_pkg(root), &manual_dir, "workspace", false, None)?;
         println!(
             "docs-site: wrote {} and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
             seo::NOT_FOUND_REL_PATH,
@@ -78,7 +78,7 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
         }
         let (manual_dir, version) = (
             resolve_opt_path(root, opts.manual_dir.or(opts.output)).unwrap_or_else(|| crate::pages_site::default_manual_dir(root)),
-            workspace_version(root),
+            workspace_version_or_pkg(root),
         );
         let built = build_manual_into(root, &version, &manual_dir, "workspace", false, None)?;
         if opts.check {
@@ -161,16 +161,9 @@ fn resolve_opt_path(root: &Path, opt: Option<PathBuf>) -> Option<PathBuf> {
     opt.map(|p| if p.is_absolute() { p } else { root.join(p) })
 }
 
-fn workspace_version(root: &Path) -> String {
-    std::fs::read_to_string(root.join("Cargo.toml"))
-        .ok()
-        .and_then(|t| crate::version::read_workspace_version(&t).ok())
-        .unwrap_or_else(|| String::from(env!("CARGO_PKG_VERSION")))
-}
-
 fn preview_meta(root: &Path) -> SiteMeta {
     SiteMeta {
-        version_label: format!("v{} (local preview)", workspace_version(root)),
+        version_label: format!("v{} (local preview)", workspace_version_or_pkg(root)),
         commit_sha: git_head_query(root, &["rev-parse", "HEAD"]).filter(|s| s.len() == 40),
         release_date: git_head_query(root, &["show", "-s", "--format=%cs", "HEAD"]),
         is_release_snapshot: false,
@@ -189,15 +182,6 @@ fn reject_output_inside_docs(root: &Path, target_dir: &Path, label: &str) -> Res
     Ok(())
 }
 
-struct TempDirCleanup(Option<PathBuf>);
-impl Drop for TempDirCleanup {
-    fn drop(&mut self) {
-        if let Some(ref dir) = self.0 {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-    }
-}
-
 fn run_check_into(root: &Path, out_dir: &Path, explicit_manual_dir: Option<&Path>, custom_output: bool) -> Result<(), String> {
     reject_output_inside_docs(root, out_dir, "docs-site preview")?;
     let p_meta = preview_meta(root);
@@ -208,16 +192,12 @@ fn run_check_into(root: &Path, out_dir: &Path, explicit_manual_dir: Option<&Path
         verify_site(root, out_dir, &site_a, manual_dir, None, None)?;
     } else {
         let (manual_dir, _cleanup) = if custom_output {
-            let dir = root.join("target").join(format!(
-                ".docs-manual-check-{}-{}",
-                std::process::id(),
-                SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
-            ));
-            (dir.clone(), TempDirCleanup(Some(dir)))
+            let scratch = ScratchDir::new_in(&root.join("target"), ".docs-manual-check", "run")?;
+            (scratch.path().to_path_buf(), Some(scratch))
         } else {
-            (crate::pages_site::default_manual_dir(root), TempDirCleanup(None))
+            (crate::pages_site::default_manual_dir(root), None)
         };
-        let built = build_manual_into(root, &workspace_version(root), &manual_dir, "workspace", false, Some(head_info))?;
+        let built = build_manual_into(root, &workspace_version_or_pkg(root), &manual_dir, "workspace", false, Some(head_info))?;
         verify_site(root, out_dir, &site_a, &manual_dir, Some(&built.site), Some(&built.generated_root))?;
     }
     println!(

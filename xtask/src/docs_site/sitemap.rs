@@ -63,101 +63,61 @@ impl SectionDef {
     }
 }
 
-const fn sec(id: &'static str, title: &'static str, nav_group: NavGroup, summary: &'static str) -> SectionDef {
-    SectionDef { id, title, nav_group, summary }
-}
 const GS: NavGroup = NavGroup::GettingStarted;
 const RF: NavGroup = NavGroup::Reference;
 const AU: NavGroup = NavGroup::Automation;
 const SP: NavGroup = NavGroup::Support;
 
-const BETA_SECTIONS: &[SectionDef] = &[
-    sec(
-        "get-started",
-        "Getting started",
-        GS,
-        "Installing CurveBook, checking your download, fonts, a first tour of the desktop app, and connecting an AI assistant.",
-    ),
-    sec(
-        "workflows",
-        "Example workflows",
-        GS,
-        "Step-by-step lab workflows covering file conversion, one-way ANOVA, dose-response EC50 fitting, Kaplan–Meier survival, and publication figures.",
-    ),
-    sec(
-        "using-the-app",
-        "Using the app",
-        RF,
-        "Desktop workspace layout, navigator and sheet lifecycle, menus and dialogs, accessibility, capability map, and auto-generated keyboard shortcuts.",
-    ),
-    sec(
-        "concepts",
-        "Concepts",
-        RF,
-        "How projects are organized: the five sheet types, automatic recalculation, exclusions that keep your data, checkpoints, and undo.",
-    ),
-    sec(
-        "tables",
-        "Data tables and formulas",
-        RF,
-        "Table types, replicate and summary subcolumns, Calculated Variables formulas, and linked data transforms.",
-    ),
-    sec(
-        "analyses",
-        "Analyses",
-        RF,
-        "Statistical tests, their assumptions and diagnostics, edge cases, literature references, and how results were verified.",
-    ),
-    sec(
-        "fitting",
-        "Curve fitting",
-        RF,
-        "The built-in equation library, nonlinear solvers, weighting, robust and ROUT fitting, confidence bands, and custom equation and ODE models.",
-    ),
-    sec(
-        "graphs",
-        "Graphs and page layouts",
-        RF,
-        "Graph types, axis scales, frames, colour palettes, multi-panel page layouts, and vector and image export for publication.",
-    ),
-    sec(
-        "files",
-        "Files, import and export",
-        RF,
-        "Project, folder, and template formats, importing and exporting other formats, crash recovery, and JSON Schemas.",
-    ),
-    sec(
-        "settings",
-        "Settings and languages",
-        RF,
-        "Preference settings, custom shortcuts, supported interface languages, and regional number formats.",
-    ),
-    sec("glossary", "Glossary", RF, "Definitions of statistical and software terms, plus an A–Z index."),
-    sec(
-        "automation",
-        "Automation",
-        AU,
-        "The MCP server, curvebook-cli subcommands, the local --control protocol, curvebook.batch.v1 manifests, and command catalogs.",
-    ),
-    sec(
-        "troubleshooting",
-        "Troubleshooting and known issues",
-        SP,
-        "Fixing font, MCP, file recovery, and curve-fit problems, and the known limits of this release.",
-    ),
-    sec(
-        "privacy-security",
-        "Privacy, licences and security",
-        SP,
-        "Offline use without telemetry, local-only connections, dual licensing, the clean-room policy, and reporting security issues.",
-    ),
-    sec(
-        "contribute",
-        "Contribute",
-        SP,
-        "Architecture, clean-room rules, CI stages, extending analyses/commands, localization, and releasing snapshots.",
-    ),
-];
+macro_rules! sections {
+    ($($id:literal ($nav:ident) => $title:literal | $summary:literal;)*) => {
+        &[$(SectionDef { id: $id, title: $title, nav_group: $nav, summary: $summary }),*]
+    };
+}
+
+macro_rules! manual_pages {
+    ($($rel:literal $(in $sec:literal)? => $title:literal | $desc:literal;)*) => {
+        &[$(ManualPageDescriptor {
+            rel_path: $rel,
+            title: $title,
+            description: $desc,
+            section_id: manual_pages!(@sec $($sec)?),
+        }),*]
+    };
+    (@sec) => { None };
+    (@sec $sec:literal) => { Some($sec) };
+}
+
+macro_rules! guides {
+    ($($sec:literal : $stem:literal => $title:literal | $desc:literal $(@ $repo:literal)?;)*) => {
+        &[$(GuideDescriptor {
+            rel_path: concat!($stem, ".html"),
+            title: $title,
+            description: $desc,
+            section_id: $sec,
+            repo_path: guides!(@repo $stem $(, $repo)?),
+        }),*]
+    };
+    (@repo $stem:literal) => { concat!("docs/reference/", $stem, ".md") };
+    (@repo $stem:literal, $repo:literal) => { $repo };
+}
+
+const BETA_SECTIONS: &[SectionDef] = sections! {
+    "get-started" (GS) => "Getting started" | "Installing CurveBook, checking your download, fonts, a first tour of the desktop app, and connecting an AI assistant.";
+    "workflows" (GS) => "Example workflows" | "Step-by-step lab workflows covering file conversion, one-way ANOVA, dose-response EC50 fitting, Kaplan–Meier survival, and publication figures.";
+    "using-the-app" (RF) => "Using the app" | "Desktop workspace layout, navigator and sheet lifecycle, menus and dialogs, accessibility, capability map, and auto-generated keyboard shortcuts.";
+    "concepts" (RF) => "Concepts" | "How projects are organized: the five sheet types, automatic recalculation, exclusions that keep your data, checkpoints, and undo.";
+    "tables" (RF) => "Data tables and formulas" | "Table types, replicate and summary subcolumns, Calculated Variables formulas, and linked data transforms.";
+    "analyses" (RF) => "Analyses" | "Statistical tests, their assumptions and diagnostics, edge cases, literature references, and how results were verified.";
+    "fitting" (RF) => "Curve fitting" | "The built-in equation library, nonlinear solvers, weighting, robust and ROUT fitting, confidence bands, and custom equation and ODE models.";
+    "graphs" (RF) => "Graphs and page layouts" | "Graph types, axis scales, frames, colour palettes, multi-panel page layouts, and vector and image export for publication.";
+    "files" (RF) => "Files, import and export" | "Project, folder, and template formats, importing and exporting other formats, crash recovery, and JSON Schemas.";
+    "settings" (RF) => "Settings and languages" | "Preference settings, custom shortcuts, supported interface languages, and regional number formats.";
+    "glossary" (RF) => "Glossary" | "Definitions of statistical and software terms, plus an A–Z index.";
+    "automation" (AU) => "Automation" | "The MCP server, curvebook-cli subcommands, the local --control protocol, curvebook.batch.v1 manifests, and command catalogs.";
+    "troubleshooting" (SP) => "Troubleshooting and known issues" | "Fixing font, MCP, file recovery, and curve-fit problems, and the known limits of this release.";
+    "privacy-security" (SP) => "Privacy, licences and security" | "Offline use without telemetry, local-only connections, dual licensing, the clean-room policy, and reporting security issues.";
+    "contribute" (SP) => "Contribute" | "Architecture, clean-room rules, CI stages, extending analyses/commands, localization, and releasing snapshots.";
+};
 
 const CONTRIBUTOR_GITHUB_GUIDES: &[(&str, &str, &str)] = &[
     ("AGENTS rules and workspace policy", "AGENTS.md", "Repository contributor rules, task reading guide, and core engineering invariants."),
@@ -203,93 +163,29 @@ pub(crate) struct ManualPageDescriptor {
     pub(crate) section_id: Option<&'static str>,
 }
 
-const fn manual_page(
-    rel_path: &'static str,
-    title: &'static str,
-    description: &'static str,
-    section_id: Option<&'static str>,
-) -> ManualPageDescriptor {
-    ManualPageDescriptor { rel_path, title, description, section_id }
-}
+pub(crate) const MANUAL_HUB_PAGES: &[ManualPageDescriptor] = manual_pages! {
+    "index.html" => "CurveBook reference manual" | "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.";
+    "reference.html" => "Reference" | "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.";
+    "support.html" => "Support" | "Troubleshooting, known issues, offline privacy guarantees, dual licensing, security reporting, and contributor guides.";
+};
 
-pub(crate) const MANUAL_HUB_PAGES: &[ManualPageDescriptor] = &[
-    manual_page(
-        "index.html",
-        "CurveBook reference manual",
-        "Section map and typed reference manual for CurveBook statistical analyses, curve fitting, graphics, MCP, and CLI automation.",
-        None,
-    ),
-    manual_page(
-        "reference.html",
-        "Reference",
-        "Grouped reference directory for CurveBook concepts, data tables, statistical analyses, curve fitting, graphs, files, settings, and glossary.",
-        None,
-    ),
-    manual_page(
-        "support.html",
-        "Support",
-        "Troubleshooting, known issues, offline privacy guarantees, dual licensing, security reporting, and contributor guides.",
-        None,
-    ),
-];
+pub(crate) const MANUAL_REGISTRY_PAGES: &[ManualPageDescriptor] = manual_pages! {
+    "registry/tables.html" in "tables" => "Tables, analyses and error codes registry" | "Live typed registry of table archetypes, subcolumn modes, analysis kinds, and engine error codes.";
+    "registry/equations.html" in "fitting" => "Parametric equations and fitting registry" | "Live typed registry of built-in nonlinear regression equations, parameters, and constraints.";
+    "registry/graphs.html" in "graphs" => "Graphs, scales and palettes registry" | "Live typed registry of graph kinds, axis scales, error bar options, palettes, and layout features.";
+    "registry/formats.html" in "files" => "Formats and schemas registry" | "Live typed registry of supported import/export formats, archive schemas, and user preference keys.";
+    "registry/commands.html" in "automation" => "Engine and UI command registry" | "Live typed registry of CurveBook engine commands and desktop UI actions.";
+    "registry/shortcuts.html" in "using-the-app" => "Keyboard shortcuts and UI commands" | "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.";
+    "registry/mcp-tools.html" in "automation" => "MCP tools, toolsets, resources and prompts" | "Live typed registry of CurveBook Model Context Protocol tools, resource URI schemes, and prompts.";
+    "registry/cli.html" in "automation" => "CLI subcommands and flags registry" | "Live typed registry of headless curvebook-cli subcommands and flags.";
+};
 
-pub(crate) const MANUAL_REGISTRY_PAGES: &[ManualPageDescriptor] = &[
-    manual_page(
-        "registry/tables.html",
-        "Tables, analyses and error codes registry",
-        "Live typed registry of table archetypes, subcolumn modes, analysis kinds, and engine error codes.",
-        Some("tables"),
-    ),
-    manual_page(
-        "registry/equations.html",
-        "Parametric equations and fitting registry",
-        "Live typed registry of built-in nonlinear regression equations, parameters, and constraints.",
-        Some("fitting"),
-    ),
-    manual_page(
-        "registry/graphs.html",
-        "Graphs, scales and palettes registry",
-        "Live typed registry of graph kinds, axis scales, error bar options, palettes, and layout features.",
-        Some("graphs"),
-    ),
-    manual_page(
-        "registry/formats.html",
-        "Formats and schemas registry",
-        "Live typed registry of supported import/export formats, archive schemas, and user preference keys.",
-        Some("files"),
-    ),
-    manual_page(
-        "registry/commands.html",
-        "Engine and UI command registry",
-        "Live typed registry of CurveBook engine commands and desktop UI actions.",
-        Some("automation"),
-    ),
-    manual_page(
-        "registry/shortcuts.html",
-        "Keyboard shortcuts and UI commands",
-        "Auto-generated CurveBook keyboard shortcuts and desktop UI commands compiled from UI_COMMANDS and the command registry.",
-        Some("using-the-app"),
-    ),
-    manual_page(
-        "registry/mcp-tools.html",
-        "MCP tools, toolsets, resources and prompts",
-        "Live typed registry of CurveBook Model Context Protocol tools, resource URI schemes, and prompts.",
-        Some("automation"),
-    ),
-    manual_page(
-        "registry/cli.html",
-        "CLI subcommands and flags registry",
-        "Live typed registry of headless curvebook-cli subcommands and flags.",
-        Some("automation"),
-    ),
-];
-
-pub(crate) const AZ_INDEX_PAGE: ManualPageDescriptor = manual_page(
-    "az-index.html",
-    "A–Z reference index",
-    "Alphabetical index of CurveBook analyses, equations, graph kinds, tables, commands, MCP tools, CLI flags, formats, and preferences.",
-    None,
-);
+pub(crate) const AZ_INDEX_PAGE: ManualPageDescriptor = ManualPageDescriptor {
+    rel_path: "az-index.html",
+    title: "A–Z reference index",
+    description: "Alphabetical index of CurveBook analyses, equations, graph kinds, tables, commands, MCP tools, CLI flags, formats, and preferences.",
+    section_id: None,
+};
 
 pub(crate) struct GuideDescriptor {
     pub(crate) rel_path: &'static str,
@@ -299,284 +195,46 @@ pub(crate) struct GuideDescriptor {
     pub(crate) repo_path: &'static str,
 }
 
-const fn guide(
-    rel_path: &'static str,
-    title: &'static str,
-    description: &'static str,
-    section_id: &'static str,
-    repo_path: &'static str,
-) -> GuideDescriptor {
-    GuideDescriptor { rel_path, title, description, section_id, repo_path }
-}
-
-pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = &[
-    guide(
-        "get-started.html",
-        "Install CurveBook",
-        "Download, install, and open CurveBook, make a first graph, update or uninstall, and cite it.",
-        "get-started",
-        "docs/reference/get-started.md",
-    ),
-    guide(
-        "desktop-gui.html",
-        "Your first curve fit",
-        "A 15-minute tutorial: enter dose-response data, fit a curve, exclude a bad point, and export a figure.",
-        "get-started",
-        "docs/reference/desktop-gui.md",
-    ),
-    guide(
-        "mcp-for-beginners.html",
-        "MCP setup for beginners",
-        "Connect an AI assistant to CurveBook through MCP and check that the connection works.",
-        "get-started",
-        "docs/mcp-for-beginners.md",
-    ),
-    guide(
-        "workflows/convert-pzfx-files-to-csv.html",
-        "Convert .prism and .pzfx files to CSV",
-        "Inspect .prism and .pzfx workbooks, export tables to CSV, TSV, or decimal-comma CSV, and convert to .curvebook projects.",
-        "workflows",
-        "docs/reference/workflows/convert-pzfx-files-to-csv.md",
-    ),
-    guide(
-        "workflows/one-way-anova-tukey-export.html",
-        "One-way ANOVA with Tukey, and exporting the results",
-        "Run one-way ANOVA with assumption checks, Tukey/Dunnett, Welch, and Kruskal–Wallis options, add brackets and CLD, and export results.",
-        "workflows",
-        "docs/reference/workflows/one-way-anova-tukey-export.md",
-    ),
-    guide(
-        "workflows/dose-response-curve-ec50.html",
-        "Fit a dose-response curve and find the EC50",
-        "Transform concentrations to log10(X), fit 4PL and 5PL curves, find EC50 with 95% CI, interpolate unknowns, and handle ROUT outliers.",
-        "workflows",
-        "docs/reference/workflows/dose-response-curve-ec50.md",
-    ),
-    guide(
-        "workflows/kaplan-meier-survival-log-rank.html",
-        "Kaplan–Meier survival with log-rank and number at risk",
-        "Estimate Kaplan–Meier survival medians, log-rank and pairwise tests, two-arm hazard ratios, and an X-axis-coupled number-at-risk table.",
-        "workflows",
-        "docs/reference/workflows/kaplan-meier-survival-log-rank.md",
-    ),
-    guide(
-        "workflows/make-a-publication-figure.html",
-        "Make a publication figure",
-        "Choose error bars and colorblind-safe palettes, compose a two-panel journal layout with aligned origins, run preflight, and export.",
-        "workflows",
-        "docs/reference/workflows/make-a-publication-figure.md",
-    ),
-    guide(
-        "workflows/two-group-comparisons.html",
-        "Two-group t-test & Mann–Whitney",
-        "Run unpaired Welch's t-test with effect sizes, check outlier sensitivity with Mann–Whitney U, and switch to paired before–after comparisons.",
-        "workflows",
-        "docs/reference/workflows/two-group-comparisons.md",
-    ),
-    guide(
-        "workflows/two-way-anova-interaction.html",
-        "Two-way ANOVA & interaction plots",
-        "Analyze a two-factor replicated experiment in a Grouped table, test main effects and interactions with Šídák comparisons, and plot grouped bars.",
-        "workflows",
-        "docs/reference/workflows/two-way-anova-interaction.md",
-    ),
-    guide(
-        "workflows/qpcr-tidy-calculated-variables.html",
-        "Tidy qPCR ddCt & formulas",
-        "Compute dCt and relative fold change with formula-bar Calculated Variables on a tidy Multiple Variables table and run a direct Welch's t-test.",
-        "workflows",
-        "docs/reference/workflows/qpcr-tidy-calculated-variables.md",
-    ),
-    guide(
-        "workflows/linear-regression-equation.html",
-        "Linear regression & live equation",
-        "Fit an OLS standard curve with 95% confidence ribbons, place a live best-fit equation annotation, and watch it update when points are excluded.",
-        "workflows",
-        "docs/reference/workflows/linear-regression-equation.md",
-    ),
-    guide(
-        "workflows/contingency-and-roc-curve.html",
-        "Contingency 2×2 & ROC curves",
-        "Evaluate a 2x2 responder table with Fisher's exact test and Baptista–Pike odds ratios alongside a diagnostic DeLong ROC curve and Youden cutoff.",
-        "workflows",
-        "docs/reference/workflows/contingency-and-roc-curve.md",
-    ),
-    guide(
-        "workflows/nested-t-test-pseudoreplication.html",
-        "Nested t-test & pseudoreplication",
-        "Model biological subjects and technical replicates in a Nested table with REML variance partitioning and Kenward–Roger degrees of freedom.",
-        "workflows",
-        "docs/reference/workflows/nested-t-test-pseudoreplication.md",
-    ),
-    guide(
-        "using-the-app.html",
-        "Using the desktop application",
-        "Workspace panes, navigator and sheet lifecycle, menus and dialogs, accessibility, and reaching every scientific capability in the GUI.",
-        "using-the-app",
-        "docs/reference/using-the-app.md",
-    ),
-    guide(
-        "concepts.html",
-        "Concepts and recalculation",
-        "Project structure, the five sheet types, automatic recalculation, exclusions, checkpoints, and undo.",
-        "concepts",
-        "docs/reference/concepts.md",
-    ),
-    guide(
-        "tables.html",
-        "Data tables, formulas and transforms",
-        "Table types, replicate and summary subcolumns, the Calculated Variables formula language, and data transforms.",
-        "tables",
-        "docs/reference/tables.md",
-    ),
-    guide(
-        "analyses.html",
-        "Statistical analyses reference",
-        "Overview, shared settings, multiplicity methods, and category index for every CurveBook statistical analysis and data transform.",
-        "analyses",
-        "docs/reference/analyses.md",
-    ),
-    guide(
-        "interpreting-results.html",
-        "Interpreting P values, confidence intervals, and S-values",
-        "Why CurveBook avoids a default P < 0.05 cutoff, how to read effect sizes and compatibility intervals, and how S-values work.",
-        "analyses",
-        "docs/reference/interpreting-results.md",
-    ),
-    guide(
-        "analyses/transforms.html",
-        "Data transforms & simulations",
-        "Math transforms, normalization, baseline subtraction, transposition, pruning, row statistics, fractions of total, and Monte Carlo simulation.",
-        "analyses",
-        "docs/reference/analyses/transforms.md",
-    ),
-    guide(
-        "analyses/descriptive.html",
-        "Descriptive statistics & distributions",
-        "Column descriptive statistics, normality and lognormality tests, Q–Q coordinates, Grubbs/ROUT outlier detection, and frequency distributions.",
-        "analyses",
-        "docs/reference/analyses/descriptive.md",
-    ),
-    guide(
-        "analyses/column.html",
-        "Column group comparisons",
-        "One-sample and two-group tests, one-way ANOVA, nested tests, Bland–Altman, ROC curves, Levene variance tests, P-value stacks, and statistical power.",
-        "analyses",
-        "docs/reference/analyses/column.md",
-    ),
-    guide(
-        "analyses/grouped.html",
-        "Grouped & multifactor analyses",
-        "Two-way, three-way, and multifactor ANOVA / AR(1) REML mixed-effects models, and multiple row-wise hypothesis tests.",
-        "analyses",
-        "docs/reference/analyses/grouped.md",
-    ),
-    guide(
-        "analyses/xy-regression.html",
-        "XY regression, curves & calibration",
-        "Simple and Deming linear regression, nonlinear regression, simple logistic regression, Passing–Bablok, splines/LOWESS, AUC, and curve calculus.",
-        "analyses",
-        "docs/reference/analyses/xy-regression.md",
-    ),
-    guide(
-        "analyses/survival.html",
-        "Survival & competing-risks analyses",
-        "Kaplan–Meier survival curves, log-rank and Wilcoxon tests, Cox proportional hazards, RMST, and Aalen–Johansen competing-risks CIF with Gray's test.",
-        "analyses",
-        "docs/reference/analyses/survival.md",
-    ),
-    guide(
-        "analyses/contingency.html",
-        "Contingency, proportions & stratified tables",
-        "Contingency tables, Fisher/chi-square tests, odds and risk ratios, rater agreement, exact binomial tests, and Cochran–Mantel–Haenszel stratified tables.",
-        "analyses",
-        "docs/reference/analyses/contingency.md",
-    ),
-    guide(
-        "analyses/multivariate.html",
-        "Multivariate, GLM & covariance models",
-        "Generalized linear models, PCA, PCR, correlation matrices, clustering, MICE multiple imputation, ANCOVA, and one-way MANOVA.",
-        "analyses",
-        "docs/reference/analyses/multivariate.md",
-    ),
-    guide(
-        "fitting.html",
-        "Curve fitting reference",
-        "Nonlinear regression methods, the equation library, weighting, robust and ROUT fitting, confidence bands, custom equations, and ODE models.",
-        "fitting",
-        "docs/reference/fitting.md",
-    ),
-    guide(
-        "graphs.html",
-        "Graphs and page layouts",
-        "Graph types and the tables they plot, axis scales, error bars, colour palettes, and page layouts.",
-        "graphs",
-        "docs/reference/graphs.md",
-    ),
-    guide(
-        "files.html",
-        "Files, import and export",
-        "Project files, unpacked .curvebook.d folders, templates, crash recovery, and the formats CurveBook imports and exports.",
-        "files",
-        "docs/reference/files.md",
-    ),
-    guide(
-        "automation/mcp.html",
-        "MCP server reference",
-        "The CurveBook Model Context Protocol server: transports, tools, toolsets, resources, and prompts.",
-        "automation",
-        "docs/reference/automation/mcp.md",
-    ),
-    guide(
-        "automation/cli.html",
-        "CLI reference (curvebook-cli)",
-        "Command-line subcommands, running engine commands directly, exit codes, and PDF and format options.",
-        "automation",
-        "docs/reference/automation/cli.md",
-    ),
-    guide(
-        "automation/control-and-batch.html",
-        "Control protocol, batch format and errors",
-        "The local --control JSON-lines protocol, curvebook.batch.v1 manifests, run scripts, and engine error codes.",
-        "automation",
-        "docs/reference/automation/control-and-batch.md",
-    ),
-    guide(
-        "automation/batch-recipes.html",
-        "Batch workflow recipes (curvebook.batch.v1)",
-        "Complete curvebook.batch.v1 JSON manifests for ANOVA, dose-response EC50, Kaplan–Meier survival, and multi-panel publication figures.",
-        "automation",
-        "docs/reference/automation/batch-recipes.md",
-    ),
-    guide(
-        "settings.html",
-        "Settings and languages",
-        "Preference settings, custom keyboard shortcuts, interface languages, and regional number formats.",
-        "settings",
-        "docs/reference/settings.md",
-    ),
-    guide(
-        "privacy-security.html",
-        "Privacy, licences and security",
-        "Offline operation without telemetry, local-only control connections, dual licensing, and how to report a vulnerability.",
-        "privacy-security",
-        "docs/reference/privacy-security.md",
-    ),
-    guide(
-        "troubleshooting.html",
-        "Troubleshooting and known issues",
-        "Fixes for common problems with installation, fonts, MCP connections, file recovery, and curve-fit convergence.",
-        "troubleshooting",
-        "docs/reference/troubleshooting.md",
-    ),
-    guide(
-        "glossary.html",
-        "Glossary",
-        "Definitions of the scientific, data, and automation terms used in CurveBook.",
-        "glossary",
-        "docs/reference/glossary.md",
-    ),
-];
+pub(crate) const MANUAL_GUIDES: &[GuideDescriptor] = guides! {
+    "get-started": "get-started" => "Install CurveBook" | "Download, install, and open CurveBook, make a first graph, update or uninstall, and cite it.";
+    "get-started": "desktop-gui" => "Your first curve fit" | "A 15-minute tutorial: enter dose-response data, fit a curve, exclude a bad point, and export a figure.";
+    "get-started": "mcp-for-beginners" => "MCP setup for beginners" | "Connect an AI assistant to CurveBook through MCP and check that the connection works." @ "docs/mcp-for-beginners.md";
+    "workflows": "workflows/convert-pzfx-files-to-csv" => "Convert .prism and .pzfx files to CSV" | "Inspect .prism and .pzfx workbooks, export tables to CSV, TSV, or decimal-comma CSV, and convert to .curvebook projects.";
+    "workflows": "workflows/one-way-anova-tukey-export" => "One-way ANOVA with Tukey, and exporting the results" | "Run one-way ANOVA with assumption checks, Tukey/Dunnett, Welch, and Kruskal–Wallis options, add brackets and CLD, and export results.";
+    "workflows": "workflows/dose-response-curve-ec50" => "Fit a dose-response curve and find the EC50" | "Transform concentrations to log10(X), fit 4PL and 5PL curves, find EC50 with 95% CI, interpolate unknowns, and handle ROUT outliers.";
+    "workflows": "workflows/kaplan-meier-survival-log-rank" => "Kaplan–Meier survival with log-rank and number at risk" | "Estimate Kaplan–Meier survival medians, log-rank and pairwise tests, two-arm hazard ratios, and an X-axis-coupled number-at-risk table.";
+    "workflows": "workflows/make-a-publication-figure" => "Make a publication figure" | "Choose error bars and colorblind-safe palettes, compose a two-panel journal layout with aligned origins, run preflight, and export.";
+    "workflows": "workflows/two-group-comparisons" => "Two-group t-test & Mann–Whitney" | "Run unpaired Welch's t-test with effect sizes, check outlier sensitivity with Mann–Whitney U, and switch to paired before–after comparisons.";
+    "workflows": "workflows/two-way-anova-interaction" => "Two-way ANOVA & interaction plots" | "Analyze a two-factor replicated experiment in a Grouped table, test main effects and interactions with Šídák comparisons, and plot grouped bars.";
+    "workflows": "workflows/qpcr-tidy-calculated-variables" => "Tidy qPCR ddCt & formulas" | "Compute dCt and relative fold change with formula-bar Calculated Variables on a tidy Multiple Variables table and run a direct Welch's t-test.";
+    "workflows": "workflows/linear-regression-equation" => "Linear regression & live equation" | "Fit an OLS standard curve with 95% confidence ribbons, place a live best-fit equation annotation, and watch it update when points are excluded.";
+    "workflows": "workflows/contingency-and-roc-curve" => "Contingency 2×2 & ROC curves" | "Evaluate a 2x2 responder table with Fisher's exact test and Baptista–Pike odds ratios alongside a diagnostic DeLong ROC curve and Youden cutoff.";
+    "workflows": "workflows/nested-t-test-pseudoreplication" => "Nested t-test & pseudoreplication" | "Model biological subjects and technical replicates in a Nested table with REML variance partitioning and Kenward–Roger degrees of freedom.";
+    "using-the-app": "using-the-app" => "Using the desktop application" | "Workspace panes, navigator and sheet lifecycle, menus and dialogs, accessibility, and reaching every scientific capability in the GUI.";
+    "concepts": "concepts" => "Concepts and recalculation" | "Project structure, the five sheet types, automatic recalculation, exclusions, checkpoints, and undo.";
+    "tables": "tables" => "Data tables, formulas and transforms" | "Table types, replicate and summary subcolumns, the Calculated Variables formula language, and data transforms.";
+    "analyses": "analyses" => "Statistical analyses reference" | "Overview, shared settings, multiplicity methods, and category index for every CurveBook statistical analysis and data transform.";
+    "analyses": "interpreting-results" => "Interpreting P values, confidence intervals, and S-values" | "Why CurveBook avoids a default P < 0.05 cutoff, how to read effect sizes and compatibility intervals, and how S-values work.";
+    "analyses": "analyses/transforms" => "Data transforms & simulations" | "Math transforms, normalization, baseline subtraction, transposition, pruning, row statistics, fractions of total, and Monte Carlo simulation.";
+    "analyses": "analyses/descriptive" => "Descriptive statistics & distributions" | "Column descriptive statistics, normality and lognormality tests, Q–Q coordinates, Grubbs/ROUT outlier detection, and frequency distributions.";
+    "analyses": "analyses/column" => "Column group comparisons" | "One-sample and two-group tests, one-way ANOVA, nested tests, Bland–Altman, ROC curves, Levene variance tests, P-value stacks, and statistical power.";
+    "analyses": "analyses/grouped" => "Grouped & multifactor analyses" | "Two-way, three-way, and multifactor ANOVA / AR(1) REML mixed-effects models, and multiple row-wise hypothesis tests.";
+    "analyses": "analyses/xy-regression" => "XY regression, curves & calibration" | "Simple and Deming linear regression, nonlinear regression, simple logistic regression, Passing–Bablok, splines/LOWESS, AUC, and curve calculus.";
+    "analyses": "analyses/survival" => "Survival & competing-risks analyses" | "Kaplan–Meier survival curves, log-rank and Wilcoxon tests, Cox proportional hazards, RMST, and Aalen–Johansen competing-risks CIF with Gray's test.";
+    "analyses": "analyses/contingency" => "Contingency, proportions & stratified tables" | "Contingency tables, Fisher/chi-square tests, odds and risk ratios, rater agreement, exact binomial tests, and Cochran–Mantel–Haenszel stratified tables.";
+    "analyses": "analyses/multivariate" => "Multivariate, GLM & covariance models" | "Generalized linear models, PCA, PCR, correlation matrices, clustering, MICE multiple imputation, ANCOVA, and one-way MANOVA.";
+    "fitting": "fitting" => "Curve fitting reference" | "Nonlinear regression methods, the equation library, weighting, robust and ROUT fitting, confidence bands, custom equations, and ODE models.";
+    "graphs": "graphs" => "Graphs and page layouts" | "Graph types and the tables they plot, axis scales, error bars, colour palettes, and page layouts.";
+    "files": "files" => "Files, import and export" | "Project files, unpacked .curvebook.d folders, templates, crash recovery, and the formats CurveBook imports and exports.";
+    "automation": "automation/mcp" => "MCP server reference" | "The CurveBook Model Context Protocol server: transports, tools, toolsets, resources, and prompts.";
+    "automation": "automation/cli" => "CLI reference (curvebook-cli)" | "Command-line subcommands, running engine commands directly, exit codes, and PDF and format options.";
+    "automation": "automation/control-and-batch" => "Control protocol, batch format and errors" | "The local --control JSON-lines protocol, curvebook.batch.v1 manifests, run scripts, and engine error codes.";
+    "automation": "automation/batch-recipes" => "Batch workflow recipes (curvebook.batch.v1)" | "Complete curvebook.batch.v1 JSON manifests for ANOVA, dose-response EC50, Kaplan–Meier survival, and multi-panel publication figures.";
+    "settings": "settings" => "Settings and languages" | "Preference settings, custom keyboard shortcuts, interface languages, and regional number formats.";
+    "privacy-security": "privacy-security" => "Privacy, licences and security" | "Offline operation without telemetry, local-only control connections, dual licensing, and how to report a vulnerability.";
+    "troubleshooting": "troubleshooting" => "Troubleshooting and known issues" | "Fixes for common problems with installation, fonts, MCP connections, file recovery, and curve-fit convergence.";
+    "glossary": "glossary" => "Glossary" | "Definitions of the scientific, data, and automation terms used in CurveBook.";
+};
 
 enum PageSource {
     Markdown { repo_path: &'static str },

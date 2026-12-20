@@ -523,9 +523,13 @@ pub(crate) struct ScratchDir(PathBuf);
 
 impl ScratchDir {
     pub(crate) fn new(prefix: &str, label: &str) -> Result<Self, String> {
+        Self::new_in(&std::env::temp_dir(), prefix, label)
+    }
+
+    pub(crate) fn new_in(parent: &Path, prefix: &str, label: &str) -> Result<Self, String> {
         let seq = SCRATCH_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-        let path = std::env::temp_dir().join(format!("{prefix}-{label}-{}-{nanos}-{seq}", std::process::id()));
+        let path = parent.join(format!("{prefix}-{label}-{}-{nanos}-{seq}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).map_err(|e| format!("create scratch dir {}: {e}", path.display()))?;
         Ok(Self(path))
@@ -534,6 +538,11 @@ impl ScratchDir {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+}
+
+#[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+pub(crate) fn workspace_version_or_pkg(root: &Path) -> String {
+    crate::version::read_workspace_version_from_root(root).unwrap_or_else(|_| String::from(env!("CARGO_PKG_VERSION")))
 }
 
 impl Drop for ScratchDir {

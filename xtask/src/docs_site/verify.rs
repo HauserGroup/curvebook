@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use curvebook_platform::read_regular_file_bytes;
 
-use super::markdown::parse_fence_open;
+use super::markdown::for_each_fenced_line;
 use super::sitemap::GeneratedSite;
 use super::template::{SEARCH_ACTION, STRICT_CSP, STRICT_CSP_NO_FORMS};
 use crate::scan_util::{
@@ -108,7 +108,7 @@ fn check_software_citation_sync(root: &Path) -> Result<(), String> {
     use curvebook_doc::CURVEBOOK_CITATION;
 
     let read_norm = |rel: &str| std::fs::read_to_string(root.join(rel)).map(|s| normalize_newlines(&s)).map_err(|e| format!("{rel}: {e}"));
-    let ws_ver = crate::version::read_workspace_version(&read_norm("Cargo.toml")?)?;
+    let ws_ver = crate::version::read_workspace_version_from_root(root)?;
     if read_norm("CITATION.cff")? != normalize_newlines(&CURVEBOOK_CITATION.render_citation_cff(&ws_ver)) {
         return Err(String::from("CITATION.cff drifted from curvebook_doc::CURVEBOOK_CITATION (or Cargo.toml version)"));
     }
@@ -134,25 +134,18 @@ fn check_software_citation_sync(root: &Path) -> Result<(), String> {
     )?;
     check_tokens("docs/reference/get-started.md", &get_started, "How to cite section", &["{#how-to-cite}", "CITATION.cff", &plain_ref, &bibtex])?;
     check_tokens("README.md", &readme, "Citing CurveBook section", &["CITATION.cff", &plain_ref, &bibtex])?;
-    match CURVEBOOK_CITATION.concept_doi {
-        None => {
-            for (rel, body) in [
-                ("docs/index.html", &index_html),
-                ("docs/faq.html", &faq_html),
-                ("docs/reference/get-started.md", &get_started),
-                ("README.md", &readme),
-            ] {
-                let lower = body.to_ascii_lowercase();
-                if let Some(f) = ["10.5281/zenodo.", "easy to cite"].into_iter().find(|f| lower.contains(f)) {
-                    return Err(format!("{rel}: `{f}` is forbidden before CURVEBOOK_CITATION.concept_doi is minted and resolving"));
-                }
+    let citation_pages = [("docs/index.html", &index_html), ("docs/reference/get-started.md", &get_started), ("README.md", &readme)];
+    if let Some(doi) = CURVEBOOK_CITATION.concept_doi {
+        for (rel, body) in citation_pages {
+            if !body.contains(doi) {
+                return Err(format!("{rel}: missing minted concept DOI `{doi}`"));
             }
         }
-        Some(doi) => {
-            for (rel, body) in [("docs/index.html", &index_html), ("docs/reference/get-started.md", &get_started), ("README.md", &readme)] {
-                if !body.contains(doi) {
-                    return Err(format!("{rel}: missing minted concept DOI `{doi}`"));
-                }
+    } else {
+        for (rel, body) in citation_pages.into_iter().chain(std::iter::once(("docs/faq.html", &faq_html))) {
+            let lower = body.to_ascii_lowercase();
+            if let Some(f) = ["10.5281/zenodo.", "easy to cite"].into_iter().find(|f| lower.contains(f)) {
+                return Err(format!("{rel}: `{f}` is forbidden before CURVEBOOK_CITATION.concept_doi is minted and resolving"));
             }
         }
     }
@@ -1134,7 +1127,7 @@ fn compute_html_readability_stats(raw: &str) -> HtmlReadabilityStats {
 }
 
 fn is_word_boundary_byte(b: Option<u8>) -> bool {
-    !matches!(b, Some(b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'_'))
+    !b.is_some_and(crate::rust_lex::is_ident_byte)
 }
 
 fn find_repo_internal_path(text: &str) -> Option<&'static str> {
@@ -1147,45 +1140,36 @@ fn find_repo_internal_path(text: &str) -> Option<&'static str> {
 
 fn find_forbidden_guide_id(line: &str) -> Option<&str> {
     let b = line.as_bytes();
+    let digits = |from: usize| b.get(from..).map_or(0, |s| s.iter().take_while(|c| c.is_ascii_digit()).count());
     for i in 0..b.len() {
         if !is_word_boundary_byte(i.checked_sub(1).and_then(|p| b.get(p).copied())) {
             continue;
         }
-        if b[i] == b'R' {
-            let d1 = b.get(i + 1..).map_or(0, |s| s.iter().take_while(|c| c.is_ascii_digit()).count());
-            let d2 = if d1 > 0 && b.get(i + 1 + d1) == Some(&b'.') {
-                b.get(i + 2 + d1..).map_or(0, |s| s.iter().take_while(|c| c.is_ascii_digit()).count())
-            } else {
-                0
-            };
-            if d2 > 0 && is_word_boundary_byte(b.get(i + 2 + d1 + d2).copied()) {
-                return line.get(i..i + 2 + d1 + d2);
-            }
+        let end = if b[i] == b'R' {
+            let d1 = digits(i + 1);
+            let d2 = if d1 > 0 && b.get(i + 1 + d1) == Some(&b'.') { digits(i + 2 + d1) } else { 0 };
+            (d2 > 0).then_some(i + 2 + d1 + d2)
         } else if line.get(i..).is_some_and(|s| s.starts_with("QOL-")) {
-            let d = b.get(i + 4..).map_or(0, |s| s.iter().take_while(|c| c.is_ascii_digit()).count());
-            if d > 0 && is_word_boundary_byte(b.get(i + 4 + d).copied()) {
-                return line.get(i..i + 4 + d);
-            }
+            let d = digits(i + 4);
+            (d > 0).then_some(i + 4 + d)
+        } else {
+            None
+        };
+        if let Some(end) = end.filter(|&e| is_word_boundary_byte(b.get(e).copied())) {
+            return line.get(i..end);
         }
     }
     None
 }
 
 fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
-    let (mut fence, mut words, mut sents, mut code_spans, mut rs_refs) = (None::<(u8, usize)>, 0usize, 0usize, 0usize, 0usize);
-    for line in raw.lines() {
+    let (mut words, mut sents, mut code_spans, mut rs_refs) = (0usize, 0usize, 0usize, 0usize);
+    for_each_fenced_line(raw, |raw_line, in_fence| {
+        if in_fence {
+            return;
+        }
+        let line = raw_line.trim_end_matches(['\r', '\n']);
         let t = line.trim();
-        if let Some((ch, n)) = fence {
-            let cnt = t.bytes().take_while(|&b| b == ch).count();
-            if cnt >= n && t.get(cnt..).is_some_and(|r| r.trim().is_empty()) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(f) = parse_fence_open(t) {
-            fence = Some(f);
-            continue;
-        }
         rs_refs += count_rs_refs(line);
         code_spans += line.bytes().filter(|&b| b == b'`').count() / 2;
         if t.is_empty()
@@ -1195,7 +1179,7 @@ fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
             || t.starts_with("> [!")
             || (t.starts_with("<!--") && t.ends_with("-->"))
         {
-            continue;
+            return;
         }
         let cleaned = t.trim_start_matches('>').trim();
         let w = cleaned.split_whitespace().count();
@@ -1203,7 +1187,7 @@ fn compute_guide_readability_stats(raw: &str) -> (f64, f64, usize) {
             words += w;
             sents += count_sentence_terminators(cleaned, false, true);
         }
-    }
+    });
     let eff = sents.max(usize::from(words > 0));
     (if eff == 0 { 0.0 } else { words as f64 / eff as f64 }, if words == 0 { 0.0 } else { code_spans as f64 * 100.0 / words as f64 }, rs_refs)
 }

@@ -365,7 +365,7 @@ pub fn stage_with_manual(root: &Path, manual_dir: Option<&Path>, out_dir: &Path)
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
             return Err(format!("staging directory {} must be a regular non-symlink directory", out_dir.display()));
         }
-        if std::fs::read_dir(out_dir).map_err(|e| format!("read_dir {}: {e}", out_dir.display()))?.next().is_some() {
+        if !crate::scan_util::read_dir_paths_sorted(out_dir)?.is_empty() {
             return Err(format!("staging directory {} must be empty", out_dir.display()));
         }
     }

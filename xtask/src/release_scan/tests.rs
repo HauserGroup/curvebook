@@ -26,9 +26,12 @@ fn write_exec_script(dir: &TestDir, rel: &str, body: &str) -> PathBuf {
 
 #[cfg(unix)]
 fn write_checksums(dir: &Path) {
-    let mut names: Vec<String> =
-        std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n != CHECKSUMS_FILE).collect();
-    names.sort();
+    let names: Vec<String> = crate::scan_util::read_dir_paths_sorted(dir)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .filter(|n| n != CHECKSUMS_FILE)
+        .collect();
     let body: String = names.iter().map(|n| format!("{}  {n}\n", sha256_hex(&std::fs::read(dir.join(n)).unwrap()))).collect();
     std::fs::write(dir.join(CHECKSUMS_FILE), body).unwrap();
 }
