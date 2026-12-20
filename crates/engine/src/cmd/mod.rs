@@ -11,6 +11,12 @@ use serde_json::{Value, json};
 
 use crate::{CommandOutcome, EngineError, ErrorCode, Session};
 
+#[macro_use]
+mod command_macro;
+#[macro_use]
+mod command_groups_core;
+#[macro_use]
+mod command_groups_analysis_graph;
 pub mod command;
 mod command_access;
 pub mod effects;

@@ -13,7 +13,6 @@ crates/chart-core/src/column_grouped/items.rs	1406
 crates/chart-core/src/column_grouped/mod.rs	2033
 crates/chart/src/multivariate_layout/diagnostics/volcano_ba.rs	1370
 crates/chart-core/src/scales/ticks.rs	1477
-crates/chart-core/src/xy/mod.rs	2063
 crates/chart-core/src/xy/series.rs	2146
 crates/chart/tests/chart_suite/diagnostics_and_distributions.rs	2430
 crates/chart/tests/chart_suite/equations_and_overlays.rs	1576
@@ -24,7 +23,6 @@ crates/doc/src/links.rs	1318
 crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
 crates/doc/src/schema.rs	1433
-crates/engine/src/cmd/command.rs	2058
 crates/engine/src/examples.rs	1477
 crates/engine/src/lib.rs	1633
 crates/engine/tests/core_suite/dag_and_links.rs	2538
@@ -95,7 +93,6 @@ crates/ui-egui/src/egui_shell/intents/mod.rs	1690
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
 crates/ui-egui/src/egui_shell/welcome_hub/mod.rs	1210
-crates/ui-egui/src/lib.rs	2220
 crates/ui-egui/src/modal_predicates.rs	1737
 crates/ui-egui/tests/human_wf_suite/human_wf_01_06.rs	1861
 crates/ui-egui/tests/human_wf_suite/human_wf_59_65.rs	1636
