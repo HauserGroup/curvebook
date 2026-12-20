@@ -1086,7 +1086,7 @@ pub(in crate::solver) fn fit_independent_datasets(
         iterations: max_iterations,
         n_obs,
         n_outliers_excluded,
-        k_free,
+        k_free: pool_k,
         df,
         rss: raw_rss,
         weighted_ss,

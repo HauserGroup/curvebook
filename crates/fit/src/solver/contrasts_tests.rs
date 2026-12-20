@@ -244,3 +244,49 @@ fn contrast_report_ci_method_counts_and_is_potency_parameter() {
         assert!(!is_potency_parameter(name), "unexpected potency parameter: {name}");
     }
 }
+
+#[test]
+fn nanomolar_contrast_profile_ci_stays_finite_and_respects_cancellation() {
+    use std::sync::atomic::AtomicBool;
+
+    // HV-151: on nanomolar-scale Y (SS ~ 1e-20), profile-likelihood contrast CI must remain
+    // Finite (not falsely Open/Wald fallback due to `.max(1.0)` floors), and cancellation must abort.
+    let model = curvebook_fit_models::library::get_builtin_model("straight_line").expect("straight_line");
+    let scale = 1e-9_f64;
+    let xs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    let noise = [0.02, -0.015, 0.01, -0.025, 0.02, -0.01];
+    let ds0 = DatasetSeries {
+        data_set_index: 0,
+        label: "Control".to_owned(),
+        points: xs.iter().zip(noise).map(|(&x, e)| DataPoint::xy(x, (1.0 + 2.0 * x + e) * scale)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let ds1 = DatasetSeries {
+        data_set_index: 1,
+        label: "Treated".to_owned(),
+        points: xs.iter().zip(noise).map(|(&x, e)| DataPoint::xy(x, (1.0 + 3.5 * x - e) * scale)).collect(),
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let config = SolverConfig { compute_profile_ci: false, compute_bands: false, ..SolverConfig::default() };
+    let spec =
+        CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, adjustment: CurveContrastAdjustment::Holm, prefer_profile_ci: true };
+    let report = compute_curve_parameter_contrasts(model.as_ref(), &[ds0.clone(), ds1.clone()], &HookContext::default(), &config, &spec, None)
+        .expect("nanomolar contrasts");
+    assert!(!report.contrasts.is_empty());
+    for c in &report.contrasts {
+        assert_eq!(c.ci_method, ContrastCiMethod::ProfileLikelihood, "fallback={:?}", c.ci_fallback_reason);
+        assert!(matches!((c.ci_lower, c.ci_upper), (CiBound::Finite(lo), CiBound::Finite(hi)) if lo < c.difference && c.difference < hi));
+    }
+
+    let cancelled = AtomicBool::new(true);
+    let err =
+        compute_curve_parameter_contrasts_cancellable(model.as_ref(), &[ds0, ds1], &HookContext::default(), &config, &spec, None, Some(&cancelled))
+            .unwrap_err();
+    assert!(matches!(err, FitError::Cancelled));
+}

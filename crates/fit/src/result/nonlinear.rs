@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use curvebook_doc::result_builder::append_observation_accounting_checklist;
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveParameterContrastSpec, DataSheet, ErrorCode, ModelComparisonQuestion,
+    AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CurveParameterContrastSpec, DataSheet, ErrorCode, FitMethod, ModelComparisonQuestion,
     NonlinearFitSpec, ObservationAccounting, OutlierHandling, ParameterScope, ReplicateFitMode, ResultScalarEntry, ResultSheet, ResultStatus,
     SourceCellId,
 };
@@ -31,7 +31,8 @@ use curvebook_fit_models::dsl::CompiledDslModel;
 use curvebook_fit_models::error::{FitError, FitStatus};
 use curvebook_fit_models::library::{ParametricModel, get_builtin_model};
 use curvebook_fit_models::types::{
-    DatasetSeries, HookContext, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data, filter_datasets_by_range,
+    DatasetSeries, HookContext, collapse_datasets_to_row_means, collapse_datasets_to_row_means_preserving_n, enforce_summary_mode_matrix,
+    extract_fit_data, filter_datasets_by_range,
 };
 
 /// Resolve a model from [`NonlinearFitSpec`] (`custom_dsl` first if present, else `equation_id`
@@ -339,7 +340,11 @@ pub fn execute_nonlinear_analysis_cancellable(
         };
         if config.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
             let mut collapsed = datasets.clone();
-            collapse_datasets_to_row_means(&mut collapsed);
+            if config.method == FitMethod::PoissonDeviance {
+                collapse_datasets_to_row_means_preserving_n(&mut collapsed);
+            } else {
+                collapse_datasets_to_row_means(&mut collapsed);
+            }
             let before = count_obs(&collapsed);
             filter_datasets_by_range(&mut collapsed, config.x_range_filter, config.y_range_filter);
             range_excluded = before.saturating_sub(count_obs(&collapsed));
@@ -358,7 +363,7 @@ pub fn execute_nonlinear_analysis_cancellable(
 
     if let Some(mut acc) = accounting {
         acc.omitted_out_of_range = range_excluded;
-        acc.analyzed = fit.datasets.iter().map(|d| d.n_obs).sum();
+        acc.analyzed = fit.n_obs;
         append_observation_accounting_checklist(&mut result, "Nonlinear regression", &acc, &ignored_non_numeric);
         result.observation_accounting = Some(acc);
     }

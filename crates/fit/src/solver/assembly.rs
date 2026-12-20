@@ -11,6 +11,7 @@ use curvebook_math::sum::NeumaierSum;
 use crate::diagnostics::{CovarianceDiagnostics, compute_rsdr, runs_test_at_alpha};
 use crate::solver::curves::{CurveOverlayContext, InterpolateCtx, build_curve_overlay, interpolate_x_from_y, interpolate_y_from_x, inverse_targets};
 use crate::solver::inference::compute_r_squared;
+use crate::solver::irls::poisson_deviance;
 use crate::solver::layout::{ObsRecord, ParamBinding, ParameterLayout, dsl_budget_error};
 use crate::solver::lm::{LmRunOutput, fd_step_size};
 use crate::solver::results::{FittedDatasetResult, FittedParameterSummary, InferenceAvailability, InterpolatedUnknown, SolverConfig};
@@ -584,16 +585,28 @@ pub(in crate::solver) fn assemble_dataset_results(
             None
         };
 
-        let mut ds_w_ss_acc = NeumaierSum::new();
-        let mut ds_ss_within = NeumaierSum::new();
-        for i in 0..obs.len() {
-            if obs[i].ds_local_idx == ds_local_idx {
-                let wr = lm_out.weighted_res[i];
-                ds_w_ss_acc.add(wr * wr);
-                ds_ss_within.add(obs[i].ss_within);
+        let ds_weighted_ss = if cfg.solver.method == FitMethod::PoissonDeviance {
+            let mut ds_obs_sub = Vec::new();
+            let mut ds_yh_sub = Vec::new();
+            for (rec, &yh) in obs.iter().zip(lm_out.y_hat.iter()) {
+                if rec.ds_local_idx == ds_local_idx {
+                    ds_obs_sub.push(rec.clone());
+                    ds_yh_sub.push(yh);
+                }
             }
-        }
-        let ds_weighted_ss = ds_w_ss_acc.total() + if cfg.solver.method == FitMethod::PoissonDeviance { 0.0 } else { ds_ss_within.total() };
+            poisson_deviance(&ds_obs_sub, &ds_yh_sub).unwrap_or(f64::NAN)
+        } else {
+            let mut ds_w_ss_acc = NeumaierSum::new();
+            let mut ds_ss_within = NeumaierSum::new();
+            for i in 0..obs.len() {
+                if obs[i].ds_local_idx == ds_local_idx {
+                    let wr = lm_out.weighted_res[i];
+                    ds_w_ss_acc.add(wr * wr);
+                    ds_ss_within.add(obs[i].ss_within);
+                }
+            }
+            ds_w_ss_acc.total() + ds_ss_within.total()
+        };
 
         ds_results.push(FittedDatasetResult {
             data_set_index: ds.data_set_index,

@@ -117,10 +117,7 @@ pub(super) fn validate_fit_flag_rules(rules: &FitFlagRules) -> Result<(), FitErr
 }
 
 fn fmt_fit_scalar(value: f64, sig_figs: Option<u8>) -> String {
-    match sig_figs {
-        Some(d) => format_significant_digits(value, d),
-        None => format!("{value:.6}"),
-    }
+    format_significant_digits(value, sig_figs.unwrap_or(6))
 }
 
 pub(super) fn dataset_ci_unavailable(fit: &NonlinearFitResult, dataset_index: Option<usize>) -> bool {
@@ -572,7 +569,12 @@ fn evaluate_dataset_fit_flags(fit: &NonlinearFitResult, ds: &FittedDatasetResult
     if let Some(min_norm_p) = rules.min_normality_p {
         for norm in [&ds.normality, &ds.normality_anderson_darling, &ds.normality_lilliefors_ks].into_iter().flatten() {
             if norm.p_value.is_finite() && norm.p_value < min_norm_p {
-                reasons.push(format!("{} normality p = {:.4} is below threshold {:.4}.", norm.test_name, norm.p_value, min_norm_p));
+                reasons.push(format!(
+                    "{} normality {} is below threshold {}.",
+                    norm.test_name,
+                    super::format_p_eq_or_lt(norm.p_value),
+                    curvebook_math::format_adaptive_scalar(min_norm_p, 4)
+                ));
             }
         }
     }
@@ -581,13 +583,21 @@ fn evaluate_dataset_fit_flags(fit: &NonlinearFitResult, ds: &FittedDatasetResult
             && runs.p_too_few_runs.is_finite()
             && runs.p_too_few_runs < min_lof_p
         {
-            reasons.push(format!("Runs test p = {:.4} is below threshold {:.4}.", runs.p_too_few_runs, min_lof_p));
+            reasons.push(format!(
+                "Runs test {} is below threshold {}.",
+                super::format_p_eq_or_lt(runs.p_too_few_runs),
+                curvebook_math::format_adaptive_scalar(min_lof_p, 4)
+            ));
         }
         if let Some(lof) = &ds.lack_of_fit
             && lof.p_value.is_finite()
             && lof.p_value < min_lof_p
         {
-            reasons.push(format!("Replicates lack-of-fit test p = {:.4} is below threshold {:.4}.", lof.p_value, min_lof_p));
+            reasons.push(format!(
+                "Replicates lack-of-fit test {} is below threshold {}.",
+                super::format_p_eq_or_lt(lof.p_value),
+                curvebook_math::format_adaptive_scalar(min_lof_p, 4)
+            ));
         }
     }
     if let Some(max_out) = rules.max_rout_outliers
@@ -866,9 +876,11 @@ pub(super) fn append_nonlinear_gof_tab(
         );
     }
     if !is_independent && fit.datasets.len() > 1 {
+        let ds_names = dataset_display_names(fit);
         for ds in &fit.datasets {
             if let Some(ds_runs) = &ds.runs_test {
-                gof.push_row(format!("Runs test ({}) P value", ds.label), [p_cell_opt_stars(ds_runs.p_too_few_runs, p_fmt, alpha, show_stars)]);
+                let ds_name = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
+                gof.push_row(format!("Runs test ({ds_name}) P value"), [p_cell_opt_stars(ds_runs.p_too_few_runs, p_fmt, alpha, show_stars)]);
             }
         }
     }

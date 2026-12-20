@@ -545,7 +545,21 @@ where
         return vec![f64::NAN; p];
     }
 
-    let steps: Vec<f64> = theta.iter().map(|&t| 1e-4 * t.abs().max(1.0)).collect();
+    // Press et al. (2007, §5.7): choose an exact power-of-two step near eps^(1/4) * |t| = 2^-13 * |t|
+    // so `t + h` and `t - h` are representable without step-rounding asymmetry across all scales.
+    let steps: Vec<f64> = theta
+        .iter()
+        .map(|&t| {
+            let at = t.abs();
+            if at > 0.0 && at.is_finite() {
+                let exp2 = at.log2().floor() as i32;
+                let h = 2.0_f64.powi(exp2 - 12);
+                if h > 0.0 { h } else { at }
+            } else {
+                2.0_f64.powi(-13)
+            }
+        })
+        .collect();
     let Some(w_flat) = build_hougaard_w_tensor(theta, &f0, &steps, sqrt_weights, j_mat, &mut eval_into) else {
         return vec![f64::NAN; p];
     };
@@ -596,7 +610,7 @@ impl<'a> HougaardAccum<'a> {
             *acc = NeumaierSum::new();
         }
         for m in 0..self.n {
-            let d2 = (fp[m] - 2.0 * f0[m] + fm[m]) * inv_h2;
+            let d2 = ((fp[m] - f0[m]) - (f0[m] - fm[m])) * inv_h2;
             let wd = self.sqrt_weights[m] * d2;
             for (g, acc) in self.accs.iter_mut().enumerate() {
                 acc.add(self.j_mat.get(m, g).unwrap_or(0.0) * wd);
@@ -1324,7 +1338,7 @@ pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult], alpha: f64) -> 
         let pmf = stratified_runs_pmf(per_dataset);
         let p_obs = pmf.get(total_runs).copied().unwrap_or(0.0);
         let p_few: f64 = pmf.iter().take(total_runs.saturating_add(1)).sum();
-        let p_two: f64 = pmf.iter().copied().filter(|&p| p <= p_obs + 1e-12).sum();
+        let p_two: f64 = pmf.iter().copied().filter(|&p| p <= p_obs * (1.0 + 1e-12)).sum();
         (p_few.clamp_or_lo(0.0, 1.0), p_two.clamp_or_lo(0.0, 1.0))
     } else {
         let total_var: f64 = per_dataset
