@@ -268,3 +268,7 @@ _Line numbers in this wave refer to `70a9bb6d`. Scope: every line added or chang
 - **Evidence:** `assert_eq!(fit_tip, "Fit canvas to viewport"); assert_eq!(curvebook_ui_egui::tr("zh-CN", "inspector.cvd.normal"), "正常");` compare catalog strings with literals rather than behaviour (pitfall #15).
 - **Trigger / Impact:** Any wording or translator edit to either key breaks the UI suite without naming what to update.
 - **Suggested Fix:** Delete the two literal assertions; if a "no command IDs in tooltip text" check is wanted, add it to the catalog `xtask` gate.
+
+### Audit wave `70a9bb6d..770073d4` (Passes 1–4)
+
+_Line numbers in this wave refer to `770073d4`. Scope: every non-moved line added or changed in `70a9bb6d..770073d4` (chiefly the #588 remediation commit `b1afc5be`, plus `594f3acd`, `770073d4`, and the `harfrust`/`vello_cpu` bumps), including a check of each wave-1 finding (`CB-1335`–`CB-1377`) that #588 marks as remediated; an incomplete fix is recorded as a new finding. Findings are appended here as each area is verified._
