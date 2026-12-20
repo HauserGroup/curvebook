@@ -390,7 +390,7 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
                 next_overflow_row = next_overflow_row.max(r + 1);
                 r
             };
-            placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
+            placed.insert((r, g, 0), apply_tidy_x_exclusion(rec));
         }
         let max_row = placed.keys().map(|(r, _, _)| r + 1).max().unwrap_or(0);
         max_row.max(1)
@@ -404,7 +404,7 @@ fn pivot_tidy_to_column(title: &str, mapping: &TidyColumnMapping, records: &[Tid
                 return Err(DocError::TooManyRows { count: r + 1, max: MAX_ROWS }.into());
             }
             *count_slot += 1;
-            placed.insert((r, g, 0), (rec.value.clone(), rec.exclusion_note.clone()));
+            placed.insert((r, g, 0), apply_tidy_x_exclusion(rec));
         }
         col_counts.into_iter().max().unwrap_or(0).max(1)
     };

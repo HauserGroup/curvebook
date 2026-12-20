@@ -48,7 +48,7 @@ pub(super) fn eval_hill_binding(c: f64, scale: f64, kd: f64, h: f64) -> Option<f
         }
     };
     if !ratio.is_finite() {
-        return (ratio.is_infinite() && h > 0.0).then_some(scale);
+        return (ratio.is_infinite() && ratio.is_sign_positive()).then_some(scale);
     }
     if ratio == 0.0 {
         return Some(0.0);
@@ -218,7 +218,7 @@ impl ParametricModel for TwoSiteBinding {
         vec![0.5 * ymax, 0.2 * kd, 0.5 * ymax, 5.0 * kd]
     }
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
-        if self.with_grad_and_bounds { vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)] } else { vec![(None, None); 4] }
+        vec![(None, None), (Some(1e-30), None), (None, None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let (b1, b1_tex, k1, k1_tex, b2, b2_tex, k2, k2_tex) = if self.with_grad_and_bounds {
@@ -264,6 +264,9 @@ impl ParametricModel for CompetitionOneSiteKi {
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (ymin, ymax) = data_y_min_max(points);
         vec![ymax, ymin, estimate_x_at_ymid(points), 1.0, 1.0]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (None, None), (None, None), (Some(0.0), None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
@@ -1564,10 +1567,29 @@ impl ParametricModel for AllostericModulatorCompetition {
         if hot_nm < 0.0 || hot_kd_nm <= 0.0 {
             return None;
         }
+        let eval_with_k_app = |k_app: f64| -> Option<f64> {
+            let denom = hot_nm + k_app;
+            if !denom.is_finite() || denom <= 0.0 {
+                return None;
+            }
+            let y = y0 * (hot_nm + hot_kd_nm) / denom;
+            y.is_finite().then_some(y)
+        };
+        let eval_overflow_factor = |log_f: f64| -> Option<f64> {
+            let log_k_app = hot_kd_nm.log10() + log_f;
+            if log_k_app > 300.0 { Some(0.0) } else { eval_with_k_app(safe_pow10(log_k_app)?) }
+        };
         let log_u = x0 - log_kb;
         let log_au = log_u + log_alpha;
         let factor = if log_u > 100.0 && log_au > 100.0 {
-            if -log_alpha < -300.0 { 0.0 } else { safe_pow10(-log_alpha)? }
+            let log_f = -log_alpha;
+            if log_f < -300.0 {
+                0.0
+            } else if log_f > 300.0 {
+                return eval_overflow_factor(log_f);
+            } else {
+                safe_pow10(log_f)?
+            }
         } else if log_u < -100.0 && log_au < -100.0 {
             1.0
         } else if log_au > 300.0 {
@@ -1581,9 +1603,6 @@ impl ParametricModel for AllostericModulatorCompetition {
             let log_f = log_num - log_au;
             if log_f < -300.0 { 0.0 } else { safe_pow10(log_f)? }
         } else if log_u > 300.0 {
-            // `log_au <= 100.0` here, so `(1 + 10^{log_u}) / (1 + 10^{log_au}) >= 10^{200}`:
-            // compute `log10(factor)` directly and return the smooth `y -> 0.0` asymptotic limit
-            // when `k_app = hot_kd_nm * factor` overflows `f64`.
             let log_den = if log_au > 20.0 {
                 log_au
             } else if log_au < -20.0 {
@@ -1592,21 +1611,7 @@ impl ParametricModel for AllostericModulatorCompetition {
                 10.0_f64.powf(log_au).ln_1p() / core::f64::consts::LN_10
             };
             let log_f = log_u - log_den;
-            if log_f <= 300.0 {
-                safe_pow10(log_f)?
-            } else {
-                let log_k_app = hot_kd_nm.log10() + log_f;
-                if log_k_app > 300.0 {
-                    return Some(0.0);
-                }
-                let k_app = safe_pow10(log_k_app)?;
-                let denom = hot_nm + k_app;
-                if !denom.is_finite() || denom <= 0.0 {
-                    return None;
-                }
-                let y = y0 * (hot_nm + hot_kd_nm) / denom;
-                return y.is_finite().then_some(y);
-            }
+            if log_f <= 300.0 { safe_pow10(log_f)? } else { return eval_overflow_factor(log_f) }
         } else {
             let u = if log_u < -300.0 { 0.0 } else { safe_pow10(log_u)? };
             let au = if log_au < -300.0 { 0.0 } else { safe_pow10(log_au)? };
@@ -1615,13 +1620,7 @@ impl ParametricModel for AllostericModulatorCompetition {
         if !factor.is_finite() {
             return None;
         }
-        let k_app = hot_kd_nm * factor;
-        let denom = hot_nm + k_app;
-        if !denom.is_finite() || denom <= 0.0 {
-            return None;
-        }
-        let y = y0 * (hot_nm + hot_kd_nm) / denom;
-        y.is_finite().then_some(y)
+        eval_with_k_app(hot_kd_nm * factor)
     }
 
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {

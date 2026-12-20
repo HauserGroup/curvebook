@@ -813,7 +813,7 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
                     }
                 }
             }
-            let n_rows = xy.x_cells.len();
+            let n_rows = xy.row_count();
             for r in 0..n_rows {
                 let mut row_cells = Vec::with_capacity(headers.len());
                 let x_cell = xy.x_summary_at(r).ok().flatten().map_or(ResultCell::Empty, num_cell);
@@ -838,7 +838,7 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
                     }
                 }
             }
-            let n_rows = g.row_titles.len();
+            let n_rows = g.row_count();
             for r in 0..n_rows {
                 let mut row_cells = Vec::with_capacity(headers.len());
                 for ds in &g.data_sets {

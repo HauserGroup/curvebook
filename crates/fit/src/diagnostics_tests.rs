@@ -112,3 +112,49 @@ fn group_pure_error_ss_partitions_within_and_between_and_guards_invalid() {
         None
     );
 }
+
+#[test]
+fn profile_root_verification_and_monotonicity_hold_at_small_scale_ss() {
+    use curvebook_doc::CiBound;
+
+    use super::{ProfileBracket, ProfileRayCtx, ProfileStep, trace_profile_endpoint, verify_profile_root};
+
+    // HV-137: At nanomolar scale (ss_min = 1e-18, ss_crit = 1.5e-18), root verification must
+    // reject a mis-evaluated root (objective = 2.5e-18) rather than passing via `.max(1.0)`.
+    let theta_hat = [1.0_f64];
+    let cov = vec![vec![1.0_f64]];
+    let ctx = ProfileRayCtx {
+        k: 0,
+        dir: 1.0,
+        theta_hat: &theta_hat,
+        ss_min: 1e-18,
+        ss_crit: 1.5e-18,
+        base_step: 0.5,
+        box_limit: None,
+        cov: &cov,
+        cancelled: None,
+    };
+    let br = ProfileBracket { x_neg: 1.0, f_neg: -0.5e-18, w_neg: vec![1.0], x_pos: 2.0, f_pos: 0.5e-18, w_pos: vec![2.0] };
+    let bad = verify_profile_root(&ctx, &br, 1.5, &mut |_k, val, _w| Some(ProfileStep { theta: vec![val], objective: 2.5e-18, converged: true }));
+    assert_eq!(bad, CiBound::Open);
+
+    let good = verify_profile_root(&ctx, &br, 1.5, &mut |_k, val, _w| {
+        let obj = 1e-18 + 0.5e-18 * ((val - 1.0) / 0.5).powi(2);
+        Some(ProfileStep { theta: vec![val], objective: obj, converged: true })
+    });
+    assert_eq!(good, CiBound::Finite(1.5));
+
+    // Monotonicity guard must reject a branch-jumping profile at ss_min = 1e-18 that drops from
+    // 1.2e-18 down to 0.5e-18 on the next step.
+    let mut call_idx = 0_usize;
+    let jumped = trace_profile_endpoint(&ctx, &mut |_k, val, _w| {
+        call_idx += 1;
+        let obj = match call_idx {
+            1 => 1.2e-18,
+            2 => 0.5e-18,
+            _ => 2.0e-18,
+        };
+        Some(ProfileStep { theta: vec![val], objective: obj, converged: true })
+    });
+    assert_eq!(jumped, CiBound::Open);
+}

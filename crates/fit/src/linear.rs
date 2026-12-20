@@ -1065,8 +1065,8 @@ fn solve_inverse_g_gt_1(ctx: &InverseQuadraticContext, d: f64, k0: f64) -> Inver
         let c_quad = r2 - d * d;
         if d >= 0.0 { -c_quad / sum_denom } else { c_quad / sum_denom }
     } else {
-        let q = r2.sqrt();
-        let fac = (q - abs_d) * ((q + abs_d) / sum_denom);
+        let q = scale_gsxx * k0.max(0.0).sqrt();
+        let fac = (q - abs_d) * (q / sum_denom + abs_d / sum_denom);
         if d >= 0.0 { -fac } else { fac }
     };
 

@@ -195,17 +195,8 @@ impl ParametricModel for LinearDoseResponse {
         if c50 <= 0.0 {
             return None;
         }
-        if c == 0.0 {
-            return Some(if self.is_inhibition { top } else { bottom });
-        }
-        let ratio = (c / c50).powf(hill);
-        if ratio.is_nan() {
-            return None;
-        }
-        if ratio.is_infinite() {
-            return Some(if self.is_inhibition { bottom } else { top });
-        }
-        let frac = if self.is_inhibition { 1.0 / (1.0 + ratio) } else { ratio / (1.0 + ratio) };
+        let eff_hill = if self.is_inhibition { -hill } else { hill };
+        let frac = sigmoid_from_conc(c, c50, eff_hill)?;
         let y = bottom + (top - bottom) * frac;
         y.is_finite().then_some(y)
     }
@@ -253,34 +244,42 @@ impl ParametricModel for LinearDoseResponse {
         if c50 <= 0.0 {
             return false;
         }
+        let eff_hill = if self.is_inhibition { -hill } else { hill };
         if c == 0.0 {
-            out[0] = if self.is_inhibition { 0.0 } else { 1.0 };
-            out[1] = if self.is_inhibition { 1.0 } else { 0.0 };
+            let frac = if eff_hill > 0.0 {
+                0.0
+            } else if eff_hill < 0.0 {
+                1.0
+            } else {
+                0.5
+            };
+            out[0] = 1.0 - frac;
+            out[1] = frac;
             out[2] = 0.0;
             if self.variable_slope {
                 out[3] = 0.0;
             }
             return true;
         }
-        let ratio = (c / c50).powf(hill);
-        if ratio.is_nan() {
+        let ln_diff = c.ln() - c50.ln();
+        let log_ratio = eff_hill * (-ln_diff);
+        if !log_ratio.is_finite() {
             return false;
         }
-        if ratio.is_infinite() {
-            out[0] = if self.is_inhibition { 1.0 } else { 0.0 };
-            out[1] = if self.is_inhibition { 0.0 } else { 1.0 };
-            out[2] = 0.0;
-            if self.variable_slope {
-                out[3] = 0.0;
-            }
-            return true;
-        }
-        let frac = if self.is_inhibition { 1.0 / (1.0 + ratio) } else { ratio / (1.0 + ratio) };
-        let du_d_ln = if ratio <= 1.0 {
-            (ratio / (1.0 + ratio)) / (1.0 + ratio)
+        let (frac, du_d_ln) = if log_ratio > 700.0 {
+            (0.0, 0.0)
+        } else if log_ratio < -700.0 {
+            (1.0, 0.0)
         } else {
-            let inv = 1.0 / ratio;
-            (inv / (1.0 + inv)) / (1.0 + inv)
+            let p = log_ratio.exp();
+            let s = 1.0 / (1.0 + p);
+            let ds = if p <= 1.0 {
+                p * s * s
+            } else {
+                let inv = 1.0 / p;
+                (inv / (1.0 + inv)) / (1.0 + inv)
+            };
+            (s, ds)
         };
         let span = top - bottom;
         let sign = if self.is_inhibition { -1.0 } else { 1.0 };
@@ -288,7 +287,7 @@ impl ParametricModel for LinearDoseResponse {
         out[1] = frac;
         out[2] = span * sign * du_d_ln * (-hill / c50);
         if self.variable_slope {
-            out[3] = span * sign * du_d_ln * (c / c50).ln();
+            out[3] = span * sign * du_d_ln * ln_diff;
         }
         out[..p_len].iter().all(|v| v.is_finite())
     }
@@ -416,12 +415,8 @@ impl ParametricModel for RichardsFivePl {
             return None;
         }
         let u = if self.log_x {
-            if hill.abs() < 1e-12 {
-                return None;
-            }
             let log10_term = five_pl_log10_asym_term(s)?;
-            let log_xb = mid + log10_term / hill;
-            (log_xb - x0) * hill * core::f64::consts::LN_10
+            (log10_term + (mid - x0) * hill) * core::f64::consts::LN_10
         } else {
             if x0 < 0.0 || mid <= 0.0 {
                 return None;
@@ -811,7 +806,7 @@ impl ParametricModel for AbsoluteIc50 {
         }
         let (bottom, top, abs_mid, hill, control0, control100) = (params[0], params[1], params[2], params[3], params[4], params[5]);
         let fifty = 0.5 * (control0 + control100);
-        if !fifty.is_finite() || top <= fifty || bottom >= fifty || (top - bottom).abs() < 1e-15 || hill.abs() < 1e-12 {
+        if !fifty.is_finite() || top <= fifty || bottom >= fifty || hill.abs() < 1e-12 {
             return None;
         }
         let sig = if self.log_x {

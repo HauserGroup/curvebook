@@ -26,11 +26,7 @@ pub(super) fn cmp_text_case_insensitive(a: &str, b: &str) -> Ordering {
 }
 
 pub(super) fn is_non_empty_value(v: &FormulaValue) -> bool {
-    match v {
-        FormulaValue::Number(x) => x.is_finite(),
-        FormulaValue::Text(s) => !s.is_empty(),
-        FormulaValue::Missing => false,
-    }
+    v.is_valid()
 }
 
 fn seed_from_f64(v: f64) -> u64 {
@@ -257,7 +253,11 @@ fn eval_coalesce_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRunt
     check_min_arity("coalesce", args, 1)?;
     let n = ctx.row_count();
     let mut out = vec![FormulaValue::Missing; n];
+    let mut remaining_missing = n;
     for arg in args {
+        if remaining_missing == 0 {
+            break;
+        }
         let mut slot = eval_expr_slot_with_runtime(arg, ctx, rt)?;
         rt.charge_ops(n)?;
         let mut text_bytes = 0_usize;
@@ -273,6 +273,7 @@ fn eval_coalesce_call(args: &[Expr], ctx: &dyn FormulaContext, rt: &mut EvalRunt
             };
             if is_valid {
                 *out_val = take_or_clone_slot_value(&mut slot, r, "coalesce", n, &mut text_bytes, rt)?;
+                remaining_missing = remaining_missing.saturating_sub(1);
             }
         }
         rt.charge_text_bytes(text_bytes)?;

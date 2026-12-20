@@ -815,6 +815,7 @@ fn extract_from_grouped_with_accounting(g: &curvebook_doc::GroupedTable, selecte
                 .row_numeric_spacing
                 .as_ref()
                 .and_then(|v| v.get(row).copied().flatten())
+                .filter(|v| v.is_finite())
                 .or_else(|| g.row_titles.get(row).and_then(|t| parse_leading_number(t)))
                 .unwrap_or(row as f64);
             let y_excl_count = subcells.iter().filter(|c| c.excluded).count();

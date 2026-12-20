@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use curvebook_doc::{ConvergenceStrictness, FitMethod};
 use curvebook_math::SafeClamp;
 use curvebook_math::linalg::{DenseMatrix, qr, qr_col_pivoted};
-use curvebook_math::sum::{NeumaierSum, scaled_sum_squares};
+use curvebook_math::sum::{NeumaierSum, dot, scaled_sum_squares};
 
 use crate::solver::inference::{obs_y_centered_ss, obs_y_ss};
 use crate::solver::layout::{
@@ -140,6 +140,59 @@ pub(in crate::solver) fn eval_residuals_with_domain(
     eval_residuals_with_domain_ordered(model, layout, obs, theta, require_positive_mean, None, None)
 }
 
+/// Reusable scratch buffers hoisted outside the trust-region inner loop (`HV-255`).
+pub(in crate::solver) struct TrLoopScratch {
+    pub(in crate::solver) flat_params: Vec<f64>,
+    pub(in crate::solver) trial_y_hat: Vec<f64>,
+    pub(in crate::solver) trial_w_res: Vec<f64>,
+    pub(in crate::solver) jp: Vec<f64>,
+    pub(in crate::solver) trial: Vec<f64>,
+    pub(in crate::solver) actual_step: Vec<f64>,
+}
+
+impl TrLoopScratch {
+    pub(in crate::solver) fn new(n_obs: usize, k: usize, flat_params_len: usize) -> Self {
+        Self {
+            flat_params: vec![0.0_f64; flat_params_len],
+            trial_y_hat: vec![0.0_f64; n_obs],
+            trial_w_res: vec![0.0_f64; n_obs],
+            jp: vec![0.0_f64; n_obs],
+            trial: vec![0.0_f64; k],
+            actual_step: vec![0.0_f64; k],
+        }
+    }
+}
+
+/// Evaluate weighted residuals and predictions into caller-owned scratch buffers.
+pub(in crate::solver) fn eval_residuals_into_with_domain_ordered(
+    eval: SolverEvalCtx<'_>,
+    theta: &[f64],
+    require_positive_mean: bool,
+    sweep_order: Option<&[usize]>,
+    flat_params: &mut [f64],
+    y_hat: &mut [f64],
+    weighted_res: &mut [f64],
+) -> Option<f64> {
+    if !eval_predictions_ordered_with_sweep(eval, theta, flat_params, None, sweep_order, y_hat) {
+        return None;
+    }
+    if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
+        return None;
+    }
+
+    let mut ss = NeumaierSum::new();
+    for ((rec, &pred), w_slot) in eval.obs.iter().zip(y_hat.iter()).zip(weighted_res.iter_mut()) {
+        let r = rec.sqrt_weight * (rec.point.y - pred);
+        if !r.is_finite() {
+            return None;
+        }
+        *w_slot = r;
+        ss.add(r * r);
+    }
+    let total_ss = ss.total();
+    total_ss.is_finite().then_some(total_ss)
+}
+
 /// Evaluate weighted residual vector and predictions using an optional precomputed sweep order.
 pub(in crate::solver) fn eval_residuals_with_domain_ordered(
     model: &dyn ParametricModel,
@@ -152,26 +205,17 @@ pub(in crate::solver) fn eval_residuals_with_domain_ordered(
 ) -> Option<(Vec<f64>, Vec<f64>, f64)> {
     let mut flat_params = vec![0.0_f64; layout.n_datasets * layout.p_model];
     let mut y_hat = vec![0.0_f64; obs.len()];
-    if !eval_predictions_ordered_with_sweep(SolverEvalCtx::new(model, layout, obs, cancelled), theta, &mut flat_params, None, sweep_order, &mut y_hat)
-    {
-        return None;
-    }
-    if require_positive_mean && y_hat.iter().any(|&pred| !pred.is_finite() || pred <= 0.0) {
-        return None;
-    }
-
-    let mut weighted_res = Vec::with_capacity(obs.len());
-    let mut ss = NeumaierSum::new();
-    for (rec, &pred) in obs.iter().zip(y_hat.iter()) {
-        let r = rec.sqrt_weight * (rec.point.y - pred);
-        if !r.is_finite() {
-            return None;
-        }
-        weighted_res.push(r);
-        ss.add(r * r);
-    }
-    let total_ss = ss.total();
-    if total_ss.is_finite() { Some((weighted_res, y_hat, total_ss)) } else { None }
+    let mut weighted_res = vec![0.0_f64; obs.len()];
+    let total_ss = eval_residuals_into_with_domain_ordered(
+        SolverEvalCtx::new(model, layout, obs, cancelled),
+        theta,
+        require_positive_mean,
+        sweep_order,
+        &mut flat_params,
+        &mut y_hat,
+        &mut weighted_res,
+    )?;
+    Some((weighted_res, y_hat, total_ss))
 }
 
 /// Evaluate weighted residual vector `r_i = sqrt_w_i * (y_i - f(x_i; theta))` and predictions.
@@ -558,6 +602,7 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
     let mut last_max_g_cos = f64::INFINITY;
     let mut j_mat = DenseMatrix::zeros(n, k)?;
     let mut damp_ws = LmDampWorkspace::new(n, k)?;
+    let mut tr_scratch = TrLoopScratch::new(n, k, layout.n_datasets * layout.p_model);
     let preset_stop = match strictness {
         ConvergenceStrictness::Default => None,
         ConvergenceStrictness::Quick => Some((2_usize, 1e-4_f64)),
@@ -619,28 +664,35 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
             lambda = lam_used;
 
             let ctx = LmStepContext { j_mat: &j_mat, w_res: &w_res, diag: &diag, theta: &theta };
-            let (theta_trial, actual_step, p_norm) = project_tr_trial(&ctx, Some(layout), &step, &bounds, delta, &mut lambda)?;
+            let (p_norm, pred_num_raw, r_dot_jp) = project_tr_trial(&ctx, Some(layout), &step, &bounds, delta, &mut lambda, &mut tr_scratch)?;
             if iter == 0 && p_norm > 0.0 {
                 delta = delta.min(p_norm);
             }
 
             // Predicted reduction: 2 r^T (J p) - ||J p||^2 (valid under active-bound projection too).
-            let pred_num = quadratic_pred_num(&j_mat, &w_res, &actual_step).max(0.0);
+            let pred_num = pred_num_raw.max(0.0);
             let pred_red = if ss_curr > 0.0 { pred_num / ss_curr } else { 0.0 };
 
-            let (act_red, trial_eval) =
-                match eval_residuals_with_domain_ordered(model, layout, obs, &theta_trial, require_positive_mean, sweep_ref, cancelled) {
-                    Some((r_t, y_t, ss_t)) => {
-                        let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
-                        (act, Some((r_t, y_t, ss_t)))
-                    }
-                    None => {
-                        check_fit_abort(cancelled)?;
-                        (-1.0, None)
-                    }
-                };
+            let (act_red, trial_ss) = match eval_residuals_into_with_domain_ordered(
+                eval,
+                &tr_scratch.trial,
+                require_positive_mean,
+                sweep_ref,
+                &mut tr_scratch.flat_params,
+                &mut tr_scratch.trial_y_hat,
+                &mut tr_scratch.trial_w_res,
+            ) {
+                Some(ss_t) => {
+                    let act = if ss_t < ss_curr { 1.0 - ss_t / ss_curr } else { -1.0 };
+                    (act, Some(ss_t))
+                }
+                None => {
+                    check_fit_abort(cancelled)?;
+                    (-1.0, None)
+                }
+            };
 
-            let rho = if pred_red > 0.0 && trial_eval.is_some() {
+            let rho = if pred_red > 0.0 && trial_ss.is_some() {
                 act_red / pred_red
             } else if act_red > 0.0 {
                 1.0
@@ -648,16 +700,15 @@ pub(in crate::solver) fn run_trust_region_lm_with_options(
                 -1.0
             };
 
-            let ss_trial_val = trial_eval.as_ref().map(|(_, _, ss_t)| *ss_t);
-            let outcome = TrStepOutcome { actual_step: &actual_step, p_norm, ss_curr, ss_trial: ss_trial_val, rho };
+            let outcome = TrStepOutcome { p_norm, ss_curr, ss_trial: trial_ss, rho, r_dot_jp };
             update_tr_radius_more(&ctx, &outcome, &mut delta, &mut lambda);
 
             if rho >= 1e-4
-                && let Some((r_t, y_t, ss_t)) = trial_eval
+                && let Some(ss_t) = trial_ss
             {
-                theta = theta_trial;
-                w_res = r_t;
-                y_hat = y_t;
+                theta.copy_from_slice(&tr_scratch.trial);
+                std::mem::swap(&mut w_res, &mut tr_scratch.trial_w_res);
+                std::mem::swap(&mut y_hat, &mut tr_scratch.trial_y_hat);
                 ss_curr = ss_t;
                 iter += 1;
                 accepted = true;
@@ -822,12 +873,12 @@ pub(in crate::solver) struct LmStepContext<'a> {
     pub(in crate::solver) theta: &'a [f64],
 }
 
-pub(in crate::solver) struct TrStepOutcome<'a> {
-    pub(in crate::solver) actual_step: &'a [f64],
+pub(in crate::solver) struct TrStepOutcome {
     pub(in crate::solver) p_norm: f64,
     pub(in crate::solver) ss_curr: f64,
     pub(in crate::solver) ss_trial: Option<f64>,
     pub(in crate::solver) rho: f64,
+    pub(in crate::solver) r_dot_jp: Option<f64>,
 }
 
 pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
@@ -873,17 +924,30 @@ pub(in crate::solver) fn project_tr_trial(
     bounds: &[(Option<f64>, Option<f64>)],
     delta: f64,
     lambda: &mut f64,
-) -> Result<(Vec<f64>, Vec<f64>, f64), FitError> {
-    let mut trial: Vec<f64> = ctx.theta.iter().zip(step.iter()).map(|(a, b)| a + b).collect();
-    if let Some(lay) = layout {
-        lay.project_u_feasible(&mut trial);
-    } else {
-        project_theta(&mut trial, bounds);
+    scratch: &mut TrLoopScratch,
+) -> Result<(f64, f64, Option<f64>), FitError> {
+    for ((dst, &t), &s) in scratch.trial.iter_mut().zip(ctx.theta.iter()).zip(step.iter()) {
+        *dst = t + s;
     }
-    let mut actual_step: Vec<f64> = trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
-    let mut p_norm = scaled_l2_norm(ctx.diag, &actual_step);
+    if let Some(lay) = layout {
+        lay.project_u_feasible(&mut scratch.trial);
+    } else {
+        project_theta(&mut scratch.trial, bounds);
+    }
+    for ((dst, &tr), &t) in scratch.actual_step.iter_mut().zip(scratch.trial.iter()).zip(ctx.theta.iter()) {
+        *dst = tr - t;
+    }
+    let mut p_norm = scaled_l2_norm(ctx.diag, &scratch.actual_step);
+    let mut cached_pred: Option<(f64, Option<f64>)> = None;
     let needs_face_step = has_active_bound_step(ctx.theta, step, bounds)
-        && (p_norm <= 1e-14 * delta.max(f64::MIN_POSITIVE) || quadratic_pred_num(ctx.j_mat, ctx.w_res, &actual_step) <= 0.0);
+        && (p_norm <= 1e-14 * delta.max(f64::MIN_POSITIVE) || {
+            let pair = match quadratic_pred_and_r_dot_jp(ctx.j_mat, ctx.w_res, &scratch.actual_step, &mut scratch.jp) {
+                Some((pn, rd)) => (pn, Some(rd)),
+                None => (0.0, None),
+            };
+            cached_pred = Some(pair);
+            pair.0 <= 0.0
+        });
     if needs_face_step && let Some((face_step, face_lam)) = solve_active_face_subproblem(ctx, step, bounds, delta, *lambda)? {
         let mut face_trial: Vec<f64> = ctx.theta.iter().zip(face_step.iter()).map(|(a, b)| a + b).collect();
         if let Some(lay) = layout {
@@ -894,23 +958,28 @@ pub(in crate::solver) fn project_tr_trial(
         let face_actual: Vec<f64> = face_trial.iter().zip(ctx.theta.iter()).map(|(a, b)| a - b).collect();
         let face_norm = scaled_l2_norm(ctx.diag, &face_actual);
         if face_norm > 0.0 {
-            trial = face_trial;
-            actual_step = face_actual;
+            scratch.trial.copy_from_slice(&face_trial);
+            scratch.actual_step.copy_from_slice(&face_actual);
             p_norm = face_norm;
             *lambda = face_lam;
+            cached_pred = None;
         }
     }
-    Ok((trial, actual_step, p_norm))
+    let (pred_num, r_dot_jp) =
+        cached_pred.unwrap_or_else(|| match quadratic_pred_and_r_dot_jp(ctx.j_mat, ctx.w_res, &scratch.actual_step, &mut scratch.jp) {
+            Some((pn, rd)) => (pn, Some(rd)),
+            None => (0.0, None),
+        });
+    Ok((p_norm, pred_num, r_dot_jp))
 }
 
-pub(in crate::solver) fn update_tr_radius_more(ctx: &LmStepContext<'_>, outcome: &TrStepOutcome<'_>, delta: &mut f64, lambda: &mut f64) {
+pub(in crate::solver) fn update_tr_radius_more(ctx: &LmStepContext<'_>, outcome: &TrStepOutcome, delta: &mut f64, lambda: &mut f64) {
     if outcome.rho < 0.25 {
         let mut temp = 0.5_f64;
         if let Some(ss_t) = outcome.ss_trial
             && ss_t > outcome.ss_curr
-            && let Ok(jp) = ctx.j_mat.matvec(outcome.actual_step)
+            && let Some(r_dot_jp) = outcome.r_dot_jp
         {
-            let r_dot_jp: f64 = ctx.w_res.iter().zip(jp.iter()).map(|(r, j)| r * j).sum();
             let dir_deriv = -r_dot_jp;
             let ratio_t = 0.5 * dir_deriv / (dir_deriv + 0.5 * (outcome.ss_curr - ss_t));
             if ratio_t.is_finite() {
@@ -1201,13 +1270,34 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
     (norm_sq.is_finite() && norm_sq > 0.0).then_some(norm_sq)
 }
 
-pub(in crate::solver) fn quadratic_pred_num(j_mat: &DenseMatrix, w_res: &[f64], step: &[f64]) -> f64 {
-    let Ok(jp) = j_mat.matvec(step) else {
-        return 0.0;
-    };
-    let jp_ss: f64 = jp.iter().map(|v| v * v).sum();
-    let r_dot_jp: f64 = w_res.iter().zip(jp.iter()).map(|(r, j)| r * j).sum();
-    2.0 * r_dot_jp - jp_ss
+fn matvec_into(m: &DenseMatrix, x: &[f64], out: &mut [f64]) -> bool {
+    if x.len() != m.ncols() || out.len() != m.nrows() {
+        return false;
+    }
+    for (r, slot) in out.iter_mut().enumerate() {
+        let Some(row_slice) = m.row(r) else {
+            return false;
+        };
+        let Ok(v) = dot(row_slice, x) else {
+            return false;
+        };
+        *slot = v;
+    }
+    true
+}
+
+/// Compute `(2 r^T (J p) - ||J p||^2, r^T (J p))` into a reusable `jp` scratch buffer.
+pub(in crate::solver) fn quadratic_pred_and_r_dot_jp(j_mat: &DenseMatrix, w_res: &[f64], step: &[f64], jp_buf: &mut [f64]) -> Option<(f64, f64)> {
+    if !matvec_into(j_mat, step, jp_buf) {
+        return None;
+    }
+    let mut jp_ss = 0.0_f64;
+    let mut r_dot_jp = 0.0_f64;
+    for (&r, &j) in w_res.iter().zip(jp_buf.iter()) {
+        jp_ss += j * j;
+        r_dot_jp += r * j;
+    }
+    Some((2.0 * r_dot_jp - jp_ss, r_dot_jp))
 }
 
 pub(in crate::solver) fn is_bound_actively_blocked(theta_j: f64, step_j: f64, bound: (Option<f64>, Option<f64>)) -> bool {

@@ -243,3 +243,112 @@ fn obs_is_sweep_ordered_handles_global_and_per_dataset_filters() {
     assert!(obs_is_sweep_ordered(&swapped_ds, Some(0)));
     assert!(obs_is_sweep_ordered(&swapped_ds, Some(1)));
 }
+
+#[test]
+fn nanomolar_interior_parameters_do_not_trigger_false_bound_hits() {
+    use curvebook_doc::{CiBound, ParameterRule, ParameterScope, RelationalConstraint, RelationalConstraintOp};
+    use curvebook_fit_models::error::ParameterNote;
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use crate::diagnostics::CovarianceDiagnostics;
+    use crate::solver::assembly::{ParamSummaryInputs, build_fitted_parameter_summaries};
+    use crate::solver::results::InferenceAvailability;
+
+    // HV-152: A strictly interior nanomolar parameter (5e-10) bounded below by 0.0 must not be
+    // flagged `HitLowerBound`, whereas 0.0 itself must still be flagged.
+    let model = get_builtin_model("straight_line").expect("straight_line");
+    let ds = vec![DatasetSeries {
+        data_set_index: 0,
+        label: "A".to_owned(),
+        points: vec![DataPoint::xy(1.0, 1.0), DataPoint::xy(2.0, 2.0)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    }];
+    let rules = vec![
+        ParameterRule {
+            name: "Slope".to_owned(),
+            scope: ParameterScope::Local,
+            initial_override: None,
+            lower_bound: Some(0.0),
+            upper_bound: Some(1.0),
+        },
+        ParameterRule {
+            name: "YIntercept".to_owned(),
+            scope: ParameterScope::Local,
+            initial_override: None,
+            lower_bound: Some(-1.0),
+            upper_bound: Some(0.0),
+        },
+    ];
+    let layout = ParameterLayout::build(model.as_ref(), &ds, &HookContext::default(), &rules).expect("layout");
+    let cov = CovarianceDiagnostics {
+        covariance_matrix: vec![vec![1e-20, 0.0], vec![0.0, 1e-20]],
+        correlation_matrix: vec![vec![1.0, 0.0], vec![0.0, 1.0]],
+        standard_errors: vec![1e-10, 1e-10],
+        symmetric_ci_lower: vec![4e-10, -6e-10],
+        symmetric_ci_upper: vec![6e-10, -4e-10],
+        dependencies: vec![0.1, 0.1],
+        numerical_rank: 2,
+        ambiguous: false,
+    };
+    let profile_cis = vec![(CiBound::Finite(4e-10), CiBound::Finite(6e-10)); 2];
+    let interior_theta = [5e-10, -5e-10];
+    let summaries = build_fitted_parameter_summaries(
+        &layout,
+        &ParamSummaryInputs {
+            theta: &interior_theta,
+            cov: &cov,
+            hougaard: &[0.0, 0.0],
+            profile_cis: &profile_cis,
+            unstable: &[false, false],
+            rel_bound_hits: &[false, false],
+            inference_availability: InferenceAvailability::Available,
+            report_all: false,
+        },
+    );
+    assert!(!summaries[0].notes.contains(&ParameterNote::HitLowerBound), "interior 5e-10 falsely flagged HitLowerBound");
+    assert!(!summaries[1].notes.contains(&ParameterNote::HitUpperBound), "interior -5e-10 falsely flagged HitUpperBound");
+
+    let at_zero = [0.0, 0.0];
+    let zero_summaries = build_fitted_parameter_summaries(
+        &layout,
+        &ParamSummaryInputs {
+            theta: &at_zero,
+            cov: &cov,
+            hougaard: &[0.0, 0.0],
+            profile_cis: &profile_cis,
+            unstable: &[false, false],
+            rel_bound_hits: &[false, false],
+            inference_availability: InferenceAvailability::Available,
+            report_all: false,
+        },
+    );
+    assert!(zero_summaries[0].notes.contains(&ParameterNote::HitLowerBound));
+    assert!(zero_summaries[1].notes.contains(&ParameterNote::HitUpperBound));
+
+    // Relational lower-bound gap `u >= 0.0` at 5e-10 is interior, while 0.0 is active.
+    let rel_model = get_builtin_model("agonist_vs_response_4pl").expect("4pl");
+    let rel_layout = ParameterLayout::build_with_options(
+        rel_model.as_ref(),
+        &ds,
+        &HookContext::default(),
+        &[],
+        &[RelationalConstraint {
+            lhs_param: "Top".to_owned(),
+            op: RelationalConstraintOp::GreaterOrEqual,
+            rhs_param: "Bottom".to_owned(),
+            margin: 0.0,
+        }],
+        None,
+    )
+    .expect("rel layout");
+    let top_slot = rel_layout.free_slots.iter().position(|s| s.name == "Top").expect("Top slot");
+    let mut u_interior = vec![1.0; rel_layout.k_free()];
+    u_interior[top_slot] = 5e-10;
+    assert!(!rel_layout.relational_bound_hits(&u_interior)[top_slot]);
+    u_interior[top_slot] = 0.0;
+    assert!(rel_layout.relational_bound_hits(&u_interior)[top_slot]);
+}

@@ -229,3 +229,91 @@ fn combine_runs_tests_uses_relative_tolerance_for_extreme_tails() {
     );
     assert!(combined.p_two_sided >= combined.p_too_few_runs);
 }
+
+#[test]
+fn curve_overlay_and_plateau_tag_preserve_femtomolar_and_picomolar_scales() {
+    use curvebook_fit_models::library::get_builtin_model;
+    use curvebook_fit_models::types::{DataPoint, DatasetSeries, HookContext};
+
+    use crate::solver::curves::{CurveOverlayContext, build_curve_overlay, plateau_tag_for_target};
+    use crate::solver::layout::ParameterLayout;
+    use crate::solver::results::SolverConfig;
+
+    // HV-153: Femtomolar X range [1e-16, 2e-16] must not explode to [-1, 1].
+    let model = get_builtin_model("straight_line").expect("straight_line");
+    let ds = DatasetSeries {
+        data_set_index: 0,
+        label: "Femto".to_owned(),
+        points: vec![DataPoint::xy(1e-16, 1e-16), DataPoint::xy(1.5e-16, 1.5e-16), DataPoint::xy(2e-16, 2e-16)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let layout = ParameterLayout::build(model.as_ref(), std::slice::from_ref(&ds), &HookContext::default(), &[]).expect("layout");
+    let cfg = SolverConfig { curve_overlay_segments: 11, compute_bands: false, ..SolverConfig::default() };
+    let overlay = build_curve_overlay(&CurveOverlayContext {
+        model: model.as_ref(),
+        layout: &layout,
+        ds_local_idx: 0,
+        ds: &ds,
+        ds_params: &[1.0, 0.0],
+        theta: &[1.0, 0.0],
+        cov_unscaled: None,
+        sigma: 0.0,
+        t_crit: f64::NAN,
+        ambiguous: false,
+        converged: true,
+        solver: &cfg,
+    });
+    assert_eq!(overlay.points.len(), 11);
+    assert!(overlay.points.iter().all(|p| p.x >= 1e-16 && p.x <= 2e-16), "femtomolar overlay exploded: {:?}", overlay.points);
+
+    // Constant non-zero picomolar X pads proportionally rather than by +-1.0.
+    let ds_const = DatasetSeries {
+        data_set_index: 0,
+        label: "ConstPico".to_owned(),
+        points: vec![DataPoint::xy(1e-12, 1e-12)],
+        unknowns_y: Vec::new(),
+        unknowns_x: Vec::new(),
+        is_pre_summarized: false,
+        column_title_value: None,
+    };
+    let overlay_const = build_curve_overlay(&CurveOverlayContext {
+        model: model.as_ref(),
+        layout: &layout,
+        ds_local_idx: 0,
+        ds: &ds_const,
+        ds_params: &[1.0, 0.0],
+        theta: &[1.0, 0.0],
+        cov_unscaled: None,
+        sigma: 0.0,
+        t_crit: f64::NAN,
+        ambiguous: false,
+        converged: true,
+        solver: &cfg,
+    });
+    assert!(overlay_const.points.iter().all(|p| p.x >= 0.89e-12 && p.x <= 1.11e-12));
+
+    // HV-153: Picomolar plateau violations (< 1e-12) must still be tagged.
+    assert_eq!(plateau_tag_for_target(model.as_ref(), &[1.0, 0.0], 0, 1.5e-14, 0.0, 1e-14), Some("AboveTopPlateau"));
+    assert_eq!(plateau_tag_for_target(model.as_ref(), &[1.0, 0.0], 0, -1e-15, 0.0, 1e-14), Some("BelowBottomPlateau"));
+    assert_eq!(plateau_tag_for_target(model.as_ref(), &[1.0, 0.0], 0, 5e-15, 0.0, 1e-14), None);
+}
+
+#[test]
+fn quadratic_pred_and_r_dot_jp_matches_matvec_in_scratch_buffer() {
+    use super::quadratic_pred_and_r_dot_jp;
+
+    // HV-255: Single-pass scratch matvec yields identical predicted reduction and directional dot.
+    let j = DenseMatrix::from_row_major(4, 2, vec![1.0, 2.0, -3.0, 0.5, 2.0, -1.0, 0.25, 4.0]).expect("j");
+    let r = [0.5, -1.5, 2.0, -0.25];
+    let p = [0.3, -0.7];
+    let mut jp_buf = vec![0.0_f64; 4];
+    let (pred_num, r_dot_jp) = quadratic_pred_and_r_dot_jp(&j, &r, &p, &mut jp_buf).expect("quad pred");
+    let jp_ref = j.matvec(&p).expect("matvec");
+    let ref_r_dot_jp: f64 = r.iter().zip(jp_ref.iter()).map(|(a, b)| a * b).sum();
+    let ref_jp_ss: f64 = jp_ref.iter().map(|v| v * v).sum();
+    assert!((r_dot_jp - ref_r_dot_jp).abs() <= 1e-14);
+    assert!((pred_num - (2.0 * ref_r_dot_jp - ref_jp_ss)).abs() <= 1e-14);
+}

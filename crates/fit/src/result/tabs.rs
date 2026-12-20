@@ -85,7 +85,7 @@ pub(super) fn nonlinear_uses_weighted_objective(fit: &NonlinearFitResult, nl_spe
     }
     nl_spec.weighting != curvebook_doc::WeightingScheme::None
         || fit.fit_method == curvebook_doc::FitMethod::PoissonDeviance
-        || (fit.weighted_ss - fit.rss).abs() > 1e-12 * fit.rss.abs().max(1.0)
+        || (fit.weighted_ss - fit.rss).abs() > 1e-12 * fit.rss.abs().max(fit.weighted_ss.abs()).max(f64::MIN_POSITIVE)
 }
 
 pub(super) fn validate_fit_flag_rules(rules: &FitFlagRules) -> Result<(), FitError> {

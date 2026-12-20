@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use curvebook_fit_models::{CompiledDslModel, DataPoint, ParametricModel, builtin_equation_formula, get_builtin_model};
+use curvebook_fit_models::{CompiledDslModel, DataPoint, NESTED_EQUATION_EDGES, ParametricModel, builtin_equation_formula, get_builtin_model};
 use curvebook_testkit::assert_approx_eq;
 
 fn derived_map(model: &dyn ParametricModel, params: &[f64]) -> HashMap<String, f64> {
@@ -278,4 +278,200 @@ fn dsl_initial_value_rules_preserve_slopes_and_midpoints_at_1e_pm_160_and_1e308(
     assert!(huge_guess[idx_of("XM")].is_finite(), "XMID must not overflow at 1e308");
     assert!(huge_guess[idx_of("YM")].is_finite(), "YMID must not overflow at 1e308");
     assert_approx_eq(huge_guess[idx_of("SMid")], 1.0, 1e-11, 1e-11, "SLOPEATXMID at 1e308");
+}
+
+#[test]
+fn inhibitor_vs_response_normalized_var_formula_and_nesting_align_with_builtin() {
+    // HV-001: built-in `inhibitor_vs_response_normalized_var` uses `100 / (1 + (IC50 / X)^HillSlope)`
+    // (negative HillSlope for descending inhibition); cloned DSL and NESTED_EQUATION_EDGES must match.
+    let norm = get_builtin_model("inhibitor_vs_response_normalized").unwrap();
+    let norm_var = get_builtin_model("inhibitor_vs_response_normalized_var").unwrap();
+    let four_pl = get_builtin_model("inhibitor_vs_response_4pl").unwrap();
+    let formula = builtin_equation_formula("inhibitor_vs_response_normalized_var").unwrap();
+    let cloned = CompiledDslModel::compile("inh_norm_var_dsl", &formula.dsl_body).expect("formula compiles");
+
+    for hill in [-1.4_f64, -1.0, 1.4] {
+        let p = [3.2, hill];
+        let dsl_p = reorder_params(&cloned, norm_var.as_ref(), &p);
+        for &x in &[0.1_f64, 1.0, 3.2, 10.0, 100.0] {
+            let y_bi = norm_var.eval(&[x], &p, 0).unwrap();
+            let y_dsl = cloned.eval(&[x], &dsl_p, 0).unwrap();
+            assert_approx_eq(y_dsl, y_bi, 1e-12, 1e-12, &format!("cloned DSL matches builtin hill={hill} x={x}"));
+        }
+    }
+
+    // HillSlope = -1 recovers `inhibitor_vs_response_normalized`.
+    for &x in &[0.0_f64, 0.25, 3.2, 50.0] {
+        let y_n = norm.eval(&[x], &[3.2], 0).unwrap();
+        let y_nv = norm_var.eval(&[x], &[3.2, -1.0], 0).unwrap();
+        assert_approx_eq(y_nv, y_n, 1e-12, 1e-12, &format!("HillSlope=-1 nesting at x={x}"));
+    }
+
+    // `inhibitor_vs_response_4pl` recovers descending curves at (Bottom=0, Top=100, HillSlope=+h)
+    // and ascending curves at (Bottom=100, Top=0, HillSlope=+h).
+    for &x in &[0.1_f64, 3.2, 25.0] {
+        assert_approx_eq(
+            norm_var.eval(&[x], &[3.2, -1.4], 0).unwrap(),
+            four_pl.eval(&[x], &[0.0, 100.0, 3.2, 1.4], 0).unwrap(),
+            1e-12,
+            1e-12,
+            "4PL descending nesting",
+        );
+        assert_approx_eq(
+            norm_var.eval(&[x], &[3.2, 1.4], 0).unwrap(),
+            four_pl.eval(&[x], &[100.0, 0.0, 3.2, 1.4], 0).unwrap(),
+            1e-12,
+            1e-12,
+            "4PL ascending nesting",
+        );
+    }
+
+    let edge_norm = NESTED_EQUATION_EDGES
+        .iter()
+        .find(|e| e.simpler_id == "inhibitor_vs_response_normalized" && e.complex_id == "inhibitor_vs_response_normalized_var")
+        .unwrap();
+    assert_eq!(edge_norm.restriction, "HillSlope = -1");
+}
+
+#[test]
+fn linear_dose_response_handles_extreme_ratio_underflow_and_nonpositive_hill_at_zero() {
+    // HV-002: extreme (c, c50) where c / c50 underflows to 0.0 must not yield NaN in grad,
+    // and c == 0.0 must respect hill < 0 and hill == 0 asymptotes and derivatives.
+    for (id, is_inh) in [("agonist_vs_response_4pl", false), ("inhibitor_vs_response_4pl", true)] {
+        let model = get_builtin_model(id).unwrap();
+        let mut g = [0.0_f64; 4];
+
+        for (c, c50) in [(1e-200_f64, 1e200), (1e200, 1e-200)] {
+            let p = [10.0, 90.0, c50, 1.5];
+            let y = model.eval(&[c], &p, 0).expect("extreme ratio eval must succeed");
+            assert!(y.is_finite());
+            assert!(model.grad(&[c], &p, 0, &mut g), "{id} grad failed at extreme ({c:e}, {c50:e})");
+            assert!(g.iter().all(|v| v.is_finite()), "{id} non-finite grad {g:?}");
+        }
+
+        // Small hill with underflowing c/c50 = 0.0 still evaluates smoothly via log-space difference.
+        let p_small_h = [10.0, 90.0, 1e200, 0.01];
+        let eff_h = if is_inh { -0.01 } else { 0.01 };
+        let expected_y = 10.0 + 80.0 / (1.0 + (eff_h * (1e200_f64.ln() - 1e-200_f64.ln())).exp());
+        assert_approx_eq(model.eval(&[1e-200], &p_small_h, 0).unwrap(), expected_y, 1e-12, 1e-12, &format!("{id} small-hill log-ratio"));
+        assert!(model.grad(&[1e-200], &p_small_h, 0, &mut g));
+        assert!(g.iter().all(|v| v.is_finite()));
+
+        // c == 0.0 across hill > 0, hill < 0, hill == 0.
+        for (hill, expected_frac) in [(1.5_f64, if is_inh { 1.0 } else { 0.0 }), (-1.5_f64, if is_inh { 0.0 } else { 1.0 }), (0.0_f64, 0.5)] {
+            let p = [10.0, 90.0, 5.0, hill];
+            let expected = 10.0 + 80.0 * expected_frac;
+            assert_approx_eq(model.eval(&[0.0], &p, 0).unwrap(), expected, 1e-12, 1e-12, &format!("{id} c=0 hill={hill}"));
+            assert!(model.grad(&[0.0], &p, 0, &mut g));
+            assert_eq!(g, [1.0 - expected_frac, expected_frac, 0.0, 0.0], "{id} grad at c=0 hill={hill}");
+        }
+    }
+}
+
+#[test]
+fn richards_five_pl_log_x_is_smooth_across_zero_and_tiny_hill() {
+    // HV-003: Richards (1959) 5PL on log-X avoids `/ hill` then `* hill` singularity and cancellation.
+    let model = get_builtin_model("log_agonist_vs_response_5pl").unwrap();
+    let (bottom, top, mid, s) = (10.0_f64, 90.0, -6.0, 1.8);
+
+    // At hill == 0.0, (2^(1/s) - 1) * 10^0 gives 1 / (1 + (2^(1/s) - 1))^s = 1 / 2 = 0.5.
+    assert_approx_eq(model.eval(&[-4.0], &[bottom, top, mid, 0.0, s], 0).unwrap(), 50.0, 1e-12, 1e-12, "5PL hill=0");
+    assert_approx_eq(model.eval(&[-4.0], &[bottom, top, mid, 1e-14, s], 0).unwrap(), 50.0, 1e-11, 1e-11, "5PL hill=1e-14");
+
+    // At small hill = 1e-10, check accuracy against direct formula without cancellation in mid + log10_term / hill.
+    let hill = 1e-10_f64;
+    let x = -4.0_f64;
+    let y = model.eval(&[x], &[bottom, top, mid, hill, s], 0).unwrap();
+    let exact_u = (2.0_f64.powf(1.0 / s) - 1.0).ln() + (mid - x) * hill * core::f64::consts::LN_10;
+    let exact_y = bottom + (top - bottom) * (-s * exact_u.exp().ln_1p()).exp();
+    assert_approx_eq(y, exact_y, 1e-14, 1e-14, "5PL small hill=1e-10 precision");
+}
+
+#[test]
+fn linear_quadratic_survival_provides_analytical_grad_and_alpha_beta_ratio() {
+    // HV-023: Fowler (1989) S(D) = exp(-(Alpha*D + Beta*D^2)) merged into LinearQuadraticVariant.
+    let model = get_builtin_model("linear_quadratic_survival").unwrap();
+    let p = [0.25_f64, 0.04];
+    for &d in &[0.0_f64, 2.0, 5.0] {
+        let s = (-(p[0] * d + p[1] * d * d)).exp();
+        assert_approx_eq(model.eval(&[d], &p, 0).unwrap(), s, 1e-14, 1e-14, &format!("LQ eval D={d}"));
+        let mut g = [0.0_f64; 2];
+        assert!(model.grad(&[d], &p, 0, &mut g), "LQ grad must return true");
+        assert_approx_eq(g[0], -d * s, 1e-14, 1e-14, "LQ dS/dAlpha");
+        assert_approx_eq(g[1], -d * d * s, 1e-14, 1e-14, "LQ dS/dBeta");
+    }
+    // oracle: Fowler (1989) exact analytical Alpha/Beta ratio
+    let dmap = derived_map(model.as_ref(), &p);
+    assert_approx_eq(dmap["AlphaBetaRatio"], p[0] / p[1], 1e-12, 1e-12, "LQ AlphaBetaRatio");
+}
+
+#[test]
+fn centered_polynomial_and_semi_log_line_grad_reject_non_finite_params() {
+    // HV-024: grad() must return false whenever eval() returns None on non-finite params.
+    let cp2 = get_builtin_model("centered_poly_2").unwrap();
+    let mut g4 = [0.0_f64; 4];
+    for bad in [[f64::NAN, 1.0, 2.0, 0.5], [1.0, f64::INFINITY, 2.0, 0.5], [1.0, 2.0, f64::NEG_INFINITY, 0.5]] {
+        assert!(cp2.eval(&[2.0], &bad, 0).is_none());
+        assert!(!cp2.grad(&[2.0], &bad, 0, &mut g4), "centered_poly_2 grad accepted non-finite {bad:?}");
+    }
+
+    let semilog = get_builtin_model("semi_log_line").unwrap();
+    let mut g2 = [0.0_f64; 2];
+    for bad in [[f64::NAN, 1.0], [1.0, f64::INFINITY], [f64::NAN, f64::NAN]] {
+        assert!(semilog.eval(&[10.0], &bad, 0).is_none());
+        assert!(!semilog.grad(&[10.0], &bad, 0, &mut g2), "semi_log_line grad accepted non-finite {bad:?}");
+    }
+}
+
+#[test]
+fn domain_restricted_models_declare_default_bounds_matching_eval_guards() {
+    // HV-025 & HV-250: every domain-restricted parameter must have matching lower bounds in default_bounds().
+    let cases: &[(&str, &[Option<f64>])] = &[
+        ("gompertz_growth", &[Some(1e-30), Some(1e-30), None]),
+        ("log_gaussian", &[None, Some(1e-30), Some(1.0 + 1e-9)]),
+        ("cumulative_gaussian", &[None, None, None, Some(1e-30)]),
+        ("weibull_peak", &[None, Some(1e-30), Some(1e-30)]),
+        ("allosteric_sigmoidal_kinetics", &[Some(0.0), Some(1e-30), Some(1e-30)]),
+        ("substrate_inhibition", &[Some(0.0), Some(1e-30), Some(1e-30)]),
+        ("morrison_tight_binding_ki", &[None, Some(1e-30), Some(1e-30), Some(0.0), Some(1e-30)]),
+        ("one_site_fit_ki", &[None, None, None, Some(0.0), Some(1e-30)]),
+        ("two_sites_specific_binding", &[None, Some(1e-30), None, Some(1e-30)]),
+        ("classic_two_site_binding", &[None, Some(1e-30), None, Some(1e-30)]),
+    ];
+    for &(id, expected_lowers) in cases {
+        let model = get_builtin_model(id).unwrap_or_else(|| panic!("missing {id}"));
+        let bounds = model.default_bounds();
+        assert_eq!(bounds.len(), expected_lowers.len(), "{id} bounds len");
+        for (idx, (&(lo, _hi), &exp_lo)) in bounds.iter().zip(expected_lowers.iter()).enumerate() {
+            assert_eq!(lo, exp_lo, "{id} param[{idx}] ({}) lower bound mismatch", model.param_names()[idx]);
+        }
+    }
+}
+
+#[test]
+fn absolute_ic50_and_boltzmann_sigmoid_accept_sub_femtomolar_scales() {
+    // HV-251: drop hardcoded 1e-15 absolute epsilons so valid small-scale datasets evaluate cleanly.
+    let abs_log = get_builtin_model("absolute_ic50_4pl").unwrap();
+    let p_log = [0.0_f64, 1e-16, -9.0, 1.0, 0.0, 1e-16];
+    assert_approx_eq(abs_log.eval(&[-9.0], &p_log, 0).unwrap(), 5e-17, 1e-29, 1e-12, "absolute_ic50_4pl small span");
+
+    let abs_conc = get_builtin_model("absolute_ic50_4pl_conc").unwrap();
+    let p_conc = [0.0_f64, 1e-16, 1e-9, 1.0, 0.0, 1e-16];
+    assert_approx_eq(abs_conc.eval(&[1e-9], &p_conc, 0).unwrap(), 5e-17, 1e-29, 1e-12, "absolute_ic50_4pl_conc small span");
+
+    let boltz = get_builtin_model("boltzmann_sigmoid").unwrap();
+    let p_b = [0.0_f64, 1.0, 1e-16, 2e-17];
+    let v = 1.2e-16_f64;
+    let arg = (p_b[2] - v) / p_b[3]; // -1.0
+    let sig = 1.0 / (1.0 + arg.exp());
+    assert_approx_eq(boltz.eval(&[v], &p_b, 0).unwrap(), sig, 1e-14, 1e-12, "Boltzmann small slope eval");
+    let mut g = [0.0_f64; 4];
+    assert!(boltz.grad(&[v], &p_b, 0, &mut g), "Boltzmann small slope grad must succeed");
+    let dsig = sig * (1.0 - sig);
+    assert_approx_eq(g[2], -dsig / p_b[3], 1.0, 1e-12, "Boltzmann dY/dV50");
+    assert_approx_eq(g[3], dsig * arg / p_b[3], 1.0, 1e-12, "Boltzmann dY/dSlope");
+
+    // Exact zero slope is still rejected cleanly.
+    assert!(boltz.eval(&[v], &[0.0, 1.0, 1e-16, 0.0], 0).is_none());
+    assert!(!boltz.grad(&[v], &[0.0, 1.0, 1e-16, 0.0], 0, &mut g));
 }

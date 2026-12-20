@@ -86,7 +86,17 @@ pub(crate) const CURVE_SPECS: &[BuiltinEquationSpec] = &[
         })
     }),
     // Radiobiology
-    BuiltinEquationSpec::new("linear_quadratic_survival", &[], || Box::new(LinearQuadraticSurvival)),
+    BuiltinEquationSpec::new("linear_quadratic_survival", &[], || {
+        Box::new(LinearQuadraticVariant {
+            meta: ModelMeta::new(
+                "linear_quadratic_survival",
+                "Linear-quadratic radiation survival",
+                EquationCategory::Radiobiology,
+                &["Alpha", "Beta"],
+            ),
+            mode: LinearQuadraticMode::FractionSurviving,
+        })
+    }),
     BuiltinEquationSpec::new("linear_quadratic_percent_surviving", &[], || {
         Box::new(LinearQuadraticVariant {
             meta: ModelMeta::new(
@@ -707,6 +717,9 @@ impl ParametricModel for GompertzGrowth {
         let ym = positive_or_default(ymax, 1.0);
         vec![ym, positive_or_default(ymin, 1e-3 * ym), 2.0 / positive_or_default(xmax - xmin, 1.0)]
     }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(Some(1e-30), None), (Some(1e-30), None), (None, None)]
+    }
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let mut out = Vec::new();
         if params.len() >= 3 && all_finite_params(params, 3) {
@@ -776,28 +789,6 @@ impl ParametricModel for BetaGrowthDecay {
         Some(format!(
             "Y = {ym} \\cdot (1 + \\frac{{{te} - X}}{{{te} - {tm}}}) \\cdot (\\frac{{X}}{{{te}}})^{{\\frac{{{te}}}{{{te} - {tm}}}}} \\quad (0 \\le X \\le {te}); \\quad {ym} \\quad (X > {te})"
         ))
-    }
-}
-
-/// Linear-quadratic cell survival `S = exp(-(alpha * D + beta * D^2))` (surviving fraction).
-/// Reference: Fowler (1989).
-struct LinearQuadraticSurvival;
-
-impl ParametricModel for LinearQuadraticSurvival {
-    impl_static_meta!("linear_quadratic_survival", "Linear-quadratic radiation survival", EquationCategory::Radiobiology, ["Alpha", "Beta"]);
-    fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
-        let d = x.first().copied()?;
-        if !d.is_finite() || !all_finite_params(params, 2) {
-            return None;
-        }
-        let (alpha, beta) = (params[0], params[1]);
-        safe_exp(-(alpha * d + beta * d * d))
-    }
-    fn initial_guess(&self, _points: &[DataPoint]) -> Vec<f64> {
-        vec![0.2, 0.02]
-    }
-    fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
-        Some(format!("Y = \\exp(-({} \\cdot D + {} \\cdot D^2))", ctx.val("alpha", "\\alpha"), ctx.val("beta", "\\beta")))
     }
 }
 
@@ -917,6 +908,9 @@ impl ParametricModel for LogGaussian {
         let hi = positive_or_default(xmax, 1e-3);
         vec![ymax, positive_or_default(xmin, 0.1 * hi).sqrt() * hi.sqrt(), 2.0]
     }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (Some(1e-30), None), (Some(1.0 + 1e-9), None)]
+    }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         Some(format!(
             "Y = {} \\cdot \\exp(-\\frac{{1}}{{2}} \\cdot (\\frac{{\\ln(X / {})}}{{\\ln({})}})^{{2}})",
@@ -954,6 +948,9 @@ impl ParametricModel for CumulativeGaussian {
         let (ymin, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymin, ymax, 0.5 * xmin + 0.5 * xmax, positive_or_default((xmax - xmin) / 6.0, 1e-3)]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (None, None), (None, None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let bot = ctx.val("Bottom", "\\text{Bottom}");
@@ -1067,6 +1064,9 @@ impl ParametricModel for WeibullPeak {
         let (_, ymax) = data_y_min_max(points);
         let (xmin, xmax) = data_x_min_max(points);
         vec![ymax * positive_or_default(xmax - xmin, 1.0), positive_or_default(xmax.abs(), 1.0) * 0.5, 2.0]
+    }
+    fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
+        vec![(None, None), (Some(1e-30), None), (Some(1e-30), None)]
     }
     fn format_tex(&self, ctx: &crate::tex_format::TexEquationCtx<'_>) -> Option<String> {
         let shape = ctx.val("Shape", "\\text{Shape}");
@@ -1611,7 +1611,7 @@ impl ParametricModel for CenteredPolynomial {
         let Some(&x_center) = params.get(self.degree + 1) else {
             return false;
         };
-        if !x0.is_finite() || !x_center.is_finite() || params.len() < self.degree + 2 || out.len() < self.degree + 2 {
+        if !x0.is_finite() || !all_finite_params(params, self.degree + 2) || out.len() < self.degree + 2 {
             return false;
         }
         let dx = x0 - x_center;
@@ -1672,7 +1672,7 @@ impl ParametricModel for SemiLogLine {
         let Some(&x0) = x.first() else {
             return false;
         };
-        if !x0.is_finite() || x0 <= 0.0 || params.len() < 2 || out.len() < 2 {
+        if !x0.is_finite() || x0 <= 0.0 || !all_finite_params(params, 2) || out.len() < 2 {
             return false;
         }
         let lx = x0.log10();
@@ -1713,7 +1713,7 @@ impl ParametricModel for LogLogLine {
         let Some(&x0) = x.first() else {
             return false;
         };
-        if !x0.is_finite() || x0 <= 0.0 || params.len() < 2 || out.len() < 2 {
+        if !x0.is_finite() || x0 <= 0.0 || !all_finite_params(params, 2) || out.len() < 2 {
             return false;
         }
         let Some(y) = self.eval(x, params, 0) else {
@@ -1949,7 +1949,7 @@ impl ParametricModel for BoltzmannSigmoid {
             return None;
         }
         let [bottom, top, v50, slope] = [params[0], params[1], params[2], params[3]];
-        if slope.abs() < 1e-15 {
+        if slope == 0.0 {
             return None;
         }
         let arg = (v50 - v) / slope;
@@ -1975,7 +1975,7 @@ impl ParametricModel for BoltzmannSigmoid {
             return false;
         }
         let [bottom, top, v50, slope] = [params[0], params[1], params[2], params[3]];
-        if slope.abs() < 1e-15 {
+        if slope == 0.0 {
             return false;
         }
         let arg = (v50 - v) / slope;
@@ -2033,6 +2033,7 @@ impl ParametricModel for BoltzmannSigmoid {
 
 #[derive(Clone, Copy)]
 enum LinearQuadraticMode {
+    FractionSurviving,
     PercentSurviving,
     NumberSurviving,
     FractionDead,
@@ -2042,6 +2043,7 @@ enum LinearQuadraticMode {
 
 /// Linear–quadratic radiation cell-survival and cell-death response family with
 /// `S(D) = exp(-(Alpha * D + Beta * D^2))`:
+/// - `linear_quadratic_survival`: `S(D)`
 /// - `linear_quadratic_percent_surviving`: `100 * S(D)`
 /// - `linear_quadratic_number_surviving`: `Y0 * S(D)`
 /// - `linear_quadratic_fraction_dead`: `1 - S(D)`
@@ -2056,13 +2058,13 @@ struct LinearQuadraticVariant {
 
 impl ParametricModel for LinearQuadraticVariant {
     impl_meta_methods!();
-
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let d = x.first().copied()?;
         if !d.is_finite() || params.len() < self.meta.params.len() || !params[..self.meta.params.len()].iter().all(|v| v.is_finite()) {
             return None;
         }
         let (scale, alpha, beta, is_dead) = match self.mode {
+            LinearQuadraticMode::FractionSurviving => (1.0, params[0], params[1], false),
             LinearQuadraticMode::PercentSurviving => (100.0, params[0], params[1], false),
             LinearQuadraticMode::NumberSurviving => (params[0], params[1], params[2], false),
             LinearQuadraticMode::FractionDead => (1.0, params[0], params[1], true),
@@ -2076,7 +2078,6 @@ impl ParametricModel for LinearQuadraticVariant {
         let y = if is_dead { scale * (-exponent.exp_m1()) } else { scale * safe_exp(exponent)? };
         y.is_finite().then_some(y)
     }
-
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
         let Some(&d) = x.first() else {
             return false;
@@ -2086,6 +2087,7 @@ impl ParametricModel for LinearQuadraticVariant {
             return false;
         }
         let (scale, alpha, beta, has_y0, is_dead) = match self.mode {
+            LinearQuadraticMode::FractionSurviving => (1.0, params[0], params[1], false, false),
             LinearQuadraticMode::PercentSurviving => (100.0, params[0], params[1], false, false),
             LinearQuadraticMode::NumberSurviving => (params[0], params[1], params[2], true, false),
             LinearQuadraticMode::FractionDead => (1.0, params[0], params[1], false, true),
@@ -2107,24 +2109,19 @@ impl ParametricModel for LinearQuadraticVariant {
         }
         out[..p_len].iter().all(|v| v.is_finite())
     }
-
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
         let (_, ymax) = data_y_min_max(points);
         match self.mode {
             LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => vec![positive_or_default(ymax, 1.0), 0.2, 0.02],
-            LinearQuadraticMode::PercentSurviving | LinearQuadraticMode::FractionDead | LinearQuadraticMode::PercentDead => vec![0.2, 0.02],
+            _ => vec![0.2, 0.02],
         }
     }
-
     fn default_bounds(&self) -> Vec<(Option<f64>, Option<f64>)> {
         match self.mode {
             LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => vec![(Some(0.0), None), (None, None), (None, None)],
-            LinearQuadraticMode::PercentSurviving | LinearQuadraticMode::FractionDead | LinearQuadraticMode::PercentDead => {
-                vec![(None, None), (None, None)]
-            }
+            _ => vec![(None, None), (None, None)],
         }
     }
-
     fn derived_transforms(&self, params: &[f64]) -> Vec<DerivedScalar> {
         let (alpha, beta) = match self.mode {
             LinearQuadraticMode::NumberSurviving | LinearQuadraticMode::NumberDead => {
@@ -2150,6 +2147,7 @@ impl ParametricModel for LinearQuadraticVariant {
         let a = ctx.val("alpha", "\\alpha");
         let b = ctx.val("beta", "\\beta");
         let s = match self.mode {
+            LinearQuadraticMode::FractionSurviving => format!("Y = \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
             LinearQuadraticMode::PercentSurviving => format!("Y = 100 \\cdot \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),
             LinearQuadraticMode::NumberSurviving => format!("Y = {} \\cdot \\exp(-({a} \\cdot D + {b} \\cdot D^2))", ctx.val("Y0", "Y_0")),
             LinearQuadraticMode::FractionDead => format!("Y = 1 - \\exp(-({a} \\cdot D + {b} \\cdot D^2))"),

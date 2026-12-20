@@ -1336,6 +1336,7 @@ fn prepare_column_pivot(
     validate_cell_budget(subject_titles.len(), group_titles.len(), 1, 0, "MultipleVariables Column subject pivot")?;
 
     let mut dup_cells = 0_usize;
+    let mut dropped_excluded = 0_usize;
     let mut incomplete_subjects = 0_usize;
     let mut averaged_cells = BTreeMap::new();
 
@@ -1351,11 +1352,13 @@ fn prepare_column_pivot(
                 if active_vals.len() > 1 {
                     dup_cells += 1;
                 }
+                dropped_excluded += obs_list.len().saturating_sub(active_vals.len());
                 if let Ok(m) = sum::mean(&active_vals) {
                     let src_row = obs_list.iter().find(|(_, _, ex)| !*ex).map(|(r, _, _)| *r);
                     averaged_cells.insert((s_idx, g_idx), (Cell::number(m), src_row));
                 }
             } else if let Some(&(old_r, v, _)) = obs_list.first() {
+                dropped_excluded += obs_list.len().saturating_sub(1);
                 averaged_cells.insert((s_idx, g_idx), (Cell { value: CellValue::Number(v), excluded: true }, Some(old_r)));
             } else {
                 missing_for_subj = true;
@@ -1368,6 +1371,12 @@ fn prepare_column_pivot(
 
     if dup_cells > 0 {
         acct.warnings.push(format!("averaged duplicate observations in {dup_cells} subject x group cell(s) during rearrangement"));
+    }
+    if dropped_excluded > 0 {
+        acct.dropped_cells += dropped_excluded;
+        acct.schema_lossy = true;
+        acct.warnings
+            .push(format!("omitted {dropped_excluded} excluded observation(s) co-located in subject x group bucket(s) during rearrangement"));
     }
     if !legacy_subjects && incomplete_subjects > 0 {
         acct.warnings.push(format!("{incomplete_subjects} subject(s) have incomplete blocks across groups; missing cells left empty"));
@@ -1592,6 +1601,7 @@ fn prepare_grouped_subject_pivot(
     validate_cell_budget(row_titles.len(), col_titles.len(), max_reps, 0, "MultipleVariables Grouped subject pivot")?;
 
     let mut dup_cells = 0_usize;
+    let mut dropped_excluded = 0_usize;
     let mut missing_slots = 0_usize;
     let mut averaged = BTreeMap::new();
     for (ri, r_tok) in ordered_rows.iter().enumerate() {
@@ -1606,11 +1616,13 @@ fn prepare_grouped_subject_pivot(
                     if active_vals.len() > 1 {
                         dup_cells += 1;
                     }
+                    dropped_excluded += obs_list.len().saturating_sub(active_vals.len());
                     if let Ok(m) = sum::mean(&active_vals) {
                         let src_row = obs_list.iter().find(|(_, _, ex)| !*ex).map(|(r, _, _)| *r);
                         averaged.insert((ri, ci, si), (Cell::number(m), src_row));
                     }
                 } else if let Some(&(old_r, v, _)) = obs_list.first() {
+                    dropped_excluded += obs_list.len().saturating_sub(1);
                     averaged.insert((ri, ci, si), (Cell { value: CellValue::Number(v), excluded: true }, Some(old_r)));
                 } else {
                     missing_slots += 1;
@@ -1620,6 +1632,12 @@ fn prepare_grouped_subject_pivot(
     }
     if dup_cells > 0 {
         acct.warnings.push(format!("averaged duplicate observations in {dup_cells} row x column x subject cell(s) during rearrangement"));
+    }
+    if dropped_excluded > 0 {
+        acct.dropped_cells += dropped_excluded;
+        acct.schema_lossy = true;
+        acct.warnings
+            .push(format!("omitted {dropped_excluded} excluded observation(s) co-located in row x column x subject bucket(s) during rearrangement"));
     }
     if !legacy_subjects && missing_slots > 0 {
         acct.warnings.push(format!("Incomplete subject blocks across {missing_slots} row x column x subject cell(s); missing slots left empty"));

@@ -148,3 +148,18 @@ fn validate_baseline_cols_rejects_empty_and_out_of_bounds() {
     assert!(matches!(super::validate_baseline_cols(&[0, 3], 3), Err(TransformError::InvalidSpec { .. })));
     assert!(super::validate_baseline_cols(&[0, 2], 3).is_ok());
 }
+
+#[test]
+fn linear_baseline_scales_extreme_x_without_collapsing_slope_to_zero() {
+    // HV-203: |X| >= 1e154 or |dx| < 1e-154 must normalize dx/dy before squaring instead of collapsing slope to 0.0.
+    for x_scale in [1e160_f64, 1e-160_f64] {
+        let xs = [1.0 * x_scale, 2.0 * x_scale, 3.0 * x_scale, 4.0 * x_scale];
+        let ys = vec![vec![Cell::number(10.0)], vec![Cell::number(20.0)], vec![Cell::number(30.0)], vec![Cell::number(40.0)]];
+        let sheet = th::xy_sheet("lin-scale", SubcolumnMode::Single, &xs, &[ys]);
+        let out = base(&sheet, Bk::OlsLinearWithX { first_k: 2, last_k: 2 }, Bo::Difference).unwrap();
+        let out_xy = th::as_xy(&out.data_sheet);
+        for r in 0..4 {
+            th::assert_close(th::num(&out_xy.data_sets[0].cells[r][0]), 0.0, 1e-10);
+        }
+    }
+}

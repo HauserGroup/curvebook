@@ -183,3 +183,100 @@ fn validate_rearrange_column_indices_and_derived_column_growth_guards() {
     assert!(validate_derived_column_growth(&sheet.archetype, "A", MAX_SHEET_CELLS + 1).is_ok());
     assert!(validate_derived_column_growth(&sheet.archetype, "NewCol", 2).is_ok());
 }
+
+#[test]
+fn select_subject_pivot_preserves_plate_origins_for_column_and_grouped() {
+    // HV-199: rearrange_mv_by_subject must return out.coord_map instead of BTreeMap::new().
+    use curvebook_doc::{CellCoord, PlateCellOrigin, VariableRole};
+
+    let mut sheet = th::mv_sheet(
+        "mv-subj-meta",
+        &[
+            ("Subj", Some(VariableRole::Label), vec![Cell::text("S1"), Cell::text("S2")]),
+            ("Group", Some(VariableRole::Categorical), vec![Cell::text("Ctrl"), Cell::text("Ctrl")]),
+            ("Val", Some(VariableRole::Continuous), vec![Cell::number(10.0), Cell::number(20.0)]),
+        ],
+    );
+    sheet.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(0, 2, 0), well: String::from("A01") });
+    sheet.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(1, 2, 0), well: String::from("B02") });
+
+    let opts = super::SelectRearrangeOptions { subject_column: Some(0), ..Default::default() };
+    let out = super::execute_select_and_rearrange(&sheet, &[], &[], TableKind::Column, &opts, &TransformContext::default()).unwrap();
+    assert_eq!(out.data_sheet.plate_well_origins.len(), 2, "plate_well_origins must be preserved across Column subject pivot");
+    assert_eq!(out.data_sheet.plate_well_origins[0].coord, CellCoord::new(0, 0, 0));
+    assert_eq!(out.data_sheet.plate_well_origins[0].well, "A01");
+    assert_eq!(out.data_sheet.plate_well_origins[1].coord, CellCoord::new(1, 0, 0));
+    assert_eq!(out.data_sheet.plate_well_origins[1].well, "B02");
+
+    let mut gsheet = th::mv_sheet(
+        "mv-subj-grp-meta",
+        &[
+            ("Subj", Some(VariableRole::Label), vec![Cell::text("S1"), Cell::text("S2")]),
+            ("Row", Some(VariableRole::Categorical), vec![Cell::text("R1"), Cell::text("R1")]),
+            ("Col", Some(VariableRole::Categorical), vec![Cell::text("C1"), Cell::text("C1")]),
+            ("Val", Some(VariableRole::Continuous), vec![Cell::number(10.0), Cell::number(20.0)]),
+        ],
+    );
+    gsheet.plate_well_origins.push(PlateCellOrigin { coord: CellCoord::new(1, 3, 0), well: String::from("C03") });
+    let gout = super::execute_select_and_rearrange(&gsheet, &[], &[], TableKind::Grouped, &opts, &TransformContext::default()).unwrap();
+    assert_eq!(gout.data_sheet.plate_well_origins.len(), 1, "plate_well_origins must be preserved across Grouped subject pivot");
+    assert_eq!(gout.data_sheet.plate_well_origins[0].coord, CellCoord::new(0, 0, 1));
+    assert_eq!(gout.data_sheet.plate_well_origins[0].well, "C03");
+}
+
+#[test]
+fn prune_average_bins_rejects_contingency_even_and_odd_counts() {
+    // HV-201: AverageBins on Contingency must return IncompatibleTable for both even-sum and odd-sum rows.
+    use curvebook_doc::ContingencyTable;
+
+    let mut cont = ContingencyTable::new(1, 2).unwrap();
+    cont.data_sets[0].cells = vec![vec![Cell::number(2.0)], vec![Cell::number(4.0)]].into();
+    let sheet = DataSheet::new("cont-even", "Cont Even", TableArchetype::Contingency(cont)).unwrap();
+    let err = super::super::prune::execute_prune(&sheet, PruneMethod::AverageBins(2), &TransformContext::default()).unwrap_err();
+    assert!(matches!(err, TransformError::IncompatibleTable { kind: TableKind::Contingency, .. }), "got {err:?}");
+}
+
+#[test]
+fn select_validates_parts_of_whole_non_negative_for_derived_and_projection() {
+    // HV-202: derived column `-A` and cross-archetype projection with negative values into PartsOfWhole must fail.
+    use curvebook_doc::PartsOfWholeTable;
+
+    let mut pow = PartsOfWholeTable::new(1, 2).unwrap();
+    pow.data_sets[0].title = String::from("A");
+    pow.data_sets[0].cells = vec![vec![Cell::number(5.0)], vec![Cell::number(10.0)]].into();
+    let pow_sheet = DataSheet::new("pow-neg-d", "PoW", TableArchetype::PartsOfWhole(pow)).unwrap();
+    let err_derived = sel_d(&pow_sheet, &[], &[DerivedColumnFormula::new("Neg", "-A")], TableKind::PartsOfWhole).unwrap_err();
+    assert!(matches!(err_derived, TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::PartsOfWhole, .. })));
+
+    let col_sheet = th::col_sheet("col-neg-pow", &[th::nums(&[5.0, -2.0])]);
+    let err_proj = execute_select(&col_sheet, &[], TableKind::PartsOfWhole, &TransformContext::default()).unwrap_err();
+    assert!(matches!(err_proj, TransformError::Doc(DocError::InvalidCellValue { archetype: TableKind::PartsOfWhole, .. })));
+}
+
+#[test]
+fn fraction_of_total_mv_ci_enforces_dataset_cap_and_bounds_long_titles() {
+    // HV-407: >85 columns with binomial CIs fails TooManyDataSets before allocation; near-4096 titles stay bounded.
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, FractionDenominator, FractionOfTotalSpec, MAX_DATA_SETS, MAX_TITLE_BYTES, ProportionCiMethod};
+
+    let over_cols = (MAX_DATA_SETS / 3) + 1;
+    let mut big = curvebook_doc::ContingencyTable::new(over_cols, 2).unwrap();
+    for ds in &mut big.data_sets {
+        ds.cells = vec![vec![Cell::number(1.0)], vec![Cell::number(2.0)]].into();
+    }
+    let big_sheet = DataSheet::new("fot-big", "Big", TableArchetype::Contingency(big)).unwrap();
+    let ci_spec = FractionOfTotalSpec { denominator: FractionDenominator::ColumnTotal, output_percent: false, ci_method: ProportionCiMethod::Wilson };
+    let big_analysis = AnalysisSpec::new("res-fot-big", "fot-big", AnalysisKind::FractionOfTotal(ci_spec)).unwrap();
+    let err =
+        super::super::fraction_of_total::execute_fraction_of_total(&big_sheet, &big_analysis, &ci_spec, &TransformContext::default()).unwrap_err();
+    assert!(matches!(err, TransformError::Doc(DocError::TooManyDataSets { .. })), "got {err:?}");
+
+    let mut long_t = curvebook_doc::ContingencyTable::new(1, 2).unwrap();
+    long_t.data_sets[0].title = "C".repeat(MAX_TITLE_BYTES);
+    long_t.data_sets[0].cells = vec![vec![Cell::number(3.0)], vec![Cell::number(7.0)]].into();
+    let long_sheet = DataSheet::new("fot-long", "Long", TableArchetype::Contingency(long_t)).unwrap();
+    let long_analysis = AnalysisSpec::new("res-fot-long", "fot-long", AnalysisKind::FractionOfTotal(ci_spec)).unwrap();
+    let ok = super::super::fraction_of_total::execute_fraction_of_total(&long_sheet, &long_analysis, &ci_spec, &TransformContext::default()).unwrap();
+    let ad = ok.analyzable_data.expect("analyzable_data");
+    assert!(ad.validate().is_ok());
+    assert!(th::as_mv(&ad).variables.iter().all(|v| v.title.len() <= MAX_TITLE_BYTES));
+}

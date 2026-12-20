@@ -361,10 +361,14 @@ pub const NESTED_EQUATION_EDGES: &[NestedEquationEdge] = &[
     NestedEquationEdge::new("log_inhibitor_vs_response_normalized_var", "log_inhibitor_vs_response_4pl", "Bottom = 0, Top = 100"),
     NestedEquationEdge::new("log_inhibitor_vs_response_3pl", "log_inhibitor_vs_response_4pl", "HillSlope = 1"),
     // --- Dose-response: Linear-X Inhibitor ---
+    // Note: `inhibitor_vs_response_normalized_var` uses `100 / (1 + (IC50 / X)^HillSlope)`
+    // (negative `HillSlope` for descending inhibition), so `HillSlope = -1` recovers
+    // `inhibitor_vs_response_normalized`, while `inhibitor_vs_response_4pl` recovers it at
+    // `Bottom = 0, Top = 100` (descending, negated HillSlope) or `Bottom = 100, Top = 0`.
     NestedEquationEdge::new("horizontal_line", "inhibitor_vs_response_3pl", "Top = Bottom"),
-    NestedEquationEdge::new("inhibitor_vs_response_normalized", "inhibitor_vs_response_normalized_var", "HillSlope = 1"),
+    NestedEquationEdge::new("inhibitor_vs_response_normalized", "inhibitor_vs_response_normalized_var", "HillSlope = -1"),
     NestedEquationEdge::new("inhibitor_vs_response_normalized", "inhibitor_vs_response_3pl", "Bottom = 0, Top = 100"),
-    NestedEquationEdge::new("inhibitor_vs_response_normalized_var", "inhibitor_vs_response_4pl", "Bottom = 0, Top = 100"),
+    NestedEquationEdge::new("inhibitor_vs_response_normalized_var", "inhibitor_vs_response_4pl", "Bottom = 0, Top = 100 (or Bottom = 100, Top = 0)"),
     NestedEquationEdge::new("inhibitor_vs_response_3pl", "inhibitor_vs_response_4pl", "HillSlope = 1"),
     // --- EC50 Shift (Schild) ---
     NestedEquationEdge::new("ec50_shift_gaddum_schild_unity_log", "ec50_shift_gaddum_schild", "SchildSlope = 1"),

@@ -12,7 +12,7 @@ use curvebook_doc::{
 };
 
 use crate::error::TransformError;
-use crate::formula::{ScalarEnv, eval_scalar_expr, parse_formula};
+use crate::formula::{FormulaContext, FormulaValue, ScalarEnv, eval_column_expr, parse_formula};
 
 /// Maximum total dense `Cell` slots allowed in a target sheet during transform/import placement.
 pub const MAX_IMPORT_CELLS: usize = 10_000_000;
@@ -160,6 +160,11 @@ pub fn apply_import_link_pipeline(
     let has_internal_row_titles = matches!(payload, ImportSourcePayload::InternalData(_)) && spec.filter.unstack_group_column.is_none();
     let needs_literal_reparse = target_needs_literal_reparse(target, spec, opts);
     let retain_raw = needs_literal_reparse || spec.filter.row_match.is_some();
+    let decimal_separator = match (&spec.source, &payload) {
+        (LinkSource::ExternalDelimitedFile { decimal_separator, .. }, _) => *decimal_separator,
+        (LinkSource::Clipboard, ImportSourcePayload::DelimitedText { decimal_separator, .. }) => *decimal_separator,
+        _ => '.',
+    };
     let ExtractedStage1 { grid: raw_grid, raw_fields, col_headers: mut header_row, mut row_headers } =
         extract_stage1(&spec.source, &spec.filter, payload, retain_raw)?;
 
@@ -168,8 +173,14 @@ pub fn apply_import_link_pipeline(
         is_tabular_header_source && spec.placement.propagate_title_header && !spec.placement.transpose && spec.filter.unstack_group_column.is_none();
     let promote_post_transpose_header =
         is_tabular_header_source && spec.placement.propagate_title_header && spec.placement.transpose && spec.filter.unstack_group_column.is_none();
-    let stage2_ctx =
-        Stage2TargetContext { target, placement: &spec.placement, needs_literal_reparse, promote_first_row_header, promote_post_transpose_header };
+    let stage2_ctx = Stage2TargetContext {
+        target,
+        placement: &spec.placement,
+        needs_literal_reparse,
+        promote_first_row_header,
+        promote_post_transpose_header,
+        decimal_separator,
+    };
     let mut shaped =
         apply_stage2_filter(raw_grid, raw_fields, &spec.filter, opts, &mut header_row, &mut row_headers, &stage2_ctx, info_sheet.as_deref())?;
 
@@ -637,6 +648,7 @@ struct Stage2TargetContext<'a> {
     needs_literal_reparse: bool,
     promote_first_row_header: bool,
     promote_post_transpose_header: bool,
+    decimal_separator: char,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -726,7 +738,7 @@ fn apply_stage2_filter(
         apply_row_exclusion_predicate(&mut grid, header_row, pred, info_sheet)?;
     }
 
-    apply_filter_pattern(&mut grid, filter.filter_pattern.as_deref());
+    apply_filter_pattern(&mut grid, filter.filter_pattern.as_deref(), ctx.decimal_separator);
 
     for &(r, c) in &opts.exclude_coords {
         if let Some(cell) = grid.get_mut(r).and_then(|row| row.get_mut(c)) {
@@ -791,21 +803,25 @@ fn apply_stage2_row_match(
     Ok((kept, if has_raw { kept_raw } else { Vec::new() }))
 }
 
-fn contains_ignore_ascii_case(haystack: &str, needle_bytes: &[u8]) -> bool {
-    if needle_bytes.is_empty() {
+fn contains_ignore_case(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
         return true;
     }
-    haystack.as_bytes().windows(needle_bytes.len()).any(|w| w.eq_ignore_ascii_case(needle_bytes))
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        haystack.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
+    }
 }
 
-fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>) {
+fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>, decimal_separator: char) {
     use std::fmt::Write as _;
 
     let Some(pat) = pattern.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
-    let needle = pat.to_ascii_lowercase();
-    let needle_bytes = needle.as_bytes();
+    let needle = pat.to_lowercase();
     let mut num_buf = String::with_capacity(32);
     for row in grid.iter_mut() {
         for cell in row.iter_mut() {
@@ -813,12 +829,17 @@ fn apply_filter_pattern(grid: &mut [Vec<Cell>], pattern: Option<&str>) {
                 continue;
             }
             let matched = match &cell.value {
-                CellValue::Text(s) => contains_ignore_ascii_case(s.trim(), needle_bytes),
+                CellValue::Text(s) => contains_ignore_case(s.trim(), &needle),
                 CellValue::Number(v) if v.is_finite() => {
                     num_buf.clear();
                     let norm = if *v == 0.0 { 0.0 } else { *v };
                     let _ = write!(&mut num_buf, "{norm}");
-                    contains_ignore_ascii_case(&num_buf, needle_bytes)
+                    if decimal_separator == '.' {
+                        contains_ignore_case(&num_buf, &needle)
+                    } else {
+                        let sep_buf = num_buf.replace('.', &decimal_separator.to_string());
+                        contains_ignore_case(&sep_buf, &needle)
+                    }
                 }
                 CellValue::Empty | CellValue::Number(_) => false,
             };
@@ -1009,9 +1030,9 @@ fn apply_grid_baseline(grid: &mut [Vec<Cell>], base_col: usize, op: BaselineOper
     Ok(())
 }
 
-/// Header/label lookup tables built once per grid so each row's variable resolution is `O(1)`.
+/// Header/label lookup tables built once per grid so variable resolution is `O(1)`.
 /// Lookup order and first-match semantics mirror a linear scan: exact header text, then
-/// ASCII-case-insensitive header text, then ASCII-case-insensitive default column label.
+/// Unicode case-insensitive header text, then case-insensitive default column label.
 struct ImportColumnIndex {
     exact: HashMap<String, usize>,
     folded: HashMap<String, usize>,
@@ -1026,12 +1047,12 @@ impl ImportColumnIndex {
             if let Some(text) = cell.active_text() {
                 let t = text.trim();
                 exact.entry(t.to_owned()).or_insert(pos);
-                folded.entry(t.to_ascii_lowercase()).or_insert(pos);
+                folded.entry(t.to_lowercase()).or_insert(pos);
             }
         }
         let mut labels = HashMap::new();
         for (pos, lbl) in col_labels.iter().enumerate() {
-            labels.entry(lbl.to_ascii_lowercase()).or_insert(pos);
+            labels.entry(lbl.to_lowercase()).or_insert(pos);
         }
         Self { exact, folded, labels }
     }
@@ -1040,22 +1061,24 @@ impl ImportColumnIndex {
         let needle = name.trim();
         self.exact
             .get(needle)
-            .or_else(|| self.folded.get(&needle.to_ascii_lowercase()))
-            .or_else(|| self.labels.get(&needle.to_ascii_lowercase()))
+            .or_else(|| {
+                let lowered = needle.to_lowercase();
+                self.folded.get(&lowered).or_else(|| self.labels.get(&lowered))
+            })
             .copied()
     }
 }
 
-struct ImportRowEnv<'a> {
-    row: &'a [Cell],
+struct ImportGridEnv<'a> {
+    grid: &'a [Vec<Cell>],
     index: &'a ImportColumnIndex,
     col_labels: &'a [String],
-    scalars: ScalarEnv<'a>,
+    info_sheet: Option<&'a InfoSheet>,
 }
 
-impl crate::formula::FormulaContext for ImportRowEnv<'_> {
+impl FormulaContext for ImportGridEnv<'_> {
     fn row_count(&self) -> usize {
-        1
+        self.grid.len()
     }
 
     fn resolve_column_index(&self, name: &str) -> Option<usize> {
@@ -1066,20 +1089,15 @@ impl crate::formula::FormulaContext for ImportRowEnv<'_> {
         self.col_labels.len()
     }
 
-    fn column_values(&self, col_idx: usize) -> Option<Vec<crate::formula::FormulaValue>> {
+    fn column_values(&self, col_idx: usize) -> Option<Vec<FormulaValue>> {
         if col_idx >= self.col_labels.len() {
             return None;
         }
-        let val = self.row.get(col_idx).map_or(crate::formula::FormulaValue::Missing, crate::formula::FormulaValue::from_cell);
-        Some(vec![val])
+        Some(self.grid.iter().map(|row| row.get(col_idx).map_or(FormulaValue::Missing, FormulaValue::from_cell)).collect())
     }
 
-    fn resolve_info_constant(&self, name: &str) -> Option<crate::formula::FormulaValue> {
-        crate::formula::FormulaContext::resolve_info_constant(&self.scalars, name)
-    }
-
-    fn resolve_scalar(&self, name: &str) -> Option<crate::formula::FormulaValue> {
-        crate::formula::FormulaContext::resolve_scalar(&self.scalars, name)
+    fn resolve_info_constant(&self, name: &str) -> Option<FormulaValue> {
+        ScalarEnv::new(Vec::new(), self.info_sheet).resolve_info_constant(name)
     }
 }
 
@@ -1096,14 +1114,12 @@ fn apply_row_exclusion_predicate(
     let col_count = grid.iter().map(Vec::len).max().unwrap_or(0).max(header_row.len());
     let col_labels: Vec<String> = (0..col_count).map(default_column_label).collect();
     let index = ImportColumnIndex::new(header_row, &col_labels);
-    for (r, row) in grid.iter_mut().enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        let scalars = ScalarEnv::new(vec![("$row", (r + 1) as f64), ("$index", r as f64)], info_sheet);
-        let excluded = {
-            let env = ImportRowEnv { row, index: &index, col_labels: &col_labels, scalars };
-            eval_scalar_expr(&expr, &env)?.as_bool() == Some(true)
-        };
-        if excluded {
+    let flags = {
+        let env = ImportGridEnv { grid, index: &index, col_labels: &col_labels, info_sheet };
+        eval_column_expr(&expr, &env)?
+    };
+    for (row, val) in grid.iter_mut().zip(flags) {
+        if val.as_bool() == Some(true) {
             for cell in row.iter_mut() {
                 cell.excluded = true;
             }
