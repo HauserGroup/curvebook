@@ -1,3 +1,11 @@
+//! Spline/LOWESS execution entry points and curve resampling (`docs/implementation/curve-fitting-implementation.md` §6.1).
+//!
+//! References:
+//! - de Boor, C. (1978). *A Practical Guide to Splines*. Springer-Verlag. `doi:10.1007/978-1-4612-6333-3`.
+//! - Akima, H. (1970). *Journal of the ACM*, 17(4), 589-602. `doi:10.1145/321607.321609`.
+//! - Reinsch, C. H. (1967). *Numerische Mathematik*, 10(3), 177-183. `doi:10.1007/bf02162161`.
+//! - Cleveland, W. S. (1979). *Journal of the American Statistical Association*, 74(368), 829-836. `doi:10.1080/01621459.1979.10481038`.
+
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{

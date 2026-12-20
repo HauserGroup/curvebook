@@ -1,3 +1,9 @@
+//! Natural cubic spline, Akima subspline, and dense point-to-point interpolation.
+//!
+//! References:
+//! - de Boor, C. (1978). *A Practical Guide to Splines*. Applied Mathematical Sciences, Vol. 27, Springer-Verlag. `doi:10.1007/978-1-4612-6333-3`.
+//! - Akima, H. (1970). A new method of interpolation and smooth curve fitting based on local procedures. *Journal of the ACM*, 17(4), 589-602. `doi:10.1145/321607.321609`.
+
 use curvebook_math::sum;
 use curvebook_transform_core::TransformError;
 

@@ -1,3 +1,9 @@
+//! Fitted spline/LOWESS curve types, evaluation, derivatives, and inverse interpolation.
+//!
+//! References:
+//! - de Boor, C. (1978). *A Practical Guide to Splines*. Springer-Verlag. `doi:10.1007/978-1-4612-6333-3`.
+//! - Brent, R. P. (1973). *Algorithms for Minimization without Derivatives*. Prentice-Hall.
+
 use std::sync::atomic::AtomicBool;
 
 use curvebook_math::SafeClamp;
