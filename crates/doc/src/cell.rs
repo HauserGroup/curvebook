@@ -212,20 +212,13 @@ impl Cell {
             return Self::empty();
         }
 
-        let (core, starred) = if parse_asterisk_exclusion {
-            if let Some(stripped) = trimmed.strip_suffix('*') {
-                (stripped.trim(), true)
-            } else if let Some(stripped) = trimmed.strip_prefix('*') {
-                (stripped.trim(), true)
-            } else {
-                (trimmed, false)
-            }
-        } else {
-            (trimmed, false)
-        };
+        let (core, starred) = if parse_asterisk_exclusion { strip_asterisk_exclusion(trimmed) } else { (trimmed, false) };
 
         if core.is_empty() {
             return Self::text(trimmed);
+        }
+        if core.eq_ignore_ascii_case("na") || core.eq_ignore_ascii_case("nan") {
+            return Self { value: CellValue::Empty, excluded: starred };
         }
 
         if let Some(num) = parse_import_number(core, decimal_separator, thousands_separator) {
@@ -233,6 +226,23 @@ impl Cell {
         }
 
         Self { value: CellValue::Text(if starred { core.to_owned() } else { trimmed.to_owned() }), excluded: starred }
+    }
+}
+
+/// Strip a single optional leading and/or trailing `*` exclusion marker from a trimmed token.
+///
+/// Supports trailing (`"45.6*"`), leading (`"*45.6"`), and symmetric (`"*45.6*"`) exclusion
+/// wrappers, returning `(core, true)` when at least one outer `*` was stripped, or
+/// `(trimmed, false)` otherwise.
+#[must_use]
+pub fn strip_asterisk_exclusion(raw: &str) -> (&str, bool) {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix('*') {
+        (rest.strip_suffix('*').unwrap_or(rest).trim(), true)
+    } else if let Some(rest) = trimmed.strip_suffix('*') {
+        (rest.trim(), true)
+    } else {
+        (trimmed, false)
     }
 }
 
@@ -284,8 +294,8 @@ pub fn parse_numeric_text_cell(raw: &str) -> Option<(f64, bool)> {
     if let Some(num) = parse_import_number(trimmed, '.', None) {
         return Some((num, false));
     }
-    let core = trimmed.strip_suffix('*').or_else(|| trimmed.strip_prefix('*')).map(str::trim)?;
-    if core.is_empty() {
+    let (core, starred) = strip_asterisk_exclusion(trimmed);
+    if !starred || core.is_empty() {
         return None;
     }
     parse_import_number(core, '.', None).map(|num| (num, true))
@@ -850,11 +860,16 @@ pub struct SummarizedPoint {
 }
 
 impl SummarizedPoint {
+    /// Maximum integer sample size `N` accepted by [`Self::reconstruct`] (`u32::MAX`), guaranteeing
+    /// exact `usize` conversion without silent saturation on both 32-bit (`wasm32`) and 64-bit hosts.
+    pub const MAX_SAMPLE_SIZE: f64 = u32::MAX as f64;
+
     /// Reconstruct `(mean, sd, n, ss_within, df_within)` from a 3-cell subcolumn slice.
     ///
     /// Returns `Ok(None)` when the mean cell is empty or excluded. Flags missing `N`, `N < 1`,
-    /// fractional `N`, negative/non-finite spread, undefined `%CV` at `mean == 0`, or overflowing
-    /// `sd`/`ss_within` as explicit [`SummaryPointError`] diagnostics rather than silently assuming `N = 1`.
+    /// `N > MAX_SAMPLE_SIZE`, fractional `N`, negative/non-finite spread, undefined `%CV` at
+    /// `mean == 0`, or overflowing `sd`/`ss_within` as explicit [`SummaryPointError`] diagnostics
+    /// rather than silently assuming `N = 1` or saturating downstream integer casts.
     pub fn reconstruct(mode: SubcolumnMode, subcells: &[Cell]) -> Result<Option<Self>, SummaryPointError> {
         if !mode.supports_parametric_moments() {
             return Err(SummaryPointError::NotParametricSummaryMode { mode });
@@ -867,7 +882,7 @@ impl SummarizedPoint {
             return Err(SummaryPointError::NegativeSpread { spread });
         }
         let n = subcells.get(2).and_then(Cell::active_number).ok_or(SummaryPointError::MissingSampleSize)?;
-        if !n.is_finite() || n < 1.0 || n.fract() != 0.0 {
+        if !n.is_finite() || n < 1.0 || n.fract() != 0.0 || n > Self::MAX_SAMPLE_SIZE {
             return Err(SummaryPointError::SampleSizeBelowOne { n });
         }
         let sd = match mode {

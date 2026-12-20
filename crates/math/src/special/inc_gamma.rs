@@ -26,7 +26,7 @@ const TEMME_A_THRESHOLD: f64 = 4096.0;
 const MAX_GAMMA_ITERS: usize = 8192;
 const MAX_GAMMA_INV_ITERS: usize = 64;
 const MIN_LN_X: f64 = -740.0;
-const MAX_LN_X: f64 = 709.0;
+const MAX_LN_X: f64 = 709.782_712_893_384;
 
 fn validate_gamma_args(a: f64, x: f64) -> Result<(), MathError> {
     if !a.is_finite() || a <= 0.0 {
@@ -84,15 +84,15 @@ fn ln_p_series(a: f64, x: f64) -> Result<f64, MathError> {
 /// returning `ln(sum_{k>=0} x^k / (a (a+1) ... (a+k)))`.
 fn ln_series_sum(a: f64, x: f64) -> Result<f64, MathError> {
     let mut ap = a;
-    let mut term = 1.0 / a;
-    let mut sum = term;
+    let mut term = 1.0_f64;
+    let mut sum = 1.0_f64;
     for _ in 0..MAX_GAMMA_ITERS {
         charge_math_work_step()?;
         ap += 1.0;
         term *= x / ap;
         let next = sum + term;
         if term <= 0.25 * f64::EPSILON * next {
-            return Ok(next.ln());
+            return Ok(next.ln() - a.ln());
         }
         sum = next;
     }
@@ -103,6 +103,37 @@ fn ln_series_sum(a: f64, x: f64) -> Result<f64, MathError> {
 /// returning `ln(1 / CF(a, x)) = -ln(CF(a, x))`.
 fn ln_legendre_cf_reciprocal(a: f64, x: f64) -> Result<f64, MathError> {
     let tiny = 1e-300_f64;
+    if x > 1e100 {
+        // Equivalence transformation dividing the CF by `x`: prevents `k * (k - a)` overflow and
+        // subnormal `1 / b` when `x` and `a` approach `f64::MAX`.
+        let a_x = a / x;
+        let mut f = ((1.0 - a_x) + 1.0 / x).max(tiny);
+        let mut c = f;
+        let mut d = 0.0_f64;
+        for k in 1..=MAX_GAMMA_ITERS {
+            charge_math_work_step()?;
+            let kf = k as f64;
+            let k_x = kf / x;
+            let an = k_x * (a_x - k_x);
+            let b = (1.0 - a_x) + (2.0 * kf + 1.0) / x;
+            d = an * d + b;
+            if d.abs() < tiny {
+                d = tiny.copysign(d);
+            }
+            c = b + an / c;
+            if c.abs() < tiny {
+                c = tiny.copysign(c);
+            }
+            let d_denom = d;
+            d = 1.0 / d_denom;
+            let delta = c / d_denom;
+            f *= delta;
+            if (delta - 1.0).abs() <= 0.25 * f64::EPSILON {
+                return Ok(-x.ln() - f.ln());
+            }
+        }
+        return Err(MathError::NotConverged { algorithm: "inc_gamma_cf", iterations: MAX_GAMMA_ITERS });
+    }
     let mut b = x + 1.0 - a;
     let mut f = b.max(tiny);
     let mut c = f;
@@ -121,8 +152,9 @@ fn ln_legendre_cf_reciprocal(a: f64, x: f64) -> Result<f64, MathError> {
         if c.abs() < tiny {
             c = tiny.copysign(c);
         }
-        d = 1.0 / d;
-        let delta = d * c;
+        let d_denom = d;
+        d = 1.0 / d_denom;
+        let delta = c / d_denom;
         f *= delta;
         if (delta - 1.0).abs() <= 0.25 * f64::EPSILON {
             return Ok(-f.ln());
@@ -505,7 +537,14 @@ fn solve_gamma_log_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
 }
 
 fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f64, MathError> {
-    let x_guess = if u_guess.is_finite() && u_guess > 0.0 && u_guess < MAX_LN_X { u_guess.exp() } else { 2.0 };
+    let x_guess = if u_guess.is_finite() && u_guess > 0.0 && u_guess < MAX_LN_X {
+        let xg = u_guess.exp();
+        if xg.is_finite() { xg } else { a.clamp_or_lo(2.0, f64::MAX) }
+    } else if u_guess.is_finite() && u_guess >= MAX_LN_X {
+        a.clamp_or_lo(2.0, f64::MAX)
+    } else {
+        2.0
+    };
     let mut lo = 1.0_f64;
     let mut hi = (x_guess * 2.0).clamp_or_lo(2.0, f64::MAX);
     let mut bracketed = false;
@@ -530,7 +569,7 @@ fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
         return Err(MathError::NotConverged { algorithm: "solve_gamma_lin_space", iterations: MAX_GAMMA_INV_ITERS });
     }
 
-    let mut x = if x_guess > lo && x_guess < hi { x_guess } else { 0.5 * (lo + hi) };
+    let mut x = if x_guess > lo && x_guess < hi { x_guess } else { lo + 0.5 * (hi - lo) };
     for _ in 0..MAX_GAMMA_INV_ITERS {
         charge_math_work_step()?;
         let (fx, df_du, d2_du) = eval_gamma_objective(a, x, target)?;
@@ -543,14 +582,14 @@ fn solve_gamma_lin_space(a: f64, u_guess: f64, target: GammaTarget) -> Result<f6
             hi = hi.min(x);
         }
         if (hi - lo) <= 2.0 * f64::EPSILON * x.max(1.0) {
-            return Ok(0.5 * (lo + hi));
+            return Ok(lo + 0.5 * (hi - lo));
         }
         let df_dx = df_du / x;
         let d2_dx = (d2_du - 1.0) / x;
         let mut next = safeguarded_halley_step(x, fx, df_dx, d2_dx, lo, hi);
         let used_halley = next > lo && next < hi;
         if !used_halley {
-            next = 0.5 * (lo + hi);
+            next = lo + 0.5 * (hi - lo);
             if next <= lo || next >= hi {
                 return Ok(next);
             }
@@ -699,5 +738,19 @@ mod tests {
         let x_true = reg_gamma_q_inv(a, q).unwrap();
         let u_wh = initial_gamma_quantile_guess_ln(a, 1.0 - q, q).unwrap();
         assert!((u_wh - x_true.ln()).abs() < 0.05, "Wilson-Hilferty guess {u_wh} vs ln(x)={}", x_true.ln());
+    }
+
+    #[test]
+    fn inverse_incomplete_gamma_handles_extreme_a_near_f64_max_without_midpoint_overflow() {
+        // oracle: analytical Wilson-Hilferty / CLT limit for large a: x_p(a) = a * (1 + O(1/sqrt(a)));
+        // for a >= 8e307, sqrt(a) / a < 1e-153 << f64::EPSILON so x_p(a) agrees with a within 2 ULPs.
+        for &a in &[8e307_f64, 1e308_f64, 1.5e308_f64] {
+            for &p in &[0.25_f64, 0.5_f64, 0.75_f64] {
+                let x_p = reg_gamma_p_inv(a, p).unwrap();
+                assert!(x_p.is_finite() && (x_p - a).abs() <= 4.0 * f64::EPSILON * a, "reg_gamma_p_inv({a:e}, {p}) = {x_p:e}");
+                let x_q = reg_gamma_q_inv(a, p).unwrap();
+                assert!(x_q.is_finite() && (x_q - a).abs() <= 4.0 * f64::EPSILON * a, "reg_gamma_q_inv({a:e}, {p}) = {x_q:e}");
+            }
+        }
     }
 }
