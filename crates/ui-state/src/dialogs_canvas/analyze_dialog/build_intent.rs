@@ -209,9 +209,11 @@ impl AnalyzeDialogState {
                 .filter(|v| self.is_candidate_ticked(v) && !matches!(v.role, VariableRole::Label | VariableRole::Categorical))
                 .map(|v| v.col_index)
                 .collect();
-            if numeric_cols.len() >= 2 {
-                fit.mv_x_columns = vec![numeric_cols[0]];
-                fit.mv_y_column = numeric_cols.last().copied();
+            if let (Some(&first), Some(&last)) = (numeric_cols.first(), numeric_cols.last())
+                && numeric_cols.len() >= 2
+            {
+                fit.mv_x_columns = vec![first];
+                fit.mv_y_column = Some(last);
             }
         }
     }

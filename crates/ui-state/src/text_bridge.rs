@@ -284,8 +284,10 @@ mod desktop {
                     missing_glyph: false,
                 };
             }
-            if ch.is_ascii() {
-                return apply_cached_glyph(self.ascii_cache[ch as usize], ch, style, eff_size);
+            if ch.is_ascii()
+                && let Some(&cached) = self.ascii_cache.get(ch as usize)
+            {
+                return apply_cached_glyph(cached, ch, style, eff_size);
             }
             if let Some(&entry) = self.non_ascii_cache.get(&ch) {
                 return apply_cached_glyph(entry, ch, style, eff_size);

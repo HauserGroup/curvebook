@@ -54,6 +54,7 @@ on:
       - "crates/ui-egui/src/i18n/**"
       - "crates/ui-egui/src/menus/**"
       - "crates/ui-egui/examples/doc_screenshots.rs"
+      - "crates/ui-state/**"
       - "apps/curvebook-cli/src/cli_catalog.rs"
       - "Cargo.toml"
       - ".github/workflows/pages.yml"

@@ -93,7 +93,6 @@ crates/ui-egui/src/egui_shell/intents/mod.rs	1690
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280
 crates/ui-egui/src/egui_shell/trailing_studio/mod.rs	1750
 crates/ui-egui/src/egui_shell/welcome_hub/mod.rs	1210
-crates/ui-egui/src/modal_predicates.rs	1737
 crates/ui-egui/tests/human_wf_suite/human_wf_01_06.rs	1861
 crates/ui-egui/tests/human_wf_suite/human_wf_59_65.rs	1636
 crates/ui-egui/tests/human_wf_suite/human_wf_import_export.rs	2502

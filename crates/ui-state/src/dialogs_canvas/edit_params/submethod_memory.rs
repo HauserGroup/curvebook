@@ -134,7 +134,7 @@ pub(in crate::dialogs_canvas) fn check_pcr_target_leakage(col: usize, blocked: b
 }
 
 /// Toggle `col` inside a sorted `Vec<usize>`, returning `true` if inserted or `false` if removed.
-pub(crate) fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
+pub fn toggle_sorted_col(cols: &mut Vec<usize>, col: usize) -> bool {
     if let Some(pos) = cols.iter().position(|&c| c == col) {
         cols.remove(pos);
         false
@@ -245,7 +245,7 @@ impl MvCorrelationOptions {
     }
 }
 
-pub(in crate::dialogs_canvas) fn draft_forces_reml_mode(spec: &AnalysisSpec) -> bool {
+pub fn draft_forces_reml_mode(spec: &AnalysisSpec) -> bool {
     match &spec.kind {
         AnalysisKind::OneWayAnova(a) => {
             matches!(a.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })

@@ -292,7 +292,7 @@ pub enum ExportFigureFormat {
 
 impl ExportFigureFormat {
     #[must_use]
-    pub(crate) const fn is_vector(self) -> bool {
+    pub const fn is_vector(self) -> bool {
         matches!(self, Self::Svg | Self::Pdf | Self::Emf)
     }
 }

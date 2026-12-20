@@ -53,6 +53,7 @@ curvebook-engine = { path = "crates/engine", default-features = false }
 curvebook-ui-nav = { path = "crates/ui-nav" }
 curvebook-ui-kit = { path = "crates/ui-kit", default-features = false }
 curvebook-ui-os = { path = "crates/ui-os" }
+curvebook-ui-state = { path = "crates/ui-state", default-features = false }
 curvebook-ui-egui = { path = "crates/ui-egui", default-features = false }
 curvebook-mcp = { path = "crates/mcp", default-features = false }
 curvebook-testkit = { path = "crates/testkit" }
@@ -142,6 +143,8 @@ opt-level = 0
 [profile.dev.package.curvebook-ui-nav]
 opt-level = 0
 [profile.dev.package.curvebook-ui-os]
+opt-level = 0
+[profile.dev.package.curvebook-ui-state]
 opt-level = 0
 [profile.dev.package.curvebook-engine]
 opt-level = 0

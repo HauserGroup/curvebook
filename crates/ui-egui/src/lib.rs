@@ -13,8 +13,6 @@ mod app_methods;
 pub mod control_io;
 pub mod dialogs_canvas;
 pub mod egui_shell;
-pub mod error;
-pub mod font_book;
 pub(crate) use curvebook_ui_os::font_discovery;
 pub mod grid_view;
 mod headless_render;
@@ -25,11 +23,9 @@ pub mod interaction;
 pub mod menus;
 pub mod modal_predicates;
 pub use curvebook_ui_os::{UiOsError, os_integration};
-pub mod power_wizard;
 pub mod search_engine;
 mod shell_state;
-pub mod text_bridge;
-pub mod theme;
+pub use curvebook_ui_state::{error, font_book, power_wizard, text_bridge, theme};
 mod workspace_prefs;
 
 pub use curvebook_chart::{ChartScene, PointPt, PreflightIssue, SourceCellId};
@@ -114,13 +110,14 @@ pub use workspace_prefs::{
 
 pub(crate) use shell_state::BatchUndoTracker;
 pub use shell_state::{
-    ActiveModalKind, BackgroundCommandCommit, FIGURE_EXPORT_WARNING_PREFIX, ImportWarningItem, ImportWarningsState, UiApp, UiAppRollbackSnapshot,
-    UiShellState, bundled_fonts_enabled, encode_egui_control_response, format_figure_export_warnings_banner, format_pzfx_export_status_summary,
-    is_figure_export_command,
+    ActiveModalKind, BackgroundCommandCommit, ImportWarningItem, ImportWarningsState, UiApp, UiAppRollbackSnapshot, UiShellState,
+    bundled_fonts_enabled, encode_egui_control_response, format_pzfx_export_status_summary,
 };
 
 #[cfg(test)]
 mod tests;
+
+pub use curvebook_ui_state::{FIGURE_EXPORT_WARNING_PREFIX, format_figure_export_warnings_banner, is_figure_export_command};
 
 #[cfg(test)]
 mod reset_ephemeral_tests {

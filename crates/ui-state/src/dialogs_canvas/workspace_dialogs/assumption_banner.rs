@@ -36,18 +36,20 @@ pub(crate) fn is_inconclusive_info_item(item: &ChecklistItem) -> bool {
     .any(|kw| combined.contains(kw))
 }
 
+/// Default canonical shortcut for `ui.editParams.open` (`Change Analysis Parameters...`).
+pub const DEFAULT_EDIT_PARAMS_SHORTCUT: &str = "Cmd+Shift+R";
+
 /// Format statistical limitations strictly as neutral diagnostics without recommending alternative
 /// tests, data transforms, or outlier exclusion (`QOL-7` policy).
 #[must_use]
 pub(crate) fn sanitize_diagnostics_only_text(item: &ChecklistItem) -> String {
-    let default_combo = crate::menus::ui_commands::UI_COMMANDS.iter().find(|s| s.id == "ui.editParams.open").map_or("", |s| s.shortcut);
-    sanitize_diagnostics_only_text_for_shortcut(item, default_combo)
+    sanitize_diagnostics_only_text_for_shortcut(item, DEFAULT_EDIT_PARAMS_SHORTCUT)
 }
 
 /// Format statistical limitations strictly as neutral diagnostics using the caller's platform-formatted
 /// shortcut for `ui.editParams.open` (`R20.13`).
 #[must_use]
-pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_params_combo: &str) -> String {
+pub fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, edit_params_combo: &str) -> String {
     let raw = item.explanation.trim();
     if raw.is_empty() {
         let status_label = match item.status {
@@ -79,7 +81,7 @@ pub(crate) fn sanitize_diagnostics_only_text_for_shortcut(item: &ChecklistItem, 
     .any(|kw| lower.contains(kw));
     if prescriptive {
         let metric_part = item.diagnostic_metric.as_deref().map(|m| format!(" ({m})")).unwrap_or_default();
-        let plat_sc = crate::menus::format_shortcut_for_platform(edit_params_combo);
+        let plat_sc = crate::shortcut_format::format_shortcut_for_platform(edit_params_combo);
         let shortcut_suffix = if plat_sc.is_empty() { String::from("explicitly") } else { format!("explicitly via {plat_sc}") };
         return format!(
             "{} flagged {}{}: statistical assumptions may not hold as tested; review Residuals / Normal Q-Q / Diagnostics tabs or adjust parameters {shortcut_suffix}.",
@@ -448,7 +450,13 @@ fn format_nl_convergence_headline(rs: &ResultSheet, conv_item: Option<&curvebook
                     .unwrap_or_else(|| format!("DS{}", fc.data_set_index.saturating_add(1)))
             })
             .collect();
-        let shown = if names.len() > 4 { format!("{}, …", names[..4].join(", ")) } else { names.join(", ") };
+        let shown = if let Some(head) = names.get(..4)
+            && names.len() > 4
+        {
+            format!("{}, …", head.join(", "))
+        } else {
+            names.join(", ")
+        };
         return format!("Did not converge in {failed_count} of {total} datasets ({shown}).");
     }
     String::from("Nonlinear fit did not converge.")
@@ -504,9 +512,15 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
 
     let curve_total = rs.fitted_curves.iter().map(|c| c.data_set_index).collect::<std::collections::BTreeSet<_>>().len();
     let total_ds = total_dataset_cols.max(curve_total).max(failing_datasets.len());
-    if !failing_datasets.is_empty() {
+    if let Some(first_ds) = failing_datasets.first() {
         if total_ds > 1 {
-            let shown = if failing_datasets.len() > 3 { format!("{}, …", failing_datasets[..3].join(", ")) } else { failing_datasets.join(", ") };
+            let shown = if let Some(head) = failing_datasets.get(..3)
+                && failing_datasets.len() > 3
+            {
+                format!("{}, …", head.join(", "))
+            } else {
+                failing_datasets.join(", ")
+            };
             let tpl = crate::i18n::tr_or_fallback(
                 locale,
                 "results.banner.ambiguous_datasets",
@@ -515,7 +529,7 @@ fn format_nl_ambiguity_headline(rs: &ResultSheet, ident_item: Option<&curvebook_
             return tpl.replace("{k}", &failing_datasets.len().to_string()).replace("{n}", &total_ds.to_string()).replace("{names}", &shown);
         }
         let tpl = crate::i18n::tr_or_fallback(locale, "results.banner.ambiguous_dataset_one", "Ambiguous / unbounded fit in {name}.");
-        return tpl.replace("{name}", &failing_datasets[0]);
+        return tpl.replace("{name}", first_ds);
     }
 
     if let Some(item) = ident_item {

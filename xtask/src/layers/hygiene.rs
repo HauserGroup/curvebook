@@ -85,7 +85,7 @@ fn check_source_hygiene_cached_with_baselines(
     let mut used_ui_io: BTreeSet<String> = BTreeSet::new();
     let files = cache.files.clone();
     for rel in files {
-        let in_ui_path = rel.starts_with("crates/ui-egui/src/") || rel.starts_with("crates/ui-kit/src/");
+        let in_ui_path = rel.starts_with("crates/ui-egui/src/") || rel.starts_with("crates/ui-kit/src/") || rel.starts_with("crates/ui-state/src/");
         let exempt_by_path = rel.starts_with("crates/platform/src/")
             || rel.starts_with("xtask/")
             || rel.starts_with("tools/")
@@ -108,6 +108,7 @@ fn check_source_hygiene_cached_with_baselines(
             && (rel.starts_with("crates/ui-egui/src/")
                 || rel.starts_with("crates/ui-os/src/")
                 || rel.starts_with("crates/ui-kit/src/")
+                || rel.starts_with("crates/ui-state/src/")
                 || rel.starts_with("crates/engine/src/")
                 || rel.starts_with("crates/mcp/src/")
                 || rel.starts_with("crates/format/src/")

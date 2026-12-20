@@ -37,7 +37,7 @@ impl EditAnalysisParametersState {
         Ok(changed)
     }
 
-    pub(in crate::dialogs_canvas) fn update_draft_kind(&mut self, mutate: impl FnOnce(&mut AnalysisKind) -> bool) {
+    pub fn update_draft_kind(&mut self, mutate: impl FnOnce(&mut AnalysisKind) -> bool) {
         if let Some(spec) = &mut self.draft {
             let mut updated = spec.kind.clone();
             if mutate(&mut updated) {

@@ -299,7 +299,7 @@ impl ConvertArchetypeDialogState {
     }
 }
 
-pub(crate) const fn convert_target_wire_name(kind: TableKind) -> &'static str {
+pub const fn convert_target_wire_name(kind: TableKind) -> &'static str {
     match kind {
         TableKind::Column | TableKind::Grouped | TableKind::Xy | TableKind::MultipleVariables | TableKind::Contingency => kind.as_wire_name(),
         _ => TableKind::Column.as_wire_name(),
