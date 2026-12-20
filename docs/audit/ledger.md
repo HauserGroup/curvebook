@@ -645,3 +645,138 @@ _34 verified findings (`CB-1301`–`CB-1334`; 0 `P0`, 4 `P1`, 12 `P2`, 18 `P3`).
 - **Evidence:** `#499` updated full violins (`items.rs:1028`) and estimation-plot half-violins (`items.rs:1116`) to use `build_fitted_violin_path(&outer_pts, &base_pts, DEFAULT_CURVE_FIT_TOLERANCE_PT)` under `UnifiedV1` (`!cfg.legacy_v1`), but left `render_raincloud_obs` emitting `Path2D::polygon(&contour)` (~130 `LineTo` vertices) even though `RaincloudRenderCfg` already carries `legacy_v1: bool` (`raincloud.rs:34`).
 - **Trigger / Impact:** Raincloud clouds emit ~10× more SVG/PDF vertices and faceted polygon edges under `UnifiedV1` instead of smooth native cubic Béziers.
 - **Suggested Fix:** Use `build_fitted_violin_path(&outer_pts, &base_pts, DEFAULT_CURVE_FIT_TOLERANCE_PT)` when `!cfg.legacy_v1`, matching `emit_half_violin_polygon`.
+
+---
+
+### Audit wave `8bef31c5..c58b00b4` (Passes 1–4)
+
+_Scope: every line added or changed in `8bef31c5..c58b00b4` that was not moved verbatim by the crate-extraction PRs (moved code was audited in the previous wave), plus completeness checks of the `CB-1252`–`CB-1334` remediation PRs (#538–#545). Findings are recorded as each review area is verified; this block grows until all areas are covered._
+
+#### Area: rendering, charts, text, SVG/PDF, figure integrity · file formats, import, transforms · statistics core/categorical/regression/survival, scales
+
+##### Pass 1 — Bugs and unintended behaviour
+
+### CB-1335 — Incomplete fix of CB-1314: nested caption claims "points are unit means" while a bar is drawn when a group has one unit
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/column_grouped/nested.rs:305-321` (`nested_graph_unit_summary`), `crates/chart-core/src/column_grouped/nested.rs:88-108` (`extract_nested_items`), `crates/chart-core/src/column_grouped/items.rs:325` (`render_bar_item_oriented`)
+- **Evidence:** `small_n_omitted` is evaluated with `should_omit_default_small_n_error_bar(&style.gdo, eb, n_units, false, legacy_v1)` before the `else if n_units == 1` branch. That predicate fires for any `n <= 3`, so at `n = 1` it skips the branch that sets `single_unit_omitted_err`, and `if !small_n_omitted { shows_bars = true; }` reports no bar. The renderer differs: `extract_nested_items` already sets `y_error_bars = None` for a single unit, so `small_n_points_only = active_eb.is_none() && item.y_error_bars.is_some()` is `false` and the full bar is drawn. The existing `n = 1` test (`crates/chart/tests/chart_suite/nested_unit_summary.rs:107-126`) uses `replicate_overlay: None`, which never meets the omission predicate.
+- **Trigger / Impact:** A default `UnifiedV1` nested bar-plus-replicates graph (`replicate_overlay: Some(_)`, default 95% CI) where a group has one unit. The caption reads "n = 1 donor; points are unit means" although a bar is drawn; before `08a1399f` it correctly read "bars show unit means (inferential error bars omitted for n = 1)". This is a figure-honesty regression.
+- **Suggested Fix:** Evaluate the `n_units == 1` branch first (or compute `small_n_omitted` only for `n_units >= 2`), and add a test case with `replicate_overlay: Some(_)`.
+
+### CB-1336 — Methods-report "Figure dispersion" paragraph names error bars that the figure does not draw
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/lib.rs:685-700` (`build_figure_dispersion_paragraph`), `crates/chart-core/src/scales/dispersion.rs:70-105` (`collect_graph_dispersion_labels`)
+- **Evidence:** The paragraph is built from the spec only: `collect_graph_dispersion_labels` pushes a label whenever `series.y_error_bars` is `Some` and the archetype can draw Y error bars. Unlike the figure subtitle (`emit_dispersion_subtitle`, `dispersion.rs:175`, which clears the labels unless `scene_has_emitted_error_bars(scene)`), the report path never checks what was rendered. The renderer omits the default CI bar at `n <= 3` (`should_omit_default_small_n_error_bar`, F4.1/SP2.2) and nested extraction drops it at `n = 1`.
+- **Trigger / Impact:** A default `UnifiedV1` column graph (bars with replicate overlay, default 95% CI) with three replicates per group draws no error bars and the subtitle correctly omits them, yet the methods report states the error bars represent a 95% CI. The report describes spec intent rather than the rendered figure (pitfall #10).
+- **Suggested Fix:** Derive the paragraph from the compiled scene as the subtitle does, or apply the same small-*n* and `n = 1` omission rules per series inside `collect_graph_dispersion_labels`.
+
+### CB-1337 — Incomplete fix of CB-1305: on the transposed import path, `filter_pattern` and the row predicate still see Stage 1 numeric parses of `LiteralText` cells
+- **Severity:** `P3`
+- **Location:** `crates/transform/src/import.rs:174` (`apply_import_link_pipeline`), `crates/transform/src/import.rs:754-766` (`apply_stage2_filter`), `crates/transform/src/import.rs:845-870` (`apply_filter_pattern`)
+- **Evidence:** The early literal reparse runs only when `ctx.needs_literal_reparse && !ctx.placement.transpose && !raw_fields.is_empty()`. On the transposed path the reparse still happens after Stage 3; `3aab7f7e` only added the `stage2_excluded` mask, which fixes the stale-asterisk half of CB-1305. `apply_filter_pattern` and `apply_row_exclusion_predicate` therefore run on Stage 1 values: `"Na"` is `Cell::Empty` and is skipped by `if cell.is_empty() { continue; }`, and `"007"` is `Number(7.0)`, formatted as `"7"`. The regression test (`crates/transform/src/import_tests.rs:267`) checks `"Na"`/`"007"` only without transposing; its transposed case uses the already-textual pattern `"drop"`.
+- **Trigger / Impact:** Importing delimited text with `transpose: true` into a Multiple Variables sheet whose destination column is Categorical or Label, with `filter_pattern: "Na"` or `"007"`, leaves those cells active as `Text("Na")`/`Text("007")`, while the same import without transposing excludes them.
+- **Suggested Fix:** On the transposed path, reparse `LiteralText`-bound cells in Stage 2 before the exclusion filters (pre-transpose row `r` maps to destination column `anchor.col + r`, as in `collapse_contiguous_blank_rows_with_headers`), drop the post-transpose reparse and mask, and add a transposed `"Na"`/`"007"` test case.
+
+### CB-1338 — Dispersion subtitle and methods report disclose "Whiskers: …" for nested box/raincloud graphs that fell back to points
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/dispersion.rs:79` (`collect_graph_dispersion_labels`), `crates/chart-core/src/scales/dispersion.rs:164-182` (`emit_dispersion_subtitle`), `crates/chart-core/src/column_grouped/nested.rs:117-127` (`extract_nested_items`)
+- **Evidence:** `BoxAndWhisker` and `Raincloud` series always push `whisker_method_label(*method)`, and `emit_dispersion_subtitle` filters only error-bar labels against the scene. `extract_nested_items` replaces box/violin/raincloud with a points-only fallback when `n_units < NESTED_DISTRIBUTION_MIN_UNITS` (5).
+- **Trigger / Impact:** A nested-table box plot with fewer than five units in every group draws only points, yet both the subtitle and the methods report state "Whiskers: Tukey 1.5×IQR".
+- **Suggested Fix:** Label whiskers only when box/raincloud geometry was emitted (e.g., a scene group checked like `"error-bars"`), or skip series that fell back to points.
+
+##### Pass 2 — Hardening and robustness
+
+### CB-1339 — Incomplete fix of CB-1325: the cumulative selective-raster budget turns valid SVG/PDF exports into hard errors instead of degrading
+- **Severity:** `P2`
+- **Location:** `crates/render/src/selective_layer.rs:20,262-273` (`MAX_SELECTIVE_RASTER_TOTAL_PIXELS`, `validate_selective_raster_layers`), `crates/pdf/src/writer/mod.rs:307-320`, `crates/chart-core/src/xy/series.rs:1027`
+- **Evidence:** The per-scene cumulative budget equals the single-image limit (`MAX_RASTER_PIXELS`, about 67 Mpx), and exceeding it returns `RenderError::InvalidTarget` / `PdfError::ResourceLimit` with no lower-DPI retry or vector fallback. `rasterize_layers` defaults to `true`, and each dense XY series records its layer with `bounds_pt = clip` (the whole plot rectangle), so overlapping layers each count the full plot area.
+- **Trigger / Impact:** Figures that exported before `08a1399f` now fail: e.g., a ~360×270 pt XY plot at the default 300 dpi with ~40 series of ≥5,000 points, the same plot at `raster_layer_dpi` 600 with ~10 such series, or a poster-sized plot with three dense series. SVG/PDF export fails outright for scientifically valid figures.
+- **Suggested Fix:** When the cumulative total exceeds the budget, scale every layer's DPI by `sqrt(budget / total)` (or emit remaining layers as vectors) instead of failing; optionally merge layers that share bounds. Keep the hard error for the layer-count cap only.
+
+##### Pass 3 — Performance
+
+### CB-1340 — PDF image registry hashes every raster twice per registration and ignores the cached `content_hash`
+- **Severity:** `P3`
+- **Location:** `crates/pdf/src/writer/images.rs:170-171` (`PdfImageRegistry::register_inner`), `crates/chart-core/src/scene.rs:372` (`SceneRasterImage::content_hash`)
+- **Evidence:** `let rgba_hash1 = fnv1a_64(&raster.rgba); let rgba_hash2 = fnv1a_64_salted(&raster.rgba);` runs on every `register`/`register_ephemeral` call — two byte-wise passes over buffers up to 64 MiB — even for borrowed images whose dedupe compares bytes directly and never reads `rgba_hash2`. `08a1399f` added a lazily cached `content_hash()` that this path does not use.
+- **Trigger / Impact:** Multi-page PDFs embedding the same large raster, or many rasters, re-hash the full RGBA twice per occurrence.
+- **Suggested Fix:** Use `raster.content_hash()` for the bucket key and compute the salted hash only when `borrowed_rgba.is_none()`.
+
+### CB-1341 — Raster export preflight rebuilds a full `ExportTypography` on every refresh and ignores the session's export typography
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/dialogs_canvas/mod.rs:698-711` (`refresh_preflight`), `crates/text/src/shaping/export_typography.rs:99` (`ExportTypography::global_default`)
+- **Evidence:** `let typography = curvebook_text::ExportTypography::default();` re-parses the bundled faces and scans `CURVEBOOK_FONTS_DIR` on the UI thread on each raster preflight refresh, while `ExportTypography::global_default()` already caches the same value. The preflight also measures text with the default typography rather than the typography the export will use (custom fonts, fallbacks disabled).
+- **Trigger / Impact:** Each raster-format preset change or preflight refresh pays font loading on the UI thread, and raster text-size checks can disagree with the exported figure.
+- **Suggested Fix:** Use the session's export typography, falling back to `ExportTypography::global_default()`.
+
+##### Pass 4 — Simplification and maintainability
+
+### CB-1342 — Extracted stats crates carry test-only copies of the analysis dispatcher that production never calls
+- **Severity:** `P3`
+- **Location:** `crates/stats-categorical/src/lib.rs:23-57`, `crates/stats-regression/src/lib.rs:22-55`, `crates/stats-multivariate/src/lib.rs:21-49`, `crates/stats-power/src/lib.rs:27-34`, `crates/stats-survival/src/lib.rs:20-57`; canonical dispatcher `crates/stats/src/lib.rs:100-176` (`run_analysis_cancellable`)
+- **Evidence:** Each new crate repeats the shipped dispatcher's pre-cancel check, `common::enforce_summary_mode_matrix`, a copy of its `AnalysisKind` match arms, and `common::finalize_result_sheet`. `curvebook_stats::run_analysis_cancellable` keeps its own arms (e.g., `AnalysisKind::Survival(s) => survival::run_survival_analysis(...)`) and never delegates. `git grep` finds callers only in each crate's `tests/core_suite/`. `stats-survival` also adds a redundant `run_survival_analysis` alias.
+- **Trigger / Impact:** The relocated D1 integration suites exercise these test-only copies, not the shipped dispatcher, so a change to the shipped summary-mode exemptions, cancellation mapping, or finalize step is not caught. Copy-pasted match arms contradict AGENTS.md "Data over code" and "Anti-bloat".
+- **Suggested Fix:** Make `run_analysis_cancellable` delegate each family to the crate-level dispatcher (one arm per family), or delete the crate dispatchers and have the test helpers call the per-analysis `run_*` functions.
+
+### CB-1343 — Mirror oracle: the competing-risks log-log CI test re-implements the production formula
+- **Severity:** `P3`
+- **Location:** `crates/stats-survival/src/competing_risks_tests.rs:12-23` (`cif_pointwise_ci_matches_wald_and_choudhury_log_log_and_handles_boundaries`), `crates/stats-survival/src/competing_risks.rs:169-179` (`cif_pointwise_ci`)
+- **Evidence:** The test computes expectations with the same expressions as the implementation (`se_ll = se / (one_minus * (-one_minus.ln()))`, `1.0 - one_minus.powf((-z * se_ll).exp())`). The code comment claims agreement with `survival::survfit(conf.type = "log-log")` on `1 - I`, but no independent value is checked (pitfall #8).
+- **Trigger / Impact:** A wrong transform or orientation (e.g., log-log on `I` instead of `1 - I`) still passes; the test kills mutants without validating the interval.
+- **Suggested Fix:** Replace the in-test formula with a pinned value in `tests/oracles/*.json` generated by R for `cif = 0.4, se = 0.06`.
+
+### CB-1344 — Symlog/asinh round-trip test documents a relative tolerance but applies an absolute `1e-13` below `|u| = 1`, so its subnormal cases cannot fail
+- **Severity:** `P3`
+- **Location:** `crates/math/src/lib.rs:545-601` (`symlog10_and_asinh_roundtrip_and_edge_cases`, tolerance at line 598)
+- **Evidence:** The comment promises a "documented relative tolerance … across ~600 orders of magnitude (`5e-324` to `1e308`)", but the code uses `let tol = 1e-13 * u.abs().max(1.0);`. For `Symlog10 { linthresh: 1.0 }` and `u = 5e-324`, `t` underflows to `0.0` and `inverse(0) = 0`, which passes `|0 - 5e-324| <= 1e-13`.
+- **Trigger / Impact:** Regressions in the linear-core or subnormal branches that return any value within `1e-13` of `u` (including collapse to zero) pass, and the test documents a precision guarantee that does not hold. The mpmath JSON oracle in `d1_axis_scales.rs` does use relative tolerances, which limits the gap to the inline cases.
+- **Suggested Fix:** Use `(u_back - u).abs() <= 1e-13 * u.abs()`, and assert `t == 0` explicitly (documenting non-invertibility) where the transform underflows.
+
+### CB-1345 — Mutation-kill tests assert wiring only, and the symlog colour-bar test mirrors private layout instead of comparing with the axis
+- **Severity:** `P3`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus_tests.rs:46` and `crates/stats-multivariate/src/multivariate/mice.rs:729` (`is_cancelled_observes_atomic_cancel_flag`, duplicated), `crates/stats/src/pvalue_stack.rs:716` (`column_source_is_categorical_reflects_source_flag_for_grid_and_single_col`), `crates/chart/tests/chart_suite/colorbar_and_colormaps.rs:416-481` (`symlog10_colorbar_and_axis_place_ticks_at_identical_normalized_positions`)
+- **Evidence:** `is_cancelled` is `flag.is_some_and(|f| f.load(Ordering::Relaxed))` and the same test is copied into two modules; `ColumnSource::is_categorical` returns a stored field. The colour-bar test never reads the rendered Y-axis ticks: it compares colour-bar labels with `AxisScale::normalize_in_domain` (the same `symlog10_transform`) and hard-codes `draw_colorbar`'s private label offset `4.0 * t_axis * (2.0 - t_axis)` (line 473).
+- **Trigger / Impact:** These tests cannot catch a real defect (AGENTS.md "Earn every test"); the colour-bar test breaks on cosmetic label-placement changes yet passes if axis and colour bar disagree for another reason.
+- **Suggested Fix:** Delete the wiring tests and cover cancellation through a real cancellable run; compare colour-bar tick fractions with the rendered Y-axis tick fractions from the same scene and drop the copied offset formula.
+
+### CB-1346 — Wave 2 duplicated the hostile-ZIP and `.pzfx` test builders verbatim into the new format crates
+- **Severity:** `P3`
+- **Location:** `crates/format-archive/tests/common/external_archive_builder.rs`, `crates/format-pzfx/tests/common/pzfx_builder.rs`, `crates/format-archive/tests/common/mod.rs:22,72,117` (`RawZipEntry`, `build_raw_zip`, `encode_rgba_png`), `crates/format-pzfx/tests/common/mod.rs:21` (`encode_rgba_png`); originals in `crates/format/tests/common/`
+- **Evidence:** `external_archive_builder.rs` is byte-identical to the `crates/format` copy and `pzfx_builder.rs` differs only in one `use` line; both copies remain in use. `RawZipEntry`/`build_raw_zip` also remain in `crates/format/tests/common/mod.rs:107,157`, and `encode_rgba_png` exists three times.
+- **Trigger / Impact:** A fix to the hostile-ZIP generator (header fields, data-descriptor flags, CRC overrides) lands in one copy only, so the crates' hardening suites silently test different malformed inputs.
+- **Suggested Fix:** Move the builders into `curvebook-testkit` (or a dev-only module of the lowest owning crate) and delete the copies.
+
+### CB-1347 — Unused or misplaced dependencies left behind by the format and transform extractions
+- **Severity:** `P3`
+- **Location:** `crates/format/Cargo.toml:16-18` (`quick-xml`, `curvebook-math`, `curvebook-palette`), `crates/transform-core/Cargo.toml:17` (`serde`), `crates/transform-formula/Cargo.toml:18` (`serde`)
+- **Evidence:** After Wave 2, `crates/format` references neither `quick_xml` nor `curvebook_math` anywhere, and uses `curvebook_palette` only in three integration-test files (so it belongs in `[dev-dependencies]`). Neither `transform-core` nor `transform-formula` uses `serde` in `src/` or `tests/`.
+- **Trigger / Impact:** The manifests overstate the dependency graph that `xtask layers` reasons about, add needless compile edges, and would hide a future layering violation.
+- **Suggested Fix:** Remove the four unused entries and move `curvebook-palette` to `[dev-dependencies]` of `crates/format`.
+
+### CB-1348 — New format crates describe themselves as "OS-free" while performing filesystem I/O
+- **Severity:** `P3`
+- **Location:** `crates/format-core/src/lib.rs:4`, `crates/format-pzfx/src/lib.rs:3`, `crates/format-xlsx/src/lib.rs:3`; I/O at `crates/format-core/src/archive/mod.rs:148-161` (`ensure_parent_dir_exists`, `write_atomic_creating_parents`) and `crates/format-pzfx/src/export.rs:730` (`export_pzfx_file`)
+- **Evidence:** The crate docs say "Layer L3 OS-free … format crate", yet `format-core` calls `std::fs::create_dir_all` and exports project open/save helpers, and `format-pzfx` writes to disk through `write_atomic_creating_parents`. AGENTS.md's OS-free list does not include the format crates.
+- **Trigger / Impact:** Contributors relying on the label may treat these crates as host-I/O-free when placing sandbox-sensitive code or reasoning about headless/WASM use.
+- **Suggested Fix:** Drop "OS-free" from the three crate docs, or move the path-based helpers into `crates/format` or `curvebook-platform`.
+
+### CB-1349 — `resolve_selective_raster_layers` duplicates its `_with_renderer` variant instead of delegating
+- **Severity:** `P3`
+- **Location:** `crates/render/src/selective_layer.rs:286-305,311-328`
+- **Evidence:** Both functions repeat validation, the empty check, the rasterize loop, and the push line for line; the only difference is `let mut renderer = SceneRenderer::new();`.
+- **Trigger / Impact:** Budget or ordering fixes must be applied twice and can drift.
+- **Suggested Fix:** Implement `resolve_selective_raster_layers` as `resolve_selective_raster_layers_with_renderer(&mut SceneRenderer::new(), scene, override_dpi, typography)`.
+
+### CB-1350 — Direct-label contrast helpers duplicate the palette WCAG functions and capture another function's doc comment
+- **Severity:** `P3`
+- **Location:** `crates/chart-core/src/scales/direct_labels.rs:112-162` (`relative_luminance`, `contrast_ratio`, `ensure_direct_label_contrast`, `try_place_and_render_direct_labels`)
+- **Evidence:** The new private `relative_luminance` and `contrast_ratio` re-implement `Rgba8::relative_luminance` and `Rgba8::contrast_ratio` (`crates/palette/src/space.rs:109,116`), which `chart-core` already depends on. They were inserted between the `///` docs of `try_place_and_render_direct_labels` and its signature, so those docs now attach to `relative_luminance` and the placement function has none.
+- **Trigger / Impact:** Two WCAG implementations that can drift, and misleading rustdoc.
+- **Suggested Fix:** Delete the local helpers, call `color.contrast_ratio(bg)`, and move `ensure_direct_label_contrast` above the doc block.
+
+### CB-1351 — `crates/chart-core` missing from the citations gate's oracle-scan list after the extraction
+- **Severity:** `P3`
+- **Location:** `xtask/src/citations/mod.rs:34-51` (`ORACLE_CRATE_DIRS`), consumed by `xtask/src/citations/oracles.rs:107`
+- **Evidence:** `36cbbba6` moved the in-crate chart test modules (`scene_tests.rs`, `column_grouped/tests.rs`, `brackets_cld_tests.rs`, `xy/tests.rs`, inline `curve_geom` tests) into `crates/chart-core/src` and updated `design_tokens.rs` and `layers/deps.rs`, but `ORACLE_CRATE_DIRS` still lists only `"crates/chart"`.
+- **Trigger / Impact:** New unannotated magic-float assertions in chart-core tests (pitfall #8) pass `cargo xtask citations`; the gate's coverage dropped without a decision.
+- **Suggested Fix:** Add `"crates/chart-core"` to `ORACLE_CRATE_DIRS`.
