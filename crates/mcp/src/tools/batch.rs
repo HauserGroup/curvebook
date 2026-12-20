@@ -20,10 +20,10 @@ use crate::formats;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CommandBatchArgs {
-    commands: Vec<Value>,
+pub(crate) struct CommandBatchArgs {
+    pub(crate) commands: Vec<Value>,
     #[serde(default)]
-    atomic: Option<bool>,
+    pub(crate) atomic: Option<bool>,
 }
 
 /// Maximum cumulative serialized result bytes retained across a `command_batch` or single

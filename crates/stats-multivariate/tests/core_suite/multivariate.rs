@@ -753,7 +753,7 @@ fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearma
     };
     use curvebook_math::DenseMatrix;
 
-    // 1. HV-379: Covariance PCA (standardize = false) at 1e-160 and 1e160 succeeds and preserves proportions/Kaiser/loadings.
+    // 1. Covariance PCA (standardize = false) at 1e-160 and 1e160 succeeds and preserves proportions/Kaiser/loadings.
     let v1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
     let v2 = [2.1, 3.9, 6.2, 7.8, 10.1, 12.2, 13.9, 16.0];
     let v3 = [5.0, 1.0, 4.0, 2.0, 6.0, 3.0, 7.0, 4.0];
@@ -775,7 +775,7 @@ fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearma
         }
     }
 
-    // 2. HV-508: PCR with collinear predictors and SelectAll does not poison pcr-predictors with NaN.
+    // 2. PCR with collinear predictors and SelectAll does not poison pcr-predictors with NaN.
     let y_pcr = [3.0, 5.2, 7.1, 8.9, 11.2, 13.0, 15.1, 16.8];
     let x1_pcr = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
     let x2_pcr: Vec<f64> = x1_pcr.iter().map(|&v| 2.0 * v).collect(); // exact collinear duplicate -> zero-variance PC2
@@ -797,7 +797,7 @@ fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearma
         assert!(matches!(row[1], ResultCell::Number { value, .. } if value.is_finite()), "pcr-predictors {lbl} SE non-finite: {:?}", row[1]);
     }
 
-    // 3. HV-510: GeneratedSequence XY table with stale text in x_cells and missing Y reports accurate accounting.
+    // 3. GeneratedSequence XY table with stale text in x_cells and missing Y reports accurate accounting.
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 6).unwrap();
     xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic };
     for r in 0..6 {
@@ -847,7 +847,7 @@ fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearma
 fn pca_extra_matrices_rejects_empty_and_horn_parallel_analysis_handles_tall_wide_and_extreme_scales() {
     use curvebook_stats_multivariate::multivariate::{PcaResult, compute_pca_extra_matrices};
 
-    // 1. HV-228: 0 x 0 matrix must return EmptyInput without (n - 1) underflow panic.
+    // 1. 0 x 0 matrix must return EmptyInput without (n - 1) underflow panic.
     let empty_mat = DenseMatrix::zeros(0, 0).unwrap();
     let empty_pca = PcaResult {
         n: 0,
@@ -866,7 +866,7 @@ fn pca_extra_matrices_rejects_empty_and_horn_parallel_analysis_handles_tall_wide
     };
     assert!(matches!(compute_pca_extra_matrices(&empty_mat, &empty_pca), Err(StatsError::EmptyInput)));
 
-    // 2. HV-262: Horn parallel analysis produces finite positive thresholds for both n > p (tall)
+    // 2. Horn parallel analysis produces finite positive thresholds for both n > p (tall)
     //    and p > n (wide), standardized and unstandardized, and scales covariantly with data units.
     let tall_vals = vec![1.0, 2.0, 0.5, 2.1, 3.8, 1.1, 3.0, 6.2, 1.4, 4.2, 8.1, 2.1, 5.1, 9.9, 2.5, 6.0, 12.1, 3.2, 7.2, 14.0, 3.5, 8.0, 16.2, 4.1];
     let tall = DenseMatrix::from_row_major(8, 3, tall_vals.clone()).unwrap();
@@ -883,7 +883,7 @@ fn pca_extra_matrices_rejects_empty_and_horn_parallel_analysis_handles_tall_wide
     let pa_cov_sc = pca_analysis(&tall_scaled, &tall_labels, false, Some(42)).unwrap();
     let th_cov_sc = pa_cov_sc.parallel_analysis_thresholds.as_ref().expect("scaled PA thresholds");
     for (base_t, sc_t) in th_cov.iter().zip(th_cov_sc.iter()) {
-        assert_approx_eq(*sc_t * 1e20, *base_t, 1e-8, 1e-8, "HV-262 unstandardized PA threshold scale covariance");
+        assert_approx_eq(*sc_t * 1e20, *base_t, 1e-8, 1e-8, "unstandardized PA threshold scale covariance");
     }
 
     // Wide matrix (n = 4, p = 6) exercises M M^T Gram path.

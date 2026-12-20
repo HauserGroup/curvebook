@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn minmax_bins_skips_label_first_column_and_respects_selected_data_sets() {
-        // HV-578: Label-first MultipleVariables table must find the first numeric column instead of degenerating to EveryNth.
+        // Label-first MultipleVariables table must find the first numeric column instead of degenerating to EveryNth.
         let mut mv = MultipleVariablesTable::new(2, 6).unwrap();
         mv.variables[0].lock_role(VariableRole::Label);
         mv.variables[1].lock_role(VariableRole::Continuous);
@@ -841,7 +841,7 @@ mod tests {
 
     #[test]
     fn log_spaced_prune_uses_x_summary_at_for_replicate_x_subcolumns() {
-        // HV-579: RawReplicates(2) X where subcol 0 is empty/excluded must still use x_summary_at(r).
+        // RawReplicates(2) X where subcol 0 is empty/excluded must still use x_summary_at(r).
         let mut xy =
             XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 5).unwrap();
         let xs = [1.0_f64, 10.0, 100.0, 1000.0, 10_000.0];

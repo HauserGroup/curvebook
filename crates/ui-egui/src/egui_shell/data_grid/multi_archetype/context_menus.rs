@@ -761,7 +761,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hv430_style_points_resolves_series_by_source_and_dataset_and_preserves_subcol() {
+    fn style_points_resolves_series_by_source_and_dataset_and_preserves_subcol() {
         let mut app = UiApp::new();
         app.execute_command("sheet.createData", json!({ "sheet_id": "ds-other", "kind": "xy", "cols": 1, "rows": 2, "subcolumn_mode": "single" }))
             .expect("create other");

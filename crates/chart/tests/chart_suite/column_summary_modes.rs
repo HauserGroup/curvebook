@@ -573,7 +573,7 @@ fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whol
     use curvebook_chart::RectPt;
     use curvebook_doc::{AxisScale, AxisSegment, AxisSpec, ContingencyTable, GraphKind, PartsOfWholeLayout};
 
-    // HV-270 + HV-271 + HV-479: Broken Y axis [0, 15] / [30, 60] — bars, violins, and before/after lines
+    // + + Broken Y axis [0, 15] / [30, 60] — bars, violins, and before/after lines
     // must emit per-segment clipped geometry and never paint straight through the break gap.
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 10).unwrap();
     col.data_sets[0].title = String::from("Before");
@@ -621,7 +621,7 @@ fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whol
     });
     assert!(!bridging, "BeforeAfterLines must not bridge across a broken Y-axis gap");
 
-    // HV-616: Parts-of-whole Column fallback must ignore +Inf so fractions stay finite.
+    // Parts-of-whole Column fallback must ignore +Inf so fractions stay finite.
     let mut col_inf = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 3).unwrap();
     col_inf.data_sets[0].cells[0][0] = Cell::number(10.0);
     col_inf.data_sets[0].cells[1][0] = Cell::number(f64::INFINITY);
@@ -646,7 +646,7 @@ fn broken_axis_bars_violins_before_after_and_picomolar_contingency_parts_of_whol
         "parts-of-whole must ignore +Inf without NaN/inf labels: {pow_texts:?}"
     );
 
-    // HV-619: Unstacked contingency proportion chart with small proportions (<= 0.25) must not clamp Y to [0, 1.1].
+    // Unstacked contingency proportion chart with small proportions (<= 0.25) must not clamp Y to [0, 1.1].
     let mut cont = ContingencyTable::new(5, 2).unwrap();
     for c in 0..5 {
         cont.data_sets[c].title = format!("C{c}");

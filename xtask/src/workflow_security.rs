@@ -376,7 +376,7 @@ fn check_secret_job_authority(rel: &str, st: &WorkflowState, violations: &mut Ve
 }
 
 /// True when a top-level `&&` conjunct of `expr` is a positive approved-ref comparison and no
-/// top-level `||` can bypass it (CB-1149, HV-208).
+/// top-level `||` can bypass it (CB-1149).
 fn has_approved_ref_guard(expr: &str) -> bool {
     let expr = expr.trim().strip_prefix("${{").and_then(|e| e.strip_suffix("}}")).unwrap_or(expr);
     let bytes = expr.as_bytes();
@@ -1067,10 +1067,10 @@ mod tests {
     }
 
     #[test]
-    fn hv208_and_hv630_ref_guard_rejects_top_level_or_and_catches_all_secret_forms() {
+    fn ref_guard_rejects_top_level_or_and_catches_all_secret_forms() {
         use super::has_approved_ref_guard;
 
-        // HV-208: top-level `||` must invalidate an otherwise-valid `&&` ref conjunct.
+        // top-level `||` must invalidate an otherwise-valid `&&` ref conjunct.
         for bad_guard in [
             "true || foo && github.ref == 'refs/heads/main'",
             "github.ref == 'refs/heads/main' && foo || true",
@@ -1085,7 +1085,7 @@ mod tests {
         ));
         assert!(has_approved_ref_guard("github.ref == 'refs/heads/main' && env.NOTE == 'a||b'"));
 
-        // HV-630: bracket notation, multi-line `${{ }}`, bare `if: secrets.*`, step `if:`, and `secrets: inherit`.
+        // bracket notation, multi-line `${{ }}`, bare `if: secrets.*`, step `if:`, and `secrets: inherit`.
         for (label, body) in [
             (
                 "bracket-single",
@@ -1116,7 +1116,7 @@ mod tests {
                 "name: W\npermissions:\n  contents: read\njobs:\n  deploy:\n    uses: ./.github/workflows/sub.yml\n    secrets: inherit\n",
             ),
         ] {
-            let dir = TestDir::new(&format!("hv630-{label}"));
+            let dir = TestDir::new(&format!("wf-sec-{label}"));
             dir.write(".github/workflows/ci.yml", body);
             let mut violations = Vec::new();
             check_workflow_security(dir.path(), &mut violations).unwrap();
@@ -1127,7 +1127,7 @@ mod tests {
         }
 
         // Bracket-indexed GITHUB_TOKEN remains allowed without protected environment.
-        let ok = TestDir::new("hv630-gh-token-ok");
+        let ok = TestDir::new("wf-sec-gh-token-ok");
         ok.write(
             ".github/workflows/ci.yml",
             "name: W\npermissions:\n  contents: read\njobs:\n  build:\n    if: secrets['GITHUB_TOKEN'] != ''\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          T: ${{ secrets['GITHUB_TOKEN'] }}\n        run: echo ok\n",

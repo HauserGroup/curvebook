@@ -623,9 +623,9 @@ fn compute_davies_bouldin(centroids: &[Vec<f64>], scatters: &[f64], k: usize) ->
     finite_opt(sum_r / (k as f64))
 }
 
-fn compute_dunn_index(dist_mat: &[Vec<f64>], members: &[Vec<usize>], diams: &[f64]) -> Option<f64> {
+fn compute_dunn_index(dist_mat: &[Vec<f64>], members: &[Vec<usize>], diams: &[f64], dist_floor: f64, max_dist: f64) -> Option<f64> {
     let max_diam = diams.iter().copied().fold(0.0_f64, f64::max);
-    if !max_diam.is_finite() || max_diam <= 0.0 {
+    if !max_diam.is_finite() || max_diam <= 0.0 || max_diam <= dist_floor || max_diam <= 1e-12 * max_dist {
         return None;
     }
     let k = members.len();
@@ -662,6 +662,9 @@ struct PrecomputedValidityContext {
     log_det_t: Option<f64>,
     dist_prefix: Vec<f64>,
     dist_pop_sd: f64,
+    dist_floor: f64,
+    max_dist: f64,
+    mean_dist: f64,
 }
 
 impl PrecomputedValidityContext {
@@ -669,12 +672,15 @@ impl PrecomputedValidityContext {
         let n = rows.len();
         let p = rows.first().map_or(0, Vec::len);
         let nf = n as f64;
+        let mut coord_scale = 0.0_f64;
         let mut grand_mean = vec![0.0_f64; p];
         for r in rows {
             for (dst, &v) in grand_mean.iter_mut().zip(r.iter()) {
+                coord_scale = coord_scale.max(v.abs());
                 *dst += v / nf;
             }
         }
+        let dist_floor = 64.0 * f64::EPSILON * coord_scale;
         let mut max_abs_dev_j = vec![0.0_f64; p];
         for r in rows {
             for a in 0..p {
@@ -714,6 +720,7 @@ impl PrecomputedValidityContext {
         }
         let dist_pop_sd = SummaryMoments::from_slice(&all_d).map_or(0.0, |m| m.population_sd());
         all_d.sort_by(f64::total_cmp);
+        let max_dist = all_d.last().copied().unwrap_or(0.0);
         let mut dist_prefix = Vec::with_capacity(m_pairs + 1);
         dist_prefix.push(0.0);
         let mut acc = 0.0_f64;
@@ -721,7 +728,8 @@ impl PrecomputedValidityContext {
             acc += d;
             dist_prefix.push(acc);
         }
-        Ok(Self { grand_mean, tss, max_abs_dev_j, tss_j_scaled, t_data, log_det_t, dist_prefix, dist_pop_sd })
+        let mean_dist = if m_pairs > 0 { acc / (m_pairs as f64) } else { 0.0 };
+        Ok(Self { grand_mean, tss, max_abs_dev_j, tss_j_scaled, t_data, log_det_t, dist_prefix, dist_pop_sd, dist_floor, max_dist, mean_dist })
     }
 }
 
@@ -730,6 +738,8 @@ fn compute_pairwise_distance_indices_precomputed(
     assignments: &[usize],
     dist_prefix: &[f64],
     dist_pop_sd: f64,
+    dist_floor: f64,
+    mean_dist: f64,
 ) -> PairwiseDistanceIndices {
     let n = assignments.len();
     let m_pairs = n * (n - 1) / 2;
@@ -762,12 +772,12 @@ fn compute_pairwise_distance_indices_precomputed(
         None
     };
     let mcclain = match (mean_within, mean_between) {
-        (Some(mw), Some(mb)) if mb > 0.0 => finite_opt(mw / mb),
+        (Some(mw), Some(mb)) if mb > 0.0 && mb > dist_floor && mb > 1e-12 * mw => finite_opt(mw / mb),
         _ => None,
     };
     // Exact O(1) point-biserial correlation between pairwise distances and binary between-cluster indicator.
     let ptbiserial = match (mean_within, mean_between) {
-        (Some(mw), Some(mb)) if nw > 0 && nb > 0 && dist_pop_sd > 0.0 => {
+        (Some(mw), Some(mb)) if nw > 0 && nb > 0 && dist_pop_sd > 0.0 && dist_pop_sd > dist_floor && dist_pop_sd > 1e-12 * mean_dist => {
             let mf = m_pairs as f64;
             let frac = ((nw as f64) / mf * ((nb as f64) / mf)).sqrt();
             finite_opt(((mb - mw) / dist_pop_sd * frac).clamp_or_lo(-1.0, 1.0))
@@ -947,11 +957,13 @@ fn compute_kmeans_validity_indices_with_ctx(
     let b_k = (tss - w_k).max(0.0);
     let trace_w = finite_opt(w_k);
     let ball_hall = finite_opt(w_k / kf);
-    let calinski_harabasz = if !any_empty && w_k > 0.0 && n > k { finite_opt((b_k / (kf - 1.0)) / (w_k / ((n - k) as f64))) } else { None };
+    let wcss_meaningful = |w: f64| w.is_finite() && w > 0.0 && w.sqrt() > ctx.dist_floor && tss.sqrt() > ctx.dist_floor && w > 1e-12 * tss;
+    let calinski_harabasz =
+        if !any_empty && wcss_meaningful(w_k) && n > k { finite_opt((b_k / (kf - 1.0)) / (w_k / ((n - k) as f64))) } else { None };
     let davies_bouldin = if !any_empty { compute_davies_bouldin(&centroids, &scatters, k) } else { None };
-    let dunn = if !any_empty { compute_dunn_index(dist_mat, &members, &diams) } else { None };
+    let dunn = if !any_empty { compute_dunn_index(dist_mat, &members, &diams, ctx.dist_floor, ctx.max_dist) } else { None };
     let silhouette = if !any_empty { finite_opt(compute_mean_silhouette_from_dist(dist_mat, assignments, k)) } else { None };
-    let pw = compute_pairwise_distance_indices_precomputed(dist_mat, assignments, &ctx.dist_prefix, ctx.dist_pop_sd);
+    let pw = compute_pairwise_distance_indices_precomputed(dist_mat, assignments, &ctx.dist_prefix, ctx.dist_pop_sd, ctx.dist_floor, ctx.mean_dist);
     let ratkowsky =
         if !any_empty { compute_ratkowsky_index(&members, &centroids, grand_mean, &ctx.max_abs_dev_j, &ctx.tss_j_scaled, k) } else { None };
     let det_idx = compute_scatter_det_indices(p, kf, &w_data, t_data, ctx.log_det_t)?;
@@ -959,8 +971,8 @@ fn compute_kmeans_validity_indices_with_ctx(
 
     // Neighbor-WCSS indices: Hartigan and Krzanowski-Lai.
     let lookup_w = |kv: usize| -> Option<f64> { wcss_by_k.iter().find(|&&(kk, _)| kk == kv).map(|&(_, w)| w) };
-    let hartigan =
-        lookup_w(k + 1).and_then(|w_next| if w_next > 0.0 && n > k + 1 { finite_opt((w_k / w_next - 1.0) * ((n - k - 1) as f64)) } else { None });
+    let hartigan = lookup_w(k + 1)
+        .and_then(|w_next| if wcss_meaningful(w_next) && n > k + 1 { finite_opt((w_k / w_next - 1.0) * ((n - k - 1) as f64)) } else { None });
     let krzanowski_lai = match (lookup_w(k - 1), lookup_w(k + 1)) {
         (Some(w_prev), Some(w_next)) => {
             let exp_p = 2.0 / pf;
@@ -1375,10 +1387,10 @@ fn build_k1_validity_indices(n: usize, ctx: &PrecomputedValidityContext, wcss_by
     let marriot = log_det_t.and_then(|ld| finite_opt(ld.exp()));
     let rubin = log_det_t.map(|_| 1.0);
     let friedman = log_det_t.map(|_| 0.0);
-    let hartigan = wcss_by_k
-        .iter()
-        .find(|&&(kk, _)| kk == 2)
-        .and_then(|&(_, w2)| if w2 > 0.0 && n > 2 { finite_opt((w1 / w2 - 1.0) * ((n - 2) as f64)) } else { None });
+    let hartigan = wcss_by_k.iter().find(|&&(kk, _)| kk == 2).and_then(|&(_, w2)| {
+        let valid = w2.is_finite() && w2 > 0.0 && w2.sqrt() > ctx.dist_floor && ctx.tss.sqrt() > ctx.dist_floor && w2 > 1e-12 * ctx.tss;
+        if valid && n > 2 { finite_opt((w1 / w2 - 1.0) * ((n - 2) as f64)) } else { None }
+    });
     KMeansValidityIndices {
         k: 1,
         mean_within_dist,

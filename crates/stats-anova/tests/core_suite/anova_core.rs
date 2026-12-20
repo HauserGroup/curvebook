@@ -679,7 +679,7 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
     use curvebook_doc::{FactorialAnovaSpec, GroupedTable, OneWayAnovaSpec, OneWayMethod, RepeatedMeasuresDesign, SubcolumnMode};
     use curvebook_stats_anova::{FactorialObservations, fit_factorial_anova, variance_homogeneity_tests};
 
-    // 1. HV-642: ordinary_one_way_anova + HV-641: Bartlett homogeneity at 1e-160 and 1e160.
+    // 1. ordinary_one_way_anova + Bartlett homogeneity at 1e-160 and 1e160.
     let g1 = [1.0, 2.0, 3.0, 2.5, 1.5];
     let g2 = [10.0, 14.0, 18.0, 12.0, 16.0];
     let g3 = [30.0, 42.0, 54.0, 36.0, 48.0];
@@ -703,7 +703,7 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
         assert_approx_eq(vh_s.bartlett_p, vh_base.bartlett_p, 1e-10, 1e-10, "Bartlett P scale invariance");
     }
 
-    // 2. HV-639 + HV-642: rm_one_way_anova and sphericity at 1e±85 and 1e±160.
+    // 2. + rm_one_way_anova and sphericity at 1e±85 and 1e±160.
     let blocks: Vec<Vec<f64>> = vec![
         vec![10.0, 12.0, 15.0, 22.0],
         vec![11.0, 15.0, 14.0, 30.0],
@@ -726,7 +726,7 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
         assert_approx_eq(rm_s.sphericity.huynh_feldt_eps, rm_base.sphericity.huynh_feldt_eps, 1e-10, 1e-10, "HF eps scale invariance");
     }
 
-    // 3. HV-642: nested_one_way_anova at 1e-160 and 1e160.
+    // 3. nested_one_way_anova at 1e-160 and 1e160.
     let nt_base = nested_table(&[
         ("A", &[&[10.0, 10.4, 10.8], &[11.2, 11.6, 12.0], &[9.6, 10.0, 10.4]]),
         ("B", &[&[15.0, 15.5, 16.0], &[16.5, 17.0, 17.5], &[14.5, 15.0, 15.5]]),
@@ -751,7 +751,7 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
         assert_approx_eq(n_s.icc_subclusters, n_base.icc_subclusters, 1e-6, 1e-6, "nested ICC scale invariance");
     }
 
-    // 4. HV-642: fit_factorial_anova (Type I & Type III) at 1e-160 and 1e160.
+    // 4. fit_factorial_anova (Type I & Type III) at 1e-160 and 1e160.
     let fac_rows: Vec<(Vec<usize>, f64)> = vec![
         (vec![0, 0], 10.0),
         (vec![0, 0], 11.2),
@@ -789,7 +789,7 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
         }
     }
 
-    // 5. HV-481: Spearman heteroscedasticity on small-scale (1e-12) GroupedTable preserves rho & P.
+    // 5. Spearman heteroscedasticity on small-scale (1e-12) GroupedTable preserves rho & P.
     let make_grouped_fac = |scale: f64| {
         let mut gt = GroupedTable::new(SubcolumnMode::RawReplicates(4), 2, 2).unwrap();
         gt.row_titles = vec![String::from("Low"), String::from("High")];
@@ -822,7 +822,7 @@ fn extreme_scale_invariance_for_anova_bartlett_sphericity_heteroscedasticity_and
         assert_approx_eq(p_s, p_base, 1e-12, 1e-12, "Spearman heteroscedasticity P scale invariance");
     }
 
-    // 6. HV-482: RM non-sphericity Dunnett vs control at 1e-160 and 1e160 matches unit scale.
+    // 6. RM non-sphericity Dunnett vs control at 1e-160 and 1e160 matches unit scale.
     let make_rm_sheet = |scale: f64| {
         let c0: Vec<f64> = blocks.iter().map(|r| r[0] * scale).collect();
         let c1: Vec<f64> = blocks.iter().map(|r| r[1] * scale).collect();

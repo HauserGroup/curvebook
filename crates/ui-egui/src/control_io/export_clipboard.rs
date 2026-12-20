@@ -717,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn hv623_doc_export_rejects_ttf_font_on_non_pdf_formats() {
+    fn doc_export_rejects_ttf_font_on_non_pdf_formats() {
         let mut app = UiApp::new();
         app.execute_command("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "xy", "rows": 2, "cols": 1 })).expect("create data");
         app.execute_command("graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" })).expect("create graph");

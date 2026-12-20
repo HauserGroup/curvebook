@@ -262,7 +262,7 @@ fn set_x_cells_clear_range_and_duplicate_column_support_undo() -> Result<(), Str
 
 #[test]
 fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<(), String> {
-    // HV-176: `table.importCsv` with `replace: true` + `archetype: "grouped"` on an existing XY sheet uses `effective_kind`.
+    // `table.importCsv` with `replace: true` + `archetype: "grouped"` on an existing XY sheet uses `effective_kind`.
     let mut s = Session::new();
     s.execute("sheet.createData", json!({ "sheet_id": "t-csv", "kind": "xy", "cols": 1, "rows": 2 })).map_err(|e| e.to_string())?;
     s.execute(
@@ -278,7 +278,7 @@ fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<
     .map_err(|e| e.to_string())?;
     assert_eq!(s.document().data_sheet(&SheetId::new("t-csv")).ok_or("missing t-csv")?.kind(), curvebook_doc::TableKind::Grouped);
 
-    // HV-205: Unicode case-insensitive column-header lookups in `table.importTidyLong` and `table.sortRows`.
+    // Unicode case-insensitive column-header lookups in `table.importTidyLong` and `table.sortRows`.
     s.execute(
         "table.importTidyLong",
         json!({
@@ -315,12 +315,12 @@ fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<
         assert_eq!(ds.cell(CellCoord::new(0, 1, 0)).and_then(Cell::active_number), Some(20.0));
     }
 
-    // HV-356: creating a new calculated variable whose title shadows an existing `[A]` default-letter formula reference fails with Conflict.
+    // creating a new calculated variable whose title shadows an existing `[A]` default-letter formula reference fails with Conflict.
     s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-u", "col": 1, "formula": "[A] * 2" })).map_err(|e| e.to_string())?;
     let shadow_err = s.execute("table.setCalculatedVariable", json!({ "sheet_id": "mv-u", "title": "A", "formula": "1 + 1" })).unwrap_err();
     assert_eq!(shadow_err.code, curvebook_doc::ErrorCode::Conflict);
 
-    // HV-233: interior `table.insertColumn` shifts `spec.comparisons` and `GraphAnnotation::ModelEquation::data_set_index`.
+    // interior `table.insertColumn` shifts `spec.comparisons` and `GraphAnnotation::ModelEquation::data_set_index`.
     s.execute("sheet.createData", json!({ "sheet_id": "col-cmp", "kind": "column", "cols": 2, "rows": 3 })).map_err(|e| e.to_string())?;
     s.execute(
         "table.setCells",
@@ -368,7 +368,7 @@ fn wave13_table_fast_pivot_undo_csv_replace_unicode_and_calc_shadow() -> Result<
         other => return Err(format!("expected ModelEquation, got {other:?}")),
     }
 
-    // HV-174: fast `table.setCell` skips fast path when a downstream pivot `SelectAndTransform` can remap `doc.graph_sheets`, so undo restores graph bindings.
+    // fast `table.setCell` skips fast path when a downstream pivot `SelectAndTransform` can remap `doc.graph_sheets`, so undo restores graph bindings.
     let mut sp = Session::new();
     sp.execute("sheet.createData", json!({ "sheet_id": "mv-piv", "kind": "multiple_variables", "cols": 2, "rows": 4 })).map_err(|e| e.to_string())?;
     sp.execute("table.setTitles", json!({ "sheet_id": "mv-piv", "titles": ["Group", "Val"] })).map_err(|e| e.to_string())?;

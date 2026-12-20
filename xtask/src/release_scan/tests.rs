@@ -289,7 +289,7 @@ fn tool_dispatch_and_expect_beta_set_verify_containers_detach_dmg_and_cross_os_r
     let res = scan_dist_tree_combined(Some(&cat), combo.path(), &cfg, |_| true).unwrap();
     assert_eq!((res.stats.files, res.stats.archive_entries), (3, 2));
 
-    // HV-330: AppImage ELF runtime stub is scanned for brands (not only cleanroom).
+    // AppImage ELF runtime stub is scanned for brands (not only cleanroom).
     let mut branded_stub_app = vec![0x7f, b'E', b'L', b'F'];
     branded_stub_app.extend_from_slice(planted.as_bytes());
     branded_stub_app.resize(512, 0);
@@ -299,7 +299,7 @@ fn tool_dispatch_and_expect_beta_set_verify_containers_detach_dmg_and_cross_os_r
     let stub_err = scan_release_dir_with_tools(&root, &mk_opts(dir.join("stub-brand")), &tools).unwrap_err();
     assert!(stub_err.contains("cb-stub.AppImage#runtime") && stub_err.contains("[brands]"), "expected runtime stub brand hit: {stub_err}");
 
-    // HV-331: SquashFS pre-listing enforces per-entry size and entry-count caps before extraction.
+    // SquashFS pre-listing enforces per-entry size and entry-count caps before extraction.
     let bomb_unsquashfs = write_exec_script(
         &dir,
         "mock-bin/unsquashfs-bomb",

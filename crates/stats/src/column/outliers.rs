@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn rout_outliers_handles_large_magnitude_without_overflow_and_is_scale_invariant_at_femtomolar() {
-        // HV-246: valid finite data near 1e308 must not overflow sum(w * x) to +Inf.
+        // valid finite data near 1e308 must not overflow sum(w * x) to +Inf.
         let huge = [
             1.0e308 - 2.0e305,
             1.0e308 - 1.0e305,
@@ -152,7 +152,7 @@ mod tests {
         assert_eq!(huge_res.outliers.len(), 1);
         assert_eq!(huge_res.outliers[0].index, 7);
 
-        // HV-396: asymmetric sample where Cauchy IRLS moves meaningfully from initial median across multiple iterations.
+        // asymmetric sample where Cauchy IRLS moves meaningfully from initial median across multiple iterations.
         let base = [0.0, 0.1, 0.2, 0.25, 0.3, 0.35, 0.8, 1.2, 1.6, 5.0, 12.0];
         let base_res = rout_outliers(&base, 1.0).expect("base ROUT");
         let scale = 1.0e-15_f64;

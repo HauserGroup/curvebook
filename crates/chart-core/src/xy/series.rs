@@ -139,9 +139,17 @@ pub fn compile_xy_graph_with_options_and_typography(
         graph.spec.series.iter().any(|s| s.bind_to_right_y2 && s.show_raw_data && matches!(s.gdo, GraphicalDataObject::BarWithReplicates { .. }));
     let y_headroom = crate::scales::DEFAULT_AUTORANGE_HEADROOM.default_xy_top_headroom_frac;
 
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis =
-        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_vals, has_bar_y, y_headroom);
+    let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        (y_prev_bot, y_prev_top),
+        &y_vals,
+        has_bar_y,
+        y_headroom,
+        legacy_v1,
+    );
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     configure_plot_rect_for_y_ticks(
         graph,
@@ -152,19 +160,51 @@ pub fn compile_xy_graph_with_options_and_typography(
     );
     if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
         let r0 = scene.plot_rect_pt;
-        let x_pre = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r0.x, r0.right(), &x_vals, false, 0.0);
+        let x_pre = SegmentedAxis::build_with_legacy_v1_mode(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            (r0.x, r0.right()),
+            &x_vals,
+            false,
+            0.0,
+            legacy_v1,
+        );
         let x_span = crate::cartesian::axis_aspect_span(&x_pre);
         let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
         scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
     }
 
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &x_vals, false, 0.0);
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_vals, has_bar_y, y_headroom);
+    let x_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        (r.x, r.right()),
+        &x_vals,
+        false,
+        0.0,
+        legacy_v1,
+    );
+    let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        (r.bottom(), r.y),
+        &y_vals,
+        has_bar_y,
+        y_headroom,
+        legacy_v1,
+    );
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| AxisSpec::linear("Y2"));
         let source = if y2_vals.is_empty() { &y_vals } else { &y2_vals };
-        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, source, has_bar_y2, y_headroom))
+        Some(SegmentedAxis::build_with_legacy_v1_mode(
+            &y2_spec,
+            crate::scales::AxisOrientation::Vertical,
+            (r.bottom(), r.y),
+            source,
+            has_bar_y2,
+            y_headroom,
+            legacy_v1,
+        ))
     } else {
         None
     };

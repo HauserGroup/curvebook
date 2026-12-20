@@ -1067,7 +1067,7 @@ fn r1_s07_09_title_validation_enforced_across_all_sheets_tables_graphs_and_layou
         session.document().graph_sheet(&SheetId::new("g-bad")).is_none() && session.document().data_sheet(&SheetId::new("d-csv-bad-hdr")).is_none()
     );
 
-    // HV-629: derived titles (`Info`, `(Copy)`, `(Clone)`) from valid near-MAX_TITLE_BYTES titles clip safely to <= MAX_TITLE_BYTES,
+    // derived titles (`Info`, `(Copy)`, `(Clone)`) from valid near-MAX_TITLE_BYTES titles clip safely to <= MAX_TITLE_BYTES,
     // while explicit oversized `title` overrides continue to be rejected with ResourceLimit.
     let info_ok =
         ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d-4095-info", "title": border_4095, "kind": "column", "auto_info": true }));

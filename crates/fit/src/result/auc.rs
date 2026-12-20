@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn overlay_covers_interval_rejects_partial_femtomolar_overlay() {
-        // HV-342: picomolar/femtomolar X domain [0, 1e-13] must reject partial overlay [0, 5e-14].
+        // picomolar/femtomolar X domain [0, 1e-13] must reject partial overlay [0, 5e-14].
         assert!(!overlay_covers_interval(&[(0.0, 1.0), (5e-14, 1.0)], 0.0, 1e-13));
         assert!(!overlay_covers_interval(&[(5e-14, 1.0), (1e-13, 1.0)], 0.0, 1e-13));
         assert!(overlay_covers_interval(&[(0.0, 1.0), (1e-13, 1.0)], 0.0, 1e-13));

@@ -488,7 +488,7 @@ mod tests {
             assert!(!should_bypass_native_file_picker(cmd, &json!({})), "`{cmd}` without path/return_bytes must open picker");
             assert!(
                 !should_bypass_native_file_picker(cmd, &json!({ "return_bytes": false })),
-                "HV-662: `{cmd}` with return_bytes=false and no path must open picker"
+                "`{cmd}` with return_bytes=false and no path must open picker"
             );
             assert!(should_bypass_native_file_picker(cmd, &json!({ "return_bytes": true })), "`{cmd}` with return_bytes=true must bypass picker");
             assert!(

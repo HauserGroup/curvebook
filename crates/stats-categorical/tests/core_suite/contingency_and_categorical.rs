@@ -1097,7 +1097,7 @@ fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
     use curvebook_doc::{Cell, ContingencyTable, DataSheet, RuntimePValueMethod, TableArchetype};
     use curvebook_stats_categorical::categorical::exact_binomial_test;
 
-    // 1. HV-092: 65x65 table (4,225 cells > 4,096) with N = 4,225 (<= 50,000) falls back to Pearson chi-square.
+    // 1. 65x65 table (4,225 cells > 4,096) with N = 4,225 (<= 50,000) falls back to Pearson chi-square.
     let row_data = vec![1_u64; 65];
     let rows_ref: Vec<&[u64]> = (0..65).map(|_| row_data.as_slice()).collect();
     let big_cells = contingency_sheet("rxc-65x65", &rows_ref);
@@ -1108,11 +1108,11 @@ fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
     assert!(main_cells.footnotes.iter().any(|f| f.contains("4,096")));
     assert!(rs_cells.checklist.iter().any(|c| c.assumption == "Fisher exact large-table fallback"));
 
-    // 2. HV-093: Exact binomial Sterne tie tolerance in log space includes symmetric mirror outcome at large n.
+    // 2. Exact binomial Sterne tie tolerance in log space includes symmetric mirror outcome at large n.
     let bin_sym = exact_binomial_test(249_500, 500_000, 0.5, ConfidenceLevel::DEFAULT_95).unwrap();
     assert_close(bin_sym.p_value_sterne, bin_sym.p_value_doubled_tail, 1e-12, "large-n symmetric Sterne P must include mirror outcome");
 
-    // 3. HV-094: McNemar 2x2 ratios tab uses actual table row/column titles rather than hardcoded Row 1/Row 2/Column 1.
+    // 3. McNemar 2x2 ratios tab uses actual table row/column titles rather than hardcoded Row 1/Row 2/Column 1.
     let mut table = ContingencyTable::new(2, 2).unwrap();
     table.row_titles = vec![String::from("Before Drug"), String::from("After Drug")];
     table.data_sets[0].title = String::from("Positive");

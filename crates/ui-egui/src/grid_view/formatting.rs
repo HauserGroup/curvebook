@@ -685,7 +685,7 @@ mod tests {
     use crate::grid_view::GridViewState;
 
     #[test]
-    fn hv620_visible_frame_materializes_generated_sequence_x_values() {
+    fn visible_frame_materializes_generated_sequence_x_values() {
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4).unwrap();
         xy.x_mode = XColumnMode::GeneratedSequence { start: 10.0, step: 2.5, progression: SequenceProgression::Arithmetic };
         let ds = DataSheet::new("ds-seq", "Seq", TableArchetype::Xy(xy)).unwrap();

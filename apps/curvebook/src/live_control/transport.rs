@@ -98,24 +98,49 @@ where
     spawn_live_control_accept_loop_with_reject(bridge, accept_next, serve_client, |_stream| {})
 }
 
+/// Returns `true` when `raw` matches a non-recoverable `accept(2)` errno on the current OS.
+///
+/// Linux and macOS assign different integers to `ENOTSOCK` (`88` vs `38`) and `EOPNOTSUPP`
+/// (`95` vs `45`), so matching a union under a single `#[cfg(unix)]` would misclassify unrelated
+/// transient errors across platforms.
+pub(crate) const fn is_fatal_unix_accept_errno(raw: Option<i32>) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // EBADF, EINVAL, ENOTSOCK, EOPNOTSUPP
+        matches!(raw, Some(9 | 22 | 88 | 95))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // EBADF, EINVAL, ENOTSOCK, EOPNOTSUPP
+        matches!(raw, Some(9 | 22 | 38 | 45))
+    }
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+    {
+        // EBADF, EINVAL
+        matches!(raw, Some(9 | 22))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = raw;
+        false
+    }
+}
+
 fn is_fatal_accept_error(err: &io::Error) -> bool {
+    // Note: `PermissionDenied` is intentionally omitted because Linux `accept(2)` can return
+    // `EPERM` per-connection due to firewall rules without invalidating the listener socket.
     if matches!(
         err.kind(),
         io::ErrorKind::InvalidInput
             | io::ErrorKind::BrokenPipe
             | io::ErrorKind::NotConnected
-            | io::ErrorKind::PermissionDenied
             | io::ErrorKind::AddrNotAvailable
             | io::ErrorKind::AddrInUse
             | io::ErrorKind::Unsupported
     ) {
         return true;
     }
-    #[cfg(unix)]
-    if matches!(err.raw_os_error(), Some(9 | 22 | 38 | 45 | 88 | 95)) {
-        return true;
-    }
-    false
+    is_fatal_unix_accept_errno(err.raw_os_error())
 }
 
 /// Spawn the background non-blocking accept loop with an explicit rejection hook invoked on the
@@ -586,7 +611,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
-    fn hv_237_live_control_accept_loop_breaks_immediately_on_fatal_error() {
+    fn live_control_accept_loop_breaks_immediately_on_fatal_error() {
         let auth = curvebook_ui_egui::ControlAuth::generate().expect("auth");
         let (bridge, _channel) = LiveControlBridge::new(auth);
         let attempts = Arc::new(AtomicUsize::new(0));
@@ -611,7 +636,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(attempts.load(Ordering::Acquire), 2, "HV-237: accept loop must break after fatal error without spinning");
+        assert_eq!(attempts.load(Ordering::Acquire), 2, "accept loop must break after fatal error without spinning");
         guard.stop();
+    }
+
+    #[test]
+    fn accept_error_classification_respects_os_errnos_and_perm_denied() {
+        assert!(!is_fatal_accept_error(&io::Error::from(io::ErrorKind::PermissionDenied)));
+        #[cfg(target_os = "linux")]
+        {
+            for errno in [9, 22, 88, 95] {
+                assert!(is_fatal_unix_accept_errno(Some(errno)), "Linux errno {errno} should be fatal");
+            }
+            for errno in [38, 45] {
+                assert!(!is_fatal_unix_accept_errno(Some(errno)), "macOS-only errno {errno} must not be fatal on Linux");
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            for errno in [9, 22, 38, 45] {
+                assert!(is_fatal_unix_accept_errno(Some(errno)), "macOS errno {errno} should be fatal");
+            }
+            for errno in [88, 95] {
+                assert!(!is_fatal_unix_accept_errno(Some(errno)), "Linux-only errno {errno} must not be fatal on macOS");
+            }
+        }
     }
 }

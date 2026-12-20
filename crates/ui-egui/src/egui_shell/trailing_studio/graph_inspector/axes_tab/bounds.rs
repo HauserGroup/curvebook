@@ -280,8 +280,8 @@ mod tests {
     use super::compute_auto_axis_bounds;
 
     #[test]
-    fn hv317_single_value_log_and_reciprocal_auto_bounds_stay_positive_around_tiny_data() {
-        let mut doc = ProjectDocument::new("hv317").unwrap();
+    fn single_value_log_and_reciprocal_auto_bounds_stay_positive_around_tiny_data() {
+        let mut doc = ProjectDocument::new("tiny-axis-bounds").unwrap();
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 1).unwrap();
         xy.x_cells[0][0] = Cell::number(1.0e-9);
         xy.data_sets[0].cells[0][0] = Cell::number(1.0e-9);

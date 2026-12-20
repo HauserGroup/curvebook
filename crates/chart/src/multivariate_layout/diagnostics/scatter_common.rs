@@ -12,7 +12,7 @@ use crate::survival_cat::{PlotMarginConfig, SegmentedFrameSpec, draw_empty_open_
 use crate::xy::SegmentedAxis;
 
 /// Scale-proportional axis padding that preserves sub-unit and nanomolar/picomolar ranges on
-/// `UnifiedV1` while keeping saved `LegacyV1` figures bit-identical (`HV-073`, `F2.11`).
+/// `UnifiedV1` while keeping saved `LegacyV1` figures bit-identical (`F2.11`).
 pub(in crate::multivariate_layout) fn proportional_axis_pad(spec: &GraphSpec, min_v: f64, max_v: f64, frac: f64) -> f64 {
     if matches!(spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1) {
         return (max_v - min_v).max(1.0) * frac;
@@ -26,7 +26,7 @@ pub(in crate::multivariate_layout) fn proportional_axis_pad(spec: &GraphSpec, mi
     }
 }
 
-/// Format a diagnostic badge P-value using `curvebook_math::format::format_checklist_p_value` (`HV-525`).
+/// Format a diagnostic badge P-value using `curvebook_math::format::format_checklist_p_value`.
 pub(super) fn format_diag_p_eq(p: f64) -> String {
     let formatted = curvebook_math::format::format_checklist_p_value(p);
     if formatted.starts_with('<') || formatted.starts_with('>') { format!("P {formatted}") } else { format!("P = {formatted}") }
@@ -34,7 +34,7 @@ pub(super) fn format_diag_p_eq(p: f64) -> String {
 
 /// Format a diagnostic readout (Bland–Altman bias/LoA, Forest plot CI) compactly: preserves `:.2`
 /// for `0` and normal-scale values (`0.01 <= |v| < 1e6`) while switching to 3 significant digits
-/// for sub-cent or huge magnitudes so small-scale assays never collapse to `0.00` (`HV-358`, `HV-360`).
+/// for sub-cent or huge magnitudes so small-scale assays never collapse to `0.00`.
 pub(super) fn format_diag_compact_value(v: f64) -> String {
     if !v.is_finite() {
         return v.to_string();

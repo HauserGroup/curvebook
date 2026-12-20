@@ -43,9 +43,9 @@ const MAX_HANDOFF_REPLY_BYTES: usize = 1024;
 /// Connect, read, and write timeout for secondary-to-primary handoff (`1 s`).
 pub const HANDOFF_IO_TIMEOUT: Duration = Duration::from_secs(1);
 /// Short socket poll timeout inside `handle_handoff_connection` so total deadlines and shutdown
-/// signals interrupt slow-loris peers promptly (`HV-234`).
+/// signals interrupt slow-loris peers promptly.
 const HANDOFF_POLL_TIMEOUT: Duration = Duration::from_millis(50);
-/// Maximum time `PrimaryInstanceGuard::drop` waits for the handoff thread to join (`HV-234`).
+/// Maximum time `PrimaryInstanceGuard::drop` waits for the handoff thread to join.
 const HANDOFF_SHUTDOWN_WAIT: Duration = Duration::from_millis(500);
 
 /// Persisted owner-only instance descriptor in `<data_dir>/instance.json`.
@@ -251,11 +251,11 @@ fn classify_accept_error(err: &std::io::Error) -> AcceptErrorAction {
         ErrorKind::InvalidInput
         | ErrorKind::BrokenPipe
         | ErrorKind::NotConnected
-        | ErrorKind::PermissionDenied
         | ErrorKind::AddrNotAvailable
         | ErrorKind::AddrInUse
         | ErrorKind::Unsupported => AcceptErrorAction::Break,
-        ErrorKind::Interrupted
+        ErrorKind::PermissionDenied
+        | ErrorKind::Interrupted
         | ErrorKind::WouldBlock
         | ErrorKind::TimedOut
         | ErrorKind::ConnectionAborted
@@ -263,8 +263,7 @@ fn classify_accept_error(err: &std::io::Error) -> AcceptErrorAction {
         | ErrorKind::OutOfMemory
         | ErrorKind::ResourceBusy => AcceptErrorAction::Backoff(ACCEPT_TRANSIENT_BACKOFF),
         _ => {
-            #[cfg(unix)]
-            if matches!(err.raw_os_error(), Some(9 | 22 | 38 | 45 | 88 | 95)) {
+            if crate::live_control::is_fatal_unix_accept_errno(err.raw_os_error()) {
                 return AcceptErrorAction::Break;
             }
             AcceptErrorAction::Backoff(ACCEPT_TRANSIENT_BACKOFF)
@@ -363,6 +362,23 @@ impl PrimaryInstanceGuard {
         let thread_stop = Arc::clone(&stop_flag);
         let token_copy = auth.as_str().to_owned();
         let (done_tx, done_rx) = mpsc::channel();
+        // Decouple caller callbacks from the accept thread via a bounded channel so a slow or
+        // blocked `on_paths` handler can never stall shutdown or leave the listener bound after
+        // `instance.json` is unlinked.
+        let (dispatch_tx, dispatch_rx) = mpsc::sync_channel::<Vec<PathBuf>>(16);
+        let _dispatch_join = std::thread::Builder::new()
+            .name(String::from("curvebook-single-instance-dispatch"))
+            .spawn(move || {
+                while let Ok(paths) = dispatch_rx.recv() {
+                    on_paths(paths);
+                }
+            })
+            .map_err(|err| format!("failed to spawn single-instance dispatch thread: {err}"))?;
+        let enqueue_paths = move |paths: Vec<PathBuf>| {
+            if let Err(err) = dispatch_tx.try_send(paths) {
+                crate::startup_log::log_line("single_instance", &format!("dropping handoff paths (dispatch queue unavailable): {err}"));
+            }
+        };
         let join = std::thread::Builder::new()
             .name(String::from("curvebook-single-instance"))
             .spawn(move || {
@@ -370,7 +386,7 @@ impl PrimaryInstanceGuard {
                 run_accept_loop_with(
                     &thread_stop,
                     || listener.accept_stream(),
-                    |stream| handle_handoff_connection(stream, &auth, &on_paths, &thread_stop),
+                    |stream| handle_handoff_connection(stream, &auth, &enqueue_paths, &thread_stop),
                 );
             })
             .map_err(|err| format!("failed to spawn single-instance listener thread: {err}"))?;
@@ -389,14 +405,18 @@ impl Drop for PrimaryInstanceGuard {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Release);
         let _ = LoopbackStream::connect(self.port, Duration::from_millis(100));
+        let mut listener_exited = self.join.is_none();
         if let Some(handle) = self.join.take() {
             let exited = self.done_rx.take().is_some_and(|rx| rx.recv_timeout(HANDOFF_SHUTDOWN_WAIT).is_ok());
             if exited {
                 let _ = handle.join();
             }
+            listener_exited = exited;
         }
-        // Only remove instance.json if it still points to this process and token.
-        if let Some(current) = load_instance_descriptor(&self.instance_path)
+        // Only remove instance.json once the accept thread has exited (closing the socket) and
+        // only if instance.json still points to this process and token.
+        if listener_exited
+            && let Some(current) = load_instance_descriptor(&self.instance_path)
             && current.pid == self.pid
             && current.port == self.port
             && current.token == self.token
@@ -528,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn hv_234_slow_loris_peer_hits_deadline_and_drop_returns_promptly() {
+    fn slow_loris_peer_hits_deadline_and_drop_returns_promptly() {
         let dir = fresh_private_dir("slowloris");
         let (tx, rx) = mpsc::channel();
         let guard = PrimaryInstanceGuard::start_with_handler(&dir, move |paths| {
@@ -571,6 +591,36 @@ mod tests {
         let drop_elapsed = drop_started.elapsed();
         drop(stalled);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(drop_elapsed < Duration::from_millis(700), "HV-234: PrimaryInstanceGuard::drop hung on stalled peer ({drop_elapsed:?})");
+        assert!(drop_elapsed < Duration::from_millis(700), "PrimaryInstanceGuard::drop hung on stalled peer ({drop_elapsed:?})");
+    }
+
+    #[test]
+    fn drop_closes_listener_and_unlinks_instance_json_when_callback_blocks() {
+        let dir = fresh_private_dir("blocked_cb");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = curvebook_platform::sync::Mutex::named("test_single_instance_release", release_rx);
+        let guard = PrimaryInstanceGuard::start_with_handler(&dir, move |_paths| {
+            let _ = entered_tx.send(());
+            if let Ok(rx) = release_rx.lock_long_job() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+        })
+        .expect("start primary");
+        let port = guard.port();
+        let inst_path = instance_file_path(&dir);
+
+        assert!(try_handoff_to_primary(&dir, &[PathBuf::from("/lab/slow.curvebook")]));
+        entered_rx.recv_timeout(Duration::from_secs(2)).expect("handler entered");
+
+        let started = std::time::Instant::now();
+        drop(guard);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_millis(500), "drop must not block on callback ({elapsed:?})");
+        assert!(!inst_path.exists(), "instance.json must be removed once listener exits");
+        assert!(LoopbackStream::connect(port, Duration::from_millis(200)).is_err(), "listener port must be closed after drop");
+
+        let _ = release_tx.send(());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -515,7 +515,7 @@ pub fn render_active_term_definition_popover(ctx: &Context, tokens: &Tokens, met
     // WAI-ARIA APG keyboard flow: pressing plain Tab once from the focused trigger while its
     // popover is open jumps directly to the drill-up Method Reference link; Shift+Tab from the
     // link returns to the trigger. Use exact modifier matching via `consume_key_if_ctx` so modal
-    // shortcuts like `Ctrl+Tab` / `Ctrl+Shift+Tab` are never matched or consumed (`HV-068`).
+    // shortcuts like `Ctrl+Tab` / `Ctrl+Shift+Tab` are never matched or consumed.
     if let Some(link_id) = active.link_egui_id
         && consume_key_if_ctx(ctx, active.pinned && active.was_trigger_focused, Modifiers::NONE, Key::Tab)
     {
@@ -792,8 +792,8 @@ mod tests {
     fn ctrl_tab_does_not_steal_focus_into_pinned_term_popover() {
         let ctx = Context::default();
         let tokens = Tokens::for_mode(UiThemeMode::Light);
-        let trigger_id = Id::unique("hv068_trigger");
-        let link_id = Id::unique("hv068_link");
+        let trigger_id = Id::unique("term_def_trigger");
+        let link_id = Id::unique("term_def_link");
         let state_key = Id::unique(ACTIVE_POPOVER_ID);
 
         let seed_active = |pass_nr: u64, was_trigger_focused: bool, was_link_focused: bool| ActiveTermPopover {

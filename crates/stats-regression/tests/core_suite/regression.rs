@@ -1107,7 +1107,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     use curvebook_math::DenseMatrix;
     use curvebook_stats_regression::glm_ext::predict_linear_oos;
 
-    // 1. HV-377: predict_linear_oos flags non-zero sub-picomolar query (1e-15) on an aliased/NaN beta as NaN,
+    // 1. predict_linear_oos flags non-zero sub-picomolar query (1e-15) on an aliased/NaN beta as NaN,
     //    while an exact 0.0 query on the aliased column stays finite.
     let x_new = DenseMatrix::from_row_major(2, 2, vec![1.0, 1e-15, 1.0, 0.0]).unwrap();
     let beta = [2.0, f64::NAN];
@@ -1116,7 +1116,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     assert!(preds[0].fit.is_nan() && preds[0].se_fit.is_nan(), "sub-picomolar query on aliased column must be NaN");
     assert!((preds[1].fit - 2.0).abs() < 1e-12 && preds[1].se_fit.is_finite(), "exact zero on aliased column stays finite");
 
-    // 2. HV-514: Constant-predictor linear GLM (aliased with intercept -> df_model == 0) emits ResultCell::Empty for Regression MS.
+    // 2. Constant-predictor linear GLM (aliased with intercept -> df_model == 0) emits ResultCell::Empty for Regression MS.
     let mut xy0 = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
     for r in 0..6 {
         xy0.x_cells[r][0] = Cell::number(5.0);
@@ -1136,7 +1136,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     let anova_tab = tab_by_id(&res_df0, "glm-linear-anova");
     assert_eq!(anova_tab.rows[0][2], ResultCell::Empty, "Regression MS must be Empty when df_model == 0");
 
-    // 3. HV-613: XY GLM on GeneratedSequence table honors excluded X cells in excluded_cells and omitted_excluded.
+    // 3. XY GLM on GeneratedSequence table honors excluded X cells in excluded_cells and omitted_excluded.
     let mut xy_gen = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
     xy_gen.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic };
     for r in 0..6 {
@@ -1160,7 +1160,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     assert_eq!(acc.omitted_excluded, 1);
     assert_eq!(acc.omitted_missing, 0);
 
-    // 4. HV-511 & HV-514: Logistic GLM checklist never fabricates AUC = 0.500 when roc_auc is unavailable,
+    // 4. Logistic GLM checklist never fabricates AUC = 0.500 when roc_auc is unavailable,
     //    and never emits "P = < 0.0001".
     let mut xy_log = XyTable::new(SubcolumnMode::Single, 1, 10).unwrap();
     for r in 0..10 {
@@ -1183,7 +1183,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     assert!(!log_metric.contains("P = <"), "must never emit 'P = <': {log_metric}");
     assert!(!log_metric.contains("NaN"), "must never print raw NaN: {log_metric}");
 
-    // 5. HV-376: GLM profile-likelihood CI remains scale-invariant for femtomolar (1e-16) and extreme (1e-160 / 1e160) nuisance predictors.
+    // 5. GLM profile-likelihood CI remains scale-invariant for femtomolar (1e-16) and extreme (1e-160 / 1e160) nuisance predictors.
     let y_pr = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0];
     let x1_pr = [-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 0.2, 2.5, 3.0];
     let x2_pr = [1.0, -1.0, 2.0, -2.0, 1.5, -0.5, 0.5, -1.5, 1.0, -1.0, 0.5, 2.0, -0.5, 1.0];
@@ -1220,7 +1220,7 @@ fn hv_regression_oos_aliasing_generated_seq_exclusions_and_checklist_guards() {
     let (base_lo, base_hi) = run_profile_with_nuisance_scale(1.0);
     for scale in [1e-16_f64, 1e-160_f64, 1e160_f64] {
         let (lo, hi) = run_profile_with_nuisance_scale(scale);
-        assert_approx(lo, base_lo, 1e-5, &format!("HV-376 profile CI lo at scale={scale:e}"));
-        assert_approx(hi, base_hi, 1e-5, &format!("HV-376 profile CI hi at scale={scale:e}"));
+        assert_approx(lo, base_lo, 1e-5, &format!("profile CI lo at scale={scale:e}"));
+        assert_approx(hi, base_hi, 1e-5, &format!("profile CI hi at scale={scale:e}"));
     }
 }

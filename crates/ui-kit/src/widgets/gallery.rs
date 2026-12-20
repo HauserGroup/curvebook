@@ -561,7 +561,7 @@ mod tests {
         ctx.enable_accesskit();
         let tokens = Tokens::for_mode(UiThemeMode::Light);
         let spec = GalleryWellSpec {
-            gallery_id: "hv070_gallery",
+            gallery_id: "test_gallery",
             card_size: Vec2::new(80.0, 60.0),
             card_gap: 8.0,
             well_padding: Vec2::splat(8.0),

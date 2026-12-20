@@ -620,7 +620,8 @@ fn standardize_profile_nuisance(x_rest: &DenseMatrix, col_j: &[f64], b0: f64, b_
             let col_vals: Vec<f64> = (0..n).map(|r| x_rest.get(r, c).unwrap_or(0.0)).collect();
             let mean_c = curvebook_math::sum::SummaryMoments::from_slice(&col_vals).map_or(0.0, |m| m.mean);
             let max_dev = col_vals.iter().map(|&v| (v - mean_c).abs()).fold(0.0_f64, f64::max);
-            let sd_c = if max_dev.is_finite() && max_dev > 0.0 {
+            let dev_floor = 64.0 * f64::EPSILON * mean_c.abs();
+            let sd_c = if max_dev.is_finite() && max_dev > 0.0 && max_dev > dev_floor {
                 let ss_scaled: f64 = col_vals
                     .iter()
                     .map(|&v| {
@@ -1035,4 +1036,36 @@ pub fn profile_ci_negbin_cancellable(
             )
         },
     )
+}
+
+#[cfg(test)]
+mod standardize_profile_nuisance_tests {
+    use super::standardize_profile_nuisance;
+    use curvebook_math::DenseMatrix;
+
+    #[test]
+    fn scale_relative_floor_ignores_shifted_ulp_dust_and_keeps_tiny_signal() {
+        // Shifted near-constant nuisance (`1e8 +/- 1e-8`): ULP dust relative to `mean_c` must stay unscaled.
+        let x_const = DenseMatrix::from_row_major(4, 2, vec![1.0, 1e8, 1.0, 1e8 + 1e-8, 1.0, 1e8 - 1e-8, 1.0, 1e8]).expect("matrix");
+        let col_j = [0.0, 1.0, 2.0, 3.0];
+        let res_const = standardize_profile_nuisance(&x_const, &col_j, 0.0, &[0.0, 2.5]).expect("standardize const");
+        for r in 0..4 {
+            let z = res_const.z_rest.get(r, 1).expect("z_rest entry");
+            assert!(z.abs() < 1e-6, "shifted ULP dust must not be amplified to unit scale, got {z}");
+        }
+        assert!(
+            (res_const.b_warm_std_init[1] - 2.5).abs() < 1e-12,
+            "scales[1] must stay 1.0 for shifted ULP dust, got {}",
+            res_const.b_warm_std_init[1]
+        );
+
+        // Genuine tiny signal (`1e-200`): `max_dev > 64 * EPS * |mean|` still standardizes to unit population SD.
+        let x_tiny = DenseMatrix::from_row_major(4, 2, vec![1.0, 1e-200, 1.0, 2e-200, 1.0, 3e-200, 1.0, 4e-200]).expect("matrix");
+        let res_tiny = standardize_profile_nuisance(&x_tiny, &col_j, 0.0, &[0.0, 0.0]).expect("standardize tiny");
+        let z_col: Vec<f64> = (0..4).map(|r| res_tiny.z_rest.get(r, 1).unwrap_or(f64::NAN)).collect();
+        let mean_z = z_col.iter().sum::<f64>() / 4.0;
+        let sd_z = (z_col.iter().map(|v| (v - mean_z) * (v - mean_z)).sum::<f64>() / 4.0).sqrt();
+        assert!(mean_z.abs() < 1e-12, "standardized tiny signal mean should be ~0, got {mean_z}");
+        assert!((sd_z - 1.0).abs() < 1e-12, "standardized tiny signal SD should be ~1, got {sd_z}");
+    }
 }

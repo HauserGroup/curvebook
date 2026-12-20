@@ -67,7 +67,7 @@ fn is_test_or_bench(rel: &str) -> bool {
     rel.contains("/tests/") || rel.ends_with("/tests.rs") || rel.ends_with("tests.rs") || rel.contains("/benches/")
 }
 
-/// Canonical generated Rust paths exempt from [`SRC_MAX_LINES`] when carrying a generated header (HV-633).
+/// Canonical generated Rust paths exempt from [`SRC_MAX_LINES`] when carrying a generated header.
 const GENERATED_RUST_ALLOWLIST: &[&str] = &["crates/mcp/src/ui_catalog.rs"];
 
 fn is_generated_rust(rel: &str, src: &str) -> bool {

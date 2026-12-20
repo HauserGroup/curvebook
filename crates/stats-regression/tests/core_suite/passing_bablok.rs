@@ -208,7 +208,7 @@ fn passing_bablok_execute_and_run_analysis_across_all_archetypes() {
 fn passing_bablok_cusum_scale_invariance_generated_seq_accounting_and_checklist_format() {
     use curvebook_doc::{DataSheet, SequenceProgression, SheetId, SubcolumnMode, TableArchetype, XColumnMode, XyTable};
 
-    // HV-612: Strongly nonlinear quadratic curve at unit scale vs picomolar (1e-12) and 1e-160 scales.
+    // Strongly nonlinear quadratic curve at unit scale vs picomolar (1e-12) and 1e-160 scales.
     // Removing `1.0 +` tolerance floors preserves exact CUSUM H, z_H, and P across scales.
     let n = 100_usize;
     let x_unit: Vec<f64> = (1..=n).map(|i| i as f64).collect();
@@ -226,12 +226,12 @@ fn passing_bablok_cusum_scale_invariance_generated_seq_accounting_and_checklist_
         assert_approx_eq(scaled.cusum_p_value, base.cusum_p_value, 1e-10, 1e-10, "CUSUM P scale invariance");
     }
 
-    // HV-612 huge-slope hypot check: y scaled by 1e160 vs unit x has slope ~ 1e160 and stays finite.
+    // huge-slope hypot check: y scaled by 1e160 vs unit x has slope ~ 1e160 and stays finite.
     let y_huge: Vec<f64> = y_unit.iter().map(|&v| v * 1e160).collect();
     let huge = passing_bablok_regression(&x_unit, &y_huge, ConfidenceLevel::DEFAULT_95).unwrap();
     assert!(huge.cusum_h.is_finite() && huge.cusum_p_value.is_finite() && !huge.linearity_passed);
 
-    // HV-613 & HV-615: GeneratedSequence excluded X accounting and adaptive checklist formatting.
+    // GeneratedSequence excluded X accounting and adaptive checklist formatting.
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, n + 1).unwrap();
     xy.x_mode = XColumnMode::GeneratedSequence { start: 1e-12, step: 1e-12, progression: SequenceProgression::Arithmetic };
     for r in 0..n {

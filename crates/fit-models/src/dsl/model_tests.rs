@@ -67,7 +67,7 @@ fn ode_eval_budget_and_vm_ode_rhs_report_exceeded_state() {
 
 #[test]
 fn scratch_backed_dsl_evaluators_support_repeated_multipredictor_and_reentrant_transform_calls() {
-    // HV-026: verify VM_SCRATCH and IMPLICIT_PROBES_SCRATCH reuse across explicit, implicit, ODE,
+    // verify VM_SCRATCH and IMPLICIT_PROBES_SCRATCH reuse across explicit, implicit, ODE,
     // multi-predictor (>8 predictors heap fallback), and reentrant [Transforms] X[expr]/Y[expr] calls.
     let explicit = CompiledDslModel::compile("scratch_exp", "temp = A * X\nY = temp + B\n[Transforms]\nHalfX = X[5.0]\nAtTwo = Y[2.0]").unwrap();
     let exp_p: Vec<f64> = explicit.param_names().iter().map(|n| if n == "A" { 2.0 } else { 1.0 }).collect();

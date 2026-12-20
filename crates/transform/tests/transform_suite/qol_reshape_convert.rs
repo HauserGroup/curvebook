@@ -743,7 +743,7 @@ fn r17_12_extract_roles_exclusion_notes_plate_origins_and_convert_archetype_pari
 
 #[test]
 fn transpose_unlabelled_subcolumn_table_with_swap_titles_uses_default_column_labels() {
-    // HV-403: blank row_titles ("") must fall back to default_column_label ("A", "B", "C") when swap_titles == true.
+    // blank row_titles ("") must fall back to default_column_label ("A", "B", "C") when swap_titles == true.
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
     col.data_sets[0].cells = vec![vec![num(1.0)], vec![num(2.0)], vec![num(3.0)]].into();
     col.data_sets[1].cells = vec![vec![num(4.0)], vec![num(5.0)], vec![num(6.0)]].into();
@@ -756,7 +756,7 @@ fn transpose_unlabelled_subcolumn_table_with_swap_titles_uses_default_column_lab
 
 #[test]
 fn pivot_tidy_to_column_propagates_x_excluded_asterisk_exclusions() {
-    // HV-404: asterisk-excluded x_col tokens ("5*") must mark pivoted Column cells excluded with note.
+    // asterisk-excluded x_col tokens ("5*") must mark pivoted Column cells excluded with note.
     let headers = vec![String::from("X"), String::from("Group"), String::from("Rep"), String::from("Val")];
     let rows = vec![
         vec![String::from("1"), String::from("Ctrl"), String::from("R1"), String::from("10.0")],
@@ -778,7 +778,7 @@ fn pivot_tidy_to_column_propagates_x_excluded_asterisk_exclusions() {
 
 #[test]
 fn subject_matched_mv_pivots_account_for_omitted_excluded_observations() {
-    // HV-405: mixed (active + excluded) and multi-excluded subject buckets must increment dropped_cells,
+    // mixed (active + excluded) and multi-excluded subject buckets must increment dropped_cells,
     // mark schema_lossy, and emit a diagnostic warning.
     use curvebook_transform::{GroupedSubcolAlign, MvPivotOptions, MvPivotPlan, execute_mv_pivot};
 

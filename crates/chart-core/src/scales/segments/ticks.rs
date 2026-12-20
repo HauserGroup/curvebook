@@ -1,5 +1,3 @@
-use std::cell::Cell;
-
 use curvebook_doc::AxisSegment;
 use curvebook_math::{AxisScale, LogitDomain, SafeClamp};
 
@@ -7,27 +5,6 @@ use super::super::mapping::{scale_inverse, scale_transform};
 use super::super::ticks::{clean_zero, nice_linear_step};
 use super::super::{LOG_POSITIVE_FLOOR_DEFAULT, MIN_FINITE_AXIS_SPAN};
 use super::build::{linear_constant_pad, prob_auto_domain_max, prob_auto_domain_min, sample_default_domain};
-
-thread_local! {
-    static LEGACY_V1_AXIS_MODE: Cell<bool> = const { Cell::new(false) };
-}
-
-#[inline]
-pub(in crate::scales) fn legacy_v1_axis_mode() -> bool {
-    LEGACY_V1_AXIS_MODE.with(Cell::get)
-}
-
-pub(crate) fn with_legacy_v1_axis_mode<R>(legacy: bool, f: impl FnOnce() -> R) -> R {
-    struct Guard(bool);
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            LEGACY_V1_AXIS_MODE.with(|c| c.set(self.0));
-        }
-    }
-    let prev = LEGACY_V1_AXIS_MODE.with(|c| c.replace(legacy));
-    let _guard = Guard(prev);
-    f()
-}
 
 /// Target major tick count for a linear axis segment spanning `span_pt` points.
 #[must_use]
@@ -157,7 +134,13 @@ fn symmetric_scale_pad_bound(target: f64, other: f64, scale: AxisScale, frac: f6
     clean_zero(target)
 }
 
-pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_zero_if_linear: bool, autolimit_margin: Option<(f64, f64)>) -> f64 {
+pub(super) fn sample_auto_domain_min(
+    valid: &[f64],
+    scale: AxisScale,
+    include_zero_if_linear: bool,
+    autolimit_margin: Option<(f64, f64)>,
+    legacy_v1_axis_mode: bool,
+) -> f64 {
     let raw_min = valid.iter().copied().fold(f64::INFINITY, f64::min);
     let raw_max = valid.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if !raw_min.is_finite() {
@@ -173,7 +156,7 @@ pub(super) fn sample_auto_domain_min(valid: &[f64], scale: AxisScale, include_ze
             let raw_span = raw_max - base;
             let eff_margin = lo_margin.unwrap_or(if !include_zero_if_linear || base < 0.0 { 0.06 } else { 0.0 });
             let clamp_pos_to_zero = DEFAULT_AUTORANGE_HEADROOM.clamp_positive_min_at_zero
-                && !legacy_v1_axis_mode()
+                && !legacy_v1_axis_mode
                 && raw_min >= 0.0
                 && raw_min < raw_max
                 && lo_margin.is_none();
@@ -509,7 +492,7 @@ mod tests {
             delta in 1e-4_f64..1e6,
         ) {
             let hi = lo + delta;
-            let dmin = sample_auto_domain_min(&[lo, hi], AxisScale::Linear, false, None);
+            let dmin = sample_auto_domain_min(&[lo, hi], AxisScale::Linear, false, None, false);
             prop_assert!(dmin.is_finite() && dmin >= 0.0 && dmin <= lo, "lo={lo}, hi={hi}, dmin={dmin}");
         }
 

@@ -120,10 +120,10 @@ fn handle_direct_command_tool(state: &mut McpServerState, command_id: &str, para
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CommandRunArgs {
-    pub(super) command_id: String,
+pub(crate) struct CommandRunArgs {
+    pub(crate) command_id: String,
     #[serde(default)]
-    pub(super) params: Option<Value>,
+    pub(crate) params: Option<Value>,
 }
 
 fn handle_command_run(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {

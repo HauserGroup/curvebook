@@ -272,7 +272,7 @@ fn strict_xfail_ledger_reports_stale_and_duplicate_entries() {
     assert!(errors.iter().any(|e| e.contains("DUPLICATE XFAIL [suite/a]")), "{errors:?}");
 }
 
-/// `HV-187`: `DiffersByAtLeast` must reject `NaN`, non-finite, zero, and negative `min_delta` thresholds
+/// `DiffersByAtLeast` must reject `NaN`, non-finite, zero, and negative `min_delta` thresholds
 /// rather than failing open when `actual == base`.
 #[test]
 fn differs_by_at_least_rejects_invalid_thresholds() {
@@ -297,7 +297,7 @@ fn differs_by_at_least_rejects_invalid_thresholds() {
     assert!(check_scalar_relation(&base, &diff, &valid, "diff").is_ok());
 }
 
-/// `HV-188`: `Grouped` row transforms must keep `row_numeric_spacing` aligned and valid under `GroupedTable::validate()`.
+/// `Grouped` row transforms must keep `row_numeric_spacing` aligned and valid under `GroupedTable::validate()`.
 #[test]
 fn grouped_row_transforms_preserve_row_numeric_spacing_and_validation() {
     let mut table =

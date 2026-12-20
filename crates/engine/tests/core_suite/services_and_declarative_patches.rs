@@ -524,7 +524,7 @@ fn unpacked_save_reports_nonzero_bytes_len_and_export_targets_and_csv_tab_valida
     };
     use curvebook_engine::{ErrorCode, Session};
 
-    let dir = crate::common::TempDir::new("hv449_hv599_hv601_hv602");
+    let dir = crate::common::TempDir::new("declarative_patch_regression");
     let unpacked_dir = dir.child("study.curvebook.d");
     let mut session = Session::new();
     ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d1", "title": "Data 1", "kind": "column", "cols": 2, "rows": 4 }));
@@ -536,12 +536,12 @@ fn unpacked_save_reports_nonzero_bytes_len_and_export_targets_and_csv_tab_valida
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "Plot Alpha" }));
     ok_cmd(&mut session, "layout.create", json!({ "sheet_id": "l1", "title": "Figure Layout" }));
 
-    // HV-449: unpacked `.curvebook.d/` save without return_bytes reports real written byte count (> 0).
+    // unpacked `.curvebook.d/` save without return_bytes reports real written byte count (> 0).
     let save_out = ok_cmd(&mut session, "project.save", json!({ "path": unpacked_dir.to_string_lossy(), "unpacked": true }));
     assert_eq!(save_out.payload["unpacked"], json!(true));
     assert!(save_out.payload["bytes_len"].as_u64().unwrap_or(0) > 0, "unpacked save must report non-zero bytes_len");
 
-    // HV-599: empty sheet_ids in PDF export is rejected with BadInput.
+    // empty sheet_ids in PDF export is rejected with BadInput.
     let empty_pdf_req = ExportArtifactRequest {
         format: ExportArtifactFormat::Pdf { options: Default::default(), all_graphs: false, sheet_ids: Some(Vec::new()) },
         target: ExportTarget::AutoOrExplicit(None),
@@ -549,13 +549,13 @@ fn unpacked_save_reports_nonzero_bytes_len_and_export_targets_and_csv_tab_valida
     let empty_pdf_err = export_document_artifact(session.document(), &empty_pdf_req, None, "test").unwrap_err();
     assert_eq!(empty_pdf_err.code, ErrorCode::BadInput);
 
-    // HV-601: resolve_json_target_by_name_or_id resolves graph_sheets and layout_sheets by title or ID.
+    // resolve_json_target_by_name_or_id resolves graph_sheets and layout_sheets by title or ID.
     let (g_target, _) = resolve_json_target_by_name_or_id(session.document(), Some("Plot Alpha")).expect("resolve graph sheet by title");
     assert_eq!(g_target, ExportTarget::Explicit(SheetId::new("g1")));
     let (l_target, _) = resolve_json_target_by_name_or_id(session.document(), Some("Figure Layout")).expect("resolve layout sheet by title");
     assert_eq!(l_target, ExportTarget::Explicit(SheetId::new("l1")));
 
-    // HV-602: export_csv_artifact rejects both tab_id and tab_index together.
+    // export_csv_artifact rejects both tab_id and tab_index together.
     let dual_tab_req = ExportArtifactRequest {
         format: ExportArtifactFormat::Csv {
             options: curvebook_format::CsvOptions::csv(),
@@ -600,11 +600,11 @@ fn point_overrides_survive_transient_failed_result_and_graph_series_extend_check
     doc2.graph_sheet_mut(&SheetId::new("g-multi")).unwrap().spec.series[1].source_sheet_id = SheetId::new("d2");
     session = Session::from_document(doc2);
 
-    // HV-550: appending a column on d1 must NOT append to g-multi because series[1] comes from d2.
+    // appending a column on d1 must NOT append to g-multi because series[1] comes from d2.
     ok_cmd(&mut session, "table.insertColumn", json!({ "sheet_id": "d1", "title": "Extra" }));
     assert_eq!(session.document().graph_sheet(&SheetId::new("g-multi")).unwrap().spec.series.len(), 2);
 
-    // HV-548: temporarily break r1 (clear col 1 so unpaired t fails), then restore -> point override survives!
+    // temporarily break r1 (clear col 1 so unpaired t fails), then restore -> point override survives!
     for r in 0..4 {
         ok_cmd(&mut session, "table.clearCells", json!({ "sheet_id": "d1", "row": r, "col": 1 }));
     }
@@ -615,7 +615,7 @@ fn point_overrides_survive_transient_failed_result_and_graph_series_extend_check
         "point override must be preserved while backing ResultSheet is temporarily Failed"
     );
 
-    // HV-549: excludeCells target validation, nested X coord, and excludeCellsWithReason deduplication.
+    // excludeCells target validation, nested X coord, and excludeCellsWithReason deduplication.
     let bad_target = session.execute("table.excludeCells", json!({ "sheet_id": "d1", "target": "typo", "row": 0, "col": 0 })).unwrap_err();
     assert_eq!(bad_target.code, ErrorCode::BadInput);
 
@@ -650,7 +650,7 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1", "title": "G1" }));
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1", "title": "G2" }));
     ok_cmd(&mut session, "layout.create", json!({ "sheet_id": "l1", "title": "L1" }));
-    // Place two panels so aligning origins shifts panel 1 out of page bounds (HV-551).
+    // Place two panels so aligning origins shifts panel 1 out of page bounds.
     ok_cmd(
         &mut session,
         "layout.addPanel",
@@ -668,7 +668,7 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
         align_out.warnings
     );
 
-    // HV-552: negative stroke_width_pt on shape & axis threshold and out-of-range image rotation_deg rejected.
+    // negative stroke_width_pt on shape & axis threshold and out-of-range image rotation_deg rejected.
     let bad_shape = session.execute("graph.addAnnotation", json!({ "sheet_id": "g1", "kind": "rect", "stroke_width_pt": -1.0 })).unwrap_err();
     assert_eq!(bad_shape.code, ErrorCode::BadInput);
     let bad_thr = session
@@ -686,7 +686,7 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
     let bad_rot = session.execute("graph.updateImage", json!({ "sheet_id": "g1", "annotation_index": ann_idx, "rotation_deg": 5000.0 })).unwrap_err();
     assert_eq!(bad_rot.code, ErrorCode::BadInput);
 
-    // HV-627: stats.pvalueStack rejects kind/spec hijacking and non-boolean allow_failed.
+    // stats.pvalueStack rejects kind/spec hijacking and non-boolean allow_failed.
     let hijack_kind = session.execute("stats.pvalueStack", json!({ "source_sheet_id": "d1", "kind": "unpaired_t" })).unwrap_err();
     assert_eq!(hijack_kind.code, ErrorCode::BadInput);
     let hijack_spec = session.execute("stats.pvalueStack", json!({ "source_sheet_id": "d1", "spec": {} })).unwrap_err();
@@ -694,7 +694,7 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
     let bad_allow = session.execute("stats.pvalueStack", json!({ "source_sheet_id": "d1", "allow_failed": "true" })).unwrap_err();
     assert_eq!(bad_allow.code, ErrorCode::BadInput);
 
-    // HV-625: sheet.unfreeze attaches failed_result_sheets & warnings when recalc fails.
+    // sheet.unfreeze attaches failed_result_sheets & warnings when recalc fails.
     ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "r-t", "source_sheet_id": "d1", "kind": "unpaired_t" }));
     ok_cmd(&mut session, "sheet.freeze", json!({ "sheet_id": "r-t" }));
     for r in 0..4 {
@@ -704,11 +704,11 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
     assert_eq!(unfreeze_out.payload["failed_count"], json!(1));
     assert!(!unfreeze_out.warnings.is_empty(), "sheet.unfreeze must attach failure warnings");
 
-    // HV-626: analysis.exportJson/exportCsv/generateReport respect MCP inline return budget & return_bytes.
+    // analysis.exportJson/exportCsv/generateReport respect MCP inline return budget & return_bytes.
     for (r, v) in [5.0, 6.0, 7.0, 8.0].into_iter().enumerate() {
         ok_cmd(&mut session, "table.setCell", json!({ "sheet_id": "d1", "row": r, "col": 1, "value": v }));
     }
-    let dir_exp = crate::common::TempDir::new("hv626_mcp");
+    let dir_exp = crate::common::TempDir::new("mcp_export");
     let out_json = dir_exp.child("res.json");
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mcp_disk = session
@@ -716,12 +716,12 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
         .expect("MCP disk-only exportJson must succeed");
     assert!(mcp_disk.payload.get("json").is_none(), "disk-only exportJson must omit inline json payload by default");
 
-    // HV-628: sheet.rename on analyzable ResultSheet updates analyzable_data.title and recalculates downstream.
+    // sheet.rename on analyzable ResultSheet updates analyzable_data.title and recalculates downstream.
     ok_cmd(&mut session, "transform.run", json!({ "sheet_id": "tr1", "source_sheet_id": "d1", "kind": "normalize" }));
     ok_cmd(&mut session, "sheet.rename", json!({ "sheet_id": "tr1", "title": "Normalized Data" }));
     assert_eq!(session.document().result_sheet(&SheetId::new("tr1")).unwrap().analyzable_data.as_ref().unwrap().title, "Normalized Data");
 
-    // HV-600: compute_dirty_closure marks Imported ResultSheet ImportedStale when a secondary hook upstream is missing.
+    // compute_dirty_closure marks Imported ResultSheet ImportedStale when a secondary hook upstream is missing.
     let mut doc_imp = session.document().clone();
     let mut imp_rs = doc_imp.result_sheet(&SheetId::new("r-t")).unwrap().clone();
     imp_rs.id = SheetId::new("r-imp");
@@ -749,11 +749,11 @@ fn layout_align_oob_and_annotation_threshold_rotation_bounds_and_sheet_ops() {
         ResultStatus::ImportedStale,
         "missing secondary hook upstream must transition Imported result sheet to ImportedStale"
     );
-    // HV-626: analysis.exportCsv preserves provenance/staleness warnings on ImportedStale result sheets.
+    // analysis.exportCsv preserves provenance/staleness warnings on ImportedStale result sheets.
     let csv_stale = ok_cmd(&mut session, "analysis.exportCsv", json!({ "sheet_id": "r-imp" }));
     assert!(!csv_stale.warnings.is_empty(), "analysis.exportCsv must preserve provenance/staleness warnings");
 
-    // HV-629: near-MAX_TITLE_BYTES titles succeed with auto_info, duplicate, and cloneFamily.
+    // near-MAX_TITLE_BYTES titles succeed with auto_info, duplicate, and cloneFamily.
     let long_title = "T".repeat(MAX_TITLE_BYTES);
     ok_cmd(&mut session, "sheet.createData", json!({ "sheet_id": "d-long", "title": long_title, "kind": "column", "auto_info": true }));
     ok_cmd(&mut session, "sheet.duplicate", json!({ "sheet_id": "d-long", "new_sheet_id": "d-long-dup" }));
@@ -783,7 +783,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g1", "data_sheet_id": "d1" }));
     ok_cmd(&mut session, "graph.create", json!({ "sheet_id": "g2", "data_sheet_id": "d1" }));
 
-    // HV-324: full-spec `graph.setSpec` with unchanged `title` does not lock `custom_title = true`, and explicit `custom_title: false` is respected.
+    // full-spec `graph.setSpec` with unchanged `title` does not lock `custom_title = true`, and explicit `custom_title: false` is respected.
     let full_spec = session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.clone();
     assert!(!full_spec.custom_title);
     ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": full_spec }));
@@ -793,7 +793,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
     ok_cmd(&mut session, "graph.setSpec", json!({ "sheet_id": "g1", "spec": { "title": "Reset Auto", "custom_title": false } }));
     assert!(!session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.custom_title);
 
-    // HV-322: `LegendSpec`, `FigureStyle`, `AxisSpec` skip_serializing_if resets + explicit `null` vs omitted keys.
+    // `LegendSpec`, `FigureStyle`, `AxisSpec` skip_serializing_if resets + explicit `null` vs omitted keys.
     ok_cmd(
         &mut session,
         "graph.setSpec",
@@ -830,7 +830,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
     assert_eq!(after_full.x_axis.autolimit_margin, None);
     assert_eq!(after_full.figure_style.type_roles.axis_title_pt, None);
 
-    // HV-355: `SeriesSpec` with `direct_label_offset_pt` round-trips through `graph.setSeries` and rejects non-finite coordinates.
+    // `SeriesSpec` with `direct_label_offset_pt` round-trips through `graph.setSeries` and rejects non-finite coordinates.
     ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": "g1", "series_index": 0, "direct_label_offset_pt": [12.5, -4.0] }));
     let ser = session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.series[0].clone();
     assert_eq!(ser.direct_label_offset_pt, Some((12.5, -4.0)));
@@ -839,7 +839,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
     ok_cmd(&mut session, "graph.setSeries", json!({ "sheet_id": "g1", "series_index": 0, "direct_label_offset_pt": null }));
     assert_eq!(session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.series[0].direct_label_offset_pt, None);
 
-    // HV-354: `sync_linked_axis_after_edit` clears stale `manual_limits` after one-sided limits or axis breaks.
+    // `sync_linked_axis_after_edit` clears stale `manual_limits` after one-sided limits or axis breaks.
     ok_cmd(&mut session, "graph.linkAxes", json!({ "sheet_ids": ["g1", "g2"], "axis": "y" }));
     ok_cmd(&mut session, "graph.setAxes", json!({ "sheet_id": "g1", "y_axis": { "min": 0.0, "max": 10.0 } }));
     assert_eq!(session.document().axis_link_groups[0].manual_limits, Some((0.0, 10.0)));
@@ -863,7 +863,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
     );
     assert_eq!(session.document().axis_link_groups[0].manual_limits, None, "axis break must clear stale manual_limits");
 
-    // HV-421: `export.jpg` accepts whole-number float `quality: 85.0`.
+    // `export.jpg` accepts whole-number float `quality: 85.0`.
     let jpg_out = ok_cmd(&mut session, "export.jpg", json!({ "sheet_id": "g1", "quality": 85.0, "width_px": 160.0, "height_px": 120.0 }));
     assert!(jpg_out.payload["byte_len"].as_u64().unwrap_or(0) > 0);
 
@@ -876,7 +876,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
     doc_cb.add_result_sheet(failed_rs).unwrap();
     assert!(doc_cb.resolve_source_data_sheet(&SheetId::new("r-fail")).is_none());
 
-    // HV-419 + HV-420: `.docx` result table respects `show_significance_stars`, pads ragged headers, skips Failed sheets in implicit methods, and deduplicates `result_sheet_ids`.
+    // + `.docx` result table respects `show_significance_stars`, pads ragged headers, skips Failed sheets in implicit methods, and deduplicates `result_sheet_ids`.
     let mut rs_ok = ResultSheet::new(AnalysisSpec::new("r-docx", "d1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
     rs_ok.analysis.show_significance_stars = false;
     rs_ok.analysis.p_value_format = PValueFormat::default();
@@ -922,7 +922,7 @@ fn wave13_graph_set_spec_linked_axis_series_patch_docx_and_jpg_regressions() {
         single_xml.matches("All analyses were performed").count(),
         "duplicate result_sheet_ids must emit methods prose only once"
     );
-    // HV-419: header row must be padded to 3 cells (row label + 2 data columns) matching data rows.
+    // header row must be padded to 3 cells (row label + 2 data columns) matching data rows.
     let first_tbl = doc_xml.split("<w:tbl>").nth(1).expect("expected docx table");
     let header_tr = first_tbl.split("<w:tr>").nth(1).expect("expected header row");
     assert_eq!(header_tr.matches("<w:tc>").count(), 3, "header row must be padded to data_col_count + row_labels");

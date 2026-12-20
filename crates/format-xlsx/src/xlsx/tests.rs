@@ -713,7 +713,7 @@ fn xlsx_iso_date_t_d_cells_on_1904_workbook_emit_iso_text_warning_not_serial_shi
 fn xlsx_skip_rows_header_merges_do_not_warn_and_dollar_refs_and_custom_numfmt_overrides_work() {
     use curvebook_format_core::test_support::build_zip_str_entries;
 
-    // HV-087: parse_cell_ref accepts standard Excel `$`-anchored absolute A1 references and rejects malformed ones.
+    // parse_cell_ref accepts standard Excel `$`-anchored absolute A1 references and rejects malformed ones.
     assert_eq!(super::worksheet::parse_cell_ref("$B$4", 0).unwrap(), (1, Some(3)));
     assert_eq!(super::worksheet::parse_cell_ref("$B4", 0).unwrap(), (1, Some(3)));
     assert_eq!(super::worksheet::parse_cell_ref("B$4", 0).unwrap(), (1, Some(3)));
@@ -722,11 +722,11 @@ fn xlsx_skip_rows_header_merges_do_not_warn_and_dollar_refs_and_custom_numfmt_ov
     assert!(super::worksheet::parse_cell_ref("B$$4", 0).is_err());
     assert!(super::worksheet::parse_cell_ref("B$", 0).is_err());
 
-    // HV-286: `*` fill escape must not scan fill character as date token.
+    // `*` fill escape must not scan fill character as date token.
     assert_eq!(super::styles::classify_custom_date_format("#,##0.00*y"), None);
     assert_eq!(super::styles::classify_custom_date_format("0.00*m"), None);
 
-    // HV-086 + HV-087 + HV-286 end-to-end:
+    // + + end-to-end:
     // - Row 1 has a merged title banner (`$A$1:$B$1`) skipped by `skip_rows: 1`.
     // - Row 2 has a merged header (`$A$2:$B$2`), followed by numeric data in Row 3.
     // - Style 1 overrides built-in date numFmtId 14 with numeric formatCode `"0.00*d"` -> must NOT be classified as date!

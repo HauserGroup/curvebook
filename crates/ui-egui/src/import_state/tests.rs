@@ -250,7 +250,7 @@ fn issue_cb886_close_wizard_releases_raw_buffers() {
 }
 
 #[test]
-fn hv644_build_csv_import_params_forwards_skip_rows_row_match_archetype_and_row_titles() {
+fn build_csv_import_params_forwards_skip_rows_row_match_archetype_and_row_titles() {
     let mut st = ImportState {
         file_path: String::from("/tmp/sample.csv"),
         skip_rows: 3,
@@ -268,7 +268,7 @@ fn hv644_build_csv_import_params_forwards_skip_rows_row_match_archetype_and_row_
 }
 
 #[test]
-fn hv645_reshape_clears_colliding_thousands_sep_and_rejects_non_finite_plate_values() {
+fn reshape_clears_colliding_thousands_sep_and_rejects_non_finite_plate_values() {
     use super::{ImportReshapeMode, ImportReshapeState};
     let mut rs = ImportReshapeState {
         mode: ImportReshapeMode::Plate96,
@@ -291,7 +291,7 @@ fn hv645_reshape_clears_colliding_thousands_sep_and_rejects_non_finite_plate_val
 }
 
 #[test]
-fn hv170_hv171_non_reshape_paste_uses_import_state_delimiters_and_ignores_stale_tidy_csv() {
+fn non_reshape_paste_uses_import_state_delimiters_and_ignores_stale_tidy_csv() {
     let mut app = UiApp::new();
     // Stale Reshape state from a previous Tidy Long Pivot session.
     app.grid.import_reshape.tidy_csv = String::from("Group,Value\nStale,999\n");
@@ -328,7 +328,7 @@ fn hv170_hv171_non_reshape_paste_uses_import_state_delimiters_and_ignores_stale_
 }
 
 #[test]
-fn hv172_load_xlsx_bytes_lists_sheets_without_full_worksheet_parse() {
+fn load_xlsx_bytes_lists_sheets_without_full_worksheet_parse() {
     let wb = r#"<?xml version="1.0" encoding="UTF-8"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets>

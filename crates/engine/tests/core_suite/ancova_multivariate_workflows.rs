@@ -394,12 +394,12 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
     )
     .unwrap();
 
-    // HV-198: unknown `kind` under RejectExternal returns BadInput + suggestions, NOT PathEscape.
+    // unknown `kind` under RejectExternal returns BadInput + suggestions, NOT PathEscape.
     let bad_kind = s.execute("stats.run", json!({ "sheet_id": "r-bad", "source_sheet_id": "d-col", "kind": "unpaired_tt" })).unwrap_err();
     assert_eq!(bad_kind.code, ErrorCode::BadInput);
     assert!(bad_kind.remediation.as_deref().is_some_and(|r| r.contains("Did you mean")));
 
-    // HV-398: FDR multiplicity threshold out of (0, 1) is rejected on both shorthand and raw `spec`.
+    // FDR multiplicity threshold out of (0, 1) is rejected on both shorthand and raw `spec`.
     for bad_alpha in [0.0, -0.1, 1.0, 2.5] {
         let err = s
             .execute(
@@ -410,7 +410,7 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
         assert_eq!(err.code, ErrorCode::BadInput, "FDR alpha={bad_alpha} must be rejected");
     }
 
-    // HV-402: top-level `threshold` is rejected (only `alpha` or nested `multiplicity.threshold` is supported) without dead keys in `MULTIPLICITY_GATED_KEYS`.
+    // top-level `threshold` is rejected (only `alpha` or nested `multiplicity.threshold` is supported) without dead keys in `MULTIPLICITY_GATED_KEYS`.
     let bad_top_thr = s
         .execute(
             "stats.run",
@@ -429,7 +429,7 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
         panic!("expected OneWayAnova");
     }
 
-    // HV-400: `analysis.updateParams` with `kind: "one_way_anova"` + `control_column` auto-upgrades multiplicity to Dunnett.
+    // `analysis.updateParams` with `kind: "one_way_anova"` + `control_column` auto-upgrades multiplicity to Dunnett.
     s.execute("stats.run", json!({ "sheet_id": "r-upd", "source_sheet_id": "d-col", "kind": "descriptive" })).unwrap();
     s.execute("analysis.updateParams", json!({ "sheet_id": "r-upd", "kind": "one_way_anova", "control_column": 0 })).unwrap();
     if let AnalysisKind::OneWayAnova(spec) = &s.document().result_sheet(&SheetId::new("r-upd")).unwrap().analysis.kind {
@@ -439,7 +439,7 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
         panic!("expected OneWayAnova after updateParams");
     }
 
-    // HV-399: `analysis.updateParams` rejects `KaplanMeier { compute_rmst: true, rmst_horizon: None }`.
+    // `analysis.updateParams` rejects `KaplanMeier { compute_rmst: true, rmst_horizon: None }`.
     s.execute("sheet.createData", json!({ "sheet_id": "surv-1", "kind": "survival", "cols": 1, "rows": 4 })).unwrap();
     s.execute("table.setXCells", json!({ "sheet_id": "surv-1", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0] })).unwrap();
     s.execute(
@@ -464,7 +464,7 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
         AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { compute_rmst: true, rmst_horizon: Some(_), .. })
     ));
 
-    // HV-401: `parse_parameter_rule` infers `Constant` when `scope` is omitted and rejects mismatched `scope` + `value`.
+    // `parse_parameter_rule` infers `Constant` when `scope` is omitted and rejects mismatched `scope` + `value`.
     s.execute("sheet.createData", json!({ "sheet_id": "xy-fit", "kind": "xy", "cols": 1, "rows": 5 })).unwrap();
     s.execute("table.setXCells", json!({ "sheet_id": "xy-fit", "start_row": 0, "values": [-2.0, -1.0, 0.0, 1.0, 2.0] })).unwrap();
     s.execute(
@@ -507,7 +507,7 @@ fn wave13_analysis_validation_multiplicity_param_rules_and_shorthand_regressions
         .unwrap_err();
     assert_eq!(bad_rule.code, ErrorCode::BadInput);
 
-    // HV-323: `SimpleLogistic::plot_segments` and `Manova::group_column` accept whole-number floats and clear cleanly to `null`.
+    // `SimpleLogistic::plot_segments` and `Manova::group_column` accept whole-number floats and clear cleanly to `null`.
     s.execute("sheet.createData", json!({ "sheet_id": "xy-log", "kind": "xy", "cols": 1, "rows": 4 })).unwrap();
     s.execute("table.setXCells", json!({ "sheet_id": "xy-log", "start_row": 0, "values": [1.0, 2.0, 3.0, 4.0] })).unwrap();
     s.execute(

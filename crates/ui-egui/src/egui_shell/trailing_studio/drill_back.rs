@@ -281,7 +281,7 @@ mod tests {
     }
 
     #[test]
-    fn hv296_drill_back_cache_uses_weak_scene_identity_and_gc_evicts_when_omitted() {
+    fn drill_back_cache_uses_weak_scene_identity_and_gc_evicts_when_omitted() {
         let ctx = egui::Context::default();
         crate::egui_shell::EguiMemoryGc::ensure_registered(&ctx);
         let sheet = SheetId::from("gs-aba");

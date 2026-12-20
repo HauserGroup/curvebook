@@ -8,7 +8,7 @@ use crate::common::{ExpectVal, assert_approx, assert_formula_rows, mv_sheet, mv_
 
 #[test]
 fn swag_combine_preserves_neumaier_compensation_for_sum_mean_and_geomean() {
-    // HV-060: sliding window over outlier-spiked data triggers SwagWindow::pop stack transfers.
+    // sliding window over outlier-spiked data triggers SwagWindow::pop stack transfers.
     // Preserving Neumaier compensation via `merge` recovers exact cancellation `1e16 + 1 + 1 - 1e16 = 2`.
     let vals = [num(1e16), num(1.0), num(1.0), num(-1e16), num(1e16), num(3.0), num(4.0), num(-1e16)];
     let s = mv_sheet("swag-comp", &[("X", &vals)]);
@@ -31,7 +31,7 @@ fn swag_combine_preserves_neumaier_compensation_for_sum_mean_and_geomean() {
 
 #[test]
 fn streaming_geomean_and_unstable_sort_quantiles_match_exact_values() {
-    // HV-263: streaming Neumaier GeoMean and unstable-sorted Median / IQR / Percentile.
+    // streaming Neumaier GeoMean and unstable-sorted Median / IQR / Percentile.
     let vals = [num(8.0), num(2.0), num(32.0), num(4.0), num(16.0)];
     let s = mv_sheet("agg-quant", &[("X", &vals)]);
     assert_formula_rows(&s, None, "geo_mean(X)", &[(0, ExpectVal::Num(8.0))], 1e-12);
@@ -52,7 +52,7 @@ fn streaming_geomean_and_unstable_sort_quantiles_match_exact_values() {
 
 #[test]
 fn cumprod_unframed_and_framed_handle_intermediate_overflow_underflow_and_zero() {
-    // HV-310: [1e200, 1e200, 1e-200] must recover 1e200 at row 2; [1e200, 1e200, 0.0] must yield 0.0.
+    // [1e200, 1e200, 1e-200] must recover 1e200 at row 2; [1e200, 1e200, 0.0] must yield 0.0.
     let s_ovf = mv_sheet("cp-ovf", &[("X", &[num(1e200), num(1e200), num(1e-200)])]);
     for formula in ["cumprod(X)", "cumprod(X) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"] {
         let out = evaluate_formula_for_sheet(formula, &s_ovf, None).unwrap();
@@ -79,7 +79,7 @@ fn cumprod_unframed_and_framed_handle_intermediate_overflow_underflow_and_zero()
 
 #[test]
 fn rolling_mean_and_sum_reject_both_width_and_explicit_window_frame() {
-    // HV-311: specifying both explicit width W and ROWS window frame must return InvalidSpec.
+    // specifying both explicit width W and ROWS window frame must return InvalidSpec.
     let s = mv_sheet("roll-err", &[("X", &[num(1.0), num(2.0), num(3.0)]), ("T", &[num(1.0), num(2.0), num(3.0)])]);
     for expr in [
         "rolling_mean(X, 2) OVER (ORDER BY T ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
@@ -99,7 +99,7 @@ fn rolling_mean_and_sum_reject_both_width_and_explicit_window_frame() {
 
 #[test]
 fn blank_and_whitespace_text_is_consistently_missing_in_valid_partition_and_order_by() {
-    // HV-312: empty/whitespace FormulaValue::Text must be treated as Missing in is_valid, PARTITION BY, and ORDER BY.
+    // empty/whitespace FormulaValue::Text must be treated as Missing in is_valid, PARTITION BY, and ORDER BY.
     assert!(!FormulaValue::Text(String::new()).is_valid());
     assert!(!FormulaValue::Text(String::from("   \t ")).is_valid());
     assert!(FormulaValue::Text(String::from("A")).is_valid());
@@ -120,7 +120,7 @@ fn blank_and_whitespace_text_is_consistently_missing_in_valid_partition_and_orde
 
 #[test]
 fn calculated_variables_dag_threads_rng_counter_across_columns() {
-    // HV-439: two calculated columns using gauss()/rnd() must not receive identical draws.
+    // two calculated columns using gauss()/rnd() must not receive identical draws.
     let mut mv = MultipleVariablesTable::new(4, 20).unwrap();
     mv.variables[0].title = String::from("NoiseA");
     mv.variables[1].title = String::from("NoiseB");
@@ -145,7 +145,7 @@ fn calculated_variables_dag_threads_rng_counter_across_columns() {
 
 #[test]
 fn coalesce_short_circuits_once_all_rows_are_valid() {
-    // HV-442: coalesce(Populated, fallback_1, fallback_2) must not evaluate or charge ops for fallbacks
+    // coalesce(Populated, fallback_1, fallback_2) must not evaluate or charge ops for fallbacks
     // once all rows are already valid.
     let n = 100;
     let pop: Vec<Cell> = (0..n).map(|i| num(i as f64 + 1.0)).collect();

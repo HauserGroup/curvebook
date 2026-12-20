@@ -492,7 +492,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hv125_unchanged_inline_title_edits_emit_no_mutating_intents() {
+    fn unchanged_inline_title_edits_emit_no_mutating_intents() {
         let app = UiApp::new();
         let mut xy = XyTable::new(SubcolumnMode::Single, 1, 2).expect("xy table");
         xy.x_title = String::from("Time");

@@ -416,7 +416,7 @@ fn simple_logistic_aud05_profile_ci_scales_replicates_guards_and_roc_overlays() 
 fn simple_logistic_scale_invariance_1e160_and_generated_seq_accounting_and_p_format() {
     use curvebook_doc::{SequenceProgression, SheetId, XColumnMode};
 
-    // HV-611: Scale invariance of simple_logistic_regression across 1e-160 and 1e160 predictor scales.
+    // Scale invariance of simple_logistic_regression across 1e-160 and 1e160 predictor scales.
     let x_unit = [-4.0, -3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0];
     let y = [0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0];
     let conf = ConfidenceLevel::DEFAULT_95;
@@ -437,7 +437,7 @@ fn simple_logistic_scale_invariance_1e160_and_generated_seq_accounting_and_p_for
         assert_close(res.se_beta1 * scale, base.se_beta1, 1e-10, "se_beta1 * scale invariance");
     }
 
-    // HV-509 & HV-514: GeneratedSequence X exclusion accounting & checklist P < 0.0001 formatting.
+    // GeneratedSequence X exclusion accounting & checklist P < 0.0001 formatting.
     let n = 40_usize;
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, n + 1).unwrap();
     xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic };

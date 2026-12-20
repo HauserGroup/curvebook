@@ -161,7 +161,7 @@ fn headless_sheet_uri_missing_tab_id_returns_not_found() {
     doc.result_sheets.push(populated_finite_result_sheet());
 
     assert!(super::read_resource(&doc, "sheet://res-1?tab_id=summary").is_ok());
-    let err = super::read_resource(&doc, "sheet://res-1?tab_id=typo").expect_err("HV-488: missing tab_id must return NotFound");
+    let err = super::read_resource(&doc, "sheet://res-1?tab_id=typo").expect_err("missing tab_id must return NotFound");
     match err {
         ResourceError::NotFound(msg) => {
             assert!(msg.contains("typo"), "expected missing tab_id in message: {msg}");

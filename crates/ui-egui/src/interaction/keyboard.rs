@@ -740,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn hv463_split_pane_paste_and_toggle_exclude_target_secondary_sheet_and_respect_freeze() {
+    fn split_pane_paste_and_toggle_exclude_target_secondary_sheet_and_respect_freeze() {
         let mut app = two_sheet_split_app();
         app.interaction.last_clipboard_text = Some(String::from("99.5"));
         let metrics = ViewportMetrics::new(1280.0, 800.0, 1.0);
@@ -772,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn hv621_rebound_copy_and_exclude_shortcuts_follow_shortcut_registry() {
+    fn rebound_copy_and_exclude_shortcuts_follow_shortcut_registry() {
         let mut app = two_sheet_split_app();
         app.split.enabled = false;
         app.focus_widget_id = Some(String::from("grid.cell.0.0.0"));

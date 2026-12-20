@@ -2026,7 +2026,7 @@ fn overwrite_guard_fails_closed_on_encrypted_zip_and_typed_zip64_and_lease_conte
     Ok(())
 }
 
-/// `CB-855` / `HV-179`: the streaming document loader applies `validate_axis_link_groups`, like
+/// `CB-855` / the streaming document loader applies `validate_axis_link_groups`, like
 /// `ProjectDocument::deserialize_with_mode`, so a stored group with inverted manual limits is
 /// rejected on open, while a dangling member graph is pruned under `ValidationMode::Normalize`
 /// (and rejected under strict deserialization).

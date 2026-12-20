@@ -1,4 +1,4 @@
-"""Regression tests for oracle drift checking and R oracle loader (CB-202, CB-204, CB-209, CB-210, HV-647, HV-649)."""
+"""Regression tests for oracle drift checking and R oracle loader (CB-202, CB-204, CB-209, CB-210)."""
 
 from __future__ import annotations
 
@@ -232,7 +232,7 @@ if (file.exists(cox_path)) {
                 f"expected unwritten target failure, got: {failures}",
             )
 
-    def test_hv647_ulp_non_finite_lre_validation_and_64bit_int_drift(self) -> None:
+    def test_ulp_non_finite_lre_validation_and_64bit_int_drift(self) -> None:
         # (a) Valid `ulp` and `non_finite` comparators are accepted; invalid forms are rejected.
         self.assertTrue(drift.is_valid_comparator({"kind": "non_finite"}))
         self.assertFalse(drift.is_valid_comparator({"kind": "non_finite", "extra": 1}))
@@ -354,7 +354,7 @@ if (file.exists(cox_path)) {
             f"expected bool mismatch for True vs 1, got: {bool_vs_int_failures}",
         )
 
-    def test_hv649_base_r_parser_decodes_unicode_surrogates_and_bf_escapes(self) -> None:
+    def test_base_r_parser_decodes_unicode_surrogates_and_bf_escapes(self) -> None:
         rscript = shutil.which("Rscript")
         if rscript is None:
             self.skipTest("Rscript not installed")
@@ -411,7 +411,7 @@ for (bad in bad_cases) {
             text=True,
             check=False,
         )
-        self.assertEqual(res.returncode, 0, f"Rscript HV-649 check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        self.assertEqual(res.returncode, 0, f"Rscript check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
 
 
 if __name__ == "__main__":

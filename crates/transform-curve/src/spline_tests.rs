@@ -172,7 +172,7 @@ fn lowess_and_execute_spline_lowess_respect_cooperative_cancellation() {
 
 #[test]
 fn smoothing_linear_limit_shifted_and_extreme_x_preserves_precision() {
-    // HV-058: shifted X (timestamp-like 1e12 + offset) must not suffer intercept cancellation.
+    // shifted X (timestamp-like 1e12 + offset) must not suffer intercept cancellation.
     let base = 1e12_f64;
     let pts: Vec<(f64, f64)> = [0.0, 1.0, 2.0, 3.0, 4.0].into_iter().map(|t| (base + t, 5.0 + 2.5 * t)).collect();
     let fit = fit_smoothing_spline(&pts, None, Some(2.0)).unwrap();
@@ -189,7 +189,7 @@ fn smoothing_linear_limit_shifted_and_extreme_x_preserves_precision() {
 
 #[test]
 fn reinsch_df_bracket_backs_off_instead_of_snapping_to_linear_limit() {
-    // HV-059: unevenly spaced knots with huge spacing ratio where exponential upper step can
+    // unevenly spaced knots with huge spacing ratio where exponential upper step can
     // overshoot into ill-conditioned lambda must back off and achieve the requested intermediate df.
     let pts = [(0.0, 0.0), (1e-5, 0.2), (2e-5, 0.1), (3e-5, 0.4), (1.0, 2.5), (2.0, 1.2), (3.0, 3.8), (4.0, 2.0), (5.0, 4.5)];
     let target_df = 3.5;
@@ -200,7 +200,7 @@ fn reinsch_df_bracket_backs_off_instead_of_snapping_to_linear_limit() {
 
 #[test]
 fn piecewise_linear_inverse_finds_knot_interior_and_clipped_roots() {
-    // HV-062: direct segment zipping finds exact knot roots, interior crossings, and clipped bounds.
+    // direct segment zipping finds exact knot roots, interior crossings, and clipped bounds.
     let model = fit_point_to_point(&[(0.0, 0.0), (1.0, 2.0), (2.0, 0.0), (4.0, 4.0)]).unwrap();
     let roots = model.solve_inverse(1.0, 0.0, 4.0);
     assert_eq!(roots.len(), 3, "got {roots:?}");
@@ -221,7 +221,7 @@ fn piecewise_linear_inverse_finds_knot_interior_and_clipped_roots() {
 
 #[test]
 fn lowess_bisquare_weights_downweight_outliers_when_6_times_mad_overflows() {
-    // HV-309: when mad > f64::MAX / 6.0, 6.0 * mad overflows to +Inf; (r / mad) / 6.0 must still downweight outliers.
+    // when mad > f64::MAX / 6.0, 6.0 * mad overflows to +Inf; (r / mad) / 6.0 must still downweight outliers.
     let ys = [0.0, 0.3e308, 0.3e308, 0.3e308, 1.7e308];
     let fitted = [0.0; 5];
     let mut weights = [1.0; 5];

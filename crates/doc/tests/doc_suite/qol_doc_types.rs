@@ -322,7 +322,7 @@ fn excluded_cell_count_all_archetypes_and_analysis_scoped_resolution() -> Result
     assert_eq!(analyzed_column_indices(&col_ds, &ba_spec), vec![0, 2]);
     assert_eq!(count_excluded_cells_scoped(&col_ds, &ba_spec, &analyzed_column_indices(&col_ds, &ba_spec)), 2);
 
-    // 5. analysis_uses_xy_x includes Math { zero_x_substitute: Some(_) }, SelectAndTransform, and RowStatistics (HV-474).
+    // 5. analysis_uses_xy_x includes Math { zero_x_substitute: Some(_) }, SelectAndTransform, and RowStatistics.
     let zero_sub_spec = AnalysisSpec::new(
         "res-zero-sub",
         "xy-ex",
@@ -424,7 +424,7 @@ fn excluded_cell_count_all_archetypes_and_analysis_scoped_resolution() -> Result
 
 #[test]
 fn xy_table_presummarized_pairs_generated_validation_and_x_cell_audit() -> TestResult {
-    // 1. active_xy_pairs validates parametric pre-summarized Y rows via SummarizedPoint::reconstruct (HV-603).
+    // 1. active_xy_pairs validates parametric pre-summarized Y rows via SummarizedPoint::reconstruct.
     for mode in [SubcolumnMode::MeanSdN, SubcolumnMode::MeanSemN, SubcolumnMode::MeanCvN] {
         let mut xy = XyTable::new(mode, 1, 5)?;
         for r in 0..5 {
@@ -443,7 +443,7 @@ fn xy_table_presummarized_pairs_generated_validation_and_x_cell_audit() -> TestR
         assert_eq!(xy.active_xy_pairs(0), vec![(1.0, 10.0)], "mode={mode:?} must omit malformed summary rows");
     }
 
-    // 2. XyTable::validate rejects non-finite GeneratedSequence start/step, and materialized_x_cell_at preserves excluded on overflow (HV-604).
+    // 2. XyTable::validate rejects non-finite GeneratedSequence start/step, and materialized_x_cell_at preserves excluded on overflow.
     for (start, step) in [(f64::NAN, 1.0), (1.0, f64::INFINITY), (f64::NEG_INFINITY, 2.0)] {
         let mut bad_xy = XyTable::new(SubcolumnMode::Single, 1, 2)?;
         bad_xy.x_mode = XColumnMode::GeneratedSequence { start, step, progression: SequenceProgression::Arithmetic };
@@ -495,7 +495,7 @@ fn xy_table_presummarized_pairs_generated_validation_and_x_cell_audit() -> TestR
 fn pin_unscoped_info_hooks_pins_each_info_sheet_to_own_id_and_axis_validates_gap_and_ticks() -> TestResult {
     use curvebook_doc::{AxisSegment, AxisSpec, DocError, FloatingNote, InfoSheet, NoteId, ProjectDocument, RectPt, SheetId};
 
-    // 1. pin_unscoped_info_hooks_with_id pins every InfoSheet's own notes to &info.id (HV-473).
+    // 1. pin_unscoped_info_hooks_with_id pins every InfoSheet's own notes to &info.id.
     let mut doc = ProjectDocument::new("Multi-Info Pin")?;
     let mut info_a = InfoSheet::new_preseeded("info-a", "Info A")?;
     info_a.notes_markdown = String::from("Dose={{info:Dose}}");
@@ -524,7 +524,7 @@ fn pin_unscoped_info_hooks_pins_each_info_sheet_to_own_id_and_axis_validates_gap
     assert_eq!(doc.info_sheets[1].notes_markdown, "Dose={{info:info-b:Dose}}");
     assert_eq!(doc.info_sheets[1].floating_notes[0].body_markdown, "Note={{info:info-b:Batch}}");
 
-    // 2. AxisSpec rejects negative gap_width_pt and non-positive major_tick_interval (HV-605).
+    // 2. AxisSpec rejects negative gap_width_pt and non-positive major_tick_interval.
     let mut ok_axis = AxisSpec::linear("X");
     ok_axis.gap_width_pt = 0.0;
     ok_axis.segments[0].major_tick_interval = Some(2.5);

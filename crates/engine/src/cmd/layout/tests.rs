@@ -152,21 +152,21 @@ fn layout_set_spec_orientation_resize_and_skip_serializing_resets() {
     let lid = SheetId::try_new("lay-w13").unwrap();
     assert_eq!(s.document().layout_sheet(&lid).unwrap().spec.orientation, curvebook_doc::PageOrientation::Landscape);
 
-    // HV-352: switching from a landscape layout to a portrait preset updates `spec.orientation` so `page_size_pt()` stays portrait.
+    // switching from a landscape layout to a portrait preset updates `spec.orientation` so `page_size_pt()` stays portrait.
     s.execute("layout.setSpec", json!({ "sheet_id": "lay-w13", "preset": "letter_portrait" })).unwrap();
     let lay = s.document().layout_sheet(&lid).unwrap();
     assert_eq!(lay.spec.orientation, curvebook_doc::PageOrientation::Portrait);
     let pt = lay.spec.page_size_pt();
     assert!(pt.height > pt.width, "expected portrait page_size_pt, got {pt:?}");
 
-    // HV-352: custom width > height without explicit `orientation` flips orientation to Landscape instead of swapping back.
+    // custom width > height without explicit `orientation` flips orientation to Landscape instead of swapping back.
     s.execute("layout.setSpec", json!({ "sheet_id": "lay-w13", "width": 240.0, "height": 120.0, "unit": "mm" })).unwrap();
     let lay = s.document().layout_sheet(&lid).unwrap();
     assert_eq!(lay.spec.orientation, curvebook_doc::PageOrientation::Landscape);
     let pt = lay.spec.page_size_pt();
     assert!(pt.width > pt.height, "expected landscape page_size_pt, got {pt:?}");
 
-    // HV-322: set non-default `protrusion_grid` + `shared_legend` fields with `skip_serializing_if`, then reset via full struct and explicit null.
+    // set non-default `protrusion_grid` + `shared_legend` fields with `skip_serializing_if`, then reset via full struct and explicit null.
     s.execute(
         "layout.setSpec",
         json!({
@@ -193,7 +193,7 @@ fn layout_set_spec_orientation_resize_and_skip_serializing_resets() {
     assert_eq!(before_resize.shared_legend.explicit_position_pt, Some((400.0, 200.0)));
     assert_eq!(before_resize.shared_legend.title.as_deref(), Some("Shared"));
 
-    // HV-353: `layout.applyCanvasPreset` rescales `shared_legend.explicit_position_pt` and `protrusion_grid` gaps in ProportionalScale mode.
+    // `layout.applyCanvasPreset` rescales `shared_legend.explicit_position_pt` and `protrusion_grid` gaps in ProportionalScale mode.
     s.execute("layout.applyCanvasPreset", json!({ "sheet_id": "lay-w13", "preset": "SingleColumn88mm", "resize_mode": "proportional_scale" }))
         .unwrap();
     let after_resize = &s.document().layout_sheet(&lid).unwrap().spec;
@@ -202,14 +202,14 @@ fn layout_set_spec_orientation_resize_and_skip_serializing_resets() {
     assert!(ry < 200.0 && ry > 0.0, "expected rescaled y < 200, got {ry}");
     assert!(after_resize.protrusion_grid.col_gap_pt < 20.0, "expected rescaled col_gap_pt");
 
-    // HV-322: partial patch with explicit `null` clears `title` while keeping omitted `explicit_position_pt` and `enabled`.
+    // partial patch with explicit `null` clears `title` while keeping omitted `explicit_position_pt` and `enabled`.
     s.execute("layout.setSpec", json!({ "sheet_id": "lay-w13", "spec": { "shared_legend": { "title": null } } })).unwrap();
     let after_null = &s.document().layout_sheet(&lid).unwrap().spec;
     assert_eq!(after_null.shared_legend.title, None);
     assert!(after_null.shared_legend.explicit_position_pt.is_some());
     assert!(after_null.shared_legend.enabled);
 
-    // HV-322: full serialized `ProtrusionGridSpec` with empty `placements` and `SharedLegendSpec` with `explicit_position_pt: None` reset cleanly.
+    // full serialized `ProtrusionGridSpec` with empty `placements` and `SharedLegendSpec` with `explicit_position_pt: None` reset cleanly.
     let mut cleared_pg = after_null.protrusion_grid.clone();
     cleared_pg.placements.clear();
     let mut cleared_sl = after_null.shared_legend.clone();

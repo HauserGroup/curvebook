@@ -533,6 +533,7 @@ pub(crate) fn compute_safe_linear_ticks(
     max_v: f64,
     requested_step: Option<f64>,
     target_ticks: usize,
+    legacy_v1_axis_mode: bool,
     warnings: &mut Vec<ChartWarning>,
 ) -> (Vec<f64>, f64, usize) {
     let lo = min_v.min(max_v);
@@ -590,7 +591,7 @@ pub(crate) fn compute_safe_linear_ticks(
         step = eff_step;
     }
 
-    if requested_step.is_none() && !super::segments::legacy_v1_axis_mode() && span.is_finite() {
+    if requested_step.is_none() && !legacy_v1_axis_mode && span.is_finite() {
         let is_aligned = |v: f64, s: f64| -> bool {
             let q = v / s;
             q.is_finite() && (v - q.round() * s).abs() <= 1e-9 * s.max(v.abs())
@@ -656,7 +657,7 @@ fn linear_major_minor_with_step(seg: &ResolvedSegment, target_major: usize, warn
     let lo = seg.domain_min.min(seg.domain_max);
     let hi = seg.domain_min.max(seg.domain_max);
     let requested = seg.major_tick_interval.filter(|s| s.is_finite() && *s > 0.0);
-    let (majors, safe_step, _) = compute_safe_linear_ticks(lo, hi, requested, target_major, warnings);
+    let (majors, safe_step, _) = compute_safe_linear_ticks(lo, hi, requested, target_major, seg.legacy_v1_axis_mode, warnings);
     let minors = compute_linear_minors(lo, hi, &majors, safe_step, seg.minor_ticks_per_interval);
     (majors, minors, safe_step)
 }
@@ -752,7 +753,7 @@ fn explicit_log_major_ticks(lo: f64, hi: f64, base: f64, exp_step: f64, target_m
     if !t_lo.is_finite() || !t_hi.is_finite() || t_hi <= t_lo {
         return (Vec::new(), exp_step);
     }
-    let (exp_ticks, eff_step, count) = compute_safe_linear_ticks(t_lo, t_hi, Some(exp_step), target_major, warnings);
+    let (exp_ticks, eff_step, count) = compute_safe_linear_ticks(t_lo, t_hi, Some(exp_step), target_major, false, warnings);
     if count < 2 {
         return (Vec::new(), eff_step);
     }
@@ -985,7 +986,7 @@ fn candidate_prob_ticks(
     let lo = seg.domain_min.min(seg.domain_max);
     let hi = seg.domain_min.max(seg.domain_max);
     if let Some(step) = seg.major_tick_interval.filter(|s| s.is_finite() && *s > 0.0) {
-        let (raw_majors, eff_step, count) = compute_safe_linear_ticks(lo, hi, Some(step), target_major, warnings);
+        let (raw_majors, eff_step, count) = compute_safe_linear_ticks(lo, hi, Some(step), target_major, false, warnings);
         let majors: Vec<f64> = if count >= 2 {
             raw_majors.into_iter().filter(|&v| v.is_finite() && scale_transform(seg.scale, v).is_some()).collect()
         } else {
@@ -1118,7 +1119,7 @@ fn reciprocal_major_minor(seg: &ResolvedSegment, target_major: usize, warnings: 
     }
 
     if selected.len() < 3 {
-        let (lin_majors, _, _) = compute_safe_linear_ticks(a_lo, a_hi, None, max_ticks, warnings);
+        let (lin_majors, _, _) = compute_safe_linear_ticks(a_lo, a_hi, None, max_ticks, false, warnings);
         for cand in lin_majors {
             if selected.len() >= MAX_TICKS_PER_SEGMENT {
                 break;

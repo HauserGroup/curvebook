@@ -14,7 +14,7 @@ fn reorder_params(dsl: &CompiledDslModel, builtin: &dyn ParametricModel, builtin
 
 #[test]
 fn dsl_curve_inversion_resolves_femtomolar_roots_and_rejects_small_y_poles() {
-    // HV-338: oracle — analytical inverse of Langmuir binding Y = Bmax * X / (Kd + X) at Y = 0.5 * Bmax is X = Kd.
+    // oracle — analytical inverse of Langmuir binding Y = Bmax * X / (Kd + X) at Y = 0.5 * Bmax is X = Kd.
     let binding_dsl = CompiledDslModel::compile("femto_inv", "Y = Bmax * X / (Kd + X)\n[Transforms]\nHalfX = X[0.5 * Bmax]").expect("valid DSL");
     let params: Vec<f64> = binding_dsl.param_names().iter().map(|n| if n == "Bmax" { 1e-12 } else { 2.5e-15 }).collect();
     let derived = binding_dsl.derived_transforms(&params);
@@ -32,7 +32,7 @@ fn dsl_curve_inversion_resolves_femtomolar_roots_and_rejects_small_y_poles() {
 
 #[test]
 fn ec50_shift_ratio_cloned_dsl_matches_builtin_on_control_and_shifted_datasets() {
-    // HV-434: oracle — Ec50ShiftRatio::eval on dataset 0 (Control) vs dataset 1 (Shifted).
+    // oracle — Ec50ShiftRatio::eval on dataset 0 (Control) vs dataset 1 (Shifted).
     for (id, params, xs) in [
         ("ec50_shift_ratio_log", [5.0, 95.0, -7.5, 1.3, 12.0], &[-10.0, -7.5, -6.4, -4.0][..]),
         ("ec50_shift_ratio_conc", [5.0, 95.0, 3e-8, 1.3, 12.0], &[1e-10, 3e-8, 3.6e-7, 1e-4][..]),
@@ -61,7 +61,7 @@ fn ec50_shift_ratio_cloned_dsl_matches_builtin_on_control_and_shifted_datasets()
 
 #[test]
 fn beta_growth_then_decay_cloned_dsl_guards_negative_x_without_nan() {
-    // HV-435: oracle — BetaGrowthDecay::eval (Yin et al., 2003) returns 0 for X <= 0 and Ym for X >= te.
+    // oracle — BetaGrowthDecay::eval (Yin et al., 2003) returns 0 for X <= 0 and Ym for X >= te.
     let builtin = get_builtin_model("beta_growth_then_decay").expect("builtin resolves");
     let formula = builtin_equation_formula("beta_growth_then_decay").expect("formula exists");
     let dsl = CompiledDslModel::compile("beta_growth_dsl", &formula.dsl_body).expect("cloned DSL compiles");
@@ -77,26 +77,26 @@ fn beta_growth_then_decay_cloned_dsl_guards_negative_x_without_nan() {
 
 #[test]
 fn log_x_gaddum_schild_and_dose_response_models_emit_derived_transforms() {
-    // HV-437: ec50_shift_gaddum_schild (log_x == true) emits EC50 and Span.
+    // ec50_shift_gaddum_schild (log_x == true) emits EC50 and Span.
     let gs = get_builtin_model("ec50_shift_gaddum_schild").expect("gaddum_schild");
     let gs_d = derived_map(gs.as_ref(), &[10.0, 90.0, -7.0, 1.2, 8.0, 1.1, 1e-8]);
     assert_approx_eq(gs_d["EC50"], 1e-7, 1e-18, 1e-12, "GaddumSchild EC50");
     assert_approx_eq(gs_d["Span"], 80.0, 1e-12, 1e-12, "GaddumSchild Span");
 
-    // HV-464(1): bell_shaped_dose_response emits EC50_1 and EC50_2.
+    // (1): bell_shaped_dose_response emits EC50_1 and EC50_2.
     let bell = get_builtin_model("bell_shaped_dose_response").expect("bell_shaped");
     let bell_d = derived_map(bell.as_ref(), &[10.0, 15.0, 95.0, -8.0, -5.0, 1.0, 1.0]);
     assert_approx_eq(bell_d["EC50_1"], 1e-8, 1e-20, 1e-12, "BellShaped EC50_1");
     assert_approx_eq(bell_d["EC50_2"], 1e-5, 1e-17, 1e-12, "BellShaped EC50_2");
 
-    // HV-464(2): biphasic_dose_response emits EC50_1, EC50_2, and Span.
+    // (2): biphasic_dose_response emits EC50_1, EC50_2, and Span.
     let biph = get_builtin_model("biphasic_dose_response").expect("biphasic");
     let biph_d = derived_map(biph.as_ref(), &[5.0, 105.0, 0.4, -9.0, -6.0, 1.0, 1.5]);
     assert_approx_eq(biph_d["EC50_1"], 1e-9, 1e-21, 1e-12, "Biphasic EC50_1");
     assert_approx_eq(biph_d["EC50_2"], 1e-6, 1e-18, 1e-12, "Biphasic EC50_2");
     assert_approx_eq(biph_d["Span"], 100.0, 1e-12, 1e-12, "Biphasic Span");
 
-    // HV-464(3): log_agonist_vs_response_ecf emits ECF, LogEC50, EC50, and Span matching eval().
+    // log_agonist_vs_response_ecf emits ECF, LogEC50, EC50, and Span matching eval().
     let ecf_m = get_builtin_model("log_agonist_vs_response_ecf").expect("log_agonist_ecf");
     let ecf_p = [10.0, 110.0, -6.0, 2.0, 80.0];
     let ecf_d = derived_map(ecf_m.as_ref(), &ecf_p);
@@ -106,7 +106,7 @@ fn log_x_gaddum_schild_and_dose_response_models_emit_derived_transforms() {
     assert_approx_eq(y_at_ec50, 60.0, 1e-12, 1e-12, "eval(LogEC50) == midpoint");
     assert_approx_eq(ecf_d["EC50"], 10.0_f64.powf(ecf_d["LogEC50"]), 1e-18, 1e-12, "EcF EC50 == 10^LogEC50");
 
-    // HV-464(4): absolute_ic50_4pl emits IC50, LogRelativeIC50, RelativeIC50, and Span matching eval().
+    // absolute_ic50_4pl emits IC50, LogRelativeIC50, RelativeIC50, and Span matching eval().
     let abs_m = get_builtin_model("absolute_ic50_4pl").expect("absolute_ic50_4pl");
     let abs_p = [10.0, 90.0, -7.0, 1.5, 0.0, 100.0];
     let abs_d = derived_map(abs_m.as_ref(), &abs_p);
@@ -121,7 +121,7 @@ fn log_x_gaddum_schild_and_dose_response_models_emit_derived_transforms() {
 
 #[test]
 fn curves_initial_guess_preserves_microsecond_x_and_picomolar_y_scales() {
-    // HV-438: verify scale-preserving seeds at X span = 1e-6 and Y scale = 1e-12 (no .max(1.0) collapse).
+    // verify scale-preserving seeds at X span = 1e-6 and Y scale = 1e-12 (no.max(1.0) collapse).
     let pts: Vec<DataPoint> = (0..=10).map(|i| DataPoint::xy(i as f64 * 1e-7, (1.0 + i as f64) * 1e-13)).collect();
 
     // Rate constants K must scale as ~1/span_x (~1e6), not clamped to ~2.0.
@@ -199,7 +199,7 @@ fn curves_initial_guess_preserves_microsecond_x_and_picomolar_y_scales() {
 
 #[test]
 fn pharma_initial_guess_preserves_small_y_millisecond_x_picomolar_kd_and_narrow_log_x() {
-    // HV-468: sub-unit Y (1e-6), millisecond X (1e-3), femtomolar Kd (1e-14), and narrow log-X window.
+    // sub-unit Y (1e-6), millisecond X (1e-3), femtomolar Kd (1e-14), and narrow log-X window.
     let small_pts: Vec<DataPoint> = (1..=8).map(|i| DataPoint::xy(i as f64 * 1e-4, i as f64 * 1e-7)).collect();
 
     for (id, y_idx) in [
@@ -257,7 +257,7 @@ fn pharma_initial_guess_preserves_small_y_millisecond_x_picomolar_kd_and_narrow_
 
 #[test]
 fn dsl_initial_value_rules_preserve_slopes_and_midpoints_at_1e_pm_160_and_1e308() {
-    // HV-667 & HV-668 end-to-end through CompiledDslModel::initial_guess.
+    // end-to-end through CompiledDslModel::initial_guess.
     let src =
         "Y = SMin * X + SMid + SMax + XM + YM\n[InitialValues]\nSMin = SLOPEATXMIN\nSMid = SLOPEATXMID\nSMax = SLOPEATXMAX\nXM = XMID\nYM = YMID";
     let model = CompiledDslModel::compile("extreme_init_stats", src).expect("valid DSL");
@@ -282,7 +282,7 @@ fn dsl_initial_value_rules_preserve_slopes_and_midpoints_at_1e_pm_160_and_1e308(
 
 #[test]
 fn inhibitor_vs_response_normalized_var_formula_and_nesting_align_with_builtin() {
-    // HV-001: built-in `inhibitor_vs_response_normalized_var` uses `100 / (1 + (IC50 / X)^HillSlope)`
+    // built-in `inhibitor_vs_response_normalized_var` uses `100 / (1 + (IC50 / X)^HillSlope)`
     // (negative HillSlope for descending inhibition); cloned DSL and NESTED_EQUATION_EDGES must match.
     let norm = get_builtin_model("inhibitor_vs_response_normalized").unwrap();
     let norm_var = get_builtin_model("inhibitor_vs_response_normalized_var").unwrap();
@@ -335,7 +335,7 @@ fn inhibitor_vs_response_normalized_var_formula_and_nesting_align_with_builtin()
 
 #[test]
 fn linear_dose_response_handles_extreme_ratio_underflow_and_nonpositive_hill_at_zero() {
-    // HV-002: extreme (c, c50) where c / c50 underflows to 0.0 must not yield NaN in grad,
+    // extreme (c, c50) where c / c50 underflows to 0.0 must not yield NaN in grad,
     // and c == 0.0 must respect hill < 0 and hill == 0 asymptotes and derivatives.
     for (id, is_inh) in [("agonist_vs_response_4pl", false), ("inhibitor_vs_response_4pl", true)] {
         let model = get_builtin_model(id).unwrap();
@@ -370,7 +370,7 @@ fn linear_dose_response_handles_extreme_ratio_underflow_and_nonpositive_hill_at_
 
 #[test]
 fn richards_five_pl_log_x_is_smooth_across_zero_and_tiny_hill() {
-    // HV-003: Richards (1959) 5PL on log-X avoids `/ hill` then `* hill` singularity and cancellation.
+    // Richards (1959) 5PL on log-X avoids `/ hill` then `* hill` singularity and cancellation.
     let model = get_builtin_model("log_agonist_vs_response_5pl").unwrap();
     let (bottom, top, mid, s) = (10.0_f64, 90.0, -6.0, 1.8);
 
@@ -389,7 +389,7 @@ fn richards_five_pl_log_x_is_smooth_across_zero_and_tiny_hill() {
 
 #[test]
 fn linear_quadratic_survival_provides_analytical_grad_and_alpha_beta_ratio() {
-    // HV-023: Fowler (1989) S(D) = exp(-(Alpha*D + Beta*D^2)) merged into LinearQuadraticVariant.
+    // Fowler (1989) S(D) = exp(-(Alpha*D + Beta*D^2)) merged into LinearQuadraticVariant.
     let model = get_builtin_model("linear_quadratic_survival").unwrap();
     let p = [0.25_f64, 0.04];
     for &d in &[0.0_f64, 2.0, 5.0] {
@@ -407,7 +407,7 @@ fn linear_quadratic_survival_provides_analytical_grad_and_alpha_beta_ratio() {
 
 #[test]
 fn centered_polynomial_and_semi_log_line_grad_reject_non_finite_params() {
-    // HV-024: grad() must return false whenever eval() returns None on non-finite params.
+    // grad() must return false whenever eval() returns None on non-finite params.
     let cp2 = get_builtin_model("centered_poly_2").unwrap();
     let mut g4 = [0.0_f64; 4];
     for bad in [[f64::NAN, 1.0, 2.0, 0.5], [1.0, f64::INFINITY, 2.0, 0.5], [1.0, 2.0, f64::NEG_INFINITY, 0.5]] {
@@ -425,7 +425,7 @@ fn centered_polynomial_and_semi_log_line_grad_reject_non_finite_params() {
 
 #[test]
 fn domain_restricted_models_declare_default_bounds_matching_eval_guards() {
-    // HV-025 & HV-250: every domain-restricted parameter must have matching lower bounds in default_bounds().
+    // every domain-restricted parameter must have matching lower bounds in default_bounds().
     let cases: &[(&str, &[Option<f64>])] = &[
         ("gompertz_growth", &[Some(1e-30), Some(1e-30), None]),
         ("log_gaussian", &[None, Some(1e-30), Some(1.0 + 1e-9)]),
@@ -450,7 +450,7 @@ fn domain_restricted_models_declare_default_bounds_matching_eval_guards() {
 
 #[test]
 fn absolute_ic50_and_boltzmann_sigmoid_accept_sub_femtomolar_scales() {
-    // HV-251: drop hardcoded 1e-15 absolute epsilons so valid small-scale datasets evaluate cleanly.
+    // drop hardcoded 1e-15 absolute epsilons so valid small-scale datasets evaluate cleanly.
     let abs_log = get_builtin_model("absolute_ic50_4pl").unwrap();
     let p_log = [0.0_f64, 1e-16, -9.0, 1.0, 0.0, 1e-16];
     assert_approx_eq(abs_log.eval(&[-9.0], &p_log, 0).unwrap(), 5e-17, 1e-29, 1e-12, "absolute_ic50_4pl small span");

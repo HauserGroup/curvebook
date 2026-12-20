@@ -836,7 +836,7 @@ impl DesktopWindowSession {
 
     /// Checkpoint the recovery journal after a clean `project.save`, reusing the just-written
     /// `.curvebook` archive bytes only when size-bounded and verified against `FileFingerprint`
-    /// (`CB-1210`, `HV-020`).
+    /// (`CB-1210`).
     pub(super) fn checkpoint_recovery_journal_from_saved_file(&mut self, saved_path: &Path) -> Result<(), DesktopHostError> {
         if self.recovery_journal.is_none() {
             return Ok(());

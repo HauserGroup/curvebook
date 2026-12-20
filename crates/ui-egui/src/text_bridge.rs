@@ -934,7 +934,7 @@ mod tests {
     }
 
     #[test]
-    fn hv409_non_finite_and_extreme_rich_span_scale_clamps_to_finite_metrics() {
+    fn non_finite_and_extreme_rich_span_scale_clamps_to_finite_metrics() {
         let measurer = DesktopTextMeasurer::new();
         for bad_scale in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, 1.0e9, -5.0] {
             let mut s_ltr = curvebook_text::RichSpan::plain("IC50");

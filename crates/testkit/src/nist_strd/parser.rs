@@ -954,7 +954,7 @@ Data:
 
     #[test]
     fn expand_linear_design_row_rejects_polynomial_overflow_and_exponent_wrap() {
-        // Large x whose square overflows f64 to +Inf must fail with InvalidNumber (HV-190).
+        // Large x whose square overflows f64 to +Inf must fail with InvalidNumber.
         let overflow_dat = "\
 Dataset Name: PolyOverflow
 Level of Difficulty: Lower

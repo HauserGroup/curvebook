@@ -243,7 +243,7 @@ fn xy_reps_to_mv_preserves_shared_y_display_decimals_and_warns_when_mixed() {
 
 #[test]
 fn archetype_convert_bounds_synthesized_and_mv_cell_titles_and_rejects_empty_one_factor() {
-    // HV-406:
+    //
     // 1. XY with MAX_TITLE_BYTES titles converting to Column and wide MV must succeed with bounded titles.
     use curvebook_doc::{MAX_TITLE_BYTES, MultipleVariablesTable, VariableRole, XColumnMode};
 

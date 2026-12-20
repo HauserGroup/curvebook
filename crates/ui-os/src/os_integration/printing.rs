@@ -146,8 +146,7 @@ pub fn open_os_print_preview_dialog_titled(spool: &crate::PrintSpoolOutput, titl
 /// Stage a print spool PDF cleanly under `<safe_title>.pdf` and open host print preview.
 ///
 /// Interactive desktop sessions pass `allow_live_launch = true`; headless and test sessions pass
-/// `false` so OS preview apps never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is explicitly set
-/// (`HV-553`).
+/// `false` so OS preview apps never spawn unless `CURVEBOOK_ALLOW_OS_GUI_DIALOG` is explicitly set.
 ///
 /// # Errors
 /// Returns an error if `spool` does not contain a valid `%PDF-` payload or if atomic staging fails.
@@ -312,7 +311,7 @@ pub(super) type XdgPortalAsyncLaunch = (OsAdapterStatus, std::thread::JoinHandle
 
 /// Submit the XDG Print Portal request and offload the blocking `Request.Response` wait onto a
 /// background worker thread so the main UI loop never freezes while the system print dialog is
-/// open (`HV-554`).
+/// open.
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(super) fn launch_xdg_print_portal_async_with<A: XdgPrintPortalAdapter + Send + 'static>(
     mut adapter: A,

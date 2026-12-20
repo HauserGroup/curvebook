@@ -96,7 +96,7 @@ fn contains_browser_fetch_call_matches_globals_and_ignores_methods() {
 }
 
 #[test]
-fn hv634_bans_http_ws_quic_families_and_single_label_non_loopback_hosts() {
+fn bans_http_ws_quic_families_and_single_label_non_loopback_hosts() {
     for banned in [
         "hyper",
         "hyper-util",

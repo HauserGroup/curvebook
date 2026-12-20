@@ -795,7 +795,7 @@ mod hv_tests {
     }
 
     #[test]
-    fn hv_164_device_lost_close_checks_all_windows_before_confirming() -> Result<(), String> {
+    fn device_lost_close_checks_all_windows_before_confirming() -> Result<(), String> {
         let (mut app, win1) = native_app_with_session(Session::new())?;
         let vp = ViewportMetrics::new(960.0, 640.0, 1.0);
         let mut dirty_session = Session::new();
@@ -814,13 +814,13 @@ mod hv_tests {
         let mut out = ctx.run_ui(raw, |ui| app.handle_close_request(ui.ctx(), win1));
         out.textures_delta.clear();
 
-        assert!(!app.graphics.device_lost_recovered, "HV-164: unrecovered second window must clear device_lost_recovered");
-        assert!(!app.lifecycle.close_confirmed, "HV-164: must not confirm close when second window has unrecovered dirty edits");
+        assert!(!app.graphics.device_lost_recovered, "unrecovered second window must clear device_lost_recovered");
+        assert!(!app.lifecycle.close_confirmed, "must not confirm close when second window has unrecovered dirty edits");
         Ok(())
     }
 
     #[test]
-    fn hv_165_preferences_command_blocked_when_blocking_modal_active() -> Result<(), String> {
+    fn preferences_command_blocked_when_blocking_modal_active() -> Result<(), String> {
         let (mut app, win_id) = native_app_with_session(Session::new())?;
         app.lifecycle.close_dialog_open = true;
         let ctx = egui::Context::default();
@@ -834,7 +834,7 @@ mod hv_tests {
     }
 
     #[test]
-    fn hv_390_queued_mac_menu_commands_re_fetch_active_window_id() -> Result<(), String> {
+    fn queued_mac_menu_commands_re_fetch_active_window_id() -> Result<(), String> {
         let (mut app, win1) = native_app_with_session(Session::new())?;
         let ctx = egui::Context::default();
         assert!(app.dispatch_queued_mac_menu_command(Some(&ctx), "window.new"));
@@ -848,7 +848,7 @@ mod hv_tests {
     }
 
     #[test]
-    fn hv_391_mac_menu_fingerprint_tracks_layout_panel_reorder_state() -> Result<(), String> {
+    fn mac_menu_fingerprint_tracks_layout_panel_reorder_state() -> Result<(), String> {
         let mut session = Session::new();
         session
             .execute("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Data", "kind": "column", "cols": 1, "rows": 2 }))
@@ -868,17 +868,17 @@ mod hv_tests {
         app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().egui_views.canvas_view.selected_panel_index = Some(0);
         let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
         assert_eq!(win.app().mutation_seq(), seq_before);
-        assert!(!fp_before.matches_window(win), "HV-391: MacMenuFingerprint must invalidate when layout panel selection enables reorder");
+        assert!(!fp_before.matches_window(win), "MacMenuFingerprint must invalidate when layout panel selection enables reorder");
         Ok(())
     }
 
     #[test]
-    fn hv_392_sync_canvas_viewport_preserves_fractional_pixels_per_point() -> Result<(), String> {
+    fn sync_canvas_viewport_preserves_fractional_pixels_per_point() -> Result<(), String> {
         let (mut app, win_id) = native_app_with_session(Session::new())?;
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
         app.sync_canvas_viewport(win_id, rect, 0.75);
         let vp = app.runtime.window(win_id).map_err(|e| e.to_string())?.viewport();
-        assert!((vp.scale_factor - 0.75).abs() < 0.001, "HV-392: scale_factor must retain 0.75, got {}", vp.scale_factor);
+        assert!((vp.scale_factor - 0.75).abs() < 0.001, "scale_factor must retain 0.75, got {}", vp.scale_factor);
         assert_eq!(vp.physical_width_px(), 600);
         assert_eq!(vp.physical_height_px(), 450);
         Ok(())

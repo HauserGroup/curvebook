@@ -201,7 +201,7 @@ pub(crate) fn cached_dsl_compile(cache: &std::cell::RefCell<DslCompileCache>, so
     res
 }
 
-/// Memoized inline constant-hook options keyed by `(mutation_seq, result_sheet_id, param, decimal_separator)` (`HV-337`).
+/// Memoized inline constant-hook options keyed by `(mutation_seq, result_sheet_id, param, decimal_separator)`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InlineHookOptionsCache {
     pub mutation_seq: u64,

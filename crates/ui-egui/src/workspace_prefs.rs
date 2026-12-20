@@ -822,7 +822,7 @@ mod compact_toolbar_tests {
     }
 
     #[test]
-    fn hv622_legacy_workspace_prefs_defaults_trailing_collapsed_rail_to_true() {
+    fn legacy_workspace_prefs_defaults_trailing_collapsed_rail_to_true() {
         let prefs: super::WorkspaceLayoutPreferences = serde_json::from_str("{}").expect("empty JSON deserializes");
         assert!(prefs.trailing_collapsed_rail, "legacy preferences omitting trailing_collapsed_rail must default to true");
     }

@@ -776,7 +776,7 @@ mod tests {
     use crate::import_state::{SpreadsheetFileKind, XlsxSheetInfo};
 
     #[test]
-    fn hv107_reset_wizard_defaults_preserves_source_identity_and_path_policy() {
+    fn reset_wizard_defaults_preserves_source_identity_and_path_policy() {
         let mut draft = ImportWizardPipelineDraft {
             active_step: ImportWizardStep::Metadata,
             filter_predicate_draft: String::from("PASS"),
@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn hv108_stage4_hides_block_dimension_inputs_for_fixed_plate_presets() {
+    fn stage4_hides_block_dimension_inputs_for_fixed_plate_presets() {
         let app = UiApp::new();
         let tokens = Tokens::default();
         let ctx = egui::Context::default();

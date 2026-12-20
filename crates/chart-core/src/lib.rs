@@ -510,24 +510,21 @@ where
     }
     let mut scene = ChartScene::new(graph.id.as_str(), graph.title.clone(), size.width, size.height, graph.spec.paper_fill);
 
-    let legacy_v1_axes = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
-    scales::with_legacy_v1_axis_mode(legacy_v1_axes, || {
-        scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
-            match graph.spec.kind {
-                GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
-                GraphKind::Column | GraphKind::Grouped => {
-                    column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
-                }
-                GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
-                    survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
-                }
-                GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
-                GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
-                    on_multivariate(graph, doc, &mut scene, typography)?;
-                }
+    scene::with_axis_label_suppression(suppression, || -> Result<(), ChartError> {
+        match graph.spec.kind {
+            GraphKind::Xy => xy::compile_xy_graph_with_options_and_typography(graph, doc, options, &mut scene, typography)?,
+            GraphKind::Column | GraphKind::Grouped => {
+                column_grouped::compile_column_or_grouped_graph_with_typography(graph, doc, &mut scene, typography)?
             }
-            Ok(())
-        })
+            GraphKind::Survival | GraphKind::Contingency | GraphKind::PartsOfWhole => {
+                survival_cat::compile_survival_or_categorical_graph_with_typography(graph, doc, &mut scene, typography)?;
+            }
+            GraphKind::Histogram => histogram::compile_histogram_graph_with_typography(graph, doc, &mut scene, typography)?,
+            GraphKind::MultipleVariables | GraphKind::Diagnostic(_) => {
+                on_multivariate(graph, doc, &mut scene, typography)?;
+            }
+        }
+        Ok(())
     })?;
 
     if let Some(res) = doc.result_sheet(&graph.spec.primary_source_sheet_id)

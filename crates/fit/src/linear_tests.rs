@@ -73,7 +73,7 @@ fn solve_inverse_quadratic_exact_g_eq_1_and_extreme_regimes() {
 
 #[test]
 fn solve_inverse_g_gt_1_overflow_fallback_returns_finite_two_rays() {
-    // HV-340: g = 2.0, S_xx = 1e308, k0 = 1.0 => r2 = g * S_xx * k0 overflows to +Inf,
+    // g = 2.0, S_xx = 1e308, k0 = 1.0 => r2 = g * S_xx * k0 overflows to +Inf,
     // while scale_gsxx = (t_crit * sy_x) / |slope| = sqrt(2) * 1e154 and d = 2e154 are finite.
     let ctx = InverseQuadraticContext {
         slope: 1.0,
@@ -89,7 +89,7 @@ fn solve_inverse_g_gt_1_overflow_fallback_returns_finite_two_rays() {
     let d = 2e154;
     let res = solve_inverse_quadratic(&ctx, d, d, 1.0);
     let InverseIntervalSet::TwoRays { left_upper, right_lower } = res else {
-        panic!("HV-340: expected finite TwoRays on r2 overflow, got {res:?}");
+        panic!("expected finite TwoRays on r2 overflow, got {res:?}");
     };
     assert!(left_upper.is_finite() && right_lower.is_finite() && left_upper < right_lower);
     // Exact roots of (g-1)*u^2 + 2*2*u + (2 - 4) = u^2 + 4u - 2 = 0 scaled by 1e154:

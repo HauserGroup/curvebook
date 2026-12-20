@@ -688,7 +688,7 @@ mod journal_rollback_and_recovery {
         assert_eq!(
             lock_after.as_ref().map(|l| l.owner_id.as_str()),
             Some("initial-writer"),
-            "failed strict recovery must restore the evicted stale lock rather than leaking strict-reader-1's 60s lease or hiding the crash dir (HV-448)"
+            "failed strict recovery must restore the evicted stale lock rather than leaking strict-reader-1's 60s lease or hiding the crash dir"
         );
 
         // Because `curvebook.lock` was released (not leaked with a 60s TTL!), another writer at t = 5_001ms can open immediately
@@ -721,7 +721,7 @@ mod journal_rollback_and_recovery {
         assert_eq!(
             cmd_lock_after.as_ref().map(|l| l.owner_id.as_str()),
             Some("cmd-writer"),
-            "failed command replay must restore the evicted stale lock rather than leaking strict-reader-2's 60s lease or hiding the crash dir (HV-448)"
+            "failed command replay must restore the evicted stale lock rather than leaking strict-reader-2's 60s lease or hiding the crash dir"
         );
 
         // Corrupt baseline snapshot also releases `curvebook.lock`.
@@ -1099,7 +1099,7 @@ mod checkpoint_caps_and_undo_budget {
         assert_eq!(err.code, ErrorCode::CorruptData);
 
         // Using DirectoryJournalBackend so we can inspect disk state after failed open_with_recovery.
-        let dir = crate::common::TempDir::new("hv448_stale_restore");
+        let dir = crate::common::TempDir::new("wal_stale_restore");
         let mut dir_be = DirectoryJournalBackend::open_dir(&dir.path).unwrap();
         dir_be.acquire_lease(&stale, 1_000).unwrap();
         dir_be.write_snapshot_atomic(b"not-a-valid-curvebook-archive").unwrap();
@@ -1110,7 +1110,7 @@ mod checkpoint_caps_and_undo_budget {
         assert_eq!(restored.acquired_epoch_ms, 1_000);
 
         // 2. Failure inside CrashRecoveryJournal::open_or_recover_with_limits (journal limit exceeded).
-        let dir2 = crate::common::TempDir::new("hv448_journal_limit");
+        let dir2 = crate::common::TempDir::new("wal_journal_limit");
         let mut dir_be2 = DirectoryJournalBackend::open_dir(&dir2.path).unwrap();
         dir_be2.acquire_lease(&stale, 1_000).unwrap();
         dir_be2.append_journal_line(&"x".repeat(256)).unwrap();

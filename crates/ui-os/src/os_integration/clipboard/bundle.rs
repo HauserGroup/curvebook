@@ -54,7 +54,7 @@ impl ClipboardFlavors {
     /// - **macOS:** `PDF`, `SVG`, `HTML`, `PNG`, `TIFF` (skips `EMF`).
     /// - **Windows:** `SVG`, `HTML`, `PNG`, `EMF` (skips `PDF`, `TIFF`).
     /// - **Linux / other Unix:** `PNG` (single-selection `wl-copy`/`xclip` adapter returns on the
-    ///   first submitted flavor, so encoding `PDF`/`SVG` would always be discarded; `HV-150`).
+    ///   first submitted flavor, so encoding `PDF`/`SVG` would always be discarded).
     #[must_use]
     pub const fn platform_default() -> Self {
         #[cfg(target_os = "macos")]

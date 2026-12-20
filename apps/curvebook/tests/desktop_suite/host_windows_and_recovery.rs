@@ -484,7 +484,7 @@ fn cb_1256_post_device_loss_edits_recheckpoint_or_prompt_before_close() -> Resul
 fn in_place_clean_archive_open_overwrites_stale_prior_project_snapshot() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook_format::open_archive_bytes;
 
-    let tmp = TempDirGuard::new("hv389-stale-snapshot")?;
+    let tmp = TempDirGuard::new("stale-snapshot")?;
     let recovery_root = tmp.path().join("recovery");
     let proj_a_path = tmp.path().join("project_a.curvebook");
     let proj_b_path = tmp.path().join("project_b.curvebook");
@@ -515,21 +515,21 @@ fn in_place_clean_archive_open_overwrites_stale_prior_project_snapshot() -> Resu
     assert!(rt.window(wid)?.app().session().document().data_sheet(&curvebook_doc::SheetId::new("sheet-b")).is_some());
 
     // Inspect the recovery snapshot on disk immediately (simulating a crash before any edit to
-    // Project B): it MUST contain Project B, never closed Project A (`HV-389`).
+    // Project B): it MUST contain Project B, never closed Project A.
     let snap_bytes = curvebook_format::JournalBackend::read_snapshot(&curvebook_format::DirectoryJournalBackend::open_dir(&recovery_dir)?)?
         .ok_or("expected recovery snapshot after in-place open")?;
     let (_, recovered_doc) = open_archive_bytes(&snap_bytes)?;
-    assert!(recovered_doc.data_sheet(&curvebook_doc::SheetId::new("sheet-b")).is_some(), "HV-389: snapshot.cbj must contain newly opened Project B");
+    assert!(recovered_doc.data_sheet(&curvebook_doc::SheetId::new("sheet-b")).is_some(), "snapshot.cbj must contain newly opened Project B");
     assert!(
         recovered_doc.data_sheet(&curvebook_doc::SheetId::new("sheet-a")).is_none(),
-        "HV-389: stale Project A snapshot must not survive in-place open of Project B"
+        "stale Project A snapshot must not survive in-place open of Project B"
     );
     Ok(())
 }
 
 #[test]
 fn dropping_cbplate_returns_unsupported_file_instead_of_zip_template_error() -> Result<(), Box<dyn std::error::Error>> {
-    let tmp = TempDirGuard::new("hv661-cbplate")?;
+    let tmp = TempDirGuard::new("unsupported-cbplate")?;
     let plate_path = tmp.path().join("assay.cbplate");
     std::fs::write(&plate_path, br#"{"schema_version":1,"rows":8,"cols":12}"#)?;
 
@@ -544,11 +544,8 @@ fn dropping_cbplate_returns_unsupported_file_instead_of_zip_template_error() -> 
     let wid = rt.open_window(None, viewport)?;
     let err = rt
         .dispatch(DesktopHostEvent::FileDropped { window_id: wid, path: plate_path.clone() })
-        .expect_err("HV-661: .cbplate must be rejected as unsupported project file");
-    assert!(
-        matches!(err, curvebook::desktop_host::DesktopHostError::UnsupportedFile { .. }),
-        "HV-661: expected UnsupportedFile for .cbplate, got {err:?}"
-    );
+        .expect_err(".cbplate must be rejected as unsupported project file");
+    assert!(matches!(err, curvebook::desktop_host::DesktopHostError::UnsupportedFile { .. }), "expected UnsupportedFile for .cbplate, got {err:?}");
     Ok(())
 }
 

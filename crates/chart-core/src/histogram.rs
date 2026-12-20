@@ -463,9 +463,17 @@ pub fn compile_histogram_graph_with_typography(
             }
         }
     }
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
-    let y_preview_axis =
-        SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, y_prev_bot, y_prev_top, &y_samples, true, 0.08);
+    let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        (y_prev_bot, y_prev_top),
+        &y_samples,
+        true,
+        0.08,
+        legacy_v1,
+    );
     let y_preview_ticks = preview_y_ticks_for_axis(graph, doc, &y_preview_axis, typography);
     configure_plot_rect_for_y_ticks(
         graph,
@@ -483,21 +491,36 @@ pub fn compile_histogram_graph_with_typography(
     let x_pad = 0.15 * safe_bw.clamp_or_lo(span * 0.02, span.max(1e-12) * 2.0);
     if graph.spec.aspect_mode != curvebook_doc::AspectMode::Auto {
         let r0 = scene.plot_rect_pt;
-        let x_pre = SegmentedAxis::build_exact(
+        let x_pre = SegmentedAxis::build_exact_with_legacy_v1_mode(
             &graph.spec.x_axis,
             crate::scales::AxisOrientation::Horizontal,
             r0.x,
             r0.right(),
             (e_first - x_pad, e_last + x_pad),
+            legacy_v1,
         );
         let x_span = crate::cartesian::axis_aspect_span(&x_pre);
         let y_span = crate::cartesian::axis_aspect_span(&y_preview_axis);
         scene.plot_rect_pt = crate::cartesian::apply_aspect_mode_to_plot_rect(r0, graph.spec.aspect_mode, x_span, y_span);
     }
     let r = scene.plot_rect_pt;
-    let x_axis =
-        SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (e_first - x_pad, e_last + x_pad));
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &y_samples, true, 0.08);
+    let x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        r.x,
+        r.right(),
+        (e_first - x_pad, e_last + x_pad),
+        legacy_v1,
+    );
+    let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        (r.bottom(), r.y),
+        &y_samples,
+        true,
+        0.08,
+        legacy_v1,
+    );
     let (_, y_zero_pt, _) = y_axis.map_clamped_to_nearest(0.0);
 
     let x_ticks = build_aligned_x_ticks(graph, &data);

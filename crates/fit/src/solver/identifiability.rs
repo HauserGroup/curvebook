@@ -807,7 +807,7 @@ mod tests {
 
     #[test]
     fn greedy_hessian_reduction_from_jacobian_is_unit_invariant_at_extreme_scales() {
-        // HV-253: scaling a Jacobian column to 1e160 or 1e-200 must never overflow/underflow
+        // scaling a Jacobian column to 1e160 or 1e-200 must never overflow/underflow
         // before equilibration or falsely flag the parameter as Unstable.
         let xs: Vec<f64> = (0..12).map(f64::from).collect();
         let j_unit = DenseMatrix::from_row_major(xs.len(), 3, xs.iter().flat_map(|&x| [x, 1.0, x * x]).collect()).unwrap();

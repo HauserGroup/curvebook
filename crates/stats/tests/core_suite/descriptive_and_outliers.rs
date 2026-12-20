@@ -760,7 +760,7 @@ fn wf43_xy_trapezoidal_auc_raw_and_presummarized() {
 fn descriptive_moments_finite_guards_grubbs_stringent_alpha_and_levene_checklist_format() {
     use curvebook_stats::column::grubbs_outliers;
 
-    // HV-545: cv_percent / skewness / excess_kurtosis must never emit Some(+Inf) or Some(NaN) on finite inputs.
+    // cv_percent / skewness / excess_kurtosis must never emit Some(+Inf) or Some(NaN) on finite inputs.
     let tiny_mean = [1.0, -1.0, 1e-308, -1e-308, 1e-307];
     let desc_tiny = summarize_column("TinyMean", &tiny_mean, 0, ConfidenceLevel::DEFAULT_95, None).expect("finite summary");
     if let Some(cv) = desc_tiny.cv_percent {
@@ -772,11 +772,11 @@ fn descriptive_moments_finite_guards_grubbs_stringent_alpha_and_levene_checklist
     assert!(desc_ext.skewness.is_none_or(f64::is_finite));
     assert!(desc_ext.excess_kurtosis.is_none_or(f64::is_finite));
 
-    // HV-547: Grubbs outlier test with n = 3 and stringent alpha <= 1e-155 stays finite and succeeds.
+    // Grubbs outlier test with n = 3 and stringent alpha <= 1e-155 stays finite and succeeds.
     let g_res = grubbs_outliers(&[0.0, 0.0, 1e6], 1e-160, false).expect("grubbs stringent alpha");
     assert_eq!(g_res.n, 3);
 
-    // HV-546 & HV-507: Levene and descriptive normality checklists never collapse tiny P-values to 0.0000.
+    // Levene and descriptive normality checklists never collapse tiny P-values to 0.0000.
     let lev_sh = col_sheet(
         "lev-tiny-p",
         &[

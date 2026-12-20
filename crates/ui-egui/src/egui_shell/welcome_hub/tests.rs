@@ -482,7 +482,7 @@ fn welcome_open_file_renders_and_dispatches_recent_files_and_folders() {
 }
 
 #[test]
-fn hv109_offscreen_recent_cards_and_clone_backdrop_have_no_unnamed_interactive_a11y_nodes_and_gate_enabled() {
+fn offscreen_recent_cards_and_clone_backdrop_have_no_unnamed_interactive_a11y_nodes_and_gate_enabled() {
     let mut app = UiApp::new();
     for i in 0..6 {
         app.record_recent_file(&format!("/lab/exp_{i}/assay_{i}.curvebook"));
@@ -555,8 +555,8 @@ fn hv109_offscreen_recent_cards_and_clone_backdrop_have_no_unnamed_interactive_a
 }
 
 #[test]
-fn hv110_welcome_open_file_rejects_out_of_workdir_directory_before_probing() {
-    let base = std::env::temp_dir().join(format!("cb_hv110_welcome_{}", std::process::id()));
+fn welcome_open_file_rejects_out_of_workdir_directory_before_probing() {
+    let base = std::env::temp_dir().join(format!("cb_welcome_workdir_{}", std::process::id()));
     let allowed = base.join("allowed");
     let forbidden = base.join("forbidden");
     std::fs::create_dir_all(&allowed).expect("create allowed");

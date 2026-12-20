@@ -586,7 +586,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
         OneWayAnovaSpec, OneWayMethod, PartsOfWholeTable, SurvivalAnalysisSpec, SurvivalTable,
     };
 
-    // 1. HV-590: KM SelectedPairs and ControlVsAll with ANOVA-only / None methods report Bonferroni FWER adjustment.
+    // 1. KM SelectedPairs and ControlVsAll with ANOVA-only / None methods report Bonferroni FWER adjustment.
     let mut surv = SurvivalTable::new(3, 6)?;
     for c in 0..3 {
         surv.cohorts[c].title = format!("Arm{c}");
@@ -647,7 +647,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
     let live_km_report = generate_methods_report_with_scope(&doc_km_live, &SheetId::new("km-live"), ReportFormat::PlainText, ReportScope::Methods)?;
     assert!(live_km_report.contains("Bonferroni FWER adjustment"), "live KM Dunnett must report Bonferroni:\n{live_km_report}");
 
-    // 2. HV-591: PartsOfWhole + LikelihoodRatioG2 reports 1D G-squared GOF without phi/Cramer's V;
+    // 2. PartsOfWhole + LikelihoodRatioG2 reports 1D G-squared GOF without phi/Cramer's V;
     //    2D Contingency ignores leftover expected_proportions.
     let mut pow = PartsOfWholeTable::new(1, 3)?;
     for (r, v) in [20.0, 30.0, 50.0].into_iter().enumerate() {
@@ -687,7 +687,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
     let cont_report = generate_methods_report_with_scope(&doc_cont, &SheetId::new("cont-2d"), ReportFormat::PlainText, ReportScope::Methods)?;
     assert!(!cont_report.contains("One-way goodness-of-fit"), "2D Contingency must not claim one-way GOF expected counts:\n{cont_report}");
 
-    // 3. HV-593: Grouped factorial ANOVA with Dunnett { control_column: 0 } and control_factor: None identifies the control row-factor level.
+    // 3. Grouped factorial ANOVA with Dunnett { control_column: 0 } and control_factor: None identifies the control row-factor level.
     let mut grp = GroupedTable::new(curvebook_doc::SubcolumnMode::RawReplicates(3), 2, 2)?;
     grp.row_titles = vec![String::from("Vehicle"), String::from("Drug")];
     grp.data_sets[0].title = String::from("WT");
@@ -749,7 +749,7 @@ fn survival_scoped_posthoc_and_contingency_and_trimmed_means_reports_match_execu
 fn exclusion_reasons_include_xy_x_and_survival_time_and_small_n_omits_figure_dispersion() -> Result<(), Box<dyn std::error::Error>> {
     use curvebook_doc::{ColumnDesignHint, ColumnTable, GraphSheet, PassingBablokSpec, SubcolumnMode, SurvivalAnalysisSpec, SurvivalTable, XyTable};
 
-    // HV-592: Excluded X cell in XY table and excluded Time cell in Survival table appear in exclusion reasons.
+    // Excluded X cell in XY table and excluded Time cell in Survival table appear in exclusion reasons.
     let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6)?;
     xy.x_title = String::from("Dose");
     for r in 0..6 {
@@ -834,7 +834,7 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
         SurvivalOtherValuePolicy, TableKind, TheoreticalDistributionFamily, TheoreticalDistributionSpec, TransformAnalysisSpec,
     };
 
-    // 1. HV-088: FDR q value uses Q (0.01 -> ns at 0.03), while Unadjusted P uses default alpha (0.05 -> * at 0.03).
+    // 1. FDR q value uses Q (0.01 -> ns at 0.03), while Unadjusted P uses default alpha (0.05 -> * at 0.03).
     let mut doc = ProjectDocument::default();
     let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4)?;
     for c in 0..3 {
@@ -872,7 +872,7 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
     assert!(full_rep.contains("0.0300 (*)"), "Unadjusted P must use default alpha 0.05:\n{full_rep}");
     assert!(full_rep.contains("0.0300 (ns)"), "FDR q value must use Q = 0.01:\n{full_rep}");
 
-    // 2. HV-089: Manuscript-style report for plot_distribution must not emit fabricated nonlinear regression prose.
+    // 2. Manuscript-style report for plot_distribution must not emit fabricated nonlinear regression prose.
     let mut dist_spec = NonlinearFitSpec::new("plot_distribution");
     dist_spec.plot_distribution = Some(TheoreticalDistributionSpec {
         family: TheoreticalDistributionFamily::Normal,
@@ -890,7 +890,7 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
     assert!(!dist_rep.contains("Levenberg-Marquardt"), "must not fabricate regression prose:\n{dist_rep}");
     assert!(!dist_rep.contains("Data were fitted"), "must not claim data were fitted:\n{dist_rep}");
 
-    // 3. HV-090: describe_monte_carlo emits a real Markdown code span, not escaped backticks.
+    // 3. describe_monte_carlo emits a real Markdown code span, not escaped backticks.
     let mc_an = AnalysisSpec::new(
         SheetId::new("mc-res"),
         ds.id.clone(),
@@ -901,7 +901,7 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
     assert!(mc_md.contains("`down-sheet`"), "expected Markdown code span:\n{mc_md}");
     assert!(!mc_md.contains("\\`down-sheet\\`"), "must not escape backticks:\n{mc_md}");
 
-    // 4. HV-091: Cox custom status policy, 1-based PCR outcome column, 1-based Extract columns, 1-based Factorial control level.
+    // 4. Cox custom status policy, 1-based PCR outcome column, 1-based Extract columns, 1-based Factorial control level.
     let cox_an = AnalysisSpec::new(
         SheetId::new("cox-res"),
         ds.id.clone(),
@@ -979,13 +979,13 @@ fn methods_report_fdr_stars_plot_dist_manuscript_backticks_indices_and_md_lists(
     assert!(!ext_rep.contains("row-title column 1"), "must not print raw 0-based row-title column:\n{ext_rep}");
     assert!(!ext_rep.contains("contingency count column 2"), "must not print raw 0-based count column:\n{ext_rep}");
 
-    // 5. HV-313: describe_baseline_source prints 1-based rows and column titles instead of raw Debug arrays.
+    // 5. describe_baseline_source prints 1-based rows and column titles instead of raw Debug arrays.
     let range_str = crate::describe::describe_baseline_source(&[], Some(&BaselineKind::RowRangeMean { start_row: 0, end_row: 2 }), None);
     assert_eq!(range_str, "per-column mean across rows 1..=3");
     let cols_str = crate::describe::describe_baseline_source(&[0, 2], None, None);
     assert_eq!(cols_str, "baseline column(s) 'Column 1', 'Column 3'");
 
-    // 6. HV-315: Markdown renderer escapes CommonMark ordered-list markers at line start without breaking benign decimals.
+    // 6. Markdown renderer escapes CommonMark ordered-list markers at line start without breaking benign decimals.
     let blocks = vec![
         ReportBlock::Paragraph(vec![plain("1. Control group")]),
         ReportBlock::Paragraph(vec![plain("2) Treated group")]),

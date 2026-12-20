@@ -132,7 +132,7 @@ impl Drop for StagedSibling {
             && err.kind() == ErrorKind::PermissionDenied
         {
             // On Windows, a read-only staged sibling cannot be unlinked until its read-only
-            // attribute is cleared (`HV-274`).
+            // attribute is cleared.
             set_readonly_best_effort(&self.path, false);
             let _ = std::fs::remove_file(&self.path);
         }
@@ -615,7 +615,7 @@ mod tests {
     #[test]
     fn write_atomic_guarded_refuse_readonly_false_replaces_and_cleans_up_staged_on_hook_error() {
         let dir = std::env::temp_dir().join(format!(
-            "cb-hv274-readonly-{}-{}",
+            "cb-atomic-readonly-{}-{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
         ));
@@ -633,7 +633,7 @@ mod tests {
             super::write_atomic_guarded_with_hook(&target, b"aborted", &force_guard, |_| Err(std::io::Error::other("simulated pre-rename failure")));
         assert!(hook_err.is_err());
         let entries_after_abort: Vec<_> = std::fs::read_dir(&dir).expect("read_dir").flatten().map(|e| e.file_name()).collect();
-        assert_eq!(entries_after_abort.len(), 1, "HV-274: staged temp file must not leak: {entries_after_abort:?}");
+        assert_eq!(entries_after_abort.len(), 1, "staged temp file must not leak: {entries_after_abort:?}");
         assert_eq!(std::fs::read(&target).expect("read original"), b"original");
 
         // Succeeding write replaces target cleanly and leaves zero temp siblings.

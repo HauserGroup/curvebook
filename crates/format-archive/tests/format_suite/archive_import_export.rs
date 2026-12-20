@@ -14,7 +14,7 @@ fn prism_error_bar_subcolumn_titles_swap_on_export_and_import_and_respect_own_ti
     let mut xy = XyTable::new(SubcolumnMode::MeanLowHigh, 2, 2).unwrap();
     xy.x_cells[0][0] = Cell::number(1.0);
     xy.x_cells[1][0] = Cell::number(2.0);
-    // Dataset 0 has custom subcolumn titles; Dataset 1 has NO custom subcolumn titles (HV-283).
+    // Dataset 0 has custom subcolumn titles; Dataset 1 has NO custom subcolumn titles.
     xy.data_sets[0].title = String::from("Treated");
     xy.data_sets[0].subcolumn_titles = vec![String::from("Mean"), String::from("-SEM"), String::from("+SEM")];
     xy.data_sets[0].cells[0] = vec![Cell::number(10.0), Cell::number(1.5), Cell::number(2.5)];
@@ -29,12 +29,12 @@ fn prism_error_bar_subcolumn_titles_swap_on_export_and_import_and_respect_own_ti
     let TableArchetype::Xy(re_xy) = &re.document.data_sheets[0].archetype else {
         panic!("expected XY");
     };
-    // HV-140: titles must round-trip in CurveBook order `[Mean, -SEM, +SEM]`.
+    // titles must round-trip in CurveBook order `[Mean, -SEM, +SEM]`.
     assert_eq!(re_xy.data_sets[0].subcolumn_titles, vec!["Mean", "-SEM", "+SEM"]);
     assert_eq!(re_xy.data_sets[0].cells[0][0].active_number(), Some(10.0));
     assert_eq!(re_xy.data_sets[0].cells[0][1].active_number(), Some(1.5));
     assert_eq!(re_xy.data_sets[0].cells[0][2].active_number(), Some(2.5));
-    // HV-283: Dataset 1 had no subcolumn titles and DATASETS_USES_OWN_TITLES was set -> must stay empty.
+    // Dataset 1 had no subcolumn titles and DATASETS_USES_OWN_TITLES was set -> must stay empty.
     assert!(
         re_xy.data_sets[1].subcolumn_titles.is_empty(),
         "untitled Dataset 1 must not inherit Dataset 0's subcolumn titles: {:?}",
@@ -220,12 +220,12 @@ fn prism_survival_preserves_series_exclusions_and_parses_timespan_x() {
     let rep = import_prism_bytes(&zw.finish().unwrap()).unwrap();
     let TableArchetype::Survival(s1) = &rep.document.data_sheets[0].archetype else { panic!() };
     assert!(!s1.times[0].excluded);
-    assert!(s1.times[1].excluded, "HV-284: excluded_rows must apply to GeneratedSequence survival times");
+    assert!(s1.times[1].excluded, "excluded_rows must apply to GeneratedSequence survival times");
     assert_eq!(s1.times[1].value, CellValue::Number(10.0));
     assert!(!s1.times[2].excluded);
 
     let TableArchetype::Survival(s2) = &rep.document.data_sheets[1].archetype else { panic!() };
-    assert_eq!(s2.times[0].active_number(), Some(1.5), "HV-284: timeSpan survival times must parse to numeric hours");
+    assert_eq!(s2.times[0].active_number(), Some(1.5), "timeSpan survival times must parse to numeric hours");
     assert_eq!(s2.times[1].active_number(), Some(3.0));
 }
 
@@ -310,7 +310,7 @@ fn prism_import_preserves_rich_text_sheet_titles_across_all_sheet_types() {
 
 #[test]
 fn prism_survival_and_posttest_translation_and_transform_cache_width_alignment() {
-    // HV-142: explicit logrankTest: false with absent twoGroupsLogrankTest must yield false.
+    // explicit logrankTest: false with absent twoGroupsLogrankTest must yield false.
     let surv_off = translate_analysis_parameters("SURVIVAL", &json!({ "content": { "calc": { "logrankTest": false } } })).unwrap();
     assert!(matches!(surv_off.kind, AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { log_rank_mantel_cox: false, .. })));
     let surv_default = translate_analysis_parameters("SURVIVAL", &json!({ "content": { "calc": {} } })).unwrap();
@@ -319,7 +319,7 @@ fn prism_survival_and_posttest_translation_and_transform_cache_width_alignment()
         translate_analysis_parameters("SURVIVAL", &json!({ "content": { "calc": { "logrankTest": false, "twoGroupsLogrankTest": true } } })).unwrap();
     assert!(matches!(surv_two.kind, AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { log_rank_mantel_cox: true, .. })));
 
-    // HV-294: non-NO_TESTS postTests without pairwiseTests must record a blocking option.
+    // non-NO_TESTS postTests without pairwiseTests must record a blocking option.
     let trend = translate_analysis_parameters("ONE_WAY_ANOVA", &json!({ "content": { "postTests": { "type": "TEST_FOR_LINEAR_TREND" } } })).unwrap();
     assert!(
         trend.blocking_options.iter().any(|b| b.contains("unmapped postTests type `TEST_FOR_LINEAR_TREND`")),
@@ -327,7 +327,7 @@ fn prism_survival_and_posttest_translation_and_transform_cache_width_alignment()
         trend.blocking_options
     );
 
-    // HV-292: load_cached_transform_table falls back to x_meta.format (`series` -> width 0) and
+    // load_cached_transform_table falls back to x_meta.format (`series` -> width 0) and
     // view_sheet.table.data_format (`y_sd_n` -> width 3) when xDataSetFormat/replicates are omitted.
     let mut zw = ZipWriter::new();
     zw.add_file("analyses/an1/result_sheets/rs1.json", serde_json::to_vec(&json!({ "uid": "rs1", "dataSheet": "v1" })).unwrap()).unwrap();
@@ -362,7 +362,7 @@ fn prism_survival_and_posttest_translation_and_transform_cache_width_alignment()
     assert_eq!(cached.y_data_sets[0][0], vec![Some(10.0), Some(1.0), Some(3.0)]);
     assert_eq!(cached.y_data_sets[1][0], vec![Some(20.0), Some(2.0), Some(4.0)]);
 
-    // HV-141: ArchiveDocumentRef omits binary image_assets bytes from JSON serialization so
+    // ArchiveDocumentRef omits binary image_assets bytes from JSON serialization so
     // promoted-analysis save budget does not double-count base64-encoded images.
     let mut img_doc = ProjectDocument::new("Image Budget").unwrap();
     let raw_img = vec![0x89_u8; 2 * 1024 * 1024];

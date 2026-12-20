@@ -73,14 +73,59 @@ fn run_macqueen_recovers_separated_two_cluster_partition_and_centroids() {
 
 #[test]
 fn consensus_optimal_k_clamps_to_distance_equivalence_classes_for_collinear_rows() {
-    // HV-112: Six distinct rows lying on two proportional rays collapse to 2 equivalence classes
+    // Six distinct rows lying on two proportional rays collapse to 2 equivalence classes
     // under Cosine/Pearson; consensus_optimal_k must clamp eff_max/eval_max instead of failing.
     let rows = vec![vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 6.0], vec![3.0, 6.0, 9.0], vec![3.0, 2.0, 1.0], vec![6.0, 4.0, 2.0], vec![9.0, 6.0, 3.0]];
     for distance in [ClusterDistance::Cosine, ClusterDistance::Pearson] {
         let (res, fits) = consensus_optimal_k_with_fits(&rows, 2, 5, distance, KMeansAlgorithm::Lloyd, 7)
-            .unwrap_or_else(|e| panic!("HV-112 {distance:?} proportional rows failed: {e:?}"));
+            .unwrap_or_else(|e| panic!("{distance:?} proportional rows failed: {e:?}"));
         assert_eq!(res.k_max, 2);
         assert_eq!(res.optimal_k, 2);
         assert_eq!(fits.len(), 1);
     }
+}
+
+#[test]
+fn validity_indices_ignore_shifted_ulp_dust_and_preserve_tiny_signal() {
+    let build_dist = |rows: &[Vec<f64>]| -> Vec<Vec<f64>> {
+        let n = rows.len();
+        let mut mat = vec![vec![0.0_f64; n]; n];
+        for i in 0..n {
+            for j in 0..n {
+                let d2: f64 = rows[i].iter().zip(&rows[j]).map(|(a, b)| (a - b) * (a - b)).sum();
+                mat[i][j] = d2.sqrt();
+            }
+        }
+        mat
+    };
+
+    // Shifted near-constant data (`1e8 +/- 1e-8`): ULP dust must yield `None` rather than garbage ratios.
+    let shifted = vec![
+        vec![1e8, 1e8],
+        vec![1e8 + 1e-8, 1e8],
+        vec![1e8 - 1e-8, 1e8 + 1e-8],
+        vec![1e8, 1e8 - 1e-8],
+        vec![1e8 + 1e-8, 1e8 + 1e-8],
+        vec![1e8 - 1e-8, 1e8 - 1e-8],
+    ];
+    let dist_shifted = build_dist(&shifted);
+    let assignments = vec![0, 0, 0, 1, 1, 1];
+    let wcss_shifted = vec![(1, 6e-16), (2, 4e-16), (3, 2e-16)];
+    let idx_shifted = compute_kmeans_validity_indices(&shifted, &dist_shifted, &assignments, 2, &wcss_shifted).expect("shifted validity");
+    assert_eq!(idx_shifted.dunn, None);
+    assert_eq!(idx_shifted.mcclain, None);
+    assert_eq!(idx_shifted.ptbiserial, None);
+    assert_eq!(idx_shifted.calinski_harabasz, None);
+    assert_eq!(idx_shifted.hartigan, None);
+
+    // Genuine tiny signal (`1e-120` scale so squared WCSS stays normal `f64`): indices remain finite and well-formed.
+    let tiny = vec![vec![0.0, 0.0], vec![1e-120, 0.0], vec![0.0, 1e-120], vec![10e-120, 10e-120], vec![11e-120, 10e-120], vec![10e-120, 11e-120]];
+    let dist_tiny = build_dist(&tiny);
+    let wcss_tiny = vec![(1, 3.0e-238), (2, 2.67e-240), (3, 1.5e-240)];
+    let idx_tiny = compute_kmeans_validity_indices(&tiny, &dist_tiny, &assignments, 2, &wcss_tiny).expect("tiny validity");
+    assert!(idx_tiny.dunn.is_some_and(f64::is_finite));
+    assert!(idx_tiny.mcclain.is_some_and(f64::is_finite));
+    assert!(idx_tiny.ptbiserial.is_some_and(f64::is_finite));
+    assert!(idx_tiny.calinski_harabasz.is_some_and(f64::is_finite));
+    assert!(idx_tiny.hartigan.is_some_and(f64::is_finite));
 }

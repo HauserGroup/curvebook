@@ -308,7 +308,7 @@ mod tests {
         dir.write("crates/engine/tests/core_suite/big_test_ok.rs", &lines(TEST_MAX_LINES));
         dir.write("crates/engine/tests/core_suite/big_test_bad.rs", &lines(TEST_MAX_LINES + 1));
         dir.write("crates/mcp/src/ui_catalog.rs", &format!("//! Do not edit by hand; re-run xtask.\n{}", lines(SRC_MAX_LINES + 50)));
-        // HV-633: unlisted files cannot opt out of file-size caps by adding `@generated` or `Do not edit by hand`.
+        // unlisted files cannot opt out of file-size caps by adding `@generated` or `Do not edit by hand`.
         dir.write("crates/mcp/src/generated.rs", &format!("//! Do not edit by hand; re-run xtask.\n{}", lines(SRC_MAX_LINES + 50)));
         let baseline = "# comment\ncrates/engine/src/grandfathered_ok.rs\t1400\ncrates/engine/src/grandfathered_grew.rs\t1400\n";
         let viols = file_size::check_file_sizes_with_baseline(dir.path(), baseline);

@@ -1,4 +1,4 @@
-//! Structural bounds validation for [`AnalysisKind`] payloads (`HV-181`).
+//! Structural bounds validation for [`AnalysisKind`] payloads.
 
 use super::{
     AnalysisKind, BaselineKind, ModelComparisonQuestion, ModelFormulaSpec, MonteCarloSpec, NonlinearFitSpec, ParameterScope, SimulationMode,

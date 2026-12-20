@@ -1066,7 +1066,7 @@ mod tests {
 
     #[test]
     fn align_placed_panel_origins_uses_read_only_pass_and_text_callout_guards_bounds() {
-        // HV-302: two stacked panels in the same column where panel 0 clamps scale must still align to the exact same origin_x.
+        // two stacked panels in the same column where panel 0 clamps scale must still align to the exact same origin_x.
         let mut s0 = crate::ChartScene::new("p0", "P0", 200.0, 120.0, None);
         s0.plot_rect_pt = crate::RectPt::new(80.0, 20.0, 100.0, 80.0);
         let mut s1 = crate::ChartScene::new("p1", "P1", 200.0, 120.0, None);
@@ -1104,7 +1104,7 @@ mod tests {
         let origin_x1 = panels[1].tx + panels[1].scale * 30.0;
         assert!((origin_x0 - origin_x1).abs() < 1e-9, "column siblings diverged: {origin_x0} vs {origin_x1}");
 
-        // HV-303: zero-sized TextCallout omits zero-area PushClip; non-finite/negative bounds warn and emit zero NaN clips.
+        // zero-sized TextCallout omits zero-area PushClip; non-finite/negative bounds warn and emit zero NaN clips.
         let doc = ProjectDocument::default();
         let mut layout = LayoutSheet::new(SheetId::new("l-co"), "Callouts", LayoutSpec::default()).expect("layout");
         layout.spec.items.push(LayoutItem::TextCallout {

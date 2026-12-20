@@ -607,7 +607,7 @@ mod tests {
         let mut session = Session::new();
         session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D", "kind": "xy" }))?;
         session.execute("table.setCell", json!({ "sheet_id": "d1", "row": 0, "col": 0, "value": 1.0 }))?;
-        // Simulate an unverified checkpoint baseline (`HV-598`).
+        // Simulate an unverified checkpoint baseline.
         let mut doc = session.document().clone();
         let entry = UndoEntry::from_cell_delta(
             SingleCellDelta {

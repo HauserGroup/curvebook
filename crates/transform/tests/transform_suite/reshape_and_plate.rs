@@ -1162,7 +1162,7 @@ fn cb_118_plate_xy_preserves_unsubtracted_blank_and_control_readings_in_qc_note_
 
 #[test]
 fn plate_kinetic_x_window_mean_uses_replicate_x_mean_not_subcolumn_zero_only() -> TestResult {
-    // HV-408: XWindowMean must use xy.x_summary_at(r) across RawReplicates X subcolumns, including when subcolumn 0 is empty/excluded.
+    // XWindowMean must use xy.x_summary_at(r) across RawReplicates X subcolumns, including when subcolumn 0 is empty/excluded.
     let mut xy = XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::Single, 1, 3)?;
     xy.data_sets[0].title = String::from("A01");
     // Row 0: X = [empty, 10.0] -> mean 10.0 (inside [9.0, 11.0]); Y = 100.0

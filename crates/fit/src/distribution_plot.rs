@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn poisson_default_range_centers_on_large_lambda_without_grid_overflow() {
-        // HV-521: Poisson(lambda > 98,115) with default bounds must center on lambda +/- 6*sqrt(lambda).
+        // Poisson(lambda > 98,115) with default bounds must center on lambda +/- 6*sqrt(lambda).
         for lambda in [200_000.0_f64, 1_000_000.0_f64] {
             let spec = TheoreticalDistributionSpec {
                 family: TheoreticalDistributionFamily::Poisson,

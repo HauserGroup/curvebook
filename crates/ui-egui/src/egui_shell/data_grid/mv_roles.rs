@@ -346,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn hv124_mv_formula_operands_skip_empty_titles_and_enforce_boundaries() {
+    fn mv_formula_operands_skip_empty_titles_and_enforce_boundaries() {
         let vars = vec![mk_var(""), mk_var("   "), mk_var("A"), mk_var("log"), mk_var("Area"), mk_var("B")];
 
         let mut ops = HashSet::new();

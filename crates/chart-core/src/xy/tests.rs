@@ -123,6 +123,7 @@ fn log_tick_generator_handles_invalid_and_extreme_bounds() {
         major_tick_interval: None,
         minor_ticks_per_interval: 0,
         auto_log_minor_ticks: true,
+        legacy_v1_axis_mode: false,
     };
 
     for (min, max) in [(0.0, 100.0), (-5.0, 100.0), (1.0, f64::INFINITY), (f64::NAN, 100.0)] {
@@ -423,7 +424,7 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
     use curvebook_doc::{AxisSegment, AxisSpec, CurveSamplePoint, HistogramDisplayStyle, HistogramSpec};
     use curvebook_math::AxisScale;
 
-    // HV-241: femtomolar linear curve interpolates smoothly and rejects out-of-range X.
+    // femtomolar linear curve interpolates smoothly and rejects out-of-range X.
     let src: Vec<CurveSamplePoint> = (0..=256)
         .map(|i| {
             let x = (i as f64) * (1e-14 / 256.0);
@@ -435,7 +436,7 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
     assert!((mid.y - mid_x * 2.0).abs() <= 1e-26, "femtomolar interpolation collapsed to staircase: {} vs {}", mid.y, mid_x * 2.0);
     assert!(super::fit_overlay::interpolate_curve_sample(&src, 1e-13, false).is_none(), "out-of-range X must return None");
 
-    // HV-242: shaded distribution tail on broken Y axis stays strictly within Y segment clips (never crosses gap).
+    // shaded distribution tail on broken Y axis stays strictly within Y segment clips (never crosses gap).
     let plot_r = crate::RectPt::new(40.0, 20.0, 200.0, 200.0);
     let mut x_spec = AxisSpec::linear("X");
     x_spec.segments = vec![AxisSegment { scale: AxisScale::Linear, min: Some(0.0), max: Some(4.0), ..AxisSegment::default() }];
@@ -488,7 +489,7 @@ fn femtomolar_curve_interpolation_and_broken_axis_distribution_and_histogram_nev
         }
     }
 
-    // HV-243: histogram Bars and XyCurve never paint across broken X or Y axis gaps.
+    // histogram Bars and XyCurve never paint across broken X or Y axis gaps.
     let mut col = curvebook_doc::ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 1, 20).expect("col");
     for r in 0..10 {
         col.data_sets[0].cells[r][0] = Cell::number(1.0 + (r as f64) * 0.2);

@@ -93,7 +93,7 @@ pub struct ColumnGridEguiState {
     pub active_link_popover: Option<LinkedRegionPopover>,
     pub(super) context_menu: Option<shared::ContextMenuState>,
     /// Monotonic epoch bumped by [`Self::clear_ephemeral_state`] so cached per-sheet
-    /// [`multi_archetype`] `aux_edit` and X-selection drafts are discarded on the next render (`HV-264`).
+    /// [`multi_archetype`] `aux_edit` and X-selection drafts are discarded on the next render.
     pub(crate) aux_reset_epoch: u64,
     pub last_visible_rows: Range<usize>,
     pub last_visible_subcols: Range<usize>,
@@ -151,7 +151,7 @@ impl ColumnGridEguiState {
     }
 
     /// Clear transient inline editors, popovers, context menus, and mark cached
-    /// [`multi_archetype`] `aux_edit` / X-selection state stale for reset (`HV-264`).
+    /// [`multi_archetype`] `aux_edit` / X-selection state stale for reset.
     pub(crate) fn clear_ephemeral_state(&mut self) {
         self.inline_edit = None;
         self.factor_title_edit = None;

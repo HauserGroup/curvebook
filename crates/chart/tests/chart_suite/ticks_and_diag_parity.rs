@@ -917,7 +917,7 @@ fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestR
         AnalysisKind, AnalysisSpec, GlmFamily, GlmSpec, MultipleVariablesTable, OneWayAnovaSpec, ResultScalarEntry, ResultStatus, VariableRole,
     };
 
-    // HV-525: Diagnostic stat badges format tiny P-values as `< 0.0001`, never `P = 0.0000`.
+    // Diagnostic stat badges format tiny P-values as `< 0.0001`, never `P = 0.0000`.
     let mut mv = MultipleVariablesTable::new(2, 4)?;
     mv.variables[0].title = String::from("X");
     mv.variables[1].title = String::from("Y");
@@ -958,7 +958,7 @@ fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestR
         "homoscedasticity badge must format tiny P as `P < 0.0001`: {h_texts:?}"
     );
 
-    // HV-526: Direct MV dendrogram preserves numeric-coded Label IDs instead of falling back to "Obs 1".
+    // Direct MV dendrogram preserves numeric-coded Label IDs instead of falling back to "Obs 1".
     let mut mv_dendro = MultipleVariablesTable::new(3, 3)?;
     mv_dendro.variables[0].title = String::from("SampleID");
     mv_dendro.variables[0].role = VariableRole::Label;
@@ -975,7 +975,7 @@ fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestR
     let d_texts = plain_texts(&sc_d);
     assert!(d_texts.iter().any(|t| t == "101") && d_texts.iter().any(|t| t == "102"), "numeric Label IDs must appear on dendrogram: {d_texts:?}");
 
-    // HV-527: All-empty single-column MV ParameterCorrelationHeatmap must warn empty rather than fabricate r = 1.0.
+    // All-empty single-column MV ParameterCorrelationHeatmap must warn empty rather than fabricate r = 1.0.
     let mut mv_empty = MultipleVariablesTable::new(1, 3)?;
     mv_empty.variables[0].title = String::from("EmptyVar");
     let ds_e = DataSheet::new(SheetId::new("mv-empty-corr"), "EmptyCorr", TableArchetype::MultipleVariables(mv_empty))?;
@@ -991,7 +991,7 @@ fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestR
         sc_e.warnings
     );
 
-    // HV-358: Small-scale Bland-Altman avoids `Bias: 0.00` collapse.
+    // Small-scale Bland-Altman avoids `Bias: 0.00` collapse.
     let mut xy_small = curvebook_doc::XyTable::new(SubcolumnMode::Single, 2, 4)?;
     for r in 0..4 {
         xy_small.x_cells[r][0] = Cell::number((r + 1) as f64);
@@ -1007,7 +1007,7 @@ fn diagnostic_scale_invariance_badges_and_empty_single_col_mv_heatmap() -> TestR
     let ba_texts = plain_texts(&sc_ba);
     assert!(!ba_texts.iter().any(|t| t == "Bias: 0.00"), "small-scale Bland-Altman bias must not collapse to `Bias: 0.00`: {ba_texts:?}");
 
-    // HV-360: 90% CI forest plot with sub-cent effects labels `(90% CI)` and avoids `0.00 [0.00, 0.00]`.
+    // 90% CI forest plot with sub-cent effects labels `(90% CI)` and avoids `0.00 [0.00, 0.00]`.
     let mut spec_f90 = AnalysisSpec::new(
         SheetId::new("res-f90"),
         ds_mv.id.clone(),

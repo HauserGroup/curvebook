@@ -143,7 +143,7 @@ fn cli_export_and_convert_suppress_stderr_warnings_under_json_and_surface_them_i
     let plain_stderr = String::from_utf8_lossy(&plain_out.stderr);
     assert!(plain_stderr.contains("warning:") && plain_stderr.contains("DroppedContent"), "plain stderr: {plain_stderr}");
 
-    // Batch non-JSON mode must also print `.pzfx` export data-loss warnings to stderr (HV-500).
+    // Batch non-JSON mode must also print `.pzfx` export data-loss warnings to stderr.
     let batch_manifest = dir.child("batch_warn.json");
     fs::write(
         &batch_manifest,

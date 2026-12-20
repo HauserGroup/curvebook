@@ -50,7 +50,7 @@ struct BaTrajectoryCtx<'a> {
 
 fn emit_before_after_trajectory(scene: &mut ChartScene, ctx: &BaTrajectoryCtx<'_>, traj: &[BaObsPoint<'_>], ext_per_slot: &mut [f64]) {
     let mut pts: Vec<(usize, usize, usize, &CategorySlotItem, PointPt, f64)> = Vec::with_capacity(traj.len());
-    // Emit per-segment trajectories so pairing lines never bridge across broken-axis gaps or unmapped points (`HV-479`).
+    // Emit per-segment trajectories so pairing lines never bridge across broken-axis gaps or unmapped points.
     let mut run_cmds: Vec<PathCmd> = Vec::new();
     let mut run_key: Option<(bool, usize)> = None;
     let flush_run = |scene: &mut ChartScene, cmds: &mut Vec<PathCmd>, key: Option<(bool, usize)>| {

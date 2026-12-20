@@ -60,7 +60,7 @@ impl WriteTargetKind {
     }
 }
 
-/// Structured outcome of [`ExternalPathPolicy::save_project_via_policy`] (`HV-449`).
+/// Structured outcome of [`ExternalPathPolicy::save_project_via_policy`].
 pub(crate) struct SavedProjectViaPolicy {
     pub(crate) used_unpacked: bool,
     pub(crate) archive_bytes: Vec<u8>,
@@ -749,7 +749,7 @@ impl ExternalPathPolicy {
     /// When `pre_serialized` is `Some(bytes)`, packed saves reuse those serialized archive bytes
     /// without re-serializing and unpacked saves return them verbatim; when `None`, unpacked saves
     /// skip archive serialization and return an empty `Vec` while reporting the actual written
-    /// unpacked byte total in `bytes_len` (`HV-449`).
+    /// unpacked byte total in `bytes_len`.
     pub(crate) fn save_project_via_policy(
         &self,
         doc: &ProjectDocument,

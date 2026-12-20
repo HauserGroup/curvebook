@@ -119,7 +119,7 @@ fn profile_root_verification_and_monotonicity_hold_at_small_scale_ss() {
 
     use super::{ProfileBracket, ProfileRayCtx, ProfileStep, trace_profile_endpoint, verify_profile_root};
 
-    // HV-137: At nanomolar scale (ss_min = 1e-18, ss_crit = 1.5e-18), root verification must
+    // At nanomolar scale (ss_min = 1e-18, ss_crit = 1.5e-18), root verification must
     // reject a mis-evaluated root (objective = 2.5e-18) rather than passing via `.max(1.0)`.
     let theta_hat = [1.0_f64];
     let cov = vec![vec![1.0_f64]];

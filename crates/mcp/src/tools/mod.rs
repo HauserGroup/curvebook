@@ -5,6 +5,8 @@ mod args;
 mod batch;
 mod catalog;
 mod dispatch;
+pub(crate) use self::batch::CommandBatchArgs;
+pub(crate) use self::dispatch::CommandRunArgs;
 pub(crate) mod inspect;
 mod live_control;
 #[cfg(test)]

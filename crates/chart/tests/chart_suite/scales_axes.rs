@@ -2235,6 +2235,7 @@ fn sub_decade_log10_fallback_keeps_configured_minor_ticks() {
         major_tick_interval: None,
         minor_ticks_per_interval: 3,
         auto_log_minor_ticks: true,
+        legacy_v1_axis_mode: false,
     };
     let policy = LocaleNumberPolicy::default();
     let ticks = curvebook_chart::scales::compute_segment_ticks(

@@ -82,7 +82,7 @@ fn run_history_command(mut cmd: Command, wall_timeout: Duration) -> Result<(), S
     let stdout = child.stdout.take().ok_or_else(|| String::from("git log stdout pipe missing"))?;
     let mut stderr = child.stderr.take().ok_or_else(|| String::from("git log stderr pipe missing"))?;
 
-    // Drain stderr concurrently to EOF so >64 KiB of stderr cannot deadlock the child (HV-632).
+    // Drain stderr concurrently to EOF so >64 KiB of stderr cannot deadlock the child.
     let stderr_handle = std::thread::Builder::new()
         .name(String::from("xtask-secrets-stderr"))
         .spawn(move || -> Vec<u8> {
@@ -774,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn hv632_history_scans_rust_inline_secrets_and_drains_large_stderr_with_timeout() {
+    fn history_scans_rust_inline_secrets_and_drains_large_stderr_with_timeout() {
         use std::process::Command;
         use std::time::Duration;
 

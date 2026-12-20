@@ -89,7 +89,7 @@ pub(crate) fn handle_open_file(state: &mut McpServerState, args: &Map<String, Va
     }
 
     // In live-attach mode, send `.prism`/`.pzfx`/`.xlsx` directly by path without pre-parsing
-    // locally, and for `.csv`/`.tsv` read raw bytes once without a discarded DataSheet parse (`HV-489`).
+    // locally, and for `.csv`/`.tsv` read raw bytes once without a discarded DataSheet parse.
     let is_live_attached = state.control_port().is_some();
     let result = if let Some(port) = state.control_port()
         && matches!(format_id, "curvebook" | "curvebook.d" | "cbtemplate")

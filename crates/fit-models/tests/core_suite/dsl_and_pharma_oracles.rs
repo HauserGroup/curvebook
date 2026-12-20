@@ -89,7 +89,7 @@ fn pharma_model_resolver_and_pkb_ci_conversion_match_analytical_identities() {
 
 #[test]
 fn rk45_and_dsl_ode_integrate_picosecond_kinetics_below_legacy_step_floor() {
-    // HV-196: picosecond span = 1e-12 with steep/oscillatory dynamics requiring substeps << 1e-13.
+    // picosecond span = 1e-12 with steep/oscillatory dynamics requiring substeps << 1e-13.
     // oracle: analytical solution y(t) = exp(-k * t) with k = 1e13, t_end = 1e-12 -> exp(-10).
     let span = 1e-12_f64;
     let k = 1e13_f64;

@@ -240,7 +240,7 @@ pub fn take_last_thread_panic_message() -> Option<String> {
     LAST_THREAD_PANIC.with(|slot| slot.try_borrow_mut().ok().and_then(|mut guard| guard.take()))
 }
 
-/// Redact quoted spans (user file paths, cell contents) before writing a panic line to `startup.log` (`HV-555`).
+/// Redact quoted spans (user file paths, cell contents) before writing a panic line to `startup.log`.
 fn format_panic_log_line(raw_msg: &str) -> String {
     crate::crash_notice::redact_quoted_text(raw_msg)
 }
@@ -618,8 +618,8 @@ mod tests {
     fn format_panic_log_line_redacts_quoted_paths_and_data() {
         let raw = r#"failed opening "/srv/lab/secret_patient_study.curvebook" with cell "Patient-42""#;
         let redacted = format_panic_log_line(raw);
-        assert!(!redacted.contains("secret_patient_study"), "HV-555: double-quoted path must be redacted: {redacted}");
-        assert!(!redacted.contains("Patient-42"), "HV-555: double-quoted cell data must be redacted: {redacted}");
+        assert!(!redacted.contains("secret_patient_study"), "double-quoted path must be redacted: {redacted}");
+        assert!(!redacted.contains("Patient-42"), "double-quoted cell data must be redacted: {redacted}");
         assert_eq!(redacted, "failed opening <redacted> with cell <redacted>");
     }
 }

@@ -190,7 +190,7 @@ fn poisson_and_negbin_rare_event_means_below_1e12_are_not_clamped() {
 
     // Rare-event Poisson GLM: steep positive slope drives early fitted means mu < 1e-12 (eta ~ -35).
     // Verify pearson_chi2, dispersion_pearson, and row residuals use exact positive mu rather than
-    // clamping mu up to 1e-12 (HV-512, HV-614).
+    // clamping mu up to 1e-12.
     let xs_p = [-25.0, -24.0, -23.0, -22.0, -21.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5];
     let ys_p = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 12.0, 4.0, 60.0, 40.0, 350.0, 150.0, 900.0];
     let mut mv_p = MultipleVariablesTable::new(2, xs_p.len()).unwrap();
@@ -230,7 +230,7 @@ fn poisson_and_negbin_rare_event_means_below_1e12_are_not_clamped() {
     assert_approx_eq(got_pearson_chi2, expected_pearson_chi2, 1e-9, 1e-9, "Poisson pearson_chi2 matches unclamped residuals");
 
     // Overdispersed NB2 GLM where Poisson init stays inside eta >= -25 while NB2 reweighting drives
-    // the rare-event fitted mean mu0 < 1e-12 (HV-512, HV-614).
+    // the rare-event fitted mean mu0 < 1e-12.
     let xs_nb = [-11.0, -10.5, -10.0, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0];
     let ys_nb = [0.0, 0.0, 0.0, 1.0, 1.0, 8.0, 2.0, 40.0, 12.0, 150.0, 60.0, 500.0];
     let mut mv_nb = MultipleVariablesTable::new(2, xs_nb.len()).unwrap();

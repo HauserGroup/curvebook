@@ -122,7 +122,7 @@ fn poisson_hougaard_g1_matches_between_grouped_row_means_and_expanded_replicates
 
 #[test]
 fn hougaard_g1_is_scale_invariant_for_nanomolar_km() {
-    // HV-135: finite-difference step in compute_hougaard_skewness_into must scale with |theta_j|
+    // finite-difference step in compute_hougaard_skewness_into must scale with |theta_j|
     // so nanomolar Km = 1e-9 matches unit-scale Km = 1.0 instead of stepping negative -> NaN.
     let model = get_builtin_model("michaelis_menten").unwrap();
     let xs_unit = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
@@ -167,7 +167,7 @@ fn single_param_ode_profile_ci_respects_sweep_order_and_cancellation() {
     use curvebook_fit::{FitError, HookContext, fit_nonlinear_cancellable};
     use std::sync::atomic::AtomicBool;
 
-    // HV-494: 1-parameter ODE model (map_indices.is_empty() in solve_profile_subproblem) must
+    // 1-parameter ODE model (map_indices.is_empty() in solve_profile_subproblem) must
     // preserve ascending-X sweep order on unsorted inputs and honor cooperative cancellation.
     let ode_model = crate::common::dsl_compile("dY/dX = -K * Y\nY(0) = 10\n[InitialValues]\nK = 0.4\n[Constraints]\nK > 0");
     let xs_sorted = [0.0, 0.5, 1.0, 2.0, 3.0, 5.0];

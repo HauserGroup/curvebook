@@ -1024,7 +1024,7 @@ fn grouped_replicate_subcolumn_headers_label_y1_when_multiple_replicates() {
 }
 
 #[test]
-fn hv126_linked_region_guard_backdrop_has_accesskit_label() {
+fn linked_region_guard_backdrop_has_accesskit_label() {
     let mut app = UiApp::new();
     app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-link", "kind": "xy", "cols": 2, "rows": 2 })).unwrap();
     app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-link" })).unwrap();
@@ -1065,7 +1065,7 @@ fn hv126_linked_region_guard_backdrop_has_accesskit_label() {
 }
 
 #[test]
-fn hv372_data_grid_copy_respects_customized_and_unbound_edit_copy_shortcut() {
+fn data_grid_copy_respects_customized_and_unbound_edit_copy_shortcut() {
     let mut app = UiApp::new();
     app.execute_command("sheet.createData", serde_json::json!({ "sheet_id": "ds-cp", "kind": "column", "cols": 2, "rows": 2 })).unwrap();
     app.execute_command("sheet.select", serde_json::json!({ "sheet_id": "ds-cp" })).unwrap();
