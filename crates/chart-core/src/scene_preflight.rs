@@ -685,7 +685,9 @@ pub fn detect_inlay_overlaps(scene: &ChartScene) -> Vec<PreflightIssue> {
                 if !has_fill && !has_stroke {
                     continue;
                 }
-                if scene.annotation_spans.iter().any(|sp| sp.primitives.contains(&idx)) {
+                if scene.annotation_spans.iter().any(|sp| sp.primitives.contains(&idx))
+                    || scene.inlay_primitive_spans.iter().any(|r| r.contains(&idx))
+                {
                     continue;
                 }
                 if group_stack.iter().any(|g| is_chrome_or_inlay_group(g)) {

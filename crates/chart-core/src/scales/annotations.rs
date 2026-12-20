@@ -529,7 +529,11 @@ fn rects_intersect_strict(a: RectPt, b: RectPt) -> bool {
     a.x < b.right() - 0.5 && a.right() > b.x + 0.5 && a.y < b.bottom() - 0.5 && a.bottom() > b.y + 0.5
 }
 
-fn record_legend_inlay(scene: &mut ChartScene, box_rect: RectPt) {
+fn record_legend_inlay(scene: &mut ChartScene, box_rect: RectPt, prim_start: usize) {
+    let prim_end = scene.primitives.len();
+    if prim_end > prim_start {
+        scene.inlay_primitive_spans.push(prim_start..prim_end);
+    }
     if box_rect.width > 0.0 && box_rect.height > 0.0 {
         scene.inlay_bounds.push(SceneInlayBounds { kind: SceneInlayKind::Legend, label: String::from("Legend"), bounds_pt: box_rect });
     }
@@ -565,6 +569,7 @@ pub fn render_legend_with_placement(
     if !legend.visible || entries.is_empty() || crate::scene::active_layout_overrides().suppress_panel_legend {
         return None;
     }
+    let prim_start = scene.primitives.len();
     let metrics = LegendMetrics::from_style(placement.style.as_ref());
     let mut active_entries: Vec<(&LegendEntry, String, curvebook_text::RichText)> = Vec::with_capacity(entries.len());
     let mut max_text_w = 12.0_f64;
@@ -682,7 +687,7 @@ pub fn render_legend_with_placement(
                 ),
             ));
         }
-        record_legend_inlay(scene, box_rect);
+        record_legend_inlay(scene, box_rect, prim_start);
         return Some(box_rect);
     }
 
@@ -752,7 +757,7 @@ pub fn render_legend_with_placement(
             format!("legend box ({:.1}x{:.1} pt) extends outside canvas", box_rect.right(), box_rect.bottom()),
         ));
     }
-    record_legend_inlay(scene, box_rect);
+    record_legend_inlay(scene, box_rect, prim_start);
     Some(box_rect)
 }
 

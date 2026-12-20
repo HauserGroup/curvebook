@@ -207,3 +207,67 @@ fn detect_inlay_overlaps_catches_inlay_and_data_collisions_without_false_positiv
     assert_eq!(ann_scene.inlay_bounds.len(), inlay_count_before, "LineOrArrow and Shape must not record inlay_bounds");
     assert!(detect_inlay_overlaps(&ann_scene).is_empty(), "LineOrArrow and Shape must not cause false overlap warnings");
 }
+
+#[test]
+fn inset_fit_summary_and_ungrouped_legend_do_not_self_collide_in_preflight() {
+    use curvebook_doc::{LegendSpec, ProjectDocument};
+    use curvebook_palette::LineDashStyle;
+
+    use crate::fit_summary::{FitSummaryEntry, FitSummaryMetric, render_fit_summary_card};
+    use crate::scales::{LegendEntry, render_legend};
+
+    let mut scene = ChartScene::new("inlay-self", "SelfCheck", 440.0, 304.0, Some(Rgba8::WHITE));
+    scene.plot_rect_pt = RectPt::new(56.0, 28.0, 360.0, 224.0);
+    // Data curve runs along the bottom of the plot, well clear of top-left and top-right insets.
+    scene.with_group("series-0-wt", |s| {
+        s.primitives.push(ScenePrimitive::Path {
+            path: Path2D::line(PointPt::new(64.0, 232.0), PointPt::new(400.0, 224.0)),
+            fill: None,
+            stroke: Some(StrokePaint::solid(Rgba8::rgb(0, 114, 178), 1.5)),
+            clip: Some(s.plot_rect_pt),
+        });
+    });
+
+    // 1. Inset FitSummary (emits PushClip + swatch rects + divider rules, ungrouped) in top-left.
+    let fit_entries = vec![
+        FitSummaryEntry {
+            series_label: String::from("Wild-Type"),
+            equation_label: String::from("4PL"),
+            color: Rgba8::rgb(0, 114, 178),
+            converged: true,
+            ambiguous: false,
+            imported_label: None,
+            metrics: vec![FitSummaryMetric { label: String::from("EC50"), formatted_value: String::from("1.41e-7") }],
+        },
+        FitSummaryEntry {
+            series_label: String::from("Variant R1"),
+            equation_label: String::from("4PL"),
+            color: Rgba8::rgb(213, 94, 0),
+            converged: true,
+            ambiguous: false,
+            imported_label: None,
+            metrics: vec![FitSummaryMetric { label: String::from("EC50"), formatted_value: String::from("1.12e-6") }],
+        },
+    ];
+    render_fit_summary_card(&mut scene, &fit_entries, RectPt::new(64.0, 36.0, 128.0, 74.0), 8.0, true);
+
+    // 2. Ungrouped Legend placed inside top-right of plot_rect_pt away from the FitSummary and data curve.
+    let legend_spec = LegendSpec { visible: true, bordered: true, position_pt: Some((290.0, 36.0)), ..LegendSpec::default() };
+    let legend_entries = vec![
+        LegendEntry::line(String::from("Wild-Type"), Rgba8::rgb(0, 114, 178), LineDashStyle::Solid),
+        LegendEntry::line(String::from("Variant R1"), Rgba8::rgb(213, 94, 0), LineDashStyle::Dashed),
+    ];
+    render_legend(&legend_spec, &legend_entries, &ProjectDocument::default(), None, &mut scene);
+
+    assert_eq!(scene.inlay_bounds.len(), 2);
+    let issues = detect_inlay_overlaps(&scene);
+    assert!(issues.is_empty(), "inset FitSummary and ungrouped Legend must not self-collide: {issues:?}");
+
+    // 3. Moving an inset FitSummary directly across the data curve MUST still emit `inlay_overlaps_data`.
+    render_fit_summary_card(&mut scene, &fit_entries, RectPt::new(160.0, 196.0, 128.0, 48.0), 8.0, true);
+    let hit_issues = detect_inlay_overlaps(&scene);
+    assert!(
+        hit_issues.iter().any(|i| i.code == "inlay_overlaps_data"),
+        "inset FitSummary crossing real curve must still report inlay_overlaps_data: {hit_issues:?}"
+    );
+}

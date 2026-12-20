@@ -702,6 +702,10 @@ pub struct ChartScene {
     /// fit summaries) used by preflight overlap checks.
     #[serde(skip)]
     pub inlay_bounds: Vec<SceneInlayBounds>,
+    /// In-memory primitive index ranges emitted by non-annotation inlays (legends, fit summaries)
+    /// so `detect_inlay_overlaps` never harvests an inlay's own swatches/borders as data curves.
+    #[serde(skip)]
+    pub(crate) inlay_primitive_spans: Vec<std::ops::Range<usize>>,
     /// Optional contiguous primitive ranges marked for selective rasterization in vector
     /// exports (`PDF`/`SVG`) while preserving vector axes, ticks, text, and fitted curves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -744,6 +748,7 @@ impl ChartScene {
             annotation_spans: Vec::new(),
             legend_entries: Vec::new(),
             inlay_bounds: Vec::new(),
+            inlay_primitive_spans: Vec::new(),
             raster_layers: Vec::new(),
         }
     }
