@@ -304,10 +304,10 @@ fn render_footer_center_readout(
     {
         let stats = compute_cached_quick_stats_for_sheet(app, ctx_in.focused_sheet_id, &mut views.quick_stats_cache).clone();
         report.quick_stats_shown = stats.n > 0 || stats.selected_cells > 0;
-        let full_text = stats.format_telemetry(locale);
+        let full_text = stats.format_telemetry_with_preset(locale, &app.locale_preset);
         let mut text = match verbosity {
             QuickStatsVerbosity::Full => full_text.clone(),
-            QuickStatsVerbosity::Medium => stats.format_medium_telemetry(locale),
+            QuickStatsVerbosity::Medium => stats.format_medium_telemetry_with_preset(locale, &app.locale_preset),
             QuickStatsVerbosity::Minimal => stats.format_minimal_telemetry(locale),
         };
         let active_ds =

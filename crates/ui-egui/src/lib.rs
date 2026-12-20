@@ -1462,6 +1462,8 @@ impl UiApp {
     /// project switch, checkpoint restore, or undo/redo history jump.
     pub(crate) fn reset_ephemeral_project_state(&mut self) {
         self.egui_views.info_view.reset_project_drafts();
+        self.egui_views.column_grid.factor_title_edit = None;
+        self.egui_views.center_stage.secondary_column_grid.factor_title_edit = None;
         self.inline_editor = InlineEditorState::default();
         self.grid.tool.editing_buffer = None;
         egui_shell::fit_modal::reset_session_drafts(&mut self.egui_views.fit_modal);

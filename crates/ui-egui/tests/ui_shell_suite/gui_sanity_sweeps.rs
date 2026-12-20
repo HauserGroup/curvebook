@@ -1432,17 +1432,51 @@ fn vision_qa_capture_pack() -> TestRes {
     hc_app.theme.mode = UiThemeMode::HighContrast;
     cases.push(("12_high_contrast_graph", hc_app, 1280, 800));
 
+    let mut mean_lums = std::collections::BTreeMap::<&str, f64>::new();
+    let mut prev_png: Option<(&str, Vec<u8>)> = None;
     for (name, mut app, w, h) in cases {
         let (png, rw, rh) = app
             .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: w, height_px: h, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
             .map_err(|e| format!("[{name}] screenshot render failed: {e}"))?;
-        if png.is_empty() || rw == 0 || rh == 0 {
-            return Err(format!("[{name}] empty screenshot ({rw}x{rh})"));
+        if png.is_empty() || rw != w || rh != h {
+            return Err(format!("[{name}] unexpected screenshot dimensions ({rw}x{rh}, expected {w}x{h})"));
         }
+        let mut dec = png::Decoder::new(std::io::Cursor::new(&png));
+        dec.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+        let mut reader = dec.read_info().map_err(|e| format!("[{name}] PNG decode info: {e}"))?;
+        let mut buf = vec![0u8; reader.output_buffer_size().ok_or("png buffer size")?];
+        let info = reader.next_frame(&mut buf).map_err(|e| format!("[{name}] PNG decode frame: {e}"))?;
+        if info.width != w || info.height != h {
+            return Err(format!("[{name}] decoded PNG {}x{} != {w}x{h}", info.width, info.height));
+        }
+        let (mut sum, mut sum_sq, mut n) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for px in buf[..info.buffer_size()].as_chunks::<4>().0.iter().step_by(7) {
+            let y = 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+            sum += y;
+            sum_sq += y * y;
+            n += 1.0;
+        }
+        let mean = sum / n.max(1.0);
+        let var = (sum_sq / n.max(1.0) - mean * mean).max(0.0);
+        if var < 25.0 {
+            return Err(format!("[{name}] degenerate near-solid frame (mean={mean:.1}, var={var:.1})"));
+        }
+        mean_lums.insert(name, mean);
+        if let Some((prev_name, prev_bytes)) = &prev_png
+            && prev_bytes == &png
+        {
+            return Err(format!("[{name}] rendered identical PNG bytes to [{prev_name}]"));
+        }
+        prev_png = Some((name, png.clone()));
         if let Some(dir) = &out_dir {
             let path = std::path::Path::new(dir).join(format!("{name}.png"));
             std::fs::write(&path, &png).map_err(|e| format!("write {}: {e}", path.display()))?;
         }
+    }
+    let light_lum = mean_lums.get("02_dose_response_graph").copied().ok_or("missing light lum")?;
+    let dark_lum = mean_lums.get("08_dark_mode_graph").copied().ok_or("missing dark lum")?;
+    if dark_lum >= light_lum - 30.0 {
+        return Err(format!("dark mode ({dark_lum:.1}) was not noticeably darker than light mode ({light_lum:.1})"));
     }
     Ok(())
 }

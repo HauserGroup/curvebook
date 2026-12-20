@@ -126,7 +126,7 @@ pub struct GraphInspectorEguiState {
     pub add_tick_error: Option<String>,
 
     // Heatmap drafts & spinner
-    pub heatmap_synced_key: Option<(SheetId, u64)>,
+    pub heatmap_synced_key: Option<(SheetId, u64, char)>,
     pub heatmap_auto_range: bool,
     pub heatmap_min_draft: String,
     pub heatmap_max_draft: String,
@@ -134,7 +134,7 @@ pub struct GraphInspectorEguiState {
     pub heatmap_gap_spinner: ScrubUnitFieldState,
 
     // Multivariate drafts & spinners
-    pub mv_synced_key: Option<(SheetId, u64)>,
+    pub mv_synced_key: Option<(SheetId, u64, char)>,
     pub mv_selected_level: Option<String>,
     pub(super) mv_levels_cache: Option<(MvLevelsCacheKey, (Vec<String>, bool))>,
     pub mv_clamp_min_draft: String,

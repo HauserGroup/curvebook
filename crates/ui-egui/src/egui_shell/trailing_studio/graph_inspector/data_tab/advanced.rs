@@ -39,6 +39,7 @@ pub(super) fn render_data_advanced_section(
 
     if is_heatmap {
         advanced_mv_heatmap::render_heatmap_advanced(ui, app, gs, state, ctx_in, meta, intents);
+        render_cvd_preview_section(ui, app, gs, state, ctx_in, meta, intents);
         return;
     }
     if is_mv {

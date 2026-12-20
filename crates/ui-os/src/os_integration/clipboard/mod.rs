@@ -3,8 +3,8 @@ mod bundle;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "windows")]
-mod windows;
+#[cfg(any(target_os = "windows", test))]
+pub(super) mod windows;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod worker;
 
@@ -22,10 +22,15 @@ use curvebook_doc::MAX_IMAGE_ASSET_BYTES;
 use crate::error::UiOsError;
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-use super::{CandidateOutcome, ProcessBounds, StageDirGuard, run_candidate};
-use super::{OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, run_first_available_candidate};
+use super::StageDirGuard;
 #[cfg(all(unix, not(target_os = "macos")))]
-use super::{has_nonempty_env, spawn_candidate_with_stdin};
+use super::has_nonempty_env;
+use super::{
+    CandidateOutcome, OsAdapterAvailability, OsAdapterStatus, OsCommandCandidate, ProcessBounds, run_candidate, run_first_available_candidate,
+};
+
+#[cfg(any(target_os = "macos", all(unix, not(target_os = "macos")), test))]
+const MAX_PASTEBOARD_PDF_BYTES: usize = 128 * 1024 * 1024;
 
 /// Injectable platform clipboard adapter used by `UiApp` and `EguiHumanPathDriver`.
 ///
@@ -333,7 +338,6 @@ function run(argv) {
         if marker == "ERR" {
             return Err(UiOsError::Clipboard(String::from("failed to write pasteboard PDF bytes to staging file")));
         }
-        const MAX_PASTEBOARD_PDF_BYTES: usize = 128 * 1024 * 1024;
         let bytes = curvebook_platform::fs::read_regular_file_bytes(&out_path, MAX_PASTEBOARD_PDF_BYTES)
             .map_err(|err| UiOsError::io("failed to read staged pasteboard PDF", std::io::Error::other(err)))?;
         if bytes.is_empty() {
@@ -353,10 +357,12 @@ function run(argv) {
         if candidates.is_empty() {
             return Err(UiOsError::Clipboard(String::from("OS clipboard does not contain `application/pdf` data or no display session is active")));
         }
+        let pdf_bounds = ProcessBounds { max_output_bytes: MAX_PASTEBOARD_PDF_BYTES, ..ProcessBounds::default() };
         match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_pdf", move || {
             for candidate in &candidates {
-                if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
+                if let Ok(CandidateOutcome::Completed(output)) = run_candidate(candidate, None, pdf_bounds)
                     && !output.stdout.is_empty()
+                    && output.stdout.len() <= MAX_PASTEBOARD_PDF_BYTES
                 {
                     return Some(output.stdout);
                 }
@@ -424,19 +430,14 @@ function run(argv) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let mut candidates = Vec::new();
-        if has_nonempty_env("WAYLAND_DISPLAY") {
-            candidates.push(OsCommandCandidate::new("wl-paste", &["--type", "image/png"]));
-        }
-        if has_nonempty_env("DISPLAY") {
-            candidates.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]));
-        }
+        let candidates = linux_clipboard_image_candidates(has_nonempty_env("WAYLAND_DISPLAY"), has_nonempty_env("DISPLAY"));
         if candidates.is_empty() {
             return Ok(None);
         }
+        let image_bounds = ProcessBounds { max_output_bytes: MAX_IMAGE_ASSET_BYTES, ..ProcessBounds::default() };
         match worker::run_on_clipboard_worker(worker::BINARY_OP_TIMEOUT, "read_image", move || {
             for candidate in &candidates {
-                if let Ok(Some(output)) = spawn_candidate_with_stdin(candidate, None)
+                if let Ok(CandidateOutcome::Completed(output)) = run_candidate(candidate, None, image_bounds)
                     && !output.stdout.is_empty()
                     && output.stdout.len() <= MAX_IMAGE_ASSET_BYTES
                 {
@@ -550,6 +551,44 @@ pub(super) fn read_os_pasteboard_with(candidates: &[OsCommandCandidate]) -> Resu
     .map_err(UiOsError::Clipboard)
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(super) fn linux_clipboard_image_candidates(has_wayland: bool, has_x11: bool) -> Vec<OsCommandCandidate> {
+    let mut candidates = Vec::new();
+    for mime in ["image/png", "image/jpeg", "image/tiff"] {
+        if has_wayland {
+            candidates.push(OsCommandCandidate::new("wl-paste", &["--type", mime]));
+        }
+        if has_x11 {
+            candidates.push(OsCommandCandidate::new("xclip", &["-selection", "clipboard", "-t", mime, "-o"]));
+        }
+    }
+    candidates
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn windows_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
+    vec![
+        OsCommandCandidate::new(
+            "powershell",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::In.ReadToEnd() | Set-Clipboard",
+            ],
+        ),
+        OsCommandCandidate::new("clip", &[]),
+    ]
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn windows_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
+    vec![OsCommandCandidate::new(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw"],
+    )]
+}
+
 pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
     #[cfg(target_os = "macos")]
     {
@@ -557,10 +596,7 @@ pub(super) fn os_pasteboard_write_candidates() -> Vec<OsCommandCandidate> {
     }
     #[cfg(target_os = "windows")]
     {
-        vec![
-            OsCommandCandidate::new("clip", &[]),
-            OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "$input | Set-Clipboard"]),
-        ]
+        windows_pasteboard_write_candidates()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -583,7 +619,7 @@ pub(super) fn os_pasteboard_read_candidates() -> Vec<OsCommandCandidate> {
     }
     #[cfg(target_os = "windows")]
     {
-        vec![OsCommandCandidate::new("powershell", &["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard"])]
+        windows_pasteboard_read_candidates()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {

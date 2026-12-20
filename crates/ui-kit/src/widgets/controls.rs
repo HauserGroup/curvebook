@@ -119,6 +119,11 @@ pub fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spe
     let enabled = spec.enabled;
     let checked = spec.checked;
     resp.widget_info(move || WidgetInfo::selected(Role::CheckBox, enabled, checked, ak_name.clone()));
+    if !spec.enabled
+        && let Some(reason) = spec.disabled_reason
+    {
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
+    }
 
     let resp = show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode);
 
@@ -173,9 +178,11 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
     let m = tokens.metrics;
     let lo = spec.min.min(spec.max);
     let hi = spec.min.max(spec.max);
-    let span = (hi - lo).max(1e-9);
+    let raw_span = hi - lo;
+    let span = if raw_span.is_finite() && raw_span > 0.0 { raw_span } else { 1.0 };
     let clamped_val = spec.value.clamp_or_lo(lo, hi);
     let step = if spec.step.is_finite() && spec.step > 0.0 { spec.step } else { span / 20.0 };
+    let update_eps = (span * 1e-9).min(step * 0.01).max(f64::MIN_POSITIVE);
     let total_w = spec.width.unwrap_or_else(|| ui.available_width()).max(96.0);
     let row_h = m.min_hit_target_pt;
 
@@ -230,7 +237,7 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
                         }
                     }
                 }
-                if (candidate - clamped_val).abs() > 1e-6 {
+                if (candidate - clamped_val).abs() > update_eps {
                     next_val = Some(candidate);
                 }
             }
@@ -254,7 +261,7 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
                 };
                 if let Some(d) = delta {
                     let candidate = d.clamp_or_lo(lo, hi);
-                    if (candidate - clamped_val).abs() > 1e-6 {
+                    if (candidate - clamped_val).abs() > update_eps {
                         next_val = Some(candidate);
                     }
                 }
@@ -384,7 +391,9 @@ fn render_tick_slider_stops(
     }
     let mut jumped = None;
     let (ticks_rect, _) = ui.allocate_exact_size(Vec2::new(track_hit_w, tick_h), Sense::hover());
-    let span = (hi - lo).max(1e-9);
+    let raw_span = hi - lo;
+    let span = if raw_span.is_finite() && raw_span > 0.0 { raw_span } else { 1.0 };
+    let stop_tol = (step * 0.25).min(span * 1e-2).max(span * 1e-9);
     let thumb_r = 6.0_f32;
     let rail_left = ticks_rect.left() + thumb_r;
     let rail_right = (ticks_rect.right() - thumb_r).max(rail_left + 1.0);
@@ -406,7 +415,7 @@ fn render_tick_slider_stops(
         let Some(&(stop_val, frac, tx)) = stop_xs.get(idx) else {
             continue;
         };
-        let is_active = (display_val - stop_val).abs() <= (step * 0.25).max(1e-4);
+        let is_active = (display_val - stop_val).abs() <= stop_tol;
         let right_bound = stop_xs.get(idx + 1).map_or(ticks_rect.right(), |next| (tx + next.2) * 0.5);
         let left_bound = if idx == 0 { ticks_rect.left() } else { prev_right.max(ticks_rect.left()) };
         let avail_slot = (right_bound - left_bound).max(m.min_hit_target_pt.min(track_hit_w));
@@ -548,7 +557,10 @@ pub fn settings_row<R>(
     if avail_w < 380.0 {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = m.space_xs;
-            ui.label(egui::RichText::new(spec.title).size(m.font_ui_body_pt).color(title_col));
+            let title_resp = ui.label(egui::RichText::new(spec.title).size(m.font_ui_body_pt).color(title_col));
+            if let Some(tip) = spec.tooltip {
+                let _ = show_domain_tooltip(&title_resp, tokens, spec.title, false, TooltipSpec::new(spec.title).with_summary(tip));
+            }
             if let Some(desc) = spec.description
                 && !desc.trim().is_empty()
             {
@@ -891,7 +903,13 @@ pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &st
     );
     let size = if landscape { egui::vec2(16.0, 12.0) } else { egui::vec2(12.0, 16.0) };
     let page = Rect::from_center_size(rect.center(), size);
-    let color = if selected { t.accent } else { t.icon };
+    let color = if !enabled {
+        t.text_disabled
+    } else if selected {
+        t.accent
+    } else {
+        t.icon
+    };
     let fold = 4.0;
     let outline = vec![
         page.left_top(),
@@ -900,7 +918,7 @@ pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &st
         page.right_bottom(),
         page.left_bottom(),
     ];
-    let fill = if selected { t.accent } else { Color32::TRANSPARENT };
+    let fill = if selected { if enabled { t.accent } else { t.text_disabled } } else { Color32::TRANSPARENT };
     ui.painter().add(egui::Shape::convex_polygon(outline, fill, Stroke::new(1.2, color)));
     let corner = [page.right_top() - egui::vec2(fold, 0.0), page.right_top() + egui::vec2(-fold, fold), page.right_top() + egui::vec2(0.0, fold)];
     ui.painter().add(egui::Shape::line(corner.to_vec(), Stroke::new(1.2, if selected { t.panel_bg } else { color })));
@@ -955,4 +973,79 @@ pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str)
     let accessible = tip.to_owned();
     resp.widget_info(move || WidgetInfo::selected(Role::Button, enabled, selected, accessible.clone()));
     super::show_tooltip(&resp, &t, super::TooltipSpec::new(tip)).clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::frame_meta::FrameInspectMeta;
+    use crate::tokens::Tokens;
+    use crate::widgets::TooltipMode;
+
+    use super::{SwitchRowSpec, TickSliderSpec, TickSliderStop, ZLayer, switch_row, tick_slider};
+
+    #[test]
+    fn hv610_tick_slider_handles_nanomolar_range_without_collapsing() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut meta = FrameInspectMeta::default();
+        let stops = [
+            TickSliderStop { widget_id: Some("conc.0"), value: 0.0, label: "0" },
+            TickSliderStop { widget_id: Some("conc.half"), value: 5.0e-10, label: "0.5 nM" },
+            TickSliderStop { widget_id: Some("conc.one"), value: 1.0e-9, label: "1 nM" },
+        ];
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let spec = TickSliderSpec {
+                widget_id: "conc_slider",
+                label: "Conc",
+                value: 2.0e-10,
+                min: 0.0,
+                max: 1.0e-9,
+                step: 1.0e-10,
+                value_text: "0.2 nM",
+                ticks: &stops,
+                width: Some(160.0),
+                compact: false,
+                enabled: true,
+                disabled_reason: None,
+                tooltip: None,
+                z_layer: ZLayer::Workspace,
+            };
+            let changed = tick_slider(ui, &tokens, &mut meta, &spec);
+            assert!(changed.is_none());
+        });
+        out.textures_delta.clear();
+        assert!(meta.entries.iter().any(|e| e.widget_id == "conc_slider"));
+    }
+
+    #[test]
+    fn hv609_switch_row_propagates_disabled_reason_to_accesskit() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let tokens = Tokens::default();
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let spec = SwitchRowSpec {
+                widget_id: "test.log_scale",
+                label: "Log scale",
+                checked: false,
+                enabled: false,
+                disabled_reason: Some("Requires positive values"),
+                tooltip: None,
+                font_size: tokens.metrics.font_ui_body_pt,
+                row_height: tokens.metrics.min_hit_target_pt,
+                z_layer: ZLayer::Workspace,
+                value: json!(false),
+                tooltip_mode: TooltipMode::Standard,
+            };
+            let _ = switch_row(ui, &tokens, &mut meta, spec);
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit update");
+        let found = update.nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|l| l.contains("Log scale")) && node.description().is_some_and(|d| d.contains("Requires positive values"))
+        });
+        assert!(found, "disabled switch_row must expose disabled_reason as AccessKit description");
+    }
 }

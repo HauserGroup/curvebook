@@ -3,6 +3,7 @@
 use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
+use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
@@ -53,26 +54,19 @@ pub(super) fn render_tab_options(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>, _
 }
 
 pub(super) fn render_tab_residuals(form: &mut FormCtx<'_>, rc: TabRenderCtx<'_>) {
-    form.section_title_with_tooltip(
-        "Residual, Q-Q & Assumption Diagnostics",
-        "Residual plots, normality checks, and homoscedasticity tests are generated automatically to verify model assumptions.",
-    );
-    modal_clipped_text(
-        form,
-        "edit.diag.auto_note",
-        "status",
-        "Residual plots, Q-Q normality checks, homogeneity of variance tests, and assumption diagnostics are generated automatically on ResultSheet tabs.",
-        form.tokens.metrics.font_ui_small_pt,
-        form.tokens.text_muted,
-        true,
-    );
+    let section_title = tr(rc.locale, "stat_params.tab.diagnostics");
+    let qq_label = tr(rc.locale, "stat_params.label.qq_diagnostics");
+    let residuals_label = tr(rc.locale, "stat_params.label.residuals_table");
+    let auto_note = format!("{residuals_label} · {qq_label}");
+    form.section_title_with_tooltip(section_title, &auto_note);
+    modal_clipped_text(form, "edit.diag.auto_note", "status", &auto_note, form.tokens.metrics.font_ui_small_pt, form.tokens.text_muted, true);
 
     form.ui.add_space(4.0);
     let tokens = form.tokens;
     let z_layer = form.z_layer;
     let scent_w = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
     let def = anova_term_definition(rc.locale, AnovaTerm::BrownForsythe);
-    let label = "Homogeneity of variances (Brown\u{2013}Forsythe / Bartlett) \u{2014} computed automatically";
+    let label = def.term;
     form.horizontal(|row| {
         row.ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
         let max_text_w = (row.ui.available_width() - scent_w).max(80.0);

@@ -223,9 +223,11 @@ impl CurveBookNativeApp {
         post_hook: &mut Option<LiveControlPostHook>,
     ) -> Result<LiveControlFrameOutput, String> {
         let win_id = self.active_window_id();
-        Ok(self.runtime.window_mut(win_id)?.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
+        let win = self.runtime.window_mut(win_id)?;
+        let baseline_id = win.preference_baseline_id();
+        Ok(win.dispatch_live_control_frame_with_hook(raw_bytes, auth, conn_authenticated, |app, hook_ctx| {
             if let Some(ref mut hook) = *post_hook {
-                hook(app, hook_ctx)?;
+                hook(baseline_id, app, hook_ctx)?;
             }
             Ok(())
         })?)
@@ -306,7 +308,7 @@ impl CurveBookNativeApp {
             rolled_back: false,
             request_ok,
         };
-        let _ = hook(win.app(), &hook_ctx);
+        let _ = hook(win.preference_baseline_id(), win.app(), &hook_ctx);
     }
 
     fn begin_pending_live_action(

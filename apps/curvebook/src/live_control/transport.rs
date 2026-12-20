@@ -98,6 +98,26 @@ where
     spawn_live_control_accept_loop_with_reject(bridge, accept_next, serve_client, |_stream| {})
 }
 
+fn is_fatal_accept_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::InvalidInput
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::PermissionDenied
+            | io::ErrorKind::AddrNotAvailable
+            | io::ErrorKind::AddrInUse
+            | io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(err.raw_os_error(), Some(9 | 22 | 38 | 45 | 88 | 95)) {
+        return true;
+    }
+    false
+}
+
 /// Spawn the background non-blocking accept loop with an explicit rejection hook invoked on the
 /// accept thread whenever [`MAX_CONCURRENT_CONTROL_CLIENTS`] slots are already occupied.
 ///
@@ -137,6 +157,12 @@ where
                             err.kind(),
                             io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::TimedOut
                         ) => {}
+                    Err(err) if is_fatal_accept_error(&err) => {
+                        if !bridge.is_shutdown() {
+                            eprintln!("live control listener stopping on non-recoverable accept error: {err}");
+                        }
+                        break;
+                    }
                     Err(err) => {
                         if !bridge.is_shutdown() {
                             let should_log = last_error_log.is_none_or(|prev| prev.elapsed() >= ACCEPT_ERROR_LOG_INTERVAL);
@@ -551,5 +577,41 @@ pub fn write_busy_control_error<W: Write>(writer: &mut W) {
         let _ = writer.write_all(encoded.as_bytes());
         let _ = writer.write_all(b"\n");
         let _ = writer.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn hv_237_live_control_accept_loop_breaks_immediately_on_fatal_error() {
+        let auth = curvebook_ui_egui::ControlAuth::generate().expect("auth");
+        let (bridge, _channel) = LiveControlBridge::new(auth);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_bg = Arc::clone(&attempts);
+        let mut guard = spawn_live_control_accept_loop_with_reject(
+            bridge,
+            move || -> io::Result<()> {
+                let n = attempts_bg.fetch_add(1, Ordering::AcqRel) + 1;
+                if n == 1 {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "transient eintr"))
+                } else {
+                    Err(io::Error::new(io::ErrorKind::InvalidInput, "fatal einval"))
+                }
+            },
+            |_s, _b| Ok(()),
+            |_s| {},
+        )
+        .expect("spawn accept loop");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while attempts.load(Ordering::Acquire) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(attempts.load(Ordering::Acquire), 2, "HV-237: accept loop must break after fatal error without spinning");
+        guard.stop();
     }
 }

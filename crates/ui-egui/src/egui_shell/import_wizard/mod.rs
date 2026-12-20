@@ -522,8 +522,8 @@ fn sync_drafts_from_app(app: &UiApp, state: &mut ImportWizardEguiState) -> (Impo
     p.pos_ctrl_labels_draft = ir.plate_positive_control_labels.join(", ");
     p.cbplate_path_draft = ir.plate_template_path.clone();
     p.source_row_draft = ir.plate_source_row_index.to_string();
-    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| format!("{v}"));
-    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| format!("{v}"));
+    p.source_xmin_draft = ir.plate_source_x_min.map_or_else(String::new, |v| crate::grid_view::format_localized_draft_f64(v, &app.locale_preset));
+    p.source_xmax_draft = ir.plate_source_x_max.map_or_else(String::new, |v| crate::grid_view::format_localized_draft_f64(v, &app.locale_preset));
     p.source_val_col_draft = ir.plate_source_value_column.clone();
     p.layout_sheet_draft = ir.plate_layout_sheet_id.clone();
     p.x_grid_sheet_draft = ir.plate_x_grid_sheet_id.clone();

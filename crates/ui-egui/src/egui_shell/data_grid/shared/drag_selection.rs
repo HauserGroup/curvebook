@@ -19,10 +19,6 @@ pub(in crate::egui_shell::data_grid) fn pending_commit_key(sheet_id: &SheetId) -
     Id::unique(("column_grid_pending_commit", sheet_id.as_str()))
 }
 
-pub(in crate::egui_shell::data_grid) fn grid_focus_key(sheet_id: &SheetId) -> Id {
-    Id::unique(("column_grid_focused", sheet_id.as_str()))
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::egui_shell::data_grid) enum GridDragOrigin {
     DataCells { anchor: GridCellCoord },
@@ -518,7 +514,7 @@ pub(in crate::egui_shell::data_grid) fn prepare_grid_drag_and_autoscroll(
         }
         ui.ctx().data_mut(|d| d.remove_temp::<Option<GridDragState>>(key));
     } else {
-        ui.ctx().data_mut(|d| d.insert_temp(key, Some(drag)));
+        crate::egui_shell::insert_temp_gc(ui.ctx(), key, Some(drag));
     }
     outcome
 }
@@ -718,9 +714,8 @@ pub(in crate::egui_shell::data_grid) fn set_grid_focus_active(ui: &Ui, focused: 
     ui.data_mut(|d| d.insert_temp(Id::unique("column_grid_any_focused"), focused));
 }
 
-pub(in crate::egui_shell::data_grid) fn is_grid_focus_active(ui: &Ui, app: &UiApp, sheet_id: &SheetId) -> bool {
-    let mem_focus = ui.data(|d| d.get_temp::<bool>(Id::unique("column_grid_any_focused")).unwrap_or(false))
-        || ui.data(|d| d.get_temp::<bool>(grid_focus_key(sheet_id)).unwrap_or(false));
+pub(in crate::egui_shell::data_grid) fn is_grid_focus_active(ui: &Ui, app: &UiApp, _sheet_id: &SheetId) -> bool {
+    let mem_focus = ui.data(|d| d.get_temp::<bool>(Id::unique("column_grid_any_focused")).unwrap_or(false));
     mem_focus || app.focus_widget_id.as_deref().is_some_and(|id| id.starts_with("grid."))
 }
 

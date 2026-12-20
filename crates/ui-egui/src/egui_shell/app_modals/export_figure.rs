@@ -377,13 +377,13 @@ pub(crate) fn collect_export_preflight_issues(
     dpi: u16,
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let typography = ExportTypography::default();
+    let typography = ExportTypography::global_default();
     for sid in targets {
         let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, sid, "canvas") else {
             continue;
         };
         let issues: Vec<PreflightIssue> =
-            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, &typography, width_px, height_px, dpi) };
+            if is_vector { preflight_check_scene(&scene) } else { preflight_check_scene_for_raster(&scene, typography, width_px, height_px, dpi) };
         for issue in issues {
             if issue.severity.eq_ignore_ascii_case("info") {
                 continue;

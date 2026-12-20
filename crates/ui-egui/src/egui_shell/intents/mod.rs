@@ -28,25 +28,6 @@ use crate::power_wizard::PowerWizardState;
 use crate::theme::UiThemeMode;
 use crate::workspace_nav::{ActiveWorkspacePane, GallerySortOrder, NavigatorNestingMode};
 
-/// Target CI method cycled inside the Contingency `EditAnalysisParameters` modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContingencyCiTarget {
-    OddsRatio,
-    RelativeRisk,
-    AttributableRisk,
-    Diagnostic,
-}
-
-/// Diagnostic preview checkbox toggled inside `EditAnalysisParameters`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiagToggleFlag {
-    QqPlot,
-    Residuals,
-    Homoscedasticity,
-    Checklist,
-    Influence,
-}
-
 /// Typed `Analyze...` picker and duplicate-analysis disambiguation actions.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnalyzePickerIntent {
@@ -95,13 +76,11 @@ pub enum StatParamsIntent {
     SetTargetEstimand { estimand: Option<String> },
     SetStudyIntent { intent: Option<curvebook_doc::StudyIntent> },
     StepTwoGroupHypothetical { delta: f64 },
-    CycleContingencyCi { which: ContingencyCiTarget },
     ToggleCorrAllPairs,
     ToggleCorrHeatmap,
     TogglePcaBiplot,
     ToggleClusteringDendrogram,
     ToggleCurveCalculusGraph,
-    ToggleDiag { flag: DiagToggleFlag },
 }
 
 /// User intent captured during an `egui` pass and deferred until `!ctx.will_discard()` settles.

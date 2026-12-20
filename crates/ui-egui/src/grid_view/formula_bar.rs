@@ -270,7 +270,7 @@ fn build_autocomplete_items(
     let (start, end) = active_token_span(input, cursor_byte);
     let raw_token = input.get(start..end).unwrap_or("");
     let bracket_mode = raw_token.starts_with('[');
-    let query = raw_token.trim_start_matches('[').trim().to_ascii_lowercase();
+    let query = raw_token.trim_start_matches('[').trim().to_lowercase();
 
     let mut items = Vec::new();
     collect_column_completions(sheet, target_col, bracket_mode, &query, &mut items);
@@ -278,7 +278,7 @@ fn build_autocomplete_items(
     if !bracket_mode {
         collect_info_completions(doc, &query, &mut items);
         for &(label, insert_text, kind, detail) in FORMULA_BUILTINS {
-            if query.is_empty() || label.to_ascii_lowercase().starts_with(&query) {
+            if query.is_empty() || label.to_lowercase().starts_with(&query) {
                 items.push(FormulaAutocompleteItem {
                     label: String::from(label),
                     insert_text: String::from(insert_text),
@@ -310,7 +310,7 @@ fn collect_column_completions(
         if Some(idx) == target_col {
             continue;
         }
-        let lower = var.title.to_ascii_lowercase();
+        let lower = var.title.to_lowercase();
         let matches = if query.is_empty() {
             true
         } else if bracket_mode {
@@ -337,7 +337,7 @@ fn collect_info_completions(doc: Option<&ProjectDocument>, query: &str, out: &mu
     };
     for info in &d.info_sheets {
         for c in &info.constants {
-            let lower = c.name.to_ascii_lowercase();
+            let lower = c.name.to_lowercase();
             if query.is_empty() || lower.contains(query) {
                 out.push(FormulaAutocompleteItem {
                     label: format!("Info(\"{}\")", c.name),
@@ -369,7 +369,7 @@ fn score_completion(item: &FormulaAutocompleteItem, query: &str) -> (u8, usize) 
         FormulaAutocompleteKind::WindowFunction => 4,
         FormulaAutocompleteKind::Constant => 5,
     };
-    let exact_prefix = usize::from(!query.is_empty() && !item.label.trim_start_matches('[').to_ascii_lowercase().starts_with(query));
+    let exact_prefix = usize::from(!query.is_empty() && !item.label.trim_start_matches('[').to_lowercase().starts_with(query));
     (rank_kind, exact_prefix)
 }
 

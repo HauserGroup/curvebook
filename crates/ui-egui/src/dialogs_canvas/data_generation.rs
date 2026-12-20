@@ -259,6 +259,19 @@ impl Default for SimulatedDistColumnDraft {
 }
 
 impl SimulatedDistColumnDraft {
+    /// Validate that the active distribution's parameters are finite and within domain bounds.
+    #[must_use]
+    pub fn has_valid_params(&self) -> bool {
+        match self.distribution {
+            SimDistKind::Uniform => self.min.is_finite() && self.max.is_finite() && self.min < self.max,
+            SimDistKind::Gaussian => self.mean.is_finite() && self.sd.is_finite() && self.sd >= 0.0,
+            SimDistKind::LogNormal => self.mean_log.is_finite() && self.sd_log.is_finite() && self.sd_log >= 0.0,
+            SimDistKind::Binomial => self.p.is_finite() && (0.0..=1.0).contains(&self.p),
+            SimDistKind::Poisson => self.lambda.is_finite() && self.lambda >= 0.0,
+            SimDistKind::Exponential => self.rate.is_finite() && self.rate > 0.0,
+        }
+    }
+
     /// Convert draft column into `table.simulateDistributions` column JSON object.
     #[must_use]
     pub fn to_engine_json(&self) -> Value {
@@ -302,7 +315,7 @@ impl SimulateDistributionsDialogState {
     /// Emit `table.simulateDistributions` engine command intent.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
-        if self.columns.is_empty() || self.n_rows == 0 {
+        if self.columns.is_empty() || self.n_rows == 0 || !self.columns.iter().all(SimulatedDistColumnDraft::has_valid_params) {
             return None;
         }
         let cols: Vec<Value> = self.columns.iter().map(SimulatedDistColumnDraft::to_engine_json).collect();
@@ -392,5 +405,16 @@ mod tests {
         let many_arms = (0..12).map(|i| format!("Arm{i}:900")).collect::<Vec<_>>().join(", ");
         assert!(rg.set_groups_from_str(&many_arms).is_err(), "sum exceeding cap must fail cleanly without overflow");
         assert!(rg.set_groups_from_str(&format!("Control:{}, Treatment:1", usize::MAX / 2)).is_err());
+    }
+
+    #[test]
+    fn hv624_simulate_distributions_rejects_invalid_and_non_finite_parameters() {
+        let mut sim = SimulateDistributionsDialogState::default();
+        sim.columns[0].sd = -1.0; // Negative Gaussian SD
+        assert!(sim.commit_intent().is_none(), "negative Gaussian SD must be rejected");
+        sim.columns[0].sd = f64::NAN;
+        assert!(sim.commit_intent().is_none(), "NaN SD must be rejected");
+        sim.columns[0].sd = 1.5;
+        assert!(sim.commit_intent().is_some(), "valid finite Gaussian params must succeed");
     }
 }

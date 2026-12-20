@@ -195,15 +195,10 @@ pub(super) fn render_annotations_tab(
     let has_cld = gs.spec.compact_letter_display.is_some();
     let has_pairwise = bracket_count > 0 || has_cld;
 
-    let manual_heading = if has_pairwise {
-        format!("Custom {} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len())
-    } else {
-        format!("{} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len())
-    };
+    let manual_heading = format!("{} ({})", tr(locale, "inspector.graph.tab.annotations"), gs.spec.annotations.len());
     studio_subheader_with_tooltip(ui, tokens, &manual_heading, tr(locale, "tooltip.studio.annotations.custom"));
     if gs.spec.annotations.is_empty() {
-        let empty_msg = if has_pairwise { "No custom annotations yet." } else { tr(locale, "inspector.annotations.empty") };
-        widgets::dim_name(ui, empty_msg);
+        widgets::dim_name(ui, tr(locale, "inspector.annotations.empty"));
     } else {
         for (idx, ann) in gs.spec.annotations.iter().enumerate() {
             let summary = match ann {
@@ -283,12 +278,12 @@ pub(super) fn render_annotations_tab(
     };
     studio_subheader_with_tooltip(ui, tokens, &pw_heading, tr(locale, "tooltip.studio.annotations.pairwise"));
     if has_pairwise {
+        let brackets_lbl = tr(locale, "pairwise.active_brackets");
+        let cld_lbl = tr(locale, "cmd.graph.setCompactLetterDisplay");
         let pw_summary = match (bracket_count, has_cld) {
-            (1, false) => String::from("1 significance bracket active"),
-            (n, false) => format!("{n} significance brackets active"),
-            (0, true) => String::from("Compact letter display (CLD) active"),
-            (1, true) => String::from("1 significance bracket & CLD active"),
-            (n, true) => format!("{n} significance brackets & CLD active"),
+            (0, true) => cld_lbl.to_owned(),
+            (n, false) => format!("{brackets_lbl}: {n}"),
+            (n, true) => format!("{brackets_lbl}: {n} · {cld_lbl}"),
         };
         widgets::dim_name(ui, &pw_summary);
         ui.add_space(gap);
@@ -487,7 +482,11 @@ pub(super) fn render_canvas_tab(
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
     studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.canvas.heading"), tr(locale, "tooltip.studio.canvas.heading"));
-    widgets::dim_name(ui, &format!("{:.1} × {:.1} pt", gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height));
+    let dims = crate::grid_view::localize_decimal_str(
+        format!("{:.1} × {:.1} pt", gs.spec.canvas_size_pt.width, gs.spec.canvas_size_pt.height),
+        &app.locale_preset,
+    );
+    widgets::dim_name(ui, &dims);
 
     ui.add_space(gap);
     widgets::dim_name(ui, tr(locale, "inspector.canvas.paper_background"));

@@ -696,13 +696,17 @@ impl CanvasDialogState {
 
     /// Refresh [`Self::preflight_issues`] directly from a compiled [`ChartScene`] (`QOL-8`, `FD12`).
     pub fn refresh_preflight(&mut self, scene: &ChartScene) {
+        self.refresh_preflight_with_typography(scene, curvebook_text::ExportTypography::global_default());
+    }
+
+    /// Refresh [`Self::preflight_issues`] using an explicit [`curvebook_text::ExportTypography`].
+    pub fn refresh_preflight_with_typography(&mut self, scene: &ChartScene, typography: &curvebook_text::ExportTypography) {
         self.preflight_issues = if self.export_figure.format.is_vector() {
             curvebook_chart::preflight_check_scene(scene)
         } else {
-            let typography = curvebook_text::ExportTypography::default();
             curvebook_chart::preflight_check_scene_for_raster(
                 scene,
-                &typography,
+                typography,
                 self.export_figure.width_px,
                 self.export_figure.height_px,
                 self.export_figure.dpi,

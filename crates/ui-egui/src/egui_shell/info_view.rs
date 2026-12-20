@@ -1211,7 +1211,7 @@ fn render_notes_pane(
             egui::ScrollArea::vertical().id_salt(("egui_shell.info.notes", info.id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
                 if state.notes_preview_mode {
                     let raw = state.notes_draft.as_ref().map_or(info.notes_markdown.as_str(), |(_, s)| s.as_str());
-                    let expanded = expand_template_hooks(raw, |token| resolve_info_hook_preview(doc, info, token));
+                    let expanded = expand_template_hooks(raw, |token| resolve_hook_preview(doc, Some(info), &ctx.app.locale_preset, token));
                     render_formatted_markdown_preview(ui, &expanded, tokens);
                 } else if let Some((_, draft)) = state.notes_draft.as_mut() {
                     let avail_w = ui.available_width().max(80.0);
@@ -1272,25 +1272,50 @@ fn render_notes_pane(
     });
 }
 
-fn resolve_info_hook_preview(doc: &ProjectDocument, current_info: &InfoSheet, token: &str) -> Option<String> {
+fn format_hook_result_scalar(value: f64, locale_preset: &LocalePreset) -> String {
+    let raw = curvebook_math::format::format_adaptive_scalar(value, 4);
+    crate::grid_view::localize_decimal_str(raw, locale_preset)
+}
+
+/// Resolve `{{info:...}}` and `{{result:...}}` template hooks for Info-sheet notes and
+/// floating-note overlays using `locale_preset` and `owning_info` (falling back to
+/// `doc.info_sheets.first()` for unscoped `{{info:Name}}` hooks on non-info sheets).
+pub(crate) fn resolve_hook_preview(
+    doc: &ProjectDocument,
+    owning_info: Option<&InfoSheet>,
+    locale_preset: &LocalePreset,
+    token: &str,
+) -> Option<String> {
     let trimmed = token.trim();
     if let Some(rest) = trimmed.strip_prefix("info:") {
         let mut parts = rest.splitn(2, ':');
         let first = parts.next()?.trim();
         if let Some(second) = parts.next() {
-            return doc.info_sheet(&SheetId::new(first)).and_then(|s| s.get_constant(second)).map(|c| c.value.display_text());
+            return doc
+                .info_sheet(&SheetId::new(first))
+                .and_then(|s| s.get_constant(second))
+                .map(|c| format_localized_constant_value(&c.value, locale_preset));
         }
-        return current_info.get_constant(first).map(|c| c.value.display_text());
+        return owning_info
+            .or_else(|| doc.info_sheets.first())
+            .and_then(|s| s.get_constant(first))
+            .map(|c| format_localized_constant_value(&c.value, locale_preset));
     }
     if let Some(rest) = trimmed.strip_prefix("result:") {
         let parts: Vec<&str> = rest.split(':').map(str::trim).collect();
         if let [sid, key] = parts.as_slice() {
-            return doc.result_sheet(&SheetId::new(*sid)).and_then(|rs| rs.lookup_scalar(key, None)).map(|v| format!("{v:.4}"));
+            return doc
+                .result_sheet(&SheetId::new(*sid))
+                .and_then(|rs| rs.lookup_scalar(key, None))
+                .map(|v| format_hook_result_scalar(v, locale_preset));
         }
         if let [sid, ds, key] = parts.as_slice()
             && let Ok(idx) = ds.parse::<usize>()
         {
-            return doc.result_sheet(&SheetId::new(*sid)).and_then(|rs| rs.lookup_scalar(key, Some(idx))).map(|v| format!("{v:.4}"));
+            return doc
+                .result_sheet(&SheetId::new(*sid))
+                .and_then(|rs| rs.lookup_scalar(key, Some(idx)))
+                .map(|v| format_hook_result_scalar(v, locale_preset));
         }
     }
     None

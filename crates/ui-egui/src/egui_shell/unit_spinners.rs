@@ -443,7 +443,9 @@ fn handle_chip_keyboard(
             state.drag_current_value = next;
             state.last_committed_value = Some(next);
             *committed_value = Some(next);
-        } else if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
+        } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
+            || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
+        {
             state.editing = true;
             state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
@@ -966,8 +968,13 @@ pub fn parse_scrub_text_input(raw: &str, default_unit: ScrubUnitKind, preset: &L
 }
 
 fn format_display_number(value: f64, decimals: usize, preset: &LocalePreset) -> String {
-    let raw = format!("{value:.prec$}", prec = decimals);
-    if preset.decimal_separator == '.' { raw } else { raw.replace('.', &preset.decimal_separator.to_string()) }
+    let min_fixed = 0.5 * 10f64.powi(-(decimals.min(12) as i32));
+    let raw = if value != 0.0 && value.is_finite() && value.abs() < min_fixed {
+        curvebook_math::format::format_sig_figs_trimmed(value, decimals.max(3))
+    } else {
+        format!("{value:.prec$}", prec = decimals)
+    };
+    crate::grid_view::localize_decimal_str(raw, preset)
 }
 
 #[cfg(test)]

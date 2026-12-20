@@ -908,9 +908,6 @@ fn commit_edit_params_action(app: &mut UiApp, action: &str) -> Result<Value, Eng
     if let Some(err) = app.egui_views.stats_modals.numeric_field_errors.values().next() {
         return Err(bad_input(err.clone()));
     }
-    if let Some(err) = app.canvas_dialogs.edit_params.unsupported_contingency_ci_error() {
-        return Err(bad_input(err));
-    }
     if let Some(err) = app.canvas_dialogs.edit_params.dunnett_control_error(app.document()) {
         return Err(bad_input(err));
     }

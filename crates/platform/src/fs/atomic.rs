@@ -104,9 +104,36 @@ impl StagedSibling {
     }
 }
 
+fn set_readonly_best_effort(path: &Path, readonly: bool) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() != readonly {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = perms.mode();
+                let next_mode = if readonly { mode & !0o222 } else { mode | 0o200 };
+                perms.set_mode(next_mode);
+            }
+            #[cfg(not(unix))]
+            {
+                perms.set_readonly(readonly);
+            }
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
 impl Drop for StagedSibling {
     fn drop(&mut self) {
-        if self.armed && !self.path.as_os_str().is_empty() {
+        if self.armed
+            && !self.path.as_os_str().is_empty()
+            && let Err(err) = std::fs::remove_file(&self.path)
+            && err.kind() == ErrorKind::PermissionDenied
+        {
+            // On Windows, a read-only staged sibling cannot be unlinked until its read-only
+            // attribute is cleared (`HV-274`).
+            set_readonly_best_effort(&self.path, false);
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -218,7 +245,21 @@ where
     }
     let parent = validate_target_path(&resolved_target)?;
     let had_existing = existing_perms.is_some();
-    let staged = write_staged_sibling(parent, &resolved_target, "tmp", bytes, existing_perms)?;
+    #[cfg(windows)]
+    let (stage_perms, restore_readonly_after_rename) = if !guard.refuse_readonly && existing_perms.as_ref().is_some_and(Permissions::readonly) {
+        (
+            existing_perms.map(|mut perms| {
+                perms.set_readonly(false);
+                perms
+            }),
+            true,
+        )
+    } else {
+        (existing_perms, false)
+    };
+    #[cfg(not(windows))]
+    let stage_perms = existing_perms;
+    let staged = write_staged_sibling(parent, &resolved_target, "tmp", bytes, stage_perms)?;
     if had_existing && guard.preserve_os_metadata {
         preserve_macos_metadata_best_effort(&resolved_target, staged.path());
     }
@@ -237,6 +278,31 @@ where
     {
         return Err(PlatformError::ModifiedExternally { path: resolved_target.display().to_string() });
     }
+    #[cfg(windows)]
+    {
+        let cleared_target_readonly = if !guard.refuse_readonly
+            && let Ok(meta) = std::fs::metadata(&resolved_target)
+            && meta.permissions().readonly()
+        {
+            let mut writable = meta.permissions();
+            writable.set_readonly(false);
+            std::fs::set_permissions(&resolved_target, writable)
+                .map_err(|err| io_err(&format!("clear read-only attribute on `{}`", resolved_target.display()), &err))?;
+            true
+        } else {
+            false
+        };
+        if let Err(err) = staged.persist_to(&resolved_target) {
+            if cleared_target_readonly {
+                set_readonly_best_effort(&resolved_target, true);
+            }
+            return Err(err);
+        }
+        if restore_readonly_after_rename || cleared_target_readonly {
+            set_readonly_best_effort(&resolved_target, true);
+        }
+    }
+    #[cfg(not(windows))]
     staged.persist_to(&resolved_target)?;
 
     sync_dir(parent)?;
@@ -544,5 +610,40 @@ mod tests {
         let (xattrs, acls) = parse_macos_ls_le_at_d(combined);
         assert_eq!(xattrs, vec!["com.apple.FinderInfo", "com.apple.metadata:_kMDItemUserTags"]);
         assert_eq!(acls, vec!["group:everyone deny delete", "user:alice allow read,write"]);
+    }
+
+    #[test]
+    fn write_atomic_guarded_refuse_readonly_false_replaces_and_cleans_up_staged_on_hook_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "cb-hv274-readonly-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("readonly.dat");
+        std::fs::write(&target, b"original").expect("write original");
+        let mut perms = std::fs::metadata(&target).expect("metadata").permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&target, perms).expect("set readonly");
+
+        let force_guard = AtomicWriteGuard::default().with_refuse_readonly(false);
+
+        // Failing pre-rename hook must clean up the staged sibling (even if read-only) and preserve original.
+        let hook_err =
+            super::write_atomic_guarded_with_hook(&target, b"aborted", &force_guard, |_| Err(std::io::Error::other("simulated pre-rename failure")));
+        assert!(hook_err.is_err());
+        let entries_after_abort: Vec<_> = std::fs::read_dir(&dir).expect("read_dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(entries_after_abort.len(), 1, "HV-274: staged temp file must not leak: {entries_after_abort:?}");
+        assert_eq!(std::fs::read(&target).expect("read original"), b"original");
+
+        // Succeeding write replaces target cleanly and leaves zero temp siblings.
+        let _fp = super::write_atomic_guarded(&target, b"updated", &force_guard).expect("overwrite readonly target");
+        assert_eq!(std::fs::read(&target).expect("read updated"), b"updated");
+        assert!(std::fs::metadata(&target).expect("post meta").permissions().readonly(), "readonly permission should be preserved");
+        let entries_after_ok: Vec<_> = std::fs::read_dir(&dir).expect("read_dir").flatten().map(|e| e.file_name()).collect();
+        assert_eq!(entries_after_ok.len(), 1);
+
+        super::set_readonly_best_effort(&target, false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

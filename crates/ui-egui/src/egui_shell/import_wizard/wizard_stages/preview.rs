@@ -520,8 +520,8 @@ fn apply_wizard_grid_transforms(
     let mut unstack_warning = None;
     let mut unstack_error = None;
     if !state.filter_predicate_draft.trim().is_empty() {
-        let needle = state.filter_predicate_draft.trim().to_ascii_lowercase();
-        grid.retain(|row| row.iter().any(|c| format_cell_display(c, &app.locale_preset).to_ascii_lowercase().contains(&needle)));
+        let needle = state.filter_predicate_draft.trim().to_lowercase();
+        grid.retain(|row| row.iter().any(|c| format_cell_display(c, &app.locale_preset).to_lowercase().contains(&needle)));
     }
     if let Some((r0, r1)) = wiz.filter.row_window {
         if r0 <= r1 && r0 < grid.len() {

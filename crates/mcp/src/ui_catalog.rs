@@ -1175,9 +1175,9 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         headless: HeadlessReach::Partial(&["project.open"]),
     },
     UiCommandSpec {
-        id: "file.saveAs",
+        id: "file.save_as",
         label: "Save As\u{2026}",
-        shortcut: "",
+        shortcut: "Cmd+Shift+S",
         params_doc: "{}",
         summary: "Save a copy of the active project to a new path via the native save dialog.",
         beginner: "Opens a system save dialog to write the active project to a chosen `.curvebook` file path.",
@@ -1185,7 +1185,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         headless: HeadlessReach::Partial(&["project.save"]),
     },
     UiCommandSpec {
-        id: "file.openUnpackedDir",
+        id: "file.open_unpacked_dir",
         label: "Open Unpacked Folder\u{2026}",
         shortcut: "",
         params_doc: "{}",
