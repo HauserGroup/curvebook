@@ -34,10 +34,13 @@ fn xy_x_active_at(xy: &curvebook_doc::XyTable, row: usize, sub: usize, x_subs: u
 }
 
 fn xy_x_cell_flags(xy: &curvebook_doc::XyTable, row: usize, sub: usize, x_subs: usize) -> (bool, bool, bool) {
-    let cell = if x_subs > 1 { xy.x_cells.get(row).and_then(|subs| subs.get(sub)) } else { xy.x_cells.get(row).and_then(|subs| subs.first()) };
-    match cell {
-        Some(c) => (c.excluded, is_ignored_non_numeric_cell(c), !c.is_empty() || c.excluded),
-        None => (false, false, false),
+    if x_subs > 1 {
+        match xy.x_cells.get(row).and_then(|subs| subs.get(sub)) {
+            Some(c) => (c.excluded, is_ignored_non_numeric_cell(c), !c.is_empty() || c.excluded),
+            None => (false, false, false),
+        }
+    } else {
+        xy.x_cell_audit_at(row)
     }
 }
 

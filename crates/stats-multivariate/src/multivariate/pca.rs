@@ -205,15 +205,22 @@ pub fn pca_analysis_cancellable(
     let dec = svd(&x_norm)?;
 
     let k_comp = n.min(p);
-    let mut eigenvalues = vec![0.0_f64; k_comp];
-    for (i, &s) in dec.singular_values.iter().take(k_comp).enumerate() {
-        eigenvalues[i] = s * s;
-    }
-    let total_var: f64 = eigenvalues.iter().sum();
-    if !total_var.is_finite() || total_var <= 0.0 {
+    let s_max = dec.singular_values.iter().take(k_comp).copied().fold(0.0_f64, f64::max);
+    if !s_max.is_finite() || s_max <= 0.0 {
         return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
     }
-    let variance_proportion: Vec<f64> = eigenvalues.iter().map(|&ev| ev / total_var).collect();
+    let mut eigenvalues = vec![0.0_f64; k_comp];
+    let mut norm_sq = vec![0.0_f64; k_comp];
+    for (i, &s) in dec.singular_values.iter().take(k_comp).enumerate() {
+        eigenvalues[i] = s * s;
+        let ratio = s / s_max;
+        norm_sq[i] = ratio * ratio;
+    }
+    let norm_total: f64 = norm_sq.iter().sum();
+    if !norm_total.is_finite() || norm_total <= 0.0 {
+        return Err(StatsError::ZeroVariance { context: "PCA covariance matrix" }.into());
+    }
+    let variance_proportion: Vec<f64> = norm_sq.iter().map(|&nsq| nsq / norm_total).collect();
     let mut cumulative_proportion = Vec::with_capacity(k_comp);
     let mut run = 0.0_f64;
     for &vp in &variance_proportion {
@@ -221,8 +228,12 @@ pub fn pca_analysis_cancellable(
         cumulative_proportion.push(run.min(1.0));
     }
 
-    let kaiser_thresh = if standardize { 1.0 } else { total_var / (p as f64) };
-    let kaiser_components = eigenvalues.iter().filter(|&&ev| ev > kaiser_thresh).count();
+    let kaiser_components = if standardize {
+        eigenvalues.iter().filter(|&&ev| ev > 1.0).count()
+    } else {
+        let norm_kaiser_thresh = norm_total / (p as f64);
+        norm_sq.iter().filter(|&&nsq| nsq > norm_kaiser_thresh).count()
+    };
 
     // Loadings V (p x k_comp) with deterministic sign convention (Jolliffe 2002): orient each
     // component j so its largest-magnitude loading (breaking near-ties within relative 1e-12 by

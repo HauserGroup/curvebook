@@ -403,7 +403,7 @@ fn impute_column_pmm(
         }
 
         // Break boundary ties fairly so discrete predictors draw across the tied donor pool.
-        let cutoff = pool[donors_k - 1].1 + 1.0e-12 * target_pred.abs().max(1.0);
+        let cutoff = pool[donors_k - 1].1 + 1.0e-12 * target_pred.abs().max(pool[donors_k - 1].1);
         while left > 0 {
             let (v, o) = obs_sorted[left - 1];
             let d = (v - target_pred).abs();
@@ -726,11 +726,22 @@ mod tests {
     }
 
     #[test]
-    fn is_cancelled_observes_atomic_cancel_flag() {
-        assert!(!is_cancelled(None));
-        let flag = AtomicBool::new(false);
-        assert!(!is_cancelled(Some(&flag)));
-        flag.store(true, Ordering::Relaxed);
-        assert!(is_cancelled(Some(&flag)));
+    fn mice_predictive_mean_matching_cancellable_honors_cancel_flag() {
+        let labels = vec![String::from("X"), String::from("Y")];
+        let cols = vec![
+            vec![Some(1.0), Some(2.0), Some(3.0), Some(4.0), Some(5.0), Some(6.0)],
+            vec![Some(2.0), None, Some(6.0), Some(8.0), None, Some(12.0)],
+        ];
+        let cfg = MultipleImputationConfig {
+            imputations_m: 3,
+            max_iters: 5,
+            seed: 42,
+            response_col: None,
+            predictor_cols: Vec::new(),
+            confidence: ConfidenceLevel::DEFAULT_95,
+        };
+        let flag = AtomicBool::new(true);
+        let err = mice_predictive_mean_matching_cancellable(&labels, &cols, &cfg, Some(&flag)).expect_err("pre-set cancel flag must abort MICE");
+        assert!(matches!(err, CancellableStatsError::Cancelled));
     }
 }

@@ -237,7 +237,7 @@ fn run_hartigan_wong(rows: &[Vec<f64>], init_centers: &[Vec<f64>], max_iters: us
                 }
                 let nl = counts[l] as f64;
                 let r2 = (nl / (nl + 1.0)) * sq_euclidean(r, cent);
-                if r2 < best_r2 - 1e-14 * r1.max(1.0) {
+                if r2 < best_r2 - 1e-14 * r1 {
                     best_r2 = r2;
                     best_l2 = l;
                 }
@@ -269,7 +269,7 @@ fn run_hartigan_wong(rows: &[Vec<f64>], init_centers: &[Vec<f64>], max_iters: us
                 let n2 = counts[l2] as f64;
                 let r1 = (n1 / (n1 - 1.0)) * sq_euclidean(r, &centroids[l1]);
                 let r2 = (n2 / (n2 + 1.0)) * sq_euclidean(r, &centroids[l2]);
-                if r2 < r1 - 1e-14 * r1.max(1.0) {
+                if r2 < r1 - 1e-14 * r1 {
                     transfer_point(i, l1, l2, &mut centroids, &mut counts);
                     ic1[i] = l2;
                     ic2[i] = l1;
@@ -338,7 +338,7 @@ fn run_macqueen(rows: &[Vec<f64>], init_centers: &[Vec<f64>], max_iters: usize) 
                     continue;
                 }
                 let d2 = sq_euclidean(r, cent);
-                if d2 < best_d - 1e-14 * best_d.max(1.0) {
+                if d2 < best_d - 1e-14 * best_d {
                     best_d = d2;
                     best_c = c_idx;
                 }
@@ -553,7 +553,7 @@ fn finite_opt(v: f64) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
-fn sym_log_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
+fn sym_scaled_eigen_and_log_det(mat: &DenseMatrix) -> Option<(f64, f64, curvebook_math::SymEigen)> {
     let p = mat.nrows();
     if p == 0 || mat.ncols() != p {
         return None;
@@ -577,9 +577,12 @@ fn sym_log_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
         }
         log_det += ev.ln();
     }
-    if !log_det.is_finite() {
-        return None;
-    }
+    log_det.is_finite().then_some((log_det, scale, eig))
+}
+
+fn sym_log_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
+    let p = mat.nrows();
+    let (log_det, scale, eig) = sym_scaled_eigen_and_log_det(mat)?;
     let mut inv_data = vec![0.0_f64; p * p];
     for (k_i, &ev) in eig.eigenvalues.iter().enumerate() {
         let inv_ev = 1.0 / (ev * scale);
@@ -600,30 +603,7 @@ fn sym_log_det_and_inv(mat: &DenseMatrix) -> Option<(f64, DenseMatrix)> {
 }
 
 fn sym_log_det_only(mat: &DenseMatrix) -> Option<f64> {
-    let p = mat.nrows();
-    if p == 0 || mat.ncols() != p {
-        return None;
-    }
-    let scale = (0..p).flat_map(|i| (0..p).map(move |j| mat.get(i, j).unwrap_or(0.0).abs())).fold(0.0_f64, f64::max);
-    if !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let scaled_data: Vec<f64> = (0..p).flat_map(|i| (0..p).map(move |j| mat.get(i, j).unwrap_or(0.0) / scale)).collect();
-    let scaled_mat = DenseMatrix::from_row_major(p, p, scaled_data).ok()?;
-    let eig = sym_eigen(&scaled_mat).ok()?;
-    let max_ev = eig.eigenvalues.iter().copied().fold(0.0_f64, f64::max);
-    if !max_ev.is_finite() || max_ev <= 0.0 {
-        return None;
-    }
-    let tol = 1e-14 * max_ev;
-    let mut log_det = (p as f64) * scale.ln();
-    for &ev in &eig.eigenvalues {
-        if !ev.is_finite() || ev <= tol {
-            return None;
-        }
-        log_det += ev.ln();
-    }
-    log_det.is_finite().then_some(log_det)
+    sym_scaled_eigen_and_log_det(mat).map(|(log_det, _, _)| log_det)
 }
 
 fn compute_davies_bouldin(centroids: &[Vec<f64>], scatters: &[f64], k: usize) -> Option<f64> {
@@ -1244,7 +1224,7 @@ fn vote_argmax(pairs: &[(usize, Option<f64>)], name: &'static str) -> ConsensusI
     for &(k, val) in pairs {
         if let Some(v) = val
             && v.is_finite()
-            && best.is_none_or(|(_, bv)| v > bv + 1e-12)
+            && best.is_none_or(|(_, bv)| v > bv + 1e-12 * bv.abs().max(v.abs()))
         {
             best = Some((k, v));
         }
@@ -1260,7 +1240,7 @@ fn vote_argmin(pairs: &[(usize, Option<f64>)], name: &'static str) -> ConsensusI
     for &(k, val) in pairs {
         if let Some(v) = val
             && v.is_finite()
-            && best.is_none_or(|(_, bv)| v < bv - 1e-12)
+            && best.is_none_or(|(_, bv)| v < bv - 1e-12 * bv.abs().max(v.abs()))
         {
             best = Some((k, v));
         }
@@ -1281,7 +1261,7 @@ fn vote_max_first_drop(pairs: &[(usize, Option<f64>)], name: &'static str, k_min
         }
         if let (Some(v_prev), Some(v_cur)) = (w[0].1, w[1].1) {
             let drop = v_prev - v_cur;
-            if drop.is_finite() && best.is_none_or(|(_, bd)| drop > bd + 1e-12) {
+            if drop.is_finite() && best.is_none_or(|(_, bd)| drop > bd + 1e-12 * bd.abs().max(drop.abs())) {
                 best = Some((cand_k, drop));
             }
         }
@@ -1305,7 +1285,7 @@ fn vote_max_first_rise(pairs: &[(usize, Option<f64>)], name: &'static str, k_min
         }
         if let (Some(v_prev), Some(v_cur)) = (w[0].1, w[1].1) {
             let rise = v_cur - v_prev;
-            if rise.is_finite() && best.is_none_or(|(_, br)| rise > br + 1e-12) {
+            if rise.is_finite() && best.is_none_or(|(_, br)| rise > br + 1e-12 * br.abs().max(rise.abs())) {
                 best = Some((cand_k, rise));
             }
         }
@@ -1335,11 +1315,8 @@ fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize
             let better = match best {
                 None => true,
                 Some((_, bd)) => {
-                    if maximize {
-                        d2 > bd + 1e-12
-                    } else {
-                        d2 < bd - 1e-12
-                    }
+                    let tol = 1e-12 * bd.abs().max(d2.abs());
+                    if maximize { d2 > bd + tol } else { d2 < bd - tol }
                 }
             };
             if better {
@@ -1357,38 +1334,12 @@ fn vote_second_diff(pairs: &[(usize, Option<f64>)], name: &'static str, maximize
     }
 }
 
-fn build_k1_validity_indices(
-    rows: &[Vec<f64>],
-    dist_mat: &[Vec<f64>],
-    grand_mean: &[f64],
-    w1: f64,
-    wcss_by_k: &[(usize, f64)],
-) -> Result<KMeansValidityIndices, StatsError> {
-    let n = rows.len();
-    let p = grand_mean.len();
+fn build_k1_validity_indices(n: usize, ctx: &PrecomputedValidityContext, wcss_by_k: &[(usize, f64)]) -> KMeansValidityIndices {
     let m_pairs = n * (n - 1) / 2;
-    let mut sw = 0.0_f64;
-    for i in 0..n {
-        for j in (i + 1)..n {
-            sw += dist_mat[i][j];
-        }
-    }
+    let sw = ctx.dist_prefix.last().copied().unwrap_or(0.0);
     let mean_within_dist = if m_pairs > 0 { finite_opt(sw / (m_pairs as f64)) } else { None };
-    let mut t_data = vec![0.0_f64; p * p];
-    for r in rows {
-        for a in 0..p {
-            let da = r[a] - grand_mean[a];
-            for b in a..p {
-                let db = r[b] - grand_mean[b];
-                t_data[a * p + b] += da * db;
-                if a != b {
-                    t_data[b * p + a] += da * db;
-                }
-            }
-        }
-    }
-    let t_mat = DenseMatrix::from_row_major(p, p, t_data)?;
-    let log_det_t = sym_log_det_only(&t_mat);
+    let log_det_t = ctx.log_det_t;
+    let w1 = ctx.tss;
     let marriot = log_det_t.and_then(|ld| finite_opt(ld.exp()));
     let rubin = log_det_t.map(|_| 1.0);
     let friedman = log_det_t.map(|_| 0.0);
@@ -1396,7 +1347,7 @@ fn build_k1_validity_indices(
         .iter()
         .find(|&&(kk, _)| kk == 2)
         .and_then(|&(_, w2)| if w2 > 1e-30 && n > 2 { finite_opt((w1 / w2 - 1.0) * ((n - 2) as f64)) } else { None });
-    Ok(KMeansValidityIndices {
+    KMeansValidityIndices {
         k: 1,
         mean_within_dist,
         mean_between_dist: Some(0.0),
@@ -1416,7 +1367,7 @@ fn build_k1_validity_indices(
         ratkowsky: None,
         rubin,
         silhouette: None,
-    })
+    }
 }
 
 /// Evaluate all 17 consensus optimal-*k* indices (Charrad et al. 2014; Tibshirani et al. 2001)
@@ -1479,7 +1430,6 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
 
     let dist_mat = pairwise_distance_matrix(rows, distance)?;
     let validity_ctx = PrecomputedValidityContext::build(rows, &dist_mat)?;
-    let grand_mean = &validity_ctx.grand_mean;
     let w1 = validity_ctx.tss;
 
     // Evaluate neighbors k_min - 1 and k_max + 1 so difference-based criteria (Ball-Hall,
@@ -1501,7 +1451,7 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
 
     let mut extended_metrics = Vec::with_capacity(eval_max - eval_min + 1);
     if eval_min == 1 {
-        extended_metrics.push(build_k1_validity_indices(rows, &dist_mat, grand_mean, w1, &wcss_by_k)?);
+        extended_metrics.push(build_k1_validity_indices(n, &validity_ctx, &wcss_by_k));
     }
     for k in eval_min.max(2)..=eval_max {
         if is_cancelled(cancelled) {

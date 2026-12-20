@@ -47,7 +47,8 @@ use curvebook_stats_core::common::{
 };
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::exact_min_p::{
-    build_family_unreachable_alpha_note, build_unreachable_alpha_note, exact_min_p_family_after_multiplicity, exact_min_p_spearman,
+    EXACT_MIN_P_CHECKLIST_LABEL, build_family_unreachable_alpha_note, build_unreachable_alpha_note, exact_min_p_family_after_multiplicity,
+    exact_min_p_spearman, format_p_threshold, is_exact_alpha_unreachable,
 };
 use curvebook_stats_core::multiplicity::MultiplicityProcedure;
 
@@ -138,20 +139,51 @@ fn run_correlation_matrix_branch(
     }
     if method == CorrelationMethod::Spearman {
         let mut defined_raw_mins = Vec::new();
+        let mut is_exact_pair = Vec::new();
         for i in 0..p_vars {
             for j in (i + 1)..p_vars {
                 if res.r_matrix[i][j].is_finite() {
                     let n_ij = res.n_matrix[i][j];
-                    let raw_min = if n_ij <= 9 { exact_min_p_spearman(n_ij).unwrap_or(1.0) } else { 0.0 };
+                    let exact = n_ij <= 9;
+                    let raw_min = if exact { exact_min_p_spearman(n_ij).unwrap_or(1.0) } else { 0.0 };
                     defined_raw_mins.push(raw_min);
+                    is_exact_pair.push(exact);
                 }
             }
         }
         let adj_mins = exact_min_p_family_after_multiplicity(&defined_raw_mins, MultiplicityProcedure::BenjaminiHochbergFdr, alpha);
-        let unreachable_note = if adj_mins.len() == 1 {
-            build_unreachable_alpha_note(adj_mins[0], alpha)
-        } else {
+        let exact_count = is_exact_pair.iter().filter(|&&e| e).count();
+        let total_pairs = adj_mins.len();
+        let unreachable_note = if total_pairs == 1 {
+            if exact_count == 1 { build_unreachable_alpha_note(adj_mins[0], alpha) } else { None }
+        } else if exact_count == total_pairs {
             build_family_unreachable_alpha_note(&adj_mins, alpha, "Benjamini-Hochberg FDR adjustment")
+        } else if exact_count > 0 && alpha.is_finite() && alpha > 0.0 {
+            let mut unreachable_count = 0_usize;
+            let mut max_unreachable = 0.0_f64;
+            for (&p_min, &exact) in adj_mins.iter().zip(&is_exact_pair) {
+                if exact && is_exact_alpha_unreachable(p_min, alpha) {
+                    unreachable_count += 1;
+                    if p_min > max_unreachable {
+                        max_unreachable = p_min;
+                    }
+                }
+            }
+            if unreachable_count > 0 {
+                let alpha_str = format_p_threshold(alpha);
+                let max_str = format_p_threshold(max_unreachable);
+                let msg = format!(
+                    "{unreachable_count} of {exact_count} exact test(s) (out of {total_pairs} pairwise test(s); exact for n <= 9) have a smallest attainable P value exceeding alpha = {alpha_str} after Benjamini-Hochberg FDR adjustment (up to {max_str}); significance could not be reached for those pairs."
+                );
+                let metric = format!(
+                    "{unreachable_count}/{exact_count} exact ({total_pairs} total) unreachable (up to p_min = {max_str}, alpha = {alpha_str})"
+                );
+                Some((msg.clone(), checklist_item(EXACT_MIN_P_CHECKLIST_LABEL, ChecklistStatus::Info, Some(metric), msg)))
+            } else {
+                None
+            }
+        } else {
+            None
         };
         if let Some((footnote, item)) = unreachable_note {
             tab_p.footnotes.push(footnote.clone());
@@ -506,10 +538,10 @@ fn run_multivariate_analysis_inner(
                 "Cluster separation quality & cophenetic fit",
                 ChecklistStatus::Info,
                 Some(format!(
-                    "k = {}, silhouette = {:.3}, WCSS = {:.2}, cophenetic r = {}",
+                    "k = {}, silhouette = {}, WCSS = {}, cophenetic r = {}",
                     km.k,
-                    km.mean_silhouette,
-                    km.wcss,
+                    if km.mean_silhouette.is_finite() { format!("{:.3}", km.mean_silhouette) } else { String::from("unavailable") },
+                    curvebook_math::format_adaptive_scalar(km.wcss, 4),
                     reported_coph_r.map_or_else(|| String::from("n/a"), |r| format!("{r:.3}"))
                 )),
                 format!(
@@ -570,6 +602,7 @@ fn run_multiple_imputation_branch(
     let res = super::mice::mice_predictive_mean_matching_cancellable(&extracted.labels, &extracted.cols, &config, cancelled)?;
     populate_mi_result_sheet(out, &res, p_fmt, spec.confidence_level);
     let mut accounting = ObservationAccounting::new(ObservationAccountingKind::Regression, res.n_rows);
+    accounting.omitted_excluded = extracted.dropped_fully_excluded_rows;
     accounting.excluded_cells = extracted.excluded_cells;
     accounting.ignored_non_numeric_cells = extracted.ignored_non_numeric.iter().map(|(_, c)| *c).sum();
     out.observation_accounting = Some(accounting);

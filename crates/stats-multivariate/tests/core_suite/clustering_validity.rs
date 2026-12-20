@@ -222,3 +222,61 @@ fn compute_kmeans_validity_indices_invariant_to_relabelling_order_scale_and_tran
         }
     }
 }
+
+#[test]
+fn kmeans_hartigan_wong_macqueen_consensus_and_wcss_checklist_preserve_sub_1e7_scale_invariance() {
+    use super::common::{mv_num_sheet, run_kind};
+    use curvebook_doc::{AnalysisKind, ClusterDistance, ClusterLinkage, KMeansAlgorithm, MultivariateSpec};
+    use curvebook_stats_multivariate::multivariate::{consensus_optimal_k, kmeans_with_algorithm};
+
+    // Three cleanly separated 2D clusters at unit scale vs nanomolar (1e-9) and picomolar (1e-12).
+    let base_pts: Vec<Vec<f64>> = vec![
+        vec![0.0, 0.0],
+        vec![0.1, -0.1],
+        vec![-0.1, 0.1],
+        vec![0.05, 0.05],
+        vec![10.0, 0.0],
+        vec![10.1, 0.1],
+        vec![9.9, -0.1],
+        vec![10.05, -0.05],
+        vec![0.0, 10.0],
+        vec![0.1, 10.1],
+        vec![-0.1, 9.9],
+        vec![-0.05, 10.05],
+    ];
+    for alg in [KMeansAlgorithm::HartiganWong, KMeansAlgorithm::MacQueen] {
+        let base_fit = kmeans_with_algorithm(&base_pts, 3, ClusterDistance::Euclidean, alg, 7).unwrap();
+        let base_cons = consensus_optimal_k(&base_pts, 2, 5, ClusterDistance::Euclidean, alg, 7).unwrap();
+        assert_eq!(base_cons.optimal_k, 3);
+        for scale in [1e-9_f64, 1e-12_f64] {
+            let scaled: Vec<Vec<f64>> = base_pts.iter().map(|r| r.iter().map(|&v| v * scale).collect()).collect();
+            let fit = kmeans_with_algorithm(&scaled, 3, ClusterDistance::Euclidean, alg, 7).unwrap();
+            assert_approx_eq(fit.mean_silhouette, base_fit.mean_silhouette, 1e-9, 1e-9, &format!("{alg:?} scale={scale:e} silhouette"));
+            let cons = consensus_optimal_k(&scaled, 2, 5, ClusterDistance::Euclidean, alg, 7).unwrap();
+            assert_eq!(cons.optimal_k, 3, "{alg:?} scale={scale:e} consensus_optimal_k collapsed to {}", cons.optimal_k);
+        }
+    }
+
+    // HV-514: Clustering checklist formats small-scale WCSS adaptively instead of collapsing to "0.00".
+    let x_col: Vec<f64> = base_pts.iter().map(|r| r[0] * 1e-9).collect();
+    let y_col: Vec<f64> = base_pts.iter().map(|r| r[1] * 1e-9).collect();
+    let sheet = mv_num_sheet("clust-nm", &[("X", &x_col), ("Y", &y_col)]);
+    let res = run_kind(
+        &sheet,
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(3),
+            linkage: ClusterLinkage::Ward,
+            distance: ClusterDistance::Euclidean,
+            kmeans_algorithm: KMeansAlgorithm::HartiganWong,
+            k_sweep_max: None,
+            consensus_optimal_k: false,
+            cluster_direction: Default::default(),
+            cut_height: None,
+            emit_anova_tab: false,
+        }),
+    )
+    .unwrap();
+    let item = res.checklist.iter().find(|c| c.assumption == "Cluster separation quality & cophenetic fit").expect("cluster checklist");
+    let metric = item.diagnostic_metric.as_deref().expect("metric");
+    assert!(!metric.contains("WCSS = 0.00,"), "small-scale WCSS must not collapse to 0.00: {metric}");
+}

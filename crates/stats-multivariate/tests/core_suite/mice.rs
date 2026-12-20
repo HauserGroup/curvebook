@@ -251,10 +251,45 @@ fn cb145_mice_fully_excluded_row_position_invariant_and_partial_policy() {
         assert_approx_eq(scalar_by_key(res, "X1: Pooled mean"), 3.5, 1e-12, 1e-12, &format!("{tag} X1 mean"));
         assert_approx_eq(scalar_by_key(res, "X1: FMI"), 0.0, 1e-12, 1e-12, &format!("{tag} X1 FMI"));
         assert_eq!(res.observation_accounting.as_ref().unwrap().analyzed, r_none.observation_accounting.as_ref().unwrap().analyzed);
+        assert_eq!(res.observation_accounting.as_ref().unwrap().omitted_excluded, 1, "{tag} omitted_excluded must match checklist");
+        assert_eq!(res.observation_accounting.as_ref().unwrap().rows_omitted(), 1, "{tag} rows_omitted must reflect omitted_excluded");
         assert!(
             res.checklist.iter().any(|c| c.assumption == "Excluded observations in multiple imputation"
                 && c.diagnostic_metric.as_deref().is_some_and(|m| m.contains("1 fully excluded"))),
             "{tag} missing exclusion policy checklist"
+        );
+    }
+}
+
+#[test]
+fn mice_pmm_preserves_donor_matching_on_femtomolar_scale_data() {
+    // HV-113: Removing `.max(1.0)` from the PMM tie cutoff ensures femtomolar (~1e-14) data
+    // matches donors near the predicted value instead of collapsing to uniform random sampling.
+    let labels = vec![String::from("X"), String::from("Y")];
+    let x_base: Vec<Option<f64>> = (1..=20).map(|i| Some(i as f64 + if i % 2 == 0 { 0.25 } else { 0.0 })).collect();
+    let mut y_base: Vec<Option<f64>> = x_base.iter().map(|v| v.map(|x| x * 10.0)).collect();
+    y_base[1] = None; // near bottom of range (~22.5)
+    y_base[18] = None; // near top of range (~190)
+    let cfg = MultipleImputationConfig {
+        imputations_m: 5,
+        max_iters: 5,
+        seed: 42,
+        response_col: None,
+        predictor_cols: Vec::new(),
+        confidence: ConfidenceLevel::DEFAULT_95,
+    };
+    let res_unit = mice_predictive_mean_matching(&labels, &[x_base.clone(), y_base.clone()], &cfg).unwrap();
+
+    for scale in [2.0_f64.powi(-46), 1e-14_f64] {
+        let x_small: Vec<Option<f64>> = x_base.iter().map(|v| v.map(|z| z * scale)).collect();
+        let y_small: Vec<Option<f64>> = y_base.iter().map(|v| v.map(|z| z * scale)).collect();
+        let res_small = mice_predictive_mean_matching(&labels, &[x_small, y_small], &cfg).unwrap();
+        assert_approx_eq(
+            res_small.pooled_means[1].estimate / scale,
+            res_unit.pooled_means[1].estimate,
+            1e-9,
+            1e-9,
+            &format!("scale={scale:e} PMM pooled mean matches unit scale"),
         );
     }
 }

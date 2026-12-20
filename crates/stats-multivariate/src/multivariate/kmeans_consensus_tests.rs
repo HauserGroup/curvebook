@@ -43,12 +43,12 @@ fn consensus_hartigan_uses_raw_space_wcss_for_non_euclidean_distances() {
 }
 
 #[test]
-fn is_cancelled_observes_atomic_cancel_flag() {
-    assert!(!is_cancelled(None));
-    let flag = AtomicBool::new(false);
-    assert!(!is_cancelled(Some(&flag)));
-    flag.store(true, Ordering::Relaxed);
-    assert!(is_cancelled(Some(&flag)));
+fn consensus_optimal_k_with_fits_cancellable_honors_cancel_flag() {
+    let rows = vec![vec![0.0, 0.0], vec![0.1, 0.2], vec![0.2, -0.1], vec![5.0, 5.1], vec![5.2, 4.9], vec![4.9, 5.2]];
+    let flag = AtomicBool::new(true);
+    let err = consensus_optimal_k_with_fits_cancellable(&rows, 2, 3, ClusterDistance::Euclidean, KMeansAlgorithm::HartiganWong, 7, Some(&flag))
+        .expect_err("pre-set cancel flag must abort consensus optimal-k sweep");
+    assert!(matches!(err, CancellableStatsError::Cancelled));
 }
 
 #[test]

@@ -744,3 +744,101 @@ fn oracle_multivariate_correlations_pca_and_clustering() {
     let km = kmeans_pp(&km_pts, 3, 7).unwrap();
     assert!(km.mean_silhouette > 0.9);
 }
+
+#[test]
+fn covariance_pca_extreme_scales_pcr_aliased_pcs_generated_seq_and_mixed_spearman_note() {
+    use curvebook_doc::{
+        AnalysisKind, Cell, CorrelationMethod, DataSheet, MultivariateSpec, PcaRetentionRule, ResultCell, SequenceProgression, SheetId,
+        SubcolumnMode, TableArchetype, XColumnMode, XyTable,
+    };
+    use curvebook_math::DenseMatrix;
+
+    // 1. HV-379: Covariance PCA (standardize = false) at 1e-160 and 1e160 succeeds and preserves proportions/Kaiser/loadings.
+    let v1 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let v2 = [2.1, 3.9, 6.2, 7.8, 10.1, 12.2, 13.9, 16.0];
+    let v3 = [5.0, 1.0, 4.0, 2.0, 6.0, 3.0, 7.0, 4.0];
+    let labels = vec![String::from("V1"), String::from("V2"), String::from("V3")];
+    let flat_unit: Vec<f64> = (0..8).flat_map(|i| [v1[i], v2[i], v3[i]]).collect();
+    let mat_unit = DenseMatrix::from_row_major(8, 3, flat_unit.clone()).unwrap();
+    let base_cov = pca_analysis(&mat_unit, &labels, false, None).unwrap();
+    for scale in [1e-160_f64, 1e160_f64] {
+        let flat_s: Vec<f64> = flat_unit.iter().map(|&v| v * scale).collect();
+        let mat_s = DenseMatrix::from_row_major(8, 3, flat_s).unwrap();
+        let pca_s = pca_analysis(&mat_s, &labels, false, None).unwrap();
+        assert_eq!(pca_s.kaiser_components, base_cov.kaiser_components, "scale={scale:e} kaiser");
+        for i in 0..3 {
+            assert_approx_eq(pca_s.variance_proportion[i], base_cov.variance_proportion[i], 1e-12, 1e-12, "variance_proportion");
+            assert_approx_eq(pca_s.cumulative_proportion[i], base_cov.cumulative_proportion[i], 1e-12, 1e-12, "cumulative_proportion");
+            for j in 0..3 {
+                assert_approx_eq(pca_s.loadings[i][j].abs(), base_cov.loadings[i][j].abs(), 1e-12, 1e-12, "loadings");
+            }
+        }
+    }
+
+    // 2. HV-508: PCR with collinear predictors and SelectAll does not poison pcr-predictors with NaN.
+    let y_pcr = [3.0, 5.2, 7.1, 8.9, 11.2, 13.0, 15.1, 16.8];
+    let x1_pcr = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+    let x2_pcr: Vec<f64> = x1_pcr.iter().map(|&v| 2.0 * v).collect(); // exact collinear duplicate -> zero-variance PC2
+    let pcr_sheet = mv_num_sheet("pcr-collinear", &[("Y", &y_pcr), ("X1", &x1_pcr), ("X2", &x2_pcr)]);
+    let pcr_res = run_kind(
+        &pcr_sheet,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            retention_rule: PcaRetentionRule::SelectAll,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: Some(0),
+            emit_extra_matrices: false,
+        }),
+    )
+    .unwrap();
+    let pred_tab = tab_by_id(&pcr_res, "pcr-predictors");
+    for (lbl, row) in pred_tab.row_labels.iter().zip(&pred_tab.rows) {
+        assert!(matches!(row[0], ResultCell::Number { value, .. } if value.is_finite()), "pcr-predictors {lbl} estimate poisoned: {:?}", row[0]);
+        assert!(matches!(row[1], ResultCell::Number { value, .. } if value.is_finite()), "pcr-predictors {lbl} SE non-finite: {:?}", row[1]);
+    }
+
+    // 3. HV-510: GeneratedSequence XY table with stale text in x_cells and missing Y reports accurate accounting.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 6).unwrap();
+    xy.x_mode = XColumnMode::GeneratedSequence { start: 1.0, step: 1.0, progression: SequenceProgression::Arithmetic };
+    for r in 0..6 {
+        xy.x_cells[r][0] = Cell::text("stale_text");
+        xy.data_sets[0].cells[r][0] = if r == 5 { Cell::empty() } else { Cell::number((r + 1) as f64) };
+        xy.data_sets[1].cells[r][0] = if r == 5 { Cell::empty() } else { Cell::number(((r + 1) * 2) as f64 + (r % 2) as f64) };
+    }
+    let xy_ds = DataSheet::new(SheetId::new("xy-gen-pca"), "GenSeq PCA", TableArchetype::Xy(xy)).unwrap();
+    let pca_gen = run_kind(
+        &xy_ds,
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            retention_rule: PcaRetentionRule::SelectAll,
+            parallel_analysis_seed: None,
+            pcr_outcome_column: None,
+            emit_extra_matrices: false,
+        }),
+    )
+    .unwrap();
+    let acc = pca_gen.observation_accounting.as_ref().expect("accounting");
+    assert_eq!(acc.ignored_non_numeric_cells, 0, "stale text in GeneratedSequence x_cells must not count as ignored non-numeric");
+    assert_eq!(acc.omitted_missing, 1, "missing Y row with GeneratedSequence X must count as omitted_missing");
+
+    // 4. CB-1355: Mixed exact (n = 4) and asymptotic (n = 15) Spearman matrix does not count asymptotic pair as exact.
+    let x1: Vec<f64> = (1..=15).map(|i| i as f64).collect();
+    let x2: Vec<f64> = (1..=15).map(|i| (i * 2) as f64).collect();
+    let x3 = [4.0, 3.0, 2.0, 1.0];
+    let mixed = super::common::col_sheet_hint(
+        "sp-mixed-cb1355",
+        curvebook_doc::ColumnDesignHint::UnpairedReplicates,
+        &[("X1", x1.as_slice()), ("X2", x2.as_slice()), ("X3", &x3)],
+    );
+    let res_mixed = run_kind(
+        &mixed,
+        AnalysisKind::Multivariate(MultivariateSpec::CorrelationMatrix { spearman_rank: true, method: Some(CorrelationMethod::Spearman) }),
+    )
+    .unwrap();
+    let p_notes = tab_by_id(&res_mixed, "corr-matrix-p").footnotes.join(" ");
+    assert!(
+        p_notes.contains("2 of 2 exact test(s) (out of 3 pairwise test(s); exact for n <= 9)"),
+        "expected honest exact-vs-total count, got: {p_notes}"
+    );
+    assert!(!p_notes.contains("2 of 3 exact test(s)"), "must not count asymptotic pair as exact: {p_notes}");
+}
