@@ -204,6 +204,14 @@ impl UiApp {
         self.open_allowlisted_url(crate::os_integration::MANUAL_WEBSITE_URL)
     }
 
+    /// Open CurveBook's static releases page in the user's browser (exact-match allowlisted).
+    ///
+    /// # Errors
+    /// Returns [`UiError`] if the OS launcher fails.
+    pub fn open_releases_website(&mut self) -> Result<OsAdapterStatus, UiError> {
+        self.open_allowlisted_url(crate::os_integration::RELEASES_WEBSITE_URL)
+    }
+
     /// Open CurveBook's GitHub issues page in the user's browser (exact-match allowlisted).
     ///
     /// # Errors

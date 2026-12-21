@@ -31,7 +31,7 @@ pub use self::launcher::StubPlatformUrlOpener;
 #[cfg(test)]
 pub(crate) use self::launcher::validate_external_url_with_doi;
 pub use self::launcher::{
-    GITHUB_FEEDBACK_URL, GITHUB_ISSUES_URL, HELP_MAILTO_URL, MANUAL_WEBSITE_URL, PlatformUrlOpener, SystemPlatformUrlOpener,
+    GITHUB_FEEDBACK_URL, GITHUB_ISSUES_URL, HELP_MAILTO_URL, MANUAL_WEBSITE_URL, PlatformUrlOpener, RELEASES_WEBSITE_URL, SystemPlatformUrlOpener,
     open_allowlisted_external_url, open_github_issue_url, validate_external_url, validate_github_issue_url,
 };
 pub use self::printing::{

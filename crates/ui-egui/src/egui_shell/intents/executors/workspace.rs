@@ -230,6 +230,9 @@ pub(super) fn apply_shell_workspace_intent(app: &mut UiApp, intent: UiIntent) ->
         UiIntent::OpenManualWebsite => {
             app.open_manual_website().map_err(EngineError::new)?;
         }
+        UiIntent::OpenReleasesWebsite => {
+            app.open_releases_website().map_err(EngineError::new)?;
+        }
         UiIntent::OpenGitHubIssues => {
             app.open_github_issues().map_err(EngineError::new)?;
         }

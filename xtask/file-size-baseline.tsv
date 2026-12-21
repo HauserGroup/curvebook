@@ -83,7 +83,6 @@ crates/transform/src/randomize.rs	1527
 crates/transform/tests/transform_suite/d1_formula_and_reduction.rs	1803
 crates/transform/tests/transform_suite/ops_import_and_simulation.rs	1523
 crates/ui-egui/src/dialogs_canvas/tests.rs	1657
-crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs	1343
 crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs	1395
 crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs	1369
 crates/ui-egui/src/egui_shell/dialog_actions.rs	1614

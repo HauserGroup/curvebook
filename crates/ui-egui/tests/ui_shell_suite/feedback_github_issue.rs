@@ -39,18 +39,29 @@ fn human_path_feedback_opens_help_and_feedback_modal_then_github_on_click() -> T
 
     driver.click_widget_id("dialog.help.github_issues")?;
     assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::os_integration::GITHUB_ISSUES_URL));
+    driver.click_widget_id("dialog.help.releases")?;
+    assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::os_integration::RELEASES_WEBSITE_URL));
+    assert!(driver.verify_pixel_to_hit_box_parity().is_clean(), "Help & Feedback dialog parity must be clean");
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
 
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.about")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About);
+    assert!(driver.verify_pixel_to_hit_box_parity().is_clean(), "About dialog parity must be clean");
+    driver.click_widget_id("dialog.about.releases_link")?;
+    assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About, "About modal must stay open");
     driver.click_widget_id("dialog.about.github_link")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::About, "About modal must stay open");
     assert_eq!(
         url_stub.captured_urls(),
-        vec![curvebook_ui_egui::os_integration::GITHUB_ISSUES_URL, curvebook_doc::CURVEBOOK_CITATION.repository_url]
+        vec![
+            curvebook_ui_egui::os_integration::GITHUB_ISSUES_URL,
+            curvebook_ui_egui::os_integration::RELEASES_WEBSITE_URL,
+            curvebook_ui_egui::os_integration::RELEASES_WEBSITE_URL,
+            curvebook_doc::CURVEBOOK_CITATION.repository_url,
+        ]
     );
-    assert!(clip_stub.last_text().is_none(), "About GitHub link must never write to clipboard");
+    assert!(clip_stub.last_text().is_none(), "About links must never write to clipboard");
     Ok(())
 }
 

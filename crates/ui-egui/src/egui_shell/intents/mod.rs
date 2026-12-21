@@ -248,6 +248,7 @@ pub enum UiIntent {
     OpenRepositoryUrl,
     OpenHelpEmail,
     OpenManualWebsite,
+    OpenReleasesWebsite,
     OpenGitHubIssues,
     OpenHelpLinksModal,
     OpenRetargetDialog {
@@ -1011,6 +1012,7 @@ impl UiIntent {
             | Self::OpenRepositoryUrl
             | Self::OpenHelpEmail
             | Self::OpenManualWebsite
+            | Self::OpenReleasesWebsite
             | Self::OpenGitHubIssues
             | Self::OpenHelpLinksModal
             | Self::OpenRetargetDialog { .. }
