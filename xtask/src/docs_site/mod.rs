@@ -46,10 +46,11 @@ pub fn run_cli(root: &Path, args: &[String]) -> Result<(), String> {
             return Err(format!("`--sitemap` cannot be combined with other options\n{USAGE}"));
         }
         seo::write_not_found_page(root)?;
+        let synced_footers = seo::sync_landing_page_footers(root)?;
         let manual_dir = crate::pages_site::default_manual_dir(root);
         let built = build_manual_into(root, &workspace_version_or_pkg(root), &manual_dir, "workspace", false, None)?;
         println!(
-            "docs-site: wrote {} and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
+            "docs-site: wrote {} (synced {synced_footers} landing footer(s)) and refreshed {} manual pages + _root/{{sitemap.xml,llms.txt,llms-full.txt,agents.md,skill.md,.well-known/mcp/server-card.json}} in {}",
             seo::NOT_FOUND_REL_PATH,
             built.site.html_pages.len(),
             manual_dir.display()
@@ -212,6 +213,7 @@ fn run_release_snapshot(root: &Path, version_raw: &str, manual_dir: &Path, check
     let built = build_manual_into(root, clean_ver, manual_dir, "release", true, None)?;
     if built.is_newest {
         seo::write_not_found_page(root)?;
+        let _ = seo::sync_landing_page_footers(root)?;
     }
     if check_after {
         verify_manual_snapshot_build(

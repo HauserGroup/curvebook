@@ -23,6 +23,7 @@ Active tracks grouped by horizon.
 | Track | Open items | Depends on | Horizon |
 |---|---|---|---|
 | **1.0 desktop QA** | [`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate), [`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa) | Windows/Linux desktops for `R10.24` | **1.0 gate** |
+| **1.0 legal & privacy** | [`R12.20`](#r1220-website-legal-controller-contact-disclosures-and-institutional-release-authority-10-gate) | University of Copenhagen (KU) legal / release confirmation | **1.0 gate** |
 | **Lab & office interoperability** | [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) (OpenReadout) | `R17.7`, `R17.9`, `R17.12`, `R10.33` done | Post-Beta (non-blocking) |
 | **Post-Beta polish & analysis UX** | [`R10.65`](#r1065-gui-polish-backlog-from-the-screenshot-loop) (GUI polish inbox), [`R30.9`](#r309-macos-finder-open-file-delegate-binding-blocked-upstream), [`R31.9`](#r319-contextual-text-toolbar-scientific-text-formatting--toolbarspec-sync), [`R26.12`](#r2612-one-click-sensitivity-comparison-does-the-conclusion-hold) | Independent (`R30.9` blocked on safe `winit`/`eframe` hook) | Post-Beta (non-blocking) |
 | **R26.13–R26.16 desktop GUI wiring** | [`R26.19`](#r2619-desktop-gui-controls-and-companion-graph-for-r2613r2616) (**unwired in desktop GUI — must wire before user-facing release**) | Headless `R26.13`–`R26.16` (done) | Post-Beta (non-blocking) |
@@ -35,7 +36,7 @@ Active tracks grouped by horizon.
 | **Flow cytometry standard files** | [`R17.13`](#r1713-read-fcs-31-and-32-flow-cytometry-files) (FCS) → [`R17.14`](#r1714-compensation-and-cytometry-display-transforms) (transforms) → [`R17.15`](#r1715-read-gating-ml-20-gates-and-assign-events-to-populations) (Gating-ML) → [`R17.16`](#r1716-population-statistics-tables-from-fcs-files-and-a-gating-file) (statistics tables) | Chain in order; `R17.16` builds on `R17.12` (done) and [`R17.8`](#r178-import-openreadout-plate-reads-with-well-provenance) | Nice to have at some point |
 | **Advanced graphing & visual backlog** | [`R24.1`](#r241-advanced-graph-formatting-axes-scale-bars-heatmaps--multivariate-visuals-post-beta)–[`R24.3`](#r243-workflow-specification-backlog--full-visual-parity-audit-post-beta) | None | Deferred backlog |
 
-**Release gates:** **Alpha** (`v0.1.0-alpha.1`), **Beta** (`v0.1.0-beta.1`–`v0.1.0-beta.5`), and **v0.2.0** are shipped; Microsoft Store (`R8.9`), Windows Authenticode signing (`R8.11`), and MCP Registry / Claude Desktop `.mcpb` setup (`R14.5`) are live. **1.0** requires cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)) and a representative macOS manual walkthrough ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)).
+**Release gates:** **Alpha** (`v0.1.0-alpha.1`), **Beta** (`v0.1.0-beta.1`–`v0.1.0-beta.5`), and **v0.2.0** are shipped; Microsoft Store (`R8.9`), Windows Authenticode signing (`R8.11`), and MCP Registry / Claude Desktop `.mcpb` setup (`R14.5`) are live. **1.0** requires cross-OS desktop smoke QA ([`R10.24`](#r1024-windows--linux-desktop-gui-smoke-qa-10-gate)), a representative macOS manual walkthrough ([`R10.13`](#r1013-human-operable-50-workflow-acceptance--manual-qa)), and confirmed website legal controller / release-authority disclosures ([`R12.20`](#r1220-website-legal-controller-contact-disclosures-and-institutional-release-authority-10-gate)).
 
 ---
 
@@ -57,6 +58,15 @@ Owner: maintainers · Status: in progress · Was: Human-GUI audit 2026-11-15 (ri
 - [x] Verified signed/notarized macOS launch on `v0.1.0-beta.3` (including primary recovery-journal isolation from PR `#243`, 2026-12-08).
 - [ ] **Desktop (1.0):** Run and record **10–15 representative end-to-end journeys** on the signed macOS RC build (`R14.1`) using computer-use mouse/screen or a manual human (never `--control`, MCP, `--event-script`, or `dispatch_gui_action`), covering each core table archetype, dose-response fit + live cell edit, microplate/AUC import, page layout, real native open/save/export dialogs (including opening exported `.pptx`/`.docx` files from `R17.9` in Word/PowerPoint/LibreOffice), clipboard paste into Word/PowerPoint/Illustrator, print preview, and crash recovery. File regressions against new `R10` items.
 - [x] **README inspection (1.0, from `R0.27`):** Scored [`README.md`](../README.md) against the [`interface-design.md` §11](interface-design.md#11-usability-guidelines-u1u12) text-applicable U guidelines (`U2`, `U3`, `U5`, `U7`–`U12`), the download-to-first-result path, and terms-before-explanation, and applied fixes (2026-12-08).
+
+### R12.20 Website legal controller, contact disclosures, and institutional release authority (1.0 gate)
+Owner: maintainers · Status: todo · Was: Denmark/EU legal review 2026-12-21 (follow-up to PR `#610`) · Depends on: University of Copenhagen (KU) legal / release confirmation · Gate: **1.0**
+
+Completes the institutional release-authority and GDPR controller disclosures for `curvebook.org` once University of Copenhagen (KU) ownership and site-operator responsibility are confirmed in writing.
+
+- [ ] **Institutional release authority (Danish Copyright Act § 59):** Confirm in writing with the University of Copenhagen who holds copyright in CurveBook, who authorised the dual `MIT OR Apache-2.0` release, and who acts as legal publisher across `curvebook.org`, GitHub Releases, and the Microsoft Store (`JakobSture.CurveBook`).
+- [ ] **GDPR controller & private contact channel (`docs/privacy.html`):** Name the confirmed data controller / website operator for `curvebook.org` and `search.curvebook.org`, publish a direct private contact email address for privacy and GDPR Arts. 15–21 requests (replacing the public GitHub issue tracker fallback), and include KU's Data Protection Officer (DPO) contact if KU is the controller.
+- [ ] **Danish E-Commerce Act § 7 & site metadata alignment:** Confirm whether § 7 applies to `curvebook.org` and, where applicable (or if KU is named as operator), publish the required establishment address and CVR number in `docs/privacy.html`; align `FOOTER_AFFILIATION` in `xtask/src/docs_site/template.rs` (synced via `docs-site --sitemap`) and Schema.org `author` / `publisher` microdata in `docs/index.html` and `docs/faq.html` with the confirmed publisher.
 
 ---
 
