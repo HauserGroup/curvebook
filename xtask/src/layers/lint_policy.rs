@@ -82,7 +82,7 @@ const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
     "crates/ui-kit/src/widgets/mod.rs",
     "crates/ui-kit/src/widgets/modal_kit.rs",
     "crates/ui-kit/src/widgets/tooltips.rs",
-    "crates/ui-egui/src/egui_shell/unit_spinners.rs",
+    "crates/ui-egui/src/egui_shell/unit_spinners/mod.rs",
     "crates/ui-egui/src/egui_shell/widgets.rs",
     "crates/ui-egui/src/grid_view/navigation/input.rs",
     "crates/ui-kit/src/icons/svg_parser.rs",

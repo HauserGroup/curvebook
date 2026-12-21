@@ -37,7 +37,8 @@ curvebook-ui-kit = { workspace = true }
 curvebook-ui-nav = { workspace = true }
 curvebook-ui-os = { workspace = true }
 curvebook-ui-state = { workspace = true }
-egui = { workspace = true }
+bytemuck = { workspace = true }
+egui = { workspace = true, features = ["bytemuck"] }
 fontdb = { workspace = true }
 png = { workspace = true }
 serde = { workspace = true }

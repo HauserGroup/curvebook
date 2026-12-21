@@ -322,6 +322,7 @@ fn is_pure_engine_batch_step(cmd_id: &str) -> bool {
                 | "app.feedback"
                 | "app.manual"
                 | "help.copy_troubleshooting_info"
+                | "view.zoomActualSize"
                 | "file.print"
                 | "app.quit"
                 | "ping"
@@ -706,7 +707,16 @@ fn handle_command_batch(
             let base_cmd = cmd_id.split(':').next().unwrap_or(cmd_id.as_str());
             // UI commands and dialog openers are document-read-only but still mutate UI shell state.
             let mutates_ui_shell = (cmd_id.starts_with("ui.") && !matches!(cmd_id.as_str(), "ui.state" | "ui.canvas.preflight"))
-                || matches!(base_cmd, "result.inspect_diagnostics" | "app.about" | "app.cite" | "app.feedback" | "app.preferences" | "file.print");
+                || matches!(
+                    base_cmd,
+                    "result.inspect_diagnostics"
+                        | "app.about"
+                        | "app.cite"
+                        | "app.feedback"
+                        | "app.preferences"
+                        | "file.print"
+                        | "view.zoomActualSize"
+                );
             if !read_only {
                 rollback.any_non_read_only = true;
                 if outer_rollback.is_none() && rollback.baseline_session.is_none() {

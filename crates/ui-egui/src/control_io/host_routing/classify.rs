@@ -137,6 +137,7 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.zoom.in"
             | "ui.zoom.out"
             | "ui.zoom.fitSheet"
+            | "view.zoomActualSize"
             | "ui.split.toggle"
             | "ui.gallery.toggle"
             | "ui.pane.cycle"

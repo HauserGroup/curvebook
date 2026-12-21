@@ -744,7 +744,7 @@ fn pure_pan_pixel_reuse_copies_overlap_and_matches_full_viewport_render() {
     assert!(reused1, "whole-pixel pan with matching scene/scale must reuse pixels");
 
     let reference = render_scene_viewport(&scene, 160, 120, aff1, CanvasPreviewFilter::Normal).expect("reference render");
-    assert_eq!(panned_img.rgba, reference.rgba, "pure-pan reused frame must match direct viewport render");
+    assert_eq!(panned_img.as_rgba_bytes(), reference.rgba.as_slice(), "pure-pan reused frame must match direct viewport render");
 
     // Changing mutation_seq must invalidate kept pixels and render whole (`reused == false`).
     let (_, reused2) = render_viewport_with_pan_reuse(
@@ -1184,4 +1184,25 @@ fn ruler_ticks_points_use_clean_decimal_steps_and_pixels_scale_by_dpi() {
     assert_eq!(RulerDisplayUnit::Inches.next(), RulerDisplayUnit::Points);
     assert_eq!(RulerDisplayUnit::Points.next(), RulerDisplayUnit::Pixels);
     assert_eq!(RulerDisplayUnit::Pixels.next(), RulerDisplayUnit::Millimeters);
+}
+
+#[test]
+fn actual_print_size_zoom_uses_screen_ppi_over_72_and_dispatches_via_command() {
+    use super::state::{DEFAULT_SCREEN_PPI, actual_print_size_scale};
+
+    assert!((actual_print_size_scale(DEFAULT_SCREEN_PPI) - (96.0 / 72.0)).abs() < 1e-6);
+    assert!((actual_print_size_scale(144.0) - 2.0).abs() < 1e-6);
+    assert!((actual_print_size_scale(f32::NAN) - (96.0 / 72.0)).abs() < 1e-6);
+    assert!((actual_print_size_scale(10.0) - (96.0 / 72.0)).abs() < 1e-6);
+
+    let mut app = UiApp::new();
+    app.egui_views.canvas_view.screen_ppi = 144.0;
+    let out = crate::control_io::dispatch_ui_command(&mut app, "view.zoomActualSize", &serde_json::json!({}))
+        .expect("view.zoomActualSize command")
+        .expect("view.zoomActualSize result");
+    assert_eq!(out.get("fit").and_then(serde_json::Value::as_bool), Some(false));
+    let zoom = out.get("zoom").and_then(serde_json::Value::as_f64).expect("numeric zoom");
+    assert!((zoom - 2.0).abs() < 1e-6, "expected 144 / 72 = 2.0 zoom, got {zoom}");
+    assert!(!app.egui_views.canvas_view.fit_zoom_active);
+    assert!((app.egui_views.canvas_view.manual_zoom - 2.0).abs() < 1e-6);
 }

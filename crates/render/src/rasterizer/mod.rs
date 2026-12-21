@@ -10,7 +10,7 @@ mod thin_stroke;
 mod vello_backend;
 
 pub(crate) use self::image::render_raster_image_with_bounds;
-pub use self::session::{SceneRenderer, recommended_render_threads, render_scene_viewport};
+pub use self::session::{SceneRenderer, recommended_render_threads, render_scene_viewport, render_scene_words, render_viewport_words};
 
 use curvebook_chart::ChartScene;
 use curvebook_math::SafeClamp;
@@ -53,6 +53,32 @@ pub struct RasterImage {
     pub height_px: u32,
     pub dpi: u16,
     pub rgba: Vec<u8>,
+}
+
+/// 4-byte-aligned RGBA8 pixel buffer stored as packed native-endian `u32` words (`[r, g, b, a]`),
+/// enabling zero-copy handoff to 4-byte-aligned GPU/UI image types (such as `egui::ColorImage`) via
+/// `bytemuck::allocation::try_cast_vec`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RasterWords {
+    pub width_px: u32,
+    pub height_px: u32,
+    pub dpi: u16,
+    pub premultiplied: bool,
+    pub pixels: Vec<u32>,
+}
+
+impl RasterWords {
+    /// Expected pixel word count (`width_px * height_px`).
+    #[must_use]
+    pub fn expected_pixel_len(&self) -> Option<usize> {
+        (self.width_px as usize).checked_mul(self.height_px as usize)
+    }
+
+    /// Borrow the packed RGBA pixel buffer as raw bytes (`[r, g, b, a]` per pixel).
+    #[must_use]
+    pub fn as_rgba_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.pixels)
+    }
 }
 
 /// Validate target raster dimensions, DPI, [`MAX_RASTER_DIM_PX`], and [`MAX_RASTER_PIXELS`],

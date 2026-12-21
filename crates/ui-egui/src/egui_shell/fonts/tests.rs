@@ -533,3 +533,70 @@ fn v5_8_cap_height_centering_adjusts_asymmetric_metrics_only() {
     let shift = super::cap_height_y_offset_factor(&top_heavy, 0, &[]);
     assert!((shift - (-0.065)).abs() < 1e-4, "expected -0.065 em shift to centre cap height, got {shift}");
 }
+
+#[test]
+fn cjk_locale_precedence_reorders_fallback_families() {
+    use super::{CjkFontPrecedence, assemble_font_definitions_for_platform_and_precedence, os_cjk_families_for};
+
+    assert_eq!(CjkFontPrecedence::from_locale("ja"), CjkFontPrecedence::Japanese);
+    assert_eq!(CjkFontPrecedence::from_locale("ja-JP"), CjkFontPrecedence::Japanese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-TW"), CjkFontPrecedence::TraditionalChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh_Hant"), CjkFontPrecedence::TraditionalChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-HK"), CjkFontPrecedence::TraditionalChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-CN"), CjkFontPrecedence::SimplifiedChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh-Hans"), CjkFontPrecedence::SimplifiedChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("zh"), CjkFontPrecedence::SimplifiedChinese);
+    assert_eq!(CjkFontPrecedence::from_locale("ko"), CjkFontPrecedence::Korean);
+    assert_eq!(CjkFontPrecedence::from_locale("ko-KR"), CjkFontPrecedence::Korean);
+    assert_eq!(CjkFontPrecedence::from_locale("en"), CjkFontPrecedence::Default);
+    assert_eq!(CjkFontPrecedence::from_locale("de-DE"), CjkFontPrecedence::Default);
+
+    // Verify per-locale family slices put the locale's own script family first.
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::Japanese).first(), Some(&"Hiragino Sans"));
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::TraditionalChinese).first(), Some(&"PingFang TC"));
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::SimplifiedChinese).first(), Some(&"PingFang SC"));
+    assert_eq!(os_cjk_families_for(CjkFontPrecedence::Korean).first(), Some(&"Apple SD Gothic Neo"));
+
+    // Build an in-memory fontdb with a primary sans face plus all four regional Noto Sans CJK
+    // families and verify actual chain order.
+    let mut db = fontdb::Database::new();
+    let mut os_ids = Vec::new();
+    for fam in ["Noto Sans", "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR"] {
+        os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(build_named_variable_ttf(fam, 950, -250, 700)))));
+    }
+
+    let first_cjk_for = |prec: CjkFontPrecedence| -> String {
+        let built = assemble_font_definitions_for_platform_and_precedence(
+            &db,
+            &[],
+            &[],
+            &os_ids,
+            super::FontDiscoveryReport { os_faces: os_ids.len(), ..Default::default() },
+            super::TargetFontPlatform::Linux,
+            prec,
+        );
+        built.report.proportional_chain.into_iter().find(|k| k.starts_with("os_cjk_")).expect("expected an os_cjk_ face in proportional_chain")
+    };
+    assert!(first_cjk_for(CjkFontPrecedence::Japanese).contains("noto_sans_cjk_jp"));
+    assert!(first_cjk_for(CjkFontPrecedence::SimplifiedChinese).contains("noto_sans_cjk_sc"));
+    assert!(first_cjk_for(CjkFontPrecedence::TraditionalChinese).contains("noto_sans_cjk_tc"));
+    assert!(first_cjk_for(CjkFontPrecedence::Korean).contains("noto_sans_cjk_kr"));
+}
+
+#[test]
+fn follow_locale_is_memoized_by_cjk_precedence_group() {
+    use super::follow_locale;
+
+    // Verify follow_locale is memoized in ctx.data_mut by CjkFontPrecedence group.
+    let ctx = egui::Context::default();
+    super::install_default_egui_fonts_cached(&ctx);
+    assert!(!follow_locale(&ctx, "en"), "en matches initial Default precedence and must be a no-op");
+    assert!(!follow_locale(&ctx, "de"), "de shares Default precedence and must be a no-op");
+    assert!(follow_locale(&ctx, "ja"), "switching to ja must reinstall font definitions");
+    assert!(!follow_locale(&ctx, "ja-JP"), "repeated ja-JP must be a no-op");
+    assert!(follow_locale(&ctx, "zh-TW"), "switching to zh-TW must reinstall font definitions");
+    assert!(!follow_locale(&ctx, "zh-HK"), "zh-HK shares TraditionalChinese group and must be a no-op");
+    assert!(follow_locale(&ctx, "zh-CN"), "switching to zh-CN must reinstall font definitions");
+    assert!(follow_locale(&ctx, "ko"), "switching to ko must reinstall font definitions");
+    assert!(follow_locale(&ctx, "en"), "switching back to en must reinstall font definitions");
+}

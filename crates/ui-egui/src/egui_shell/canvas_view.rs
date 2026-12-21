@@ -33,12 +33,12 @@ pub(super) use async_raster::{render_gallery_scene_thumbnail, resolve_cached_sce
 pub use graph_overlays::resolve_live_equation_tex;
 pub use layout_hud::compute_ruler_ticks;
 pub use state::{
-    ActiveUserGuideDrag, CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, ImageGestureKind, ImageTransformGestureState,
-    InlineTextBoxEditState, LayoutPanelDragState,
+    ActiveUserGuideDrag, CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, DEFAULT_SCREEN_PPI, ImageGestureKind,
+    ImageTransformGestureState, InlineTextBoxEditState, LayoutPanelDragState, actual_print_size_scale,
 };
 pub(crate) use state::{
-    apply_focused_manual_zoom, apply_focused_pinch_zoom, apply_pane_pinch_zoom, focused_canvas_view, focused_pane_sheet_and_slot,
-    reset_focused_zoom_to_fit, step_focused_manual_zoom,
+    apply_focused_actual_print_size_zoom, apply_focused_manual_zoom, apply_focused_pinch_zoom, apply_pane_pinch_zoom, focused_canvas_view,
+    focused_pane_sheet_and_slot, reset_focused_zoom_to_fit, step_focused_manual_zoom,
 };
 pub use task_bar::{KeyedPlace, TaskBarPlace};
 
@@ -111,6 +111,9 @@ pub struct CanvasViewEguiState {
     pub user_zoomed_in_session: bool,
     /// Most recent effective scene-to-viewport scale (`eff_scale`) rendered in this pane (`R29.1`).
     pub last_effective_scale: f32,
+    /// Active display density in logical points per physical inch (`96.0` default) used by
+    /// "Actual Print Size" (100% physical zoom) so 1 pt equals `1/72` physical inch on screen.
+    pub screen_ppi: f32,
     /// Active hover dwell target `(sheet_id, Some(point_index) | None for colorbar)` (`R20.21`).
     pub hover_dwell_key: Option<(SheetId, Option<usize>)>,
     /// Timestamp (`ui.time`) when the current hover dwell target started (`R20.21`).
@@ -167,6 +170,7 @@ impl Default for CanvasViewEguiState {
             manual_zoom: 1.0,
             user_zoomed_in_session: false,
             last_effective_scale: 1.0,
+            screen_ppi: DEFAULT_SCREEN_PPI,
             hover_dwell_key: None,
             hover_dwell_started_sec: None,
             hover_dwell_card_open: false,

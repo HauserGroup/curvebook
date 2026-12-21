@@ -167,7 +167,7 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         ),
         "app.preferences" => HostCommandRoute::dialog(HostDialogOpener::Preferences, None, None),
         cmd if cmd.starts_with("ui.")
-            || matches!(cmd, "app.about" | "app.cite" | "app.feedback" | "app.manual" | "help.copy_troubleshooting_info") =>
+            || matches!(cmd, "app.about" | "app.cite" | "app.feedback" | "app.manual" | "help.copy_troubleshooting_info" | "view.zoomActualSize") =>
         {
             HostCommandRoute::ui(cmd, json!({}))
         }
@@ -602,6 +602,7 @@ fn shortcut_uses_desktop_routing(command_id: &str) -> bool {
                 | "ui.zoom.in"
                 | "ui.zoom.out"
                 | "ui.zoom.fitSheet"
+                | "view.zoomActualSize"
                 | "app.preferences"
                 | "app.quit"
                 | "file.quit"

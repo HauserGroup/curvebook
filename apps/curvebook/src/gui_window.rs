@@ -33,6 +33,7 @@ mod file_dialog_adapter;
 mod gpu_startup;
 mod intent_dispatch;
 mod scale_and_app;
+pub mod screen_density;
 mod window_switcher;
 #[cfg(any(target_os = "windows", test))]
 mod windows_display_gpu;
@@ -128,7 +129,8 @@ pub(crate) struct NativeGraphicsState {
     pub(super) pending_uncaptured_gpu_error: Option<Arc<curvebook_platform::sync::Mutex<Option<String>>>>,
     gpu_startup_sentinel: Option<Arc<gpu_startup::GpuStartupSentinel>>,
     pub(super) first_frame_seq: Option<Arc<std::sync::atomic::AtomicU64>>,
-    pub(super) window_minimized: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) window_hidden: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) screen_density: screen_density::ScreenDensityTracker,
     pub(super) interactive_graphics_dialogs: bool,
     pub(super) device_lost_recovered: bool,
 }
@@ -323,10 +325,10 @@ impl CurveBookNativeApp {
     pub(super) fn with_first_frame_trackers(
         mut self,
         first_frame_seq: Arc<std::sync::atomic::AtomicU64>,
-        window_minimized: Arc<std::sync::atomic::AtomicBool>,
+        window_hidden: Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
         self.graphics.first_frame_seq = Some(first_frame_seq);
-        self.graphics.window_minimized = Some(window_minimized);
+        self.graphics.window_hidden = Some(window_hidden);
         self
     }
 
@@ -565,6 +567,7 @@ impl CurveBookNativeApp {
         let initial_window_id = self.active_window_id();
 
         if let Ok(win) = self.runtime.window(initial_window_id) {
+            let _ = curvebook_ui_egui::egui_shell::fonts::follow_locale(&ctx, &win.app().locale);
             let tokens = Tokens::from_theme_spec(&win.app().theme, &win.app().locale);
             tokens.apply_to_ctx_and_ui(&ctx, ui);
         }
@@ -586,6 +589,13 @@ impl CurveBookNativeApp {
 
         let input_window_id = self.active_window_id();
         let ppp = ctx.pixels_per_point().clamp_or_lo(0.5, 8.0);
+        let ppi_override = self.runtime.window(input_window_id).ok().and_then(|w| w.app().display_ppi_override());
+        self.graphics.screen_density.maybe_refresh(ppp, ppi_override);
+        let screen_ppi = self.graphics.screen_density.effective_ppi();
+        if let Ok(win) = self.runtime.window_mut(input_window_id) {
+            win.app_mut().egui_views.canvas_view.screen_ppi = screen_ppi;
+            win.app_mut().egui_views.center_stage.secondary_canvas_view.screen_ppi = screen_ppi;
+        }
         let available_rect = ui.available_rect_before_wrap();
         let active_sheet_id = self.runtime.window(input_window_id).map(|w| w.app().document().active_sheet_id.clone()).unwrap_or(None);
 
@@ -1123,6 +1133,41 @@ mod mac_menu_fingerprint_tests {
         // Locale mutation invalidates the fingerprint by borrowed comparison.
         let _ = rt.window_mut(wid)?.app_mut().set_locale("de");
         assert!(!fp2.matches_window(rt.window(wid)?));
+        Ok(())
+    }
+
+    #[test]
+    fn occluded_viewport_marks_window_hidden_and_pauses_hang_beacon() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
+        let hidden_flag = Arc::new(AtomicBool::new(false));
+        let app = super::CurveBookNativeApp::new(rt, wid, None).with_first_frame_trackers(Arc::new(AtomicU64::new(0)), Arc::clone(&hidden_flag));
+
+        let ctx = eframe::egui::Context::default();
+        let mut raw_occluded = eframe::egui::RawInput::default();
+        let vp = raw_occluded.viewports.entry(eframe::egui::ViewportId::ROOT).or_default();
+        vp.minimized = Some(false);
+        vp.occluded = Some(true);
+        ctx.run_ui(raw_occluded, |ui| {
+            assert!(app.sync_window_hidden_state(ui.ctx()));
+        })
+        .drop_without_applying_deltas();
+        assert!(hidden_flag.load(Ordering::Acquire));
+        assert!(crate::hang_watch::global_hang_beacon().is_paused());
+
+        let mut raw_visible = eframe::egui::RawInput::default();
+        let vp2 = raw_visible.viewports.entry(eframe::egui::ViewportId::ROOT).or_default();
+        vp2.minimized = Some(false);
+        vp2.occluded = Some(false);
+        ctx.run_ui(raw_visible, |ui| {
+            assert!(!app.sync_window_hidden_state(ui.ctx()));
+        })
+        .drop_without_applying_deltas();
+        assert!(!hidden_flag.load(Ordering::Acquire));
+        assert!(!crate::hang_watch::global_hang_beacon().is_paused());
         Ok(())
     }
 }

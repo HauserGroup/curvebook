@@ -64,6 +64,19 @@ impl UiApp {
         self.set_ui_scale(DEFAULT_UI_SCALE)
     }
 
+    /// Return the optional user-calibrated physical display PPI override (`48.0..=600.0`).
+    #[must_use]
+    pub fn display_ppi_override(&self) -> Option<f64> {
+        crate::sanitize_display_ppi_override(self.display_ppi_override)
+    }
+
+    /// Set or clear the user-calibrated physical display PPI override (`48.0..=600.0`).
+    pub fn set_display_ppi_override(&mut self, ppi: Option<f64>) -> Option<f64> {
+        let sanitized = crate::sanitize_display_ppi_override(ppi);
+        self.display_ppi_override = sanitized;
+        sanitized
+    }
+
     /// Look up the localized UI string for `key` under the currently selected locale.
     #[must_use]
     pub fn tr(&self, key: &str) -> &'static str {

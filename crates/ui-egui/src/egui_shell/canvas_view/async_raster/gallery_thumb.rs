@@ -1,10 +1,12 @@
 //! Portfolio Gallery thumbnail LRU cache and capped vector preview fallback (`R10.35`, `CB-1202`, `CB-1203`, `CB-1207`).
 
+use std::collections::HashMap;
+use std::time::Duration;
+
 use curvebook_chart::{ChartScene, PathCmd, PointPt, ScenePrimitive};
 use curvebook_doc::SheetId;
 use curvebook_math::SafeClamp;
-use curvebook_palette::CanvasPreviewFilter;
-use curvebook_render::{RenderTargetSpec, apply_canvas_preview_filter, render_scene};
+use curvebook_render::{RenderTargetSpec, render_scene_words};
 use egui::{CornerRadius, Id, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::UiApp;
@@ -12,10 +14,14 @@ use crate::egui_shell::{Tokens, rgba8_to_color32};
 
 use super::{
     AsyncRasterPoll, AsyncRasterWorkerHandle, CompiledSceneLruCache, RasterRequestKey, SYNC_FAST_PATH_MAX_PRIMITIVES, SubmitJobSpec,
-    compiled_scene_lru_id, raster_to_color_image, resolve_cached_scene, resolve_sheet_content_rev,
+    compiled_scene_lru_id, raster_words_to_color_image, resolve_cached_scene, resolve_sheet_content_rev,
 };
 
 const MAX_GALLERY_THUMB_CACHE: usize = 48;
+
+/// Settle delay (seconds) after a sheet's `content_rev` changes or pointer drag ends before
+/// submitting a background gallery thumbnail re-rasterization.
+pub(super) const THUMB_SETTLE_SECS: f64 = 0.1;
 
 pub(super) fn gallery_thumb_lru_id() -> Id {
     Id::unique("egui_shell.gallery_thumb_lru")
@@ -36,11 +42,55 @@ struct GalleryThumbSlotMeta {
 #[derive(Clone, Default)]
 pub(super) struct GalleryThumbLruCache {
     entries: Vec<(SheetId, GalleryThumbSlotMeta, Option<egui::TextureHandle>)>,
+    last_rev_seen: HashMap<SheetId, (u64, f64)>,
 }
 
 impl GalleryThumbLruCache {
     pub(super) fn retain_live(&mut self, live: impl Fn(&SheetId) -> bool) {
         self.entries.retain(|(sid, _, _)| live(sid));
+        self.last_rev_seen.retain(|sid, _| live(sid));
+    }
+
+    pub(super) fn record_settled_rev(&mut self, sheet_id: &SheetId, content_rev: u64, now_secs: f64) {
+        self.last_rev_seen.insert(sheet_id.clone(), (content_rev, now_secs - THUMB_SETTLE_SECS));
+    }
+
+    /// Return `Some(remaining_secs)` when thumbnail submission for `sheet_id` should be deferred
+    /// (during an active pointer drag or within [`THUMB_SETTLE_SECS`] of the last `content_rev`
+    /// change), or `None` when settled and ready to submit.
+    pub(super) fn settle_delay_secs(&mut self, sheet_id: &SheetId, content_rev: u64, now_secs: f64, pointer_down: bool) -> Option<f64> {
+        let now = if now_secs.is_finite() { now_secs } else { 0.0 };
+        match self.last_rev_seen.get(sheet_id).copied() {
+            None => {
+                let has_cached = self.entries.iter().any(|(sid, _, _)| sid == sheet_id);
+                if !has_cached && !pointer_down {
+                    self.last_rev_seen.insert(sheet_id.clone(), (content_rev, now - THUMB_SETTLE_SECS));
+                    None
+                } else {
+                    self.last_rev_seen.insert(sheet_id.clone(), (content_rev, now));
+                    Some(THUMB_SETTLE_SECS)
+                }
+            }
+            Some((prev_rev, last_change)) => {
+                if prev_rev != content_rev {
+                    self.last_rev_seen.insert(sheet_id.clone(), (content_rev, now));
+                    return Some(THUMB_SETTLE_SECS);
+                }
+                if pointer_down {
+                    self.last_rev_seen.insert(sheet_id.clone(), (content_rev, now));
+                    return Some(THUMB_SETTLE_SECS);
+                }
+                let elapsed = now - last_change;
+                if elapsed.is_finite() && (0.0..THUMB_SETTLE_SECS).contains(&elapsed) { Some((THUMB_SETTLE_SECS - elapsed).max(0.005)) } else { None }
+            }
+        }
+    }
+
+    fn get_stale_entry(&self, sheet_id: &SheetId) -> Option<(egui::TextureId, (f64, f64), bool)> {
+        self.entries
+            .iter()
+            .find(|(sid, meta, handle)| sid == sheet_id && !meta.failed && handle.is_some())
+            .map(|(_, meta, _)| (meta.tex_id, meta.scene_size_pt, meta.has_warnings))
     }
     fn get_and_touch_for_bounds(
         &mut self,
@@ -136,8 +186,11 @@ fn upload_gallery_thumb_lru(
         scene_size_pt,
         failed: false,
     };
+    let now_secs = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id).insert_handle(sheet_id.clone(), meta, tex);
+        let cache = d.get_temp_mut_or_default::<GalleryThumbLruCache>(cache_id);
+        cache.insert_handle(sheet_id.clone(), meta, tex);
+        cache.record_settled_rev(sheet_id, req_key.mutation_seq, now_secs);
         // Once the gallery thumbnail texture is uploaded, release any gallery-only full scene (`CB-1207`).
         d.get_temp_mut_or_default::<CompiledSceneLruCache>(compiled_scene_lru_id()).evict_gallery_only(sheet_id);
     });
@@ -186,6 +239,38 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
         return entry.has_warnings;
     }
 
+    // Defer background thumbnail submission during active pointer drags or within
+    // `THUMB_SETTLE_SECS` of the last `content_rev` change (bypassed in synchronous mode).
+    if !synchronous_raster {
+        let (now_secs, pointer_down) = ui.ctx().input(|i| (i.time, i.pointer.any_down()));
+        let defer_remaining = ui.ctx().data_mut(|d| {
+            d.get_temp_mut_or_default::<GalleryThumbLruCache>(gallery_cache_id).settle_delay_secs(sheet_id, content_rev, now_secs, pointer_down)
+        });
+        if let Some(remaining) = defer_remaining {
+            let delay = Duration::try_from_secs_f64(remaining).unwrap_or(Duration::from_millis(100));
+            ui.ctx().request_repaint_after(delay);
+            let stale_entry = ui.ctx().data(|d| d.get_temp::<GalleryThumbLruCache>(gallery_cache_id).and_then(|c| c.get_stale_entry(sheet_id)));
+            if let Some((stale_tex_id, scene_size_pt, has_warnings)) = stale_entry {
+                let paper_rect = fit_scene_into_thumb_rect(rect, scene_size_pt.0, scene_size_pt.1);
+                let painter = ui.painter_at(paper_rect);
+                painter.rect_filled(paper_rect, CornerRadius::same(2), tokens.paper_white);
+                painter.image(stale_tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
+                painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+                return has_warnings;
+            }
+            if let Some(scene) = resolve_cached_scene(ui.ctx(), app, sheet_id, "gallery_thumb") {
+                let has_warnings = !scene.warnings.is_empty();
+                let paper_rect = fit_scene_into_thumb_rect(rect, scene.width_pt, scene.height_pt);
+                let painter = ui.painter_at(paper_rect);
+                painter.rect_filled(paper_rect, CornerRadius::same(2), tokens.paper_white);
+                paint_chart_scene_vector_preview(&painter, &scene, paper_rect);
+                painter.rect_stroke(paper_rect, CornerRadius::same(2), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border), StrokeKind::Inside);
+                return has_warnings;
+            }
+            return false;
+        }
+    }
+
     let Some(scene) = resolve_cached_scene(ui.ctx(), app, sheet_id, "gallery_thumb") else {
         return false;
     };
@@ -220,14 +305,9 @@ pub(in crate::egui_shell) fn render_gallery_scene_thumbnail(
     };
     let worker = (!synchronous_raster).then(|| AsyncRasterWorkerHandle::get_or_spawn(ui.ctx())).flatten();
     if synchronous_raster || worker.is_none() {
-        let mut rendered = render_scene(&scene, RenderTargetSpec { width_px, height_px, dpi }).ok();
-        if let Some(ref mut img) = rendered
-            && app.preview_filter != CanvasPreviewFilter::Normal
-        {
-            apply_canvas_preview_filter(img, app.preview_filter);
-        }
-        if let Some(raster) = rendered {
-            let color_img = raster_to_color_image(&scene, &raster);
+        let rendered = render_scene_words(&scene, RenderTargetSpec { width_px, height_px, dpi }, app.preview_filter).ok();
+        if let Some(words) = rendered {
+            let color_img = raster_words_to_color_image(words);
             let tex_id = upload_gallery_thumb_lru(ui.ctx(), gallery_cache_id, &req_key, color_img, has_warnings, scene_size_pt);
             painter.image(tex_id, paper_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tokens.paper_white);
         } else {

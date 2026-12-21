@@ -11,10 +11,7 @@ use curvebook_doc::{ProjectDocument, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_palette::CanvasPreviewFilter;
 use curvebook_platform::sync::RwLock;
-use curvebook_render::{
-    RasterImage, RenderOptions, RenderTargetSpec, SceneRenderer, apply_canvas_preview_filter, recommended_render_threads, render_scene_viewport,
-};
-use curvebook_text::ExportTypography;
+use curvebook_render::{RasterWords, RenderTargetSpec, SceneRenderer, recommended_render_threads, render_viewport_words};
 use egui::{Color32, Id, Pos2, Rect, pos2};
 
 use crate::UiApp;
@@ -25,6 +22,7 @@ use super::spatial_hover::{ColorbarRegion, PlottedPointSpatialIndex, detect_colo
 pub(super) mod drag_preview;
 mod gallery_thumb;
 mod pan_reuse;
+mod partial_patch;
 
 use drag_preview::DragPreviewMode;
 use gallery_thumb::{GalleryThumbLruCache, gallery_thumb_lru_id};
@@ -354,28 +352,21 @@ pub(super) fn raster_worker_loop(rx: &mpsc::Receiver<RasterJobRequest>, results:
                 may_copy: job.may_copy,
             };
             match kept_slot {
-                Some(slot) => render_viewport_with_pan_reuse(&mut renderer, slot, &req).map(|(img, _)| raster_to_color_image(&job.scene, &img)),
+                Some(slot) => render_viewport_with_pan_reuse(&mut renderer, slot, &req).map(|(img, _)| raster_words_arc_to_color_image(img)),
                 None => renderer
-                    .render_scene_viewport(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
+                    .render_viewport_words(&job.scene, job.req_key.width_px, job.req_key.height_px, view_affine, job.filter)
                     .ok()
-                    .map(|img| raster_to_color_image(&job.scene, &img)),
+                    .map(raster_words_to_color_image),
             }
         } else {
             renderer
-                .render_scene(
+                .render_scene_words(
                     &job.scene,
                     RenderTargetSpec { width_px: job.req_key.width_px, height_px: job.req_key.height_px, dpi: job.req_key.dpi },
-                    RenderOptions::default(),
-                    ExportTypography::global_default(),
-                    None,
+                    job.filter,
                 )
                 .ok()
-                .map(|mut img| {
-                    if job.filter != CanvasPreviewFilter::Normal {
-                        apply_canvas_preview_filter(&mut img, job.filter);
-                    }
-                    raster_to_color_image(&job.scene, &img)
-                })
+                .map(raster_words_to_color_image)
         };
 
         let elapsed_ms = started_at.elapsed().as_secs_f64() * 1_000.0;
@@ -858,12 +849,44 @@ pub(in crate::egui_shell) fn resolve_cached_scene(ctx: &egui::Context, app: &UiA
     resolve_cached_scene_entry_inner(ctx, app, sheet_id, slot_tag == "gallery_thumb").map(|entry| entry.scene)
 }
 
-fn raster_to_color_image(scene: &ChartScene, raster: &RasterImage) -> egui::ColorImage {
-    let size = [raster.width_px as usize, raster.height_px as usize];
-    if scene.background.is_none_or(|bg| bg.a == u8::MAX) {
-        egui::ColorImage::from_rgba_premultiplied(size, &raster.rgba)
+/// Convert 4-byte-aligned [`RasterWords`] into an [`egui::ColorImage`] without reallocating or
+/// copying pixels when the buffer is premultiplied and matches `width_px * height_px`.
+pub(super) fn raster_words_to_color_image(words: RasterWords) -> egui::ColorImage {
+    let size = [words.width_px as usize, words.height_px as usize];
+    let Some(expected) = size[0].checked_mul(size[1]) else {
+        return egui::ColorImage::filled([0, 0], Color32::TRANSPARENT);
+    };
+    if words.pixels.len() == expected {
+        if words.premultiplied {
+            let pixels: Vec<Color32> = bytemuck::allocation::try_cast_vec(words.pixels).unwrap_or_else(|(_, v)| bytemuck::cast_slice(&v).to_vec());
+            egui::ColorImage::new(size, pixels)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(size, bytemuck::cast_slice(&words.pixels))
+        }
     } else {
-        egui::ColorImage::from_rgba_unmultiplied(size, &raster.rgba)
+        egui::ColorImage::filled(size, Color32::TRANSPARENT)
+    }
+}
+
+fn raster_words_arc_to_color_image(words: Arc<RasterWords>) -> egui::ColorImage {
+    match Arc::try_unwrap(words) {
+        Ok(owned) => raster_words_to_color_image(owned),
+        Err(shared) => {
+            let size = [shared.width_px as usize, shared.height_px as usize];
+            let Some(expected) = size[0].checked_mul(size[1]) else {
+                return egui::ColorImage::filled([0, 0], Color32::TRANSPARENT);
+            };
+            if shared.pixels.len() == expected {
+                if shared.premultiplied {
+                    let pixels: Vec<Color32> = bytemuck::cast_slice(&shared.pixels).to_vec();
+                    egui::ColorImage::new(size, pixels)
+                } else {
+                    egui::ColorImage::from_rgba_unmultiplied(size, bytemuck::cast_slice(&shared.pixels))
+                }
+            } else {
+                egui::ColorImage::filled(size, Color32::TRANSPARENT)
+            }
+        }
     }
 }
 
@@ -898,11 +921,13 @@ fn commit_rendered_slot(
         state.slot.cached_texture = Some(tex_id);
         state.slot.last_rendered_doc_rect = Some(geom.doc_rect);
         state.slot.last_raster_failed = false;
+        partial_patch::record_committed_scene(ui.ctx(), spec.slot_tag, spec.sheet_id, req_key.mutation_seq, spec.scene);
         spec.painter.image(tex_id, geom.visible_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
     } else {
         state.slot.cached_texture = None;
         state.slot.last_rendered_doc_rect = None;
         state.slot.last_raster_failed = true;
+        partial_patch::clear_committed_scene(ui.ctx(), spec.slot_tag);
         paint_chart_scene_vector_preview(spec.painter, spec.scene, spec.paper_rect);
     }
 }
@@ -952,6 +977,10 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
         return;
     }
 
+    if partial_patch::try_apply_dirty_rect_patch(ui, app, &spec, &geom, &req_key, state) {
+        return;
+    }
+
     let active_overlay_gesture = state.image_gesture.is_some() || state.layout_drag.is_some() || state.editing_textbox.is_some();
     let same_viewport_content_edit = state.slot.cached_texture.is_some()
         && state.slot.last_sheet_id.as_ref() == Some(spec.sheet_id)
@@ -968,9 +997,9 @@ pub(super) fn composite_async_scene_texture(ui: &egui::Ui, app: &UiApp, spec: Co
             ui.ctx().request_repaint();
             return;
         }
-        let rendered = render_scene_viewport(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
+        let rendered = render_viewport_words(spec.scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)
             .ok()
-            .map(|img| raster_to_color_image(spec.scene, &img));
+            .map(raster_words_to_color_image);
         commit_rendered_slot(ui, &spec, &geom, &req_key, rendered, state);
         return;
     }

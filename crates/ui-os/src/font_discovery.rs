@@ -127,10 +127,34 @@ pub fn discover_env_fonts_in_dir(dir: &Path) -> Vec<DiscoveredFont> {
     out
 }
 
+static HOST_FONTS: OnceLock<Vec<DiscoveredFont>> = OnceLock::new();
+
 #[must_use]
 pub fn cached_host_fonts() -> &'static [DiscoveredFont] {
-    static HOST_FONTS: OnceLock<Vec<DiscoveredFont>> = OnceLock::new();
     HOST_FONTS.get_or_init(discover_host_fonts)
+}
+
+/// Spawn a bounded one-shot background thread to populate [`cached_host_fonts`] ahead of first use.
+///
+/// Repeated calls are no-ops. If thread creation fails, [`cached_host_fonts`] still initializes
+/// lazily on demand without panicking.
+pub fn start_host_font_warmup() {
+    static WARMUP_STARTED: std::sync::Once = std::sync::Once::new();
+    WARMUP_STARTED.call_once(|| {
+        if HOST_FONTS.get().is_none() {
+            let _ = std::thread::Builder::new().name(String::from("cb-host-font-warmup")).spawn(|| {
+                let _ = cached_host_fonts();
+            });
+        }
+    });
+}
+
+/// Block until host OS font discovery has finished populating [`cached_host_fonts`].
+///
+/// Used by tests and explicit locale switches so CJK/system font fallback chains never shift
+/// mid-frame or mid-test while background warm-up is scanning host font directories.
+pub fn wait_for_host_fonts() -> &'static [DiscoveredFont] {
+    cached_host_fonts()
 }
 
 fn discover_host_fonts() -> Vec<DiscoveredFont> {
@@ -478,5 +502,15 @@ mod tests {
         assert!(super::discover_env_fonts_in_dir(&env_dir).is_empty(), "symlink manifest and font must be rejected");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn host_font_warmup_and_wait_barrier_completes_deterministically() {
+        super::start_host_font_warmup();
+        super::start_host_font_warmup();
+        let waited = super::wait_for_host_fonts();
+        let cached = super::cached_host_fonts();
+        assert!(std::ptr::eq(waited.as_ptr(), cached.as_ptr()));
+        assert_eq!(waited.len(), cached.len());
     }
 }

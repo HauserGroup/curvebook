@@ -230,6 +230,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.zoom.in" => ("menu.view", "View/Zoom/Zoom In"),
         "ui.zoom.out" => ("menu.view", "View/Zoom/Zoom Out"),
         "ui.zoom.fitSheet" => ("menu.view", "View/Zoom/Zoom to Fit"),
+        "view.zoomActualSize" => ("menu.view", "View/Zoom/Actual Print Size"),
         "ui.gallery.toggle" => ("menu.view", "View/Gallery"),
         "ui.rulers.toggle" => ("menu.view", "View/Canvas Rulers"),
         "ui.pane.cycle" => ("menu.window", "Window/Cycle Pane"),
@@ -385,7 +386,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.export.allTablesCsv.open"
         | "ui.export.allTablesCsv" => !doc.data_sheets.is_empty(),
         "ui.sheet.find" => !doc.data_sheets.is_empty() || !doc.result_sheets.is_empty(),
-        "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" => doc.total_sheet_count() > 0,
+        "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" | "view.zoomActualSize" => doc.total_sheet_count() > 0,
         "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => !doc.layout_sheets.is_empty(),
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)).is_some_and(|ls| ls.spec.items.len() >= 2)

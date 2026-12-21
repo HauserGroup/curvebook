@@ -246,6 +246,16 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         headless: HeadlessReach::NeedsWindow,
     },
     UiCommandSpec {
+        id: "view.zoomActualSize",
+        label: "Actual Print Size",
+        shortcut: "",
+        params_doc: "{}",
+        summary: "Zoom the active graph or layout canvas to 100% actual physical print size.",
+        beginner: "Scales the sheet so 1 typographic point renders at 1/72 physical inch on the current display.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
         id: "ui.gallery.toggle",
         label: "Sheet Gallery",
         shortcut: "",

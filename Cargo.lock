@@ -1028,6 +1028,7 @@ dependencies = [
  "curvebook-format",
  "curvebook-math",
  "curvebook-text",
+ "flate2",
  "serde",
 ]
 
@@ -1135,6 +1136,7 @@ dependencies = [
 name = "curvebook-render"
 version = "0.2.0"
 dependencies = [
+ "bytemuck",
  "crc32fast",
  "curvebook-chart",
  "curvebook-doc",
@@ -1363,6 +1365,7 @@ dependencies = [
 name = "curvebook-ui-egui"
 version = "0.2.0"
 dependencies = [
+ "bytemuck",
  "curvebook-chart",
  "curvebook-doc",
  "curvebook-engine",

@@ -313,6 +313,7 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "ui.zoom.in", aliases: &["magnify", "enlarge", "zoom in"] },
     CommandAliasSpec { command_id: "ui.zoom.out", aliases: &["shrink", "zoom out"] },
     CommandAliasSpec { command_id: "ui.zoom.fitSheet", aliases: &["fit to window", "reset zoom", "zoom fit"] },
+    CommandAliasSpec { command_id: "view.zoomActualSize", aliases: &["actual print size", "actual size", "physical size", "100% zoom"] },
     CommandAliasSpec { command_id: "ui.theme.set", aliases: &["dark mode", "light mode", "high contrast", "theme", "appearance"] },
     CommandAliasSpec { command_id: "ui.locale.set", aliases: &["language", "locale", "translation", "decimal comma", "region"] },
     CommandAliasSpec {

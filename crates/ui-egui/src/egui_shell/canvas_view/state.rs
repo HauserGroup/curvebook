@@ -299,6 +299,28 @@ pub(crate) fn apply_focused_pinch_zoom(app: &mut UiApp, scale_delta: f64, mut an
     apply_pane_pinch_zoom(app, secondary, scale_delta, anchor_pt);
 }
 
+/// Default logical display density (points per physical inch) when physical monitor size is unknown.
+pub const DEFAULT_SCREEN_PPI: f32 = 96.0;
+
+/// Compute the effective canvas scale (`eff_scale`) for 100% physical "Actual Print Size" so that
+/// 1 typographic point (`1/72 in`) renders at `1/72` physical inch on a display at `screen_ppi`.
+#[must_use]
+pub fn actual_print_size_scale(screen_ppi: f32) -> f64 {
+    let ppi = if screen_ppi.is_finite() && (48.0..=600.0).contains(&screen_ppi) { f64::from(screen_ppi) } else { f64::from(DEFAULT_SCREEN_PPI) };
+    (ppi / 72.0).clamp_or_lo(0.1, 8.0)
+}
+
+/// Apply 100% physical "Actual Print Size" zoom (`eff_scale = screen_ppi / 72.0`) to ONLY the
+/// focused pane and its active sheet.
+pub(crate) fn apply_focused_actual_print_size_zoom(app: &mut UiApp) -> (f64, f32) {
+    let (_, is_secondary) = focused_pane_sheet_and_slot(app);
+    let view = if is_secondary { &app.egui_views.center_stage.secondary_canvas_view } else { &app.egui_views.canvas_view };
+    let ppi = if view.screen_ppi.is_finite() && (48.0..=600.0).contains(&view.screen_ppi) { view.screen_ppi } else { DEFAULT_SCREEN_PPI };
+    let scale = actual_print_size_scale(ppi);
+    let applied = apply_focused_manual_zoom(app, scale);
+    (applied, ppi)
+}
+
 /// Reset ONLY the focused pane to `Fit` (`R29.1`).
 pub(crate) fn reset_focused_zoom_to_fit(app: &mut UiApp) {
     let (target_sid, is_secondary) = focused_pane_sheet_and_slot(app);

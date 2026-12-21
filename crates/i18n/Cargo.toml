@@ -20,4 +20,8 @@ curvebook-doc = { workspace = true }
 curvebook-format = { workspace = true }
 curvebook-math = { workspace = true }
 curvebook-text = { workspace = true }
+flate2 = { workspace = true }
 serde = { workspace = true }
+
+[build-dependencies]
+flate2 = { workspace = true }

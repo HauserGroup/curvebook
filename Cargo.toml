@@ -59,6 +59,7 @@ curvebook-mcp = { path = "crates/mcp", default-features = false }
 curvebook-testkit = { path = "crates/testkit" }
 
 # serialization, archive compression, raster image decoding & property testing
+bytemuck = { version = "1.25", default-features = false, features = ["extern_crate_alloc"] }
 crc32fast = "1.5"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff"] }

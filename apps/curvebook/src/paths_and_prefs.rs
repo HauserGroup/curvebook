@@ -13,10 +13,11 @@ use curvebook_format::versioned::{
 use curvebook_text::{TrueTypeFontInfo, parse_truetype_font_info};
 use curvebook_ui_egui::{
     BOOL_PREF_SPECS, DEFAULT_UI_SCALE, UiApp, UiThemeMode, WorkspaceLayoutPreferences, extract_descriptive_default_from_preferences_extra,
-    extract_export_figure_default_from_preferences_extra, extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra,
-    extract_workspace_layout_from_preferences_extra, load_bool_pref_specs, normalize_beta_gui_locale, normalize_locale,
-    write_changed_bool_pref_specs, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
-    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
+    extract_display_ppi_override_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
+    extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
+    load_bool_pref_specs, normalize_beta_gui_locale, normalize_locale, write_changed_bool_pref_specs, write_descriptive_default_to_preferences_extra,
+    write_display_ppi_override_to_preferences_extra, write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 use crate::cli::LaunchConfig;
@@ -266,6 +267,7 @@ struct PreferenceBaseline {
     locale: String,
     theme: UiThemeMode,
     ui_scale: f32,
+    display_ppi_override: Option<f64>,
     shortcuts: BTreeMap<String, String>,
     descriptive_default_json: Option<serde_json::Value>,
     export_figure_default_json: Option<serde_json::Value>,
@@ -286,6 +288,7 @@ impl PreferenceBaseline {
             locale: normalize_locale(&app.locale).to_owned(),
             theme: app.theme.mode,
             ui_scale: app.ui_scale(),
+            display_ppi_override: app.display_ppi_override(),
             shortcuts,
             descriptive_default_json: app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok()),
             export_figure_default_json: app.saved_export_figure_default().and_then(|v| serde_json::to_value(v).ok()),
@@ -300,6 +303,7 @@ impl PreferenceBaseline {
             locale: String::from("en"),
             theme: UiThemeMode::default(),
             ui_scale: DEFAULT_UI_SCALE,
+            display_ppi_override: None,
             shortcuts: BTreeMap::new(),
             descriptive_default_json: None,
             export_figure_default_json: None,
@@ -411,6 +415,14 @@ fn load_shortcut_preferences_inner(app: &mut UiApp, paths: &AppPaths) -> Result<
                 eprintln!("curvebook preferences warning: ignoring invalid ui_scale in `{}`: {err}", paths.preferences_file.display());
             }
         }
+        match extract_display_ppi_override_from_preferences_extra(&prefs.extra) {
+            Ok(ppi) => {
+                let _ = app.set_display_ppi_override(ppi);
+            }
+            Err(err) => {
+                eprintln!("curvebook preferences warning: ignoring invalid display_ppi_override in `{}`: {err}", paths.preferences_file.display());
+            }
+        }
         match extract_descriptive_default_from_preferences_extra(&prefs.extra) {
             Ok(spec) => app.set_saved_descriptive_default(spec),
             Err(err) => {
@@ -489,6 +501,9 @@ fn save_shortcut_preferences_with_key(key: PreferenceBaselineKey, app: &UiApp, p
     }
     if (app.ui_scale() - baseline.ui_scale).abs() > 0.001 || !prefs.extra.contains_key("ui_scale") {
         write_ui_scale_to_preferences_extra(&mut prefs.extra, app.ui_scale());
+    }
+    if app.display_ppi_override() != baseline.display_ppi_override {
+        write_display_ppi_override_to_preferences_extra(&mut prefs.extra, app.display_ppi_override());
     }
     let cur_desc = app.saved_descriptive_default().and_then(|v| serde_json::to_value(v).ok());
     if cur_desc != baseline.descriptive_default_json {

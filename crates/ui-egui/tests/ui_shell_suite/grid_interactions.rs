@@ -32,7 +32,7 @@ use curvebook_ui_egui::egui_shell::status_footer::{QuickStatsCache, compute_cach
 use curvebook_ui_egui::grid_view::{
     GridViewState, ImportState, handle_grid_key_down, handle_grid_text_input, linked_region_for_cell_subcol, parse_localized_number_input,
 };
-use curvebook_ui_egui::i18n::{CATALOG, all_keys};
+use curvebook_ui_egui::i18n::{all_keys, try_tr};
 use curvebook_ui_egui::import_state::commit_import_paste_dialog;
 use curvebook_ui_egui::import_state::{
     MAX_PREVIEW_PARSE_BYTES, MAX_PREVIEW_PARSE_ROWS, SpreadsheetImportDestination, SpreadsheetImportRequest, SpreadsheetImportTrigger,
@@ -3487,10 +3487,10 @@ fn r10_18_b1_inspector_mv_channels_variable_defs_grouping_and_defaults() -> Test
 
 #[test]
 fn r10_8_w7_staged_i18n_all_locales_and_rtl_parity() -> TestRes {
-    let mv_entries: Vec<_> = CATALOG.iter().filter(|e| e.key.starts_with("w7.mv.")).collect();
-    assert!(!mv_entries.is_empty());
-    for entry in mv_entries {
-        assert!(!entry.key.trim().is_empty() && entry.translations.iter().all(|tr| !tr.trim().is_empty()));
+    let mv_keys: Vec<_> = all_keys().filter(|k| k.starts_with("w7.mv.")).collect();
+    assert!(!mv_keys.is_empty());
+    for key in mv_keys {
+        assert!(!key.trim().is_empty() && LOCALES.iter().all(|loc| try_tr(loc, key).is_some()));
     }
     for loc in LOCALES {
         let mut app = build_mv_cat_and_graph_app(DEFAULT_MV_COLS)?;

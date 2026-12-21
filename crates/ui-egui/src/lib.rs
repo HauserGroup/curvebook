@@ -98,14 +98,16 @@ pub use theme::{DerivedUiPalette, FontBook, ThemeSeeds, UiThemeMode, UiThemeSpec
 pub use workspace_nav::{NavigatorEntry, WorkspaceNavState};
 pub use workspace_prefs::{
     BOOL_PREF_SPECS, BoolPrefSpec, CURRENT_UI_PREFERENCES_VERSION, DEFAULT_INSPECTOR_WIDTH_PT, DEFAULT_NAVIGATOR_WIDTH_PT, DEFAULT_UI_SCALE,
-    MAX_INSPECTOR_WIDTH_PT, MAX_NAVIGATOR_WIDTH_PT, MAX_RECENT_FILES, MAX_RECENT_FOLDERS, MAX_UI_SCALE, MIN_INSPECTOR_WIDTH_PT,
-    MIN_NAVIGATOR_WIDTH_PT, MIN_UI_SCALE, RecentItemsPreferences, UI_SCALE_STEP, WorkspaceLayoutFingerprint, WorkspaceLayoutPreferences,
-    WorkspacePreset, clamp_ui_scale, extract_alt_selects_menu_bar_from_preferences_extra, extract_compact_toolbar_from_preferences_extra,
-    extract_descriptive_default_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
+    MAX_DISPLAY_PPI_OVERRIDE, MAX_INSPECTOR_WIDTH_PT, MAX_NAVIGATOR_WIDTH_PT, MAX_RECENT_FILES, MAX_RECENT_FOLDERS, MAX_UI_SCALE,
+    MIN_DISPLAY_PPI_OVERRIDE, MIN_INSPECTOR_WIDTH_PT, MIN_NAVIGATOR_WIDTH_PT, MIN_UI_SCALE, RecentItemsPreferences, UI_SCALE_STEP,
+    WorkspaceLayoutFingerprint, WorkspaceLayoutPreferences, WorkspacePreset, clamp_ui_scale, extract_alt_selects_menu_bar_from_preferences_extra,
+    extract_compact_toolbar_from_preferences_extra, extract_descriptive_default_from_preferences_extra,
+    extract_display_ppi_override_from_preferences_extra, extract_export_figure_default_from_preferences_extra,
     extract_recent_items_from_preferences_extra, extract_ui_scale_from_preferences_extra, extract_workspace_layout_from_preferences_extra,
-    load_bool_pref_specs, migrate_preferences_value_with_ui_scale, write_alt_selects_menu_bar_to_preferences_extra, write_changed_bool_pref_specs,
-    write_compact_toolbar_to_preferences_extra, write_descriptive_default_to_preferences_extra, write_export_figure_default_to_preferences_extra,
-    write_recent_items_to_preferences_extra, write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
+    load_bool_pref_specs, migrate_preferences_value_with_ui_scale, sanitize_display_ppi_override, write_alt_selects_menu_bar_to_preferences_extra,
+    write_changed_bool_pref_specs, write_compact_toolbar_to_preferences_extra, write_descriptive_default_to_preferences_extra,
+    write_display_ppi_override_to_preferences_extra, write_export_figure_default_to_preferences_extra, write_recent_items_to_preferences_extra,
+    write_ui_scale_to_preferences_extra, write_workspace_layout_to_preferences_extra,
 };
 
 pub(crate) use shell_state::BatchUndoTracker;
