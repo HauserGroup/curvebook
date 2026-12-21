@@ -8,6 +8,7 @@ use flate2::read::ZlibDecoder;
 
 mod external_viewer_qa;
 mod format_determinism;
+mod ocg_and_shaping;
 mod pdf17_truetype_embed;
 mod spike_s2_pdf_fidelity;
 mod text_and_font_embedding;
@@ -117,13 +118,18 @@ impl ParsedPdf {
             }
             if let Some(hex_body) = trimmed.strip_prefix('<').and_then(|s| s.strip_suffix("> Tj")) {
                 if let Some(cmap) = tag_to_cmap.get(&active_tag) {
-                    let bytes = hex_body.as_bytes();
-                    for chunk in bytes.chunks(4) {
-                        if let Ok(hex4) = std::str::from_utf8(chunk)
-                            && let Ok(gid) = u16::from_str_radix(hex4, 16)
-                            && let Some(mapped) = cmap.get(&gid)
-                        {
-                            out.push_str(mapped);
+                    decode_hex_cids(hex_body, cmap, &mut out);
+                }
+                out.push('|');
+            } else if let Some(tj_arr) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix("] TJ")) {
+                if let Some(cmap) = tag_to_cmap.get(&active_tag) {
+                    let mut rest = tj_arr;
+                    while let Some((_, after_lt)) = rest.split_once('<') {
+                        if let Some((hex_body, tail)) = after_lt.split_once('>') {
+                            decode_hex_cids(hex_body, cmap, &mut out);
+                            rest = tail;
+                        } else {
+                            break;
                         }
                     }
                 }
@@ -157,6 +163,17 @@ impl ParsedPdf {
             }
         }
         out
+    }
+}
+
+pub(crate) fn decode_hex_cids(hex_body: &str, cmap: &BTreeMap<u16, String>, out: &mut String) {
+    for chunk in hex_body.as_bytes().chunks(4) {
+        if let Ok(hex4) = std::str::from_utf8(chunk)
+            && let Ok(cid) = u16::from_str_radix(hex4, 16)
+            && let Some(mapped) = cmap.get(&cid)
+        {
+            out.push_str(mapped);
+        }
     }
 }
 

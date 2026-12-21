@@ -4,10 +4,12 @@
 
 mod fonts;
 mod images;
+mod ocg;
 mod stream;
 mod stream_fmt;
 #[cfg(test)]
 mod tests;
+mod text_shaping;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
@@ -26,6 +28,7 @@ use self::fonts::{
     write_pdf_bytes_literal, write_type0_truetype_font_objects,
 };
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
+use self::ocg::PdfOcgRegistry;
 use self::stream::encode_page_stream;
 
 const fn default_true() -> bool {
@@ -363,6 +366,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
     let mut all_gs_both = BTreeSet::new();
     let mut all_gs_stroke = BTreeSet::new();
     let mut image_registry = PdfImageRegistry::default();
+    let mut ocg_registry = PdfOcgRegistry::default();
     let mut layer_renderer = curvebook_render::SceneRenderer::new();
     let mut text_ctx = curvebook_text::TextLayoutContext::new();
 
@@ -407,6 +411,7 @@ fn render_pdf_page_refs_with_limits_and_typography(
             fallbacks.as_deref_mut(),
             &mut text_ctx,
             &mut image_registry,
+            &mut ocg_registry,
             &mut budgets,
         )?;
         cumulative_raw_stream_bytes = cumulative_raw_stream_bytes
@@ -450,8 +455,13 @@ fn render_pdf_page_refs_with_limits_and_typography(
         }
         doc_embedded_faces.push(prepare_doc_embedded_face(face, usage, max_output_bytes, &mut cumulative_stream_bytes)?);
     }
-    let doc_resources =
-        PdfDocResources { all_gs_both: &all_gs_both, all_gs_stroke: &all_gs_stroke, embedded_faces: &doc_embedded_faces, images: &image_registry };
+    let doc_resources = PdfDocResources {
+        all_gs_both: &all_gs_both,
+        all_gs_stroke: &all_gs_stroke,
+        embedded_faces: &doc_embedded_faces,
+        images: &image_registry,
+        ocgs: &ocg_registry,
+    };
     assemble_pdf_document(pages, &encoded_pages, &doc_resources, options, max_output_bytes)
 }
 
@@ -474,6 +484,7 @@ struct PageResourcesUsed {
     gs_stroke: BTreeSet<u8>,
     images: BTreeSet<usize>,
     embedded_faces: BTreeSet<usize>,
+    ocgs: BTreeSet<usize>,
 }
 
 struct EncodedPage {
@@ -496,6 +507,7 @@ struct PdfDocResources<'a> {
     all_gs_stroke: &'a BTreeSet<u8>,
     embedded_faces: &'a [DocEmbeddedFace<'a>],
     images: &'a PdfImageRegistry<'a>,
+    ocgs: &'a PdfOcgRegistry,
 }
 
 fn validate_scene_bounds(scene: &ChartScene) -> Result<(), PdfError> {
@@ -628,6 +640,15 @@ fn assemble_pdf_document(
         image_obj_ids.push((im_id, smask_id));
     }
 
+    let mut ocg_obj_ids = Vec::new();
+    if options.version == PdfVersion::Pdf17 && !res.ocgs.is_empty() {
+        ocg_obj_ids.reserve(res.ocgs.entries.len());
+        for _ in &res.ocgs.entries {
+            ocg_obj_ids.push(next_id);
+            next_id += 1;
+        }
+    }
+
     let pages_base_id = next_id;
     let total_objs = pages_base_id - 1 + pages.len() * 2;
     let mut offsets = vec![0usize; total_objs + 1];
@@ -647,7 +668,13 @@ fn assemble_pdf_document(
         let _ = write!(page_refs, "{page_obj_id} 0 R ");
     }
 
-    write_pdf_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
+    if ocg_obj_ids.is_empty() {
+        write_pdf_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>\n");
+    } else {
+        let oc_props = res.ocgs.format_oc_properties(&ocg_obj_ids);
+        let catalog = format!("<< /Type /Catalog /Pages 2 0 R {oc_props} >>\n");
+        write_pdf_obj(&mut pdf, &mut offsets, 1, catalog.as_bytes());
+    }
     let pages_dict = format!("<< /Type /Pages /Count {} /Kids [ {}] >>\n", pages.len(), page_refs);
     write_pdf_obj(&mut pdf, &mut offsets, 2, pages_dict.as_bytes());
 
@@ -688,6 +715,9 @@ fn assemble_pdf_document(
     for (entry, &(im_id, smask_id)) in res.images.entries.iter().zip(image_obj_ids.iter()) {
         write_pdf_image_objects(&mut pdf, &mut offsets, entry, im_id, smask_id, filter_tag);
     }
+    if !ocg_obj_ids.is_empty() {
+        res.ocgs.write_ocg_objects(&mut pdf, &mut offsets, &ocg_obj_ids);
+    }
 
     for (idx, (&scene, encoded)) in pages.iter().zip(encoded_pages.iter()).enumerate() {
         let content_obj_id = pages_base_id + idx * 2;
@@ -696,7 +726,7 @@ fn assemble_pdf_document(
         let header = format!("<< /Length {}{} >>\nstream\n", encoded.stream_bytes.len(), filter_tag);
         write_pdf_stream_obj(&mut pdf, &mut offsets, content_obj_id, &header, &encoded.stream_bytes);
 
-        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &font_obj_ids, &gs_ids, &image_obj_ids)?;
+        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &font_obj_ids, &gs_ids, &image_obj_ids, &ocg_obj_ids)?;
         write_pdf_obj(&mut pdf, &mut offsets, page_obj_id, page_dict.as_bytes());
     }
 
@@ -725,6 +755,7 @@ fn build_info_dict(pages: &[&ChartScene], options: &PdfExportOptions) -> String 
     dict
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_page_dict(
     scene: &ChartScene,
     options: &PdfExportOptions,
@@ -733,6 +764,7 @@ fn build_page_dict(
     font_obj_ids: &BTreeMap<PdfFontId, usize>,
     gs_ids: &ExtGStateIds,
     image_obj_ids: &[(usize, Option<usize>)],
+    ocg_obj_ids: &[usize],
 ) -> Result<String, PdfError> {
     let mut dict = String::with_capacity(280);
     let _ = write!(dict, "<< /Type /Page /Parent 2 0 R /MediaBox [0.000 0.000 {:.3} {:.3}]", norm_zero(scene.width_pt), norm_zero(scene.height_pt));
@@ -777,6 +809,15 @@ fn build_page_dict(
         }
         dict.push_str(" >>");
     }
+    if !encoded.used.ocgs.is_empty() && !ocg_obj_ids.is_empty() {
+        dict.push_str(" /Properties <<");
+        for &ocg_idx in &encoded.used.ocgs {
+            if let Some(&obj_id) = ocg_obj_ids.get(ocg_idx) {
+                let _ = write!(dict, " /OC{ocg_idx} {obj_id} 0 R");
+            }
+        }
+        dict.push_str(" >>");
+    }
     let _ = writeln!(dict, " >> /Contents {content_obj_id} 0 R >>");
     Ok(dict)
 }
@@ -815,7 +856,7 @@ pub(super) fn write_pdf_stream_obj(pdf: &mut Vec<u8>, offsets: &mut [usize], obj
     pdf.extend_from_slice(b"\nendstream\nendobj\n");
 }
 
-fn format_pdf_info_string(raw: &str) -> String {
+pub(super) fn format_pdf_info_string(raw: &str) -> String {
     let clean: String = raw.chars().filter(|&c| !c.is_control() && !is_invisible_ignorable_char(c)).collect();
     if clean.chars().all(|c| (' '..='~').contains(&c)) {
         let mut out = String::with_capacity(clean.len() + 2);

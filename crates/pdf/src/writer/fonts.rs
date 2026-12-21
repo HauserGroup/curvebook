@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as FmtWrite;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use curvebook_math::SafeClamp;
 use curvebook_palette::Rgba8;
@@ -10,9 +10,11 @@ use curvebook_text::{
     TrueTypeFont, TrueTypeFontInfo, effective_span_scale, is_invisible_ignorable_char, logical_rtl_slice,
     outline_visual_rich_text_rotated_with_typography_and_ctx,
 };
+use harfrust::Font as HarfFont;
 use subsetter::GlyphRemapper;
 use unicode_normalization::UnicodeNormalization;
 
+use super::text_shaping::{ShapedPdfGlyph, shape_embedded_pdf_run};
 use super::{DocEmbeddedFace, MAX_PDF_OUTPUT_BYTES, PdfError, compress_slice_bounded, write_pdf_obj, write_pdf_stream_obj};
 
 /// Hard ceiling on input SFNT byte length accepted by the PDF font subsetter (8 MiB, `R32.4`).
@@ -73,6 +75,8 @@ impl EmbeddedStyleSlot {
 pub(super) struct EmbeddedTrueTypeFace<'a> {
     raw_bytes: &'a [u8],
     parsed: Option<TrueTypeFont<'a>>,
+    harf_font_cached: Option<&'static OnceLock<Option<HarfFont>>>,
+    harf_font_owned: OnceLock<Option<HarfFont>>,
     info: TrueTypeFontInfo,
     ps_name: String,
     canonical_font_id: PdfFontId,
@@ -124,6 +128,26 @@ impl EmbeddedTrueTypeFace<'_> {
         Some((gid, w_1000 / 1000.0, w_1000))
     }
 
+    /// Look up the quantized 1000-unit nominal `/W` advance width for an arbitrary TrueType `gid`.
+    pub(super) fn width_1000_for_gid(&self, gid: u16) -> Option<f64> {
+        let ttf = self.parsed.as_ref()?;
+        let adv_em = ttf.advance_em_for_gid(gid)?;
+        Some(quantize_pdf_width_1000(adv_em))
+    }
+
+    /// Lazily obtain the `harfrust::Font` for OpenType `GSUB`/`GPOS` shaping of this face.
+    pub(super) fn harf_font(&self) -> Option<&HarfFont> {
+        if let Some(cached) = self.harf_font_cached {
+            return cached.get().and_then(Option::as_ref);
+        }
+        self.harf_font_owned
+            .get_or_init(|| {
+                let blob: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(self.raw_bytes.to_vec());
+                HarfFont::new(blob, 0)
+            })
+            .as_ref()
+    }
+
     /// Default 1000-unit advance width (`/DW`) for CIDFontType2 (`.notdef` advance or `556` fallback).
     pub(super) fn default_width_1000(&self) -> f64 {
         self.parsed.as_ref().and_then(|ttf| ttf.advance_em_for_gid(0)).map_or(556.0, quantize_pdf_width_1000)
@@ -158,13 +182,14 @@ fn format_pdf_width_1000(out: &mut String, w_1000: f64) {
 /// Per-face CID allocation recorded across pages for emitting `/CIDToGIDMap`, `/W`, and
 /// `/ToUnicode` (`R32.2`).
 ///
-/// Sequential 16-bit CIDs starting at `1` are keyed by `(gid, char)` so distinct Unicode scalars
-/// sharing a single TrueType glyph (such as `µ` U+00B5 and `μ` U+03BC) receive distinct CIDs,
-/// map to the same GID in `/CIDToGIDMap`, and preserve their exact Unicode scalar in `/ToUnicode`.
+/// Sequential 16-bit CIDs starting at `1` are keyed by `(gid, unicode_str)` so distinct Unicode
+/// scalars or ligature clusters sharing a single TrueType glyph (such as `µ` U+00B5 and `μ` U+03BC,
+/// or `fi` ligature) receive distinct CIDs, map to the same GID in `/CIDToGIDMap`, and preserve
+/// their exact Unicode text in `/ToUnicode`.
 pub(super) struct EmbeddedFaceUsage {
-    key_to_cid: BTreeMap<(u16, char), u16>,
-    /// Sorted map from allocated `cid` (`>= 1`) -> `(gid, width_1000, unicode_scalar)`.
-    pub(super) cid_map: BTreeMap<u16, (u16, f64, char)>,
+    key_to_cid: BTreeMap<(u16, String), u16>,
+    /// Sorted map from allocated `cid` (`>= 1`) -> `(gid, width_1000, unicode_text)`.
+    pub(super) cid_map: BTreeMap<u16, (u16, f64, String)>,
     next_cid: u16,
 }
 
@@ -175,8 +200,9 @@ impl Default for EmbeddedFaceUsage {
 }
 
 impl EmbeddedFaceUsage {
-    pub(super) fn allocate(&mut self, gid: u16, width_1000: f64, ch: char) -> Result<u16, PdfError> {
-        if let Some(&cid) = self.key_to_cid.get(&(gid, ch)) {
+    pub(super) fn allocate(&mut self, gid: u16, width_1000: f64, unicode: &str) -> Result<u16, PdfError> {
+        let key = (gid, unicode.to_owned());
+        if let Some(&cid) = self.key_to_cid.get(&key) {
             return Ok(cid);
         }
         if self.next_cid == 0 {
@@ -184,8 +210,8 @@ impl EmbeddedFaceUsage {
         }
         let cid = self.next_cid;
         self.next_cid = self.next_cid.wrapping_add(1);
-        self.key_to_cid.insert((gid, ch), cid);
-        self.cid_map.insert(cid, (gid, width_1000, ch));
+        self.key_to_cid.insert(key, cid);
+        self.cid_map.insert(cid, (gid, width_1000, unicode.to_owned()));
         Ok(cid)
     }
 }
@@ -219,6 +245,7 @@ impl<'a> EmbeddedPdfFonts<'a> {
 
 struct CachedBundledPdfFace {
     raw_bytes: &'static [u8],
+    harf_font: OnceLock<Option<HarfFont>>,
     info: TrueTypeFontInfo,
     ps_name: String,
     canonical_font_id: PdfFontId,
@@ -241,13 +268,18 @@ fn cached_bundled_pdf_faces() -> &'static CachedBundledPdfFonts {
         let faces = resolved
             .faces
             .into_iter()
-            .map(|face| CachedBundledPdfFace {
-                raw_bytes: face.raw_bytes,
-                info: face.info,
-                ps_name: face.ps_name,
-                canonical_font_id: face.canonical_font_id,
-                is_natively_bold: face.is_natively_bold,
-                is_natively_italic: face.is_natively_italic,
+            .map(|face| {
+                let harf_font = OnceLock::new();
+                let _ = harf_font.set(HarfFont::new(face.raw_bytes, 0));
+                CachedBundledPdfFace {
+                    raw_bytes: face.raw_bytes,
+                    harf_font,
+                    info: face.info,
+                    ps_name: face.ps_name,
+                    canonical_font_id: face.canonical_font_id,
+                    is_natively_bold: face.is_natively_bold,
+                    is_natively_italic: face.is_natively_italic,
+                }
             })
             .collect();
         CachedBundledPdfFonts { faces, slot_face: resolved.slot_face }
@@ -337,6 +369,8 @@ fn resolve_embedded_pdf_fonts_uncached<'a>(typography: &'a ExportTypography, max
         faces.push(EmbeddedTrueTypeFace {
             raw_bytes,
             parsed: TrueTypeFont::parse(raw_bytes),
+            harf_font_cached: None,
+            harf_font_owned: OnceLock::new(),
             info,
             ps_name,
             canonical_font_id: slot.pdf_font_id(),
@@ -390,6 +424,8 @@ pub(super) fn resolve_embedded_pdf_fonts<'a>(typography: &'a ExportTypography, m
             .map(|c| EmbeddedTrueTypeFace {
                 raw_bytes: c.raw_bytes,
                 parsed: TrueTypeFont::parse(c.raw_bytes),
+                harf_font_cached: Some(&c.harf_font),
+                harf_font_owned: OnceLock::new(),
                 info: c.info.clone(),
                 ps_name: c.ps_name.clone(),
                 canonical_font_id: c.canonical_font_id,
@@ -426,7 +462,7 @@ pub(super) fn compute_subset_tag(ps_name: &str, sorted_orig_gids: &[u16]) -> Str
 /// Subset a bundled TrueType face to the glyphs recorded in `usage` (plus `.notdef` / GID 0 and
 /// any composite-glyph components retained by `subsetter`), returning `(subset_sfnt, remapper,
 /// tag_prefixed_pdf_font_name)`.
-fn subset_embedded_face(face: &EmbeddedTrueTypeFace<'_>, usage: &EmbeddedFaceUsage) -> Result<(Vec<u8>, GlyphRemapper, String), PdfError> {
+pub(super) fn subset_embedded_face(face: &EmbeddedTrueTypeFace<'_>, usage: &EmbeddedFaceUsage) -> Result<(Vec<u8>, GlyphRemapper, String), PdfError> {
     if face.raw_bytes().len() > MAX_SUBSET_INPUT_BYTES {
         return Err(PdfError::ResourceLimit {
             message: format!(
@@ -554,14 +590,12 @@ pub(super) fn build_tounicode_cmap(usage: &EmbeddedFaceUsage) -> String {
          <0000> <FFFF>\n\
          endcodespacerange\n",
     );
-    let entries: Vec<(u16, char)> = usage.cid_map.iter().map(|(&cid, &(_, _, ch))| (cid, ch)).collect();
+    let entries: Vec<(u16, &str)> = usage.cid_map.iter().filter(|(_, (_, _, s))| !s.is_empty()).map(|(&cid, (_, _, s))| (cid, s.as_str())).collect();
     for chunk in entries.chunks(100) {
         let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
-        for &(cid, ch) in chunk {
-            let mut utf16 = [0u16; 2];
-            let units = ch.encode_utf16(&mut utf16);
+        for &(cid, text) in chunk {
             let _ = write!(cmap, "<{cid:04X}> <");
-            for &u in units.iter() {
+            for u in text.encode_utf16() {
                 let _ = write!(cmap, "{u:04X}");
             }
             cmap.push_str(">\n");
@@ -705,16 +739,17 @@ impl PdfFontId {
 pub(super) enum PdfTextEncoding {
     /// Standard-14 Type1 single-byte string (WinAnsi or Symbol), emitted as `(...) Tj`.
     SingleByte(Vec<u8>),
-    /// Composite Type0 `/Identity-H` 2-byte big-endian CIDs, emitted as `<CCCC...> Tj`,
-    /// carrying `(gid, width_1000, unicode_char)` for `/CIDToGIDMap`, `/W`, and `/ToUnicode`.
-    IdentityGids(Vec<(u16, f64, char)>),
+    /// Composite Type0 `/Identity-H` OpenType-shaped run emitted as `<CCCC...> Tj` or
+    /// `[<CCCC...> adj <CCCC...>] TJ`, carrying nominal `/W` widths, `TJ` kerning/positioning
+    /// adjustments, and `/ToUnicode` cluster strings.
+    ShapedIdentity { glyphs: Vec<ShapedPdfGlyph>, trailing_adj_1000: f64 },
 }
 
 impl PdfTextEncoding {
     pub(super) fn is_empty(&self) -> bool {
         match self {
             Self::SingleByte(b) => b.is_empty(),
-            Self::IdentityGids(g) => g.is_empty(),
+            Self::ShapedIdentity { glyphs, .. } => glyphs.is_empty(),
         }
     }
 }
@@ -740,9 +775,11 @@ pub(super) fn split_span_into_pdf_segments(
 ) -> Vec<SpanPdfSegment> {
     let size_pt = effective_span_font_size(base_font_size_pt, span);
     let core14_font = PdfFontId::from_style(span.weight, span.slope);
-    let force_outlined_family =
-        matches!(span.font_family.as_deref().map(FontFamilyKind::from_family_name), Some(FontFamilyKind::ScientificSerif | FontFamilyKind::UiMono));
+    let family_kind = span.font_family.as_deref().map(FontFamilyKind::from_family_name);
+    let force_outlined_family = matches!(family_kind, Some(FontFamilyKind::ScientificSerif | FontFamilyKind::UiMono));
+    let tabular_nums = matches!(family_kind, Some(FontFamilyKind::GridTabular));
     let mut segments: Vec<SpanPdfSegment> = Vec::new();
+    let mut embedded_run = String::new();
     let normalized: String = span.text.nfc().filter(|&ch| !is_invisible_ignorable_char(ch)).collect();
     let mut chars = normalized.chars().peekable();
 
@@ -753,19 +790,19 @@ pub(super) fn split_span_into_pdf_segments(
         if ch == '\t' {
             if !force_outlined_family
                 && let Some(face) = embedded_face
-                && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(' ')
+                && face.lookup_unicode_glyph(' ').is_some()
             {
-                let w = adv_em * size_pt;
-                for _ in 0..4 {
-                    push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ' ', w);
-                }
-            } else if !force_outlined_family && !has_primary_face {
-                let w = size_pt * core14_advance_em(' ', span.weight, span.slope);
-                for _ in 0..4 {
-                    push_pdf_segment_byte(&mut segments, core14_font, b' ', w);
-                }
+                embedded_run.push_str("    ");
             } else {
-                push_outlined_text(&mut segments, "    ");
+                flush_embedded_run(&mut segments, &mut embedded_run, embedded_face, size_pt, tabular_nums);
+                if !force_outlined_family && !has_primary_face {
+                    let w = size_pt * core14_advance_em(' ', span.weight, span.slope);
+                    for _ in 0..4 {
+                        push_pdf_segment_byte(&mut segments, core14_font, b' ', w);
+                    }
+                } else {
+                    push_outlined_text(&mut segments, "    ");
+                }
             }
             continue;
         }
@@ -780,34 +817,85 @@ pub(super) fn split_span_into_pdf_segments(
                     break;
                 }
             }
-            push_outlined_text(&mut segments, &cluster);
+            if !force_outlined_family
+                && let Some(face) = embedded_face
+                && cluster.chars().all(|c| face.lookup_unicode_glyph(c).is_some())
+            {
+                embedded_run.push_str(&cluster);
+            } else {
+                flush_embedded_run(&mut segments, &mut embedded_run, embedded_face, size_pt, tabular_nums);
+                push_outlined_text(&mut segments, &cluster);
+            }
             continue;
         }
 
         if !force_outlined_family
             && let Some(face) = embedded_face
-            && let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(ch)
+            && face.lookup_unicode_glyph(ch).is_some()
         {
-            let w = adv_em * size_pt;
-            push_pdf_segment_gid(&mut segments, face.canonical_font_id(), gid, w_1000, ch, w);
-        } else if !force_outlined_family
-            && !has_primary_face
-            && let Some(sym_byte) = symbol_font_byte(ch)
-        {
-            let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
-            push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
-        } else if !force_outlined_family
-            && !has_primary_face
-            && let Some(win_byte) = try_winansi_font_byte(ch)
-        {
-            let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
-            push_pdf_segment_byte(&mut segments, core14_font, win_byte, w);
+            embedded_run.push(ch);
         } else {
-            let mut utf8 = [0_u8; 4];
-            push_outlined_text(&mut segments, ch.encode_utf8(&mut utf8));
+            flush_embedded_run(&mut segments, &mut embedded_run, embedded_face, size_pt, tabular_nums);
+            if !force_outlined_family
+                && !has_primary_face
+                && let Some(sym_byte) = symbol_font_byte(ch)
+            {
+                let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
+                push_pdf_segment_byte(&mut segments, PdfFontId::Symbol, sym_byte, w);
+            } else if !force_outlined_family
+                && !has_primary_face
+                && let Some(win_byte) = try_winansi_font_byte(ch)
+            {
+                let w = size_pt * core14_advance_em(ch, span.weight, span.slope);
+                push_pdf_segment_byte(&mut segments, core14_font, win_byte, w);
+            } else {
+                let mut utf8 = [0_u8; 4];
+                push_outlined_text(&mut segments, ch.encode_utf8(&mut utf8));
+            }
         }
     }
+    flush_embedded_run(&mut segments, &mut embedded_run, embedded_face, size_pt, tabular_nums);
     segments
+}
+
+fn flush_embedded_run(
+    segments: &mut Vec<SpanPdfSegment>,
+    embedded_run: &mut String,
+    embedded_face: Option<&EmbeddedTrueTypeFace<'_>>,
+    size_pt: f64,
+    tabular_nums: bool,
+) {
+    if embedded_run.is_empty() {
+        return;
+    }
+    let Some(face) = embedded_face else {
+        embedded_run.clear();
+        return;
+    };
+    if let Some(shaped) = shape_embedded_pdf_run(face, embedded_run, size_pt, tabular_nums) {
+        segments.push(SpanPdfSegment::PdfText {
+            font: face.canonical_font_id(),
+            encoding: PdfTextEncoding::ShapedIdentity { glyphs: shaped.glyphs, trailing_adj_1000: shaped.trailing_adj_1000 },
+            width_pt: shaped.width_pt,
+        });
+    } else {
+        let mut glyphs = Vec::with_capacity(embedded_run.len());
+        let mut width_pt = 0.0_f64;
+        for ch in embedded_run.chars() {
+            if let Some((gid, adv_em, w_1000)) = face.lookup_unicode_glyph(ch) {
+                glyphs.push(ShapedPdfGlyph { gid, width_1000: w_1000, x_adj_before_1000: 0.0, y_offset_em: 0.0, unicode: ch.to_string() });
+                width_pt += adv_em * size_pt;
+            }
+        }
+        if !glyphs.is_empty() {
+            segments.push(SpanPdfSegment::PdfText {
+                font: face.canonical_font_id(),
+                encoding: PdfTextEncoding::ShapedIdentity { glyphs, trailing_adj_1000: 0.0 },
+                width_pt,
+            });
+        }
+    }
+    embedded_run.clear();
 }
 
 fn push_pdf_segment_byte(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, byte: u8, char_width_pt: f64) {
@@ -818,17 +906,6 @@ fn push_pdf_segment_byte(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, by
         *width_pt += char_width_pt;
     } else {
         segments.push(SpanPdfSegment::PdfText { font, encoding: PdfTextEncoding::SingleByte(vec![byte]), width_pt: char_width_pt });
-    }
-}
-
-fn push_pdf_segment_gid(segments: &mut Vec<SpanPdfSegment>, font: PdfFontId, gid: u16, w_1000: f64, ch: char, char_width_pt: f64) {
-    if let Some(SpanPdfSegment::PdfText { font: prev_font, encoding: PdfTextEncoding::IdentityGids(gids), width_pt }) = segments.last_mut()
-        && *prev_font == font
-    {
-        gids.push((gid, w_1000, ch));
-        *width_pt += char_width_pt;
-    } else {
-        segments.push(SpanPdfSegment::PdfText { font, encoding: PdfTextEncoding::IdentityGids(vec![(gid, w_1000, ch)]), width_pt: char_width_pt });
     }
 }
 
@@ -1093,61 +1170,19 @@ pub(super) fn effective_span_font_size(base_font_size_pt: f64, span: &RichSpan) 
 }
 
 #[cfg(test)]
-mod subset_unit_tests {
-    use super::*;
-
-    #[test]
-    fn compute_subset_tag_is_deterministic_six_uppercase_ascii_letters() {
-        let tag_a = compute_subset_tag("LiberationSans", &[0, 3, 17, 42]);
-        let tag_b = compute_subset_tag("LiberationSans", &[0, 3, 17, 42]);
-        let tag_diff_gids = compute_subset_tag("LiberationSans", &[0, 3, 17, 43]);
-        let tag_diff_name = compute_subset_tag("LiberationSans-Bold", &[0, 3, 17, 42]);
-
-        assert_eq!(tag_a, tag_b);
-        assert_eq!(tag_a.len(), 6);
-        assert!(tag_a.bytes().all(|b| b.is_ascii_uppercase()), "expected 6 uppercase ASCII letters, got {tag_a:?}");
-        assert_ne!(tag_a, tag_diff_gids);
-        assert_ne!(tag_a, tag_diff_name);
-    }
-
-    #[test]
-    fn subset_embedded_face_enforces_input_byte_and_glyph_budgets() {
-        let minimal = curvebook_text::build_minimal_truetype_font();
-        let Ok(dummy_info) = curvebook_text::parse_truetype_font_info(&minimal) else {
-            return;
-        };
-
-        // 1. Exceeding MAX_SUBSET_INPUT_BYTES returns PdfError::ResourceLimit without invoking subsetter.
-        let oversized = vec![0u8; MAX_SUBSET_INPUT_BYTES + 1];
-        let oversized_face = EmbeddedTrueTypeFace {
-            raw_bytes: &oversized,
+impl<'a> EmbeddedTrueTypeFace<'a> {
+    pub(super) fn stub_for_subset_test(raw_bytes: &'a [u8], info: TrueTypeFontInfo, ps_name: &str) -> Self {
+        Self {
+            raw_bytes,
             parsed: None,
-            info: dummy_info.clone(),
-            ps_name: String::from("Oversized-Regular"),
+            harf_font_cached: None,
+            harf_font_owned: OnceLock::new(),
+            info,
+            ps_name: ps_name.to_owned(),
             canonical_font_id: PdfFontId::EmbeddedRegular,
             is_natively_bold: false,
             is_natively_italic: false,
             should_subset: true,
-        };
-        let usage = EmbeddedFaceUsage::default();
-        assert!(matches!(subset_embedded_face(&oversized_face, &usage), Err(PdfError::ResourceLimit { .. })));
-
-        // 2. Exceeding MAX_SUBSET_GLYPHS returns PdfError::ResourceLimit without invoking subsetter.
-        let small = [0u8; 64];
-        let small_face = EmbeddedTrueTypeFace {
-            raw_bytes: &small,
-            parsed: None,
-            info: dummy_info,
-            ps_name: String::from("TooManyGlyphs-Regular"),
-            canonical_font_id: PdfFontId::EmbeddedRegular,
-            is_natively_bold: false,
-            is_natively_italic: false,
-            should_subset: true,
-        };
-        let mut big_usage = EmbeddedFaceUsage::default();
-        for g in 1..=u16::try_from(MAX_SUBSET_GLYPHS).unwrap_or(u16::MAX) {
-            let _ = big_usage.allocate(g, 500.0, 'A');
         }
-        assert!(matches!(subset_embedded_face(&small_face, &big_usage), Err(PdfError::ResourceLimit { .. })));
     }
 }

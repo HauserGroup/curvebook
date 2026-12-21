@@ -303,3 +303,42 @@ fn multipage_pdf_downscales_selective_raster_layers_instead_of_erroring() {
     let pdf = render_pdf_pages(&small_pages, &PdfExportOptions::default()).expect("multipage selective raster pdf");
     assert!(pdf.starts_with(b"%PDF-"));
 }
+
+#[test]
+fn compute_subset_tag_is_deterministic_six_uppercase_ascii_letters() {
+    use super::fonts::compute_subset_tag;
+
+    let tag_a = compute_subset_tag("LiberationSans", &[0, 3, 17, 42]);
+    let tag_b = compute_subset_tag("LiberationSans", &[0, 3, 17, 42]);
+    let tag_diff_gids = compute_subset_tag("LiberationSans", &[0, 3, 17, 43]);
+    let tag_diff_name = compute_subset_tag("LiberationSans-Bold", &[0, 3, 17, 42]);
+
+    assert_eq!(tag_a, tag_b);
+    assert_eq!(tag_a.len(), 6);
+    assert!(tag_a.bytes().all(|b| b.is_ascii_uppercase()), "expected 6 uppercase ASCII letters, got {tag_a:?}");
+    assert_ne!(tag_a, tag_diff_gids);
+    assert_ne!(tag_a, tag_diff_name);
+}
+
+#[test]
+fn subset_embedded_face_enforces_input_byte_and_glyph_budgets() {
+    use super::fonts::{EmbeddedFaceUsage, EmbeddedTrueTypeFace, MAX_SUBSET_GLYPHS, MAX_SUBSET_INPUT_BYTES, subset_embedded_face};
+
+    let minimal = curvebook_text::build_minimal_truetype_font();
+    let Ok(dummy_info) = curvebook_text::parse_truetype_font_info(&minimal) else {
+        return;
+    };
+
+    let oversized = vec![0u8; MAX_SUBSET_INPUT_BYTES + 1];
+    let oversized_face = EmbeddedTrueTypeFace::stub_for_subset_test(&oversized, dummy_info.clone(), "Oversized-Regular");
+    let usage = EmbeddedFaceUsage::default();
+    assert!(matches!(subset_embedded_face(&oversized_face, &usage), Err(PdfError::ResourceLimit { .. })));
+
+    let small = [0u8; 64];
+    let small_face = EmbeddedTrueTypeFace::stub_for_subset_test(&small, dummy_info, "TooManyGlyphs-Regular");
+    let mut big_usage = EmbeddedFaceUsage::default();
+    for g in 1..=u16::try_from(MAX_SUBSET_GLYPHS).unwrap_or(u16::MAX) {
+        let _ = big_usage.allocate(g, 500.0, "A");
+    }
+    assert!(matches!(subset_embedded_face(&small_face, &big_usage), Err(PdfError::ResourceLimit { .. })));
+}
