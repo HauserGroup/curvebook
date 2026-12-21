@@ -35,6 +35,8 @@ jobs:
           set -euo pipefail
           shopt -s globstar nullglob
           shellcheck -x packaging/**/*.sh scripts/*.sh
+      - name: Run macOS signing contract tests
+        run: python3 -I packaging/macos/sign_contract_tests.py -v
       - name: Validate Linux desktop and AppStream metadata
         run: |
           set -euo pipefail
@@ -56,6 +58,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check Windows packaging and signing script contracts
+        shell: pwsh
+        run: ./packaging/windows/test-packaging-script.ps1
       - name: Install the pinned packaging toolchain
         timeout-minutes: 5
         uses: ./.github/actions/setup-wix
