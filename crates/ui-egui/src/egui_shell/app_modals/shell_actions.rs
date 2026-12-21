@@ -342,6 +342,9 @@ pub(crate) fn render_shell_action_modal(
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Escape) {
+        if matches!(dialog, ShellActionModal::HelpLinks) {
+            super::help_modals::clear_help_links_ephemeral_state(ctx);
+        }
         intents.push(UiIntent::CloseShellActionModal);
         return ModalCaptureReport::default();
     }
@@ -424,7 +427,7 @@ pub(crate) fn render_shell_action_modal(
                     false
                 }
                 ShellActionModal::HelpLinks => {
-                    if render_help_links_body(ui, close_lbl, tokens, inner_w, meta, intents) {
+                    if render_help_links_body(ui, app, close_lbl, tokens, inner_w, meta, intents) {
                         **close_ref = true;
                     }
                     false
@@ -504,6 +507,9 @@ pub(crate) fn render_shell_action_modal(
 
     let intents = shared.5;
     if out.backdrop_clicked || out.close_x_clicked || close_now || !keep_open {
+        if matches!(dialog, ShellActionModal::HelpLinks) {
+            super::help_modals::clear_help_links_ephemeral_state(ctx);
+        }
         intents.push(UiIntent::CloseShellActionModal);
     } else {
         state.shell_action = Some(dialog);

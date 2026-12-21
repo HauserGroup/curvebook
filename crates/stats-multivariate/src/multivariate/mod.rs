@@ -54,7 +54,8 @@ pub use correlation::{correlation_matrix, correlation_matrix_with_method, kendal
 pub use curvebook_doc::{ClusterDirection, ClusterDistance, ClusterLinkage, KMeansAlgorithm, PcaRetentionRule};
 pub use kmeans_consensus::{
     ConsensusIndexVote, ConsensusOptimalKResult, GapCurvePoint, KMeansFeatureAnovaRow, KMeansValidityIndices, compute_gap_statistic,
-    compute_kmeans_validity_indices, consensus_optimal_k, kmeans_feature_anova, kmeans_with_algorithm, kmeans_with_centers,
+    compute_kmeans_validity_indices, compute_kmeans_validity_indices_with_distance, consensus_optimal_k, kmeans_feature_anova, kmeans_with_algorithm,
+    kmeans_with_centers,
 };
 pub use mice::{mice_predictive_mean_matching, mice_predictive_mean_matching_cancellable, rubin_pool_estimates};
 pub use pca::{PcaExtraMatrices, compute_pca_extra_matrices, pca_analysis, pca_analysis_cancellable, select_pca_retained_components};

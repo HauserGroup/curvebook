@@ -46,8 +46,8 @@ impl SegmentedAxis {
         }
     }
 
-    #[doc(hidden)]
-    pub fn build(
+    #[cfg(test)]
+    pub(crate) fn build(
         spec: &AxisSpec,
         orientation: AxisOrientation,
         span_start: f64,
@@ -81,8 +81,8 @@ impl SegmentedAxis {
         Self::from_resolved(spec, resolved, warnings)
     }
 
-    #[doc(hidden)]
-    pub fn build_exact(spec: &AxisSpec, orientation: AxisOrientation, span_start: f64, span_end: f64, exact_bounds: (f64, f64)) -> Self {
+    #[cfg(test)]
+    pub(crate) fn build_exact(spec: &AxisSpec, orientation: AxisOrientation, span_start: f64, span_end: f64, exact_bounds: (f64, f64)) -> Self {
         Self::build_exact_with_legacy_v1_mode(spec, orientation, span_start, span_end, exact_bounds, false)
     }
 

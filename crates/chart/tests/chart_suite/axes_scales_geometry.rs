@@ -503,3 +503,76 @@ fn frozen_stale_result_still_renders_graph_and_resolves_title_hook() -> TestResu
     );
     Ok(())
 }
+
+#[test]
+fn estimation_plot_legacy_v1_preserves_legacy_effect_axis_ticks() -> TestResult {
+    use curvebook_doc::{AxisSegment, ColumnDesignHint, ColumnTable, DiagnosticPlotKind, FigureStyle, GraphKind};
+
+    // 1. Two-group Gardner-Altman estimation plot: pin Y domain to [10, 15] with group A mean = 10
+    //    and group B mean = 14.5 so the floating effect axis spans exactly [0, 5]. Under UnifiedV1,
+    //    `prev_nice_linear_step` refines step 2 -> 1 to hit endpoint 5; LegacyV1 keeps step 2.
+    let mut two_tbl = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 5)?;
+    two_tbl.data_sets[0].title = String::from("Ctrl");
+    two_tbl.data_sets[1].title = String::from("Drug");
+    for (r, (&a, &b)) in [9.8, 9.9, 10.0, 10.1, 10.2].iter().zip([14.3, 14.4, 14.5, 14.6, 14.7].iter()).enumerate() {
+        two_tbl.data_sets[0].cells[r][0] = Cell::number(a);
+        two_tbl.data_sets[1].cells[r][0] = Cell::number(b);
+    }
+    let mut doc = ProjectDocument::default();
+    let ds = DataSheet::new(SheetId::new("ds-est2"), "TwoGroup", TableArchetype::Column(two_tbl))?;
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs_unified = GraphSheet::new_uninitialized_for_data(SheetId::new("g-est2"), &ds)?;
+    gs_unified.spec.kind = GraphKind::Diagnostic(DiagnosticPlotKind::EstimationPlot);
+    gs_unified.spec.y_axis.segments = vec![AxisSegment { min: Some(10.0), max: Some(15.0), ..AxisSegment::default() }];
+    gs_unified.spec.figure_style = FigureStyle::unified_v1();
+    let mut gs_legacy = gs_unified.clone();
+    gs_legacy.spec.figure_style = FigureStyle::legacy_v1();
+
+    let sc_unified = compile_graph(&gs_unified, &doc)?;
+    let sc_legacy = compile_graph(&gs_legacy, &doc)?;
+    let diff_ticks_of = |sc: &ChartScene| -> Vec<String> {
+        sc.primitives
+            .iter()
+            .filter_map(|p| match p {
+                ScenePrimitive::Text(t)
+                    if t.anchor == TextAnchor::Start && t.anchor_pt.x > sc.plot_rect_pt.right() && t.rotation_deg.abs() < 1e-6 =>
+                {
+                    Some(t.rich.plain_text())
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let u_diff_ticks = diff_ticks_of(&sc_unified);
+    let l_diff_ticks = diff_ticks_of(&sc_legacy);
+    assert_eq!(u_diff_ticks, vec!["0", "1", "2", "3", "4", "5"], "UnifiedV1 effect axis should refine step to hit 5");
+    assert_eq!(l_diff_ticks, vec!["0", "2", "4"], "LegacyV1 Gardner-Altman effect axis must preserve legacy tick stride");
+
+    // 2. Empty Column and Histogram fallback axes must also thread `LegacyV1` rather than hardcoding `false`.
+    let empty_col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2)?;
+    let mut edoc = ProjectDocument::default();
+    let eds = DataSheet::new(SheetId::new("ds-empty"), "Empty", TableArchetype::Column(empty_col))?;
+    edoc.add_data_sheet(eds.clone())?;
+    for kind in [GraphKind::Column, GraphKind::Histogram] {
+        let mut g_u = GraphSheet::new_uninitialized_for_data(SheetId::new("g-empty"), &eds)?;
+        g_u.spec.kind = kind;
+        g_u.spec.y_axis.segments = vec![AxisSegment { min: Some(0.0), max: Some(5.0), ..AxisSegment::default() }];
+        g_u.spec.figure_style = FigureStyle::unified_v1();
+        let mut g_l = g_u.clone();
+        g_l.spec.figure_style = FigureStyle::legacy_v1();
+
+        let y_ticks = |sc: &ChartScene| -> Vec<String> {
+            sc.primitives
+                .iter()
+                .filter_map(|p| match p {
+                    ScenePrimitive::Text(t) if t.anchor == TextAnchor::End && t.rotation_deg.abs() < 1e-6 => Some(t.rich.plain_text()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let ut = y_ticks(&compile_graph(&g_u, &edoc)?);
+        let lt = y_ticks(&compile_graph(&g_l, &edoc)?);
+        assert_ne!(ut, lt, "empty {kind:?} fallback axis must differentiate LegacyV1 from UnifiedV1: u={ut:?} l={lt:?}");
+    }
+    Ok(())
+}

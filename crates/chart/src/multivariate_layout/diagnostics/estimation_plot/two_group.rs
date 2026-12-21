@@ -385,7 +385,15 @@ fn render_floating_difference_axis(
     diff_axis_spec.segments = vec![AxisSegment { scale: diff_scale, ..AxisSegment::default() }];
     let (_, y_d_lo_pt) = y_axis.map_value(effect_anchor_value(data, d_lo)).unwrap_or((0, left_r.bottom()));
     let (_, y_d_hi_pt) = y_axis.map_value(effect_anchor_value(data, d_hi)).unwrap_or((0, left_r.y));
-    let diff_axis = SegmentedAxis::build_exact(&diff_axis_spec, crate::scales::AxisOrientation::Vertical, y_d_lo_pt, y_d_hi_pt, (d_lo, d_hi));
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let diff_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &diff_axis_spec,
+        crate::scales::AxisOrientation::Vertical,
+        y_d_lo_pt,
+        y_d_hi_pt,
+        (d_lo, d_hi),
+        legacy_v1,
+    );
 
     let d_span = (d_hi - d_lo).abs();
     let bound_tol = 1e-9 * (max_diff_hi - max_diff_lo).abs();

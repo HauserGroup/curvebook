@@ -290,13 +290,26 @@ fn compile_cumming_horizontal(
     let raw_rect = RectPt::new(union_r.x, union_r.y, raw_w, union_r.height);
     let eff_rect = RectPt::new(raw_rect.right() + gap_pt, union_r.y, eff_w, union_r.height);
 
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let mut left_graph = frame_cfg.clone();
     left_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     left_graph.spec.y_axis.segments = vec![AxisSegment::default()];
-    let raw_x_axis =
-        SegmentedAxis::build_exact(&left_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, raw_rect.x, raw_rect.right(), raw_bounds);
-    let cat_y_axis =
-        SegmentedAxis::build_exact(&left_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, raw_rect.bottom(), raw_rect.y, data.x_bounds);
+    let raw_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &left_graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        raw_rect.x,
+        raw_rect.right(),
+        raw_bounds,
+        legacy_v1,
+    );
+    let cat_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &left_graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        raw_rect.bottom(),
+        raw_rect.y,
+        data.x_bounds,
+        legacy_v1,
+    );
     scene.plot_rect_pt = raw_rect;
     render_cartesian_chrome_full(
         scene,
@@ -312,10 +325,22 @@ fn compile_cumming_horizontal(
     right_graph.spec.x_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.segments = vec![AxisSegment::default()];
     right_graph.spec.y_axis.show_tick_labels = false;
-    let eff_x_axis =
-        SegmentedAxis::build_exact(&right_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, eff_rect.x, eff_rect.right(), eff_bounds);
-    let eff_y_axis =
-        SegmentedAxis::build_exact(&right_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, eff_rect.bottom(), eff_rect.y, data.x_bounds);
+    let eff_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &right_graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        eff_rect.x,
+        eff_rect.right(),
+        eff_bounds,
+        legacy_v1,
+    );
+    let eff_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &right_graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        eff_rect.bottom(),
+        eff_rect.y,
+        data.x_bounds,
+        legacy_v1,
+    );
     scene.plot_rect_pt = eff_rect;
     render_cartesian_chrome_full(
         scene,
@@ -375,24 +400,27 @@ pub(super) fn compile_cumming_estimation(
         return Ok(());
     }
 
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let policy = LocaleNumberPolicy::default();
     let mut preview_spec = graph.spec.clone();
     preview_spec.y2_axis = None;
     preview_spec.y_axis.title = raw_y_title.clone();
     preview_spec.x_axis.title.clear();
-    let y_raw_preview = SegmentedAxis::build_exact(
+    let y_raw_preview = SegmentedAxis::build_exact_with_legacy_v1_mode(
         &AxisSpec::linear(&raw_y_title),
         crate::scales::AxisOrientation::Vertical,
         scene.height_pt - 40.0,
         20.0,
         raw_bounds,
+        legacy_v1,
     );
-    let y_eff_preview = SegmentedAxis::build_exact(
+    let y_eff_preview = SegmentedAxis::build_exact_with_legacy_v1_mode(
         &AxisSpec::linear(&contrast_title),
         crate::scales::AxisOrientation::Vertical,
         scene.height_pt - 40.0,
         20.0,
         eff_bounds,
+        legacy_v1,
     );
     let y_preview_ticks: Vec<(f64, String)> = y_raw_preview
         .preview_tick_labels(&policy, typography)
@@ -419,10 +447,22 @@ pub(super) fn compile_cumming_estimation(
     top_graph.spec.x_axis.title.clear();
     top_graph.spec.x_axis.show_tick_labels = false;
     top_graph.spec.x_axis.segments = vec![AxisSegment::default()];
-    let top_x_axis =
-        SegmentedAxis::build_exact(&top_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, raw_rect.x, raw_rect.right(), data.x_bounds);
-    let top_y_axis =
-        SegmentedAxis::build_exact(&top_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, raw_rect.bottom(), raw_rect.y, raw_bounds);
+    let top_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &top_graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        raw_rect.x,
+        raw_rect.right(),
+        data.x_bounds,
+        legacy_v1,
+    );
+    let top_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &top_graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        raw_rect.bottom(),
+        raw_rect.y,
+        raw_bounds,
+        legacy_v1,
+    );
     scene.plot_rect_pt = raw_rect;
     render_cartesian_chrome_full(
         scene,
@@ -441,10 +481,22 @@ pub(super) fn compile_cumming_estimation(
         bot_graph.spec.x_axis.title.clear();
     }
     bot_graph.spec.x_axis.segments = vec![AxisSegment::default()];
-    let bot_x_axis =
-        SegmentedAxis::build_exact(&bot_graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, eff_rect.x, eff_rect.right(), data.x_bounds);
-    let bot_y_axis =
-        SegmentedAxis::build_exact(&bot_graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, eff_rect.bottom(), eff_rect.y, eff_bounds);
+    let bot_x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &bot_graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        eff_rect.x,
+        eff_rect.right(),
+        data.x_bounds,
+        legacy_v1,
+    );
+    let bot_y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+        &bot_graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        eff_rect.bottom(),
+        eff_rect.y,
+        eff_bounds,
+        legacy_v1,
+    );
     scene.plot_rect_pt = eff_rect;
     render_cartesian_chrome_full(
         scene,

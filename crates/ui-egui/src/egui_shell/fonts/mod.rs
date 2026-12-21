@@ -106,6 +106,22 @@ impl CjkFontPrecedence {
 }
 
 const LOCALE_FONT_PRECEDENCE_KEY: &str = "cb.fonts.cjk_precedence";
+const PRIMARY_TTF_OVERRIDE_KEY: &str = "cb.fonts.primary_ttf_override";
+
+#[derive(Clone)]
+struct PrimaryTtfOverride {
+    key: String,
+    font_data: Arc<egui::FontData>,
+}
+
+fn apply_primary_ttf_override(definitions: &mut egui::FontDefinitions, ov: &PrimaryTtfOverride) {
+    definitions.font_data.insert(ov.key.clone(), Arc::clone(&ov.font_data));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        let chain = definitions.families.entry(family).or_default();
+        chain.retain(|existing| existing != &ov.key);
+        chain.insert(0, ov.key.clone());
+    }
+}
 
 /// Target OS platform governing primary UI face query order and bundled-tier precedence (`V5.8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +245,25 @@ pub fn install_egui_fonts(ctx: &egui::Context) -> FontDiscoveryReport {
 /// Install an already-built [`egui::FontDefinitions`] into `ctx`, recording whether [`BOLD_FONT_FAMILY`]
 /// is populated so [`has_bold_font`] and [`section_heading_font_id`] match §10.2 reliably.
 pub fn install_font_definitions(ctx: &egui::Context, definitions: egui::FontDefinitions) {
+    install_font_definitions_with_ttf_override(ctx, definitions, None);
+}
+
+/// Install [`egui::FontDefinitions`] into `ctx`, optionally prepending and remembering a primary
+/// TTF override (such as `--ttf-font`) so subsequent [`follow_locale`] CJK precedence switches
+/// preserve it at index `0` of `Proportional` and `Monospace`.
+pub fn install_font_definitions_with_ttf_override(
+    ctx: &egui::Context,
+    mut definitions: egui::FontDefinitions,
+    primary_ttf_override: Option<(String, Arc<egui::FontData>)>,
+) {
+    let ov_key = egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY);
+    if let Some((key, font_data)) = primary_ttf_override {
+        let ov = PrimaryTtfOverride { key, font_data };
+        apply_primary_ttf_override(&mut definitions, &ov);
+        ctx.data_mut(|d| d.insert_temp(ov_key, ov));
+    } else {
+        ctx.data_mut(|d| d.remove::<PrimaryTtfOverride>(ov_key));
+    }
     install_font_definitions_with_precedence(ctx, definitions, CjkFontPrecedence::Default);
 }
 
@@ -301,8 +336,30 @@ pub fn install_default_egui_fonts_cached(ctx: &egui::Context) {
     }
     let (defs, has_bold, has_numeral) = cached_default_font_bundle();
     set_loaded_font_flags(ctx, *has_bold, *has_numeral);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with(LOCALE_FONT_PRECEDENCE_KEY), CjkFontPrecedence::Default));
+    ctx.data_mut(|d| {
+        d.remove::<PrimaryTtfOverride>(egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY));
+        d.insert_temp(egui::Id::NULL.with(LOCALE_FONT_PRECEDENCE_KEY), CjkFontPrecedence::Default);
+    });
     ctx.set_fonts(defs.clone());
+}
+
+fn definitions_for_follow_locale(ctx: &egui::Context, target: CjkFontPrecedence) -> (egui::FontDefinitions, bool, bool) {
+    let ttf_override = ctx.data_mut(|d| d.get_temp::<PrimaryTtfOverride>(egui::Id::NULL.with(PRIMARY_TTF_OVERRIDE_KEY)));
+    let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
+    let (mut defs, has_bold, has_numeral) = if has_env_override {
+        let built = build_egui_font_definitions_for_platform_and_precedence(&FontDiscoveryConfig::default(), TargetFontPlatform::current(), target);
+        let has_bold = built.definitions.families.get(&egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
+        let has_numeral =
+            built.definitions.families.get(&egui::FontFamily::Name(Arc::from(ALIGNED_NUMERAL_FONT_FAMILY))).is_some_and(|c| !c.is_empty());
+        (built.definitions, has_bold, has_numeral)
+    } else {
+        let (defs, has_bold, has_numeral) = cached_font_bundle_for_precedence(target);
+        (defs.clone(), *has_bold, *has_numeral)
+    };
+    if let Some(ov) = &ttf_override {
+        apply_primary_ttf_override(&mut defs, ov);
+    }
+    (defs, has_bold, has_numeral)
 }
 
 /// Ensure `ctx`'s CJK fallback font precedence matches `locale`.
@@ -318,16 +375,10 @@ pub fn follow_locale(ctx: &egui::Context, locale: &str) -> bool {
         return false;
     }
     let _ = wait_for_host_fonts();
-    let has_env_override = std::env::var_os("CURVEBOOK_FONTS_DIR").is_some_and(|v| !v.is_empty());
-    if has_env_override {
-        let built = build_egui_font_definitions_for_platform_and_precedence(&FontDiscoveryConfig::default(), TargetFontPlatform::current(), target);
-        install_font_definitions_with_precedence(ctx, built.definitions, target);
-    } else {
-        let (defs, has_bold, has_numeral) = cached_font_bundle_for_precedence(target);
-        set_loaded_font_flags(ctx, *has_bold, *has_numeral);
-        ctx.data_mut(|d| d.insert_temp(key, target));
-        ctx.set_fonts(defs.clone());
-    }
+    let (defs, has_bold, has_numeral) = definitions_for_follow_locale(ctx, target);
+    set_loaded_font_flags(ctx, has_bold, has_numeral);
+    ctx.data_mut(|d| d.insert_temp(key, target));
+    ctx.set_fonts(defs);
     true
 }
 

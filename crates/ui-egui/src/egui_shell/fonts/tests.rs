@@ -600,3 +600,54 @@ fn follow_locale_is_memoized_by_cjk_precedence_group() {
     assert!(follow_locale(&ctx, "ko"), "switching to ko must reinstall font definitions");
     assert!(follow_locale(&ctx, "en"), "switching back to en must reinstall font definitions");
 }
+
+#[test]
+fn follow_locale_preserves_primary_ttf_override_across_cjk_switches() {
+    use super::{CjkFontPrecedence, definitions_for_follow_locale, follow_locale, install_font_definitions_with_ttf_override};
+
+    let ctx = egui::Context::default();
+    let base_defs = super::default_egui_font_definitions_cached();
+    let ov_font = Arc::new(egui::FontData::from_owned(build_minimal_truetype_font()));
+    install_font_definitions_with_ttf_override(&ctx, base_defs.clone(), Some((String::from("cli-ttf-override"), ov_font)));
+
+    let measure_iw = |c: &egui::Context| -> (f32, f32) {
+        let mut wi = 0.0_f32;
+        let mut ww = 0.0_f32;
+        c.run_ui(egui::RawInput::default(), |ui| {
+            ui.ctx().fonts_mut(|f| {
+                let id = egui::FontId::proportional(13.0);
+                wi = f.glyph_width(&id, 'i');
+                ww = f.glyph_width(&id, 'W');
+            });
+        })
+        .drop_without_applying_deltas();
+        (wi, ww)
+    };
+
+    let (init_i, init_w) = measure_iw(&ctx);
+    assert!(init_i > 0.0 && init_w > 0.0, "override must measure positive glyph widths: {init_i} vs {init_w}");
+
+    for locale in ["ja", "zh-TW", "zh-CN", "ko", "en"] {
+        let target = CjkFontPrecedence::from_locale(locale);
+        let (defs, _, _) = definitions_for_follow_locale(&ctx, target);
+        assert!(defs.font_data.contains_key("cli-ttf-override"), "missing cli-ttf-override font_data for {locale}");
+        assert_eq!(
+            defs.families.get(&egui::FontFamily::Proportional).and_then(|v| v.first()).map(String::as_str),
+            Some("cli-ttf-override"),
+            "Proportional must keep cli-ttf-override at index 0 for {locale}"
+        );
+        assert_eq!(
+            defs.families.get(&egui::FontFamily::Monospace).and_then(|v| v.first()).map(String::as_str),
+            Some("cli-ttf-override"),
+            "Monospace must keep cli-ttf-override at index 0 for {locale}"
+        );
+        assert!(follow_locale(&ctx, locale), "switching to {locale} must update CJK precedence");
+        let (wi, ww) = measure_iw(&ctx);
+        assert!((wi - init_i).abs() < 1e-3 && (ww - init_w).abs() < 1e-3, "follow_locale({locale}) dropped cli-ttf-override: ({wi}, {ww})");
+    }
+
+    // Reinstalling without an override clears the remembered override.
+    super::install_font_definitions(&ctx, base_defs);
+    let (cleared_defs, _, _) = definitions_for_follow_locale(&ctx, CjkFontPrecedence::Japanese);
+    assert!(!cleared_defs.font_data.contains_key("cli-ttf-override"));
+}

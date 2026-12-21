@@ -618,11 +618,36 @@ pub fn compile_column_or_grouped_graph_with_typography(
 
 fn render_empty_axes(graph: &GraphSheet, doc: &ProjectDocument, scene: &mut ChartScene, has_y2: bool, typography: &curvebook_text::ExportTypography) {
     let r = scene.plot_rect_pt;
-    let x_axis = SegmentedAxis::build(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), &[0.0, 1.0], false, 0.0);
-    let y_axis = SegmentedAxis::build(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &[0.0, 1.0], false, 0.0);
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
+    let x_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.x_axis,
+        crate::scales::AxisOrientation::Horizontal,
+        (r.x, r.right()),
+        &[0.0, 1.0],
+        false,
+        0.0,
+        legacy_v1,
+    );
+    let y_axis = SegmentedAxis::build_with_legacy_v1_mode(
+        &graph.spec.y_axis,
+        crate::scales::AxisOrientation::Vertical,
+        (r.bottom(), r.y),
+        &[0.0, 1.0],
+        false,
+        0.0,
+        legacy_v1,
+    );
     let y2_axis = if has_y2 {
         let y2_spec = graph.spec.y2_axis.clone().unwrap_or_else(|| curvebook_doc::AxisSpec::linear("Y2"));
-        Some(SegmentedAxis::build(&y2_spec, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, &[0.0, 1.0], false, 0.0))
+        Some(SegmentedAxis::build_with_legacy_v1_mode(
+            &y2_spec,
+            crate::scales::AxisOrientation::Vertical,
+            (r.bottom(), r.y),
+            &[0.0, 1.0],
+            false,
+            0.0,
+            legacy_v1,
+        ))
     } else {
         None
     };
