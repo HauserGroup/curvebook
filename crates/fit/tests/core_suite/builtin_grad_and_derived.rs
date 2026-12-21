@@ -177,3 +177,116 @@ fn all_builtin_models_analytic_grad_matches_fd_and_derived_transforms_are_finite
         "every model with derived_transforms must also expose derived_transforms_for_dataset"
     );
 }
+
+#[test]
+fn builtin_eval_matches_formulas_dsl_for_every_compilable_equation() {
+    use curvebook_fit::{CompiledDslModel, builtin_equation_formula};
+
+    let catalog = list_builtin_equations();
+    let mut checked = 0_usize;
+    let mut mismatches: Vec<String> = Vec::new();
+
+    for entry in &catalog {
+        let Some(formula) = builtin_equation_formula(&entry.id) else {
+            continue;
+        };
+        // Skip implicit equations (no `Y =` assignment) and ODE templates (`dY/d`).
+        let body = formula.dsl_body.as_str();
+        if body.contains("dY/d") || (!body.contains("Y =") && !body.contains("y =")) {
+            continue;
+        }
+        let Ok(dsl) = CompiledDslModel::compile(format!("dsl_{}", entry.id), body) else {
+            continue;
+        };
+        let model = get_builtin_model(&entry.id).unwrap_or_else(|| panic!("missing builtin {}", entry.id));
+        let params = interior_params_for(model.as_ref());
+        // Map DSL parameter names to built-in parameter values (case-insensitive).
+        let mut dsl_params = Vec::with_capacity(dsl.param_count());
+        let mut all_mapped = true;
+        for dp in dsl.param_names() {
+            if let Some(pos) = model.param_names().iter().position(|bp| bp.eq_ignore_ascii_case(dp)) {
+                dsl_params.push(params[pos]);
+            } else {
+                all_mapped = false;
+                break;
+            }
+        }
+        if !all_mapped {
+            continue;
+        }
+        let Some(x) = find_valid_x(model.as_ref(), &params, 0) else {
+            continue;
+        };
+        if x.len() != 1 {
+            continue;
+        }
+        let max_ds = if body.contains("<~A>") { 2 } else { 1 };
+        for ds in 0..max_ds {
+            let (Some(y_builtin), Some(y_dsl)) = (model.eval(&x, &params, ds), dsl.eval(&x, &dsl_params, ds)) else {
+                continue;
+            };
+            checked += 1;
+            let scale = y_builtin.abs().max(y_dsl.abs()).max(1.0);
+            if (y_builtin - y_dsl).abs() > 1e-9 * scale {
+                mismatches.push(format!("{} (ds={ds}, x={x:?}): builtin={y_builtin:e} vs dsl={y_dsl:e} | body=`{body}`", entry.id));
+            }
+        }
+    }
+
+    assert!(checked >= 50, "expected at least 50 built-in equations verified against formulas.rs DSL, got {checked}");
+    assert!(mismatches.is_empty(), "builtin eval() vs formulas.rs DSL mismatches ({}):\n{}", mismatches.len(), mismatches.join("\n"));
+}
+
+#[test]
+fn all_builtin_models_analytic_grad_survives_extreme_corners() {
+    let catalog = list_builtin_equations();
+    let mut checked_corners = 0_usize;
+    let mut failures: Vec<String> = Vec::new();
+
+    for entry in &catalog {
+        let model = get_builtin_model(&entry.id).unwrap_or_else(|| panic!("missing builtin {}", entry.id));
+        let params = interior_params_for(model.as_ref());
+        let Some(x_nom) = find_valid_x(model.as_ref(), &params, 0) else {
+            continue;
+        };
+        let mut g_nom = vec![0.0_f64; model.param_count()];
+        if !model.grad(&x_nom, &params, 0, &mut g_nom) {
+            continue;
+        }
+
+        // Build model-aware corner probes: tiny positive x, large positive x, and c ≈ c50*(1 + 1e-8).
+        let mut corners: Vec<(String, Vec<f64>, Vec<f64>)> = Vec::new();
+        if x_nom.len() == 1 {
+            corners.push(("tiny_x".to_owned(), vec![1e-7], params.clone()));
+            corners.push(("large_x".to_owned(), vec![25.0], params.clone()));
+            for (idx, name) in model.param_names().iter().enumerate() {
+                let low = name.to_ascii_lowercase();
+                if (low == "ec50" || low == "ic50" || low == "kd" || low == "km" || low == "khalf") && params[idx] > 0.0 {
+                    corners.push((format!("near_{name}"), vec![params[idx] * (1.0 + 1e-8)], params.clone()));
+                }
+            }
+        }
+
+        for (label, xc, pc) in corners {
+            let Some(y0) = model.eval(&xc, &pc, 0) else {
+                continue;
+            };
+            if !y0.is_finite() || y0.abs() > 1e100 {
+                continue;
+            }
+            let mut g = vec![0.0_f64; model.param_count()];
+            if !model.grad(&xc, &pc, 0, &mut g) {
+                failures.push(format!("{} @ {label}: eval={y0:e} succeeded but grad() returned false", entry.id));
+                continue;
+            }
+            if !g.iter().all(|v| v.is_finite()) {
+                failures.push(format!("{} @ {label}: grad() returned non-finite {:?}", entry.id, g));
+                continue;
+            }
+            checked_corners += 1;
+        }
+    }
+
+    assert!(checked_corners >= 50, "expected >= 50 extreme-corner grad checks, got {checked_corners}");
+    assert!(failures.is_empty(), "extreme-corner grad() failures ({}):\n{}", failures.len(), failures.join("\n"));
+}

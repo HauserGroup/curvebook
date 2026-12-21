@@ -898,7 +898,7 @@ pub(super) fn sigmoid_from_conc(c: f64, c50: f64, hill: f64) -> Option<f64> {
             0.5
         });
     }
-    let log_ratio = hill * (c50.ln() - c.ln());
+    let log_ratio = hill * crate::library::ln_ratio(c50, c);
     if !log_ratio.is_finite() {
         return None;
     }

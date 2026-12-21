@@ -239,3 +239,79 @@ fn qr_rank_and_default_tol_handle_subnormal_matrices_without_underflow() {
     let one_ulp = DenseMatrix::from_row_major(2, 2, vec![tiny, 0.0, 0.0, 0.0]).unwrap();
     assert_eq!(qr_col_pivoted(&one_ulp).unwrap().rank(), 1);
 }
+
+/// Condition-number vs. observed error audit for QR, pivoted QR, SVD, and Cholesky.
+/// Builds `A = U * diag(sigma) * V^T` using deterministic Householder orthogonal factors
+/// with prescribed condition numbers `kappa in {1e2, 1e6, 1e10}` and verifies QR/SVD achieve
+/// `O(kappa * eps)` forward error rather than `O(kappa^2 * eps)` normal-equations collapse.
+#[test]
+fn linalg_solvers_track_condition_number_without_kappa_squared_loss() {
+    use crate::linalg::{cholesky, svd};
+
+    let householder = |v: &[f64]| -> DenseMatrix {
+        let n = v.len();
+        let norm2: f64 = v.iter().map(|x| x * x).sum();
+        let mut h = DenseMatrix::identity(n).unwrap();
+        for i in 0..n {
+            for j in 0..n {
+                let val = h.get(i, j).unwrap() - 2.0 * v[i] * v[j] / norm2;
+                h.set_in_bounds(i, j, val);
+            }
+        }
+        h
+    };
+    let u = householder(&[1.0, -2.0, 3.0, -1.5, 2.5, -0.5]);
+    let v = householder(&[2.0, 1.0, -1.5, 0.75]);
+    let x_true = [1.25_f64, -0.75, 2.5, -1.0];
+    let x_norm = x_true.iter().map(|x| x * x).sum::<f64>().sqrt();
+
+    for &kappa in &[1e2_f64, 1e6, 1e10] {
+        let sigmas = [1.0, kappa.powf(-1.0 / 3.0), kappa.powf(-2.0 / 3.0), 1.0 / kappa];
+        let mut a = DenseMatrix::zeros(6, 4).unwrap();
+        for i in 0..6 {
+            for j in 0..4 {
+                let mut sum = 0.0;
+                for k in 0..4 {
+                    sum += u.get(i, k).unwrap() * sigmas[k] * v.get(j, k).unwrap();
+                }
+                a.set_in_bounds(i, j, sum);
+            }
+        }
+        let b = a.matvec(&x_true).unwrap();
+        let b_norm = b.iter().map(|y| y * y).sum::<f64>().sqrt();
+
+        let check_solution = |label: &str, x_hat: &[f64]| {
+            let err = x_hat.iter().zip(&x_true).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt() / x_norm;
+            let ax = a.matvec(x_hat).unwrap();
+            let res = ax.iter().zip(&b).map(|(r, y)| (r - y).powi(2)).sum::<f64>().sqrt() / (x_norm + b_norm);
+            let fwd_bound = 200.0 * kappa * f64::EPSILON;
+            assert!(res <= 1e-13, "{label} @ kappa={kappa:e}: residual={res:e}");
+            assert!(err <= fwd_bound, "{label} @ kappa={kappa:e}: fwd_err={err:e} > bound={fwd_bound:e}");
+        };
+
+        let x_qr = qr(&a).unwrap().solve_basic(&b).unwrap();
+        check_solution("qr", &x_qr);
+        let x_pqr = qr_col_pivoted(&a).unwrap().solve_basic(&b).unwrap();
+        check_solution("qr_col_pivoted", &x_pqr);
+        let x_svd = svd(&a).unwrap().solve_least_squares(&b, Some(1e-14)).unwrap();
+        check_solution("svd", &x_svd);
+
+        // Cholesky on SPD matrix `G = V * diag(s) * V^T` with condition number `kappa`.
+        if kappa <= 1e10 {
+            let mut g = DenseMatrix::zeros(4, 4).unwrap();
+            for i in 0..4 {
+                for j in 0..4 {
+                    let mut sum = 0.0;
+                    for k in 0..4 {
+                        sum += v.get(i, k).unwrap() * sigmas[k] * v.get(j, k).unwrap();
+                    }
+                    g.set_in_bounds(i, j, sum);
+                }
+            }
+            let rhs = g.matvec(&x_true).unwrap();
+            let x_chol = cholesky(&g).unwrap().solve(&rhs).unwrap();
+            let err = x_chol.iter().zip(&x_true).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt() / x_norm;
+            assert!(err <= 200.0 * kappa * f64::EPSILON, "cholesky @ kappa={kappa:e}: fwd_err={err:e} > bound={:e}", 200.0 * kappa * f64::EPSILON);
+        }
+    }
+}

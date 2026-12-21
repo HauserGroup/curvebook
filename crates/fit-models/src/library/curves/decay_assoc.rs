@@ -4,7 +4,7 @@
 
 use crate::library::{
     ParametricModel, all_finite_params, checked_eval_1d, checked_grad_1d, data_x_min_max, data_y_min_max, positive_or_default, push_finite_scalar,
-    safe_exp,
+    safe_exp, safe_one_minus_exp,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 
@@ -26,11 +26,11 @@ impl ParametricModel for OnePhaseDecay {
         let Some((t, [y0, plateau, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        let Some(e) = safe_exp(-k * t) else {
+        let (Some(e), Some(one_minus_e)) = (safe_exp(-k * t), safe_one_minus_exp(-k * t)) else {
             return false;
         };
         out[0] = e;
-        out[1] = 1.0 - e;
+        out[1] = one_minus_e;
         out[2] = -(y0 - plateau) * t * e;
         out[..3].iter().all(|v| v.is_finite())
     }
@@ -186,19 +186,19 @@ impl ParametricModel for OnePhaseAssociation {
     impl_static_meta!("one_phase_association", "One phase association", EquationCategory::Exponential, ["Y0", "Plateau", "K"]);
     fn eval(&self, x: &[f64], params: &[f64], _dataset_index: usize) -> Option<f64> {
         let (t, [y0, plateau, k]) = checked_eval_1d(x, params)?;
-        let e = safe_exp(-k * t)?;
-        let y = y0 + (plateau - y0) * (1.0 - e);
+        let one_minus_e = safe_one_minus_exp(-k * t)?;
+        let y = y0 + (plateau - y0) * one_minus_e;
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
         let Some((t, [y0, plateau, k])) = checked_grad_1d(x, params, out) else {
             return false;
         };
-        let Some(e) = safe_exp(-k * t) else {
+        let (Some(e), Some(one_minus_e)) = (safe_exp(-k * t), safe_one_minus_exp(-k * t)) else {
             return false;
         };
         out[0] = e;
-        out[1] = 1.0 - e;
+        out[1] = one_minus_e;
         out[2] = (plateau - y0) * t * e;
         out[..3].iter().all(|v| v.is_finite())
     }
@@ -251,9 +251,9 @@ impl ParametricModel for TwoPhaseAssociation {
         let [y0, plateau, pct_fast, k_fast, k_slow] = [params[0], params[1], params[2], params[3], params[4]];
         let span = plateau - y0;
         let f = pct_fast * 0.01;
-        let e1 = safe_exp(-k_fast * t)?;
-        let e2 = safe_exp(-k_slow * t)?;
-        let y = y0 + span * (f * (1.0 - e1) + (1.0 - f) * (1.0 - e2));
+        let om1 = safe_one_minus_exp(-k_fast * t)?;
+        let om2 = safe_one_minus_exp(-k_slow * t)?;
+        let y = y0 + span * (f * om1 + (1.0 - f) * om2);
         y.is_finite().then_some(y)
     }
 
@@ -265,15 +265,25 @@ impl ParametricModel for TwoPhaseAssociation {
             return false;
         }
         let [y0, plateau, pct_fast, k_fast, k_slow] = [params[0], params[1], params[2], params[3], params[4]];
-        let (Some(e1), Some(e2)) = (safe_exp(-k_fast * t), safe_exp(-k_slow * t)) else {
+        let (Some(e1), Some(e2), Some(om1), Some(om2)) =
+            (safe_exp(-k_fast * t), safe_exp(-k_slow * t), safe_one_minus_exp(-k_fast * t), safe_one_minus_exp(-k_slow * t))
+        else {
             return false;
         };
         let span = plateau - y0;
         let f = pct_fast * 0.01;
-        let assoc = f * (1.0 - e1) + (1.0 - f) * (1.0 - e2);
-        out[0] = 1.0 - assoc;
+        let assoc = f * om1 + (1.0 - f) * om2;
+        let dk_t = (k_fast - k_slow) * t;
+        let e2_minus_e1 = if !dk_t.is_finite() {
+            e2 - e1
+        } else if dk_t >= 0.0 {
+            e2 * (-(-dk_t).exp_m1())
+        } else {
+            -e1 * (-dk_t.exp_m1())
+        };
+        out[0] = f * e1 + (1.0 - f) * e2;
         out[1] = assoc;
-        out[2] = span * 0.01 * (e2 - e1);
+        out[2] = span * 0.01 * e2_minus_e1;
         out[3] = span * f * t * e1;
         out[4] = span * (1.0 - f) * t * e2;
         out[..5].iter().all(|v| v.is_finite())
@@ -334,8 +344,8 @@ impl ParametricModel for PlateauThenAssoc {
         if t < x0 {
             Some(y0)
         } else {
-            let e = safe_exp(-k * (t - x0))?;
-            let y = y0 + (plateau - y0) * (1.0 - e);
+            let one_minus_e = safe_one_minus_exp(-k * (t - x0))?;
+            let y = y0 + (plateau - y0) * one_minus_e;
             y.is_finite().then_some(y)
         }
     }
@@ -511,7 +521,7 @@ impl ParametricModel for ClassicOnePhaseAssociation {
             return None;
         }
         let (ymax, k) = (params[0], params[1]);
-        let y = ymax * (1.0 - safe_exp(-k * t)?);
+        let y = ymax * safe_one_minus_exp(-k * t)?;
         y.is_finite().then_some(y)
     }
 
@@ -523,10 +533,10 @@ impl ParametricModel for ClassicOnePhaseAssociation {
             return false;
         }
         let (ymax, k) = (params[0], params[1]);
-        let Some(e) = safe_exp(-k * t) else {
+        let (Some(e), Some(one_minus_e)) = (safe_exp(-k * t), safe_one_minus_exp(-k * t)) else {
             return false;
         };
-        out[0] = 1.0 - e;
+        out[0] = one_minus_e;
         out[1] = ymax * t * e;
         out[..2].iter().all(|v| v.is_finite())
     }
@@ -573,7 +583,7 @@ impl ParametricModel for ClassicTwoPhaseAssociation {
             return None;
         }
         let (y1, k1, y2, k2) = (params[0], params[1], params[2], params[3]);
-        let y = y1 * (1.0 - safe_exp(-k1 * t)?) + y2 * (1.0 - safe_exp(-k2 * t)?);
+        let y = y1 * safe_one_minus_exp(-k1 * t)? + y2 * safe_one_minus_exp(-k2 * t)?;
         y.is_finite().then_some(y)
     }
 
@@ -585,12 +595,14 @@ impl ParametricModel for ClassicTwoPhaseAssociation {
             return false;
         }
         let (y1, k1, y2, k2) = (params[0], params[1], params[2], params[3]);
-        let (Some(e1), Some(e2)) = (safe_exp(-k1 * t), safe_exp(-k2 * t)) else {
+        let (Some(e1), Some(e2), Some(om1), Some(om2)) =
+            (safe_exp(-k1 * t), safe_exp(-k2 * t), safe_one_minus_exp(-k1 * t), safe_one_minus_exp(-k2 * t))
+        else {
             return false;
         };
-        out[0] = 1.0 - e1;
+        out[0] = om1;
         out[1] = y1 * t * e1;
-        out[2] = 1.0 - e2;
+        out[2] = om2;
         out[3] = y2 * t * e2;
         out[..4].iter().all(|v| v.is_finite())
     }

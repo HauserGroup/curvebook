@@ -7,7 +7,8 @@
 
 use super::{estimate_positive_x_midpoint, positive_or_default, safe_pow10, shared_global_rule, sigmoid_from_log_x};
 use crate::library::{
-    ModelMeta, ParametricModel, all_finite_params, checked_eval_1d, data_x_min_max, data_y_min_max, estimate_x_at_ymid, push_finite_scalar, safe_exp,
+    ModelMeta, ParametricModel, all_finite_params, assoc_koff_grad_factor, checked_eval_1d, data_x_min_max, data_y_min_max, estimate_x_at_ymid,
+    ln_ratio, log10_1p, push_finite_scalar, safe_exp, safe_one_minus_exp,
 };
 use crate::types::{DataPoint, DerivedScalar, EquationCategory};
 use curvebook_doc::ParameterRule;
@@ -35,7 +36,7 @@ pub(super) fn eval_hill_binding(c: f64, scale: f64, kd: f64, h: f64) -> Option<f
     let ratio = if base.is_finite() && base > 0.0 {
         base.powf(h)
     } else {
-        let log_arg = h * (c.ln() - kd.ln());
+        let log_arg = h * ln_ratio(c, kd);
         if !log_arg.is_finite() {
             return None;
         }
@@ -79,7 +80,7 @@ impl ParametricModel for OneSiteBinding {
             if r.is_infinite() {
                 1.0
             } else if r == 0.0 {
-                let log_r = c.ln() - kd.ln();
+                let log_r = ln_ratio(c, kd);
                 if log_r < -745.0 {
                     0.0
                 } else {
@@ -256,7 +257,7 @@ impl ParametricModel for CompetitionOneSiteKi {
         if hot_conc < 0.0 || hot_kd <= 0.0 {
             return None;
         }
-        let log_ic50 = log_ki + (1.0 + hot_conc / hot_kd).log10();
+        let log_ic50 = log_ki + log10_1p(hot_conc / hot_kd);
         let (sig, _) = sigmoid_from_log_x(x0, log_ic50, -1.0)?;
         let y = bottom + (top - bottom) * sig;
         y.is_finite().then_some(y)
@@ -304,8 +305,8 @@ impl ParametricModel for CompetitionTwoSiteKi {
         if hot_nm < 0.0 || hot_kd_hi <= 0.0 || hot_kd_lo <= 0.0 {
             return None;
         }
-        let log_ic50_hi = log_ki_hi + (1.0 + hot_nm / hot_kd_hi).log10();
-        let log_ic50_lo = log_ki_lo + (1.0 + hot_nm / hot_kd_lo).log10();
+        let log_ic50_hi = log_ki_hi + log10_1p(hot_nm / hot_kd_hi);
+        let log_ic50_lo = log_ki_lo + log10_1p(hot_nm / hot_kd_lo);
         let (s1, _) = sigmoid_from_log_x(x0, log_ic50_hi, -1.0)?;
         let (s2, _) = sigmoid_from_log_x(x0, log_ic50_lo, -1.0)?;
         let y = bottom + (top - bottom) * (f_hi * s1 + (1.0 - f_hi) * s2);
@@ -340,10 +341,10 @@ impl ParametricModel for CompetitionTwoSiteKi {
                 push_finite_scalar(&mut out, "KiLo", ki_lo);
             }
             if hot_nm >= 0.0 && hot_kd_hi > 0.0 && log_ki_hi.is_finite() {
-                push_finite_scalar(&mut out, "LogIC50Hi", log_ki_hi + (1.0 + hot_nm / hot_kd_hi).log10());
+                push_finite_scalar(&mut out, "LogIC50Hi", log_ki_hi + log10_1p(hot_nm / hot_kd_hi));
             }
             if hot_nm >= 0.0 && hot_kd_lo > 0.0 && log_ki_lo.is_finite() {
-                push_finite_scalar(&mut out, "LogIC50Lo", log_ki_lo + (1.0 + hot_nm / hot_kd_lo).log10());
+                push_finite_scalar(&mut out, "LogIC50Lo", log_ki_lo + log10_1p(hot_nm / hot_kd_lo));
             }
             if top.is_finite() && bottom.is_finite() {
                 push_finite_scalar(&mut out, "Span", top - bottom);
@@ -419,8 +420,8 @@ impl ParametricModel for AssociationOneConc {
             return None;
         }
         let occ = (kon * l) / kobs;
-        let e = safe_exp(-kobs * t)?;
-        let y = (occ * bmax) * (1.0 - e);
+        let one_minus_e = safe_one_minus_exp(-kobs * t)?;
+        let y = (occ * bmax) * one_minus_e;
         y.is_finite().then_some(y)
     }
     fn grad(&self, x: &[f64], params: &[f64], _dataset_index: usize, out: &mut [f64]) -> bool {
@@ -440,10 +441,10 @@ impl ParametricModel for AssociationOneConc {
         if !kobs.is_finite() || kobs <= 0.0 {
             return false;
         }
-        let Some(e) = safe_exp(-kobs * t) else {
+        let z = kobs * t;
+        let (Some(e), Some(one_minus_e)) = (safe_exp(-z), safe_one_minus_exp(-z)) else {
             return false;
         };
-        let one_minus_e = 1.0 - e;
         let inv_kobs = 1.0 / kobs;
         let inv_kobs2 = inv_kobs * inv_kobs;
         let occ = u * inv_kobs;
@@ -451,7 +452,7 @@ impl ParametricModel for AssociationOneConc {
         let d_du = bmax * (koff * inv_kobs2) * one_minus_e + eq * t * e;
         out[0] = d_du * l;
         out[1] = occ * one_minus_e;
-        out[2] = -bmax * (u * inv_kobs2) * one_minus_e + eq * t * e;
+        out[2] = bmax * (u * inv_kobs2) * assoc_koff_grad_factor(z, e, one_minus_e);
         out[3] = d_du * kon * 1e-9;
         out[..4].iter().all(|v| v.is_finite())
     }
@@ -514,9 +515,9 @@ impl ParametricModel for AssociationTwoConc {
         if !kobs.is_finite() || kobs <= 0.0 {
             return None;
         }
-        let e = safe_exp(-kobs * t)?;
+        let one_minus_e = safe_one_minus_exp(-kobs * t)?;
         let eq = bmax * (kon * conc / kobs);
-        let y = eq * (1.0 - e);
+        let y = eq * one_minus_e;
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
@@ -557,15 +558,7 @@ impl ParametricModel for AssocThenDissoc {
         if !eq.is_finite() {
             return None;
         }
-        let y = if t < t0 {
-            let e = safe_exp(-kobs * t)?;
-            eq * (1.0 - e)
-        } else {
-            let e_t0 = safe_exp(-kobs * t0)?;
-            let bound_at_t0 = eq * (1.0 - e_t0);
-            let e_dissoc = safe_exp(-koff * (t - t0))?;
-            bound_at_t0 * e_dissoc
-        };
+        let y = if t < t0 { eq * safe_one_minus_exp(-kobs * t)? } else { eq * safe_one_minus_exp(-kobs * t0)? * safe_exp(-koff * (t - t0))? };
         y.is_finite().then_some(y)
     }
     fn initial_guess(&self, points: &[DataPoint]) -> Vec<f64> {
@@ -1313,7 +1306,7 @@ impl ParametricModel for MotulskyMahanKinetics {
         }
         let ka = kon1 * l + koff1;
         let kb = kon2 * i + koff2;
-        let s = (ka - kb).hypot(2.0 * (kon1 * kon2 * l * i).sqrt());
+        let s = (ka - kb).hypot(2.0 * (kon1 * l).sqrt() * (kon2 * i).sqrt());
         let kf = 0.5 * (ka + kb + s);
         let kf_ks = kon1 * l * koff2 + koff1 * kon2 * i + koff1 * koff2;
         if kf <= 0.0 || kf_ks <= 0.0 {
@@ -1324,7 +1317,9 @@ impl ParametricModel for MotulskyMahanKinetics {
         let term1 = (koff2 / kf_ks) * (-z_s.exp_m1());
         let z_diff = -s * t;
         let phi1 = if z_diff.abs() < 1e-7 { 1.0 + z_diff * (0.5 + z_diff / 6.0) } else { z_diff.exp_m1() / z_diff };
-        let term2 = (1.0 - koff2 / kf) * z_s.exp() * t * phi1;
+        // Rewrite `1 - koff2 / kf = ((kf - kb) + kon2 * i) / kf` without cancellation when `koff2 ≈ kf`.
+        let kf_minus_kb = if ka >= kb { 0.5 * ((ka - kb) + s) } else { (2.0 * (kon1 * l) * (kon2 * i)) / (s + (kb - ka)) };
+        let term2 = ((kf_minus_kb + kon2 * i) / kf) * z_s.exp() * t * phi1;
         let y = bmax * kon1 * l * (term1 + term2);
         y.is_finite().then_some(y)
     }

@@ -541,6 +541,51 @@ pub(crate) fn safe_exp(arg: f64) -> Option<f64> {
     v.is_finite().then_some(v)
 }
 
+/// Compute `1 - exp(arg)` without catastrophic cancellation near `arg = 0`, returning `None` on overflow.
+#[inline]
+pub(crate) fn safe_one_minus_exp(arg: f64) -> Option<f64> {
+    if !arg.is_finite() || arg > 700.0 {
+        return None;
+    }
+    if arg == 0.0 {
+        return Some(0.0);
+    }
+    let v = -arg.exp_m1();
+    v.is_finite().then_some(v)
+}
+
+/// Compute `ln(a / b)` for positive `a, b` without cancellation when `a ≈ b`
+/// and without intermediate overflow/underflow when `a / b` is extreme.
+#[inline]
+pub(crate) fn ln_ratio(a: f64, b: f64) -> f64 {
+    let r = a / b;
+    if (0.5..=2.0).contains(&r) {
+        ((a - b) / b).ln_1p()
+    } else if r.is_finite() && r > 0.0 {
+        r.ln()
+    } else {
+        a.ln() - b.ln()
+    }
+}
+
+/// Compute `log10(1 + x)` without catastrophic cancellation for small `|x|`.
+#[inline]
+pub(crate) fn log10_1p(x: f64) -> f64 {
+    x.ln_1p() / core::f64::consts::LN_10
+}
+
+/// Compute `z * exp(-z) - (1 - exp(-z))` without double cancellation for small `|z|`.
+/// Uses the 8-term Horner series `-z^2 * (1/2 - z/3 + z^2/8 - ...)` for `|z| < 5e-2`.
+#[inline]
+pub(crate) fn assoc_koff_grad_factor(z: f64, e: f64, one_minus_e: f64) -> f64 {
+    if z.abs() < 5e-2 {
+        -(z * z)
+            * (0.5 + z * (-1.0 / 3.0 + z * (0.125 + z * (-1.0 / 30.0 + z * (1.0 / 144.0 + z * (-1.0 / 840.0 + z * (1.0 / 5760.0 - z / 45_360.0)))))))
+    } else {
+        z * e - one_minus_e
+    }
+}
+
 pub(crate) fn data_y_min_max(points: &[DataPoint]) -> (f64, f64) {
     let mut y_min = f64::INFINITY;
     let mut y_max = f64::NEG_INFINITY;
@@ -744,5 +789,98 @@ mod tests {
         assert_eq!(classic_comp.restriction, "Fraction_1 = 1");
         let two_lor = super::NESTED_EQUATION_EDGES.iter().find(|e| e.simpler_id == "lorentzian" && e.complex_id == "sum_of_two_lorentzians").unwrap();
         assert_eq!(two_lor.restriction, "Amplitude2 = 0");
+    }
+
+    #[test]
+    fn cancellation_free_helpers_preserve_precision_at_extremes() {
+        // 1 - exp(-1e-16) == 1e-16 to 15+ digits (naive `1.0 - exp(-z)` loses ~50 bits).
+        let om = super::safe_one_minus_exp(-1e-16).unwrap();
+        assert!((om - 1e-16).abs() <= 1e-28, "safe_one_minus_exp(-1e-16) = {om:e}");
+        assert_eq!(super::safe_one_minus_exp(0.0), Some(0.0));
+        assert_eq!(super::safe_one_minus_exp(701.0), None);
+
+        // ln((1 + 1e-14) * 1e-9 / 1e-9) == 1e-14 (naive `a.ln() - b.ln()` loses ~49 bits).
+        let c50 = 1e-9_f64;
+        let c = c50 * (1.0 + 1e-14);
+        let expected_ln = ((c - c50) / c50) - 0.5 * ((c - c50) / c50).powi(2);
+        let lr = super::ln_ratio(c, c50);
+        assert!((lr - expected_ln).abs() <= 1e-26, "ln_ratio({c:e}, {c50:e}) = {lr:e} vs {expected_ln:e}");
+        // Extreme exponents without intermediate overflow/underflow.
+        assert!((super::ln_ratio(1e300, 1e-300) - (600.0 * core::f64::consts::LN_10)).abs() <= 1e-11);
+        assert!((super::ln_ratio(1e-300, 1e300) + (600.0 * core::f64::consts::LN_10)).abs() <= 1e-11);
+
+        // log10(1 + 1e-16) == 1e-16 / ln(10) (naive `(1 + x).log10()` collapses to 0.0).
+        let l10 = super::log10_1p(1e-16);
+        let exp_l10 = 1e-16 / core::f64::consts::LN_10;
+        assert!((l10 - exp_l10).abs() <= 1e-28, "log10_1p(1e-16) = {l10:e} vs {exp_l10:e}");
+    }
+
+    #[test]
+    fn extreme_regime_model_eval_and_grad_avoid_cancellation() {
+        // 1. AssociationOneConc::grad dY/dKoff at small kobs*t (double cancellation: previously ~830x off).
+        let assoc1 = get_builtin_model("association_kinetics_one_conc").unwrap();
+        let params = [1e7, 100.0, 0.01, 1.0]; // u = 0.01, koff = 0.01, kobs = 0.02, z = 2e-10
+        let mut grad = [0.0_f64; 4];
+        assert!(assoc1.grad(&[1e-8], &params, 0, &mut grad));
+        // Exact Taylor: dY/dkoff = bmax * u / kobs^2 * (-z^2/2 + z^3/3 - ...) = -5e-17 * (1 - 4e-10/3).
+        let expected_dkoff = -5e-17_f64;
+        assert!(
+            (grad[2] - expected_dkoff).abs() <= 1e-9 * expected_dkoff.abs(),
+            "AssociationOneConc dY/dkoff = {:e}, expected {:e}",
+            grad[2],
+            expected_dkoff
+        );
+        let y_tiny = assoc1.eval(&[1e-14], &params, 0).unwrap();
+        assert!((y_tiny - 1e-14).abs() <= 1e-24, "AssociationOneConc eval(1e-14) = {y_tiny:e}");
+
+        // 2. OnePhaseAssociation / OnePhaseDecay / ExponentialPlateau / NistMisra1a at small k*t.
+        let one_assoc = get_builtin_model("one_phase_association").unwrap();
+        let y_oa = one_assoc.eval(&[1e-14], &[0.0, 100.0, 1.0], 0).unwrap();
+        assert!((y_oa - 1e-12).abs() <= 1e-22, "OnePhaseAssociation eval(1e-14) = {y_oa:e}");
+        let mut g_oa = [0.0_f64; 3];
+        assert!(one_assoc.grad(&[1e-14], &[0.0, 100.0, 1.0], 0, &mut g_oa));
+        assert!((g_oa[1] - 1e-14).abs() <= 1e-24, "OnePhaseAssociation grad[1](1e-14) = {:e}", g_oa[1]);
+
+        let misra = get_builtin_model("nist_misra1a").unwrap();
+        let y_m = misra.eval(&[1e-14], &[250.0, 1.0], 0).unwrap();
+        assert!((y_m - 2.5e-12).abs() <= 1e-22, "Misra1a eval(1e-14) = {y_m:e}");
+
+        // 3. TwoPhaseAssociation::grad dY/dPercentFast when k_fast ≈ k_slow.
+        let two_assoc = get_builtin_model("two_phase_association").unwrap();
+        let mut g_ta = [0.0_f64; 5];
+        let k_fast = 1.0 + 1e-12_f64;
+        let dk = k_fast - 1.0; // exact in f64 by Sterbenz's lemma
+        assert!(two_assoc.grad(&[1.0], &[0.0, 100.0, 50.0, k_fast, 1.0], 0, &mut g_ta));
+        let expected_dpct = 100.0 * 0.01 * (-1.0_f64).exp() * dk;
+        assert!(
+            (g_ta[2] - expected_dpct).abs() <= 1e-11 * expected_dpct.abs(),
+            "TwoPhaseAssociation grad[2] = {:e}, expected {:e}",
+            g_ta[2],
+            expected_dpct
+        );
+
+        // 4. LinearDoseResponse::grad dY/dHillSlope near c == EC50.
+        let lin_dr = get_builtin_model("agonist_vs_response_normalized_var").unwrap();
+        let c50 = 1e-9_f64;
+        let c = c50 * (1.0 + 1e-13);
+        let mut g_dr = [0.0_f64; 2];
+        assert!(lin_dr.grad(&[c], &[c50, 1.0], 0, &mut g_dr));
+        // At c = c50*(1+delta), sig = 0.5, dsig = 0.25, dY/dh = 100 * 0.25 * ln(c/c50) = 25 * delta.
+        let expected_dh = 25.0 * ((c - c50) / c50);
+        assert!((g_dr[1] - expected_dh).abs() <= 1e-9 * expected_dh.abs(), "LinearDoseResponse grad[1] = {:e}, expected {:e}", g_dr[1], expected_dh);
+
+        // 5. TwoSiteKi derived LogIC50 retains tiny Cheng-Prusoff shift.
+        let ki2 = get_builtin_model("two_sites_fit_ki").unwrap();
+        let derived = ki2.derived_transforms(&[100.0, 0.0, 0.5, 0.0, 0.0, 1e-15, 1.0, 1.0]);
+        let log_ic50_hi = derived.iter().find(|d| d.name == "LogIC50Hi").unwrap().value;
+        let expected_shift = 1e-15 / core::f64::consts::LN_10;
+        assert!((log_ic50_hi - expected_shift).abs() <= 1e-26, "TwoSiteKi LogIC50Hi = {log_ic50_hi:e}, expected {expected_shift:e}");
+
+        // 6. MotulskyMahanKinetics::eval when koff2 dominates (previously wiped out `1 - koff2/kf` to 0).
+        let mm = get_builtin_model("motulsky_mahan_kinetics").unwrap();
+        let mm_params = [100.0, 100.0, 1e-5, 100.0, 1e4, 1e-12, 1e-15];
+        let y_mm = mm.eval(&[1e-4], &mm_params, 0).unwrap();
+        // Verify positive and accurate against exact analytical value (~1.00000000000001e-12).
+        assert!(y_mm > 0.0 && (y_mm - 1e-12).abs() <= 1e-17, "MotulskyMahan eval = {y_mm:e}");
     }
 }
