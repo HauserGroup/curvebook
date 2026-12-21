@@ -61,3 +61,19 @@ _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Sc
 - **Evidence:** The new guard rejects `frozen == true` whenever `status != UpToDate`. A sheet that is already frozen and has become `FrozenStale` (the normal state after an upstream edit) fails the guard, so `sheet.freeze` is no longer idempotent.
 - **Trigger / Impact:** A script or MCP agent that calls `sheet.freeze` on all results (or the GUI toggle state replaying freeze) gets `Conflict: cannot freeze result sheet … while its status is FrozenStale` for sheets that are already frozen.
 - **Suggested Fix:** Return early (no-op success) when `rs.frozen` is already `true`, or allow `FrozenStale` when `rs.frozen`.
+
+#### PR #595 (`4674f475`)
+
+### CB-1411 — Removing the thread-local LegacyV1 axis mode drops it for estimation-plot and fallback axes
+- **Severity:** `P3`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/two_group.rs:388`, `crates/chart/src/multivariate_layout/diagnostics/estimation_plot/multi_group.rs:297-447`, `crates/chart-core/src/column_grouped/mod.rs:621-625`, `crates/chart-core/src/histogram.rs:444-445`
+- **Evidence:** #595 deleted `scales::with_legacy_v1_axis_mode(...)`, which wrapped every graph compile in `compile_graph_*` (including `on_multivariate`), and replaced it with an explicit `legacy_v1` argument on `build_with_legacy_v1_mode` / `build_exact_with_legacy_v1_mode`. Only the chart-core XY, column/grouped, histogram and survival paths were migrated; the remaining `SegmentedAxis::build` / `build_exact` calls now hard-code `legacy_v1_axis_mode = false`, enabling the UnifiedV1 `prev_nice_linear_step` tick tightening and zero-clamped autorange.
+- **Trigger / Impact:** A migrated (pre-v12, `LegacyV1`) Gardner–Altman / Cumming estimation plot changes its effect-axis ticks after upgrading, breaking the `F2.11` "LegacyV1 renders bit-identically" guarantee.
+- **Suggested Fix:** Pass `matches!(graph.spec.figure_style.profile, LegacyV1)` through the remaining call sites (or make the non-legacy `build`/`build_exact` crate-private so every caller must choose).
+
+### CB-1412 — K-means validity "ULP dust" floor uses raw-coordinate scale on Cosine/Pearson distance matrices
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:683` (`PrecomputedValidityContext::build`), used at `:626` (`compute_dunn_index`) and `:966` (McClain, point-biserial)
+- **Evidence:** `dist_floor = 64·ε·max|x|` is derived from the raw coordinates, but Dunn, McClain and point-biserial compare it with entries of `dist_mat`, which is built with the user-selected `ClusterDistance` (`pairwise_distance_matrix(rows, distance)` at `:1472`). Cosine and Pearson distances are bounded in `[0, 2]` regardless of coordinate magnitude, so the floor is in the wrong units.
+- **Trigger / Impact:** Cluster raw intensities around `1e10`–`1e13` (e.g. mass-spec or count data) with Cosine distance: `dist_floor` becomes `1e-4`–`0.1`, larger than typical cosine diameters/means, so Dunn, McClain and point-biserial are silently reported as missing (`None`) and drop out of the consensus-k vote.
+- **Suggested Fix:** Derive the distance floor from the distance matrix itself (e.g. `64·ε·max_dist`) for non-Euclidean metrics, and keep the coordinate-scale floor only for Euclidean/WCSS quantities; add a Cosine test with large-magnitude rows.
