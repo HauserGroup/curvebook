@@ -248,6 +248,12 @@ impl AnalyzeDialogState {
         ANALYSIS_CATALOG.iter().filter(|item| self.item_is_table_compatible(item) && !curated.iter().any(|c| c.id == item.id)).collect()
     }
 
+    /// Total number of analyses compatible with the active source table (ignoring search query).
+    #[must_use]
+    pub fn compatible_entry_count(&self) -> usize {
+        self.curated_entries().len() + self.additional_compatible_entries().len()
+    }
+
     /// Filter [`ANALYSIS_CATALOG`] by source table compatibility, category chip, and search query.
     #[must_use]
     pub fn compatible_entries(&self) -> Vec<&'static AnalysisCatalogItem> {

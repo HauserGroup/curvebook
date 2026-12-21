@@ -46,16 +46,17 @@ pub fn render_analyze_sheet_modal(
     let az = &app.canvas_dialogs.analyze;
     let doc = app.document();
     let locale = normalize_locale(&app.locale);
-    let total_compatible = az.curated_entries().len() + az.additional_compatible_entries().len();
+    let total_compatible = az.compatible_entry_count();
     let src_name = az
         .source_sheet_id
         .as_ref()
         .and_then(|id| doc.data_sheet(id).map(|ds| ds.title.as_str()).or_else(|| doc.result_sheet(id).map(|rs| rs.title())))
-        .unwrap_or("Active Sheet");
+        .unwrap_or_else(|| tr(locale, "analyze.active_sheet"));
+    let count_text = tr(locale, "analyze.compatible_count").replace("{n}", &total_compatible.to_string());
     let subtitle = if let Some(kind) = az.source_table_kind {
-        format!("{src_name} ({})  |  {total_compatible} compatible analyses", table_kind_label(locale, kind))
+        format!("{src_name} ({})  |  {count_text}", table_kind_label(locale, kind))
     } else {
-        format!("{src_name}  |  {total_compatible} compatible analyses")
+        format!("{src_name}  |  {count_text}")
     };
 
     let focus_key = Id::unique("analyze_modal.init_focus");
@@ -68,15 +69,16 @@ pub fn render_analyze_sheet_modal(
     }
 
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
-    let banner_text = az.validation_error().unwrap_or(subtitle);
+    let validation_error = az.validation_error();
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
         ModalShellSpec::analysis_dialog(ctx, "dialog.analyze_sheet", tr(locale, "w6.view.modal.analyze_data"), 780.0, 640.0)
-            .with_banner(Some(&banner_text), "analyze.status_banner")
+            .with_banner(validation_error.as_deref(), "analyze.status_banner")
             .with_footer_reserve(40.0),
         |ui, state, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
+            render_wrapped_note(&mut form, "analyze.subtitle", &subtitle);
             form.ui.add_space(tokens.metrics.space_xs);
 
             let mut source_choices: Vec<(SheetId, String)> = doc
@@ -391,7 +393,7 @@ fn render_analyze_entries_pane(
             let toggle_label = if expanded {
                 tr(locale, "analyze.show_fewer").to_owned()
             } else {
-                format!("{} ({})", tr(locale, "analyze.show_all"), curated.len() + extra.len())
+                format!("{} ({})", tr(locale, "analyze.show_all"), az.compatible_entry_count())
             };
             let toggle_resp = crate::egui_shell::ui_kit::link_button(
                 form.ui,
