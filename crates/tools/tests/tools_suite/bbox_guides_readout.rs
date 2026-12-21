@@ -297,3 +297,16 @@ fn unit_expr_handles_all_units_locales_and_error_guards() {
     assert!(matches!(eval_dimension_pt(&"1".repeat(300), dot), Err(UnitExprError::InputTooLong { .. })));
     assert_eq!(eval_dimension_pt("10", UnitExprOptions { default_unit: DimensionUnit::Inches, ..dot }), Ok(720.0));
 }
+
+#[test]
+fn resize_rect_from_center_preserves_center_when_cross_axis_clamps_to_min_span() {
+    let initial = RectPt::new(0.0, 0.0, 20.0, 20.0);
+    let opts = ResizeOptions { proportional: false, from_center: true, min_width_pt: 22.5, min_height_pt: 22.5 };
+    for handle in [BboxHandle::Top, BboxHandle::Bottom, BboxHandle::Left, BboxHandle::Right] {
+        let out = resize_rect_for_drag(initial, handle, PointPt::new(0.0, 0.0), opts);
+        assert!(out.width + 1e-6 >= opts.min_width_pt);
+        assert!(out.height + 1e-6 >= opts.min_height_pt);
+        assert!((out.center().x - initial.center().x).abs() < 1e-9, "handle={handle:?} shifted center.x: {out:?}");
+        assert!((out.center().y - initial.center().y).abs() < 1e-9, "handle={handle:?} shifted center.y: {out:?}");
+    }
+}

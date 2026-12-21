@@ -307,8 +307,8 @@ pub fn resize_rect_for_drag(initial: RectPt, handle: BboxHandle, pointer: PointP
         sx = s;
         sy = s;
     } else {
-        sx = if ax { sx.clamp_or_lo(min_sx, MAX_SCALE) } else { 1.0 };
-        sy = if ay { sy.clamp_or_lo(min_sy, MAX_SCALE) } else { 1.0 };
+        sx = if ax { sx.clamp_or_lo(min_sx, MAX_SCALE) } else { 1.0_f64.max(min_sx) };
+        sy = if ay { sy.clamp_or_lo(min_sy, MAX_SCALE) } else { 1.0_f64.max(min_sy) };
     }
 
     let new_x = origin.x + (base.x - origin.x) * sx;
