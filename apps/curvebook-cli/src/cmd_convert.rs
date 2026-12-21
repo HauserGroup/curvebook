@@ -67,6 +67,7 @@ pub struct AdvancedExportOptions {
     pub svg_outline_text: bool,
     pub pdf_outline_text: bool,
     pub tidy: Option<bool>,
+    pub strict: bool,
 }
 
 /// Export configuration shared by `convert` and `batch`.
@@ -563,23 +564,22 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         let (artifact_req, sheet_id) = build_cli_export_request(req)?;
         let artifact = export_document_artifact(req.doc, &artifact_req, req.cancelled, "cli.export_from_document")?;
 
-        let out_str = req.out_path.to_string_lossy();
-        let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
-
         let mut warnings: Vec<String> = artifact.warnings.iter().map(|w| format!("{}: {}", w.code, w.message)).collect();
+        let mut stale_warnings: Vec<String> = Vec::new();
         if req.format.is_tabular_or_json() {
             match sheet_id.as_deref() {
                 Some(sid) => {
                     if let Some(res) = req.doc.result_sheet(&SheetId::new(sid))
                         && matches!(res.status, ResultStatus::Dirty)
                     {
-                        warnings.push(format!("pending_result_sheet: result sheet '{sid}' is pending recalculation; exported data may be stale"));
+                        stale_warnings
+                            .push(format!("pending_result_sheet: result sheet '{sid}' is pending recalculation; exported data may be stale"));
                     }
                 }
                 None => {
                     for res in &req.doc.result_sheets {
                         if matches!(res.status, ResultStatus::Dirty) {
-                            warnings.push(format!(
+                            stale_warnings.push(format!(
                                 "pending_result_sheet: result sheet '{}' is pending recalculation; exported data may be stale",
                                 res.id
                             ));
@@ -588,6 +588,30 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
                 }
             }
         }
+        if req.advanced.strict && !stale_warnings.is_empty() {
+            let summary = stale_warnings.join("; ");
+            return Err(CliError::Engine(
+                EngineError::with_code(
+                    ErrorCode::Conflict,
+                    format!(
+                        "strict export refused `cli.export_from_document` ({} issue{}): {summary}",
+                        stale_warnings.len(),
+                        if stale_warnings.len() == 1 { "" } else { "s" }
+                    ),
+                )
+                .with_remediation("Recalculate pending result sheets before exporting, or omit `--strict` to allow stale data.")
+                .with_details(json!({
+                    "strict_export_refused": true,
+                    "issue_count": stale_warnings.len(),
+                    "issues": stale_warnings,
+                })),
+            ));
+        }
+        warnings.extend(stale_warnings);
+
+        let out_str = req.out_path.to_string_lossy();
+        let _ = policy.write_guarded_bytes(&out_str, &artifact.bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
+
         Ok(ExportOutcomeSummary {
             out_path: req.out_path.to_string_lossy().into_owned(),
             format: req.format.as_str(),
@@ -633,6 +657,7 @@ fn build_cli_export_request(req: &ExportRequest<'_>) -> Result<(ExportArtifactRe
     spec.embedded_ttf_font = req.embedded_truetype_font.map(<[u8]>::to_vec);
     spec.tab_index = req.tab_index;
     spec.tidy = req.advanced.tidy.unwrap_or(req.tab_index.is_none());
+    spec.strict = req.advanced.strict;
 
     let sheet_label = match doc_format {
         DocumentExportFormat::Svg
@@ -860,6 +885,8 @@ fn try_take_advanced_export_flag(cursor: &mut crate::FlagCursor<'_>, advanced: &
         advanced.tidy = Some(true);
     } else if cursor.take_bool("--no-tidy") {
         advanced.tidy = Some(false);
+    } else if cursor.take_bool("--strict") {
+        advanced.strict = true;
     } else if let Some(val) = cursor.take_value("--jpeg-quality", "--jpeg-quality requires an integer in 1..=100")? {
         let q = val
             .trim()

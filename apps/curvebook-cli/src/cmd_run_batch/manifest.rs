@@ -251,6 +251,7 @@ fn parse_single_export_entry(idx: usize, item: &Value, resolver: &PathResolver) 
         svg_outline_text: parse_export_bool_default(idx, "svg_outline_text", obj.get("svg_outline_text"), false)?,
         pdf_outline_text: parse_export_bool_default(idx, "pdf_outline_text", obj.get("pdf_outline_text"), false)?,
         tidy: parse_export_opt_bool(idx, "tidy", obj.get("tidy"))?,
+        strict: parse_export_bool_default(idx, "strict", obj.get("strict"), false)?,
     };
 
     Ok(BatchExportSpec {

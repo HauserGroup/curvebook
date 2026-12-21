@@ -309,6 +309,7 @@ fn generate_xy_scientific(
                     all_graphs: false,
                     sheet_ids: None,
                 },
+                strict: false,
             },
         ),
         (
@@ -319,6 +320,7 @@ fn generate_xy_scientific(
                 format: ExportArtifactFormat::Svg {
                     options: SvgExportOptions { outline_text: true, embed_fonts: false, ..SvgExportOptions::default() },
                 },
+                strict: false,
             },
         ),
         (
@@ -329,6 +331,7 @@ fn generate_xy_scientific(
                 format: ExportArtifactFormat::Svg {
                     options: SvgExportOptions { outline_text: false, embed_fonts: true, ..SvgExportOptions::default() },
                 },
+                strict: false,
             },
         ),
         (
@@ -339,6 +342,7 @@ fn generate_xy_scientific(
                 format: ExportArtifactFormat::Svg {
                     options: SvgExportOptions { outline_text: false, embed_fonts: false, ..SvgExportOptions::default() },
                 },
+                strict: false,
             },
         ),
         (
@@ -354,6 +358,7 @@ fn generate_xy_scientific(
                     transparent_bg: false,
                     grayscale: false,
                 },
+                strict: false,
             },
         ),
         (
@@ -370,6 +375,7 @@ fn generate_xy_scientific(
                     transparent_bg: false,
                     grayscale: false,
                 },
+                strict: false,
             },
         ),
         (
@@ -385,9 +391,14 @@ fn generate_xy_scientific(
                     sizing: RasterSizingPolicy::StrictLimits,
                     grayscale: false,
                 },
+                strict: false,
             },
         ),
-        ("emf", "figure.emf", ExportArtifactRequest { target: target.clone(), format: ExportArtifactFormat::Emf { require_kind: None } }),
+        (
+            "emf",
+            "figure.emf",
+            ExportArtifactRequest { target: target.clone(), format: ExportArtifactFormat::Emf { require_kind: None }, strict: false },
+        ),
         (
             "pptx_svg",
             "figure_svg.pptx",
@@ -402,6 +413,7 @@ fn generate_xy_scientific(
                     dpi: 150,
                     title: Some(String::from("xy_scientific")),
                 }),
+                strict: false,
             },
         ),
         (
@@ -418,6 +430,7 @@ fn generate_xy_scientific(
                     dpi: 150,
                     title: Some(String::from("xy_scientific")),
                 }),
+                strict: false,
             },
         ),
         (
@@ -435,6 +448,7 @@ fn generate_xy_scientific(
                     outline_text: true,
                     dpi: 150,
                 }),
+                strict: false,
             },
         ),
         (
@@ -452,6 +466,7 @@ fn generate_xy_scientific(
                     outline_text: true,
                     dpi: 150,
                 }),
+                strict: false,
             },
         ),
     ];
@@ -484,6 +499,7 @@ fn generate_multipage_layout(
             all_graphs: false,
             sheet_ids: Some(page_ids),
         },
+        strict: false,
     };
     let art = export_document_artifact_with_typography(&doc, &req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating multipage_layout/layout.pdf: {e}"))?;
@@ -507,6 +523,7 @@ fn generate_fallback_repertoire(out_dir: &Path, typography: &ExportTypography, e
             all_graphs: false,
             sheet_ids: None,
         },
+        strict: false,
     };
     let pdf_art = export_document_artifact_with_typography(&doc, &pdf_req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating fallback_repertoire/figure.pdf: {e}"))?;
@@ -515,6 +532,7 @@ fn generate_fallback_repertoire(out_dir: &Path, typography: &ExportTypography, e
     let svg_req = ExportArtifactRequest {
         target,
         format: ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, embed_fonts: false, ..SvgExportOptions::default() } },
+        strict: false,
     };
     let svg_art = export_document_artifact_with_typography(&doc, &svg_req, typography, None, "export_parity")
         .map_err(|e| format!("failed generating fallback_repertoire/figure_outlined.svg: {e}"))?;

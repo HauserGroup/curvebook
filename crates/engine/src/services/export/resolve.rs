@@ -278,6 +278,17 @@ pub(super) fn append_fallback_warnings(warnings: &mut Vec<ChartWarning>, fallbac
     }
 }
 
+pub(super) fn append_strict_preflight_warnings(warnings: &mut Vec<ChartWarning>, scene: &ChartScene, typography: &ExportTypography) {
+    for issue in preflight_check_scene_with_typography(scene, typography) {
+        if issue.severity == "info" {
+            continue;
+        }
+        if !warnings.iter().any(|w| w.code == issue.code) {
+            warnings.push(ChartWarning::new(issue.code, issue.message));
+        }
+    }
+}
+
 /// Compile a specific graph or layout sheet into a [`ChartScene`] using the global default [`ExportTypography`].
 ///
 /// # Errors

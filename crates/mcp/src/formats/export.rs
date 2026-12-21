@@ -727,6 +727,7 @@ mod tests {
                 transparent_bg: false,
                 grayscale: false,
             },
+            strict: false,
         };
 
         validate_inline_export_request_budget(&doc, &base_req(Some(64), Some(64), TiffCompression::None)).expect("small uncompressed TIFF passes");

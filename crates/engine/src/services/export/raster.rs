@@ -16,8 +16,8 @@ use serde_json::json;
 use crate::EngineError;
 
 use super::{
-    EmfSheetKind, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_fallback_warnings, check_cancelled,
-    resolve_strict_raster_target, resolve_visual_scene,
+    EmfSheetKind, ExportTarget, ExportedArtifact, RasterMetadata, RasterSizingPolicy, append_fallback_warnings, append_strict_preflight_warnings,
+    check_cancelled, resolve_strict_raster_target, resolve_visual_scene,
 };
 
 pub(super) enum RasterCodec {
@@ -98,6 +98,7 @@ pub(super) fn export_emf_artifact(
     doc: &ProjectDocument,
     target: &ExportTarget,
     require_kind: Option<EmfSheetKind>,
+    strict: bool,
     typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
@@ -137,6 +138,9 @@ pub(super) fn export_emf_artifact(
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
     let emf = encode_emf_with_typography(&scene, typography, Some(&mut fallbacks))?;
     let mut warnings = scene.warnings.clone();
+    if strict {
+        append_strict_preflight_warnings(&mut warnings, &scene, typography);
+    }
     let has_translucent_fill =
         scene.primitives.iter().any(|p| matches!(p, ScenePrimitive::Path { fill: Some(fill), .. } if fill.color.a > 0 && fill.color.a < 255));
     if has_translucent_fill {

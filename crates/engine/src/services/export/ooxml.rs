@@ -21,7 +21,8 @@ use crate::EngineError;
 
 use super::{
     DocxExportRequest, ExportedArtifact, MAX_DOCX_FIGURES, MAX_DOCX_RESULT_TABLES, MAX_OOXML_TOTAL_PRIMITIVES, MAX_PPTX_SLIDES, PptxExportRequest,
-    append_fallback_warnings, check_cancelled, compile_visual_scene_for_export_with_typography, resolve_strict_raster_target, validate_dpi,
+    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_typography,
+    resolve_strict_raster_target, validate_dpi,
 };
 
 fn sheet_exists_in_document(doc: &ProjectDocument, id: &SheetId) -> bool {
@@ -60,9 +61,13 @@ fn render_ooxml_figure(
     vector_format: OoxmlVectorFormat,
     outline_text: bool,
     dpi: u16,
+    strict: bool,
     typography: &ExportTypography,
 ) -> Result<(OoxmlFigure, Vec<ChartWarning>), EngineError> {
     let mut warnings = scene.warnings.clone();
+    if strict {
+        append_strict_preflight_warnings(&mut warnings, scene, typography);
+    }
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
     let image = match vector_format {
         OoxmlVectorFormat::PngWithSvg => {
@@ -282,6 +287,7 @@ struct OoxmlFigureBatchOpts<'a> {
     vector_format: OoxmlVectorFormat,
     outline_text: bool,
     dpi: u16,
+    strict: bool,
     pointer_prefix: &'a str,
     format_label: &'a str,
     context: &'a str,
@@ -342,7 +348,7 @@ fn compile_and_render_ooxml_figures(
             first_dims = Some((scene.width_pt, scene.height_pt));
         }
         if !rendered_by_id.contains_key(sid) {
-            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi, typography)?;
+            let rendered = render_ooxml_figure(sheet_title.clone(), scene, opts.vector_format, opts.outline_text, opts.dpi, opts.strict, typography)?;
             rendered_by_id.insert(sid.clone(), rendered);
         }
         let (figure, fig_warnings) = rendered_by_id
@@ -366,12 +372,13 @@ pub fn export_pptx_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    export_pptx_artifact_with_typography(doc, req, ExportTypography::global_default(), cancelled, context)
+    export_pptx_artifact_with_typography(doc, req, false, ExportTypography::global_default(), cancelled, context)
 }
 
 pub(super) fn export_pptx_artifact_with_typography(
     doc: &ProjectDocument,
     req: &PptxExportRequest,
+    strict: bool,
     typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
@@ -401,6 +408,7 @@ pub(super) fn export_pptx_artifact_with_typography(
             vector_format: req.vector_format,
             outline_text: req.outline_text,
             dpi,
+            strict,
             pointer_prefix: "/sheet_ids",
             format_label: "PowerPoint",
             context,
@@ -440,12 +448,13 @@ pub fn export_docx_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    export_docx_artifact_with_typography(doc, req, ExportTypography::global_default(), cancelled, context)
+    export_docx_artifact_with_typography(doc, req, false, ExportTypography::global_default(), cancelled, context)
 }
 
 pub(super) fn export_docx_artifact_with_typography(
     doc: &ProjectDocument,
     req: &DocxExportRequest,
+    strict: bool,
     typography: &ExportTypography,
     cancelled: Option<&AtomicBool>,
     context: &str,
@@ -529,6 +538,7 @@ pub(super) fn export_docx_artifact_with_typography(
             vector_format: req.vector_format,
             outline_text: req.outline_text,
             dpi,
+            strict,
             pointer_prefix: "/figure_sheet_ids",
             format_label: "Word",
             context,

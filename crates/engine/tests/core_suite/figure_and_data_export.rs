@@ -887,16 +887,10 @@ mod export_bounds_and_policy {
         );
         let graph_id = session.document().graph_sheets[0].id.clone();
 
-        let make_req = |w, h, dpi, default_dpi| ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Png {
-                width_px: w,
-                height_px: h,
-                dpi,
-                sizing: RasterSizingPolicy::CapToLimits { default_dpi },
-                transparent_bg: false,
-                grayscale: false,
-            },
+        let make_req = |w, h, dpi, default_dpi| {
+            let sizing = RasterSizingPolicy::CapToLimits { default_dpi };
+            let fmt = ExportArtifactFormat::Png { width_px: w, height_px: h, dpi, sizing, transparent_bg: false, grayscale: false };
+            ExportArtifactRequest::new(ExportTarget::Explicit(graph_id.clone()), fmt)
         };
         for (w, h) in [(Some(10_000), Some(10_000)), (Some(20_000), Some(1_000)), (Some(12_000), None), (None, Some(12_000))] {
             let art = export_document_artifact(session.document(), &make_req(w, h, Some(300), 150), None, "test.da02_04").unwrap();
@@ -1718,13 +1712,10 @@ mod export_typography_e2e {
         // 2. Export a 2-page PDF (standalone graph + nested layout) through `export_document_artifact`
         //    with `embedded_truetype_font` set, proving `ExportTypography` is resolved once before
         //    scene compilation and threaded identically into both pages and PDF font widths.
-        let make_multipage_req = |ttf: Vec<u8>| ExportArtifactRequest {
-            target: ExportTarget::AutoOrExplicit(None),
-            format: ExportArtifactFormat::Pdf {
-                options: PdfExportOptions { embedded_truetype_font: Some(ttf), compress_streams: false, ..PdfExportOptions::default() },
-                all_graphs: false,
-                sheet_ids: Some(vec![graph_id.clone(), layout_id.clone()]),
-            },
+        let make_multipage_req = |ttf: Vec<u8>| {
+            let options = PdfExportOptions { embedded_truetype_font: Some(ttf), compress_streams: false, ..PdfExportOptions::default() };
+            let fmt = ExportArtifactFormat::Pdf { options, all_graphs: false, sheet_ids: Some(vec![graph_id.clone(), layout_id.clone()]) };
+            ExportArtifactRequest::new(ExportTarget::AutoOrExplicit(None), fmt)
         };
         let narrow_pdf = export_document_artifact(&doc, &make_multipage_req(narrow_ttf), None, "export.pdf").expect("narrow multipage pdf");
         let wide_pdf = export_document_artifact(&doc, &make_multipage_req(wide_ttf.clone()), None, "export.pdf").expect("wide multipage pdf");
@@ -1743,14 +1734,14 @@ mod export_typography_e2e {
         assert!(wide_str.contains("/DW 1600 /W [") && wide_str.contains("[1600"), "wide PDF must embed 1600-unit CID glyph widths");
 
         // 3. Single-page nested layout export via `export_document_artifact` also embeds custom widths.
-        let layout_only_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(layout_id),
-            format: ExportArtifactFormat::Pdf {
+        let layout_only_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(layout_id),
+            ExportArtifactFormat::Pdf {
                 options: PdfExportOptions { embedded_truetype_font: Some(wide_ttf), compress_streams: false, ..PdfExportOptions::default() },
                 all_graphs: false,
                 sheet_ids: None,
             },
-        };
+        );
         let layout_pdf = export_document_artifact(&doc, &layout_only_req, None, "layout.exportPdf").expect("layout pdf");
         let layout_str = String::from_utf8_lossy(&layout_pdf.bytes);
         assert_eq!(layout_pdf.page_count, 1);
@@ -1796,10 +1787,10 @@ mod export_typography_e2e {
 
         // 1. Outlined SVG export records runtime + host fallback warnings, omits covered sci symbols
         //    from fallback warnings, and emits non-empty glyph outline paths for CJK/RTL text.
-        let svg_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, ..SvgExportOptions::default() } },
-        };
+        let svg_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(graph_id.clone()),
+            ExportArtifactFormat::Svg { options: SvgExportOptions { outline_text: true, ..SvgExportOptions::default() } },
+        );
         let svg_art = export_document_artifact_with_typography(&doc, &svg_req, &typography, None, "export.svg").expect("svg export");
         let svg_text = String::from_utf8(svg_art.bytes).expect("utf8 svg");
         assert!(svg_text.contains("<path ") && svg_text.contains("d=\"M"), "outlined SVG must preserve CJK/RTL glyph paths");
@@ -1828,14 +1819,14 @@ mod export_typography_e2e {
         }
 
         // 2. PDF export (non-outlined) outlines non-WinAnsi ✓/CJK/RTL and records the same fallback warnings.
-        let pdf_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Pdf {
+        let pdf_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(graph_id.clone()),
+            ExportArtifactFormat::Pdf {
                 options: PdfExportOptions { compress_streams: false, ..PdfExportOptions::default() },
                 all_graphs: false,
                 sheet_ids: None,
             },
-        };
+        );
         let pdf_art = export_document_artifact_with_typography(&doc, &pdf_req, &typography, None, "export.pdf").expect("pdf export");
         assert!(pdf_art.bytes.starts_with(b"%PDF-"));
         assert!(
@@ -1850,9 +1841,9 @@ mod export_typography_e2e {
         );
 
         // 3. PNG raster export also records runtime + host fallback warnings and renders non-empty PNG.
-        let png_req = ExportArtifactRequest {
-            target: ExportTarget::Explicit(graph_id.clone()),
-            format: ExportArtifactFormat::Png {
+        let png_req = ExportArtifactRequest::new(
+            ExportTarget::Explicit(graph_id.clone()),
+            ExportArtifactFormat::Png {
                 width_px: Some(240),
                 height_px: Some(180),
                 dpi: None,
@@ -1860,7 +1851,7 @@ mod export_typography_e2e {
                 transparent_bg: false,
                 grayscale: false,
             },
-        };
+        );
         let png_art = export_document_artifact_with_typography(&doc, &png_req, &typography, None, "export.png").expect("png export");
         assert!(png_art.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(png_art.warnings.iter().any(|w| w.code == "font_fallback_runtime_dir"));
