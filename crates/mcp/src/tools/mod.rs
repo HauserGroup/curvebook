@@ -35,6 +35,7 @@ pub(crate) use args::{
     trim_required_non_empty, validate_command_params_value,
 };
 pub use catalog::{list_tools, list_tools_for_state};
+pub(crate) use dispatch::canonical_core_tool_name;
 #[cfg(test)]
 use dispatch::run_guarded_tool;
 pub use dispatch::{call_tool, call_tool_with_cancel};

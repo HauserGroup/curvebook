@@ -51,7 +51,7 @@ fn content_length_initialize_notification_ping_and_tools_list() {
     assert_eq!(replies[1]["id"], json!(2));
     assert_eq!(replies[1]["result"], json!({}));
     assert_eq!(replies[2]["id"], json!(3));
-    assert_eq!(replies[2]["result"]["tools"].as_array().expect("tools").len(), 10);
+    assert_eq!(replies[2]["result"]["tools"].as_array().expect("tools").len(), 11);
 }
 
 #[test]
@@ -268,11 +268,11 @@ fn initialize_negotiates_modern_protocol_revisions_and_advertises_server_info() 
     }
 
     // Verify `SERVER_INSTRUCTIONS` carries GUI inspection vs. screenshot guidance with live tool names.
-    for token in ["`gui`", "`ui_inspect`", "AccessKit", "`doc_inspect`", "`ui_screenshot`", "`target`"] {
+    for token in ["`gui`", "`ui_inspect`", "AccessKit", "`inspect_project`", "`ui_screenshot`", "`target`"] {
         assert!(super::SERVER_INSTRUCTIONS.contains(token), "SERVER_INSTRUCTIONS missing {token}");
     }
     assert!(crate::GUI_TOOL_NAMES.contains(&"ui_inspect") && crate::GUI_TOOL_NAMES.contains(&"ui_screenshot"));
-    assert!(crate::list_tools().iter().any(|tool| tool.name == "doc_inspect"));
+    assert!(crate::list_tools().iter().any(|tool| tool.name == "inspect_project"));
 
     // Unsupported or omitted protocolVersion falls back to the latest legacy initialize revision.
     for params in [json!({ "protocolVersion": "1999-01-01" }), json!({})] {

@@ -175,7 +175,7 @@ fn def_ui_inspect() -> ToolDefinition {
         name: String::from("ui_inspect"),
         title: Some(String::from("Inspect Live GUI Tree")),
         description: String::from(
-            "Read-only snapshot of the live CurveBook GUI tree (shell, navigator, menus/toolbars, active modal/wizard with `enabled`/`disabled_reason`, visible grid cells, and canvas hit targets). Requires live desktop `--control` attach or in-process GUI host; call first to discover `widget_id`s before pointer/typing/tab actions. Prefer `doc_inspect` for headless project data.",
+            "Read-only snapshot of the live CurveBook GUI tree (shell, navigator, menus/toolbars, active modal/wizard with `enabled`/`disabled_reason`, visible grid cells, and canvas hit targets). Requires live desktop `--control` attach or in-process GUI host; call first to discover `widget_id`s before pointer/typing/tab actions. Prefer `inspect_project` for headless project data.",
         ),
         input_schema: strict_schema::<UiInspectArgs>(),
         output_schema: None,
@@ -201,7 +201,7 @@ fn def_ui_pointer_gesture() -> ToolDefinition {
         name: String::from("ui_pointer_gesture"),
         title: Some(String::from("Send GUI Pointer Gesture")),
         description: String::from(
-            "Dispatch a mouse/trackpad gesture (`click`, `double_click`, `right_click`, `drag`, `hover`, `wheel`) to a live CurveBook UI target (requires live desktop `--control` attach or GUI host). Identify targets by `widget_id` (from `ui_inspect`) or logical `(x, y)` coordinates; `drag` also requires `to_widget_id` or `(to_x, to_y)`. May trigger arbitrary UI/document/disk actions; prefer `command_run` for headless mutations.",
+            "Dispatch a mouse/trackpad gesture (`click`, `double_click`, `right_click`, `drag`, `hover`, `wheel`) to a live CurveBook UI target (requires live desktop `--control` attach or GUI host). Identify targets by `widget_id` (from `ui_inspect`) or logical `(x, y)` coordinates; `drag` also requires `to_widget_id` or `(to_x, to_y)`. May trigger arbitrary UI/document/disk actions; prefer `run_command` for headless mutations.",
         ),
         input_schema: strict_schema::<UiPointerGestureArgs>(),
         output_schema: None,
@@ -214,7 +214,7 @@ fn def_ui_type_text() -> ToolDefinition {
         name: String::from("ui_type_text"),
         title: Some(String::from("Type or Paste GUI Text")),
         description: String::from(
-            "Type or paste UTF-8 text (including multi-cell TSV with tabs/newlines) into the focused control or `widget_id` (obtain from `ui_inspect`) on the live CurveBook UI (requires live desktop `--control` attach or GUI host). May overwrite cells or dialog inputs; prefer `command_run` (`table.setCells`) for deterministic headless data entry.",
+            "Type or paste UTF-8 text (including multi-cell TSV with tabs/newlines) into the focused control or `widget_id` (obtain from `ui_inspect`) on the live CurveBook UI (requires live desktop `--control` attach or GUI host). May overwrite cells or dialog inputs; prefer `run_command` (`table.setCells`) for deterministic headless data entry.",
         ),
         input_schema: strict_schema::<UiTypeTextArgs>(),
         output_schema: None,
@@ -227,7 +227,7 @@ fn def_ui_press_key() -> ToolDefinition {
         name: String::from("ui_press_key"),
         title: Some(String::from("Press GUI Key or Shortcut")),
         description: String::from(
-            "Send a keyboard key or shortcut (e.g. `Enter`, `Escape`, `Tab`, `Delete`, `Cmd/Ctrl+T`) to the live CurveBook UI (requires live desktop `--control` attach or GUI host). Shortcuts may mutate document, UI, or disk state; prefer `ui_invoke_menu` or `command_run` when a command ID is known.",
+            "Send a keyboard key or shortcut (e.g. `Enter`, `Escape`, `Tab`, `Delete`, `Cmd/Ctrl+T`) to the live CurveBook UI (requires live desktop `--control` attach or GUI host). Shortcuts may mutate document, UI, or disk state; prefer `ui_invoke_menu` or `run_command` when a command ID is known.",
         ),
         input_schema: strict_schema::<UiPressKeyArgs>(),
         output_schema: None,
@@ -240,7 +240,7 @@ fn def_ui_invoke_menu() -> ToolDefinition {
         name: String::from("ui_invoke_menu"),
         title: Some(String::from("Invoke GUI Menu or Toolbar Item")),
         description: String::from(
-            "Invoke a visible menu bar, toolbar, or context-menu item by `path` or `command_id` on the live CurveBook UI (requires live desktop `--control` attach or GUI host; fails if the item is disabled). Discover valid paths/IDs via `ui_inspect(scope=\"menus\")` or `command_list(ui_only=true)`; prefer `command_run` for headless engine commands.",
+            "Invoke a visible menu bar, toolbar, or context-menu item by `path` or `command_id` on the live CurveBook UI (requires live desktop `--control` attach or GUI host; fails if the item is disabled). Discover valid paths/IDs via `ui_inspect(scope=\"menus\")` or `list_commands(ui_only=true)`; prefer `run_command` for headless engine commands.",
         ),
         input_schema: strict_schema::<UiInvokeMenuArgs>(),
         output_schema: None,

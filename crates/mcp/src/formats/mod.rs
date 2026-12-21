@@ -168,7 +168,7 @@ pub(super) fn validate_inferred_save_extension(policy: &ExternalPathPolicy, path
         && !matches!(ext.as_str(), "curvebook" | "cbtemplate" | "pzfx" | "prism")
     {
         return Err(ToolCallError::InvalidParams(format!(
-            "save_file path '{}' has non-project extension '.{ext}'; use `export` for data/figure formats or save to `.curvebook`/`.cbtemplate`/`.curvebook.d`",
+            "save_file path '{}' has non-project extension '.{ext}'; use `export_file` for data/figure formats or save to `.curvebook`/`.cbtemplate`/`.curvebook.d`",
             path.display()
         )));
     }

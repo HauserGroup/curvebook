@@ -21,23 +21,29 @@ fn base64_matches_rfc4648_vectors() {
 }
 
 #[test]
-fn list_tools_exposes_all_ten_default_tools() {
+fn list_tools_exposes_all_eleven_default_verb_noun_tools() {
     let names: Vec<String> = list_tools().into_iter().map(|t| t.name).collect();
     assert_eq!(
         names,
         vec![
-            "doc_inspect",
+            "create_project",
+            "inspect_project",
             "open_file",
             "save_file",
-            "command_list",
-            "command_run",
-            "command_batch",
+            "list_commands",
+            "run_command",
+            "run_command_batch",
             "render_preview",
-            "export",
+            "export_file",
             "list_toolsets",
             "enable_toolset",
         ]
     );
+    // Every core tool uses snake_case verb_noun naming (at least one underscore, lowercase ASCII).
+    for name in &names {
+        assert!(name.contains('_'), "core tool `{name}` must not be a bare verb");
+        assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "core tool `{name}` must be snake_case");
+    }
 }
 
 #[test]

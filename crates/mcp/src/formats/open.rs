@@ -875,7 +875,7 @@ fn sheet_summary_json(format_id: &str, resolved_path: &Path, ds: &DataSheet) -> 
         obj.insert(
             String::from("next_step_hint"),
             json!(format!(
-                "Inspect cells with `doc_inspect({{\"sheet_id\":\"{}\",\"include_cells\":true,\"max_rows\":20}})` and clean placeholders/preamble rows via `table.clearCells`, `table.setCells`, or `table.excludeCells`.",
+                "Inspect cells with `inspect_project({{\"sheet_id\":\"{}\",\"include_cells\":true,\"max_rows\":20}})` and clean placeholders/preamble rows via `table.clearCells`, `table.setCells`, or `table.excludeCells`.",
                 ds.id.as_str()
             )),
         );

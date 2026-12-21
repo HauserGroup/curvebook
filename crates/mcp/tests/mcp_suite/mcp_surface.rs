@@ -33,7 +33,7 @@ fn snapshot_tool_names(tools: &[curvebook_mcp::ToolDefinition]) -> Vec<String> {
 fn progressive_toolsets_snapshot_per_command_group_and_list_changed_notification() {
     let mut state = McpServerState::new();
     let default_names = snapshot_tool_names(&list_tools_for_state(&state));
-    assert_eq!(default_names.len(), 10);
+    assert_eq!(default_names.len(), 11);
     assert!(default_names.contains(&String::from("list_toolsets")) && default_names.contains(&String::from("enable_toolset")));
 
     let reg = registry();
@@ -75,7 +75,7 @@ fn progressive_toolsets_snapshot_per_command_group_and_list_changed_notification
     assert_eq!(second_frames[0]["result"]["structuredContent"]["changed"], json!(false));
 
     let list_reply = rpc_roundtrip(&mut state, 12, "tools/list", json!({})).expect("tools/list");
-    assert_eq!(list_reply["result"]["tools"].as_array().expect("tools array").len(), 10 + reg.specs_by_group(CommandGroup::Sheet).len());
+    assert_eq!(list_reply["result"]["tools"].as_array().expect("tools array").len(), 11 + reg.specs_by_group(CommandGroup::Sheet).len());
 
     let call_reply = rpc_roundtrip(
         &mut state,
@@ -588,7 +588,7 @@ fn ui_state_and_filesystem_write_tools_report_worst_case_annotations() {
         assert!(!by_name[tool_name].read_only_hint, "{tool_name} modifies UI/session state");
     }
     for tool_name in [
-        "export",
+        "export_file",
         "save_file",
         "project_save",
         "project_save_template",
@@ -603,10 +603,12 @@ fn ui_state_and_filesystem_write_tools_report_worst_case_annotations() {
         let ann = by_name[tool_name];
         assert!(ann.destructive_hint && !ann.read_only_hint && ann.open_world_hint, "{tool_name}");
     }
-    for tool_name in ["doc_inspect", "command_list", "render_preview", "list_toolsets"] {
+    for tool_name in ["inspect_project", "list_commands", "render_preview", "list_toolsets"] {
         let ann = by_name[tool_name];
         assert!(ann.read_only_hint && !ann.destructive_hint, "{tool_name}");
     }
+    let create_ann = by_name["create_project"];
+    assert!(!create_ann.read_only_hint && create_ann.destructive_hint && !create_ann.open_world_hint, "create_project");
     for spec in registry().specs() {
         let name = command_id_to_mcp_tool_name(spec.id);
         let ann = by_name[name.as_str()];
@@ -862,7 +864,7 @@ fn core_tools_expose_titles_output_schemas_and_full_parameter_descriptions() {
     let mut state = McpServerState::new();
     let core_reply = rpc_roundtrip(&mut state, 301, "tools/list", json!({})).expect("core tools/list");
     let core_tools = core_reply["result"]["tools"].as_array().expect("core tools array");
-    assert_eq!(core_tools.len(), 10);
+    assert_eq!(core_tools.len(), 11);
 
     let mut core_names = BTreeSet::new();
     for tool in core_tools {
@@ -877,7 +879,7 @@ fn core_tools_expose_titles_output_schemas_and_full_parameter_descriptions() {
     call_ok_json(&mut state, "enable_toolset", json!({ "groups": ["sheet", "gui"] })).expect("enable sheet + gui");
     let full_reply = rpc_roundtrip(&mut state, 302, "tools/list", json!({})).expect("full tools/list");
     let all_tools = full_reply["result"]["tools"].as_array().expect("all tools array");
-    assert_eq!(all_tools.len(), 10 + registry().specs_by_group(CommandGroup::Sheet).len() + 7);
+    assert_eq!(all_tools.len(), 11 + registry().specs_by_group(CommandGroup::Sheet).len() + 7);
 
     for tool in all_tools {
         let name = tool["name"].as_str().expect("tool name");
@@ -1007,4 +1009,115 @@ fn all_seven_workflow_prompts_list_render_validate_and_cite_valid_commands() {
             rpc_roundtrip(&mut state, 500 + idx as i64, "prompts/get", json!({ "name": name, "arguments": arguments })).expect("invalid prompts/get");
         assert_eq!(reply["error"]["code"], json!(ERR_INVALID_PARAMS), "expected invalid params for `{name}` with {arguments}: {reply}");
     }
+}
+
+#[test]
+fn create_project_lifecycle_guards_unsaved_edits_and_emits_resource_list_changed() {
+    let mut state = McpServerState::new();
+
+    // Clean start: creating a named project succeeds with discarded_unsaved = false.
+    let created = call_ok_json(&mut state, "create_project", json!({ "title": "Assay Alpha" })).expect("create_project");
+    assert_eq!(
+        (&created["created"], &created["title"], &created["file_path"], &created["total_sheet_count"], &created["discarded_unsaved"]),
+        (&json!(true), &json!("Assay Alpha"), &Value::Null, &json!(0), &json!(false))
+    );
+
+    // Seed a sheet so the project is dirty and has non-empty sheet inventory.
+    call_ok_json(
+        &mut state,
+        "run_command",
+        json!({ "command_id": "sheet.createData", "params": { "sheet_id": "d1", "kind": "column", "rows": 3, "cols": 2 } }),
+    )
+    .expect("create sheet");
+    let before = call_ok_json(&mut state, "inspect_project", json!({})).expect("inspect_project");
+    assert_eq!((&before["dirty"], &before["total_sheet_count"]), (&json!(true), &json!(1)));
+
+    // Guarded reset (`discard_unsaved: false`) refuses with typed `conflict` and preserves state.
+    let refused = call_tool(&mut state, "create_project", json!({ "title": "Blocked", "discard_unsaved": false })).expect("conflict result");
+    assert!(refused.is_error);
+    let sc = refused.structured_content.as_ref().expect("structured error");
+    assert_eq!(sc["code"], json!("conflict"));
+    assert!(sc["remediation"].as_str().is_some_and(|r| r.contains("save_file") && r.contains("discard_unsaved")));
+    let still_present = call_ok_json(&mut state, "inspect_project", json!({})).expect("still present");
+    assert_eq!((&still_present["title"], &still_present["total_sheet_count"]), (&json!("Assay Alpha"), &json!(1)));
+
+    // Resetting over framed JSON-RPC clears sheets, reports discarded_unsaved = true, and emits resources/list_changed.
+    let req = frame_cl(&json!({
+        "jsonrpc": "2.0", "id": 601, "method": "tools/call",
+        "params": { "name": "create_project", "arguments": { "title": "Fresh Study", "discard_unsaved": true } }
+    }))
+    .expect("frame_cl");
+    let mut wire_out = Vec::new();
+    serve(&mut Cursor::new(req), &mut wire_out, &mut state).expect("serve create_project");
+    let frames = decode_cl_frames(&wire_out).expect("decode frames");
+    assert_eq!(frames.len(), 2, "expected tool response + notifications/resources/list_changed: {frames:?}");
+    assert_eq!(
+        (
+            &frames[0]["id"],
+            &frames[0]["result"]["isError"],
+            &frames[0]["result"]["structuredContent"]["created"],
+            &frames[0]["result"]["structuredContent"]["title"],
+            &frames[0]["result"]["structuredContent"]["total_sheet_count"],
+            &frames[0]["result"]["structuredContent"]["discarded_unsaved"],
+        ),
+        (&json!(601), &json!(false), &json!(true), &json!("Fresh Study"), &json!(0), &json!(true))
+    );
+    assert_eq!(frames[1], json!({ "jsonrpc": "2.0", "method": "notifications/resources/list_changed" }));
+
+    // Blank title and unknown arguments are rejected as InvalidParams.
+    assert!(matches!(call_tool(&mut state, "create_project", json!({ "title": "   " })), Err(ToolCallError::InvalidParams(_))));
+    assert!(matches!(call_tool(&mut state, "create_project", json!({ "bogus": true })), Err(ToolCallError::InvalidParams(_))));
+}
+
+#[test]
+fn canonical_verb_noun_core_tools_and_legacy_aliases_share_semantics() {
+    let mut state = McpServerState::new();
+
+    // `list_commands` accepts canonical `detail: "compact"` and legacy `detail: "summary"`, matching `command_list`.
+    let compact = call_ok_json(&mut state, "list_commands", json!({ "group": "project", "detail": "compact" })).expect("list_commands compact");
+    let summary_alias = call_ok_json(&mut state, "command_list", json!({ "group": "project", "detail": "summary" })).expect("command_list summary");
+    assert_eq!(compact, summary_alias);
+
+    // `run_command_batch` and `run_command` execute canonically, and `inspect_project` matches `doc_inspect`.
+    let batch = call_ok_json(
+        &mut state,
+        "run_command_batch",
+        json!({
+            "atomic": true,
+            "commands": [
+                { "command_id": "sheet.createData", "params": { "sheet_id": "col-1", "kind": "column", "rows": 2, "cols": 1 } },
+                { "command_id": "table.setCell", "params": { "sheet_id": "col-1", "row": 0, "col": 0, "value": 12.5 } }
+            ]
+        }),
+    )
+    .expect("run_command_batch");
+    assert_eq!(batch["count"], json!(2));
+
+    let canon_inspect = call_ok_json(&mut state, "inspect_project", json!({})).expect("inspect_project");
+    let alias_inspect = call_ok_json(&mut state, "doc_inspect", json!({})).expect("doc_inspect");
+    assert_eq!(canon_inspect, alias_inspect);
+
+    // `export_file` matches legacy `export` alias on inline CSV export.
+    let canon_exp = call_tool(&mut state, "export_file", json!({ "format": "csv", "sheet_id": "col-1" })).expect("export_file");
+    let alias_exp = call_tool(&mut state, "export", json!({ "format": "csv", "sheet_id": "col-1" })).expect("export alias");
+    assert!(!canon_exp.is_error && !alias_exp.is_error);
+    assert_eq!(canon_exp.content, alias_exp.content);
+
+    // Opt-in async task execution works with canonical `run_command_batch`.
+    let task_reply = rpc_roundtrip(
+        &mut state,
+        701,
+        "tools/call",
+        json!({
+            "name": "run_command_batch",
+            "arguments": {
+                "atomic": true,
+                "commands": [{ "command_id": "sheet.createData", "params": { "sheet_id": "async-col", "kind": "column", "rows": 2, "cols": 1 } }]
+            },
+            "task": { "ttlMs": 30000 }
+        }),
+    )
+    .expect("async run_command_batch");
+    assert_eq!(task_reply["result"]["resultType"], json!("task"));
+    assert_eq!(task_reply["result"]["status"], json!("working"));
 }

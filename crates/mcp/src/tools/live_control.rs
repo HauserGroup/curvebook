@@ -518,7 +518,7 @@ pub(super) mod control_client {
             return payload.with_retryable(true);
         }
         payload.with_retryable(false).with_remediation(
-            "The desktop may have applied this request before the connection failed. Check the current state with `doc_inspect` before retrying.",
+            "The desktop may have applied this request before the connection failed. Check the current state with `inspect_project` before retrying.",
         )
     }
 

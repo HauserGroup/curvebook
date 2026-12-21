@@ -34,7 +34,9 @@ fn r73_stdio_initialize_ping_ndjson_and_content_length() -> Result<(), String> {
         (&json!("curvebook"), &json!(true), &json!(true), &json!(false))
     );
     let instr = init["instructions"].as_str().ok_or("missing initialize instructions")?;
-    assert!(instr.contains("doc_inspect") && instr.contains("list_toolsets") && instr.contains("enable_toolset"));
+    assert!(
+        instr.contains("inspect_project") && instr.contains("create_project") && instr.contains("list_toolsets") && instr.contains("enable_toolset")
+    );
     assert_eq!(child.request("ping", json!({}))?["result"], json!({}));
     assert_eq!(child.request_ndjson("ping", json!({}))?["result"], json!({}));
     Ok(())
@@ -48,14 +50,15 @@ fn r73_stdio_progressive_toolsets_and_list_changed_notification() -> Result<(), 
     let initial_tools = child.request("tools/list", json!({}))?["result"]["tools"].as_array().cloned().ok_or("tools/list missing array")?;
     let initial_names: Vec<&str> = initial_tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for core in [
-        "doc_inspect",
+        "create_project",
+        "inspect_project",
         "open_file",
         "save_file",
-        "export",
+        "export_file",
         "render_preview",
-        "command_run",
-        "command_batch",
-        "command_list",
+        "run_command",
+        "run_command_batch",
+        "list_commands",
         "list_toolsets",
         "enable_toolset",
     ] {
@@ -456,7 +459,7 @@ fn stdio_workflows_1_through_4_end_to_end_compact_and_accurate() -> Result<(), S
         )?["remediation"]
             .as_str()
             .unwrap_or("")
-            .contains("command_list")
+            .contains("list_commands")
     );
     mcp.call_ok("command_run", json!({ "command_id": "table.excludeCellsWithReason", "params": { "sheet_id": "elisa-1", "coords": [{ "row": 2, "col": 1, "subcol": 1 }], "reason_tag": "pipetting_spike" } }))?;
     mcp.call_ok("command_run", json!({ "command_id": "sheet.rename", "params": { "sheet_id": "elisa-1", "title": "Clean ELISA" } }))?;

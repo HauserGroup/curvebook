@@ -382,7 +382,7 @@ fn actionable_error_hints_and_messy_csv_open_warnings() -> TestResult {
                 args: json!({ "command_id": "table.excludeCellsWithReason", "params": { "sheet_id": "messy-1", "row": 1, "col": 0 } }),
                 expect: ToolExpect::IsError,
                 check: |sc| {
-                    assert!(sc["remediation"].as_str().unwrap_or("").contains("command_list"));
+                    assert!(sc["remediation"].as_str().unwrap_or("").contains("list_commands"));
                     Ok(())
                 },
             },
@@ -880,34 +880,21 @@ fn fa_sec21_05_reject_unknown_args_on_all_18_builtin_tools() {
     call_ok_json(&mut state, "enable_toolset", json!({ "group": "gui" })).expect("enable gui toolset");
 
     let listed = curvebook_mcp::list_tools_for_state(&state);
-    for name in [
-        "doc_inspect",
-        "open_file",
-        "save_file",
-        "render_preview",
-        "export",
-        "command_list",
-        "command_run",
-        "command_batch",
-        "list_toolsets",
-        "enable_toolset",
-    ]
-    .into_iter()
-    .chain(GUI_TOOL_NAMES)
-    {
+    for name in curvebook_mcp::list_tools().into_iter().map(|t| t.name).chain(GUI_TOOL_NAMES.into_iter().map(str::to_owned)) {
         assert!(listed.iter().any(|t| t.name == name), "missing tool `{name}`");
     }
 
     for (idx, (name, args)) in [
-        ("doc_inspect", json!({ "unexpected": true })),
+        ("create_project", json!({ "unexpected": true })),
+        ("inspect_project", json!({ "unexpected": true })),
         ("open_file", json!({ "path": sample_csv.display().to_string(), "unexpected": 1 })),
         ("save_file", json!({ "path": "out.curvebook", "unexpected": 1 })),
         ("render_preview", json!({ "target": "document", "unexpected": 1 })),
-        ("export", json!({ "path": "out.csv", "format": "csv", "unexpected": 1 })),
-        ("command_list", json!({ "unexpected": "x" })),
-        ("command_run", json!({ "command_id": "sheet.select", "unexpected": true })),
-        ("command_batch", json!({ "commands": [], "unexpected": true })),
-        ("command_batch", json!({ "commands": [{ "command_id": "sheet.createData", "parameters": { "sheet_id": "mine", "kind": "column" } }] })),
+        ("export_file", json!({ "output_path": "out.csv", "format": "csv", "unexpected": 1 })),
+        ("list_commands", json!({ "unexpected": "x" })),
+        ("run_command", json!({ "command_id": "sheet.select", "unexpected": true })),
+        ("run_command_batch", json!({ "commands": [], "unexpected": true })),
+        ("run_command_batch", json!({ "commands": [{ "command_id": "sheet.createData", "parameters": { "sheet_id": "mine", "kind": "column" } }] })),
         ("list_toolsets", json!({ "unexpected": true })),
         ("enable_toolset", json!({ "group": "stats", "unexpected": true })),
         ("ui_inspect", json!({ "scope": "window", "unexpected": true })),

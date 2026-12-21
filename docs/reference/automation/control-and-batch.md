@@ -16,7 +16,7 @@ You do not need to memorize command IDs to automate a desktop workflow:
 
 1. **Find the action in the app:** Press `Cmd/Ctrl+K` to open the Command Palette and search for the analysis, graph, or export step you want to automate.
 2. **Look up its command ID and parameters:** Match the action in the [Engine Command Registry](../registry/commands.html) or run `curvebook-cli commands` to see its exact `snake_case` parameter names and types.
-3. **Drop it into a script or manifest:** Add the command to a `curvebook-cli run` script, a `curvebook.batch.v1` manifest (see [Batch workflow recipes](batch-recipes.md)), or an MCP `command_run` call.
+3. **Drop it into a script or manifest:** Add the command to a `curvebook-cli run` script, a `curvebook.batch.v1` manifest (see [Batch workflow recipes](batch-recipes.md)), or an MCP `run_command` call.
 
 ## Loopback desktop control protocol (`--control`)
 
@@ -68,4 +68,4 @@ When the engine, the MCP server, or the CLI fails, it returns a stable `snake_ca
 
 ## Command ID stability rules
 
-The command IDs that you use in scripts, batch manifests, and MCP `command_run` calls stay the same across minor releases. See [Command IDs](../../command-ids.md) for the naming conventions, aliases, and compatibility rules for `snake_case` parameters.
+The command IDs that you use in scripts, batch manifests, and MCP `run_command` calls stay the same across minor releases. See [Command IDs](../../command-ids.md) for the naming conventions, aliases, and compatibility rules for `snake_case` parameters.
