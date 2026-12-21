@@ -758,6 +758,7 @@ fn inspector_annotation_removal_reconciles_selection_editor_and_split_panes() ->
         current_rotation_deg: 0.0,
         initial_lock_aspect: true,
         shift_unlocked: false,
+        cmd_held_at_start: false,
         initial_line_pts: None,
         current_line_pts: None,
     });

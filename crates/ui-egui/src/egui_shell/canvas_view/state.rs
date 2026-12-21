@@ -4,6 +4,7 @@ use curvebook_chart::PointPt;
 use curvebook_doc::{LayoutItem, RectPt as DocRectPt, SheetId};
 use curvebook_math::SafeClamp;
 use curvebook_tools::bbox::{BboxCursor, BboxHandle};
+use curvebook_tools::canvas::PhysicalUnit;
 use egui::{Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
@@ -36,6 +37,7 @@ pub struct ImageTransformGestureState {
     pub current_rotation_deg: f64,
     pub initial_lock_aspect: bool,
     pub shift_unlocked: bool,
+    pub cmd_held_at_start: bool,
     pub initial_line_pts: Option<[(f64, f64); 2]>,
     pub current_line_pts: Option<[(f64, f64); 2]>,
 }
@@ -70,6 +72,50 @@ pub struct LayoutPanelDragState {
     pub initial_bounds_pt: DocRectPt,
     pub current_bounds_pt: DocRectPt,
     pub resize_handle: Option<BboxHandle>,
+    pub cmd_held_at_start: bool,
+}
+
+/// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RulerDisplayUnit {
+    Millimeters,
+    Inches,
+    Points,
+    Pixels,
+}
+
+impl From<PhysicalUnit> for RulerDisplayUnit {
+    fn from(unit: PhysicalUnit) -> Self {
+        match unit {
+            PhysicalUnit::Millimeters => Self::Millimeters,
+            PhysicalUnit::Inches => Self::Inches,
+            PhysicalUnit::Points => Self::Points,
+        }
+    }
+}
+
+impl RulerDisplayUnit {
+    /// Short ruler corner label (`mm`, `in`, `pt`, `px`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Millimeters => "mm",
+            Self::Inches => "in",
+            Self::Points => "pt",
+            Self::Pixels => "px",
+        }
+    }
+
+    /// Cycle to the next ruler unit on corner click (`mm -> in -> pt -> px -> mm`).
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Millimeters => Self::Inches,
+            Self::Inches => Self::Points,
+            Self::Points => Self::Pixels,
+            Self::Pixels => Self::Millimeters,
+        }
+    }
 }
 
 /// Active session-only ruler drag-out guide gesture.
@@ -534,6 +580,30 @@ pub(super) fn point_to_segment_dist_sq(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - proj).length_sq()
 }
 
+/// Constrain a move translation `(dx, dy)` to the nearest `0°`, `45°`, or `90°` axis via
+/// orthogonal projection when `Shift` is held during a canvas object move drag.
+#[must_use]
+pub(super) fn constrain_move_delta_45(dx: f64, dy: f64) -> (f64, f64) {
+    if !dx.is_finite() || !dy.is_finite() {
+        return (0.0, 0.0);
+    }
+    let ax = dx.abs();
+    let ay = dy.abs();
+    if ax == 0.0 && ay == 0.0 {
+        return (0.0, 0.0);
+    }
+    // tan(22.5°) = sqrt(2) - 1
+    const TAN_22_5_DEG: f64 = std::f64::consts::SQRT_2 - 1.0;
+    if ay <= ax * TAN_22_5_DEG {
+        (dx, 0.0)
+    } else if ax <= ay * TAN_22_5_DEG {
+        (0.0, dy)
+    } else {
+        let diag = (ax + ay) * 0.5;
+        (diag.copysign(dx), diag.copysign(dy))
+    }
+}
+
 pub(super) fn shift_modifier_held(ui: &egui::Ui) -> bool {
     ui.input(|i| {
         i.events
@@ -545,6 +615,65 @@ pub(super) fn shift_modifier_held(ui: &egui::Ui) -> bool {
                 _ => None,
             })
             .unwrap_or(i.modifiers.shift)
+    })
+}
+
+/// Return `true` when any interactive canvas drag/resize/rotate/guide/label gesture is active.
+#[must_use]
+pub(super) const fn has_active_canvas_drag(state: &CanvasViewEguiState) -> bool {
+    state.layout_drag.is_some() || state.image_gesture.is_some() || state.dragging_user_guide.is_some() || state.direct_label_drag.is_some()
+}
+
+/// Cancel any active canvas drag gesture when `Escape` is pressed, clearing snap guides and live
+/// drag previews while preserving object selection and emitting zero undo steps (`#5`).
+///
+/// Subsequent `Escape` presses when idle are left unconsumed so normal deselection still runs.
+pub(super) fn cancel_active_canvas_drag_on_escape(ui: &mut egui::Ui, enabled: bool, state: &mut CanvasViewEguiState) -> bool {
+    if !enabled
+        || !has_active_canvas_drag(state)
+        || state.editing_textbox.is_some()
+        || state.inline_text_session.is_some()
+        || ui.ctx().egui_wants_keyboard_input()
+    {
+        return false;
+    }
+    let current_mods = ui.input(|i| i.modifiers);
+    let esc = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape)
+        || crate::egui_shell::ui_kit::consume_key_if(ui, true, current_mods, egui::Key::Escape);
+    if !esc {
+        return false;
+    }
+    state.layout_drag = None;
+    state.image_gesture = None;
+    state.dragging_user_guide = None;
+    state.direct_label_drag = None;
+    state.active_snap_guides.clear();
+    state.last_snap_readout = None;
+    state.annotation_drag_preview = None;
+    ui.ctx().request_repaint();
+    true
+}
+
+/// Return `true` when mid-drag `Ctrl`/`Cmd` temporarily suppresses snapping (`#6`).
+///
+/// Holding `Ctrl`/`Cmd` *before* starting the drag does not suppress snapping; only pressing it
+/// after the drag begins temporarily bypasses snapping.
+#[must_use]
+pub(super) const fn snap_suppressed_by_command(cmd_held_now: bool, cmd_held_at_start: bool) -> bool {
+    cmd_held_now && !cmd_held_at_start
+}
+
+pub(super) fn command_modifier_held(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        i.events
+            .iter()
+            .rev()
+            .find_map(|ev| match ev {
+                egui::Event::PointerButton { modifiers, .. } => Some(modifiers.command),
+                egui::Event::ModifiersChanged(m) => Some(m.command),
+                _ => None,
+            })
+            .unwrap_or(i.modifiers.command)
     })
 }
 

@@ -10,7 +10,9 @@ use crate::inspect::ZLayer;
 
 use super::super::CanvasViewEguiState;
 use super::super::layout_hud::round_tenth_pt;
-use super::super::state::{CanvasOverlayCtx, DirectLabelDragState, doc_rect_to_screen, hard_clamp_rect_to_scene};
+use super::super::state::{
+    CanvasOverlayCtx, DirectLabelDragState, cancel_active_canvas_drag_on_escape, doc_rect_to_screen, hard_clamp_rect_to_scene,
+};
 
 pub(super) fn render_direct_series_label_handles(
     ui: &mut egui::Ui,
@@ -21,6 +23,7 @@ pub(super) fn render_direct_series_label_handles(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> bool {
+    cancel_active_canvas_drag_on_escape(ui, ov.enabled, state);
     if let Some(d) = state.direct_label_drag.as_ref()
         && (!ov.enabled || d.sheet_id != gs.id || !scene.direct_labels.iter().any(|dl| dl.series_index == d.series_index))
     {

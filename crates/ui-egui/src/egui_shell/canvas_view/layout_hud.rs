@@ -20,7 +20,8 @@ use super::embedded_objects::{CANVAS_HANDLE_SIZE, RectHandleCommit, SelectedImag
 use super::spatial_hover::paint_hover_hud_card;
 use super::state::{
     ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds,
-    bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, doc_rect_to_screen,
+    bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, cancel_active_canvas_drag_on_escape, command_modifier_held,
+    constrain_move_delta_45, doc_rect_to_screen, shift_modifier_held, snap_suppressed_by_command,
 };
 use super::task_bar::render_layout_task_bar;
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, RULER_THICKNESS_PT};
@@ -90,6 +91,7 @@ pub(super) fn render_layout_hud_overlays(
     report: &mut CanvasViewFrameReport,
 ) {
     let LayoutHudInput { painter, app, ls, scene, mat_rect, paper_rect, eff_scale, canvas_resp, ctx_in } = input;
+    cancel_active_canvas_drag_on_escape(ui, ctx_in.enabled, state);
     let doc = app.document();
     let tokens = ctx_in.tokens;
     let scene_w = scene.map_or(ls.spec.page_size_pt().width.max(1.0), |s| s.width_pt.max(1.0)) as f32;
@@ -293,6 +295,7 @@ pub(super) fn render_layout_hud_overlays(
                     initial_bounds_pt: bounds,
                     current_bounds_pt: bounds,
                     resize_handle: None,
+                    cmd_held_at_start: command_modifier_held(ui),
                 });
             }
             if p_resp.dragged()
@@ -303,17 +306,17 @@ pub(super) fn render_layout_hud_overlays(
                 let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
                     PointPt::new(f64::from((ptr.x - paper_rect.left()) / sx.max(1e-4)), f64::from((ptr.y - paper_rect.top()) / sy.max(1e-4)));
-                let dx = scene_pt.x - drag.start_scene_pt[0];
-                let dy = scene_pt.y - drag.start_scene_pt[1];
+                let raw_dx = scene_pt.x - drag.start_scene_pt[0];
+                let raw_dy = scene_pt.y - drag.start_scene_pt[1];
+                let (dx, dy) = if shift_modifier_held(ui) { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
                 let raw_x = round_tenth_pt(drag.initial_bounds_pt.x + dx);
                 let raw_y = round_tenth_pt(drag.initial_bounds_pt.y + dy);
                 let cand = curvebook_chart::RectPt::new(raw_x, raw_y, drag.initial_bounds_pt.width, drag.initial_bounds_pt.height);
                 let user_guides = state.user_guides.get(&ls.id).map_or(&[][..], Vec::as_slice);
-                let (snapped, guides) = if crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
-                    snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides)
-                } else {
-                    (cand, Vec::new())
-                };
+                let snap_on = crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
+                    && !snap_suppressed_by_command(command_modifier_held(ui), drag.cmd_held_at_start);
+                let (snapped, guides) =
+                    if snap_on { snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides) } else { (cand, Vec::new()) };
                 drag.current_bounds_pt = DocRectPt::new(snapped.x, snapped.y, snapped.width, snapped.height);
                 state.active_snap_guides = guides;
                 let readout = format!("{} · 0.1 pt", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
@@ -380,6 +383,7 @@ pub(super) fn render_layout_hud_overlays(
     }
 
     paint_layout_snap_guides(painter, app, SnapGuideViewport { paper_rect, sx, sy }, tokens, state, report);
+    report.distance_guide_count = super::distance_guides::render_layout_distance_guides(ui, &ov, ls, &panel_bounds, state);
 
     render_layout_task_bar(ui, &ov, ls, state, meta, intents);
 
@@ -574,50 +578,8 @@ fn snap_panel_with_tenth_precision(
     (snapped, guides)
 }
 
+pub use super::state::RulerDisplayUnit;
 pub(super) use super::state::{layout_item_bounds_doc, round_tenth_pt, set_layout_item_bounds_doc};
-
-/// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RulerDisplayUnit {
-    Millimeters,
-    Inches,
-    Points,
-    Pixels,
-}
-
-impl From<PhysicalUnit> for RulerDisplayUnit {
-    fn from(unit: PhysicalUnit) -> Self {
-        match unit {
-            PhysicalUnit::Millimeters => Self::Millimeters,
-            PhysicalUnit::Inches => Self::Inches,
-            PhysicalUnit::Points => Self::Points,
-        }
-    }
-}
-
-impl RulerDisplayUnit {
-    /// Short ruler corner label (`mm`, `in`, `pt`, `px`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Millimeters => "mm",
-            Self::Inches => "in",
-            Self::Points => "pt",
-            Self::Pixels => "px",
-        }
-    }
-
-    /// Cycle to the next ruler unit on corner click (`mm -> in -> pt -> px -> mm`).
-    #[must_use]
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Millimeters => Self::Inches,
-            Self::Inches => Self::Points,
-            Self::Points => Self::Pixels,
-            Self::Pixels => Self::Millimeters,
-        }
-    }
-}
 
 pub(super) struct CanvasRulersSpec<'a> {
     pub(super) sheet_id: &'a SheetId,
@@ -834,6 +796,7 @@ pub(super) struct UserGuidesInput<'a> {
 
 pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
     let UserGuidesInput { painter, sheet_id, mat_rect, paper_rect, scene_size_pt, enabled, is_secondary_split, tokens } = *input;
+    cancel_active_canvas_drag_on_escape(ui, enabled, state);
     let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
     let sy = (paper_rect.height() / scene_size_pt.1.max(1.0)).max(1e-4);
     let guide_col = tokens.accent_strong;
@@ -1117,6 +1080,7 @@ fn render_layout_panel_resize_handles(
                 initial_bounds_pt: base_bounds,
                 current_bounds_pt: base_bounds,
                 resize_handle: Some(handle),
+                cmd_held_at_start: command_modifier_held(ui),
             });
         }
         if enabled
@@ -1140,7 +1104,11 @@ fn render_layout_panel_resize_handles(
                 target_pt,
                 ResizeOptions { proportional, from_center: alt_held, min_width_pt: 16.0, min_height_pt: 16.0 },
             );
-            if !proportional && !alt_held && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
+            let snap_on = !proportional
+                && !alt_held
+                && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
+                && !snap_suppressed_by_command(command_modifier_held(ui), drag.cmd_held_at_start);
+            if snap_on {
                 let user_guides = state.user_guides.get(&ls.id).map_or(&[][..], Vec::as_slice);
                 let out = solve_snap_guides(&SnapSolveInput {
                     candidate: resized,
