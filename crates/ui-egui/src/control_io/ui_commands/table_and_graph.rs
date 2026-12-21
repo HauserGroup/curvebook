@@ -606,3 +606,96 @@ pub(super) fn dispatch_ui_graph_link_constant_open(app: &mut UiApp, params: &Val
     app.shell.canvas_dialogs.open_hook_picker_with_locale(doc, &target_id, None, &app.shell.locale_preset);
     Ok(json!({ "dialog": "ConstantHookPicker", "target_sheet_id": target_id.as_str() }))
 }
+
+pub(super) fn dispatch_ui_copy_graph_style(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let (graph_id, snapshot) = {
+        let doc = app.session.document();
+        let graph_id = match resolve_target_graph_id(doc, params) {
+            Ok(id) => id,
+            Err(msg) => {
+                if has_explicit {
+                    return Err(msg);
+                }
+                return Ok(json!({ "copied": false, "reason": msg }));
+            }
+        };
+        let Some(gs) = doc.graph_sheet(&graph_id) else {
+            return Err(format!("graph sheet `{}` not found", graph_id.as_str()));
+        };
+        (graph_id, gs.spec.extract_style())
+    };
+    let palette = snapshot.palette;
+    let frame_preset = snapshot.frame_preset;
+    app.copied_graph_style = Some(snapshot);
+    Ok(json!({
+        "copied": true,
+        "sheet_id": graph_id.as_str(),
+        "palette": palette,
+        "frame_preset": frame_preset,
+    }))
+}
+
+pub(super) fn dispatch_ui_paste_graph_style(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let Some(snapshot) = app.copied_graph_style.clone() else {
+        return Ok(json!({ "applied": false, "reason": "copy a graph style first" }));
+    };
+    let has_explicit = resolve_sheet_id_param(params)?.is_some();
+    let graph_id = {
+        let doc = app.session.document();
+        match resolve_target_graph_id(doc, params) {
+            Ok(id) => id,
+            Err(msg) => {
+                if has_explicit {
+                    return Err(msg);
+                }
+                return Ok(json!({ "applied": false, "reason": msg }));
+            }
+        }
+    };
+    let style_val = serde_json::to_value(&snapshot).map_err(|e| format!("failed to serialize copied graph style: {e}"))?;
+    let out =
+        app.execute_command("graph.applyStyle", json!({ "sheet_id": graph_id.as_str(), "style": style_val })).map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
+}
+
+pub(super) fn dispatch_ui_layout_distribute(app: &mut UiApp, params: &Value) -> Result<Value, String> {
+    let explicit_sheet = resolve_sheet_id_param(params)?;
+    let layout_id = if let Some(id) = explicit_sheet {
+        if app.document().layout_sheet(&id).is_none() {
+            return Err(format!("layout sheet `{}` not found", id.as_str()));
+        }
+        id
+    } else {
+        let (focused_sheet, _) = crate::egui_shell::canvas_view::focused_pane_sheet_and_slot(app);
+        match focused_sheet
+            .filter(|id| app.document().layout_sheet(id).is_some())
+            .or_else(|| app.document().active_sheet_id.clone().filter(|id| app.document().layout_sheet(id).is_some()))
+            .or_else(|| app.document().layout_sheets.first().map(|l| l.id.clone()))
+        {
+            Some(id) => id,
+            None => return Ok(json!({ "applied": false, "reason": "no layout sheet available" })),
+        }
+    };
+
+    let axis = opt_non_empty_str_param(params, &["axis"])?.unwrap_or("horizontal");
+    let mut payload = serde_json::Map::new();
+    payload.insert(String::from("sheet_id"), json!(layout_id.as_str()));
+    payload.insert(String::from("axis"), json!(axis));
+    if let Some(mode) = opt_non_empty_str_param(params, &["mode"])? {
+        payload.insert(String::from("mode"), json!(mode));
+    }
+    if let Some(gap_val) = params.get("gap_pt")
+        && !gap_val.is_null()
+    {
+        payload.insert(String::from("gap_pt"), gap_val.clone());
+    }
+    if let Some(indices_val) = params.get("panel_indices")
+        && !indices_val.is_null()
+    {
+        payload.insert(String::from("panel_indices"), indices_val.clone());
+    }
+
+    let out = app.execute_command("layout.distribute", Value::Object(payload)).map_err(|e| e.message().to_owned())?;
+    Ok(out.payload)
+}

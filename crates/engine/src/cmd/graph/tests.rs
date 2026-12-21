@@ -20,7 +20,7 @@ fn session_with_xy() -> Session {
 
 #[test]
 fn registry_contains_all_graph_commands() {
-    assert_eq!(specs().len(), 23);
+    assert_eq!(specs().len(), 24);
     for spec in specs() {
         assert_eq!(spec.group, CommandGroup::Graph);
         assert!(!spec.summary.is_empty());
@@ -194,4 +194,66 @@ fn creates_styles_and_audits_graph_with_preflight() {
     let bad_hex = session.execute("graph.setSeries", json!({ "sheet_id": "g1", "series_index": 0, "color": "not-a-hex-color" })).unwrap_err();
     assert_eq!(bad_hex.code, ErrorCode::BadInput);
     assert!(bad_hex.message().contains("invalid hex"));
+}
+
+#[test]
+fn graph_apply_style_transfers_snapshot_with_single_undo_redo_and_preserves_data() {
+    let mut session = session_with_xy();
+    session.execute("graph.create", json!({ "data_sheet_id": "xy1", "sheet_id": "g1", "kind": "xy", "title": "Donor" })).unwrap();
+    session.execute("graph.create", json!({ "data_sheet_id": "xy1", "sheet_id": "g2", "kind": "xy", "title": "Target" })).unwrap();
+    session
+        .execute(
+            "graph.setAxes",
+            json!({
+                "sheet_id": "g2",
+                "x_axis": { "title": "Target X", "min": 0.0, "max": 50.0 },
+                "y_axis": { "title": "Target Y", "min": -10.0, "max": 100.0 }
+            }),
+        )
+        .unwrap();
+
+    // Style donor and extract snapshot.
+    session
+        .execute(
+            "graph.setSpec",
+            json!({
+                "sheet_id": "g1",
+                "spec": {
+                    "palette": "PaulTolMuted",
+                    "frame_preset": "PlainBoxed",
+                    "legend": { "visible": true, "bordered": true, "reverse_order": true }
+                }
+            }),
+        )
+        .unwrap();
+    let donor_snapshot = session.document().graph_sheet(&SheetId::new("g1")).unwrap().spec.extract_style();
+    let style_val = serde_json::to_value(&donor_snapshot).unwrap();
+
+    let out = session.execute("graph.applyStyle", json!({ "sheet_id": "g2", "style": style_val })).unwrap();
+    assert!(out.mutated);
+    assert_eq!(out.command_id, "graph.applyStyle");
+
+    let g2 = &session.document().graph_sheet(&SheetId::new("g2")).unwrap().spec;
+    assert_eq!(g2.palette, curvebook_palette::PaletteId::PaulTolMuted);
+    assert_eq!(g2.frame_preset, curvebook_doc::FramePreset::PlainBoxed);
+    assert!(g2.legend.bordered);
+    assert!(g2.legend.reverse_order);
+    // Data bindings, titles, and axis limits untouched.
+    assert_eq!(g2.title, "Target");
+    assert_eq!(g2.x_axis.title, "Target X");
+    assert_eq!(g2.y_axis.title, "Target Y");
+    assert_eq!(g2.x_axis.segments[0].min, Some(0.0));
+    assert_eq!(g2.x_axis.segments[0].max, Some(50.0));
+
+    // Single undo restores previous visual style; redo re-applies.
+    session.execute("edit.undo", json!({})).unwrap();
+    let g2_undone = &session.document().graph_sheet(&SheetId::new("g2")).unwrap().spec;
+    assert_ne!(g2_undone.frame_preset, curvebook_doc::FramePreset::PlainBoxed);
+    session.execute("edit.redo", json!({})).unwrap();
+    let g2_redone = &session.document().graph_sheet(&SheetId::new("g2")).unwrap().spec;
+    assert_eq!(g2_redone.frame_preset, curvebook_doc::FramePreset::PlainBoxed);
+
+    // Invalid snapshot fails with BadInput.
+    let bad = session.execute("graph.applyStyle", json!({ "sheet_id": "g2", "style": { "x_axis": { "stroke_width_pt": -2.0 } } })).unwrap_err();
+    assert_eq!(bad.code, ErrorCode::BadInput);
 }

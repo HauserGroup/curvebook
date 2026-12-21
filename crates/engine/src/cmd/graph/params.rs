@@ -476,6 +476,17 @@ pub struct GraphApplyStyleFromParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GraphApplyStyleParams {
+    /// Target graph sheet ID.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Serialized `GraphStyleSnapshot` capturing visual formatting only (palette, background, frame/axes, typography, legend, default line/marker sizing).
+    #[schemars(with = "Map<String, Value>")]
+    pub style: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct GraphUpdateFigureStyleParams {
     /// Target graph or layout sheet ID (required unless `all_graphs` is `true`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

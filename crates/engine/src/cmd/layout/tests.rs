@@ -20,8 +20,8 @@ fn session_with_two_graphs() -> Session {
 }
 
 #[test]
-fn registry_contains_all_ten_layout_commands() {
-    assert_eq!(specs().len(), 10);
+fn registry_contains_all_layout_commands() {
+    assert_eq!(specs().len(), 11);
     for spec in specs() {
         assert_eq!(spec.group, CommandGroup::Layout);
         assert!(!spec.summary.is_empty());
@@ -218,4 +218,76 @@ fn layout_set_spec_orientation_resize_and_skip_serializing_resets() {
     let after_full = &s.document().layout_sheet(&lid).unwrap().spec;
     assert!(after_full.protrusion_grid.placements.is_empty());
     assert_eq!(after_full.shared_legend.explicit_position_pt, None);
+}
+
+#[test]
+fn layout_distribute_even_span_fixed_gap_degenerate_guards_and_undo_redo() {
+    let mut s = session_with_two_graphs();
+    s.execute("layout.create", json!({ "sheet_id": "lay-dist", "title": "Dist", "width": 500.0, "height": 400.0, "unit": "pt" })).unwrap();
+
+    // 0 panels -> no-op unchanged.
+    let zero = s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "mode": "even_span" })).unwrap();
+    assert!(!zero.mutated);
+    assert_eq!(zero.payload["moved_panels"], json!(0));
+
+    // 1 panel -> no-op unchanged.
+    s.execute("layout.addPanel", json!({ "sheet_id": "lay-dist", "panel_id": "p0", "graph_sheet_id": "g1", "bounds_pt": [20.0, 20.0, 80.0, 60.0] }))
+        .unwrap();
+    let one = s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "mode": "fixed_gap", "gap_pt": 10.0 })).unwrap();
+    assert!(!one.mutated);
+
+    // 2 panels: even_span is unchanged, fixed_gap packs panel 1 to x = 20 + 80 + 12 = 112.
+    s.execute("layout.addPanel", json!({ "sheet_id": "lay-dist", "panel_id": "p1", "graph_sheet_id": "g2", "bounds_pt": [150.0, 20.0, 80.0, 60.0] }))
+        .unwrap();
+    let two_even = s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "mode": "even_span" })).unwrap();
+    assert!(!two_even.mutated);
+    let two_fixed =
+        s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "mode": "fixed_gap", "gap_pt": 12.0 })).unwrap();
+    assert!(two_fixed.mutated);
+    let items = &s.document().layout_sheet(&SheetId::new("lay-dist")).unwrap().spec.items;
+    assert!((items[1].bounds_pt().x - 112.0).abs() < 1e-6);
+
+    // Add 3rd panel at x=300 (w=80 -> end=380), distribute even_span horizontally:
+    // total span = 380 - 20 = 360, sum widths = 240, remaining = 120 -> gap = 60 -> p1.x = 20 + 80 + 60 = 160.
+    s.execute("layout.addPanel", json!({ "sheet_id": "lay-dist", "panel_id": "p2", "graph_sheet_id": "g1", "bounds_pt": [300.0, 20.0, 80.0, 60.0] }))
+        .unwrap();
+    let three_even = s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "mode": "even_span" })).unwrap();
+    assert!(three_even.mutated);
+    assert!((three_even.payload["gap_pt"].as_f64().unwrap() - 60.0).abs() < 1e-6);
+    let items = &s.document().layout_sheet(&SheetId::new("lay-dist")).unwrap().spec.items;
+    assert!((items[0].bounds_pt().x - 20.0).abs() < 1e-6);
+    assert!((items[1].bounds_pt().x - 160.0).abs() < 1e-6);
+    assert!((items[2].bounds_pt().x - 300.0).abs() < 1e-6);
+
+    // Single undo/redo restores p1.x = 112 then back to 160.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!((s.document().layout_sheet(&SheetId::new("lay-dist")).unwrap().spec.items[1].bounds_pt().x - 112.0).abs() < 1e-6);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!((s.document().layout_sheet(&SheetId::new("lay-dist")).unwrap().spec.items[1].bounds_pt().x - 160.0).abs() < 1e-6);
+
+    // Vertical fixed_gap on subset [0, 2] with 4mm = 11.34 pt.
+    let vert = s
+        .execute(
+            "layout.distribute",
+            json!({ "sheet_id": "lay-dist", "axis": "vertical", "mode": "fixed_gap", "gap_pt": 11.34, "panel_indices": [0, 2] }),
+        )
+        .unwrap();
+    assert!(vert.mutated);
+    let items = &s.document().layout_sheet(&SheetId::new("lay-dist")).unwrap().spec.items;
+    assert!((items[0].bounds_pt().y - 20.0).abs() < 1e-6);
+    assert!((items[1].bounds_pt().y - 20.0).abs() < 1e-6); // untouched
+    assert!((items[2].bounds_pt().y - (20.0 + 60.0 + 11.34)).abs() < 1e-6);
+
+    // Invalid axis / negative gap_pt / out-of-bounds index return BadInput.
+    assert_eq!(s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "diagonal" })).unwrap_err().code, ErrorCode::BadInput);
+    assert_eq!(
+        s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "mode": "fixed_gap", "gap_pt": -5.0 }))
+            .unwrap_err()
+            .code,
+        ErrorCode::BadInput
+    );
+    assert_eq!(
+        s.execute("layout.distribute", json!({ "sheet_id": "lay-dist", "axis": "horizontal", "panel_indices": [99] })).unwrap_err().code,
+        ErrorCode::BadInput
+    );
 }

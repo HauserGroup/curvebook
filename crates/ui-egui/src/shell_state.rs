@@ -334,6 +334,8 @@ pub struct UiApp {
     pub(crate) batch_undo_log: Option<BatchUndoTracker>,
     pub(crate) recent_items: RecentItemsPreferences,
     pub(crate) last_quick_stats_key: EqIgnore<Option<QuickStatsSyncKey>>,
+    /// Visual formatting snapshot stored by `edit.copyGraphStyle` and applied by `edit.pasteGraphStyle`.
+    pub copied_graph_style: Option<curvebook_doc::GraphStyleSnapshot>,
 }
 
 impl std::ops::Deref for UiApp {

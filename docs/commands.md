@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 139
+Registered commands: 141
 
 ## Project & Files (`project`)
 
@@ -800,6 +800,14 @@ Registered commands: 139
 - **Beginner note:** Resizes a graph to standard journal figure widths and runs a publication preflight check.
 - **Parameters:** `preset*` (string), `resize_mode` (string|null), `sheet_id*` (string)
 
+### `graph.applyStyle` — Apply Graph Style Snapshot
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Edit/Paste Graph Style`
+- **Summary:** Apply a serializable visual GraphStyleSnapshot (palette, background, frame/axes, typography, legend, default line/marker sizing) without altering data bindings, titles, axis ranges, or regression overlays.
+- **Beginner note:** Applies copied visual formatting to a graph sheet while leaving its data, axis titles, ranges, and curve fits untouched.
+- **Parameters:** `sheet_id*` (string), `style*` (object)
+
 ### `graph.applyStyleFrom` — Apply Graph Style From
 
 - **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
@@ -993,6 +1001,14 @@ Registered commands: 139
 - **Summary:** Create a new publication layout sheet with a journal width preset, page orientation, and grid template.
 - **Beginner note:** Creates a multi-panel figure page where you can arrange graphs, tables, and text callouts.
 - **Parameters:** `align_plot_origins` (boolean|null), `background_fill` (any), `col_gutter_pt` (number|null), `col_labels` (array|null), `grid_template` (array|null), `height` (number|null), `keep_own_axis_label_panel_ids` (array|null), `orientation` (any), `panel_badges` (any), `preset` (any), `row_gutter_pt` (number|null), `row_labels` (array|null), `share_linked_grid_labels` (boolean|null), `sheet_id` (string|null), `title` (string|null), `unit` (any), `width` (number|null)
+
+### `layout.distribute` — Distribute Panels
+
+- **Effects:** `MUTATES_DOCUMENT | IDEMPOTENT`
+- **Menu:** `Arrange/Equalize Gaps`
+- **Summary:** Distribute layout panels horizontally or vertically across their outer span or with a fixed inter-panel gap.
+- **Beginner note:** Equalizes horizontal or vertical spacing between layout panels across their span or sets a uniform gap.
+- **Parameters:** `axis*` (string), `gap_pt` (number|null), `mode` (any), `panel_indices` (array|null), `sheet_id*` (string)
 
 ### `layout.equalizeScaling` — Equalize Scaling
 

@@ -31,24 +31,16 @@ impl ActionRank {
         matches!(self, Self::Primary)
     }
 }
-
-/// Whether a `UI_COMMANDS` action is reachable headlessly via CLI/MCP (`cmd::registry()`), and why if not.
+/// Whether a `UI_COMMANDS` action is reachable headlessly via `cmd::registry()` (`Engine`, `Partial`, `NeedsWindow`, `NeedsOsService`, `EngineGap`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HeadlessReach {
-    /// Fully reachable via the listed engine command ID(s) in `cmd::registry()`.
     Engine(&'static [&'static str]),
-    /// Core primitives are in `cmd::registry()`; UI command adds modal or OS orchestration.
     Partial(&'static [&'static str]),
-    /// Window, viewport, focus, or interactive chrome state only.
     NeedsWindow,
-    /// Requires an OS service (clipboard, print spooler, or browser).
     NeedsOsService,
-    /// Candidate capability not yet exposed in `curvebook_engine::cmd`.
     EngineGap,
 }
-
 impl HeadlessReach {
-    /// Short machine-readable reachability status (`"yes"`, `"partial"`, or `"no"`).
     #[must_use]
     pub const fn status(self) -> &'static str {
         match self {
@@ -57,8 +49,6 @@ impl HeadlessReach {
             Self::NeedsWindow | Self::NeedsOsService | Self::EngineGap => "no",
         }
     }
-
-    /// Machine-readable reason when [`Self::status`] is `"no"` (`None` for `"yes"` and `"partial"`).
     #[must_use]
     pub const fn no_reason(self) -> Option<&'static str> {
         match self {
@@ -68,8 +58,6 @@ impl HeadlessReach {
             Self::EngineGap => Some("engine_gap"),
         }
     }
-
-    /// Backing `cmd::registry()` engine command ID(s), or an empty slice when none exist.
     #[must_use]
     pub const fn engine_commands(self) -> &'static [&'static str] {
         match self {
@@ -78,8 +66,6 @@ impl HeadlessReach {
         }
     }
 }
-
-/// Declarative metadata for a front-end UI command.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UiCommandSpec {
     pub id: &'static str,
@@ -91,8 +77,6 @@ pub struct UiCommandSpec {
     pub rank: ActionRank,
     pub headless: HeadlessReach,
 }
-
-/// Front-end UI commands handled by the desktop shell (`curvebook-ui-egui`).
 pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "ui.navigator.toggle",
@@ -1193,6 +1177,36 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         beginner: "Opens a system save dialog to write the active project to a chosen `.curvebook` file path.",
         rank: ActionRank::Secondary,
         headless: HeadlessReach::Partial(&["project.save"]),
+    },
+    UiCommandSpec {
+        id: "edit.copyGraphStyle",
+        label: "Copy Graph Style",
+        shortcut: "Cmd+Alt+Shift+C",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
+        summary: "Copy the active graph's visual formatting (palette, background, frame/axes, typography, legend, line/marker sizing) without its data or ranges.",
+        beginner: "Copies visual styling from the current graph so you can paste it onto another graph without changing data or axis titles.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::NeedsWindow,
+    },
+    UiCommandSpec {
+        id: "edit.pasteGraphStyle",
+        label: "Paste Graph Style",
+        shortcut: "Cmd+Alt+Shift+V",
+        params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
+        summary: "Apply the previously copied graph visual style snapshot onto the active graph sheet in one undoable step.",
+        beginner: "Pastes copied visual styling onto the active graph without modifying its data bindings, axis titles, ranges, or curve fits.",
+        rank: ActionRank::Secondary,
+        headless: HeadlessReach::Engine(&["graph.applyStyle"]),
+    },
+    UiCommandSpec {
+        id: "ui.layout.distribute",
+        label: "Equalize Gaps",
+        shortcut: "",
+        params_doc: "{\"sheet_id\":\"optional LayoutSheetId\",\"axis\":\"optional horizontal|vertical\",\"mode\":\"optional even_span|fixed_gap\",\"gap_pt\":\"optional f64\",\"panel_indices\":\"optional usize[]\"}",
+        summary: "Distribute panels evenly across their span or pack them with a uniform gap on the active layout sheet.",
+        beginner: "Equalizes horizontal or vertical spacing between panels on a publication layout page.",
+        rank: ActionRank::Overflow,
+        headless: HeadlessReach::Engine(&["layout.distribute"]),
     },
     UiCommandSpec {
         id: "file.open_unpacked_dir",

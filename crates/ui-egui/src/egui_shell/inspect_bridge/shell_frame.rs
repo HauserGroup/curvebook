@@ -684,6 +684,23 @@ fn handle_shell_global_shortcuts(
         intents.push_engine("edit.redo", json!({}));
     }
 
+    // Convenience alias for Alt+Cmd+C / Ctrl+Alt+C (Copy Graph Style) and Alt+Cmd+V / Ctrl+Alt+V
+    // (Paste Graph Style) when no registered shortcut claims the combo.
+    let copy_style_alt_allowed = !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND | Modifiers::ALT)
+        && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::CTRL | Modifiers::ALT);
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, copy_style_alt_allowed, Modifiers::COMMAND | Modifiers::ALT, Key::C)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, copy_style_alt_allowed, Modifiers::CTRL | Modifiers::ALT, Key::C)
+    {
+        intents.push_ui("edit.copyGraphStyle", contextual_command_params(app, "edit.copyGraphStyle"));
+    }
+    let paste_style_alt_allowed = !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::COMMAND | Modifiers::ALT)
+        && !has_registered_shortcut(app, on_result_sheet, Key::V, Modifiers::CTRL | Modifiers::ALT);
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, paste_style_alt_allowed, Modifiers::COMMAND | Modifiers::ALT, Key::V)
+        || crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, paste_style_alt_allowed, Modifiers::CTRL | Modifiers::ALT, Key::V)
+    {
+        intents.push_ui("edit.pasteGraphStyle", contextual_command_params(app, "edit.pasteGraphStyle"));
+    }
+
     let copy_default_bound = !label_has_selection && !copy_handled && app.shortcuts.active_combo("edit.copy").is_none_or(|c| c == "Cmd+C");
     let copy_key_unbound = copy_default_bound
         && !has_registered_shortcut(app, on_result_sheet, Key::C, Modifiers::COMMAND)

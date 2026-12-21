@@ -11,8 +11,8 @@ use crate::{CommandOutcome, EngineError};
 
 /// Return all registered publication layout command specifications.
 use super::{
-    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutEqualizeScalingParams, LayoutRemovePanelParams, LayoutReorderPanelParams,
-    mutate_layout_sheet, resolve_layout_panel_index, unique_layout_panel_id, validate_layout_spec_in_doc,
+    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutDistributeParams, LayoutEqualizeScalingParams, LayoutRemovePanelParams,
+    LayoutReorderPanelParams, mutate_layout_sheet, resolve_layout_panel_index, unique_layout_panel_id, validate_layout_spec_in_doc,
 };
 
 pub(crate) fn exec_layout_add_panel(ctx: &mut Ctx<'_>, params: LayoutAddPanelParams) -> Result<CommandOutcome, EngineError> {
@@ -506,6 +506,246 @@ fn layout_item_bounds_ref(item: &LayoutItem) -> RectPt {
         | LayoutItem::TextCallout { bounds_pt, .. }
         | LayoutItem::EmbeddedImage { bounds_pt, .. } => *bounds_pt,
     }
+}
+
+fn layout_item_bounds_mut(item: &mut LayoutItem) -> &mut RectPt {
+    match item {
+        LayoutItem::LiveGraph { bounds_pt, .. }
+        | LayoutItem::LiveTable { bounds_pt, .. }
+        | LayoutItem::TextCallout { bounds_pt, .. }
+        | LayoutItem::EmbeddedImage { bounds_pt, .. } => bounds_pt,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DistributeAxis {
+    Horizontal,
+    Vertical,
+}
+
+impl DistributeAxis {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "horizontal",
+            Self::Vertical => "vertical",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DistributeMode {
+    EvenSpan,
+    FixedGap(f64),
+}
+
+impl DistributeMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::EvenSpan => "even_span",
+            Self::FixedGap(_) => "fixed_gap",
+        }
+    }
+}
+
+fn parse_distribute_axis(raw: &str) -> Result<DistributeAxis, EngineError> {
+    match norm_alnum_lower(raw).as_str() {
+        "horizontal" | "h" | "x" => Ok(DistributeAxis::Horizontal),
+        "vertical" | "v" | "y" => Ok(DistributeAxis::Vertical),
+        other => Err(bad_input_ptr("/axis", format!("invalid `distribute` axis `{other}`")).with_remediation("Use `horizontal` or `vertical`.")),
+    }
+}
+
+fn validate_distribute_gap_pt(gap_pt: f64) -> Result<(), EngineError> {
+    if !gap_pt.is_finite() || !(0.0..=10_000.0).contains(&gap_pt) {
+        return Err(bad_input_ptr("/gap_pt", "`gap_pt` must be finite and in [0.0, 10000.0]"));
+    }
+    Ok(())
+}
+
+fn parse_distribute_mode(mode: Option<&str>, gap_pt: Option<f64>) -> Result<DistributeMode, EngineError> {
+    match mode.map(norm_alnum_lower).as_deref() {
+        None => {
+            if let Some(gap) = gap_pt {
+                validate_distribute_gap_pt(gap)?;
+                Ok(DistributeMode::FixedGap(gap))
+            } else {
+                Ok(DistributeMode::EvenSpan)
+            }
+        }
+        Some("evenspan" | "even") => Ok(DistributeMode::EvenSpan),
+        Some("fixedgap" | "fixed") => {
+            let gap = gap_pt.ok_or_else(|| bad_input_ptr("/gap_pt", "`fixed_gap` mode requires `gap_pt` >= 0.0"))?;
+            validate_distribute_gap_pt(gap)?;
+            Ok(DistributeMode::FixedGap(gap))
+        }
+        Some(other) => {
+            Err(bad_input_ptr("/mode", format!("invalid `distribute` mode `{other}`")).with_remediation("Use `even_span` or `fixed_gap`."))
+        }
+    }
+}
+
+pub(crate) fn exec_layout_distribute(ctx: &mut Ctx<'_>, params: LayoutDistributeParams) -> Result<CommandOutcome, EngineError> {
+    let id = parse_sheet_id(&params.sheet_id)?;
+    let axis = parse_distribute_axis(&params.axis)?;
+    let mode = parse_distribute_mode(params.mode.as_deref(), params.gap_pt)?;
+
+    let doc = &ctx.session.doc;
+    let mut candidate_spec = require_layout_sheet(doc, &id)?.spec.clone();
+
+    let mut target_indices: Vec<usize> = Vec::new();
+    if let Some(ref indices) = params.panel_indices {
+        for &idx in indices {
+            if idx >= candidate_spec.items.len() {
+                return Err(bad_input_ptr("/panel_indices", format!("`panel_index` {idx} out of bounds")));
+            }
+            if !target_indices.contains(&idx) {
+                target_indices.push(idx);
+            }
+        }
+    } else {
+        target_indices.extend(0..candidate_spec.items.len());
+    }
+
+    let axis_start = |b: RectPt| match axis {
+        DistributeAxis::Horizontal => b.x,
+        DistributeAxis::Vertical => b.y,
+    };
+    let axis_extent = |b: RectPt| match axis {
+        DistributeAxis::Horizontal => b.width,
+        DistributeAxis::Vertical => b.height,
+    };
+
+    // Sort target panels deterministically along the active axis.
+    target_indices.sort_by(|&a, &b| {
+        let sa = candidate_spec.items.get(a).map_or(0.0, |it| axis_start(layout_item_bounds_ref(it)));
+        let sb = candidate_spec.items.get(b).map_or(0.0, |it| axis_start(layout_item_bounds_ref(it)));
+        sa.total_cmp(&sb).then_with(|| a.cmp(&b))
+    });
+
+    let count = target_indices.len();
+    let min_panels = match mode {
+        DistributeMode::EvenSpan => 3,
+        DistributeMode::FixedGap(_) => 2,
+    };
+    if count < min_panels {
+        let existing_gap = if count == 2 {
+            let (Some(first_idx), Some(second_idx)) = (target_indices.first().copied(), target_indices.get(1).copied()) else {
+                return Ok(CommandOutcome::read_only(
+                    "layout.distribute",
+                    format!("fewer than {min_panels} panel(s) to distribute on layout `{id}`"),
+                    json!({ "sheet_id": id.as_str(), "axis": axis.as_str(), "mode": mode.as_str(), "moved_panels": 0, "panel_count": count, "gap_pt": 0.0, "panels": [] }),
+                ));
+            };
+            let b0 = candidate_spec.items.get(first_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+            let b1 = candidate_spec.items.get(second_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+            axis_start(b1) - (axis_start(b0) + axis_extent(b0))
+        } else {
+            0.0
+        };
+        return Ok(CommandOutcome::read_only(
+            "layout.distribute",
+            format!("no gaps changed on layout `{id}` ({count} panel(s) for `{}`)", mode.as_str()),
+            json!({
+                "sheet_id": id.as_str(),
+                "axis": axis.as_str(),
+                "mode": mode.as_str(),
+                "moved_panels": 0,
+                "panel_count": count,
+                "gap_pt": existing_gap,
+                "panels": [],
+            }),
+        ));
+    }
+
+    let (Some(&first_idx), Some(&last_idx)) = (target_indices.first(), target_indices.last()) else {
+        return Ok(CommandOutcome::read_only(
+            "layout.distribute",
+            format!("no panels to distribute on layout `{id}`"),
+            json!({ "sheet_id": id.as_str(), "axis": axis.as_str(), "mode": mode.as_str(), "moved_panels": 0, "panel_count": 0, "gap_pt": 0.0, "panels": [] }),
+        ));
+    };
+    let first_bounds = candidate_spec.items.get(first_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+    let last_bounds = candidate_spec.items.get(last_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
+    let first_start = axis_start(first_bounds);
+    let last_end = axis_start(last_bounds) + axis_extent(last_bounds);
+
+    let effective_gap_pt = match mode {
+        DistributeMode::EvenSpan => {
+            let sum_extents: f64 =
+                target_indices.iter().filter_map(|&idx| candidate_spec.items.get(idx)).map(|it| axis_extent(layout_item_bounds_ref(it))).sum();
+            ((last_end - first_start) - sum_extents) / ((count - 1) as f64)
+        }
+        DistributeMode::FixedGap(gap) => gap,
+    };
+
+    let mut cursor = first_start + axis_extent(first_bounds) + effective_gap_pt;
+    let mut moved_panels: usize = 0;
+    let mut panel_summaries = Vec::with_capacity(count);
+
+    for (order_pos, &idx) in target_indices.iter().enumerate() {
+        let Some(item) = candidate_spec.items.get_mut(idx) else {
+            continue;
+        };
+        let bounds = layout_item_bounds_mut(item);
+        let is_anchored_first = order_pos == 0;
+        let is_anchored_last_even = matches!(mode, DistributeMode::EvenSpan) && order_pos + 1 == count;
+        if !is_anchored_first && !is_anchored_last_even {
+            let old_start = axis_start(*bounds);
+            if (cursor - old_start).abs() > 1e-6 {
+                match axis {
+                    DistributeAxis::Horizontal => bounds.x = cursor,
+                    DistributeAxis::Vertical => bounds.y = cursor,
+                }
+                moved_panels = moved_panels.saturating_add(1);
+            }
+            cursor += axis_extent(*bounds) + effective_gap_pt;
+        }
+        let b_after = *bounds;
+        let pid = item.id().to_owned();
+        panel_summaries.push(json!({
+            "panel_index": idx,
+            "panel_id": pid,
+            "x": b_after.x,
+            "y": b_after.y,
+            "width": b_after.width,
+            "height": b_after.height,
+        }));
+    }
+
+    if moved_panels == 0 {
+        return Ok(CommandOutcome::read_only(
+            "layout.distribute",
+            format!("panels on layout `{id}` are already distributed ({:.2} pt gap)", effective_gap_pt),
+            json!({
+                "sheet_id": id.as_str(),
+                "axis": axis.as_str(),
+                "mode": mode.as_str(),
+                "moved_panels": 0,
+                "panel_count": count,
+                "gap_pt": effective_gap_pt,
+                "panels": panel_summaries,
+            }),
+        ));
+    }
+
+    validate_layout_spec_in_doc(doc, &id, &candidate_spec)?;
+    let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
+    require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
+
+    Ok(CommandOutcome::mutated(
+        "layout.distribute",
+        format!("distributed {count} panel(s) along {} axis on layout `{id}` ({:.2} pt gap)", axis.as_str(), effective_gap_pt),
+        json!({
+            "sheet_id": id.as_str(),
+            "axis": axis.as_str(),
+            "mode": mode.as_str(),
+            "moved_panels": moved_panels,
+            "panel_count": count,
+            "gap_pt": effective_gap_pt,
+            "panels": panel_summaries,
+        }),
+    )
+    .with_warnings(oob_warnings))
 }
 
 /// Fit a natural `(nat_w, nat_h)` rectangle into `cell` preserving native size if it fits or

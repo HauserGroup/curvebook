@@ -15,6 +15,8 @@ use super::state::CanvasOverlayCtx;
 #[derive(Clone, Copy)]
 enum GraphCtxAction {
     CopyImage,
+    CopyGraphStyle,
+    PasteGraphStyle,
     PasteTable,
     PasteImage,
     InsertImage,
@@ -53,8 +55,18 @@ pub(super) fn render_graph_context_menu(
         None => Some("Copy a result table selection first"),
     };
 
+    let has_copied_style = ov.app.copied_graph_style.is_some();
     let mut entries = vec![
         ActionMenuEntry::Item(ActionMenuItem::menu_item("canvas.graph_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy"))),
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.graph_ctx.copy_style", tr(locale, "cmd.edit.copyGraphStyle")).command_id(Some("edit.copyGraphStyle")),
+        ),
+        ActionMenuEntry::Item(
+            ActionMenuItem::menu_item("canvas.graph_ctx.paste_style", tr(locale, "cmd.edit.pasteGraphStyle"))
+                .command_id(Some("edit.pasteGraphStyle"))
+                .enabled(has_copied_style)
+                .disabled_reason((!has_copied_style).then_some("Copy a graph style first")),
+        ),
         ActionMenuEntry::Separator,
         ActionMenuEntry::Item(
             ActionMenuItem::menu_item("canvas.graph_ctx.paste_table", tr(locale, "r13.canvas.paste_table"))
@@ -71,6 +83,8 @@ pub(super) fn render_graph_context_menu(
     ];
     let mut actions = vec![
         Some(GraphCtxAction::CopyImage),
+        Some(GraphCtxAction::CopyGraphStyle),
+        Some(GraphCtxAction::PasteGraphStyle),
         None,
         Some(GraphCtxAction::PasteTable),
         Some(GraphCtxAction::PasteImage),
@@ -128,6 +142,8 @@ pub(super) fn render_graph_context_menu(
     {
         match *action {
             GraphCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
+            GraphCtxAction::CopyGraphStyle => intents.push_ui("edit.copyGraphStyle", json!({ "sheet_id": gs.id.as_str() })),
+            GraphCtxAction::PasteGraphStyle => intents.push_ui("edit.pasteGraphStyle", json!({ "sheet_id": gs.id.as_str() })),
             GraphCtxAction::PasteTable => ov.push_scene_paste_table(&gs.id, scene_anchor, intents),
             GraphCtxAction::PasteImage => {
                 intents.push(UiIntent::PasteImageFromClipboard { target_sheet_id: gs.id.clone(), anchor_pt: Some(scene_anchor) });
@@ -153,6 +169,7 @@ pub(super) fn render_graph_context_menu(
 #[derive(Clone, Copy)]
 enum LayoutCtxAction<'a> {
     Reorder(usize, &'a str),
+    Distribute(&'a str),
     RemovePanel(usize),
     CopyImage,
     FormatTable(usize),
@@ -225,6 +242,21 @@ pub(super) fn render_layout_context_menu_popup(
         ActionMenuItem::menu_item("canvas.layout_ctx.copy_image", tr(locale, "menu.edit.copy")).command_id(Some("edit.copy")),
     ));
     actions.push(Some(LayoutCtxAction::CopyImage));
+    let can_distribute = ls.spec.items.len() >= 3;
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("canvas.layout_ctx.distribute_horizontal", tr(locale, "canvas.layout_ctx.distribute_horizontal"))
+            .command_id(Some("layout.distribute"))
+            .enabled(can_distribute)
+            .disabled_reason((!can_distribute).then_some("Requires at least 3 panels")),
+    ));
+    actions.push(can_distribute.then_some(LayoutCtxAction::Distribute("horizontal")));
+    entries.push(ActionMenuEntry::Item(
+        ActionMenuItem::menu_item("canvas.layout_ctx.distribute_vertical", tr(locale, "canvas.layout_ctx.distribute_vertical"))
+            .command_id(Some("layout.distribute"))
+            .enabled(can_distribute)
+            .disabled_reason((!can_distribute).then_some("Requires at least 3 panels")),
+    ));
+    actions.push(can_distribute.then_some(LayoutCtxAction::Distribute("vertical")));
     entries.push(ActionMenuEntry::Separator);
     actions.push(None);
 
@@ -345,6 +377,9 @@ pub(super) fn render_layout_context_menu_popup(
                 );
             }
             LayoutCtxAction::CopyImage => intents.push(UiIntent::WorkspaceCopy { dpi: crate::FIGURE_CLIPBOARD_DPI }),
+            LayoutCtxAction::Distribute(axis) => {
+                intents.push_engine("layout.distribute", json!({ "sheet_id": ls.id.as_str(), "axis": axis, "mode": "even_span" }));
+            }
             LayoutCtxAction::FormatTable(panel_idx) => {
                 intents.push_ui("ui.embeddedTable.format.open", json!({ "sheet_id": ls.id.as_str(), "panel_index": panel_idx }));
             }
