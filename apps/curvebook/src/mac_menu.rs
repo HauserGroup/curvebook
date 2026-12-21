@@ -56,9 +56,44 @@ pub struct MenuSectionParityEntry {
     pub items: Vec<MenuItemParityEntry>,
 }
 
+/// Live UI focus and modal gating context applied to native macOS menu enablement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MacMenuGating {
+    pub text_edit_focused: bool,
+    pub has_blocking_modal: bool,
+}
+
+/// Edit menu commands routed directly to a focused `egui::TextEdit` regardless of document
+/// selection, undo-stack depth, or blocking modal state.
+pub const TEXT_EDIT_MENU_COMMANDS: [&str; 6] = ["edit.cut", "edit.copy", "edit.paste", "edit.undo", "edit.redo", "edit.select_all"];
+
+/// Compute native menu item enablement given modal-blocking and focused-`TextEdit` gating.
+///
+/// - When `gating.text_edit_focused` is `true`, standard text-editing commands stay enabled
+///   regardless of document selection/undo-stack state or modal blocking.
+/// - When `gating.has_blocking_modal` is `true`, non-Edit document/project commands are disabled
+///   while Quit remains enabled so unsaved-changes confirmation still runs.
+#[must_use]
+pub fn effective_native_menu_item_enabled(command_id: &str, base_enabled: bool, gating: MacMenuGating) -> bool {
+    if gating.text_edit_focused && TEXT_EDIT_MENU_COMMANDS.contains(&command_id) {
+        return true;
+    }
+    if gating.has_blocking_modal {
+        return matches!(command_id, "app.quit" | "file.quit");
+    }
+    effective_menu_item_enabled(command_id, base_enabled)
+}
+
 /// Extract deterministic, renderable menu-item parity entries from [`DesktopMenuChromeState`].
 #[must_use]
 pub fn collect_menu_parity_entries(chrome: &DesktopMenuChromeState) -> Vec<MenuSectionParityEntry> {
+    collect_menu_parity_entries_with_gating(chrome, MacMenuGating::default())
+}
+
+/// Extract deterministic, renderable menu-item parity entries from [`DesktopMenuChromeState`]
+/// with native macOS modal and text-edit focus gating applied.
+#[must_use]
+pub fn collect_menu_parity_entries_with_gating(chrome: &DesktopMenuChromeState, gating: MacMenuGating) -> Vec<MenuSectionParityEntry> {
     chrome
         .sections
         .iter()
@@ -73,7 +108,7 @@ pub fn collect_menu_parity_entries(chrome: &DesktopMenuChromeState) -> Vec<MenuS
                     command_id: item.command_id.clone(),
                     label: item.localized_label.clone(),
                     shortcut: item.shortcut.clone(),
-                    enabled: effective_menu_item_enabled(&item.command_id, item.enabled),
+                    enabled: effective_native_menu_item_enabled(&item.command_id, item.enabled, gating),
                 })
                 .collect(),
         })
@@ -315,6 +350,7 @@ pub struct MacNativeMenuHost {
     live_nsapp_mode: bool,
     installed_nsmenu: bool,
     live_menu: Option<muda::Menu>,
+    live_app_items: Vec<(String, muda::MenuItem)>,
     live_items: Vec<(usize, muda::MenuItem)>,
     live_variant_items: Vec<(String, muda::MenuItem)>,
 }
@@ -394,6 +430,7 @@ impl MacNativeMenuHost {
             live_nsapp_mode: false,
             installed_nsmenu: false,
             live_menu: None,
+            live_app_items: Vec::new(),
             live_items: Vec::new(),
             live_variant_items: Vec::new(),
         }
@@ -417,11 +454,20 @@ impl MacNativeMenuHost {
     /// # Errors
     /// Returns an error if live `muda` menu construction fails on macOS AppKit.
     pub fn sync_from_chrome(&mut self, chrome: &DesktopMenuChromeState) -> Result<(), String> {
+        self.sync_from_chrome_with_gating(chrome, MacMenuGating::default())
+    }
+
+    /// Update menu descriptors and parity entries from `chrome` with explicit modal/text-edit
+    /// gating cleanly on any thread, and update live `NSMenu` only when attached.
+    ///
+    /// # Errors
+    /// Returns an error if live `muda` menu construction fails on macOS AppKit.
+    pub fn sync_from_chrome_with_gating(&mut self, chrome: &DesktopMenuChromeState, gating: MacMenuGating) -> Result<(), String> {
         let locale = normalize_locale(&chrome.locale);
-        let next_parity = collect_menu_parity_entries(chrome);
-        let next_specs = build_muda_section_specs(chrome);
+        let next_parity = collect_menu_parity_entries_with_gating(chrome, gating);
+        let next_specs = build_muda_section_specs(chrome, gating);
         let next_struct_sig = compute_structure_signature(locale, &next_specs);
-        let next_enable_sig = compute_enablement_signature(&next_specs);
+        let next_enable_sig = compute_enablement_signature(&next_specs, gating);
 
         self.parity_entries = next_parity;
         self.section_specs = next_specs;
@@ -429,13 +475,13 @@ impl MacNativeMenuHost {
 
         if self.live_nsapp_mode {
             if next_struct_sig != self.structure_signature || self.live_menu.is_none() {
-                self.rebuild_live_muda_menu(locale)?;
+                self.rebuild_live_muda_menu(locale, gating)?;
                 if let Some(menu) = &self.live_menu {
                     menu.init_for_nsapp();
                     self.installed_nsmenu = true;
                 }
             } else if next_enable_sig != self.enablement_signature {
-                self.apply_incremental_enablement();
+                self.apply_incremental_enablement(gating);
             }
         }
 
@@ -495,7 +541,10 @@ impl MacNativeMenuHost {
         &self.section_specs
     }
 
-    fn apply_incremental_enablement(&self) {
+    fn apply_incremental_enablement(&self, gating: MacMenuGating) {
+        for (cmd_id, item_handle) in &self.live_app_items {
+            item_handle.set_enabled(effective_native_menu_item_enabled(cmd_id, true, gating));
+        }
         let flat: Vec<&MudaMenuItemSpec> = self.section_specs.iter().flat_map(|s| s.items.iter()).collect();
         for (idx, item_handle) in &self.live_items {
             if let Some(spec) = flat.get(*idx) {
@@ -509,27 +558,43 @@ impl MacNativeMenuHost {
         }
     }
 
-    fn rebuild_live_muda_menu(&mut self, locale: &str) -> Result<(), String> {
+    fn rebuild_live_muda_menu(&mut self, locale: &str, gating: MacMenuGating) -> Result<(), String> {
         let (about_label, prefs_label, quit_label) = localized_app_submenu_labels(locale);
         let menu = muda::Menu::new();
+        let about_item =
+            muda::MenuItem::with_id(muda::MenuId::new("app.about"), about_label, effective_native_menu_item_enabled("app.about", true, gating), None);
+        let prefs_item = muda::MenuItem::with_id(
+            muda::MenuId::new("app.preferences"),
+            prefs_label,
+            effective_native_menu_item_enabled("app.preferences", true, gating),
+            parse_muda_accelerator("Cmd+,"),
+        );
+        let quit_item = muda::MenuItem::with_id(
+            muda::MenuId::new("app.quit"),
+            quit_label,
+            effective_native_menu_item_enabled("app.quit", true, gating),
+            parse_muda_accelerator("Cmd+Q"),
+        );
         let app_sub = muda::Submenu::with_items(
             "CurveBook",
             true,
             &[
-                &muda::MenuItem::with_id(muda::MenuId::new("app.about"), about_label, true, None),
+                &about_item,
                 &muda::PredefinedMenuItem::separator(),
-                &muda::MenuItem::with_id(muda::MenuId::new("app.preferences"), prefs_label, true, parse_muda_accelerator("Cmd+,")),
+                &prefs_item,
                 &muda::PredefinedMenuItem::separator(),
                 &muda::PredefinedMenuItem::hide(None),
                 &muda::PredefinedMenuItem::hide_others(None),
                 &muda::PredefinedMenuItem::show_all(None),
                 &muda::PredefinedMenuItem::separator(),
-                &muda::MenuItem::with_id(muda::MenuId::new("app.quit"), quit_label, true, parse_muda_accelerator("Cmd+Q")),
+                &quit_item,
             ],
         )
         .map_err(|err| format!("build macOS app submenu: {err}"))?;
         menu.append(&app_sub).map_err(|err| format!("append app submenu: {err}"))?;
 
+        let next_app_items =
+            vec![(String::from("app.about"), about_item), (String::from("app.preferences"), prefs_item), (String::from("app.quit"), quit_item)];
         let mut next_items = Vec::new();
         let mut next_variants = Vec::new();
         let mut flat_idx = 0usize;
@@ -559,6 +624,7 @@ impl MacNativeMenuHost {
         }
 
         self.live_menu = Some(menu);
+        self.live_app_items = next_app_items;
         self.live_items = next_items;
         self.live_variant_items = next_variants;
         Ok(())
@@ -668,13 +734,13 @@ fn append_muda_nodes_filtered(
 }
 
 #[cfg(target_os = "macos")]
-fn build_muda_nodes(nodes: &[DesktopMenuNode], flat_items: &mut Vec<MudaMenuItemSpec>) -> Vec<MudaMenuNodeSpec> {
+fn build_muda_nodes(nodes: &[DesktopMenuNode], flat_items: &mut Vec<MudaMenuItemSpec>, gating: MacMenuGating) -> Vec<MudaMenuNodeSpec> {
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
         match node {
             DesktopMenuNode::Action(item) => {
                 if is_menu_item_visible(&item.command_id) {
-                    let spec = build_muda_item_spec(item);
+                    let spec = build_muda_item_spec(item, gating);
                     flat_items.push(spec.clone());
                     out.push(MudaMenuNodeSpec::Action(spec));
                 }
@@ -682,7 +748,7 @@ fn build_muda_nodes(nodes: &[DesktopMenuNode], flat_items: &mut Vec<MudaMenuItem
             DesktopMenuNode::SectionHeader { title } => out.push(MudaMenuNodeSpec::SectionHeader(title.clone())),
             DesktopMenuNode::Separator => out.push(MudaMenuNodeSpec::Separator),
             DesktopMenuNode::Submenu { id, title, children } => {
-                let child_nodes = build_muda_nodes(children, flat_items);
+                let child_nodes = build_muda_nodes(children, flat_items, gating);
                 if !child_nodes.is_empty() {
                     out.push(MudaMenuNodeSpec::Submenu { id: id.clone(), title: title.clone(), children: child_nodes });
                 }
@@ -693,7 +759,7 @@ fn build_muda_nodes(nodes: &[DesktopMenuNode], flat_items: &mut Vec<MudaMenuItem
 }
 
 #[cfg(target_os = "macos")]
-fn build_muda_section_specs(chrome: &DesktopMenuChromeState) -> Vec<MudaMenuSectionSpec> {
+fn build_muda_section_specs(chrome: &DesktopMenuChromeState, gating: MacMenuGating) -> Vec<MudaMenuSectionSpec> {
     chrome
         .sections
         .iter()
@@ -704,13 +770,13 @@ fn build_muda_section_specs(chrome: &DesktopMenuChromeState) -> Vec<MudaMenuSect
                     .iter()
                     .filter(|item| is_menu_item_visible(&item.command_id))
                     .map(|item| {
-                        let spec = build_muda_item_spec(item);
+                        let spec = build_muda_item_spec(item, gating);
                         items.push(spec.clone());
                         MudaMenuNodeSpec::Action(spec)
                     })
                     .collect()
             } else {
-                build_muda_nodes(&sec.nodes, &mut items)
+                build_muda_nodes(&sec.nodes, &mut items, gating)
             };
             MudaMenuSectionSpec { menu_key: sec.menu_key.clone(), title: sec.title.clone(), nodes, items }
         })
@@ -718,7 +784,7 @@ fn build_muda_section_specs(chrome: &DesktopMenuChromeState) -> Vec<MudaMenuSect
 }
 
 #[cfg(target_os = "macos")]
-fn build_muda_item_spec(item: &DesktopMenuItem) -> MudaMenuItemSpec {
+fn build_muda_item_spec(item: &DesktopMenuItem, gating: MacMenuGating) -> MudaMenuItemSpec {
     let variants = if let Some(list) = submenu_variants_for_command(&item.command_id) {
         list.iter().map(|&(label, val)| (label.to_owned(), format!("{}:{val}", item.command_id))).collect()
     } else if item.command_id == "ui.locale.set" {
@@ -739,7 +805,7 @@ fn build_muda_item_spec(item: &DesktopMenuItem) -> MudaMenuItemSpec {
         label: item.localized_label.clone(),
         shortcut: item.shortcut.clone(),
         accelerator: parse_muda_accelerator(&item.shortcut),
-        enabled: effective_menu_item_enabled(&item.command_id, item.enabled),
+        enabled: effective_native_menu_item_enabled(&item.command_id, item.enabled, gating),
         variants,
     }
 }
@@ -774,8 +840,12 @@ fn compute_structure_signature(locale: &str, specs: &[MudaMenuSectionSpec]) -> M
 }
 
 #[cfg(target_os = "macos")]
-fn compute_enablement_signature(specs: &[MudaMenuSectionSpec]) -> Vec<bool> {
-    specs.iter().flat_map(|s| s.items.iter().map(|it| it.enabled)).collect()
+fn compute_enablement_signature(specs: &[MudaMenuSectionSpec], gating: MacMenuGating) -> Vec<bool> {
+    let mut sig: Vec<bool> = specs.iter().flat_map(|s| s.items.iter().map(|it| it.enabled)).collect();
+    sig.push(effective_native_menu_item_enabled("app.about", true, gating));
+    sig.push(effective_native_menu_item_enabled("app.preferences", true, gating));
+    sig.push(effective_native_menu_item_enabled("app.quit", true, gating));
+    sig
 }
 
 #[cfg(test)]
@@ -1041,6 +1111,60 @@ mod tests {
             assert!(mac_file.items.iter().any(|i| i.command_id == "ui.import.reshape.open" && i.label == "Plate Map Editor…"));
             for retired in ["table.importCsv", "table.importXlsx", "table.importPlateMap", "table.importTidyLong"] {
                 assert!(!mac_file.items.iter().any(|i| i.command_id == retired), "macOS File > Import must retire `{retired}`");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn modal_and_text_edit_gating_controls_native_menu_enablement() -> Result<(), String> {
+        use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
+        use curvebook_ui_egui::interaction::ViewportMetrics;
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig { in_window_menus: false, recovery_root: None, ..DesktopHostConfig::default() });
+        let wid = rt.open_window(None, ViewportMetrics::default())?;
+        // Empty undo/redo stack & no selection: document edit.undo/edit.redo start disabled.
+        let chrome = rt.window(wid)?.chrome_state();
+        let find_enabled = |sections: &[MenuSectionParityEntry], cmd: &str| -> Result<bool, String> {
+            sections
+                .iter()
+                .flat_map(|s| s.items.iter())
+                .find(|it| it.command_id == cmd)
+                .map(|it| it.enabled)
+                .ok_or_else(|| format!("missing `{cmd}`"))
+        };
+
+        let normal = collect_menu_parity_entries_with_gating(&chrome, MacMenuGating::default());
+        assert!(find_enabled(&normal, "project.open")?);
+        assert!(!find_enabled(&normal, "edit.undo")?);
+        assert!(!find_enabled(&normal, "edit.redo")?);
+
+        // Blocking modal without TextEdit focus disables document/project commands (Quit stays allowed).
+        let modal_only = MacMenuGating { text_edit_focused: false, has_blocking_modal: true };
+        let gated_modal = collect_menu_parity_entries_with_gating(&chrome, modal_only);
+        assert!(!find_enabled(&gated_modal, "project.open")?);
+        assert!(!find_enabled(&gated_modal, "edit.copy")?);
+        assert!(effective_native_menu_item_enabled("app.quit", true, modal_only));
+        assert!(!effective_native_menu_item_enabled("app.preferences", true, modal_only));
+
+        // TextEdit focused inside a blocking modal keeps Edit commands enabled while blocking document commands.
+        let modal_text = MacMenuGating { text_edit_focused: true, has_blocking_modal: true };
+        let gated_text = collect_menu_parity_entries_with_gating(&chrome, modal_text);
+        assert!(!find_enabled(&gated_text, "project.open")?);
+        for cmd in ["edit.cut", "edit.copy", "edit.paste", "edit.undo", "edit.redo"] {
+            assert!(find_enabled(&gated_text, cmd)?, "`{cmd}` must stay enabled while TextEdit is focused");
+        }
+        assert!(effective_native_menu_item_enabled("edit.select_all", false, modal_text));
+
+        #[cfg(target_os = "macos")]
+        {
+            let mut mac_host = MacNativeMenuHost::new();
+            mac_host.sync_from_chrome_with_gating(&chrome, modal_text)?;
+            let find_muda =
+                |cmd: &str| mac_host.muda_section_specs().iter().flat_map(|s| s.items.iter()).find(|i| i.command_id == cmd).map(|i| i.enabled);
+            assert_eq!(find_muda("project.open"), Some(false));
+            for cmd in ["edit.cut", "edit.copy", "edit.paste", "edit.undo", "edit.redo"] {
+                assert_eq!(find_muda(cmd), Some(true), "muda spec for `{cmd}` must stay enabled in focused TextEdit");
             }
         }
         Ok(())
