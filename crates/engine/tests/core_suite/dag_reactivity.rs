@@ -516,7 +516,7 @@ fn preserves_graph_styles_gdos_axis_breaks_brackets_and_annotations() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.2,
         font_size_pt: 9.0,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
     gsheet.spec.annotations.push(GraphAnnotation::TextBox {
         bounds_pt: RectPt::new(15.0, 20.0, 110.0, 25.0),

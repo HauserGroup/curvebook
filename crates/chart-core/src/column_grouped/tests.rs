@@ -65,7 +65,7 @@ fn stacked_grouped_guards_intra_stack_brackets_and_clamps_inter_stack_brackets()
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
         // Inter-stack (Day 1 vs Day 2 across distinct X positions): placed cleanly above stack summit inside canvas.
         PairwiseBracketSpec {
@@ -77,7 +77,7 @@ fn stacked_grouped_guards_intra_stack_brackets_and_clamps_inter_stack_brackets()
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
     ];
 
@@ -213,7 +213,7 @@ fn cld_display_modes_avoid_bracket_and_title_collisions_across_bar_and_box() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     }];
 
     let mut doc = ProjectDocument::default();
@@ -670,7 +670,7 @@ mod brackets_cld_tests {
                 hide_if_non_significant: true,
                 stroke_width_pt: 0.0,
                 font_size_pt: 0.0,
-                bracket_step_pt: 14.0,
+                bracket_step_pt: Some(14.0),
             });
         }
 

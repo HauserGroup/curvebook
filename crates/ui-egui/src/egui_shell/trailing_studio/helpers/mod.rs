@@ -160,8 +160,7 @@ fn studio_chip_inner(
         "text" => egui::Role::Label,
         _ => egui::Role::Button,
     };
-    let eff_disabled_reason =
-        (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let eff_disabled_reason = effective_disabled_reason(spec.enabled, spec.disabled_reason, tokens.locale);
     let tip_override = shortcut.map(|sc| {
         let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(tooltip_title.unwrap_or(spec.label)).with_shortcut(sc);
         if !spec.tooltip.trim().is_empty() {
@@ -277,8 +276,7 @@ pub(super) fn studio_sized_button_with_shortcut(
     spec: &StudioButtonSpec<'_>,
     shortcut: Option<&str>,
 ) -> bool {
-    let eff_disabled_reason =
-        (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let eff_disabled_reason = effective_disabled_reason(spec.enabled, spec.disabled_reason, tokens.locale);
     let tip_override = shortcut.map(|sc| {
         let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.label).with_shortcut(sc);
         if !spec.tooltip.trim().is_empty() && !spec.tooltip.trim().eq_ignore_ascii_case(spec.label.trim()) {
@@ -362,7 +360,7 @@ pub(super) fn render_collapsed_rail(
     let locale = &tokens.locale;
     let expand_sc = super::studio_toggle_shortcut(app);
     let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
-    let disabled_reason = (!enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+    let disabled_reason = effective_disabled_reason(enabled, None, locale);
 
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;

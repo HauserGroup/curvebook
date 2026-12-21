@@ -10,7 +10,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, app_button_with_tooltip, modal_bounds};
+use super::helpers::{AppBtn, app_button, modal_bounds};
 
 pub(super) fn render_checkpoints_modal(
     ctx: &Context,
@@ -78,20 +78,19 @@ pub(super) fn render_checkpoints_modal(
             });
             ui.add_space(6.0);
             let can_create = !name_draft.trim().is_empty();
-            let create_resp = app_button_with_tooltip(
-                ui,
-                meta,
-                AppBtn {
+            let create_resp = {
+                let _btn = AppBtn {
                     widget_id: "checkpoints.create",
                     label: tr(locale, "cmd.project.createCheckpoint"),
                     command_id: Some("project.createCheckpoint"),
                     selected: can_create,
                     enabled: can_create,
-                    disabled_reason: (!can_create).then_some("Enter a checkpoint name"),
-                },
-                tokens,
-                tr(locale, "tooltip.app.checkpoints.create"),
-            );
+                    disabled_reason: (!can_create).then_some(tr(locale, "checkpoints.disabled.enter_name")),
+                };
+                let (_lbl, _en) = (_btn.label, _btn.enabled);
+                let _resp = app_button(ui, meta, _btn, tokens);
+                FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.checkpoints.create"))
+            };
             if create_resp.clicked() && can_create {
                 intents.push(UiIntent::SetCheckpointsDraft { name: Some(name_draft.clone()), note: Some(note_draft.clone()) });
                 intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
@@ -105,7 +104,7 @@ pub(super) fn render_checkpoints_modal(
             ui.add_space(4.0);
 
             if doc.checkpoints.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new("No checkpoints saved yet.").color(tokens.text_muted)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(tr(locale, "checkpoints.empty")).color(tokens.text_muted)).wrap());
             } else {
                 for (idx, cp) in doc.checkpoints.iter().enumerate() {
                     egui::Frame::NONE
@@ -169,43 +168,47 @@ pub(super) fn render_checkpoints_modal(
                                     {
                                         state.checkpoint_pending_restore_id = None;
                                     }
-                                    ui.label(
-                                        egui::RichText::new("Replaces current unsaved edits (undoable via Edit > Undo).")
-                                            .small()
-                                            .color(tokens.text_muted),
-                                    );
-                                } else if app_button_with_tooltip(
-                                    ui,
-                                    meta,
-                                    AppBtn {
+                                    ui.label(egui::RichText::new(tr(locale, "checkpoints.restore_hint")).small().color(tokens.text_muted));
+                                } else if {
+                                    let _btn = AppBtn {
                                         widget_id: &restore_wid,
                                         label: tr(locale, "cmd.project.restoreCheckpoint"),
                                         command_id: Some("project.restoreCheckpoint"),
                                         selected: false,
                                         enabled: true,
                                         disabled_reason: None,
-                                    },
-                                    tokens,
-                                    tr(locale, "tooltip.app.checkpoints.restore"),
-                                )
+                                    };
+                                    let (_lbl, _en) = (_btn.label, _btn.enabled);
+                                    let _resp = app_button(ui, meta, _btn, tokens);
+                                    FormCtx::modal(ui, tokens, meta).attach_button_tooltip(
+                                        _resp,
+                                        _lbl,
+                                        _en,
+                                        tr(locale, "tooltip.app.checkpoints.restore"),
+                                    )
+                                }
                                 .clicked()
                                 {
                                     state.checkpoint_pending_restore_id = Some(cp.id.clone());
                                 }
-                                if app_button_with_tooltip(
-                                    ui,
-                                    meta,
-                                    AppBtn {
+                                if {
+                                    let _btn = AppBtn {
                                         widget_id: &delete_wid,
                                         label: tr(locale, "cmd.project.deleteCheckpoint"),
                                         command_id: Some("project.deleteCheckpoint"),
                                         selected: false,
                                         enabled: true,
                                         disabled_reason: None,
-                                    },
-                                    tokens,
-                                    tr(locale, "tooltip.app.checkpoints.delete"),
-                                )
+                                    };
+                                    let (_lbl, _en) = (_btn.label, _btn.enabled);
+                                    let _resp = app_button(ui, meta, _btn, tokens);
+                                    FormCtx::modal(ui, tokens, meta).attach_button_tooltip(
+                                        _resp,
+                                        _lbl,
+                                        _en,
+                                        tr(locale, "tooltip.app.checkpoints.delete"),
+                                    )
+                                }
                                 .clicked()
                                 {
                                     if state.checkpoint_pending_restore_id.as_deref() == Some(cp.id.as_str()) {

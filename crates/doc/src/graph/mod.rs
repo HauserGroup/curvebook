@@ -25,8 +25,8 @@ pub use curvebook_palette::FillPattern;
 pub use series::{
     AreaFillSpec, ColorChannelMapping, ColorScale, ConnectingLineStyle, ErrorBarDirection, ErrorBarMetric, ErrorBarSpec, GraphicalDataObject,
     GroupedArrangement, LineConnectionKind, MultivariateGraphEncoding, MultivariatePlotMode, PartsOfWholeLayout, PointStyleOverride,
-    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SizeChannelMapping, SummaryMeasure, WhiskerMethod,
-    default_marker_shape,
+    RegressionOverlaySpec, ReplicateLineMode, ReplicateOverlayStyle, SeriesOffsetSpec, SeriesSpec, SeriesStyleOverrideFlags, SizeChannelMapping,
+    SummaryMeasure, WhiskerMethod, default_marker_shape,
 };
 pub use sheet::GraphSheet;
 pub(crate) use sheet::RawGraphSheet;

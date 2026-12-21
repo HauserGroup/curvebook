@@ -4,6 +4,8 @@ use curvebook_math::SafeClamp;
 use curvebook_palette::MarkerShape;
 use egui::{Color32, CornerRadius, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo};
 
+use crate::egui_shell::FrameInspectMeta;
+use crate::egui_shell::form_ctx::FormCtx;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -11,7 +13,7 @@ use crate::modal_predicates::ControlEnablement;
 use super::super::ui_kit::{TooltipMode, TooltipSpec, paint_rect_snapped, show_tooltip_with_mode};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectEntryInput, UiIntent};
-use super::helpers::{GraphModalCtx, modal_label_with_tooltip};
+use super::helpers::GraphModalCtx;
 use super::state::GraphModalEguiState;
 
 fn paint_symbol_glyph(painter: &egui::Painter, center: Pos2, radius: f32, shape: MarkerShape, color: Color32) {
@@ -54,7 +56,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, tokens, "Color:", tr(gctx.locale, "tooltip.graph.selected_points.color"));
+        FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Color:", tr(gctx.locale, "tooltip.graph.selected_points.color"));
         for (name, hex, swatch) in [
             ("Black", "#111827", Color32::from_rgb(0x11, 0x18, 0x27)), // design-token-exempt: data-point series color swatch
             ("Red", "#DC2626", Color32::from_rgb(0xDC, 0x26, 0x26)),   // design-token-exempt: data-point series color swatch
@@ -118,7 +121,8 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, tokens, "Symbol:", tr(gctx.locale, "tooltip.graph.selected_points.symbol"));
+        FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Symbol:", tr(gctx.locale, "tooltip.graph.selected_points.symbol"));
         for (lbl, shape) in [
             ("Circle", MarkerShape::Circle),
             ("Square", MarkerShape::Square),

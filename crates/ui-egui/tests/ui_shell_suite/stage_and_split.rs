@@ -940,7 +940,7 @@ fn canvas_view_async_raster_hover_pairwise_cld_km_tex_layout_drilldown() -> BoxR
                     hide_if_non_significant: false,
                     stroke_width_pt: 1.0,
                     font_size_pt: 9.0,
-                    bracket_step_pt: 10.0,
+                    bracket_step_pt: Some(10.0),
                 })
                 .collect();
         })

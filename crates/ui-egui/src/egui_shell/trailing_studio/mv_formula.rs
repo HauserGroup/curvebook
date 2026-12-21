@@ -13,8 +13,8 @@ use crate::egui_shell::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiInt
 use crate::i18n::tr;
 
 use super::helpers::{
-    SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, studio_action_grid,
-    studio_chip, studio_full_button, studio_segmented_patch_row_with_reason, studio_subheader_with_tooltip,
+    SCROLL_BAR_RESERVE_PT, SECTION_BTN_H, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption,
+    effective_disabled_reason, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row, studio_subheader_with_tooltip,
 };
 use super::{MvFormulaStudioState, MvOperandHighlight, TrailingStudioContext, TrailingStudioEguiState};
 
@@ -438,7 +438,7 @@ fn render_mv_function_reference(
             fn_filter_edit = fn_filter_edit.interactive(false);
         }
         let fn_filter_resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add(fn_filter_edit));
-        let fn_filter_disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+        let fn_filter_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
         let fn_filter_resp = attach_mv_disabled_tooltip(fn_filter_resp, tokens, filter_hint, fn_filter_disabled_reason);
         let fn_filter_ak_label = filter_hint.to_owned();
         let fn_filter_enabled = ctx_in.enabled;
@@ -650,7 +650,7 @@ pub(super) fn render_mv_formula_studio(
     }
 
     if state.mv.sub_tab == 0 {
-        let edit_disabled_reason = (!editable).then(|| frozen_reason.unwrap_or_else(|| tr(locale, "studio.disabled.modal_dialog_active")));
+        let edit_disabled_reason = effective_disabled_reason(editable, frozen_reason, locale);
         let title_hint = tr(locale, "inspector.mv.variable_title_hint");
         let mut resp_title =
             crate::egui_shell::ui_kit::singleline_text_edit(&mut state.mv.title_draft).desired_width(ui.available_width()).hint_text(title_hint);
@@ -939,7 +939,7 @@ fn render_mv_role_and_levels_tab(
         StudioSegmentedOption::new("inspector.mv.role.label", tr(locale, "inspector.label"), (VariableRole::Label, "label")),
     ];
     let cur_role_pair = role_items.iter().find(|opt| opt.value.0 == cur_role).map(|opt| opt.value);
-    studio_segmented_patch_row_with_reason(
+    studio_segmented_patch_row(
         ui,
         &mut StudioCtx::new(tokens, meta),
         &role_items,
@@ -990,7 +990,7 @@ fn render_mv_role_and_levels_tab(
         );
 
         ui.add_space(4.0);
-        let edit_disabled_reason = (!editable).then(|| frozen_reason.unwrap_or_else(|| tr(locale, "studio.disabled.modal_dialog_active")));
+        let edit_disabled_reason = effective_disabled_reason(editable, frozen_reason, locale);
         let from_hint = tr(locale, "inspector.mv.recode_from_hint");
         let to_hint = tr(locale, "inspector.mv.recode_to_hint");
         crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {

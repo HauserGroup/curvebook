@@ -160,8 +160,10 @@ pub struct PairwiseBracketSpec {
     pub stroke_width_pt: f64,
     /// Label font size in typographic points (`> 0.0`, finite).
     pub font_size_pt: f64,
-    /// Vertical stacking clearance in typographic points between nested/overlapping brackets.
-    pub bracket_step_pt: f64,
+    /// Optional vertical stacking clearance in typographic points between nested/overlapping brackets;
+    /// `None` inherits the graph figure style `spacing.xl_pt` role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bracket_step_pt: Option<f64>,
 }
 
 /// Geometric shape primitive for canvas callout regions (`docs/implementation/graphing-and-layouts.md`).
@@ -366,10 +368,6 @@ fn default_cld_font_size() -> f64 {
     9.5
 }
 
-fn default_cld_offset_pt() -> f64 {
-    6.0
-}
-
 fn default_cld_color() -> Rgba8 {
     Rgba8::BLACK
 }
@@ -391,9 +389,10 @@ pub struct CompactLetterDisplaySpec {
     /// Font size of CLD group letters in typographic points (`in (0, 144]`, default `9.5`).
     #[serde(default = "default_cld_font_size")]
     pub font_size_pt: f64,
-    /// Vertical clearance in typographic points above each group's highest bar/error-bar/point (`in [0, 200]`, default `6.0`).
-    #[serde(default = "default_cld_offset_pt")]
-    pub offset_pt: f64,
+    /// Optional vertical clearance in typographic points above each group's highest bar/error-bar/point
+    /// (`in [0, 200]`); `None` inherits the graph figure style `spacing.md_pt` role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset_pt: Option<f64>,
     /// Text color of rendered CLD letters (default black).
     #[serde(default = "default_cld_color")]
     pub color: Rgba8,
@@ -409,7 +408,7 @@ impl CompactLetterDisplaySpec {
             ordering: CldOrdering::DescendingMean,
             uppercase: false,
             font_size_pt: default_cld_font_size(),
-            offset_pt: default_cld_offset_pt(),
+            offset_pt: None,
             color: default_cld_color(),
         }
     }

@@ -9,11 +9,10 @@ use serde_json::json;
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field, studio_label_galley};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, ui_kit};
-use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::{PendingStudioEditOp, TrailingStudioEguiState};
-use super::layout::{StudioTooltipInput, studio_resolved_tooltip, studio_two_col_widths};
+use super::layout::{effective_disabled_reason, studio_two_col_widths};
 use super::{StudioAxisTarget, StudioCtx, StudioEditCtx, StudioSeriesTarget};
 
 #[derive(Clone, Copy)]
@@ -173,19 +172,18 @@ fn studio_trigger_shell(
     let en = spec.enabled;
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, en, acc_lbl.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(spec.open));
-    let eff_disabled_reason =
-        (!spec.enabled).then(|| spec.disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let eff_disabled_reason = effective_disabled_reason(spec.enabled, spec.disabled_reason, tokens.locale);
     let tip_title = if has_label { clean_label } else { spec.value_text };
-    let resp = studio_resolved_tooltip(
-        resp,
+    let resp = ui_kit::show_domain_help_tooltip(
+        ui,
         tokens,
-        StudioTooltipInput {
-            enabled: spec.enabled,
-            disabled_reason: eff_disabled_reason,
-            ellipsized: any_ellipsized,
-            label: tip_title,
-            tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
-        },
+        resp,
+        spec.enabled,
+        eff_disabled_reason,
+        any_ellipsized,
+        tip_title,
+        (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+        ui_kit::TooltipMode::Standard,
     );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
@@ -252,15 +250,6 @@ pub(in crate::egui_shell::trailing_studio) struct StudioMenuTriggerSpec<'a> {
 /// Two-column Inspector property dropdown row (`24 pt` tall): muted label on the left,
 /// input-styled dropdown trigger with optional color swatch and chevron flush right.
 pub(in crate::egui_shell::trailing_studio) fn studio_menu_trigger(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: &StudioMenuTriggerSpec<'_>,
-) -> (egui::Response, bool) {
-    studio_menu_trigger_with_reason(ui, tokens, meta, spec, None)
-}
-
-pub(in crate::egui_shell::trailing_studio) fn studio_menu_trigger_with_reason(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -353,7 +342,7 @@ pub(in crate::egui_shell::trailing_studio) fn show_studio_dropdown_popup<P: Copy
     None
 }
 
-fn studio_dropdown_menu_with_reason<P: Copy + PartialEq, T: Copy>(
+fn studio_dropdown_menu<P: Copy + PartialEq, T: Copy>(
     ui: &mut egui::Ui,
     sctx: &mut StudioCtx<'_>,
     popup_state: (&mut Option<P>, P),
@@ -364,7 +353,7 @@ fn studio_dropdown_menu_with_reason<P: Copy + PartialEq, T: Copy>(
 ) -> Option<T> {
     let (active_popup, popup_tag) = popup_state;
     let is_open = *active_popup == Some(popup_tag);
-    let (resp, clicked) = studio_menu_trigger_with_reason(ui, sctx.tokens, sctx.meta, trigger, disabled_reason);
+    let (resp, clicked) = studio_menu_trigger(ui, sctx.tokens, sctx.meta, trigger, disabled_reason);
     if clicked {
         *active_popup = if is_open { None } else { Some(popup_tag) };
     }
@@ -386,20 +375,9 @@ pub(in crate::egui_shell::trailing_studio) struct StudioMenuPatchSpec<'a, P> {
     pub(in crate::egui_shell::trailing_studio) command_id: Option<&'a str>,
 }
 
-/// Two-column dropdown trigger + popup menu that invokes `on_pick(value)` on selection.
+/// Two-column dropdown trigger + popup menu that invokes `on_pick(value)` on selection,
+/// with an optional domain-specific `disabled_reason` (`I4.7`).
 pub(in crate::egui_shell::trailing_studio) fn studio_menu_patch_row<P: Copy + PartialEq, T: Copy>(
-    ui: &mut egui::Ui,
-    sctx: &mut StudioCtx<'_>,
-    active_popup: &mut Option<P>,
-    spec: &StudioMenuPatchSpec<'_, P>,
-    options: &[StudioDropdownOption<'_, T>],
-    on_pick: impl FnOnce(T),
-) {
-    studio_menu_patch_row_with_reason(ui, sctx, active_popup, spec, options, None, on_pick);
-}
-
-/// Two-column dropdown trigger + popup menu with an optional domain-specific `disabled_reason` (`I4.7`).
-pub(in crate::egui_shell::trailing_studio) fn studio_menu_patch_row_with_reason<P: Copy + PartialEq, T: Copy>(
     ui: &mut egui::Ui,
     sctx: &mut StudioCtx<'_>,
     active_popup: &mut Option<P>,
@@ -409,7 +387,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_menu_patch_row_with_reason<
     on_pick: impl FnOnce(T),
 ) {
     let is_open = *active_popup == Some(spec.popup_tag);
-    if let Some(picked) = studio_dropdown_menu_with_reason(
+    if let Some(picked) = studio_dropdown_menu(
         ui,
         sctx,
         (active_popup, spec.popup_tag),
@@ -459,7 +437,7 @@ pub(in crate::egui_shell::trailing_studio) enum StudioSpinnerOutcome {
     Cancelled,
 }
 
-fn studio_length_spinner_pt_with_reason(
+fn studio_length_spinner_pt(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -480,7 +458,7 @@ fn studio_length_spinner_pt_with_reason(
         ScrubUnitKind::Inches => 3,
         _ => 1,
     };
-    let eff_reason = (!spec.enabled).then(|| disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let eff_reason = effective_disabled_reason(spec.enabled, disabled_reason, tokens.locale);
     let cfg = ScrubUnitFieldConfig {
         command_id: spec.command_id,
         step_per_pt: step_disp,
@@ -556,7 +534,7 @@ fn render_studio_spinner_row(
     disabled_reason: Option<&str>,
 ) -> StudioSpinnerOutcome {
     match spec.kind {
-        StudioSpinnerKind::LengthPt { allow_unit_switch } => studio_length_spinner_pt_with_reason(
+        StudioSpinnerKind::LengthPt { allow_unit_switch } => studio_length_spinner_pt(
             ui,
             tokens,
             meta,
@@ -575,7 +553,7 @@ fn render_studio_spinner_row(
             disabled_reason,
         ),
         StudioSpinnerKind::Numeric { decimals } => {
-            let eff_reason = (!spec.enabled).then(|| disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+            let eff_reason = effective_disabled_reason(spec.enabled, disabled_reason, tokens.locale);
             let cfg = ScrubUnitFieldConfig {
                 command_id: spec.command_id,
                 step_per_pt: spec.step,
@@ -614,20 +592,9 @@ fn handle_studio_spinner_outcome(
     }
 }
 
-/// Declarative series spinner row combining spinner rendering, pending-edit staging, and commit routing.
+/// Declarative series spinner row combining spinner rendering, pending-edit staging, and commit routing,
+/// with an optional domain-specific `disabled_reason` (`I4.7`).
 pub(in crate::egui_shell::trailing_studio) fn studio_series_spinner_row(
-    ui: &mut egui::Ui,
-    ectx: &mut StudioEditCtx<'_>,
-    target: StudioSeriesTarget<'_>,
-    spec: &StudioSpinnerRowSpec<'_>,
-    spinner_state: impl FnOnce(&mut TrailingStudioEguiState) -> &mut ScrubUnitFieldState,
-    on_commit: impl FnOnce(&mut TrailingStudioEguiState, f64, &mut PendingUiIntents),
-) {
-    studio_series_spinner_row_with_reason(ui, ectx, target, spec, None, spinner_state, on_commit);
-}
-
-/// Declarative series spinner row with an optional domain-specific `disabled_reason` (`I4.7`).
-pub(in crate::egui_shell::trailing_studio) fn studio_series_spinner_row_with_reason(
     ui: &mut egui::Ui,
     ectx: &mut StudioEditCtx<'_>,
     target: StudioSeriesTarget<'_>,

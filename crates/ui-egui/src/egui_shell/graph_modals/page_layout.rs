@@ -4,11 +4,12 @@ use curvebook_doc::{JournalWidthPreset, LayoutItem, LayoutSpec, PageOrientation,
 use egui::Ui;
 
 use crate::dialogs_canvas::PageLayoutComposerState;
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec};
+use crate::egui_shell::{FrameInspectMeta, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
-use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 fn layout_item_id(item: &LayoutItem) -> &str {
@@ -80,7 +81,8 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, "Journal Width Preset:", tr(gctx.locale, "tooltip.graph.layout.preset"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Journal Width Preset:", tr(gctx.locale, "tooltip.graph.layout.preset"));
         for (lbl, preset) in [
             ("85 mm", JournalWidthPreset::SingleColumn85Mm),
             ("120 mm", JournalWidthPreset::OneAndHalfColumn120Mm),
@@ -127,7 +129,8 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, "Panel Badges:", tr(gctx.locale, "tooltip.graph.layout.badges"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip("Panel Badges:", tr(gctx.locale, "tooltip.graph.layout.badges"));
         for (lbl, st) in
             [("A, B, C", PanelBadgeStyle::UpperCaseLetters), ("a, b, c", PanelBadgeStyle::LowerCaseLetters), ("None", PanelBadgeStyle::None)]
         {
@@ -197,7 +200,8 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
 fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, draft: &mut PageLayoutComposerState, dirty: &mut bool) {
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, &format!("Grid: {} x {}", draft.rows, draft.cols), tr(gctx.locale, "tooltip.graph.layout.grid"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(&format!("Grid: {} x {}", draft.rows, draft.cols), tr(gctx.locale, "tooltip.graph.layout.grid"));
 
         ui.label("Rows:");
         if record_button(
@@ -279,21 +283,21 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
             *dirty = true;
         }
 
-        if record_button_with_tooltip(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "layout.arrange",
-                label: tr(gctx.locale, "layout.auto_arrange"),
-                command_id: None,
-                selected: false,
-                enabled: true,
-                disabled_reason: None,
-            },
-            gctx.tokens,
-            tr(gctx.locale, "tooltip.graph.layout.auto_arrange"),
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "layout.arrange",
+                    label: tr(gctx.locale, "layout.auto_arrange"),
+                    command_id: None,
+                    selected: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.layout.auto_arrange"),
+            )
+            .clicked()
         {
             let gids: Vec<SheetId> = gctx.app.document().graph_sheets.iter().map(|g| g.id.clone()).collect();
             arrange_layout_grid_oriented(draft, &gids, 24.0, 12.0);
@@ -303,21 +307,21 @@ fn render_grid_and_orientation_row(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>, dr
             PageOrientation::Portrait => "Portrait",
             PageOrientation::Landscape => "Landscape",
         };
-        if record_button_with_tooltip(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "layout.orientation",
-                label: orient_lbl,
-                command_id: None,
-                selected: true,
-                enabled: true,
-                disabled_reason: None,
-            },
-            gctx.tokens,
-            tr(gctx.locale, "tooltip.graph.layout.orientation"),
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "layout.orientation",
+                    label: orient_lbl,
+                    command_id: None,
+                    selected: true,
+                    enabled: true,
+                    disabled_reason: None,
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.layout.orientation"),
+            )
+            .clicked()
         {
             let next_orientation = match draft.orientation {
                 PageOrientation::Portrait => PageOrientation::Landscape,

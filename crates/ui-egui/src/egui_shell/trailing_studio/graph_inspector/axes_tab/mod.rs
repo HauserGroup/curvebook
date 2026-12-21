@@ -168,7 +168,7 @@ pub(super) fn render_axes_tab(
         &mut StudioCtx::new(tokens, meta),
         &target_opts,
         Some(state.graph_axis_target),
-        Some(tr(locale, "studio.tip.axis_target")),
+        (Some(tr(locale, "studio.tip.axis_target")), None),
         ctx_in.enabled,
         |next_t| pending_target_switch = Some(next_t),
     );
@@ -260,6 +260,7 @@ pub(super) fn render_axes_tab(
             width: title_w,
             enabled: ctx_in.enabled,
         },
+        None,
     );
     if ctx_in.enabled
         && (title_resp.lost_focus() || (enter_pressed && title_resp.has_focus()))
@@ -290,7 +291,7 @@ pub(super) fn render_axes_tab(
         &mut StudioCtx::new(tokens, meta),
         &common_scales,
         Some(cur_scale),
-        Some(tr(locale, "studio.tip.axis_scale")),
+        (Some(tr(locale, "studio.tip.axis_scale")), None),
         ctx_in.enabled,
         |chosen_scale| apply_scale_with_guard(target, seg_idx, &mut axis_batch, chosen_scale, state),
     );
@@ -318,6 +319,7 @@ pub(super) fn render_axes_tab(
             width: major_w,
             enabled: ctx_in.enabled,
         },
+        None,
     );
     let major_changed = major_resp.changed();
     let major_commit = major_resp.lost_focus() || (enter_pressed && major_resp.has_focus());

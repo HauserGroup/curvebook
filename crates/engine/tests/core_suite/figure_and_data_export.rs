@@ -291,7 +291,7 @@ mod export_interop_suite {
             hide_if_non_significant,
             stroke_width_pt,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         };
         g_col.spec.comparisons = vec![
             bracket(0, 2, BracketStyle::Square, BracketLabelMode::NumericPOrQ, true, 1.0),

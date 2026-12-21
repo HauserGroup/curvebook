@@ -52,7 +52,7 @@ pub(super) fn render_raincloud_item_oriented(
     let GraphicalDataObject::Raincloud { fill_color, stroke_color, whiskers, clip_to_observed_range, point_style, marker } = item.gdo else {
         return None;
     };
-    let marker = marker.map(|m| style.resolve_marker_style(m, item.override_series_index));
+    let marker = marker.map(|m| style.resolve_marker_style(m, item.override_series_index, item.style_overrides));
     match &item.payload {
         ExtractedKind::Raw(obs) => {
             let sorted_obs = sorted_finite_obs(obs);

@@ -163,7 +163,7 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
         PairwiseBracketSpec {
             result_sheet_id: SheetId::new("r-anova"),
@@ -174,7 +174,7 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 8.5,
-            bracket_step_pt: 14.0,
+            bracket_step_pt: Some(14.0),
         },
     ];
 
@@ -335,7 +335,7 @@ fn bracket_endpoints_align_with_named_bar_centers_and_stars_reflect_effective_al
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
     let scene_grp = compile_graph(&gs_grp, &doc_grp)?;
     assert_all_primitives_finite(&scene_grp);
@@ -585,8 +585,8 @@ fn hiding_or_excluding_observation_removes_marker_error_bar_and_line_vertex() ->
         };
         gs.spec.series[0].y_error_bars = Some(ErrorBarSpec {
             metric: ErrorBarMetric::Sd,
-            stroke_width_pt: 1.2,
-            cap_width_pt: 6.0,
+            stroke_width_pt: Some(1.2),
+            cap_width_pt: Some(6.0),
             color: Some(eb_color),
             ..ErrorBarSpec::default()
         });

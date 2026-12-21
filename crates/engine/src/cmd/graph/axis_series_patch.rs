@@ -296,10 +296,10 @@ pub(super) fn apply_parsed_series_patch(series: &mut SeriesSpec, palette: Palett
         series.fill_pattern = parse_serde_enum(pat_val, "`fill_pattern`")?;
     }
     if let Some(ref m_opt) = patch.marker {
-        apply_marker_to_gdo(&mut series.gdo, m_opt.as_ref().unwrap_or(&Value::Null))?;
+        apply_marker_to_gdo(&mut series.gdo, &mut series.style_overrides, m_opt.as_ref().unwrap_or(&Value::Null))?;
     }
     if let Some(ref l_opt) = patch.connecting_line {
-        apply_line_to_gdo(&mut series.gdo, l_opt.as_ref().unwrap_or(&Value::Null))?;
+        apply_line_to_gdo(&mut series.gdo, &mut series.style_overrides, l_opt.as_ref().unwrap_or(&Value::Null))?;
     }
     if let Some(ref eb_opt) = patch.y_error_bars {
         series.y_error_bars = patch_error_bars(series.y_error_bars, eb_opt.as_ref().unwrap_or(&Value::Null))?;
@@ -374,10 +374,17 @@ fn apply_extended_series_fields(series: &mut SeriesSpec, patch: &SeriesPatch) ->
     Ok(())
 }
 
-fn apply_marker_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
+fn apply_marker_to_gdo(
+    gdo: &mut GraphicalDataObject,
+    overrides: &mut curvebook_doc::SeriesStyleOverrideFlags,
+    val: &Value,
+) -> Result<(), EngineError> {
     if val.is_null() {
         if let GraphicalDataObject::ScatterAndLine { marker, .. } | GraphicalDataObject::BeforeAfterLines { marker, .. } = gdo {
             *marker = None;
+            overrides.marker_shape = false;
+            overrides.marker_size_pt = false;
+            overrides.marker_stroke_width_pt = false;
         }
         return Ok(());
     }
@@ -387,18 +394,19 @@ fn apply_marker_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(),
                 let base = line.map_or(Rgba8::BLACK, |l| l.color);
                 MarkerStyle { fill_color: base, stroke_color: base, ..MarkerStyle::default() }
             });
-            apply_marker_patch(&mut style, val)?;
+            apply_marker_patch(&mut style, overrides, val)?;
             *marker = Some(style);
         }
         GraphicalDataObject::BeforeAfterLines { marker, line_color, .. } => {
             let mut style = marker.unwrap_or_else(|| MarkerStyle { fill_color: *line_color, stroke_color: *line_color, ..MarkerStyle::default() });
-            apply_marker_patch(&mut style, val)?;
+            apply_marker_patch(&mut style, overrides, val)?;
             *marker = Some(style);
         }
-        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_marker_patch(marker, val)?,
+        GraphicalDataObject::AlignedDotPlot { marker, .. } => apply_marker_patch(marker, overrides, val)?,
         _ => {
             let mut dummy = MarkerStyle::default();
-            apply_marker_patch(&mut dummy, val)?;
+            let mut dummy_ov = curvebook_doc::SeriesStyleOverrideFlags::default();
+            apply_marker_patch(&mut dummy, &mut dummy_ov, val)?;
         }
     }
     Ok(())
@@ -417,10 +425,11 @@ struct ConnectingLinePatch {
     color: Option<Value>,
 }
 
-fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), EngineError> {
+fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, overrides: &mut curvebook_doc::SeriesStyleOverrideFlags, val: &Value) -> Result<(), EngineError> {
     if val.is_null() {
         if let GraphicalDataObject::ScatterAndLine { line, .. } = gdo {
             *line = None;
+            overrides.line_stroke_width_pt = false;
         }
         return Ok(());
     }
@@ -440,6 +449,7 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), E
     if let GraphicalDataObject::ScatterAndLine { marker, line, .. } = gdo {
         if is_none_kind {
             *line = None;
+            overrides.line_stroke_width_pt = false;
             return Ok(());
         }
         let mut style = line.unwrap_or_else(|| ConnectingLineStyle {
@@ -456,6 +466,7 @@ fn apply_line_to_gdo(gdo: &mut GraphicalDataObject, val: &Value) -> Result<(), E
         }
         if let Some(w) = patch.stroke_width_pt {
             style.stroke_width_pt = w;
+            overrides.line_stroke_width_pt = true;
         }
         if let Some(c) = parsed_color {
             style.color = c;
@@ -500,10 +511,11 @@ struct MarkerPatch {
     stroke_width_pt: Option<f64>,
 }
 
-fn apply_marker_patch(marker: &mut MarkerStyle, val: &Value) -> Result<(), EngineError> {
+fn apply_marker_patch(marker: &mut MarkerStyle, overrides: &mut curvebook_doc::SeriesStyleOverrideFlags, val: &Value) -> Result<(), EngineError> {
     let patch: MarkerPatch = deserialize_patch(val, "`marker`")?;
     if let Some(ref shape) = patch.shape {
         marker.shape = parse_marker_shape(shape)?;
+        overrides.marker_shape = true;
     }
     if let Some(ref fill_mode) = patch.fill_mode {
         marker.fill_mode = parse_marker_fill_mode(fill_mode)?;
@@ -514,7 +526,14 @@ fn apply_marker_patch(marker: &mut MarkerStyle, val: &Value) -> Result<(), Engin
     if let Some(ref sc) = patch.stroke_color {
         marker.stroke_color = parse_rgba8(sc)?;
     }
-    apply_opt!(patch.size_pt => marker.size_pt, patch.stroke_width_pt => marker.stroke_width_pt);
+    if let Some(sz) = patch.size_pt {
+        marker.size_pt = sz;
+        overrides.marker_size_pt = true;
+    }
+    if let Some(sw) = patch.stroke_width_pt {
+        marker.stroke_width_pt = sw;
+        overrides.marker_stroke_width_pt = true;
+    }
     Ok(())
 }
 
@@ -525,12 +544,12 @@ struct ErrorBarPatch {
     metric: Option<Value>,
     #[serde(default, deserialize_with = "de_some")]
     direction: Option<Value>,
-    #[serde(default, deserialize_with = "de_some")]
-    dash_style: Option<Value>,
-    #[serde(default, deserialize_with = "de_some")]
-    stroke_width_pt: Option<f64>,
-    #[serde(default, deserialize_with = "de_some")]
-    cap_width_pt: Option<f64>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    dash_style: Option<Option<Value>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    stroke_width_pt: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "de_present_opt")]
+    cap_width_pt: Option<Option<f64>>,
     #[serde(default, deserialize_with = "de_present_opt")]
     color: Option<Option<Value>>,
 }
@@ -552,10 +571,15 @@ fn patch_error_bars(current: Option<ErrorBarSpec>, val: &Value) -> Result<Option
     if let Some(ref d) = patch.direction {
         eb.direction = parse_serde_enum(d, "error bar `direction`")?;
     }
-    if let Some(ref dash) = patch.dash_style {
-        eb.dash_style = parse_line_dash_style(dash)?;
+    if let Some(ref dash_opt) = patch.dash_style {
+        eb.dash_style = dash_opt.as_ref().map(parse_line_dash_style).transpose()?;
     }
-    apply_opt!(patch.stroke_width_pt => eb.stroke_width_pt, patch.cap_width_pt => eb.cap_width_pt);
+    if let Some(sw_opt) = patch.stroke_width_pt {
+        eb.stroke_width_pt = sw_opt;
+    }
+    if let Some(cw_opt) = patch.cap_width_pt {
+        eb.cap_width_pt = cw_opt;
+    }
     if let Some(ref c_opt) = patch.color {
         eb.color = c_opt.as_ref().map(parse_rgba8).transpose()?;
     }
@@ -578,6 +602,7 @@ pub(crate) fn default_series_like(spec: &GraphSpec, data_set_index: usize) -> Se
         direct_label_offset_pt: None,
         palette_slot: Some(data_set_index),
         fill_pattern: FillPattern::Solid,
+        style_overrides: curvebook_doc::SeriesStyleOverrideFlags::default(),
     }
 }
 

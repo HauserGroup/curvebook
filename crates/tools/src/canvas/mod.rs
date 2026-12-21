@@ -325,7 +325,7 @@ impl CanvasToolState {
             hide_if_non_significant: false,
             stroke_width_pt: 1.0,
             font_size_pt: 9.0,
-            bracket_step_pt: step_pt,
+            bracket_step_pt: Some(step_pt),
         };
         Some(build_add_comparison_brackets_intent(sheet_id, &spec))
     }
@@ -380,7 +380,7 @@ impl CanvasToolState {
                 hide_if_non_significant: false,
                 stroke_width_pt: 1.0,
                 font_size_pt: 9.0,
-                bracket_step_pt: 12.0,
+                bracket_step_pt: None,
             };
             return Some(build_add_comparison_brackets_intent(&graph.id, &spec));
         }
@@ -513,7 +513,9 @@ pub fn build_add_comparison_brackets_intent(sheet_id: &SheetId, bracket: &Pairwi
     obj.insert(String::from("hide_if_non_significant"), json!(bracket.hide_if_non_significant));
     obj.insert(String::from("stroke_width_pt"), json!(bracket.stroke_width_pt));
     obj.insert(String::from("font_size_pt"), json!(bracket.font_size_pt));
-    obj.insert(String::from("bracket_step_pt"), json!(bracket.bracket_step_pt));
+    if let Some(step) = bracket.bracket_step_pt {
+        obj.insert(String::from("bracket_step_pt"), json!(step));
+    }
     ToolCommandIntent::new("graph.addComparisonBrackets", Value::Object(obj))
 }
 

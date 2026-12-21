@@ -348,9 +348,9 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
     gsheet.spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::ConfidenceInterval95,
         direction: ErrorBarDirection::UpperOnly,
-        dash_style: LineDashStyle::DashDotDot,
-        stroke_width_pt: 1.25,
-        cap_width_pt: 4.5,
+        dash_style: Some(LineDashStyle::DashDotDot),
+        stroke_width_pt: Some(1.25),
+        cap_width_pt: Some(4.5),
         color: Some(Rgba8::BLACK),
     });
     gsheet.spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
@@ -393,7 +393,7 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         hide_if_non_significant: true,
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
     });
     gsheet.spec.pairwise_display_mode = curvebook_doc::PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
     gsheet.spec.compact_letter_display = Some(curvebook_doc::CompactLetterDisplaySpec {
@@ -402,7 +402,7 @@ fn fixture_graph_sheet(xy_sheet: &DataSheet) -> GraphSheet {
         ordering: curvebook_doc::CldOrdering::AscendingMean,
         uppercase: true,
         font_size_pt: 10.0,
-        offset_pt: 7.0,
+        offset_pt: Some(7.0),
         color: Rgba8::BLACK,
     });
     gsheet.spec.annotations.push(GraphAnnotation::TextBox {

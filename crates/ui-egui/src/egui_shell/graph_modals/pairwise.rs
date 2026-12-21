@@ -4,12 +4,13 @@ use curvebook_doc::{BracketLabelMode, BracketStyle, CldOrdering, PairwiseDisplay
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec};
+use crate::egui_shell::{FrameInspectMeta, UiIntent};
 use crate::i18n::tr;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
-use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 use super::state::GraphModalEguiState;
 
 pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
@@ -18,21 +19,21 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
 
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        if record_button_with_tooltip(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "pairwise.auto_add",
-                label: tr(gctx.locale, "pairwise.auto_add"),
-                command_id: None,
-                selected: false,
-                enabled: !draft.available_result_ids.is_empty(),
-                disabled_reason: draft.available_result_ids.is_empty().then_some("Run pairwise statistical comparison first"),
-            },
-            gctx.tokens,
-            tr(gctx.locale, "tooltip.graph.pairwise.auto_add"),
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "pairwise.auto_add",
+                    label: tr(gctx.locale, "pairwise.auto_add"),
+                    command_id: None,
+                    selected: false,
+                    enabled: !draft.available_result_ids.is_empty(),
+                    disabled_reason: draft.available_result_ids.is_empty().then_some("Run pairwise statistical comparison first"),
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.pairwise.auto_add"),
+            )
+            .clicked()
             && !draft.available_result_ids.is_empty()
         {
             draft.auto_add_from_analysis(gctx.app.document());
@@ -55,7 +56,8 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "pairwise.display_mode"), tr(gctx.locale, "tooltip.graph.pairwise.display_mode"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "pairwise.display_mode"), tr(gctx.locale, "tooltip.graph.pairwise.display_mode"));
         for (lbl, mode) in [
             ("Brackets Only", PairwiseDisplayMode::BracketsOnly),
             ("CLD Only", PairwiseDisplayMode::CompactLetterDisplayOnly),
@@ -86,7 +88,8 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "pairwise.bracket_style"), tr(gctx.locale, "tooltip.graph.pairwise.bracket_style"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "pairwise.bracket_style"), tr(gctx.locale, "tooltip.graph.pairwise.bracket_style"));
         for (lbl, st) in [
             ("Square", BracketStyle::Square),
             ("Half Tick", BracketStyle::HalfTick),
@@ -113,7 +116,8 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
                 dirty = true;
             }
         }
-        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "pairwise.labels"), tr(gctx.locale, "tooltip.graph.pairwise.labels"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "pairwise.labels"), tr(gctx.locale, "tooltip.graph.pairwise.labels"));
         for (lbl, lm) in [("Stars", BracketLabelMode::SummaryStars), ("Numeric p/q", BracketLabelMode::NumericPOrQ)] {
             if record_button(
                 ui,
@@ -189,21 +193,21 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             dirty = true;
         }
         let desc = draft.cld_ordering == CldOrdering::DescendingMean;
-        if record_button_with_tooltip(
-            ui,
-            gctx.meta,
-            ButtonEntry {
-                widget_id: "pairwise.cld_ordering",
-                label: if desc { "Order: Descending Mean" } else { "Order: Ascending Mean" },
-                command_id: None,
-                selected: true,
-                enabled: cld_enabled,
-                disabled_reason: cld_reason,
-            },
-            gctx.tokens,
-            tr(gctx.locale, "tooltip.graph.pairwise.cld_ordering"),
-        )
-        .clicked()
+        if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+            .modal_button_with_tooltip(
+                ModalButtonSpec {
+                    widget_id: "pairwise.cld_ordering",
+                    label: if desc { "Order: Descending Mean" } else { "Order: Ascending Mean" },
+                    command_id: None,
+                    selected: true,
+                    enabled: cld_enabled,
+                    disabled_reason: cld_reason,
+                    primary: false,
+                    ranked: true,
+                },
+                tr(gctx.locale, "tooltip.graph.pairwise.cld_ordering"),
+            )
+            .clicked()
             && cld_enabled
         {
             draft.cld_ordering = match draft.cld_ordering {

@@ -241,7 +241,7 @@ pub(crate) fn exec_graph_add_comparison_brackets(ctx: &mut Ctx<'_>, params: Grap
     let hide_if_non_significant = params.hide_if_non_significant.unwrap_or(false);
     let stroke_width_pt = params.stroke_width_pt.unwrap_or(0.9);
     let font_size_pt = params.font_size_pt.unwrap_or(8.5);
-    let bracket_step_pt = params.bracket_step_pt.unwrap_or(12.0);
+    let bracket_step_pt = params.bracket_step_pt;
 
     let (added, updated, total, skipped_marginal) = mutate_graph_sheet(&mut ctx.session.doc, &id, true, true, |doc, spec| {
         if params.clear_existing.unwrap_or(false) {
@@ -411,7 +411,7 @@ fn apply_cld_field_updates(cld: &mut CompactLetterDisplaySpec, params: &GraphSet
             return Err(EngineError::with_code(ErrorCode::BadInput, format!("CLD `offset_pt` must be in [0, 200], got {off}"))
                 .with_details(json!({ "pointer": "/offset_pt" })));
         }
-        cld.offset_pt = off;
+        cld.offset_pt = Some(off);
     }
     if let Some(ref color_val) = params.color
         && !color_val.is_null()

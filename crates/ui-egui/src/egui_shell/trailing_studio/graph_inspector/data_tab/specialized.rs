@@ -86,6 +86,7 @@ pub(super) fn render_estimation_plot_controls(
             command_id: Some("graph.setSpec"),
         },
         &eff_options,
+        None,
         |picked| {
             let mut next = *est;
             next.effect_size = picked;
@@ -124,6 +125,7 @@ pub(super) fn render_estimation_plot_controls(
             command_id: Some("graph.setSpec"),
         },
         &mode_options,
+        None,
         |picked| {
             let mut next = *est;
             next.comparison_mode = picked;
@@ -280,7 +282,7 @@ pub(super) fn render_volcano_controls(
             &mut StudioCtx::new(tokens, meta),
             &label_modes,
             Some(cur_vol.label_mode),
-            Some(tr(locale, "tooltip.studio.data.volcano_label_mode")),
+            (Some(tr(locale, "tooltip.studio.data.volcano_label_mode")), None),
             ctx_in.enabled,
             |mode| {
                 let mut next = cur_vol.clone();
@@ -348,7 +350,7 @@ pub(super) fn render_volcano_controls(
                 &mut StudioCtx::new(tokens, meta),
                 &rank_modes,
                 Some(cur_vol.label_rank_by),
-                Some(tr(locale, "tooltip.studio.data.volcano_label_rank")),
+                (Some(tr(locale, "tooltip.studio.data.volcano_label_rank")), None),
                 ctx_in.enabled,
                 |rank_by| {
                     let mut next = cur_vol.clone();

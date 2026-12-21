@@ -17,9 +17,9 @@ use crate::inspect::ZLayer;
 
 use super::super::super::helpers::{
     StudioAxisTarget, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioDropdownOption, StudioEditCtx, StudioMenuPatchSpec, StudioSegmentedOption,
-    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, record_studio_error_label, studio_axis_spinner_row,
-    studio_chip, studio_dim_label_with_tooltip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_spec_spinner_row,
-    studio_subheader_with_tooltip, studio_switch_patch_row, studio_text_input,
+    StudioSpinnerKind, StudioSpinnerRowSpec, StudioSwitchPatchSpec, StudioTextInputSpec, effective_disabled_reason, record_studio_error_label,
+    studio_axis_spinner_row, studio_chip, studio_dim_label_with_tooltip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row,
+    studio_spec_spinner_row, studio_subheader_with_tooltip, studio_switch_patch_row, studio_text_input,
 };
 use super::super::super::{PendingStudioEditOp, TrailingStudioContext, TrailingStudioEguiState};
 use super::super::{GraphInspectorPopup, overlay_pending_figure_style};
@@ -159,6 +159,7 @@ fn render_specialized_scales_and_categorical(
             popup_title: tr(locale, "inspector.axes.specialized_scales"),
         },
         &spec_scale_opts,
+        None,
         |sc| picked_spec_scale = Some(sc),
     );
     if let Some(sc) = picked_spec_scale {
@@ -174,7 +175,7 @@ fn render_specialized_scales_and_categorical(
                 step_per_pt: 0.5,
                 decimals: 3,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
                 ..ScrubUnitFieldConfig::new("inspector.graph.scale.symlog_linthresh", symlog_lbl, 0.001, 1e6)
@@ -205,7 +206,7 @@ fn render_specialized_scales_and_categorical(
                 step_per_pt: 0.5,
                 decimals: 3,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
                 ..ScrubUnitFieldConfig::new("inspector.graph.scale.asinh_scale", asinh_lbl, 0.001, 1e6)
@@ -300,6 +301,7 @@ fn render_specialized_scales_and_categorical(
                 popup_title: tr(locale, "axes.categorical.heading"),
             },
             &cat_opts,
+            None,
             |src| {
                 let mut next_axis = axis_batch.axis.clone();
                 next_axis.tick_format = TickLabelFormat::Categorical(src);
@@ -365,7 +367,7 @@ fn render_broken_axis_segments(
             &mut StudioCtx::new(tokens, meta),
             &seg_opts,
             Some(seg_idx),
-            Some(tr(tokens.locale, "studio.tip.axis_segment_select")),
+            (Some(tr(tokens.locale, "studio.tip.axis_segment_select")), None),
             ctx_in.enabled,
             |chosen| *pending_seg_switch = Some(chosen),
         );
@@ -441,6 +443,7 @@ fn render_broken_axis_segments(
                 width: 84.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
         let share_changed = share_resp.changed();
         let share_commit = share_resp.lost_focus() || (enter_pressed && share_resp.has_focus());
@@ -485,7 +488,7 @@ fn render_broken_axis_segments(
             &mut StudioCtx::new(tokens, meta),
             &break_modes,
             Some(axis_batch.axis.break_ornament),
-            Some(tr(tokens.locale, "studio.tip.axis_break_ornament")),
+            (Some(tr(tokens.locale, "studio.tip.axis_break_ornament")), None),
             ctx_in.enabled,
             |orn| axis_batch.update(|next_axis| next_axis.break_ornament = orn),
         );
@@ -608,6 +611,7 @@ fn render_ticks_and_spine_controls(
             popup_title: tr(locale, "axes.ticks.heading"),
         },
         &tick_fmt_opts,
+        None,
         |fmt| picked_tick_fmt = Some(fmt),
     );
     if let Some(fmt) = picked_tick_fmt {
@@ -636,7 +640,7 @@ fn render_ticks_and_spine_controls(
         &mut StudioCtx::new(tokens, meta),
         &tick_dirs,
         Some(axis_batch.axis.tick_direction),
-        Some(tr(tokens.locale, "studio.tip.axis_tick_direction")),
+        (Some(tr(tokens.locale, "studio.tip.axis_tick_direction")), None),
         ctx_in.enabled,
         |dir| axis_batch.update(|next_axis| next_axis.tick_direction = dir),
     );
@@ -715,6 +719,7 @@ fn render_ticks_and_spine_controls(
                 width: 44.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
         let m_commit = m_resp.lost_focus() || (enter_pressed && m_resp.has_focus());
         if m_resp.changed() || m_commit {
@@ -827,7 +832,7 @@ fn render_ticks_and_spine_controls(
         &mut StudioCtx::new(tokens, meta),
         &tick_angles,
         active_angle,
-        Some(tr(tokens.locale, "studio.tip.axis_rotate_ticks")),
+        (Some(tr(tokens.locale, "studio.tip.axis_rotate_ticks")), None),
         ctx_in.enabled,
         |deg| axis_batch.update(|next_axis| next_axis.tick_angle_deg = deg),
     );

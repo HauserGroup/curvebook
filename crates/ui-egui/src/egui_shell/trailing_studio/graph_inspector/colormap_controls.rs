@@ -13,8 +13,8 @@ use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::helpers::{
-    StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec, studio_dim_label_with_tooltip,
-    studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row,
+    StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason,
+    studio_dim_label_with_tooltip, studio_menu_patch_row, studio_segmented_patch_row, studio_switch_patch_row,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::GraphInspectorPopup;
@@ -78,7 +78,7 @@ pub(super) fn render_continuous_colormap_controls(
         &mut StudioCtx::new(tokens, meta),
         &scale_opts,
         Some(cur_tag),
-        Some(tr(locale, "studio.tip.colormap_scale")),
+        (Some(tr(locale, "studio.tip.colormap_scale")), None),
         ctx_in.enabled,
         |tag| {
             let next = match tag {
@@ -104,7 +104,7 @@ pub(super) fn render_continuous_colormap_controls(
             step_per_pt: (linthresh.abs() * 0.05).clamp_or_lo(1e-12, 0.5),
             decimals: 3,
             enabled: ctx_in.enabled,
-            disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+            disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
             allow_unit_switch: false,
             z_layer: ZLayer::Workspace,
             ..ScrubUnitFieldConfig::new("inspector.graph.colormap.symlog_linthresh", symlog_lbl, 1e-12, 1e6)
@@ -164,6 +164,7 @@ pub(super) fn render_continuous_colormap_controls(
             popup_title: tr(locale, "inspector.colormap.bins"),
         },
         &bin_opts,
+        None,
         |picked| {
             if *color_bins != picked {
                 *color_bins = picked;
@@ -235,7 +236,7 @@ pub(super) fn render_continuous_colormap_controls(
                 step_per_pt: 0.5,
                 decimals: 3,
                 enabled: ctx_in.enabled,
-                disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                 allow_unit_switch: false,
                 z_layer: ZLayer::Workspace,
                 ..ScrubUnitFieldConfig::new("inspector.graph.colormap.center", tr(locale, "inspector.colormap.center"), -1e6, 1e6)

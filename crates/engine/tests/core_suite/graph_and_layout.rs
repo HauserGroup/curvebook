@@ -803,7 +803,7 @@ fn rv61_sheet_delete_checks_and_prunes_result_backed_graph_overlays_and_annotati
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
     gspec.compact_letter_display = Some(CompactLetterDisplaySpec::new("res-anova"));
     gspec.pairwise_display_mode = PairwiseDisplayMode::BracketsAndCompactLetterDisplay;
@@ -2350,7 +2350,7 @@ fn comparison_brackets_dedup_two_way_simple_effects_and_retarget_warnings() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 12.0,
+        bracket_step_pt: Some(12.0),
     }];
     let manual_scene = compile_graph(&manual_graph, s2.document()).unwrap();
     assert!(
@@ -2427,8 +2427,8 @@ fn graph_update_figure_style_single_batch_and_undo() {
         bordered: false,
     });
     if let Some(eb) = leg1.spec.series[0].y_error_bars.as_mut() {
-        eb.stroke_width_pt = 1.75;
-        eb.cap_width_pt = 4.0;
+        eb.stroke_width_pt = Some(1.75);
+        eb.cap_width_pt = Some(4.0);
     }
     let mut leg2 = GraphSheet::new_uninitialized_for_data("g-leg-2", &ds).unwrap();
     leg2.spec.figure_style = FigureStyle::legacy_v1();
@@ -2451,7 +2451,7 @@ fn graph_update_figure_style_single_batch_and_undo() {
             g1.spec.series[0].y_error_bars.as_ref().unwrap().stroke_width_pt,
             gs(&s, "g-leg-2").spec.figure_style.profile
         ),
-        (FigureStyleProfile::UnifiedV1, 8.5, 1.75, FigureStyleProfile::LegacyV1)
+        (FigureStyleProfile::UnifiedV1, 8.5, Some(1.75), FigureStyleProfile::LegacyV1)
     );
     assert!(matches!(g1.spec.annotations[0], GraphAnnotation::ModelEquation { font_size_pt, .. } if (font_size_pt - 8.5).abs() < 1e-9));
 

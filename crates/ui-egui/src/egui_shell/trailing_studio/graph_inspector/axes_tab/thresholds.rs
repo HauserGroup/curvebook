@@ -119,6 +119,7 @@ pub(super) fn render_additional_ticks_and_thresholds(
                 width: 72.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
         let _ = studio_text_input(
             row,
@@ -133,6 +134,7 @@ pub(super) fn render_additional_ticks_and_thresholds(
                 width: 96.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
     });
 
@@ -175,6 +177,7 @@ pub(super) fn render_additional_ticks_and_thresholds(
                 width: 96.0,
                 enabled: ctx_in.enabled,
             },
+            None,
         );
     }
 

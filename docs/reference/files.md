@@ -74,15 +74,14 @@ A `.curvebook` archive bundles all data tables, exclusion notes, plate well orig
 
 | Format or record | Current version | Migration and compatibility |
 |---|---:|---|
-| Project and template (`document.json`, `manifest.json`) | 17 | Upgrades schemas 0–17 automatically; rejects versions > 17. |
+| Project and template (`document.json`, `manifest.json`) | 14 | Upgrades schemas 0–14 automatically; rejects versions > 14. |
 | Plate map layout (`.cbplate`) | 1 | Upgrades legacy v0 to v1 in memory; rejects versions > 1. |
 | User preferences (`preferences.json`) | 1 | Preserves unknown extension keys; refuses to overwrite versions > 1. |
 | Recovery WAL (`ops.journal` / `curvebook.lock`) | 2 / 1 | Validates per-line CRC-32; upgrades v1 journals to v2 in memory. |
 
 Recent project schema additions:
 
-- **v15:** Adds linear-regression `ReplicateFitMode` (`IndividualReplicates` vs. `RowMeansOnly`), defaulting to `IndividualReplicates` on reopened v0–v14 projects.
-- **v14:** Adds Raincloud plot type, bi-symmetric `symlog10` and `asinh` axis scales, asymmetric autolimit margins, plot aspect-ratio lock modes, semantic palette-slot binding, pattern fills, continuous colormap binning/clip caps/`NaN` swatches, selective dense-scatter rasterization thresholds, and protrusion-based multi-panel grid layouts with shared page legends (projects from v0–v13 open with additive defaults).
+- **v14:** Adds Raincloud plot type, bi-symmetric `symlog10` and `asinh` axis scales, asymmetric autolimit margins, plot aspect-ratio lock modes, semantic palette-slot binding, pattern fills, continuous colormap binning/clip caps/diverging centre/`NaN` swatches, selective dense-scatter rasterization thresholds, protrusion-based multi-panel grid layouts with gutters and shared/reversed page legends, figure marker shape cycles, linear-regression `ReplicateFitMode`, frozen result sheets, and explicit series/overlay style-override inheritance (projects from v0–v13 open with additive defaults).
 - **v13:** Supports Welch-first statistical defaults for new analyses and additive study/provenance metadata while preserving legacy `UnpairedT` and `OrdinaryAnova` selections on reopened v0–v12 projects.
 - **v12:** Adds shared figure styling (defaulting new graphs to the unified publication profile while stamping older graphs with the legacy profile so reopened figures render identically until explicitly updated).
 - **v11:** Adds opt-in significance stars and exact numeric bracket labels.

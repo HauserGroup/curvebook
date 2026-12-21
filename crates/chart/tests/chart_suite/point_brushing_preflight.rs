@@ -383,7 +383,7 @@ fn custom_bracket_label_emits_preflight_provenance_entry_f4_6() -> TestResult {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
     let doc = doc_with_sheets(vec![ds], vec![])?;
     let scene = compile_graph(&gs, &doc)?;

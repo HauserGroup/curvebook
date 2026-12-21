@@ -49,7 +49,7 @@ pub use table_selection::build_set_display_decimals_payloads;
 
 use drill_back::render_data_point_drill_back_studio;
 use graph_inspector::render_graph_inspector_studio;
-use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, render_collapsed_rail, surface_localized_title};
+use helpers::{SCROLL_BAR_RESERVE_PT, STUDIO_INNER_PAD, effective_disabled_reason, render_collapsed_rail, surface_localized_title};
 use metadata_hooks::render_metadata_hooks_studio;
 use mv_formula::render_mv_formula_studio;
 use page_layout::render_page_layout_composer_studio;
@@ -1403,7 +1403,7 @@ pub(crate) fn render_trailing_studio_with_cache(
                         command_id: Some("ui.inspector.toggle"),
                         value: Some(json!({ "selected": false })),
                         enabled: ctx_in.enabled,
-                        disabled_reason: (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active")),
+                        disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
                         full_label: None,
@@ -1626,7 +1626,7 @@ fn render_trailing_dock_splitter(ui: &mut egui::Ui, ctx_in: TrailingStudioContex
             crate::egui_shell::FrameInspectEntryInput::new("inspector.dock_splitter", "splitter", splitter_label)
                 .value(Some(json!({ "width_pt": ctx_in.layout.trailing_dock_w_pt })))
                 .enabled(enabled)
-                .disabled_reason((!enabled).then_some(tr(ctx_in.tokens.locale, "studio.disabled.modal_dialog_active"))),
+                .disabled_reason(effective_disabled_reason(enabled, None, ctx_in.tokens.locale)),
         );
     });
 }

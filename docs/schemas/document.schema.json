@@ -3148,7 +3148,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 17,
+      "maximum": 14,
       "minimum": 1,
       "type": "integer"
     },

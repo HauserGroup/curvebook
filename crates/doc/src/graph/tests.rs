@@ -333,9 +333,9 @@ fn populated_valid_graph_spec() -> GraphSpec {
     spec.series[0].y_error_bars = Some(ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.0,
-        cap_width_pt: 4.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(4.0),
         color: None,
     });
     spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
@@ -354,7 +354,7 @@ fn populated_valid_graph_spec() -> GraphSpec {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 9.0,
-        bracket_step_pt: 6.0,
+        bracket_step_pt: Some(6.0),
     });
     spec.compact_letter_display = Some(CompactLetterDisplaySpec {
         result_sheet_id: SheetId::new("res_cld"),
@@ -362,7 +362,7 @@ fn populated_valid_graph_spec() -> GraphSpec {
         ordering: CldOrdering::DescendingMean,
         uppercase: false,
         font_size_pt: 10.0,
-        offset_pt: 4.0,
+        offset_pt: Some(4.0),
         color: Rgba8::BLACK,
     });
     spec.point_overrides.push(PointStyleOverride {
@@ -395,9 +395,9 @@ fn graph_spec_first_non_finite_float_single_faults() {
         ("direct_lbl_dy", |s| s.series[0].direct_label_offset_pt = Some((1.0, f64::NAN)), "spec.series.direct_label_offset_pt"),
         ("cmp_stroke", |s| s.comparisons[0].stroke_width_pt = f64::NAN, "spec.comparisons"),
         ("cmp_font", |s| s.comparisons[0].font_size_pt = f64::INFINITY, "spec.comparisons"),
-        ("cmp_step", |s| s.comparisons[0].bracket_step_pt = f64::NAN, "spec.comparisons"),
+        ("cmp_step", |s| s.comparisons[0].bracket_step_pt = Some(f64::NAN), "spec.comparisons"),
         ("cld_font", |s| s.compact_letter_display.as_mut().expect("cld").font_size_pt = f64::NAN, "spec.compact_letter_display"),
-        ("cld_offset", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = f64::INFINITY, "spec.compact_letter_display"),
+        ("cld_offset", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = Some(f64::INFINITY), "spec.compact_letter_display"),
         (
             "cld_alpha",
             |s| s.compact_letter_display.as_mut().expect("cld").alpha_override = Some(f64::NAN),
@@ -681,16 +681,16 @@ fn graph_spec_validate_geometry_and_bounds_multi_clause_single_faults() {
         ("pinned_too_long", |s| s.volcano.pinned_labels = vec!["a".repeat(MAX_VOLCANO_PINNED_LABEL_BYTES + 1)]),
         ("advisory_empty", |s| s.dismissed_advisories = vec![String::from("  ")]),
         ("advisory_too_long", |s| s.dismissed_advisories = vec!["a".repeat(129)]),
-        ("eb_stroke_neg", |s| s.series[0].y_error_bars.as_mut().expect("eb").stroke_width_pt = -0.5),
-        ("eb_cap_neg", |s| s.series[0].y_error_bars.as_mut().expect("eb").cap_width_pt = -0.5),
+        ("eb_stroke_neg", |s| s.series[0].y_error_bars.as_mut().expect("eb").stroke_width_pt = Some(-0.5)),
+        ("eb_cap_neg", |s| s.series[0].y_error_bars.as_mut().expect("eb").cap_width_pt = Some(-0.5)),
         ("reg_segments_low", |s| s.series[0].regression_overlay.as_mut().expect("ro").sample_segments = 100),
         ("cmp_stroke_neg", |s| s.comparisons[0].stroke_width_pt = -0.5),
         ("cmp_font_zero", |s| s.comparisons[0].font_size_pt = 0.0),
-        ("cmp_step_neg", |s| s.comparisons[0].bracket_step_pt = -1.0),
+        ("cmp_step_neg", |s| s.comparisons[0].bracket_step_pt = Some(-1.0)),
         ("cld_font_zero", |s| s.compact_letter_display.as_mut().expect("cld").font_size_pt = 0.0),
         ("cld_font_huge", |s| s.compact_letter_display.as_mut().expect("cld").font_size_pt = 145.0),
-        ("cld_offset_neg", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = -1.0),
-        ("cld_offset_huge", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = 201.0),
+        ("cld_offset_neg", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = Some(-1.0)),
+        ("cld_offset_huge", |s| s.compact_letter_display.as_mut().expect("cld").offset_pt = Some(201.0)),
         ("cld_alpha_zero", |s| s.compact_letter_display.as_mut().expect("cld").alpha_override = Some(0.0)),
         ("cld_alpha_one", |s| s.compact_letter_display.as_mut().expect("cld").alpha_override = Some(1.0)),
     ];
@@ -715,9 +715,9 @@ fn graph_spec_validate_geometry_and_bounds_multi_clause_single_faults() {
     let ok_eb = ErrorBarSpec {
         metric: ErrorBarMetric::Sd,
         direction: ErrorBarDirection::Both,
-        dash_style: LineDashStyle::Solid,
-        stroke_width_pt: 1.0,
-        cap_width_pt: 3.0,
+        dash_style: Some(LineDashStyle::Solid),
+        stroke_width_pt: Some(1.0),
+        cap_width_pt: Some(3.0),
         color: None,
     };
     let mut mv_ok = base.clone();
@@ -731,14 +731,14 @@ fn graph_spec_validate_geometry_and_bounds_multi_clause_single_faults() {
             "mv_eb_stroke_neg",
             make_mv(
                 SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 6.0 },
-                Some(ErrorBarSpec { stroke_width_pt: -1.0, ..ok_eb }),
+                Some(ErrorBarSpec { stroke_width_pt: Some(-1.0), ..ok_eb }),
             ),
         ),
         (
             "mv_eb_cap_neg",
             make_mv(
                 SizeChannelMapping::Variable { column: 2, min_radius_pt: 2.0, max_radius_pt: 6.0 },
-                Some(ErrorBarSpec { cap_width_pt: -1.0, ..ok_eb }),
+                Some(ErrorBarSpec { cap_width_pt: Some(-1.0), ..ok_eb }),
             ),
         ),
     ] {
@@ -883,7 +883,7 @@ fn diverging_color_center_and_reverse_legend_order_roundtrip_and_validation() {
     let seq = ColorChannelMapping::continuous(0, ColorRamp::Named { id: ColormapId::Viridis, reversed: false }, None);
     assert!(matches!(seq, ColorChannelMapping::Continuous { center: None, .. }));
 
-    // Pre-v16 diverging JSON without `center` deserializes to `center: None` (F2.11).
+    // Pre-v14 diverging JSON without `center` deserializes to `center: None` (F2.11).
     let legacy_json = serde_json::json!({
         "Continuous": {
             "column": 1,
@@ -1028,7 +1028,7 @@ fn graph_spec_validate_bounds_annotations_labels_stops_and_domain_clamp() {
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.0,
-        bracket_step_pt: 4.0,
+        bracket_step_pt: Some(4.0),
     });
     assert!(matches!(bad_bracket.validate(), Err(crate::DocError::TitleTooLong { .. })));
 }

@@ -61,10 +61,10 @@ pub use tooltips::{TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
 pub use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
 pub use tooltips::{
-    register_pane_header_rect, show_domain_tooltip, show_floating_tooltip, show_menu_item_tooltip, show_tooltip, show_tooltip_for_control,
-    show_tooltip_with_mode,
+    register_pane_header_rect, show_domain_help_tooltip, show_domain_tooltip, show_floating_tooltip, show_menu_item_tooltip, show_tooltip,
+    show_tooltip_for_control, show_tooltip_with_mode,
 };
-use tooltips::{show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control_with_mode};
+use tooltips::{show_resolved_tooltip, show_tooltip_for_control_with_mode};
 
 mod buttons;
 mod choices_tabs;

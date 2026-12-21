@@ -427,7 +427,7 @@ fn build_xy_legend_items(spec: &GraphSpec, extracted: &[ExtractedXySeries], styl
                 GraphicalDataObject::AlignedDotPlot { marker, .. } => Some(*marker),
                 _ => None,
             };
-            raw.map(|m| style.resolve_marker_style(m, Some(slot_idx)))
+            raw.map(|m| style.resolve_marker_style(m, Some(slot_idx), series_spec.style_overrides))
         };
         let line_color = if is_shade_series || is_discrete_pmf_bar {
             None
@@ -993,7 +993,7 @@ fn render_xy_series(
         GraphicalDataObject::BarWithReplicates { .. } => (None, None, None, false),
         _ => (Some(MarkerStyle { fill_color: data.default_color, stroke_color: data.default_color, ..MarkerStyle::default() }), None, None, false),
     };
-    let marker_opt = raw_marker_opt.map(|m| style.resolve_marker_style(m, Some(slot_idx)));
+    let marker_opt = raw_marker_opt.map(|m| style.resolve_marker_style(m, Some(slot_idx), spec.style_overrides));
 
     let dx_data = series_data_x_offset(spec);
     let (dx_pt, dy_pt) = series_pt_offset(spec);
@@ -1088,7 +1088,7 @@ fn render_xy_series(
         );
     } else if let Some(line_style) = line_opt {
         let dash = crate::hatching::resolve_line_dash_style(line_style.dash_style, graph_spec.palette, slot_idx, series_count, legacy_v1);
-        let eff_line_w = style.resolve_data_line_pt(line_style.stroke_width_pt, 1.5);
+        let eff_line_w = style.resolve_data_line_pt(line_style.stroke_width_pt, 1.5, spec.style_overrides.line_stroke_width_pt);
         let stroke = stroke_with_dash(line_style.color, eff_line_w, dash);
         let cell_paths = build_clipped_xy_cell_paths(&data_runs, x_axis, y_axis, line_style.kind, (dx_pt, dy_pt), clip);
         for (_, cell_clip, path) in cell_paths {

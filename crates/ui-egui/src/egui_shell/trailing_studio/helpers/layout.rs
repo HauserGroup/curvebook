@@ -14,15 +14,6 @@ use crate::inspect::ZLayer;
 
 use super::{StudioButtonSpec, StudioCtx, studio_sized_button};
 
-/// Metadata for [`studio_resolved_tooltip`].
-pub(in crate::egui_shell::trailing_studio) struct StudioTooltipInput<'a> {
-    pub(in crate::egui_shell::trailing_studio) enabled: bool,
-    pub(in crate::egui_shell::trailing_studio) disabled_reason: Option<&'a str>,
-    pub(in crate::egui_shell::trailing_studio) ellipsized: bool,
-    pub(in crate::egui_shell::trailing_studio) label: &'a str,
-    pub(in crate::egui_shell::trailing_studio) tooltip: Option<&'a str>,
-}
-
 /// Canonical fallback for disabled studio controls.
 pub(in crate::egui_shell::trailing_studio) fn effective_disabled_reason<'a>(
     enabled: bool,
@@ -30,36 +21,6 @@ pub(in crate::egui_shell::trailing_studio) fn effective_disabled_reason<'a>(
     locale: &'a str,
 ) -> Option<&'a str> {
     (!enabled).then(|| reason.unwrap_or_else(|| tr(locale, "studio.disabled.modal_dialog_active")))
-}
-
-/// Attach either an actionable disabled reason or a domain/ellipsized tooltip to a workspace control.
-pub(in crate::egui_shell::trailing_studio) fn studio_resolved_tooltip(
-    resp: egui::Response,
-    tokens: &Tokens,
-    input: StudioTooltipInput<'_>,
-) -> egui::Response {
-    if !input.enabled {
-        let mut spec = ui_kit::TooltipSpec::new(input.label);
-        if let Some(tip) = input.tooltip.filter(|s| !s.trim().is_empty()) {
-            spec = spec.with_summary(tip);
-        }
-        if let Some(reason) = input.disabled_reason {
-            spec = spec.with_disabled_reason(reason);
-        }
-        if spec.summary.is_some() || spec.disabled_reason.is_some() || input.ellipsized {
-            return ui_kit::show_tooltip(&resp, tokens, spec);
-        }
-        return resp;
-    }
-    if input.tooltip.is_some() || input.ellipsized {
-        let mut spec = ui_kit::TooltipSpec::new(input.label);
-        if let Some(tip) = input.tooltip.filter(|s| !s.trim().is_empty()) {
-            spec = spec.with_summary(tip);
-        }
-        ui_kit::show_domain_tooltip(&resp, tokens, input.label, input.ellipsized, spec)
-    } else {
-        resp
-    }
 }
 
 /// Collapsible section disclosure row with an optional concise domain tooltip (`R31.10`).
@@ -126,8 +87,9 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button_with_tool
     let acc_lbl = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
-    let disabled_reason = (!enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
-    let resp = studio_resolved_tooltip(resp, tokens, StudioTooltipInput { enabled, disabled_reason, ellipsized, label, tooltip });
+    let disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
+    let resp =
+        ui_kit::show_domain_help_tooltip(ui, tokens, resp, enabled, disabled_reason, ellipsized, label, tooltip, ui_kit::TooltipMode::Standard);
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", label)
@@ -247,17 +209,17 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
     let en = spec.enabled;
     let sel = spec.selected;
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, en, sel, acc_lbl.clone()));
-    let disabled_reason = (!spec.enabled).then_some(tr(tokens.locale, "studio.disabled.modal_dialog_active"));
-    resp = studio_resolved_tooltip(
-        resp,
+    let disabled_reason = effective_disabled_reason(spec.enabled, None, tokens.locale);
+    resp = ui_kit::show_domain_help_tooltip(
+        ui,
         tokens,
-        StudioTooltipInput {
-            enabled: spec.enabled,
-            disabled_reason,
-            ellipsized,
-            label: spec.label,
-            tooltip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
-        },
+        resp,
+        spec.enabled,
+        disabled_reason,
+        ellipsized,
+        spec.label,
+        (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+        ui_kit::TooltipMode::Standard,
     );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
@@ -279,19 +241,9 @@ pub(in crate::egui_shell::trailing_studio) struct StudioTextInputSpec<'a> {
     pub(in crate::egui_shell::trailing_studio) enabled: bool,
 }
 
-/// Single-line `24 pt`-minimum text input recorded in `FrameInspectMeta` at `ZLayer::Workspace`.
+/// Single-line `24 pt`-minimum text input recorded in `FrameInspectMeta` at `ZLayer::Workspace`,
+/// with an optional domain-specific `disabled_reason` (`I4.7`).
 pub(in crate::egui_shell::trailing_studio) fn studio_text_input(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    text: &mut String,
-    spec: &StudioTextInputSpec<'_>,
-) -> egui::Response {
-    studio_text_input_with_reason(ui, tokens, meta, text, spec, None)
-}
-
-/// Single-line workspace text input with an optional domain-specific `disabled_reason` (`I4.7`).
-pub(in crate::egui_shell::trailing_studio) fn studio_text_input_with_reason(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
@@ -310,7 +262,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_text_input_with_reason(
     }
     let edit = crate::egui_shell::ui_kit::singleline_text_edit(text).id(spec.id).hint_text(spec.hint).desired_width(w).min_size(Vec2::new(w, min_h));
     let mut resp = crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| ui.add_enabled(spec.enabled, edit));
-    let eff_reason = (!spec.enabled).then(|| disabled_reason.unwrap_or_else(|| tr(tokens.locale, "studio.disabled.modal_dialog_active")));
+    let eff_reason = effective_disabled_reason(spec.enabled, disabled_reason, tokens.locale);
     if let Some(reason) = eff_reason {
         resp = ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec::new(spec.label).with_disabled_reason(reason));
     }
@@ -719,21 +671,9 @@ impl<'a, T> StudioSegmentedOption<'a, T> {
     }
 }
 
-/// Self-recording workspace segmented control that invokes `on_select(value)` when changed.
+/// Self-recording workspace segmented control that invokes `on_select(value)` when changed,
+/// with an optional domain-specific `disabled_reason` (`I4.7`).
 pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    sctx: &mut StudioCtx<'_>,
-    options: &[StudioSegmentedOption<'_, T>],
-    current: Option<T>,
-    default_tooltip: Option<&str>,
-    enabled: bool,
-    on_select: impl FnOnce(T),
-) {
-    studio_segmented_patch_row_with_reason(ui, sctx, options, current, (default_tooltip, None), enabled, on_select);
-}
-
-/// Self-recording workspace segmented control with an optional domain-specific `disabled_reason` (`I4.7`).
-pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row_with_reason<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     sctx: &mut StudioCtx<'_>,
     options: &[StudioSegmentedOption<'_, T>],
@@ -743,7 +683,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_segmented_patch_row_with_re
     on_select: impl FnOnce(T),
 ) {
     let (default_tooltip, disabled_reason) = tooltips;
-    let dis = (!enabled).then(|| disabled_reason.unwrap_or_else(|| tr(sctx.tokens.locale, "studio.disabled.modal_dialog_active")));
+    let dis = effective_disabled_reason(enabled, disabled_reason, sctx.tokens.locale);
     let seg_opts: Vec<crate::egui_shell::ui_kit::SegmentedOption<'_>> = options
         .iter()
         .map(|opt| crate::egui_shell::ui_kit::SegmentedOption {
@@ -885,21 +825,9 @@ pub(in crate::egui_shell::trailing_studio) struct StudioRangePairSpec<'a> {
     pub(in crate::egui_shell::trailing_studio) error_widget_id: &'a str,
 }
 
-/// Shared Min/Max range text-input pair with change/blur/Enter handling and inline error display.
+/// Shared Min/Max range text-input pair with change/blur/Enter handling, inline error display,
+/// and an optional domain-specific `disabled_reason` (`I4.7`).
 pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs(
-    ui: &mut egui::Ui,
-    sctx: &mut StudioCtx<'_>,
-    min_draft: &mut String,
-    max_draft: &mut String,
-    error: &mut Option<String>,
-    spec: &StudioRangePairSpec<'_>,
-    on_change: impl FnOnce(&str, &str, bool) -> Result<(), String>,
-) {
-    studio_range_pair_inputs_with_reason(ui, sctx, (min_draft, max_draft, error), spec, None, on_change);
-}
-
-/// Shared Min/Max range text-input pair with an optional domain-specific `disabled_reason` (`I4.7`).
-pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs_with_reason(
     ui: &mut egui::Ui,
     sctx: &mut StudioCtx<'_>,
     drafts: (&mut String, &mut String, &mut Option<String>),
@@ -917,7 +845,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs_with_reas
         if let Some(prefix) = spec.min.inline_prefix {
             row.label(prefix);
         }
-        let min_r = studio_text_input_with_reason(
+        let min_r = studio_text_input(
             row,
             sctx.tokens,
             sctx.meta,
@@ -935,7 +863,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_range_pair_inputs_with_reas
         if let Some(prefix) = spec.max.inline_prefix {
             row.label(prefix);
         }
-        let max_r = studio_text_input_with_reason(
+        let max_r = studio_text_input(
             row,
             sctx.tokens,
             sctx.meta,

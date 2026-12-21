@@ -10,7 +10,7 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::tr;
 
-use super::helpers::{StudioButtonSpec, StudioChipSpec, studio_chip, studio_full_button};
+use super::helpers::{StudioButtonSpec, StudioChipSpec, effective_disabled_reason, studio_chip, studio_full_button};
 use super::{InfoDownstreamRef, TrailingStudioContext, TrailingStudioEguiState};
 
 /// Scan `ProjectDocument` for every downstream sheet referencing constants or notes from `info`,
@@ -181,7 +181,7 @@ fn render_info_constant_editor_section(
     let locale = tokens.locale;
 
     ui.add_space(4.0);
-    let disabled_reason = (!ctx_in.enabled).then_some(tr(locale, "studio.disabled.modal_dialog_active"));
+    let disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
     let const_name_lbl = tr(locale, "inspector.info.constant_name");
     crate::egui_shell::ui_kit::input_border_scope(ui, tokens, |ui| {
         let name_resp = ui.add_enabled(

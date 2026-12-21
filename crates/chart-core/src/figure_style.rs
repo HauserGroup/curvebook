@@ -119,6 +119,9 @@ pub struct ResolvedFigureStyle {
     pub data_line_pt: f64,
     /// Fitted curves and distribution overlays (`1.5 pt` in `UnifiedV1`).
     pub fit_curve_pt: f64,
+    /// `true` when `fit_curve_pt` came from an explicit `stroke_roles.fit_curve_pt` override
+    /// (so an explicit `1.5 pt` is honored verbatim instead of using the `1.75 pt` XY emphasis default).
+    pub fit_curve_pt_explicit: bool,
     /// Identity lines, thresholds, zero lines, cut heights, quartile rules (`0.75 pt` in `UnifiedV1`).
     pub reference_pt: f64,
     /// Gridlines when enabled (`0.5 pt`).
@@ -181,6 +184,7 @@ pub const UNIFIED_V1_STYLE: ResolvedFigureStyle = ResolvedFigureStyle {
     error_bar_dash: curvebook_palette::LineDashStyle::Solid,
     data_line_pt: 1.0,
     fit_curve_pt: 1.5,
+    fit_curve_pt_explicit: false,
     reference_pt: 0.75,
     grid_pt: 0.5,
     arrow_pt: 1.0,
@@ -227,6 +231,7 @@ const LEGACY_V1_BASE: ResolvedFigureStyle = ResolvedFigureStyle {
     error_bar_dash: curvebook_palette::LineDashStyle::Solid,
     data_line_pt: 1.0,
     fit_curve_pt: 1.5,
+    fit_curve_pt_explicit: false,
     reference_pt: 0.75,
     grid_pt: 0.5,
     arrow_pt: 1.25,
@@ -359,6 +364,7 @@ impl ResolvedFigureStyle {
         }
         if let Some(v) = sr.fit_curve_pt {
             self.fit_curve_pt = v;
+            self.fit_curve_pt_explicit = true;
         }
         if let Some(v) = sr.reference_pt {
             self.reference_pt = v;
@@ -406,44 +412,46 @@ impl ResolvedFigureStyle {
     }
 
     /// Resolve an error-bar stroke width following the `F2.7` cascade:
-    /// an explicit series-level override (differing from the `1.0 pt` built-in default) wins;
-    /// otherwise inherit `self.error_bar_pt`.
+    /// an explicit `Some(pt)` series-level override wins; otherwise inherit `self.error_bar_pt`.
     #[must_use]
-    pub fn resolve_error_bar_stroke_pt(&self, stored_pt: f64) -> f64 {
-        const DEFAULT_EB_STROKE_PT: f64 = 1.0;
-        if (stored_pt - DEFAULT_EB_STROKE_PT).abs() <= 1e-9 { self.error_bar_pt } else { stored_pt }
+    pub fn resolve_error_bar_stroke_pt(&self, stored_pt: Option<f64>) -> f64 {
+        stored_pt.unwrap_or(self.error_bar_pt)
     }
 
     /// Resolve an error-bar cap width following the `F2.7` cascade:
-    /// an explicit series-level override (differing from the `4.0 pt` built-in default) wins;
-    /// otherwise inherit `self.error_cap_width_pt`.
+    /// an explicit `Some(pt)` series-level override wins; otherwise inherit `self.error_cap_width_pt`.
     #[must_use]
-    pub fn resolve_error_cap_width_pt(&self, stored_pt: f64) -> f64 {
-        const DEFAULT_EB_CAP_PT: f64 = 4.0;
-        if (stored_pt - DEFAULT_EB_CAP_PT).abs() <= 1e-9 { self.error_cap_width_pt } else { stored_pt }
+    pub fn resolve_error_cap_width_pt(&self, stored_pt: Option<f64>) -> f64 {
+        stored_pt.unwrap_or(self.error_cap_width_pt)
     }
 
     /// Resolve an error-bar dash style following the `F2.7` cascade:
-    /// an explicit non-solid series dash wins; otherwise inherit `self.error_bar_dash`.
+    /// an explicit `Some(dash)` series-level override wins; otherwise inherit `self.error_bar_dash`.
     #[must_use]
-    pub fn resolve_error_bar_dash(&self, stored: curvebook_palette::LineDashStyle) -> curvebook_palette::LineDashStyle {
-        if stored == curvebook_palette::LineDashStyle::Solid { self.error_bar_dash } else { stored }
+    pub fn resolve_error_bar_dash(&self, stored: Option<curvebook_palette::LineDashStyle>) -> curvebook_palette::LineDashStyle {
+        stored.unwrap_or(self.error_bar_dash)
     }
 
     /// Resolve a series marker style following the `F2.7` cascade:
-    /// explicit per-series overrides (differing from built-in `5.0 pt` diameter, `1.0 pt` outline,
-    /// or default cyclic shape) win; otherwise inherit from `self`.
+    /// explicit per-series overrides (flagged in `overrides` or differing from built-in defaults)
+    /// win; otherwise inherit from `self`.
     #[must_use]
-    pub fn resolve_marker_style(&self, mut marker: MarkerStyle, series_idx: Option<usize>) -> MarkerStyle {
+    pub fn resolve_marker_style(
+        &self,
+        mut marker: MarkerStyle,
+        series_idx: Option<usize>,
+        overrides: curvebook_doc::SeriesStyleOverrideFlags,
+    ) -> MarkerStyle {
         const DEFAULT_DIAMETER_PT: f64 = 5.0;
         const DEFAULT_OUTLINE_PT: f64 = 1.0;
-        if (marker.size_pt - DEFAULT_DIAMETER_PT).abs() <= 1e-9 {
+        if !overrides.marker_size_pt && (marker.size_pt - DEFAULT_DIAMETER_PT).abs() <= 1e-9 {
             marker.size_pt = self.marker_diameter_pt;
         }
-        if (marker.stroke_width_pt - DEFAULT_OUTLINE_PT).abs() <= 1e-9 {
+        if !overrides.marker_stroke_width_pt && (marker.stroke_width_pt - DEFAULT_OUTLINE_PT).abs() <= 1e-9 {
             marker.stroke_width_pt = self.marker_outline_pt;
         }
-        if let Some(idx) = series_idx
+        if !overrides.marker_shape
+            && let Some(idx) = series_idx
             && self.marker_shape_cycle.is_custom()
             && marker.shape == curvebook_doc::default_marker_shape(idx)
         {
@@ -454,16 +462,22 @@ impl ResolvedFigureStyle {
 
     /// Resolve a connecting-line stroke width following the `F2.7` cascade against `default_pt`.
     #[must_use]
-    pub fn resolve_data_line_pt(&self, stored_pt: f64, default_pt: f64) -> f64 {
-        if (stored_pt - default_pt).abs() <= 1e-9 { self.data_line_pt } else { stored_pt }
+    pub fn resolve_data_line_pt(&self, stored_pt: f64, default_pt: f64, explicit: bool) -> f64 {
+        if explicit || (stored_pt - default_pt).abs() > 1e-9 { stored_pt } else { self.data_line_pt }
     }
 
     /// Resolve the XY fitted-curve stroke width: preserves the `1.75 pt` XY fitted-curve emphasis
-    /// when `fit_curve_pt` is at the un-overridden `1.5 pt` default, and honors any explicit
-    /// `stroke_roles.fit_curve_pt` override.
+    /// when `fit_curve_pt` is un-overridden at the `1.5 pt` default, and honors any explicit
+    /// `stroke_roles.fit_curve_pt` override (including an explicit `1.5 pt`).
     #[must_use]
     pub fn resolve_xy_fit_curve_pt(&self) -> f64 {
-        if (self.fit_curve_pt - 1.5).abs() <= 1e-9 { 1.75 } else { self.fit_curve_pt }
+        if self.fit_curve_pt_explicit {
+            self.fit_curve_pt
+        } else if (self.fit_curve_pt - 1.5).abs() <= 1e-9 {
+            1.75
+        } else {
+            self.fit_curve_pt
+        }
     }
 
     /// Project this resolved style into [`FigureTypography`] (backwards-compatible adapter for `R20.5` fit summary).
@@ -552,5 +566,46 @@ mod tests {
                 assert_eq!(doc.spacing_xl_pt, chart.spacing_xl_pt);
             }
         }
+    }
+
+    #[test]
+    fn explicit_default_valued_overrides_beat_graph_style_roles() {
+        let mut style = UNIFIED_V1_STYLE;
+        let mut overrides = FigureStyle::default();
+        overrides.marker_role.diameter_pt = Some(7.0);
+        overrides.marker_role.outline_pt = Some(2.0);
+        overrides.marker_role.shape_cycle = Some(vec![MarkerShape::Diamond]);
+        overrides.stroke_roles.error_bar_pt = Some(2.5);
+        overrides.stroke_roles.error_cap_width_pt = Some(8.0);
+        overrides.stroke_roles.error_bar_dash = Some(curvebook_palette::LineDashStyle::Dashed);
+        overrides.stroke_roles.fit_curve_pt = Some(1.5);
+        style.apply_overrides(&overrides);
+
+        let default_marker = MarkerStyle::default();
+        let inherited = style.resolve_marker_style(default_marker, Some(0), curvebook_doc::SeriesStyleOverrideFlags::default());
+        assert_eq!(inherited.size_pt, 7.0);
+        assert_eq!(inherited.stroke_width_pt, 2.0);
+        assert_eq!(inherited.shape, MarkerShape::Diamond);
+
+        let explicit_flags = curvebook_doc::SeriesStyleOverrideFlags {
+            marker_shape: true,
+            marker_size_pt: true,
+            marker_stroke_width_pt: true,
+            line_stroke_width_pt: true,
+        };
+        let explicit = style.resolve_marker_style(default_marker, Some(0), explicit_flags);
+        assert_eq!(explicit.size_pt, 5.0);
+        assert_eq!(explicit.stroke_width_pt, 1.0);
+        assert_eq!(explicit.shape, MarkerShape::Circle);
+
+        assert_eq!(style.resolve_error_bar_stroke_pt(None), 2.5);
+        assert_eq!(style.resolve_error_bar_stroke_pt(Some(1.0)), 1.0);
+        assert_eq!(style.resolve_error_cap_width_pt(None), 8.0);
+        assert_eq!(style.resolve_error_cap_width_pt(Some(4.0)), 4.0);
+        assert_eq!(style.resolve_error_bar_dash(None), curvebook_palette::LineDashStyle::Dashed);
+        assert_eq!(style.resolve_error_bar_dash(Some(curvebook_palette::LineDashStyle::Solid)), curvebook_palette::LineDashStyle::Solid);
+
+        assert_eq!(UNIFIED_V1_STYLE.resolve_xy_fit_curve_pt(), 1.75);
+        assert_eq!(style.resolve_xy_fit_curve_pt(), 1.5);
     }
 }

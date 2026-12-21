@@ -682,7 +682,7 @@ fn gap_02_08_before_after_missing_cells_keep_slot_extents_aligned() -> TestResul
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
 
     let scene = compile_graph(&gs, &doc)?;
@@ -742,7 +742,7 @@ fn gap_02_08_before_after_missing_cells_keep_slot_extents_aligned() -> TestResul
         hide_if_non_significant: false,
         stroke_width_pt: 1.0,
         font_size_pt: 8.5,
-        bracket_step_pt: 14.0,
+        bracket_step_pt: Some(14.0),
     });
     let sc_g = compile_graph(&gs_g, &doc_g)?;
     let low_peak_y = sc_g.plotted_points.iter().find(|p| p.source_cell.col == 1).expect("Low point").center_pt.y;

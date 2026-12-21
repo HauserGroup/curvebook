@@ -6,12 +6,13 @@ use curvebook_palette::{LineDashStyle, Rgba8};
 use egui::Ui;
 
 use crate::dialogs_canvas::FormatImageDialogState;
-use crate::egui_shell::UiIntent;
+use crate::egui_shell::form_ctx::{FormCtx, ModalButtonSpec};
+use crate::egui_shell::{FrameInspectMeta, UiIntent};
 use crate::grid_view::parse_localized_number_input;
 use crate::i18n::{LocalePreset, format_localized_draft_f64, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use super::helpers::{ButtonEntry, GraphModalCtx, modal_label_with_tooltip, record_button, record_button_with_tooltip};
+use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
 /// Format a numeric value for an `egui::DragValue` respecting `preset.decimal_separator` (`AUD-10-52`).
 pub(super) fn format_drag_value_localized(val: f64, preset: &LocalePreset) -> String {
@@ -389,21 +390,21 @@ pub(super) fn render_equalize_scaling_body(ui: &mut Ui, gctx: &mut GraphModalCtx
             ("explicit_percent", "explicit", "r13.equalize.explicit_pct", "tooltip.graph.equalize.explicit"),
         ] {
             let lbl = tr(gctx.locale, lbl_key);
-            if record_button_with_tooltip(
-                ui,
-                gctx.meta,
-                ButtonEntry {
-                    widget_id: &format!("equalize_scaling.mode.{btn_slug}"),
-                    label: lbl,
-                    command_id: None,
-                    selected: draft.mode == mode_slug,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                gctx.tokens,
-                tr(gctx.locale, tip_key),
-            )
-            .clicked()
+            if FormCtx::modal(ui, gctx.tokens, gctx.meta)
+                .modal_button_with_tooltip(
+                    ModalButtonSpec {
+                        widget_id: &format!("equalize_scaling.mode.{btn_slug}"),
+                        label: lbl,
+                        command_id: None,
+                        selected: draft.mode == mode_slug,
+                        enabled: true,
+                        disabled_reason: None,
+                        primary: false,
+                        ranked: true,
+                    },
+                    tr(gctx.locale, tip_key),
+                )
+                .clicked()
             {
                 draft.mode = mode_slug.to_owned();
                 dirty = true;
@@ -572,12 +573,8 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(6.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(
-            ui,
-            gctx.tokens,
-            tr(gctx.locale, "r13.table.outer_border"),
-            tr(gctx.locale, "tooltip.graph.embedded_table.outer_border"),
-        );
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "r13.table.outer_border"), tr(gctx.locale, "tooltip.graph.embedded_table.outer_border"));
         for (slug, lbl, w) in [("0", "0 pt", 0.0_f64), ("05", "0.5 pt", 0.5), ("075", "0.75 pt", 0.75), ("15", "1.5 pt", 1.5)] {
             if record_button(
                 ui,
@@ -603,7 +600,8 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "r13.table.gridlines"), tr(gctx.locale, "tooltip.graph.embedded_table.gridlines"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "r13.table.gridlines"), tr(gctx.locale, "tooltip.graph.embedded_table.gridlines"));
         for (slug, lbl, w) in [("0", "0 pt", 0.0_f64), ("05", "0.5 pt", 0.5), ("1", "1 pt", 1.0)] {
             if record_button(
                 ui,
@@ -629,7 +627,8 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "r13.table.fill"), tr(gctx.locale, "tooltip.graph.embedded_table.fill"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "r13.table.fill"), tr(gctx.locale, "tooltip.graph.embedded_table.fill"));
         for (slug, lbl_key, fill) in [
             ("white", "r13.fg.paper_white", Some(Rgba8::WHITE)),
             ("cream", "r13.fg.paper_cream", Some(Rgba8::rgb(250, 248, 242))),
@@ -660,12 +659,8 @@ fn render_embedded_table_border_and_fill(ui: &mut Ui, gctx: &mut GraphModalCtx<'
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(
-            ui,
-            gctx.tokens,
-            tr(gctx.locale, "r13.table.border_color"),
-            tr(gctx.locale, "tooltip.graph.embedded_table.border_color"),
-        );
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "r13.table.border_color"), tr(gctx.locale, "tooltip.graph.embedded_table.border_color"));
         for (slug, lbl, col) in
             [("black", "Black", Rgba8::BLACK), ("slate", "Slate", Rgba8::rgb(71, 85, 105)), ("navy", "Navy", Rgba8::rgb(30, 58, 138))]
         {
@@ -833,7 +828,8 @@ fn render_format_image_geometry(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
         ui.set_max_width(gctx.body_w);
-        modal_label_with_tooltip(ui, gctx.tokens, tr(gctx.locale, "r13.image.rotation"), tr(gctx.locale, "tooltip.graph.format_image.rotation"));
+        FormCtx::modal(ui, gctx.tokens, &mut FrameInspectMeta::default())
+            .label_with_tooltip(tr(gctx.locale, "r13.image.rotation"), tr(gctx.locale, "tooltip.graph.format_image.rotation"));
         for deg in [0.0_f64, 90.0, 180.0, 270.0] {
             let lbl = format!("{}°", deg as i32);
             if record_button(
