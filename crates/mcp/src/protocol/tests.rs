@@ -624,15 +624,15 @@ fn serve_concurrent_bounds_frame_count_and_bytes_under_flood() {
             let _ = in_tx.send(format!("{active_req}\n").into_bytes());
             assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
 
-            // Flood 20 valid frames while request 1 is blocked.
+            // Flood 20 valid queued frames while request 1 is blocked.
             for id in 2..=21 {
-                let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping" });
-                let _ = in_tx.send(format!("{ping}\n").into_bytes());
+                let req = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" });
+                let _ = in_tx.send(format!("{req}\n").into_bytes());
             }
             // Wait until the reader thread has pulled all 21 chunks (1 active + 20 flooded).
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 21, Duration::from_secs(5)), "reader did not drain flooded chunks");
             // Send one more frame so we know the 21st chunk was fully parsed and enqueued/dropped.
-            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 22, "method": "ping" })).into_bytes());
+            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 22, "method": "tools/list" })).into_bytes());
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 22, Duration::from_secs(5)));
             std::thread::sleep(Duration::from_millis(10));
 
@@ -686,8 +686,8 @@ fn serve_concurrent_bounds_frame_count_and_bytes_under_flood() {
 
             let pad = "p".repeat(160);
             for id in 2..=11 {
-                let ping = json!({ "jsonrpc": "2.0", "id": id, "method": "ping", "params": { "pad": pad } });
-                let _ = in_tx.send(format!("{ping}\n").into_bytes());
+                let req = json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": { "pad": pad } });
+                let _ = in_tx.send(format!("{req}\n").into_bytes());
             }
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 11, Duration::from_secs(5)));
             std::thread::sleep(Duration::from_millis(10));
@@ -784,9 +784,9 @@ fn serve_concurrent_delivers_cancellation_when_data_queue_is_full() {
         let _ = in_tx.send(format!("{active}\n").into_bytes());
         assert!(started_rx.recv_timeout(Duration::from_secs(5)).is_ok(), "active request did not start");
 
-        // Completely fill and overflow max_queued_frames = 2 with 10 ping requests.
+        // Completely fill and overflow max_queued_frames = 2 with 10 queued requests.
         for id in 100..=109 {
-            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).into_bytes());
+            let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })).into_bytes());
         }
         assert!(wait_for_atomic_at_least(&chunks_for_sender, 11, Duration::from_secs(5)));
         std::thread::sleep(Duration::from_millis(10));
@@ -860,12 +860,14 @@ fn serve_concurrent_releases_capacity_and_exits_reader_on_dispatch_error_eof_and
 
         let replies: Vec<Value> = String::from_utf8(output).expect("utf8").lines().map(|l| serde_json::from_str(l).expect("json")).collect();
         assert_eq!(replies.len(), 5);
-        assert_eq!(replies[0]["error"]["code"], json!(ERR_PARSE_ERROR));
-        assert_eq!(replies[1]["error"]["code"], json!(ERR_INVALID_REQUEST));
-        assert_eq!(replies[2]["error"]["code"], json!(ERR_METHOD_NOT_FOUND));
-        assert_eq!(replies[3]["error"]["code"], json!(ERR_INVALID_PARAMS));
-        assert_eq!(replies[4]["id"], json!(4));
-        assert_eq!(replies[4]["result"], json!({}));
+        let ping_reply = replies.iter().find(|r| r["id"] == json!(4)).expect("ping reply id 4");
+        assert_eq!(ping_reply["result"], json!({}));
+        let err_replies: Vec<&Value> = replies.iter().filter(|r| r["id"] != json!(4)).collect();
+        assert_eq!(err_replies.len(), 4);
+        assert_eq!(err_replies[0]["error"]["code"], json!(ERR_PARSE_ERROR));
+        assert_eq!(err_replies[1]["error"]["code"], json!(ERR_INVALID_REQUEST));
+        assert_eq!(err_replies[2]["error"]["code"], json!(ERR_METHOD_NOT_FOUND));
+        assert_eq!(err_replies[3]["error"]["code"], json!(ERR_INVALID_PARAMS));
     }
 
     // 2. Failing Write (BrokenPipe) immediately clears buffered frames/bytes via RAII guard and exits reader cleanly.
@@ -894,7 +896,7 @@ fn serve_concurrent_releases_capacity_and_exits_reader_on_dispatch_error_eof_and
 
             // Buffer 4 frames + 2 overload frames while request 1 is active.
             for id in 2..=7 {
-                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "ping" })).into_bytes());
+                let _ = in_tx.send(format!("{}\n", json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" })).into_bytes());
             }
             assert!(wait_for_atomic_at_least(&chunks_for_sender, 7, Duration::from_secs(5)));
             std::thread::sleep(Duration::from_millis(10));
