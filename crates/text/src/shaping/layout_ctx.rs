@@ -9,12 +9,28 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use harfrust::Buffer;
+use harfrust::{Buffer, Direction, Language, Script, ShapePlan};
 
 use crate::glyph_paths::{GlyphOutlineCmd, outline_ttf_glyph_unit_em_by_gid};
 
 use super::ot_shape::{ExportFaceTier, OtShapedGlyph};
 use super::{LoadedFontFace, MAX_OUTLINE_CACHE_ENTRIES, OutlineCacheKey};
+
+/// Maximum number of compiled `harfrust::ShapePlan` entries retained per [`TextLayoutContext`].
+pub(crate) const MAX_SHAPE_PLANS: usize = 64;
+
+/// Cache key identifying a compiled [`harfrust::ShapePlan`] for a loaded SFNT face and run properties.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ShapePlanCacheKey {
+    pub(crate) face_uid: u64,
+    pub(crate) script: Option<Script>,
+    pub(crate) direction: Direction,
+    pub(crate) language: Option<Language>,
+    pub(crate) tabular_nums: bool,
+    pub(crate) kerning: bool,
+}
+
+pub(crate) type ShapePlanCache = BoundedFifoCache<ShapePlanCacheKey, ShapePlan, MAX_SHAPE_PLANS>;
 
 #[derive(Debug)]
 pub(crate) struct BoundedFifoCache<K, V, const CAP: usize> {
@@ -28,9 +44,9 @@ impl<K, V, const CAP: usize> Default for BoundedFifoCache<K, V, CAP> {
     }
 }
 
-impl<K: Eq + std::hash::Hash + Copy, V: Clone, const CAP: usize> BoundedFifoCache<K, V, CAP> {
-    pub(super) fn get(&self, key: K) -> Option<V> {
-        self.entries.get(&key).cloned()
+impl<K: Eq + std::hash::Hash + Clone, V, const CAP: usize> BoundedFifoCache<K, V, CAP> {
+    pub(super) fn get_ref(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
     }
 
     pub(super) fn len(&self) -> usize {
@@ -48,7 +64,7 @@ impl<K: Eq + std::hash::Hash + Copy, V: Clone, const CAP: usize> BoundedFifoCach
     }
 
     pub(super) fn insert(&mut self, key: K, value: V) {
-        if let Entry::Occupied(mut occupied) = self.entries.entry(key) {
+        if let Entry::Occupied(mut occupied) = self.entries.entry(key.clone()) {
             occupied.insert(value);
             return;
         }
@@ -57,12 +73,31 @@ impl<K: Eq + std::hash::Hash + Copy, V: Clone, const CAP: usize> BoundedFifoCach
         {
             self.entries.remove(&evicted);
         }
-        self.order.push_back(key);
+        self.order.push_back(key.clone());
         self.entries.insert(key, value);
+    }
+
+    pub(super) fn insert_and_get(&mut self, key: K, value: V) -> Option<&V> {
+        if !self.entries.contains_key(&key) {
+            if self.entries.len() >= CAP
+                && let Some(evicted) = self.order.pop_front()
+            {
+                self.entries.remove(&evicted);
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key.clone(), value);
+        self.entries.get(&key)
     }
 }
 
-/// Reusable scratch arena and bounded glyph-outline cache for text shaping and outlining.
+impl<K: Eq + std::hash::Hash + Copy, V: Clone, const CAP: usize> BoundedFifoCache<K, V, CAP> {
+    pub(super) fn get(&self, key: K) -> Option<V> {
+        self.entries.get(&key).cloned()
+    }
+}
+
+/// Reusable scratch arena and bounded glyph-outline / shape-plan caches for text shaping and outlining.
 ///
 /// Embed one `TextLayoutContext` per render session, export worker, or UI layout pass and pass
 /// `&mut ctx` to [`crate::SystemFontSet::measure_with_ctx`],
@@ -74,6 +109,7 @@ pub struct TextLayoutContext {
     pub(crate) export_run_scratch: Vec<(usize, usize, Option<ExportFaceTier>)>,
     pub(crate) ot_glyph_scratch: Vec<OtShapedGlyph>,
     pub(crate) outline_cache: BoundedFifoCache<OutlineCacheKey, Option<Arc<[GlyphOutlineCmd]>>, MAX_OUTLINE_CACHE_ENTRIES>,
+    pub(crate) shape_plans: ShapePlanCache,
 }
 
 impl std::fmt::Debug for TextLayoutContext {
@@ -83,6 +119,7 @@ impl std::fmt::Debug for TextLayoutContext {
             .field("export_run_scratch_cap", &self.export_run_scratch.capacity())
             .field("ot_glyph_scratch_cap", &self.ot_glyph_scratch.capacity())
             .field("outline_cache_len", &self.outline_cache.len())
+            .field("shape_plan_cache_len", &self.shape_plans.len())
             .finish_non_exhaustive()
     }
 }
@@ -94,7 +131,7 @@ impl Default for TextLayoutContext {
 }
 
 impl TextLayoutContext {
-    /// Create a fresh [`TextLayoutContext`] with empty reusable scratch buffers and outline cache.
+    /// Create a fresh [`TextLayoutContext`] with empty reusable scratch buffers and caches.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -103,6 +140,7 @@ impl TextLayoutContext {
             export_run_scratch: Vec::new(),
             ot_glyph_scratch: Vec::new(),
             outline_cache: BoundedFifoCache::default(),
+            shape_plans: BoundedFifoCache::default(),
         }
     }
 
@@ -123,6 +161,17 @@ impl TextLayoutContext {
     #[must_use]
     pub fn outline_cache_len(&self) -> usize {
         self.outline_cache.len()
+    }
+
+    /// Clear all cached compiled `harfrust::ShapePlan` entries owned by this context.
+    pub fn clear_shape_plan_cache(&mut self) {
+        self.shape_plans.clear();
+    }
+
+    /// Number of compiled `harfrust::ShapePlan` entries currently cached in this context.
+    #[must_use]
+    pub fn shape_plan_cache_len(&self) -> usize {
+        self.shape_plans.len()
     }
 
     /// Look up or decode the unit-em outline for `(face.face_uid, gid)` in `cache`.

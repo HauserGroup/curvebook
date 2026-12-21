@@ -398,7 +398,7 @@ struct ExportTypographyResolver<'a, 'b, 'c> {
 impl ExportTypographyResolver<'_, '_, '_> {
     fn shape_export_run(&mut self, face: &LoadedFontFace, slice: &str) -> bool {
         let opts = OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true };
-        shape_sfnt_run_into(face, slice, opts, &mut self.layout_ctx.harf_buf, &mut self.layout_ctx.ot_glyph_scratch)
+        shape_sfnt_run_into(face, slice, opts, self.layout_ctx)
     }
 
     fn outline_face_gid(&mut self, face: &LoadedFontFace, req: GidOutlineRequest) -> Option<Vec<GlyphOutlineCmd>> {
