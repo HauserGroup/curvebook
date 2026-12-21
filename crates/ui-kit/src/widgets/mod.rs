@@ -125,16 +125,34 @@ pub struct WhyPopupSpec<'a> {
     pub order: egui::Order,
 }
 
-/// Floating **Why?** explanation popup card with `×` dismiss button and `Copy` action (`V3.3`, `V3.6`).
+#[derive(Clone, Copy, Debug)]
+struct SavedWhyPopupLifecycle {
+    opened_pass: u64,
+    last_seen_pass: u64,
+}
+
+/// Floating **Why?** explanation popup card with `×` dismiss button, `Esc` / outside-click
+/// dismissal (`I3.3`), opener focus restore (`I3.2`), instant appearance (`.fade_in(false)`,
+/// `V9.1`), and `Copy` action (`V3.3`, `V3.6`).
 ///
-/// Returns `true` when the `×` dismiss button was clicked.
+/// Returns `true` when dismissed via `×`, `Esc`, or an outside click.
 pub fn show_why_explanation_popup(ctx: &Context, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: WhyPopupSpec<'_>) -> bool {
-    let mut dismissed = false;
+    capture_popover_opener(ctx, spec.area_id, None);
+    let pass_nr = ctx.cumulative_pass_nr();
+    let lifecycle_key = spec.area_id.with("why_popup_lifecycle");
+    let opened_pass = ctx.data_mut(|d| {
+        let prev = d.get_temp::<SavedWhyPopupLifecycle>(lifecycle_key).filter(|s| pass_nr.saturating_sub(s.last_seen_pass) <= 2);
+        let opened_pass = prev.map_or(pass_nr, |s| s.opened_pass);
+        d.insert_temp(lifecycle_key, SavedWhyPopupLifecycle { opened_pass, last_seen_pass: pass_nr });
+        opened_pass
+    });
+
+    let mut close_x_clicked = false;
     let m = tokens.metrics;
     #[allow(clippy::cast_possible_truncation)]
     let pad = m.space_md as i8;
     let inner_w = (spec.width - f32::from(pad) * 2.0).max(160.0);
-    egui::Area::new(spec.area_id).order(spec.order).fixed_pos(spec.pos).show(ctx, |pop_ui| {
+    let area_resp = egui::Area::new(spec.area_id).order(spec.order).fixed_pos(spec.pos).fade_in(false).show(ctx, |pop_ui| {
         let edge = if matches!(tokens.mode, crate::theme::UiThemeMode::Dark) { tokens.card_edge } else { spec.border_color };
         show_elevated_frame(pop_ui, tokens, egui::Margin::same(pad), CornerRadius::same(m.radius_lg), edge, tokens.elevation_float, |ui| {
             ui.set_width(inner_w);
@@ -176,7 +194,7 @@ pub fn show_why_explanation_popup(ctx: &Context, tokens: &Tokens, meta: &mut Fra
                             },
                         );
                         if close_resp.clicked() {
-                            dismissed = true;
+                            close_x_clicked = true;
                         }
                     });
                 });
@@ -198,6 +216,26 @@ pub fn show_why_explanation_popup(ctx: &Context, tokens: &Tokens, meta: &mut Fra
             });
         });
     });
+
+    let popup_rect = area_resp.response.rect;
+    let a11y_label = if spec.summary.trim().is_empty() { spec.detail.to_owned() } else { spec.summary.to_owned() };
+    area_resp.response.widget_info(move || WidgetInfo::labeled(Role::Dialog, true, a11y_label.clone()));
+
+    let esc_pressed = consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Escape);
+    let outside_clicked = pass_nr > opened_pass
+        && ctx.input(|i| {
+            i.pointer.primary_clicked() && i.pointer.interact_pos().or_else(|| i.pointer.latest_pos()).is_some_and(|p| !popup_rect.contains(p))
+        });
+
+    let dismissed = close_x_clicked || esc_pressed || outside_clicked;
+    if dismissed {
+        ctx.data_mut(|d| d.remove::<SavedWhyPopupLifecycle>(lifecycle_key));
+        if close_x_clicked || esc_pressed {
+            let _ = restore_popover_opener(ctx, spec.area_id);
+        } else {
+            clear_popover_opener(ctx, spec.area_id);
+        }
+    }
     dismissed
 }
 

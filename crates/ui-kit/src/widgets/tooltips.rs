@@ -7,6 +7,7 @@ use crate::Tokens;
 
 const MAX_TOOLTIP_WIDTH_PT: f32 = 280.0;
 const PANE_HEADER_RECTS_ID: &str = "cb_pane_header_rects_v1";
+const LAST_TOOLTIP_SHOWN_TIME_ID: &str = "cb_last_tooltip_shown_time_v1";
 
 #[derive(Clone, Default)]
 struct FramePaneHeaders {
@@ -185,7 +186,7 @@ pub fn should_dismiss_tooltip(ctx: &Context, resp: &Response) -> bool {
 
 fn paint_tooltip_shortcut_pill(ui: &mut Ui, tokens: &Tokens, shortcut: &str) {
     let m = tokens.metrics;
-    let pad_x = m.space_xs as i8 + 1;
+    let pad_x = m.space_xs as i8;
     let pad_y = m.space_xxs as i8;
     let border = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.border } else { Color32::TRANSPARENT };
     let fill = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.surface_recessed } else { Color32::TRANSPARENT };
@@ -231,9 +232,19 @@ fn render_tooltip_card(ui: &mut Ui, tokens: &Tokens, cleaned: CleanedTooltip<'_>
             }
         }
         if let Some(reason) = cleaned.disabled_reason {
-            ui.add(egui::Label::new(egui::RichText::new(reason).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(reason).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted),
+                )
+                .wrap(),
+            );
         } else if let Some(body) = cleaned.summary {
-            ui.add(egui::Label::new(egui::RichText::new(body).size(m.font_ui_small_pt).color(tokens.text_muted)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(body).size(m.font_ui_small_pt).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted),
+                )
+                .wrap(),
+            );
         }
     });
 }
@@ -324,7 +335,9 @@ pub fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpe
     let Some(cleaned) = clean_tooltip_spec(spec) else {
         return resp.clone();
     };
+    let grace_key = egui::Id::unique(LAST_TOOLTIP_SHOWN_TIME_ID);
     if should_dismiss_tooltip(&resp.ctx, resp) {
+        resp.ctx.data_mut(|d| d.remove::<f64>(grace_key));
         return resp.clone();
     }
     let in_open_popup_layer = resp.layer_id.order == egui::Order::Foreground && egui::Popup::is_any_open(&resp.ctx);
@@ -332,14 +345,23 @@ pub fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpe
     let use_always_open = matches!(mode, TooltipMode::ModalAlwaysOpen) || in_open_popup_layer || hdr_guard.is_some();
     if !use_always_open {
         let r = resp.clone();
+        let now = r.ctx.input(|i| i.time);
         if r.enabled() {
-            return r.on_hover_ui(|ui| render_tooltip_card(ui, tokens, cleaned));
+            return r.on_hover_ui(|ui| {
+                ui.ctx().data_mut(|d| d.insert_temp(grace_key, now));
+                render_tooltip_card(ui, tokens, cleaned);
+            });
         }
-        return r.on_disabled_hover_ui(|ui| render_tooltip_card(ui, tokens, cleaned));
+        return r.on_disabled_hover_ui(|ui| {
+            ui.ctx().data_mut(|d| d.insert_temp(grace_key, now));
+            render_tooltip_card(ui, tokens, cleaned);
+        });
     }
-    let delay = resp.ctx.global_style().interaction.tooltip_delay;
-    let (any_down, is_still, since_move, since_scroll, pointer_pos) = resp.ctx.input(|i| {
-        (i.pointer.any_down(), i.pointer.is_still(), i.pointer.time_since_last_movement(), i.time_since_last_scroll(), i.pointer.hover_pos())
+    let global_style = resp.ctx.global_style();
+    let delay = global_style.interaction.tooltip_delay;
+    let grace = f64::from(global_style.interaction.tooltip_grace_time);
+    let (now, any_down, is_still, since_move, since_scroll, pointer_pos) = resp.ctx.input(|i| {
+        (i.time, i.pointer.any_down(), i.pointer.is_still(), i.pointer.time_since_last_movement(), i.time_since_last_scroll(), i.pointer.hover_pos())
     });
     let is_hovered = if resp.enabled() {
         resp.hovered()
@@ -347,23 +369,21 @@ pub fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpe
         resp.contains_pointer() && pointer_pos.is_some_and(|pos| resp.ctx.layer_id_at(pos).is_none_or(|top| top == resp.layer_id))
     };
     let elapsed = since_move.min(since_scroll);
-    if is_hovered && !any_down && is_still {
-        if elapsed >= delay {
-            let anchor = if let Some(hdr) = hdr_guard {
-                let viewport = resp.ctx.content_rect();
-                let anchor_y = resp.rect.bottom().max(hdr.bottom()) + 4.0;
-                let anchor_x = resp.rect.left().min(viewport.right() - MAX_TOOLTIP_WIDTH_PT - 4.0).max(viewport.left() + 4.0);
-                egui::PopupAnchor::Position(egui::pos2(anchor_x, anchor_y))
-            } else if matches!(mode, TooltipMode::ModalAlwaysOpen) {
-                egui::PopupAnchor::Pointer
-            } else {
-                egui::PopupAnchor::ParentRect(resp.rect)
-            };
-            egui::Tooltip::always_open(resp.ctx.clone(), resp.layer_id, resp.id.with("hover_tooltip"), anchor)
-                .show(|ui| render_tooltip_card(ui, tokens, cleaned));
+    let in_grace = resp.ctx.data(|d| d.get_temp::<f64>(grace_key)).is_some_and(|last| last <= now && (now - last) <= grace);
+    if is_hovered && !any_down && (in_grace || (is_still && elapsed >= delay)) {
+        let anchor = if let Some(hdr) = hdr_guard {
+            let viewport = resp.ctx.content_rect();
+            let anchor_y = resp.rect.bottom().max(hdr.bottom()) + 4.0;
+            let anchor_x = resp.rect.left().min(viewport.right() - MAX_TOOLTIP_WIDTH_PT - 4.0).max(viewport.left() + 4.0);
+            egui::PopupAnchor::Position(egui::pos2(anchor_x, anchor_y))
         } else {
-            resp.ctx.request_repaint_after_secs((delay - elapsed).max(0.0));
-        }
+            egui::PopupAnchor::ParentRect(resp.rect)
+        };
+        resp.ctx.data_mut(|d| d.insert_temp(grace_key, now));
+        egui::Tooltip::always_open(resp.ctx.clone(), resp.layer_id, resp.id.with("hover_tooltip"), anchor)
+            .show(|ui| render_tooltip_card(ui, tokens, cleaned));
+    } else if is_hovered && !any_down && is_still {
+        resp.ctx.request_repaint_after_secs((delay - elapsed).max(0.0));
     }
     resp.clone()
 }

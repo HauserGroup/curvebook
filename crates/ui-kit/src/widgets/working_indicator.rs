@@ -264,61 +264,64 @@ pub fn show_busy_card(ctx: &Context, tokens: &Tokens, spec: BusyCardSpec<'_>) ->
     let btn_h = 24.0_f32;
     let rect = ctx.content_rect();
     let max_card_w = (rect.width() - 48.0).clamp_or_lo(240.0, 460.0);
-    let cancel_lbl = if spec.cancel_label.trim().is_empty() { "Cancel" } else { spec.cancel_label };
+    let cancel_lbl = if spec.cancel_label.trim().is_empty() { curvebook_i18n::tr(tokens.locale, "btn.cancel") } else { spec.cancel_label };
     let status_text =
         if let Some(detail) = spec.detail.filter(|d| !d.trim().is_empty()) { format!("{} — {detail}", spec.title) } else { spec.title.to_owned() };
 
     Area::new(Id::unique("desktop.busy_card"))
         .order(Order::Tooltip)
+        .fade_in(false)
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -(14.0 + spec.bottom_offset_pt.max(0.0))))
         .show(ctx, |ui| {
-            let frame_resp = egui::Frame::window(ui.style())
-                .fill(tokens.surface_card)
-                .stroke(Stroke::new(1.0, tokens.divider))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |row| {
-                    row.set_max_width(max_card_w);
-                    row.with_layout(Layout::left_to_right(Align::Center), |h| {
-                        h.spacing_mut().item_spacing.x = m.space_sm;
-                        let (anim_rect, _) = h.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                        paint_flexoki_ribbon_trace(h.painter(), anim_rect, tokens, spec.elapsed_secs);
+            #[allow(clippy::cast_possible_truncation)]
+            let card_margin = Margin::symmetric(m.space_lg as i8, m.space_md as i8);
+            let frame_resp = super::show_float_frame(ui, tokens, card_margin, egui::CornerRadius::same(m.radius_lg), |row| {
+                row.set_max_width(max_card_w);
+                row.with_layout(Layout::left_to_right(Align::Center), |h| {
+                    h.spacing_mut().item_spacing.x = m.space_md;
+                    let (anim_rect, _) = h.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                    paint_flexoki_ribbon_trace(h.painter(), anim_rect, tokens, spec.elapsed_secs);
 
-                        let text_max_w = (max_card_w - 140.0).max(120.0);
-                        h.scope(|text_ui| {
-                            text_ui.set_max_width(text_max_w);
-                            text_ui.vertical(|col| {
-                                col.spacing_mut().item_spacing.y = 2.0;
-                                col.add(Label::new(RichText::new(spec.title).font(body_font.clone()).color(tokens.text_primary)).wrap());
-                                let subline = match (spec.detail.filter(|d| !d.trim().is_empty()), spec.elapsed_secs >= 1.0) {
-                                    (Some(detail), true) => Some(format!("{detail} · {:.1} s", spec.elapsed_secs)),
-                                    (Some(detail), false) => Some(detail.to_owned()),
-                                    (None, true) => Some(format!("{:.1} s", spec.elapsed_secs)),
-                                    (None, false) => None,
-                                };
-                                if let Some(sub) = subline {
-                                    col.add(Label::new(RichText::new(sub).font(small_font.clone()).color(tokens.text_muted)).wrap());
+                    let text_max_w = (max_card_w - 140.0).max(120.0);
+                    h.scope(|text_ui| {
+                        text_ui.set_max_width(text_max_w);
+                        text_ui.vertical(|col| {
+                            col.spacing_mut().item_spacing.y = m.space_xxs;
+                            col.add(Label::new(RichText::new(spec.title).font(body_font.clone()).color(tokens.text_primary)).wrap());
+                            let subline = match (spec.detail.filter(|d| !d.trim().is_empty()), spec.elapsed_secs >= 1.0) {
+                                (Some(detail), true) => Some(format!("{detail} · {:.1} s", spec.elapsed_secs)),
+                                (Some(detail), false) => Some(detail.to_owned()),
+                                (None, true) => Some(format!("{:.1} s", spec.elapsed_secs)),
+                                (None, false) => None,
+                            };
+                            if let Some(sub) = subline {
+                                col.add(Label::new(RichText::new(sub).font(small_font.clone()).color(tokens.text_muted)).wrap());
+                            }
+                        });
+                    });
+
+                    if spec.can_cancel {
+                        h.add_space(m.space_xs);
+                        let mut cancel_spec = ButtonSpec::new(cancel_lbl).with_widget_id("desktop.busy_card.cancel");
+                        cancel_spec.width = ButtonWidth::FitText { min_w: 64.0, max_w: 140.0, pad_x: 20.0 };
+                        cancel_spec.height = btn_h;
+                        cancel_spec.font_size = m.font_ui_body_pt;
+                        cancel_spec.enabled = !spec.cancelling;
+                        cancel_spec.disabled_reason = spec.cancelling.then_some(spec.title);
+                        cancel_spec.z_layer = ZLayer::Tooltip;
+                        let (cancel_resp, hit) = secondary_button(h, tokens, None, cancel_spec);
+                        if let Some(resp) = cancel_resp.as_ref() {
+                            ctx.accesskit_node_builder(resp.id, |node| {
+                                node.set_label(cancel_lbl);
+                                if spec.cancelling {
+                                    node.set_description(spec.title.to_owned());
                                 }
                             });
-                        });
-
-                        if spec.can_cancel {
-                            h.add_space(m.space_xs);
-                            let mut cancel_spec = ButtonSpec::new(cancel_lbl).with_widget_id("desktop.busy_card.cancel");
-                            cancel_spec.width = ButtonWidth::FitText { min_w: 64.0, max_w: 140.0, pad_x: 20.0 };
-                            cancel_spec.height = btn_h;
-                            cancel_spec.font_size = m.font_ui_body_pt;
-                            cancel_spec.enabled = !spec.cancelling;
-                            cancel_spec.z_layer = ZLayer::Tooltip;
-                            let (cancel_resp, hit) = secondary_button(h, tokens, None, cancel_spec);
-                            if let Some(resp) = cancel_resp.as_ref() {
-                                ctx.accesskit_node_builder(resp.id, |node| {
-                                    node.set_label(cancel_lbl);
-                                });
-                            }
-                            out.cancel_clicked |= hit;
                         }
-                    });
+                        out.cancel_clicked |= hit;
+                    }
                 });
+            });
 
             let live_id = Id::unique("desktop.busy_card.live");
             let live_resp = ui.interact(Rect::from_min_size(frame_resp.response.rect.min, Vec2::splat(1.0)), live_id, Sense::hover());
