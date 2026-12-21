@@ -53,9 +53,9 @@ pub(super) fn modal_card_frame(tokens: &Tokens, margin_pt: f32) -> egui::Frame {
 /// share an exact baseline (`V4.11`, `V5.8`, `V6.7`).
 pub(super) fn paint_inline_row_text(ui: &mut Ui, text: &str, font: egui::FontId, color: egui::Color32, row_h: f32) {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x, row_h), egui::Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x, row_h), ui_kit::static_text_sense(ui));
     let y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley);
-    ui.painter().galley(egui::pos2(rect.left(), y), galley, color);
+    ui_kit::paint_static_text(ui, &resp, egui::pos2(rect.left(), y), galley, color);
 }
 
 /// Specification for the shared header lockup across `About`, `Cite`, `Help & Feedback`, and `User Manual`.
@@ -517,14 +517,20 @@ pub(super) fn render_cite_modal(
                     ui.add_space(tokens.metrics.space_md);
 
                     let mut readonly_ref = reference.as_str();
+                    #[allow(clippy::cast_possible_truncation)]
+                    let ref_frame = egui::Frame::new()
+                        .fill(tokens.surface_card)
+                        .stroke(modal_card_stroke(tokens))
+                        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                        .inner_margin(egui::Margin::same(tokens.metrics.space_sm as i8));
                     let edit_resp = ui.add(
                         ui_kit::multiline_text_edit(&mut readonly_ref)
                             .id_salt("dialog.cite.reference_text")
                             .font(egui::FontId::proportional(tokens.metrics.font_ui_body_pt))
                             .text_color(tokens.text_primary)
                             .background_color(tokens.surface_card)
-                            .frame(egui::Frame::NONE)
-                            .desired_width(card_w)
+                            .frame(ref_frame)
+                            .desired_width((card_w - tokens.metrics.space_sm * 2.0).max(100.0))
                             .desired_rows(2),
                     );
                     FormCtx::modal(ui, tokens, meta).record_if_visible(

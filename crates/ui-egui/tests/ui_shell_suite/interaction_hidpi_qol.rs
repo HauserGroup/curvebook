@@ -494,7 +494,7 @@ fn static_text_in_dialogs_and_hand_painted_captions_can_be_selected_and_copied()
     driver.click_widget_id("menu.help")?;
     driver.click_widget_id("menu.app.cite")?;
     assert_eq!(driver.state().app.canvas_dialogs.active_dialog, ActiveDialog::Cite);
-    let version_line = format!("{} {}", curvebook_doc::CURVEBOOK_CITATION.title, env!("CARGO_PKG_VERSION"));
+    let version_line = format!("Version {}", env!("CARGO_PKG_VERSION"));
     assert_eq!(drag_copy_rendered_text(&mut driver, &version_line)?.as_deref(), Some(version_line.as_str()));
     Ok(())
 }

@@ -404,12 +404,12 @@ fn query_primary_proportional_for(db: &fontdb::Database, platform: TargetFontPla
             fontdb::Family::SansSerif,
         ],
         TargetFontPlatform::Linux => &[
-            fontdb::Family::Name("Inter"),
-            fontdb::Family::Name("Noto Sans"),
-            fontdb::Family::Name("Liberation Sans"),
             fontdb::Family::Name("DejaVu Sans"),
+            fontdb::Family::Name("Liberation Sans"),
+            fontdb::Family::Name("Noto Sans"),
             fontdb::Family::Name("Ubuntu Sans"),
             fontdb::Family::Name("Ubuntu"),
+            fontdb::Family::Name("Inter"),
             fontdb::Family::SansSerif,
         ],
     };
