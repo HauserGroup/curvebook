@@ -115,7 +115,7 @@ checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
 name = "curvebook-doc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-math",
  "curvebook-palette",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-fit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-fit-models",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-fit-models"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-format"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "curvebook-doc",
@@ -152,17 +152,14 @@ dependencies = [
  "curvebook-format-core",
  "curvebook-format-pzfx",
  "curvebook-format-xlsx",
- "curvebook-math",
- "curvebook-palette",
  "curvebook-platform",
- "quick-xml",
  "serde",
  "serde_json",
 ]
 
 [[package]]
 name = "curvebook-format-archive"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-format-core",
@@ -175,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-format-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "curvebook-doc",
@@ -192,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-format-pzfx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-format-core",
@@ -202,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "curvebook-format-xlsx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-format-core",
@@ -223,21 +220,21 @@ dependencies = [
 
 [[package]]
 name = "curvebook-math"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "curvebook-palette"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "curvebook-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cap-std",
  "getrandom",
@@ -248,21 +245,19 @@ dependencies = [
 
 [[package]]
 name = "curvebook-transform-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
- "serde",
 ]
 
 [[package]]
 name = "curvebook-transform-formula"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "curvebook-doc",
  "curvebook-math",
  "curvebook-transform-core",
- "serde",
 ]
 
 [[package]]

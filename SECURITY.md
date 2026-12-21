@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-CurveBook is currently in pre-1.0 development (`0.2.0` / `0.2.*`). Security fixes go to the `main` branch only and ship in the next release; earlier `0.1.0-*` prerelease tags do not receive backports.
+CurveBook is currently in pre-1.0 development (`0.3.0` / `0.3.*`). Security fixes go to the `main` branch only and ship in the next release; earlier `0.1.0-*` and `0.2.*` tags do not receive backports.
 
 ## Reporting a vulnerability
 

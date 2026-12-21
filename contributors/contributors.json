@@ -2,14 +2,14 @@
   "schema": 1,
   "repo": "HauserGroup/curvebook",
   "branch": "main",
-  "head": "057c5f2a3fbd2f0735d5ca5abb2a208ab5310462",
-  "head_date": "2026-12-16T08:36:21+01:00",
-  "commits": 1582,
-  "unattributed_commits": 13,
+  "head": "075e887d4e4b7cacfa111d75445d42d5bc67dc9d",
+  "head_date": "2026-12-21T12:50:29+01:00",
+  "commits": 1690,
+  "unattributed_commits": 14,
   "contributors": [
     {
       "login": "jsture",
-      "commits": 1568
+      "commits": 1675
     },
     {
       "login": "pablobaceiredo",

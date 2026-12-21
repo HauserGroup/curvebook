@@ -99,8 +99,9 @@
           <nav class="toc" aria-label="On this page">
             <p class="toc-title">On this page</p>
             <ul>
-              <li><a href="#v0-2-0">v0.2.0 (Current release)</a></li>
-              <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Previous release)</a></li>
+              <li><a href="#v0-3-0">v0.3.0 (Current release)</a></li>
+              <li><a href="#v0-2-0">v0.2.0 (Previous release)</a></li>
+              <li><a href="#v0-1-0-beta-5">v0.1.0-beta.5 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-4">v0.1.0-beta.4 (Earlier release)</a></li>
               <li><a href="#v0-1-0-beta-3">v0.1.0-beta.3 (Earlier release; includes beta.2 hotfix notes)</a></li>
               <li><a href="#v0-1-0-beta-1">v0.1.0-beta.1 (Earlier release)</a></li>
@@ -110,8 +111,54 @@
 
         <hr>
 
+        <section id="v0-3-0" aria-labelledby="v0-3-0-title" tabindex="-1">
+          <p class="eyebrow">Current release · 2026-12-21</p>
+          <h2 id="v0-3-0-title">CurveBook v0.3.0</h2>
+          <p>CurveBook 0.3.0 upgrades publication graphing, desktop ergonomics, rendering performance, and numerical accuracy across the board—adding raincloud plots, bi-symmetric axes, frozen result sheets, a faster canvas and unified toolbar, redesigned Help and About dialogs, and cancellation-free curve-fitting math.</p>
+
+          <h3>Action needed</h3>
+          <ul>
+            <li><strong>Project schema v14:</strong> New figure styling options (raincloud plots, <code>symlog10</code> and <code>asinh</code> axes, aspect-ratio locks, pattern fills, diverging colour-map centring, layout gutters, reverse legend order, frozen result sheets, and linear replicate-fit modes) are saved in schema v14. CurveBook 0.3.0 opens every earlier <code>.curvebook</code> file automatically, while CurveBook 0.2.0 refuses to open v14 files so it cannot drop these settings silently. Update shared lab installations, or keep a backup copy before sharing project files with people on 0.2.0.</li>
+          </ul>
+
+          <h3>Highlights</h3>
+          <ul>
+            <li><strong>Expanded publication figures &amp; layouts:</strong> Add raincloud plots, bi-symmetric <code>symlog10</code> and <code>asinh</code> axes, diverging colour-map centring, fill patterns, semantic palette slots, layout gutters, reverse legend order, shared multi-panel legends, and full <strong>Apply Style From</strong> style transfer.</li>
+            <li><strong>Frozen result sheets &amp; sheet colour tags:</strong> Freeze any result sheet to lock its snapshot against upstream edits (showing a clear stale indicator when data changes), and tag sheets with colour badges in the Project Navigator.</li>
+            <li><strong>Faster, sharper desktop workspace:</strong> Zero-copy canvas uploads, compressed lazy translations, smart scrub-unit spinners with preset stops, physical <strong>Actual Print Size</strong> zoom, hold-<code>Space</code> canvas panning, command-aware Undo labels, and locale-aware CJK font fallback make everyday editing noticeably snappier.</li>
+            <li><strong>Redesigned dialogs, tooltips &amp; offline Releases link:</strong> Unified Material Symbols toolbar, bilingual Command Palette search across analyses and equations, in-situ statistical term definitions, hover tooltips across inspectors and dialogs, redesigned About, Cite, Help &amp; Feedback, and User Manual dialogs, and a zero-telemetry link to this Releases page.</li>
+            <li><strong>Hardened numerical accuracy &amp; typography:</strong> Eliminates catastrophic floating-point cancellation across curve-fitting models and normality calculations, adds cubic-Bezier curve fitting and hit-testing, and upgrades OpenType text shaping and compact deduplicated SVG/PDF exports.</li>
+          </ul>
+
+          <h3>Improvements</h3>
+          <ul>
+            <li><strong>Data &amp; analysis options:</strong> Choose whether linear regression fits individual replicates or row means, preserve literal text and categorical entries on edit/paste/import, and see clearer “did you mean?” suggestions in the CLI and local AI assistant tools.</li>
+            <li><strong>English-first localization:</strong> Unreviewed interface languages are now opt-in under <strong>View › Show Draft Languages</strong>, while English, Spanish, and Danish stay available by default.</li>
+            <li><strong>Resilient desktop &amp; automation workflows:</strong> Strengthened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path checks, and consistent CLI/batch/MCP command parity.</li>
+          </ul>
+
+          <h3>Fixes</h3>
+          <ul>
+            <li><strong>Dialogs, banners &amp; copy:</strong> Fixed results ambiguity banner placement, Analyze Data dialog subtitles, leaked internal wording, linear Y-axis auto-range, delimited import reparse ordering, cascade delete, and narrow/high-DPI modal sizing.</li>
+            <li><strong>XY error bars &amp; visual polish:</strong> XY error bars now inherit series colour by default, small-<em>n</em> 95% CI displays stay consistent across plot types, and preview aspect ratios, bracket subtitles, and Z-order glyphs align cleanly.</li>
+          </ul>
+
+          <h3>Known issues</h3>
+          <ul>
+            <li><strong>Draft translations:</strong> Interface languages other than English, Spanish, and Danish carry a Draft label until native scientific review finishes.</li>
+            <li><strong>FreeBSD scope:</strong> The FreeBSD archive includes the command-line tool and MCP server without the desktop GUI.</li>
+          </ul>
+
+          <div class="action-row">
+            <a class="button primary" href="https://github.com/HauserGroup/curvebook/releases/tag/v0.3.0">View v0.3.0 assets on GitHub <span aria-hidden="true">↗</span></a>
+            <a class="button secondary" href="manual/latest/get-started.html#verifying-downloads">Install and verify downloads <span aria-hidden="true">→</span></a>
+          </div>
+        </section>
+
+        <hr>
+
         <section id="v0-2-0" aria-labelledby="v0-2-0-title" tabindex="-1">
-          <p class="eyebrow">Current release · 2026-12-16</p>
+          <p class="eyebrow">Previous release · 2026-12-16</p>
           <h2 id="v0-2-0-title">CurveBook v0.2.0</h2>
           <p>CurveBook’s first 0.2 release brings honest statistical defaults and study provenance, higher-fidelity supersampled publication exports with searchable PDF text, cancellable background computations, embedded project thumbnails, split read/write AI-assistant permissions, and major desktop reliability improvements.</p>
 
@@ -156,7 +203,7 @@
         <hr>
 
         <section id="v0-1-0-beta-5" aria-labelledby="beta-5-title" tabindex="-1">
-          <p class="eyebrow">Previous release · 2026-12-15</p>
+          <p class="eyebrow">Earlier release · 2026-12-15</p>
           <h2 id="beta-5-title">CurveBook Beta v0.1.0-beta.5</h2>
           <p>Built for real experiments, multi-panel figures, and large datasets: apply a finished analysis and figure onto a new replicate table in one click, lay out publication panels directly on the canvas, keep nested and multivariate plots honest, and enjoy noticeably faster performance across large projects.</p>
 
