@@ -78,10 +78,12 @@ pub(crate) fn ui_command_sheet_target(command_id: &str) -> Option<SheetTargetKin
         | "ui.changeGraphType.open"
         | "ui.formatPoints.open"
         | "ui.applyStyleFrom.open"
+        | "edit.copyGraphStyle"
+        | "edit.pasteGraphStyle"
         | "ui.graph.pairwise.open"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.insertModelEquation" => Some(SheetTargetKind::Graph),
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => Some(SheetTargetKind::Layout),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => Some(SheetTargetKind::Layout),
         "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.inspectDiagnostics"

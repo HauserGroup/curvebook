@@ -253,6 +253,47 @@ pub struct LayoutEqualizeScalingParams {
     pub panel_indices: Option<Vec<usize>>,
 }
 
+fn distribute_axis_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": "string",
+        "enum": ["horizontal", "vertical", "Horizontal", "Vertical"]
+    })
+}
+
+fn distribute_mode_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            {
+                "type": "string",
+                "enum": ["even_span", "fixed_gap", "EvenSpan", "FixedGap"]
+            },
+            { "type": "null" }
+        ]
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LayoutDistributeParams {
+    /// Target layout sheet ID.
+    #[schemars(length(min = 1))]
+    pub sheet_id: String,
+    /// Distribution axis (`horizontal` or `vertical`).
+    #[schemars(schema_with = "distribute_axis_schema")]
+    pub axis: String,
+    /// Distribution rule (`even_span` to equalize gaps between outermost panels, or `fixed_gap` to pack with explicit `gap_pt`; default `even_span`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "distribute_mode_schema")]
+    pub mode: Option<String>,
+    /// Explicit inter-panel gap in typographic points (`>= 0.0`, required when `mode` is `fixed_gap`; e.g. `11.34` pt = `4 mm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0))]
+    pub gap_pt: Option<f64>,
+    /// Optional subset of zero-based panel indices in `layout.spec.items` (defaults to all panels on the sheet).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel_indices: Option<Vec<usize>>,
+}
+
 fn reorder_action_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({
         "type": "string",

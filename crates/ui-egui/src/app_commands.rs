@@ -40,6 +40,7 @@ impl UiApp {
             batch_undo_log: None,
             recent_items: RecentItemsPreferences::default(),
             last_quick_stats_key: EqIgnore::default(),
+            copied_graph_style: None,
         };
         app.shell.grid.apply_locale_preset(&app.shell.locale_preset);
         app.sync_views();

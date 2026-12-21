@@ -31,6 +31,7 @@ fn can_show_distance_guides(ui: &egui::Ui, ov: &CanvasOverlayCtx<'_>, state: &Ca
         && !has_active_canvas_drag(state)
         && state.editing_textbox.is_none()
         && state.inline_text_session.is_none()
+        && state.editing_user_guide.is_none()
         && state.layout_context_menu.is_none()
         && state.graph_context_menu.is_none()
         && alt_modifier_held(ui)
@@ -273,6 +274,7 @@ mod tests {
                 current_bounds_pt: DocRectPt::new(100.0, 90.0, 120.0, 90.0),
                 resize_handle: None,
                 cmd_held_at_start: false,
+                duplicate_on_commit: false,
             }),
             active_snap_guides: vec![SnapGuide {
                 orientation: SnapOrientation::Vertical,
@@ -350,6 +352,7 @@ mod tests {
                 initial_lock_aspect: true,
                 shift_unlocked: false,
                 cmd_held_at_start: false,
+                duplicate_on_commit: false,
                 initial_line_pts: None,
                 current_line_pts: None,
             }),
@@ -500,6 +503,7 @@ mod tests {
             current_bounds_pt: p0,
             resize_handle: None,
             cmd_held_at_start: false,
+            duplicate_on_commit: false,
         });
         let (drag_rep, _) = run(&mut state, Some(to_scr(240.0, 80.0)), egui::Modifiers::ALT);
         assert_eq!(drag_rep.distance_guide_count, 0, "active drag must hide Alt-hover distance guides");

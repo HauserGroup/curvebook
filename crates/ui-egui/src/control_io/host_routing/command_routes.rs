@@ -139,6 +139,7 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "edit.copy" => HostCommandRoute::host("edit.copy"),
         "ui.clipboard.copyForSlides" => HostCommandRoute::host("ui.clipboard.copyForSlides"),
         "edit.paste" => HostCommandRoute::host("edit.paste"),
+        "edit.copyGraphStyle" | "edit.pasteGraphStyle" => HostCommandRoute::ui_sheet(base_cmd, resolve_graph_sheet_id(doc)),
         "table.pasteTranspose" => HostCommandRoute::host("table.pasteTranspose"),
         "toolbar.format" => HostCommandRoute::ui_sheet("ui.inspector.open", resolve_graph_sheet_id(doc)),
         "file.print" => HostCommandRoute::ui_sheet("ui.print.open", resolve_any_sheet_id(doc)),
@@ -403,6 +404,7 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
                 return Err(String::from("no graph, layout, or result sheet available for `export.docx`"));
             }
         }
+        "graph.applyStyle" => HostCommandRoute::ui_sheet("edit.pasteGraphStyle", resolve_graph_sheet_id(doc)),
         "graph.applyStyleFrom" => HostCommandRoute::dialog(HostDialogOpener::ApplyStyleFrom, resolve_graph_sheet_id(doc), None),
         "sheet.applyPipeline" => HostCommandRoute::dialog(HostDialogOpener::ApplyPipeline, resolve_data_sheet_id(doc), None),
         "graph.updateFigureStyle" | "graph.restoreAdvisories" => {
@@ -436,6 +438,10 @@ fn resolve_analysis_export_graph_layout_info_route(doc: &ProjectDocument, base_c
         "graph.updateImage" => HostCommandRoute::ui_sheet("ui.image.format.open", resolve_graph_sheet_id(doc)),
         "layout.insertImage" => HostCommandRoute::dialog(HostDialogOpener::CommandPalette, resolve_layout_sheet_id(doc), Some(base_cmd)),
         "layout.updateImage" => HostCommandRoute::ui_sheet("ui.image.format.open", resolve_layout_sheet_id(doc)),
+        "layout.distribute" => {
+            let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.distribute`"))?;
+            HostCommandRoute::engine("layout.distribute", json!({ "sheet_id": id.as_str(), "axis": "horizontal", "mode": "even_span" }))
+        }
         "layout.equalizeScaling" => {
             let id = resolve_layout_sheet_id(doc).ok_or_else(|| String::from("no layout sheet available for `layout.equalizeScaling`"))?;
             HostCommandRoute::engine("layout.equalizeScaling", json!({ "sheet_id": id.as_str(), "mode": "match_smallest" }))

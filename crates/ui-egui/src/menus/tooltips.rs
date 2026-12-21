@@ -256,6 +256,8 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.graph.bubblePlot.open" => ("menu.change", "Change/Bubble Plot Channels"),
         "ui.graph.pairwise.open" => ("menu.insert", "Insert/Pairwise Comparisons"),
         "ui.applyStyleFrom.open" => ("menu.change", "Change/Apply Style From"),
+        "edit.copyGraphStyle" => ("menu.edit", "Edit/Copy Graph Style"),
+        "edit.pasteGraphStyle" => ("menu.edit", "Edit/Paste Graph Style"),
         "ui.graph.updateFigureStyle" => ("menu.change", "Change/Update to Current Figure Style"),
         "ui.layout.composer.open" => ("menu.arrange", "Arrange/Page Layout Composer"),
         "ui.changeGraphType.open" => ("menu.change", "Change/Change Graph Type"),
@@ -291,6 +293,7 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.gridOverlay.toggle" => ("menu.view", "View/Canvas Grid"),
         "ui.graph.create.open" => ("menu.insert", "Insert/New Graph"),
         "ui.layout.equalizeScaling.open" => ("menu.arrange", "Arrange/Equalize Scaling"),
+        "ui.layout.distribute" => ("menu.arrange", "Arrange/Equalize Gaps"),
         "ui.embeddedTable.format.open" => ("menu.change", "Change/Format Embedded Table"),
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
@@ -348,7 +351,9 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.graph.insertModelEquation"
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
-        | "ui.applyStyleFrom.open" => !doc.graph_sheets.is_empty(),
+        | "ui.applyStyleFrom.open"
+        | "edit.copyGraphStyle"
+        | "edit.pasteGraphStyle" => !doc.graph_sheets.is_empty(),
         "ui.graph.updateFigureStyle" => !doc.graph_sheets.is_empty() || !doc.layout_sheets.is_empty(),
         "ui.applyPipeline.open" => !doc.data_sheets.is_empty(),
         "ui.graph.goToSourceData" => !doc.graph_sheets.is_empty() && (!doc.data_sheets.is_empty() || !doc.result_sheets.is_empty()),
@@ -387,7 +392,7 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         | "ui.export.allTablesCsv" => !doc.data_sheets.is_empty(),
         "ui.sheet.find" => !doc.data_sheets.is_empty() || !doc.result_sheets.is_empty(),
         "ui.zoom.in" | "ui.zoom.out" | "ui.zoom.fitSheet" | "view.zoomActualSize" => doc.total_sheet_count() > 0,
-        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" => !doc.layout_sheets.is_empty(),
+        "ui.layout.composer.open" | "ui.layout.equalizeScaling.open" | "ui.layout.distribute" => !doc.layout_sheets.is_empty(),
         "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)).is_some_and(|ls| ls.spec.items.len() >= 2)
         }
@@ -587,6 +592,8 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.goToSourceData"
         | "ui.graph.compactLetterDisplay"
         | "ui.applyStyleFrom.open"
+        | "edit.copyGraphStyle"
+        | "edit.pasteGraphStyle"
         | "ui.graph.updateFigureStyle"
         | "graph.updateFigureStyle"
         | "graph.setAxes"
@@ -596,12 +603,14 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "graph.addAnnotation"
         | "graph.addComparisonBrackets"
         | "graph.setCompactLetterDisplay"
+        | "graph.applyStyle"
         | "graph.applyStyleFrom"
         | "graph.formatSelectedPoints"
         | "graph.setRegressionOverlay" => i18n::tr(loc, "tooltip.disabled.need_graph"),
         "ui.applyPipeline.open" => i18n::tr(loc, "tooltip.disabled.need_data_table"),
         "ui.layout.composer.open"
         | "ui.layout.equalizeScaling.open"
+        | "ui.layout.distribute"
         | "ui.layout.bringToFront"
         | "ui.layout.bringForward"
         | "ui.layout.sendBackward"
@@ -610,6 +619,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "layout.addPanel"
         | "layout.alignOrigins"
         | "layout.equalizeScaling"
+        | "layout.distribute"
         | "layout.removePanel" => i18n::tr(loc, "tooltip.disabled.need_layout"),
         "ui.text.setFont"
         | "ui.text.setSize"

@@ -35,11 +35,12 @@ pub(crate) use images::{LayoutImageInsertArgs, exec_layout_insert_image, exec_la
 pub use images::{LayoutInsertImageParams, LayoutUpdateImageParams};
 use panels::collect_layout_out_of_bounds_warnings;
 pub(crate) use panels::{
-    exec_layout_add_panel, exec_layout_align_origins, exec_layout_equalize_scaling, exec_layout_remove_panel, exec_layout_reorder_panel,
+    exec_layout_add_panel, exec_layout_align_origins, exec_layout_distribute, exec_layout_equalize_scaling, exec_layout_remove_panel,
+    exec_layout_reorder_panel,
 };
 pub use params::{
-    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutApplyCanvasPresetParams, LayoutCreateParams, LayoutEqualizeScalingParams,
-    LayoutRemovePanelParams, LayoutReorderPanelParams, LayoutSetSpecParams, LayoutSpecFieldsParams,
+    LayoutAddPanelParams, LayoutAlignOriginsParams, LayoutApplyCanvasPresetParams, LayoutCreateParams, LayoutDistributeParams,
+    LayoutEqualizeScalingParams, LayoutRemovePanelParams, LayoutReorderPanelParams, LayoutSetSpecParams, LayoutSpecFieldsParams,
 };
 
 pub(crate) fn exec_layout_create(ctx: &mut Ctx<'_>, params: LayoutCreateParams) -> Result<CommandOutcome, EngineError> {

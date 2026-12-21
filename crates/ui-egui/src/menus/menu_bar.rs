@@ -333,6 +333,9 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut paste_special_children, app, "table.pasteLink", Some("menu.edit.paste_link"));
     push_action(&mut paste_special_children, app, "edit.pasteResultTable", None);
     push_action(&mut paste_special_children, app, "edit.pasteImage", None);
+    paste_special_children.push(CuratedMenuNode::Separator);
+    push_action(&mut paste_special_children, app, "edit.copyGraphStyle", None);
+    push_action(&mut paste_special_children, app, "edit.pasteGraphStyle", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
     push_action(&mut nodes, app, "ui.table.clear", None);
 
@@ -470,6 +473,7 @@ fn build_arrange_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.layout.composer.open", None);
     push_action(&mut nodes, app, "ui.layout.equalizeScaling.open", None);
     push_action(&mut nodes, app, "layout.alignOrigins", None);
+    push_action(&mut nodes, app, "ui.layout.distribute", None);
     let mut order_children = Vec::new();
     push_action(&mut order_children, app, "ui.layout.bringToFront", None);
     push_action(&mut order_children, app, "ui.layout.bringForward", None);

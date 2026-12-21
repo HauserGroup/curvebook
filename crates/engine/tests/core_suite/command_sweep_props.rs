@@ -268,6 +268,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
                 json!({ "sheet_id": "gr-col", "result_sheet_id": "res-anova", "pairwise_display_mode": "brackets_and_compact_letter_display", "ordering": "descending_mean", "uppercase": false }),
             ),
             ("graph.addAnnotation", json!({ "sheet_id": "gr-1", "kind": "text", "text": "Peak", "x_pt": 180.0, "y_pt": 60.0 })),
+            ("graph.applyStyle", json!({ "sheet_id": "gr-col", "style": { "palette": "PaulTolMuted", "frame_preset": "PlainBoxed" } })),
             ("graph.applyStyleFrom", json!({ "sheet_id": "gr-col", "donor_sheet_id": "gr-1" })),
             ("graph.updateFigureStyle", json!({ "sheet_id": "gr-col" })),
             ("graph.linkAxes", json!({ "axis": "y", "sheet_ids": ["gr-1", "gr-col"], "group_id": "sweep-link-y", "name": "Shared Y" })),
@@ -294,6 +295,7 @@ fn sweep_valid_info_analysis_and_graph_commands(s: &mut Session, covered: &mut B
             ("layout.alignOrigins", json!({ "sheet_id": "lay-1", "align": true })),
             ("layout.applyCanvasPreset", json!({ "sheet_id": "lay-1", "preset": "DoubleColumn180mm", "resize_mode": "KeepTypographyPt" })),
             ("edit.pasteResultTable", json!({ "source_sheet_id": "res-fit", "target_sheet_id": "gr-1", "bounds_pt": [40.0, 40.0, 140.0, 60.0] })),
+            ("layout.distribute", json!({ "sheet_id": "lay-1", "axis": "horizontal", "mode": "fixed_gap", "gap_pt": 11.34 })),
             ("layout.equalizeScaling", json!({ "sheet_id": "lay-1", "mode": "match_smallest" })),
             ("layout.reorderPanel", json!({ "sheet_id": "lay-1", "panel_index": 0, "action": "bring_to_front" })),
         ],
@@ -549,6 +551,7 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
         ],
         "graph.initialize"
         | "graph.addComparisonBrackets"
+        | "graph.applyStyle"
         | "graph.applyStyleFrom"
         | "graph.updateFigureStyle"
         | "graph.dismissAdvisory"
@@ -565,7 +568,13 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "alpha_override": 1.5 }),
             json!({ "sheet_id": "gr-seed", "result_sheet_id": "res-anova-seed", "font_size_pt": 0.0 }),
         ],
-        "layout.create" | "layout.addPanel" | "layout.alignOrigins" | "layout.equalizeScaling" | "layout.reorderPanel" | "layout.removePanel" => {
+        "layout.create"
+        | "layout.addPanel"
+        | "layout.alignOrigins"
+        | "layout.distribute"
+        | "layout.equalizeScaling"
+        | "layout.reorderPanel"
+        | "layout.removePanel" => {
             vec![
                 json!({ "sheet_id": "", "preset": "nonexistent" }),
                 json!({ "sheet_id": "missing-layout", "kind": "graph", "graph_sheet_id": "gr-seed", "bounds_pt": ["bad"] }),

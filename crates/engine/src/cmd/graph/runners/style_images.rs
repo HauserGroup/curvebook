@@ -1,15 +1,15 @@
 //! Graph figure style, canvas preset, preflight check, and embedded image command handlers.
 
 use curvebook_chart::preflight_check_scene;
-use curvebook_doc::{ErrorCode, GraphAnnotation, GraphSpec, ProjectDocument};
+use curvebook_doc::{ErrorCode, GraphAnnotation, GraphSpec, GraphStyleSnapshot, ProjectDocument};
 use serde_json::{Value, json};
 
 use super::super::helpers::{
     mutate_graph_sheet, parse_canvas_resize_mode, parse_figure_canvas_preset, resize_graph_spec, validate_graph_spec_in_doc,
 };
 use super::super::params::{
-    ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphInsertImageParams, GraphUpdateFigureStyleParams, GraphUpdateImageParams,
-    PreflightCheckParams,
+    ApplyCanvasPresetParams, GraphApplyStyleFromParams, GraphApplyStyleParams, GraphInsertImageParams, GraphUpdateFigureStyleParams,
+    GraphUpdateImageParams, PreflightCheckParams,
 };
 use crate::cmd::Ctx;
 use crate::cmd::export::compile_scene_for_sheet;
@@ -112,6 +112,33 @@ pub(crate) fn exec_graph_apply_style_from(ctx: &mut Ctx<'_>, params: GraphApplyS
         }),
         warnings: Vec::new(),
     })
+}
+
+pub(crate) fn exec_graph_apply_style(ctx: &mut Ctx<'_>, params: GraphApplyStyleParams) -> Result<CommandOutcome, EngineError> {
+    let sheet_id = parse_sheet_id(&params.sheet_id)?;
+    let snapshot: GraphStyleSnapshot =
+        serde_json::from_value(params.style).map_err(|err| bad_input_ptr("/style", format!("invalid `GraphStyleSnapshot`: {err}")))?;
+    snapshot.validate()?;
+
+    let mut updated = require_graph_sheet(ctx.session.document(), &sheet_id)?.spec.clone();
+    updated.apply_style(&snapshot);
+    validate_graph_spec_in_doc(ctx.session.document(), &sheet_id, &updated)?;
+    let primary_source_sheet_id = updated.primary_source_sheet_id.as_str().to_owned();
+
+    let target = require_graph_sheet_mut(&mut ctx.session.doc, &sheet_id)?;
+    target.spec = updated;
+    target.initialized = true;
+
+    Ok(CommandOutcome::mutated(
+        "graph.applyStyle",
+        format!("applied style snapshot to graph `{sheet_id}`"),
+        json!({
+            "sheet_id": sheet_id.as_str(),
+            "primary_source_sheet_id": primary_source_sheet_id,
+            "palette": snapshot.palette,
+            "frame_preset": snapshot.frame_preset,
+        }),
+    ))
 }
 
 fn upgrade_legacy_graph_spec_to_unified(spec: &mut GraphSpec) -> usize {

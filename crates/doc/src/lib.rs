@@ -59,6 +59,7 @@ pub mod delimited;
 pub mod error;
 pub mod figure_style;
 pub mod graph;
+pub mod graph_style_patch;
 pub mod ids;
 pub mod image;
 pub mod info;
@@ -145,6 +146,7 @@ pub use graph::{
     SurvivalDisplayMetric, TickDirection, TickLabelFormat, VolcanoLabelMode, VolcanoLabelRank, VolcanoNsRenderMode, VolcanoSpec, WhiskerMethod,
     default_marker_shape,
 };
+pub use graph_style_patch::{AxisStyleSnapshot, GraphStyleSnapshot};
 pub use ids::{
     FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
     extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
