@@ -261,6 +261,8 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
         let load_sh_reason = (!has_layout).then_some("Select a layout sheet first");
         let mut load_sh_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")).with_enabled(has_layout);
         load_sh_spec.disabled_reason = load_sh_reason;
+        load_sh_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+        load_sh_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
         let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(row, tokens, None, load_sh_spec);
         if let Some(r) = load_sh_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal_entry(
@@ -329,6 +331,8 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
     let apply_grids_reason = (!can_apply_grids).then_some("Paste a well label grid first");
     let mut apply_grids_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_grids")).with_enabled(can_apply_grids);
     apply_grids_spec.disabled_reason = apply_grids_reason;
+    apply_grids_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+    apply_grids_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
     let (apply_grids_btn, apply_grids_clicked) = ui_kit::secondary_button(ui, tokens, None, apply_grids_spec);
     if let Some(r) = apply_grids_btn.as_ref() {
         FormCtx::modal(ui, tokens, meta).record_modal_entry(

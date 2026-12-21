@@ -1066,6 +1066,8 @@ fn render_recent_pill_button(
 
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
     let role = if spec.primary { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let tooltip_mode =
+        if spec.z_layer == ZLayer::ModalDialog { super::ui_kit::TooltipMode::ModalAlwaysOpen } else { super::ui_kit::TooltipMode::Standard };
     let (_, clicked) = super::ui_kit::button(
         ui,
         tokens,
@@ -1080,6 +1082,7 @@ fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInsp
             enabled: spec.enabled,
             disabled_reason: (!spec.enabled).then(|| spec.disabled_reason.unwrap_or("unavailable")),
             z_layer: spec.z_layer,
+            tooltip_mode,
             skip_offscreen: true,
             ..super::ui_kit::ButtonSpec::new(spec.label)
         },
@@ -1103,7 +1106,11 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: spec.z_layer,
             value: json!({ "checked": spec.checked }),
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            tooltip_mode: if spec.z_layer == ZLayer::ModalDialog {
+                super::ui_kit::TooltipMode::ModalAlwaysOpen
+            } else {
+                super::ui_kit::TooltipMode::Standard
+            },
         },
     )
 }

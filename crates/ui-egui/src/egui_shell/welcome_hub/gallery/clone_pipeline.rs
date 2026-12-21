@@ -181,6 +181,7 @@ pub(in crate::egui_shell::welcome_hub) fn render_clone_options_submodal(
             state.schema = snap;
         }
         state.clone_options_open = false;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         return None;
     }
 
@@ -372,11 +373,13 @@ pub(in crate::egui_shell::welcome_hub) fn render_clone_options_submodal(
             state.schema = snap;
         }
         state.clone_options_open = false;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     } else if enabled
         && (ok_clicked || (!ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)))
     {
         state.clone_options_snapshot = None;
         state.clone_options_open = false;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
     out.capture.dialog_rect_pt
 }

@@ -677,6 +677,8 @@ fn render_plate_treatment_and_dilution_section(
         };
         let mut apply_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")).with_enabled(apply_enabled);
         apply_spec.disabled_reason = apply_reason;
+        apply_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+        apply_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
         let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, apply_spec);
         if let Some(r) = apply_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal_entry(
@@ -788,6 +790,8 @@ fn render_plate_treatment_and_dilution_section(
         };
         let mut fill_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")).with_enabled(fill_enabled);
         fill_spec.disabled_reason = fill_reason;
+        fill_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+        fill_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
         let (fill_btn, fill_clicked) = ui_kit::secondary_button(row, tokens, None, fill_spec);
         if let Some(r) = fill_btn.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal_entry(

@@ -931,6 +931,8 @@ fn render_detail_bulk_recode_section(
         }
         let mut apply_spec = crate::egui_shell::ui_kit::ButtonSpec::new("Apply Recodes").with_enabled(can_apply);
         apply_spec.disabled_reason = apply_reason;
+        apply_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+        apply_spec.tooltip_mode = crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen;
         let (apply_r, apply_clicked) = crate::egui_shell::ui_kit::secondary_button(row, tokens, None, apply_spec);
         if let Some(r) = apply_r.as_ref() {
             FormCtx::modal(row, tokens, meta).record_modal_entry(
