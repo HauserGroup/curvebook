@@ -1,5 +1,6 @@
 //! `ActiveDialog::ResultViewer` modal renderer.
 
+use curvebook_doc::ResultCell;
 use egui::{Context, Key, Modifiers};
 
 use crate::UiApp;
@@ -54,39 +55,178 @@ pub fn render_result_viewer_modal(
                 }
             }
         },
-        |ui, _, _w, _h, _meta, _intents| {
+        |ui, _, avail_w, _h, _meta, _intents| {
             if let Some(res) = rs
                 && !res.tabs.is_empty()
                 && let Some(tab) = res.tabs.get(tab_idx.min(res.tabs.len() - 1))
             {
+                let eff_tab_idx = tab_idx.min(res.tabs.len() - 1);
                 let has_row_labels = !tab.row_labels.is_empty();
-                let num_cols = tab.column_headers.len().max(1) + usize::from(has_row_labels);
-                egui::Grid::new("result_viewer_table").striped(true).num_columns(num_cols).show(ui, |ui| {
-                    if has_row_labels {
-                        ui.label(egui::RichText::new("Row").strong().size(tokens.metrics.font_ui_body_pt).color(tokens.text_muted));
-                    }
-                    for hdr in &tab.column_headers {
-                        ui.label(egui::RichText::new(hdr).strong().size(tokens.metrics.font_ui_body_pt).color(tokens.text_strong));
-                    }
-                    ui.end_row();
-                    for (r_idx, row) in tab.rows.iter().take(120).enumerate() {
-                        if has_row_labels {
-                            let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
-                            ui.label(egui::RichText::new(row_lbl).strong().size(tokens.metrics.font_ui_body_pt).color(tokens.text_primary));
-                        }
-                        for cell in row {
-                            let s = ResultSheetViewState::format_result_cell(cell, res.analysis.p_value_format);
-                            ui.label(egui::RichText::new(s).size(tokens.metrics.font_ui_body_pt));
-                        }
-                        ui.end_row();
-                    }
+                let data_col_count = tab.column_headers.len().max(1);
+                let num_cols = data_col_count + usize::from(has_row_labels);
+                let shown_rows = tab.rows.len().min(120);
+                let num_font = crate::egui_shell::fonts::aligned_numeral_font_id(ui.ctx(), tokens);
+                let body_font = egui::FontId::proportional(tokens.metrics.font_ui_body_pt);
+                let row_h = tokens.metrics.min_hit_target_pt;
+                let col_gap = tokens.metrics.space_md;
+                let total_gap = col_gap * (num_cols.saturating_sub(1) as f32);
+                let base_col_w = ((avail_w - total_gap).max(120.0) / (num_cols as f32)).max(96.0);
+                let grid_label = format!("{} \u{2014} {}", res.title(), tab.title);
+
+                egui::ScrollArea::horizontal().id_salt(("result_viewer_hscroll", res.id.as_str(), eff_tab_idx)).show(ui, |ui| {
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .id_salt(("result_viewer_grid", res.id.as_str(), eff_tab_idx))
+                            .accessibility_role(egui::accesskit::Role::Grid)
+                            .accessibility_label(grid_label),
+                        |grid_ui| {
+                            let grid_id = grid_ui.unique_id();
+                            grid_ui.ctx().accesskit_node_builder(grid_id, |node| {
+                                node.set_row_count(shown_rows + 1);
+                                node.set_column_count(num_cols);
+                            });
+
+                            grid_ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .id_salt(("result_viewer_hdr_row", eff_tab_idx))
+                                    .accessibility_role(egui::accesskit::Role::Row)
+                                    .accessibility_parent(grid_id),
+                                |row_ui| {
+                                    row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(0));
+                                    row_ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = col_gap;
+                                        let mut col_i = 0usize;
+                                        if has_row_labels {
+                                            let r = ui
+                                                .allocate_ui_with_layout(
+                                                    egui::vec2(base_col_w, row_h),
+                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                    |cui| {
+                                                        cui.label(
+                                                            egui::RichText::new("Row")
+                                                                .strong()
+                                                                .size(tokens.metrics.font_ui_body_pt)
+                                                                .color(tokens.text_muted),
+                                                        )
+                                                    },
+                                                )
+                                                .inner;
+                                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, String::from("Row")));
+                                            ui.ctx().accesskit_node_builder(r.id, |node| {
+                                                node.set_row_index(0);
+                                                node.set_column_index(col_i);
+                                            });
+                                            col_i += 1;
+                                        }
+                                        for hdr in &tab.column_headers {
+                                            let hdr_owned = hdr.clone();
+                                            let r = ui
+                                                .allocate_ui_with_layout(
+                                                    egui::vec2(base_col_w, row_h),
+                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                    |cui| {
+                                                        cui.label(
+                                                            egui::RichText::new(hdr)
+                                                                .strong()
+                                                                .size(tokens.metrics.font_ui_body_pt)
+                                                                .color(tokens.text_strong),
+                                                        )
+                                                    },
+                                                )
+                                                .inner;
+                                            r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, hdr_owned.clone()));
+                                            ui.ctx().accesskit_node_builder(r.id, |node| {
+                                                node.set_row_index(0);
+                                                node.set_column_index(col_i);
+                                            });
+                                            col_i += 1;
+                                        }
+                                    });
+                                },
+                            );
+
+                            for (r_idx, row) in tab.rows.iter().take(120).enumerate() {
+                                let stripe_bg = if r_idx % 2 == 1 { tokens.surface_recessed } else { egui::Color32::TRANSPARENT };
+                                grid_ui.scope_builder(
+                                    egui::UiBuilder::new()
+                                        .id_salt(("result_viewer_row", eff_tab_idx, r_idx))
+                                        .accessibility_role(egui::accesskit::Role::Row)
+                                        .accessibility_parent(grid_id),
+                                    |row_ui| {
+                                        row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(r_idx + 1));
+                                        egui::Frame::NONE.fill(stripe_bg).show(row_ui, |row_ui| {
+                                            row_ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = col_gap;
+                                                let mut col_i = 0usize;
+                                                if has_row_labels {
+                                                    let row_lbl = tab.row_labels.get(r_idx).map_or("", String::as_str);
+                                                    let acc = row_lbl.to_owned();
+                                                    let r = ui
+                                                        .allocate_ui_with_layout(
+                                                            egui::vec2(base_col_w, row_h),
+                                                            egui::Layout::left_to_right(egui::Align::Center),
+                                                            |cui| {
+                                                                cui.label(
+                                                                    egui::RichText::new(row_lbl)
+                                                                        .strong()
+                                                                        .size(tokens.metrics.font_ui_body_pt)
+                                                                        .color(tokens.text_primary),
+                                                                )
+                                                            },
+                                                        )
+                                                        .inner;
+                                                    r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::RowHeader, true, acc.clone()));
+                                                    ui.ctx().accesskit_node_builder(r.id, |node| {
+                                                        node.set_row_index(r_idx + 1);
+                                                        node.set_column_index(col_i);
+                                                    });
+                                                    col_i += 1;
+                                                }
+                                                for cell in row {
+                                                    let s = ResultSheetViewState::format_result_cell(cell, res.analysis.p_value_format);
+                                                    let is_numeric = matches!(
+                                                        cell,
+                                                        ResultCell::Number { .. }
+                                                            | ResultCell::Integer(_)
+                                                            | ResultCell::PValue { .. }
+                                                            | ResultCell::ConfidenceInterval { .. }
+                                                    );
+                                                    let layout = if is_numeric {
+                                                        egui::Layout::right_to_left(egui::Align::Center)
+                                                    } else {
+                                                        egui::Layout::left_to_right(egui::Align::Center)
+                                                    };
+                                                    let font = if is_numeric { num_font.clone() } else { body_font.clone() };
+                                                    let acc = s.clone();
+                                                    let r = ui
+                                                        .allocate_ui_with_layout(egui::vec2(base_col_w, row_h), layout, |cui| {
+                                                            cui.label(egui::RichText::new(&s).font(font).color(tokens.text_primary))
+                                                        })
+                                                        .inner;
+                                                    r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Cell, true, acc.clone()));
+                                                    ui.ctx().accesskit_node_builder(r.id, |node| {
+                                                        node.set_row_index(r_idx + 1);
+                                                        node.set_column_index(col_i);
+                                                    });
+                                                    col_i += 1;
+                                                }
+                                            });
+                                        });
+                                    },
+                                );
+                            }
+                        },
+                    );
                 });
                 if tab.rows.len() > 120 {
-                    ui.add_space(4.0);
+                    ui.add_space(tokens.metrics.space_xs);
                     ui.label(
-                        egui::RichText::new(format!("Showing first 120 of {} rows — open the full ResultSheet to inspect all rows.", tab.rows.len()))
-                            .small()
-                            .color(tokens.text_muted),
+                        egui::RichText::new(format!(
+                            "Showing first 120 of {} rows — open the full result sheet to inspect all rows.",
+                            tab.rows.len()
+                        ))
+                        .small()
+                        .color(tokens.text_muted),
                     );
                 }
             } else {
@@ -121,6 +261,7 @@ pub fn render_result_viewer_modal(
                         enablement: &ControlEnablement::enabled(),
                     },
                 ) {
+                    let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });

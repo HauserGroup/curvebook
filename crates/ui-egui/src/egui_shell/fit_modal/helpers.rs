@@ -372,9 +372,12 @@ pub(super) fn compute_fit_alerts(
         alerts.push(msg);
     } else if let Some((method, curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })) = nl.effective_comparison()
     {
+        let display_eq_name =
+            |id: &str| -> String { super::builtin_catalog().iter().find(|e| e.id == id).map_or_else(|| id.replace('_', " "), |e| e.name.clone()) };
+        let alt_name = display_eq_name(&alternative_equation_id);
         if nl.custom_dsl.is_none() && alternative_equation_id == nl.equation_id {
             let msg = format!(
-                "Comparison alert: alternative equation cannot be the same as the primary equation (`{alternative_equation_id}`). Select a different alternative equation on the Compare tab."
+                "Comparison alert: alternative equation cannot be the same as the primary equation ({alt_name}). Select a different alternative equation on the Compare tab."
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());
@@ -385,9 +388,9 @@ pub(super) fn compute_fit_alerts(
             curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF | curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest
         ) && (nl.custom_dsl.is_some() || curvebook_fit::builtin_nesting_relation(&nl.equation_id, &alternative_equation_id).is_none())
         {
+            let primary_name = if nl.custom_dsl.is_some() { String::from("Custom equation") } else { display_eq_name(&nl.equation_id) };
             let msg = format!(
-                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models (`{}` vs. `{alternative_equation_id}` are not nested). Switch to AICc or pick a nested equation.",
-                if nl.custom_dsl.is_some() { "custom_equation" } else { nl.equation_id.as_str() }
+                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models ({primary_name} vs. {alt_name} are not nested). Switch to AICc or pick a nested equation."
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());

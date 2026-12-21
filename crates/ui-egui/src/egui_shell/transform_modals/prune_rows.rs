@@ -30,10 +30,24 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
     form.ui.label(RichText::new("Row Pruning Options:").strong().color(tokens.text_primary));
     form.horizontal(|row| {
         row.ui.label("Keep every K rows:");
+        let min_btn = egui::vec2(row.tokens.metrics.min_hit_target_pt, row.tokens.metrics.min_hit_target_pt);
         let can_dec = every_k > 1;
-        let minus =
-            row.ui.add_enabled(can_dec, crate::egui_shell::ui_kit::egui_button(row.ui, "-", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        row.record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
+        let minus = row.ui.add_enabled(
+            can_dec,
+            crate::egui_shell::ui_kit::egui_button(row.ui, "\u{2212}", crate::egui_shell::ui_kit::ButtonRole::Secondary, false).min_size(min_btn),
+        );
+        minus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_dec, String::from("Decrease keep-every-K-rows")));
+        let minus = crate::egui_shell::ui_kit::show_tooltip(
+            &minus,
+            row.tokens,
+            crate::egui_shell::ui_kit::TooltipSpec::new(if can_dec { "Decrease keep-every-K-rows" } else { "Already at minimum interval (1 row)." }),
+        );
+        row.record_response(
+            &minus,
+            crate::egui_shell::FrameInspectEntryInput::new("edit.transform.prune.every_k.minus", "button", "Decrease keep-every-K-rows")
+                .enabled(can_dec)
+                .disabled_reason((!can_dec).then_some("Already at minimum interval (1 row).")),
+        );
         if minus.clicked() {
             let next_k = every_k.saturating_sub(1).max(1);
             state.transpose_prune.prune_every_k_rows = next_k;
@@ -64,9 +78,26 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
         }
 
         let can_inc = every_k < 1000;
-        let plus =
-            row.ui.add_enabled(can_inc, crate::egui_shell::ui_kit::egui_button(row.ui, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        row.record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
+        let plus = row.ui.add_enabled(
+            can_inc,
+            crate::egui_shell::ui_kit::egui_button(row.ui, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false).min_size(min_btn),
+        );
+        plus.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_inc, String::from("Increase keep-every-K-rows")));
+        let plus = crate::egui_shell::ui_kit::show_tooltip(
+            &plus,
+            row.tokens,
+            crate::egui_shell::ui_kit::TooltipSpec::new(if can_inc {
+                "Increase keep-every-K-rows"
+            } else {
+                "Already at maximum interval (1000 rows)."
+            }),
+        );
+        row.record_response(
+            &plus,
+            crate::egui_shell::FrameInspectEntryInput::new("edit.transform.prune.every_k.plus", "button", "Increase keep-every-K-rows")
+                .enabled(can_inc)
+                .disabled_reason((!can_inc).then_some("Already at maximum interval (1000 rows).")),
+        );
         if plus.clicked() {
             let next_k = (every_k + 1).min(1000);
             state.transpose_prune.prune_every_k_rows = next_k;

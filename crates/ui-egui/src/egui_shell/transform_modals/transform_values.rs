@@ -303,24 +303,76 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
     state.validation_error = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, &app.locale_preset);
 
     let y_preview = match (state.values.selected_k_op, cur_y) {
-        (_, Some(p)) => format!("{p:?}"),
+        (_, Some(p)) => format_math_transform_preset(p, &app.locale_preset),
         (Some(_), None) => String::from("Invalid Constant K"),
         (None, None) => String::from("Unchanged"),
     };
     let preview = format!(
-        "Preview ({}): X -> {}, Y -> {} | Error: {:?}",
+        "Preview ({}): X \u{2192} {}, Y \u{2192} {} | Error: {}",
         ds.map_or("No sheet", |s| s.title.as_str()),
-        cur_x.map_or_else(|| String::from("Unchanged"), |p| format!("{p:?}")),
+        cur_x.map_or_else(|| String::from("Unchanged"), |p| format_math_transform_preset(p, &app.locale_preset)),
         y_preview,
-        cur_ep
+        format_error_propagation_mode(cur_ep),
     );
-    form.ui.add_space(6.0);
-    egui::Frame::new().fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.border)).corner_radius(4.0).inner_margin(vec2(8.0, 5.0)).show(
-        form.ui,
-        |box_ui| {
-            box_ui.label(RichText::new(preview).size(tokens.metrics.font_ui_small_pt).monospace().color(tokens.text_muted));
-        },
-    );
+    form.ui.add_space(tokens.metrics.space_md);
+    egui::Frame::new()
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(1.0, tokens.divider))
+        .corner_radius(tokens.metrics.radius_md)
+        .inner_margin(vec2(tokens.metrics.space_md, tokens.metrics.space_xs))
+        .show(form.ui, |box_ui| {
+            box_ui.add(egui::Label::new(RichText::new(preview).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted)).wrap());
+        });
+}
+
+fn format_math_transform_preset(preset: MathTransformPreset, locale_preset: &crate::i18n::LocalePreset) -> String {
+    match preset {
+        MathTransformPreset::Ln => String::from("ln(u)"),
+        MathTransformPreset::Log10 => String::from("log10(u)"),
+        MathTransformPreset::Log2 => String::from("log2(u)"),
+        MathTransformPreset::Exp10 => String::from("10^u"),
+        MathTransformPreset::Exp => String::from("exp(u)"),
+        MathTransformPreset::Reciprocal => String::from("1 / u"),
+        MathTransformPreset::Sqrt => String::from("sqrt(u)"),
+        MathTransformPreset::Square => String::from("u\u{00b2}"),
+        MathTransformPreset::Logit => String::from("logit(u)"),
+        MathTransformPreset::Probit => String::from("probit(u)"),
+        MathTransformPreset::ArcsinSqrt => String::from("arcsin(sqrt(u))"),
+        MathTransformPreset::LinearScale { slope, intercept } => {
+            let s = format_localized_draft_f64(slope, locale_preset);
+            let b = format_localized_draft_f64(intercept, locale_preset);
+            if intercept.abs() < f64::EPSILON {
+                format!("{s} \u{00d7} u")
+            } else if (slope - 1.0).abs() < f64::EPSILON {
+                format!("u + {b}")
+            } else {
+                format!("{s} \u{00d7} u + {b}")
+            }
+        }
+        MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor } => {
+            let unit = if (molar_unit_factor - 1.0).abs() < 1e-12 {
+                "M"
+            } else if (molar_unit_factor - 1e-3).abs() < 1e-12 {
+                "mM"
+            } else if (molar_unit_factor - 1e-6).abs() < 1e-15 {
+                "\u{00b5}M"
+            } else if (molar_unit_factor - 1e-9).abs() < 1e-18 {
+                "nM"
+            } else if (molar_unit_factor - 1e-12).abs() < 1e-21 {
+                "pM"
+            } else {
+                return format!("\u{2212}log10(u \u{00d7} {})", format_localized_draft_f64(molar_unit_factor, locale_preset));
+            };
+            format!("{unit} \u{2192} \u{2212}log10[M]")
+        }
+    }
+}
+
+const fn format_error_propagation_mode(mode: ErrorPropagationMode) -> &'static str {
+    match mode {
+        ErrorPropagationMode::ReplicateEndpoints => "Asymmetric endpoints",
+        ErrorPropagationMode::FirstOrderDeltaMethod => "Delta method SE",
+    }
 }
 
 pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) {
@@ -328,10 +380,13 @@ pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<
     let from_edit = cx.from_edit;
     let state = &mut *cx.state;
     let intents = &mut *cx.intents;
-    egui::Frame::new().fill(tokens.panel_bg).stroke(Stroke::new(1.0, tokens.accent)).corner_radius(4.0).inner_margin(vec2(8.0, 6.0)).show(
-        ui,
-        |box_ui| {
-            box_ui.label(RichText::new("Hook Constant from InfoSheet:").strong().color(tokens.text_primary));
+    egui::Frame::new()
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(1.0, tokens.divider))
+        .corner_radius(tokens.metrics.radius_md)
+        .inner_margin(vec2(tokens.metrics.space_md, tokens.metrics.space_xs))
+        .show(ui, |box_ui| {
+            box_ui.label(RichText::new("Link Constant from Info Sheet:").strong().color(tokens.text_primary));
             let mut found = 0usize;
             for info in &app.document().info_sheets {
                 for c in &info.constants {
@@ -370,8 +425,7 @@ pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<
                         .color(tokens.text_muted),
                 );
             }
-        },
-    );
+        });
 }
 
 pub(super) fn apply_math_patch(

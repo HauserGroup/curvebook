@@ -216,6 +216,8 @@ pub(crate) struct InlineHookOptionsCache {
 pub struct FitModalEguiState {
     pub active_tab: FitModalTab,
     pub model_search: String,
+    pub compare_search: String,
+    pub compare_theoretical_draft: String,
     pub active_category_filter: Option<EquationCategory>,
     pub last_scrolled_equation_id: Option<String>,
     pub custom_equation_draft: String,
@@ -251,6 +253,8 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.open_session_sheet_id = None;
     state.open_session_decimal_sep = None;
     state.model_search.clear();
+    state.compare_search.clear();
+    state.compare_theoretical_draft.clear();
     state.active_category_filter = None;
     state.last_scrolled_equation_id = None;
     state.hook_search_draft.clear();
@@ -414,12 +418,12 @@ pub fn render_fit_modal(
                 clear_fit_parameter_drafts(state);
             }
             if !alerts.is_empty() {
-                form.ui.add_space(4.0);
+                form.ui.add_space(tokens.metrics.space_xs);
                 egui::Frame::NONE
                     .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.0, tokens.link_red))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(Vec2::new(8.0, 4.0))
+                    .stroke(Stroke::new(1.0, tokens.error))
+                    .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
+                    .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
                     .show(form.ui, |ui| {
                         for (idx, alert) in alerts.iter().enumerate() {
                             render_selectable_status_text(
@@ -427,10 +431,10 @@ pub fn render_fit_modal(
                                 form.meta,
                                 ClippedTextSpec {
                                     widget_id: &format!("fit.alert.{idx}"),
-                                    role: "status",
+                                    role: "alert",
                                     text: alert,
                                     font_size: tokens.metrics.font_ui_small_pt,
-                                    color: tokens.link_red,
+                                    color: tokens.error,
                                     z_layer: ZLayer::ModalDialog,
                                     tooltip: Some(alert),
                                     record_meta: true,
@@ -490,9 +494,14 @@ pub fn render_fit_modal(
                             meta,
                             intents,
                         ),
-                        FitModalTab::Compare => {
-                            render_fit_compare_tab(ui, &FitCompareTabCtx { spec, nl, param_names: &param_names, locale }, tokens, meta, intents)
-                        }
+                        FitModalTab::Compare => render_fit_compare_tab(
+                            ui,
+                            &FitCompareTabCtx { spec, nl, param_names: &param_names, locale, locale_preset },
+                            state,
+                            tokens,
+                            meta,
+                            intents,
+                        ),
                         FitModalTab::Constrain => render_fit_constrain_tab(ctx, ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::InitialValues => render_fit_initial_tab(ui, &tab_ctx, state, tokens, meta, intents),
                         FitModalTab::Range => render_fit_range_tab(ui, &tab_ctx, state, tokens, meta, intents),
@@ -522,10 +531,13 @@ pub fn render_fit_modal(
     }
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
-        if state.show_method_reference {
+        if state.inline_hook_param.is_some() {
+            state.inline_hook_param = None;
+        } else if state.show_method_reference {
             state.show_method_reference = false;
             state.method_reference_focus = None;
         } else {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     } else if !wants_kb_before

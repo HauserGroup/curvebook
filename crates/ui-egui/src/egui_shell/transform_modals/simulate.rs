@@ -32,18 +32,20 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     let state = &mut *cx.state;
     let mut changed = false;
 
+    const SIMULATE_PRESETS: [(&str, &str); 8] = [
+        ("hill_4pl", "4PL Sigmoidal"),
+        ("hill_3pl", "3PL Sigmoidal"),
+        ("linear", "Linear"),
+        ("quadratic", "Quadratic"),
+        ("one_phase_decay", "1-Phase Decay"),
+        ("michaelis_menten", "Michaelis\u{2013}Menten"),
+        ("gaussian", "Gaussian"),
+        ("sine", "Sine"),
+    ];
+
     form.ui.label(RichText::new("Equation Preset & Curve Expression").strong().color(tokens.text_primary));
     form.horizontal_wrapped(|row| {
-        for (eq_id, lbl) in [
-            ("hill_4pl", "4PL Sigmoidal"),
-            ("hill_3pl", "3PL Sigmoidal"),
-            ("linear", "Linear"),
-            ("quadratic", "Quadratic"),
-            ("one_phase_decay", "1-Phase Decay"),
-            ("michaelis_menten", "Michaelis-Menten"),
-            ("gaussian", "Gaussian"),
-            ("sine", "Sine"),
-        ] {
+        for (eq_id, lbl) in SIMULATE_PRESETS {
             let sel = state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq_id);
             if modal_radio_pill(row, &format!("edit.transform.simulate.equation.{eq_id}"), lbl, sel) {
                 state.simulate.equation_id_draft = eq_id.to_owned();
@@ -52,18 +54,28 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         }
     });
 
-    form.ui.add_space(4.0);
+    let matched_preset_label =
+        SIMULATE_PRESETS.iter().find(|(id, _)| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(id)).map(|(_, lbl)| *lbl);
+    form.ui.add_space(tokens.metrics.space_xs);
     form.horizontal_wrapped(|row| {
-        row.ui.label("Equation ID / formula:");
-        changed |= modal_text_field(
+        row.ui.label("Model or Custom Equation:");
+        let mut display_draft = matched_preset_label.map_or_else(|| state.simulate.equation_id_draft.clone(), str::to_owned);
+        let resp = modal_text_field(
             row,
             "edit.transform.simulate.equation_id",
-            "Equation ID",
-            &mut state.simulate.equation_id_draft,
-            Some("hill_4pl"),
-            180.0,
-        )
-        .changed();
+            "Model or Custom Equation",
+            &mut display_draft,
+            Some("4PL Sigmoidal or Y = A * X + B"),
+            200.0,
+        );
+        if resp.changed() {
+            let trimmed = display_draft.trim();
+            state.simulate.equation_id_draft = SIMULATE_PRESETS
+                .iter()
+                .find(|(id, lbl)| trimmed.eq_ignore_ascii_case(lbl) || trimmed.eq_ignore_ascii_case(id))
+                .map_or_else(|| display_draft.clone(), |(id, _)| (*id).to_owned());
+            changed = true;
+        }
     });
 
     form.ui.add_space(4.0);
@@ -131,7 +143,7 @@ pub(super) fn validate_and_build_simulate_spec(
 ) -> Result<TransformAnalysisSpec, String> {
     let eq = state.simulate.equation_id_draft.trim();
     if eq.is_empty() {
-        return Err(String::from("Enter a simulation equation ID or expression."));
+        return Err(String::from("Choose a model preset or enter a custom equation."));
     }
     let seed = state.simulate.seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
     let row_count = state

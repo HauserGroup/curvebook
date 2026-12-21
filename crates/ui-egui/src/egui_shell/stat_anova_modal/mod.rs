@@ -18,7 +18,7 @@ use curvebook_doc::{
     AnalysisKind, AnalysisSpec, MixedModelDfMethod, MultiplicityMethod, OneWayAnovaSpec, OneWayMethod, PValueFormat, ProjectDocument,
     ResidualCovariance, SheetId,
 };
-use egui::{Context, Id, Key, Modifiers, Rect, Stroke, Vec2};
+use egui::{Context, Id, Key, Modifiers, Rect, Vec2};
 
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
@@ -252,7 +252,6 @@ pub fn render_one_way_anova_modal(
     shell_spec.banner_widget_id = "edit.resolved_test_banner";
     shell_spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: false, gutter_pt: 18.0, always_visible: false };
     shell_spec.fill_scroll_height = false;
-    shell_spec.border_override = Some(Stroke::new(1.5, tokens.accent));
     shell_spec.footer_reserve_pt = footer_reserve;
 
     let mut shared = (state, intents);
@@ -306,6 +305,7 @@ pub fn render_one_way_anova_modal(
     let (state, intents) = shared;
     if out.close_x_clicked {
         super::ui_kit::dismiss_active_term_definition_popover(ctx);
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else {
         super::ui_kit::render_active_term_definition_popover(ctx, tokens, meta);
@@ -403,6 +403,7 @@ fn handle_modal_keyboard(
             state.show_method_reference = false;
             state.method_reference_focus = None;
         } else {
+            let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
         return;

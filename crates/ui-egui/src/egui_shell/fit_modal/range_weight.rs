@@ -46,7 +46,7 @@ pub(super) fn render_fit_range_tab(
             row.ui.label("X min:");
             let min_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
-                    Vec2::new(100.0, 22.0),
+                    Vec2::new(100.0, row.tokens.metrics.min_hit_target_pt),
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_min_draft).id(Id::unique("fit.wr.x_min")).hint_text("Min X"),
                 )
             });
@@ -58,7 +58,7 @@ pub(super) fn render_fit_range_tab(
             row.ui.label("X max:");
             let max_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
-                    Vec2::new(100.0, 22.0),
+                    Vec2::new(100.0, row.tokens.metrics.min_hit_target_pt),
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.x_max_draft).id(Id::unique("fit.wr.x_max")).hint_text("Max X"),
                 )
             });
@@ -81,7 +81,7 @@ pub(super) fn render_fit_range_tab(
     if form.modal_checkbox("fit.wr.plot_only", "Simulate curve using initial/fixed parameters only (no fit)", nl.plot_function_only, &en) {
         edit_fit_draft(spec, intents, |fit| fit.plot_function_only = !nl.plot_function_only);
     }
-    let step = form.stepper_row(StepperRowSpec::new("fit.wr.max_iters", "Max Levenberg-Marquardt Iterations", &nl.max_iters.to_string()));
+    let step = form.stepper_row(StepperRowSpec::new("fit.wr.max_iters", "Max Levenberg\u{2013}Marquardt Iterations", &nl.max_iters.to_string()));
     if step != 0 {
         edit_fit_draft(spec, intents, |fit| {
             fit.max_iters = (fit.max_iters as isize + step as isize * 100).clamp_or_lo(50, NonlinearFitSpec::HARD_MAX_ITERS as isize) as usize;

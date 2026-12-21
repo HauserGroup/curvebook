@@ -58,6 +58,8 @@ const fn uses_explicit_alternative_selector(method: TwoGroupMethod) -> bool {
             | TwoGroupMethod::UnpairedT
             | TwoGroupMethod::WelchT
             | TwoGroupMethod::PairedT
+            | TwoGroupMethod::YuenT
+            | TwoGroupMethod::PairedYuenT
             | TwoGroupMethod::RatioPairedT
             | TwoGroupMethod::LognormalUnpairedT
             | TwoGroupMethod::LognormalWelchT
@@ -267,12 +269,21 @@ fn render_two_group_design_and_methods_card(
             }
 
             sub.disclosure_subgroup_title(
-                "Specialist Nonparametric & Distribution Tests",
-                Some("Rank, stochastic-dominance, sign, and cumulative-distribution comparisons for specialized designs."),
+                "Robust, Nonparametric & Distribution Tests",
+                Some("Trimmed-mean, rank, stochastic-dominance, sign, and quantile-shift comparisons for specialized designs."),
                 false,
             );
             if let Some(method) = sub.radio_grid(
                 [
+                    RadioItem::new("edit.tg.yuen_t", "Yuen's trimmed t", TwoGroupMethod::YuenT)
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::YuenT)),
+                    RadioItem::new("edit.tg.paired_yuen_t", "Paired Yuen trimmed t", TwoGroupMethod::PairedYuenT)
+                        .with_enablement(paired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::PairedYuenT)),
+                    RadioItem::new("edit.tg.shift_function", "Doksum shift function (deciles)", TwoGroupMethod::ShiftFunction)
+                        .with_enablement(unpaired_nonparam_en.clone())
+                        .with_definition(two_group_method_definition(locale, TwoGroupMethod::ShiftFunction)),
                     RadioItem::new("edit.tg.brunner_munzel", tr(locale, "two_group.method.brunner_munzel"), TwoGroupMethod::BrunnerMunzel)
                         .with_enablement(unpaired_nonparam_en.clone())
                         .with_definition(two_group_method_definition(locale, TwoGroupMethod::BrunnerMunzel)),
@@ -977,7 +988,10 @@ fn render_bootstrap_ci_fields(
     form.horizontal_wrapped(|row| {
         row.ui.label(resamples_label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(76.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key))
+            ui.add_sized(
+                Vec2::new(76.0, row.tokens.metrics.min_hit_target_pt),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut resamples_draft).id(resamples_key),
+            )
         });
         row.record_input(&resp, &resamples_err_key, resamples_label, &resamples_draft, true);
         if resp.changed() {
@@ -1001,7 +1015,10 @@ fn render_bootstrap_ci_fields(
         row.ui.add_space(8.0);
         row.ui.label(seed_label);
         let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
-            ui.add_sized(Vec2::new(88.0, 22.0), crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key))
+            ui.add_sized(
+                Vec2::new(88.0, row.tokens.metrics.min_hit_target_pt),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut seed_draft).id(seed_key),
+            )
         });
         row.record_input(&s_resp, &seed_err_key, seed_label, &seed_draft, true);
         if s_resp.changed() {

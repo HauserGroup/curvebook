@@ -1,6 +1,6 @@
 //! `[Constrain]` and `[Initial Values]` tabs for the `Nonlinear Curve Fitting` modal.
 
-use curvebook_doc::{HookSource, ParameterRule, ParameterScope, SheetId};
+use curvebook_doc::{HookSource, ParameterRule, ParameterScope, ProjectDocument};
 use curvebook_fit::resolve_model_from_spec;
 use egui::{Context, Id, Stroke, Ui, Vec2};
 
@@ -46,13 +46,18 @@ pub(super) fn render_fit_constrain_tab(
             let mut grp = FormCtx::modal(ui, tokens, form.meta);
             grp.horizontal(|hdr| {
                 hdr.ui.label(egui::RichText::new(p).strong().color(tokens.text_strong));
-                hdr.ui.add_space(hdr.tokens.metrics.space_sm);
-                if hdr.modal_seg_btn(
-                    &format!("fit.con.hook.{p}"),
-                    "🔗 Hook",
-                    matches!(rule.scope, ParameterScope::HookedConstant(_)) || hook_target.as_deref() == Some(p.as_str()),
-                    &en,
-                ) {
+                hdr.ui.add_space(hdr.tokens.metrics.space_md);
+                if hdr
+                    .segmented_row([SegmentItem::new(
+                        format!("fit.con.hook.{p}"),
+                        format!("Link Constant ({p})"),
+                        (),
+                        matches!(rule.scope, ParameterScope::HookedConstant(_)) || hook_target.as_deref() == Some(p.as_str()),
+                    )
+                    .with_enablement(en.clone())
+                    .with_tooltip("Bind this parameter dynamically to an Info Sheet constant, upstream result, or column title.")])
+                    .is_some()
+                {
                     hook_target = if hook_target.as_deref() == Some(p.as_str()) { None } else { Some(p.clone()) };
                     state.inline_hook_param.clone_from(&hook_target);
                 }
@@ -90,7 +95,7 @@ pub(super) fn render_fit_constrain_tab(
                     row.ui.label(crate::i18n::tr(tokens.locale, "fit.constraint.constant_value"));
                     let ed = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                         ui.add_sized(
-                            Vec2::new(90.0, 20.0),
+                            Vec2::new(90.0, row.tokens.metrics.min_hit_target_pt),
                             crate::egui_shell::ui_kit::singleline_text_edit(&mut text).id(Id::unique(("fit_con_const", p.as_str()))),
                         )
                     });
@@ -109,8 +114,8 @@ pub(super) fn render_fit_constrain_tab(
                     }
                 });
             } else if let ParameterScope::HookedConstant(ref src) = rule.scope {
-                let link_lbl = format!("Linked hook: {}", format_hook_source_short(src));
-                let tip_summary = format!("Open constant hook browser for `{p}`");
+                let link_lbl = format!("Linked constant: {}", format_hook_source_short(doc, src));
+                let tip_summary = format!("Open constant link browser for {p}");
                 let link_wid = format!("fit.con.linked_hook.{p}");
                 let link_resp = link_button(
                     grp.ui,
@@ -154,24 +159,41 @@ pub(super) fn render_fit_constrain_tab(
                 }
                 let mut close_inline_hook = false;
                 egui::Frame::NONE
-                    .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.2, tokens.accent))
+                    .fill(tokens.surface_recessed)
+                    .stroke(Stroke::new(1.0, tokens.divider))
                     .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-                    .inner_margin(Vec2::new(8.0, 6.0))
+                    .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
                     .show(grp.ui, |ui| {
                         let mut hook_form = FormCtx::modal(ui, tokens, grp.meta);
-                        hook_form.section_title_with_tooltip(
-                            &format!("Link Constant to `{p}`"),
-                            "Bind this fit parameter dynamically to a named Info Sheet constant so updates propagate automatically.",
-                        );
+                        hook_form.horizontal(|hdr| {
+                            hdr.section_title_with_tooltip(
+                                &format!("Link Constant to {p}"),
+                                "Bind this fit parameter dynamically to a named Info Sheet constant so updates propagate automatically.",
+                            );
+                            hdr.ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let mut btn_form = FormCtx::modal(ui, tokens, hdr.meta);
+                                if btn_form.modal_seg_btn(&format!("fit.con.hook_close.{p}"), "Close", false, &en) {
+                                    close_inline_hook = true;
+                                }
+                            });
+                        });
+                        let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(hook_form.ui, tokens);
                         egui::ScrollArea::vertical()
                             .id_salt(("fit.con.hook_opt.scroll", p.as_str()))
                             .max_height(140.0)
                             .auto_shrink([false, true])
                             .show(hook_form.ui, |ui| {
+                                saved_scroll.restore(ui);
                                 let mut scroll_form = FormCtx::modal(ui, tokens, hook_form.meta);
-                                if let Some(cached) = state.inline_hook_options_cache.as_ref() {
-                                    for opt in &cached.options {
+                                let options = state.inline_hook_options_cache.as_ref().map(|c| c.options.as_slice()).unwrap_or(&[]);
+                                if options.is_empty() {
+                                    scroll_form.ui.label(
+                                        egui::RichText::new("No linkable Info constants, result scalars, or numeric column titles in this project.")
+                                            .small()
+                                            .color(tokens.text_muted),
+                                    );
+                                } else {
+                                    for opt in options {
                                         if scroll_form.modal_seg_btn(
                                             &format!("fit.con.hook_opt.{p}.{}", opt.label),
                                             &format!("{} ({})", opt.label, opt.preview_value),
@@ -185,6 +207,7 @@ pub(super) fn render_fit_constrain_tab(
                                     }
                                 }
                             });
+                        saved_scroll.restore(hook_form.ui);
                     });
                 if close_inline_hook {
                     state.inline_hook_param = None;
@@ -219,7 +242,7 @@ fn render_param_bound_inputs(
         row.ui.label(lower_label);
         let lo_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
-                Vec2::new(96.0, 20.0),
+                Vec2::new(96.0, row.tokens.metrics.min_hit_target_pt),
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut lo_text).id(Id::unique(("fit_con_lower", param))).hint_text("None"),
             )
         });
@@ -240,7 +263,7 @@ fn render_param_bound_inputs(
         row.ui.label(upper_label);
         let hi_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
-                Vec2::new(96.0, 20.0),
+                Vec2::new(96.0, row.tokens.metrics.min_hit_target_pt),
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut hi_text).id(Id::unique(("fit_con_upper", param))).hint_text("None"),
             )
         });
@@ -321,7 +344,7 @@ pub(super) fn render_fit_initial_tab(
 
             let input_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
-                    Vec2::new(108.0, 22.0),
+                    Vec2::new(108.0, row.tokens.metrics.min_hit_target_pt),
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut init_text)
                         .id(Id::unique(("fit_init_input", p.as_str())))
                         .hint_text(&auto_str),
@@ -353,17 +376,24 @@ pub(super) fn render_fit_initial_tab(
     }
 }
 
-fn format_hook_source_short(src: &HookSource) -> String {
+fn format_hook_source_short(doc: &ProjectDocument, src: &HookSource) -> String {
     match src {
         HookSource::InfoConstant { info_sheet_id, constant_name } => {
-            let sid = info_sheet_id.as_ref().map_or("active", SheetId::as_str);
-            format!("Info({sid}:{constant_name})")
+            let sheet_name = info_sheet_id.as_ref().and_then(|id| doc.info_sheet(id).map(|s| s.title.as_str())).unwrap_or("Info Sheet");
+            format!("{sheet_name}: {constant_name}")
         }
         HookSource::ResultScalar { result_sheet_id, parameter_key, .. } => {
-            format!("Result({}:{parameter_key})", result_sheet_id.as_str())
+            let sheet_name = doc.result_sheet(result_sheet_id).map_or("Result", |s| s.title());
+            format!("{sheet_name}: {parameter_key}")
         }
         HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => {
-            format!("Title({}:col {data_set_index})", data_sheet_id.as_str())
+            let ds = doc.data_sheet(data_sheet_id);
+            let sheet_name = ds.map_or("Data Table", |s| s.title.as_str());
+            let col_name = ds
+                .and_then(|s| s.archetype.column_title(*data_set_index))
+                .filter(|t| !t.trim().is_empty())
+                .map_or_else(|| format!("Column {}", data_set_index + 1), str::to_owned);
+            format!("{sheet_name}: {col_name}")
         }
     }
 }
@@ -371,7 +401,7 @@ fn format_hook_source_short(src: &HookSource) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use curvebook_doc::{AnalysisKind, AnalysisSpec, ConstantValue, InfoConstant, InfoSheet, NonlinearFitSpec, ProjectDocument};
+    use curvebook_doc::{AnalysisKind, AnalysisSpec, ConstantValue, InfoConstant, InfoSheet, NonlinearFitSpec, ProjectDocument, SheetId};
 
     #[test]
     fn inline_hook_options_cache_populates_and_invalidates_on_mutation_seq() {
@@ -414,5 +444,18 @@ mod tests {
         });
         out2.textures_delta.clear();
         assert_eq!(state.inline_hook_options_cache.as_ref().map(|c| c.mutation_seq), Some(8));
+    }
+
+    #[test]
+    fn hook_source_short_uses_human_sheet_and_column_titles() {
+        let mut doc = ProjectDocument::new("Hook Titles").unwrap();
+        let info = InfoSheet::new_preseeded("info-1", "Experiment Setup").unwrap();
+        doc.info_sheets.push(info);
+        let label = format_hook_source_short(
+            &doc,
+            &HookSource::InfoConstant { info_sheet_id: Some(SheetId::new("info-1")), constant_name: String::from("Baseline") },
+        );
+        assert_eq!(label, "Experiment Setup: Baseline");
+        assert!(!label.contains("info-1"), "must not leak internal SheetId `info-1`");
     }
 }

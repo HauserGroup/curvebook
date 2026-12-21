@@ -464,10 +464,10 @@ pub(super) fn render_df_method_picker(
     form.ui.add_space(4.0);
     form.section_title_with_tooltip(
         "REML Denominator Degrees of Freedom",
-        "Method for approximating denominator degrees of freedom in mixed-effects F-tests (e.g., Satterthwaite or Kenward-Roger).",
+        "Method for approximating denominator degrees of freedom in mixed-effects F-tests (e.g., Satterthwaite or Kenward\u{2013}Roger).",
     );
     if let Some(method) = form.segmented_row([
-        SegmentItem::new("edit.rm.df.kr", "Kenward-Roger", MixedModelDfMethod::KenwardRoger, current == MixedModelDfMethod::KenwardRoger)
+        SegmentItem::new("edit.rm.df.kr", "Kenward\u{2013}Roger", MixedModelDfMethod::KenwardRoger, current == MixedModelDfMethod::KenwardRoger)
             .with_enablement(enablement.clone()),
         SegmentItem::new("edit.rm.df.sat", "Satterthwaite", MixedModelDfMethod::Satterthwaite, current == MixedModelDfMethod::Satterthwaite)
             .with_enablement(enablement.clone()),
@@ -565,7 +565,7 @@ pub(in crate::egui_shell) fn resolve_source_data_sheet<'a>(doc: &'a ProjectDocum
 
 pub(super) fn df_method_label(m: MixedModelDfMethod) -> &'static str {
     match m {
-        MixedModelDfMethod::KenwardRoger => "Kenward-Roger df",
+        MixedModelDfMethod::KenwardRoger => "Kenward\u{2013}Roger df",
         MixedModelDfMethod::Satterthwaite => "Satterthwaite df",
     }
 }
@@ -575,21 +575,21 @@ pub(super) fn multiplicity_short_label(m: MultiplicityMethod) -> &'static str {
         MultiplicityMethod::None => "None",
         MultiplicityMethod::TukeyHsd => "Tukey HSD",
         MultiplicityMethod::Dunnett { .. } => "Dunnett",
-        MultiplicityMethod::Sidak => "Sidak",
+        MultiplicityMethod::Sidak => "\u{0160}\u{00ed}d\u{00e1}k",
         MultiplicityMethod::Bonferroni => "Bonferroni",
-        MultiplicityMethod::HolmBonferroni => "Holm-Bonferroni",
+        MultiplicityMethod::HolmBonferroni => "Holm\u{2013}Bonferroni",
         MultiplicityMethod::Hochberg => "Hochberg",
         MultiplicityMethod::Hommel => "Hommel",
-        MultiplicityMethod::HolmSidak => "Holm-Sidak",
+        MultiplicityMethod::HolmSidak => "Holm\u{2013}\u{0160}\u{00ed}d\u{00e1}k",
         MultiplicityMethod::DunnettT3 => "Dunnett T3",
-        MultiplicityMethod::GamesHowell => "Games-Howell",
+        MultiplicityMethod::GamesHowell => "Games\u{2013}Howell",
         MultiplicityMethod::TamhaneT2 => "Tamhane T2",
         MultiplicityMethod::DunnRankSum => "Dunn",
         MultiplicityMethod::LinearTrend => "Linear Trend",
         MultiplicityMethod::BenjaminiHochbergFdr => "BH FDR",
         MultiplicityMethod::BenjaminiYekutieliFdr => "BY FDR",
         MultiplicityMethod::TwoStageBkyFdr => "BKY FDR",
-        MultiplicityMethod::NewmanKeuls => "Newman-Keuls",
+        MultiplicityMethod::NewmanKeuls => "Newman\u{2013}Keuls",
         MultiplicityMethod::Duncan => "Duncan",
         MultiplicityMethod::FisherLsd => "Fisher LSD",
         MultiplicityMethod::Scheffe => "Scheff\u{00e9}",
@@ -598,12 +598,12 @@ pub(super) fn multiplicity_short_label(m: MultiplicityMethod) -> &'static str {
 
 pub(super) fn contingency_method_label(m: ContingencyMethod) -> &'static str {
     match m {
-        ContingencyMethod::PearsonChiSquare { yates_continuity: true } => "Chi-square + Yates",
-        ContingencyMethod::PearsonChiSquare { yates_continuity: false } => "Pearson Chi-square",
+        ContingencyMethod::PearsonChiSquare { yates_continuity: true } => "Chi-Square + Yates",
+        ContingencyMethod::PearsonChiSquare { yates_continuity: false } => "Pearson Chi-Square",
         ContingencyMethod::LikelihoodRatioG2 => "Likelihood Ratio G^2",
         ContingencyMethod::FisherExact => "Fisher's Exact",
         ContingencyMethod::BarnardExact => "Barnard's Exact",
-        ContingencyMethod::CochranArmitageTrend => "Cochran-Armitage Trend",
+        ContingencyMethod::CochranArmitageTrend => "Cochran\u{2013}Armitage Trend",
         ContingencyMethod::McNemarPaired => "McNemar Paired",
         ContingencyMethod::CohenKappa { .. } => "Cohen's Kappa",
         ContingencyMethod::FleissKappa => "Fleiss' Kappa",
@@ -614,16 +614,16 @@ pub(super) fn contingency_method_label(m: ContingencyMethod) -> &'static str {
 pub(super) fn method_reference_text(spec: &curvebook_doc::AnalysisSpec) -> &'static str {
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(_) => {
-            "Student (1908), Welch-Satterthwaite (1947), Mann-Whitney (1947), Wilcoxon (1945) & Hodges-Lehmann (1963) shift CIs."
+            "Student (1908), Welch\u{2013}Satterthwaite (1947), Mann\u{2013}Whitney (1947), Wilcoxon (1945) & Hodges\u{2013}Lehmann (1963) shift CIs."
         }
         AnalysisKind::FactorialAnova(_) => {
-            "Type III orthogonal contrasts (Maxwell, Delaney & Kelley 2017) with Kenward-Roger (1997) / Satterthwaite REML mixed-effects."
+            "Type III orthogonal contrasts (Maxwell, Delaney & Kelley 2017) with Kenward\u{2013}Roger (1997) / Satterthwaite REML mixed-effects."
         }
         AnalysisKind::GeneralizedLinearModel(_) => {
             "McCullagh & Nelder (1989) IRLS maximum likelihood with canonical identity/logit/log links and VIF collinearity checks."
         }
         AnalysisKind::Survival(_) => {
-            "Kaplan & Meier (1958), Mantel-Cox log-rank, Greenwood CIs (Kalbfleisch & Prentice 2002), and Cox (1972) PH with Efron/Breslow/Exact ties."
+            "Kaplan & Meier (1958), Mantel\u{2013}Cox log-rank, Greenwood CIs (Kalbfleisch & Prentice 2002), and Cox (1972) PH with Efron/Breslow/Exact ties."
         }
         AnalysisKind::Multivariate(_) => {
             "Jolliffe (2002) SVD PCA, Horn (1965) parallel analysis, Ward/UPGMA hierarchical + k-means++ clustering, and Rubin (1987) MICE pooling."
@@ -638,7 +638,7 @@ pub(super) fn method_reference_text(spec: &curvebook_doc::AnalysisSpec) -> &'sta
             "One-way k-group ANCOVA with Type III/I SS, grand-mean-centered adjusted means (EMMs), and group-by-covariate slope homogeneity F-test (Maxwell & Delaney 2004; Kutner et al. 2005)."
         }
         AnalysisKind::CurveCalculus(_) => {
-            "Savitzky-Golay (1964) local polynomial smoothing, Cleveland (1979) LOWESS, centered finite-difference derivatives, and cumulative trapezoidal integration."
+            "Savitzky\u{2013}Golay (1964) local polynomial smoothing, Cleveland (1979) LOWESS, centered finite-difference derivatives, and cumulative trapezoidal integration."
         }
         AnalysisKind::RowStatistics(_) => {
             "Per-row replicate summaries: arithmetic mean (SD, SEM, %CV, Student-t CI), Hyndman & Fan (1996) Type-7 quantiles/percentiles, and log-scale geometric mean/SD."
@@ -647,13 +647,13 @@ pub(super) fn method_reference_text(spec: &curvebook_doc::AnalysisSpec) -> &'sta
             "Row, column, and grand-total proportions/percentages with Wilson (1927) score and Clopper & Pearson (1934) exact beta-quantile binomial confidence intervals."
         }
         AnalysisKind::Manova(_) => {
-            "One-way MANOVA H/E SSCP matrices with Pillai (1955), Wilks (1932) / Rao (1951), Hotelling-Lawley, and Roy criteria (Rencher 2002)."
+            "One-way MANOVA H/E SSCP matrices with Pillai (1955), Wilks (1932) / Rao (1951), Hotelling\u{2013}Lawley, and Roy criteria (Rencher 2002)."
         }
         AnalysisKind::CompetingRisks(_) => {
-            "Aalen & Johansen (1978) cumulative incidence function with Marubini-Valsecchi/Greenwood SE and Gray (1988) K-sample subdistribution test."
+            "Aalen & Johansen (1978) cumulative incidence function with Marubini\u{2013}Valsecchi/Greenwood SE and Gray (1988) K-sample subdistribution test."
         }
         AnalysisKind::CochranMantelHaenszel(_) => {
-            "Mantel & Haenszel (1959) stratified 2x2xK chi-square test, Robins-Breslow-Greenland (1986) common OR CI, and Breslow-Day/Tarone (1985) homogeneity test."
+            "Mantel & Haenszel (1959) stratified 2x2xK chi-square test, Robins\u{2013}Breslow\u{2013}Greenland (1986) common OR CI, and Breslow\u{2013}Day/Tarone (1985) homogeneity test."
         }
         _ => "Exact peer-reviewed CurveBook statistical reference equations and confidence limits evaluated at the active alpha level.",
     }

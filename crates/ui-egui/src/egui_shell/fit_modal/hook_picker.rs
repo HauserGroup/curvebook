@@ -27,11 +27,14 @@ fn render_hook_branch(
     intents: &mut PendingUiIntents,
 ) {
     let en = ControlEnablement::enabled();
-    let arrow = if *expanded { "▾" } else { "▸" };
-    if form.modal_seg_btn(widget_id, &format!("{arrow} {heading} ({})", opts.len()), *expanded, &en) {
+    let label = format!("{heading} ({})", opts.len());
+    if form.modal_disclosure_with_tooltip(widget_id, &label, *expanded, 0, heading) {
         *expanded = !*expanded;
     }
     if *expanded {
+        if opts.is_empty() {
+            form.ui.label(egui::RichText::new("No matching constants in this section.").small().color(form.tokens.text_muted));
+        }
         for &(idx, opt) in opts {
             if form.modal_radio(&format!("hook.item.{idx}"), &format!("{} = {}", opt.label, opt.preview_value), selected_index == Some(idx), &en) {
                 intents.push(UiIntent::SelectHookConstant { index: Some(idx) });
@@ -65,7 +68,7 @@ pub fn render_hook_constant_modal(
 
     let locale = normalize_locale(&app.locale);
     let target_desc =
-        hp.target_parameter_name.as_deref().map_or_else(|| String::from("Link constant to target"), |p| format!("Binding parameter `{p}`"));
+        hp.target_parameter_name.as_deref().map_or_else(|| String::from("Link constant to target"), |p| format!("Binding parameter {p}"));
     let link_en = hp
         .selected_option()
         .map(|_| ControlEnablement::enabled())
@@ -87,7 +90,7 @@ pub fn render_hook_constant_modal(
                 }
                 let s_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                     ui.add_sized(
-                        Vec2::new((ui.available_width() - 64.0).max(120.0), 22.0),
+                        Vec2::new((ui.available_width() - 64.0).max(120.0), row.tokens.metrics.min_hit_target_pt),
                         crate::egui_shell::ui_kit::singleline_text_edit(&mut state.hook_search_draft)
                             .id(hook_search_id)
                             .hint_text("Search Info Constants, Fit Parameters, Result Summaries"),
@@ -156,10 +159,10 @@ pub fn render_hook_constant_modal(
             if let Some(sel) = hp.selected_option() {
                 form.ui.add_space(8.0);
                 egui::Frame::NONE
-                    .fill(tokens.panel_bg)
-                    .stroke(Stroke::new(1.0, tokens.accent))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(Vec2::new(8.0, 5.0))
+                    .fill(tokens.surface_recessed)
+                    .stroke(Stroke::new(1.0, tokens.divider))
+                    .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
+                    .inner_margin(Vec2::new(tokens.metrics.space_md, tokens.metrics.space_xs))
                     .show(form.ui, |ui| {
                         render_clipped_text(
                             ui,
@@ -168,7 +171,7 @@ pub fn render_hook_constant_modal(
                                 widget_id: "hook.preview",
                                 role: "status",
                                 text: &format!("Selected: {}  →  {}", sel.label, sel.preview_value),
-                                font_size: 11.5,
+                                font_size: tokens.metrics.font_ui_small_pt,
                                 color: tokens.text_muted,
                                 z_layer: ZLayer::ModalDialog,
                                 tooltip: None,
@@ -215,6 +218,7 @@ pub fn render_hook_constant_modal(
                             enablement: &ControlEnablement::enabled(),
                         },
                     ) {
+                        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                     }
                 });
@@ -223,6 +227,7 @@ pub fn render_hook_constant_modal(
     );
 
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
