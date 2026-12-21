@@ -990,6 +990,7 @@ fn show_dropdown_popup<R>(
                             .max_height(max_popup_h)
                             .auto_shrink([true, true])
                             .show(ui, |ui| {
+                                saved_scroll.restore(ui);
                                 ui.set_min_width(inner_min_w);
                                 ui.set_max_width(inner_max_w);
                                 add_contents(ui)

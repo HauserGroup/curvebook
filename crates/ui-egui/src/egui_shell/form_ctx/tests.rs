@@ -193,6 +193,27 @@ fn p3_segmented_row_delegates_to_segmented_control_and_stacks_above_four() {
         assert!(pair[1] > pair[0] + 12.0, "`> 4` options must stack vertically into distinct rows: {ys:?}");
     }
     out.textures_delta.clear();
+
+    // Disabled segments without an explicit reason must never fabricate "modal dialog is active".
+    let mut meta2 = FrameInspectMeta::default();
+    let mut out2 = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(540.0, 200.0))), ..Default::default() },
+        |ui| {
+            let mut form = FormCtx::modal(ui, &tokens, &mut meta2);
+            let _ = form.segmented_row([
+                SegmentItem::new("p3.dis.0", "Enabled", 0usize, true),
+                SegmentItem::new("p3.dis.1", "Disabled", 1usize, false).with_enablement(ControlEnablement { enabled: false, disabled_reason: None }),
+            ]);
+        },
+    );
+    let dis = meta2.find_by_widget_id("p3.dis.1").expect("disabled fallback option");
+    assert!(!dis.enabled);
+    assert!(
+        dis.disabled_reason.as_deref().is_none_or(|r| !r.to_ascii_lowercase().contains("modal")),
+        "segmented_row must not fabricate modal-active disabled reason: {:?}",
+        dis.disabled_reason
+    );
+    out2.textures_delta.clear();
 }
 
 #[test]

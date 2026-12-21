@@ -230,6 +230,7 @@ fn p12_dropdown_clamps_24pt_forwards_disabled_reason_opens_on_alt_down_and_label
     let mut trigger_id = egui::Id::NULL;
     let mut popup_open_after_alt_down = false;
     let mut popup_open_after_esc = true;
+    let mut popup_child_inactive_bg = egui::Color32::RED;
     for (step, events) in [
         (0, vec![]),
         (1, vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::ALT }]),
@@ -241,6 +242,7 @@ fn p12_dropdown_clamps_24pt_forwards_disabled_reason_opens_on_alt_down_and_label
             egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(420.0, 300.0))), events, ..Default::default() },
             |ui| {
                 let dd = super::dropdown("p12_kbd", "Option 1").width(140.0).show_ui(ui, |ui| {
+                    popup_child_inactive_bg = ui.visuals().widgets.inactive.bg_fill;
                     let _ = ui.button("Option 1");
                 });
                 trigger_id = dd.response.id;
@@ -258,5 +260,10 @@ fn p12_dropdown_clamps_24pt_forwards_disabled_reason_opens_on_alt_down_and_label
         o.textures_delta.clear();
     }
     assert!(popup_open_after_alt_down, "Alt+Down must open focused dropdown");
+    assert_eq!(
+        popup_child_inactive_bg,
+        egui::Color32::TRANSPARENT,
+        "dropdown popup body must restore inactive.bg_fill instead of leaking muted scroll visuals"
+    );
     assert!(!popup_open_after_esc, "Escape must dismiss open dropdown");
 }

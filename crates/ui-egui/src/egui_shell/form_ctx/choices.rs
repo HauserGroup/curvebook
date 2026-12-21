@@ -624,10 +624,14 @@ impl FormCtx<'_> {
             return None;
         }
         let avail_w = self.ui.available_width().max(64.0);
-        if items.len() <= MAX_SEGMENTED_OPTIONS && segmented_labels_fit_single_row(self.ui, self.tokens, &items, avail_w) {
+        let any_enabled = items.iter().any(|it| it.enablement.enabled);
+        let has_unexplained_partial_disable = any_enabled
+            && items.iter().any(|it| !it.enablement.enabled && it.enablement.disabled_reason.as_deref().is_none_or(|s| s.trim().is_empty()));
+        if items.len() <= MAX_SEGMENTED_OPTIONS
+            && !has_unexplained_partial_disable
+            && segmented_labels_fit_single_row(self.ui, self.tokens, &items, avail_w)
+        {
             let selected_idx = items.iter().position(|it| it.selected).unwrap_or(usize::MAX);
-            let any_enabled = items.iter().any(|it| it.enablement.enabled);
-            let fallback_disabled = crate::i18n::tr(self.tokens.locale, "studio.disabled.modal_dialog_active");
             let seg_opts: Vec<SegmentedOption<'_>> = items
                 .iter()
                 .map(|it| SegmentedOption {
@@ -635,11 +639,7 @@ impl FormCtx<'_> {
                     label: &it.label,
                     tooltip: it.tooltip.or_else(|| it.term_definition.map(|d| d.definition)),
                     value: Some(json!(it.selected)),
-                    disabled_reason: if it.enablement.enabled {
-                        None
-                    } else {
-                        Some(it.enablement.disabled_reason.as_deref().unwrap_or(fallback_disabled))
-                    },
+                    disabled_reason: (!it.enablement.enabled).then_some(it.enablement.disabled_reason.as_deref()).flatten(),
                 })
                 .collect();
             let chosen = ui_kit::segmented_control(self.ui, self.tokens, self.meta, &seg_opts, selected_idx, any_enabled, self.z_layer);

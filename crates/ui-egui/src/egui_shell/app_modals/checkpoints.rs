@@ -78,15 +78,16 @@ pub(super) fn render_checkpoints_modal(
             });
             ui.add_space(6.0);
             let can_create = !name_draft.trim().is_empty();
+            let create_role = if state.checkpoint_pending_restore_id.is_some() { AppBtnRole::Ghost } else { AppBtnRole::Primary };
             let create_resp = {
                 let _btn = AppBtn {
                     widget_id: "checkpoints.create",
                     label: tr(locale, "cmd.project.createCheckpoint"),
                     command_id: Some("project.createCheckpoint"),
-                    selected: can_create,
+                    selected: can_create && create_role == AppBtnRole::Primary,
                     enabled: can_create,
                     disabled_reason: (!can_create).then_some(tr(locale, "checkpoints.disabled.enter_name")),
-                    role: AppBtnRole::Primary,
+                    role: create_role,
                 };
                 let (_lbl, _en) = (_btn.label, _btn.enabled);
                 let _resp = app_button(ui, meta, _btn, tokens);
