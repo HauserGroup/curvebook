@@ -77,3 +77,12 @@ _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Sc
 - **Evidence:** `dist_floor = 64·ε·max|x|` is derived from the raw coordinates, but Dunn, McClain and point-biserial compare it with entries of `dist_mat`, which is built with the user-selected `ClusterDistance` (`pairwise_distance_matrix(rows, distance)` at `:1472`). Cosine and Pearson distances are bounded in `[0, 2]` regardless of coordinate magnitude, so the floor is in the wrong units.
 - **Trigger / Impact:** Cluster raw intensities around `1e10`–`1e13` (e.g. mass-spec or count data) with Cosine distance: `dist_floor` becomes `1e-4`–`0.1`, larger than typical cosine diameters/means, so Dunn, McClain and point-biserial are silently reported as missing (`None`) and drop out of the consensus-k vote.
 - **Suggested Fix:** Derive the distance floor from the distance matrix itself (e.g. `64·ε·max_dist`) for non-Euclidean metrics, and keep the coordinate-scale floor only for Euclidean/WCSS quantities; add a Cosine test with large-magnitude rows.
+
+#### PR #601 (`1cab69bd`)
+
+### CB-1413 — Symbol-shape inspector resolves the selected series' shape cycle against slot `0`
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/series_controls.rs:222` (`render_symbol_controls`, `uniform_shape`)
+- **Evidence:** `uniform_shape` calls `resolved_series_marker(doc, gs, s, i)` with `i` from `targets.iter().enumerate()`. When "apply to all" is off, `targets` is `std::slice::from_ref(series)` (`data_tab/mod.rs:364`), so `i == 0` instead of `sel_idx`. `resolved_series_marker` uses `series.palette_slot.unwrap_or(series_idx)` to pick both the default shape and the custom `shape_cycle` entry.
+- **Trigger / Impact:** With a graph-level custom marker shape cycle and a series whose `palette_slot` is `None` (e.g. built before slot binding, or imported), selecting series 2 highlights the shape chip for slot 0 instead of the shape the chart actually draws, so the inspector disagrees with the canvas.
+- **Suggested Fix:** Enumerate with the real series index (`if apply_all { i } else { sel_idx }`), as `sample_marker` already does with `sel_idx`.
