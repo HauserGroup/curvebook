@@ -280,6 +280,9 @@ fn register_distinct_face_for_family_with_tweak(
 fn insert_font_data_for_id(rctx: &mut FontRegisterCtx<'_>, id: fontdb::ID, prefix: &str, tweak: &egui::FontTweak) -> Option<String> {
     let (src, face_index) = rctx.db.face_source(id)?;
     let fontdb::Source::Binary(blob) = src;
+    if !curvebook_text::sfnt_face_has_vector_outlines(blob.as_ref().as_ref(), face_index) {
+        return None;
+    }
     let fam_slug = id_to_slug(rctx.db, id);
     let ps_slug = id_to_ps_slug(rctx.db, id);
     let base = if ps_slug.is_empty() || ps_slug == fam_slug {

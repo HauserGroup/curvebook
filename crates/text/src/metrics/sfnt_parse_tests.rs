@@ -111,3 +111,164 @@ fn truetype_font_info_allows_document_embedding_respects_fs_type_bits() {
     assert!(!minimal_font_info(0x0200).allows_document_embedding());
     assert!(!minimal_font_info(0x0204).allows_document_embedding());
 }
+
+fn sfnt_table_checksum(payload: &[u8]) -> u32 {
+    let mut sum = 0u32;
+    for chunk in payload.chunks(4) {
+        let mut word = [0u8; 4];
+        if let Some(dst) = word.get_mut(..chunk.len()) {
+            dst.copy_from_slice(chunk);
+        }
+        sum = sum.wrapping_add(u32::from_be_bytes(word));
+    }
+    sum
+}
+
+/// Rebuild `base` SFNT with table `from` renamed to `to` (or dropped when `to` is `None`),
+/// re-sorting the table directory and recomputing every table checksum and `head.checkSumAdjustment`.
+fn rewrite_sfnt_table_tag(base: &[u8], from: [u8; 4], to: Option<[u8; 4]>) -> Vec<u8> {
+    let num_tables = usize::from(u16::from_be_bytes([base.get(4).copied().unwrap_or(0), base.get(5).copied().unwrap_or(0)]));
+    let mut tables: std::collections::BTreeMap<[u8; 4], Vec<u8>> = std::collections::BTreeMap::new();
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let Some(entry) = base.get(rec..rec + 16) else {
+            break;
+        };
+        let tag = [entry[0], entry[1], entry[2], entry[3]];
+        let off = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
+        let len = u32::from_be_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
+        if let Some(payload) = base.get(off..off + len) {
+            if tag == from {
+                if let Some(new_tag) = to {
+                    tables.insert(new_tag, payload.to_vec());
+                }
+            } else {
+                tables.insert(tag, payload.to_vec());
+            }
+        }
+    }
+    if let Some(head) = tables.get_mut(b"head")
+        && let Some(adj) = head.get_mut(8..12)
+    {
+        adj.copy_from_slice(&0u32.to_be_bytes());
+    }
+    let n = u16::try_from(tables.len()).expect("table count fits u16");
+    let mut search_range = 16u16;
+    let mut entry_selector = 0u16;
+    while search_range * 2 <= n * 16 {
+        search_range *= 2;
+        entry_selector += 1;
+    }
+    let range_shift = n * 16 - search_range;
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+    out.extend_from_slice(&n.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&entry_selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+
+    let mut offset = 12 + tables.len() * 16;
+    let mut head_offset = None;
+    for (tag, payload) in &tables {
+        if tag == b"head" {
+            head_offset = Some(offset);
+        }
+        let sum = sfnt_table_checksum(payload);
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out.extend_from_slice(&u32::try_from(offset).expect("offset fits u32").to_be_bytes());
+        out.extend_from_slice(&u32::try_from(payload.len()).expect("len fits u32").to_be_bytes());
+        offset += (payload.len() + 3) & !3;
+    }
+    for payload in tables.values() {
+        out.extend_from_slice(payload);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    if let Some(h_off) = head_offset {
+        let total = sfnt_table_checksum(&out);
+        let adj = 0xB1B0_AFBAu32.wrapping_sub(total);
+        if let Some(dst) = out.get_mut(h_off + 8..h_off + 12) {
+            dst.copy_from_slice(&adj.to_be_bytes());
+        }
+    }
+    out
+}
+
+fn pack_ttc(faces: &[Vec<u8>]) -> Vec<u8> {
+    let header_len = 12 + faces.len() * 4;
+    let mut offsets = Vec::with_capacity(faces.len());
+    let mut cursor = header_len;
+    for face in faces {
+        offsets.push(cursor);
+        cursor += face.len();
+    }
+    let mut ttc = Vec::with_capacity(cursor);
+    ttc.extend_from_slice(b"ttcf");
+    ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    ttc.extend_from_slice(&u32::try_from(faces.len()).expect("face count").to_be_bytes());
+    for &off in &offsets {
+        ttc.extend_from_slice(&u32::try_from(off).expect("face offset").to_be_bytes());
+    }
+    for (face, &base) in faces.iter().zip(&offsets) {
+        let mut shifted = face.clone();
+        let num_tables = usize::from(u16::from_be_bytes([shifted.get(4).copied().unwrap_or(0), shifted.get(5).copied().unwrap_or(0)]));
+        for idx in 0..num_tables {
+            let off_pos = 12 + idx * 16 + 8;
+            if let Some(slice) = shifted.get_mut(off_pos..off_pos + 4) {
+                let raw = u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]) as usize;
+                let new_off = u32::try_from(raw + base).expect("shifted offset");
+                slice.copy_from_slice(&new_off.to_be_bytes());
+            }
+        }
+        ttc.extend_from_slice(&shifted);
+    }
+    ttc
+}
+
+#[test]
+fn vector_outline_detection_rejects_hvgl_and_bitmap_only_faces_and_handles_ttc() {
+    use super::{font_ref_has_vector_outlines, sfnt_face_has_vector_outlines};
+    use crate::metrics::build_minimal_truetype_font;
+
+    let valid_glyf = build_minimal_truetype_font();
+    let valid_ref = read_fonts::FontRef::new(&valid_glyf).expect("parse valid minimal TTF");
+    assert!(font_ref_has_vector_outlines(&valid_ref));
+    assert!(sfnt_face_has_vector_outlines(&valid_glyf, 0));
+    assert!(!sfnt_face_has_vector_outlines(&valid_glyf, 1), "non-zero index on single SFNT must be rejected");
+
+    // Renaming `glyf` -> `hvgl` (as in macOS 15+/26+ PingFang) or bitmap-only tables must be rejected.
+    let hvgl_only = rewrite_sfnt_table_tag(&valid_glyf, *b"glyf", Some(*b"hvgl"));
+    let hvgl_ref = read_fonts::FontRef::new(&hvgl_only).expect("parse hvgl-only SFNT");
+    assert!(!font_ref_has_vector_outlines(&hvgl_ref));
+    assert!(!sfnt_face_has_vector_outlines(&hvgl_only, 0));
+
+    let cbdt_only = rewrite_sfnt_table_tag(&valid_glyf, *b"glyf", Some(*b"CBDT"));
+    assert!(!sfnt_face_has_vector_outlines(&cbdt_only, 0));
+
+    let sbix_only = rewrite_sfnt_table_tag(&valid_glyf, *b"glyf", Some(*b"sbix"));
+    assert!(!sfnt_face_has_vector_outlines(&sbix_only, 0));
+
+    // `glyf` without `loca` or `loca` without `glyf` must be rejected.
+    let glyf_without_loca = rewrite_sfnt_table_tag(&valid_glyf, *b"loca", None);
+    assert!(!sfnt_face_has_vector_outlines(&glyf_without_loca, 0));
+    let loca_without_glyf = rewrite_sfnt_table_tag(&valid_glyf, *b"glyf", None);
+    assert!(!sfnt_face_has_vector_outlines(&loca_without_glyf, 0));
+
+    // `CFF `, `CFF2`, and `VARC` outline tables are accepted even without `glyf`.
+    for tag in [*b"CFF ", *b"CFF2", *b"VARC"] {
+        let renamed = rewrite_sfnt_table_tag(&valid_glyf, *b"glyf", Some(tag));
+        assert!(sfnt_face_has_vector_outlines(&renamed, 0), "expected outline table {:?} to be accepted", tag);
+    }
+
+    // TTC collection containing [hvgl-only face, valid glyf face]: face 0 rejected, face 1 accepted, OOB rejected.
+    let ttc = pack_ttc(&[hvgl_only, valid_glyf]);
+    assert!(!sfnt_face_has_vector_outlines(&ttc, 0));
+    assert!(sfnt_face_has_vector_outlines(&ttc, 1));
+    assert!(!sfnt_face_has_vector_outlines(&ttc, 2));
+
+    // Truncated / malformed bytes never panic.
+    assert!(!sfnt_face_has_vector_outlines(&[], 0));
+    assert!(!sfnt_face_has_vector_outlines(b"not-a-font", 0));
+}
