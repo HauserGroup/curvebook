@@ -127,99 +127,110 @@ fn strip_legacy_error_bar_sentinels(eb: &mut serde_json::Value) {
 
 fn migrate_v13_to_v14(value: &mut serde_json::Value) -> Result<(), FormatError> {
     migrate_result_sheet_step(value, 14);
-    let Some(graph_sheets) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) else {
-        return Ok(());
-    };
-    for gs in graph_sheets {
-        let Some(spec) = gs.get_mut("spec").and_then(serde_json::Value::as_object_mut) else {
-            continue;
-        };
-        if let Some(series_arr) = spec.get_mut("series").and_then(serde_json::Value::as_array_mut) {
-            for (idx, series) in series_arr.iter_mut().enumerate() {
-                let Some(s_obj) = series.as_object_mut() else {
-                    continue;
-                };
-                if let Some(eb) = s_obj.get_mut("y_error_bars") {
-                    strip_legacy_error_bar_sentinels(eb);
-                }
-                if let Some(eb) = s_obj.get_mut("x_error_bars") {
-                    strip_legacy_error_bar_sentinels(eb);
-                }
-                let slot = s_obj.get("palette_slot").and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(idx);
-                let default_shape = serde_json::to_value(curvebook_doc::default_marker_shape(slot)).ok();
-                let mut marker_shape = false;
-                let mut marker_size_pt = false;
-                let mut marker_stroke_width_pt = false;
-                let mut line_stroke_width_pt = false;
-                if let Some(gdo_obj) = s_obj.get("gdo").and_then(serde_json::Value::as_object) {
-                    let marker_val = gdo_obj
-                        .get("ScatterAndLine")
-                        .and_then(|v| v.get("marker"))
-                        .or_else(|| gdo_obj.get("AlignedDotPlot").and_then(|v| v.get("marker")))
-                        .or_else(|| gdo_obj.get("Raincloud").and_then(|v| v.get("marker")))
-                        .or_else(|| gdo_obj.get("BeforeAfterLines").and_then(|v| v.get("marker")));
-                    if let Some(m) = marker_val.and_then(serde_json::Value::as_object) {
-                        if let Some(def) = &default_shape
-                            && m.get("shape").is_some_and(|sh| sh != def)
+    if let Some(graph_sheets) = value.get_mut("graph_sheets").and_then(serde_json::Value::as_array_mut) {
+        for gs in graph_sheets {
+            let Some(spec) = gs.get_mut("spec").and_then(serde_json::Value::as_object_mut) else {
+                continue;
+            };
+            if let Some(series_arr) = spec.get_mut("series").and_then(serde_json::Value::as_array_mut) {
+                for (idx, series) in series_arr.iter_mut().enumerate() {
+                    let Some(s_obj) = series.as_object_mut() else {
+                        continue;
+                    };
+                    if let Some(eb) = s_obj.get_mut("y_error_bars") {
+                        strip_legacy_error_bar_sentinels(eb);
+                    }
+                    if let Some(eb) = s_obj.get_mut("x_error_bars") {
+                        strip_legacy_error_bar_sentinels(eb);
+                    }
+                    let slot = s_obj.get("palette_slot").and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok()).unwrap_or(idx);
+                    let default_shape = serde_json::to_value(curvebook_doc::default_marker_shape(slot)).ok();
+                    let mut marker_shape = false;
+                    let mut marker_size_pt = false;
+                    let mut marker_stroke_width_pt = false;
+                    let mut line_stroke_width_pt = false;
+                    if let Some(gdo_obj) = s_obj.get("gdo").and_then(serde_json::Value::as_object) {
+                        let marker_val = gdo_obj
+                            .get("ScatterAndLine")
+                            .and_then(|v| v.get("marker"))
+                            .or_else(|| gdo_obj.get("AlignedDotPlot").and_then(|v| v.get("marker")))
+                            .or_else(|| gdo_obj.get("Raincloud").and_then(|v| v.get("marker")))
+                            .or_else(|| gdo_obj.get("BeforeAfterLines").and_then(|v| v.get("marker")));
+                        if let Some(m) = marker_val.and_then(serde_json::Value::as_object) {
+                            if let Some(def) = &default_shape
+                                && m.get("shape").is_some_and(|sh| sh != def)
+                            {
+                                marker_shape = true;
+                            }
+                            if m.get("size_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 5.0).abs() > 1e-9) {
+                                marker_size_pt = true;
+                            }
+                            if m.get("stroke_width_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 1.0).abs() > 1e-9) {
+                                marker_stroke_width_pt = true;
+                            }
+                        }
+                        if let Some(w) = gdo_obj
+                            .get("ScatterAndLine")
+                            .and_then(|v| v.get("line"))
+                            .and_then(|v| v.get("stroke_width_pt"))
+                            .and_then(serde_json::Value::as_f64)
+                            && (w - 1.5).abs() > 1e-9
                         {
-                            marker_shape = true;
-                        }
-                        if m.get("size_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 5.0).abs() > 1e-9) {
-                            marker_size_pt = true;
-                        }
-                        if m.get("stroke_width_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 1.0).abs() > 1e-9) {
-                            marker_stroke_width_pt = true;
+                            line_stroke_width_pt = true;
                         }
                     }
-                    if let Some(w) = gdo_obj
-                        .get("ScatterAndLine")
-                        .and_then(|v| v.get("line"))
-                        .and_then(|v| v.get("stroke_width_pt"))
-                        .and_then(serde_json::Value::as_f64)
-                        && (w - 1.5).abs() > 1e-9
+                    if marker_shape || marker_size_pt || marker_stroke_width_pt || line_stroke_width_pt {
+                        let mut flags = serde_json::Map::new();
+                        if marker_shape {
+                            flags.insert(String::from("marker_shape"), serde_json::Value::Bool(true));
+                        }
+                        if marker_size_pt {
+                            flags.insert(String::from("marker_size_pt"), serde_json::Value::Bool(true));
+                        }
+                        if marker_stroke_width_pt {
+                            flags.insert(String::from("marker_stroke_width_pt"), serde_json::Value::Bool(true));
+                        }
+                        if line_stroke_width_pt {
+                            flags.insert(String::from("line_stroke_width_pt"), serde_json::Value::Bool(true));
+                        }
+                        s_obj.insert(String::from("style_overrides"), serde_json::Value::Object(flags));
+                    }
+                }
+            }
+            if let Some(mv_eb) = spec
+                .get_mut("multivariate")
+                .and_then(|v| v.get_mut("plot_mode"))
+                .and_then(|v| v.get_mut("CategoricalSummary"))
+                .and_then(|v| v.get_mut("y_error_bars"))
+            {
+                strip_legacy_error_bar_sentinels(mv_eb);
+            }
+            if let Some(cmps) = spec.get_mut("comparisons").and_then(serde_json::Value::as_array_mut) {
+                for cmp in cmps {
+                    if let Some(obj) = cmp.as_object_mut()
+                        && obj.get("bracket_step_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 12.0).abs() <= 1e-9)
                     {
-                        line_stroke_width_pt = true;
+                        obj.remove("bracket_step_pt");
                     }
-                }
-                if marker_shape || marker_size_pt || marker_stroke_width_pt || line_stroke_width_pt {
-                    let mut flags = serde_json::Map::new();
-                    if marker_shape {
-                        flags.insert(String::from("marker_shape"), serde_json::Value::Bool(true));
-                    }
-                    if marker_size_pt {
-                        flags.insert(String::from("marker_size_pt"), serde_json::Value::Bool(true));
-                    }
-                    if marker_stroke_width_pt {
-                        flags.insert(String::from("marker_stroke_width_pt"), serde_json::Value::Bool(true));
-                    }
-                    if line_stroke_width_pt {
-                        flags.insert(String::from("line_stroke_width_pt"), serde_json::Value::Bool(true));
-                    }
-                    s_obj.insert(String::from("style_overrides"), serde_json::Value::Object(flags));
                 }
             }
-        }
-        if let Some(mv_eb) = spec
-            .get_mut("multivariate")
-            .and_then(|v| v.get_mut("plot_mode"))
-            .and_then(|v| v.get_mut("CategoricalSummary"))
-            .and_then(|v| v.get_mut("y_error_bars"))
-        {
-            strip_legacy_error_bar_sentinels(mv_eb);
-        }
-        if let Some(cmps) = spec.get_mut("comparisons").and_then(serde_json::Value::as_array_mut) {
-            for cmp in cmps {
-                if let Some(obj) = cmp.as_object_mut()
-                    && obj.get("bracket_step_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 12.0).abs() <= 1e-9)
-                {
-                    obj.remove("bracket_step_pt");
-                }
+            if let Some(cld) = spec.get_mut("compact_letter_display").and_then(serde_json::Value::as_object_mut)
+                && cld.get("offset_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 6.0).abs() <= 1e-9)
+            {
+                cld.remove("offset_pt");
             }
         }
-        if let Some(cld) = spec.get_mut("compact_letter_display").and_then(serde_json::Value::as_object_mut)
-            && cld.get("offset_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 6.0).abs() <= 1e-9)
-        {
-            cld.remove("offset_pt");
+    }
+    if let Some(layout_sheets) = value.get_mut("layout_sheets").and_then(serde_json::Value::as_array_mut) {
+        for ls in layout_sheets {
+            if let Some(pg) = ls.get_mut("spec").and_then(|s| s.get_mut("protrusion_grid")).and_then(serde_json::Value::as_object_mut) {
+                if pg.get("col_gap_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 12.0).abs() <= 1e-9) {
+                    pg.remove("col_gap_pt");
+                }
+                if pg.get("row_gap_pt").and_then(serde_json::Value::as_f64).is_some_and(|v| (v - 12.0).abs() <= 1e-9) {
+                    pg.remove("row_gap_pt");
+                }
+            }
         }
     }
     Ok(())

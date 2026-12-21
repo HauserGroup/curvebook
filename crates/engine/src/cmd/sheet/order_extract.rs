@@ -111,6 +111,19 @@ fn set_sheet_frozen_typed(ctx: &mut Ctx<'_>, command_id: &str, parsed: SheetIdPa
                 .doc
                 .result_sheet_mut(&id)
                 .ok_or_else(|| EngineError::with_code(ErrorCode::NotFound, format!("result sheet `{id}` not found")))?;
+            if frozen && rs.frozen {
+                let mut outcome = CommandOutcome::read_only(
+                    command_id,
+                    "result sheet is already frozen",
+                    json!({
+                        "sheet_id": id.as_str(),
+                        "section": format!("{section:?}"),
+                        "frozen": true,
+                    }),
+                );
+                RecalcSummary::default().attach_to_outcome(&mut outcome, Vec::new());
+                return Ok(outcome);
+            }
             if frozen && !rs.is_imported() && rs.status != ResultStatus::UpToDate {
                 return Err(EngineError::with_code(
                     ErrorCode::Conflict,

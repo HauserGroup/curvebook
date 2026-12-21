@@ -206,8 +206,12 @@ pub(super) fn render_symbol_controls(
     let SeriesTarget { gs, series, targets, sel_idx, apply_all } = target;
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
-    let sample_marker = super::resolved_series_marker(app.document(), gs, series, sel_idx)
-        .or_else(|| targets.iter().enumerate().find_map(|(i, s)| super::resolved_series_marker(app.document(), gs, s, i)));
+    let sample_marker = super::resolved_series_marker(app.document(), gs, series, sel_idx).or_else(|| {
+        targets.iter().enumerate().find_map(|(i, s)| {
+            let series_idx = if apply_all { i } else { sel_idx };
+            super::resolved_series_marker(app.document(), gs, s, series_idx)
+        })
+    });
     let any_marker = sample_marker.is_some();
     let marker = sample_marker.unwrap_or_default();
 
@@ -220,7 +224,10 @@ pub(super) fn render_symbol_controls(
         StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
     ];
     let uniform_shape = {
-        let mut iter = targets.iter().enumerate().map(|(i, s)| super::resolved_series_marker(app.document(), gs, s, i).map(|m| m.shape));
+        let mut iter = targets.iter().enumerate().map(|(i, s)| {
+            let series_idx = if apply_all { i } else { sel_idx };
+            super::resolved_series_marker(app.document(), gs, s, series_idx).map(|m| m.shape)
+        });
         iter.next().filter(|first| iter.all(|v| v == *first)).flatten()
     };
     let shape_tip = tr(locale, "studio.tip.marker_shape");

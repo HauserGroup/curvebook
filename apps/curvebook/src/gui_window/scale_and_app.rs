@@ -18,17 +18,21 @@ const MIN_WINDOW_HEIGHT_PT: f32 = 420.0;
 const DEFAULT_WINDOW_WIDTH_PT: f32 = 1280.0;
 const DEFAULT_WINDOW_HEIGHT_PT: f32 = 800.0;
 
+fn build_cli_ttf_override(extra_ttf: Option<&[u8]>) -> Option<(String, Arc<egui::FontData>)> {
+    let bytes = extra_ttf?;
+    TrueTypeFont::parse(bytes)?;
+    let key = String::from("cli-ttf-override");
+    let mut font_data = egui::FontData::from_owned(bytes.to_vec());
+    font_data.tweak = curvebook_ui_egui::egui_shell::fonts::primary_face_tweaks(bytes, 0).0;
+    Some((key, Arc::new(font_data)))
+}
+
 /// Build `egui` font definitions using `curvebook_ui_egui::egui_shell::fonts`, optionally prepending an extra CLI TTF override.
 #[must_use]
 pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefinitions {
     let mut defs = curvebook_ui_egui::egui_shell::fonts::default_egui_font_definitions_cached();
-    if let Some(bytes) = extra_ttf
-        && TrueTypeFont::parse(bytes).is_some()
-    {
-        let key = String::from("cli-ttf-override");
-        let mut font_data = egui::FontData::from_owned(bytes.to_vec());
-        font_data.tweak = curvebook_ui_egui::egui_shell::fonts::primary_face_tweaks(bytes, 0).0;
-        defs.font_data.insert(key.clone(), Arc::new(font_data));
+    if let Some((key, font_data)) = build_cli_ttf_override(extra_ttf) {
+        defs.font_data.insert(key.clone(), font_data);
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             defs.families.entry(family).or_default().insert(0, key.clone());
         }
@@ -39,8 +43,9 @@ pub fn build_egui_font_definitions(extra_ttf: Option<&[u8]>) -> egui::FontDefini
 /// Build and install CurveBook's desktop font definitions (including `BOLD_FONT_FAMILY` and
 /// `ALIGNED_NUMERAL_FONT_FAMILY` metadata) into `ctx`.
 pub fn install_desktop_font_definitions(ctx: &egui::Context, extra_ttf: Option<&[u8]>) {
-    let fonts = build_egui_font_definitions(extra_ttf);
-    curvebook_ui_egui::egui_shell::fonts::install_font_definitions(ctx, fonts);
+    let fonts = curvebook_ui_egui::egui_shell::fonts::default_egui_font_definitions_cached();
+    let ttf_override = build_cli_ttf_override(extra_ttf);
+    curvebook_ui_egui::egui_shell::fonts::install_font_definitions_with_ttf_override(ctx, fonts, ttf_override);
     ctx.all_styles_mut(|style| {
         style.visuals.text_options.font_hinting = curvebook_ui_egui::egui_shell::Tokens::platform_font_hinting_for(cfg!(target_os = "macos"));
     });

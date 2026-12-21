@@ -438,11 +438,26 @@ pub fn compile_histogram_graph_with_typography(
         None
     };
 
+    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let Some(data) = hist_opt else {
         configure_plot_rect_for_y_ticks(graph, Some(doc), scene, &YTickMarginLayout { legend_reserve, ..Default::default() }, typography);
         let r = scene.plot_rect_pt;
-        let x_axis = SegmentedAxis::build_exact(&graph.spec.x_axis, crate::scales::AxisOrientation::Horizontal, r.x, r.right(), (0.0, 1.0));
-        let y_axis = SegmentedAxis::build_exact(&graph.spec.y_axis, crate::scales::AxisOrientation::Vertical, r.bottom(), r.y, (0.0, 1.0));
+        let x_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+            &graph.spec.x_axis,
+            crate::scales::AxisOrientation::Horizontal,
+            r.x,
+            r.right(),
+            (0.0, 1.0),
+            legacy_v1,
+        );
+        let y_axis = SegmentedAxis::build_exact_with_legacy_v1_mode(
+            &graph.spec.y_axis,
+            crate::scales::AxisOrientation::Vertical,
+            r.bottom(),
+            r.y,
+            (0.0, 1.0),
+            legacy_v1,
+        );
         render_cartesian_chrome_full(scene, graph, doc, &ChromeAxes { x: &x_axis, y: &y_axis, y2: None, cat_x: None, cat_y: None }, typography);
         render_legend_and_annotations(scene, graph, doc, &[], typography)?;
         return Ok(());
@@ -463,7 +478,6 @@ pub fn compile_histogram_graph_with_typography(
             }
         }
     }
-    let legacy_v1 = matches!(graph.spec.figure_style.profile, curvebook_doc::FigureStyleProfile::LegacyV1);
     let (y_prev_bot, y_prev_top) = estimate_y_preview_span(graph, scene, 0.0);
     let y_preview_axis = SegmentedAxis::build_with_legacy_v1_mode(
         &graph.spec.y_axis,

@@ -129,3 +129,55 @@ fn validity_indices_ignore_shifted_ulp_dust_and_preserve_tiny_signal() {
     assert!(idx_tiny.calinski_harabasz.is_some_and(f64::is_finite));
     assert!(idx_tiny.hartigan.is_some_and(f64::is_finite));
 }
+
+#[test]
+fn cosine_and_pearson_validity_indices_survive_large_coordinate_magnitudes() {
+    // Two directional clusters at 1e12 coordinate magnitude (e.g., raw mass-spec intensities).
+    let rows = vec![
+        vec![1.00e12, 0.05e12, 0.10e12],
+        vec![1.04e12, 0.07e12, 0.09e12],
+        vec![0.97e12, 0.04e12, 0.11e12],
+        vec![1.02e12, 0.06e12, 0.08e12],
+        vec![0.05e12, 1.00e12, 0.10e12],
+        vec![0.07e12, 1.03e12, 0.09e12],
+        vec![0.04e12, 0.98e12, 0.11e12],
+        vec![0.06e12, 1.01e12, 0.08e12],
+    ];
+    let assignments = vec![0, 0, 0, 0, 1, 1, 1, 1];
+    for distance in [ClusterDistance::Cosine, ClusterDistance::Pearson] {
+        let dist_mat = super::pairwise_distance_matrix(&rows, distance).expect("distance matrix");
+        let idx = super::compute_kmeans_validity_indices_with_distance(&rows, &dist_mat, &assignments, 2, &[], distance)
+            .unwrap_or_else(|e| panic!("{distance:?} validity failed: {e:?}"));
+        assert!(idx.dunn.is_some_and(f64::is_finite), "{distance:?} Dunn must stay finite at 1e12 coordinate scale");
+        assert!(idx.mcclain.is_some_and(f64::is_finite), "{distance:?} McClain must stay finite at 1e12 coordinate scale");
+        assert!(idx.ptbiserial.is_some_and(f64::is_finite), "{distance:?} point-biserial must stay finite at 1e12 coordinate scale");
+
+        let (consensus, _) = consensus_optimal_k_with_fits(&rows, 2, 4, distance, KMeansAlgorithm::Lloyd, 7)
+            .unwrap_or_else(|e| panic!("{distance:?} consensus failed: {e:?}"));
+        for index_name in ["Dunn", "McClain", "Ptbiserial"] {
+            let vote = consensus
+                .index_votes
+                .iter()
+                .find(|v| v.index_name == index_name)
+                .unwrap_or_else(|| panic!("missing {index_name} vote for {distance:?}"));
+            assert!(vote.voted_k.is_some(), "{distance:?} {index_name} must participate in consensus-k vote instead of being skipped: {vote:?}");
+        }
+    }
+
+    // Degenerate collinear rows at 1e12 scale: cosine ULP dust (~1e-16) must still yield None.
+    let collinear = vec![
+        vec![1.0e12, 2.0e12, 3.0e12],
+        vec![1.5e12, 3.0e12, 4.5e12],
+        vec![2.0e12, 4.0e12, 6.0e12],
+        vec![2.5e12, 5.0e12, 7.5e12],
+        vec![3.0e12, 6.0e12, 9.0e12],
+        vec![3.5e12, 7.0e12, 10.5e12],
+    ];
+    let dist_collinear = super::pairwise_distance_matrix(&collinear, ClusterDistance::Cosine).expect("collinear cosine dist");
+    let idx_collinear =
+        super::compute_kmeans_validity_indices_with_distance(&collinear, &dist_collinear, &[0, 0, 0, 1, 1, 1], 2, &[], ClusterDistance::Cosine)
+            .expect("collinear validity");
+    assert_eq!(idx_collinear.dunn, None);
+    assert_eq!(idx_collinear.mcclain, None);
+    assert_eq!(idx_collinear.ptbiserial, None);
+}

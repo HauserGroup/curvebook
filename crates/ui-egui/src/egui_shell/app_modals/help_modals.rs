@@ -2,12 +2,24 @@
 
 use egui::{Stroke, Ui, Vec2};
 
+use crate::UiApp;
 use crate::inspect::ZLayer;
 
 use super::super::icons::IconId;
 use super::super::ui_kit;
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::about_cite::{ModalHeaderSpec, modal_card_frame, modal_card_stroke, render_modal_header, secondary_text_color};
+use super::about_cite::{ModalHeaderSpec, format_about_version_line, modal_card_frame, modal_card_stroke, render_modal_header, secondary_text_color};
+
+const HELP_ENV_COPIED_KEY: (&str, &str) = ("egui_shell_app_modal", "dialog.help.env_copied");
+
+pub(super) fn format_env_info() -> String {
+    let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), option_env!("CURVEBOOK_BUILD_SHA"));
+    format!("{version_line}\nOS: {} ({})", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+pub(super) fn clear_help_links_ephemeral_state(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(HELP_ENV_COPIED_KEY), false));
+}
 
 struct ResourceCard<'a> {
     widget_id: &'a str,
@@ -305,8 +317,125 @@ fn render_support_row(ui: &mut Ui, row: SupportRow<'_>, width: f32, tokens: &Tok
     }
 }
 
+fn render_copy_env_row(ui: &mut Ui, app: &UiApp, width: f32, tokens: &Tokens, meta: &mut FrameInspectMeta) {
+    let copied_id = egui::Id::unique(HELP_ENV_COPIED_KEY);
+    let copied = ui.ctx().data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
+    let title = if copied { "Copied environment info" } else { "Copy environment info" };
+    let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), option_env!("CURVEBOOK_BUILD_SHA"));
+    let subtitle = format!("{version_line} · {} ({})", std::env::consts::OS, std::env::consts::ARCH);
+    let trailing_text = if copied { "Copied" } else { "Copy" };
+
+    let pad_x = tokens.metrics.space_md;
+    let pad_y = tokens.metrics.space_md;
+    let icon_sz = tokens.metrics.space_xl;
+    let icon_gap = tokens.metrics.space_lg;
+    let muted_ink = secondary_text_color(tokens);
+    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
+    let trailing_font = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
+    let trailing_m = ui.painter().layout_no_wrap(trailing_text.to_owned(), trailing_font.clone(), muted_ink);
+    let text_left_off = pad_x + icon_sz + icon_gap;
+    let text_max_w = (width - text_left_off - pad_x - trailing_m.size().x - tokens.metrics.space_md).max(40.0);
+
+    let title_col = if copied && !is_hc { tokens.link_green } else { tokens.text_strong };
+    let (title_galley, _) =
+        ui_kit::elided_galley(ui.painter(), title, crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens), title_col, text_max_w, false);
+    let (sub_galley, _) =
+        ui_kit::elided_galley(ui.painter(), &subtitle, egui::FontId::proportional(tokens.metrics.font_ui_small_pt), muted_ink, text_max_w, false);
+    let text_block_h = title_galley.size().y + tokens.metrics.space_xxs + sub_galley.size().y;
+    let row_h = (text_block_h + pad_y * 2.0).max(tokens.metrics.min_hit_target_pt * 2.0);
+
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(width, row_h), egui::Sense::click());
+    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+
+    let bg = if pressed {
+        tokens.pressed_bg
+    } else if hovered {
+        tokens.hover_bg
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let stroke = if resp.has_focus() {
+        Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+    } else if is_hc && (hovered || pressed) {
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border)
+    } else {
+        Stroke::NONE
+    };
+    if bg != egui::Color32::TRANSPARENT || stroke != Stroke::NONE {
+        let row_radius = ui_kit::nested_corner_radius(tokens.metrics.radius_lg, tokens.metrics.space_xs, tokens);
+        ui_kit::paint_rect_snapped(ui.painter(), rect, row_radius, bg, stroke, egui::StrokeKind::Inside);
+    }
+
+    let icon_center = egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y);
+    let icon_id = if copied { IconId::Check } else { IconId::Copy };
+    let icon_fg = if copied && !is_hc {
+        tokens.link_green
+    } else if is_hc || hovered {
+        tokens.text_strong
+    } else {
+        tokens.icon
+    };
+    crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, icon_sz, icon_id, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
+
+    let text_left = rect.left() + text_left_off;
+    let trailing_col = if copied && !is_hc {
+        tokens.link_green
+    } else if hovered || is_hc {
+        tokens.text_strong
+    } else {
+        muted_ink
+    };
+    let trailing_galley = ui.painter().layout_no_wrap(trailing_text.to_owned(), trailing_font, trailing_col);
+    let trailing_x = rect.right() - pad_x - trailing_galley.size().x;
+    let trailing_y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &trailing_galley);
+
+    let y0 = rect.center().y - text_block_h * 0.5;
+    let clip = ui.painter().with_clip_rect(rect.shrink(tokens.metrics.space_xxs));
+    clip.galley(egui::pos2(text_left, y0), title_galley.clone(), title_col);
+    clip.galley(egui::pos2(text_left, y0 + title_galley.size().y + tokens.metrics.space_xxs), sub_galley, muted_ink);
+    clip.galley(egui::pos2(trailing_x, trailing_y), trailing_galley, trailing_col);
+
+    let a11y = title.to_owned();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, true, a11y.clone()));
+    let resp = ui_kit::show_tooltip(
+        &resp,
+        tokens,
+        ui_kit::TooltipSpec {
+            title: "Copy environment info",
+            shortcut: None,
+            summary: Some("Copy CurveBook version, build SHA, and OS/architecture for bug reports"),
+            disabled_reason: None,
+        },
+    );
+    meta.record_response(
+        ui,
+        &resp,
+        FrameInspectEntryInput {
+            widget_id: "dialog.help.copy_env",
+            role: "button",
+            label: title,
+            command_id: None,
+            value: None,
+            enabled: true,
+            disabled_reason: None,
+            z_layer: ZLayer::ModalDialog,
+            ellipsized: false,
+            full_label: None,
+        },
+    );
+    if resp.clicked() && !ui.ctx().will_discard() {
+        let status = app
+            .write_clipboard_text(&format_env_info())
+            .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
+        ui.ctx().data_mut(|d| d.insert_temp(copied_id, status.available));
+    }
+}
+
 pub(super) fn render_help_links_body(
     ui: &mut Ui,
+    app: &UiApp,
     close_label: &str,
     tokens: &Tokens,
     width: f32,
@@ -428,6 +557,15 @@ pub(super) fn render_help_links_body(
                 meta,
                 intents,
             );
+            let (div_rect_2, _) = ui.allocate_exact_size(Vec2::new(row_w, tokens.metrics.stroke_thin_pt), egui::Sense::hover());
+            ui_kit::paint_hline_snapped(
+                ui.painter(),
+                div_rect_2.left() + divider_left_inset,
+                div_rect_2.right() - tokens.metrics.space_md,
+                div_rect_2.center().y,
+                Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+            );
+            render_copy_env_row(ui, app, row_w, tokens, meta);
         });
     });
 

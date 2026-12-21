@@ -16,7 +16,7 @@ use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, T
 use super::AppModalsEguiState;
 use super::helpers::modal_bounds;
 
-fn format_about_version_line(version: &str, build_sha: Option<&str>) -> String {
+pub(super) fn format_about_version_line(version: &str, build_sha: Option<&str>) -> String {
     let short_sha = build_sha.map(str::trim).filter(|s| !s.is_empty()).map(|s| s.chars().take(12).collect::<String>());
     match short_sha {
         Some(sha) => format!("CurveBook {version} ({sha})"),

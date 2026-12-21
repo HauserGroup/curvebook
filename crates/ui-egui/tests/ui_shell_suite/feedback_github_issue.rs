@@ -41,7 +41,26 @@ fn human_path_feedback_opens_help_and_feedback_modal_then_github_on_click() -> T
     assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::os_integration::GITHUB_ISSUES_URL));
     driver.click_widget_id("dialog.help.releases")?;
     assert_eq!(url_stub.last_url().as_deref(), Some(curvebook_ui_egui::os_integration::RELEASES_WEBSITE_URL));
+    assert!(clip_stub.last_text().is_none(), "opening links must not write to clipboard");
+
+    let copy_env_before = driver.frame_meta().find_by_widget_id("dialog.help.copy_env").ok_or("missing dialog.help.copy_env")?;
+    assert_eq!(copy_env_before.role, "button");
+    assert_eq!(copy_env_before.label, "Copy environment info");
+    driver.click_widget_id("dialog.help.copy_env")?;
+    let copied_env = clip_stub.last_text().ok_or("clicking dialog.help.copy_env must copy env info to clipboard")?;
+    assert!(copied_env.contains(env!("CARGO_PKG_VERSION")), "copied env info must include version: {copied_env:?}");
+    assert!(copied_env.contains(std::env::consts::OS), "copied env info must include OS: {copied_env:?}");
+    assert!(copied_env.contains(std::env::consts::ARCH), "copied env info must include arch: {copied_env:?}");
+    let copy_env_after = driver.frame_meta().find_by_widget_id("dialog.help.copy_env").ok_or("missing dialog.help.copy_env after click")?;
+    assert_eq!(copy_env_after.label, "Copied environment info");
     assert!(driver.verify_pixel_to_hit_box_parity().is_clean(), "Help & Feedback dialog parity must be clean");
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+
+    // Reopening Help & Feedback must clear the ephemeral "Copied" state.
+    driver.click_widget_id("menu.help")?;
+    driver.click_widget_id("menu.app.feedback")?;
+    let copy_env_reopened = driver.frame_meta().find_by_widget_id("dialog.help.copy_env").ok_or("missing dialog.help.copy_env on reopen")?;
+    assert_eq!(copy_env_reopened.label, "Copy environment info");
     driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
 
     driver.click_widget_id("menu.help")?;
@@ -61,7 +80,7 @@ fn human_path_feedback_opens_help_and_feedback_modal_then_github_on_click() -> T
             curvebook_doc::CURVEBOOK_CITATION.repository_url,
         ]
     );
-    assert!(clip_stub.last_text().is_none(), "About links must never write to clipboard");
+    assert_eq!(clip_stub.last_text().as_deref(), Some(copied_env.as_str()), "About links must not overwrite clipboard");
     Ok(())
 }
 

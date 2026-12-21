@@ -662,13 +662,14 @@ struct PrecomputedValidityContext {
     log_det_t: Option<f64>,
     dist_prefix: Vec<f64>,
     dist_pop_sd: f64,
+    coord_floor: f64,
     dist_floor: f64,
     max_dist: f64,
     mean_dist: f64,
 }
 
 impl PrecomputedValidityContext {
-    fn build(rows: &[Vec<f64>], dist_mat: &[Vec<f64>]) -> Result<Self, StatsError> {
+    fn build(rows: &[Vec<f64>], dist_mat: &[Vec<f64>], distance: ClusterDistance) -> Result<Self, StatsError> {
         let n = rows.len();
         let p = rows.first().map_or(0, Vec::len);
         let nf = n as f64;
@@ -680,7 +681,7 @@ impl PrecomputedValidityContext {
                 *dst += v / nf;
             }
         }
-        let dist_floor = 64.0 * f64::EPSILON * coord_scale;
+        let coord_floor = 64.0 * f64::EPSILON * coord_scale;
         let mut max_abs_dev_j = vec![0.0_f64; p];
         for r in rows {
             for a in 0..p {
@@ -713,34 +714,47 @@ impl PrecomputedValidityContext {
 
         let m_pairs = n * (n - 1) / 2;
         let mut all_d = Vec::with_capacity(m_pairs);
-        for i in 0..n {
-            for j in (i + 1)..n {
-                all_d.push(dist_mat[i][j]);
-            }
+        for (i, row) in dist_mat.iter().enumerate() {
+            all_d.extend_from_slice(&row[(i + 1)..n]);
         }
         let dist_pop_sd = SummaryMoments::from_slice(&all_d).map_or(0.0, |m| m.population_sd());
         all_d.sort_by(f64::total_cmp);
         let max_dist = all_d.last().copied().unwrap_or(0.0);
-        let mut dist_prefix = Vec::with_capacity(m_pairs + 1);
+        let (mut dist_prefix, mut acc) = (Vec::with_capacity(m_pairs + 1), 0.0_f64);
         dist_prefix.push(0.0);
-        let mut acc = 0.0_f64;
         for d in all_d {
             acc += d;
             dist_prefix.push(acc);
         }
         let mean_dist = if m_pairs > 0 { acc / (m_pairs as f64) } else { 0.0 };
-        Ok(Self { grand_mean, tss, max_abs_dev_j, tss_j_scaled, t_data, log_det_t, dist_prefix, dist_pop_sd, dist_floor, max_dist, mean_dist })
+        let dist_floor = if matches!(distance, ClusterDistance::Cosine | ClusterDistance::Pearson) {
+            64.0 * f64::EPSILON * max_dist.max(1.0)
+        } else {
+            coord_floor
+        };
+        Ok(Self {
+            grand_mean,
+            tss,
+            max_abs_dev_j,
+            tss_j_scaled,
+            t_data,
+            log_det_t,
+            dist_prefix,
+            dist_pop_sd,
+            coord_floor,
+            dist_floor,
+            max_dist,
+            mean_dist,
+        })
     }
 }
 
 fn compute_pairwise_distance_indices_precomputed(
     dist_mat: &[Vec<f64>],
     assignments: &[usize],
-    dist_prefix: &[f64],
-    dist_pop_sd: f64,
-    dist_floor: f64,
-    mean_dist: f64,
+    ctx: &PrecomputedValidityContext,
 ) -> PairwiseDistanceIndices {
+    let (dist_prefix, dist_pop_sd, dist_floor, mean_dist) = (&ctx.dist_prefix, ctx.dist_pop_sd, ctx.dist_floor, ctx.mean_dist);
     let n = assignments.len();
     let m_pairs = n * (n - 1) / 2;
     let mut nw = 0_usize;
@@ -847,12 +861,7 @@ fn compute_scatter_det_indices(p: usize, kf: f64, w_data: &[f64], t_data: &[f64]
     })
 }
 
-/// Evaluate all internal cluster validity indices (Charrad et al. 2014) for a partition at cluster
-/// count `k >= 2`, guarding singular or degenerate metrics cleanly via `None` (`SkipIndex`).
-///
-/// `wcss_by_k` supplies `(k_val, wcss)` entries including neighbors `k - 1` and `k + 1` when
-/// available so `Hartigan` and `Krzanowski–Lai` can be computed. `Frey` is populated once all
-/// candidate `k` partitions are evaluated (see [`consensus_optimal_k`]).
+/// Evaluate internal cluster validity indices (Charrad et al. 2014) at `k >= 2` (Euclidean distance floor).
 pub fn compute_kmeans_validity_indices(
     rows: &[Vec<f64>],
     dist_mat: &[Vec<f64>],
@@ -860,29 +869,31 @@ pub fn compute_kmeans_validity_indices(
     k: usize,
     wcss_by_k: &[(usize, f64)],
 ) -> Result<KMeansValidityIndices, StatsError> {
-    let n = rows.len();
-    let p = rows.first().map_or(0, Vec::len);
+    compute_kmeans_validity_indices_with_distance(rows, dist_mat, assignments, k, wcss_by_k, ClusterDistance::Euclidean)
+}
+
+/// Evaluate internal cluster validity indices (Charrad et al. 2014) at `k >= 2` with distance-metric floor scaling.
+pub fn compute_kmeans_validity_indices_with_distance(
+    rows: &[Vec<f64>],
+    dist_mat: &[Vec<f64>],
+    assignments: &[usize],
+    k: usize,
+    wcss_by_k: &[(usize, f64)],
+    distance: ClusterDistance,
+) -> Result<KMeansValidityIndices, StatsError> {
+    let (n, p) = (rows.len(), rows.first().map_or(0, Vec::len));
     if n < 3 || p == 0 || k < 2 || k >= n {
         return Err(StatsError::InvalidParameter { name: "validity_k", value: k as f64 });
     }
-    if assignments.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: assignments.len() });
+    let bad_dim = [(n, assignments.len()), (n, dist_mat.len())]
+        .into_iter()
+        .chain(rows.iter().map(|r| (p, r.len())))
+        .chain(dist_mat.iter().map(|r| (n, r.len())))
+        .find(|&(e, a)| e != a);
+    if let Some((expected, actual)) = bad_dim {
+        return Err(StatsError::DimensionMismatch { expected, actual });
     }
-    if dist_mat.len() != n {
-        return Err(StatsError::DimensionMismatch { expected: n, actual: dist_mat.len() });
-    }
-    for r in rows {
-        if r.len() != p {
-            return Err(StatsError::DimensionMismatch { expected: p, actual: r.len() });
-        }
-    }
-    for row in dist_mat {
-        if row.len() != n {
-            return Err(StatsError::DimensionMismatch { expected: n, actual: row.len() });
-        }
-    }
-
-    let ctx = PrecomputedValidityContext::build(rows, dist_mat)?;
+    let ctx = PrecomputedValidityContext::build(rows, dist_mat, distance)?;
     compute_kmeans_validity_indices_with_ctx(rows, dist_mat, assignments, k, wcss_by_k, &ctx)
 }
 
@@ -894,13 +905,9 @@ fn compute_kmeans_validity_indices_with_ctx(
     wcss_by_k: &[(usize, f64)],
     ctx: &PrecomputedValidityContext,
 ) -> Result<KMeansValidityIndices, StatsError> {
-    let n = rows.len();
-    let p = rows.first().map_or(0, Vec::len);
-    let kf = k as f64;
-    let pf = p as f64;
-    let grand_mean = &ctx.grand_mean;
-    let tss = ctx.tss;
-    let t_data = &ctx.t_data;
+    let (n, p) = (rows.len(), rows.first().map_or(0, Vec::len));
+    let (kf, pf) = (k as f64, p as f64);
+    let (grand_mean, tss, t_data) = (&ctx.grand_mean, ctx.tss, &ctx.t_data);
 
     let mut members: Vec<Vec<usize>> = vec![Vec::new(); k];
     for (i, &c) in assignments.iter().enumerate() {
@@ -957,13 +964,13 @@ fn compute_kmeans_validity_indices_with_ctx(
     let b_k = (tss - w_k).max(0.0);
     let trace_w = finite_opt(w_k);
     let ball_hall = finite_opt(w_k / kf);
-    let wcss_meaningful = |w: f64| w.is_finite() && w > 0.0 && w.sqrt() > ctx.dist_floor && tss.sqrt() > ctx.dist_floor && w > 1e-12 * tss;
+    let wcss_meaningful = |w: f64| w.is_finite() && w > 0.0 && w.sqrt() > ctx.coord_floor && tss.sqrt() > ctx.coord_floor && w > 1e-12 * tss;
     let calinski_harabasz =
         if !any_empty && wcss_meaningful(w_k) && n > k { finite_opt((b_k / (kf - 1.0)) / (w_k / ((n - k) as f64))) } else { None };
     let davies_bouldin = if !any_empty { compute_davies_bouldin(&centroids, &scatters, k) } else { None };
     let dunn = if !any_empty { compute_dunn_index(dist_mat, &members, &diams, ctx.dist_floor, ctx.max_dist) } else { None };
     let silhouette = if !any_empty { finite_opt(compute_mean_silhouette_from_dist(dist_mat, assignments, k)) } else { None };
-    let pw = compute_pairwise_distance_indices_precomputed(dist_mat, assignments, &ctx.dist_prefix, ctx.dist_pop_sd, ctx.dist_floor, ctx.mean_dist);
+    let pw = compute_pairwise_distance_indices_precomputed(dist_mat, assignments, ctx);
     let ratkowsky =
         if !any_empty { compute_ratkowsky_index(&members, &centroids, grand_mean, &ctx.max_abs_dev_j, &ctx.tss_j_scaled, k) } else { None };
     let det_idx = compute_scatter_det_indices(p, kf, &w_data, t_data, ctx.log_det_t)?;
@@ -1476,7 +1483,7 @@ pub(super) fn consensus_optimal_k_with_fits_cancellable(
         return Err(StatsError::InvalidParameter { name: "k_sweep_max", value: k_max as f64 }.into());
     }
 
-    let validity_ctx = PrecomputedValidityContext::build(rows, &dist_mat)?;
+    let validity_ctx = PrecomputedValidityContext::build(rows, &dist_mat, distance)?;
     let w1 = validity_ctx.tss;
 
     // Evaluate neighbors k_min - 1 and k_max + 1 so difference-based criteria (Ball-Hall,

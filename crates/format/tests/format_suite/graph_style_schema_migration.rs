@@ -249,3 +249,46 @@ fn schema_v13_to_v14_migrates_style_sentinels_and_preserves_explicit_overrides()
     );
     Ok(())
 }
+
+#[test]
+fn schema_v13_to_v14_strips_protrusion_grid_default_gutter_sentinel_and_preserves_explicit() -> TestResult {
+    let mut doc = ProjectDocument::new("Protrusion Grid v13 Migration")?;
+    let mut l_inherit = curvebook_doc::LayoutSheet::new("l-inherit", "Inherit Layout Gutter", curvebook_doc::LayoutSpec::default())?;
+    l_inherit.spec.col_gutter_pt = 24.0;
+    l_inherit.spec.row_gutter_pt = 18.0;
+    l_inherit.spec.protrusion_grid.enabled = true;
+    l_inherit.spec.protrusion_grid.col_gap_pt = Some(12.0);
+    l_inherit.spec.protrusion_grid.row_gap_pt = Some(12.0);
+    doc.add_layout_sheet(l_inherit)?;
+
+    let mut l_explicit = curvebook_doc::LayoutSheet::new("l-explicit", "Explicit Grid Gutter", curvebook_doc::LayoutSpec::default())?;
+    l_explicit.spec.col_gutter_pt = 24.0;
+    l_explicit.spec.row_gutter_pt = 18.0;
+    l_explicit.spec.protrusion_grid.enabled = true;
+    l_explicit.spec.protrusion_grid.col_gap_pt = Some(30.0);
+    l_explicit.spec.protrusion_grid.row_gap_pt = Some(12.0);
+    doc.add_layout_sheet(l_explicit)?;
+
+    // 1. Legacy v13 payload (including when `graph_sheets` is absent): 12.0 sentinel becomes None,
+    //    while non-default 30.0 stays Some(30.0).
+    let mut v13_val = serde_json::to_value(&doc)?;
+    v13_val["schema_version"] = json!(13);
+    v13_val.as_object_mut().ok_or("root object")?.remove("graph_sheets");
+    let upgraded: ProjectDocument = serde_json::from_value(migrate_document_json(v13_val, 13)?)?;
+    assert_eq!(upgraded.schema_version, CURRENT_SCHEMA_VERSION);
+    let up_inherit = upgraded.layout_sheet(&SheetId::new("l-inherit")).ok_or("l-inherit")?;
+    assert_eq!(up_inherit.spec.col_gutter_pt, 24.0);
+    assert_eq!(up_inherit.spec.row_gutter_pt, 18.0);
+    assert_eq!(up_inherit.spec.protrusion_grid.col_gap_pt, None);
+    assert_eq!(up_inherit.spec.protrusion_grid.row_gap_pt, None);
+    let up_explicit = upgraded.layout_sheet(&SheetId::new("l-explicit")).ok_or("l-explicit")?;
+    assert_eq!(up_explicit.spec.protrusion_grid.col_gap_pt, Some(30.0));
+    assert_eq!(up_explicit.spec.protrusion_grid.row_gap_pt, None);
+
+    // 2. Explicit v14 `Some(12.0)` override survives save + reopen without stripping.
+    let reopened = open_project_bytes(&save_project_bytes(&doc)?)?;
+    let r_inherit = reopened.layout_sheet(&SheetId::new("l-inherit")).ok_or("reopened l-inherit")?;
+    assert_eq!(r_inherit.spec.protrusion_grid.col_gap_pt, Some(12.0));
+    assert_eq!(r_inherit.spec.protrusion_grid.row_gap_pt, Some(12.0));
+    Ok(())
+}

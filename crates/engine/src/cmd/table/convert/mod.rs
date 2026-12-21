@@ -194,7 +194,7 @@ fn remap_result_and_graph_dependents(
 ) {
     let mut scratch_warnings = Vec::new();
     for rs in &mut doc.result_sheets {
-        if rs.is_imported() || rs.frozen {
+        if rs.is_imported() {
             continue;
         }
         if analysis_references_sheet(&rs.analysis, target_sheet_id) {

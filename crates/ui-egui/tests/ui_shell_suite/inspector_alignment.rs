@@ -438,3 +438,34 @@ fn graph_inspector_data_tab_promotions_mixed_opacity_cvd_sync_and_stable_width()
     // 4-5. CVD bi-directional sync, AccessKit labels/roles/expanded states, and `ui_inspect`.
     assert_cvd_sync_and_accesskit(&mut drv)
 }
+
+#[test]
+fn graph_inspector_symbol_shape_uses_selected_series_slot_for_shape_cycle() -> TestRes {
+    let app = build_inspector_audit_app()?;
+    let mut doc = app.document().clone();
+    let gs = doc.graph_sheet_mut(&SheetId::new("g-xy")).ok_or("missing g-xy")?;
+    assert!(gs.spec.series.len() >= 2, "fixture must have at least 2 series");
+    for s in &mut gs.spec.series {
+        s.palette_slot = None;
+        s.style_overrides.marker_shape = false;
+    }
+    gs.spec.figure_style.marker_role.shape_cycle = Some(vec![curvebook_palette::MarkerShape::Circle, curvebook_palette::MarkerShape::TriangleUp]);
+    let app = UiApp::from_session(Session::from_document(doc));
+
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 1200.0, 1.0),
+        tokens,
+    );
+    open_graph_inspector_driver(&mut drv, &SheetId::new("g-xy"), "data")?;
+    drv.state_mut().views.trailing_studio.graph_inspector.apply_all_series = false;
+    drv.state_mut().views.trailing_studio.graph_series_index = 1;
+    drv.run_settled();
+
+    let circle = drv.frame_meta().find_by_widget_id("inspector.graph.shape.Circle").ok_or("missing Circle chip")?;
+    let tri = drv.frame_meta().find_by_widget_id("inspector.graph.shape.TriangleUp").ok_or("missing TriangleUp chip")?;
+    assert_eq!(tri.value, Some(json!({ "selected": true })), "series 1 must highlight shape_cycle[1] (TriangleUp)");
+    assert_eq!(circle.value, Some(json!({ "selected": false })), "series 1 must not highlight slot 0 (Circle)");
+    Ok(())
+}

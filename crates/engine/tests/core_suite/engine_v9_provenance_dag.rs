@@ -395,3 +395,61 @@ fn frozen_result_guards_clone_freeze_and_archetype_conversion() {
     let preserved = session.document().result_sheet(&SheetId::new("res-frz")).unwrap();
     assert!(preserved.frozen && !preserved.tabs.is_empty(), "frozen snapshot must remain untouched");
 }
+
+#[test]
+fn frozen_result_refreeze_on_frozen_stale_is_idempotent_and_archetype_conversion_remaps_columns() {
+    let mut doc = ProjectDocument::new("Frozen Stale Refreeze And Remap").unwrap();
+    let mut col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 3, 4).unwrap();
+    col.data_sets[0].title = String::from("Dose");
+    col.data_sets[1].title = String::from("Ctrl");
+    col.data_sets[2].title = String::from("Treated");
+    for r in 0..4 {
+        col.data_sets[0].cells[r][0] = Cell::number(r as f64 + 1.0);
+        col.data_sets[1].cells[r][0] = Cell::number(r as f64 + 10.0);
+        col.data_sets[2].cells[r][0] = Cell::number(r as f64 + 100.0);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "Groups", TableArchetype::Column(col)).unwrap()).unwrap();
+    let mut session = Session::from_document(doc);
+
+    session
+        .execute(
+            "analysis.run",
+            json!({ "source_sheet_id": "ds-col", "kind": "descriptive_stats", "sheet_id": "res-desc", "selected_data_sets": [1] }),
+        )
+        .unwrap();
+    let initial_mean = session.document().result_sheet(&SheetId::new("res-desc")).unwrap().lookup_scalar("Mean", Some(1)).unwrap();
+    assert!((initial_mean - 11.5).abs() < 1e-9);
+
+    // Record an eliminated outlier on column 1 before freezing so remapping covers both spec and outliers.
+    let mut doc_with_outlier = session.document().clone();
+    if let Some(rs) = doc_with_outlier.result_sheet_mut(&SheetId::new("res-desc")) {
+        rs.eliminated_outliers.push(curvebook_doc::SourceCellId { sheet_id: SheetId::new("ds-col"), row: 0, col: 1, subcol: 0 });
+    }
+    let mut session = Session::from_document(doc_with_outlier);
+    session.execute("sheet.freeze", json!({ "sheet_id": "res-desc" })).unwrap();
+
+    // Edit upstream data -> frozen result becomes FrozenStale. Re-freezing must be an idempotent no-op.
+    session.execute("table.setCell", json!({ "sheet_id": "ds-col", "row": 0, "col": 1, "subcol": 0, "value": 14.0 })).unwrap();
+    let stale_rs = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert_eq!(stale_rs.status, ResultStatus::FrozenStale);
+    let refreeze = session.execute("sheet.freeze", json!({ "sheet_id": "res-desc" })).unwrap();
+    assert!(!refreeze.mutated, "re-freezing an already frozen FrozenStale result sheet must be a no-op");
+    let after_refreeze = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert!(after_refreeze.frozen && after_refreeze.status == ResultStatus::FrozenStale);
+
+    // Convert Column -> XY (moves col 0 to X and shifts old col 1 (Ctrl) -> 0, col 2 (Treated) -> 1).
+    // Frozen outputs stay untouched, while analysis spec and eliminated_outliers remap to col 0.
+    session.execute("table.convertArchetype", json!({ "sheet_id": "ds-col", "target_kind": "Xy" })).unwrap();
+    let after_conv = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert!(after_conv.frozen && after_conv.status == ResultStatus::FrozenStale);
+    assert!((after_conv.lookup_scalar("Mean", Some(1)).unwrap() - 11.5).abs() < 1e-9, "frozen snapshot must remain untouched");
+    assert_eq!(after_conv.analysis.selected_data_sets, vec![0], "frozen result selected_data_sets must remap across archetype conversion");
+    assert_eq!(after_conv.eliminated_outliers[0].col, 0, "frozen result eliminated_outliers column must remap across archetype conversion");
+
+    // Unfreezing now recalculates against the remapped Ctrl column (14, 11, 12, 13 -> mean 12.5),
+    // not the un-remapped index 1 which now holds Treated (100..103 -> mean 101.5).
+    session.execute("sheet.unfreeze", json!({ "sheet_id": "res-desc" })).unwrap();
+    let unfrozen = session.document().result_sheet(&SheetId::new("res-desc")).unwrap();
+    assert_eq!(unfrozen.status, ResultStatus::UpToDate);
+    assert!((unfrozen.lookup_scalar("Mean", Some(0)).unwrap() - 12.5).abs() < 1e-9);
+}
