@@ -4,11 +4,10 @@
 
 use std::borrow::Cow;
 
-use curvebook_math::SafeClamp;
-use egui::{CornerRadius, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{CornerRadius, CursorIcon, FontId, Pos2, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::json;
 
-use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, TermDefinitionSpec, TooltipMode};
+use crate::egui_shell::ui_kit::{self, ButtonSpec, ButtonWidth, ChoiceRowSpec, SegmentedOption, TermDefinitionSpec, TooltipMode};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
@@ -216,8 +215,15 @@ fn render_fixed_grid_cell(row_ui: &mut Ui, col_w: f32, row_h: f32, f: impl FnOnc
     f(&mut cell);
 }
 
-/// Render a self-recording modal checkbox or radio row.
-fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ModalChoiceSpec<'_>) -> bool {
+/// Render a self-recording checkbox or radio row inheriting `z_layer` and matching tooltip mode.
+fn render_modal_choice_row(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    z_layer: ZLayer,
+    tooltip_mode: TooltipMode,
+    spec: ModalChoiceSpec<'_>,
+) -> bool {
     ui_kit::choice_row_with_definition(
         ui,
         tokens,
@@ -231,25 +237,28 @@ fn render_modal_choice_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspect
             disabled_reason: spec.enablement.disabled_reason.as_deref(),
             font_size: tokens.metrics.font_ui_body_pt,
             row_height: tokens.metrics.min_hit_target_pt,
-            z_layer: ZLayer::ModalDialog,
+            z_layer,
             value: json!(spec.checked),
-            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            tooltip_mode,
         },
         spec.tooltip,
         spec.term_definition,
     )
 }
 
-/// Render a self-recording modal segmented button with explicit width strategy.
+/// Render a self-recording modal inline toggle/action button with explicit width strategy (`V3.6`:
+/// Ghost at rest when unselected, Toggle when selected).
 fn render_modal_seg_btn_sized(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
+    z_layer: ZLayer,
+    tooltip_mode: TooltipMode,
     spec: ModalChoiceSpec<'_>,
     width: ButtonWidth,
 ) -> (Option<egui::Response>, bool) {
     let ModalChoiceSpec { widget_id, label, checked: selected, enablement, tooltip, term_definition, .. } = spec;
-    let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Secondary };
+    let role = if selected { ui_kit::ButtonRole::Toggle } else { ui_kit::ButtonRole::Ghost };
     let effective_tip = tooltip.or_else(|| term_definition.map(|d| d.definition));
     ui_kit::button(
         ui,
@@ -268,25 +277,27 @@ fn render_modal_seg_btn_sized(
             enabled: enablement.enabled,
             value: Some(json!(selected)),
             disabled_reason: enablement.disabled_reason.as_deref(),
-            z_layer: ZLayer::ModalDialog,
+            z_layer,
             skip_offscreen: true,
-            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            tooltip_mode,
             domain_help: true,
             ..ButtonSpec::new(label)
         },
     )
 }
 
-/// Render a self-recording modal segmented button sized to its label.
+/// Render a self-recording modal inline toggle/action button sized to its label.
 fn render_modal_seg_btn_inner(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
+    z_layer: ZLayer,
+    tooltip_mode: TooltipMode,
     spec: ModalChoiceSpec<'_>,
     reserve_w: f32,
 ) -> (Option<egui::Response>, bool) {
     let max_w = (ui.available_width() - reserve_w - 2.0).max(32.0);
-    render_modal_seg_btn_sized(ui, tokens, meta, spec, ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 })
+    render_modal_seg_btn_sized(ui, tokens, meta, z_layer, tooltip_mode, spec, ButtonWidth::FitText { min_w: 24.0, max_w, pad_x: 14.0 })
 }
 
 fn measure_choice_row_width(ui: &Ui, tokens: &Tokens, label: &str, has_definition: bool) -> f32 {
@@ -296,11 +307,18 @@ fn measure_choice_row_width(ui: &Ui, tokens: &Tokens, label: &str, has_definitio
     24.0 + text_w + scent_w
 }
 
-fn measure_seg_btn_width(ui: &Ui, tokens: &Tokens, label: &str, has_definition: bool) -> f32 {
-    let font = FontId::proportional(tokens.metrics.font_ui_small_pt);
-    let text_w = ui.painter().layout_no_wrap(label.to_owned(), font, tokens.text_primary).size().x;
-    let scent_w = if has_definition { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs } else { 0.0 };
-    (text_w + 14.0).max(tokens.metrics.min_hit_target_pt) + scent_w
+fn segmented_labels_fit_single_row(ui: &Ui, tokens: &Tokens, items: &[SegmentItem<'_, impl Sized>], avail_w: f32) -> bool {
+    let m = tokens.metrics;
+    let inner_w = (avail_w - m.space_xxs * 2.0).max(0.0);
+    let small_font = FontId::proportional(m.font_ui_small_pt);
+    let total_small: f32 = items
+        .iter()
+        .map(|it| {
+            let text_w = ui.painter().layout_no_wrap(it.label.to_string(), small_font.clone(), tokens.text_primary).size().x;
+            (text_w + m.space_sm).max(m.min_hit_target_pt)
+        })
+        .sum();
+    total_small <= inner_w + 0.5
 }
 
 impl FormCtx<'_> {
@@ -310,6 +328,8 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
             ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None, term_definition: None },
         )
     }
@@ -327,6 +347,8 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
             ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: None, term_definition: Some(definition) },
         )
     }
@@ -345,6 +367,8 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
             ModalChoiceSpec { widget_id, label, checked, is_radio: false, enablement, tooltip: Some(tooltip), term_definition: None },
         )
     }
@@ -355,6 +379,8 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
             ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: None, term_definition: None },
         )
     }
@@ -366,16 +392,20 @@ impl FormCtx<'_> {
             self.ui,
             self.tokens,
             self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
             ModalChoiceSpec { widget_id, label, checked: selected, is_radio: true, enablement, tooltip: Some(tooltip), term_definition: None },
         )
     }
 
-    /// Render a self-recording modal segmented button.
+    /// Render a self-recording modal inline toggle/action button.
     pub fn modal_seg_btn(&mut self, widget_id: &str, label: &str, selected: bool, enablement: &ControlEnablement) -> bool {
         render_modal_seg_btn_inner(
             self.ui,
             self.tokens,
             self.meta,
+            self.z_layer,
+            self.tooltip_mode(),
             ModalChoiceSpec { widget_id, label, checked: selected, is_radio: false, enablement, tooltip: None, term_definition: None },
             0.0,
         )
@@ -383,16 +413,15 @@ impl FormCtx<'_> {
     }
 
     /// Render a titled sub-group header inside an expanded disclosure, separating sibling groups
-    /// with a quiet divider and compact caption typography (`I5.8`, `V3.1`).
+    /// with a quiet divider and `type.section` typography (`I5.8`, `V3.1`, `V5.4`, `V5.8`).
     pub fn disclosure_subgroup_title(&mut self, title: &str, tooltip: Option<&str>, is_first: bool) {
         if !is_first {
             ui_kit::settings_row_divider(self.ui, self.tokens);
         }
-        let resp = self.ui.label(
-            egui::RichText::new(title).font(FontId::proportional(self.tokens.metrics.font_ui_small_pt)).strong().color(self.tokens.text_muted),
-        );
+        let font = crate::egui_shell::fonts::section_heading_font_id(self.ui.ctx(), self.tokens);
+        let resp = self.ui.add(egui::Label::new(egui::RichText::new(title).font(font).color(self.tokens.text_strong)).sense(Sense::hover()));
         if let Some(tip) = tooltip {
-            let _ = ui_kit::show_tooltip(&resp, self.tokens, ui_kit::TooltipSpec::new(title).with_summary(tip));
+            let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, ui_kit::TooltipSpec::new(title).with_summary(tip), self.tooltip_mode());
         }
     }
 
@@ -424,6 +453,7 @@ impl FormCtx<'_> {
             return false;
         }
         let (rect, resp) = self.ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let display_label: Cow<'_, str> = if !open && modified_count > 0 {
             Cow::Owned(
                 crate::i18n::tr(self.tokens.locale, "form.disclosure.modified_label")
@@ -437,20 +467,34 @@ impl FormCtx<'_> {
         if self.ui.is_rect_visible(rect) {
             ui_kit::paint_hline_snapped(self.ui.painter(), rect.left(), rect.right(), rect.top(), Stroke::new(m.stroke_thin_pt, self.tokens.divider));
             let high_contrast = matches!(self.tokens.mode, crate::theme::UiThemeMode::HighContrast);
-            let fill = if resp.hovered() { self.tokens.hover_bg } else { egui::Color32::TRANSPARENT };
+            let fill = if resp.is_pointer_button_down_on() {
+                self.tokens.pressed_bg
+            } else if resp.hovered() {
+                self.tokens.hover_bg
+            } else {
+                egui::Color32::TRANSPARENT
+            };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, self.tokens.divider) } else { Stroke::NONE };
             ui_kit::paint_rect_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), fill, stroke, StrokeKind::Inside);
             if resp.has_focus() {
                 ui_kit::paint_focus_ring_snapped(self.ui.painter(), rect, CornerRadius::same(m.radius_md), self.tokens);
             }
 
-            let chev_cx = rect.left() + m.space_md;
-            let chev_cy = rect.center().y;
-            let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, self.tokens.text_muted);
+            let ppp = self.ui.painter().pixels_per_point();
+            let chev_cx = ui_kit::snap_px(rect.left() + m.space_md, ppp);
+            let chev_cy = ui_kit::snap_px(rect.center().y, ppp);
+            let chev_stroke = Stroke::new(ui_kit::snap_stroke_px(m.stroke_thin_pt * 1.5, ppp), self.tokens.text_muted);
+            let is_rtl = crate::i18n::is_rtl_locale(self.tokens.locale);
             if open {
-                let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
+                let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 1.5);
                 let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
-                let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
+                let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 1.5);
+                self.ui.painter().line_segment([p0, p1], chev_stroke);
+                self.ui.painter().line_segment([p1, p2], chev_stroke);
+            } else if is_rtl {
+                let p0 = Pos2::new(chev_cx + 2.0, chev_cy - 3.5);
+                let p1 = Pos2::new(chev_cx - 2.0, chev_cy);
+                let p2 = Pos2::new(chev_cx + 2.0, chev_cy + 3.5);
                 self.ui.painter().line_segment([p0, p1], chev_stroke);
                 self.ui.painter().line_segment([p1, p2], chev_stroke);
             } else {
@@ -463,11 +507,12 @@ impl FormCtx<'_> {
 
             let fg = self.tokens.text_strong;
             let text_x = rect.left() + m.space_xl + m.space_xs;
-            let max_w = (rect.right() - text_x - m.space_sm).max(16.0);
+            let max_w = (rect.right() - text_x - m.space_xs).max(16.0);
             let (galley, was_elided) =
                 ui_kit::elided_galley(self.ui.painter(), &display_label, FontId::proportional(m.font_ui_body_pt), fg, max_w, false);
             ellipsized = was_elided;
-            self.ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, fg);
+            let text_y = ui_kit::centered_singleline_text_y(self.ui.painter(), rect, &galley);
+            self.ui.painter().with_clip_rect(rect).galley(Pos2::new(text_x, text_y), galley, fg);
         }
 
         let acc_lbl = display_label.to_string();
@@ -479,7 +524,7 @@ impl FormCtx<'_> {
             if let Some(body) = tip {
                 spec = spec.with_summary(body);
             }
-            let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, TooltipMode::ModalAlwaysOpen);
+            let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, spec, self.tooltip_mode());
         }
         self.record_modal_entry(
             &resp,
@@ -536,20 +581,21 @@ impl FormCtx<'_> {
                 let row_h = m.min_hit_target_pt;
                 let tokens = self.tokens;
                 let meta = &mut *self.meta;
+                let z_layer = self.z_layer;
                 let mut iter = items.into_iter();
                 while let Some(left) = iter.next() {
                     let right = iter.next();
                     self.ui.horizontal(|row_ui| {
                         row_ui.spacing_mut().item_spacing.x = col_gap;
                         render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
-                            let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                            let mut cell_form = FormCtx::new(cell, tokens, meta, z_layer);
                             if render_radio_item(&mut cell_form, &left, is_selected(&left.value)) {
                                 picked = Some(left.value);
                             }
                         });
                         if let Some(right_item) = right {
                             render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
-                                let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                                let mut cell_form = FormCtx::new(cell, tokens, meta, z_layer);
                                 if render_radio_item(&mut cell_form, &right_item, is_selected(&right_item.value)) {
                                     picked = Some(right_item.value);
                                 }
@@ -569,58 +615,107 @@ impl FormCtx<'_> {
         picked
     }
 
-    /// Render self-recording modal segmented buttons with strict `V7.4` layout guards:
-    /// `<= 4` short options that fit on one line stay on one inline row; larger sets or long
-    /// translated labels switch automatically to a uniform aligned 2-column grid or vertical stack
-    /// (never a ragged multi-row wrapping pill cloud).
+    /// Render self-recording segmented options delegating to [`ui_kit::segmented_control`]
+    /// (`V3.6`, `V7.1`) for `<= 4` short options that fit on one line, and switching cleanly to a
+    /// vertical radio stack when given `> 4` options or long localized labels (`V7.4`).
     pub fn segmented_row<'b, T>(&mut self, items: impl IntoIterator<Item = SegmentItem<'b, T>>) -> Option<T> {
         let items: Vec<SegmentItem<'b, T>> = items.into_iter().collect();
         if items.is_empty() {
             return None;
         }
-        let m = self.tokens.metrics;
         let avail_w = self.ui.available_width().max(64.0);
-        let widths: Vec<f32> = items.iter().map(|it| measure_seg_btn_width(self.ui, self.tokens, &it.label, it.term_definition.is_some())).collect();
-        let layout = resolve_choice_group_layout(&widths, avail_w, MAX_SEGMENTED_OPTIONS, m.space_xs, m.space_md, 320.0);
+        if items.len() <= MAX_SEGMENTED_OPTIONS && segmented_labels_fit_single_row(self.ui, self.tokens, &items, avail_w) {
+            let selected_idx = items.iter().position(|it| it.selected).unwrap_or(usize::MAX);
+            let any_enabled = items.iter().any(|it| it.enablement.enabled);
+            let fallback_disabled = crate::i18n::tr(self.tokens.locale, "studio.disabled.modal_dialog_active");
+            let seg_opts: Vec<SegmentedOption<'_>> = items
+                .iter()
+                .map(|it| SegmentedOption {
+                    widget_id: &it.widget_id,
+                    label: &it.label,
+                    tooltip: it.tooltip.or_else(|| it.term_definition.map(|d| d.definition)),
+                    value: Some(json!(it.selected)),
+                    disabled_reason: if it.enablement.enabled {
+                        None
+                    } else {
+                        Some(it.enablement.disabled_reason.as_deref().unwrap_or(fallback_disabled))
+                    },
+                })
+                .collect();
+            let chosen = ui_kit::segmented_control(self.ui, self.tokens, self.meta, &seg_opts, selected_idx, any_enabled, self.z_layer);
+            if items.iter().any(|it| it.term_definition.is_some()) {
+                let m = self.tokens.metrics;
+                let trig_sz = m.min_hit_target_pt;
+                let vis_clip =
+                    if self.meta.viewport_rect.is_positive() { self.ui.clip_rect().intersect(self.meta.viewport_rect) } else { self.ui.clip_rect() };
+                let row_top = self.ui.cursor().top();
+                if row_top >= vis_clip.bottom() || row_top + trig_sz <= vis_clip.top() {
+                    self.ui.allocate_space(Vec2::new(avail_w, trig_sz));
+                } else {
+                    let (strip_rect, _) = self.ui.allocate_exact_size(Vec2::new(avail_w, trig_sz), Sense::hover());
+                    let seg_rects: Vec<Option<egui::Rect>> =
+                        items.iter().map(|it| self.meta.find_by_widget_id(&it.widget_id).map(|e| e.unclipped_rect)).collect();
+                    let slot_w = (avail_w / (items.len() as f32)).max(trig_sz);
+                    let mut min_x = strip_rect.left();
+                    for (idx, (it, seg_rect_opt)) in items.iter().zip(seg_rects).enumerate() {
+                        let Some(def) = it.term_definition else {
+                            continue;
+                        };
+                        let ctrl_rect = seg_rect_opt.unwrap_or_else(|| {
+                            egui::Rect::from_min_size(
+                                Pos2::new(strip_rect.left() + slot_w * (idx as f32), strip_rect.top() - trig_sz),
+                                Vec2::new(slot_w, trig_sz),
+                            )
+                        });
+                        let ideal_x = (ctrl_rect.center().x - trig_sz * 0.5).max(min_x).min((strip_rect.right() - trig_sz).max(min_x));
+                        let cell_rect = egui::Rect::from_min_size(Pos2::new(ideal_x, strip_rect.top()), Vec2::splat(trig_sz));
+                        min_x = cell_rect.right() + m.space_xxs;
+                        let trigger_wid = format!("{}.info", it.widget_id);
+                        let mut cell_ui =
+                            self.ui.new_child(egui::UiBuilder::new().max_rect(cell_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                        cell_ui.set_clip_rect(cell_rect.intersect(self.ui.clip_rect()));
+                        let _ = ui_kit::term_definition_trigger(
+                            &mut cell_ui,
+                            self.tokens,
+                            self.meta,
+                            ui_kit::TermTriggerSpec {
+                                widget_id: &trigger_wid,
+                                control_rect: ctrl_rect,
+                                def,
+                                parent_enabled: it.enablement.enabled,
+                                z_layer: self.z_layer,
+                            },
+                        );
+                    }
+                }
+            }
+            return chosen.and_then(|idx| items.into_iter().nth(idx).map(|it| it.value));
+        }
+
+        // `> 4` options, long localized labels, or term-definition items fall back to a clean
+        // vertical radio stack (`V7.4`, zero resting `Secondary` fills).
+        let z_layer = self.z_layer;
+        let tip_mode = self.tooltip_mode();
         let mut picked = None;
-        match layout {
-            ChoiceGroupLayout::InlineRow => {
-                self.horizontal(|form| {
-                    form.ui.spacing_mut().item_spacing.x = m.space_xs;
-                    for item in items {
-                        if render_segment_item(form, &item, None) {
-                            picked = Some(item.value);
-                        }
-                    }
-                });
-            }
-            ChoiceGroupLayout::AlignedTwoCol { col_w, col_gap } => {
-                let tokens = self.tokens;
-                let meta = &mut *self.meta;
-                let mut iter = items.into_iter();
-                while let Some(left) = iter.next() {
-                    let right = iter.next();
-                    self.ui.horizontal(|row_ui| {
-                        row_ui.spacing_mut().item_spacing.x = col_gap;
-                        let mut row_form = FormCtx::modal(row_ui, tokens, meta);
-                        if render_segment_item(&mut row_form, &left, Some(ButtonWidth::Fixed(col_w))) {
-                            picked = Some(left.value);
-                        }
-                        if let Some(right_item) = right
-                            && render_segment_item(&mut row_form, &right_item, Some(ButtonWidth::Fixed(col_w)))
-                        {
-                            picked = Some(right_item.value);
-                        }
-                    });
-                }
-            }
-            ChoiceGroupLayout::VerticalStack => {
-                let stack_w = (avail_w - 2.0).clamp_or_lo(m.min_hit_target_pt, avail_w);
-                for item in items {
-                    if render_segment_item(self, &item, Some(ButtonWidth::Fixed(stack_w))) {
-                        picked = Some(item.value);
-                    }
-                }
+        for item in items {
+            let clicked = render_modal_choice_row(
+                self.ui,
+                self.tokens,
+                self.meta,
+                z_layer,
+                tip_mode,
+                ModalChoiceSpec {
+                    widget_id: &item.widget_id,
+                    label: &item.label,
+                    checked: item.selected,
+                    is_radio: true,
+                    enablement: &item.enablement,
+                    tooltip: item.tooltip,
+                    term_definition: item.term_definition,
+                },
+            );
+            if clicked {
+                picked = Some(item.value);
             }
         }
         picked
@@ -645,6 +740,7 @@ impl FormCtx<'_> {
             let row_h = m.min_hit_target_pt;
             let tokens = self.tokens;
             let meta = &mut *self.meta;
+            let z_layer = self.z_layer;
             let mut iter = items.into_iter();
             while let Some(c0) = iter.next() {
                 let c1 = iter.next();
@@ -653,7 +749,7 @@ impl FormCtx<'_> {
                     row_ui.spacing_mut().item_spacing.x = three_col_gap;
                     for item in [Some(c0), c1, c2].into_iter().flatten() {
                         render_fixed_grid_cell(row_ui, three_col_w, row_h, |cell| {
-                            let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                            let mut cell_form = FormCtx::new(cell, tokens, meta, z_layer);
                             if render_check_item(&mut cell_form, &item) {
                                 on_toggle(item.tag);
                             }
@@ -679,20 +775,21 @@ impl FormCtx<'_> {
                 let row_h = m.min_hit_target_pt;
                 let tokens = self.tokens;
                 let meta = &mut *self.meta;
+                let z_layer = self.z_layer;
                 let mut iter = items.into_iter();
                 while let Some(left) = iter.next() {
                     let right = iter.next();
                     self.ui.horizontal(|row_ui| {
                         row_ui.spacing_mut().item_spacing.x = col_gap;
                         render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
-                            let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                            let mut cell_form = FormCtx::new(cell, tokens, meta, z_layer);
                             if render_check_item(&mut cell_form, &left) {
                                 on_toggle(left.tag);
                             }
                         });
                         if let Some(right_item) = right {
                             render_fixed_grid_cell(row_ui, col_w, row_h, |cell| {
-                                let mut cell_form = FormCtx::modal(cell, tokens, meta);
+                                let mut cell_form = FormCtx::new(cell, tokens, meta, z_layer);
                                 if render_check_item(&mut cell_form, &right_item) {
                                     on_toggle(right_item.tag);
                                 }
@@ -713,10 +810,13 @@ impl FormCtx<'_> {
 }
 
 fn render_radio_item<T>(form: &mut FormCtx<'_>, item: &RadioItem<'_, T>, active: bool) -> bool {
+    let tip_mode = form.tooltip_mode();
     render_modal_choice_row(
         form.ui,
         form.tokens,
         form.meta,
+        form.z_layer,
+        tip_mode,
         ModalChoiceSpec {
             widget_id: &item.widget_id,
             label: &item.label,
@@ -729,56 +829,14 @@ fn render_radio_item<T>(form: &mut FormCtx<'_>, item: &RadioItem<'_, T>, active:
     )
 }
 
-fn render_segment_item<T>(form: &mut FormCtx<'_>, item: &SegmentItem<'_, T>, width_override: Option<ButtonWidth>) -> bool {
-    let spec = ModalChoiceSpec {
-        widget_id: &item.widget_id,
-        label: &item.label,
-        checked: item.selected,
-        is_radio: false,
-        enablement: &item.enablement,
-        tooltip: item.tooltip,
-        term_definition: item.term_definition,
-    };
-    if let Some(def) = item.term_definition {
-        let scent_w = form.tokens.metrics.min_hit_target_pt + form.tokens.metrics.space_xxs;
-        let adj_width = width_override.map(|w| match w {
-            ButtonWidth::Fixed(fw) => ButtonWidth::Fixed((fw - scent_w).max(form.tokens.metrics.min_hit_target_pt)),
-            ButtonWidth::FitText { min_w, max_w, pad_x } => ButtonWidth::FitText { min_w, max_w: (max_w - scent_w).max(min_w), pad_x },
-        });
-        let tokens = form.tokens;
-        let meta = &mut *form.meta;
-        let z_layer = form.z_layer;
-        let trigger_wid = format!("{}.info", item.widget_id);
-        let mut clicked = false;
-        form.ui.horizontal(|pair_ui| {
-            pair_ui.spacing_mut().item_spacing.x = tokens.metrics.space_xxs;
-            let (seg_resp, seg_clicked) = match adj_width {
-                Some(width) => render_modal_seg_btn_sized(pair_ui, tokens, meta, spec, width),
-                None => render_modal_seg_btn_inner(pair_ui, tokens, meta, spec, scent_w),
-            };
-            clicked = seg_clicked;
-            let ctrl_rect =
-                seg_resp.map_or_else(|| egui::Rect::from_min_size(pair_ui.cursor().min, Vec2::splat(tokens.metrics.min_hit_target_pt)), |r| r.rect);
-            let _ = ui_kit::term_definition_trigger(
-                pair_ui,
-                tokens,
-                meta,
-                ui_kit::TermTriggerSpec { widget_id: &trigger_wid, control_rect: ctrl_rect, def, parent_enabled: item.enablement.enabled, z_layer },
-            );
-        });
-        return clicked;
-    }
-    match width_override {
-        Some(width) => render_modal_seg_btn_sized(form.ui, form.tokens, form.meta, spec, width).1,
-        None => render_modal_seg_btn_inner(form.ui, form.tokens, form.meta, spec, 0.0).1,
-    }
-}
-
 fn render_check_item<T>(form: &mut FormCtx<'_>, item: &CheckItem<'_, T>) -> bool {
+    let tip_mode = form.tooltip_mode();
     render_modal_choice_row(
         form.ui,
         form.tokens,
         form.meta,
+        form.z_layer,
+        tip_mode,
         ModalChoiceSpec {
             widget_id: &item.widget_id,
             label: &item.label,

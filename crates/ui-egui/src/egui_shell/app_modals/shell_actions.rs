@@ -18,7 +18,7 @@ use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_she
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
 use super::help_modals::{render_help_links_body, render_user_manual_body};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
@@ -459,6 +459,7 @@ pub(crate) fn render_shell_action_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -485,6 +486,7 @@ pub(crate) fn render_shell_action_modal(
                             selected: true,
                             enabled: can_commit_val,
                             disabled_reason: commit_disabled_reason,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -591,6 +593,7 @@ fn render_reorder_body(
                 selected: false,
                 enabled: can_up,
                 disabled_reason: (!can_up).then_some("Selected sheet is already first in this section"),
+                role: AppBtnRole::Ghost,
             },
             tokens,
         )
@@ -610,6 +613,7 @@ fn render_reorder_body(
                 selected: false,
                 enabled: can_down,
                 disabled_reason: (!can_down).then_some("Selected sheet is already last in this section"),
+                role: AppBtnRole::Ghost,
             },
             tokens,
         )

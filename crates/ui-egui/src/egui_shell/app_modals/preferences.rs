@@ -147,6 +147,7 @@ pub(super) fn render_preferences_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -158,7 +159,15 @@ pub(super) fn render_preferences_modal(
                     if app_button(
                         ui,
                         meta,
-                        AppBtn { widget_id: "modal.ok", label: ok_lbl, command_id: None, selected: true, enabled: true, disabled_reason: None },
+                        AppBtn {
+                            widget_id: "modal.ok",
+                            label: ok_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: true,
+                            disabled_reason: None,
+                            role: AppBtnRole::Primary,
+                        },
                         tokens,
                     )
                     .clicked()
@@ -225,7 +234,15 @@ fn render_prefs_general(
                     ] {
                         let selected = app.nav.nesting_mode == mode;
                         if {
-                            let _btn = AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None };
+                            let _btn = AppBtn {
+                                widget_id: wid,
+                                label: lbl,
+                                command_id: None,
+                                selected,
+                                enabled: true,
+                                disabled_reason: None,
+                                role: AppBtnRole::Toggle,
+                            };
                             let (_lbl, _en) = (_btn.label, _btn.enabled);
                             let _resp = app_button(ui, meta, _btn, tokens);
                             FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, tip_key))
@@ -321,7 +338,15 @@ fn render_prefs_appearance(
                         if app_button(
                             ui,
                             meta,
-                            AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: true, disabled_reason: None },
+                            AppBtn {
+                                widget_id: wid,
+                                label: lbl,
+                                command_id: None,
+                                selected,
+                                enabled: true,
+                                disabled_reason: None,
+                                role: AppBtnRole::Toggle,
+                            },
                             tokens,
                         )
                         .clicked()
@@ -411,6 +436,7 @@ fn render_prefs_appearance(
                                 selected,
                                 enabled: true,
                                 disabled_reason: None,
+                                role: AppBtnRole::Toggle,
                             },
                             tokens,
                         )
@@ -486,6 +512,7 @@ fn render_prefs_language(
                 selected: en_selected,
                 enabled: true,
                 disabled_reason: None,
+                role: AppBtnRole::Toggle,
             },
             tokens,
         )
@@ -527,6 +554,7 @@ fn render_prefs_language(
                             selected,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Toggle,
                         },
                         tokens,
                     )

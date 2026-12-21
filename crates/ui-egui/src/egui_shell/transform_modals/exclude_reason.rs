@@ -6,11 +6,10 @@ use egui::{Align, Context, Key, Layout, Modifiers, RichText, Vec2};
 use crate::UiApp;
 use crate::dialogs_canvas::{ActiveDialog, ExcludeWithReasonDialogState};
 use crate::i18n::tr;
-use crate::inspect::ZLayer;
 
-use super::super::form_ctx::FormCtx;
+use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ModalShellSpec, button, show_modal_shell};
+use super::super::ui_kit::{ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::state::TransformModalsEguiState;
 
@@ -63,46 +62,26 @@ pub fn render_exclude_with_reason_modal(
             let n_pts = app.canvas_dialogs.exclude_with_reason.coords.len();
             let count_copy = if n_pts == 1 { String::from("Exclude 1 data point") } else { format!("Exclude {n_pts} data points") };
             ui.label(RichText::new(count_copy).color(tokens.text_muted));
-            ui.add_space(6.0);
-            ui.label(RichText::new("Reason").strong().color(tokens.text_strong));
-            ui.add_space(2.0);
+            ui.add_space(tokens.metrics.space_xs);
+            FormCtx::modal(ui, tokens, meta).section_title("Reason");
+            ui.add_space(tokens.metrics.space_xxs);
             let mut preset_clicked = false;
-            ui.horizontal_wrapped(|row| {
-                for (idx, tag) in ExcludeWithReasonDialogState::preset_reason_tags().iter().enumerate() {
-                    let selected = app.canvas_dialogs.exclude_with_reason.reason_tag == *tag;
-                    let role = if selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
-                    let (_, clicked) = button(
-                        row,
-                        tokens,
-                        Some(meta),
-                        role,
-                        ButtonSpec {
-                            widget_id: &format!("exclude.preset.{idx}"),
-                            role: "radio",
-                            a11y_role: egui::Role::RadioButton,
-                            a11y_selectable: true,
-                            width: ButtonWidth::FitText { min_w: 36.0, max_w: f32::INFINITY, pad_x: 16.0 },
-                            height: tokens.metrics.min_hit_target_pt,
-                            font_size: tokens.metrics.font_ui_body_pt,
-                            radius: Some(tokens.metrics.radius_md),
-                            selected,
-                            border_override: (!selected).then_some(tokens.border),
-                            value: Some(serde_json::json!(selected)),
-                            z_layer: ZLayer::ModalDialog,
-                            ..ButtonSpec::new(tag)
-                        },
-                    );
-                    if clicked {
-                        preset_clicked = true;
-                        state.exclude.reason_draft = (*tag).to_owned();
-                        intents.push(UiIntent::SetExcludeWithReason { reason_tag: Some((*tag).to_owned()), note: None });
-                    }
-                }
-            });
+            let preset_items: Vec<RadioItem<'_, &str>> = ExcludeWithReasonDialogState::preset_reason_tags()
+                .iter()
+                .enumerate()
+                .map(|(idx, &tag)| RadioItem::new(format!("exclude.preset.{idx}"), tag, tag))
+                .collect();
+            if let Some(tag) = FormCtx::modal(ui, tokens, meta).radio_grid(preset_items, |t| app.canvas_dialogs.exclude_with_reason.reason_tag == *t)
+            {
+                preset_clicked = true;
+                state.exclude.reason_draft = tag.to_owned();
+                intents.push(UiIntent::SetExcludeWithReason { reason_tag: Some(tag.to_owned()), note: None });
+            }
 
-            ui.add_space(6.0);
+            ui.add_space(tokens.metrics.space_xs);
+            let min_h = tokens.metrics.min_hit_target_pt;
             ui.horizontal_wrapped(|row| {
-                row.label("Custom reason:");
+                let reason_lbl = row.label("Custom reason:");
                 let reason_id = egui::Id::unique("exclude.reason_tag.input");
                 if !preset_clicked
                     && !row.ctx().memory(|m| m.has_focus(reason_id))
@@ -111,13 +90,14 @@ pub fn render_exclude_with_reason_modal(
                     state.exclude.reason_draft = app.canvas_dialogs.exclude_with_reason.reason_tag.clone();
                 }
                 let tr_box = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(
+                    ui.add_sized(
+                        Vec2::new(180.0, min_h),
                         crate::egui_shell::ui_kit::singleline_text_edit(&mut state.exclude.reason_draft)
                             .id(reason_id)
-                            .hint_text(RichText::new("Reason").color(tokens.text_muted))
-                            .desired_width(180.0),
+                            .hint_text(RichText::new("Reason").color(tokens.text_muted)),
                     )
-                });
+                })
+                .labelled_by(reason_lbl.id);
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &tr_box,
                     "exclude.reason_tag",
@@ -130,8 +110,8 @@ pub fn render_exclude_with_reason_modal(
                     intents.push(UiIntent::SetExcludeWithReason { reason_tag: Some(state.exclude.reason_draft.clone()), note: None });
                 }
             });
-            ui.add_space(4.0);
-            ui.label("Note (optional)");
+            ui.add_space(tokens.metrics.space_xs);
+            let note_lbl = ui.label("Note (optional)");
             let note_id = egui::Id::unique("exclude.note.input");
             if !ui.ctx().memory(|m| m.has_focus(note_id)) && state.exclude.note_draft != app.canvas_dialogs.exclude_with_reason.note {
                 state.exclude.note_draft = app.canvas_dialogs.exclude_with_reason.note.clone();
@@ -144,7 +124,8 @@ pub fn render_exclude_with_reason_modal(
                         .desired_rows(2)
                         .desired_width((dlg_w - 44.0).max(160.0)),
                 )
-            });
+            })
+            .labelled_by(note_lbl.id);
             FormCtx::modal(ui, tokens, meta).record_modal(
                 &nr,
                 "exclude.note",
@@ -157,9 +138,9 @@ pub fn render_exclude_with_reason_modal(
                 intents.push(UiIntent::SetExcludeWithReason { reason_tag: None, note: Some(state.exclude.note_draft.clone()) });
             }
 
-            ui.add_space(8.0);
+            ui.add_space(tokens.metrics.space_md);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
             ui.allocate_ui_with_layout(egui::Vec2::new(inner_w, tokens.metrics.min_hit_target_pt), Layout::right_to_left(Align::Center), |rhs| {
                 let ok_lbl = "Exclude";
                 let can_ok = !state.exclude.reason_draft.trim().is_empty() && !app.canvas_dialogs.exclude_with_reason.coords.is_empty();
@@ -173,6 +154,7 @@ pub fn render_exclude_with_reason_modal(
                     FormCtx::modal(rhs, tokens, meta).record_modal(r, "modal.ok", "button", ok_lbl, None, can_ok);
                 }
                 if ok_clicked {
+                    let _ = super::super::ui_kit::restore_modal_opener_focus_on_dismiss(rhs.ctx());
                     intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
                 }
 
@@ -183,6 +165,7 @@ pub fn render_exclude_with_reason_modal(
                     FormCtx::modal(rhs, tokens, meta).record_modal(r, "modal.cancel", "button", cancel_lbl, None, true);
                 }
                 if cancel_clicked {
+                    let _ = super::super::ui_kit::restore_modal_opener_focus_on_dismiss(rhs.ctx());
                     intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
                 }
             });
@@ -192,11 +175,15 @@ pub fn render_exclude_with_reason_modal(
 
     let (state, intents) = shared;
     if out.close_x_clicked {
+        let _ = super::super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     }
-    let _ = super::super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents);
+    if super::super::inspect_bridge::maybe_dismiss_clean_modal_on_backdrop(ctx, app, out.backdrop_clicked, intents) {
+        let _ = super::super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+    }
     let can_ok = !state.exclude.reason_draft.trim().is_empty() && !app.canvas_dialogs.exclude_with_reason.coords.is_empty();
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = super::super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
     } else if can_ok {
         let cmd_enter = crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::COMMAND, Key::Enter)
@@ -205,6 +192,7 @@ pub fn render_exclude_with_reason_modal(
         let plain_enter =
             crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, !wants_kb_before && !ctx.egui_wants_keyboard_input(), Modifiers::NONE, Key::Enter);
         if cmd_enter || plain_enter {
+            let _ = super::super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
             intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
         }
     }

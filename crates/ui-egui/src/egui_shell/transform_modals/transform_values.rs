@@ -6,9 +6,10 @@ use egui::{RichText, Stroke, Ui, vec2};
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
 use crate::i18n::tr;
 
-use super::super::form_ctx::FormCtx;
+use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::ui_kit::{ButtonSpec, ModalUnderlineTabSpec, ghost_button, modal_underline_tab_bar};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{TransformModalCtx, choice_pill, modal_pill_with_val, modal_radio_pill, modal_secondary_btn, modal_text_field};
+use super::helpers::{TransformModalCtx, modal_secondary_btn, modal_text_field};
 use super::state::{ConstantKOp, TransformModalsEguiState};
 
 pub(super) fn parse_k_constant(raw: &str, locale_preset: &crate::i18n::LocalePreset) -> Option<f64> {
@@ -57,7 +58,6 @@ pub(super) fn validate_transform_k(active_k_op: Option<ConstantKOp>, raw_k: &str
 
 pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
-    let ds = cx.ds;
     let from_edit = cx.from_edit;
     let tokens = form.tokens;
     let state = &mut *cx.state;
@@ -89,23 +89,19 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
         }
     };
 
-    form.horizontal_wrapped(|row| {
-        if modal_pill_with_val(
-            row,
-            "edit.transform.mode.standard",
-            "tab",
-            "Standard Functions",
-            (!state.values.pharmacology_mode && cur_pharm.is_none(), false),
-        ) {
+    let current_mode_tab = usize::from(state.values.pharmacology_mode || cur_pharm.is_some());
+    let mode_tabs = [
+        ModalUnderlineTabSpec::new("edit.transform.mode.standard", "Standard Functions"),
+        ModalUnderlineTabSpec::new("edit.transform.mode.pharmacology", "Pharmacology & Kinetics"),
+    ];
+    if let Some(tab_idx) = modal_underline_tab_bar(form.ui, tokens, form.meta, &mode_tabs, current_mode_tab, form.z_layer) {
+        if tab_idx == 0 {
             state.values.pharmacology_mode = false;
             state.values.standalone_pharmacology_preset = None;
             if from_edit {
                 apply_math_pharmacology_patch(draft_spec.as_mut(), None, intents);
             }
-        }
-        let pharm_r = choice_pill(row.ui, tokens, "Pharmacology & Kinetics", state.values.pharmacology_mode || cur_pharm.is_some(), true);
-        row.record_modal(&pharm_r, "edit.transform.mode.pharmacology", "tab", "Pharmacology", None, true);
-        if pharm_r.clicked() {
+        } else {
             state.values.pharmacology_mode = true;
             if cur_pharm.is_none() {
                 if from_edit {
@@ -121,140 +117,106 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
                 }
             }
         }
-    });
+    }
 
     if state.values.pharmacology_mode || cur_pharm.is_some() {
-        form.ui.add_space(4.0);
-        form.ui.label(RichText::new(tr(tokens.locale, "transform.pharmacology.kinetics_heading")).strong().color(tokens.text_primary));
-        form.horizontal_wrapped(|row| {
-            let pharm_choices: [(&str, &str, Option<PharmacologyTransformPreset>); 5] = [
-                ("none", "None (use X/Y above)", None),
-                ("lineweaver_burk", tr(tokens.locale, "transform.pharmacology.lineweaver_burk"), Some(PharmacologyTransformPreset::LineweaverBurk)),
-                ("eadie_hofstee", "Eadie-Hofstee (Y/X vs Y)", Some(PharmacologyTransformPreset::EadieHofstee)),
-                ("hanes_woolf", "Hanes-Woolf (X vs X/Y)", Some(PharmacologyTransformPreset::HanesWoolf)),
-                ("scatchard", "Scatchard (Y vs Y/X)", Some(PharmacologyTransformPreset::Scatchard)),
-            ];
-            for (slug, lbl, preset) in pharm_choices {
-                if modal_radio_pill(row, &format!("edit.transform.pharmacology.{slug}"), lbl, cur_pharm == preset) {
-                    apply_standalone_pharmacology_preset(state, preset, from_edit);
-                    if from_edit {
-                        apply_math_pharmacology_patch(draft_spec.as_mut(), preset, intents);
-                    }
-                }
-            }
-        });
-        let warn_key = match cur_pharm {
-            Some(PharmacologyTransformPreset::LineweaverBurk) => Some("transform.pharmacology.lineweaver_burk_warn"),
-            Some(
-                PharmacologyTransformPreset::EadieHofstee
-                | PharmacologyTransformPreset::HanesWoolf
-                | PharmacologyTransformPreset::Scatchard
-                | PharmacologyTransformPreset::Hill { .. },
-            ) => Some("transform.pharmacology.linearize_display_only_warn"),
-            None => None,
+        render_pharmacology_section(form, cur_pharm, from_edit, state, draft_spec.as_mut(), intents);
+    }
+
+    form.ui.add_space(tokens.metrics.space_xs);
+    // Transform X choices (`edit.transform.x_transform`).
+    form.section_title("Transform X values");
+    let x_items = [
+        RadioItem::new("edit.transform.x_transform.none", "None", ("none", None)),
+        RadioItem::new("edit.transform.x_transform.log10", "log10(X)", ("log10", Some(MathTransformPreset::Log10))),
+        RadioItem::new("edit.transform.x_transform.ln", "ln(X)", ("ln", Some(MathTransformPreset::Ln))),
+        RadioItem::new("edit.transform.x_transform.exp10", "10^X", ("exp10", Some(MathTransformPreset::Exp10))),
+        RadioItem::new(
+            "edit.transform.x_transform.neg_log_m_um",
+            "uM -> -log10[M]",
+            ("neg_log_m_um", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 })),
+        ),
+        RadioItem::new(
+            "edit.transform.x_transform.neg_log_m_nm",
+            "nM -> -log10[M]",
+            ("neg_log_m_nm", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 })),
+        ),
+    ];
+    if let Some((slug, preset_opt)) = form.radio_grid(x_items, |(_, p)| cur_x == *p) {
+        if from_edit {
+            apply_math_patch(draft_spec.as_mut(), Some(preset_opt), None, None, intents);
+        } else {
+            state.values.standalone_x_preset = (slug != "none").then(|| slug.to_owned());
+        }
+    }
+    if modal_secondary_btn(form, "edit.transform.x_transform", "Cycle X Transform", "Transform X") {
+        let next = match cur_x {
+            None => Some(MathTransformPreset::Log10),
+            Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
+            Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Exp10),
+            _ => None,
         };
-        if let Some(key) = warn_key {
-            let warn_text = tr(tokens.locale, key);
-            let r = form.ui.add(egui::Label::new(RichText::new(warn_text).small().color(tokens.warning)).wrap().selectable(true));
-            form.record_modal(&r, "edit.transform.pharmacology.linearize_warn", "note", warn_text, None, true);
+        if from_edit {
+            apply_math_patch(draft_spec.as_mut(), Some(next), None, None, intents);
+        } else {
+            state.values.standalone_x_preset = next.map(math_preset_to_slug);
         }
     }
 
-    form.ui.add_space(4.0);
-    // Transform X choices (`edit.transform.x_transform`).
-    form.ui.label(RichText::new("Transform X values:").strong().color(tokens.text_primary));
-    form.horizontal_wrapped(|row| {
-        const X_CHOICES: [(&str, &str, Option<MathTransformPreset>); 6] = [
-            ("none", "None", None),
-            ("log10", "log10(X)", Some(MathTransformPreset::Log10)),
-            ("ln", "ln(X)", Some(MathTransformPreset::Ln)),
-            ("exp10", "10^X", Some(MathTransformPreset::Exp10)),
-            ("neg_log_m_um", "uM -> -log10[M]", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-6 })),
-            ("neg_log_m_nm", "nM -> -log10[M]", Some(MathTransformPreset::ConcentrationToNegativeLogM { molar_unit_factor: 1e-9 })),
-        ];
-        for (slug, lbl, preset_opt) in X_CHOICES {
-            if modal_radio_pill(row, &format!("edit.transform.x_transform.{slug}"), lbl, cur_x == preset_opt) {
-                if from_edit {
-                    apply_math_patch(draft_spec.as_mut(), Some(preset_opt), None, None, intents);
-                } else {
-                    state.values.standalone_x_preset = (slug != "none").then(|| slug.to_owned());
-                }
-            }
-        }
-        if modal_secondary_btn(row, "edit.transform.x_transform", "Cycle X Transform", "Transform X") {
-            let next = match cur_x {
-                None => Some(MathTransformPreset::Log10),
-                Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
-                Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Exp10),
-                _ => None,
-            };
-            if from_edit {
-                apply_math_patch(draft_spec.as_mut(), Some(next), None, None, intents);
-            } else {
-                state.values.standalone_x_preset = next.map(math_preset_to_slug);
-            }
-        }
-    });
-
-    form.ui.add_space(6.0);
+    form.ui.add_space(tokens.metrics.space_md);
     // Transform Y choices (`edit.transform.y_transform`).
-    form.ui.label(RichText::new("Transform Y values:").strong().color(tokens.text_primary));
-    form.horizontal_wrapped(|row| {
-        const Y_CHOICES: [(&str, &str, Option<MathTransformPreset>); 11] = [
-            ("none", "None", None),
-            ("log10", "log10(Y)", Some(MathTransformPreset::Log10)),
-            ("ln", "ln(Y)", Some(MathTransformPreset::Ln)),
-            ("log2", "log2(Y)", Some(MathTransformPreset::Log2)),
-            ("exp10", "10^Y", Some(MathTransformPreset::Exp10)),
-            ("reciprocal", "1/Y", Some(MathTransformPreset::Reciprocal)),
-            ("sqrt", "sqrt(Y)", Some(MathTransformPreset::Sqrt)),
-            ("logit", "logit(Y)", Some(MathTransformPreset::Logit)),
-            ("affine_k", "Y + K", None),
-            ("multiply_k", "Y * K", None),
-            ("divide_k", "Y / K", None),
-        ];
-        for (slug, lbl, preset_opt) in Y_CHOICES {
-            let active = match ConstantKOp::from_slug(slug) {
-                Some(k_op) => active_k_op == Some(k_op),
-                None => active_k_op.is_none() && cur_y == preset_opt,
-            };
-            if modal_radio_pill(row, &format!("edit.transform.y_transform.{slug}"), lbl, active) {
-                if let Some(k_op) = ConstantKOp::from_slug(slug) {
-                    state.values.selected_k_op = Some(k_op);
-                    if from_edit {
-                        if let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
-                            apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
-                        }
-                    } else {
-                        state.values.standalone_y_preset = Some(slug.to_owned());
-                    }
-                } else {
-                    state.values.selected_k_op = None;
-                    if from_edit {
-                        apply_math_patch(draft_spec.as_mut(), None, Some(preset_opt), None, intents);
-                    } else {
-                        state.values.standalone_y_preset = (slug != "none").then(|| slug.to_owned());
-                    }
+    form.section_title("Transform Y values");
+    let y_items = [
+        RadioItem::new("edit.transform.y_transform.none", "None", ("none", None)),
+        RadioItem::new("edit.transform.y_transform.log10", "log10(Y)", ("log10", Some(MathTransformPreset::Log10))),
+        RadioItem::new("edit.transform.y_transform.ln", "ln(Y)", ("ln", Some(MathTransformPreset::Ln))),
+        RadioItem::new("edit.transform.y_transform.log2", "log2(Y)", ("log2", Some(MathTransformPreset::Log2))),
+        RadioItem::new("edit.transform.y_transform.exp10", "10^Y", ("exp10", Some(MathTransformPreset::Exp10))),
+        RadioItem::new("edit.transform.y_transform.reciprocal", "1/Y", ("reciprocal", Some(MathTransformPreset::Reciprocal))),
+        RadioItem::new("edit.transform.y_transform.sqrt", "sqrt(Y)", ("sqrt", Some(MathTransformPreset::Sqrt))),
+        RadioItem::new("edit.transform.y_transform.logit", "logit(Y)", ("logit", Some(MathTransformPreset::Logit))),
+        RadioItem::new("edit.transform.y_transform.affine_k", "Y + K", ("affine_k", None)),
+        RadioItem::new("edit.transform.y_transform.multiply_k", "Y * K", ("multiply_k", None)),
+        RadioItem::new("edit.transform.y_transform.divide_k", "Y / K", ("divide_k", None)),
+    ];
+    if let Some((slug, preset_opt)) = form.radio_grid(y_items, |&(slug, preset_opt)| match ConstantKOp::from_slug(slug) {
+        Some(k_op) => active_k_op == Some(k_op),
+        None => active_k_op.is_none() && cur_y == preset_opt,
+    }) {
+        if let Some(k_op) = ConstantKOp::from_slug(slug) {
+            state.values.selected_k_op = Some(k_op);
+            if from_edit {
+                if let Ok(linear) = build_linear_scale_for_k(k_op, &state.values.constant_k_draft, &app.locale_preset) {
+                    apply_math_patch(draft_spec.as_mut(), None, Some(Some(linear)), None, intents);
                 }
+            } else {
+                state.values.standalone_y_preset = Some(slug.to_owned());
             }
-        }
-        if modal_secondary_btn(row, "edit.transform.y_transform", "Cycle Y Transform", "Transform Y") {
-            let next = match cur_y {
-                Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
-                Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Sqrt),
-                Some(MathTransformPreset::Sqrt) => None,
-                _ => Some(MathTransformPreset::Log10),
-            };
+        } else {
             state.values.selected_k_op = None;
             if from_edit {
-                apply_math_patch(draft_spec.as_mut(), None, Some(next), None, intents);
+                apply_math_patch(draft_spec.as_mut(), None, Some(preset_opt), None, intents);
             } else {
-                state.values.standalone_y_preset = next.map(math_preset_to_slug);
+                state.values.standalone_y_preset = (slug != "none").then(|| slug.to_owned());
             }
         }
-    });
+    }
+    if modal_secondary_btn(form, "edit.transform.y_transform", "Cycle Y Transform", "Transform Y") {
+        let next = match cur_y {
+            Some(MathTransformPreset::Log10) => Some(MathTransformPreset::Ln),
+            Some(MathTransformPreset::Ln) => Some(MathTransformPreset::Sqrt),
+            Some(MathTransformPreset::Sqrt) => None,
+            _ => Some(MathTransformPreset::Log10),
+        };
+        state.values.selected_k_op = None;
+        if from_edit {
+            apply_math_patch(draft_spec.as_mut(), None, Some(next), None, intents);
+        } else {
+            state.values.standalone_y_preset = next.map(math_preset_to_slug);
+        }
+    }
 
-    form.ui.add_space(4.0);
+    form.ui.add_space(tokens.metrics.space_xs);
     // Constant `K` & Hook Constant (`🔗`).
     form.horizontal(|row| {
         row.ui.label("Constant K:");
@@ -270,37 +232,53 @@ pub(super) fn render_transform_values_body(form: &mut FormCtx<'_>, cx: &mut Tran
             state.values.hook_picker_open = !state.values.hook_picker_open;
         }
     });
+    if state.values.hook_picker_open {
+        form.ui.add_space(tokens.metrics.space_xs);
+        render_inline_hook_picker(form.ui, cx, form.tokens, form.meta);
+        // Reborrow `state` / `intents` after passing `cx` to `render_inline_hook_picker`.
+    }
+    render_error_prop_and_preview(form, cx, (cur_x, cur_y, cur_ep), draft_spec.as_mut());
+}
 
-    form.ui.add_space(4.0);
-    form.horizontal_wrapped(|row| {
-        row.ui.label("Error Propagation:");
-        for (mode, slug, lbl) in [
-            (ErrorPropagationMode::ReplicateEndpoints, "asymmetric", "Asymmetric Endpoints"),
-            (ErrorPropagationMode::FirstOrderDeltaMethod, "delta", "Delta Method SE"),
-        ] {
-            if modal_radio_pill(row, &format!("edit.transform.error_propagation.{slug}"), lbl, cur_ep == mode) {
-                if from_edit {
-                    apply_math_patch(draft_spec.as_mut(), None, None, Some(mode), intents);
-                } else {
-                    state.values.standalone_error_propagation = mode;
-                }
-            }
+fn render_error_prop_and_preview(
+    form: &mut FormCtx<'_>,
+    cx: &mut TransformModalCtx<'_>,
+    (cur_x, cur_y, cur_ep): (Option<MathTransformPreset>, Option<MathTransformPreset>, ErrorPropagationMode),
+    mut draft_spec: Option<&mut AnalysisSpec>,
+) {
+    let tokens = form.tokens;
+    let from_edit = cx.from_edit;
+    let ds = cx.ds;
+    let locale_preset = &cx.app.locale_preset;
+    let state = &mut *cx.state;
+    let intents = &mut *cx.intents;
+    form.ui.add_space(tokens.metrics.space_xs);
+    form.ui.label("Error Propagation:");
+    let ep_items = [
+        RadioItem::new("edit.transform.error_propagation.asymmetric", "Asymmetric Endpoints", ErrorPropagationMode::ReplicateEndpoints),
+        RadioItem::new("edit.transform.error_propagation.delta", "Delta Method SE", ErrorPropagationMode::FirstOrderDeltaMethod),
+    ];
+    if let Some(mode) = form.radio_grid(ep_items, |&m| cur_ep == m) {
+        if from_edit {
+            apply_math_patch(draft_spec.as_deref_mut(), None, None, Some(mode), intents);
+        } else {
+            state.values.standalone_error_propagation = mode;
         }
-        if modal_secondary_btn(row, "edit.transform.error_propagation", "Toggle Error Prop", "Error Propagation") {
-            let next = if cur_ep == ErrorPropagationMode::ReplicateEndpoints {
-                ErrorPropagationMode::FirstOrderDeltaMethod
-            } else {
-                ErrorPropagationMode::ReplicateEndpoints
-            };
-            if from_edit {
-                apply_math_patch(draft_spec.as_mut(), None, None, Some(next), intents);
-            } else {
-                state.values.standalone_error_propagation = next;
-            }
+    }
+    if modal_secondary_btn(form, "edit.transform.error_propagation", "Toggle Error Prop", "Error Propagation") {
+        let next = if cur_ep == ErrorPropagationMode::ReplicateEndpoints {
+            ErrorPropagationMode::FirstOrderDeltaMethod
+        } else {
+            ErrorPropagationMode::ReplicateEndpoints
+        };
+        if from_edit {
+            apply_math_patch(draft_spec, None, None, Some(next), intents);
+        } else {
+            state.values.standalone_error_propagation = next;
         }
-    });
+    }
 
-    state.validation_error = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, &app.locale_preset);
+    state.validation_error = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, locale_preset);
 
     let y_preview = match (state.values.selected_k_op, cur_y) {
         (_, Some(p)) => format_math_transform_preset(p, &app.locale_preset),
@@ -375,6 +353,51 @@ const fn format_error_propagation_mode(mode: ErrorPropagationMode) -> &'static s
     }
 }
 
+fn render_pharmacology_section(
+    form: &mut FormCtx<'_>,
+    cur_pharm: Option<PharmacologyTransformPreset>,
+    from_edit: bool,
+    state: &mut TransformModalsEguiState,
+    draft_spec: Option<&mut AnalysisSpec>,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = form.tokens;
+    form.ui.add_space(tokens.metrics.space_xs);
+    form.section_title(tr(tokens.locale, "transform.pharmacology.kinetics_heading"));
+    let pharm_items = [
+        RadioItem::new("edit.transform.pharmacology.none", "None (use X/Y above)", None),
+        RadioItem::new(
+            "edit.transform.pharmacology.lineweaver_burk",
+            tr(tokens.locale, "transform.pharmacology.lineweaver_burk"),
+            Some(PharmacologyTransformPreset::LineweaverBurk),
+        ),
+        RadioItem::new("edit.transform.pharmacology.eadie_hofstee", "Eadie-Hofstee (Y/X vs Y)", Some(PharmacologyTransformPreset::EadieHofstee)),
+        RadioItem::new("edit.transform.pharmacology.hanes_woolf", "Hanes-Woolf (X vs X/Y)", Some(PharmacologyTransformPreset::HanesWoolf)),
+        RadioItem::new("edit.transform.pharmacology.scatchard", "Scatchard (Y vs Y/X)", Some(PharmacologyTransformPreset::Scatchard)),
+    ];
+    if let Some(preset) = form.radio_grid(pharm_items, |p| cur_pharm == *p) {
+        apply_standalone_pharmacology_preset(state, preset, from_edit);
+        if from_edit {
+            apply_math_pharmacology_patch(draft_spec, preset, intents);
+        }
+    }
+    let warn_key = match cur_pharm {
+        Some(PharmacologyTransformPreset::LineweaverBurk) => Some("transform.pharmacology.lineweaver_burk_warn"),
+        Some(
+            PharmacologyTransformPreset::EadieHofstee
+            | PharmacologyTransformPreset::HanesWoolf
+            | PharmacologyTransformPreset::Scatchard
+            | PharmacologyTransformPreset::Hill { .. },
+        ) => Some("transform.pharmacology.linearize_display_only_warn"),
+        None => None,
+    };
+    if let Some(key) = warn_key {
+        let warn_text = tr(tokens.locale, key);
+        let r = form.ui.add(egui::Label::new(RichText::new(warn_text).small().color(tokens.warning)).wrap().selectable(true));
+        form.record_modal(&r, "edit.transform.pharmacology.linearize_warn", "note", warn_text, None, true);
+    }
+}
+
 pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) {
     let app = cx.app;
     let from_edit = cx.from_edit;
@@ -392,17 +415,20 @@ pub(super) fn render_inline_hook_picker(ui: &mut Ui, cx: &mut TransformModalCtx<
                 for c in &info.constants {
                     if let Some(num) = c.value.as_finite_f64() {
                         let lbl = format!("{} -> {num}", c.name);
-                        let r = choice_pill(box_ui, tokens, &lbl, false, true);
-                        FormCtx::modal(box_ui, tokens, meta).record_modal(
-                            &r,
-                            &format!("edit.transform.hook_item.{found}"),
-                            "menuitem",
-                            &lbl,
-                            None,
-                            true,
-                        );
+                        let (r_opt, clicked) =
+                            ghost_button(box_ui, tokens, None, ButtonSpec { height: tokens.metrics.min_hit_target_pt, ..ButtonSpec::new(&lbl) });
+                        if let Some(r) = r_opt.as_ref() {
+                            FormCtx::modal(box_ui, tokens, meta).record_modal(
+                                r,
+                                &format!("edit.transform.hook_item.{found}"),
+                                "menuitem",
+                                &lbl,
+                                None,
+                                true,
+                            );
+                        }
                         found += 1;
-                        if r.clicked() {
+                        if clicked {
                             state.values.constant_k_draft = format_localized_draft_f64(num, &app.locale_preset);
                             state.values.hook_picker_open = false;
                             state.validation_error =

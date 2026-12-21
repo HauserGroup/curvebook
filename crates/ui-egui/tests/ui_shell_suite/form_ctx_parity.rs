@@ -200,7 +200,7 @@ fn two_group_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.two_group.hypothetical", "textbox", true, None);
     assert_entry_contract(&driver, "edit.two_group.hypothetical.step.dec", "button", true, None);
-    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.two_group.hypothetical.step.val", "label", true, None);
     assert_entry_contract(&driver, "edit.two_group.hypothetical.step.inc", "button", true, None);
 
     // Switching to a Multiple Variables source sheet exposes MV Grp/Y segmented_row controls.
@@ -256,14 +256,14 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.assume_gaussian", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.paired_or_matched", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.anova.lognormal", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.anova.ordinary", "button", true, None);
-    assert_entry_contract(&driver, "edit.anova.welch", "button", true, None);
-    assert_entry_contract(&driver, "edit.anova.kruskal", "button", true, None);
+    assert_entry_contract(&driver, "edit.anova.ordinary", "radio", true, None);
+    assert_entry_contract(&driver, "edit.anova.welch", "radio", true, None);
+    assert_entry_contract(&driver, "edit.anova.kruskal", "radio", true, None);
     assert_entry_contract(&driver, "edit.multiplicity_method", "combobox", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.tukey", "radio", true, None);
     assert_entry_contract(&driver, "edit.post_hoc.dunn", "radio", false, None);
     assert_entry_contract(&driver, "edit.alpha.dec", "button", true, None);
-    assert_entry_contract(&driver, "edit.alpha.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.alpha.val", "label", true, None);
     assert_entry_contract(&driver, "edit.alpha.inc", "button", true, None);
     assert_entry_contract(&driver, "edit.design.schematic", "button", true, None);
     assert_entry_contract(&driver, "edit.dataset.all", "checkbox", true, None);
@@ -278,8 +278,8 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     assert_entry_contract(&driver, "edit.sphericity.geisser_greenhouse", "checkbox", true, None);
     assert_entry_contract(&driver, "edit.rm.assume_sphericity", "radio", true, None);
     assert_entry_contract(&driver, "edit.rm.mixed_effects_reml", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.rm.df_kenward_roger", "button", true, None);
-    assert_entry_contract(&driver, "edit.reml.cov.cs", "button", true, None);
+    assert_entry_contract(&driver, "edit.rm.df_kenward_roger", "radio", true, None);
+    assert_entry_contract(&driver, "edit.reml.cov.cs", "radio", true, None);
     assert_entry_contract(&driver, "edit.rm.block_info", "label", true, None);
 
     // Multiple Comparisons tab
@@ -303,7 +303,7 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
         Ok(())
     };
     scroll_to(&mut driver, "edit.mult_threshold.val")?;
-    assert_entry_contract(&driver, "edit.mult_threshold.val", "textbox", true, None);
+    assert_entry_contract(&driver, "edit.mult_threshold.val", "label", true, None);
     scroll_to(&mut driver, "edit.compare_against_control")?;
     assert_entry_contract(&driver, "edit.compare_against_control", "checkbox", true, None);
     scroll_to(&mut driver, "edit.compare_selected_pairs")?;
@@ -318,8 +318,8 @@ fn one_way_anova_modal_settled_meta_and_accesskit_parity() -> TestRes {
     driver.run_settled();
     assert_entry_contract(&driver, "edit.conf.95", "radio", true, None);
     assert_entry_contract(&driver, "edit.compute_effect_sizes", "checkbox", true, None);
-    assert_entry_contract(&driver, "edit.pval.apa", "button", true, None);
-    assert_entry_contract(&driver, "edit.pvalue.digits.val", "textbox", false, None);
+    assert_entry_contract(&driver, "edit.pval.apa", "radio", true, None);
+    assert_entry_contract(&driver, "edit.pvalue.digits.val", "label", false, None);
 
     // Diagnostics / Residuals tab
     driver.click_widget_id("edit.tab.diagnostics")?;

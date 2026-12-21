@@ -213,6 +213,7 @@ pub struct TransformModalsEguiState {
     pub open_kind: Option<TransformModalKind>,
     pub target_sheet_id: Option<SheetId>,
     pub validation_error: Option<String>,
+    pub show_method_reference: bool,
     pub create_new_graph: bool,
     pub active_tab: usize,
     pub standalone_selected_cols: Vec<usize>,

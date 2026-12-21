@@ -585,3 +585,62 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
         assert!(f_meta.find_by_widget_id(wid).is_some(), "MV Filter must record `{wid}` in FrameInspectMeta");
     }
 }
+
+#[test]
+fn h2_transform_modal_exposes_method_reference_and_alert_validation_error() {
+    use super::TransformModalKind;
+    use crate::UiApp;
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use curvebook_doc::{DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("H2 Transform Test").unwrap();
+    let xy = XyTable::new(SubcolumnMode::RawReplicates(1), 1, 3).unwrap();
+    doc.add_data_sheet(DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let app = UiApp::from_session(Session::from_document(doc));
+    let mut state = TransformModalsEguiState {
+        open_kind: Some(TransformModalKind::TransformValues),
+        values: super::state::TransformValuesDraft {
+            standalone_y_preset: Some(String::from("divide_k")),
+            constant_k_draft: String::from("0"),
+            ..Default::default()
+        },
+        ..TransformModalsEguiState::default()
+    };
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::default();
+    tokens.apply_to_ctx(&ctx);
+    let mut meta = FrameInspectMeta::default();
+    let mut ak_update = None;
+    for pass in 0..3 {
+        if pass == 1 {
+            state.values.standalone_y_preset = Some(String::from("divide_k"));
+            state.values.constant_k_draft = String::from("0");
+        }
+        meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() },
+            |ui| {
+                let _ = render_transform_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+            },
+        );
+        ak_update = out.platform_output.accesskit_update.take();
+        out.textures_delta.clear();
+    }
+
+    assert!(meta.find_by_widget_id("dialog.button.method_ref").is_some(), "H2: transform modal must expose Method Reference button");
+    let err_entry = meta.find_by_widget_id("edit.transform.validation_error").expect("H2: division by K=0 must render inline error");
+    assert_eq!(err_entry.role, "alert");
+    let ak_err = ak_update
+        .as_ref()
+        .expect("accesskit")
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == err_entry.accesskit_id)
+        .map(|(_, n)| n)
+        .expect("validation alert AccessKit node");
+    assert_eq!(ak_err.role(), egui::accesskit::Role::Alert);
+    assert_eq!(ak_err.live(), Some(egui::accesskit::Live::Polite));
+}

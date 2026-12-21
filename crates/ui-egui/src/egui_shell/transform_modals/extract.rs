@@ -16,12 +16,11 @@ use serde_json::json;
 use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
-use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::elided_galley;
+use super::super::form_ctx::{CheckItem, FormCtx, RadioItem};
+use super::super::ui_kit::{ModalUnderlineTabSpec, elided_galley, modal_underline_tab_bar};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use super::helpers::{
-    TargetArchetypePickerCtx, TitleAtExt, TransformModalCtx, modal_checkbox, modal_pill_with_val, modal_radio_pill, render_target_archetype_selector,
-    toggle_col_nonempty,
+    TargetArchetypePickerCtx, TitleAtExt, TransformModalCtx, modal_checkbox, render_target_archetype_selector, toggle_col_nonempty,
 };
 use super::state::{GroupedSubcolRoleMode, TransformModalsEguiState};
 
@@ -49,17 +48,14 @@ pub(super) fn render_extract_and_rearrange_body(form: &mut FormCtx<'_>, cx: &mut
         _ => TableKind::Xy,
     });
 
-    form.horizontal(|tabs| {
-        for (idx, wid, lbl) in [
-            (0usize, "edit.tab.target_format", tr(locale, "transform.extract.tab.target_format")),
-            (1, "edit.tab.data_arrangement", tr(locale, "transform.extract.tab.data_arrangement")),
-        ] {
-            if modal_pill_with_val(tabs, wid, "tab", lbl, (cx.state.active_tab == idx, true)) {
-                cx.state.active_tab = idx;
-            }
-        }
-    });
-    widgets::divider(form.ui);
+    let extract_tabs = [
+        ModalUnderlineTabSpec::new("edit.tab.target_format", tr(locale, "transform.extract.tab.target_format")),
+        ModalUnderlineTabSpec::new("edit.tab.data_arrangement", tr(locale, "transform.extract.tab.data_arrangement")),
+    ];
+    if let Some(idx) = modal_underline_tab_bar(form.ui, tokens, form.meta, &extract_tabs, cx.state.active_tab, form.z_layer) {
+        cx.state.active_tab = idx;
+    }
+    form.ui.add_space(tokens.metrics.space_xs);
 
     if cx.state.active_tab == 0 {
         render_target_archetype_selector(
@@ -241,44 +237,49 @@ fn render_mv_role_arrangement(
                 RoleDropdownSpec { slot: "response", label: tr(locale, "transform.extract.role.response"), required: true, note: None },
                 &mut state.extract.roles.response,
             );
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|row| {
-                row.allocate_ui(Vec2::new(155.0, tokens.metrics.min_hit_target_pt), |lbl_ui| {
-                    lbl_ui.label(RichText::new(tr(locale, "transform.extract.role.subcol_mode")).color(tokens.text_primary));
-                });
-                for (mode, slug, key) in [
-                    (GroupedSubcolRoleMode::None, "none", "transform.extract.subcol.none"),
-                    (GroupedSubcolRoleMode::Replicate, "replicate", "transform.extract.subcol.replicate"),
-                    (GroupedSubcolRoleMode::Subject, "subject", "transform.extract.subcol.subject"),
-                ] {
-                    let wid = format!("edit.transform.extract.grouped_subcol.{slug}");
-                    let mut row_form = FormCtx::modal(row, tokens, meta);
-                    if modal_radio_pill(&mut row_form, &wid, tr(locale, key), state.extract.grouped_subcol_mode == mode) {
-                        state.extract.grouped_subcol_mode = mode;
-                        match mode {
-                            GroupedSubcolRoleMode::None => {
-                                state.extract.roles.replicate = None;
-                                state.extract.roles.subject = None;
-                            }
-                            GroupedSubcolRoleMode::Replicate => {
-                                if state.extract.roles.replicate.is_none() {
-                                    state.extract.roles.replicate = state.extract.roles.subject.take();
-                                } else {
-                                    state.extract.roles.subject = None;
-                                }
-                            }
-                            GroupedSubcolRoleMode::Subject => {
-                                if state.extract.roles.subject.is_none() {
-                                    state.extract.roles.subject = state.extract.roles.replicate.take();
-                                } else {
-                                    state.extract.roles.replicate = None;
-                                }
-                            }
+            ui.add_space(tokens.metrics.space_xs);
+            ui.label(RichText::new(tr(locale, "transform.extract.role.subcol_mode")).color(tokens.text_primary));
+            let subcol_items = [
+                RadioItem::new(
+                    "edit.transform.extract.grouped_subcol.none",
+                    tr(locale, "transform.extract.subcol.none"),
+                    GroupedSubcolRoleMode::None,
+                ),
+                RadioItem::new(
+                    "edit.transform.extract.grouped_subcol.replicate",
+                    tr(locale, "transform.extract.subcol.replicate"),
+                    GroupedSubcolRoleMode::Replicate,
+                ),
+                RadioItem::new(
+                    "edit.transform.extract.grouped_subcol.subject",
+                    tr(locale, "transform.extract.subcol.subject"),
+                    GroupedSubcolRoleMode::Subject,
+                ),
+            ];
+            if let Some(mode) = FormCtx::modal(ui, tokens, meta).radio_grid(subcol_items, |&m| state.extract.grouped_subcol_mode == m) {
+                state.extract.grouped_subcol_mode = mode;
+                match mode {
+                    GroupedSubcolRoleMode::None => {
+                        state.extract.roles.replicate = None;
+                        state.extract.roles.subject = None;
+                    }
+                    GroupedSubcolRoleMode::Replicate => {
+                        if state.extract.roles.replicate.is_none() {
+                            state.extract.roles.replicate = state.extract.roles.subject.take();
+                        } else {
+                            state.extract.roles.subject = None;
                         }
-                        changed = true;
+                    }
+                    GroupedSubcolRoleMode::Subject => {
+                        if state.extract.roles.subject.is_none() {
+                            state.extract.roles.subject = state.extract.roles.replicate.take();
+                        } else {
+                            state.extract.roles.replicate = None;
+                        }
                     }
                 }
-            });
+                changed = true;
+            }
             match state.extract.grouped_subcol_mode {
                 GroupedSubcolRoleMode::None => {}
                 GroupedSubcolRoleMode::Replicate => {
@@ -542,17 +543,14 @@ fn render_fallback_column_checklist(
         };
         let previous = selected.clone();
         let mut changed = false;
-        ui.horizontal_wrapped(|row| {
-            let mut row_form = FormCtx::modal(row, tokens, meta);
-            for c in 0..col_count {
-                let active = selected.contains(&c);
-                let cname = sheet.title_at(c);
-                if modal_pill_with_val(&mut row_form, &format!("edit.transform.extract.col.{c}"), "checkbox", &cname, (active, true)) {
-                    toggle_col_nonempty(&mut selected, c);
-                    changed |= selected != previous;
-                }
-            }
-        });
+        let col_items: Vec<CheckItem<'_, usize>> =
+            (0..col_count).map(|c| CheckItem::new(format!("edit.transform.extract.col.{c}"), sheet.title_at(c), selected.contains(&c), c)).collect();
+        let mut toggled = None;
+        FormCtx::modal(ui, tokens, meta).check_list(col_items, |c| toggled = Some(c));
+        if let Some(c) = toggled {
+            toggle_col_nonempty(&mut selected, c);
+            changed |= selected != previous;
+        }
         if fallback_uses_axis(sheet, target_kind) && selected.len() >= 2 {
             let vars: Vec<_> = selected
                 .iter()
