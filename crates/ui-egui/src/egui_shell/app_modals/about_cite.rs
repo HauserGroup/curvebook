@@ -159,7 +159,9 @@ pub(crate) fn render_about_modal(
     spec.render_default_title = false;
     spec.header_bottom_space = 0.0;
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: 0.0, always_visible: false };
-    spec.scroll_max_height = Some((max_h - 96.0).max(120.0));
+    let header_reserve =
+        tokens.metrics.line_height_ui_title_pt + tokens.metrics.min_hit_target_pt + tokens.metrics.space_md * 2.0 + tokens.metrics.space_lg * 3.0;
+    spec.scroll_max_height = Some((max_h - header_reserve).max(96.0));
 
     let outer_pad = tokens.metrics.space_md;
     #[allow(clippy::cast_possible_truncation)]
@@ -422,7 +424,9 @@ pub(super) fn render_cite_modal(
     spec.render_default_title = false;
     spec.header_bottom_space = 0.0;
     spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: 0.0, always_visible: false };
-    spec.scroll_max_height = Some((max_h - 96.0).max(120.0));
+    let header_reserve =
+        tokens.metrics.line_height_ui_title_pt + tokens.metrics.min_hit_target_pt + tokens.metrics.space_md * 2.0 + tokens.metrics.space_lg * 3.0;
+    spec.scroll_max_height = Some((max_h - header_reserve).max(96.0));
 
     let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
     let link_lbl = if CURVEBOOK_CITATION.concept_doi.is_some() { "Zenodo DOI ↗" } else { "Repository ↗" };

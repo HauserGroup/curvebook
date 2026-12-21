@@ -22,8 +22,10 @@ pub(super) struct AppBtn<'a> {
 
 pub(super) fn modal_bounds(ctx: &Context, preferred_w: f32) -> (f32, f32, f32) {
     let screen = ctx.content_rect();
-    let max_w = (screen.width() - 28.0).clamp_or_lo(260.0, 920.0);
-    let max_h = (screen.height() - 28.0).clamp_or_lo(220.0, 640.0);
+    // Reserve `show_modal_shell`'s `space_lg * 2` (`32 pt`) outer frame padding plus `16 pt`
+    // viewport breathing room so modals stay strictly inside tight/high-DPI viewports.
+    let max_w = (screen.width() - 48.0).clamp_or_lo(260.0, 920.0);
+    let max_h = (screen.height() - 48.0).clamp_or_lo(220.0, 640.0);
     let inner_w = max_w.min(preferred_w).max(260.0);
     let body_w = (inner_w - 28.0).max(180.0);
     (inner_w, max_h, body_w)
