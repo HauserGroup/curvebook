@@ -401,10 +401,14 @@ fn live_mcp_stdio_recovers_after_oversized_content_length_request() -> TestResul
     assert_eq!(out.status.code(), Some(0), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
     let responses = parse_content_length_frames(&out.stdout)?;
     assert_eq!(responses.len(), 3);
-    assert_eq!(
-        (&responses[0]["id"], &responses[1]["id"], &responses[1]["error"]["code"], &responses[2]["id"], &responses[2]["result"]),
-        (&json!(0), &json!("huge-1"), &json!(-32600), &json!(2), &json!({}))
-    );
+    // `ping` is answered on the reader-thread fast-path, so it may overtake the queued
+    // `-32600` error from the oversized frame; verify all three responses by `id`.
+    let resp_init = responses.iter().find(|r| r["id"] == json!(0)).ok_or("missing initialize response (id=0)")?;
+    let resp_huge = responses.iter().find(|r| r["id"] == json!("huge-1")).ok_or("missing oversized frame error (id=huge-1)")?;
+    let resp_ping = responses.iter().find(|r| r["id"] == json!(2)).ok_or("missing recovery ping response (id=2)")?;
+    assert!(resp_init["result"].is_object(), "initialize should succeed: {resp_init}");
+    assert_eq!(resp_huge["error"]["code"], json!(-32600));
+    assert_eq!(resp_ping["result"], json!({}));
     Ok(())
 }
 

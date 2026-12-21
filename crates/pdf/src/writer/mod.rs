@@ -719,6 +719,8 @@ fn assemble_pdf_document(
         res.ocgs.write_ocg_objects(&mut pdf, &mut offsets, &ocg_obj_ids);
     }
 
+    let page_res_ids = PageResourceIds { fonts: &font_obj_ids, gs: &gs_ids, images: &image_obj_ids, ocgs: &ocg_obj_ids };
+
     for (idx, (&scene, encoded)) in pages.iter().zip(encoded_pages.iter()).enumerate() {
         let content_obj_id = pages_base_id + idx * 2;
         let page_obj_id = content_obj_id + 1;
@@ -726,7 +728,7 @@ fn assemble_pdf_document(
         let header = format!("<< /Length {}{} >>\nstream\n", encoded.stream_bytes.len(), filter_tag);
         write_pdf_stream_obj(&mut pdf, &mut offsets, content_obj_id, &header, &encoded.stream_bytes);
 
-        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &font_obj_ids, &gs_ids, &image_obj_ids, &ocg_obj_ids)?;
+        let page_dict = build_page_dict(scene, options, encoded, content_obj_id, &page_res_ids)?;
         write_pdf_obj(&mut pdf, &mut offsets, page_obj_id, page_dict.as_bytes());
     }
 
@@ -755,17 +757,24 @@ fn build_info_dict(pages: &[&ChartScene], options: &PdfExportOptions) -> String 
     dict
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PageResourceIds<'a> {
+    fonts: &'a BTreeMap<PdfFontId, usize>,
+    gs: &'a ExtGStateIds,
+    images: &'a [(usize, Option<usize>)],
+    ocgs: &'a [usize],
+}
+
 fn build_page_dict(
     scene: &ChartScene,
     options: &PdfExportOptions,
     encoded: &EncodedPage,
     content_obj_id: usize,
-    font_obj_ids: &BTreeMap<PdfFontId, usize>,
-    gs_ids: &ExtGStateIds,
-    image_obj_ids: &[(usize, Option<usize>)],
-    ocg_obj_ids: &[usize],
+    res_ids: &PageResourceIds<'_>,
 ) -> Result<String, PdfError> {
+    let font_obj_ids = res_ids.fonts;
+    let gs_ids = res_ids.gs;
+    let image_obj_ids = res_ids.images;
+    let ocg_obj_ids = res_ids.ocgs;
     let mut dict = String::with_capacity(280);
     let _ = write!(dict, "<< /Type /Page /Parent 2 0 R /MediaBox [0.000 0.000 {:.3} {:.3}]", norm_zero(scene.width_pt), norm_zero(scene.height_pt));
     if let Some(trim) = options.trim_pt {
