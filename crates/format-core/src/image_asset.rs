@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use curvebook_doc::{
     ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS,
-    ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
+    ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id, validate_encoded_image_headers,
 };
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 
@@ -103,6 +103,8 @@ pub fn ingest_image_asset(bytes: &[u8]) -> Result<ProjectImageAsset, FormatError
     let media_type = ImageMimeKind::sniff_header(bytes).ok_or_else(|| FormatError::UnsupportedFormat {
         reason: String::from("unrecognized image signature; supported formats are PNG, JPEG, and TIFF"),
     })?;
+    validate_encoded_image_headers(bytes, media_type, MAX_IMAGE_DECODED_BYTES)
+        .map_err(|err| FormatError::UnsupportedFormat { reason: err.to_string() })?;
 
     let decoder = bounded_reader(bytes, media_type)
         .into_decoder()
@@ -163,6 +165,8 @@ pub fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pix
             reason: format!("image asset `{asset_id}` declares {media_type:?} but magic bytes are {sniffed:?}"),
         });
     }
+    validate_encoded_image_headers(bytes, media_type, MAX_IMAGE_DECODED_BYTES)
+        .map_err(|err| FormatError::UnsupportedFormat { reason: format!("image asset `{asset_id}` failed header pre-check: {err}") })?;
     let decoder = bounded_reader(bytes, media_type)
         .into_decoder()
         .map_err(|err| FormatError::UnsupportedFormat { reason: format!("image asset `{asset_id}` header could not be decoded: {err}") })?;
@@ -177,4 +181,92 @@ pub fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pix
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{ImageMimeKind, MAX_PNG_METADATA_CHUNK_BYTES, ProjectImageAsset, content_addressed_asset_id};
+
+    use super::{ingest_image_asset, validate_image_asset};
+    use crate::error::FormatError;
+
+    fn classic_tiff_le(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+        let mut out = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(tag, ty, count, val) in entries {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&ty.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            if ty == 3 && count == 1 {
+                out.extend_from_slice(&(val as u16).to_le_bytes());
+                out.extend_from_slice(&[0, 0]);
+            } else {
+                out.extend_from_slice(&val.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out
+    }
+
+    fn jpeg_sof(marker: u8, w: u16, h: u16, sampling: &[(u8, u8)]) -> Vec<u8> {
+        let mut out = vec![0xFF, 0xD8, 0xFF, marker];
+        let seg_len = (8 + 3 * sampling.len()) as u16;
+        out.extend_from_slice(&seg_len.to_be_bytes());
+        out.push(8);
+        out.extend_from_slice(&h.to_be_bytes());
+        out.extend_from_slice(&w.to_be_bytes());
+        out.push(sampling.len() as u8);
+        for (i, &(hs, vs)) in sampling.iter().enumerate() {
+            out.push((i + 1) as u8);
+            out.push((hs << 4) | vs);
+            out.push(0);
+        }
+        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+        out
+    }
+
+    fn png_with_iccp_len(w: u32, h: u32, iccp_len: u32) -> Vec<u8> {
+        let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        out.extend_from_slice(&13u32.to_be_bytes());
+        out.extend_from_slice(b"IHDR");
+        out.extend_from_slice(&w.to_be_bytes());
+        out.extend_from_slice(&h.to_be_bytes());
+        out.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        out.extend_from_slice(&iccp_len.to_be_bytes());
+        out.extend_from_slice(b"iCCP");
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out
+    }
+
+    #[test]
+    fn ingest_and_validate_reject_hostile_tiff_jpeg_and_png_headers_pre_decode() {
+        let jpeg_tiff = classic_tiff_le(&[(256, 4, 1, 64), (257, 4, 1, 64), (259, 3, 1, 7)]);
+        let err = ingest_image_asset(&jpeg_tiff).expect_err("TIFF compression=7 must be rejected");
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("compression code 7")));
+
+        let dup_tiff = classic_tiff_le(&[(259, 3, 1, 1), (259, 3, 1, 7)]);
+        let err = ingest_image_asset(&dup_tiff).expect_err("duplicate TIFF compression tag must be rejected");
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("duplicate Compression")));
+
+        let prog_jpeg = jpeg_sof(0xC2, 4096, 4096, &[(2, 2), (1, 1), (1, 1)]);
+        let err = ingest_image_asset(&prog_jpeg).expect_err("oversized progressive SOF2 JPEG must be rejected");
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("exceeds limit")));
+
+        let cmyk_jpeg = jpeg_sof(0xC0, 3000, 3000, &[(1, 1), (1, 1), (1, 1), (1, 1)]);
+        let err = ingest_image_asset(&cmyk_jpeg).expect_err("oversized CMYK JPEG must be rejected");
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("exceeds limit")));
+
+        let iccp_png = png_with_iccp_len(64, 64, MAX_PNG_METADATA_CHUNK_BYTES + 1);
+        let err = ingest_image_asset(&iccp_png).expect_err("oversized PNG iCCP chunk must be rejected");
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("iCCP")));
+
+        let asset = ProjectImageAsset {
+            asset_id: content_addressed_asset_id(&jpeg_tiff),
+            media_type: ImageMimeKind::Tiff,
+            pixel_size: (64, 64),
+            bytes: jpeg_tiff,
+        };
+        let err = validate_image_asset(&asset).expect_err("validate_image_asset must also reject TIFF compression=7");
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("compression code 7")));
+    }
 }

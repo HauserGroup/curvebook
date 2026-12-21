@@ -368,7 +368,7 @@ fn row_titles_band_label(ds: &DataSheet, locale: &str) -> String {
         TableArchetype::Grouped(g) if !g.row_factor_title.trim().is_empty() => g.row_factor_title.clone(),
         TableArchetype::Contingency(c) if !c.row_factor_title.trim().is_empty() => c.row_factor_title.clone(),
         TableArchetype::PartsOfWhole(_) => String::from("Slice Labels"),
-        _ => grid_tr(locale, "w6.grid.row_titles", "Row Titles").to_owned(),
+        _ => grid_tr(locale, "cmd.ui.view.rowTitles.toggle", "Row Titles").to_owned(),
     }
 }
 

@@ -83,8 +83,11 @@ fn svg_embed_fonts_emits_warning_when_no_bundled_fonts_available() {
     doc.add_graph_sheet(gs.clone()).unwrap();
 
     let opts = curvebook_svg::SvgExportOptions { embed_fonts: true, outline_text: false, ..Default::default() };
-    let req =
-        super::ExportArtifactRequest { target: super::ExportTarget::Explicit(gs.id), format: super::ExportArtifactFormat::Svg { options: opts } };
+    let req = super::ExportArtifactRequest {
+        target: super::ExportTarget::Explicit(gs.id),
+        format: super::ExportArtifactFormat::Svg { options: opts },
+        strict: false,
+    };
     let artifact = super::export_document_artifact(&doc, &req, None, "export.svg").unwrap();
     if !curvebook_svg::has_embeddable_bundled_fonts() {
         assert!(
@@ -93,4 +96,132 @@ fn svg_embed_fonts_emits_warning_when_no_bundled_fonts_available() {
             artifact.warnings
         );
     }
+}
+
+#[test]
+fn strict_export_succeeds_when_clean_and_refuses_degraded_exports_without_writing_bytes() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, Cell, CurveSamplePoint, DataSheet, FittedCurveOverlay, GraphKind, GraphSheet, NonlinearFitSpec, ProjectDocument,
+        RegressionOverlaySpec, ResultSheet, ResultStatus, SheetId, SubcolumnMode, TableArchetype, XyTable,
+    };
+    use curvebook_text::ExportTypography;
+
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
+    for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds = DataSheet::new(SheetId::new("d-strict"), "Dose", TableArchetype::Xy(xy)).unwrap();
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-strict"), &ds).unwrap();
+    gs.spec.kind = GraphKind::Xy;
+    gs.initialized = true;
+
+    let mut clean_doc = ProjectDocument::new("Strict Clean").unwrap();
+    clean_doc.add_data_sheet(ds).unwrap();
+    clean_doc.add_graph_sheet(gs).unwrap();
+
+    // Default ExportOptionsSpec::strict is false and propagates through into_artifact_request.
+    let mut spec = ExportOptionsSpec::new(DocumentExportFormat::Svg);
+    assert!(!spec.strict);
+    spec.sheet_id = Some(SheetId::new("g-strict"));
+    spec.strict = true;
+    let strict_req = spec.into_artifact_request(&clean_doc, false).unwrap();
+    assert!(strict_req.strict);
+
+    // 1. Clean export with `strict: true` succeeds via service and via Session command.
+    let clean_art = super::export_document_artifact(&clean_doc, &strict_req, None, "export.svg").expect("clean strict svg");
+    assert!(clean_art.warnings.is_empty(), "expected zero warnings on clean graph: {:?}", clean_art.warnings);
+
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let tmp_dir = std::env::temp_dir().join(format!("cb-strict-export-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let clean_svg_path = tmp_dir.join("clean.svg");
+
+    let mut clean_session = crate::Session::from_document(clean_doc.clone());
+    let clean_out = clean_session
+        .execute("export.svg", json!({ "sheet_id": "g-strict", "path": clean_svg_path.to_string_lossy(), "strict": true }))
+        .expect("clean strict export.svg command");
+    assert_eq!(clean_out.payload["warnings_count"], json!(0));
+    assert!(clean_svg_path.exists() && std::fs::metadata(&clean_svg_path).unwrap().len() > 0);
+
+    // 2. Font fallback (missing primary font on outlined SVG): non-strict succeeds with warning;
+    //    strict refuses with ErrorCode::Conflict listing `missing_export_font`.
+    let empty_typo = ExportTypography::from_export_faces(&[]).without_fallbacks();
+    let outlined_non_strict = super::ExportArtifactRequest {
+        target: super::ExportTarget::Explicit(SheetId::new("g-strict")),
+        format: super::ExportArtifactFormat::Svg { options: curvebook_svg::SvgExportOptions { outline_text: true, ..Default::default() } },
+        strict: false,
+    };
+    let non_strict_fb = super::export_document_artifact_with_typography(&clean_doc, &outlined_non_strict, &empty_typo, None, "export.svg")
+        .expect("non-strict fallback svg succeeds");
+    assert!(non_strict_fb.warnings.iter().any(|w| w.code == "missing_export_font"));
+
+    let mut outlined_strict = outlined_non_strict.clone();
+    outlined_strict.strict = true;
+    let fb_err = super::export_document_artifact_with_typography(&clean_doc, &outlined_strict, &empty_typo, None, "export.svg")
+        .expect_err("strict export must refuse font fallback");
+    assert_eq!(fb_err.code, ErrorCode::Conflict);
+    assert_eq!(fb_err.details.as_ref().and_then(|d| d.get("strict_export_refused")), Some(&json!(true)));
+    assert!(fb_err.message().contains("missing_export_font"), "unexpected message: {}", fb_err.message());
+
+    // 3. Omitted fitted curve (ResultStatus::Dirty overlay):
+    //    - non-strict preserves existing behavior (succeeds with pending_regression_result warning);
+    //    - strict refuses BEFORE writing any bytes to disk, preserves existing file, and keeps dirty unchanged.
+    let mut degraded_doc = clean_doc;
+    let fit_spec = AnalysisSpec::new("fit-dirty", "d-strict", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
+    let mut res = ResultSheet::new(fit_spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    let pt = |x: f64, y: f64| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![pt(1.0, 2.0), pt(3.0, 6.0)],
+    });
+    degraded_doc.add_result_sheet(res).unwrap();
+    degraded_doc.graph_sheet_mut(&SheetId::new("g-strict")).unwrap().spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-dirty"),
+        sample_segments: 16,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+
+    let mut degraded_session = crate::Session::from_document(degraded_doc);
+    let dirty_before = degraded_session.is_dirty();
+    let non_strict_out = degraded_session.execute("export.svg", json!({ "sheet_id": "g-strict" })).expect("non-strict svg with omitted curve");
+    assert!(non_strict_out.warnings.iter().any(|w| w.starts_with("pending_regression_result:")));
+
+    let refused_new_path = tmp_dir.join("refused-new.svg");
+    let refused_err = degraded_session
+        .execute("export.svg", json!({ "sheet_id": "g-strict", "path": refused_new_path.to_string_lossy(), "strict": true }))
+        .expect_err("strict export.svg must refuse omitted fitted curve");
+    assert_eq!(refused_err.code, ErrorCode::Conflict);
+    assert_eq!(refused_err.details.as_ref().and_then(|d| d.get("strict_export_refused")), Some(&json!(true)));
+    assert!(refused_err.message().contains("pending_regression_result"));
+    assert!(!refused_new_path.exists(), "strict refusal must write zero bytes to disk");
+    assert_eq!(degraded_session.is_dirty(), dirty_before, "strict refusal must not mutate session dirty flag");
+
+    // Existing file must never be clobbered on strict refusal.
+    let sentinel_path = tmp_dir.join("existing-sentinel.svg");
+    std::fs::write(&sentinel_path, b"ORIGINAL-SENTINEL").unwrap();
+    let clobber_err = degraded_session
+        .execute("export.svg", json!({ "sheet_id": "g-strict", "path": sentinel_path.to_string_lossy(), "strict": true }))
+        .expect_err("strict export.svg must refuse and preserve existing file");
+    assert_eq!(clobber_err.code, ErrorCode::Conflict);
+    assert_eq!(std::fs::read(&sentinel_path).unwrap(), b"ORIGINAL-SENTINEL");
+
+    // 4. Preflight warning (hairline stroke < 0.25 pt) is also refused under `strict: true`.
+    let mut hairline_doc = degraded_session.document().clone();
+    hairline_doc.graph_sheet_mut(&SheetId::new("g-strict")).unwrap().spec.series[0].regression_overlay = None;
+    hairline_doc.graph_sheet_mut(&SheetId::new("g-strict")).unwrap().spec.x_axis.stroke_width_pt = 0.1;
+    let mut hairline_session = crate::Session::from_document(hairline_doc);
+    let hairline_err = hairline_session
+        .execute("export.svg", json!({ "sheet_id": "g-strict", "strict": true }))
+        .expect_err("strict export.svg must refuse hairline_stroke preflight warning");
+    assert_eq!(hairline_err.code, ErrorCode::Conflict);
+    assert!(hairline_err.message().contains("hairline_stroke"), "expected hairline_stroke in error: {}", hairline_err.message());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

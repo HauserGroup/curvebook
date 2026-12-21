@@ -651,3 +651,110 @@ fn follow_locale_preserves_primary_ttf_override_across_cjk_switches() {
     let (cleared_defs, _, _) = definitions_for_follow_locale(&ctx, CjkFontPrecedence::Japanese);
     assert!(!cleared_defs.font_data.contains_key("cli-ttf-override"));
 }
+
+fn rename_glyf_to_hvgl(base: &[u8]) -> Vec<u8> {
+    let num_tables = usize::from(u16::from_be_bytes([base[4], base[5]]));
+    let mut tables: std::collections::BTreeMap<[u8; 4], Vec<u8>> = std::collections::BTreeMap::new();
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let tag = [base[rec], base[rec + 1], base[rec + 2], base[rec + 3]];
+        let off = u32::from_be_bytes([base[rec + 8], base[rec + 9], base[rec + 10], base[rec + 11]]) as usize;
+        let len = u32::from_be_bytes([base[rec + 12], base[rec + 13], base[rec + 14], base[rec + 15]]) as usize;
+        let new_tag = if &tag == b"glyf" { *b"hvgl" } else { tag };
+        tables.insert(new_tag, base[off..off + len].to_vec());
+    }
+    let n = tables.len() as u16;
+    let mut search_range = 16u16;
+    let mut entry_selector = 0u16;
+    while search_range * 2 <= n * 16 {
+        search_range *= 2;
+        entry_selector += 1;
+    }
+    let range_shift = n * 16 - search_range;
+    let mut out = Vec::new();
+    out.extend_from_slice(&[0x00, 0x01, 0x00, 0x00]);
+    out.extend_from_slice(&n.to_be_bytes());
+    out.extend_from_slice(&search_range.to_be_bytes());
+    out.extend_from_slice(&entry_selector.to_be_bytes());
+    out.extend_from_slice(&range_shift.to_be_bytes());
+    let mut offset = 12 + tables.len() * 16;
+    for (tag, payload) in &tables {
+        let padded = (payload.len() + 3) & !3;
+        let mut sum = 0u32;
+        for chunk in payload.chunks(4) {
+            let mut b = [0u8; 4];
+            b[..chunk.len()].copy_from_slice(chunk);
+            sum = sum.wrapping_add(u32::from_be_bytes(b));
+        }
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&sum.to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        offset += padded;
+    }
+    for payload in tables.values() {
+        out.extend_from_slice(payload);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn egui_font_assembly_skips_hvgl_only_pingfang_and_falls_through_to_hiragino() {
+    use super::{CjkFontPrecedence, assemble_font_definitions_for_platform_and_precedence};
+
+    let sf_ns = build_named_variable_ttf(".SF NS", 950, -250, 700);
+    let pingfang_hvgl = rename_glyf_to_hvgl(&build_named_variable_ttf("PingFang SC", 950, -250, 700));
+    let hiragino_valid = build_named_variable_ttf("Hiragino Sans GB", 950, -250, 700);
+
+    assert!(!curvebook_text::sfnt_face_has_vector_outlines(&pingfang_hvgl, 0));
+    assert!(curvebook_text::sfnt_face_has_vector_outlines(&hiragino_valid, 0));
+
+    let mut db = fontdb::Database::new();
+    let mut os_ids = Vec::new();
+    os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(sf_ns))));
+    os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(pingfang_hvgl))));
+    os_ids.extend(db.load_font_source(fontdb::Source::Binary(Arc::new(hiragino_valid))));
+    assert_eq!(os_ids.len(), 3, "fontdb must catalog all three faces so assembly enforces outline filtering");
+
+    let built = assemble_font_definitions_for_platform_and_precedence(
+        &db,
+        &[],
+        &[],
+        &os_ids,
+        super::FontDiscoveryReport { os_faces: os_ids.len(), ..Default::default() },
+        super::TargetFontPlatform::MacOs,
+        CjkFontPrecedence::SimplifiedChinese,
+    );
+
+    assert!(
+        !built.definitions.font_data.keys().any(|k| k.contains("pingfang")),
+        "hvgl-only PingFang SC must never be inserted into egui font_data: {:?}",
+        built.definitions.font_data.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        !built.report.proportional_chain.iter().any(|k| k.contains("pingfang")),
+        "hvgl-only PingFang SC must not appear in proportional chain: {:?}",
+        built.report.proportional_chain
+    );
+    assert!(
+        !built.report.monospace_chain.iter().any(|k| k.contains("pingfang")),
+        "hvgl-only PingFang SC must not appear in monospace chain: {:?}",
+        built.report.monospace_chain
+    );
+
+    let first_cjk = built
+        .report
+        .proportional_chain
+        .iter()
+        .find(|k| k.starts_with("os_cjk_"))
+        .expect("expected valid Hiragino Sans GB CJK fallback in proportional chain");
+    assert!(first_cjk.contains("hiragino_sans_gb"), "expected fallthrough to Hiragino Sans GB, got {first_cjk}");
+    assert!(
+        built.report.monospace_chain.iter().any(|k| k.contains("hiragino_sans_gb")),
+        "expected Hiragino Sans GB in monospace chain: {:?}",
+        built.report.monospace_chain
+    );
+}

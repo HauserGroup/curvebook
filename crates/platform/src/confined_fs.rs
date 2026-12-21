@@ -19,8 +19,9 @@ use cap_std::fs::{MetadataExt as CapMetadataExt, OpenOptionsExt as CapOpenOption
 use crate::PlatformError;
 use crate::fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, MAX_AUTO_SWEEP_DIR_ENTRIES, acquire_path_write_lock,
-    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, read_bounded_to_end, sanitize_sibling_stem,
-    sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid, validate_regular_file_meta,
+    check_dir_sync_result, create_unique_sibling_temp_with, fingerprint_open_file, is_pid_alive, keep_permissions_result, read_bounded_to_end,
+    retry_windows_sharing, sanitize_sibling_stem, sanitize_temp_tag, should_remove_stale_temp, should_run_auto_sweep, stale_temp_candidate_pid,
+    sync_file_best_effort, validate_regular_file_meta,
 };
 #[cfg(unix)]
 use crate::fs::{unix_o_nofollow, unix_o_nonblock};
@@ -570,7 +571,7 @@ impl ConfinedDir {
                     context: format!("write temp file `{}`", display_staged.display()),
                     message: err.to_string(),
                 })?;
-                f.set_permissions(perms.0).map_err(|err| PlatformError::Io {
+                preserve_confined_permissions_best_effort(&f, perms.0).map_err(|err| PlatformError::Io {
                     context: format!("set permissions on temp file `{}`", display_staged.display()),
                     message: err.to_string(),
                 })?;
@@ -584,8 +585,7 @@ impl ConfinedDir {
                 f
             }
         };
-        std_file
-            .sync_all()
+        sync_file_best_effort(&std_file)
             .map_err(|err| PlatformError::Io { context: format!("sync temp file `{}`", display_staged.display()), message: err.to_string() })?;
         drop(std_file);
         Ok(staged)
@@ -693,8 +693,7 @@ impl ConfinedDir {
     pub fn rename_entry(&self, from: &Path, to: &Path) -> Result<(), PlatformError> {
         let clean_from = validate_relative_subpath(from, &self.display_root, false)?;
         let clean_to = validate_relative_subpath(to, &self.display_root, false)?;
-        self.dir
-            .rename(&clean_from, &self.dir, &clean_to)
+        retry_windows_sharing(|| self.dir.rename(&clean_from, &self.dir, &clean_to))
             .map_err(|err| self.map_err(&err, &format!("rename `{}` to `{}`", clean_from.display(), clean_to.display()), &clean_to))
     }
 
@@ -781,7 +780,8 @@ impl ConfinedDir {
         let mut file = self.dir.open_with(&clean, &opts).map_err(|err| self.map_err(&err, "create file", &clean))?.into_std();
         file.write_all(bytes)
             .map_err(|err| PlatformError::Io { context: format!("write file `{}`", display_path.display()), message: err.to_string() })?;
-        file.sync_all().map_err(|err| PlatformError::Io { context: format!("sync file `{}`", display_path.display()), message: err.to_string() })?;
+        sync_file_best_effort(&file)
+            .map_err(|err| PlatformError::Io { context: format!("sync file `{}`", display_path.display()), message: err.to_string() })?;
         Ok(())
     }
 
@@ -1088,6 +1088,18 @@ fn cap_file_identity_from_meta(meta: &CapMetadata) -> Option<FileIdentity> {
 #[cfg(not(unix))]
 const fn cap_file_identity_from_meta(_meta: &CapMetadata) -> Option<FileIdentity> {
     None
+}
+
+fn preserve_confined_permissions_best_effort(file: &cap_std::fs::File, perms: CapPermissions) -> std::io::Result<()> {
+    let target_is_readonly = perms.readonly();
+    #[cfg(unix)]
+    {
+        use cap_std::fs::PermissionsExt as _;
+        if file.metadata().is_ok_and(|meta| (meta.permissions().mode() & 0o7777) == (perms.mode() & 0o7777)) {
+            return Ok(());
+        }
+    }
+    keep_permissions_result(cfg!(windows), target_is_readonly, file.set_permissions(perms))
 }
 
 fn fingerprint_from_cap_meta_and_bytes(meta: &CapMetadata, bytes: &[u8]) -> FileFingerprint {

@@ -8,15 +8,16 @@
 mod core14;
 mod sfnt_builder;
 mod sfnt_parse;
+mod sfnt_skrifa;
 
 pub use core14::core14_advance_em;
 pub(crate) use core14::is_wide_cjk;
 pub use sfnt_builder::{build_minimal_truetype_font, build_symbol_fallback_truetype_font};
 pub use sfnt_parse::{
-    ScriptMetrics, SfntVariationAxis, SfntVerticalMetricsEm, TrueTypeFont, TrueTypeFontInfo, parse_truetype_font_info, sfnt_variation_axes,
-    sfnt_vertical_metrics_em,
+    ScriptMetrics, TrueTypeFont, TrueTypeFontInfo, font_ref_has_vector_outlines, parse_truetype_font_info, sfnt_face_has_vector_outlines,
 };
 pub(crate) use sfnt_parse::{SfntFaceMeta, TrueTypeFaceHeader, bundled_style_slot, inspect_sfnt_face_meta, next_font_cache_id};
+pub use sfnt_skrifa::{SfntVariationAxis, SfntVerticalMetricsEm, sfnt_variation_axes, sfnt_vertical_metrics_em};
 
 use serde::{Deserialize, Serialize};
 

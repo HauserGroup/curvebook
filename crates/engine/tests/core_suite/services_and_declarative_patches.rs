@@ -110,6 +110,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
         &ExportArtifactRequest {
             target: ExportTarget::AutoOrExplicit(None),
             format: ExportArtifactFormat::Pdf { options: PdfExportOptions::default(), all_graphs: true, sheet_ids: None },
+            strict: false,
         },
         None,
         "test.pdf.all",
@@ -123,6 +124,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
         &ExportArtifactRequest {
             target: ExportTarget::Explicit(graph_id.clone()),
             format: ExportArtifactFormat::Svg { options: SvgExportOptions::default() },
+            strict: false,
         },
         None,
         "test.svg",
@@ -135,6 +137,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
         &ExportArtifactRequest {
             target: ExportTarget::Explicit(graph_id.clone()),
             format: ExportArtifactFormat::Emf { require_kind: Some(EmfSheetKind::Graph) },
+            strict: false,
         },
         None,
         "test.emf",
@@ -154,6 +157,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
                 transparent_bg: false,
                 grayscale: false,
             },
+            strict: false,
         },
         None,
         "test.png.strict",
@@ -173,6 +177,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
                 transparent_bg: false,
                 grayscale: false,
             },
+            strict: false,
         },
         None,
         "test.png.capped",
@@ -186,6 +191,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
         &ExportArtifactRequest {
             target: ExportTarget::Explicit(res_id.clone()),
             format: ExportArtifactFormat::Csv { options: CsvOptions::default(), tab_id: Some(String::from("summary")), tab_index: None, tidy: true },
+            strict: false,
         },
         None,
         "test.csv.tidy_conflict",
@@ -195,7 +201,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
 
     let project_json = export_document_artifact(
         session.document(),
-        &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(None), format: ExportArtifactFormat::Json { pretty: false } },
+        &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(None), format: ExportArtifactFormat::Json { pretty: false }, strict: false },
         None,
         "test.json.project",
     )
@@ -211,6 +217,7 @@ fn export_service_guards_failed_results_caps_rasters_and_exports_all_graphs_pdf(
         &ExportArtifactRequest {
             target: ExportTarget::Explicit(res_id),
             format: ExportArtifactFormat::Csv { options: CsvOptions::default(), tab_id: None, tab_index: None, tidy: false },
+            strict: false,
         },
         None,
         "test.csv.failed",
@@ -537,6 +544,7 @@ fn unpacked_save_reports_nonzero_bytes_len_and_export_targets_and_csv_tab_valida
     let empty_pdf_req = ExportArtifactRequest {
         format: ExportArtifactFormat::Pdf { options: Default::default(), all_graphs: false, sheet_ids: Some(Vec::new()) },
         target: ExportTarget::AutoOrExplicit(None),
+        strict: false,
     };
     let empty_pdf_err = export_document_artifact(session.document(), &empty_pdf_req, None, "test").unwrap_err();
     assert_eq!(empty_pdf_err.code, ErrorCode::BadInput);
@@ -556,6 +564,7 @@ fn unpacked_save_reports_nonzero_bytes_len_and_export_targets_and_csv_tab_valida
             tidy: false,
         },
         target: ExportTarget::Explicit(SheetId::new("r1")),
+        strict: false,
     };
     let dual_err = export_document_artifact(session.document(), &dual_tab_req, None, "test").unwrap_err();
     assert_eq!(dual_err.code, ErrorCode::BadInput);

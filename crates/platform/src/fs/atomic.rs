@@ -9,6 +9,10 @@ use std::time::Duration;
 
 use crate::PlatformError;
 
+use super::hardening::{
+    macos_tcc_cannot_create_guidance, macos_tcc_existing_file_guidance, macos_tcc_guarded_create_guidance, preserve_permissions_best_effort,
+    retry_windows_sharing, sync_file_best_effort,
+};
 use super::locks::acquire_path_write_lock;
 use super::sweep::{should_run_auto_sweep, sweep_stale_temp_files_inner};
 use super::{
@@ -98,7 +102,8 @@ impl StagedSibling {
     /// Returns [`PlatformError::Io`] if renaming fails (leaving the staged sibling armed for
     /// cleanup on drop).
     pub fn persist_to(mut self, target: &Path) -> Result<(), PlatformError> {
-        std::fs::rename(&self.path, target).map_err(|err| io_err(&format!("rename `{}` to `{}`", self.path.display(), target.display()), &err))?;
+        retry_windows_sharing(|| std::fs::rename(&self.path, target))
+            .map_err(|err| io_err(&format!("rename `{}` to `{}`", self.path.display(), target.display()), &err))?;
         self.armed = false;
         Ok(())
     }
@@ -154,6 +159,20 @@ impl Drop for StagedSibling {
 /// # Errors
 /// Returns [`PlatformError::Io`] if unique sibling creation is exhausted or if writing, restoring
 /// permissions, or syncing fails.
+enum StageError {
+    TempCreatePermissionDenied { staged_path: PathBuf, source: std::io::Error },
+    Other(PlatformError),
+}
+
+impl StageError {
+    fn into_platform_error(self) -> PlatformError {
+        match self {
+            Self::TempCreatePermissionDenied { staged_path, source } => io_err(&format!("create temp file `{}`", staged_path.display()), &source),
+            Self::Other(err) => err,
+        }
+    }
+}
+
 pub fn write_staged_sibling(
     parent: &Path,
     target: &Path,
@@ -161,16 +180,27 @@ pub fn write_staged_sibling(
     bytes: &[u8],
     existing_perms: Option<Permissions>,
 ) -> Result<StagedSibling, PlatformError> {
+    write_staged_sibling_inner(parent, target, tag, bytes, existing_perms).map_err(StageError::into_platform_error)
+}
+
+fn write_staged_sibling_inner(
+    parent: &Path,
+    target: &Path,
+    tag: &str,
+    bytes: &[u8],
+    existing_perms: Option<Permissions>,
+) -> Result<StagedSibling, StageError> {
     let stem = sanitize_sibling_stem(target);
     let safe_tag = sanitize_temp_tag(tag);
     let (mut file, staged_path) = create_unique_sibling_temp(parent, &stem, &safe_tag, existing_perms.is_some())?;
     let staged = StagedSibling::new(staged_path);
 
-    file.write_all(bytes).map_err(|err| io_err(&format!("write temp file `{}`", staged.path.display()), &err))?;
+    file.write_all(bytes).map_err(|err| StageError::Other(io_err(&format!("write temp file `{}`", staged.path.display()), &err)))?;
     if let Some(perms) = existing_perms {
-        file.set_permissions(perms).map_err(|err| io_err(&format!("set permissions on temp file `{}`", staged.path.display()), &err))?;
+        preserve_permissions_best_effort(&file, perms)
+            .map_err(|err| StageError::Other(io_err(&format!("set permissions on temp file `{}`", staged.path.display()), &err)))?;
     }
-    file.sync_all().map_err(|err| io_err(&format!("sync temp file `{}`", staged.path.display()), &err))?;
+    sync_file_best_effort(&file).map_err(|err| StageError::Other(io_err(&format!("sync temp file `{}`", staged.path.display()), &err)))?;
     drop(file);
     Ok(staged)
 }
@@ -259,7 +289,25 @@ where
     };
     #[cfg(not(windows))]
     let stage_perms = existing_perms;
-    let staged = write_staged_sibling(parent, &resolved_target, "tmp", bytes, stage_perms)?;
+    let staged = match write_staged_sibling_inner(parent, &resolved_target, "tmp", bytes, stage_perms) {
+        Ok(staged) => staged,
+        Err(StageError::TempCreatePermissionDenied { staged_path, source }) => {
+            return handle_temp_create_permission_denied(
+                &TccFallbackContext {
+                    is_macos: cfg!(target_os = "macos"),
+                    parent,
+                    resolved_target: &resolved_target,
+                    staged_path: &staged_path,
+                    bytes,
+                    had_existing,
+                    guard,
+                    source: &source,
+                },
+                write_and_sync_file,
+            );
+        }
+        Err(StageError::Other(err)) => return Err(err),
+    };
     if had_existing && guard.preserve_os_metadata {
         preserve_macos_metadata_best_effort(&resolved_target, staged.path());
     }
@@ -550,9 +598,91 @@ pub(super) fn resolve_parent_dir(path: &Path) -> &Path {
     }
 }
 
-fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mode: bool) -> Result<(File, PathBuf), PlatformError> {
-    let (file, tmp_name) = create_unique_sibling_temp_with(parent, stem, tag, |tmp_name| {
-        let tmp_path = parent.join(tmp_name);
+fn write_and_sync_file(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+    file.write_all(bytes)?;
+    sync_file_best_effort(file)
+}
+
+struct TccFallbackContext<'a> {
+    is_macos: bool,
+    parent: &'a Path,
+    resolved_target: &'a Path,
+    staged_path: &'a Path,
+    bytes: &'a [u8],
+    had_existing: bool,
+    guard: &'a AtomicWriteGuard,
+    source: &'a std::io::Error,
+}
+
+/// Guarded macOS TCC fallback when creating a sibling temporary file returns `PermissionDenied`.
+///
+/// Strictly when `!had_existing && guard.expected_fingerprint.is_none()`, creates `resolved_target`
+/// directly via `OpenOptions::new().write(true).create_new(true)` (removing any partial file on
+/// write or sync failure). Whenever an existing file is present (`had_existing` or `AlreadyExists`)
+/// or a fingerprint guard was requested, refuses in-place overwrite and returns actionable macOS
+/// Folder Privacy guidance.
+fn handle_temp_create_permission_denied<W>(ctx: &TccFallbackContext<'_>, write_fn: W) -> Result<FileFingerprint, PlatformError>
+where
+    W: FnOnce(&mut File, &[u8]) -> std::io::Result<()>,
+{
+    if !ctx.is_macos {
+        return Err(io_err(&format!("create temp file `{}`", ctx.staged_path.display()), ctx.source));
+    }
+    if ctx.had_existing {
+        return Err(PlatformError::Io {
+            context: format!("create temp file `{}`", ctx.staged_path.display()),
+            message: macos_tcc_existing_file_guidance(ctx.source),
+        });
+    }
+    if ctx.guard.expected_fingerprint.is_some() {
+        return Err(PlatformError::Io {
+            context: format!("create temp file `{}`", ctx.staged_path.display()),
+            message: macos_tcc_guarded_create_guidance(ctx.source),
+        });
+    }
+
+    let _write_lock = acquire_path_write_lock(ctx.resolved_target)?;
+    let mut file = match OpenOptions::new().write(true).create_new(true).open(ctx.resolved_target) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            return Err(PlatformError::Io {
+                context: format!("create file `{}`", ctx.resolved_target.display()),
+                message: macos_tcc_existing_file_guidance(ctx.source),
+            });
+        }
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+            return Err(PlatformError::Io {
+                context: format!("create file `{}`", ctx.resolved_target.display()),
+                message: macos_tcc_cannot_create_guidance(&err),
+            });
+        }
+        Err(err) => return Err(io_err(&format!("create file `{}`", ctx.resolved_target.display()), &err)),
+    };
+
+    if let Err(failed) = write_fn(&mut file, ctx.bytes) {
+        drop(file);
+        return match std::fs::remove_file(ctx.resolved_target) {
+            Ok(()) => Err(io_err(&format!("write file `{}`", ctx.resolved_target.display()), &failed)),
+            Err(rm_err) => Err(PlatformError::Io {
+                context: format!("write file `{}`", ctx.resolved_target.display()),
+                message: format!("{failed}; removing the incomplete new file also failed ({rm_err})"),
+            }),
+        };
+    }
+    drop(file);
+    sync_dir(ctx.parent)?;
+    let post_meta =
+        std::fs::metadata(ctx.resolved_target).map_err(|err| io_err(&format!("inspect saved file `{}`", ctx.resolved_target.display()), &err))?;
+    drop(_write_lock);
+    Ok(FileFingerprint::from_metadata_and_bytes(&post_meta, ctx.bytes))
+}
+
+fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mode: bool) -> Result<(File, PathBuf), StageError> {
+    let pid = std::process::id();
+    for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
+        let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_name = format!(".{stem}.{tag}.{pid}.{seq}");
+        let tmp_path = parent.join(&tmp_name);
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -563,12 +693,18 @@ fn create_unique_sibling_temp(parent: &Path, stem: &str, tag: &str, restrict_mod
         #[cfg(not(unix))]
         let _ = restrict_mode;
         match opts.open(&tmp_path) {
-            Ok(file) => Ok(Some(file)),
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => Ok(None),
-            Err(err) => Err(io_err(&format!("create temp file `{}`", tmp_path.display()), &err)),
+            Ok(file) => return Ok((file, tmp_path)),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                return Err(StageError::TempCreatePermissionDenied { staged_path: tmp_path, source: err });
+            }
+            Err(err) => return Err(StageError::Other(io_err(&format!("create temp file `{}`", tmp_path.display()), &err))),
         }
-    })?;
-    Ok((file, parent.join(tmp_name)))
+    }
+    Err(StageError::Other(PlatformError::Io {
+        context: format!("create temp file in `{}`", parent.display()),
+        message: String::from("exhausted unique sibling temp-file attempts"),
+    }))
 }
 
 #[cfg(test)]
@@ -644,6 +780,178 @@ mod tests {
         assert_eq!(entries_after_ok.len(), 1);
 
         super::set_readonly_best_effort(&target, false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_tcc_fallback_creates_new_file_and_cleans_up_on_write_failure() {
+        let dir = std::env::temp_dir().join(format!(
+            "cb-tcc-create-new-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("fresh.curvebook");
+        let staged_path = dir.join(".fresh.curvebook.tmp.1.1");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let guard = AtomicWriteGuard::default();
+
+        // Non-macOS never invokes direct create_new fallback.
+        let non_mac_err = super::handle_temp_create_permission_denied(
+            &super::TccFallbackContext {
+                is_macos: false,
+                parent: &dir,
+                resolved_target: &target,
+                staged_path: &staged_path,
+                bytes: b"hello",
+                had_existing: false,
+                guard: &guard,
+                source: &denied,
+            },
+            super::write_and_sync_file,
+        )
+        .unwrap_err();
+        assert!(matches!(non_mac_err, crate::PlatformError::Io { .. }));
+        assert!(!target.exists(), "non-macOS must not create target directly");
+
+        // Write/sync failure on macOS TCC direct create_new removes the partial file.
+        let write_fail_err = super::handle_temp_create_permission_denied(
+            &super::TccFallbackContext {
+                is_macos: true,
+                parent: &dir,
+                resolved_target: &target,
+                staged_path: &staged_path,
+                bytes: b"partial-bytes",
+                had_existing: false,
+                guard: &guard,
+                source: &denied,
+            },
+            |file, bytes| {
+                use std::io::Write as _;
+                file.write_all(bytes.get(..4).unwrap_or(bytes))?;
+                Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "simulated disk full"))
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(write_fail_err, crate::PlatformError::Io { .. }));
+        assert!(!target.exists(), "partial direct-created file must be removed on write/sync failure");
+
+        // Successful macOS TCC direct create_new writes file and returns matching FileFingerprint.
+        let fp = super::handle_temp_create_permission_denied(
+            &super::TccFallbackContext {
+                is_macos: true,
+                parent: &dir,
+                resolved_target: &target,
+                staged_path: &staged_path,
+                bytes: b"fresh-payload",
+                had_existing: false,
+                guard: &guard,
+                source: &denied,
+            },
+            super::write_and_sync_file,
+        )
+        .expect("direct create_new succeeds when target absent and no fingerprint guard");
+        assert_eq!(std::fs::read(&target).expect("read fresh"), b"fresh-payload");
+        assert_eq!(fp.len, 13);
+        assert_eq!(fp.sha256, crate::sha256::sha256_bytes(b"fresh-payload"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_tcc_fallback_rejects_existing_file_and_fingerprint_guarded_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "cb-tcc-reject-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let existing = dir.join("existing.curvebook");
+        std::fs::write(&existing, b"original-data").expect("write existing");
+        let fp = crate::fs::FileFingerprint::capture(&existing).expect("capture").expect("some fp");
+        let staged_path = dir.join(".existing.curvebook.tmp.1.1");
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+
+        // 1. had_existing == true: refuses in-place overwrite and returns macOS Folder Privacy guidance.
+        let default_guard = AtomicWriteGuard::default();
+        let err_existing = super::handle_temp_create_permission_denied(
+            &super::TccFallbackContext {
+                is_macos: true,
+                parent: &dir,
+                resolved_target: &existing,
+                staged_path: &staged_path,
+                bytes: b"overwrite-attempt",
+                had_existing: true,
+                guard: &default_guard,
+                source: &denied,
+            },
+            super::write_and_sync_file,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err_existing,
+                crate::PlatformError::Io { ref message, .. }
+                    if message.contains("System Settings > Privacy & Security > Files and Folders")
+                        && message.contains("existing file was left unchanged")
+            ),
+            "expected actionable macOS Folder Privacy guidance, got {err_existing:?}"
+        );
+        assert_eq!(std::fs::read(&existing).expect("read existing"), b"original-data");
+
+        // 2. Concurrent race: !had_existing but target exists at create_new time (AlreadyExists).
+        let err_race = super::handle_temp_create_permission_denied(
+            &super::TccFallbackContext {
+                is_macos: true,
+                parent: &dir,
+                resolved_target: &existing,
+                staged_path: &staged_path,
+                bytes: b"race-overwrite",
+                had_existing: false,
+                guard: &default_guard,
+                source: &denied,
+            },
+            super::write_and_sync_file,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err_race,
+                crate::PlatformError::Io { ref message, .. }
+                    if message.contains("System Settings > Privacy & Security > Files and Folders")
+                        && message.contains("existing file was left unchanged")
+            ),
+            "expected actionable macOS Folder Privacy guidance on AlreadyExists race, got {err_race:?}"
+        );
+        assert_eq!(std::fs::read(&existing).expect("read existing after race"), b"original-data");
+
+        // 3. !had_existing but expected_fingerprint is Some: must refuse direct create_new.
+        let absent = dir.join("guarded-new.curvebook");
+        let guarded = AtomicWriteGuard::default().with_expected_fingerprint(Some(fp));
+        let err_guarded = super::handle_temp_create_permission_denied(
+            &super::TccFallbackContext {
+                is_macos: true,
+                parent: &dir,
+                resolved_target: &absent,
+                staged_path: &staged_path,
+                bytes: b"should-not-write",
+                had_existing: false,
+                guard: &guarded,
+                source: &denied,
+            },
+            super::write_and_sync_file,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                err_guarded,
+                crate::PlatformError::Io { ref message, .. }
+                    if message.contains("System Settings > Privacy & Security > Files and Folders")
+            ),
+            "expected actionable macOS Folder Privacy guidance for guarded write, got {err_guarded:?}"
+        );
+        assert!(!absent.exists(), "fingerprint-guarded write must never fall back to direct create_new");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

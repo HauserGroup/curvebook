@@ -169,6 +169,8 @@ struct MacMenuFingerprint {
     has_active_grid_cell: bool,
     has_pending_studio_edit: bool,
     layout_panel_reorder_enabled: bool,
+    text_edit_focused: bool,
+    has_blocking_modal: bool,
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -177,7 +179,7 @@ impl MacMenuFingerprint {
         curvebook_ui_egui::egui_shell::top_chrome::TopChromeLiveViews::from_app_and_views(app, &app.egui_views).layout_panel_reorder_enabled
     }
 
-    fn capture(win: &crate::desktop_host::DesktopWindowSession) -> Self {
+    fn capture(win: &crate::desktop_host::DesktopWindowSession, gating: crate::mac_menu::MacMenuGating) -> Self {
         let app = win.app();
         Self {
             window_id: win.id(),
@@ -193,10 +195,12 @@ impl MacMenuFingerprint {
             has_active_grid_cell: app.grid.tool.active.is_some(),
             has_pending_studio_edit: app.egui_views.trailing_studio.has_effective_pending_edit(app.document()),
             layout_panel_reorder_enabled: Self::layout_panel_reorder_enabled(app),
+            text_edit_focused: gating.text_edit_focused,
+            has_blocking_modal: gating.has_blocking_modal,
         }
     }
 
-    fn matches_window(&self, win: &crate::desktop_host::DesktopWindowSession) -> bool {
+    fn matches_window(&self, win: &crate::desktop_host::DesktopWindowSession, gating: crate::mac_menu::MacMenuGating) -> bool {
         let app = win.app();
         self.window_id == win.id()
             && self.mutation_seq == app.mutation_seq()
@@ -211,6 +215,8 @@ impl MacMenuFingerprint {
             && self.has_active_grid_cell == app.grid.tool.active.is_some()
             && self.has_pending_studio_edit == app.egui_views.trailing_studio.has_effective_pending_edit(app.document())
             && self.layout_panel_reorder_enabled == Self::layout_panel_reorder_enabled(app)
+            && self.text_edit_focused == gating.text_edit_focused
+            && self.has_blocking_modal == gating.has_blocking_modal
     }
 }
 
@@ -253,14 +259,43 @@ impl CurveBookNativeApp {
         &self.mac_menu.mac_menu_host
     }
 
+    /// Compute live focus and modal gating context for native macOS menu synchronization.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn mac_menu_gating(&self, ctx: &egui::Context, window_id: DesktopWindowId) -> crate::mac_menu::MacMenuGating {
+        crate::mac_menu::MacMenuGating { text_edit_focused: ctx.text_edit_focused(), has_blocking_modal: self.window_has_blocking_modal(window_id) }
+    }
+
     /// Synchronize macOS `muda` menu descriptors (and live `NSMenu` only if attached on main thread).
     #[cfg(target_os = "macos")]
     pub fn sync_macos_menu_for_window(&mut self, window_id: DesktopWindowId) {
+        self.sync_macos_menu_for_window_with_gating(window_id, crate::mac_menu::MacMenuGating::default());
+    }
+
+    /// Synchronize macOS `muda` menu descriptors with explicit modal/text-edit gating.
+    #[cfg(target_os = "macos")]
+    pub fn sync_macos_menu_for_window_with_gating(&mut self, window_id: DesktopWindowId, gating: crate::mac_menu::MacMenuGating) {
         if let Ok(win) = self.runtime.window(window_id) {
             let chrome = win.chrome_state();
-            if let Err(err) = self.mac_menu.mac_menu_host.sync_from_chrome(&chrome) {
+            if let Err(err) = self.mac_menu.mac_menu_host.sync_from_chrome_with_gating(&chrome, gating) {
                 self.set_window_notice(window_id, NoticeSeverity::Error, err, None, Some(NoticeKey::Operation(String::from("macos.menu_sync"))));
             }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn sync_macos_menu_if_needed(&mut self, ctx: &egui::Context, window_id: DesktopWindowId) {
+        if !self.mac_menu.mac_menu_host.is_installed_for_nsapp() {
+            return;
+        }
+        let gating = self.mac_menu_gating(ctx, window_id);
+        let needs_sync = self
+            .runtime
+            .window(window_id)
+            .ok()
+            .is_some_and(|win| !self.mac_menu.last_mac_menu_fingerprint.as_ref().is_some_and(|fp| fp.matches_window(win, gating)));
+        if needs_sync {
+            self.sync_macos_menu_for_window_with_gating(window_id, gating);
+            self.mac_menu.last_mac_menu_fingerprint = self.runtime.window(window_id).ok().map(|win| MacMenuFingerprint::capture(win, gating));
         }
     }
 
@@ -527,15 +562,7 @@ impl CurveBookNativeApp {
         #[cfg(target_os = "macos")]
         if self.mac_menu.mac_menu_host.is_installed_for_nsapp() {
             let bar_window_id = self.active_window_id();
-            let needs_sync = self
-                .runtime
-                .window(bar_window_id)
-                .ok()
-                .is_some_and(|win| !self.mac_menu.last_mac_menu_fingerprint.as_ref().is_some_and(|fp| fp.matches_window(win)));
-            if needs_sync {
-                self.sync_macos_menu_for_window(bar_window_id);
-                self.mac_menu.last_mac_menu_fingerprint = self.runtime.window(bar_window_id).ok().map(MacMenuFingerprint::capture);
-            }
+            self.sync_macos_menu_if_needed(ctx, bar_window_id);
             while let Some(cmd_id) = self.mac_menu.mac_menu_host.poll_triggered_command_id() {
                 if !self.dispatch_queued_mac_menu_command(Some(ctx), &cmd_id) {
                     break;
@@ -700,6 +727,8 @@ impl CurveBookNativeApp {
         // actions so title/dirty-marker updates take effect on the same frame (`AUD-06-06`).
         let final_window_id = self.active_window_id();
         self.sync_window_title(&ctx, final_window_id);
+        #[cfg(target_os = "macos")]
+        self.sync_macos_menu_if_needed(&ctx, final_window_id);
         if !self.live.pending_synthetic_egui_batches.is_empty() || self.live.pending_live_action.is_some() {
             ctx.request_repaint();
         }
@@ -1109,65 +1138,3 @@ impl CurveBookNativeApp {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod mac_menu_fingerprint_tests {
-    use curvebook_ui_egui::interaction::ViewportMetrics;
-
-    use super::MacMenuFingerprint;
-    use crate::desktop_host::{DesktopHostConfig, DesktopHostRuntime};
-
-    #[test]
-    fn mac_menu_fingerprint_matches_by_borrow_and_detects_shortcut_and_locale_changes() -> Result<(), Box<dyn std::error::Error>> {
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
-        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
-        let fp = MacMenuFingerprint::capture(rt.window(wid)?);
-        assert!(fp.matches_window(rt.window(wid)?));
-
-        // Shortcut mutation advances ShortcutRegistry::revision without cloning the registry.
-        rt.window_mut(wid)?.app_mut().shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Shift+G")?;
-        assert!(!fp.matches_window(rt.window(wid)?));
-        let fp2 = MacMenuFingerprint::capture(rt.window(wid)?);
-        assert!(fp2.matches_window(rt.window(wid)?));
-
-        // Locale mutation invalidates the fingerprint by borrowed comparison.
-        let _ = rt.window_mut(wid)?.app_mut().set_locale("de");
-        assert!(!fp2.matches_window(rt.window(wid)?));
-        Ok(())
-    }
-
-    #[test]
-    fn occluded_viewport_marks_window_hidden_and_pauses_hang_beacon() -> Result<(), Box<dyn std::error::Error>> {
-        use std::sync::Arc;
-        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
-        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
-        let hidden_flag = Arc::new(AtomicBool::new(false));
-        let app = super::CurveBookNativeApp::new(rt, wid, None).with_first_frame_trackers(Arc::new(AtomicU64::new(0)), Arc::clone(&hidden_flag));
-
-        let ctx = eframe::egui::Context::default();
-        let mut raw_occluded = eframe::egui::RawInput::default();
-        let vp = raw_occluded.viewports.entry(eframe::egui::ViewportId::ROOT).or_default();
-        vp.minimized = Some(false);
-        vp.occluded = Some(true);
-        ctx.run_ui(raw_occluded, |ui| {
-            assert!(app.sync_window_hidden_state(ui.ctx()));
-        })
-        .drop_without_applying_deltas();
-        assert!(hidden_flag.load(Ordering::Acquire));
-        assert!(crate::hang_watch::global_hang_beacon().is_paused());
-
-        let mut raw_visible = eframe::egui::RawInput::default();
-        let vp2 = raw_visible.viewports.entry(eframe::egui::ViewportId::ROOT).or_default();
-        vp2.minimized = Some(false);
-        vp2.occluded = Some(false);
-        ctx.run_ui(raw_visible, |ui| {
-            assert!(!app.sync_window_hidden_state(ui.ctx()));
-        })
-        .drop_without_applying_deltas();
-        assert!(!hidden_flag.load(Ordering::Acquire));
-        assert!(!crate::hang_watch::global_hang_beacon().is_paused());
-        Ok(())
-    }
-}

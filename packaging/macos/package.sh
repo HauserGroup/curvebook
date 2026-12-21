@@ -146,11 +146,26 @@ fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
+WANT_ARCHS=""
+case "$ARCH" in
+  universal) WANT_ARCHS="arm64 x86_64" ;;
+  aarch64) WANT_ARCHS="arm64" ;;
+  x86_64) WANT_ARCHS="x86_64" ;;
+esac
 for bin in curvebook curvebook-cli; do
   inputs=()
   for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
-  lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  if [[ "${#inputs[@]}" -eq 1 ]]; then
+    cp "${inputs[0]}" "$WORK/bin/$bin"
+  else
+    lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  fi
   lipo -info "$WORK/bin/$bin"
+  have_archs="$(lipo -archs "$WORK/bin/$bin" | tr '[:space:]' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+  if [[ "$have_archs" != "$WANT_ARCHS" ]]; then
+    echo "error: $bin architectures mismatch (want: $WANT_ARCHS, has: $have_archs)" >&2
+    exit 1
+  fi
 done
 
 sign() {
@@ -212,7 +227,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORK/bin/curvebook" "$APP/Contents/MacOS/curvebook"
 cp "$WORK/bin/curvebook-cli" "$APP/Contents/MacOS/curvebook-cli"
 cp "$ROOT/assets/app-icon/curvebook.icns" "$APP/Contents/Resources/curvebook.icns"
-python3 - "$HERE/Info.plist.in" "$APP/Contents/Info.plist" "$VERSION" "$SHORT_VERSION" "$BUILD_SHA" <<'PYEOF'
+python3 -I - "$HERE/Info.plist.in" "$APP/Contents/Info.plist" "$VERSION" "$SHORT_VERSION" "$BUILD_SHA" <<'PYEOF'
 import plistlib
 import sys
 from pathlib import Path
@@ -233,6 +248,9 @@ copy_docs "$APP/Contents/Resources"
 stage_export_fonts
 copy_font_licences "$APP/Contents/Resources"
 
+# codesign --strict rejects extended attributes such as com.apple.FinderInfo or resource forks;
+# clear detritus before signing and do not write xattrs onto $APP afterwards.
+xattr -cr "$APP"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/curvebook-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/curvebook"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
@@ -298,13 +316,34 @@ else
 fi
 sign "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
-DMG_CHECK="$WORK/dmg-check"
-rm -rf "$DMG_CHECK"
-mkdir -p "$DMG_CHECK"
-hdiutil_retry attach attach -nobrowse -noautoopen -readonly -mountpoint "$DMG_CHECK" "$DMG" >/dev/null
-MOUNT_POINTS+=("$DMG_CHECK")
-codesign --verify --strict --deep --verbose=2 "$DMG_CHECK/CurveBook.app"
-hdiutil_retry detach detach "$DMG_CHECK" >/dev/null
+verify_dmg_app() {
+  local dmg="$1" mount="$WORK/dmg-check" copy="$WORK/dmg-check-copy" rc=0
+  rm -rf "$mount" "$copy"
+  mkdir -p "$mount" "$copy"
+  hdiutil_retry attach attach -nobrowse -noautoopen -readonly -mountpoint "$mount" "$dmg" >/dev/null
+  MOUNT_POINTS+=("$mount")
+  echo "==> strict signature check of CurveBook.app inside $(basename "$dmg")"
+  codesign --verify --deep --strict --verbose=2 "$mount/CurveBook.app" || rc=1
+  if [[ "$rc" = 0 ]]; then
+    ditto "$mount/CurveBook.app" "$copy/CurveBook.app" || rc=1
+  fi
+  if [[ "$rc" = 0 ]]; then
+    echo "==> strict signature check of a ditto copy of CurveBook.app"
+    codesign --verify --deep --strict --verbose=2 "$copy/CurveBook.app" || rc=1
+  fi
+  if [[ "$rc" = 0 ]] && [[ "$NOTARIZE" = 1 ]]; then
+    spctl --assess --type execute -vvv "$copy/CurveBook.app" || rc=1
+  fi
+  if [[ "$rc" != 0 ]]; then
+    echo "error: CurveBook.app in $(basename "$dmg") fails strict verification; extended attributes:" >&2
+    xattr -lr "$mount/CurveBook.app" >&2 || true
+  fi
+  hdiutil_retry detach detach "$mount" >/dev/null || hdiutil detach "$mount" -force >/dev/null || rc=1
+  rmdir "$mount" 2>/dev/null || true
+  rm -rf "$copy"
+  return "$rc"
+}
+verify_dmg_app "$DMG"
 if [[ "$NOTARIZE" = 1 ]]; then
   notarize "$DMG"
   stapler_retry staple "$DMG"

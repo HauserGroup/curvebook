@@ -557,3 +557,123 @@ fn pre_export_recalculation_propagates_cancellation_instead_of_warning() {
     );
     assert!(warnings.is_empty());
 }
+
+#[test]
+fn cli_strict_flag_parses_succeeds_when_clean_and_refuses_degraded_exports_without_writing_bytes() {
+    use curvebook_doc::{
+        AnalysisKind, AnalysisSpec, CurveSamplePoint, ErrorCode, FittedCurveOverlay, NonlinearFitSpec, RegressionOverlaySpec, ResultSheet,
+        ResultStatus,
+    };
+
+    let defaults = parse_convert_args(&[String::from("in.curvebook"), String::from("out.svg")]).unwrap();
+    assert!(!defaults.advanced.strict);
+    let parsed_strict = parse_convert_args(&[String::from("in.curvebook"), String::from("out.svg"), String::from("--strict")]).unwrap();
+    assert!(parsed_strict.advanced.strict);
+
+    let dir = unique_temp_dir("strict-cli");
+    let clean_doc = build_sample_doc_with_graph_and_layout().unwrap();
+    let clean_in = dir.join("clean.curvebook");
+    let clean_out = dir.join("clean.svg");
+    save_project_file(&clean_in, &clean_doc).unwrap();
+
+    // 1. Clean export via `run_export --strict` succeeds and writes valid SVG.
+    run_export(&[
+        clean_in.to_string_lossy().into_owned(),
+        clean_out.to_string_lossy().into_owned(),
+        String::from("--sheet"),
+        String::from("graph-1"),
+        String::from("--strict"),
+    ])
+    .expect("clean --strict export must succeed");
+    assert!(clean_out.exists() && std::fs::read_to_string(&clean_out).unwrap().contains("<svg"));
+
+    // 2. Degraded export (pending fitted curve): non-strict succeeds, strict refuses with zero bytes written.
+    let mut degraded_doc = clean_doc;
+    let spec = AnalysisSpec::new("fit-1", "data-1", AnalysisKind::NonlinearRegression(Box::new(NonlinearFitSpec::new("linear")))).unwrap();
+    let mut res = ResultSheet::new(spec).unwrap();
+    res.status = ResultStatus::Dirty;
+    let pt = |x: f64, y: f64| CurveSamplePoint { x, y, ci_lower: None, ci_upper: None, pred_lower: None, pred_upper: None };
+    res.fitted_curves.push(FittedCurveOverlay {
+        data_set_index: 0,
+        equation_id: String::from("linear"),
+        converged: true,
+        ambiguous: false,
+        points: vec![pt(1.0, 2.5), pt(3.0, 7.5)],
+    });
+    degraded_doc.add_result_sheet(res).unwrap();
+    degraded_doc.graph_sheet_mut(&SheetId::new("graph-1")).unwrap().spec.series[0].regression_overlay = Some(RegressionOverlaySpec {
+        result_sheet_id: SheetId::new("fit-1"),
+        sample_segments: 20,
+        show_confidence_band: false,
+        show_prediction_band: false,
+        shaded_ribbon: false,
+    });
+
+    let refused_svg = dir.join("refused.svg");
+    let strict_adv = super::AdvancedExportOptions { strict: true, ..Default::default() };
+    let err = super::export_from_document(&super::ExportRequest {
+        doc: &degraded_doc,
+        out_path: &refused_svg,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: strict_adv.clone(),
+        cancelled: None,
+    })
+    .expect_err("--strict must refuse export with omitted fitted curve");
+    assert!(
+        matches!(err, CliError::Engine(ref e) if e.code == ErrorCode::Conflict && e.message().contains("pending_regression_result")),
+        "expected Conflict error mentioning pending_regression_result, got {err:?}"
+    );
+    assert!(!refused_svg.exists(), "strict refusal must write zero bytes to disk");
+
+    // Existing file must remain intact on strict refusal.
+    let sentinel_svg = dir.join("sentinel.svg");
+    std::fs::write(&sentinel_svg, b"KEEP-ME").unwrap();
+    let _ = super::export_from_document(&super::ExportRequest {
+        doc: &degraded_doc,
+        out_path: &sentinel_svg,
+        format: ExportFormat::Document(DocumentExportFormat::Svg),
+        sheet: Some("graph-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: strict_adv.clone(),
+        cancelled: None,
+    })
+    .expect_err("strict refusal must fail");
+    assert_eq!(std::fs::read(&sentinel_svg).unwrap(), b"KEEP-ME");
+
+    // 3. Stale dirty result sheet CSV export under `strict: true` refuses before writing any bytes.
+    let refused_csv = dir.join("stale.csv");
+    let csv_err = super::export_from_document(&super::ExportRequest {
+        doc: &degraded_doc,
+        out_path: &refused_csv,
+        format: ExportFormat::Document(DocumentExportFormat::Csv),
+        sheet: Some("fit-1"),
+        dpi: None,
+        pretty: true,
+        tab_index: None,
+        pdf_version: PdfVersion::default(),
+        embedded_truetype_font: None,
+        experimental: false,
+        advanced: strict_adv,
+        cancelled: None,
+    })
+    .expect_err("--strict must refuse stale dirty result CSV export");
+    assert!(
+        matches!(csv_err, CliError::Engine(ref e) if e.code == ErrorCode::Conflict && e.message().contains("pending_result_sheet")),
+        "expected Conflict error mentioning pending_result_sheet, got {csv_err:?}"
+    );
+    assert!(!refused_csv.exists(), "strict CSV refusal must write zero bytes to disk");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

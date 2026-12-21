@@ -125,6 +125,42 @@ pub(crate) fn unpack_deflate_column(compressed: &[u8], expected_count: usize, ma
 
 static PACKED_CACHE: [OnceLock<UnpackedLocale>; 16] = [const { OnceLock::new() }; 16];
 
+/// Test-only pseudo-locale identifier (`⟦…⟧` markers around every resolved catalog string).
+#[cfg(any(test, feature = "test-support"))]
+pub const PSEUDO_LOCALE: &str = "pseudo";
+
+#[cfg(any(test, feature = "test-support"))]
+const PSEUDO_LOCALE_IDX: usize = usize::MAX;
+
+#[cfg(any(test, feature = "test-support"))]
+static PSEUDO_CACHE: OnceLock<UnpackedLocale> = OnceLock::new();
+
+#[cfg(any(test, feature = "test-support"))]
+fn is_pseudo_locale(locale: &str) -> bool {
+    locale.trim().eq_ignore_ascii_case(PSEUDO_LOCALE)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn pseudo_locale() -> &'static UnpackedLocale {
+    PSEUDO_CACHE.get_or_init(|| {
+        let extra_per_entry = "⟦⟧".len();
+        let total_bytes: usize = EN_STRINGS.iter().map(|s| s.len().saturating_add(extra_per_entry)).sum();
+        let mut blob = String::with_capacity(total_bytes);
+        let mut spans = Vec::with_capacity(EN_STRINGS.len());
+        for &en in EN_STRINGS {
+            let start_u32 = u32::try_from(blob.len()).unwrap_or(u32::MAX);
+            if !en.trim().is_empty() {
+                blob.push('⟦');
+                blob.push_str(en);
+                blob.push('⟧');
+            }
+            let end_u32 = u32::try_from(blob.len()).unwrap_or(u32::MAX);
+            spans.push((start_u32, end_u32));
+        }
+        UnpackedLocale { blob, spans: spans.into_boxed_slice() }
+    })
+}
+
 fn unpacked_locale(loc_idx: usize) -> Option<&'static UnpackedLocale> {
     let packed_idx = loc_idx.checked_sub(1)?;
     let slot = PACKED_CACHE.get(packed_idx)?;
@@ -138,6 +174,10 @@ fn unpacked_locale(loc_idx: usize) -> Option<&'static UnpackedLocale> {
 }
 
 fn translation_at(loc_idx: usize, row_idx: usize) -> Option<&'static str> {
+    #[cfg(any(test, feature = "test-support"))]
+    if loc_idx == PSEUDO_LOCALE_IDX {
+        return pseudo_locale().get(row_idx);
+    }
     if loc_idx == 0 { EN_STRINGS.get(row_idx).copied() } else { unpacked_locale(loc_idx).and_then(|u| u.get(row_idx)) }
 }
 
@@ -178,6 +218,10 @@ pub const fn mirror_x_for_rtl(x: u32, width: u32, canvas_width: u32, is_rtl: boo
 /// Normalize an arbitrary BCP-47 locale tag to a supported [`LOCALES`] tag, falling back to `"en"`.
 #[must_use]
 pub fn normalize_locale(locale: &str) -> &'static str {
+    #[cfg(any(test, feature = "test-support"))]
+    if is_pseudo_locale(locale) {
+        return PSEUDO_LOCALE;
+    }
     if let Some(idx) = canonical_locale_index_fast(locale)
         && let Some(&canonical) = LOCALES.get(idx)
     {
@@ -227,6 +271,10 @@ pub fn normalize_beta_gui_locale(locale: &str) -> &'static str {
 }
 
 fn exact_locale_index(locale: &str) -> Option<usize> {
+    #[cfg(any(test, feature = "test-support"))]
+    if is_pseudo_locale(locale) {
+        return Some(PSEUDO_LOCALE_IDX);
+    }
     if let Some(idx) = canonical_locale_index_fast(locale) {
         return Some(idx);
     }
@@ -239,6 +287,10 @@ fn exact_locale_index(locale: &str) -> Option<usize> {
 }
 
 fn normalized_locale_index(locale: &str) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    if is_pseudo_locale(locale) {
+        return PSEUDO_LOCALE_IDX;
+    }
     if let Some(idx) = canonical_locale_index_fast(locale) {
         return idx;
     }

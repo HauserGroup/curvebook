@@ -606,12 +606,7 @@ pub fn render_canvas_view_for_sheet(
     async_raster::drag_preview::paint_pending_drag_overlay(&clipped_painter, state);
 
     let live_region_id = if ctx_in.is_secondary_split { "canvas_secondary" } else { "canvas_primary" };
-    a11y_spatial::emit_polite_live_region(
-        ui,
-        live_region_id,
-        crate::tr(&app.locale, "a11y.live_region.canvas"),
-        state.live_announcements.latest().map(|a| a.message.as_str()),
-    );
+    a11y_spatial::emit_polite_live_region(ui, live_region_id, crate::tr(&app.locale, "a11y.live_region.canvas"), state.live_announcements.latest());
 
     // Edge-scrolling during active layout/annotation drag when pointer is held near a canvas edge.
     if hud_ctx_in.enabled

@@ -48,7 +48,7 @@ pub(super) fn handle_render_svg(app: &UiApp, params: &Value) -> Result<Value, Co
     };
     let artifact = export_document_artifact(
         app.document(),
-        &ExportArtifactRequest { target: ExportTarget::Explicit(sheet_id.clone()), format: ExportArtifactFormat::Svg { options } },
+        &ExportArtifactRequest { target: ExportTarget::Explicit(sheet_id.clone()), format: ExportArtifactFormat::Svg { options }, strict: false },
         None,
         "render.svg",
     )?;
@@ -109,6 +109,7 @@ pub(super) fn handle_render_pdf(app: &UiApp, params: &Value) -> Result<Value, Co
     let request = ExportArtifactRequest {
         target,
         format: ExportArtifactFormat::Pdf { options, all_graphs: false, sheet_ids: (sheet_ids.len() > 1).then(|| sheet_ids.clone()) },
+        strict: false,
     };
     let artifact = export_document_artifact(doc, &request, None, "render.pdf")?;
     let id_strings: Vec<&str> = sheet_ids.iter().map(SheetId::as_str).collect();

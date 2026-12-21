@@ -111,6 +111,28 @@
         <RegistryValue Root="HKMU" Key="Software\Classes\.xlsx\OpenWithProgids" Name="CurveBook.Tabular" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.csv\OpenWithProgids" Name="CurveBook.Tabular" Value="" Type="string" />
         <RegistryValue Root="HKMU" Key="Software\Classes\.tsv\OpenWithProgids" Name="CurveBook.Tabular" Value="" Type="string" />
+
+        <!-- Windows 10/11 Default Apps (RegisteredApplications / Capabilities) and Explorer "Open with" (Applications) registration without hijacking existing default handlers. -->
+        <RegistryValue Root="HKMU" Key="Software\RegisteredApplications" Name="CurveBook" Value="Software\CurveBook\Capabilities" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities" Name="ApplicationName" Value="CurveBook" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities" Name="ApplicationDescription" Value="CurveBook biostatistics and scientific graphing app" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities" Name="ApplicationIcon" Value="&quot;[#CurveBookExe]&quot;,0" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".curvebook" Value="CurveBook.Project" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".cbtemplate" Value="CurveBook.Template" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".pzfx" Value="CurveBook.Pzfx" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".prism" Value="CurveBook.Archive" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".xlsx" Value="CurveBook.Tabular" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".csv" Value="CurveBook.Tabular" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\CurveBook\Capabilities\FileAssociations" Name=".tsv" Value="CurveBook.Tabular" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe" Name="FriendlyAppName" Value="CurveBook" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\shell\open\command" Value="&quot;[#CurveBookExe]&quot; -- &quot;%1&quot;" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".curvebook" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".cbtemplate" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".pzfx" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".prism" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".xlsx" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".csv" Value="" Type="string" />
+        <RegistryValue Root="HKMU" Key="Software\Classes\Applications\curvebook.exe\SupportedTypes" Name=".tsv" Value="" Type="string" />
       </Component>
 
       <Component Id="CurveBookCli">

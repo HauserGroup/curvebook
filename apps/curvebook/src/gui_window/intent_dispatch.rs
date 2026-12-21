@@ -408,6 +408,44 @@ impl CurveBookNativeApp {
         let _ = self.execute_menu_command_with_params(ctx, window_id, command_id, &serde_json::json!({}));
     }
 
+    fn route_focused_text_edit_command(&mut self, ctx: &egui::Context, command_id: &str) -> bool {
+        let key_event =
+            |key: egui::Key, modifiers: egui::Modifiers| egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers };
+        match command_id {
+            "edit.cut" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Cut]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.copy" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.paste" => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                ctx.request_repaint();
+                true
+            }
+            "edit.undo" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![key_event(egui::Key::Z, egui::Modifiers::COMMAND)]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.redo" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![key_event(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT)]);
+                ctx.request_repaint();
+                true
+            }
+            "edit.select_all" => {
+                self.live.pending_synthetic_egui_batches.push_back(vec![key_event(egui::Key::A, egui::Modifiers::COMMAND)]);
+                ctx.request_repaint();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn execute_menu_command_with_params(
         &mut self,
         ctx: Option<&egui::Context>,
@@ -432,13 +470,15 @@ impl CurveBookNativeApp {
             }
             return true;
         }
-        if command_id == "edit.copy"
-            && let Some(ctx_ref) = ctx
-            && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref))
-        {
-            self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
-            ctx_ref.request_repaint();
-            return true;
+        if let Some(ctx_ref) = ctx {
+            if command_id == "edit.copy" && (ctx_ref.text_edit_focused() || curvebook_ui_egui::egui_shell::has_label_text_selection(ctx_ref)) {
+                self.live.pending_synthetic_egui_batches.push_back(vec![egui::Event::Copy]);
+                ctx_ref.request_repaint();
+                return true;
+            }
+            if ctx_ref.text_edit_focused() && self.route_focused_text_edit_command(ctx_ref, command_id) {
+                return true;
+            }
         }
         if self.has_active_background_task_on(window_id)
             && !matches!(
@@ -860,7 +900,8 @@ mod hv_tests {
         session.execute("sheet.select", json!({ "sheet_id": "lay-1" })).map_err(|e| e.to_string())?;
 
         let (mut app, win_id) = native_app_with_session(session)?;
-        let fp_before = MacMenuFingerprint::capture(app.runtime.window(win_id).map_err(|e| e.to_string())?);
+        let default_gating = crate::mac_menu::MacMenuGating::default();
+        let fp_before = MacMenuFingerprint::capture(app.runtime.window(win_id).map_err(|e| e.to_string())?, default_gating);
         assert!(!fp_before.layout_panel_reorder_enabled);
         let seq_before = app.runtime.window(win_id).map_err(|e| e.to_string())?.app().mutation_seq();
 
@@ -868,7 +909,186 @@ mod hv_tests {
         app.runtime.window_mut(win_id).map_err(|e| e.to_string())?.app_mut().egui_views.canvas_view.selected_panel_index = Some(0);
         let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
         assert_eq!(win.app().mutation_seq(), seq_before);
-        assert!(!fp_before.matches_window(win), "MacMenuFingerprint must invalidate when layout panel selection enables reorder");
+        assert!(!fp_before.matches_window(win, default_gating), "MacMenuFingerprint must invalidate when layout panel selection enables reorder");
+        Ok(())
+    }
+
+    #[test]
+    fn mac_menu_fingerprint_matches_by_borrow_and_detects_shortcut_locale_and_gating_changes() -> Result<(), Box<dyn std::error::Error>> {
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
+        let base_gating = crate::mac_menu::MacMenuGating::default();
+        let fp = MacMenuFingerprint::capture(rt.window(wid)?, base_gating);
+        assert!(fp.matches_window(rt.window(wid)?, base_gating));
+
+        // Modal / TextEdit focus gating transitions must invalidate the fingerprint.
+        let modal_gating = crate::mac_menu::MacMenuGating { text_edit_focused: false, has_blocking_modal: true };
+        assert!(!fp.matches_window(rt.window(wid)?, modal_gating));
+        let text_in_modal = crate::mac_menu::MacMenuGating { text_edit_focused: true, has_blocking_modal: true };
+        let fp_modal = MacMenuFingerprint::capture(rt.window(wid)?, modal_gating);
+        assert!(!fp_modal.matches_window(rt.window(wid)?, text_in_modal));
+
+        // Shortcut mutation advances ShortcutRegistry::revision without cloning the registry.
+        rt.window_mut(wid)?.app_mut().shortcuts.set_shortcut("ui.gallery.toggle", "Ctrl+Shift+G")?;
+        assert!(!fp.matches_window(rt.window(wid)?, base_gating));
+        let fp2 = MacMenuFingerprint::capture(rt.window(wid)?, base_gating);
+        assert!(fp2.matches_window(rt.window(wid)?, base_gating));
+
+        // Locale mutation invalidates the fingerprint by borrowed comparison.
+        let _ = rt.window_mut(wid)?.app_mut().set_locale("de");
+        assert!(!fp2.matches_window(rt.window(wid)?, base_gating));
+        Ok(())
+    }
+
+    #[test]
+    fn occluded_viewport_marks_window_hidden_and_pauses_hang_beacon() -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+        let mut rt = DesktopHostRuntime::new(DesktopHostConfig::default());
+        let wid = rt.open_window(None, ViewportMetrics::new(1024.0, 720.0, 1.0))?;
+        let hidden_flag = Arc::new(AtomicBool::new(false));
+        let app = CurveBookNativeApp::new(rt, wid, None).with_first_frame_trackers(Arc::new(AtomicU64::new(0)), Arc::clone(&hidden_flag));
+
+        let ctx = egui::Context::default();
+        let mut raw_occluded = egui::RawInput::default();
+        let vp = raw_occluded.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp.minimized = Some(false);
+        vp.occluded = Some(true);
+        ctx.run_ui(raw_occluded, |ui| {
+            assert!(app.sync_window_hidden_state(ui.ctx()));
+        })
+        .drop_without_applying_deltas();
+        assert!(hidden_flag.load(Ordering::Acquire));
+        assert!(crate::hang_watch::global_hang_beacon().is_paused());
+
+        let mut raw_visible = egui::RawInput::default();
+        let vp2 = raw_visible.viewports.entry(egui::ViewportId::ROOT).or_default();
+        vp2.minimized = Some(false);
+        vp2.occluded = Some(false);
+        ctx.run_ui(raw_visible, |ui| {
+            assert!(!app.sync_window_hidden_state(ui.ctx()));
+        })
+        .drop_without_applying_deltas();
+        assert!(!hidden_flag.load(Ordering::Acquire));
+        assert!(!crate::hang_watch::global_hang_beacon().is_paused());
+        Ok(())
+    }
+
+    #[test]
+    fn modal_text_edit_routes_native_edit_commands_without_touching_datasheet() -> Result<(), String> {
+        use curvebook_ui_egui::egui_shell::app_modals::ShellActionModal;
+
+        let mut session = Session::new();
+        session
+            .execute("sheet.createData", json!({ "sheet_id": "ds-1", "title": "Assay", "kind": "column", "cols": 1, "rows": 2 }))
+            .map_err(|e| e.to_string())?;
+        session.execute("table.setCell", json!({ "sheet_id": "ds-1", "row": 0, "col": 0, "subcol": 0, "value": 42.0 })).map_err(|e| e.to_string())?;
+        session.execute("sheet.select", json!({ "sheet_id": "ds-1" })).map_err(|e| e.to_string())?;
+
+        let (mut app, win_id) = native_app_with_session(session)?;
+        {
+            let win = app.runtime.window_mut(win_id).map_err(|e| e.to_string())?;
+            let sheet_id = curvebook_doc::SheetId::from("ds-1");
+            win.app_mut().grid.select_single_for_sheet(&sheet_id, curvebook_ui_egui::GridCellCoord::new(0, 0, 0));
+        }
+        assert!(app.execute_menu_command_with_params(None, win_id, "ui.sheet.rename.open", &json!({})));
+        let undo_depth_before = app.runtime.window(win_id).map_err(|e| e.to_string())?.app().session().undo_depth();
+        let redo_depth_before = app.runtime.window(win_id).map_err(|e| e.to_string())?.app().session().redo_depth();
+        assert!(undo_depth_before > 0, "DataSheet must have non-empty undo history before modal edit routing test");
+
+        let ctx = egui::Context::default();
+        let screen_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0));
+        let mut time_secs = 1.0_f64;
+        let step_frame = |app: &mut CurveBookNativeApp, ctx: &egui::Context, t: &mut f64, events: Vec<egui::Event>| -> egui::FullOutput {
+            *t += 2.0;
+            let mut raw = egui::RawInput { screen_rect: Some(screen_rect), time: Some(*t), events, ..Default::default() };
+            app.drain_synthetic_events_into(&mut raw);
+            let mut out = ctx.run_ui(raw, |ui| app.step_ui(ui));
+            out.textures_delta.clear();
+            out
+        };
+        let rename_draft = |app: &CurveBookNativeApp| -> Result<String, String> {
+            match app.runtime.window(win_id).map_err(|e| e.to_string())?.app().egui_views.app_modals.shell_action.as_ref() {
+                Some(ShellActionModal::RenameSheet { title, .. }) => Ok(title.clone()),
+                other => Err(format!("expected RenameSheet modal, got {other:?}")),
+            }
+        };
+
+        // Render modal until settled, then click the Rename Sheet TextEdit across frames so it acquires focus.
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        let input_center = app
+            .inspect_meta()
+            .entries
+            .iter()
+            .find(|e| e.widget_id == "dialog.sheet.rename.input")
+            .map(|e| e.clipped_rect.center())
+            .ok_or("missing dialog.sheet.rename.input in inspect_meta")?;
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, vec![egui::Event::PointerMoved(input_center)]);
+        let _ = step_frame(
+            &mut app,
+            &ctx,
+            &mut time_secs,
+            vec![egui::Event::PointerButton {
+                pos: input_center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = step_frame(
+            &mut app,
+            &ctx,
+            &mut time_secs,
+            vec![egui::Event::PointerButton {
+                pos: input_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        assert!(ctx.text_edit_focused(), "Rename Sheet modal TextEdit must hold egui focus");
+        let gating = app.mac_menu_gating(&ctx, win_id);
+        assert!(gating.has_blocking_modal && gating.text_edit_focused);
+
+        // Type into the modal TextEdit so egui TextEdit undoer records a snapshot.
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, vec![egui::Event::Text(String::from("_v2"))]);
+        assert_eq!(rename_draft(&app)?, "Assay_v2");
+
+        // Select All + Cut via native menu command dispatch must act on the TextEdit, not the DataSheet.
+        assert!(app.execute_menu_command_with_params(Some(&ctx), win_id, "edit.select_all", &json!({})));
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        assert!(app.execute_menu_command_with_params(Some(&ctx), win_id, "edit.cut", &json!({})));
+        let cut_out = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        let cut_copied = cut_out.platform_output.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(txt) if txt == "Assay_v2"));
+        assert!(cut_copied, "edit.cut must copy the focused TextEdit selection");
+        assert_eq!(rename_draft(&app)?, "");
+
+        // Undo via native menu command must restore the TextEdit draft without touching project undo stack.
+        assert!(app.execute_menu_command_with_params(Some(&ctx), win_id, "edit.undo", &json!({})));
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        assert_eq!(rename_draft(&app)?, "Assay_v2");
+
+        // Redo via native menu command must re-apply the cut inside the TextEdit.
+        assert!(app.execute_menu_command_with_params(Some(&ctx), win_id, "edit.redo", &json!({})));
+        let _ = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        assert_eq!(rename_draft(&app)?, "");
+
+        // Paste via native menu command must emit ViewportCommand::RequestPaste and not paste into DataSheet.
+        assert!(app.execute_menu_command_with_params(Some(&ctx), win_id, "edit.paste", &json!({})));
+        let paste_out = step_frame(&mut app, &ctx, &mut time_secs, Vec::new());
+        let requested_paste =
+            paste_out.viewport_output.values().any(|vp| vp.commands.iter().any(|cmd| matches!(cmd, egui::ViewportCommand::RequestPaste)));
+        assert!(requested_paste, "edit.paste while TextEdit focused must emit ViewportCommand::RequestPaste");
+
+        // Underlying DataSheet cell and project undo/redo stacks must remain untouched.
+        let win = app.runtime.window(win_id).map_err(|e| e.to_string())?;
+        assert_eq!(win.app().session().undo_depth(), undo_depth_before);
+        assert_eq!(win.app().session().redo_depth(), redo_depth_before);
+        let ds = win.app().document().data_sheet(&curvebook_doc::SheetId::from("ds-1")).ok_or("missing ds-1")?;
+        assert_eq!(ds.cell(curvebook_doc::CellCoord { row: 0, col: 0, subcol: 0 }).map(|c| &c.value), Some(&curvebook_doc::CellValue::Number(42.0)));
         Ok(())
     }
 

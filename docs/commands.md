@@ -1066,7 +1066,7 @@ Registered commands: 141
 - **Menu:** `File/Export/Word (.docx)...`
 - **Summary:** Export selected figures, native result tables, and/or a statistical methods report to a Word (`.docx`) document.
 - **Beginner note:** Creates a Word document containing selected graphs, layouts, formatted result tables, and an optional methods section.
-- **Parameters:** `dpi` (integer|null), `figure_sheet_ids` (array), `include_methods` (boolean|null), `methods_scope` (string|null), `outline_text` (boolean|null), `path` (string|null), `result_sheet_ids` (array), `return_bytes` (boolean|null), `title` (string|null), `vector_format` (string|null)
+- **Parameters:** `dpi` (integer|null), `figure_sheet_ids` (array), `include_methods` (boolean|null), `methods_scope` (string|null), `outline_text` (boolean|null), `path` (string|null), `result_sheet_ids` (array), `return_bytes` (boolean|null), `strict` (boolean|null), `title` (string|null), `vector_format` (string|null)
 
 ### `export.jpg` — Export JPG
 
@@ -1074,7 +1074,7 @@ Registered commands: 141
 - **Menu:** `File/Export/JPG`
 - **Summary:** Rasterize a graph or layout sheet to a JPEG image at the requested pixel dimensions, DPI, quality, and color space.
 - **Beginner note:** Renders a graph or layout to a JPEG image, returning base64 bytes and optionally saving to disk.
-- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `quality` (integer|null), `return_bytes` (boolean|null), `sheet_id*` (string), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `quality` (integer|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `width_px` (integer|null)
 
 ### `export.pdf` — Export PDF
 
@@ -1082,7 +1082,7 @@ Registered commands: 141
 - **Menu:** `File/Export/PDF`
 - **Summary:** Render one or more graph or layout sheets to publication PDF (sRGB, print CMYK, or grayscale) and optionally write it atomically to disk.
 - **Beginner note:** Creates a single-page or multi-page vector PDF from one or more graphs and layouts.
-- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `title` (string|null)
+- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `strict` (boolean|null), `title` (string|null)
 
 ### `export.png` — Export PNG
 
@@ -1090,7 +1090,7 @@ Registered commands: 141
 - **Menu:** `File/Export/PNG`
 - **Summary:** Rasterize a graph or layout sheet to a PNG image at the requested pixel dimensions or DPI.
 - **Beginner note:** Renders a graph or layout to a high-DPI PNG image, returning base64 bytes and optionally saving to disk.
-- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `export.pptx` — Export PowerPoint (.pptx)
 
@@ -1098,7 +1098,7 @@ Registered commands: 141
 - **Menu:** `File/Export/PowerPoint (.pptx)...`
 - **Summary:** Export one or more graph or layout sheets to a PowerPoint (`.pptx`) presentation with high-resolution vector and PNG fallback graphics.
 - **Beginner note:** Creates a PowerPoint slide deck with one slide per selected graph or layout sheet.
-- **Parameters:** `dpi` (integer|null), `include_titles` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_ids*` (array), `slide_size` (string|null), `vector_format` (string|null)
+- **Parameters:** `dpi` (integer|null), `include_titles` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_ids*` (array), `slide_size` (string|null), `strict` (boolean|null), `vector_format` (string|null)
 
 ### `export.svg` — Export SVG
 
@@ -1106,7 +1106,7 @@ Registered commands: 141
 - **Menu:** `File/Export/SVG`
 - **Summary:** Render a graph or layout sheet to scalable vector graphics (SVG) and optionally write it atomically to disk.
 - **Beginner note:** Exports the selected graph or layout as crisp SVG text, optionally saving it to a file path.
-- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null)
+- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null)
 
 ### `export.tiff` — Export TIFF
 
@@ -1114,7 +1114,7 @@ Registered commands: 141
 - **Menu:** `File/Export/TIFF`
 - **Summary:** Rasterize a graph or layout sheet to a TIFF image with selectable compression (`none`, `lzw`, `deflate`).
 - **Beginner note:** Renders a publication TIFF image at custom DPI or resolution with lossless compression.
-- **Parameters:** `compression` (string|null), `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `compression` (string|null), `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `graph.exportEmf` — Export Graph EMF
 
@@ -1122,7 +1122,7 @@ Registered commands: 141
 - **Menu:** `File/Export/Graph EMF`
 - **Summary:** Export a graph sheet as a Windows Enhanced Metafile (EMF) vector graphic.
 - **Beginner note:** Exports a graph sheet to EMF for insertion into Office documents.
-- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null)
 
 ### `graph.exportPdf` — Export Graph PDF
 
@@ -1130,7 +1130,7 @@ Registered commands: 141
 - **Menu:** `File/Export/PDF`
 - **Summary:** Export a graph sheet (or sheet list) to vector PDF.
 - **Beginner note:** Exports the active graph to publication PDF format.
-- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `title` (string|null)
+- **Parameters:** `color_space` (string|null), `compress_streams` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id` (string|null), `sheet_ids` (array|null), `strict` (boolean|null), `title` (string|null)
 
 ### `graph.exportPng` — Export Graph PNG
 
@@ -1138,7 +1138,7 @@ Registered commands: 141
 - **Menu:** `File/Export/PNG`
 - **Summary:** Export a graph sheet to a raster PNG image.
 - **Beginner note:** Exports the active graph to a PNG bitmap at configurable DPI and size.
-- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null), `width_px` (integer|null)
+- **Parameters:** `dpi` (integer|null), `grayscale` (boolean|null), `height_px` (integer|null), `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null), `width_px` (integer|null)
 
 ### `graph.exportSvg` — Export Graph SVG
 
@@ -1146,7 +1146,7 @@ Registered commands: 141
 - **Menu:** `File/Export/SVG`
 - **Summary:** Export a graph sheet to SVG using the unified SVG renderer.
 - **Beginner note:** Exports the active graph to vector SVG format.
-- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `transparent_bg` (boolean|null)
+- **Parameters:** `embed_fonts` (boolean|null), `include_metadata` (boolean|null), `include_xml_declaration` (boolean|null), `outline_text` (boolean|null), `path` (string|null), `precision` (integer|null), `pretty` (boolean|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null), `transparent_bg` (boolean|null)
 
 ### `layout.exportEmf` — Export Layout EMF
 
@@ -1154,5 +1154,5 @@ Registered commands: 141
 - **Menu:** `File/Export/Layout EMF`
 - **Summary:** Export a multi-panel layout sheet as a Windows Enhanced Metafile (EMF) vector graphic.
 - **Beginner note:** Exports a multi-panel layout sheet to EMF for insertion into Office documents.
-- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string)
+- **Parameters:** `path` (string|null), `return_bytes` (boolean|null), `sheet_id*` (string), `strict` (boolean|null)
 

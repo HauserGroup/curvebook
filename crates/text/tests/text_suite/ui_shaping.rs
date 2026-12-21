@@ -118,12 +118,17 @@ fn build_custom_advance_sfnt(family_name: &str, override_widths: &[(char, u16)],
     os2[68..70].copy_from_slice(&820i16.to_be_bytes());
     os2[70..72].copy_from_slice(&(-210i16).to_be_bytes());
 
+    let glyf = vec![0u8; 4];
+    let loca = vec![0u8; (usize::from(num_glyphs) + 1) * 2];
+
     let tables = [
         (*b"OS/2", os2),
         (*b"cmap", cmap),
+        (*b"glyf", glyf),
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", hmtx),
+        (*b"loca", loca),
         (*b"maxp", maxp),
         (*b"name", name),
         (*b"post", post),
@@ -583,4 +588,104 @@ fn cleanroom_disclosure_triangles_shape_without_missing_glyphs_when_host_fonts_a
         assert_eq!(shaped.missing_glyph_count, 0, "cleanroom shaper reported missing glyph for `{sample}`");
         assert!(shaped.metrics.width_px > 0.0);
     }
+}
+
+fn rename_glyf_to_hvgl_with_checksums(base: &[u8]) -> Vec<u8> {
+    let num_tables = usize::from(u16::from_be_bytes([base[4], base[5]]));
+    let mut tables: std::collections::BTreeMap<[u8; 4], Vec<u8>> = std::collections::BTreeMap::new();
+    for idx in 0..num_tables {
+        let rec = 12 + idx * 16;
+        let tag = [base[rec], base[rec + 1], base[rec + 2], base[rec + 3]];
+        let off = u32::from_be_bytes([base[rec + 8], base[rec + 9], base[rec + 10], base[rec + 11]]) as usize;
+        let len = u32::from_be_bytes([base[rec + 12], base[rec + 13], base[rec + 14], base[rec + 15]]) as usize;
+        let new_tag = if &tag == b"glyf" { *b"hvgl" } else { tag };
+        tables.insert(new_tag, base[off..off + len].to_vec());
+    }
+    let checksum = |payload: &[u8]| -> u32 {
+        payload.chunks(4).fold(0u32, |acc, chunk| {
+            let mut w = [0u8; 4];
+            w[..chunk.len()].copy_from_slice(chunk);
+            acc.wrapping_add(u32::from_be_bytes(w))
+        })
+    };
+    let n = u16::try_from(tables.len()).unwrap();
+    let mut search_range = 16u16;
+    let mut entry_selector = 0u16;
+    while search_range * 2 <= n * 16 {
+        search_range *= 2;
+        entry_selector += 1;
+    }
+    let mut out = Vec::new();
+    push_u32(&mut out, 0x0001_0000);
+    push_u16(&mut out, n);
+    push_u16(&mut out, search_range);
+    push_u16(&mut out, entry_selector);
+    push_u16(&mut out, n * 16 - search_range);
+    let mut offset = 12 + tables.len() * 16;
+    for (tag, payload) in &tables {
+        out.extend_from_slice(tag);
+        push_u32(&mut out, checksum(payload));
+        push_u32(&mut out, u32::try_from(offset).unwrap());
+        push_u32(&mut out, u32::try_from(payload.len()).unwrap());
+        offset += (payload.len() + 3) & !3;
+    }
+    for payload in tables.values() {
+        out.extend_from_slice(payload);
+        while !out.len().is_multiple_of(4) {
+            out.push(0);
+        }
+    }
+    out
+}
+
+#[test]
+fn system_font_set_skips_hvgl_only_faces_and_falls_through_to_valid_outline_face() {
+    use curvebook_text::sfnt_face_has_vector_outlines;
+
+    let hvgl_base = build_custom_advance_sfnt("PingFang SC", &[('A', 990)], false);
+    let hvgl_only = rename_glyf_to_hvgl_with_checksums(&hvgl_base);
+    let valid_fallback = build_custom_advance_sfnt("Hiragino Sans GB", &[('A', 640)], false);
+
+    assert!(!sfnt_face_has_vector_outlines(&hvgl_only, 0), "hvgl-only SFNT must be rejected");
+    assert!(sfnt_face_has_vector_outlines(&valid_fallback, 0), "valid glyf+loca SFNT must be accepted");
+
+    // Standalone hvgl-only face is never loaded by SystemFontSet.
+    let only_hvgl = SystemFontSet::from_sfnt_bytes(&[("PingFang.ttf", &hvgl_only)]);
+    assert_eq!(only_hvgl.face_count(), 0);
+
+    // When paired with a valid outline face, SystemFontSet skips hvgl-only and uses the valid face.
+    let mixed = SystemFontSet::from_sfnt_bytes(&[("PingFang.ttf", &hvgl_only), ("HiraginoSansGB.ttf", &valid_fallback)]);
+    assert_eq!(mixed.face_count(), 1);
+    assert_eq!(mixed.face_names(), vec!["HiraginoSansGB.ttf"]);
+    let w = mixed.measure(&UiTextStyle::ui_sans(10.0), "A", 96).width_px;
+    assert_approx_eq(w, 6.4, 1e-6, 1e-6, "must measure from valid outline fallback face");
+
+    // In a TTC containing [hvgl-only, valid], only the valid outline sub-face is loaded.
+    let header_len = 12 + 8;
+    let off1 = header_len;
+    let off2 = header_len + hvgl_only.len();
+    let shift = |mut sfnt: Vec<u8>, base: usize| -> Vec<u8> {
+        let num_tables = usize::from(u16::from_be_bytes([sfnt[4], sfnt[5]]));
+        for i in 0..num_tables {
+            let rec = 12 + i * 16 + 8;
+            let raw = u32::from_be_bytes([sfnt[rec], sfnt[rec + 1], sfnt[rec + 2], sfnt[rec + 3]]) as usize;
+            sfnt[rec..rec + 4].copy_from_slice(&u32::try_from(raw + base).unwrap().to_be_bytes());
+        }
+        sfnt
+    };
+    let mut ttc = Vec::new();
+    ttc.extend_from_slice(b"ttcf");
+    push_u32(&mut ttc, 0x0001_0000);
+    push_u32(&mut ttc, 2);
+    push_u32(&mut ttc, u32::try_from(off1).unwrap());
+    push_u32(&mut ttc, u32::try_from(off2).unwrap());
+    ttc.extend_from_slice(&shift(hvgl_only, off1));
+    ttc.extend_from_slice(&shift(valid_fallback, off2));
+
+    assert!(!sfnt_face_has_vector_outlines(&ttc, 0));
+    assert!(sfnt_face_has_vector_outlines(&ttc, 1));
+    let ttc_set = SystemFontSet::from_sfnt_bytes(&[("MixedCjk.ttc", &ttc)]);
+    assert_eq!(ttc_set.face_count(), 1);
+    let ttc_w = ttc_set.measure(&UiTextStyle::ui_sans(10.0), "A", 96).width_px;
+    assert_approx_eq(ttc_w, 6.4, 1e-6, 1e-6, "TTC must skip hvgl-only face 0 and use valid face 1");
 }

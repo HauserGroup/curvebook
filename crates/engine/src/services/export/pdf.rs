@@ -16,13 +16,15 @@ use serde_json::json;
 use crate::EngineError;
 
 use super::{
-    ExportTarget, ExportedArtifact, append_fallback_warnings, check_cancelled, compile_visual_scene_for_export_with_typography, resolve_visual_scene,
+    ExportTarget, ExportedArtifact, append_fallback_warnings, append_strict_preflight_warnings, check_cancelled,
+    compile_visual_scene_for_export_with_typography, resolve_visual_scene,
 };
 
 pub(super) struct PdfExportParams<'a> {
     pub(super) options: &'a PdfExportOptions,
     pub(super) all_graphs: bool,
     pub(super) sheet_ids: Option<&'a [SheetId]>,
+    pub(super) strict: bool,
 }
 
 pub(super) fn export_pdf_artifact(
@@ -33,7 +35,7 @@ pub(super) fn export_pdf_artifact(
     cancelled: Option<&AtomicBool>,
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
-    let PdfExportParams { options, all_graphs, sheet_ids } = *params;
+    let PdfExportParams { options, all_graphs, sheet_ids, strict } = *params;
     if let Some(ids) = sheet_ids {
         if ids.is_empty() {
             return Err(EngineError::with_code(ErrorCode::BadInput, "PDF export `sheet_ids` must not be empty")
@@ -82,6 +84,11 @@ pub(super) fn export_pdf_artifact(
         let w = page_refs.first().map(|s| s.width_pt);
         let h = page_refs.first().map(|s| s.height_pt);
         let mut warnings: Vec<ChartWarning> = page_refs.iter().flat_map(|s| s.warnings.iter().cloned()).collect();
+        if strict {
+            for scene in &page_refs {
+                append_strict_preflight_warnings(&mut warnings, scene, typography);
+            }
+        }
         let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
         let bytes = render_pdf_page_refs_with_typography(&page_refs, options, typography, Some(&mut fallbacks))?;
         append_fallback_warnings(&mut warnings, &fallbacks);
@@ -135,6 +142,11 @@ pub(super) fn export_pdf_artifact(
         let w = scenes.first().map(|s| s.width_pt);
         let h = scenes.first().map(|s| s.height_pt);
         let mut warnings: Vec<ChartWarning> = scenes.iter().flat_map(|s| s.warnings.iter().cloned()).collect();
+        if strict {
+            for scene in &scenes {
+                append_strict_preflight_warnings(&mut warnings, scene, typography);
+            }
+        }
         let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
         let bytes = render_pdf_pages_with_typography(&scenes, &opts, typography, Some(&mut fallbacks))?;
         append_fallback_warnings(&mut warnings, &fallbacks);
@@ -154,6 +166,9 @@ pub(super) fn export_pdf_artifact(
     let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
     let bytes = render_pdf_with_typography(&scene, options, typography, Some(&mut fallbacks))?;
     let mut warnings = scene.warnings.clone();
+    if strict {
+        append_strict_preflight_warnings(&mut warnings, &scene, typography);
+    }
     append_fallback_warnings(&mut warnings, &fallbacks);
     Ok(ExportedArtifact {
         target_id: id.as_str().to_owned(),

@@ -396,7 +396,10 @@ pub fn check_button_no_trailing_ellipsis(meta: &FrameInspectMeta) -> Vec<ParityV
     violations
 }
 
-fn is_user_content_widget(widget_id: &str) -> bool {
+/// Returns `true` when `widget_id` identifies a user-content or dynamic-data slot (sheet titles,
+/// recent file names, column headers, constant values, status notices) rather than fixed UI chrome.
+#[must_use]
+pub fn is_user_content_widget(widget_id: &str) -> bool {
     const USER_CONTENT_PREFIXES: &[&str] = &[
         "nav.sheet.",
         "nav.item.",

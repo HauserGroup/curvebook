@@ -34,7 +34,10 @@ pub use options::{
 };
 use pdf::{PdfExportParams, export_pdf_artifact};
 use raster::{RasterCodec, RasterExportParams, export_emf_artifact, export_raster_artifact};
-use resolve::{append_fallback_warnings, check_cancelled, compile_visual_scene_for_export_with_typography, resolve_visual_scene};
+use resolve::{
+    append_fallback_warnings, append_strict_preflight_warnings, check_cancelled, compile_visual_scene_for_export_with_typography,
+    resolve_visual_scene,
+};
 pub use resolve::{
     compile_visual_scene_for_sheet, compile_visual_scene_for_sheet_with_typography, find_sheet_id_by_name, resolve_csv_export_target,
     resolve_csv_export_target_with_tab_index, resolve_json_target_by_name_or_id, resolve_preview_sheet_id, resolve_strict_raster_target,
@@ -345,6 +348,49 @@ pub struct ExportArtifactRequest {
     pub target: ExportTarget,
     /// Output format and options.
     pub format: ExportArtifactFormat,
+    /// When `true`, refuse the export with a structured [`EngineError`] (`ErrorCode::Conflict`)
+    /// before returning or writing any bytes if any non-informational degradation warning occurred
+    /// (font fallback, missing glyphs, rejected embedded font, omitted fitted curve, missing/invalid
+    /// image, or publication preflight warning).
+    pub strict: bool,
+}
+
+impl ExportArtifactRequest {
+    /// Construct a non-strict export request for `target` and `format`.
+    #[must_use]
+    pub const fn new(target: ExportTarget, format: ExportArtifactFormat) -> Self {
+        Self { target, format, strict: false }
+    }
+}
+
+fn is_informational_export_warning(code: &str) -> bool {
+    code == "custom_bracket_labels"
+}
+
+/// Enforce strict publication export mode on a compiled/rendered [`ExportedArtifact`].
+///
+/// # Errors
+/// Returns [`EngineError`] with [`ErrorCode::Conflict`] and structured `details.issues` whenever
+/// `artifact.warnings` contains any non-informational degradation warning.
+pub fn enforce_strict_export(artifact: &ExportedArtifact, context: &str) -> Result<(), EngineError> {
+    let issues: Vec<&ChartWarning> = artifact.warnings.iter().filter(|w| !is_informational_export_warning(&w.code)).collect();
+    if issues.is_empty() {
+        return Ok(());
+    }
+    let summary = issues.iter().map(|w| format!("{}: {}", w.code, w.message)).collect::<Vec<_>>().join("; ");
+    let issue_json: Vec<serde_json::Value> = issues.iter().map(|w| json!({ "code": w.code, "message": w.message })).collect();
+    Err(EngineError::with_code(
+        ErrorCode::Conflict,
+        format!("strict export refused `{context}` ({} issue{}): {summary}", issues.len(), if issues.len() == 1 { "" } else { "s" }),
+    )
+    .with_remediation("Resolve the listed typography, fitted-curve, image, or preflight issues, or omit `strict` / `--strict` to permit warnings.")
+    .with_details(json!({
+        "strict_export_refused": true,
+        "context": context,
+        "target_id": artifact.target_id,
+        "issue_count": issues.len(),
+        "issues": issue_json,
+    })))
 }
 
 /// Pixel dimensions and DPI metadata for raster exports.
@@ -447,13 +493,16 @@ pub fn export_document_artifact_with_typography(
     context: &str,
 ) -> Result<ExportedArtifact, EngineError> {
     check_cancelled(cancelled, context)?;
-    match &request.format {
+    let artifact = match &request.format {
         ExportArtifactFormat::Svg { options } => {
             let (id, scene) = resolve_visual_scene(doc, &request.target, typography)?;
             check_cancelled(cancelled, context)?;
             let mut fallbacks: Vec<ExportFallbackEvent> = Vec::new();
             let svg = render_svg_with_typography(&scene, options, typography, Some(&mut fallbacks))?;
             let mut warnings = scene.warnings.clone();
+            if request.strict {
+                append_strict_preflight_warnings(&mut warnings, &scene, typography);
+            }
             if options.embed_fonts && !options.outline_text && !typography.has_primary_face() && !curvebook_svg::has_embeddable_bundled_fonts() {
                 warnings.push(ChartWarning::new(
                     "svg_embed_fonts_unavailable",
@@ -474,7 +523,7 @@ pub fn export_document_artifact_with_typography(
         ExportArtifactFormat::Pdf { options, all_graphs, sheet_ids } => export_pdf_artifact(
             doc,
             &request.target,
-            &PdfExportParams { options, all_graphs: *all_graphs, sheet_ids: sheet_ids.as_deref() },
+            &PdfExportParams { options, all_graphs: *all_graphs, sheet_ids: sheet_ids.as_deref(), strict: request.strict },
             typography,
             cancelled,
             context,
@@ -527,12 +576,18 @@ pub fn export_document_artifact_with_typography(
             cancelled,
             context,
         ),
-        ExportArtifactFormat::Emf { require_kind } => export_emf_artifact(doc, &request.target, *require_kind, typography, cancelled, context),
+        ExportArtifactFormat::Emf { require_kind } => {
+            export_emf_artifact(doc, &request.target, *require_kind, request.strict, typography, cancelled, context)
+        }
         ExportArtifactFormat::Csv { options, tab_id, tab_index, tidy } => {
             export_csv_artifact(doc, &request.target, options, tab_id.as_deref(), *tab_index, *tidy)
         }
         ExportArtifactFormat::Json { pretty } => export_json_artifact(doc, &request.target, *pretty),
-        ExportArtifactFormat::Pptx(pptx_req) => export_pptx_artifact_with_typography(doc, pptx_req, typography, cancelled, context),
-        ExportArtifactFormat::Docx(docx_req) => export_docx_artifact_with_typography(doc, docx_req, typography, cancelled, context),
+        ExportArtifactFormat::Pptx(pptx_req) => export_pptx_artifact_with_typography(doc, pptx_req, request.strict, typography, cancelled, context),
+        ExportArtifactFormat::Docx(docx_req) => export_docx_artifact_with_typography(doc, docx_req, request.strict, typography, cancelled, context),
+    }?;
+    if request.strict {
+        enforce_strict_export(&artifact, context)?;
     }
+    Ok(artifact)
 }

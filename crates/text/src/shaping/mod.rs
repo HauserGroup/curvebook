@@ -29,9 +29,9 @@ use crate::BUNDLED_FONTS;
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline, outline_ttf_glyph_unit_em_by_gid};
 use crate::markup::{RichText, SpanSlope, SpanWeight, TextDirection, parse_markup};
 use crate::metrics::{
-    RICH_TEXT_LINE_HEIGHT_MULT, SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale, infer_base_direction,
-    infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char, is_wide_cjk, next_font_cache_id,
-    reorder_rich_text_bidi_with_direction, rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
+    RICH_TEXT_LINE_HEIGHT_MULT, SfntFaceMeta, TrueTypeFaceHeader, TrueTypeFont, core14_advance_em, effective_span_scale,
+    font_ref_has_vector_outlines, infer_base_direction, infer_text_direction, inspect_sfnt_face_meta, is_combining_mark, is_invisible_ignorable_char,
+    is_wide_cjk, next_font_cache_id, reorder_rich_text_bidi_with_direction, rich_contains_rtl, script_baseline_offset_pt, split_rich_text_lines,
 };
 
 const BASE_UI_DPI: f64 = 96.0;
@@ -1101,6 +1101,9 @@ pub(super) fn build_loaded_face(
     source_tier: FontSourceTier,
     is_script_fallback: bool,
 ) -> Option<Arc<LoadedFontFace>> {
+    if !font_ref_has_vector_outlines(&font_ref) {
+        return None;
+    }
     let ttf = TrueTypeFont::from_font_ref(font_ref).ok()?;
     let upem = f64::from(ttf.units_per_em().max(1));
     let ascent_em = (f64::from(ttf.ascent()) / upem).clamp_or_lo(0.5, 1.25);

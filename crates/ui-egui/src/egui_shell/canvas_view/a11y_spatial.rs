@@ -352,20 +352,67 @@ impl LiveRegionQueue {
     }
 }
 
+/// Duration (in `egui` input seconds) that a polite live-region announcement stays `Live::Polite`
+/// in the AccessKit tree before expiring back to `Live::Off`.
+pub const LIVE_REGION_TTL_SECS: f64 = 3.0;
+
+#[derive(Debug, Clone, Copy)]
+struct LiveAnnouncementFirstSeen {
+    seq: u64,
+    first_seen_secs: f64,
+}
+
 /// Emit an AccessKit `Live::Polite` (`Role::Status`) live-region node without stealing focus or
 /// altering visual layout (`I9.4`, `I9.6`).
-pub fn emit_polite_live_region(ui: &mut egui::Ui, id_salt: &str, region_label: &str, latest_message: Option<&str>) {
+///
+/// Active announcements are keyed by `(id_salt, announcement.seq)` so identical consecutive
+/// messages produce a distinct AccessKit node ID and are re-spoken by screen readers, and expire
+/// cleanly back to `Live::Off` after [`LIVE_REGION_TTL_SECS`] seconds of `egui` input time.
+pub fn emit_polite_live_region(ui: &mut egui::Ui, id_salt: &str, region_label: &str, latest_announcement: Option<&UiLiveAnnouncement>) {
     let anchor = ui.min_rect().min;
     let rect = Rect::from_min_size(anchor, vec2(1.0, 1.0));
-    let id = Id::unique(("curvebook_a11y_live_region", id_salt));
+    let active_announcement = latest_announcement.and_then(|ann| {
+        let trimmed = ann.message.trim();
+        (!trimmed.is_empty()).then_some((ann.seq, trimmed))
+    });
+
+    let live_payload = active_announcement.and_then(|(seq, trimmed)| {
+        let now_secs = ui.ctx().input(|i| i.time);
+        let state_id = Id::unique(("curvebook_a11y_live_region_first_seen", id_salt));
+        let first_seen_secs = ui.ctx().data_mut(|d| {
+            if let Some(prev) = d.get_temp::<LiveAnnouncementFirstSeen>(state_id)
+                && prev.seq == seq
+            {
+                return prev.first_seen_secs;
+            }
+            d.insert_temp(state_id, LiveAnnouncementFirstSeen { seq, first_seen_secs: now_secs });
+            now_secs
+        });
+        let age_secs = now_secs - first_seen_secs;
+        if age_secs.is_finite() && (0.0..LIVE_REGION_TTL_SECS).contains(&age_secs) {
+            let remaining = (LIVE_REGION_TTL_SECS - age_secs).max(0.0);
+            if let Ok(delay) = std::time::Duration::try_from_secs_f64(remaining)
+                && !delay.is_zero()
+            {
+                ui.ctx().request_repaint_after(delay);
+            }
+            Some((seq, trimmed))
+        } else {
+            None
+        }
+    });
+
+    let id = match live_payload {
+        Some((seq, _)) => Id::unique(("curvebook_a11y_live_region", id_salt, seq)),
+        None => Id::unique(("curvebook_a11y_live_region", id_salt)),
+    };
     let resp = ui.interact(rect, id, Sense::empty());
-    let trimmed = latest_message.map(str::trim).filter(|s| !s.is_empty());
-    let text = trimmed.unwrap_or(region_label);
+    let is_live = live_payload.is_some();
+    let text = live_payload.map_or(region_label, |(_, msg)| msg);
     let ak_widget_text = text.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, ak_widget_text.clone()));
     let ak_label = text.to_owned();
     let ak_desc = region_label.to_owned();
-    let is_live = trimmed.is_some();
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_role(egui::accesskit::Role::Status);
         if is_live {
@@ -672,5 +719,61 @@ mod tests {
         let cues = compute_spatial_cues(&items, &order, [f64::NAN, -10.0], "en");
         assert_eq!(cues.len(), 2);
         assert_eq!(cues[0].relative_position, "center");
+    }
+
+    #[test]
+    fn polite_live_region_assigns_distinct_node_ids_expires_after_ttl_and_preserves_status_role() -> Result<(), &'static str> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_live =
+            |time_secs: f64, ann: Option<&UiLiveAnnouncement>| -> Option<(egui::accesskit::NodeId, egui::accesskit::Node, std::time::Duration)> {
+                let raw = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0))),
+                    time: Some(time_secs),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    emit_polite_live_region(ui, "canvas_primary", "Canvas status", ann);
+                });
+                out.textures_delta.clear();
+                let repaint_after = out.viewport_output.values().next().map_or(std::time::Duration::MAX, |vp| vp.repaint_delay);
+                let ak = out.platform_output.accesskit_update?;
+                let (node_id, node) = ak.nodes.into_iter().find(|(_, n)| n.role() == egui::accesskit::Role::Status)?;
+                Some((node_id, node, repaint_after))
+            };
+
+        let mut queue = LiveRegionQueue::default();
+        queue.push_polite("canvas", "Panel nudged right", None);
+        let first_ann = queue.latest().cloned();
+
+        // First announcement at t=1.0s: Live::Polite, Role::Status, repaint scheduled <= 3.0s.
+        let (id1, node1, repaint1) = run_live(1.0, first_ann.as_ref()).ok_or("expected Status live region node for first announcement")?;
+        assert_eq!(node1.role(), egui::accesskit::Role::Status);
+        assert_eq!(node1.live(), Some(egui::accesskit::Live::Polite));
+        assert_eq!(node1.label(), Some("Panel nudged right"));
+        assert!(repaint1 <= std::time::Duration::from_millis(3000));
+
+        // Still live at t=3.5s (2.5s elapsed < 3.0s TTL) with remaining repaint scheduled (~0.5s).
+        let (id1_still, node1_still, repaint_mid) = run_live(3.5, first_ann.as_ref()).ok_or("expected Status live region node while within TTL")?;
+        assert_eq!(id1_still, id1);
+        assert_eq!(node1_still.live(), Some(egui::accesskit::Live::Polite));
+        assert!(repaint_mid <= std::time::Duration::from_millis(600));
+
+        // Expired at t=4.0s (3.0s elapsed >= 3.0s TTL): transitions cleanly to Live::Off with Role::Status.
+        let (_id_expired, node_expired, _) = run_live(4.0, first_ann.as_ref()).ok_or("expected Status live region node after TTL expiry")?;
+        assert_eq!(node_expired.role(), egui::accesskit::Role::Status);
+        assert_eq!(node_expired.live(), Some(egui::accesskit::Live::Off));
+        assert_eq!(node_expired.label(), Some("Canvas status"));
+
+        // Second consecutive identical announcement at t=4.5s gets a distinct AccessKit node ID.
+        queue.push_polite("canvas", "Panel nudged right", None);
+        let second_ann = queue.latest().cloned();
+        let (id2, node2, _) = run_live(4.5, second_ann.as_ref()).ok_or("expected Status live region node for second identical announcement")?;
+        assert_ne!(id1, id2, "identical consecutive announcements must emit distinct AccessKit node IDs");
+        assert_eq!(node2.role(), egui::accesskit::Role::Status);
+        assert_eq!(node2.live(), Some(egui::accesskit::Live::Polite));
+        assert_eq!(node2.label(), Some("Panel nudged right"));
+        Ok(())
     }
 }

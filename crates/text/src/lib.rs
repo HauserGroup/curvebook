@@ -42,10 +42,10 @@ pub use markup::{
 };
 pub use metrics::{
     RICH_TEXT_LINE_HEIGHT_MULT, ScriptMetrics, SfntVariationAxis, SfntVerticalMetricsEm, TextMetricsPt, TrueTypeFont, TrueTypeFontInfo,
-    VisualBidiSpan, build_minimal_truetype_font, char_advance_pt_with_typography, effective_span_scale, has_bundled_or_ttf_font,
-    is_invisible_ignorable_char, measure_text_pt, measure_text_pt_with_typography, measure_text_pt_with_typography_and_ctx, parse_truetype_font_info,
-    reorder_rich_text_bidi_with_logical, script_baseline_offset_pt, sfnt_variation_axes, sfnt_vertical_metrics_em, strip_invisible_chars,
-    system_cjk_font_candidates,
+    VisualBidiSpan, build_minimal_truetype_font, char_advance_pt_with_typography, effective_span_scale, font_ref_has_vector_outlines,
+    has_bundled_or_ttf_font, is_invisible_ignorable_char, measure_text_pt, measure_text_pt_with_typography, measure_text_pt_with_typography_and_ctx,
+    parse_truetype_font_info, reorder_rich_text_bidi_with_logical, script_baseline_offset_pt, sfnt_face_has_vector_outlines, sfnt_variation_axes,
+    sfnt_vertical_metrics_em, strip_invisible_chars, system_cjk_font_candidates,
 };
 pub use number::{
     LocaleNumberPolicy, format_axis_tick, format_axis_tick_fixed, format_axis_tick_series, format_axis_tick_series_with_options,

@@ -1052,7 +1052,11 @@ fn headless_and_live_attach_share_result_sheet_and_overview_schema() -> TestResu
                 let sid = params.get("sheet_id").and_then(Value::as_str).map(SheetId::new);
                 let art = export_document_artifact(
                     doc,
-                    &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(sid), format: ExportArtifactFormat::Json { pretty: false } },
+                    &ExportArtifactRequest {
+                        target: ExportTarget::AutoOrExplicit(sid),
+                        format: ExportArtifactFormat::Json { pretty: false },
+                        strict: false,
+                    },
                     None,
                     "parity",
                 )
@@ -1267,7 +1271,7 @@ fn canonical_script_headless_vs_live_attach_schema_parity() -> TestResult {
                 };
                 let art = export_document_artifact(
                     doc,
-                    &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(sid), format },
+                    &ExportArtifactRequest { target: ExportTarget::AutoOrExplicit(sid), format, strict: false },
                     None,
                     "cb091",
                 )

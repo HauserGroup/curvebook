@@ -6,13 +6,13 @@
 
 use std::sync::Arc;
 
-use harfrust::{Buffer, ClusterLevel, Direction, Feature, Font as HarfFont, ShapeOptions, ShaperFont, Tag};
+use harfrust::{ClusterLevel, Direction, Feature, Font as HarfFont, Script, ShapeOptions, ShapePlan, ShapePlanKey, ShaperFont, Tag};
 
 use crate::glyph_paths::{GlyphOutlineCmd, has_cleanroom_vector_outline, materialize_unit_em_outline};
 use crate::markup::{SpanSlope, SpanWeight, TextDirection, shape_bidi_runs};
 use crate::metrics::{is_combining_mark, is_invisible_ignorable_char, is_wide_cjk};
 
-use super::layout_ctx::{BoundedFifoCache, TextLayoutContext, with_thread_layout_ctx};
+use super::layout_ctx::{BoundedFifoCache, ShapePlanCacheKey, TextLayoutContext, with_thread_layout_ctx};
 use super::{
     ExportFallbackEvent, ExportTypography, FontBytes, FontFallbackSource, FontFamilyKind, LoadedFontFace, MAX_OUTLINE_CACHE_ENTRIES, OutlineCacheKey,
     ShapeCharCtx, ShapedGlyphRun, SystemFontSet, is_curvebook_symbol_fallback_face, is_tabular_numeral_char, record_fallback_event,
@@ -96,11 +96,16 @@ impl LoadedFontFace {
 }
 
 /// Shape a contiguous UTF-8 `text` run against a single SFNT `face` using `harfrust`,
-/// reusing `buf` and writing glyphs into `out` without allocating on steady-state calls (`CB-1295`).
+/// reusing `layout_ctx.harf_buf`, `layout_ctx.shape_plans`, and `layout_ctx.ot_glyph_scratch`
+/// without allocating on steady-state calls (`CB-1295`).
 ///
-/// Returns `false` if the face cannot be parsed by `harfrust`, shaping fails, or a glyph ID
+/// Returns `false` if the face cannot be parsed by `harfrust`, shaping fails, the shaper's
+/// buffer allocation/work budget was exhausted (`!buf.allocation_successful()`), or a glyph ID
 /// exceeds `u16::MAX`.
-pub(crate) fn shape_sfnt_run_into(face: &LoadedFontFace, text: &str, opts: OtRunOptions, buf: &mut Buffer, out: &mut Vec<OtShapedGlyph>) -> bool {
+pub(crate) fn shape_sfnt_run_into(face: &LoadedFontFace, text: &str, opts: OtRunOptions, layout_ctx: &mut TextLayoutContext) -> bool {
+    let buf = &mut layout_ctx.harf_buf;
+    let shape_plans = &mut layout_ctx.shape_plans;
+    let out = &mut layout_ctx.ot_glyph_scratch;
     out.clear();
     if text.is_empty() {
         return true;
@@ -113,6 +118,9 @@ pub(crate) fn shape_sfnt_run_into(face: &LoadedFontFace, text: &str, opts: OtRun
     buf.clear();
     buf.set_cluster_level(ClusterLevel::MonotoneCharacters);
     buf.push_str(text);
+    if !buf.allocation_successful() {
+        return false;
+    }
 
     let dir = match opts.direction {
         TextDirection::Ltr => Direction::LeftToRight,
@@ -126,8 +134,31 @@ pub(crate) fn shape_sfnt_run_into(face: &LoadedFontFace, text: &str, opts: OtRun
     let tnum_feat = Feature::new(Tag::new(b"tnum"), 1, ..);
     let features: &[Feature] = if opts.tabular_nums { &[kern_feat, tnum_feat] } else { &[kern_feat] };
 
+    let cached_plan = if dir != Direction::Invalid {
+        let script = buf.script().filter(|s| *s != Script::UNKNOWN);
+        let language = buf.language();
+        let key = ShapePlanCacheKey {
+            face_uid: face.face_uid,
+            script,
+            direction: dir,
+            language: language.cloned(),
+            tabular_nums: opts.tabular_nums,
+            kerning: opts.kerning,
+        };
+        let plan_key = ShapePlanKey::new(harf_font, script, dir).language(language).features(features);
+        let hit = shape_plans.get_ref(&key).is_some_and(|plan| plan_key.matches(plan));
+        if hit {
+            shape_plans.get_ref(&key)
+        } else {
+            let compiled = ShapePlan::new(harf_font, dir, script, language, features);
+            shape_plans.insert_and_get(key, compiled)
+        }
+    } else {
+        None
+    };
+
     let shaper = ShaperFont::new(harf_font);
-    if harfrust::shape(&shaper, buf, ShapeOptions::new().features(features)).is_err() {
+    if harfrust::shape(&shaper, buf, ShapeOptions::new().plan(cached_plan).features(features)).is_err() || !buf.allocation_successful() {
         return false;
     }
 
@@ -321,7 +352,7 @@ impl SystemFontSet {
         let is_mono = ctx.style.family == FontFamilyKind::UiMono;
         let use_tabular = ctx.style.tabular_nums || ctx.style.family == FontFamilyKind::GridTabular;
         let opts = OtRunOptions { direction, tabular_nums: use_tabular, kerning: !is_mono };
-        if !shape_sfnt_run_into(face, slice, opts, &mut layout_ctx.harf_buf, &mut layout_ctx.ot_glyph_scratch) {
+        if !shape_sfnt_run_into(face, slice, opts, layout_ctx) {
             return false;
         }
 
@@ -460,13 +491,7 @@ impl ExportTypography {
             };
             if let Some(tier) = tier_opt
                 && let Some(face) = self.export_face_for_tier(weight, slope, tier)
-                && shape_sfnt_run_into(
-                    face,
-                    slice,
-                    OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true },
-                    &mut layout_ctx.harf_buf,
-                    &mut layout_ctx.ot_glyph_scratch,
-                )
+                && shape_sfnt_run_into(face, slice, OtRunOptions { direction: TextDirection::Ltr, tabular_nums: false, kerning: true }, layout_ctx)
             {
                 self.record_tier_fallback_for_slice(tier, face, slice, fallbacks);
                 for &ot in &layout_ctx.ot_glyph_scratch {
@@ -620,3 +645,7 @@ impl SystemFontSet {
         None
     }
 }
+
+#[cfg(test)]
+#[path = "ot_shape_tests.rs"]
+mod tests;

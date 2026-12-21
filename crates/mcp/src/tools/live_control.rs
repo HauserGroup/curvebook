@@ -269,7 +269,7 @@ pub(super) fn ui_command_requires_attach_error(command_id: &str) -> EngineError 
         .with_remediation("Attach `--control-port <port>` to a live desktop session or invoke a headless engine command.")
 }
 
-fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
+pub(super) fn is_readonly_ui_catalog_command(command_id: &str) -> bool {
     if let Some(spec) = UI_COMMANDS.iter().find(|s| s.id == command_id) {
         let engine_ids = spec.headless.engine_commands();
         if !engine_ids.is_empty()
@@ -526,13 +526,85 @@ pub(super) mod control_client {
         method == "app.quit" || (method == "engine.execute" && params.get("command_id").and_then(Value::as_str) == Some("app.quit"))
     }
 
+    fn perform_mutual_auth_handshake_with_nonce<R: BufRead, W: Write>(
+        reader: &mut R,
+        writer: &mut W,
+        auth: &curvebook_platform::ControlAuth,
+        client_nonce: [u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES],
+        max_response_bytes: usize,
+    ) -> Result<(), StructuredErrorPayload> {
+        let challenge_env = serde_json::json!({
+            "id": "mcp-auth-1",
+            "method": "auth_challenge",
+            "params": { "client_nonce": curvebook_platform::encode_hex_32(&client_nonce) },
+        });
+        let challenge_bytes = serde_json::to_vec(&challenge_env)
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control auth_challenge: {err}")))?;
+        writer.write_all(&challenge_bytes).and_then(|()| writer.write_all(b"\n")).and_then(|()| writer.flush()).map_err(|err| {
+            StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth_challenge write failed: {err}")).with_retryable(true)
+        })?;
+
+        let challenge_line = read_bounded_line(reader, max_response_bytes).map_err(read_line_error_to_payload)?;
+        let challenge_resp: ControlResponse = serde_json::from_slice(&challenge_line)
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
+        if challenge_resp.id != "mcp-auth-1" {
+            return Err(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("mismatched control auth response id '{}'", challenge_resp.id)));
+        }
+        if !challenge_resp.ok {
+            return Err(parse_control_error(challenge_resp.error, challenge_resp.error_detail));
+        }
+        let server_nonce =
+            challenge_resp.result.get("server_nonce").and_then(Value::as_str).and_then(curvebook_platform::decode_hex_32).ok_or_else(|| {
+                StructuredErrorPayload::new(ErrorCode::CorruptData, "invalid control auth_challenge response: missing or malformed server_nonce")
+            })?;
+        let server_proof =
+            challenge_resp.result.get("server_proof").and_then(Value::as_str).and_then(curvebook_platform::decode_hex_32).ok_or_else(|| {
+                StructuredErrorPayload::new(ErrorCode::CorruptData, "invalid control auth_challenge response: missing or malformed server_proof")
+            })?;
+        // Verify server proof BEFORE sending any client proof or secret-derived bytes.
+        if !auth.verify_server_proof(&client_nonce, &server_nonce, &server_proof) {
+            return Err(StructuredErrorPayload::new(
+                ErrorCode::BadInput,
+                "unauthorized: control server proof mismatch (wrong token or unexpected listener on loopback port)",
+            )
+            .with_remediation(
+                "Pass matching --control-token-file <path>, set CURVEBOOK_CONTROL_TOKEN, or verify control-<port>.token in the config directory.",
+            ));
+        }
+
+        let client_proof = auth.client_proof(&client_nonce, &server_nonce);
+        let response_env = serde_json::json!({
+            "id": "mcp-auth-2",
+            "method": "auth_response",
+            "params": { "client_proof": curvebook_platform::encode_hex_32(&client_proof) },
+        });
+        let response_bytes = serde_json::to_vec(&response_env)
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control auth_response: {err}")))?;
+        writer.write_all(&response_bytes).and_then(|()| writer.write_all(b"\n")).and_then(|()| writer.flush()).map_err(|err| {
+            StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth_response write failed: {err}")).with_retryable(true)
+        })?;
+
+        let auth_line = read_bounded_line(reader, max_response_bytes).map_err(read_line_error_to_payload)?;
+        let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
+            .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
+        if auth_resp.id != "mcp-auth-2" {
+            return Err(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("mismatched control auth response id '{}'", auth_resp.id)));
+        }
+        if !auth_resp.ok {
+            return Err(parse_control_error(auth_resp.error, auth_resp.error_detail));
+        }
+        Ok(())
+    }
+
     impl PooledControlConnection {
         fn connect(port: u16, token: Option<&str>, io_timeout: Duration) -> Result<Self, StructuredErrorPayload> {
             if port == 0 {
                 return Err(StructuredErrorPayload::new(ErrorCode::BadInput, "control port must be in 1..=65535"));
             }
-            let validated_token =
-                token.map(validate_control_token).transpose().map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err))?;
+            let validated_auth = token
+                .map(curvebook_platform::ControlAuth::from_token)
+                .transpose()
+                .map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err.to_string()))?;
             let addr = SocketAddr::from(([127, 0, 0, 1], port));
             let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|err| {
                 StructuredErrorPayload::new(ErrorCode::IoError, format!("failed to connect to desktop control port 127.0.0.1:{port}: {err}"))
@@ -548,32 +620,14 @@ pub(super) mod control_client {
                 .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control stream clone failed: {err}")).with_retryable(true))?;
             let mut reader = BufReader::new(reader_stream);
 
-            if let Some(ref tok) = validated_token {
-                let auth_env = serde_json::json!({
-                    "id": "mcp-auth",
-                    "method": "auth",
-                    "params": { "token": tok },
-                });
-                let auth_bytes = serde_json::to_vec(&auth_env)
-                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control auth: {err}")))?;
-                stream.write_all(&auth_bytes).and_then(|()| stream.write_all(b"\n")).and_then(|()| stream.flush()).map_err(|err| {
-                    StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true)
-                })?;
-                let auth_line = read_bounded_line(&mut reader, MAX_CONTROL_RESPONSE_BYTES).map_err(read_line_error_to_payload)?;
-                let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
-                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
-                if auth_resp.id != "mcp-auth" {
-                    return Err(StructuredErrorPayload::new(
-                        ErrorCode::CorruptData,
-                        format!("mismatched control auth response id '{}'", auth_resp.id),
-                    ));
-                }
-                if !auth_resp.ok {
-                    return Err(parse_control_error(auth_resp.error, auth_resp.error_detail));
-                }
+            if let Some(ref auth) = validated_auth {
+                let client_nonce = curvebook_platform::ControlAuth::generate_nonce()
+                    .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to generate control auth nonce: {err}")))?;
+                perform_mutual_auth_handshake_with_nonce(&mut reader, &mut stream, auth, client_nonce, MAX_CONTROL_RESPONSE_BYTES)?;
             }
 
-            Ok(Self { port, stream, reader, last_used: Instant::now(), next_req_seq: 1, authenticated_token: validated_token })
+            let authenticated_token = validated_auth.map(|auth| auth.as_str().to_owned());
+            Ok(Self { port, stream, reader, last_used: Instant::now(), next_req_seq: 1, authenticated_token })
         }
 
         fn is_reusable(&self, port: u16, token: Option<&str>) -> bool {
@@ -802,55 +856,30 @@ pub(super) mod control_client {
     }
 
     #[cfg(test)]
-    pub(crate) fn send_control_envelope_on_io<R: Read, W: Write>(
+    pub(crate) fn send_control_with_nonce_on_io<R: Read, W: Write>(
         reader_io: &mut R,
         writer_io: &mut W,
         token: Option<&str>,
+        client_nonce: [u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES],
         method: &str,
         params: Value,
         max_response_bytes: usize,
     ) -> Result<Value, StructuredErrorPayload> {
+        let mut reader = BufReader::new(reader_io);
+        if let Some(tok) = token {
+            let auth =
+                curvebook_platform::ControlAuth::from_token(tok).map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err.to_string()))?;
+            perform_mutual_auth_handshake_with_nonce(&mut reader, writer_io, &auth, client_nonce, max_response_bytes)?;
+        }
+
         let req_id = String::from("mcp-1");
         let mut envelope = Map::new();
         envelope.insert(String::from("id"), Value::String(req_id.clone()));
-        if let Some(tok) = token {
-            let validated = validate_control_token(tok).map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err))?;
-            envelope.insert(String::from("token"), Value::String(validated));
-        }
         envelope.insert(String::from("method"), Value::String(method.to_owned()));
         envelope.insert(String::from("params"), params);
 
         let payload = serde_json::to_vec(&Value::Object(envelope))
             .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control request: {err}")))?;
-
-        let mut reader = BufReader::new(reader_io);
-        if payload.len() > 32 * 1024
-            && let Some(tok) = token
-        {
-            let validated = validate_control_token(tok).map_err(|err| StructuredErrorPayload::new(ErrorCode::BadInput, err))?;
-            let auth_env = serde_json::json!({
-                "id": "mcp-auth",
-                "method": "auth",
-                "params": { "token": validated },
-            });
-            let auth_bytes = serde_json::to_vec(&auth_env)
-                .map_err(|err| StructuredErrorPayload::new(ErrorCode::InternalError, format!("failed to encode control auth: {err}")))?;
-            writer_io
-                .write_all(&auth_bytes)
-                .and_then(|()| writer_io.write_all(b"\n"))
-                .and_then(|()| writer_io.flush())
-                .map_err(|err| StructuredErrorPayload::new(ErrorCode::IoError, format!("control auth write failed: {err}")).with_retryable(true))?;
-            let auth_line = read_bounded_line(&mut reader, max_response_bytes).map_err(read_line_error_to_payload)?;
-            let auth_resp: ControlResponse = serde_json::from_slice(&auth_line)
-                .map_err(|err| StructuredErrorPayload::new(ErrorCode::CorruptData, format!("invalid control auth response JSON: {err}")))?;
-            if auth_resp.id != "mcp-auth" {
-                return Err(StructuredErrorPayload::new(ErrorCode::CorruptData, format!("mismatched control auth response id '{}'", auth_resp.id)));
-            }
-            if !auth_resp.ok {
-                return Err(parse_control_error(auth_resp.error, auth_resp.error_detail));
-            }
-        }
-
         writer_io
             .write_all(&payload)
             .and_then(|()| writer_io.write_all(b"\n"))
@@ -867,6 +896,26 @@ pub(super) mod control_client {
             return Err(parse_control_error(resp.error, resp.error_detail));
         }
         Ok(resp.result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn send_control_envelope_on_io<R: Read, W: Write>(
+        reader_io: &mut R,
+        writer_io: &mut W,
+        token: Option<&str>,
+        method: &str,
+        params: Value,
+        max_response_bytes: usize,
+    ) -> Result<Value, StructuredErrorPayload> {
+        send_control_with_nonce_on_io(
+            reader_io,
+            writer_io,
+            token,
+            [0x42_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES],
+            method,
+            params,
+            max_response_bytes,
+        )
     }
 
     fn attach_batch_header_details(mut payload: StructuredErrorPayload, raw_error: Option<&str>) -> StructuredErrorPayload {
@@ -988,167 +1037,5 @@ pub(super) mod control_client {
             buf.extend_from_slice(avail);
             reader.consume(take);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::io::{BufRead, BufReader, ErrorKind, Write};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
-    use std::time::Duration;
-
-    use serde_json::{Value, json};
-
-    use super::control_client::POOL_IDLE_RECYCLE;
-    use crate::tools::McpServerState;
-
-    #[test]
-    fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and_refreshes_stale_token() {
-        let listener = match TcpListener::bind("127.0.0.1:0") {
-            Ok(l) => l,
-            Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
-            Err(err) => panic!("bind loopback: {err}"),
-        };
-        let addr = listener.local_addr().expect("local_addr");
-        let port = addr.port();
-        match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
-            Ok(s) => {
-                drop(s);
-                let _ = listener.accept();
-            }
-            Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
-            Err(err) => panic!("probe connect: {err}"),
-        }
-
-        let accept_count = Arc::new(AtomicUsize::new(0));
-        let auth_count = Arc::new(AtomicUsize::new(0));
-        let accept_c = Arc::clone(&accept_count);
-        let auth_c = Arc::clone(&auth_count);
-
-        let server = thread::spawn(move || {
-            // Expect 4 accepted connections:
-            // 1) initial keep-alive conn serving 3 RPCs (ping, doc.inspect, ui.state) -> client recycles after idle
-            // 2) recycled conn serving 1 RPC (ping) + app.quit -> client drops on quit
-            // 3) stale-token conn rejected with unauthorized
-            // 4) refreshed-token conn serving 1 RPC (ping) + drop-after-write mutating test (drops without reply)
-            // 5) read-only mid-flight EOF retry test (drops first conn after read, succeeds on reconnect)
-            let mut conn_idx = 0_usize;
-            while let Ok((mut stream, _)) = listener.accept() {
-                conn_idx += 1;
-                accept_c.fetch_add(1, Ordering::SeqCst);
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                let mut authed = false;
-                loop {
-                    let mut line = String::new();
-                    let n = reader.read_line(&mut line).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    let req: Value = serde_json::from_str(&line).expect("req json");
-                    let id = req["id"].as_str().unwrap_or("").to_owned();
-                    let method = req["method"].as_str().unwrap_or("");
-                    if method == "auth" {
-                        auth_c.fetch_add(1, Ordering::SeqCst);
-                        let tok = req["params"]["token"].as_str().unwrap_or("");
-                        if tok == "fresh-tok" {
-                            authed = true;
-                            let resp = json!({ "id": id, "ok": true, "result": { "authenticated": true } });
-                            let _ = writeln!(stream, "{resp}");
-                            let _ = stream.flush();
-                            continue;
-                        }
-                        let resp = json!({
-                            "id": id,
-                            "ok": false,
-                            "error": "unauthorized: invalid control token",
-                            "error_detail": { "code": "unauthorized", "message": "unauthorized: invalid control token" }
-                        });
-                        let _ = writeln!(stream, "{resp}");
-                        let _ = stream.flush();
-                        break;
-                    }
-                    assert!(authed, "every request on conn #{conn_idx} must arrive after upfront auth handshake");
-                    if method == "drop.mutating" || (method == "ping" && req["params"]["drop_once"] == json!(true) && conn_idx == 5) {
-                        // Simulate server dropping connection AFTER reading request bytes.
-                        break;
-                    }
-                    let resp = json!({ "id": id, "ok": true, "result": { "method": method, "id": id, "conn": conn_idx } });
-                    let _ = writeln!(stream, "{resp}");
-                    let _ = stream.flush();
-                    if method == "app.quit" || method == "test.stop" {
-                        return;
-                    }
-                }
-            }
-        });
-
-        let mut state = McpServerState::with_control_port(port).expect("port");
-        let resolve_calls = Arc::new(AtomicUsize::new(0));
-        let resolve_c = Arc::clone(&resolve_calls);
-        let mut resolver = move |_p: u16| {
-            resolve_c.fetch_add(1, Ordering::SeqCst);
-            Ok(Some(String::from("fresh-tok")))
-        };
-
-        // 1. Three sequential RPCs reuse ONE TCP connection, ONE upfront auth handshake, ONE token resolution, monotonic IDs.
-        let r1 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r1");
-        let r2 = state.send_live_control_with_resolver("doc.inspect", json!({}), &mut resolver).expect("r2");
-        let r3 = state.send_live_control_with_resolver("ui.state", json!({}), &mut resolver).expect("r3");
-        assert_eq!((&r1["conn"], &r2["conn"], &r3["conn"]), (&json!(1), &json!(1), &json!(1)));
-        assert_eq!((&r1["id"], &r2["id"], &r3["id"]), (&json!("mcp-1"), &json!("mcp-2"), &json!("mcp-3")));
-        assert_eq!(resolve_calls.load(Ordering::SeqCst), 1, "default token must be cached across RPCs");
-        assert_eq!(accept_count.load(Ordering::SeqCst), 1);
-        assert_eq!(auth_count.load(Ordering::SeqCst), 1);
-        assert!(state.has_pooled_control_connection());
-
-        // 2. Proactive idle recycle (>= 1.5s) opens conn #2 before server's 2s idle timeout.
-        state.backdate_pooled_control_connection(POOL_IDLE_RECYCLE + Duration::from_millis(50));
-        let r4 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r4");
-        assert_eq!(r4["conn"], json!(2));
-        assert_eq!(r4["id"], json!("mcp-1"), "recycled connection resets req sequence");
-
-        // 3. `app.quit` drops the pooled connection immediately.
-        // Use a non-terminating quit check? Wait: server exits on app.quit above — let's test quit at the end!
-        // Instead first test stale-token invalidation + 1-shot refresh!
-        state.seed_cached_default_token_for_test(Some(String::from("stale-tok")));
-        let r5 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("stale token must refresh once and succeed");
-        assert_eq!(r5["conn"], json!(4), "conn #3 rejected stale token, conn #4 authenticated refreshed token");
-        assert_eq!(resolve_calls.load(Ordering::SeqCst), 2, "unauthorized must re-read default token exactly once");
-
-        // 4. Mutating RPC that gets EOF AFTER write must NOT retry!
-        let mut_err = state.send_live_control_with_resolver("drop.mutating", json!({}), &mut resolver).expect_err("mutating EOF must fail");
-        assert_eq!(mut_err.code, curvebook_doc::ErrorCode::IoError);
-        // CB-1114: the desktop may already have run it, so the client must not be told to retry.
-        assert!(!mut_err.retryable, "post-write failure of a mutating RPC must not be retryable: {mut_err:?}");
-        assert!(mut_err.remediation.as_deref().is_some_and(|r| r.contains("may have applied")), "{mut_err:?}");
-        assert!(!state.has_pooled_control_connection(), "IO error must drop pooled connection");
-
-        // 5. Read-only RPC on a reused connection that gets EOF AFTER write auto-reconnects and succeeds!
-        let prime = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("prime conn #5");
-        assert_eq!(prime["conn"], json!(5));
-        let retried = state.send_live_control_with_resolver("ping", json!({ "drop_once": true }), &mut resolver).expect("read-only must retry");
-        assert_eq!(retried["conn"], json!(6), "read-only EOF on reused conn must reconnect to conn #6");
-
-        // 6. `app.quit` drops pooled connection and cleanly terminates server.
-        let quit = state.send_live_control_with_resolver("app.quit", json!({}), &mut resolver).expect("quit");
-        assert_eq!(quit["method"], json!("app.quit"));
-        assert!(!state.has_pooled_control_connection(), "app.quit must drop pooled connection");
-
-        server.join().expect("server thread");
-    }
-
-    #[test]
-    fn is_readonly_ui_catalog_command_classifies_readonly_and_mutating_commands() {
-        use super::is_readonly_ui_catalog_command;
-
-        assert!(is_readonly_ui_catalog_command("ui.screenshot"));
-        assert!(is_readonly_ui_catalog_command("ui.result.applyRemediation"));
-        assert!(is_readonly_ui_catalog_command("ui.result.inspectDiagnostics"));
-        assert!(!is_readonly_ui_catalog_command("file.new"));
-        assert!(!is_readonly_ui_catalog_command("edit.undo"));
-        assert!(!is_readonly_ui_catalog_command("unknown.command"));
     }
 }

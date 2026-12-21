@@ -5,7 +5,7 @@ use std::io::Cursor;
 
 use curvebook_doc::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
-    MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, SharedVec,
+    MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, SharedVec, validate_encoded_image_headers,
 };
 use curvebook_text::parse_markup;
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -47,6 +47,8 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     if sniffed != asset.media_type {
         return Err(format!("embedded image asset `{}` declares {:?} but magic bytes indicate {:?}", asset.asset_id, asset.media_type, sniffed));
     }
+    validate_encoded_image_headers(&asset.bytes, asset.media_type, MAX_IMAGE_DECODED_BYTES)
+        .map_err(|err| format!("embedded image asset `{}` failed header pre-check: {err}", asset.asset_id))?;
     let decoder = bounded_reader(&asset.bytes, asset.media_type)
         .into_decoder()
         .map_err(|err| format!("failed to probe image asset `{}` dimensions: {err}", asset.asset_id))?;
@@ -367,5 +369,40 @@ mod tests {
         assert!(rasters.windows(2).all(|w| w[0].rgba.ptr_eq(&w[1].rgba)), "cached rasters must share RGBA buffer in O(1)");
         assert_eq!(budget, 4 * 32 * 32);
         assert!(budget <= MAX_IMAGE_PIXELS);
+    }
+
+    #[test]
+    fn decode_asset_rgba8_rejects_tiff_jpeg_strip_and_oversized_progressive_jpeg_pre_decode() {
+        let mut tiff_comp7 = vec![b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0];
+        tiff_comp7.extend_from_slice(&259u16.to_le_bytes());
+        tiff_comp7.extend_from_slice(&3u16.to_le_bytes());
+        tiff_comp7.extend_from_slice(&1u32.to_le_bytes());
+        tiff_comp7.extend_from_slice(&7u16.to_le_bytes());
+        tiff_comp7.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let tiff_asset = ProjectImageAsset {
+            asset_id: content_addressed_asset_id(&tiff_comp7),
+            media_type: ImageMimeKind::Tiff,
+            pixel_size: (32, 32),
+            bytes: tiff_comp7,
+        };
+        let err = decode_asset_rgba8(&tiff_asset).expect_err("TIFF compression=7 must fail pre-check");
+        assert!(err.contains("compression code 7"), "unexpected error: {err}");
+
+        let mut prog_jpeg = vec![0xFF, 0xD8, 0xFF, 0xC2];
+        prog_jpeg.extend_from_slice(&17u16.to_be_bytes());
+        prog_jpeg.push(8);
+        prog_jpeg.extend_from_slice(&4096u16.to_be_bytes());
+        prog_jpeg.extend_from_slice(&4096u16.to_be_bytes());
+        prog_jpeg.push(3);
+        prog_jpeg.extend_from_slice(&[1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        prog_jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+        let jpeg_asset = ProjectImageAsset {
+            asset_id: content_addressed_asset_id(&prog_jpeg),
+            media_type: ImageMimeKind::Jpeg,
+            pixel_size: (4096, 4096),
+            bytes: prog_jpeg,
+        };
+        let err = decode_asset_rgba8(&jpeg_asset).expect_err("oversized progressive JPEG must fail pre-check");
+        assert!(err.contains("exceeds limit"), "unexpected error: {err}");
     }
 }
