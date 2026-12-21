@@ -136,9 +136,9 @@ pub(crate) struct NativeGraphicsState {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) struct NativeMacMenuState {
-    pub(super) mac_menu_host: crate::mac_menu::MacNativeMenuHost,
-    pub(super) last_mac_menu_fingerprint: Option<MacMenuFingerprint>,
+struct NativeMacMenuState {
+    mac_menu_host: crate::mac_menu::MacNativeMenuHost,
+    last_mac_menu_fingerprint: Option<MacMenuFingerprint>,
 }
 
 pub struct CurveBookNativeApp {
