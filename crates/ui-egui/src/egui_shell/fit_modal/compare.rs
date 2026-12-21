@@ -270,7 +270,7 @@ fn render_param_theoretical_section(
         });
     }
     let theo_id = Id::unique("fit.cmp.theo.value");
-    if !form.ui.ctx().memory(|m| m.has_focus(theo_id)) && state.compare_theoretical_draft.is_empty() {
+    if state.open_session_sheet_id.is_none() && !form.ui.ctx().memory(|m| m.has_focus(theo_id)) && state.compare_theoretical_draft.is_empty() {
         state.compare_theoretical_draft = format_fit_number(theoretical_value, locale_preset);
     }
     let mut theo_invalid = false;
@@ -293,8 +293,9 @@ fn render_param_theoretical_section(
                 .disabled_reason(cmp_en.disabled_reason.as_deref())
                 .value(Some(serde_json::json!(state.compare_theoretical_draft))),
         );
+        let trimmed = state.compare_theoretical_draft.trim();
         if resp.changed() {
-            if let Some(parsed) = parse_fit_number(&state.compare_theoretical_draft, locale_preset) {
+            if let Some(parsed) = parse_fit_number(trimmed, locale_preset) {
                 let param_clone = param.to_owned();
                 edit_fit_draft(spec, intents, |fit| {
                     fit.comparison_question =
@@ -303,7 +304,7 @@ fn render_param_theoretical_section(
             } else {
                 theo_invalid = true;
             }
-        } else if !state.compare_theoretical_draft.trim().is_empty() && parse_fit_number(&state.compare_theoretical_draft, locale_preset).is_none() {
+        } else if trimmed.is_empty() || parse_fit_number(trimmed, locale_preset).is_none() {
             theo_invalid = true;
         }
     });
@@ -496,5 +497,17 @@ mod tests {
         out2.textures_delta.clear();
         assert!(meta_theo.find_by_widget_id("fit.cmp.theo.param.Km").is_some(), "must render theoretical parameter radio");
         assert!(meta_theo.find_by_widget_id("fit.cmp.theo.value").is_some(), "must render theoretical value textbox");
+
+        // Invalid or cleared theoretical value must produce a blocking alert in compute_fit_alerts.
+        state.open_session_sheet_id = Some(String::from("res-fit"));
+        state.compare_theoretical_draft = String::from("abc");
+        let (_alerts_bad, blocking_bad) = compute_fit_alerts(&nl, &params, &state, &preset);
+        assert!(blocking_bad.is_some(), "non-numeric compare_theoretical_draft must block OK/Apply");
+        state.compare_theoretical_draft.clear();
+        let (_alerts_empty, blocking_empty) = compute_fit_alerts(&nl, &params, &state, &preset);
+        assert!(blocking_empty.is_some(), "blank compare_theoretical_draft during active session must block OK/Apply");
+        state.compare_theoretical_draft = String::from("2.5");
+        let (_alerts_ok, blocking_ok) = compute_fit_alerts(&nl, &params, &state, &preset);
+        assert!(blocking_ok.is_none(), "valid compare_theoretical_draft must clear blocking alert");
     }
 }

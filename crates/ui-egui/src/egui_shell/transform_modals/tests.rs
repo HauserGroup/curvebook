@@ -540,6 +540,17 @@ fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_dele
         let e = prune_meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}`"));
         assert!(e.clipped_rect.width() >= 24.0 && e.clipped_rect.height() >= 24.0, "`{wid}` rect {:?} must be >= 24x24 pt", e.clipped_rect);
     }
+    // At minimum bound k=1, minus button must be disabled with explicit disabled_reason.
+    prune_state.transpose_prune.prune_every_k_rows = 1;
+    prune_state.transpose_prune.prune_every_k_draft = String::from("1");
+    let mut prune_meta_min = FrameInspectMeta::default();
+    let mut out_p_min = ctx.run_ui(raw(), |ui| {
+        let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, &tokens, &mut prune_meta_min, &mut PendingUiIntents::default());
+    });
+    out_p_min.textures_delta.clear();
+    let minus_min = prune_meta_min.find_by_widget_id("edit.transform.prune.every_k.minus").expect("minus at k=1");
+    assert!(!minus_min.enabled, "minus button must be disabled at k=1");
+    assert!(minus_min.disabled_reason.is_some(), "disabled minus button must carry an explicit disabled_reason");
 
     // MV Filter: Add Filter Rule and per-row predicate controls + Remove button must be recorded.
     let mut f_state = TransformModalsEguiState {

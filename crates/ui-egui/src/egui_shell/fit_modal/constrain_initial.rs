@@ -9,7 +9,7 @@ use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, SegmentItem, StepperRowSpec};
-use super::super::ui_kit::{LinkButtonSpec, TooltipMode, TooltipSpec, link_button};
+use super::super::ui_kit::{ButtonSpec, ButtonWidth, LinkButtonSpec, TooltipMode, TooltipSpec, link_button, toggle_button};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::InitialGuessCache;
 use super::helpers::{extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
@@ -47,17 +47,29 @@ pub(super) fn render_fit_constrain_tab(
             grp.horizontal(|hdr| {
                 hdr.ui.label(egui::RichText::new(p).strong().color(tokens.text_strong));
                 hdr.ui.add_space(hdr.tokens.metrics.space_md);
-                if hdr
-                    .segmented_row([SegmentItem::new(
-                        format!("fit.con.hook.{p}"),
-                        format!("Link Constant ({p})"),
-                        (),
-                        matches!(rule.scope, ParameterScope::HookedConstant(_)) || hook_target.as_deref() == Some(p.as_str()),
-                    )
-                    .with_enablement(en.clone())
-                    .with_tooltip("Bind this parameter dynamically to an Info Sheet constant, upstream result, or column title.")])
-                    .is_some()
-                {
+                let hook_wid = format!("fit.con.hook.{p}");
+                let hook_lbl = format!("Link Constant ({p})");
+                let hook_selected = matches!(rule.scope, ParameterScope::HookedConstant(_)) || hook_target.as_deref() == Some(p.as_str());
+                let (_, hook_clicked) = toggle_button(
+                    hdr.ui,
+                    tokens,
+                    Some(hdr.meta),
+                    ButtonSpec {
+                        widget_id: &hook_wid,
+                        selected: hook_selected,
+                        enabled: en.enabled,
+                        disabled_reason: en.disabled_reason.as_deref(),
+                        tooltip: Some("Bind this parameter dynamically to an Info Sheet constant, upstream result, or column title."),
+                        tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                        z_layer: ZLayer::ModalDialog,
+                        width: ButtonWidth::FitText { min_w: 88.0, max_w: 220.0, pad_x: 16.0 },
+                        height: tokens.metrics.min_hit_target_pt,
+                        font_size: tokens.metrics.font_ui_small_pt,
+                        a11y_selectable: true,
+                        ..ButtonSpec::new(&hook_lbl)
+                    },
+                );
+                if hook_clicked {
                     hook_target = if hook_target.as_deref() == Some(p.as_str()) { None } else { Some(p.clone()) };
                     state.inline_hook_param.clone_from(&hook_target);
                 }
