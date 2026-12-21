@@ -64,6 +64,8 @@ pub const fn accesskit_role_to_inspect_role(role: egui::accesskit::Role) -> &'st
         Role::Dialog | Role::AlertDialog => "dialog",
         Role::Menu | Role::MenuBar => "menu",
         Role::MenuItem | Role::MenuItemCheckBox | Role::MenuItemRadio => "menuitem",
+        Role::ListBoxOption | Role::MenuListOption | Role::ListItem => "option",
+        Role::List | Role::ListBox => "list",
         Role::Tab | Role::TabList => "tab",
         Role::CheckBox => "checkbox",
         Role::RadioButton => "radio",

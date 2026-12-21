@@ -670,3 +670,290 @@ fn change_menu_exposes_update_figure_style_for_graphs_and_layouts() -> TestRes {
     assert_eq!(app.document().layout_sheet(&SheetId::new("ls-legacy")).ok_or("missing layout")?.spec.style_profile, FigureStyleProfile::UnifiedV1);
     Ok(())
 }
+
+fn open_preferences_shortcuts_driver(
+    locale: &str,
+    theme: UiThemeMode,
+    w_pt: f64,
+    h_pt: f64,
+) -> Result<EguiHumanPathDriver<'static, ShellTestState>, String> {
+    let mut app = make_demo_app(locale)?;
+    app.set_theme_mode(theme);
+    app.sync_views();
+    let mut driver = ShellFixture::driver_at(app, w_pt, h_pt);
+    driver
+        .state_mut()
+        .intents
+        .push(UiIntent::OpenPreferences { category: Some(curvebook_ui_egui::egui_shell::app_modals::PreferencesCategory::KeyboardShortcuts) });
+    commit_shell_intents(&mut driver)?;
+    Ok(driver)
+}
+
+#[test]
+fn preferences_shortcuts_redesign_hides_ids_preserves_target_size_zero_jump_and_default_order() -> TestRes {
+    let mut driver = open_preferences_shortcuts_driver("en", UiThemeMode::Light, 1280.0, 800.0)?;
+
+    // Legacy internal-architecture checkbox must be gone; user-facing filter segments must be present.
+    assert!(driver.frame_meta().find_by_widget_id("prefs.shortcuts.ui_only").is_none());
+    for seg_id in ["prefs.shortcuts.filter.all", "prefs.shortcuts.filter.assigned", "prefs.shortcuts.filter.modified"] {
+        assert!(driver.frame_meta().find_by_widget_id(seg_id).is_some(), "missing filter segment `{seg_id}`");
+    }
+
+    // AC #2 & #3: Collect visible rows before clicking anything.
+    let list_before = driver.frame_meta().find_by_widget_id("prefs.shortcuts.list").ok_or("missing prefs.shortcuts.list")?.unclipped_rect;
+    let initial_rows: Vec<_> = driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("prefs.shortcuts.row.")).cloned().collect();
+    assert!(initial_rows.len() >= 5, "expected at least 5 visible shortcut rows, got {}", initial_rows.len());
+
+    // AC #3: Default ordering must surface assigned shortcuts at the top (never unbound `analysis.*` entries).
+    for row in initial_rows.iter().take(5) {
+        let combo = row.value.as_ref().and_then(|v| v.get("combo")).and_then(serde_json::Value::as_str).unwrap_or("");
+        assert!(!combo.is_empty(), "top default row `{}` must have an assigned shortcut, got unbound", row.widget_id);
+        assert!(
+            !row.widget_id.starts_with("prefs.shortcuts.row.analysis."),
+            "unbound analysis command `{}` must not dominate top of default list",
+            row.widget_id
+        );
+    }
+
+    // AC #1 & #2: Zero raw `[command.id]` strings and every visible row strictly >= 24 pt tall (`V4.6`, `I6.8`).
+    for row in &initial_rows {
+        assert!(
+            row.unclipped_rect.height() >= 24.0 - 0.5,
+            "row `{}` height {} pt is below WCAG 2.5.8 24 pt minimum",
+            row.widget_id,
+            row.unclipped_rect.height()
+        );
+        let cmd_id = row.command_id.as_deref().unwrap_or("");
+        assert!(
+            !row.label.contains(&format!("[{cmd_id}]")) && !row.label.contains(cmd_id),
+            "row `{}` leaked raw command id `{cmd_id}` in label `{}`",
+            row.widget_id,
+            row.label
+        );
+        assert!(!row.label.contains("(Unbound)"), "row `{}` leaked hardcoded English `(Unbound)`", row.widget_id);
+    }
+
+    let first_row_y_before = initial_rows.first().ok_or("no visible rows")?.unclipped_rect.min.y;
+
+    // Select `project.save` and verify zero layout jump (`V4.12`) and clean localized editor heading (`I6.8`).
+    driver.click_widget_id("prefs.shortcuts.row.project.save")?;
+    let list_after_select = driver.frame_meta().find_by_widget_id("prefs.shortcuts.list").ok_or("missing list after select")?.unclipped_rect;
+    let first_row_y_after_select = driver
+        .frame_meta()
+        .entries
+        .iter()
+        .find(|e| e.widget_id.starts_with("prefs.shortcuts.row."))
+        .ok_or("missing first row after select")?
+        .unclipped_rect
+        .min
+        .y;
+    assert!(
+        (list_after_select.min.y - list_before.min.y).abs() <= 0.5,
+        "selecting a row shifted list container y from {} to {}",
+        list_before.min.y,
+        list_after_select.min.y
+    );
+    assert!(
+        (first_row_y_after_select - first_row_y_before).abs() <= 0.5,
+        "selecting a row shifted first row y from {} to {}",
+        first_row_y_before,
+        first_row_y_after_select
+    );
+
+    let heading = driver.frame_meta().find_by_widget_id("prefs.shortcuts.editing_heading").ok_or("missing editing_heading")?;
+    assert!(!heading.label.contains("project.save"), "editor heading leaked raw command id: `{}`", heading.label);
+    assert!(heading.label.contains("Save"), "editor heading should show localized Save label: `{}`", heading.label);
+
+    // Trigger conflict with `edit.undo` (`Cmd+Z`) and verify human-readable conflict + zero layout jump.
+    driver.state_mut().views.app_modals.preferences.shortcut_combo_draft = String::from("Cmd+Z");
+    driver.run_settled();
+    driver.click_widget_id("prefs.shortcuts.apply")?;
+    let conflict = driver.frame_meta().find_by_widget_id("prefs.shortcuts.conflict").ok_or("missing conflict error")?;
+    assert!(!conflict.label.contains("edit.undo"), "conflict error leaked raw command id `edit.undo`: `{}`", conflict.label);
+    assert!(conflict.label.contains("Undo"), "conflict error must name localized Undo command: `{}`", conflict.label);
+
+    let list_after_conflict = driver.frame_meta().find_by_widget_id("prefs.shortcuts.list").ok_or("missing list after conflict")?.unclipped_rect;
+    assert!(
+        (list_after_conflict.min.y - list_before.min.y).abs() <= 0.5,
+        "showing conflict shifted list container y from {} to {}",
+        list_before.min.y,
+        list_after_conflict.min.y
+    );
+    Ok(())
+}
+
+#[test]
+fn preferences_shortcuts_filter_segments_reset_disabled_reasons_and_clear() -> TestRes {
+    let mut driver = open_preferences_shortcuts_driver("en", UiThemeMode::Light, 1280.0, 800.0)?;
+
+    // AC #4: Reset All is disabled with an explicit `disabled_reason` when nothing is customized (`I5.9`).
+    let reset_all = driver.frame_meta().find_by_widget_id("prefs.shortcuts.reset_all").ok_or("missing reset_all")?;
+    assert!(!reset_all.enabled, "Reset All must be disabled when no shortcuts are customized");
+    assert!(reset_all.disabled_reason.as_deref().is_some_and(|s| !s.is_empty()), "Reset All missing disabled_reason");
+
+    // Select `project.save`: Reset is disabled with reason; Clear is enabled.
+    driver.click_widget_id("prefs.shortcuts.row.project.save")?;
+    let reset_one = driver.frame_meta().find_by_widget_id("prefs.shortcuts.reset_one").ok_or("missing reset_one")?;
+    assert!(!reset_one.enabled, "Reset must be disabled when selected shortcut is unchanged");
+    assert!(reset_one.disabled_reason.as_deref().is_some_and(|s| !s.is_empty()), "Reset missing disabled_reason");
+    let clear_btn = driver.frame_meta().find_by_widget_id("prefs.shortcuts.clear").ok_or("missing clear")?;
+    assert!(clear_btn.enabled, "Clear must be enabled for a bound shortcut");
+
+    // Modified filter shows empty state before customization.
+    driver.click_widget_id("prefs.shortcuts.filter.modified")?;
+    assert!(
+        !driver.frame_meta().entries.iter().any(|e| e.widget_id.starts_with("prefs.shortcuts.row.")),
+        "Modified filter must show zero rows when nothing is customized"
+    );
+
+    // Stage custom binding on `project.save` and verify Reset All + Reset re-enable.
+    driver.click_widget_id("prefs.shortcuts.filter.all")?;
+    driver.state_mut().views.app_modals.preferences.shortcut_combo_draft = String::from("Ctrl+Alt+Y");
+    driver.run_settled();
+    driver.click_widget_id("prefs.shortcuts.apply")?;
+
+    let reset_all_after = driver.frame_meta().find_by_widget_id("prefs.shortcuts.reset_all").ok_or("missing reset_all after edit")?;
+    let reset_one_after = driver.frame_meta().find_by_widget_id("prefs.shortcuts.reset_one").ok_or("missing reset_one after edit")?;
+    assert!(reset_all_after.enabled && reset_all_after.disabled_reason.is_none(), "Reset All must re-enable after customizing");
+    assert!(reset_one_after.enabled && reset_one_after.disabled_reason.is_none(), "Reset must re-enable after customizing");
+
+    // Modified filter now shows `project.save` with non-colour-only Modified cue (not raw ` *`).
+    driver.click_widget_id("prefs.shortcuts.filter.modified")?;
+    let save_row = driver.frame_meta().find_by_widget_id("prefs.shortcuts.row.project.save").ok_or("modified project.save missing")?;
+    assert!(save_row.label.contains("Modified"), "customized row should include Modified cue: `{}`", save_row.label);
+    assert!(!save_row.label.ends_with(" *"), "customized row must not use raw ` *` suffix");
+
+    // Clear unbinds the command and disables Clear with a `disabled_reason`.
+    driver.click_widget_id("prefs.shortcuts.clear")?;
+    let save_row_cleared = driver.frame_meta().find_by_widget_id("prefs.shortcuts.row.project.save").ok_or("cleared project.save missing")?;
+    assert!(save_row_cleared.label.contains("Not set"), "unbound row must use localized `Not set`: `{}`", save_row_cleared.label);
+    let clear_after = driver.frame_meta().find_by_widget_id("prefs.shortcuts.clear").ok_or("missing clear after unbind")?;
+    assert!(!clear_after.enabled && clear_after.disabled_reason.as_deref().is_some_and(|s| !s.is_empty()));
+
+    // Reset restores default and disables both Reset and Reset All again.
+    driver.click_widget_id("prefs.shortcuts.reset_one")?;
+    let reset_all_restored = driver.frame_meta().find_by_widget_id("prefs.shortcuts.reset_all").ok_or("missing reset_all after reset")?;
+    assert!(!reset_all_restored.enabled && reset_all_restored.disabled_reason.as_deref().is_some_and(|s| !s.is_empty()));
+    Ok(())
+}
+
+#[test]
+fn preferences_shortcuts_multi_theme_viewport_and_locale_parity() -> TestRes {
+    let capture_dir = std::env::var("CB_CAPTURE_PREFS_SHORTCUTS_DIR").ok().map(PathBuf::from);
+    if let Some(dir) = &capture_dir {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create capture dir: {e}"))?;
+    }
+
+    let matrix: &[(&str, UiThemeMode, f64, f64, &str)] = &[
+        ("01_default_light_1280x800_en", UiThemeMode::Light, 1280.0, 800.0, "en"),
+        ("02_selected_dark_1280x800_en", UiThemeMode::Dark, 1280.0, 800.0, "en"),
+        ("03_capture_hc_1280x800_en", UiThemeMode::HighContrast, 1280.0, 800.0, "en"),
+        ("04_conflict_light_1440x600_de", UiThemeMode::Light, 1440.0, 600.0, "de"),
+        ("05_selected_light_640x420_de", UiThemeMode::Light, 640.0, 420.0, "de"),
+        ("06_conflict_dark_640x420_en", UiThemeMode::Dark, 640.0, 420.0, "en"),
+    ];
+
+    for &(slug, theme, w_pt, h_pt, locale) in matrix {
+        let mut driver = open_preferences_shortcuts_driver(locale, theme, w_pt, h_pt)?;
+
+        if slug.contains("selected") || slug.contains("capture") || slug.contains("conflict") {
+            if driver.frame_meta().find_by_widget_id("prefs.shortcuts.row.project.save").is_none() {
+                driver.click_widget_id("prefs.shortcuts.search")?;
+                driver.type_text("Save")?;
+            }
+            driver.click_widget_id("prefs.shortcuts.row.project.save")?;
+        }
+        if slug.contains("capture") {
+            driver.click_widget_id("prefs.shortcuts.capture")?;
+            assert!(driver.state().views.app_modals.preferences.shortcut_capture_armed, "{slug}: capture must be armed");
+        }
+        if slug.contains("conflict") {
+            let conflict_draft = if cfg!(target_os = "macos") {
+                "Cmd+Z"
+            } else if locale == "de" {
+                "Strg+Z"
+            } else {
+                "Ctrl+Z"
+            };
+            driver.state_mut().views.app_modals.preferences.shortcut_combo_draft = String::from(conflict_draft);
+            driver.run_settled();
+            driver.click_widget_id("prefs.shortcuts.apply")?;
+            let conflict_entry =
+                driver.frame_meta().find_by_widget_id("prefs.shortcuts.conflict").ok_or_else(|| format!("{slug}: conflict error must show"))?;
+            assert!(
+                conflict_entry.clipped_rect.height() >= conflict_entry.unclipped_rect.height() - 1.0,
+                "{slug}: conflict error clipped vertically: clipped={:?}, unclipped={:?}",
+                conflict_entry.clipped_rect,
+                conflict_entry.unclipped_rect
+            );
+        }
+        if slug.contains("selected") || slug.contains("capture") || slug.contains("conflict") {
+            let apply_entry = driver
+                .frame_meta()
+                .find_by_widget_id("prefs.shortcuts.apply")
+                .ok_or_else(|| format!("{slug}: Apply button must be visible without vertical clipping"))?;
+            assert!(
+                apply_entry.clipped_rect.height() >= apply_entry.unclipped_rect.height() - 1.0,
+                "{slug}: Apply button clipped vertically: clipped={:?}, unclipped={:?}",
+                apply_entry.clipped_rect,
+                apply_entry.unclipped_rect
+            );
+        }
+
+        // Verify parity invariants (WCAG 2.5.8 target size, scrollbar non-overlap, clickable non-overlap, ellipsis).
+        let violations = curvebook_ui_egui::egui_shell::driver::verify_egui_frame_parity(
+            driver.accesskit_tree(),
+            driver.frame_meta(),
+            &[],
+            driver.viewport_rect(),
+            curvebook_ui_egui::egui_shell::driver::TextBleedPolicy::AllowVerticalScrollClip,
+        );
+        let modal_violations: Vec<_> = violations
+            .violations
+            .iter()
+            .filter(|v| {
+                v.widget_id.starts_with("prefs.shortcuts")
+                    || v.widget_id.starts_with("edit.tab.prefs")
+                    || v.widget_id.starts_with("dialog.preferences")
+                    || v.check == "scrollbar_overlap"
+                    || v.check == "clickable_overlap"
+            })
+            .collect();
+        assert!(modal_violations.is_empty(), "{slug}: parity violations: {modal_violations:#?}");
+
+        // AccessKit inspection (`docs/interface-design.md` §9.1).
+        let snap = build_ui_tree_snapshot_from_egui(
+            &driver.state().app,
+            driver.frame_meta(),
+            driver.accesskit_tree(),
+            None,
+            true,
+            ViewportMetrics::new(w_pt, h_pt, 1.0),
+        );
+        let ra = snap.find_widget("prefs.shortcuts.reset_all").ok_or_else(|| format!("{slug}: ui.inspect missing prefs.shortcuts.reset_all"))?;
+        assert!(!ra.enabled && ra.disabled_reason.as_deref().is_some_and(|s| !s.is_empty()), "{slug}: ui.inspect reset_all disabled_reason missing");
+        let save_row = snap
+            .find_widget("prefs.shortcuts.row.project.save")
+            .ok_or_else(|| format!("{slug}: ui.inspect missing prefs.shortcuts.row.project.save"))?;
+        assert_eq!(save_row.role, "option", "{slug}: row role must remain option");
+        assert!(!save_row.label.contains("project.save"), "{slug}: ui.inspect row leaked command id: `{}`", save_row.label);
+        let ak_nodes = driver.accesskit_tree().ok_or("missing AccessKit tree")?.nodes.as_slice();
+        let ra_meta = driver.frame_meta().find_by_widget_id("prefs.shortcuts.reset_all").ok_or("missing reset_all meta")?;
+        let (_, ra_ak) = ak_nodes.iter().find(|(id, _)| *id == ra_meta.accesskit_id).ok_or("missing reset_all AccessKit node")?;
+        assert!(ra_ak.is_disabled(), "{slug}: AccessKit must mark Reset All disabled");
+        assert!(ra_ak.description().is_some_and(|s| !s.is_empty()), "{slug}: AccessKit description missing disabled_reason on Reset All");
+
+        if let Some(dir) = &capture_dir {
+            let inspect_json = serde_json::to_string_pretty(&snap).map_err(|e| e.to_string())?;
+            std::fs::write(dir.join(format!("{slug}.inspect.json")), inspect_json).map_err(|e| e.to_string())?;
+
+            let mut shot = InteractiveShotHarness::new(driver.state().app.clone(), w_pt as f32, h_pt as f32);
+            shot.views.app_modals = driver.state().views.app_modals.clone();
+            shot.views.app_modals.preferences_open = true;
+            shot.step(Vec::new());
+            shot.step(Vec::new());
+            shot.save_png(&dir.join(format!("{slug}.png")))?;
+        }
+    }
+    Ok(())
+}

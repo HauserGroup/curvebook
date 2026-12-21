@@ -462,9 +462,9 @@ pub fn normalize_shortcut_combo(raw: &str) -> Result<String, String> {
     for token in split_shortcut_tokens(trimmed)? {
         match token.to_ascii_lowercase().as_str() {
             "cmd" | "command" | "meta" | "super" => has_cmd = true,
-            "ctrl" | "control" => has_ctrl = true,
+            "ctrl" | "control" | "strg" => has_ctrl = true,
             "alt" | "option" | "opt" => has_alt = true,
-            "shift" => has_shift = true,
+            "shift" | "umschalt" => has_shift = true,
             _ => {
                 if primary_key.is_some() {
                     return Err(format!("invalid shortcut `{raw}`: multiple primary keys"));
