@@ -1904,16 +1904,27 @@ prefs.language.regional_preset	Regional format preset
 prefs.language.regional_preset_desc	Number and decimal formatting follows the active language preset.
 prefs.language.subtitle	Right-to-left (RTL) locales remain hidden during the Beta release.	Rechts-nach-links-Sprachen (RTL) bleiben in der Beta ausgeblendet.	Los idiomas de derecha a izquierda (RTL) permanecen ocultos en la Beta.	Les langues de droite à gauche (RTL) restent masquées en Bêta.	右から左 (RTL) の言語はベータ版では非表示です。	오른쪽에서 왼쪽(RTL) 언어는 베타 기간 동안 숨겨집니다.	Idiomas da direita para a esquerda (RTL) permanecem ocultos no Beta.	从右到左（RTL）语言在测试版期间暂不显示。	由右至左（RTL）語言於測試版期間暫不顯示。	Le lingue da destra a sinistra (RTL) restano nascoste nella Beta.	Rechts-naar-links-talen (RTL) blijven verborgen tijdens de bètaversie.	Języki od prawej do lewej (RTL) są ukryte w wersji beta.	Локали с письмом справа налево (RTL) скрыты в бета-версии.	Sağdan sola (RTL) diller Beta sürümünde gizli kalır.	Højre-til-venstre-sprog (RTL) forbliver skjulte i betaversionen.	تظل اللغات من اليمين إلى اليسار مخفية خلال الإصدار التجريبي.	שפות מימין לשמאל נותרות מוסתרות בגרסת הבטא.
 prefs.shortcuts.apply	Apply Shortcut	Kürzel anwenden	Aplicar atajo	Appliquer le raccourci	ショートカットを適用	단축키 적용	Aplicar atalho	应用快捷键	套用快速鍵	Applica scorciatoia	Sneltoets toepassen	Zastosuj skrót	Применить клавиши	Kısayolu Uygula	Anvend genvej	تطبيق الاختصار	החל קיצור
-prefs.shortcuts.capture_keys	Capture Keys
-prefs.shortcuts.conflict	Shortcut `{combo}` conflicts with `{command}`
-prefs.shortcuts.editing	Editing: {command}
-prefs.shortcuts.filter	Filter	Filter	Filtro	Filtre	絞り込み	필터	Filtro	筛选	篩選	Filtro	Filter	Filtr	Фильтр	Filtre	Filter	تصفية	סינון
-prefs.shortcuts.key_combo	Key combo
-prefs.shortcuts.listening	Listening…
+prefs.shortcuts.capture_hint	Press a key combination now, or press Esc to cancel.	Drücken Sie jetzt eine Tastenkombination oder Esc zum Abbrechen.
+prefs.shortcuts.capture_keys	Capture Keys	Tasten erfassen
+prefs.shortcuts.clear	Clear	Leeren
+prefs.shortcuts.clear_disabled	This command has no keyboard shortcut assigned.	Diesem Befehl ist kein Tastenkürzel zugewiesen.
+prefs.shortcuts.conflict	{combo} is already assigned to {command}. Choose a different shortcut or clear the existing one.	{combo} ist bereits „{command}“ zugewiesen. Wählen Sie ein anderes Kürzel oder entfernen Sie die vorhandene Belegung.
+prefs.shortcuts.default_label	Default: {combo}	Standard: {combo}
+prefs.shortcuts.editing	Editing: {command}	Bearbeiten: {command}
+prefs.shortcuts.empty_filter	No commands match your current search.	Keine Befehle entsprechen Ihrer aktuellen Suche.
+prefs.shortcuts.empty_modified	No shortcuts have been customized yet.	Es wurden noch keine Tastenkürzel angepasst.
+prefs.shortcuts.filter_all	All	Alle
+prefs.shortcuts.filter_assigned	Assigned	Zugewiesen
+prefs.shortcuts.filter_modified	Modified	Geändert
+prefs.shortcuts.key_combo	Key combo	Tastenkombination
+prefs.shortcuts.listening	Listening…	Warte auf Eingabe…
+prefs.shortcuts.modified	Modified	Geändert
+prefs.shortcuts.not_set	Not set	Nicht festgelegt
 prefs.shortcuts.reset_all	Reset All	Alle zurücksetzen	Restablecer todo	Tout réinitialiser	すべてリセット	모두 재설정	Redefinir tudo	全部重置	全部重設	Ripristina tutto	Alles herstellen	Resetuj wszystko	Сбросить все	Tümünü Sıfırla	Nulstil alle	إعادة تعيين الكل	איפוס הכול
-prefs.shortcuts.search_placeholder	Search shortcuts
-prefs.shortcuts.select_hint	Select any command below to rebind its keyboard shortcut.
-prefs.shortcuts.ui_only	UI Commands Only	Nur UI-Befehle	Solo comandos de interfaz	Commandes d'interface uniquement	UI コマンドのみ	UI 명령만	Apenas comandos de UI	仅界面命令	僅介面命令	Solo comandi interfaccia	Alleen UI-opdrachten	Tylko polecenia interfejsu	Только команды интерфейса	Yalnızca Arayüz Komutları	Kun UI-kommandoer	أوامر الواجهة فقط	פקודות ממשק בלבד
+prefs.shortcuts.reset_all_disabled	All shortcuts are already set to their defaults.	Alle Tastenkürzel entsprechen bereits dem Standard.
+prefs.shortcuts.reset_one_disabled	This command is already using its default shortcut.	Dieser Befehl verwendet bereits sein Standardkürzel.
+prefs.shortcuts.search_placeholder	Search shortcuts	Tastenkürzel suchen
+prefs.shortcuts.select_hint	Select a command above to change its keyboard shortcut.	Wählen Sie oben einen Befehl aus, um sein Tastenkürzel zu ändern.
 prefs.title	Settings	Einstellungen	Preferencias	Préférences	環境設定	환경설정	Preferências	首选项	偏好設定	Preferenze	Voorkeuren	Preferencje	Настройки	Tercihler	Indstillinger	التفضيلات	העדפות
 print.bleed	Bleed	Beschnitt	Sangrado	Fond perdu	裁ち落とし	도련	Sangria	出血	出血	Abbondanza	Afloop	Spad	Вылет под обрез	Taşma Payı	Udfald	الهوامش الممتدة	גלישת שוליים
 print.bleed_disabled_reason	Enable Crop Marks first to configure bleed
@@ -2834,9 +2845,10 @@ tooltip.app.prefs.compact_toolbar	Collapse the toolbar into a single row with co
 tooltip.app.prefs.cvd	Preview figures under simulated color-vision deficiency or grayscale print.
 tooltip.app.prefs.nav_nested	Group each analysis result directly beneath its source data table in the Navigator.
 tooltip.app.prefs.nav_separate	Organize Data, Info, Results, Graphs, and Layouts into five top-level Navigator folders.
-tooltip.app.prefs.shortcut_capture	Listen for the next key combination you press to fill the shortcut box.
-tooltip.app.prefs.shortcut_reset_all	Restore every command shortcut in the application to its factory default.
-tooltip.app.prefs.shortcut_ui_only	Filter the list to show only interface and navigation commands.
+tooltip.app.prefs.shortcut_capture	Listen for the next key combination you press to fill the shortcut box.	Erfasst die nächste gedrückte Tastenkombination für dieses Kürzel.
+tooltip.app.prefs.shortcut_clear	Remove the keyboard shortcut from the selected command.	Entfernt das Tastenkürzel des ausgewählten Befehls.
+tooltip.app.prefs.shortcut_reset_all	Restore every command shortcut in the application to its factory default.	Setzt alle Tastenkürzel der Anwendung auf die Standardwerte zurück.
+tooltip.app.prefs.shortcut_reset_one	Restore the selected command to its default keyboard shortcut.	Stellt das Standard-Tastenkürzel für den ausgewählten Befehl wieder her.
 tooltip.app.prefs.theme	Choose Light, Dark, or High Contrast (AAA) chrome; figure paper remains white.
 tooltip.app.prefs.ui_scale	Zoom desktop chrome and text between 75% and 300% without changing figure sizes.
 tooltip.app.print.color_space	Color profile sent to the print PDF spooler (sRGB, CMYK, or Grayscale).

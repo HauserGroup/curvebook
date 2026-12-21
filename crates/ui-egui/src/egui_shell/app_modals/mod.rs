@@ -12,6 +12,7 @@ mod help_modals;
 mod helpers;
 mod import_dialogs;
 mod preferences;
+mod preferences_shortcuts;
 mod print;
 mod shell_actions;
 mod unsaved_find;
@@ -144,6 +145,19 @@ pub struct PreferencesSnapshot {
     pub alt_selects_menu_bar: bool,
 }
 
+/// User-facing filter scope in `Settings › Keyboard Shortcuts` (`DP1`, `V7.4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ShortcutFilterMode {
+    #[default]
+    All,
+    Assigned,
+    Modified,
+}
+
+impl ShortcutFilterMode {
+    pub const ALL: [Self; 3] = [Self::All, Self::Assigned, Self::Modified];
+}
+
 /// Editable draft settings inside the 4-category `Preferences` modal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreferencesModalState {
@@ -153,7 +167,7 @@ pub struct PreferencesModalState {
     pub shortcut_combo_draft: String,
     pub shortcut_conflict_error: Option<String>,
     pub ui_scale_spinner: ScrubUnitFieldState,
-    pub shortcuts_ui_only: bool,
+    pub shortcut_filter: ShortcutFilterMode,
     pub shortcut_capture_armed: bool,
     /// Staged shortcut bindings edited inside the modal and committed to `app.shortcuts` only on OK.
     pub staged_shortcuts: Option<ShortcutRegistry>,
@@ -173,7 +187,7 @@ impl Default for PreferencesModalState {
             shortcut_combo_draft: String::new(),
             shortcut_conflict_error: None,
             ui_scale_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Percent),
-            shortcuts_ui_only: false,
+            shortcut_filter: ShortcutFilterMode::All,
             shortcut_capture_armed: false,
             staged_shortcuts: None,
             initial_snapshot: None,
@@ -199,6 +213,7 @@ impl PreferencesModalState {
         self.selected_shortcut_command = None;
         self.shortcut_combo_draft.clear();
         self.shortcut_conflict_error = None;
+        self.shortcut_filter = ShortcutFilterMode::All;
         self.shortcut_capture_armed = false;
     }
 
@@ -208,6 +223,7 @@ impl PreferencesModalState {
         self.selected_shortcut_command = None;
         self.shortcut_combo_draft.clear();
         self.shortcut_conflict_error = None;
+        self.shortcut_filter = ShortcutFilterMode::All;
         self.shortcut_capture_armed = false;
     }
 

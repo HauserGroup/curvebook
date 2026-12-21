@@ -31,8 +31,6 @@ mod tooltips;
 pub use action_menu::ActionMenuOutput;
 pub use action_menu::{ActionMenuAnchor, ActionMenuEntry, ActionMenuIcon, ActionMenuItem, ActionMenuSpec, ActionMenuSwatch, action_menu_popup};
 #[allow(unused_imports)]
-pub use controls::paint_status_badge_in_rect;
-#[allow(unused_imports)]
 pub use controls::{
     SettingsRowSpec, SwitchRowSpec, TickSliderSpec, TickSliderStop, settings_card, settings_row, settings_row_divider, switch_row, tick_slider,
 };
@@ -40,6 +38,8 @@ pub use controls::{
     StatusBadgeCue, StatusBadgeSpec, StatusBadgeTone, icon_button, icon_button_info, layout_button, orientation_button, paint_icon_button_named,
     paint_icon_button_state, paint_rail_toggle_button, status_badge,
 };
+#[allow(unused_imports)]
+pub use controls::{paint_shortcut_pill_right_aligned, paint_status_badge_in_rect};
 pub use focus_shortcuts::{
     capture_modal_opener_focus, capture_popover_opener, clear_popover_opener, is_text_edit_focused, record_non_modal_focus,
     restore_modal_opener_focus, restore_modal_opener_focus_on_dismiss, restore_popover_opener, should_suppress_window_shortcut_for_focus,

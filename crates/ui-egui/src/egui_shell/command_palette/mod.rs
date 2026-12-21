@@ -787,21 +787,15 @@ pub(crate) fn paint_unified_search_row_content(ui: &egui::Ui, rect: Rect, item: 
     let mut right_limit = rect.right() - m.space_md;
     if !item.shortcut.is_empty() {
         let plat_sc = format_shortcut_for_platform_locale(&item.shortcut, tokens.locale);
-        let sc_fg = if item.enabled { tokens.text_muted } else { tokens.text_disabled };
-        let sc_fill = if item.enabled { if tokens.dark { tokens.header_bg } else { tokens.panel_bg } } else { Color32::TRANSPARENT };
-        let sc_border = if item.enabled { tokens.border } else { tokens.divider.gamma_multiply(0.55) };
-        let (sc_galley, _) = layout_palette_line(ui.painter(), &plat_sc, 108.0, sc_fg, crate::egui_shell::fonts::SHORTCUT_PILL_FONT_PT);
-        let pill_w = sc_galley.size().x + m.space_md + m.space_xxs;
-        let pill_h = m.line_height_ui_title_pt;
-        let pill_rect = Rect::from_min_size(
-            Pos2::new((right_limit - pill_w).max(badge_rect.right() + 40.0), (rect.center().y - pill_h * 0.5).round()),
-            Vec2::new(pill_w, pill_h),
+        let pill_rect = crate::egui_shell::ui_kit::paint_shortcut_pill_right_aligned(
+            &painter,
+            rect,
+            right_limit,
+            badge_rect.right() + m.space_xxl + m.space_xl,
+            &plat_sc,
+            tokens,
+            item.enabled,
         );
-        if sc_fill != Color32::TRANSPARENT {
-            painter.rect_filled(pill_rect, CornerRadius::same(m.radius_sm), sc_fill);
-        }
-        painter.rect_stroke(pill_rect, CornerRadius::same(m.radius_sm), Stroke::new(m.stroke_thin_pt, sc_border), StrokeKind::Inside);
-        painter.galley(Pos2::new(pill_rect.center().x - sc_galley.size().x * 0.5, pill_rect.center().y - sc_galley.size().y * 0.5), sc_galley, sc_fg);
         right_limit = pill_rect.left() - m.space_md;
     }
 

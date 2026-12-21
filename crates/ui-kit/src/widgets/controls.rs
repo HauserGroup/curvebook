@@ -801,6 +801,36 @@ pub fn status_badge(ui: &mut Ui, tokens: &Tokens, spec: StatusBadgeSpec<'_>) -> 
     if let Some(tip) = spec.tooltip { super::show_tooltip(&resp, tokens, super::TooltipSpec::new(tip)) } else { resp }
 }
 
+/// Paint a styled keyboard shortcut pill right-aligned against `right_edge_x` inside `row_rect`
+/// (`type.small` `11.5 pt`, `radius_sm`, `header_bg`/`panel_bg` fill, `1 pt` `border` inside stroke)
+/// and return the painted pill [`Rect`].
+pub fn paint_shortcut_pill_right_aligned(
+    painter: &egui::Painter,
+    row_rect: Rect,
+    right_edge_x: f32,
+    min_left_x: f32,
+    text: &str,
+    tokens: &Tokens,
+    enabled: bool,
+) -> Rect {
+    let m = tokens.metrics;
+    let fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
+    let fill = if enabled { if tokens.dark { tokens.header_bg } else { tokens.panel_bg } } else { Color32::TRANSPARENT };
+    let border = if enabled { tokens.border } else { tokens.divider.gamma_multiply(0.55) };
+    let pad_x = m.space_md + m.space_xxs;
+    let max_text_w = (right_edge_x - min_left_x - pad_x).max(m.min_hit_target_pt);
+    let (galley, _) = elided_galley(painter, text, FontId::proportional(m.font_ui_small_pt), fg, max_text_w, false);
+    let pill_w = (galley.size().x + pad_x).ceil();
+    let pill_h = m.line_height_ui_title_pt;
+    let left_x = (right_edge_x - pill_w).max(min_left_x);
+    let pill_rect = Rect::from_min_size(Pos2::new(left_x, (row_rect.center().y - pill_h * 0.5).round()), Vec2::new(pill_w, pill_h));
+    let stroke = Stroke::new(m.stroke_thin_pt, border);
+    paint_rect_snapped(painter, pill_rect, CornerRadius::same(m.radius_sm), fill, stroke, StrokeKind::Inside);
+    let text_pos = Pos2::new(pill_rect.center().x - galley.size().x * 0.5, centered_singleline_text_y(painter, pill_rect, &galley));
+    painter.galley(text_pos, galley, fg);
+    pill_rect
+}
+
 /// AccessKit metadata helper for icon buttons.
 #[must_use]
 pub fn icon_button_info(enabled: bool, selected: bool, name: &str) -> WidgetInfo {
