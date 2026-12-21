@@ -27,6 +27,11 @@ subtle = { workspace = true, optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-permissions = "0.2.4"
 
+# macOS `F_FULLFSYNC` fallback to plain `fsync(2)` on SMB/network/virtual filesystems where
+# `File::sync_all()` fails with `ENOTSUP`/`EINVAL`/`ENOTTY`.
+[target.'cfg(target_os = "macos")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["fs"] }
+
 [[test]]
 name = "platform_suite"
 required-features = ["confined-fs"]

@@ -1,11 +1,15 @@
 //! Filesystem safety primitives: crash-safe atomic writes and bounded regular-file reads.
 
 mod atomic;
+mod hardening;
 mod locks;
 mod read;
 mod sweep;
 #[cfg(test)]
 mod tests;
+
+#[cfg(feature = "confined-fs")]
+pub(crate) use self::hardening::{keep_permissions_result, retry_windows_sharing, sync_file_best_effort};
 
 #[cfg(test)]
 use self::atomic::resolve_parent_dir;

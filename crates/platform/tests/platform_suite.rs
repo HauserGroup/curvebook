@@ -829,3 +829,34 @@ fn confined_dir_resolve_anchored_write_parent_isolates_symlink_dir_and_readonly_
     let _ = fs::set_permissions(&nested_ro, fs::Permissions::from_mode(0o644));
     let _ = fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn confined_dir_write_atomic_preserves_restrictive_and_custom_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use curvebook_platform::{AtomicWriteGuard, ConfinedDir};
+
+    let root = fresh_test_dir("confined_perms_preserve").expect("fresh_test_dir");
+    let confined = ConfinedDir::open_ambient(&root).expect("open confined dir");
+    let guard = AtomicWriteGuard::default();
+
+    // Create with restrictive 0o600 mode (matching staging mode -> exercises no-op chmod skip).
+    let secret = root.join("secret.curvebook");
+    fs::write(&secret, b"v1").expect("write secret");
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+    confined.write_atomic_guarded(Path::new("secret.curvebook"), b"v2", &guard).expect("atomic overwrite 0600");
+    assert_eq!(fs::read(&secret).expect("read secret"), b"v2");
+    assert_eq!(fs::metadata(&secret).expect("meta secret").permissions().mode() & 0o777, 0o600);
+
+    // Create with 0o640 mode (differs from 0o600 staging mode -> exercises chmod update).
+    let group_file = root.join("group.curvebook");
+    fs::write(&group_file, b"g1").expect("write group");
+    fs::set_permissions(&group_file, fs::Permissions::from_mode(0o640)).expect("chmod 0640");
+    confined.write_atomic_guarded(Path::new("group.curvebook"), b"g2", &guard).expect("atomic overwrite 0640");
+    assert_eq!(fs::read(&group_file).expect("read group"), b"g2");
+    assert_eq!(fs::metadata(&group_file).expect("meta group").permissions().mode() & 0o777, 0o640);
+
+    let _ = fs::remove_dir_all(&root);
+}
