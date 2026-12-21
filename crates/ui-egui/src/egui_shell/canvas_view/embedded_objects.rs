@@ -24,8 +24,9 @@ pub(super) use super::state::{CANVAS_HANDLE_SIZE, image_handle_rects};
 use super::state::{
     CanvasOverlayCtx, ImageGestureKind, ImageTransformGestureState, InlineTextBoxEditState, active_gesture_bounds, active_gesture_line_pts,
     active_gesture_rotation, alt_modifier_held, bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, bbox_screen_handle_rects,
-    clamp_point_to_scene, doc_rect_to_screen, focused_pane_sheet_and_slot, line_bounds_doc, line_endpoint_handle_rects, paint_line_or_arrow_preview,
-    point_to_segment_dist_sq, scene_tuple_to_screen, shift_modifier_held, soft_clamp_line_to_scene, soft_clamp_rect_to_scene,
+    cancel_active_canvas_drag_on_escape, clamp_point_to_scene, command_modifier_held, constrain_move_delta_45, doc_rect_to_screen,
+    focused_pane_sheet_and_slot, line_bounds_doc, line_endpoint_handle_rects, paint_line_or_arrow_preview, point_to_segment_dist_sq,
+    scene_tuple_to_screen, shift_modifier_held, snap_suppressed_by_command, soft_clamp_line_to_scene, soft_clamp_rect_to_scene,
 };
 use super::task_bar::render_graph_task_bar;
 use direct_series_labels::render_direct_series_label_handles;
@@ -240,6 +241,7 @@ fn handle_graph_annotation_body_drag(
             current_rotation_deg: 0.0,
             initial_lock_aspect: true,
             shift_unlocked: false,
+            cmd_held_at_start: command_modifier_held(ui),
             initial_line_pts: init_line,
             current_line_pts: init_line,
         });
@@ -253,8 +255,9 @@ fn handle_graph_annotation_body_drag(
         && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
     {
         let sc = ov.screen_to_scene(ptr);
-        let dx = sc.x - g.start_scene_pt[0];
-        let dy = sc.y - g.start_scene_pt[1];
+        let raw_dx = sc.x - g.start_scene_pt[0];
+        let raw_dy = sc.y - g.start_scene_pt[1];
+        let (dx, dy) = if shift_modifier_held(ui) { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
         if let Some([init_s, init_e]) = g.initial_line_pts {
             let (cs, ce) = soft_clamp_line_to_scene((init_s.0 + dx, init_s.1 + dy), (init_e.0 + dx, init_e.1 + dy), scene.width_pt, scene.height_pt);
             let next_s = (round_tenth_pt(cs.0), round_tenth_pt(cs.1));
@@ -270,7 +273,9 @@ fn handle_graph_annotation_body_drag(
             );
             let siblings = collect_graph_sibling_rects(gs, scene, ann_idx);
             let user_guides = state.user_guides.get(&gs.id).map_or(&[][..], Vec::as_slice);
-            let snap_out = if crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
+            let snap_on = crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
+                && !snap_suppressed_by_command(command_modifier_held(ui), g.cmd_held_at_start);
+            let snap_out = if snap_on {
                 solve_snap_guides(&SnapSolveInput {
                     candidate: raw_cand,
                     page_bounds: Some(scene.plot_rect_pt),
@@ -335,6 +340,7 @@ pub(super) fn render_graph_embedded_objects(
     intents: &mut PendingUiIntents,
 ) -> (bool, bool) {
     let GraphEmbeddedTarget { gs, scene, equation_hit_bounds } = target;
+    cancel_active_canvas_drag_on_escape(ui, ov.enabled, state);
     if let Some(sel) = state.selected_graph_annotation
         && gs.spec.annotations.get(sel).and_then(|a| graph_annotation_embedded_bounds(scene, a, equation_hit_bounds.get(sel).copied())).is_none()
     {
@@ -580,6 +586,9 @@ pub(super) fn render_graph_embedded_objects(
     }
 
     finalize_clipped_graph_gesture_if_released(ui, gs, scene, state, intents);
+
+    let distance_bounds: Vec<(usize, DocRectPt)> = candidates.iter().map(|&(idx, _, _, _, b, ..)| (idx, b)).collect();
+    let _ = super::distance_guides::render_graph_distance_guides(ui, ov, scene, &distance_bounds, state);
 
     render_graph_task_bar(ui, ov, gs, scene, state, meta, intents);
 
@@ -1055,6 +1064,7 @@ pub(super) fn render_selected_image_handles(
                 current_rotation_deg: init_rot_deg,
                 initial_lock_aspect: lock_aspect,
                 shift_unlocked: shift_modifier_held(ui),
+                cmd_held_at_start: command_modifier_held(ui),
                 initial_line_pts: None,
                 current_line_pts: None,
             });
@@ -1168,6 +1178,7 @@ pub(super) fn render_selected_image_handles(
                 current_rotation_deg: init_rot_deg,
                 initial_lock_aspect: lock_aspect,
                 shift_unlocked: shift_modifier_held(ui),
+                cmd_held_at_start: command_modifier_held(ui),
                 initial_line_pts: None,
                 current_line_pts: None,
             });
@@ -1184,7 +1195,7 @@ pub(super) fn render_selected_image_handles(
                 let center_pt = PointPt::new(f64::from(r.center().x), f64::from(r.center().y));
                 let start_pt = PointPt::new(f64::from(g.start_screen_pt[0]), f64::from(g.start_screen_pt[1]));
                 let cur_pt = PointPt::new(f64::from(pos.x), f64::from(pos.y));
-                let step = shift_modifier_held(ui).then_some(15.0);
+                let step = (shift_modifier_held(ui) && !snap_suppressed_by_command(command_modifier_held(ui), g.cmd_held_at_start)).then_some(15.0);
                 let deg = rotate_deg_for_drag(center_pt, start_pt, cur_pt, g.initial_rotation_deg, step);
                 g.current_rotation_deg = if step.is_some() { deg } else { round_tenth_pt(deg) };
                 let readout = GestureReadout::from_rotate(g.current_rotation_deg).format_compact();
@@ -1276,6 +1287,7 @@ pub(super) fn render_selected_line_handles(
                 current_rotation_deg: 0.0,
                 initial_lock_aspect: false,
                 shift_unlocked: false,
+                cmd_held_at_start: command_modifier_held(ui),
                 initial_line_pts: Some([init_start, init_end]),
                 current_line_pts: Some([init_start, init_end]),
             });
@@ -1350,7 +1362,11 @@ fn update_bbox_resize_gesture(
     let mut resized =
         resize_rect_for_drag(init_rect, handle, target_pt, ResizeOptions { proportional, from_center, min_width_pt: 12.0, min_height_pt: 12.0 });
     let mut guides = Vec::new();
-    if !proportional && !from_center && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx()) {
+    let snap_on = !proportional
+        && !from_center
+        && crate::egui_shell::trailing_studio::studio_snap_enabled(ui.ctx())
+        && !snap_suppressed_by_command(command_modifier_held(ui), g.cmd_held_at_start);
+    if snap_on {
         let out = solve_snap_guides(&SnapSolveInput {
             candidate: resized,
             page_bounds,

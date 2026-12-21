@@ -137,6 +137,64 @@ impl Rgba8 {
     pub fn meets_wcag_aaa(self, background: Self) -> bool {
         self.contrast_ratio(background) >= 7.0
     }
+
+    /// Find the sRGB colour closest to `self` in constant-hue OkLCH whose WCAG 2.1 contrast ratio
+    /// against `background` is at least `min_ratio` (Ottosson 2020; W3C WCAG 2.1 §1.4.3).
+    ///
+    /// Searches both lighter (`L -> 1`) and darker (`L -> 0`) directions, choosing whichever takes
+    /// the smaller perceptual lightness step `|ΔL|` while reducing chroma to the exact sRGB gamut
+    /// boundary when required. Preserves `self.a`. Returns `Some(self)` when `self` already meets
+    /// `min_ratio`, or `None` when `min_ratio` is non-finite or unachievable in sRGB.
+    #[must_use]
+    pub fn closest_passing_contrast(self, background: Self, min_ratio: f64) -> Option<Self> {
+        const LIGHTNESS_SAMPLES: usize = 16;
+        const LIGHTNESS_STEPS: usize = 20;
+
+        if !min_ratio.is_finite() {
+            return None;
+        }
+        if min_ratio <= 1.0 || self.contrast_ratio(background) >= min_ratio {
+            return Some(self);
+        }
+        if min_ratio > 21.0 {
+            return None;
+        }
+
+        let base = self.to_oklch();
+        let mut best: Option<(f64, Self)> = None;
+        for end in [1.0_f64, 0.0_f64] {
+            let at = |t: f64| {
+                Oklch { l: base.l + (end - base.l) * t, c: base.c, h_deg: base.h_deg, alpha: base.alpha }.to_rgba8_gamut_mapped().with_alpha(self.a)
+            };
+            let step = |k: usize| k as f64 / LIGHTNESS_SAMPLES as f64;
+            let mut found = None;
+            for k in 1..=LIGHTNESS_SAMPLES {
+                if at(step(k)).contrast_ratio(background) >= min_ratio {
+                    found = Some((step(k - 1), step(k)));
+                    break;
+                }
+            }
+            let Some((mut lo, mut hi)) = found else {
+                continue;
+            };
+            for _ in 0..LIGHTNESS_STEPS {
+                let mid = 0.5 * (lo + hi);
+                if at(mid).contrast_ratio(background) >= min_ratio {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let candidate = at(hi);
+            if candidate.contrast_ratio(background) >= min_ratio {
+                let delta_l = (end - base.l).abs() * hi;
+                if best.is_none_or(|(d, _)| delta_l < d) {
+                    best = Some((delta_l, candidate));
+                }
+            }
+        }
+        best.map(|(_, color)| color)
+    }
 }
 
 impl Default for Rgba8 {
@@ -302,8 +360,17 @@ impl Oklch {
         self.to_oklab().to_linear_rgba().in_srgb_gamut()
     }
 
-    /// Convert cylindrical OkLCH to 8-bit sRGB using chroma-reduction gamut mapping
-    /// (Ottosson 2020; W3C CSS Color 4 §13.2) so out-of-gamut colours preserve hue and lightness.
+    /// Largest chroma `C >= 0` that fits inside the sRGB gamut at lightness `l` and hue `h_deg`
+    /// (Ottosson 2020; exact cubic-root linear-sRGB gamut intersection). Returns `0.0` at or
+    /// outside black (`l <= 0`) and white (`l >= 1`) or for non-finite inputs.
+    #[must_use]
+    pub fn max_srgb_chroma(l: f64, h_deg: f64) -> f64 {
+        largest_fitting_chroma(l, h_deg, f64::INFINITY)
+    }
+
+    /// Convert cylindrical OkLCH to 8-bit sRGB using exact cubic-root chroma-reduction gamut
+    /// mapping (Ottosson 2020; W3C CSS Color 4 §13.2) so out-of-gamut colours preserve hue and
+    /// lightness without premature clipping in concave sRGB boundary regions (such as blue).
     #[must_use]
     pub fn to_rgba8_gamut_mapped(self) -> Rgba8 {
         let l = sanitize_unit(self.l);
@@ -315,23 +382,9 @@ impl Oklch {
             return Rgba8::WHITE.with_alpha(unit_to_u8(alpha));
         }
         let target_c = sanitize_finite(self.c).max(0.0);
-        let candidate = Self { l, c: target_c, h_deg: sanitize_finite(self.h_deg), alpha };
-        if candidate.in_srgb_gamut() {
-            return candidate.to_rgba8();
-        }
-        let mut lo = 0.0_f64;
-        // Maximum sRGB chroma in OkLCH is ~0.322 (blue primary), so 0.5 safely bounds the entire
-        // sRGB gamut and prevents huge finite chroma values from exhausting the 32 search steps.
-        let mut hi = target_c.min(0.5);
-        for _ in 0..32 {
-            let mid = 0.5 * (lo + hi);
-            if (Self { l, c: mid, ..candidate }).in_srgb_gamut() {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        (Self { l, c: lo, ..candidate }).to_rgba8()
+        let h_deg = sanitize_finite(self.h_deg);
+        let mapped_c = largest_fitting_chroma(l, h_deg, target_c);
+        Self { l, c: mapped_c, h_deg, alpha }.to_rgba8()
     }
 
     /// Convert cylindrical OkLCH to clamped 8-bit sRGB.
@@ -339,6 +392,112 @@ impl Oklch {
     pub fn to_rgba8(self) -> Rgba8 {
         self.to_oklab().to_rgba8()
     }
+}
+
+/// Find the largest chroma `<= limit` whose linear sRGB coordinates at `(l, h_deg)` lie inside
+/// the sRGB gamut (`[-1e-6, 1 + 1e-6]`).
+///
+/// Along a constant-`(L, H)` ray in OkLCH, each linear sRGB channel is a cubic polynomial in `C`,
+/// so the in-gamut region can be disconnected (notably near sRGB blue `L ≈ 0.452, H ≈ 264°`, where
+/// the ray exits around `C ≈ 0.266` and re-enters up to `C ≈ 0.313`). We recover each channel's
+/// cubic coefficients from 4 samples, split `[0, top]` at its quadratic turning points, bisect each
+/// boundary crossing, and pick the largest valid chroma.
+fn largest_fitting_chroma(l: f64, h_deg: f64, limit: f64) -> f64 {
+    const LINEAR_GAMUT_EPS: f64 = 1e-6;
+    if !(l > 0.0 && l < 1.0) || !h_deg.is_finite() || limit.is_nan() {
+        return 0.0;
+    }
+    let top = limit.min(0.5);
+    if top <= 0.0 {
+        return 0.0;
+    }
+    let (sin, cos) = h_deg.to_radians().sin_cos();
+    let lin = |c: f64| Oklab { l, a: c * cos, b: c * sin, alpha: 1.0 }.to_linear_rgba();
+    if lin(top).in_srgb_gamut() {
+        return top;
+    }
+
+    let s = top / 3.0;
+    let y0 = lin(0.0);
+    let y1 = lin(s);
+    let y2 = lin(2.0 * s);
+    let y3 = lin(3.0 * s);
+    let channels = [[y0.r, y1.r, y2.r, y3.r], [y0.g, y1.g, y2.g, y3.g], [y0.b, y1.b, y2.b, y3.b]];
+    let bounds = [-LINEAR_GAMUT_EPS, 1.0 + LINEAR_GAMUT_EPS];
+
+    let mut candidates = Vec::with_capacity(32);
+    candidates.push(0.0_f64);
+    for [c0, c1, c2, c3] in channels {
+        let d1 = c1 - c0;
+        let d2 = c2 - 2.0 * c1 + c0;
+        let d3 = c3 - 3.0 * c2 + 3.0 * c1 - c0;
+        let k0 = c0;
+        let k1 = d1 - 0.5 * d2 + d3 / 3.0;
+        let k2 = 0.5 * (d2 - d3);
+        let k3 = d3 / 6.0;
+        let poly = |t: f64| ((k3 * t + k2) * t + k1) * t + k0;
+
+        let mut cuts = Vec::with_capacity(4);
+        cuts.push(0.0_f64);
+        cuts.push(3.0_f64);
+        for tp in quadratic_real_roots(3.0 * k3, 2.0 * k2, k1) {
+            if tp > 0.0 && tp < 3.0 {
+                cuts.push(tp);
+            }
+        }
+        cuts.sort_by(f64::total_cmp);
+        for &t in &cuts {
+            candidates.push(t * s);
+        }
+        for pair in cuts.windows(2) {
+            let (Some(&w0), Some(&w1)) = (pair.first(), pair.get(1)) else {
+                continue;
+            };
+            for bound in bounds {
+                let (mut a, mut b) = (w0, w1);
+                let fa = poly(a) - bound;
+                let fb = poly(b) - bound;
+                if (fa > 0.0 && fb > 0.0) || (fa < 0.0 && fb < 0.0) {
+                    continue;
+                }
+                for _ in 0..60 {
+                    let mid = 0.5 * (a + b);
+                    let fm = poly(mid) - bound;
+                    if (fm > 0.0 && fa > 0.0) || (fm < 0.0 && fa < 0.0) {
+                        a = mid;
+                    } else {
+                        b = mid;
+                    }
+                }
+                candidates.push(a * s);
+                candidates.push(b * s);
+            }
+        }
+    }
+
+    candidates.sort_by(|a, b| b.total_cmp(a));
+    for c in candidates {
+        for probe in [c, c - 1e-9] {
+            if (0.0..=top).contains(&probe) && lin(probe).in_srgb_gamut() {
+                return probe;
+            }
+        }
+    }
+    0.0
+}
+
+/// Real roots of `a * t^2 + b * t + c = 0`.
+fn quadratic_real_roots(a: f64, b: f64, c: f64) -> Vec<f64> {
+    if a.abs() < 1e-15 {
+        return if b.abs() < 1e-15 { Vec::new() } else { vec![-c / b] };
+    }
+    let disc = b * b - 4.0 * a * c;
+    if disc < 0.0 {
+        return Vec::new();
+    }
+    let r = disc.sqrt();
+    let denom = 2.0 * a;
+    vec![(-b - r) / denom, (-b + r) / denom]
 }
 
 /// Print CMYK colour with ink coverages in `[0.0, 1.0]`.
@@ -549,5 +708,86 @@ mod tests {
         // Non-finite coordinates sanitize to 0.0.
         let nonfinite = Oklab { l: f64::NAN, a: f64::INFINITY, b: f64::NEG_INFINITY, alpha: f64::NAN };
         assert_eq!(nonfinite.distance(r1), 0.0);
+    }
+
+    #[test]
+    fn exact_cubic_srgb_gamut_boundary_recovers_blue_chroma_and_primaries() {
+        use super::Oklch;
+
+        // Pure sRGB blue (#0000FF) sits in a concave OkLCH slice (L ≈ 0.452, C ≈ 0.313, H ≈ 264.05°):
+        // the ray exits sRGB near C ≈ 0.266 and re-enters up to ~0.313. Naive binary search clips
+        // prematurely at ~0.266; the exact cubic-root boundary solver must recover ~0.313.
+        let blue_lch = Rgba8::rgb(0, 0, 255).to_oklch();
+        let max_c = Oklch::max_srgb_chroma(blue_lch.l, blue_lch.h_deg);
+        assert!(max_c > 0.310 && max_c < 0.316, "expected sRGB blue max chroma ~0.313, got {max_c} (blue L={}, H={})", blue_lch.l, blue_lch.h_deg);
+
+        // Gamut mapping an out-of-gamut blue with higher chroma lands back on pure sRGB blue.
+        let mapped_blue = Oklch::new(blue_lch.l, 0.40, blue_lch.h_deg).to_rgba8_gamut_mapped();
+        assert_eq!(mapped_blue, Rgba8::rgb(0, 0, 255), "out-of-gamut blue should map to #0000FF");
+
+        // All six sRGB primaries/secondaries round-trip through OkLCH gamut mapping.
+        for primary in [
+            Rgba8::rgb(255, 0, 0),
+            Rgba8::rgb(0, 255, 0),
+            Rgba8::rgb(0, 0, 255),
+            Rgba8::rgb(0, 255, 255),
+            Rgba8::rgb(255, 0, 255),
+            Rgba8::rgb(255, 255, 0),
+        ] {
+            let lch = primary.to_oklch();
+            let round = Oklch::new(lch.l, lch.c + 0.05, lch.h_deg).to_rgba8_gamut_mapped();
+            assert!(
+                round.r.abs_diff(primary.r) <= 1 && round.g.abs_diff(primary.g) <= 1 && round.b.abs_diff(primary.b) <= 1,
+                "primary {primary:?} drifted to {round:?}"
+            );
+        }
+
+        // Edge cases: black, white, out-of-range, and non-finite inputs return 0.0 cleanly.
+        assert_eq!(Oklch::max_srgb_chroma(0.0, 264.0), 0.0);
+        assert_eq!(Oklch::max_srgb_chroma(1.0, 264.0), 0.0);
+        assert_eq!(Oklch::max_srgb_chroma(-0.5, 264.0), 0.0);
+        assert_eq!(Oklch::max_srgb_chroma(f64::NAN, 264.0), 0.0);
+        assert_eq!(Oklch::max_srgb_chroma(0.5, f64::INFINITY), 0.0);
+    }
+
+    #[test]
+    fn closest_passing_contrast_converges_on_light_dark_and_mid_backgrounds() {
+        // Already-passing pair returns self unchanged.
+        assert_eq!(Rgba8::BLACK.closest_passing_contrast(Rgba8::WHITE, 4.5), Some(Rgba8::BLACK));
+        assert_eq!(Rgba8::rgb(120, 120, 120).closest_passing_contrast(Rgba8::WHITE, 1.0), Some(Rgba8::rgb(120, 120, 120)));
+
+        // Light yellow-amber on white: darkens in constant-hue OkLCH, meets AA (>= 4.5:1), preserves alpha.
+        let amber = Rgba8::rgba(240, 228, 66, 200);
+        let amber_on_white = amber.closest_passing_contrast(Rgba8::WHITE, 4.5).expect("amber on white must pass");
+        assert!(amber_on_white.contrast_ratio(Rgba8::WHITE) >= 4.5);
+        assert_eq!(amber_on_white.a, 200);
+        let hue_diff = (amber.to_oklch().h_deg - amber_on_white.to_oklch().h_deg).abs();
+        let hue_diff = hue_diff.min(360.0 - hue_diff);
+        assert!(hue_diff < 2.0, "constant-hue OkLCH solver drifted hue by {hue_diff}°");
+
+        // Dark blue on black: lightens in constant-hue OkLCH and meets AA (>= 4.5:1).
+        let dark_blue = Rgba8::rgb(15, 35, 110);
+        let blue_on_black = dark_blue.closest_passing_contrast(Rgba8::BLACK, 4.5).expect("dark blue on black must pass");
+        assert!(blue_on_black.contrast_ratio(Rgba8::BLACK) >= 4.5);
+        assert!(blue_on_black.to_oklch().l > dark_blue.to_oklch().l);
+
+        // Mid-grey background (#767676): AA (4.5:1) is achievable in both directions; a lighter
+        // input should step lighter (smaller |ΔL|) while a darker input steps darker.
+        let mid_bg = Rgba8::rgb(118, 118, 118);
+        let light_seed = Rgba8::rgb(200, 200, 200);
+        let solved_light = light_seed.closest_passing_contrast(mid_bg, 3.0).expect("light seed on mid bg");
+        assert!(solved_light.contrast_ratio(mid_bg) >= 3.0);
+        assert!(solved_light.to_oklch().l > mid_bg.to_oklch().l, "lighter seed should move lighter, got {solved_light:?}");
+
+        let dark_seed = Rgba8::rgb(60, 60, 60);
+        let solved_dark = dark_seed.closest_passing_contrast(mid_bg, 3.0).expect("dark seed on mid bg");
+        assert!(solved_dark.contrast_ratio(mid_bg) >= 3.0);
+        assert!(solved_dark.to_oklch().l < mid_bg.to_oklch().l, "darker seed should move darker, got {solved_dark:?}");
+
+        // Impossible targets return None.
+        assert_eq!(Rgba8::rgb(120, 120, 120).closest_passing_contrast(mid_bg, 7.0), None);
+        assert_eq!(Rgba8::BLACK.closest_passing_contrast(Rgba8::WHITE, 22.0), None);
+        assert_eq!(Rgba8::BLACK.closest_passing_contrast(Rgba8::WHITE, f64::NAN), None);
+        assert_eq!(Rgba8::BLACK.closest_passing_contrast(Rgba8::WHITE, f64::INFINITY), None);
     }
 }

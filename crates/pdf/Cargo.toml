@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 flate2 = { workspace = true }
+harfrust = { workspace = true }
 curvebook-chart = { workspace = true }
 curvebook-doc = { workspace = true }
 curvebook-math = { workspace = true }

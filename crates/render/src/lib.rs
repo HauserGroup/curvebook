@@ -123,15 +123,13 @@ mod tests {
         assert_eq!(decoded.get(0..4), Some(&[0, 0, 0, 0][..]), "decoded PNG corner alpha must be 0");
         assert_eq!(decoded.get(center_idx..center_idx + 4), Some(&[20, 40, 200, 255][..]), "decoded PNG foreground must be preserved");
 
-        // Uncompressed TIFF preserves alpha=0 corner and alpha=255 foreground in its strip.
+        // Uncompressed multi-strip TIFF preserves alpha=0 corner and alpha=255 foreground.
         let tiff_bytes = encode_tiff(&trans, TiffCompression::None).expect("encode transparent tiff");
         assert!(tiff_bytes.starts_with(b"II*\0"));
-        let strip_offset = 32usize + 2 + 13 * 12 + 4;
-        assert_eq!(tiff_bytes.get(strip_offset..strip_offset + 4), Some(&[0, 0, 0, 0][..]), "TIFF corner pixel alpha must be 0");
-        assert_eq!(
-            tiff_bytes.get(strip_offset + center_idx..strip_offset + center_idx + 4),
-            Some(&[20, 40, 200, 255][..]),
-            "TIFF foreground pixel must be preserved"
-        );
+        let decoded_tiff =
+            image::load_from_memory_with_format(&tiff_bytes, image::ImageFormat::Tiff).expect("decode transparent multi-strip tiff").to_rgba8();
+        let tiff_raw = decoded_tiff.as_raw();
+        assert_eq!(tiff_raw.get(0..4), Some(&[0, 0, 0, 0][..]), "TIFF corner pixel alpha must be 0");
+        assert_eq!(tiff_raw.get(center_idx..center_idx + 4), Some(&[20, 40, 200, 255][..]), "TIFF foreground pixel must be preserved");
     }
 }

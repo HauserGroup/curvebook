@@ -28,8 +28,10 @@ pub use canvas::{
     nearest_point_on_path,
 };
 pub use grid::{GridCellCoord, GridToolState, GridViewportSpec, GridVisibleWindow, SelectionQuickStats};
-pub use guides::{SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, UserGuide, solve_snap_guides};
-pub use readout::{CurveSnapReadout, GestureReadout};
+pub use guides::{
+    DistanceGuide, SnapGuide, SnapOrientation, SnapSolveInput, SnapSolveOutput, SnapSource, UserGuide, solve_distance_guides, solve_snap_guides,
+};
+pub use readout::{CurveSnapReadout, GestureReadout, format_physical_length};
 pub use text_edit::{ImeEvent, InlineTextKey, InlineTextModifiers, InlineTextOutcome, InlineTextSession, InlineTextTarget};
 pub use unit_expr::{DecimalLocale, DimensionUnit, UnitExprError, UnitExprOptions, eval_dimension_pt};
 

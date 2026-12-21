@@ -302,6 +302,7 @@ fn stress_profile_all_five_scenarios() -> Result<(), Box<dyn std::error::Error>>
                     initial_bounds_pt: RectPt::new(24.0, 24.0, 130.0, 105.0),
                     current_bounds_pt: RectPt::new(24.0 + (pass as f64) * 3.0, 24.0 + (pass as f64) * 2.0, 130.0, 105.0),
                     resize_handle: None,
+                    cmd_held_at_start: false,
                 });
             }
             let t0 = Instant::now();

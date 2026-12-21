@@ -17,7 +17,9 @@ use super::fonts::{
     prepare_selectable_span, write_pdf_bytes_literal,
 };
 use super::images::PdfImageRegistry;
+use super::ocg::PdfOcgRegistry;
 use super::stream_fmt::{check_finite_pt, f2, f3, f6, validate_clip_rect, validate_path_commands, write_fill_color, write_stroke_color};
+use super::text_shaping::emit_shaped_identity_run;
 use super::{
     PageEncodeBudgets, PageResourcesUsed, PdfColorSpace, PdfError, PdfExportOptions, PdfVersion, check_finite_rect, checked_pdf_scalar, norm_tiny,
     norm_zero, rect_to_pdf_box,
@@ -34,6 +36,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     text_ctx: &'b mut TextLayoutContext,
     images: &'b mut PdfImageRegistry<'a>,
+    ocgs: &'b mut PdfOcgRegistry,
     budgets: &'b mut PageEncodeBudgets<'b>,
 ) -> Result<(String, PageResourcesUsed), PdfError> {
     let estimated_buf = scene.primitives.len().saturating_mul(96).max(1024).min(budgets.raw_stream_limit).min(1024 * 1024);
@@ -50,6 +53,7 @@ pub(super) fn encode_page_stream<'a, 'b>(
         fallbacks,
         text_ctx,
         images,
+        ocgs,
         cumulative_raw_stream_bytes: *budgets.cumulative_raw_stream_bytes,
         raw_stream_limit: budgets.raw_stream_limit,
         cumulative_stream_bytes: budgets.cumulative_stream_bytes,
@@ -58,7 +62,8 @@ pub(super) fn encode_page_stream<'a, 'b>(
         path_group_clip: None,
         path_state: PdfPathGraphicsState::default(),
     };
-    let mut clip_depth = 0usize;
+    let mut open_frames: Vec<OpenPageFrame> = Vec::new();
+    let mut ocg_stack: Vec<usize> = Vec::new();
     let mut idx = 0_usize;
     let mut layer_cursor = 0_usize;
 
@@ -88,29 +93,56 @@ pub(super) fn encode_page_stream<'a, 'b>(
             ScenePrimitive::PushClip { rect } => {
                 ctx.close_path_group();
                 ctx.push_clip(*rect)?;
-                clip_depth += 1;
+                open_frames.push(OpenPageFrame::Clip);
             }
             ScenePrimitive::PopClip => {
                 ctx.close_path_group();
-                if clip_depth > 0 {
+                if let Some(pos) = open_frames.iter().rposition(|f| matches!(f, OpenPageFrame::Clip)) {
+                    open_frames.remove(pos);
                     ctx.buf.push_str("Q\n");
-                    clip_depth -= 1;
                 }
             }
-            ScenePrimitive::PushGroup { .. } | ScenePrimitive::PopGroup => {}
+            ScenePrimitive::PushGroup { id } => {
+                if options.version == PdfVersion::Pdf17 {
+                    ctx.close_path_group();
+                    let parent = ocg_stack.last().copied();
+                    let ocg_idx = ctx.ocgs.register(parent, id);
+                    ctx.used.ocgs.insert(ocg_idx);
+                    let _ = writeln!(ctx.buf, "/OC /OC{ocg_idx} BDC");
+                    ocg_stack.push(ocg_idx);
+                    open_frames.push(OpenPageFrame::Ocg);
+                }
+            }
+            ScenePrimitive::PopGroup => {
+                if options.version == PdfVersion::Pdf17 && ocg_stack.pop().is_some() {
+                    ctx.close_path_group();
+                    if let Some(pos) = open_frames.iter().rposition(|f| matches!(f, OpenPageFrame::Ocg)) {
+                        open_frames.remove(pos);
+                    }
+                    ctx.buf.push_str("EMC\n");
+                }
+            }
         }
         ctx.check_raw_stream_budget()?;
         idx += 1;
     }
 
     ctx.close_path_group();
-    while clip_depth > 0 {
-        ctx.buf.push_str("Q\n");
-        clip_depth -= 1;
+    while let Some(frame) = open_frames.pop() {
+        match frame {
+            OpenPageFrame::Clip => ctx.buf.push_str("Q\n"),
+            OpenPageFrame::Ocg => ctx.buf.push_str("EMC\n"),
+        }
     }
     ctx.check_raw_stream_budget()?;
 
     Ok((ctx.buf, ctx.used))
+}
+
+#[derive(Clone, Copy)]
+enum OpenPageFrame {
+    Clip,
+    Ocg,
 }
 
 /// Tracked PDF graphics state inside an open path `q ... Q` group (`CB-1160`).
@@ -153,6 +185,7 @@ struct StreamCtx<'a, 'b> {
     typography: &'b ExportTypography,
     fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
     images: &'b mut PdfImageRegistry<'a>,
+    ocgs: &'b mut PdfOcgRegistry,
     cumulative_raw_stream_bytes: usize,
     raw_stream_limit: usize,
     cumulative_stream_bytes: &'b mut usize,
@@ -717,16 +750,11 @@ impl<'a> StreamCtx<'a, '_> {
                 write_pdf_bytes_literal(&mut self.buf, bytes);
                 self.buf.push_str(" Tj\n");
             }
-            PdfTextEncoding::IdentityGids(gids) => {
+            PdfTextEncoding::ShapedIdentity { glyphs, trailing_adj_1000 } => {
                 let usage = embedded_face_idx
                     .and_then(|idx| self.doc_face_usage.get_mut(idx))
                     .ok_or_else(|| PdfError::InvalidScene { message: String::from("missing embedded font CID table for Type0 text run") })?;
-                self.buf.push('<');
-                for &(gid, w_1000, ch) in gids {
-                    let cid = usage.allocate(gid, w_1000, ch)?;
-                    let _ = write!(self.buf, "{cid:04X}");
-                }
-                self.buf.push_str("> Tj\n");
+                emit_shaped_identity_run(&mut self.buf, glyphs, *trailing_adj_1000, style.rise_pt, size_pt, usage)?;
             }
         }
         Ok(())
@@ -1061,6 +1089,7 @@ mod tests {
         let embedded = EmbeddedPdfFonts::empty();
         let mut usage = Vec::new();
         let mut images = PdfImageRegistry::default();
+        let mut ocgs = PdfOcgRegistry::default();
         let mut cumulative_stream_bytes = 0_usize;
         let mut text_ctx = TextLayoutContext::default();
         let mut ctx = StreamCtx {
@@ -1075,6 +1104,7 @@ mod tests {
             typography: &typography,
             fallbacks: None,
             images: &mut images,
+            ocgs: &mut ocgs,
             cumulative_raw_stream_bytes: 0,
             raw_stream_limit: 1024 * 1024,
             cumulative_stream_bytes: &mut cumulative_stream_bytes,

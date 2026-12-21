@@ -21,6 +21,7 @@ struct DecodedPng {
     height: u32,
     bit_depth: u8,
     color_type: u8,
+    srgb_intent: Option<u8>,
     phys_x_ppm: u32,
     phys_y_ppm: u32,
     phys_unit: u8,
@@ -40,6 +41,7 @@ fn decode_and_verify_png(bytes: &[u8]) -> DecodedPng {
     let mut height = 0u32;
     let mut bit_depth = 0u8;
     let mut color_type = 0u8;
+    let mut srgb_intent = None;
     let mut phys_x_ppm = 0u32;
     let mut phys_y_ppm = 0u32;
     let mut phys_unit = 0u8;
@@ -80,6 +82,10 @@ fn decode_and_verify_png(bytes: &[u8]) -> DecodedPng {
                 assert_eq!(inter, 0, "interlace method must be 0");
                 saw_ihdr = true;
             }
+            b"sRGB" => {
+                assert_eq!(len, 1, "sRGB chunk must be 1 byte");
+                srgb_intent = data.first().copied();
+            }
             b"pHYs" => {
                 assert_eq!(len, 9);
                 phys_x_ppm = read_u32_be(data, 0);
@@ -106,24 +112,46 @@ fn decode_and_verify_png(bytes: &[u8]) -> DecodedPng {
     let mut raw = Vec::new();
     assert!(decoder.read_to_end(&mut raw).is_ok(), "zlib decode IDAT failed");
 
-    let stride = (width as usize) * 4;
+    let bpp: usize = match color_type {
+        2 => 3,
+        6 => 4,
+        other => panic!("unexpected PNG color type {other}"),
+    };
+    let pixels = unfilter_png_scanlines(&raw, width, height, bpp);
+    let rgba = if bpp == 3 { expand_rgb_to_rgba(&pixels) } else { pixels };
+
+    DecodedPng { width, height, bit_depth, color_type, srgb_intent, phys_x_ppm, phys_y_ppm, phys_unit, rgba }
+}
+
+fn expand_rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
+    let (chunks, rem) = rgb.as_chunks::<3>();
+    assert!(rem.is_empty(), "RGB buffer length must be a multiple of 3");
+    let mut out = Vec::with_capacity(chunks.len() * 4);
+    for &[r, g, b] in chunks {
+        out.extend_from_slice(&[r, g, b, u8::MAX]);
+    }
+    out
+}
+
+fn unfilter_png_scanlines(raw: &[u8], width: u32, height: u32, bpp: usize) -> Vec<u8> {
+    let stride = (width as usize) * bpp;
     assert_eq!(raw.len(), (stride + 1) * (height as usize));
-    let mut rgba = vec![0u8; stride * (height as usize)];
+    let mut pixels = vec![0u8; stride * (height as usize)];
 
     for y in 0..(height as usize) {
         let src_row_opt = raw.get(y * (stride + 1)..(y + 1) * (stride + 1)).and_then(<[u8]>::split_first);
         assert!(src_row_opt.is_some(), "PNG scanline out of bounds");
         let (&filter, filt_bytes) = src_row_opt.unwrap_or((&0, &[]));
-        let (prev_rows, curr_rows) = rgba.split_at_mut(y * stride);
+        let (prev_rows, curr_rows) = pixels.split_at_mut(y * stride);
         let curr = curr_rows.get_mut(..stride).unwrap_or(&mut []);
         assert_eq!(curr.len(), stride);
         let prev = if y > 0 { prev_rows.get((y - 1) * stride..).unwrap_or(&[]) } else { &[] };
 
         assert!(filter <= 4, "unexpected PNG filter byte {filter}");
         for x in 0..stride {
-            let a = x.checked_sub(4).and_then(|idx| curr.get(idx).copied()).unwrap_or(0);
+            let a = x.checked_sub(bpp).and_then(|idx| curr.get(idx).copied()).unwrap_or(0);
             let b = prev.get(x).copied().unwrap_or(0);
-            let c = x.checked_sub(4).and_then(|idx| prev.get(idx).copied()).unwrap_or(0);
+            let c = x.checked_sub(bpp).and_then(|idx| prev.get(idx).copied()).unwrap_or(0);
             let fb = filt_bytes.get(x).copied().unwrap_or(0);
             let recon = match filter {
                 0 => fb,
@@ -137,8 +165,7 @@ fn decode_and_verify_png(bytes: &[u8]) -> DecodedPng {
             }
         }
     }
-
-    DecodedPng { width, height, bit_depth, color_type, phys_x_ppm, phys_y_ppm, phys_unit, rgba }
+    pixels
 }
 
 fn paeth_predictor(a: u8, b: u8, c: u8) -> u8 {
@@ -162,12 +189,15 @@ struct DecodedTiff {
     width: u32,
     height: u32,
     compression: u16,
+    samples_per_pixel: u16,
+    rows_per_strip: u32,
+    strip_count: usize,
     x_res_num: u32,
     x_res_den: u32,
     y_res_num: u32,
     y_res_den: u32,
     res_unit: u16,
-    extra_samples: u16,
+    extra_samples: Option<u16>,
     rgba: Vec<u8>,
 }
 
@@ -188,21 +218,23 @@ fn decode_and_verify_tiff(bytes: &[u8]) -> DecodedTiff {
     assert_eq!(read_u16_le(bytes, 2), 42, "TIFF magic 42 expected");
     let ifd_off = read_u32_le(bytes, 4) as usize;
     let count = read_u16_le(bytes, ifd_off) as usize;
-    assert!(count >= 13, "expected baseline IFD tags");
+    assert!(count >= 12, "expected baseline IFD tags");
 
     let mut prev_tag = 0u16;
     let mut width = 0u32;
     let mut height = 0u32;
     let mut compression = 0u16;
-    let mut strip_off = 0usize;
-    let mut strip_bytes = 0usize;
+    let mut strip_offsets = Vec::new();
+    let mut strip_byte_counts = Vec::new();
+    let mut rows_per_strip = 0u32;
     let mut x_res = (0u32, 0u32);
     let mut y_res = (0u32, 0u32);
     let mut res_unit = 0u16;
-    let mut extra_samples = 0u16;
+    let mut extra_samples = None;
     let mut samples_per_pixel = 0u16;
     let mut photometric = 0u16;
     let mut bps_off = 0usize;
+    let mut bps_cnt = 0u32;
 
     for i in 0..count {
         let entry = ifd_off + 2 + i * 12;
@@ -219,15 +251,21 @@ fn decode_and_verify_tiff(bytes: &[u8]) -> DecodedTiff {
             257 => height = val_u32,
             258 => {
                 assert_eq!(ty, 3);
-                assert_eq!(cnt, 4);
+                bps_cnt = cnt;
                 bps_off = val_u32 as usize;
             }
             259 => compression = val_u16,
             262 => photometric = val_u16,
-            273 => strip_off = val_u32 as usize,
+            273 => {
+                assert_eq!(ty, 4);
+                strip_offsets = read_tiff_long_array(bytes, cnt, val_u32);
+            }
             277 => samples_per_pixel = val_u16,
-            278 => assert_eq!(val_u32, height),
-            279 => strip_bytes = val_u32 as usize,
+            278 => rows_per_strip = val_u32,
+            279 => {
+                assert_eq!(ty, 4);
+                strip_byte_counts = read_tiff_long_array(bytes, cnt, val_u32);
+            }
             282 => {
                 assert_eq!(ty, 5);
                 let off = val_u32 as usize;
@@ -239,38 +277,42 @@ fn decode_and_verify_tiff(bytes: &[u8]) -> DecodedTiff {
                 y_res = (read_u32_le(bytes, off), read_u32_le(bytes, off + 4));
             }
             296 => res_unit = val_u16,
-            338 => extra_samples = val_u16,
+            338 => extra_samples = Some(val_u16),
             _ => {}
         }
     }
 
     assert_eq!(read_u32_le(bytes, ifd_off + 2 + count * 12), 0, "single IFD expected");
     assert_eq!(photometric, 2);
-    assert_eq!(samples_per_pixel, 4);
+    assert!(matches!(samples_per_pixel, 3 | 4), "unexpected SamplesPerPixel {samples_per_pixel}");
+    assert_eq!(bps_cnt, u32::from(samples_per_pixel));
     assert_eq!(res_unit, 2);
-    assert_eq!(extra_samples, 2);
-    for ch in 0..4 {
+    assert!(rows_per_strip >= 1 && rows_per_strip <= height, "invalid RowsPerStrip {rows_per_strip}");
+    if samples_per_pixel == 4 {
+        assert_eq!(extra_samples, Some(2));
+    } else {
+        assert_eq!(extra_samples, None, "opaque RGB TIFF must omit ExtraSamples");
+    }
+    for ch in 0..usize::from(samples_per_pixel) {
         assert_eq!(read_u16_le(bytes, bps_off + ch * 2), 8);
     }
 
-    let strip = bytes.get(strip_off..strip_off + strip_bytes).unwrap_or(&[]);
-    assert_eq!(strip.len(), strip_bytes, "TIFF strip slice");
+    assert_eq!(strip_offsets.len(), strip_byte_counts.len());
+    assert!(!strip_offsets.is_empty());
+    let expected_strips = height.div_ceil(rows_per_strip) as usize;
+    assert_eq!(strip_offsets.len(), expected_strips);
     assert!(matches!(compression, 1 | 5 | 8), "unexpected TIFF compression code {compression}");
-    let rgba = match compression {
-        1 => strip.to_vec(),
-        8 => {
-            let mut dec = ZlibDecoder::new(strip);
-            let mut out = Vec::new();
-            assert!(dec.read_to_end(&mut out).is_ok(), "decode TIFF deflate strip failed");
-            out
-        }
-        _ => decode_tiff_lzw(strip),
-    };
+
+    let raw_pixels = decode_tiff_strips(bytes, &strip_offsets, &strip_byte_counts, compression);
+    let rgba = if samples_per_pixel == 3 { expand_rgb_to_rgba(&raw_pixels) } else { raw_pixels };
 
     DecodedTiff {
         width,
         height,
         compression,
+        samples_per_pixel,
+        rows_per_strip,
+        strip_count: strip_offsets.len(),
         x_res_num: x_res.0,
         x_res_den: x_res.1,
         y_res_num: y_res.0,
@@ -279,6 +321,31 @@ fn decode_and_verify_tiff(bytes: &[u8]) -> DecodedTiff {
         extra_samples,
         rgba,
     }
+}
+
+fn read_tiff_long_array(bytes: &[u8], cnt: u32, val_u32: u32) -> Vec<usize> {
+    if cnt == 1 {
+        return vec![val_u32 as usize];
+    }
+    let base = val_u32 as usize;
+    (0..(cnt as usize)).map(|s| read_u32_le(bytes, base + s * 4) as usize).collect()
+}
+
+fn decode_tiff_strips(bytes: &[u8], strip_offsets: &[usize], strip_byte_counts: &[usize], compression: u16) -> Vec<u8> {
+    let mut raw_pixels = Vec::new();
+    for (&strip_off, &strip_bytes) in strip_offsets.iter().zip(strip_byte_counts) {
+        let strip = bytes.get(strip_off..strip_off + strip_bytes).unwrap_or(&[]);
+        assert_eq!(strip.len(), strip_bytes, "TIFF strip slice");
+        match compression {
+            1 => raw_pixels.extend_from_slice(strip),
+            8 => {
+                let mut dec = ZlibDecoder::new(strip);
+                assert!(dec.read_to_end(&mut raw_pixels).is_ok(), "decode TIFF deflate strip failed");
+            }
+            _ => raw_pixels.extend_from_slice(&decode_tiff_lzw(strip)),
+        }
+    }
+    raw_pixels
 }
 
 /// Clean-room TIFF 6.0 MSB-first LZW decoder implementing TIFF early-change code widths (9..=12 bits).
@@ -426,7 +493,8 @@ fn png_and_tiff_roundtrip_across_72_to_1200_dpi() {
         assert_eq!(decoded_png.width, w_px);
         assert_eq!(decoded_png.height, h_px);
         assert_eq!(decoded_png.bit_depth, 8);
-        assert_eq!(decoded_png.color_type, 6);
+        assert_eq!(decoded_png.color_type, 2, "opaque white-background scene must encode 3-channel RGB PNG");
+        assert_eq!(decoded_png.srgb_intent, Some(0), "PNG must emit sRGB Perceptual chunk");
         assert_eq!(decoded_png.phys_unit, 1);
         let expected_ppm = (f64::from(dpi) / 0.0254).round() as u32;
         assert_eq!(decoded_png.phys_x_ppm, expected_ppm);
@@ -450,7 +518,11 @@ fn png_and_tiff_roundtrip_across_72_to_1200_dpi() {
             assert_eq!(dec.y_res_num, u32::from(dpi));
             assert_eq!(dec.y_res_den, 1);
             assert_eq!(dec.res_unit, 2);
-            assert_eq!(dec.extra_samples, 2);
+            assert_eq!(dec.samples_per_pixel, 3, "opaque TIFF ({mode}) must use 3-channel RGB");
+            assert_eq!(dec.extra_samples, None, "opaque TIFF ({mode}) must omit ExtraSamples");
+            if dpi >= 300 {
+                assert!(dec.strip_count > 1, "large TIFF ({mode}) at {dpi} DPI must use ~8 KiB multi-strip layout");
+            }
             assert_eq!(dec.rgba, img.rgba, "TIFF ({mode}) pixel mismatch at {dpi} DPI");
         }
     }
@@ -1116,4 +1188,56 @@ fn selective_raster_layers_enforce_layer_count_and_cumulative_pixel_budgets() {
         matches!(cap_res, Err(curvebook_render::RenderError::InvalidTarget { .. })),
         "exceeding MAX_SELECTIVE_RASTER_LAYERS must still return InvalidTarget"
     );
+}
+
+#[test]
+fn png_and_tiff_switch_rgb_vs_rgba_emit_srgb_chunk_and_multistrip_roundtrip() {
+    // 1. Opaque 128x128 image (raw RGB = 49,152 bytes > 8 KiB => multiple strips).
+    let mut opaque_rgba = Vec::with_capacity(128 * 128 * 4);
+    for y in 0..128u32 {
+        for x in 0..128u32 {
+            opaque_rgba.extend_from_slice(&[(x * 2) as u8, (y * 2) as u8, ((x ^ y) * 2) as u8, 255]);
+        }
+    }
+    let opaque_img = RasterImage { width_px: 128, height_px: 128, dpi: 300, rgba: opaque_rgba.clone() };
+
+    let png_opaque = encode_png(&opaque_img).expect("opaque png");
+    let dec_png_opaque = decode_and_verify_png(&png_opaque);
+    assert_eq!(dec_png_opaque.color_type, 2, "all-opaque PNG must drop alpha to RGB");
+    assert_eq!(dec_png_opaque.srgb_intent, Some(0), "PNG must carry sRGB Perceptual chunk");
+    assert_eq!(dec_png_opaque.rgba, opaque_rgba);
+
+    for comp in [TiffCompression::None, TiffCompression::Deflate, TiffCompression::Lzw] {
+        let tiff_bytes = encode_tiff(&opaque_img, comp).expect("opaque tiff");
+        let dec = decode_and_verify_tiff(&tiff_bytes);
+        assert_eq!(dec.samples_per_pixel, 3);
+        assert_eq!(dec.extra_samples, None);
+        assert!(dec.strip_count >= 6, "128x128 RGB should split into >= 6 ~8 KiB strips, got {}", dec.strip_count);
+        assert!(dec.rows_per_strip <= 22, "rows_per_strip should target ~8 KiB, got {}", dec.rows_per_strip);
+        assert_eq!(dec.rgba, opaque_rgba);
+    }
+
+    // 2. Transparent-pixel variant keeps 4-channel RGBA in both PNG and TIFF (with ExtraSamples=2).
+    let mut trans_rgba = opaque_rgba;
+    trans_rgba[3] = 128;
+    let trans_img = RasterImage { width_px: 128, height_px: 128, dpi: 300, rgba: trans_rgba.clone() };
+
+    let png_trans = encode_png(&trans_img).expect("transparent png");
+    let dec_png_trans = decode_and_verify_png(&png_trans);
+    assert_eq!(dec_png_trans.color_type, 6, "transparent PNG must preserve 4-channel RGBA");
+    assert_eq!(dec_png_trans.srgb_intent, Some(0), "transparent PNG must carry sRGB Perceptual chunk");
+    assert_eq!(dec_png_trans.rgba, trans_rgba);
+
+    let tiff_opaque_raw = encode_tiff(&opaque_img, TiffCompression::None).expect("opaque raw tiff");
+    let tiff_trans_raw = encode_tiff(&trans_img, TiffCompression::None).expect("trans raw tiff");
+    assert!(tiff_opaque_raw.len() < tiff_trans_raw.len(), "opaque RGB TIFF must be smaller than RGBA TIFF");
+
+    for comp in [TiffCompression::None, TiffCompression::Deflate, TiffCompression::Lzw] {
+        let tiff_bytes = encode_tiff(&trans_img, comp).expect("transparent tiff");
+        let dec = decode_and_verify_tiff(&tiff_bytes);
+        assert_eq!(dec.samples_per_pixel, 4);
+        assert_eq!(dec.extra_samples, Some(2));
+        assert!(dec.strip_count >= 8, "128x128 RGBA should split into >= 8 ~8 KiB strips, got {}", dec.strip_count);
+        assert_eq!(dec.rgba, trans_rgba);
+    }
 }

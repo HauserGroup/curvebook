@@ -193,8 +193,7 @@ pub fn run_stdio() -> io::Result<()> {
 
 /// Run the MCP server on process stdin/stdout driven by an explicit [`McpServerState`].
 pub fn run_stdio_with_state(state: &mut McpServerState) -> io::Result<()> {
-    let stdout = io::stdout();
-    let mut writer = BufWriter::new(stdout.lock());
+    let mut writer = BufWriter::new(io::stdout());
     let reader = BufReader::new(io::stdin());
     serve_concurrent(reader, &mut writer, state, MAX_REQUEST_BYTES)
 }
@@ -531,7 +530,7 @@ fn dispatch_method(req_id: Option<Value>, method: &str, params: Value, state: &m
     Some(stamp_v2_result_type(response, use_v2_result_envelope))
 }
 
-fn stamp_v2_result_type(mut response: JsonRpcResponse, enabled: bool) -> JsonRpcResponse {
+pub(super) fn stamp_v2_result_type(mut response: JsonRpcResponse, enabled: bool) -> JsonRpcResponse {
     if enabled && let Some(Value::Object(map)) = response.result.as_mut() {
         map.entry(String::from("resultType")).or_insert_with(|| Value::String(String::from("complete")));
     }

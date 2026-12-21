@@ -112,6 +112,7 @@ impl WorkdirGuard {
 
     fn relative_path_inner(&self, raw_path: &str, allow_root: bool) -> Result<PathBuf, PlatformError> {
         validate_raw_path(raw_path)?;
+        reject_unc_before_resolve(raw_path, &self.canonical_root)?;
         let candidate = Path::new(raw_path);
         reject_parent_components(candidate, raw_path, &self.canonical_root)?;
         reject_ads_before_resolve(candidate, raw_path, &self.canonical_root)?;
@@ -142,6 +143,7 @@ impl WorkdirGuard {
     /// [`PlatformError::PathEscape`] if `raw_path` traverses `..` or resolves outside the workdir.
     pub fn resolve(&self, raw_path: &str) -> Result<PathBuf, PlatformError> {
         validate_raw_path(raw_path)?;
+        reject_unc_before_resolve(raw_path, &self.canonical_root)?;
         let candidate = Path::new(raw_path);
         reject_parent_components(candidate, raw_path, &self.canonical_root)?;
         reject_ads_before_resolve(candidate, raw_path, &self.canonical_root)?;
@@ -454,6 +456,28 @@ fn sanitize_path_value(resolver: &PathResolver, key: &str, val: &mut Value) -> R
         Value::Null => Ok(()),
         _ => Err(PlatformError::InvalidPath { reason: format!("parameter `{key}` must be a string path") }),
     }
+}
+
+/// Returns `true` when `path` is syntactically a Windows UNC / network-share path
+/// (`\\server\share`, `//server/share`, `\\?\UNC\...`, `\\.\UNC\...`, or mixed slashes).
+///
+/// Evaluated purely by syntax so it can be unit-tested on every platform without OS I/O.
+fn is_windows_unc_path(path: &str) -> bool {
+    let normalized = path.replace('/', "\\");
+    let upper = normalized.to_ascii_uppercase();
+    upper.starts_with(r"\\?\UNC\")
+        || upper.starts_with(r"\\.\UNC\")
+        || (normalized.starts_with(r"\\") && !normalized.starts_with(r"\\?\") && !normalized.starts_with(r"\\.\"))
+}
+
+/// Reject Windows UNC / network-share paths syntactically before `fs::symlink_metadata` or
+/// `fs::canonicalize` can trigger outbound SMB/WebDAV egress (unless `canonical_root` itself is a
+/// UNC path).
+fn reject_unc_before_resolve(raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
+    if is_windows_unc_path(raw) && !is_windows_unc_path(&canonical_root.to_string_lossy()) {
+        return Err(PlatformError::PathEscape { path: raw.to_owned(), workdir: canonical_root.display().to_string() });
+    }
+    Ok(())
 }
 
 fn reject_parent_components(path: &Path, raw: &str, canonical_root: &Path) -> Result<(), PlatformError> {
@@ -827,6 +851,48 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&colon_parent);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_windows_unc_network_paths_before_metadata_unless_root_is_unc() {
+        let dir = temp_dir("unc-guard");
+        let guard = WorkdirGuard::new(&dir).unwrap();
+
+        let unc_samples = [
+            r"\\evil.example\share\data.csv",
+            "//evil.example/share/data.csv",
+            r"\/evil.example/share\data.csv",
+            r"\\?\UNC\evil.example\share\data.csv",
+            r"\\?\unc\evil.example\share\data.csv",
+            "//?/UNC/evil.example/share/data.csv",
+            r"\\.\UNC\evil.example\share\data.csv",
+            r"\\.\unc\evil.example\share\data.csv",
+        ];
+
+        for unc in unc_samples {
+            assert!(super::is_windows_unc_path(unc), "expected `{unc}` to be classified as UNC");
+            assert!(
+                matches!(guard.resolve(unc), Err(PlatformError::PathEscape { .. })),
+                "WorkdirGuard::resolve must reject UNC path `{unc}` before metadata lookup"
+            );
+            assert!(
+                matches!(guard.relative_path(unc), Err(PlatformError::PathEscape { .. })),
+                "WorkdirGuard::relative_path must reject UNC path `{unc}` before metadata lookup"
+            );
+        }
+
+        // Non-UNC extended-length local paths and ordinary paths must not be misclassified as UNC.
+        for non_unc in [r"\\?\C:\lab\data.csv", r"\\.\C:\lab\data.csv", "/tmp/lab/data.csv", "nested/data.csv"] {
+            assert!(!super::is_windows_unc_path(non_unc), "must not classify `{non_unc}` as UNC");
+        }
+
+        // When canonical_root itself is a UNC root, UNC candidates are allowed past the syntactic pre-check.
+        let unc_root = std::path::Path::new(r"\\fileserver\lab\workdir");
+        let verbatim_unc_root = std::path::Path::new(r"\\?\UNC\fileserver\lab\workdir");
+        assert!(super::reject_unc_before_resolve(r"\\fileserver\lab\workdir\data.csv", unc_root).is_ok());
+        assert!(super::reject_unc_before_resolve(r"\\?\UNC\fileserver\lab\workdir\data.csv", verbatim_unc_root).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

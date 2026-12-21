@@ -137,6 +137,17 @@ impl GestureReadout {
     }
 }
 
+/// Format a non-negative physical length in `unit` (`pt`, `mm`, or `in`) for canvas HUD and
+/// redline distance readouts.
+#[must_use]
+pub fn format_physical_length(length_pt: f64, unit: PhysicalUnit) -> String {
+    let suffix = unit_suffix(unit);
+    let decimals = unit_decimals(unit);
+    let safe_pt = if length_pt.is_finite() { length_pt.max(0.0) } else { 0.0 };
+    let val = sanitize_zero(unit.from_points(safe_pt));
+    format!("{val:.decimals$} {suffix}")
+}
+
 fn sanitize_zero(v: f64) -> f64 {
     if !v.is_finite() || v.abs() < 1e-9 { 0.0 } else { v }
 }

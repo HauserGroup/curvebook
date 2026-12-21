@@ -1116,6 +1116,7 @@ dependencies = [
  "curvebook-testkit",
  "curvebook-text",
  "flate2",
+ "harfrust 0.16.2",
  "serde",
  "subsetter",
  "unicode-normalization",
@@ -1295,6 +1296,7 @@ dependencies = [
  "read-fonts 0.47.0",
  "serde",
  "skrifa 0.50.0",
+ "subsetter",
  "unicode-bidi",
 ]
 

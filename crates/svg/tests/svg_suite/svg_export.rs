@@ -223,8 +223,8 @@ fn outlined_glyph_mode_emits_paths_without_text_elements_and_honors_anchor_and_r
         assert!(svg.contains("fill=\"#0A141E\" fill-opacity=\"0.784\" fill-rule=\"nonzero\" stroke=\"none\""));
     }
     assert!(
-        svg_rot.contains("<g transform=\"rotate(90, 120, 90)\">"),
-        "rotated outlined text must wrap glyph <use>s in <g transform=\"rotate(...)\">"
+        svg_rot.contains("<g transform=\"rotate(90, 120, 90)\" role=\"img\" aria-label=\""),
+        "rotated outlined text must wrap glyph <use>s in <g transform=\"rotate(...)\" role=\"img\" aria-label=\"...\">"
     );
     assert_ne!(svg_start, svg_end, "TextAnchor::End must shift glyph positions relative to Start");
     assert_ne!(svg_start, svg_rot, "90 deg rotation must transform glyph group");

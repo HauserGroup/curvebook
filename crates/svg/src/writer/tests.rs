@@ -461,8 +461,8 @@ fn svg_outlined_glyphs_deduplicate_into_defs_and_use_with_group_rotation() {
     let use_needle = format!("<use xlink:href=\"#{glyph_id}\" href=\"#{glyph_id}\"");
     assert_eq!(svg_repeat.matches(&use_needle).count(), 15, "expected 15 <use> instances referencing #{glyph_id}:\n{svg_repeat}");
     assert!(
-        svg_repeat.contains("<g transform=\"rotate(-45, 20, 90)\">"),
-        "expected single <g transform=\"rotate(...)\"> wrapper for rotated outlined text:\n{svg_repeat}"
+        svg_repeat.contains("<g transform=\"rotate(-45, 20, 90)\" role=\"img\" aria-label=\"AAAAA\">"),
+        "expected single <g transform=\"rotate(...)\"> wrapper with aria-label for rotated outlined text:\n{svg_repeat}"
     );
     // Size stays compact: 15 glyphs must be well under 10x a single glyph SVG.
     assert!(
@@ -567,4 +567,88 @@ fn svg_editable_text_enforces_output_budget_per_span_before_entity_expansion() {
 
     let err = render_svg_with_limits(&scene, &SvgExportOptions::default(), &[], 400).expect_err("must reject XML-expanded span");
     assert!(matches!(err, SvgError::ResourceLimit { .. }), "expected ResourceLimit inside write_editable_text, got {err:?}");
+}
+
+#[test]
+fn svg_outlined_text_emits_xml_escaped_role_img_and_aria_label() {
+    use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::{ExportTypography, RichText, build_minimal_truetype_font};
+
+    use crate::{SvgExportOptions, render_svg_with_typography, validate_svg_structure};
+
+    let ttf_bytes = build_minimal_truetype_font();
+    let typo = ExportTypography::with_custom_ttf(&ttf_bytes).expect("minimal ttf").without_fallbacks();
+
+    let mut scene = ChartScene::new("svg-a11y-outline", "A11y Outlines", 300.0, 140.0, None);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("A < B & \"C\""),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("Y-axis > 0"),
+        anchor_pt: PointPt::new(40.0, 100.0),
+        anchor: TextAnchor::Middle,
+        font_size_pt: 12.0,
+        rotation_deg: -90.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = SvgExportOptions { outline_text: true, ..SvgExportOptions::default() };
+    let svg = render_svg_with_typography(&scene, &opts, &typo, None).expect("render outlined svg");
+    validate_svg_structure(&svg).expect("outlined svg with aria-label must pass XML validation");
+    assert!(
+        svg.contains("<g role=\"img\" aria-label=\"A &lt; B &amp; &quot;C&quot;\">"),
+        "expected XML-escaped aria-label on unrotated outlined <g>:\n{svg}"
+    );
+    assert!(
+        svg.contains("<g transform=\"rotate(-90, 40, 100)\" role=\"img\" aria-label=\"Y-axis &gt; 0\">"),
+        "expected XML-escaped aria-label on rotated outlined <g>:\n{svg}"
+    );
+}
+
+#[test]
+fn svg_embedded_font_face_subsets_ttf_with_format_and_unicode_range() {
+    use curvebook_chart::{ChartScene, PointPt, PositionedText, ScenePrimitive, TextAnchor};
+    use curvebook_palette::Rgba8;
+    use curvebook_text::{EXPORT_FONTS, ExportTypography, RichText, build_minimal_truetype_font};
+
+    use crate::{SvgExportOptions, render_svg_with_typography, validate_svg_structure};
+
+    let ttf_bytes = build_minimal_truetype_font();
+    let typo = ExportTypography::with_custom_ttf(&ttf_bytes).expect("minimal ttf").without_fallbacks();
+
+    let mut scene = ChartScene::new("svg-subset-font", "Subset Font", 240.0, 100.0, None);
+    scene.primitives.push(ScenePrimitive::Text(PositionedText {
+        rich: RichText::plain("AB"),
+        anchor_pt: PointPt::new(20.0, 50.0),
+        anchor: TextAnchor::Start,
+        font_size_pt: 12.0,
+        rotation_deg: 0.0,
+        color: Rgba8::BLACK,
+    }));
+
+    let opts = SvgExportOptions { outline_text: false, embed_fonts: true, ..SvgExportOptions::default() };
+    let svg = render_svg_with_typography(&scene, &opts, &typo, None).expect("render embedded svg");
+    validate_svg_structure(&svg).expect("embedded subset svg must be valid XML");
+    assert!(svg.contains("format(\"truetype\")"), "expected format(\"truetype\") in @font-face:\n{svg}");
+    assert!(svg.contains("unicode-range: U+0041-0042;"), "expected unicode-range in @font-face:\n{svg}");
+
+    // When bundled export fonts are compiled in, verify dramatic size reduction vs raw base64 face.
+    if let Some((_, raw_face)) = EXPORT_FONTS.first() {
+        let bundled_svg = render_svg_with_typography(&scene, &opts, ExportTypography::global_default(), None).expect("bundled svg");
+        validate_svg_structure(&bundled_svg).expect("bundled subset svg valid");
+        assert!(bundled_svg.contains("format(\"truetype\")"));
+        assert!(bundled_svg.contains("unicode-range: U+0041-0042;"));
+        let raw_b64_len = raw_face.len().div_ceil(3) * 4;
+        assert!(
+            bundled_svg.len() * 4 < raw_b64_len,
+            "subset embedded SVG ({} bytes) should be far smaller than whole base64 face ({raw_b64_len} bytes)",
+            bundled_svg.len()
+        );
+    }
 }

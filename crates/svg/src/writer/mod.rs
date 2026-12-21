@@ -10,14 +10,15 @@ mod text;
 mod validate;
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use curvebook_chart::{ChartScene, FillRule, PathCmd, RectPt, ScenePrimitive, SceneRasterImage};
 use curvebook_doc::{MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS};
 use curvebook_platform::base64::encode as encode_base64;
 use curvebook_text::{
-    EXPORT_FONTS, ExportFallbackEvent, ExportTypography, SpanSlope, SpanWeight, TextLayoutContext, parse_truetype_font_info, sanitize_metadata_text,
+    EXPORT_FONTS, ExportFallbackEvent, ExportTypography, SpanSlope, SpanWeight, TextLayoutContext, embed_font_subset, format_unicode_range,
+    parse_truetype_font_info, sanitize_metadata_text,
 };
 use serde::{Deserialize, Serialize};
 
@@ -246,6 +247,7 @@ pub(super) struct SvgRenderCtx<'a> {
     pub(super) fallbacks: Option<&'a mut Vec<ExportFallbackEvent>>,
     pub(super) editable_font_family: String,
     pub(super) used_styles: [bool; 4],
+    pub(super) used_style_chars: [BTreeSet<char>; 4],
     pub(super) embeddable_slots: [bool; 4],
     pub(super) prec: usize,
     pub(super) style_prec: usize,
@@ -286,6 +288,7 @@ impl<'a> SvgRenderCtx<'a> {
             fallbacks,
             editable_font_family,
             used_styles: [false; 4],
+            used_style_chars: [BTreeSet::new(), BTreeSet::new(), BTreeSet::new(), BTreeSet::new()],
             embeddable_slots,
             prec,
             style_prec: prec.max(3),
@@ -309,10 +312,15 @@ impl<'a> SvgRenderCtx<'a> {
         }
     }
 
-    pub(super) fn record_style(&mut self, weight: SpanWeight, slope: SpanSlope) {
+    pub(super) fn record_style_chars(&mut self, weight: SpanWeight, slope: SpanSlope, text: &str) {
         let idx = svg_style_slot_index(weight, slope);
         if let Some(slot) = self.used_styles.get_mut(idx) {
             *slot = true;
+        }
+        if let Some(chars) = self.used_style_chars.get_mut(idx) {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                chars.insert(ch);
+            }
         }
     }
 
@@ -570,7 +578,10 @@ struct EmbeddedSvgFontFace<'a> {
     family: String,
     weight_css: &'static str,
     style_css: &'static str,
-    bytes: &'a [u8],
+    mime: &'static str,
+    format: &'static str,
+    bytes: Cow<'a, [u8]>,
+    unicode_range: String,
 }
 
 fn custom_ttf_family_name(typography: &ExportTypography) -> String {
@@ -622,12 +633,16 @@ fn compute_embeddable_svg_slots(options: &SvgExportOptions, typography: &ExportT
     slots
 }
 
-fn collect_used_embedded_svg_faces<'a>(typography: &'a ExportTypography, used_styles: [bool; 4]) -> Vec<EmbeddedSvgFontFace<'a>> {
+fn collect_used_embedded_svg_faces<'a>(
+    typography: &'a ExportTypography,
+    used_styles: [bool; 4],
+    used_style_chars: &[BTreeSet<char>; 4],
+) -> Vec<EmbeddedSvgFontFace<'a>> {
     if !typography.has_primary_face() {
         return Vec::new();
     }
     let family = if typography.is_custom_ttf() { custom_ttf_family_name(typography) } else { String::from(EXPORT_EMBEDDED_FAMILY_NAME) };
-    let mut out: Vec<EmbeddedSvgFontFace<'a>> = Vec::new();
+    let mut grouped: Vec<(&'a [u8], &'static str, &'static str, BTreeSet<char>)> = Vec::new();
     for (idx, &(weight, slope, weight_css, style_css)) in SVG_STYLE_SLOTS.iter().enumerate() {
         if !used_styles.get(idx).copied().unwrap_or(false) {
             continue;
@@ -635,12 +650,78 @@ fn collect_used_embedded_svg_faces<'a>(typography: &'a ExportTypography, used_st
         let Some(bytes) = embeddable_primary_face_bytes(typography, weight, slope, &family) else {
             continue;
         };
-        if out.iter().any(|existing| std::ptr::eq(existing.bytes, bytes) || existing.bytes == bytes) {
+        let slot_chars = used_style_chars.get(idx);
+        if let Some((_, _, _, chars)) = grouped.iter_mut().find(|(src, _, _, _)| std::ptr::eq(*src, bytes) || *src == bytes) {
+            if let Some(sc) = slot_chars {
+                chars.extend(sc.iter().copied());
+            }
             continue;
         }
-        out.push(EmbeddedSvgFontFace { family: family.clone(), weight_css, style_css, bytes });
+        grouped.push((bytes, weight_css, style_css, slot_chars.cloned().unwrap_or_default()));
+    }
+
+    let mut out = Vec::with_capacity(grouped.len());
+    for (bytes, weight_css, style_css, chars) in grouped {
+        let char_vec: Vec<char> = chars.iter().copied().collect();
+        let Some(embedded) = embed_font_subset(bytes, 0, &char_vec) else {
+            continue;
+        };
+        let (mime, format) = if embedded.cff { ("font/otf", "opentype") } else { ("font/ttf", "truetype") };
+        let unicode_range = if embedded.subset { format_unicode_range(&chars) } else { String::new() };
+        out.push(EmbeddedSvgFontFace {
+            family: family.clone(),
+            weight_css,
+            style_css,
+            mime,
+            format,
+            bytes: Cow::Owned(embedded.data),
+            unicode_range,
+        });
     }
     out
+}
+
+fn collect_legacy_bundled_svg_faces<'a>(
+    bundled_fonts: &[(&'a str, &'a [u8])],
+    used_style_chars: &[BTreeSet<char>; 4],
+) -> Vec<EmbeddedSvgFontFace<'a>> {
+    let mut all_chars = BTreeSet::new();
+    for slot in used_style_chars {
+        all_chars.extend(slot.iter().copied());
+    }
+    let char_vec: Vec<char> = all_chars.iter().copied().collect();
+    bundled_fonts
+        .iter()
+        .filter(|(name, bytes)| face_allows_svg_embedding(name, bytes))
+        .filter_map(|&(name, bytes)| {
+            if let Some(embedded) = embed_font_subset(bytes, 0, &char_vec) {
+                let (mime, format) = if embedded.cff { ("font/otf", "opentype") } else { ("font/ttf", "truetype") };
+                let unicode_range = if embedded.subset { format_unicode_range(&all_chars) } else { String::new() };
+                Some(EmbeddedSvgFontFace {
+                    family: name.to_owned(),
+                    weight_css: "400",
+                    style_css: "normal",
+                    mime,
+                    format,
+                    bytes: Cow::Owned(embedded.data),
+                    unicode_range,
+                })
+            } else if parse_truetype_font_info(bytes).is_err() {
+                // Preserve synthetic non-SFNT byte slices used by escaping unit tests.
+                Some(EmbeddedSvgFontFace {
+                    family: name.to_owned(),
+                    weight_css: "400",
+                    style_css: "normal",
+                    mime: "font/ttf",
+                    format: "truetype",
+                    bytes: Cow::Borrowed(bytes),
+                    unicode_range: String::new(),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn render_svg_with_limits_and_typography(
@@ -866,13 +947,9 @@ fn render_svg_core(
 
     let embedded_faces: Vec<EmbeddedSvgFontFace<'_>> = if options.embed_fonts && !options.outline_text {
         if let Some(bundled_fonts) = legacy_bundled_fonts {
-            bundled_fonts
-                .iter()
-                .filter(|(name, bytes)| face_allows_svg_embedding(name, bytes))
-                .map(|&(name, bytes)| EmbeddedSvgFontFace { family: name.to_owned(), weight_css: "400", style_css: "normal", bytes })
-                .collect()
+            collect_legacy_bundled_svg_faces(bundled_fonts, &ctx.used_style_chars)
         } else {
-            collect_used_embedded_svg_faces(typography, ctx.used_styles)
+            collect_used_embedded_svg_faces(typography, ctx.used_styles, &ctx.used_style_chars)
         }
     } else {
         Vec::new()
@@ -1010,12 +1087,13 @@ fn write_defs(out: &mut String, input: DefsInput<'_>) -> Result<(), SvgError> {
                     message: format!("SVG output size {projected} bytes exceeds maximum {max_output_bytes} bytes"),
                 });
             }
-            let b64 = encode_base64(face.bytes);
+            let b64 = encode_base64(&face.bytes);
             let family = escape_css_string(&face.family);
+            let range_decl = if face.unicode_range.is_empty() { String::new() } else { format!(" unicode-range: {};", face.unicode_range) };
             let _ = write!(
                 css,
-                "@font-face {{ font-family: \"{family}\"; font-weight: {}; font-style: {}; src: url(\"data:font/ttf;base64,{b64}\"); }}{nl}",
-                face.weight_css, face.style_css
+                "@font-face {{ font-family: \"{family}\"; font-weight: {}; font-style: {}; src: url(\"data:{};base64,{b64}\") format(\"{}\");{range_decl} }}{nl}",
+                face.weight_css, face.style_css, face.mime, face.format
             );
         }
         let safe_cdata = escape_cdata_text(&css);

@@ -4,6 +4,7 @@
 pub(crate) mod a11y_spatial;
 mod async_raster;
 mod context_menus;
+mod distance_guides;
 mod embedded_objects;
 mod graph_overlays;
 mod inline_text;
@@ -309,6 +310,7 @@ pub struct CanvasViewFrameReport {
     pub paper_rect_pt: Option<Rect>,
     pub km_track_rect_pt: Option<Rect>,
     pub snap_guide_count: usize,
+    pub distance_guide_count: usize,
     pub tex_equation_rects_pt: Vec<Rect>,
     pub colorbar_hovered: bool,
     pub async_rendering_in_flight: bool,
@@ -460,6 +462,8 @@ pub fn render_canvas_view_for_sheet(
     state.last_active_paper_sheet_id = Some(target_id.clone());
     state.last_paper_rect_pt = Some(paper_rect);
     state.last_scene_size_pt = Some([f64::from(scene_w_pt), f64::from(scene_h_pt)]);
+
+    state::cancel_active_canvas_drag_on_escape(ui, ctx_in.enabled, state);
 
     if let (Some(tr_r), Some(lr_r)) = (top_ruler_rect, left_ruler_rect) {
         let ruler_dpi = if ls_opt.is_some() {

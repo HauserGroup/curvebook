@@ -109,34 +109,13 @@ pub(crate) fn nudge_vertical_positions(anchors_y: &[f64], y_min: f64, y_max: f64
     Some(out)
 }
 
-/// Darken light series colours (such as yellow-amber) when painted as direct text labels on light
-/// paper so they meet WCAG AA (`>= 4.5:1`) while preserving their hue.
+/// Adjust series colours (such as yellow-amber on light paper) when painted as direct text labels
+/// so they meet WCAG AA (`>= 4.5:1`) with minimal perceptual lightness shift in constant-hue OkLCH.
 fn ensure_direct_label_contrast(color: Rgba8, bg: Rgba8) -> Rgba8 {
     const MIN_CONTRAST: f64 = 4.5;
-    if color.contrast_ratio(bg) >= MIN_CONTRAST {
-        return color;
-    }
-    let bg_light = bg.relative_luminance() >= 0.5;
-    let target = if bg_light { 0.0_f64 } else { 255.0_f64 };
-    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
-    let mut best = color;
-    for _ in 0..16 {
-        let t = 0.5 * (lo + hi);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let cand = Rgba8::rgba(
-            (f64::from(color.r) + (target - f64::from(color.r)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
-            (f64::from(color.g) + (target - f64::from(color.g)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
-            (f64::from(color.b) + (target - f64::from(color.b)) * t).round().clamp_or_lo(0.0, 255.0) as u8,
-            color.a,
-        );
-        if cand.contrast_ratio(bg) >= MIN_CONTRAST {
-            best = cand;
-            hi = t;
-        } else {
-            lo = t;
-        }
-    }
-    best
+    color
+        .closest_passing_contrast(bg, MIN_CONTRAST)
+        .unwrap_or_else(|| if bg.relative_luminance() >= 0.5 { Rgba8::BLACK.with_alpha(color.a) } else { Rgba8::WHITE.with_alpha(color.a) })
 }
 
 /// Attempt to lay out and emit direct line-end series labels onto `scene`.

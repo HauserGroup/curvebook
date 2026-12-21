@@ -645,6 +645,29 @@ fn build_linux_adapter_selector(
 
 const MAX_SURFACE_SKIP_REPAINTS: u32 = 8;
 
+/// Resolve the DX12 shader compiler, honoring `WGPU_DX12_COMPILER` when set and otherwise
+/// defaulting to [`eframe::egui_wgpu::wgpu::Dx12Compiler::Fxc`].
+///
+/// `wgpu`'s default DXC probe loads whichever `dxcompiler.dll` appears on the search path, and a
+/// stray `dxcompiler.dll` without its matching `dxil.dll` fails every shader and loses the device
+/// before frame 1.
+#[must_use]
+pub(super) fn resolve_dx12_shader_compiler(env_override: Option<eframe::egui_wgpu::wgpu::Dx12Compiler>) -> eframe::egui_wgpu::wgpu::Dx12Compiler {
+    env_override.unwrap_or(eframe::egui_wgpu::wgpu::Dx12Compiler::Fxc)
+}
+
+/// Compute device limits from `eframe`'s `asked` limits and the selected `adapter`'s limits:
+/// clamp every limit down to what `adapter` offers via `or_worse_values_from` so constrained GPUs
+/// do not fail `RequestDeviceError`, and raise `max_texture_dimension_2d` to
+/// `adapter.max_texture_dimension_2d` so wide HiDPI or multi-monitor windows do not fail past
+/// `eframe`'s 8,192 px default cap.
+#[must_use]
+pub(super) fn device_limits(asked: eframe::egui_wgpu::wgpu::Limits, adapter: &eframe::egui_wgpu::wgpu::Limits) -> eframe::egui_wgpu::wgpu::Limits {
+    let mut limits = asked.or_worse_values_from(adapter);
+    limits.max_texture_dimension_2d = adapter.max_texture_dimension_2d;
+    limits
+}
+
 pub(super) fn build_wgpu_configuration(
     surface_repaint_ctx: Arc<curvebook_platform::sync::Mutex<Option<egui::Context>>>,
     rung: super::gpu_startup::GpuFallbackRung,
@@ -654,6 +677,13 @@ pub(super) fn build_wgpu_configuration(
     use eframe::egui_wgpu::{SurfaceErrorAction, WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew, wgpu};
 
     let mut create_new = WgpuSetupCreateNew::without_display_handle();
+    create_new.instance_descriptor.backend_options.dx12.shader_compiler = resolve_dx12_shader_compiler(wgpu::Dx12Compiler::from_env());
+    let base_device_descriptor = Arc::clone(&create_new.device_descriptor);
+    create_new.device_descriptor = Arc::new(move |adapter: &wgpu::Adapter| {
+        let mut descriptor = base_device_descriptor(adapter);
+        descriptor.required_limits = device_limits(descriptor.required_limits, &adapter.limits());
+        descriptor
+    });
     #[cfg(target_os = "windows")]
     {
         let env_power_preference = wgpu::PowerPreference::from_env();
@@ -1078,119 +1108,5 @@ pub fn run_native_desktop_with_control_and_presentation(
 }
 
 #[cfg(test)]
-mod adapter_ranking_tests {
-    use super::*;
-    use crate::gui_window::compositor_gpu::PciIds;
-    use crate::gui_window::gpu_startup::LinuxDrmDisplayDevice;
-    use crate::gui_window::windows_display_gpu::DisplayGpuRank;
-    use eframe::egui_wgpu::wgpu::{Backend, DeviceType, PowerPreference};
-
-    #[test]
-    fn linux_adapter_ranking_prefers_compositor_gpu_then_builtin_panel_then_connected_monitor() {
-        let drm = vec![
-            LinuxDrmDisplayDevice { vendor_id: 0x1002, device_id: 0x73df, is_builtin_panel: false },
-            LinuxDrmDisplayDevice { vendor_id: 0x8086, device_id: 0x9a49, is_builtin_panel: true },
-        ];
-        let mut candidates = vec![
-            LinuxAdapterCandidate {
-                backend: Backend::Vulkan,
-                device_type: DeviceType::DiscreteGpu,
-                vendor: 0x10de,
-                device: 0x2484,
-                surface_supported: false,
-                name: "Unconnected NVIDIA",
-            },
-            LinuxAdapterCandidate {
-                backend: Backend::Vulkan,
-                device_type: DeviceType::DiscreteGpu,
-                vendor: 0x1002,
-                device: 0x73df,
-                surface_supported: false,
-                name: "Connected External AMD",
-            },
-            LinuxAdapterCandidate {
-                backend: Backend::Vulkan,
-                device_type: DeviceType::IntegratedGpu,
-                vendor: 0x8086,
-                device: 0x9a49,
-                surface_supported: false,
-                name: "Built-in Panel Intel",
-            },
-            LinuxAdapterCandidate {
-                backend: Backend::Gl,
-                device_type: DeviceType::Cpu,
-                vendor: 0x10005,
-                device: 0,
-                surface_supported: false,
-                name: "llvmpipe",
-            },
-        ];
-
-        // Without Wayland compositor_gpu: built-in panel (2) > connected monitor (1) > unconnected (0) > CPU (3).
-        let order = rank_linux_adapter_indices(&candidates, None, &drm, PowerPreference::HighPerformance, false);
-        assert_eq!(order, vec![2, 1, 0, 3], "built-in panel (2) > connected monitor (1) > unconnected (0) > CPU (3)");
-
-        // With Wayland compositor_gpu pointing to external AMD (1), compositor_gpu ranks above built-in DRM panel (2).
-        let compositor_order =
-            rank_linux_adapter_indices(&candidates, Some(PciIds { vendor: 0x1002, device: 0x73df }), &drm, PowerPreference::LowPower, false);
-        assert_eq!(compositor_order, vec![1, 2, 0, 3], "Wayland compositor GPU (1) must rank above built-in DRM panel (2)");
-
-        let selected = select_linux_adapter_index_with(&mut candidates, None, &drm, PowerPreference::LowPower, false, |idx| idx != 2);
-        assert_eq!(selected, Some(1), "when built-in panel fails surface check, connected monitor wins");
-
-        let sw_order =
-            rank_linux_adapter_indices(&candidates, Some(PciIds { vendor: 0x1002, device: 0x73df }), &drm, PowerPreference::LowPower, true);
-        assert_eq!(sw_order.first().copied(), Some(3), "SoftwareGl prefer_cpu must rank CPU rasterizer first");
-    }
-
-    #[test]
-    fn windows_display_rank_prefers_primary_then_secondary_unless_overridden() {
-        let candidates = [
-            AdapterCandidate {
-                backend: Backend::Dx12,
-                device_type: DeviceType::IntegratedGpu,
-                vendor: 0x8086,
-                device: 0xA780,
-                display_rank: DisplayGpuRank::None,
-                surface_supported: false,
-                name: "Headless iGPU",
-            },
-            AdapterCandidate {
-                backend: Backend::Dx12,
-                device_type: DeviceType::DiscreteGpu,
-                vendor: 0x10DE,
-                device: 0x2684,
-                display_rank: DisplayGpuRank::Secondary,
-                surface_supported: false,
-                name: "Secondary dGPU",
-            },
-            AdapterCandidate {
-                backend: Backend::Dx12,
-                device_type: DeviceType::DiscreteGpu,
-                vendor: 0x1002,
-                device: 0x744C,
-                display_rank: DisplayGpuRank::Primary,
-                surface_supported: false,
-                name: "Primary dGPU",
-            },
-            AdapterCandidate {
-                backend: Backend::Dx12,
-                device_type: DeviceType::Cpu,
-                vendor: 0x1414,
-                device: 0x008C,
-                display_rank: DisplayGpuRank::None,
-                surface_supported: false,
-                name: "WARP",
-            },
-        ];
-
-        // Default LowPower without forced WGPU_POWER_PREF: Primary (2) -> Secondary (1) -> None iGPU (0) -> WARP (3).
-        assert_eq!(rank_windows_adapter_indices(&candidates, PowerPreference::LowPower, false, false), vec![2, 1, 0, 3]);
-
-        // Forced WGPU_POWER_PREF=low ignores display rank so iGPU (0) wins over dGPUs (1, 2).
-        assert_eq!(rank_windows_adapter_indices(&candidates, PowerPreference::LowPower, false, true), vec![0, 1, 2, 3]);
-
-        // WARP fallback (prefer_cpu = true) ignores display rank so CPU (3) wins.
-        assert_eq!(rank_windows_adapter_indices(&candidates, PowerPreference::LowPower, true, false), vec![3, 0, 1, 2]);
-    }
-}
+#[path = "scale_and_app_tests.rs"]
+mod adapter_ranking_tests;

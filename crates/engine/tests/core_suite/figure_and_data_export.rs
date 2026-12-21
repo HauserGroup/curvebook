@@ -442,7 +442,7 @@ mod export_interop_suite {
         }
         let ifd_off = u32_le(bytes, 4, "IFD offset")? as usize;
         let count = u16_le(bytes, ifd_off, "IFD count")? as usize;
-        let (mut comp, mut res_unit, mut extra_samples, mut x_res, mut y_res) = (None, None, None, None, None);
+        let (mut comp, mut spp, mut res_unit, mut extra_samples, mut x_res, mut y_res) = (None, None, None, None, None, None);
         for i in 0..count {
             let e = ifd_off + 2 + i * 12;
             if e + 12 > bytes.len() {
@@ -453,6 +453,7 @@ mod export_interop_suite {
             let rational = |off: usize| Ok::<_, String>((u32_le(bytes, off, "num")?, u32_le(bytes, off + 4, "den")?));
             match (tag, typ) {
                 (259, 3) => comp = Some(inline_u16),
+                (277, 3) => spp = Some(inline_u16),
                 (282, 5) => x_res = Some(rational(val_or_off as usize)?),
                 (283, 5) => y_res = Some(rational(val_or_off as usize)?),
                 (296, 3) => res_unit = Some(inline_u16),
@@ -460,14 +461,11 @@ mod export_interop_suite {
                 _ => {}
             }
         }
-        if comp != Some(expected_comp) {
-            return Err(format!("TIFF Compression={comp:?}, expected {expected_comp}"));
+        if (comp, res_unit) != (Some(expected_comp), Some(2)) {
+            return Err(format!("TIFF Compression={comp:?} ResolutionUnit={res_unit:?}, expected ({expected_comp}, 2)"));
         }
-        if res_unit != Some(2) {
-            return Err(format!("TIFF ResolutionUnit={res_unit:?}, expected 2 (inches)"));
-        }
-        if extra_samples != Some(2) {
-            return Err(format!("TIFF ExtraSamples={extra_samples:?}, expected 2 (unassociated alpha)"));
+        if !matches!((spp, extra_samples), (Some(3), None) | (Some(4), Some(2))) {
+            return Err(format!("TIFF SamplesPerPixel={spp:?} ExtraSamples={extra_samples:?}, expected (3,None) or (4,Some(2))"));
         }
         if x_res != Some((expected_dpi, 1)) || y_res != Some((expected_dpi, 1)) {
             return Err(format!("TIFF DPI=({x_res:?}, {y_res:?}), expected {expected_dpi}/1"));
@@ -1311,7 +1309,7 @@ mod ooxml_word_and_powerpoint_export {
         assert!(svg_no_inline.payload.get("svg").is_none());
         assert!(svg_no_inline.payload["byte_len"].as_u64().unwrap_or(0) > 0);
 
-        // 2. Oversized uncompressed TIFF (1600x1200x4 = ~7.68 MiB > 6 MiB MAX_MCP_INLINE_RETURN_BYTES):
+        // 2. Oversized uncompressed TIFF (1920x1200x3 = ~6.91 MiB > 6 MiB MAX_MCP_INLINE_RETURN_BYTES):
         // Caller::Mcp with path + return_bytes: true must fail with ResourceLimit BEFORE writing disk.
         let blocked_path = tmp.workdir.join("mcp_blocked.tiff");
         let mcp_err = session
@@ -1319,7 +1317,7 @@ mod ooxml_word_and_powerpoint_export {
                 "export.tiff",
                 json!({
                     "sheet_id": "g1",
-                    "width_px": 1600,
+                    "width_px": 1920,
                     "height_px": 1200,
                     "dpi": 72,
                     "compression": "none",
@@ -1337,7 +1335,7 @@ mod ooxml_word_and_powerpoint_export {
         let mcp_inline_err = session
             .execute_with_caller(
                 "export.tiff",
-                json!({ "sheet_id": "g1", "width_px": 1600, "height_px": 1200, "dpi": 72, "compression": "none" }),
+                json!({ "sheet_id": "g1", "width_px": 1920, "height_px": 1200, "dpi": 72, "compression": "none" }),
                 Caller::Mcp,
                 &cancel,
             )
@@ -1348,7 +1346,7 @@ mod ooxml_word_and_powerpoint_export {
         let mcp_disk_ok = session
             .execute_with_caller(
                 "export.tiff",
-                json!({ "sheet_id": "g1", "width_px": 1600, "height_px": 1200, "dpi": 72, "compression": "none", "path": "mcp_disk.tiff" }),
+                json!({ "sheet_id": "g1", "width_px": 1920, "height_px": 1200, "dpi": 72, "compression": "none", "path": "mcp_disk.tiff" }),
                 Caller::Mcp,
                 &cancel,
             )
@@ -1364,7 +1362,7 @@ mod ooxml_word_and_powerpoint_export {
                 "export.tiff",
                 json!({
                     "sheet_id": "g1",
-                    "width_px": 1600,
+                    "width_px": 1920,
                     "height_px": 1200,
                     "dpi": 72,
                     "compression": "none",
