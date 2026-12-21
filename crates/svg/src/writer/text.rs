@@ -77,7 +77,7 @@ fn write_editable_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
             let min_span_bytes = escaped_xml_len(&clean_text).saturating_add(fam_bytes).saturating_add(15);
             ctx.check_output_budget(min_span_bytes)?;
             if span.color.unwrap_or(text.color).a > 0 {
-                ctx.record_style(span.weight, span.slope);
+                ctx.record_style_chars(span.weight, span.slope, &clean_text);
                 if ctx.options.embed_fonts && !ctx.options.outline_text && ctx.typography.has_primary_face() {
                     let embedded_face = if ctx.is_style_embeddable(span.weight, span.slope) {
                         ctx.typography.primary_face_for_style(span.weight, span.slope)
@@ -181,13 +181,22 @@ fn write_outlined_text(ctx: &mut SvgRenderCtx<'_>, text: &PositionedText) -> Res
         return Ok(());
     }
 
+    let plain_label = strip_invisible_chars(&text.rich.plain_text());
+    let trimmed_label = plain_label.trim();
+    let a11y_attrs = if trimmed_label.is_empty() {
+        String::new()
+    } else {
+        ctx.check_output_budget(escaped_xml_len(trimmed_label).saturating_add(32))?;
+        format!(" role=\"img\" aria-label=\"{}\"", escape_xml(trimmed_label))
+    };
+
     let deg_str = format_scalar(text.rotation_deg, ctx.prec)?;
     ctx.push_indent(0);
     if !is_formatted_zero(&deg_str) {
         let (ax_str, ay_str) = format_pt(text.anchor_pt, ctx.prec)?;
-        let _ = write!(ctx.body, "<g transform=\"rotate({deg_str}, {ax_str}, {ay_str})\">");
+        let _ = write!(ctx.body, "<g transform=\"rotate({deg_str}, {ax_str}, {ay_str})\"{a11y_attrs}>");
     } else {
-        ctx.body.push_str("<g>");
+        let _ = write!(ctx.body, "<g{a11y_attrs}>");
     }
     ctx.push_newline();
 

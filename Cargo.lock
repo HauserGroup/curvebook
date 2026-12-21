@@ -1295,6 +1295,7 @@ dependencies = [
  "read-fonts 0.47.0",
  "serde",
  "skrifa 0.50.0",
+ "subsetter",
  "unicode-bidi",
 ]
 

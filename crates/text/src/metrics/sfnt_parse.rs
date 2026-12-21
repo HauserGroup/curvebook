@@ -723,10 +723,13 @@ impl TrueTypeFontInfo {
     /// outline embedding.
     #[must_use]
     pub const fn allows_document_embedding(&self) -> bool {
-        let usage = self.fs_type & 0x000F;
-        let restricted_only = usage == 0x0002;
-        let bitmap_only = (self.fs_type & 0x0200) != 0;
-        !restricted_only && !bitmap_only
+        crate::embed::FontEmbeddingPermission::from_fs_type(self.fs_type).allows_embedding()
+    }
+
+    /// Returns `true` iff `OS/2.fsType` permits both embedding and subsetting (bit 8 `0x0100` clear).
+    #[must_use]
+    pub const fn allows_subsetting(&self) -> bool {
+        crate::embed::FontEmbeddingPermission::from_fs_type(self.fs_type).allows_subsetting()
     }
     /// Look up the TrueType glyph ID for Unicode scalar `ch` (`0` for `.notdef` when unmapped).
     #[must_use]

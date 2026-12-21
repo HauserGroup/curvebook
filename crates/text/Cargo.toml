@@ -22,6 +22,7 @@ harfrust = { workspace = true }
 read-fonts = { workspace = true }
 serde = { workspace = true }
 skrifa = { workspace = true }
+subsetter = { workspace = true }
 unicode-bidi = { workspace = true }
 
 [dev-dependencies]

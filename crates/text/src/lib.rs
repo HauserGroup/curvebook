@@ -7,6 +7,7 @@
 #![deny(clippy::indexing_slicing)]
 
 pub mod edit;
+pub mod embed;
 pub mod glyph_paths;
 pub mod inline_box;
 pub mod markup;
@@ -24,6 +25,7 @@ pub use edit::{
     style_range, toggle_range_style, word_at,
 };
 
+pub use embed::{EmbeddedFont, FontEmbeddingPermission, embed_font_subset, font_embedding_permission, format_unicode_range};
 pub use inline_box::{InlineBox, InlineBoxLineLayout, ResolvedInlineBox, measure_rich_text_with_inline_boxes};
 
 pub use glyph_paths::{
