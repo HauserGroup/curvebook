@@ -10,7 +10,7 @@ use crate::dialogs_canvas::{
     ActiveDialog, AnalysisCatalogItem, AnalyzeDialogState, DoseResponseXScale, DuplicateChoice, VariableRoleFilter, catalog_item_by_id,
 };
 use crate::egui_shell::AnalyzePickerIntent;
-use crate::i18n::{normalize_locale, table_kind_label, tr};
+use crate::i18n::{analysis_summary, analysis_title, normalize_locale, table_kind_label, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column, source_table_shape};
 
@@ -255,9 +255,12 @@ fn render_wrapped_note(form: &mut FormCtx<'_>, widget_id: &str, text: &str) {
 }
 
 fn render_analyze_entry_radio(form: &mut FormCtx<'_>, app: &UiApp, item: &'static AnalysisCatalogItem, intents: &mut PendingUiIntents) {
+    let locale = normalize_locale(&app.locale);
     let selected = app.canvas_dialogs.analyze.selected_entry_id.as_deref() == Some(item.id);
     let en = crate::modal_predicates::evaluate_dialog_widget(&app.canvas_dialogs, app.document(), &format!("analyze.entry.{}", item.id));
-    if form.modal_radio_with_tooltip(&format!("analyze.entry.{}", item.id), item.label, selected, &en, item.summary) {
+    let label = analysis_title(locale, item.id, item.label);
+    let summary = analysis_summary(locale, item.id, item.summary);
+    if form.modal_radio_with_tooltip(&format!("analyze.entry.{}", item.id), label, selected, &en, summary) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SelectCatalogEntry { entry_id: item.id.to_owned() }));
     }
 }
@@ -439,11 +442,14 @@ fn render_analyze_entries_pane(
     }
 
     if let Some(sel_item) = az.selected_entry_id.as_deref().and_then(catalog_item_by_id) {
+        let locale = normalize_locale(&app.locale);
+        let sel_title = analysis_title(locale, sel_item.id, sel_item.label);
+        let sel_summary = analysis_summary(locale, sel_item.id, sel_item.summary);
         form.ui.add_space(tokens.metrics.space_sm);
         form.ui.separator();
         form.ui.add_space(tokens.metrics.space_xxs);
-        form.ui.label(egui::RichText::new(sel_item.label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_primary));
-        render_wrapped_note(&mut form, "analyze.selected_summary", sel_item.summary);
+        form.ui.label(egui::RichText::new(sel_title).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_primary));
+        render_wrapped_note(&mut form, "analyze.selected_summary", sel_summary);
     }
 
     // Matching existing duplicate notice if present

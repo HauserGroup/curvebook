@@ -54,6 +54,22 @@ fn locale_normalization_and_presets_work_without_panics() {
 }
 
 #[test]
+fn pseudo_locale_wraps_every_resolved_catalog_string_in_brackets() {
+    assert_eq!(normalize_locale("pseudo"), super::PSEUDO_LOCALE);
+    assert_eq!(normalize_locale("  PSEUDO  "), super::PSEUDO_LOCALE);
+    assert!(!LOCALES.contains(&super::PSEUDO_LOCALE));
+    assert!(!super::is_rtl_locale(super::PSEUDO_LOCALE));
+    assert_eq!(tr(super::PSEUDO_LOCALE, "menu.file"), format!("⟦{}⟧", tr("en", "menu.file")));
+    assert_eq!(try_tr(super::PSEUDO_LOCALE, "menu.edit"), Some(tr(super::PSEUDO_LOCALE, "menu.edit")));
+    assert_eq!(tr(super::PSEUDO_LOCALE, "nonexistent.key.xyz"), "");
+    assert_eq!(
+        super::command_label(super::PSEUDO_LOCALE, "project.open", "Open"),
+        format!("⟦{}⟧", super::command_label("en", "project.open", "Open"))
+    );
+    assert_eq!(super::translate_command_label(super::PSEUDO_LOCALE, tr("en", "cmd.project.open")), format!("⟦{}⟧", tr("en", "cmd.project.open")));
+}
+
+#[test]
 fn rtl_helpers_and_non_latin_scripts_behave_cleanly() {
     super::verify_rtl_and_non_latin_scripts().expect("RTL and non-Latin script check failed");
 }
