@@ -12,7 +12,13 @@ pub const STRICT_CSP_NO_FORMS: &str = "default-src 'none'; style-src 'self'; img
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
-const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is a clean-room implementation built from published scientific references, without commercial software or copied proprietary assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
+pub const FOOTER_AFFILIATION: &str = "Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a> at the University of Copenhagen.";
+pub const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is an independently implemented clean-room project built from published scientific references and empirical file-format observations, without inspecting proprietary binaries or copying proprietary code or assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
+
+#[must_use]
+pub fn render_shared_footer_block() -> String {
+    format!("<!-- shared-footer:start -->\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <!-- shared-footer:end -->")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SiteMeta {
@@ -152,7 +158,7 @@ fn write_main_site_header(out: &mut String, assets: &str, home_href: &str, docs_
 fn write_doc_close(out: &mut String, privacy_href: &str, privacy_label: &str, extra_links: &str, commit_sha: Option<&str>) {
     let _ = write!(
         out,
-        "    <footer class=\"site-footer\">\n      <p>Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a> at the University of Copenhagen.</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
+        "    <footer class=\"site-footer\">\n      <p>{FOOTER_AFFILIATION}</p>\n      <p>{FOOTER_TEXT}</p>\n      <p class=\"footer-links\">\n        <a href=\"{}\">{privacy_label}</a>\n{extra_links}        <a href=\"https://github.com/HauserGroup/curvebook\">Source code and credits <span aria-hidden=\"true\">↗</span></a>\n",
         eh(privacy_href)
     );
     if let Some(sha) = commit_sha {

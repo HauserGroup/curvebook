@@ -2,7 +2,7 @@
 
 <!-- Audience: Tier 2 Technical Reference (explanation) — zero-egress architecture, local IPC trust boundaries, dependency licence rules, and vulnerability reporting belong here; keep ../index.html and ../faq.html concise for scientists. -->
 
-CurveBook is built for confidential laboratory and clinical research data. The desktop app, headless CLI, MCP server, and statistical libraries all run offline on your machine, with zero telemetry and zero network egress.
+CurveBook is built for confidential laboratory and clinical research data. The desktop app, headless CLI, MCP server, and statistical libraries all run offline on your machine, with zero telemetry and zero network egress. CurveBook is general-purpose research software; it is not a medical device and is not validated or intended for clinical diagnosis or patient-specific treatment decisions.
 
 This page explains CurveBook's local trust boundaries, build attestations, licensing, and vulnerability reporting. For a plain-language overview, see [CurveBook home](../index.html), the [FAQ](../faq.html), or the full [Privacy Policy](../privacy.html).
 
@@ -37,7 +37,7 @@ When you enable the control socket with `--control <port>` (or `CURVEBOOK_CONTRO
 
 ## GitHub Pages and GitHub Releases policies {#pages-and-releases}
 
-- **GitHub Pages:** Documentation is served as static pages directly from GitHub's infrastructure with no application tracking, analytics beacons, or scripts. Search is the one exception: the search box sends your search words and IP address to Cloudflare (`search.curvebook.org`) only when you submit a search ([Privacy Policy](../privacy.html)).
+- **GitHub Pages:** Documentation is served as static pages directly from GitHub's infrastructure with no application tracking, analytics beacons, or scripts. Search is the one exception: the search box sends your search words and IP address to Cloudflare (`search.curvebook.org`) only when you submit a search. CurveBook's search worker stores and logs nothing, while Cloudflare's edge network processes request metadata under its Privacy Policy ([Privacy Policy](../privacy.html)).
 - **GitHub Releases and build attestations:** GitHub Actions publishes release packages, the CycloneDX 1.5 SBOM (`curvebook-<version>.cdx.json`), `THIRD-PARTY-LICENSES.html`, and `SHA256SUMS.txt`. Each release carries a keyless Sigstore build provenance attestation, and platform packages carry CycloneDX 1.5 SBOM attestations. Attestation runs only in CI and adds no network code to CurveBook binaries.
 
 ### Download verification and what a passing check means {#verification-meaning}

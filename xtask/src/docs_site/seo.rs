@@ -14,6 +14,8 @@ use crate::scan_util::{is_real_dir, is_regular_file, parse_html_tag_attributes, 
 pub use crate::pages_site::{CUSTOM_DOMAIN, LANDING_PAGES, SITE_BASE_URL};
 
 pub const NOT_FOUND_REL_PATH: &str = "docs/404.html";
+const SHARED_FOOTER_START: &str = "<!-- shared-footer:start -->";
+const SHARED_FOOTER_END: &str = "<!-- shared-footer:end -->";
 
 #[must_use]
 pub fn published_url(docs_rel: &str) -> String {
@@ -176,6 +178,37 @@ pub fn write_not_found_page(root: &Path) -> Result<(), String> {
     write_atomic(&root.join(NOT_FOUND_REL_PATH), html.as_bytes()).map_err(|e| format!("write {NOT_FOUND_REL_PATH}: {e}"))
 }
 
+fn replace_shared_footer_block(page: &str, html: &str) -> Result<String, String> {
+    let start = html.find(SHARED_FOOTER_START).ok_or_else(|| format!("docs/{page}: missing `{SHARED_FOOTER_START}` marker in footer"))?;
+    let end_rel = html
+        .get(start..)
+        .and_then(|s| s.find(SHARED_FOOTER_END))
+        .ok_or_else(|| format!("docs/{page}: missing `{SHARED_FOOTER_END}` marker in footer"))?;
+    let end = start + end_rel + SHARED_FOOTER_END.len();
+    if html.get(end..).is_some_and(|rest| rest.contains(SHARED_FOOTER_START) || rest.contains(SHARED_FOOTER_END)) {
+        return Err(format!("docs/{page}: duplicate shared-footer markers"));
+    }
+    let mut out = String::with_capacity(html.len() + 64);
+    out.push_str(html.get(..start).unwrap_or(""));
+    out.push_str(&super::template::render_shared_footer_block());
+    out.push_str(html.get(end..).unwrap_or(""));
+    Ok(out)
+}
+
+pub fn sync_landing_page_footers(root: &Path) -> Result<usize, String> {
+    let mut updated = 0usize;
+    for &page in LANDING_PAGES {
+        let path = root.join("docs").join(page);
+        let actual = std::fs::read_to_string(&path).map_err(|e| format!("read docs/{page}: {e}"))?;
+        let synced = replace_shared_footer_block(page, &actual)?;
+        if synced != actual {
+            write_atomic(&path, synced.as_bytes()).map_err(|e| format!("write docs/{page}: {e}"))?;
+            updated += 1;
+        }
+    }
+    Ok(updated)
+}
+
 #[cfg(test)]
 pub fn check_search_metadata_with_manual(root: &Path, manual_dir: Option<&Path>) -> Result<(), String> {
     check_search_metadata_with_built(root, manual_dir, None)
@@ -227,6 +260,11 @@ pub(crate) fn check_search_metadata_with_built(
     }
     for &page in LANDING_PAGES {
         let html = std::fs::read_to_string(root.join("docs").join(page)).map_err(|e| format!("read docs/{page}: {e}"))?;
+        if replace_shared_footer_block(page, &html)? != html {
+            return Err(format!(
+                "docs/{page}: shared footer is out of date with `template.rs`; run `cargo run -p xtask --features docs-site -- docs-site --sitemap`"
+            ));
+        }
         let expected_url = published_url(page);
         let (canonical_hrefs, metas) = extract_seo_tags(page, &html)?;
         if canonical_hrefs.len() != 1 || canonical_hrefs[0] != expected_url {
@@ -320,9 +358,10 @@ mod tests {
 
     fn valid_landing(page: &str) -> String {
         format!(
-            "<html><head>{}<meta property=\"og:type\" content=\"website\"><meta property=\"og:title\" content=\"CurveBook\"><meta property=\"og:description\" content=\"CurveBook.\"><meta property=\"og:url\" content=\"{}\"><meta property=\"og:image\" content=\"{SITE_BASE_URL}images/a.png\"><meta property=\"og:image:alt\" content=\"Preview.\"><meta property=\"og:image:width\" content=\"1440\"><meta property=\"og:image:height\" content=\"900\"><meta name=\"twitter:card\" content=\"summary_large_image\"></head></html>",
+            "<html><head>{}<meta property=\"og:type\" content=\"website\"><meta property=\"og:title\" content=\"CurveBook\"><meta property=\"og:description\" content=\"CurveBook.\"><meta property=\"og:url\" content=\"{}\"><meta property=\"og:image\" content=\"{SITE_BASE_URL}images/a.png\"><meta property=\"og:image:alt\" content=\"Preview.\"><meta property=\"og:image:width\" content=\"1440\"><meta property=\"og:image:height\" content=\"900\"><meta name=\"twitter:card\" content=\"summary_large_image\"></head><body><footer>{}</footer></body></html>",
             canonical_link_tag(page),
             published_url(page),
+            super::super::template::render_shared_footer_block(),
         )
     }
 
@@ -377,10 +416,15 @@ mod tests {
             base.replace("content=\"900\"", "content=\"630\""),
             base.replace("<head>", "<head><!--><link rel=\"canonical\" href=\"https://evil.example/\"><!-- -->"),
             base.replace("<head>", "<head><title><!--</title><meta property=\"og:url\" content=\"https://evil.example/\"><!-- -->"),
+            base.replace(super::super::template::FOOTER_TEXT, "stale footer"),
+            base.replace(SHARED_FOOTER_START, ""),
         ] {
             root.write("docs/privacy.html", &bad);
             assert!(check_search_metadata_with_manual(root.path(), None).is_err());
         }
+        root.write("docs/privacy.html", &base.replace(super::super::template::FOOTER_TEXT, "stale footer"));
+        assert_eq!(sync_landing_page_footers(root.path()).unwrap(), 1);
+        assert!(check_search_metadata_with_manual(root.path(), None).is_ok());
 
         let (dates, head) =
             parse_git_lastmod_log("@@2026-12-08\ndocs/index.html\n\n@@2026-12-01\ndocs/index.html\ndocs/faq.html\n@@not-a-date\ndocs/bad.html\n");
