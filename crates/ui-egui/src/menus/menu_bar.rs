@@ -326,8 +326,6 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "edit.cut", Some("menu.edit.cut"));
     push_action(&mut nodes, app, "edit.copy", Some("menu.edit.copy"));
     push_action(&mut nodes, app, "edit.paste", Some("menu.edit.paste"));
-    push_action(&mut nodes, app, "edit.copyGraphStyle", None);
-    push_action(&mut nodes, app, "edit.pasteGraphStyle", None);
     let mut paste_special_children = Vec::new();
     push_action(&mut paste_special_children, app, "table.paste", Some("menu.edit.paste_with_options"));
     push_action(&mut paste_special_children, app, "table.pasteTranspose", Some("menu.edit.paste_transpose"));
@@ -335,6 +333,9 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut paste_special_children, app, "table.pasteLink", Some("menu.edit.paste_link"));
     push_action(&mut paste_special_children, app, "edit.pasteResultTable", None);
     push_action(&mut paste_special_children, app, "edit.pasteImage", None);
+    paste_special_children.push(CuratedMenuNode::Separator);
+    push_action(&mut paste_special_children, app, "edit.copyGraphStyle", None);
+    push_action(&mut paste_special_children, app, "edit.pasteGraphStyle", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
     push_action(&mut nodes, app, "ui.table.clear", None);
 

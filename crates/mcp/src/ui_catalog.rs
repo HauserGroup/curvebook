@@ -1181,7 +1181,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "edit.copyGraphStyle",
         label: "Copy Graph Style",
-        shortcut: "Cmd+Alt+Shift+C",
+        shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Copy the active graph's visual formatting (palette, background, frame/axes, typography, legend, line/marker sizing) without its data or ranges.",
         beginner: "Copies visual styling from the current graph so you can paste it onto another graph without changing data or axis titles.",
@@ -1191,7 +1191,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
     UiCommandSpec {
         id: "edit.pasteGraphStyle",
         label: "Paste Graph Style",
-        shortcut: "Cmd+Alt+Shift+V",
+        shortcut: "",
         params_doc: "{\"sheet_id\":\"optional GraphSheetId\"}",
         summary: "Apply the previously copied graph visual style snapshot onto the active graph sheet in one undoable step.",
         beginner: "Pastes copied visual styling onto the active graph without modifying its data bindings, axis titles, ranges, or curve fits.",
