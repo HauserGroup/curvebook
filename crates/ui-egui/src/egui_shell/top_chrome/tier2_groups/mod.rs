@@ -132,6 +132,11 @@ impl<'a> EngActOpts<'a> {
         self.primary = primary;
         self
     }
+
+    pub(super) const fn reason(mut self, reason: Option<&'a str>) -> Self {
+        self.disabled_reason_override = reason;
+        self
+    }
 }
 
 pub(super) struct CommandDropdownBuilder<'a> {

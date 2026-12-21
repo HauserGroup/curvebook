@@ -318,3 +318,37 @@ fn cb_1276_multi_select_delete_parent_and_dependents_succeeds_without_redundant_
 
     Ok(())
 }
+
+#[test]
+fn nav_delete_confirm_avoids_dirty_bullet_glyph_and_restores_focus_on_cancel() -> TestRes {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.nav.navigator_open = true;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-xy" })).map_err(|e| e.to_string())?;
+    app.sync_views();
+    let mut driver = ShellFixture::driver_at(app, 1280.0, 800.0);
+    let opener_id = driver.frame_meta().find_by_widget_id("toolbar.sheet_delete").ok_or("missing toolbar.sheet_delete")?.egui_id;
+    driver.ctx().memory_mut(|m| m.request_focus(opener_id));
+    driver.run_settled();
+
+    driver.click_widget_id("toolbar.sheet_delete")?;
+    assert!(driver.frame_meta().find_by_widget_id("dialog.nav_delete_confirm").is_some(), "expected NavDeleteConfirm modal");
+
+    // V8.5: `•` is reserved exclusively for dirty document indicator; list bullets must not use `•`.
+    fn has_dirty_bullet_in_rect(shape: &egui::Shape, target: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Text(t) => target.contains(t.visual_bounding_rect().center()) && t.galley.text().trim_start().starts_with('•'),
+            egui::Shape::Vec(v) => v.iter().any(|c| has_dirty_bullet_in_rect(c, target)),
+            _ => false,
+        }
+    }
+    let dlg_rect = driver.frame_meta().find_by_widget_id("dialog.nav_delete_confirm").ok_or("missing dialog")?.unclipped_rect;
+    assert!(
+        !driver.clipped_shapes().iter().any(|cs| has_dirty_bullet_in_rect(&cs.shape, dlg_rect)),
+        "V8.5: NavDeleteConfirm must not reuse dirty-indicator `•` for list bullets"
+    );
+
+    driver.click_widget_id("nav.delete_confirm.cancel")?;
+    assert!(driver.frame_meta().find_by_widget_id("dialog.nav_delete_confirm").is_none());
+    assert!(driver.ctx().memory(|m| m.has_focus(opener_id)), "I3.2: Cancel must restore opener focus");
+    Ok(())
+}

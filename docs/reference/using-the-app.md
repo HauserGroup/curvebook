@@ -53,7 +53,7 @@ Every project organizes sheets into five folders in the **Project Navigator**: *
 - **Floating notes:** Add callout notes to a sheet with **Insert › Insert Object › Floating Note**.
 - **Sheet Gallery and batch actions:** Open **View › Gallery** to inspect thumbnails across folders. Click a thumbnail to open it, or `Shift`-click / `Cmd/Ctrl`-click several sheets to run **Apply Style From…** across graphs or **Apply Pipeline…** across data tables.
 - **Merge projects:** Choose **File › Merge Project…** to combine another `.curvebook` project into the active file. CurveBook renumbers conflicting sheet IDs automatically and marks merged sheets with origin badges in the Navigator.
-- **Templates and checkpoints:** Save reusable workflows as `.cbtemplate` files with **File › Save Template…** and instantiate them with **File › New Project from Template…** (or from **Welcome › Reuse an Analysis**). Record named snapshots with **File › Checkpoints › Create Checkpoint** and inspect them under **File › Checkpoints › List Checkpoints**.
+- **Templates and checkpoints:** Save reusable workflows as `.cbtemplate` files with **File › Save Template…** and instantiate them with **File › New Project from Template…** (or from **Welcome › Reuse an Analysis**). Record named snapshots with **File › Checkpoints › Create Checkpoint…** and inspect them under **File › Checkpoints › List Checkpoints…**.
 
 ---
 

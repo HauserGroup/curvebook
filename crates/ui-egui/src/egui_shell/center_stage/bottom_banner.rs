@@ -713,7 +713,7 @@ pub(super) fn render_bottom_banner(
                     border_color: border,
                     copy_label: tr(locale, "results.methods_copy"),
                     close_tooltip: tr_or_fallback(locale, "btn.close", "Close"),
-                    order: Order::Middle,
+                    order: Order::Foreground,
                 },
             ) {
                 views.center_stage.banner_details_open = None;

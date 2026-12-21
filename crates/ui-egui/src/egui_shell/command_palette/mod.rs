@@ -166,6 +166,7 @@ fn render_search_empty_state_with_quip(ui: &mut egui::Ui, tokens: &Tokens, quip:
 pub struct CommandPaletteEguiState {
     pub hovered_index: Option<usize>,
     pub just_opened: bool,
+    scope_pill_ids: Vec<Id>,
     query_cache: UnifiedQueryCache,
 }
 
@@ -278,6 +279,9 @@ pub fn render_command_palette(
     let mut report = CommandPaletteFrameReport::default();
     let screen_rect = ctx.content_rect();
     let scrim = tokens.scrim;
+    let palette_modal_id = Id::unique("egui_shell.command_palette.window");
+    let active_sheet_id_str = app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str);
+    super::ui_kit::capture_modal_opener_focus(ctx, palette_modal_id, active_sheet_id_str);
 
     let backdrop_resp = egui::Area::new(Id::unique("egui_shell.palette.backdrop"))
         .fixed_pos(screen_rect.min)
@@ -312,6 +316,7 @@ pub fn render_command_palette(
     if backdrop_resp.clicked() {
         report.outside_click_captured = true;
         intents.push(UiIntent::SetPaletteOpen { open: false });
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
 
     let mut query = app.canvas_dialogs.command_palette.query.clone();
@@ -327,9 +332,12 @@ pub fn render_command_palette(
     let query_widget_id = Id::unique("egui_shell.palette.query");
     let query_focused = ctx.memory(|m| m.focused()) == Some(query_widget_id);
     let ghost_suffix = compute_ghost_completion(&query, ghost_target_item(&items, selected_index));
+    let mut focus_ring_ids = Vec::with_capacity(1 + state.scope_pill_ids.len());
+    focus_ring_ids.push(query_widget_id);
+    focus_ring_ids.extend(state.scope_pill_ids.iter().copied());
     let key_nav = consume_palette_keys(
         ctx,
-        PaletteKeyNavInput { app, items: &items, ghost_suffix: ghost_suffix.as_deref(), query_focused },
+        PaletteKeyNavInput { app, items: &items, ghost_suffix: ghost_suffix.as_deref(), query_focused, focus_ring_ids: &focus_ring_ids },
         &mut query,
         &mut selected_index,
         intents,
@@ -375,6 +383,8 @@ pub fn render_command_palette(
                 super::ui_kit::singleline_text_edit(&mut query).id(query_widget_id).hint_text(hint).desired_width(f32::INFINITY).show(ui)
             });
             let query_resp = query_output.response.clone();
+            let q_a11y_lbl = tr(&app.locale, "palette.search_label").to_owned();
+            query_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, q_a11y_lbl.clone()));
             if state.just_opened {
                 query_resp.request_focus();
                 state.just_opened = false;
@@ -406,7 +416,9 @@ pub fn render_command_palette(
             );
 
             ui.add_space(tokens.metrics.space_sm);
-            if render_palette_scope_pills(ui, &app.locale, &mut query, tokens, meta) {
+            let (scope_changed, pill_ids) = render_palette_scope_pills(ui, &app.locale, &mut query, tokens, meta);
+            state.scope_pill_ids = pill_ids;
+            if scope_changed {
                 push_palette_query_patch(&query, intents);
                 items = state.query_cache.query(app, &query, 24, recents);
                 report.match_count = items.len();
@@ -498,12 +510,21 @@ pub fn render_command_palette(
         capture_outside_pointer_and_wheel(ctx, dialog_rect, &mut report);
     }
 
+    if !key_nav.dismissed && !report.outside_click_captured {
+        let cur_focused = ctx.memory(|m| m.focused());
+        let focus_inside = cur_focused.is_some_and(|fid| fid == query_widget_id || state.scope_pill_ids.contains(&fid));
+        if cur_focused.is_some() && !focus_inside {
+            ctx.memory_mut(|m| m.request_focus(query_widget_id));
+        }
+    }
+
     report
 }
 
 struct PaletteKeyNavResult {
     moved: bool,
     accepted_ghost: bool,
+    dismissed: bool,
 }
 
 fn clamp_palette_selection(selected_index: &mut usize, state: &mut CommandPaletteEguiState, item_count: usize) {
@@ -520,6 +541,27 @@ struct PaletteKeyNavInput<'a> {
     items: &'a [UnifiedSearchItem],
     ghost_suffix: Option<&'a str>,
     query_focused: bool,
+    focus_ring_ids: &'a [Id],
+}
+
+fn cycle_palette_focus(ctx: &egui::Context, focus_ring_ids: &[Id], backward: bool) {
+    if focus_ring_ids.is_empty() {
+        return;
+    }
+    let cur = ctx.memory(|m| m.focused());
+    let next_idx = match cur.and_then(|fid| focus_ring_ids.iter().position(|&id| id == fid)) {
+        Some(idx) if backward => {
+            if idx == 0 {
+                focus_ring_ids.len() - 1
+            } else {
+                idx - 1
+            }
+        }
+        Some(idx) => (idx + 1) % focus_ring_ids.len(),
+        None if backward => focus_ring_ids.len() - 1,
+        None => 0,
+    };
+    ctx.memory_mut(|m| m.request_focus(focus_ring_ids[next_idx]));
 }
 
 fn consume_palette_keys(
@@ -529,20 +571,28 @@ fn consume_palette_keys(
     selected_index: &mut usize,
     intents: &mut PendingUiIntents,
 ) -> PaletteKeyNavResult {
-    let PaletteKeyNavInput { app, items, ghost_suffix, query_focused } = input;
+    let PaletteKeyNavInput { app, items, ghost_suffix, query_focused, focus_ring_ids } = input;
     let mut moved = false;
     let mut accepted_ghost = false;
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         intents.push(UiIntent::SetPaletteOpen { open: false });
-        return PaletteKeyNavResult { moved, accepted_ghost };
+        let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+        return PaletteKeyNavResult { moved, accepted_ghost, dismissed: true };
     }
-    if let Some(suffix) = ghost_suffix
-        && !suffix.is_empty()
-        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Tab)
-    {
-        query.push_str(suffix);
-        accepted_ghost = true;
-        return PaletteKeyNavResult { moved, accepted_ghost };
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::SHIFT, Key::Tab) {
+        cycle_palette_focus(ctx, focus_ring_ids, true);
+        return PaletteKeyNavResult { moved, accepted_ghost, dismissed: false };
+    }
+    if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Tab) {
+        if let Some(suffix) = ghost_suffix
+            && !suffix.is_empty()
+        {
+            query.push_str(suffix);
+            accepted_ghost = true;
+        } else {
+            cycle_palette_focus(ctx, focus_ring_ids, false);
+        }
+        return PaletteKeyNavResult { moved, accepted_ghost, dismissed: false };
     }
     let home_end_nav_allowed = !query_focused || query.is_empty();
     if !items.is_empty() {
@@ -564,9 +614,11 @@ fn consume_palette_keys(
         && let Some(item) = items.get(*selected_index)
         && item.enabled
     {
+        let _ = super::ui_kit::restore_modal_opener_focus(ctx, app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str), true);
         commit_unified_search_item(app, item, intents);
+        return PaletteKeyNavResult { moved, accepted_ghost, dismissed: true };
     }
-    PaletteKeyNavResult { moved, accepted_ghost }
+    PaletteKeyNavResult { moved, accepted_ghost, dismissed: false }
 }
 
 const SCOPE_PILLS: [(SearchScopeFilter, &str, &str); 5] = [
@@ -608,16 +660,17 @@ fn apply_scope_filter_prefix(query: &mut String, target: SearchScopeFilter) {
     }
 }
 
-fn render_palette_scope_pills(ui: &mut egui::Ui, locale: &str, query: &mut String, tokens: &Tokens, meta: &mut FrameInspectMeta) -> bool {
+fn render_palette_scope_pills(ui: &mut egui::Ui, locale: &str, query: &mut String, tokens: &Tokens, meta: &mut FrameInspectMeta) -> (bool, Vec<Id>) {
     let (active_scope, _) = parse_scoped_query(query);
     let mut changed = false;
+    let mut pill_ids = Vec::with_capacity(SCOPE_PILLS.len());
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
         ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
         for (scope, i18n_key, wid) in SCOPE_PILLS {
             let label = tr(locale, i18n_key);
             let selected = active_scope == scope;
-            let (_, clicked) = super::ui_kit::toggle_button(
+            let (resp_opt, clicked) = super::ui_kit::toggle_button(
                 ui,
                 tokens,
                 Some(meta),
@@ -636,13 +689,16 @@ fn render_palette_scope_pills(ui: &mut egui::Ui, locale: &str, query: &mut Strin
                     ..super::ui_kit::ButtonSpec::new(label)
                 },
             );
+            if let Some(resp) = resp_opt {
+                pill_ids.push(resp.id);
+            }
             if clicked && !selected {
                 apply_scope_filter_prefix(query, scope);
                 changed = true;
             }
         }
     });
-    changed
+    (changed, pill_ids)
 }
 
 /// Paint inline ghost-text completion suffix right after the typed characters in a `TextEdit`,
@@ -744,8 +800,7 @@ const fn category_badge_tone(kind: UnifiedSearchKind) -> crate::egui_shell::ui_k
     use crate::egui_shell::ui_kit::StatusBadgeTone;
     match kind {
         UnifiedSearchKind::Analysis | UnifiedSearchKind::Equation => StatusBadgeTone::Provenance,
-        UnifiedSearchKind::Column => StatusBadgeTone::Warning,
-        UnifiedSearchKind::Recent | UnifiedSearchKind::Sheet | UnifiedSearchKind::Command => StatusBadgeTone::Neutral,
+        UnifiedSearchKind::Column | UnifiedSearchKind::Recent | UnifiedSearchKind::Sheet | UnifiedSearchKind::Command => StatusBadgeTone::Neutral,
     }
 }
 
@@ -932,7 +987,7 @@ fn render_palette_rows(
         };
         let reason = (!item.enabled).then(|| disabled_reason_for_item(app, item));
         let ak_label = item.title.clone();
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, item.enabled, ak_label.clone()));
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, item.enabled, is_selected, ak_label.clone()));
         let ak_desc = match (reason, item.subtitle.is_empty()) {
             (Some(rsn), false) => Some(format!("{} — {rsn}", item.subtitle)),
             (Some(rsn), true) => Some(rsn.to_owned()),
@@ -974,6 +1029,11 @@ fn render_palette_rows(
         }
         if resp.clicked() && item.enabled {
             *selected_index = idx;
+            let _ = super::ui_kit::restore_modal_opener_focus(
+                ui.ctx(),
+                app.document().active_sheet_id.as_ref().map(curvebook_doc::SheetId::as_str),
+                true,
+            );
             commit_unified_search_item(app, item, intents);
         }
     }

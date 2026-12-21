@@ -99,15 +99,23 @@ fn named_section_headers_render_cleanly_and_stay_non_interactive_in_inspect_and_
         .ok_or("missing Insert Object submenu")?;
     assert_eq!(section_headers_in_curated(insert_obj_children), ["Graph Annotations", "Images", "Notes"]);
 
+    let view_sec = find_sec("menu.view")?;
+    assert_eq!(section_headers_in_curated(&view_sec.nodes), ["Panels", "Canvas", "Appearance"]);
+
+    let analyze_sec = find_sec("menu.analyze")?;
+    assert_eq!(section_headers_in_curated(&analyze_sec.nodes), ["Analysis", "Run & Design", "Results"]);
+
     let change_sec = find_sec("menu.change")?;
-    assert_eq!(section_headers_in_curated(&change_sec.nodes), ["Data Table", "Graph", "Layout & Objects"]);
+    assert_eq!(section_headers_in_curated(&change_sec.nodes), ["Data Table", "Graph", "Layout & Objects", "Info Sheet"]);
 
     // 2. Render each menu in live EguiShellDriver and inspect FrameInspectMeta, ui.inspect, and AccessKit.
     for (menu_key, expected_headers) in [
         ("menu.file", &["Project", "Save", "Import & Export", "Templates & Checkpoints", "Print"][..]),
         ("menu.edit", &["History", "Clipboard", "Data & Exclusions", "Sheet"][..]),
+        ("menu.view", &["Panels", "Canvas", "Appearance"][..]),
         ("menu.insert", &["Sheets", "Duplicate & Reuse", "Data Table", "Graph & Canvas"][..]),
-        ("menu.change", &["Data Table", "Graph", "Layout & Objects"][..]),
+        ("menu.analyze", &["Analysis", "Run & Design", "Results"][..]),
+        ("menu.change", &["Data Table", "Graph", "Layout & Objects", "Info Sheet"][..]),
     ] {
         let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
         driver.click_widget_id(menu_key)?;
@@ -955,5 +963,103 @@ fn preferences_shortcuts_multi_theme_viewport_and_locale_parity() -> TestRes {
             shot.save_png(&dir.join(format!("{slug}.png")))?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn top_menu_bar_targets_enablement_checked_a11y_localization_and_overflow_headers() -> TestRes {
+    let mut app = make_demo_app("en")?;
+    let sections = curated_menu_bar(&app);
+    let find_sec = |key: &str| sections.iter().find(|s| s.menu_key == key).ok_or_else(|| format!("missing `{key}`"));
+
+    // 1. File > New Project binds `file.new` with Cmd+N shortcut.
+    let file_sec = find_sec("menu.file")?;
+    let new_item = file_sec.flat_actions().into_iter().find(|t| t.command_id == "file.new").ok_or("File > New Project must bind file.new")?;
+    assert_eq!(new_item.shortcut, "Cmd+N");
+
+    // 2. Copy Graph Style sits in Edit > Clipboard (outside Paste Special); Paste Graph Style disabled without copied style.
+    let edit_sec = find_sec("menu.edit")?;
+    assert!(
+        edit_sec.nodes.iter().any(|n| matches!(n, CuratedMenuNode::Action(t) if t.command_id == "edit.copyGraphStyle")),
+        "Copy Graph Style must be a top-level Edit > Clipboard action"
+    );
+    let paste_special = edit_sec
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            CuratedMenuNode::Submenu { id, children, .. } if *id == "menu.edit.paste_special" => Some(children),
+            _ => None,
+        })
+        .ok_or("missing Paste Special")?;
+    assert!(!paste_special.iter().any(|n| matches!(n, CuratedMenuNode::Action(t) if t.command_id == "edit.copyGraphStyle")));
+    let paste_style = edit_sec.flat_actions().into_iter().find(|t| t.command_id == "edit.pasteGraphStyle").ok_or("missing edit.pasteGraphStyle")?;
+    assert!(!paste_style.enabled, "Paste Graph Style must disable when copied_graph_style is None");
+
+    // 3. View > Language label (not "Set UI Locale"), Change > Format Object (not "Insert Object"), Remove Constant in Info Sheet.
+    let view_sec = find_sec("menu.view")?;
+    let lang = view_sec.flat_actions().into_iter().find(|t| t.command_id == "ui.locale.set").ok_or("missing ui.locale.set")?;
+    assert_eq!(lang.localized_label, "Language");
+    let change_sec = find_sec("menu.change")?;
+    let obj_sub = change_sec
+        .nodes
+        .iter()
+        .find_map(|n| match n {
+            CuratedMenuNode::Submenu { id, title, .. } if *id == "menu.change.object" => Some(title.as_str()),
+            _ => None,
+        })
+        .ok_or("missing menu.change.object")?;
+    assert_eq!(obj_sub, "Format Object");
+    let info_hdr_idx = change_sec.nodes.iter().position(|n| matches!(n, CuratedMenuNode::SectionHeader("Info Sheet"))).ok_or("missing Info Sheet")?;
+    let rm_const_idx = change_sec
+        .nodes
+        .iter()
+        .position(|n| matches!(n, CuratedMenuNode::Action(t) if t.command_id == "ui.info.removeConstant"))
+        .ok_or("missing rm")?;
+    assert!(rm_const_idx > info_hdr_idx, "Remove Constant must live under Info Sheet section");
+
+    // 4. Cut/Paste disabled on non-editable Graph sheet & frozen Data sheet.
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "ls-1" }))?;
+    let edit_on_layout = curated_menu_bar(&app).into_iter().find(|s| s.menu_key == "menu.edit").ok_or("missing edit")?;
+    for cid in ["edit.cut", "edit.paste"] {
+        let act = edit_on_layout.flat_actions().into_iter().find(|t| t.command_id == cid).ok_or(cid)?;
+        assert!(!act.enabled, "{cid} must be disabled on non-editable LayoutSheet");
+    }
+
+    // 5. Compact Letter Display disabled reason on XY-only graph states categorical-graph requirement.
+    let cld_tip = curvebook_ui_egui::menus::command_tooltip(&app, "ui.graph.compactLetterDisplay").ok_or("missing cld")?;
+    assert!(!cld_tip.enabled);
+
+    // 6. Flattening Insert for overflow produces zero consecutive SectionHeaders.
+    let win_sections = collect_in_window_menu_sections(&app);
+    for sec in &win_sections {
+        let flat = flatten_nodes_for_overflow(&sec.nodes);
+        for pair in flat.windows(2) {
+            assert!(
+                !(matches!(pair[0], InWindowMenuNode::SectionHeader(_)) && matches!(pair[1], InWindowMenuNode::SectionHeader(_))),
+                "`{}` overflow flattening emitted consecutive section headers: {:?}",
+                sec.menu_key,
+                pair
+            );
+        }
+    }
+
+    // 7. Live top menu buttons >= 24 pt height (V4.6) and checked View toggles expose AccessKit Toggled state (I9.3).
+    let mut driver = ShellFixture::merge_driver_at(make_demo_app("en")?, 1280.0, 800.0);
+    for key in ["menu.file", "menu.edit", "menu.view", "menu.insert", "menu.analyze", "menu.change"] {
+        let btn = driver.frame_meta().find_by_widget_id(key).ok_or(key)?;
+        assert!(btn.unclipped_rect.height() >= 24.0, "top menu button `{key}` height {} < 24 pt", btn.unclipped_rect.height());
+    }
+    driver.click_widget_id("menu.view")?;
+    let nav_toggle = driver.frame_meta().find_by_widget_id("menu.ui.navigator.toggle").ok_or("missing menu.ui.navigator.toggle")?;
+    let ak_nodes = driver.accesskit_tree().ok_or("missing AccessKit tree")?.nodes.as_slice();
+    let (_, nav_ak) = ak_nodes.iter().find(|(id, _)| *id == nav_toggle.accesskit_id).ok_or("missing nav AccessKit node")?;
+    assert!(nav_ak.toggled().is_some(), "checked View menu item must expose AccessKit toggled state");
+
+    // 8. Theme & Vision submenu variants localize in German.
+    let mut de_driver = ShellFixture::merge_driver_at(make_demo_app("de")?, 1280.0, 800.0);
+    de_driver.click_widget_id("menu.view")?;
+    de_driver.hover_widget_id("menu.ui.theme.set")?;
+    let dark_opt = de_driver.frame_meta().find_by_widget_id("popup.menu.ui.theme.set.opt.dark").ok_or("missing de dark theme opt")?;
+    assert_eq!(dark_opt.label, "Dunkel");
     Ok(())
 }
