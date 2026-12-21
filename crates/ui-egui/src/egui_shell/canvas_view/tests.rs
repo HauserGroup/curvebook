@@ -827,6 +827,7 @@ fn dragged_textbox_text_moves_with_its_outline_in_the_same_frame() {
         initial_lock_aspect: true,
         shift_unlocked: false,
         cmd_held_at_start: false,
+        duplicate_on_commit: false,
         initial_line_pts: None,
         current_line_pts: None,
     };

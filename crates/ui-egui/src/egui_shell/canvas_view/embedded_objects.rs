@@ -42,7 +42,7 @@ pub(super) enum EmbeddedAnnKind {
 }
 
 impl EmbeddedAnnKind {
-    const fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Image => "Embedded Image",
             Self::ResultTable => "Embedded Result Table",
@@ -242,6 +242,7 @@ fn handle_graph_annotation_body_drag(
             initial_lock_aspect: true,
             shift_unlocked: false,
             cmd_held_at_start: command_modifier_held(ui),
+            duplicate_on_commit: alt_modifier_held(ui),
             initial_line_pts: init_line,
             current_line_pts: init_line,
         });
@@ -254,6 +255,7 @@ fn handle_graph_annotation_body_drag(
         && g.kind == ImageGestureKind::Move
         && let Some(ptr) = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()))
     {
+        g.duplicate_on_commit = alt_modifier_held(ui);
         let sc = ov.screen_to_scene(ptr);
         let raw_dx = sc.x - g.start_scene_pt[0];
         let raw_dy = sc.y - g.start_scene_pt[1];
@@ -299,7 +301,8 @@ fn handle_graph_annotation_body_drag(
             );
             g.current_bounds_pt = DocRectPt::new(round_tenth_pt(clamped.x), round_tenth_pt(clamped.y), clamped.width, clamped.height);
             paint_graph_snap_guides(ov, &snap_out.guides);
-            let readout = GestureReadout::from_move(g.initial_bounds_pt.into(), g.current_bounds_pt.into()).format_compact();
+            let dup_tag = if g.duplicate_on_commit { " · +" } else { "" };
+            let readout = format!("{}{dup_tag}", GestureReadout::from_move(g.initial_bounds_pt.into(), g.current_bounds_pt.into()).format_compact());
             paint_hover_hud_card(ov.painter, ptr + vec2(12.0, -18.0), &readout, ov.tokens);
         }
     }
@@ -309,20 +312,7 @@ fn handle_graph_annotation_body_drag(
             .as_ref()
             .is_some_and(|g| !g.is_layout && g.sheet_id == gs.id && g.target_index == ann_idx && g.kind == ImageGestureKind::Move);
     if finish_move && let Some(g) = state.image_gesture.take() {
-        let loc = &ov.app.locale;
-        let wid = Some(format!("canvas.graph_ann.{ann_idx}"));
-        if kind == EmbeddedAnnKind::LineOrArrow {
-            if let (Some([init_s, init_e]), Some([cur_s, cur_e])) = (g.initial_line_pts, g.current_line_pts)
-                && (cur_s != init_s || cur_e != init_e)
-            {
-                commit_graph_line_update(gs, ann_idx, cur_s, cur_e, intents);
-                state.live_announcements.push_polite("canvas", a11y_spatial::format_canvas_updated(loc, kind.label()), wid);
-            }
-        } else if g.current_bounds_pt != g.initial_bounds_pt {
-            commit_graph_embedded_move(gs, ann_idx, kind, g.current_bounds_pt, intents);
-            let msg = a11y_spatial::format_canvas_moved(loc, kind.label(), g.current_bounds_pt.x, g.current_bounds_pt.y);
-            state.live_announcements.push_polite("canvas", msg, wid);
-        }
+        super::nudge::commit_graph_move_or_duplicate(gs, ann_idx, kind, g, &ov.app.locale, state, intents);
     }
 }
 
@@ -392,12 +382,14 @@ pub(super) fn render_graph_embedded_objects(
             continue;
         };
         let (bounds, line_disp, r, r_hit) = if let GraphAnnotation::LineOrArrow { start_pt, end_pt, arrowhead, .. } = ann {
-            let (disp_start, disp_end) = active_gesture_line_pts(state, &gs.id, ann_idx, *start_pt, *end_pt);
+            let (ns, ne) = super::nudge::active_nudge_graph_line_pts(state, &gs.id, ann_idx, *start_pt, *end_pt);
+            let (disp_start, disp_end) = active_gesture_line_pts(state, &gs.id, ann_idx, ns, ne);
             let disp_bounds = line_bounds_doc(disp_start, disp_end);
             let raw_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
             (disp_bounds, Some((disp_start, disp_end, *arrowhead)), raw_r, raw_r.expand(8.0))
         } else {
-            let disp_bounds = active_gesture_bounds(state, &gs.id, false, ann_idx, init_bounds);
+            let nudged = super::nudge::active_nudge_graph_bounds(state, &gs.id, ann_idx, init_bounds);
+            let disp_bounds = active_gesture_bounds(state, &gs.id, false, ann_idx, nudged);
             let raw_r = doc_rect_to_screen(ov.paper_rect, ov.sx, ov.sy, disp_bounds);
             (disp_bounds, None, raw_r, raw_r)
         };
@@ -597,6 +589,7 @@ pub(super) fn render_graph_embedded_objects(
     }
 
     handle_graph_annotation_keyboard_actions(ui, ov, gs, state, intents);
+    super::nudge::handle_graph_arrow_nudge(ui, ov, gs, scene, state, intents);
 
     (claimed_click, opened_ctx_menu)
 }
@@ -880,14 +873,8 @@ fn finalize_clipped_graph_gesture_if_released(
             }
         }
         ImageGestureKind::Move => {
-            if let Some(([init_s, init_e], [cur_s, cur_e])) = g.initial_line_pts.zip(g.current_line_pts) {
-                if cur_s != init_s || cur_e != init_e {
-                    commit_graph_line_update(gs, g.target_index, cur_s, cur_e, intents);
-                }
-            } else if g.current_bounds_pt != g.initial_bounds_pt
-                && let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann, None)
-            {
-                commit_graph_embedded_move(gs, g.target_index, kind, g.current_bounds_pt, intents);
+            if let Some((_, kind, _, _)) = graph_annotation_embedded_bounds(scene, ann, None) {
+                super::nudge::commit_graph_move_or_duplicate(gs, g.target_index, kind, g, "en", state, intents);
             }
         }
         ImageGestureKind::ResizeHandle(_) => {
@@ -920,7 +907,7 @@ fn finalize_clipped_graph_gesture_if_released(
     }
 }
 
-fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
+pub(super) fn commit_graph_embedded_move(gs: &GraphSheet, ann_idx: usize, kind: EmbeddedAnnKind, bounds: DocRectPt, intents: &mut PendingUiIntents) {
     if kind == EmbeddedAnnKind::Image {
         intents.push_engine(
             "graph.updateImage",
@@ -962,7 +949,13 @@ pub(super) fn commit_graph_remove_annotation(
     intents.push(UiIntent::RemoveGraphAnnotation { sheet_id: gs.id.clone(), removed_idx: ann_idx });
 }
 
-fn commit_graph_line_update(gs: &GraphSheet, ann_idx: usize, next_start: (f64, f64), next_end: (f64, f64), intents: &mut PendingUiIntents) {
+pub(super) fn commit_graph_line_update(
+    gs: &GraphSheet,
+    ann_idx: usize,
+    next_start: (f64, f64),
+    next_end: (f64, f64),
+    intents: &mut PendingUiIntents,
+) {
     let mut updated = gs.spec.annotations.clone();
     if let Some(GraphAnnotation::LineOrArrow { start_pt, end_pt, .. }) = updated.get_mut(ann_idx) {
         *start_pt = next_start;
@@ -1065,6 +1058,7 @@ pub(super) fn render_selected_image_handles(
                 initial_lock_aspect: lock_aspect,
                 shift_unlocked: shift_modifier_held(ui),
                 cmd_held_at_start: command_modifier_held(ui),
+                duplicate_on_commit: false,
                 initial_line_pts: None,
                 current_line_pts: None,
             });
@@ -1179,6 +1173,7 @@ pub(super) fn render_selected_image_handles(
                 initial_lock_aspect: lock_aspect,
                 shift_unlocked: shift_modifier_held(ui),
                 cmd_held_at_start: command_modifier_held(ui),
+                duplicate_on_commit: false,
                 initial_line_pts: None,
                 current_line_pts: None,
             });
@@ -1288,6 +1283,7 @@ pub(super) fn render_selected_line_handles(
                 initial_lock_aspect: false,
                 shift_unlocked: false,
                 cmd_held_at_start: command_modifier_held(ui),
+                duplicate_on_commit: false,
                 initial_line_pts: Some([init_start, init_end]),
                 current_line_pts: Some([init_start, init_end]),
             });

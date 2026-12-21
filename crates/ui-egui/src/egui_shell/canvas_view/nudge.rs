@@ -1,0 +1,659 @@
+//! Arrow-key nudging (`1 pt` / `Shift+Arrow` `10 pt`, debounced single undo) and `Alt+Drag`
+//! duplicate-in-place commit helpers for `LayoutSheet` panels and `GraphSheet` annotations.
+
+use curvebook_chart::ChartScene;
+use curvebook_doc::{GraphAnnotation, GraphSheet, LayoutItem, LayoutSheet, ProjectDocument, RectPt as DocRectPt, SheetId};
+use serde_json::json;
+
+use crate::UiApp;
+use crate::egui_shell::PendingUiIntents;
+
+use super::CanvasViewEguiState;
+use super::a11y_spatial;
+use super::embedded_objects::{EmbeddedAnnKind, commit_graph_embedded_move, commit_graph_line_update};
+use super::layout_hud::{layout_item_bounds_doc, round_tenth_pt, set_layout_item_bounds_doc};
+use super::state::{
+    CanvasOverlayCtx, ImageTransformGestureState, LayoutPanelDragState, focused_pane_sheet_and_slot, has_active_canvas_drag, line_bounds_doc,
+    soft_clamp_line_to_scene, soft_clamp_rect_to_scene,
+};
+
+/// Pause after the last arrow-key press before committing accumulated nudges as one undo step.
+pub(super) const NUDGE_COMMIT_DEBOUNCE_SEC: f64 = 0.35;
+
+/// Target of a buffered arrow-key nudge session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CanvasNudgeTarget {
+    LayoutPanel { sheet_id: SheetId, panel_index: usize },
+    GraphAnnotation { sheet_id: SheetId, ann_index: usize },
+}
+
+impl CanvasNudgeTarget {
+    #[must_use]
+    pub fn sheet_id(&self) -> &SheetId {
+        match self {
+            Self::LayoutPanel { sheet_id, .. } | Self::GraphAnnotation { sheet_id, .. } => sheet_id,
+        }
+    }
+}
+
+/// Buffered live arrow-key nudge state awaiting debounce expiry or explicit flush.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CanvasNudgeState {
+    pub target: CanvasNudgeTarget,
+    pub initial_bounds_pt: DocRectPt,
+    pub initial_line_pts: Option<[(f64, f64); 2]>,
+    pub accum_dx_pt: f64,
+    pub accum_dy_pt: f64,
+    pub last_key_time_sec: f64,
+}
+
+impl CanvasNudgeState {
+    #[must_use]
+    pub fn current_bounds_pt(&self) -> DocRectPt {
+        DocRectPt::new(
+            round_tenth_pt(self.initial_bounds_pt.x + self.accum_dx_pt),
+            round_tenth_pt(self.initial_bounds_pt.y + self.accum_dy_pt),
+            self.initial_bounds_pt.width,
+            self.initial_bounds_pt.height,
+        )
+    }
+
+    #[must_use]
+    pub fn current_line_pts(&self) -> Option<[(f64, f64); 2]> {
+        self.initial_line_pts.map(|[s, e]| {
+            [
+                (round_tenth_pt(s.0 + self.accum_dx_pt), round_tenth_pt(s.1 + self.accum_dy_pt)),
+                (round_tenth_pt(e.0 + self.accum_dx_pt), round_tenth_pt(e.1 + self.accum_dy_pt)),
+            ]
+        })
+    }
+}
+
+/// Apply any active buffered nudge preview to a layout panel's bounds.
+#[must_use]
+pub(super) fn active_nudge_layout_bounds(state: &CanvasViewEguiState, sheet_id: &SheetId, idx: usize, fallback: DocRectPt) -> DocRectPt {
+    if let Some(n) = &state.active_nudge
+        && matches!(&n.target, CanvasNudgeTarget::LayoutPanel { sheet_id: sid, panel_index } if sid == sheet_id && *panel_index == idx)
+    {
+        n.current_bounds_pt()
+    } else {
+        fallback
+    }
+}
+
+/// Apply any active buffered nudge preview to a graph annotation's bounds.
+#[must_use]
+pub(super) fn active_nudge_graph_bounds(state: &CanvasViewEguiState, sheet_id: &SheetId, idx: usize, fallback: DocRectPt) -> DocRectPt {
+    if let Some(n) = &state.active_nudge
+        && matches!(&n.target, CanvasNudgeTarget::GraphAnnotation { sheet_id: sid, ann_index } if sid == sheet_id && *ann_index == idx)
+    {
+        n.current_bounds_pt()
+    } else {
+        fallback
+    }
+}
+
+/// Apply any active buffered nudge preview to a graph line annotation's endpoints.
+#[must_use]
+pub(super) fn active_nudge_graph_line_pts(
+    state: &CanvasViewEguiState,
+    sheet_id: &SheetId,
+    idx: usize,
+    fallback_start: (f64, f64),
+    fallback_end: (f64, f64),
+) -> ((f64, f64), (f64, f64)) {
+    if let Some(n) = &state.active_nudge
+        && matches!(&n.target, CanvasNudgeTarget::GraphAnnotation { sheet_id: sid, ann_index } if sid == sheet_id && *ann_index == idx)
+        && let Some([s, e]) = n.current_line_pts()
+    {
+        (s, e)
+    } else {
+        (fallback_start, fallback_end)
+    }
+}
+
+/// Flush any buffered nudge immediately if the active sheet changed.
+pub(super) fn flush_nudge_if_sheet_changed(app: &UiApp, target_sheet_id: &SheetId, state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
+    if state.active_nudge.as_ref().is_some_and(|n| n.target.sheet_id() != target_sheet_id) {
+        flush_pending_nudge(app, state, intents);
+    }
+}
+
+/// Commit any buffered arrow-key nudge as a single undoable engine command and clear `state.active_nudge`.
+pub(super) fn flush_pending_nudge(app: &UiApp, state: &mut CanvasViewEguiState, intents: &mut PendingUiIntents) {
+    let Some(nudge) = state.active_nudge.take() else {
+        return;
+    };
+    if nudge.accum_dx_pt.abs() <= 1e-9 && nudge.accum_dy_pt.abs() <= 1e-9 {
+        return;
+    }
+    let doc = app.document();
+    match &nudge.target {
+        CanvasNudgeTarget::LayoutPanel { sheet_id, panel_index } => {
+            let Some(ls) = doc.layout_sheet(sheet_id) else { return };
+            let mut updated_items = ls.spec.items.clone();
+            let Some(item) = updated_items.get_mut(*panel_index) else { return };
+            let next_bounds = nudge.current_bounds_pt();
+            set_layout_item_bounds_doc(item, next_bounds);
+            intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+            a11y_spatial::announce_layout_panel(&mut state.live_announcements, doc, &app.locale, ls, *panel_index, |loc, obj| {
+                a11y_spatial::format_canvas_moved(loc, obj, next_bounds.x, next_bounds.y)
+            });
+        }
+        CanvasNudgeTarget::GraphAnnotation { sheet_id, ann_index } => {
+            let Some(gs) = doc.graph_sheet(sheet_id) else { return };
+            let Some(ann) = gs.spec.annotations.get(*ann_index) else { return };
+            if let Some([s, e]) = nudge.current_line_pts() {
+                commit_graph_line_update(gs, *ann_index, s, e, intents);
+                state.live_announcements.push_polite(
+                    "canvas",
+                    a11y_spatial::format_canvas_updated(&app.locale, "Line or Arrow"),
+                    Some(format!("canvas.graph_ann.{ann_index}")),
+                );
+            } else {
+                let kind = graph_ann_kind(ann);
+                let next_bounds = nudge.current_bounds_pt();
+                commit_graph_embedded_move(gs, *ann_index, kind, next_bounds, intents);
+                let msg = a11y_spatial::format_canvas_moved(&app.locale, kind.label(), next_bounds.x, next_bounds.y);
+                state.live_announcements.push_polite("canvas", msg, Some(format!("canvas.graph_ann.{ann_index}")));
+            }
+        }
+    }
+}
+
+const fn graph_ann_kind(ann: &GraphAnnotation) -> EmbeddedAnnKind {
+    match ann {
+        GraphAnnotation::EmbeddedImage { .. } => EmbeddedAnnKind::Image,
+        GraphAnnotation::EmbeddedResultTable { .. } => EmbeddedAnnKind::ResultTable,
+        GraphAnnotation::TextBox { .. } => EmbeddedAnnKind::TextBox,
+        GraphAnnotation::Shape { .. } => EmbeddedAnnKind::Shape,
+        GraphAnnotation::LineOrArrow { .. } => EmbeddedAnnKind::LineOrArrow,
+        GraphAnnotation::ModelEquation { .. } => EmbeddedAnnKind::ModelEquation,
+    }
+}
+
+/// Consume an arrow-key press (unmodified `1 pt` or `Shift+Arrow` `10 pt`) when no modal/text input
+/// is active (Pitfall #21).
+fn consume_arrow_nudge_delta(ui: &mut egui::Ui, enabled: bool) -> Option<(f64, f64)> {
+    if !enabled {
+        return None;
+    }
+    let pairs =
+        [(egui::Key::ArrowLeft, -1.0, 0.0), (egui::Key::ArrowRight, 1.0, 0.0), (egui::Key::ArrowUp, 0.0, -1.0), (egui::Key::ArrowDown, 0.0, 1.0)];
+    for (key, ux, uy) in pairs {
+        if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::SHIFT, key) {
+            return Some((ux * 10.0, uy * 10.0));
+        }
+        if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, key) {
+            return Some((ux, uy));
+        }
+    }
+    None
+}
+
+fn can_accept_canvas_nudge(ui: &egui::Ui, enabled: bool, pane_focused: bool, app: &UiApp, state: &CanvasViewEguiState) -> bool {
+    enabled
+        && pane_focused
+        && app.active_modal_kind().is_none()
+        && !ui.ctx().egui_wants_keyboard_input()
+        && state.editing_textbox.is_none()
+        && state.inline_text_session.is_none()
+        && state.editing_user_guide.is_none()
+        && state.layout_context_menu.is_none()
+        && state.graph_context_menu.is_none()
+        && !has_active_canvas_drag(state)
+}
+
+fn check_nudge_flush_triggers(
+    ui: &egui::Ui,
+    app: &UiApp,
+    expected_target: Option<&CanvasNudgeTarget>,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let Some(nudge) = state.active_nudge.as_ref() else {
+        return;
+    };
+    let now = ui.input(|i| i.time);
+    let pointer_pressed = ui.input(|i| i.pointer.any_pressed());
+    let target_mismatch = expected_target != Some(&nudge.target);
+    let expired = now.is_finite() && (now - nudge.last_key_time_sec) >= NUDGE_COMMIT_DEBOUNCE_SEC;
+    if target_mismatch || pointer_pressed || expired || has_active_canvas_drag(state) || app.active_modal_kind().is_some() {
+        flush_pending_nudge(app, state, intents);
+    } else {
+        let remaining = (NUDGE_COMMIT_DEBOUNCE_SEC - (now - nudge.last_key_time_sec)).max(0.01);
+        let delay = std::time::Duration::try_from_secs_f64(remaining).unwrap_or(std::time::Duration::from_millis(16));
+        ui.ctx().request_repaint_after(delay);
+    }
+}
+
+/// Handle arrow-key nudging for the selected panel on a `LayoutSheet`.
+pub(super) fn handle_layout_arrow_nudge(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    ls: &LayoutSheet,
+    pane_focused: bool,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let expected = state
+        .selected_panel_index
+        .filter(|&idx| idx < ls.spec.items.len())
+        .map(|panel_index| CanvasNudgeTarget::LayoutPanel { sheet_id: ls.id.clone(), panel_index });
+    check_nudge_flush_triggers(ui, ov.app, expected.as_ref(), state, intents);
+
+    if !can_accept_canvas_nudge(ui, ov.enabled, pane_focused, ov.app, state) {
+        return;
+    }
+    let Some(target) = expected else { return };
+    let CanvasNudgeTarget::LayoutPanel { panel_index, .. } = target else { return };
+    let Some((dx, dy)) = consume_arrow_nudge_delta(ui, true) else { return };
+    let Some(item) = ls.spec.items.get(panel_index) else { return };
+
+    let now = ui.input(|i| i.time);
+    let page = ls.spec.page_size_pt();
+    let base_bounds = layout_item_bounds_doc(item);
+    let entry = state.active_nudge.get_or_insert_with(|| CanvasNudgeState {
+        target: CanvasNudgeTarget::LayoutPanel { sheet_id: ls.id.clone(), panel_index },
+        initial_bounds_pt: base_bounds,
+        initial_line_pts: None,
+        accum_dx_pt: 0.0,
+        accum_dy_pt: 0.0,
+        last_key_time_sec: now,
+    });
+    let cand = DocRectPt::new(
+        entry.initial_bounds_pt.x + entry.accum_dx_pt + dx,
+        entry.initial_bounds_pt.y + entry.accum_dy_pt + dy,
+        entry.initial_bounds_pt.width,
+        entry.initial_bounds_pt.height,
+    );
+    let clamped = soft_clamp_rect_to_scene(cand, page.width, page.height);
+    entry.accum_dx_pt = round_tenth_pt(clamped.x - entry.initial_bounds_pt.x);
+    entry.accum_dy_pt = round_tenth_pt(clamped.y - entry.initial_bounds_pt.y);
+    entry.last_key_time_sec = now;
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(350));
+}
+
+/// Handle arrow-key nudging for the selected annotation on a `GraphSheet`.
+pub(super) fn handle_graph_arrow_nudge(
+    ui: &mut egui::Ui,
+    ov: &CanvasOverlayCtx<'_>,
+    gs: &GraphSheet,
+    scene: &ChartScene,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let (_, focused_is_secondary) = focused_pane_sheet_and_slot(ov.app);
+    let pane_focused =
+        ov.app.nav.active_pane == crate::workspace_nav::ActiveWorkspacePane::MainCanvasOrGrid && ov.is_secondary_split == focused_is_secondary;
+    let expected = state
+        .selected_graph_annotation
+        .filter(|&idx| idx < gs.spec.annotations.len())
+        .map(|ann_index| CanvasNudgeTarget::GraphAnnotation { sheet_id: gs.id.clone(), ann_index });
+    check_nudge_flush_triggers(ui, ov.app, expected.as_ref(), state, intents);
+
+    if !can_accept_canvas_nudge(ui, ov.enabled, pane_focused, ov.app, state) {
+        return;
+    }
+    let Some(target) = expected else { return };
+    let CanvasNudgeTarget::GraphAnnotation { ann_index, .. } = target else { return };
+    let Some((dx, dy)) = consume_arrow_nudge_delta(ui, true) else { return };
+    let Some(ann) = gs.spec.annotations.get(ann_index) else { return };
+
+    let now = ui.input(|i| i.time);
+    let (base_bounds, init_line) = match ann {
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => (line_bounds_doc(*start_pt, *end_pt), Some([*start_pt, *end_pt])),
+        GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
+        | GraphAnnotation::EmbeddedImage { bounds_pt, .. }
+        | GraphAnnotation::TextBox { bounds_pt, .. }
+        | GraphAnnotation::Shape { bounds_pt, .. }
+        | GraphAnnotation::ModelEquation { bounds_pt, .. } => (*bounds_pt, None),
+    };
+    let entry = state.active_nudge.get_or_insert_with(|| CanvasNudgeState {
+        target: CanvasNudgeTarget::GraphAnnotation { sheet_id: gs.id.clone(), ann_index },
+        initial_bounds_pt: base_bounds,
+        initial_line_pts: init_line,
+        accum_dx_pt: 0.0,
+        accum_dy_pt: 0.0,
+        last_key_time_sec: now,
+    });
+    if let Some([s, e]) = entry.initial_line_pts {
+        let (cs, _) = soft_clamp_line_to_scene(
+            (s.0 + entry.accum_dx_pt + dx, s.1 + entry.accum_dy_pt + dy),
+            (e.0 + entry.accum_dx_pt + dx, e.1 + entry.accum_dy_pt + dy),
+            scene.width_pt,
+            scene.height_pt,
+        );
+        entry.accum_dx_pt = round_tenth_pt(cs.0 - s.0);
+        entry.accum_dy_pt = round_tenth_pt(cs.1 - s.1);
+    } else {
+        let cand = DocRectPt::new(
+            entry.initial_bounds_pt.x + entry.accum_dx_pt + dx,
+            entry.initial_bounds_pt.y + entry.accum_dy_pt + dy,
+            entry.initial_bounds_pt.width,
+            entry.initial_bounds_pt.height,
+        );
+        let clamped = soft_clamp_rect_to_scene(cand, scene.width_pt, scene.height_pt);
+        entry.accum_dx_pt = round_tenth_pt(clamped.x - entry.initial_bounds_pt.x);
+        entry.accum_dy_pt = round_tenth_pt(clamped.y - entry.initial_bounds_pt.y);
+    }
+    entry.last_key_time_sec = now;
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(350));
+}
+
+/// Clone a `LayoutItem` with a unique `-copy` ID placed at `bounds`.
+#[must_use]
+pub(super) fn clone_layout_item_at(item: &LayoutItem, bounds: DocRectPt, existing: &[LayoutItem]) -> LayoutItem {
+    let mut cloned = item.clone();
+    let base_id = item.id();
+    let mut candidate_id = format!("{base_id}-copy");
+    let mut suffix = 2usize;
+    while existing.iter().any(|it| it.id() == candidate_id) {
+        candidate_id = format!("{base_id}-copy-{suffix}");
+        suffix += 1;
+    }
+    match &mut cloned {
+        LayoutItem::LiveGraph { id, bounds_pt, .. }
+        | LayoutItem::LiveTable { id, bounds_pt, .. }
+        | LayoutItem::TextCallout { id, bounds_pt, .. }
+        | LayoutItem::EmbeddedImage { id, bounds_pt, .. } => {
+            *id = candidate_id;
+            *bounds_pt = bounds;
+        }
+    }
+    cloned
+}
+
+/// Commit a finished `LayoutPanelDragState` move: either duplicate-in-place (`Alt+Drag`) leaving the
+/// original untouched and selecting the new copy, or move the original item.
+pub(super) fn commit_layout_move_or_duplicate(
+    ls: &LayoutSheet,
+    idx: usize,
+    drag: LayoutPanelDragState,
+    doc: &ProjectDocument,
+    locale: &str,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    if drag.current_bounds_pt == drag.initial_bounds_pt {
+        return;
+    }
+    let mut updated_items = ls.spec.items.clone();
+    if drag.duplicate_on_commit {
+        let Some(orig) = ls.spec.items.get(idx) else { return };
+        let cloned = clone_layout_item_at(orig, drag.current_bounds_pt, &updated_items);
+        let new_idx = updated_items.len();
+        updated_items.push(cloned);
+        state.selected_panel_index = Some(new_idx);
+        intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+        let b = drag.current_bounds_pt;
+        a11y_spatial::announce_layout_panel(&mut state.live_announcements, doc, locale, ls, idx, |loc, obj| {
+            a11y_spatial::format_canvas_moved(loc, obj, b.x, b.y)
+        });
+    } else if let Some(target_item) = updated_items.get_mut(idx) {
+        set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
+        intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
+        let b = drag.current_bounds_pt;
+        a11y_spatial::announce_layout_panel(&mut state.live_announcements, doc, locale, ls, idx, |loc, obj| {
+            a11y_spatial::format_canvas_moved(loc, obj, b.x, b.y)
+        });
+    }
+}
+
+/// Clone a `GraphAnnotation` placed at `bounds` (or `line_pts` for `LineOrArrow`).
+#[must_use]
+pub(super) fn clone_graph_annotation_at(ann: &GraphAnnotation, bounds: DocRectPt, line_pts: Option<[(f64, f64); 2]>) -> GraphAnnotation {
+    let mut cloned = ann.clone();
+    match &mut cloned {
+        GraphAnnotation::EmbeddedResultTable { bounds_pt, .. }
+        | GraphAnnotation::EmbeddedImage { bounds_pt, .. }
+        | GraphAnnotation::Shape { bounds_pt, .. } => {
+            *bounds_pt = bounds;
+        }
+        GraphAnnotation::TextBox { bounds_pt, .. } | GraphAnnotation::ModelEquation { bounds_pt, .. } => {
+            bounds_pt.x = bounds.x;
+            bounds_pt.y = bounds.y;
+        }
+        GraphAnnotation::LineOrArrow { start_pt, end_pt, .. } => {
+            if let Some([s, e]) = line_pts {
+                *start_pt = s;
+                *end_pt = e;
+            }
+        }
+    }
+    cloned
+}
+
+/// Commit a finished `ImageTransformGestureState` move on a `GraphSheet`: either duplicate-in-place
+/// (`Alt+Drag`) leaving the original untouched and selecting the new copy, or move the original.
+pub(super) fn commit_graph_move_or_duplicate(
+    gs: &GraphSheet,
+    ann_idx: usize,
+    kind: EmbeddedAnnKind,
+    g: ImageTransformGestureState,
+    locale: &str,
+    state: &mut CanvasViewEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let wid = Some(format!("canvas.graph_ann.{ann_idx}"));
+    let moved_line = g.initial_line_pts.zip(g.current_line_pts).is_some_and(|([is, ie], [cs, ce])| cs != is || ce != ie);
+    let moved_rect = g.current_bounds_pt != g.initial_bounds_pt;
+    if !moved_line && !moved_rect {
+        return;
+    }
+    if g.duplicate_on_commit {
+        let Some(orig) = gs.spec.annotations.get(ann_idx) else { return };
+        let mut updated = gs.spec.annotations.clone();
+        let cloned = clone_graph_annotation_at(orig, g.current_bounds_pt, g.current_line_pts);
+        let new_idx = updated.len();
+        updated.push(cloned);
+        state.selected_graph_annotation = Some(new_idx);
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "annotations": updated } }));
+        let msg = a11y_spatial::format_canvas_moved(locale, kind.label(), g.current_bounds_pt.x, g.current_bounds_pt.y);
+        state.live_announcements.push_polite("canvas", msg, Some(format!("canvas.graph_ann.{new_idx}")));
+    } else if kind == EmbeddedAnnKind::LineOrArrow {
+        if let Some([cur_s, cur_e]) = g.current_line_pts {
+            commit_graph_line_update(gs, ann_idx, cur_s, cur_e, intents);
+            state.live_announcements.push_polite("canvas", a11y_spatial::format_canvas_updated(locale, kind.label()), wid);
+        }
+    } else {
+        commit_graph_embedded_move(gs, ann_idx, kind, g.current_bounds_pt, intents);
+        let msg = a11y_spatial::format_canvas_moved(locale, kind.label(), g.current_bounds_pt.x, g.current_bounds_pt.y);
+        state.live_announcements.push_polite("canvas", msg, wid);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_doc::{GraphAnnotation, LayoutItem, RectPt as DocRectPt, SheetId};
+    use egui::{Pos2, Rect, vec2};
+
+    use super::*;
+    use crate::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, render_canvas_view_for_sheet};
+    use crate::egui_shell::{FrameInspectMeta, Tokens, UiIntent};
+
+    #[test]
+    fn arrow_key_nudge_steps_1pt_and_10pt_and_commits_single_debounced_undo() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::for_mode(crate::UiThemeMode::Light);
+        let mut app = UiApp::new();
+        let ls_id = app.execute_command("layout.create", json!({ "title": "Nudge Layout" })).expect("layout.create").payload["sheet_id"]
+            .as_str()
+            .map(SheetId::from)
+            .expect("ls id");
+        let init = DocRectPt::new(40.0, 50.0, 100.0, 80.0);
+        app.execute_command(
+            "layout.setSpec",
+            json!({ "sheet_id": ls_id.as_str(), "spec": { "items": [
+                LayoutItem::TextCallout { id: "p1".into(), markdown: "P1".into(), bounds_pt: init, font_size_pt: 11.0 }
+            ] } }),
+        )
+        .expect("setSpec");
+
+        let mut state = CanvasViewEguiState {
+            synchronous_raster: true,
+            active_viewport_sheet: Some(ls_id.clone()),
+            selected_panel_index: Some(0),
+            ..CanvasViewEguiState::default()
+        };
+        let run = |time: f64, enabled: bool, events: Vec<egui::Event>, st: &mut CanvasViewEguiState| {
+            let mut intents = PendingUiIntents::default();
+            let mut meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+                    time: Some(time),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _ = render_canvas_view_for_sheet(
+                        ui,
+                        &app,
+                        Some(&ls_id),
+                        st,
+                        CanvasViewContext {
+                            tokens: &tokens,
+                            enabled,
+                            pane_focused: true,
+                            is_secondary_split: false,
+                            preserve_inline_text_session: false,
+                        },
+                        &mut meta,
+                        &mut intents,
+                    );
+                },
+            );
+            out.textures_delta.clear();
+            intents
+        };
+        let key_ev =
+            |key: egui::Key, modifiers: egui::Modifiers| vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }];
+
+        // Modal / disabled gate (Pitfall #21): ArrowRight while disabled must not nudge.
+        let i0 = run(1.0, false, key_ev(egui::Key::ArrowRight, egui::Modifiers::NONE), &mut state);
+        assert!(state.active_nudge.is_none());
+        assert!(i0.is_empty());
+
+        // ArrowRight (1 pt) then Shift+ArrowDown (10 pt) within 100 ms -> buffered, zero commits yet.
+        let i1 = run(1.0, true, key_ev(egui::Key::ArrowRight, egui::Modifiers::NONE), &mut state);
+        let i2 = run(1.1, true, key_ev(egui::Key::ArrowDown, egui::Modifiers::SHIFT), &mut state);
+        assert!(i1.is_empty() && i2.is_empty(), "rapid nudges must debounce before committing");
+        let n = state.active_nudge.as_ref().expect("buffered nudge");
+        assert!((n.accum_dx_pt - 1.0).abs() < 1e-9);
+        assert!((n.accum_dy_pt - 10.0).abs() < 1e-9);
+
+        // After 350 ms pause -> commits exactly ONE `layout.setSpec` intent with combined (+1, +10).
+        let i3 = run(1.5, true, Vec::new(), &mut state);
+        assert!(state.active_nudge.is_none(), "debounce expiry must clear active_nudge");
+        assert_eq!(i3.len(), 1, "expected exactly one debounced commit intent");
+        match &i3.intents()[0] {
+            UiIntent::EngineCommand { command_id, params } => {
+                assert_eq!(command_id, "layout.setSpec");
+                let items: Vec<LayoutItem> = serde_json::from_value(params["spec"]["items"].clone()).expect("items");
+                let b = layout_item_bounds_doc(&items[0]);
+                assert!((b.x - 41.0).abs() < 1e-9);
+                assert!((b.y - 60.0).abs() < 1e-9);
+            }
+            other => panic!("expected EngineCommand, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn alt_drag_duplicate_preserves_original_and_selects_new_copy() {
+        let mut app = UiApp::new();
+        let ls_id = app.execute_command("layout.create", json!({ "title": "Dup Layout" })).expect("layout.create").payload["sheet_id"]
+            .as_str()
+            .map(SheetId::from)
+            .expect("ls id");
+        let orig_b = DocRectPt::new(20.0, 30.0, 100.0, 60.0);
+        let dest_b = DocRectPt::new(160.0, 30.0, 100.0, 60.0);
+        app.execute_command(
+            "layout.setSpec",
+            json!({ "sheet_id": ls_id.as_str(), "spec": { "items": [
+                LayoutItem::TextCallout { id: "panel-a".into(), markdown: "A".into(), bounds_pt: orig_b, font_size_pt: 11.0 }
+            ] } }),
+        )
+        .expect("setSpec");
+
+        let ls = app.document().layout_sheet(&ls_id).expect("ls");
+        let mut state = CanvasViewEguiState { selected_panel_index: Some(0), ..CanvasViewEguiState::default() };
+        let mut intents = PendingUiIntents::default();
+        commit_layout_move_or_duplicate(
+            ls,
+            0,
+            LayoutPanelDragState {
+                sheet_id: ls_id.clone(),
+                item_index: 0,
+                start_scene_pt: [40.0, 40.0],
+                initial_bounds_pt: orig_b,
+                current_bounds_pt: dest_b,
+                resize_handle: None,
+                cmd_held_at_start: false,
+                duplicate_on_commit: true,
+            },
+            app.document(),
+            &app.locale,
+            &mut state,
+            &mut intents,
+        );
+        assert_eq!(state.selected_panel_index, Some(1), "Alt+Drag duplicate must select the new copy");
+        assert_eq!(intents.len(), 1);
+        match &intents.intents()[0] {
+            UiIntent::EngineCommand { command_id, params } => {
+                assert_eq!(command_id, "layout.setSpec");
+                let items: Vec<LayoutItem> = serde_json::from_value(params["spec"]["items"].clone()).expect("items");
+                assert_eq!(items.len(), 2, "original must remain alongside duplicate");
+                assert!((layout_item_bounds_doc(&items[0]).x - 20.0).abs() < 1e-9);
+                assert!((layout_item_bounds_doc(&items[1]).x - 160.0).abs() < 1e-9);
+                assert_eq!(items[1].id(), "panel-a-copy");
+            }
+            other => panic!("expected EngineCommand, got {other:?}"),
+        }
+
+        // Graph annotation duplicate-in-place leaves original untouched and selects new copy.
+        app.execute_command("sheet.createData", json!({ "sheet_id": "ds-dup", "title": "D", "kind": "column", "rows": 2, "cols": 1 }))
+            .expect("createData");
+        app.execute_command("graph.create", json!({ "sheet_id": "g-dup", "data_sheet_id": "ds-dup", "title": "G" })).expect("graph.create");
+        let gs_id = SheetId::from("g-dup");
+        app.execute_command(
+            "graph.setSpec",
+            json!({ "sheet_id": "g-dup", "spec": { "annotations": [
+                GraphAnnotation::TextBox { bounds_pt: orig_b, markdown: "Note".into(), bordered: true }
+            ] } }),
+        )
+        .expect("graph.setSpec");
+        let gs = app.document().graph_sheet(&gs_id).expect("gs");
+        let mut g_state = CanvasViewEguiState { selected_graph_annotation: Some(0), ..CanvasViewEguiState::default() };
+        let mut g_intents = PendingUiIntents::default();
+        commit_graph_move_or_duplicate(
+            gs,
+            0,
+            EmbeddedAnnKind::TextBox,
+            ImageTransformGestureState {
+                sheet_id: gs_id,
+                is_layout: false,
+                target_index: 0,
+                kind: super::super::state::ImageGestureKind::Move,
+                start_scene_pt: [40.0, 40.0],
+                start_screen_pt: [80.0, 80.0],
+                initial_bounds_pt: orig_b,
+                current_bounds_pt: dest_b,
+                initial_rotation_deg: 0.0,
+                current_rotation_deg: 0.0,
+                initial_lock_aspect: true,
+                shift_unlocked: false,
+                cmd_held_at_start: false,
+                duplicate_on_commit: true,
+                initial_line_pts: None,
+                current_line_pts: None,
+            },
+            &app.locale,
+            &mut g_state,
+            &mut g_intents,
+        );
+        assert_eq!(g_state.selected_graph_annotation, Some(1));
+        assert_eq!(g_intents.len(), 1);
+    }
+}

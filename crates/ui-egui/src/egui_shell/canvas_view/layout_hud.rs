@@ -19,7 +19,7 @@ use super::context_menus::render_layout_context_menu_popup;
 use super::embedded_objects::{CANVAS_HANDLE_SIZE, RectHandleCommit, SelectedImageTarget, image_handle_rects, render_selected_image_handles};
 use super::spatial_hover::paint_hover_hud_card;
 use super::state::{
-    ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds,
+    ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, alt_modifier_held,
     bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, cancel_active_canvas_drag_on_escape, command_modifier_held,
     constrain_move_delta_45, doc_rect_to_screen, shift_modifier_held, snap_suppressed_by_command,
 };
@@ -79,7 +79,8 @@ fn resolve_layout_panel_bounds_with_preview(
         bounds.height = *preview_h;
         return bounds;
     }
-    active_gesture_bounds(state, sheet_id, true, idx, bounds)
+    let nudged = super::nudge::active_nudge_layout_bounds(state, sheet_id, idx, bounds);
+    active_gesture_bounds(state, sheet_id, true, idx, nudged)
 }
 
 pub(super) fn render_layout_hud_overlays(
@@ -296,6 +297,7 @@ pub(super) fn render_layout_hud_overlays(
                     current_bounds_pt: bounds,
                     resize_handle: None,
                     cmd_held_at_start: command_modifier_held(ui),
+                    duplicate_on_commit: alt_modifier_held(ui),
                 });
             }
             if p_resp.dragged()
@@ -303,6 +305,7 @@ pub(super) fn render_layout_hud_overlays(
                 && drag.item_index == idx
                 && drag.resize_handle.is_none()
             {
+                drag.duplicate_on_commit = alt_modifier_held(ui);
                 let ptr = ui.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos())).unwrap_or(r.center());
                 let scene_pt =
                     PointPt::new(f64::from((ptr.x - paper_rect.left()) / sx.max(1e-4)), f64::from((ptr.y - paper_rect.top()) / sy.max(1e-4)));
@@ -319,7 +322,8 @@ pub(super) fn render_layout_hud_overlays(
                     if snap_on { snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides) } else { (cand, Vec::new()) };
                 drag.current_bounds_pt = DocRectPt::new(snapped.x, snapped.y, snapped.width, snapped.height);
                 state.active_snap_guides = guides;
-                let readout = format!("{} · 0.1 pt", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
+                let dup_tag = if drag.duplicate_on_commit { " · +" } else { "" };
+                let readout = format!("{} · 0.1 pt{dup_tag}", GestureReadout::from_move(drag.initial_bounds_pt.into(), snapped).format_compact());
                 state.last_snap_readout = Some(readout.clone());
                 paint_hover_hud_card(painter, ptr + vec2(12.0, -18.0), &readout, tokens);
             }
@@ -327,17 +331,7 @@ pub(super) fn render_layout_hud_overlays(
                 && state.layout_drag.as_ref().is_some_and(|d| d.item_index == idx && d.resize_handle.is_none())
                 && let Some(drag) = state.layout_drag.take()
             {
-                if drag.current_bounds_pt != drag.initial_bounds_pt {
-                    let mut updated_items = ls.spec.items.clone();
-                    if let Some(target_item) = updated_items.get_mut(idx) {
-                        set_layout_item_bounds_doc(target_item, drag.current_bounds_pt);
-                        intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "spec": { "items": updated_items } }));
-                        let b = drag.current_bounds_pt;
-                        a11y_spatial::announce_layout_panel(&mut state.live_announcements, doc, &app.locale, ls, idx, |loc, obj| {
-                            a11y_spatial::format_canvas_moved(loc, obj, b.x, b.y)
-                        });
-                    }
-                }
+                super::nudge::commit_layout_move_or_duplicate(ls, idx, drag, doc, &app.locale, state, intents);
                 state.active_snap_guides.clear();
             }
         }
@@ -356,6 +350,7 @@ pub(super) fn render_layout_hud_overlays(
         || resize_or_rot_active
         || panel_resize_active;
     handle_layout_canvas_deselect_and_delete(ui, &ov, ls, canvas_resp, (ctx_in.pane_focused, suppress_deselect), state, intents);
+    super::nudge::handle_layout_arrow_nudge(ui, &ov, ls, ctx_in.pane_focused, state, intents);
 
     if let Some((sel_idx, init_bounds, rot_deg, lock_aspect)) = selected_img {
         let page = ls.spec.page_size_pt();
@@ -794,7 +789,7 @@ pub(super) struct UserGuidesInput<'a> {
     pub(super) tokens: &'a Tokens,
 }
 
-pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
+pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, app: &UiApp, input: &UserGuidesInput<'_>, state: &mut CanvasViewEguiState) {
     let UserGuidesInput { painter, sheet_id, mat_rect, paper_rect, scene_size_pt, enabled, is_secondary_split, tokens } = *input;
     cancel_active_canvas_drag_on_escape(ui, enabled, state);
     let sx = (paper_rect.width() / scene_size_pt.0.max(1.0)).max(1e-4);
@@ -826,11 +821,19 @@ pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuid
             continue;
         }
         let g_resp = ui
-            .interact(hit_rect.intersect(mat_rect), Id::unique(("canvas_user_guide", is_secondary_split, sheet_id.as_str(), idx)), Sense::drag())
+            .interact(
+                hit_rect.intersect(mat_rect),
+                Id::unique(("canvas_user_guide", is_secondary_split, sheet_id.as_str(), idx)),
+                Sense::click_and_drag(),
+            )
             .on_hover_cursor(match guide.orientation {
                 SnapOrientation::Vertical => egui::CursorIcon::ResizeHorizontal,
                 SnapOrientation::Horizontal => egui::CursorIcon::ResizeVertical,
             });
+        if g_resp.double_clicked() {
+            state.dragging_user_guide = None;
+            super::guide_editor::open_user_guide_editor(ui.ctx(), app, sheet_id, idx, *guide, state);
+        }
         if g_resp.drag_started_by(egui::PointerButton::Primary) {
             state.dragging_user_guide = Some(ActiveUserGuideDrag {
                 sheet_id: sheet_id.clone(),
@@ -890,6 +893,7 @@ pub(super) fn paint_and_interact_user_guides(ui: &mut egui::Ui, input: &UserGuid
             }
         }
     }
+    super::guide_editor::render_user_guide_position_popover(ui, app, input, state);
 }
 
 /// Compute `(screen_px, physical_unit_label_value)` ruler ticks across `[visible_min_px, visible_max_px]`
@@ -1081,6 +1085,7 @@ fn render_layout_panel_resize_handles(
                 current_bounds_pt: base_bounds,
                 resize_handle: Some(handle),
                 cmd_held_at_start: command_modifier_held(ui),
+                duplicate_on_commit: false,
             });
         }
         if enabled

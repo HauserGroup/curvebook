@@ -7,8 +7,10 @@ mod context_menus;
 mod distance_guides;
 mod embedded_objects;
 mod graph_overlays;
+mod guide_editor;
 mod inline_text;
 mod layout_hud;
+mod nudge;
 mod spatial_hover;
 mod state;
 mod task_bar;
@@ -125,6 +127,10 @@ pub struct CanvasViewEguiState {
     pub user_guides: BTreeMap<SheetId, Vec<UserGuide>>,
     /// Active drag-out or reposition gesture for a session-only ruler guide.
     pub dragging_user_guide: Option<ActiveUserGuideDrag>,
+    /// Active inline coordinate editor popover for a double-clicked session-only ruler guide.
+    pub editing_user_guide: Option<guide_editor::UserGuideEditState>,
+    /// Buffered arrow-key nudge state awaiting 350 ms debounce expiry or explicit flush.
+    pub active_nudge: Option<nudge::CanvasNudgeState>,
     /// Remembered per-sheet drag offset for the contextual floating task bar.
     pub task_bar_place: KeyedPlace,
     /// Live raster layers that move a dragged graph annotation with the pointer.
@@ -177,6 +183,8 @@ impl Default for CanvasViewEguiState {
             hover_dwell_card_open: false,
             user_guides: BTreeMap::new(),
             dragging_user_guide: None,
+            editing_user_guide: None,
+            active_nudge: None,
             task_bar_place: KeyedPlace::default(),
             annotation_drag_preview: None,
             live_announcements: a11y_spatial::LiveRegionQueue::default(),
@@ -359,6 +367,7 @@ pub fn render_canvas_view_for_sheet(
         return report;
     }
 
+    nudge::flush_nudge_if_sheet_changed(app, target_id, state, intents);
     sync_canvas_sheet_viewport_state(state, doc, &app.canvas_dialogs, target_id);
     if let Some(worker) = AsyncRasterWorkerHandle::try_get(ui.ctx()) {
         worker.prune_deleted_sheets(doc);
@@ -538,6 +547,7 @@ pub fn render_canvas_view_for_sheet(
 
     paint_and_interact_user_guides(
         ui,
+        app,
         &UserGuidesInput {
             painter: &clipped_painter,
             sheet_id: target_id,
@@ -826,6 +836,7 @@ fn sync_canvas_sheet_viewport_state(
         state.manual_zoom = 1.0;
     }
     state.editing_textbox = None;
+    state.editing_user_guide = None;
     state.image_gesture = None;
     state.space_pan_active = false;
     state.space_pan_dragging = false;

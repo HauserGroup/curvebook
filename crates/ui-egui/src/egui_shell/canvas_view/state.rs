@@ -38,6 +38,7 @@ pub struct ImageTransformGestureState {
     pub initial_lock_aspect: bool,
     pub shift_unlocked: bool,
     pub cmd_held_at_start: bool,
+    pub duplicate_on_commit: bool,
     pub initial_line_pts: Option<[(f64, f64); 2]>,
     pub current_line_pts: Option<[(f64, f64); 2]>,
 }
@@ -73,6 +74,7 @@ pub struct LayoutPanelDragState {
     pub current_bounds_pt: DocRectPt,
     pub resize_handle: Option<BboxHandle>,
     pub cmd_held_at_start: bool,
+    pub duplicate_on_commit: bool,
 }
 
 /// Active ruler display unit, extending [`PhysicalUnit`] with DPI-scaled pixel coordinates (`#55`).
@@ -192,6 +194,7 @@ pub(super) fn can_engage_space_pan(app: &UiApp, ctx: &egui::Context, state: &Can
         && !ctx.egui_wants_keyboard_input()
         && state.editing_textbox.is_none()
         && state.inline_text_session.is_none()
+        && state.editing_user_guide.is_none()
         && (state.space_pan_dragging
             || (state.image_gesture.is_none()
                 && state.layout_drag.is_none()
