@@ -17,12 +17,13 @@
 ## Improvements
 
 - **More flexible data and analysis options.** Linear regression supports fitting individual replicates or row means, tables preserve literal text and categorical entries on edit/paste/import, and CLI and local AI assistant tools now offer "did you mean?" suggestions for unknown parameters and commands. See [Analyses](https://curvebook.org/manual/latest/analyses.html).
-- **Stronger desktop reliability and automation parity.** Hardened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path enforcement, and consistent CLI, batch, and MCP command coverage. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html).
+- **Stronger desktop reliability and automation parity.** Hardened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path enforcement, consistent CLI, batch, and MCP command coverage, and one-click **Copy environment info** in **Help & Feedback**. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html).
+- **Clearer privacy and research-use disclosures.** Updated the website privacy, GDPR, and intended-use notices to spell out stateless search handling and CurveBook's scope as scientific research software. See [Privacy & Security](https://curvebook.org/manual/latest/privacy-security.html).
 
 ## Fixes
 
-- **Dialogs, banners, and copy.** Results ambiguity banners, Analyze Data dialog subtitles, leaked internal copy, linear Y-axis auto-range, delimited import reparse ordering, cascade deletes, and narrow/high-DPI modal sizing now behave consistently.
-- **XY error bars and figure polish.** XY error bars default to their series colour, small-*n* 95% confidence-interval rules align across plot types, and preview aspect ratios, bracket subtitles, and Z-order glyphs render cleanly.
+- **Dialogs, banners, and copy.** Results ambiguity banners, Analyze Data dialog subtitles, leaked internal copy, linear Y-axis auto-range, delimited import reparse ordering, cascade deletes, custom `--ttf-font` persistence, and narrow/high-DPI modal sizing now behave consistently.
+- **XY error bars, clustering, and figure polish.** XY error bars default to their series colour, small-*n* 95% confidence-interval rules align across plot types, custom marker shape cycles follow the selected series in the Graph Inspector, `k`-means cosine/Pearson validity indices remain accurate at large data scales, frozen result sheets preserve column references across table conversions, and reopened legacy estimation plots and layout gutters migrate cleanly.
 
 ## Known issues
 
