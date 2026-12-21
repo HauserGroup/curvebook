@@ -27,7 +27,10 @@ pub use base64::Base64Error;
 #[cfg(feature = "confined-fs")]
 pub use confined_fs::{ConfinedDir, ConfinedEntryMeta, ConfinedPermissions, StagedConfinedSibling};
 #[cfg(feature = "control-auth")]
-pub use control_auth::{CONTROL_AUTH_TOKEN_BYTES, ControlAuth, ControlAuthError, MAX_CONTROL_TOKEN_BYTES};
+pub use control_auth::{
+    CONTROL_AUTH_CLIENT_DOMAIN, CONTROL_AUTH_NONCE_BYTES, CONTROL_AUTH_SERVER_DOMAIN, CONTROL_AUTH_TOKEN_BYTES, ControlAuth, ControlAuthError,
+    MAX_CONTROL_TOKEN_BYTES, PendingControlChallenge, decode_hex_32, encode_hex_32, hmac_sha256,
+};
 pub use fs::{
     AtomicWriteGuard, DEFAULT_STALE_TEMP_MAX_AGE, FileFingerprint, FileIdentity, PathWriteLockGuard, acquire_path_write_lock,
     open_regular_file_readonly, paths_refer_to_same_file, read_regular_file_bytes, read_regular_file_bytes_if_exists, read_regular_file_utf8,

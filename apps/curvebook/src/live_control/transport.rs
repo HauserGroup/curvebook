@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use curvebook_platform::PendingControlChallenge;
 use curvebook_ui_egui::control_io::{
     CONTROL_AUTH_FAILURE_DELAY, CONTROL_CLIENT_IDLE_TIMEOUT, CONTROL_HTTP_FORBIDDEN_RESPONSE, CONTROL_PRE_AUTH_LIFETIME, ControlClientPool,
     ControlClientSlotGuard, MAX_PRE_AUTH_EMPTY_LINES, MAX_PRE_AUTH_FAILURES, drain_oversized_control_reader_briefly, is_http_request_line,
@@ -265,6 +266,8 @@ struct LiveConnState {
     pre_auth_deadline: Instant,
     pre_auth_failures: usize,
     pre_auth_empty_lines: usize,
+    pre_auth_challenges: usize,
+    pending_challenge: Option<PendingControlChallenge>,
 }
 
 impl LiveConnState {
@@ -290,8 +293,13 @@ enum LivePreAuthStep {
 
 enum LivePreAuthVerdict {
     Unauthorized(ControlResponse),
+    ChallengeIssued(ControlResponse),
     AuthHandshakeOk(ControlResponse),
     InlineTokenCommandOk,
+}
+
+fn extract_live_param_str<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj.get("params").and_then(Value::as_object).and_then(|params| params.get(key)).and_then(Value::as_str)
 }
 
 fn extract_live_auth_handshake_token(obj: &serde_json::Map<String, Value>) -> Option<&str> {
@@ -333,15 +341,67 @@ fn write_live_control_response<W: Write>(writer: &mut W, resp: &ControlResponse)
     writer.flush()
 }
 
-fn evaluate_live_pre_auth_line(trimmed: &str, auth: &ControlAuth) -> LivePreAuthVerdict {
+fn evaluate_live_pre_auth_line(trimmed: &str, auth: &ControlAuth, pending_challenge: &mut Option<PendingControlChallenge>) -> LivePreAuthVerdict {
     let Ok(raw) = serde_json::from_str::<Value>(trimmed) else {
+        *pending_challenge = None;
         return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(Value::String(String::new()), "authentication required"));
     };
     let Some(obj) = raw.as_object() else {
+        *pending_challenge = None;
         return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(Value::String(String::new()), "authentication required"));
     };
     let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
     let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+    if raw_method == Some("auth_challenge") {
+        let Some(client_nonce) = extract_live_param_str(obj, "client_nonce") else {
+            *pending_challenge = None;
+            return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing auth_challenge client_nonce"));
+        };
+        return match auth.begin_server_challenge(client_nonce) {
+            Ok(Some((pending, server_nonce, server_proof))) => {
+                *pending_challenge = Some(pending);
+                LivePreAuthVerdict::ChallengeIssued(ControlResponse {
+                    id,
+                    ok: true,
+                    result: serde_json::json!({ "server_nonce": server_nonce, "server_proof": server_proof }),
+                    error: None,
+                    error_detail: None,
+                })
+            }
+            Ok(None) => {
+                *pending_challenge = None;
+                LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing auth_challenge client_nonce"))
+            }
+            Err(_) => {
+                *pending_challenge = None;
+                LivePreAuthVerdict::Unauthorized(ControlResponse {
+                    id,
+                    ok: false,
+                    result: Value::Null,
+                    error: Some(String::from("control authentication entropy unavailable")),
+                    error_detail: None,
+                })
+            }
+        };
+    }
+    if raw_method == Some("auth_response") {
+        // Consume the single-use challenge before verifying so it is cleared on both success and failure.
+        let Some(pending) = pending_challenge.take() else {
+            return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "missing or already-used auth_challenge"));
+        };
+        let valid = extract_live_param_str(obj, "client_proof").is_some_and(|proof| auth.verify_challenge_response(pending, proof));
+        if valid {
+            return LivePreAuthVerdict::AuthHandshakeOk(ControlResponse {
+                id,
+                ok: true,
+                result: serde_json::json!({ "authenticated": true }),
+                error: None,
+                error_detail: None,
+            });
+        }
+        return LivePreAuthVerdict::Unauthorized(unauthorized_live_control_response(id, "invalid or missing auth_response client_proof"));
+    }
+    *pending_challenge = None;
     if raw_method == Some("auth") {
         let valid = extract_live_auth_handshake_token(obj).is_some_and(|tok| auth.verify(tok));
         if valid {
@@ -409,10 +469,21 @@ fn handle_live_pre_auth_frame<W: Write>(
         writer.flush()?;
         return Ok(LivePreAuthStep::Close);
     }
-    match evaluate_live_pre_auth_line(trimmed, &bridge.auth) {
+    match evaluate_live_pre_auth_line(trimmed, &bridge.auth, &mut state.pending_challenge) {
         LivePreAuthVerdict::Unauthorized(resp) => {
             write_live_control_response(writer, &resp)?;
             Ok(if state.record_failure(bridge, slot.as_deref()) { LivePreAuthStep::Close } else { LivePreAuthStep::Continue })
+        }
+        LivePreAuthVerdict::ChallengeIssued(resp) => {
+            if bridge.is_shutdown() {
+                return Ok(LivePreAuthStep::Close);
+            }
+            state.pre_auth_challenges = state.pre_auth_challenges.saturating_add(1);
+            if state.pre_auth_challenges > MAX_PRE_AUTH_FAILURES || Instant::now() >= state.pre_auth_deadline {
+                return Ok(LivePreAuthStep::Close);
+            }
+            write_live_control_response(writer, &resp)?;
+            Ok(LivePreAuthStep::Continue)
         }
         LivePreAuthVerdict::AuthHandshakeOk(resp) => {
             if bridge.is_shutdown() {
@@ -445,7 +516,12 @@ fn handle_live_pre_auth_frame<W: Write>(
     }
 }
 
-fn handle_live_authed_preflight<W: Write>(raw_bytes: &[u8], writer: &mut W) -> io::Result<LivePreAuthStep> {
+fn handle_live_authed_preflight<W: Write>(
+    raw_bytes: &[u8],
+    writer: &mut W,
+    auth: &ControlAuth,
+    state: &mut LiveConnState,
+) -> io::Result<LivePreAuthStep> {
     let line = match std::str::from_utf8(raw_bytes) {
         Ok(text) => text,
         Err(err) => {
@@ -469,6 +545,31 @@ fn handle_live_authed_preflight<W: Write>(raw_bytes: &[u8], writer: &mut W) -> i
         writer.flush()?;
         return Ok(LivePreAuthStep::Close);
     }
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) {
+        let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+        if matches!(raw_method, Some("auth_challenge" | "auth_response")) {
+            match evaluate_live_pre_auth_line(trimmed, auth, &mut state.pending_challenge) {
+                LivePreAuthVerdict::ChallengeIssued(resp) => {
+                    write_live_control_response(writer, &resp)?;
+                    return Ok(LivePreAuthStep::Continue);
+                }
+                LivePreAuthVerdict::AuthHandshakeOk(resp) => {
+                    state.conn_authenticated = true;
+                    write_live_control_response(writer, &resp)?;
+                    return Ok(LivePreAuthStep::Continue);
+                }
+                LivePreAuthVerdict::Unauthorized(resp) => {
+                    if raw_method == Some("auth_response") {
+                        state.conn_authenticated = false;
+                    }
+                    write_live_control_response(writer, &resp)?;
+                    return Ok(LivePreAuthStep::Continue);
+                }
+                LivePreAuthVerdict::InlineTokenCommandOk => {}
+            }
+        }
+    }
+    state.pending_challenge = None;
     Ok(LivePreAuthStep::Dispatch)
 }
 
@@ -485,6 +586,8 @@ pub(super) fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
         pre_auth_deadline: Instant::now() + CONTROL_PRE_AUTH_LIFETIME,
         pre_auth_failures: 0,
         pre_auth_empty_lines: 0,
+        pre_auth_challenges: 0,
+        pending_challenge: None,
     };
 
     loop {
@@ -526,7 +629,7 @@ pub(super) fn serve_live_control_io_with_slot<R: BufRead, W: Write>(
             }
         };
         let step = if is_authed {
-            handle_live_authed_preflight(&raw_bytes, writer)?
+            handle_live_authed_preflight(&raw_bytes, writer, &bridge.auth, &mut state)?
         } else {
             handle_live_pre_auth_frame(&raw_bytes, writer, bridge, &mut slot, &mut state)?
         };

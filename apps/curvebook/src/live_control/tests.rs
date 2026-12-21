@@ -843,3 +843,176 @@ fn live_authenticated_send_respects_deadline_requests_repaint_and_preserves_slow
     let _ = slow_worker.join();
     Ok(())
 }
+
+#[test]
+fn live_control_mutual_challenge_response_and_single_use_replay_rejection() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_platform::{decode_hex_32, encode_hex_32};
+
+    let Some((listener, addr)) = probe_loopback_listener()? else {
+        return Ok(());
+    };
+    listener.set_nonblocking(true)?;
+    let auth = ControlAuth::from_token("live-mutual-challenge-secret")?;
+    let (bridge, channel) = LiveControlBridge::new(auth.clone());
+
+    let responder = std::thread::spawn(move || {
+        while !channel.shutdown.load(Ordering::Acquire) {
+            if let Ok(req) = channel.request_rx.recv_timeout(Duration::from_millis(20)) {
+                let parsed: Value = serde_json::from_slice(&req.raw_bytes).unwrap_or_else(|_| json!({}));
+                let id = parsed.get("id").cloned().unwrap_or_else(|| json!(""));
+                let method = parsed.get("method").and_then(Value::as_str).unwrap_or("");
+                let quit = method == "app.quit";
+                let body =
+                    format!("{}\n", json!({ "id": id, "ok": true, "result": { "method": method, "authed": req.conn_authenticated }, "error": null }));
+                let _ = req.reply_tx.send(Ok(LiveControlFrameOutput {
+                    response_bytes: body.into_bytes(),
+                    quit,
+                    close_connection: quit,
+                    auth_succeeded: None,
+                }));
+            }
+        }
+    });
+
+    let mut guard = spawn_live_control_accept_loop_with_reject(
+        bridge.clone(),
+        move || listener.accept().map(|(s, _)| s),
+        |mut s: TcpStream, b: &LiveControlBridge| {
+            s.set_nonblocking(false)?;
+            s.set_read_timeout(Some(Duration::from_millis(100)))?;
+            s.set_write_timeout(Some(Duration::from_secs(2)))?;
+            let mut reader = BufReader::new(s.try_clone()?);
+            serve_live_control_io(&mut reader, &mut s, b, |_| {})
+        },
+        |mut busy: TcpStream| {
+            write_busy_control_error(&mut busy);
+            let _ = busy.shutdown(Shutdown::Both);
+        },
+    )?;
+
+    let send_json = |w: &mut BufWriter<TcpStream>, r: &mut BufReader<TcpStream>, v: &Value| -> io::Result<Value> {
+        writeln!(w, "{v}")?;
+        w.flush()?;
+        let mut line = String::new();
+        r.read_line(&mut line)?;
+        serde_json::from_str(&line).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+    };
+
+    // 1. Failed auth_response clears the single-use challenge so subsequent valid proof is rejected.
+    let s1 = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    s1.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut r1 = BufReader::new(s1.try_clone()?);
+    let mut w1 = BufWriter::new(s1);
+    let cnonce1 = ControlAuth::generate_nonce()?;
+    let ch1 = send_json(
+        &mut w1,
+        &mut r1,
+        &json!({
+            "id": "mcp-auth-1",
+            "method": "auth_challenge",
+            "params": { "client_nonce": encode_hex_32(&cnonce1) }
+        }),
+    )?;
+    assert_eq!(ch1["ok"], json!(true));
+    let snonce1 = decode_hex_32(ch1["result"]["server_nonce"].as_str().ok_or("missing server_nonce")?).ok_or("bad snonce")?;
+    let sproof1 = decode_hex_32(ch1["result"]["server_proof"].as_str().ok_or("missing server_proof")?).ok_or("bad sproof")?;
+    assert!(auth.verify_server_proof(&cnonce1, &snonce1, &sproof1));
+
+    let bad_resp = send_json(
+        &mut w1,
+        &mut r1,
+        &json!({
+            "id": "mcp-auth-2",
+            "method": "auth_response",
+            "params": { "client_proof": encode_hex_32(&[0x22_u8; 32]) }
+        }),
+    )?;
+    assert_eq!(bad_resp["ok"], json!(false));
+
+    let real_proof1 = encode_hex_32(&auth.client_proof(&cnonce1, &snonce1));
+    let retry_same_challenge = send_json(
+        &mut w1,
+        &mut r1,
+        &json!({
+            "id": "mcp-auth-3",
+            "method": "auth_response",
+            "params": { "client_proof": real_proof1 }
+        }),
+    )?;
+    assert_eq!(retry_same_challenge["ok"], json!(false));
+    assert!(retry_same_challenge["error"].as_str().is_some_and(|e| e.contains("missing or already-used auth_challenge")));
+    drop((r1, w1));
+
+    // 2. Valid mutual handshake succeeds, authenticates ping, and rejects replay of auth_response.
+    let s2 = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    s2.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut r2 = BufReader::new(s2.try_clone()?);
+    let mut w2 = BufWriter::new(s2);
+    let cnonce2 = ControlAuth::generate_nonce()?;
+    let ch2 = send_json(
+        &mut w2,
+        &mut r2,
+        &json!({
+            "id": "mcp-auth-1",
+            "method": "auth_challenge",
+            "params": { "client_nonce": encode_hex_32(&cnonce2) }
+        }),
+    )?;
+    assert_eq!(ch2["ok"], json!(true));
+    let snonce2 = decode_hex_32(ch2["result"]["server_nonce"].as_str().ok_or("missing server_nonce")?).ok_or("bad snonce")?;
+    let sproof2 = decode_hex_32(ch2["result"]["server_proof"].as_str().ok_or("missing server_proof")?).ok_or("bad sproof")?;
+    assert!(auth.verify_server_proof(&cnonce2, &snonce2, &sproof2));
+
+    let cproof2 = encode_hex_32(&auth.client_proof(&cnonce2, &snonce2));
+    let ok2 = send_json(
+        &mut w2,
+        &mut r2,
+        &json!({
+            "id": "mcp-auth-2",
+            "method": "auth_response",
+            "params": { "client_proof": cproof2 }
+        }),
+    )?;
+    assert_eq!(ok2["ok"], json!(true));
+    assert_eq!(ok2["result"]["authenticated"], json!(true));
+
+    let ping = send_json(&mut w2, &mut r2, &json!({ "id": "p-1", "method": "ping" }))?;
+    assert_eq!(ping["ok"], json!(true));
+    assert_eq!(ping["result"]["authed"], json!(true));
+
+    let replay = send_json(
+        &mut w2,
+        &mut r2,
+        &json!({
+            "id": "replay-1",
+            "method": "auth_response",
+            "params": { "client_proof": cproof2 }
+        }),
+    )?;
+    assert_eq!(replay["ok"], json!(false));
+    assert!(replay["error"].as_str().is_some_and(|e| e.contains("missing or already-used auth_challenge")));
+    drop((r2, w2));
+
+    // 3. Legacy raw `auth` remains accepted for backward compatibility.
+    let s3 = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+    s3.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut r3 = BufReader::new(s3.try_clone()?);
+    let mut w3 = BufWriter::new(s3);
+    let leg = send_json(
+        &mut w3,
+        &mut r3,
+        &json!({
+            "id": "leg-1",
+            "method": "auth",
+            "params": { "token": auth.as_str() }
+        }),
+    )?;
+    assert_eq!(leg["ok"], json!(true));
+    let quit = send_json(&mut w3, &mut r3, &json!({ "id": "q-1", "method": "app.quit" }))?;
+    assert_eq!(quit["ok"], json!(true));
+    drop((r3, w3));
+
+    guard.stop();
+    let _ = responder.join();
+    Ok(())
+}

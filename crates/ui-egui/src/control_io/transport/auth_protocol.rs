@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::EngineError;
-use curvebook_platform::ControlAuth;
+use curvebook_platform::{ControlAuth, PendingControlChallenge};
 use serde_json::{Map, Value, json};
 
 use crate::UiApp;
@@ -13,6 +13,12 @@ use crate::control_io::host_routing;
 use crate::control_io::{ControlLoopAction, ControlRequest, ControlResponse};
 
 use super::limits::MAX_CONTROL_LINE_BYTES;
+
+#[derive(Debug, Default)]
+pub(super) struct ControlConnAuthState {
+    pub(super) authenticated: bool,
+    pub(super) pending_challenge: Option<PendingControlChallenge>,
+}
 
 pub(super) struct AuthenticatedLineOutcome {
     pub(super) response_json: String,
@@ -28,18 +34,29 @@ fn guard_control_line(line: &str, f: impl FnOnce() -> (String, ControlLoopAction
 
 pub(super) enum PreAuthFrameVerdict {
     Unauthorized(String),
+    ChallengeIssued(String),
     AuthHandshakeOk(String),
     InlineTokenCommandOk,
 }
 
-pub(super) fn evaluate_pre_auth_line(trimmed: &str, auth: &ControlAuth) -> PreAuthFrameVerdict {
+fn extract_param_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    obj.get("params").and_then(Value::as_object).and_then(|params| params.get(key)).and_then(Value::as_str)
+}
+
+pub(super) fn evaluate_pre_auth_line(
+    trimmed: &str,
+    auth: &ControlAuth,
+    pending_challenge: &mut Option<PendingControlChallenge>,
+) -> PreAuthFrameVerdict {
     let Ok(raw) = serde_json::from_str::<Value>(trimmed) else {
+        *pending_challenge = None;
         return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
             Value::String(String::new()),
             "authentication required",
         )));
     };
     let Some(obj) = raw.as_object() else {
+        *pending_challenge = None;
         return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
             Value::String(String::new()),
             "authentication required",
@@ -47,6 +64,53 @@ pub(super) fn evaluate_pre_auth_line(trimmed: &str, auth: &ControlAuth) -> PreAu
     };
     let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
     let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
+    if raw_method == Some("auth_challenge") {
+        let Some(client_nonce) = extract_param_str(obj, "client_nonce") else {
+            *pending_challenge = None;
+            return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+                id,
+                "invalid or missing auth_challenge client_nonce",
+            )));
+        };
+        return match auth.begin_server_challenge(client_nonce) {
+            Ok(Some((pending, server_nonce, server_proof))) => {
+                *pending_challenge = Some(pending);
+                PreAuthFrameVerdict::ChallengeIssued(serialize_response(&ControlResponse::ok(
+                    id,
+                    json!({ "server_nonce": server_nonce, "server_proof": server_proof }),
+                )))
+            }
+            Ok(None) => {
+                *pending_challenge = None;
+                PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+                    id,
+                    "invalid or missing auth_challenge client_nonce",
+                )))
+            }
+            Err(_) => {
+                *pending_challenge = None;
+                PreAuthFrameVerdict::Unauthorized(serialize_response(&ControlResponse::err(id, "control authentication entropy unavailable")))
+            }
+        };
+    }
+    if raw_method == Some("auth_response") {
+        // Consume the single-use challenge before verifying so it is cleared on both success and failure.
+        let Some(pending) = pending_challenge.take() else {
+            return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+                id,
+                "missing or already-used auth_challenge",
+            )));
+        };
+        let valid = extract_param_str(obj, "client_proof").is_some_and(|proof| auth.verify_challenge_response(pending, proof));
+        if valid {
+            return PreAuthFrameVerdict::AuthHandshakeOk(serialize_response(&ControlResponse::ok(id, json!({ "authenticated": true }))));
+        }
+        return PreAuthFrameVerdict::Unauthorized(serialize_response(&unauthorized_control_response(
+            id,
+            "invalid or missing auth_response client_proof",
+        )));
+    }
+    *pending_challenge = None;
     if raw_method == Some("auth") {
         let valid = extract_auth_handshake_token(obj).is_some_and(|tok| auth.verify(tok));
         if valid {
@@ -67,13 +131,13 @@ pub(super) fn handle_authenticated_control_line<F>(
     app: &mut UiApp,
     line: &str,
     auth: &ControlAuth,
-    connection_authenticated: &mut bool,
+    auth_state: &mut ControlConnAuthState,
     handler: &mut F,
 ) -> (String, ControlLoopAction)
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    let outcome = handle_authenticated_control_line_outcome(app, line, auth, connection_authenticated, handler);
+    let outcome = handle_authenticated_control_line_outcome(app, line, auth, auth_state, handler);
     (outcome.response_json, outcome.action)
 }
 
@@ -81,13 +145,13 @@ pub(super) fn handle_authenticated_control_line_outcome<F>(
     app: &mut UiApp,
     line: &str,
     auth: &ControlAuth,
-    connection_authenticated: &mut bool,
+    auth_state: &mut ControlConnAuthState,
     handler: &mut F,
 ) -> AuthenticatedLineOutcome
 where
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    match catch_unwind(AssertUnwindSafe(|| process_authenticated_line(app, line, auth, connection_authenticated, handler))) {
+    match catch_unwind(AssertUnwindSafe(|| process_authenticated_line(app, line, auth, auth_state, handler))) {
         Ok(outcome) => outcome,
         Err(payload) => AuthenticatedLineOutcome {
             response_json: serialize_response(&panic_control_response(extract_best_effort_request_id(line), &*payload)),
@@ -100,7 +164,7 @@ fn process_authenticated_line<F>(
     app: &mut UiApp,
     line: &str,
     auth: &ControlAuth,
-    connection_authenticated: &mut bool,
+    auth_state: &mut ControlConnAuthState,
     handler: &mut F,
 ) -> AuthenticatedLineOutcome
 where
@@ -109,7 +173,8 @@ where
     let raw: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(err) => {
-            let resp = if *connection_authenticated {
+            auth_state.pending_challenge = None;
+            let resp = if auth_state.authenticated {
                 ControlResponse::err(Value::String(String::new()), format!("invalid control JSON: {err}"))
             } else {
                 unauthorized_control_response(Value::String(String::new()), "authentication required")
@@ -118,7 +183,8 @@ where
         }
     };
     let Some(obj) = raw.as_object() else {
-        let resp = if *connection_authenticated {
+        auth_state.pending_challenge = None;
+        let resp = if auth_state.authenticated {
             ControlResponse::err(Value::String(String::new()), "control request must be a JSON object")
         } else {
             unauthorized_control_response(Value::String(String::new()), "authentication required")
@@ -129,9 +195,54 @@ where
     let id = obj.get("id").cloned().unwrap_or_else(|| Value::String(String::new()));
     let raw_method = obj.get("method").or_else(|| obj.get("op")).and_then(Value::as_str).map(str::trim);
 
+    if raw_method == Some("auth_challenge") {
+        let Some(client_nonce) = extract_param_str(obj, "client_nonce") else {
+            auth_state.pending_challenge = None;
+            return AuthenticatedLineOutcome {
+                response_json: serialize_response(&unauthorized_control_response(id, "invalid or missing auth_challenge client_nonce")),
+                action: ControlLoopAction::Continue,
+            };
+        };
+        let resp = match auth.begin_server_challenge(client_nonce) {
+            Ok(Some((pending, server_nonce, server_proof))) => {
+                auth_state.pending_challenge = Some(pending);
+                ControlResponse::ok(id, json!({ "server_nonce": server_nonce, "server_proof": server_proof }))
+            }
+            Ok(None) => {
+                auth_state.pending_challenge = None;
+                unauthorized_control_response(id, "invalid or missing auth_challenge client_nonce")
+            }
+            Err(_) => {
+                auth_state.pending_challenge = None;
+                ControlResponse::err(id, "control authentication entropy unavailable")
+            }
+        };
+        return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
+    }
+
+    if raw_method == Some("auth_response") {
+        let Some(pending) = auth_state.pending_challenge.take() else {
+            auth_state.authenticated = false;
+            return AuthenticatedLineOutcome {
+                response_json: serialize_response(&unauthorized_control_response(id, "missing or already-used auth_challenge")),
+                action: ControlLoopAction::Continue,
+            };
+        };
+        let valid = extract_param_str(obj, "client_proof").is_some_and(|proof| auth.verify_challenge_response(pending, proof));
+        auth_state.authenticated = valid;
+        let resp = if valid {
+            ControlResponse::ok(id, json!({ "authenticated": true }))
+        } else {
+            unauthorized_control_response(id, "invalid or missing auth_response client_proof")
+        };
+        return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
+    }
+
+    auth_state.pending_challenge = None;
+
     if raw_method == Some("auth") {
         let valid = extract_auth_handshake_token(obj).is_some_and(|tok| auth.verify(tok));
-        *connection_authenticated = valid;
+        auth_state.authenticated = valid;
         let resp = if valid {
             ControlResponse::ok(id, json!({ "authenticated": true }))
         } else {
@@ -140,7 +251,7 @@ where
         return AuthenticatedLineOutcome { response_json: serialize_response(&resp), action: ControlLoopAction::Continue };
     }
 
-    if let Err(reason) = authorize_request_envelope(obj, auth, *connection_authenticated) {
+    if let Err(reason) = authorize_request_envelope(obj, auth, auth_state.authenticated) {
         return AuthenticatedLineOutcome {
             response_json: serialize_response(&unauthorized_control_response(id, reason)),
             action: ControlLoopAction::Continue,

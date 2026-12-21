@@ -270,6 +270,45 @@ fn live_control_wire_protocol_validates_id_ok_and_size_caps() {
     assert_eq!(fallback.code, curvebook_doc::ErrorCode::Conflict);
 }
 
+fn assert_mutual_handshake_wire_envelope() {
+    use std::io::Cursor;
+
+    let client_nonce = [0x42_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
+    let server_nonce = [0x99_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
+    let auth = curvebook_platform::ControlAuth::from_token("secret-token-42").expect("auth");
+    let server_proof_hex = curvebook_platform::encode_hex_32(&auth.server_proof(&client_nonce, &server_nonce));
+    let server_nonce_hex = curvebook_platform::encode_hex_32(&server_nonce);
+    let expected_client_proof_hex = curvebook_platform::encode_hex_32(&auth.client_proof(&client_nonce, &server_nonce));
+    let handshake_reply = format!(
+        "{{\"id\":\"mcp-auth-1\",\"ok\":true,\"result\":{{\"server_nonce\":\"{server_nonce_hex}\",\"server_proof\":\"{server_proof_hex}\"}}}}\n\
+         {{\"id\":\"mcp-auth-2\",\"ok\":true,\"result\":{{\"authenticated\":true}}}}\n\
+         {{\"id\":\"mcp-1\",\"ok\":true,\"result\":{{\"ok\":true}}}}\n"
+    );
+    let mut outbound = Vec::new();
+    let mut inbound = Cursor::new(handshake_reply.as_bytes());
+    let res = super::live_control::send_control_with_nonce_on_io(
+        &mut inbound,
+        &mut outbound,
+        Some("secret-token-42"),
+        client_nonce,
+        "ping",
+        json!({}),
+        1024,
+    )
+    .expect("token ok");
+    assert_eq!(res["ok"], json!(true));
+    let wire_text = std::str::from_utf8(&outbound).expect("utf8 wire");
+    assert!(!wire_text.contains("secret-token-42"), "raw bearer token must never be transmitted on the wire: {wire_text}");
+    let sent_lines: Vec<Value> = wire_text.lines().map(|l| serde_json::from_str(l).expect("sent json")).collect();
+    assert_eq!(sent_lines.len(), 3);
+    assert_eq!(
+        sent_lines[0],
+        json!({"id": "mcp-auth-1", "method": "auth_challenge", "params": {"client_nonce": curvebook_platform::encode_hex_32(&client_nonce)}})
+    );
+    assert_eq!(sent_lines[1], json!({"id": "mcp-auth-2", "method": "auth_response", "params": {"client_proof": expected_client_proof_hex}}));
+    assert_eq!(sent_lines[2], json!({"id": "mcp-1", "method": "ping", "params": {}}));
+}
+
 #[test]
 fn live_control_token_validation_file_discovery_and_wire_envelope() {
     use std::ffi::OsString;
@@ -283,18 +322,12 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
     assert_eq!(state.control_token(), Some("secret-token-42"));
     assert!(!format!("{state:?}").contains("secret-token-42"), "Debug output must not leak token");
 
-    let mut outbound = Vec::new();
-    let mut inbound = Cursor::new(br#"{"id":"mcp-1","ok":true,"result":{"ok":true}}"#.as_slice());
-    let res = super::live_control::send_control_with_token_on_io(&mut inbound, &mut outbound, Some("secret-token-42"), "ping", json!({}), 1024)
-        .expect("token ok");
-    assert_eq!(res["ok"], json!(true));
-    let sent: Value = serde_json::from_slice(&outbound).expect("sent json");
-    assert_eq!(sent, json!({"id": "mcp-1", "token": "secret-token-42", "method": "ping", "params": {}}));
+    assert_mutual_handshake_wire_envelope();
 
-    // Unauthorized control response maps cleanly to PermissionDenied.
+    // Unauthorized control response maps cleanly to BadInput with remediation.
     let mut outbound = Vec::new();
     let mut unauth = Cursor::new(
-        br#"{"id":"mcp-1","ok":false,"error":"invalid token","error_detail":{"code":"unauthorized","message":"invalid or missing control authentication token"}}"#
+        br#"{"id":"mcp-auth-1","ok":false,"error":"invalid token","error_detail":{"code":"unauthorized","message":"invalid or missing control authentication token"}}"#
             .as_slice(),
     );
     let err = super::live_control::send_control_with_token_on_io(&mut unauth, &mut outbound, Some("wrong-token"), "ping", json!({}), 4096)
@@ -484,8 +517,14 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
 fn live_control_rejects_mismatched_auth_response_id() {
     use std::io::Cursor;
 
-    // Payload > 32 KiB with token triggers pre-flight `mcp-auth` frame.
     let large_params = json!({ "blob": "x".repeat(40 * 1024) });
+    let client_nonce = [0x42_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
+    let server_nonce = [0x77_u8; curvebook_platform::CONTROL_AUTH_NONCE_BYTES];
+    let auth = curvebook_platform::ControlAuth::from_token("secret-token-42").expect("auth");
+    let server_proof_hex = curvebook_platform::encode_hex_32(&auth.server_proof(&client_nonce, &server_nonce));
+    let server_nonce_hex = curvebook_platform::encode_hex_32(&server_nonce);
+
+    // Mismatched `mcp-auth-1` id is rejected before sending auth_response.
     let mut outbound = Vec::new();
     let mut inbound = Cursor::new(
         br#"{"id":"wrong-auth-id","ok":true,"result":{"authenticated":true}}
@@ -493,36 +532,278 @@ fn live_control_rejects_mismatched_auth_response_id() {
 "#
         .as_slice(),
     );
-    let err = super::live_control::send_control_with_token_on_io(
+    let err = super::live_control::send_control_with_nonce_on_io(
         &mut inbound,
         &mut outbound,
         Some("secret-token-42"),
+        client_nonce,
         "engine.execute",
         large_params.clone(),
         4096,
     )
-    .expect_err("mismatched auth_resp.id must be rejected");
+    .expect_err("mismatched mcp-auth-1 id must be rejected");
     assert_eq!(err.code, curvebook_doc::ErrorCode::CorruptData);
     assert!(err.message.contains("mismatched control auth response id"), "unexpected error: {}", err.message);
 
-    // Matching `mcp-auth` followed by matching `mcp-1` succeeds cleanly.
-    let mut outbound_ok = Vec::new();
-    let mut inbound_ok = Cursor::new(
-        br#"{"id":"mcp-auth","ok":true,"result":{"authenticated":true}}
-{"id":"mcp-1","ok":true,"result":{"accepted":true}}
-"#
-        .as_slice(),
+    // Mismatched `mcp-auth-2` id is also rejected.
+    let bad_resp2 = format!(
+        "{{\"id\":\"mcp-auth-1\",\"ok\":true,\"result\":{{\"server_nonce\":\"{server_nonce_hex}\",\"server_proof\":\"{server_proof_hex}\"}}}}\n\
+         {{\"id\":\"wrong-auth-2\",\"ok\":true,\"result\":{{\"authenticated\":true}}}}\n"
     );
-    let ok = super::live_control::send_control_with_token_on_io(
+    let mut outbound_bad2 = Vec::new();
+    let mut inbound_bad2 = Cursor::new(bad_resp2.as_bytes());
+    let err2 = super::live_control::send_control_with_nonce_on_io(
+        &mut inbound_bad2,
+        &mut outbound_bad2,
+        Some("secret-token-42"),
+        client_nonce,
+        "engine.execute",
+        large_params.clone(),
+        4096,
+    )
+    .expect_err("mismatched mcp-auth-2 id must be rejected");
+    assert_eq!(err2.code, curvebook_doc::ErrorCode::CorruptData);
+    assert!(err2.message.contains("mismatched control auth response id"), "unexpected error: {}", err2.message);
+
+    // Matching `mcp-auth-1` + `mcp-auth-2` followed by matching `mcp-1` succeeds cleanly.
+    let ok_stream = format!(
+        "{{\"id\":\"mcp-auth-1\",\"ok\":true,\"result\":{{\"server_nonce\":\"{server_nonce_hex}\",\"server_proof\":\"{server_proof_hex}\"}}}}\n\
+         {{\"id\":\"mcp-auth-2\",\"ok\":true,\"result\":{{\"authenticated\":true}}}}\n\
+         {{\"id\":\"mcp-1\",\"ok\":true,\"result\":{{\"accepted\":true}}}}\n"
+    );
+    let mut outbound_ok = Vec::new();
+    let mut inbound_ok = Cursor::new(ok_stream.as_bytes());
+    let ok = super::live_control::send_control_with_nonce_on_io(
         &mut inbound_ok,
         &mut outbound_ok,
         Some("secret-token-42"),
+        client_nonce,
         "engine.execute",
         large_params,
         4096,
     )
-    .expect("matching auth_resp.id succeeds");
+    .expect("matching auth_challenge + auth_response ids succeed");
     assert_eq!(ok["accepted"], json!(true));
+}
+
+#[test]
+fn live_control_port_squatter_rejected_without_sending_auth_response_or_token() {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
+        Err(err) => panic!("bind loopback: {err}"),
+    };
+    let addr = listener.local_addr().expect("local_addr");
+    let port = addr.port();
+    match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+        Ok(s) => {
+            drop(s);
+            let _ = listener.accept();
+        }
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
+        Err(err) => panic!("probe connect: {err}"),
+    }
+
+    let expected_tok = "port-squatter-must-never-see-this-value";
+    let (tx, rx) = mpsc::channel::<(String, Vec<u8>)>();
+    let squatter = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut first_line = String::new();
+        reader.read_line(&mut first_line).expect("read challenge");
+        let req: Value = serde_json::from_str(&first_line).expect("challenge json");
+        let id = req["id"].as_str().unwrap_or("");
+        assert_eq!(id, "mcp-auth-1");
+        assert_eq!(req["method"], json!("auth_challenge"));
+
+        // Port-squatter does not know the control token and returns a forged server_proof.
+        let fake_nonce = curvebook_platform::encode_hex_32(&[0x55_u8; 32]);
+        let forged_proof = curvebook_platform::encode_hex_32(&[0xaa_u8; 32]);
+        let reply = json!({ "id": id, "ok": true, "result": { "server_nonce": fake_nonce, "server_proof": forged_proof } });
+        writeln!(stream, "{reply}").expect("write forged reply");
+        stream.flush().expect("flush");
+
+        // Read until client disconnects: must receive ZERO further bytes (no auth_response, no client_proof, no token).
+        let mut trailing = Vec::new();
+        let _ = reader.read_to_end(&mut trailing);
+        tx.send((first_line, trailing)).expect("send capture");
+    });
+
+    let mut state = McpServerState::with_control_port(port).expect("port").with_control_token(expected_tok).expect("token");
+    let err = state.send_live_control("ping", json!({})).expect_err("bad server_proof must fail");
+    assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
+    assert!(err.message.contains("unauthorized") && err.message.contains("server proof mismatch"), "unexpected error: {err:?}");
+    assert!(!state.has_pooled_control_connection(), "failed handshake must not pool connection");
+
+    let (first_line, trailing) = rx.recv_timeout(Duration::from_secs(2)).expect("capture");
+    squatter.join().expect("squatter thread");
+    assert!(!first_line.contains(expected_tok), "initial auth_challenge must contain zero token bytes: {first_line}");
+    assert!(
+        trailing.is_empty(),
+        "client must disconnect immediately without sending auth_response or secret bytes, got: {:?}",
+        String::from_utf8_lossy(&trailing)
+    );
+}
+
+#[test]
+fn pooled_control_connection_reuses_socket_recycles_after_idle_drops_on_quit_and_refreshes_stale_token() {
+    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+    use std::time::Duration;
+
+    use super::live_control::POOL_IDLE_RECYCLE;
+
+    let listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
+        Err(err) => panic!("bind loopback: {err}"),
+    };
+    let addr = listener.local_addr().expect("local_addr");
+    let port = addr.port();
+    match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+        Ok(s) => {
+            drop(s);
+            let _ = listener.accept();
+        }
+        Err(err) if err.kind() == ErrorKind::PermissionDenied => return,
+        Err(err) => panic!("probe connect: {err}"),
+    }
+
+    let accept_count = Arc::new(AtomicUsize::new(0));
+    let auth_count = Arc::new(AtomicUsize::new(0));
+    let accept_c = Arc::clone(&accept_count);
+    let auth_c = Arc::clone(&auth_count);
+
+    let server = thread::spawn(move || {
+        let server_auth = curvebook_platform::ControlAuth::from_token("fresh-tok").expect("server auth");
+        let mut conn_idx = 0_usize;
+        while let Ok((mut stream, _)) = listener.accept() {
+            conn_idx += 1;
+            accept_c.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut authed = false;
+            let mut pending = None;
+            loop {
+                let mut line = String::new();
+                let n = reader.read_line(&mut line).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                assert!(!line.contains("fresh-tok") && !line.contains("stale-tok"), "client must never transmit raw bearer token: {line}");
+                let req: Value = serde_json::from_str(&line).expect("req json");
+                let id = req["id"].as_str().unwrap_or("").to_owned();
+                let method = req["method"].as_str().unwrap_or("");
+                if method == "auth_challenge" {
+                    let cnonce = req["params"]["client_nonce"].as_str().unwrap_or("");
+                    let (p, snonce, sproof) = server_auth.begin_server_challenge(cnonce).expect("challenge").expect("valid nonce");
+                    pending = Some(p);
+                    let resp = json!({ "id": id, "ok": true, "result": { "server_nonce": snonce, "server_proof": sproof } });
+                    let _ = writeln!(stream, "{resp}");
+                    let _ = stream.flush();
+                    continue;
+                }
+                if method == "auth_response" {
+                    auth_c.fetch_add(1, Ordering::SeqCst);
+                    let cproof = req["params"]["client_proof"].as_str().unwrap_or("");
+                    let ok = pending.take().is_some_and(|p| server_auth.verify_challenge_response(p, cproof));
+                    if ok {
+                        authed = true;
+                        let resp = json!({ "id": id, "ok": true, "result": { "authenticated": true } });
+                        let _ = writeln!(stream, "{resp}");
+                        let _ = stream.flush();
+                        continue;
+                    }
+                    let resp = json!({
+                        "id": id,
+                        "ok": false,
+                        "error": "unauthorized: invalid control token",
+                        "error_detail": { "code": "unauthorized", "message": "unauthorized: invalid control token" }
+                    });
+                    let _ = writeln!(stream, "{resp}");
+                    let _ = stream.flush();
+                    break;
+                }
+                assert!(authed, "every request on conn #{conn_idx} must arrive after upfront challenge-response handshake");
+                if method == "drop.mutating" || (method == "ping" && req["params"]["drop_once"] == json!(true) && conn_idx == 5) {
+                    break;
+                }
+                let resp = json!({ "id": id, "ok": true, "result": { "method": method, "id": id, "conn": conn_idx } });
+                let _ = writeln!(stream, "{resp}");
+                let _ = stream.flush();
+                if method == "app.quit" || method == "test.stop" {
+                    return;
+                }
+            }
+        }
+    });
+
+    let mut state = McpServerState::with_control_port(port).expect("port");
+    let resolve_calls = Arc::new(AtomicUsize::new(0));
+    let resolve_c = Arc::clone(&resolve_calls);
+    let mut resolver = move |_p: u16| {
+        resolve_c.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(String::from("fresh-tok")))
+    };
+
+    let r1 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r1");
+    let r2 = state.send_live_control_with_resolver("doc.inspect", json!({}), &mut resolver).expect("r2");
+    let r3 = state.send_live_control_with_resolver("ui.state", json!({}), &mut resolver).expect("r3");
+    assert_eq!((&r1["conn"], &r2["conn"], &r3["conn"]), (&json!(1), &json!(1), &json!(1)));
+    assert_eq!((&r1["id"], &r2["id"], &r3["id"]), (&json!("mcp-1"), &json!("mcp-2"), &json!("mcp-3")));
+    assert_eq!(resolve_calls.load(Ordering::SeqCst), 1, "default token must be cached across RPCs");
+    assert_eq!(accept_count.load(Ordering::SeqCst), 1);
+    assert_eq!(auth_count.load(Ordering::SeqCst), 1);
+    assert!(state.has_pooled_control_connection());
+
+    state.backdate_pooled_control_connection(POOL_IDLE_RECYCLE + Duration::from_millis(50));
+    let r4 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("r4");
+    assert_eq!(r4["conn"], json!(2));
+    assert_eq!(r4["id"], json!("mcp-1"), "recycled connection resets req sequence");
+
+    // Stale token triggers server-proof mismatch -> disconnects without sending auth_response -> refreshes token once and succeeds.
+    state.seed_cached_default_token_for_test(Some(String::from("stale-tok")));
+    let r5 = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("stale token must refresh once and succeed");
+    assert_eq!(r5["conn"], json!(4), "conn #3 rejected stale token, conn #4 authenticated refreshed token");
+    assert_eq!(resolve_calls.load(Ordering::SeqCst), 2, "unauthorized must re-read default token exactly once");
+
+    let mut_err = state.send_live_control_with_resolver("drop.mutating", json!({}), &mut resolver).expect_err("mutating EOF must fail");
+    assert_eq!(mut_err.code, curvebook_doc::ErrorCode::IoError);
+    assert!(!mut_err.retryable, "post-write failure of a mutating RPC must not be retryable: {mut_err:?}");
+    assert!(mut_err.remediation.as_deref().is_some_and(|r| r.contains("may have applied")), "{mut_err:?}");
+    assert!(!state.has_pooled_control_connection(), "IO error must drop pooled connection");
+
+    let prime = state.send_live_control_with_resolver("ping", json!({}), &mut resolver).expect("prime conn #5");
+    assert_eq!(prime["conn"], json!(5));
+    let retried = state.send_live_control_with_resolver("ping", json!({ "drop_once": true }), &mut resolver).expect("read-only must retry");
+    assert_eq!(retried["conn"], json!(6), "read-only EOF on reused conn must reconnect to conn #6");
+
+    let quit = state.send_live_control_with_resolver("app.quit", json!({}), &mut resolver).expect("quit");
+    assert_eq!(quit["method"], json!("app.quit"));
+    assert!(!state.has_pooled_control_connection(), "app.quit must drop pooled connection");
+
+    server.join().expect("server thread");
+}
+
+#[test]
+fn is_readonly_ui_catalog_command_classifies_readonly_and_mutating_commands() {
+    use super::live_control::is_readonly_ui_catalog_command;
+
+    assert!(is_readonly_ui_catalog_command("ui.screenshot"));
+    assert!(is_readonly_ui_catalog_command("ui.result.applyRemediation"));
+    assert!(is_readonly_ui_catalog_command("ui.result.inspectDiagnostics"));
+    assert!(!is_readonly_ui_catalog_command("file.new"));
+    assert!(!is_readonly_ui_catalog_command("edit.undo"));
+    assert!(!is_readonly_ui_catalog_command("unknown.command"));
 }
 
 fn assert_registered_engine_ids(ui_id: &str, ids: &[&str]) {

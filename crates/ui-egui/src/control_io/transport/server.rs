@@ -13,7 +13,8 @@ use crate::control_io::dispatch::{dispatch_request, dispatch_request_with_hook};
 use crate::control_io::{ControlLoopAction, ControlPostRequestContext, ControlRequest, ControlResponse};
 
 use super::auth_protocol::{
-    PreAuthFrameVerdict, evaluate_pre_auth_line, handle_authenticated_control_line, handle_authenticated_control_line_outcome, serialize_response,
+    ControlConnAuthState, PreAuthFrameVerdict, evaluate_pre_auth_line, handle_authenticated_control_line, handle_authenticated_control_line_outcome,
+    serialize_response,
 };
 use super::client_pool::{ControlClientPool, ControlClientSlotGuard};
 use super::limits::{
@@ -50,13 +51,13 @@ where
 
 pub(super) struct HeadlessClientRequest {
     pub(super) line: String,
-    pub(super) conn_authenticated: bool,
+    pub(super) auth_state: ControlConnAuthState,
     pub(super) reply_tx: std::sync::mpsc::Sender<HeadlessClientReply>,
 }
 
 pub(super) struct HeadlessClientReply {
     response_json: String,
-    conn_authenticated: bool,
+    auth_state: ControlConnAuthState,
     quit: bool,
 }
 
@@ -94,10 +95,10 @@ where
         while !shutdown.load(Ordering::Acquire) {
             match req_rx.recv_timeout(Duration::from_millis(25)) {
                 Ok(req) => {
-                    let mut conn_auth = req.conn_authenticated;
-                    let outcome = handle_authenticated_control_line_outcome(app, &req.line, auth, &mut conn_auth, &mut handler);
+                    let mut auth_state = req.auth_state;
+                    let outcome = handle_authenticated_control_line_outcome(app, &req.line, auth, &mut auth_state, &mut handler);
                     let quit = outcome.action == ControlLoopAction::Quit;
-                    let _ = req.reply_tx.send(HeadlessClientReply { response_json: outcome.response_json, conn_authenticated: conn_auth, quit });
+                    let _ = req.reply_tx.send(HeadlessClientReply { response_json: outcome.response_json, auth_state, quit });
                     if quit {
                         shutdown.store(true, Ordering::Release);
                         break;
@@ -302,13 +303,14 @@ fn serve_headless_tcp_client(
     stream.set_write_timeout(Some(CONTROL_CLIENT_IDLE_TIMEOUT))?;
     let reader_stream = stream.try_clone()?;
     let mut reader = io::BufReader::new(reader_stream);
-    let mut conn_authenticated = false;
+    let mut auth_state = ControlConnAuthState::default();
     let pre_auth_deadline = Instant::now() + CONTROL_PRE_AUTH_LIFETIME;
     let mut pre_auth_failures: usize = 0;
     let mut pre_auth_empty_lines: usize = 0;
+    let mut pre_auth_challenges: usize = 0;
 
     loop {
-        let is_authed = conn_authenticated || slot.is_authenticated();
+        let is_authed = auth_state.authenticated || slot.is_authenticated();
         if !is_authed && (slot.is_evicted() || Instant::now() >= pre_auth_deadline) {
             return Ok(());
         }
@@ -367,12 +369,23 @@ fn serve_headless_tcp_client(
             return Ok(());
         }
         if !is_authed {
-            match evaluate_pre_auth_line(trimmed, auth) {
+            match evaluate_pre_auth_line(trimmed, auth, &mut auth_state.pending_challenge) {
                 PreAuthFrameVerdict::Unauthorized(response_json) => {
                     write_control_line(&mut stream, &response_json)?;
                     if record_pre_auth_failure(&mut pre_auth_failures, shutdown, slot.evicted_flag().as_ref(), pre_auth_deadline) {
                         return Ok(());
                     }
+                    continue;
+                }
+                PreAuthFrameVerdict::ChallengeIssued(response_json) => {
+                    if shutdown.load(Ordering::Acquire) {
+                        return Ok(());
+                    }
+                    pre_auth_challenges = pre_auth_challenges.saturating_add(1);
+                    if pre_auth_challenges > MAX_PRE_AUTH_FAILURES || Instant::now() >= pre_auth_deadline {
+                        return Ok(());
+                    }
+                    write_control_line(&mut stream, &response_json)?;
                     continue;
                 }
                 PreAuthFrameVerdict::AuthHandshakeOk(response_json) => {
@@ -383,7 +396,7 @@ fn serve_headless_tcp_client(
                         write_busy_headless_control_error(&mut stream);
                         return Ok(());
                     }
-                    conn_authenticated = true;
+                    auth_state.authenticated = true;
                     write_control_line(&mut stream, &response_json)?;
                     continue;
                 }
@@ -399,14 +412,15 @@ fn serve_headless_tcp_client(
             }
         }
         let (reply_tx, reply_rx) = mpsc::channel();
-        let msg = HeadlessClientRequest { line: trimmed.to_owned(), conn_authenticated, reply_tx };
+        let req_auth_state = ControlConnAuthState { authenticated: auth_state.authenticated, pending_challenge: auth_state.pending_challenge.take() };
+        let msg = HeadlessClientRequest { line: trimmed.to_owned(), auth_state: req_auth_state, reply_tx };
         if !send_headless_request_authenticated(req_tx, msg, shutdown) {
             return Ok(());
         }
         let Some(reply) = recv_control_reply_bounded(&reply_rx, shutdown, None, None) else {
             return Ok(());
         };
-        conn_authenticated = reply.conn_authenticated;
+        auth_state = reply.auth_state;
         if reply.quit {
             let _ = write_control_line(&mut stream, &reply.response_json);
             return Ok(());
@@ -501,9 +515,9 @@ where
     W: Write,
     F: FnMut(&mut UiApp, ControlRequest) -> (ControlResponse, ControlLoopAction),
 {
-    let mut connection_authenticated = false;
+    let mut auth_state = ControlConnAuthState::default();
     loop {
-        let max_line_bytes = if connection_authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
+        let max_line_bytes = if auth_state.authenticated { MAX_CONTROL_LINE_BYTES } else { MAX_PRE_AUTH_CONTROL_LINE_BYTES };
         let raw_bytes = match read_bounded_control_line(reader, max_line_bytes) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => return Ok(false),
@@ -532,7 +546,7 @@ where
             writer.flush()?;
             return Ok(false);
         }
-        let (response_json, action) = handle_authenticated_control_line(app, trimmed, auth, &mut connection_authenticated, &mut handler);
+        let (response_json, action) = handle_authenticated_control_line(app, trimmed, auth, &mut auth_state, &mut handler);
         write_control_line(writer, &response_json)?;
         if action == ControlLoopAction::Quit {
             return Ok(true);
