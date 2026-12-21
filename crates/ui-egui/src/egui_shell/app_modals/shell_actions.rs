@@ -326,7 +326,7 @@ pub(crate) fn render_shell_action_modal(
     let cancel_lbl = tr(locale, "btn.cancel");
     let commit_lbl = match &dialog {
         ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
-        _ => tr(locale, "btn.apply"),
+        _ => tr(locale, "btn.ok"),
     };
 
     let (widget_id, title_owned, preferred_w) = match &dialog {
@@ -366,12 +366,8 @@ pub(crate) fn render_shell_action_modal(
     spec.close_widget_id = (!is_manual).then_some(close_wid.as_str());
     spec.close_label = (!is_manual).then_some(close_lbl);
     spec.post_header_space = if is_manual { 0.0 } else { 4.0 };
-    spec.scroll_mode = if is_manual {
-        ModalScrollMode::None
-    } else {
-        ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false }
-    };
-    spec.scroll_max_height = if is_manual { None } else { Some((max_h - 110.0).max(120.0)) };
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
+    spec.scroll_max_height = if is_manual { Some((max_h - 32.0).max(120.0)) } else { Some((max_h - 110.0).max(120.0)) };
 
     let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);
     let out = show_modal_shell(
@@ -381,7 +377,7 @@ pub(crate) fn render_shell_action_modal(
         spec,
         &mut shared,
         |_, _, _| {},
-        |ui, _w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, enter_ref, intents)| {
+        |ui, scroll_w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, enter_ref, intents)| {
             **can_commit_ref = match &mut **dialog_ref {
                 ShellActionModal::ReorderSheets { section, items, selected_idx } => {
                     render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
@@ -421,13 +417,13 @@ pub(crate) fn render_shell_action_modal(
                     mv_role_idx,
                 ),
                 ShellActionModal::UserManual { section } => {
-                    if render_user_manual_body(ui, close_lbl, tokens, inner_w, meta, section) {
+                    if render_user_manual_body(ui, close_lbl, tokens, scroll_w, meta, section) {
                         **close_ref = true;
                     }
                     false
                 }
                 ShellActionModal::HelpLinks => {
-                    if render_help_links_body(ui, app, close_lbl, tokens, inner_w, meta, intents) {
+                    if render_help_links_body(ui, app, close_lbl, tokens, scroll_w, meta, intents) {
                         **close_ref = true;
                     }
                     false
@@ -470,6 +466,15 @@ pub(crate) fn render_shell_action_modal(
                     {
                         **close_ref = true;
                     }
+                    let commit_disabled_reason = (!can_commit_val).then_some(match dlg_ref {
+                        ShellActionModal::ReorderSheets { .. } => "Add at least two sheets in this section to reorder",
+                        ShellActionModal::RenameSheet { .. } => "Enter a non-empty sheet name within the length limit",
+                        ShellActionModal::RecodeLevels { .. } => "Edit at least one level name before recoding",
+                        ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
+                        ShellActionModal::DecimalFormat(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
+                            "Enter valid values before continuing"
+                        }
+                    });
                     if app_button(
                         ui,
                         meta,
@@ -479,7 +484,7 @@ pub(crate) fn render_shell_action_modal(
                             command_id: None,
                             selected: true,
                             enabled: can_commit_val,
-                            disabled_reason: (!can_commit_val).then_some("Enter valid values before applying"),
+                            disabled_reason: commit_disabled_reason,
                         },
                         tokens,
                     )
@@ -585,7 +590,7 @@ fn render_reorder_body(
                 command_id: None,
                 selected: false,
                 enabled: can_up,
-                disabled_reason: None,
+                disabled_reason: (!can_up).then_some("Selected sheet is already first in this section"),
             },
             tokens,
         )
@@ -604,7 +609,7 @@ fn render_reorder_body(
                 command_id: None,
                 selected: false,
                 enabled: can_down,
-                disabled_reason: None,
+                disabled_reason: (!can_down).then_some("Selected sheet is already last in this section"),
             },
             tokens,
         )
@@ -868,7 +873,7 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     let mut has_change = false;
     for (idx, (from, to)) in mappings.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("{from} ->")).strong());
+            ui.label(egui::RichText::new(format!("{from} →")).strong());
             record_singleline_input(ui, tokens, meta, &format!("dialog.table.recode_levels.to.{idx}"), "New label", to, 180.0);
         });
         if to.trim() != from.trim() && !to.trim().is_empty() {

@@ -87,13 +87,13 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             dirty = true;
         }
         if let Some(col) = wiz.preview_border_color(Some(app.document())) {
-            let badge_c = match col {
-                LinkBorderColor::Green => tokens.link_green,
-                LinkBorderColor::Red => tokens.link_red,
-                LinkBorderColor::Blue => tokens.text_primary,
-                LinkBorderColor::Charcoal => tokens.text_muted,
+            let (badge_c, status_lbl) = match col {
+                LinkBorderColor::Green => (tokens.link_green, "Link status: Live link (green)"),
+                LinkBorderColor::Red => (tokens.link_red, "Link status: Broken link (red)"),
+                LinkBorderColor::Blue => (tokens.text_primary, "Link status: Linked data (blue)"),
+                LinkBorderColor::Charcoal => (tokens.text_muted, "Link status: Static copy (neutral)"),
             };
-            row.label(RichText::new(format!("Link color: {col:?}")).color(badge_c).strong());
+            row.label(RichText::new(status_lbl).color(badge_c).strong());
         }
     });
 
@@ -112,9 +112,12 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                         .desired_width((avail_w - 90.0).max(160.0)),
                 )
             });
+            let path_lbl = tr(tokens.locale, "import.wizard.external_file_path");
+            let ak_path = path_lbl.to_owned();
+            pr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, external_paths_allowed, ak_path.clone()));
             let path_reason = (!external_paths_allowed).then(|| tr(tokens.locale, "tooltip.import.disabled.external_paths_blocked"));
             if let Some(reason) = path_reason {
-                attach_modal_disabled_tooltip(&pr, tokens, tr(tokens.locale, "import.wizard.external_file_path"), reason);
+                attach_modal_disabled_tooltip(&pr, tokens, path_lbl, reason);
             }
             FormCtx::modal(row, tokens, meta).record_modal_entry(
                 &pr,
@@ -296,6 +299,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
                         .desired_width((avail_w - 20.0).max(200.0)),
                 )
             });
+            tr_edit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Delimited Source Data"));
             FormCtx::modal(ui, tokens, meta).record_modal(
                 &tr_edit,
                 "import_paste.input.csv",
@@ -392,6 +396,7 @@ pub(super) fn render_step_source(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>, a
             let mr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.missing_tokens_draft).hint_text("NA, NaN, .").desired_width(110.0))
             });
+            mr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Missing Sentinels"));
             FormCtx::modal(row, tokens, meta).record_modal(
                 &mr,
                 "import_paste.input.missing_tokens",
@@ -479,9 +484,12 @@ fn render_source_xlsx_controls(
                     .desired_width((avail_w - 200.0).max(160.0)),
             )
         });
+        let xlsx_lbl = tr(locale, "import.wizard.xlsx_workbook_path");
+        let ak_xlsx = xlsx_lbl.to_owned();
+        pr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, external_paths_allowed, ak_xlsx.clone()));
         let path_reason = (!external_paths_allowed).then(|| tr(locale, "tooltip.import.disabled.external_paths_blocked"));
         if let Some(reason) = path_reason {
-            attach_modal_disabled_tooltip(&pr, tokens, tr(locale, "import.wizard.xlsx_workbook_path"), reason);
+            attach_modal_disabled_tooltip(&pr, tokens, xlsx_lbl, reason);
         }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &pr,
@@ -575,14 +583,10 @@ fn render_source_xlsx_controls(
         let cr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut cell_range_draft).hint_text("B4:M11").desired_width(104.0))
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &cr,
-            "import_wizard.xlsx.cell_range",
-            "textbox",
-            tr(locale, "import.xlsx.cell_range"),
-            Some(cell_range_draft.clone()),
-            true,
-        );
+        let cr_lbl = tr(locale, "import.xlsx.cell_range");
+        let ak_cr = cr_lbl.to_owned();
+        cr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_cr.clone()));
+        FormCtx::modal(row, tokens, meta).record_modal(&cr, "import_wizard.xlsx.cell_range", "textbox", cr_lbl, Some(cell_range_draft.clone()), true);
         if cr.changed() {
             let w = wiz.to_mut();
             w.cell_range = cell_range_draft;
@@ -595,11 +599,14 @@ fn render_source_xlsx_controls(
         let sr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.xlsx_skip_rows_draft).hint_text("0").desired_width(56.0))
         });
+        let sr_lbl = tr(locale, "import.xlsx.skip_rows");
+        let ak_sr = sr_lbl.to_owned();
+        sr.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_sr.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &sr,
             "import_wizard.xlsx.skip_rows",
             "textbox",
-            tr(locale, "import.xlsx.skip_rows"),
+            sr_lbl,
             Some(state.xlsx_skip_rows_draft.clone()),
             true,
         );

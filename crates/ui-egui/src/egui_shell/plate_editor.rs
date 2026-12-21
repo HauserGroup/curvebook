@@ -13,7 +13,7 @@ use crate::grid_view::{
 };
 use crate::i18n::{LocalePreset, tr};
 
-use super::form_ctx::FormCtx;
+use super::form_ctx::{FormCtx, RadioItem};
 use super::import_wizard::{PlateAssignRoleKind, PlateDilutionAxis, PlateDilutionScale, PlateReshapeDraft, PlateSubTab};
 use super::{FrameInspectMeta, OKABE_ITO_SERIES_PALETTE, PendingUiIntents, Tokens, UiIntent, ui_kit, widgets};
 
@@ -262,6 +262,7 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                     .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 620.0)),
             )
         });
+        pr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Plate Values"));
         FormCtx::modal(ui, tokens, meta).record_modal(
             &pr,
             "import_paste.input.plate_values",
@@ -332,42 +333,50 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
         && let Some(rs) = doc.result_sheet(&curvebook_doc::SheetId::new(sid))
         && !rs.is_computed_up_to_date()
     {
-        ui.label(RichText::new(tr(locale, "plate.source_sheet.stale_warn")).small().color(tokens.error));
+        ui.horizontal(|row| {
+            let icon_sz = tokens.metrics.font_ui_small_pt;
+            let (ir_rect, _) = row.allocate_exact_size(vec2(icon_sz, icon_sz), Sense::hover());
+            super::icons::paint_icon_at(
+                row.painter(),
+                ir_rect.center(),
+                icon_sz,
+                super::icons::IconId::WarningTriangle,
+                super::icons::IconWeight::Regular,
+                tokens.stale,
+            );
+            row.label(RichText::new(tr(locale, "plate.source_sheet.stale_warn")).small().color(tokens.stale));
+        });
     }
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
-        row.label(tr(locale, "plate.reducer.label"));
-        for (kind, wid, key) in [
-            (PlateSourceReducerKind::ValueColumn, "import_plate.reducer.value_column", "plate.reducer.value_column"),
-            (PlateSourceReducerKind::RowIndex, "import_plate.reducer.row_index", "plate.reducer.row_index"),
-            (PlateSourceReducerKind::XWindowMean, "import_plate.reducer.x_window_mean", "plate.reducer.x_window_mean"),
-            (PlateSourceReducerKind::Min, "import_plate.reducer.min", "plate.reducer.min"),
-            (PlateSourceReducerKind::Max, "import_plate.reducer.max", "plate.reducer.max"),
-        ] {
-            let sel = ir.plate_source_reducer == kind;
-            let lbl = tr(locale, key);
-            let r = ui_kit::choice_pill(row, tokens, lbl, sel, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&r, wid, "radio", lbl, Some(sel.to_string()), true);
-            if r.clicked() {
-                update_ir(ir, intents, |n| n.plate_source_reducer = kind);
-            }
-        }
-    });
+    ui.add_space(tokens.metrics.space_xs);
+    ui.label(tr(locale, "plate.reducer.label"));
+    let reducer_items = [
+        RadioItem::new("import_plate.reducer.value_column", tr(locale, "plate.reducer.value_column"), PlateSourceReducerKind::ValueColumn),
+        RadioItem::new("import_plate.reducer.row_index", tr(locale, "plate.reducer.row_index"), PlateSourceReducerKind::RowIndex),
+        RadioItem::new("import_plate.reducer.x_window_mean", tr(locale, "plate.reducer.x_window_mean"), PlateSourceReducerKind::XWindowMean),
+        RadioItem::new("import_plate.reducer.min", tr(locale, "plate.reducer.min"), PlateSourceReducerKind::Min),
+        RadioItem::new("import_plate.reducer.max", tr(locale, "plate.reducer.max"), PlateSourceReducerKind::Max),
+    ];
+    if let Some(kind) = FormCtx::modal(ui, tokens, meta).radio_grid(reducer_items, |k| *k == ir.plate_source_reducer) {
+        update_ir(ir, intents, |n| n.plate_source_reducer = kind);
+    }
 
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xs);
     match ir.plate_source_reducer {
         PlateSourceReducerKind::ValueColumn => {
             ui.horizontal_wrapped(|row| {
-                row.label(tr(locale, "plate.value_column.label"));
+                let lbl = tr(locale, "plate.value_column.label");
+                row.label(lbl);
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(ui_kit::singleline_text_edit(&mut state.source_val_col_draft).hint_text("Net Area").desired_width(160.0))
                 });
+                let ak = lbl.to_owned();
+                ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak.clone()));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
                     "import_plate.input.source_value_col",
                     "textbox",
-                    tr(locale, "plate.value_column.label"),
+                    lbl,
                     Some(state.source_val_col_draft.clone()),
                     true,
                 );
@@ -378,15 +387,18 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
         }
         PlateSourceReducerKind::RowIndex => {
             ui.horizontal_wrapped(|row| {
-                row.label(tr(locale, "plate.row_index.label"));
+                let lbl = tr(locale, "plate.row_index.label");
+                row.label(lbl);
                 let ed = ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(ui_kit::singleline_text_edit(&mut state.source_row_draft).hint_text("0").desired_width(72.0))
                 });
+                let ak = lbl.to_owned();
+                ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak.clone()));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &ed,
                     "import_plate.input.reducer_row_index",
                     "textbox",
-                    tr(locale, "plate.row_index.label"),
+                    lbl,
                     Some(state.source_row_draft.clone()),
                     true,
                 );
@@ -400,21 +412,34 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                     }
                 }
                 if !trimmed.is_empty() && parsed_row.is_none() {
-                    row.colored_label(tokens.link_red, "Expected non-negative integer");
+                    let icon_sz = tokens.metrics.font_ui_small_pt;
+                    let (ir_rect, _) = row.allocate_exact_size(vec2(icon_sz, icon_sz), Sense::hover());
+                    super::icons::paint_icon_at(
+                        row.painter(),
+                        ir_rect.center(),
+                        icon_sz,
+                        super::icons::IconId::WarningTriangle,
+                        super::icons::IconWeight::Regular,
+                        tokens.error,
+                    );
+                    row.colored_label(tokens.error, "Expected non-negative integer");
                 }
             });
         }
         PlateSourceReducerKind::XWindowMean => {
             ui.horizontal_wrapped(|row| {
-                row.label(tr(locale, "auc.x_min"));
+                let xmin_lbl = tr(locale, "auc.x_min");
+                row.label(xmin_lbl);
                 let e0 = ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(ui_kit::singleline_text_edit(&mut state.source_xmin_draft).hint_text("0").desired_width(76.0))
                 });
+                let ak0 = xmin_lbl.to_owned();
+                e0.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak0.clone()));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &e0,
                     "import_plate.input.reducer_x_min",
                     "textbox",
-                    tr(locale, "auc.x_min"),
+                    xmin_lbl,
                     Some(state.source_xmin_draft.clone()),
                     true,
                 );
@@ -427,15 +452,18 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                         update_ir(ir, intents, |n| n.plate_source_x_min = Some(v));
                     }
                 }
-                row.label(tr(locale, "auc.x_max"));
+                let xmax_lbl = tr(locale, "auc.x_max");
+                row.label(xmax_lbl);
                 let e1 = ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(ui_kit::singleline_text_edit(&mut state.source_xmax_draft).hint_text("60").desired_width(76.0))
                 });
+                let ak1 = xmax_lbl.to_owned();
+                e1.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak1.clone()));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &e1,
                     "import_plate.input.reducer_x_max",
                     "textbox",
-                    tr(locale, "auc.x_max"),
+                    xmax_lbl,
                     Some(state.source_xmax_draft.clone()),
                     true,
                 );
@@ -449,7 +477,17 @@ fn render_plate_values_subtab(ui: &mut Ui, rcx: &mut super::ShellRenderCtx<'_>, 
                     }
                 }
                 if (!xmin_trimmed.is_empty() && xmin_parsed.is_none()) || (!xmax_trimmed.is_empty() && xmax_parsed.is_none()) {
-                    row.colored_label(tokens.link_red, "Expected finite number");
+                    let icon_sz = tokens.metrics.font_ui_small_pt;
+                    let (ir_rect, _) = row.allocate_exact_size(vec2(icon_sz, icon_sz), Sense::hover());
+                    super::icons::paint_icon_at(
+                        row.painter(),
+                        ir_rect.center(),
+                        icon_sz,
+                        super::icons::IconId::WarningTriangle,
+                        super::icons::IconWeight::Regular,
+                        tokens.error,
+                    );
+                    row.colored_label(tokens.error, "Expected finite number");
                 }
             });
         }
@@ -586,45 +624,73 @@ fn render_plate_treatment_and_dilution_section(
 
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
-        row.label(tr(locale, "plate.group.label"));
+        let group_lbl = tr(locale, "plate.group.label");
+        row.label(group_lbl);
         let g_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut state.group_draft).hint_text("Compound A").desired_width(104.0))
         });
+        let ak_g = group_lbl.to_owned();
+        g_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_g.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &g_ed,
             "import_plate.input.group_name",
             "textbox",
-            tr(locale, "plate.group.label"),
+            group_lbl,
             Some(state.group_draft.clone()),
             true,
         );
-        row.label(tr(locale, "plate.const_x.label"));
+        let const_x_lbl = tr(locale, "plate.const_x.label");
+        row.label(const_x_lbl);
         let x_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut state.const_x_draft).hint_text("0").desired_width(64.0))
         });
+        let ak_x = const_x_lbl.to_owned();
+        x_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_x.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &x_ed,
             "import_plate.input.const_x",
             "textbox",
-            tr(locale, "plate.const_x.label"),
+            const_x_lbl,
             Some(state.const_x_draft.clone()),
             true,
         );
         let const_x = parse_plate_f64(&state.const_x_draft, &app.locale_preset);
         if const_x.is_none() {
-            row.label(RichText::new("\u{26a0}").color(tokens.error));
+            let icon_sz = tokens.metrics.font_ui_small_pt;
+            let (ir_rect, _) = row.allocate_exact_size(vec2(icon_sz, icon_sz), Sense::hover());
+            super::icons::paint_icon_at(
+                row.painter(),
+                ir_rect.center(),
+                icon_sz,
+                super::icons::IconId::WarningTriangle,
+                super::icons::IconWeight::Regular,
+                tokens.error,
+            );
         }
         let apply_enabled = sel_rect.is_some() && const_x.is_some();
-        let (apply_btn, apply_clicked) =
-            ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")).with_enabled(apply_enabled));
+        let apply_reason = if sel_rect.is_none() {
+            Some("Select one or more wells first")
+        } else if const_x.is_none() {
+            Some("Enter a valid finite X value")
+        } else {
+            None
+        };
+        let mut apply_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_role")).with_enabled(apply_enabled);
+        apply_spec.disabled_reason = apply_reason;
+        let (apply_btn, apply_clicked) = ui_kit::secondary_button(row, tokens, None, apply_spec);
         if let Some(r) = apply_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal(
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
                 r,
-                "import_plate.btn.apply_treatment",
-                "button",
-                tr(locale, "plate.btn.apply_role"),
-                None,
-                apply_enabled,
+                crate::egui_shell::FrameInspectEntryInput {
+                    disabled_reason: apply_reason,
+                    ..crate::egui_shell::FrameInspectEntryInput::modal(
+                        "import_plate.btn.apply_treatment",
+                        "button",
+                        tr(locale, "plate.btn.apply_role"),
+                        None,
+                        apply_enabled,
+                    )
+                },
             );
         }
         if apply_clicked
@@ -668,46 +734,74 @@ fn render_plate_treatment_and_dilution_section(
                 state.dilution_scale = scale;
             }
         }
-        row.label(tr(locale, "plate.dilution.start"));
+        let start_lbl = tr(locale, "plate.dilution.start");
+        row.label(start_lbl);
         let s_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut state.dilution_start_draft).hint_text("-6").desired_width(58.0))
         });
+        let ak_s = start_lbl.to_owned();
+        s_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_s.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &s_ed,
             "import_plate.input.dilution_start",
             "textbox",
-            tr(locale, "plate.dilution.start"),
+            start_lbl,
             Some(state.dilution_start_draft.clone()),
             true,
         );
-        row.label(tr(locale, "plate.dilution.step"));
+        let step_lbl = tr(locale, "plate.dilution.step");
+        row.label(step_lbl);
         let st_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut state.dilution_step_draft).hint_text("-1").desired_width(58.0))
         });
+        let ak_st = step_lbl.to_owned();
+        st_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_st.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &st_ed,
             "import_plate.input.dilution_step",
             "textbox",
-            tr(locale, "plate.dilution.step"),
+            step_lbl,
             Some(state.dilution_step_draft.clone()),
             true,
         );
         let dilution_vals =
             (parse_plate_f64(&state.dilution_start_draft, &app.locale_preset), parse_plate_f64(&state.dilution_step_draft, &app.locale_preset));
         if dilution_vals.0.is_none() || dilution_vals.1.is_none() {
-            row.label(RichText::new("\u{26a0}").color(tokens.error));
+            let icon_sz = tokens.metrics.font_ui_small_pt;
+            let (ir_rect, _) = row.allocate_exact_size(vec2(icon_sz, icon_sz), Sense::hover());
+            super::icons::paint_icon_at(
+                row.painter(),
+                ir_rect.center(),
+                icon_sz,
+                super::icons::IconId::WarningTriangle,
+                super::icons::IconWeight::Regular,
+                tokens.error,
+            );
         }
         let fill_enabled = sel_rect.is_some() && dilution_vals.0.is_some() && dilution_vals.1.is_some();
-        let (fill_btn, fill_clicked) =
-            ui_kit::secondary_button(row, tokens, None, ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")).with_enabled(fill_enabled));
+        let fill_reason = if sel_rect.is_none() {
+            Some("Select one or more wells first")
+        } else if dilution_vals.0.is_none() || dilution_vals.1.is_none() {
+            Some("Enter valid finite start and step values")
+        } else {
+            None
+        };
+        let mut fill_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.fill_dilution")).with_enabled(fill_enabled);
+        fill_spec.disabled_reason = fill_reason;
+        let (fill_btn, fill_clicked) = ui_kit::secondary_button(row, tokens, None, fill_spec);
         if let Some(r) = fill_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal(
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
                 r,
-                "import_plate.btn.fill_dilution",
-                "button",
-                tr(locale, "plate.btn.fill_dilution"),
-                None,
-                fill_enabled,
+                crate::egui_shell::FrameInspectEntryInput {
+                    disabled_reason: fill_reason,
+                    ..crate::egui_shell::FrameInspectEntryInput::modal(
+                        "import_plate.btn.fill_dilution",
+                        "button",
+                        tr(locale, "plate.btn.fill_dilution"),
+                        None,
+                        fill_enabled,
+                    )
+                },
             );
         }
         if fill_clicked
@@ -852,7 +946,7 @@ fn render_plate_interactive_grid_section(
                         let fill = match role {
                             PlateWellRole::Excluded => tokens.panel_bg,
                             PlateWellRole::Blank => blend_tint(tokens.surface_bg, tokens.text_muted, 0.20),
-                            PlateWellRole::PositiveControl => blend_tint(tokens.surface_bg, tokens.link_green, 0.28),
+                            PlateWellRole::PositiveControl => blend_tint(tokens.surface_bg, OKABE_ITO_SERIES_PALETTE[3], 0.28),
                             PlateWellRole::Treatment { group_name, .. } => {
                                 let base_hue = OKABE_ITO_SERIES_PALETTE[group_color_index(group_name)];
                                 blend_tint(tokens.surface_bg, base_hue, 0.28)

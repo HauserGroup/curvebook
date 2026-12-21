@@ -327,13 +327,7 @@ pub(in crate::egui_shell) fn paint_header_profile_cue(ui: &mut Ui, tokens: &Toke
         ColumnProfileSeverity::Warning => {
             painter.rect_filled(badge_r, rounding, tokens.warning_bg);
             painter.rect_stroke(badge_r, rounding, Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning), StrokeKind::Inside);
-            painter.text(
-                badge_r.center(),
-                egui::Align2::CENTER_CENTER,
-                "!",
-                FontId::proportional((tokens.metrics.font_ui_small_pt - 1.0).max(9.0)),
-                tokens.warning,
-            );
+            painter.text(badge_r.center(), egui::Align2::CENTER_CENTER, "!", FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.warning);
         }
         ColumnProfileSeverity::Info => {
             if profile.missing_count > 0 {

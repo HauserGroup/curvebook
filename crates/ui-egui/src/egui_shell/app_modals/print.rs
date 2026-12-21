@@ -8,7 +8,7 @@ use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::FormCtx;
+use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
@@ -65,50 +65,15 @@ pub(super) fn render_print_modal(
                 ui.add_space(4.0);
             }
             FormCtx::modal(ui, tokens, meta).section_title_with_tooltip(tr(locale, "print.printer_queue"), tr(locale, "tooltip.app.print.queue"));
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(body_w);
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "print.queue.default",
-                        label: tr(locale, "print.os_spool"),
-                        command_id: None,
-                        selected: pd.selected_printer.is_none(),
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
-                    let mut next = pd.clone();
-                    next.selected_printer = None;
-                    intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
-                }
-                for (idx, q) in pd.discovered_printers.iter().enumerate() {
-                    let selected = pd.selected_printer.as_deref() == Some(q.as_str());
-                    if app_button(
-                        ui,
-                        meta,
-                        AppBtn {
-                            widget_id: &format!("print.queue.{idx}"),
-                            label: q,
-                            command_id: None,
-                            selected,
-                            enabled: true,
-                            disabled_reason: None,
-                        },
-                        tokens,
-                    )
-                    .clicked()
-                    {
-                        let mut next = pd.clone();
-                        next.selected_printer = Some(q.clone());
-                        intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
-                    }
-                }
-            });
+            let mut queue_items: Vec<RadioItem<'_, Option<String>>> = vec![RadioItem::new("print.queue.default", tr(locale, "print.os_spool"), None)];
+            for (idx, q) in pd.discovered_printers.iter().enumerate() {
+                queue_items.push(RadioItem::new(format!("print.queue.{idx}"), q.as_str(), Some(q.clone())));
+            }
+            if let Some(picked_queue) = FormCtx::modal(ui, tokens, meta).radio_grid(queue_items, |q| *q == pd.selected_printer) {
+                let mut next = pd.clone();
+                next.selected_printer = picked_queue;
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
 
             ui.add_space(6.0);
             let copies_cfg = ScrubUnitFieldConfig {
