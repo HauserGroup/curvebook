@@ -111,12 +111,17 @@ fn build_ascii_caps_only_ttf() -> Vec<u8> {
     put_bytes(&mut os2, 70, &(-200i16).to_be_bytes());
     put_bytes(&mut os2, 88, &700i16.to_be_bytes());
 
+    let glyf = vec![0u8; 4];
+    let loca = vec![0u8; (usize::from(num_glyphs) + 1) * 2];
+
     let tables = [
         (*b"OS/2", os2),
         (*b"cmap", cmap),
+        (*b"glyf", glyf),
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", hmtx),
+        (*b"loca", loca),
         (*b"maxp", maxp),
         (*b"name", name),
         (*b"post", post),
@@ -127,7 +132,7 @@ fn build_ascii_caps_only_ttf() -> Vec<u8> {
     push_u16(&mut font, u16::try_from(tables.len()).unwrap());
     push_u16(&mut font, 128);
     push_u16(&mut font, 3);
-    push_u16(&mut font, 0);
+    push_u16(&mut font, 32);
 
     let mut offset = dir_size;
     for (tag, data) in &tables {
