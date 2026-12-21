@@ -10,14 +10,13 @@
 
 - **Expanded publication figures and multi-panel layouts.** You can now build raincloud plots, bi-symmetric `symlog10` and `asinh` axes, diverging colour-map centring, fill patterns, semantic palette slots, layout gutters, reverse legend order, shared page legends, and full **Apply Style From** transfers across figures. See [Graphs and export](https://curvebook.org/manual/latest/graphs.html).
 - **Frozen result sheets and sheet colour tags.** Freeze any result sheet to lock its snapshot against upstream edits (with a clear stale badge whenever linked data changes), and organize projects visually with colour tags in the Project Navigator. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
-- **Faster, sharper desktop workspace.** Zero-copy canvas uploads, compressed lazy translations, smart scrub-unit spinners with preset stops, physical **Actual Print Size** zoom, hold-`Space` canvas panning, command-aware Undo labels, and locale-aware CJK font fallback keep everyday editing smooth and responsive. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
-- **Redesigned dialogs, tooltips, and offline Releases link.** A unified Material Symbols toolbar, bilingual Command Palette search across analyses and equations, in-situ statistical term definitions, hover tooltips across inspectors and modals, redesigned About, Cite, Help & Feedback, and User Manual dialogs, and a zero-telemetry link to the Releases page make controls self-explaining. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
+- **Faster, sharper desktop workspace.** Zero-copy canvas uploads, smart scrub-unit spinners with preset stops, physical **Actual Print Size** zoom, hold-`Space` canvas panning, and command-aware Undo labels keep everyday editing smooth and responsive. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
+- **Redesigned dialogs, tooltips, and offline Releases link.** A unified Material Symbols toolbar, Command Palette search across analyses and equations, in-situ statistical term definitions, hover tooltips across inspectors and modals, redesigned About, Cite, Help & Feedback, and User Manual dialogs, and a zero-telemetry link to the Releases page make controls self-explaining. See [Using the app](https://curvebook.org/manual/latest/using-the-app.html).
 - **Hardened numerical accuracy and vector typography.** Eliminates catastrophic floating-point cancellation across curve-fitting models and normality math, adds cubic-Bezier curve fitting and hit-testing, and improves OpenType text shaping alongside more compact SVG and PDF exports. See [Curve fitting](https://curvebook.org/manual/latest/fitting.html).
 
 ## Improvements
 
 - **More flexible data and analysis options.** Linear regression supports fitting individual replicates or row means, tables preserve literal text and categorical entries on edit/paste/import, and CLI and local AI assistant tools now offer "did you mean?" suggestions for unknown parameters and commands. See [Analyses](https://curvebook.org/manual/latest/analyses.html).
-- **English-first localization.** Unreviewed interface translations are opt-in via **View › Show Draft Languages**, keeping English, Spanish, and Danish front and centre. See [Settings](https://curvebook.org/manual/latest/settings.html).
 - **Stronger desktop reliability and automation parity.** Hardened background-worker commits, GPU device-loss recovery, crash-recovery journal flushing, split-root path enforcement, and consistent CLI, batch, and MCP command coverage. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html).
 
 ## Fixes
@@ -27,5 +26,4 @@
 
 ## Known issues
 
-- **Draft translations:** Interface translations other than English, Spanish, and Danish carry a `[Draft]` label in **View › Set UI Locale** until native-speaker scientific review is complete. Workaround: switch back to English, Spanish, or Danish if a label looks unclear. See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
 - **FreeBSD scope:** The FreeBSD `x86_64` archive provides `curvebook-cli` and the MCP server without the desktop GUI. Workaround: none yet (Tier 2 CLI-only target). See [Troubleshooting](https://curvebook.org/manual/latest/troubleshooting.html#known-issues).
