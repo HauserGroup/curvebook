@@ -8,6 +8,7 @@ mod checkpoints;
 mod data_export_dialogs;
 mod export_figure;
 mod export_office;
+mod help_modals;
 mod helpers;
 mod import_dialogs;
 mod preferences;

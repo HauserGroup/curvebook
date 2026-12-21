@@ -11,6 +11,9 @@ pub const GITHUB_ISSUES_URL: &str = "https://github.com/HauserGroup/curvebook/is
 /// Canonical CurveBook online user manual URL opened from the Help dialog.
 pub const MANUAL_WEBSITE_URL: &str = "https://curvebook.org/manual/latest/index.html";
 
+/// Canonical CurveBook releases page URL opened from the About and Help dialogs.
+pub const RELEASES_WEBSITE_URL: &str = "https://curvebook.org/releases.html";
+
 /// Canonical CurveBook help email link opened from the About dialog.
 pub const HELP_MAILTO_URL: &str = "mailto:jakob@curvebook.org";
 
@@ -38,6 +41,7 @@ pub(crate) fn validate_external_url_with_doi(url: &str, concept_doi: Option<&str
     if url == GITHUB_FEEDBACK_URL
         || url == GITHUB_ISSUES_URL
         || url == MANUAL_WEBSITE_URL
+        || url == RELEASES_WEBSITE_URL
         || url == CURVEBOOK_CITATION.repository_url
         || url == HELP_MAILTO_URL
     {

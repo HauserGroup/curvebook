@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
-use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
@@ -18,6 +17,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
+use super::help_modals::{render_help_links_body, render_user_manual_body};
 use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
 
 /// Active shell action dialog rendered through [`super::render_app_modal`].
@@ -335,8 +335,8 @@ pub(crate) fn render_shell_action_modal(
         ShellActionModal::DecimalFormat(_) => ("dialog.table.decimal_format", tr(locale, "dialog.decimal_format.title").to_owned(), 420.0),
         ShellActionModal::RecodeLevels { .. } => ("dialog.table.recode_levels", String::from("Recode Levels"), 480.0),
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
-        ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 640.0),
-        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 440.0),
+        ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 736.0),
+        ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 496.0),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -357,12 +357,18 @@ pub(crate) fn render_shell_action_modal(
     spec.scroll_id_salt = Some(egui::Id::unique((widget_id, "scroll")));
     spec.min_size = Vec2::new(inner_w, 0.0);
     spec.max_size = Vec2::new(inner_w, max_h);
-    spec.show_close_x = true;
-    spec.close_widget_id = Some(&close_wid);
-    spec.close_label = Some(close_lbl);
-    spec.post_header_space = 4.0;
-    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false };
-    spec.scroll_max_height = Some((max_h - 110.0).max(120.0));
+    spec.render_default_title = !is_manual;
+    spec.header_bottom_space = if is_manual { 0.0 } else { spec.header_bottom_space };
+    spec.show_close_x = !is_manual;
+    spec.close_widget_id = (!is_manual).then_some(close_wid.as_str());
+    spec.close_label = (!is_manual).then_some(close_lbl);
+    spec.post_header_space = if is_manual { 0.0 } else { 4.0 };
+    spec.scroll_mode = if is_manual {
+        ModalScrollMode::None
+    } else {
+        ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: (inner_w - body_w).max(0.0), always_visible: false }
+    };
+    spec.scroll_max_height = if is_manual { None } else { Some((max_h - 110.0).max(120.0)) };
 
     let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);
     let out = show_modal_shell(
@@ -372,7 +378,7 @@ pub(crate) fn render_shell_action_modal(
         spec,
         &mut shared,
         |_, _, _| {},
-        |ui, _w, _h, meta, (dialog_ref, _, _, can_commit_ref, enter_ref, intents)| {
+        |ui, _w, _h, meta, (dialog_ref, close_ref, _, can_commit_ref, enter_ref, intents)| {
             **can_commit_ref = match &mut **dialog_ref {
                 ShellActionModal::ReorderSheets { section, items, selected_idx } => {
                     render_reorder_body(ui, doc, tokens, meta, section, items, selected_idx)
@@ -412,19 +418,26 @@ pub(crate) fn render_shell_action_modal(
                     mv_role_idx,
                 ),
                 ShellActionModal::UserManual { section } => {
-                    render_user_manual_body(ui, app, tokens, body_w, meta, section, intents);
+                    if render_user_manual_body(ui, close_lbl, tokens, inner_w, meta, section) {
+                        **close_ref = true;
+                    }
                     false
                 }
                 ShellActionModal::HelpLinks => {
-                    render_help_links_body(ui, app, tokens, body_w, meta, intents);
+                    if render_help_links_body(ui, close_lbl, tokens, inner_w, meta, intents) {
+                        **close_ref = true;
+                    }
                     false
                 }
             };
         },
         |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
+            if is_manual {
+                return;
+            }
             ui.add_space(8.0);
             let leading: &[&str] = &[];
-            let trailing: &[&str] = if is_manual { &[close_lbl] } else { &[cancel_lbl, commit_lbl] };
+            let trailing: &[&str] = &[cancel_lbl, commit_lbl];
             let can_commit_val = **can_commit_ref;
             let mut footer_ctx = (&mut **keep_ref, &**dialog_ref, &mut **close_ref);
             render_trailing_modal_footer(
@@ -437,26 +450,6 @@ pub(crate) fn render_shell_action_modal(
                 &mut footer_ctx,
                 |_, _, _| {},
                 |ui, meta, (keep_ref, dlg_ref, close_ref)| {
-                    if is_manual {
-                        if app_button(
-                            ui,
-                            meta,
-                            AppBtn {
-                                widget_id: "modal.ok",
-                                label: close_lbl,
-                                command_id: None,
-                                selected: true,
-                                enabled: true,
-                                disabled_reason: None,
-                            },
-                            tokens,
-                        )
-                        .clicked()
-                        {
-                            **close_ref = true;
-                        }
-                        return;
-                    }
                     if app_button(
                         ui,
                         meta,
@@ -955,260 +948,6 @@ fn render_insert_body(
         }
         col_title.trim().len() <= curvebook_doc::MAX_TITLE_BYTES
     }
-}
-
-fn format_env_info() -> String {
-    let ver = env!("CARGO_PKG_VERSION");
-    let sha = option_env!("CURVEBOOK_BUILD_SHA").unwrap_or("dev");
-    format!("CurveBook {ver} ({sha})\nOS: {} ({})", std::env::consts::OS, std::env::consts::ARCH)
-}
-
-fn render_feedback_section(
-    ui: &mut egui::Ui,
-    app: &UiApp,
-    tokens: &Tokens,
-    body_w: f32,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
-    let card_stroke = egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
-    ui.label(
-        egui::RichText::new("Feedback & Support").font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong),
-    );
-    ui.add_space(4.0);
-    egui::Frame::new()
-        .fill(tokens.surface_recessed)
-        .stroke(card_stroke)
-        .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_lg))
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width((body_w - 24.0).max(160.0));
-            ui_kit::wrapped_prose(
-                ui,
-                egui::RichText::new("Found a bug, numerical edge case, or missing workflow? Open an issue on GitHub or email Jakob directly.")
-                    .size(tokens.metrics.font_ui_small_pt)
-                    .color(tokens.text_muted),
-            );
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "dialog.help.github_issues",
-                        label: "GitHub Issues ↗",
-                        command_id: None,
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
-                    intents.push(UiIntent::OpenGitHubIssues);
-                }
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "dialog.help.email",
-                        label: "Email jakob@curvebook.org",
-                        command_id: None,
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
-                    intents.push(UiIntent::OpenHelpEmail);
-                }
-                let copied_id = egui::Id::unique(("egui_shell_app_modal", "dialog.help.env_copied"));
-                let copied = ui.ctx().data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
-                let copy_lbl = if copied { "Copied Env Info" } else { "Copy Env Info" };
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "dialog.help.copy_env",
-                        label: copy_lbl,
-                        command_id: None,
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                    && !ui.ctx().will_discard()
-                {
-                    let status = app
-                        .write_clipboard_text(&format_env_info())
-                        .unwrap_or_else(|err| crate::os_integration::OsAdapterStatus::unavailable("os-pasteboard", err));
-                    ui.ctx().data_mut(|d| d.insert_temp(copied_id, status.available));
-                }
-            });
-        });
-}
-
-fn render_user_manual_body(
-    ui: &mut Ui,
-    app: &UiApp,
-    tokens: &Tokens,
-    body_w: f32,
-    meta: &mut FrameInspectMeta,
-    section: &mut usize,
-    intents: &mut PendingUiIntents,
-) {
-    const SECTIONS: [(&str, &str); 5] = [
-        (
-            "1. Tables & Archetypes",
-            "CurveBook supports eight scientific table structures: XY (dose-response & curves), Column (one-way groups), Grouped (two-factor designs), Contingency (counts), Survival (time-to-event), Parts of Whole, Multiple Variables (regression, PCA, clustering), and Nested (hierarchical biological/technical units).\n\nUse Insert > Insert Column or Rows… to expand tables cleanly, Change > Decimal Format… to set display precision, and Info sheets to store linked experiment constants.",
-        ),
-        (
-            "2. Variables & Formulas",
-            "In Multiple Variables tables, assign roles (Continuous, Categorical, Label), recode categorical levels via Change > Recode Levels…, or add live Calculated Variables (`= [Dose] / [Weight]`).\n\nLive Paste Link and row/column exclusions maintain upstream-to-downstream provenance across the project.",
-        ),
-        (
-            "3. Analyses & Curve Fitting",
-            "Use Analyze or the Quick Analysis toolbar presets matched to your active table archetype.\n\nEach Result sheet tracks its source data, parameters, exclusion count, and diagnostics. Click Save as Default for Future Analyses in parameter dialogs to persist statistical method preferences across new analyses. Derived numeric result tables (such as Normalize or Transform) can be extracted or chained into downstream analyses and graphs.",
-        ),
-        (
-            "4. Graphs, Annotations & Text",
-            "Select any data table or graph and click Format Graph or Format Points to customize symbols, lines, error bars, and axes — linked Data/MV tables resolve automatically to their graphs.\n\nUse Insert > Insert Object… > Link Constant to embed live Info/Analysis constants inside titles, text boxes, and layout callouts, and use Compact Letter Display or Pairwise Brackets for post-hoc comparisons. Select any Text Box or Layout Callout to adjust font, size, weight, color, and alignment.",
-        ),
-        (
-            "5. Keyboard Shortcuts & Export",
-            "Press Cmd/Ctrl+K to open the Command Palette for any action or command ID.\n\nExport publication figures cleanly to SVG, PDF, PNG, TIFF, or EMF, and share tabular data or scripts offline without network dependencies or telemetry.",
-        ),
-    ];
-
-    if *section >= SECTIONS.len() {
-        *section = 0;
-    }
-    ui.horizontal_wrapped(|ui| {
-        for (idx, (tab_lbl, _)) in SECTIONS.iter().enumerate() {
-            if app_button(
-                ui,
-                meta,
-                AppBtn {
-                    widget_id: &format!("dialog.help.manual.sec.{idx}"),
-                    label: tab_lbl,
-                    command_id: None,
-                    selected: *section == idx,
-                    enabled: true,
-                    disabled_reason: None,
-                },
-                tokens,
-            )
-            .clicked()
-            {
-                *section = idx;
-            }
-        }
-    });
-    ui.add_space(8.0);
-    let (heading, body) = SECTIONS[*section];
-    ui.label(egui::RichText::new(heading).strong().size(tokens.metrics.font_ui_section_pt));
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(body).color(tokens.text_primary));
-    ui.add_space(12.0);
-    render_feedback_section(ui, app, tokens, body_w, meta, intents);
-}
-
-fn render_help_links_body(ui: &mut egui::Ui, app: &UiApp, tokens: &Tokens, body_w: f32, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents) {
-    let entries = [(
-        "dialog.help.website",
-        crate::egui_shell::icons::IconId::Globe,
-        Some(crate::egui_shell::icons::ToolbarIconInk::Cyan),
-        "CurveBook Manual ↗",
-        "curvebook.org/manual/latest/index.html",
-        crate::os_integration::MANUAL_WEBSITE_URL,
-        UiIntent::OpenManualWebsite,
-    )];
-
-    ui.spacing_mut().item_spacing.y = 8.0;
-    let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
-    for (wid, icon_id, ink, title, url_short, full_url, intent) in entries {
-        let card_h = 52.0_f32;
-        let (rect, mut resp) = ui.allocate_exact_size(egui::Vec2::new(body_w, card_h), egui::Sense::click());
-        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let hovered = resp.hovered();
-        let bg = if hovered { tokens.hover_bg } else { tokens.surface_recessed };
-        let stroke = if resp.has_focus() {
-            egui::Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-        } else {
-            egui::Stroke::new(tokens.metrics.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge })
-        };
-        ui_kit::paint_rect_snapped(ui.painter(), rect, egui::CornerRadius::same(tokens.metrics.radius_lg), bg, stroke, egui::StrokeKind::Inside);
-
-        let icon_center = egui::Pos2::new(rect.left() + 24.0, rect.center().y);
-        let icon_fg = if hovered { tokens.text_strong } else { tokens.icon };
-        if let Some(ink) = ink {
-            let pal = crate::egui_shell::icons::IconPalette::toolbar_solid(tokens, ink, true, false);
-            crate::egui_shell::icons::paint_icon_with_palette_at(
-                ui.painter(),
-                icon_center,
-                20.0,
-                icon_id,
-                crate::egui_shell::icons::IconWeight::Toolbar,
-                pal,
-            );
-        } else {
-            crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, 20.0, icon_id, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
-        }
-
-        let text_left = rect.left() + 46.0;
-        let text_max_w = (rect.right() - 12.0 - text_left).max(40.0);
-        let title_col = tokens.text_strong;
-        let (title_galley, _) =
-            ui_kit::elided_galley(ui.painter(), title, egui::FontId::proportional(tokens.metrics.font_ui_body_pt), title_col, text_max_w, false);
-        let sub_text = format!("Opens in browser  ·  {url_short}");
-        let (sub_galley, _) = ui_kit::elided_galley(
-            ui.painter(),
-            &sub_text,
-            egui::FontId::proportional(tokens.metrics.font_ui_small_pt),
-            tokens.text_muted,
-            text_max_w,
-            false,
-        );
-        let total_text_h = title_galley.size().y + 2.0 + sub_galley.size().y;
-        let y0 = rect.center().y - total_text_h * 0.5;
-        let clip = ui.painter().with_clip_rect(rect.shrink2(egui::Vec2::new(8.0, 2.0)));
-        clip.galley(egui::Pos2::new(text_left, y0), title_galley.clone(), title_col);
-        clip.galley(egui::Pos2::new(text_left, y0 + title_galley.size().y + 2.0), sub_galley, tokens.text_muted);
-
-        let a11y = format!("{title} (opens in browser)");
-        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Link, true, a11y.clone()));
-        let summary_tip = format!("Opens {full_url} in your browser");
-        let resp =
-            ui_kit::show_tooltip(&resp, tokens, ui_kit::TooltipSpec { title, shortcut: None, summary: Some(&summary_tip), disabled_reason: None });
-        meta.record_response(
-            ui,
-            &resp,
-            crate::egui_shell::FrameInspectEntryInput {
-                widget_id: wid,
-                role: "link",
-                label: title,
-                command_id: None,
-                value: None,
-                enabled: true,
-                disabled_reason: None,
-                z_layer: ZLayer::ModalDialog,
-                ellipsized: false,
-                full_label: None,
-            },
-        );
-        if resp.clicked() {
-            intents.push(intent);
-        }
-    }
-
-    ui.add_space(4.0);
-    render_feedback_section(ui, app, tokens, body_w, meta, intents);
 }
 
 fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIntents) {

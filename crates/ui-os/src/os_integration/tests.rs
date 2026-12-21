@@ -318,6 +318,11 @@ fn url_opener_enforces_github_allowlist_and_guards_headless_launch() -> Result<(
     let repo_status = stub.open_external_url(curvebook_doc::CURVEBOOK_CITATION.repository_url)?;
     assert!(repo_status.available);
     assert_eq!(stub.last_url().as_deref(), Some(curvebook_doc::CURVEBOOK_CITATION.repository_url));
+    let releases_status = stub.open_external_url(super::RELEASES_WEBSITE_URL)?;
+    assert!(releases_status.available);
+    assert_eq!(stub.last_url().as_deref(), Some(super::RELEASES_WEBSITE_URL));
+    assert!(stub.open_external_url("https://curvebook.org/releases.html?v=0.2.0").is_err());
+    assert!(stub.open_external_url("https://curvebook.org/releases.html#v=0.2.0").is_err());
     assert!(stub.open_external_url("https://doi.org/10.5281/zenodo.9999999").is_err());
     assert!(super::validate_external_url_with_doi("https://doi.org/10.5281/zenodo.1234567", Some("10.5281/zenodo.1234567")).is_ok());
     assert!(super::validate_external_url_with_doi("https://doi.org/10.5281/zenodo.9999999", Some("10.5281/zenodo.1234567")).is_err());

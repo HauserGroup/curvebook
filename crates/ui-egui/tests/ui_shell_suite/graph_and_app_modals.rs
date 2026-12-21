@@ -4689,7 +4689,7 @@ fn backed_shell_commands_and_text_formatting_round_trip() -> TestRes {
             if let Some((wid, txt)) = textbox {
                 set_textbox(&mut drv, wid, txt)?;
             }
-            drv.click_widget_id("modal.ok")?;
+            drv.click_widget_id(if cmd == "app.manual" { "dialog.help.manual.close" } else { "modal.ok" })?;
         }
         assert_eq!(drv.state().app.document().data_sheets.first().map(|s| s.id.as_str()), Some("xy-cmd"));
         assert!(data_sheet(&drv.state().app, "xy-cmd")?.archetype.row_count() >= 5);
