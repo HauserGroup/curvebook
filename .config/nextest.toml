@@ -35,6 +35,13 @@ threads-required = "num-test-threads"
 filter = 'package(=curvebook-ui-os) & test(=os_integration::tests::r1_s11_08_write_os_pasteboard_with_does_not_wait_on_backgrounded_child_stdio)'
 threads-required = "num-test-threads"
 
+# Tight sub-second wall-clock bounds (50ms–500ms) for adversarial linear-time scaling, budget
+# rejection, and control-socket deadline wakeups: run without concurrent CPU contention on shared
+# CI runners while keeping every assertion threshold intact.
+[[profile.ci.overrides]]
+filter = '(package(=curvebook-text) & (test(/^markup::tests::(parse_markup_unmatched_asterisks_scale_linearly|parse_markup_unclosed_angles_and_underscore_runs_are_linear_time|parse_markup_adversarial_unclosed_delimiters_complete_in_linear_time|textbox_directives_and_style_patch_cap_nesting_and_sanitize_font_family)$/) | test(/(^|::)r1_s09_10_(exponential_64_pow_8_compound_tree_stops_within_budget|self_referential_and_cyclic_compound_glyphs_return_none)$/))) | (package(=curvebook-render) & test(=rasterizer::tests::off_canvas_dashed_lines_render_fast_and_preserve_phase)) | (package(=curvebook-fit) & test(/(^|::)aud_03_01_02_dsl_branch_and_special_fn_budgets$/)) | (package(=curvebook-format) & test(/(^|::)csv_quoted_asterisks_and_detect_bounds$/)) | (package(=curvebook-ui-egui) & test(/^control_io::transport::tests::/))'
+threads-required = "num-test-threads"
+
 # Max-project-cell (26M–50M cell) and near-archive-limit budget guard tests each allocate hundreds
 # of MiB to several GiB of storage (plus undo snapshots). Running them concurrently on a 16 GB CI
 # runner causes heavy swap thrashing or Linux OOM-killer `SIGKILL` / runner shutdown; serialize them.
