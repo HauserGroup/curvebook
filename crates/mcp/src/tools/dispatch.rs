@@ -14,7 +14,7 @@ use super::catalog::handle_command_list;
 use super::inspect::handle_doc_inspect;
 use super::live_control::{execute_remote_command, is_ui_catalog_command, ui_command_requires_attach_error};
 use super::{
-    MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_required_non_empty,
+    MAX_TOOL_RESULT_WIRE_BYTES, McpServerState, ToolCallError, ToolCallResult, deserialize_args, trim_opt_non_empty, trim_required_non_empty,
     validate_command_params_value,
 };
 use crate::errors::{self, StructuredErrorPayload};
@@ -50,6 +50,21 @@ where
     }
 }
 
+/// Resolve legacy core MCP tool aliases (`doc_inspect`, `export`, `command_list`, `command_run`,
+/// `command_batch`) to their canonical `verb_noun` names so `tools/call`, resource-change checks,
+/// and async task eligibility share one single source of truth.
+#[must_use]
+pub(crate) fn canonical_core_tool_name(name: &str) -> &str {
+    match name {
+        "doc_inspect" => "inspect_project",
+        "export" => "export_file",
+        "command_list" => "list_commands",
+        "command_run" => "run_command",
+        "command_batch" => "run_command_batch",
+        other => other,
+    }
+}
+
 fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value) -> Result<ToolCallResult, ToolCallError> {
     let args = arguments.as_object().ok_or_else(|| ToolCallError::InvalidParams(String::from("tool arguments must be an object")))?;
 
@@ -60,15 +75,16 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
         return Err(ToolCallError::UnknownTool(name.to_owned()));
     }
 
-    match name {
-        "doc_inspect" => handle_doc_inspect(state, args),
+    match canonical_core_tool_name(name) {
+        "create_project" => handle_create_project(state, args),
+        "inspect_project" => handle_doc_inspect(state, args),
         "open_file" => formats::handle_open_file(state, args),
         "save_file" => formats::handle_save_file(state, args),
-        "command_list" => handle_command_list(state, args),
-        "command_run" => handle_command_run(state, args),
-        "command_batch" => handle_command_batch(state, args),
+        "list_commands" => handle_command_list(state, args),
+        "run_command" => handle_command_run(state, args),
+        "run_command_batch" => handle_command_batch(state, args),
         "render_preview" => formats::handle_render_preview(state, args),
-        "export" => formats::handle_export(state, args),
+        "export_file" => formats::handle_export(state, args),
         "list_toolsets" => toolsets::handle_list_toolsets(state, args),
         "enable_toolset" => toolsets::handle_enable_toolset(state, args),
         _ => {
@@ -80,6 +96,80 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
             Err(ToolCallError::UnknownTool(name.to_owned()))
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateProjectArgs {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    discard_unsaved: Option<bool>,
+}
+
+fn handle_create_project(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
+    let parsed: CreateProjectArgs = deserialize_args("create_project", args)?;
+    let title = trim_opt_non_empty(parsed.title, "title")?;
+    let discard_unsaved = parsed.discard_unsaved.unwrap_or(true);
+    let cancel = state.current_cancel_token();
+    if cancel.load(Ordering::Acquire) {
+        return Ok(errors::result_from_engine_error(&EngineError::with_code(ErrorCode::Cancelled, "create_project cancelled").with_retryable(true)));
+    }
+
+    let params = match title.as_deref() {
+        Some(t) => json!({ "title": t }),
+        None => json!({}),
+    };
+
+    if let Some(port) = state.control_port() {
+        let was_dirty = match state.send_live_control("doc.inspect", json!({})) {
+            Ok(snap) => snap.get("dirty").and_then(Value::as_bool).unwrap_or(false),
+            Err(err) => return Ok(errors::result_from_payload(&err)),
+        };
+        if was_dirty && !discard_unsaved {
+            let err = EngineError::with_code(ErrorCode::Conflict, "active project has unsaved changes; refusing to discard").with_remediation(
+                "Save changes with `save_file` first, or call `create_project` with `discard_unsaved: true` to discard unsaved edits.",
+            );
+            return Ok(errors::result_from_engine_error(&err));
+        }
+        let remote = match execute_remote_command(state, "project.new", params) {
+            Ok(v) => v,
+            Err(err) => return Ok(errors::result_from_payload(&err)),
+        };
+        let created_title =
+            remote.pointer("/payload/title").and_then(Value::as_str).map(str::to_owned).or(title).unwrap_or_else(|| String::from("Untitled Project"));
+        let dirty = remote.get("dirty").and_then(Value::as_bool).unwrap_or(false);
+        return ToolCallResult::ok_json(&json!({
+            "created": true,
+            "mode": "live_attach",
+            "control_port": port,
+            "title": created_title,
+            "file_path": Value::Null,
+            "dirty": dirty,
+            "total_sheet_count": 0,
+            "discarded_unsaved": was_dirty,
+        }));
+    }
+
+    let was_dirty = state.session().is_dirty();
+    if was_dirty && !discard_unsaved {
+        let err = EngineError::with_code(ErrorCode::Conflict, "active project has unsaved changes; refusing to discard")
+            .with_remediation("Save changes with `save_file` first, or call `create_project` with `discard_unsaved: true` to discard unsaved edits.");
+        return Ok(errors::result_from_engine_error(&err));
+    }
+
+    if let Err(err) = execute_single_command(state, "project.new", params) {
+        return Ok(errors::result_from_engine_error(&err));
+    }
+    let doc = state.session().document();
+    ToolCallResult::ok_json(&json!({
+        "created": true,
+        "title": doc.title,
+        "file_path": state.session().file_path().map(|p| p.display().to_string()),
+        "dirty": state.session().is_dirty(),
+        "total_sheet_count": doc.total_sheet_count(),
+        "discarded_unsaved": was_dirty,
+    }))
 }
 
 /// Encode an executed command's outcome within the MCP inline budget.
@@ -99,7 +189,7 @@ fn encode_bounded_command_result(command_id: &str, val: Value) -> Result<ToolCal
         ),
     )
     .with_remediation(
-        "The command was applied: do not re-run it when `mutated` is true. Inspect the result with `doc_inspect`, write large artifacts to a guarded `path` with `return_bytes: false`, or narrow queries using `tab_id`, `max_rows`, or `include_curves: false`.",
+        "The command was applied: do not re-run it when `mutated` is true. Inspect the result with `inspect_project`, write large artifacts to a guarded `path` with `return_bytes: false`, or narrow queries using `tab_id`, `max_rows`, or `include_curves: false`.",
     )
     .with_details(json!({
         "command_id": command_id,
@@ -127,7 +217,7 @@ pub(crate) struct CommandRunArgs {
 }
 
 fn handle_command_run(state: &mut McpServerState, args: &Map<String, Value>) -> Result<ToolCallResult, ToolCallError> {
-    let parsed: CommandRunArgs = deserialize_args("command_run", args)?;
+    let parsed: CommandRunArgs = deserialize_args("run_command", args)?;
     let command_id = trim_required_non_empty(parsed.command_id, "command_id")?;
     let params = validate_command_params_value(parsed.params)?;
     match execute_single_command(state, &command_id, params) {
@@ -155,9 +245,9 @@ pub(super) fn execute_single_command(state: &mut McpServerState, command_id: &st
     let Some(spec) = registry().get(command_id) else {
         let suggestions = suggest_command_ids(command_id);
         let hint = if suggestions.is_empty() {
-            String::from("Call `command_list` to discover available engine and UI commands.")
+            String::from("Call `list_commands` to discover available engine and UI commands.")
         } else {
-            format!("Did you mean: {}? Inspect schemas with `command_list({{\"command_id\":\"<id>\"}})`.", suggestions.join(", "))
+            format!("Did you mean: {}? Inspect schemas with `list_commands({{\"command_id\":\"<id>\"}})`.", suggestions.join(", "))
         };
         return Err(EngineError::with_code(ErrorCode::NotFound, format!("unknown command `{command_id}`"))
             .with_remediation(hint)
@@ -173,7 +263,7 @@ pub(super) fn execute_single_command(state: &mut McpServerState, command_id: &st
         .map_err(|mut err| {
             if err.code == ErrorCode::BadInput && err.remediation.is_none() {
                 err.remediation =
-                    Some(format!("Inspect expected fields via `command_list` (`{{\"command_id\":\"{command_id}\",\"include_schemas\":true}}`)."));
+                    Some(format!("Inspect expected fields via `list_commands` (`{{\"command_id\":\"{command_id}\",\"include_schemas\":true}}`)."));
             }
             err
         })?;

@@ -302,10 +302,10 @@ fn build_dose_response_prompt(args: &Map<String, Value>) -> Result<PromptGetResu
 
     let text = format!(
         "Run a reproducible 4PL dose-response workflow on XY sheet '{sheet_id}':\n\
-         1. Inspect the sheet via `doc_inspect` (`{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":20}}`) or read `sheet://{sheet_id}` to confirm X concentrations are log10-transformed.\n\
+         1. Inspect the sheet via `inspect_project` (`{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":20}}`) or read `sheet://{sheet_id}` to confirm X concentrations are log10-transformed.\n\
          2. If concentrations are linear, run `transform.run` with log10 transform on X before fitting.\n\
-         3. Run `fit.run` via `command_run` (or `enable_toolset` group `'analysis'`) with `{{\"sheet_id\":\"fit-1\",\"source_sheet_id\":\"{sheet_id}\",\"equation_id\":\"{equation}\",\"method\":\"rout\",\"identify_unstable_parameters\":true}}` (use `\"method\":\"least_squares\"` for standard OLS or `\"method\":\"rout\"` for automatic ROUT outlier exclusion + OLS refit).\n\
-         4. Inspect compact diagnostics via `doc_inspect` (`{{\"sheet_id\":\"fit-1\",\"include_cells\":true,\"tab_id\":\"nonlinear_parameters\"}}`) or read `result://fit-1?include_curves=false` (omit dense curve sample arrays) to check `LogEC50`/`LogIC50`, HillSlope, R2, outlier flags, and diagnostic `checklist` warnings.\n\
+         3. Run `fit.run` via `run_command` (or `enable_toolset` group `'analysis'`) with `{{\"sheet_id\":\"fit-1\",\"source_sheet_id\":\"{sheet_id}\",\"equation_id\":\"{equation}\",\"method\":\"rout\",\"identify_unstable_parameters\":true}}` (use `\"method\":\"least_squares\"` for standard OLS or `\"method\":\"rout\"` for automatic ROUT outlier exclusion + OLS refit).\n\
+         4. Inspect compact diagnostics via `inspect_project` (`{{\"sheet_id\":\"fit-1\",\"include_cells\":true,\"tab_id\":\"nonlinear_parameters\"}}`) or read `result://fit-1?include_curves=false` (omit dense curve sample arrays) to check `LogEC50`/`LogIC50`, HillSlope, R2, outlier flags, and diagnostic `checklist` warnings.\n\
          5. Overlay the fitted curve on the linked graph via `graph.setRegressionOverlay` and visually verify with `render_preview`."
     );
 
@@ -339,9 +339,9 @@ fn build_two_group_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, 
         "Selecting a two-group comparison for sheet '{sheet_id}' (paired={paired}, parametric={parametric}):\n\
          - Guidance: {recommendation}\n\
          - Steps in CurveBook:\n\
-           1. Read `sheet://{sheet_id}?max_rows=20` (or call `doc_inspect` `{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":20}}`) to check group counts, missing values, and excluded cells.\n\
-           2. Execute `stats.run` via `command_run` (`{{\"command_id\":\"stats.run\",\"params\":{{\"sheet_id\":\"stats-1\",\"source_sheet_id\":\"{sheet_id}\",\"kind\":\"welch_t\"}}}}` or `unpaired_t`/`paired_t`/`mann_whitney`/`wilcoxon`; for 3+ groups use `one_way_anova`/`welch_anova`/`kruskal_wallis`).\n\
-           3. Read `doc_inspect` (`{{\"sheet_id\":\"stats-1\",\"include_cells\":true}}`) or `result://stats-1` to verify assumption diagnostics before plotting comparison brackets via `graph.addComparisonBrackets`."
+           1. Read `sheet://{sheet_id}?max_rows=20` (or call `inspect_project` `{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":20}}`) to check group counts, missing values, and excluded cells.\n\
+           2. Execute `stats.run` via `run_command` (`{{\"command_id\":\"stats.run\",\"params\":{{\"sheet_id\":\"stats-1\",\"source_sheet_id\":\"{sheet_id}\",\"kind\":\"welch_t\"}}}}` or `unpaired_t`/`paired_t`/`mann_whitney`/`wilcoxon`; for 3+ groups use `one_way_anova`/`welch_anova`/`kruskal_wallis`).\n\
+           3. Read `inspect_project` (`{{\"sheet_id\":\"stats-1\",\"include_cells\":true}}`) or `result://stats-1` to verify assumption diagnostics before plotting comparison brackets via `graph.addComparisonBrackets`."
     );
 
     Ok(PromptGetResult {
@@ -366,7 +366,7 @@ fn build_publication_figure_prompt(args: &Map<String, Value>) -> Result<PromptGe
         "Prepare graph/layout '{graph_id}' for '{target_format}' publication export:\n\
          1. Run `graph.preflightCheck` on `{{\"sheet_id\":\"{graph_id}\"}}` to audit font sizes, clipping, overlapping labels, and legend legibility.\n\
          2. Inspect the rendered image via `render_preview` (`dpi: 144` or higher) and check `primitives_count` and `warnings`.\n\
-         3. Export via the `export` tool (`format: \"{target_format}\"`, `sheet_id: \"{graph_id}\"`, `output_path: \"...\"`) using {format_guidance}."
+         3. Export via the `export_file` tool (`format: \"{target_format}\"`, `sheet_id: \"{graph_id}\"`, `output_path: \"...\"`) using {format_guidance}."
     );
 
     Ok(PromptGetResult {
@@ -410,9 +410,9 @@ fn build_anova_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, Stri
     let text = format!(
         "Run a reproducible ANOVA and multiple-comparisons workflow on sheet '{sheet_id}' (design={design}, show_cld={show_cld}):\n\
          - Method guidance: {method_notes}\n\
-         1. Inspect '{sheet_id}' via `doc_inspect` (`{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":20}}`) or `sheet://{sheet_id}?max_rows=20` to verify group sample sizes, missing values, and excluded cells.\n\
-         2. Execute `stats.run` via `command_run` with `{{\"command_id\":\"stats.run\",\"params\":{{\"sheet_id\":\"anova-1\",\"source_sheet_id\":\"{sheet_id}\",\"kind\":\"{stats_kind}\"}}}}`.\n\
-         3. Inspect `doc_inspect` (`{{\"sheet_id\":\"anova-1\",\"include_cells\":true}}`) or `result://anova-1` to review omnibus diagnostics, assumption checks, effect sizes, 95% confidence intervals, and exact multiplicity-adjusted P values / Q values (always report exact P values rather than relying solely on asterisk thresholds or binary P < 0.05 cutoffs).\n\
+         1. Inspect '{sheet_id}' via `inspect_project` (`{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":20}}`) or `sheet://{sheet_id}?max_rows=20` to verify group sample sizes, missing values, and excluded cells.\n\
+         2. Execute `stats.run` via `run_command` with `{{\"command_id\":\"stats.run\",\"params\":{{\"sheet_id\":\"anova-1\",\"source_sheet_id\":\"{sheet_id}\",\"kind\":\"{stats_kind}\"}}}}`.\n\
+         3. Inspect `inspect_project` (`{{\"sheet_id\":\"anova-1\",\"include_cells\":true}}`) or `result://anova-1` to review omnibus diagnostics, assumption checks, effect sizes, 95% confidence intervals, and exact multiplicity-adjusted P values / Q values (always report exact P values rather than relying solely on asterisk thresholds or binary P < 0.05 cutoffs).\n\
          {annotation_step}"
     );
 
@@ -442,9 +442,9 @@ fn build_survival_prompt(args: &Map<String, Value>) -> Result<PromptGetResult, S
     let text = format!(
         "Run a reproducible Kaplan-Meier survival analysis on sheet '{sheet_id}' (compare_test={compare_test}):\n\
          - Test guidance: {test_guidance}\n\
-         1. Inspect '{sheet_id}' via `doc_inspect` (`{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":25}}`) or `sheet://{sheet_id}?max_rows=25` to verify event (`1`) vs. right-censored (`0`) coding and group columns.\n\
-         2. Execute `stats.run` via `command_run` with `{{\"command_id\":\"stats.run\",\"params\":{{\"sheet_id\":\"km-1\",\"source_sheet_id\":\"{sheet_id}\",\"kind\":\"kaplan_meier\",{test_params}}}}}`.\n\
-         3. Inspect `doc_inspect` (`{{\"sheet_id\":\"km-1\",\"include_cells\":true}}`) or `result://km-1` to check median survival times, hazard ratios with 95% confidence intervals, numbers at risk, censoring counts, and exact P values (report exact P values alongside effect sizes and CIs rather than only significance stars).\n\
+         1. Inspect '{sheet_id}' via `inspect_project` (`{{\"sheet_id\":\"{sheet_id}\",\"include_cells\":true,\"max_rows\":25}}`) or `sheet://{sheet_id}?max_rows=25` to verify event (`1`) vs. right-censored (`0`) coding and group columns.\n\
+         2. Execute `stats.run` via `run_command` with `{{\"command_id\":\"stats.run\",\"params\":{{\"sheet_id\":\"km-1\",\"source_sheet_id\":\"{sheet_id}\",\"kind\":\"kaplan_meier\",{test_params}}}}}`.\n\
+         3. Inspect `inspect_project` (`{{\"sheet_id\":\"km-1\",\"include_cells\":true}}`) or `result://km-1` to check median survival times, hazard ratios with 95% confidence intervals, numbers at risk, censoring counts, and exact P values (report exact P values alongside effect sizes and CIs rather than only significance stars).\n\
          4. Configure the linked survival graph (`graph.setKind` / `graph.setAxes`) and visually verify step curves, censoring ticks, and confidence bands with `render_preview`."
     );
 
@@ -462,11 +462,11 @@ fn build_microplate_dose_response_prompt(args: &Map<String, Value>) -> Result<Pr
 
     let text = format!(
         "Run an end-to-end microplate-to-dose-response workflow from '{plate_path}' (response_type={response_type}):\n\
-         1. Import the raw plate readings via `open_file` (`{{\"path\":\"{plate_path}\"}}`; for `.xlsx` workbooks, pass `list_sheets: true` first to identify the readings and layout tabs) and inspect dimensions with `doc_inspect`.\n\
-         2. Map the 96- or 384-well plate into an XY dose-response table via `table.importPlateMap` (`command_run` with `{{\"command_id\":\"table.importPlateMap\",\"params\":{{\"sheet_id\":\"xy-plate\",\"target_kind\":\"XY\",\"subtract_blank_mean\":true}}}}` plus your `source`/`values` and `template`/`label_grid`/`layout_sheet_id` + `x_grid` parameters).\n\
+         1. Import the raw plate readings via `open_file` (`{{\"path\":\"{plate_path}\"}}`; for `.xlsx` workbooks, pass `list_sheets: true` first to identify the readings and layout tabs) and inspect dimensions with `inspect_project`.\n\
+         2. Map the 96- or 384-well plate into an XY dose-response table via `table.importPlateMap` (`run_command` with `{{\"command_id\":\"table.importPlateMap\",\"params\":{{\"sheet_id\":\"xy-plate\",\"target_kind\":\"XY\",\"subtract_blank_mean\":true}}}}` plus your `source`/`values` and `template`/`label_grid`/`layout_sheet_id` + `x_grid` parameters).\n\
          3. Confirm X concentrations are log10-transformed (if linear, run `transform.run` with log10 transform on X).\n\
          4. Fit a 4PL model via `fit.run` (`{{\"sheet_id\":\"fit-plate\",\"source_sheet_id\":\"xy-plate\",\"equation_id\":\"{equation}\",\"method\":\"rout\",\"identify_unstable_parameters\":true}}`).\n\
-         5. Inspect `doc_inspect` (`{{\"sheet_id\":\"fit-plate\",\"include_cells\":true,\"tab_id\":\"nonlinear_parameters\"}}`) or `result://fit-plate?include_curves=false` for LogEC50/LogIC50, 95% profile CIs, HillSlope, R2, ROUT outlier masks, and exact diagnostic checklist items.\n\
+         5. Inspect `inspect_project` (`{{\"sheet_id\":\"fit-plate\",\"include_cells\":true,\"tab_id\":\"nonlinear_parameters\"}}`) or `result://fit-plate?include_curves=false` for LogEC50/LogIC50, 95% profile CIs, HillSlope, R2, ROUT outlier masks, and exact diagnostic checklist items.\n\
          6. Overlay the fitted curve via `graph.setRegressionOverlay` and verify the figure with `render_preview`."
     );
 
@@ -482,8 +482,8 @@ fn build_import_audit_prompt(args: &Map<String, Value>) -> Result<PromptGetResul
     let text = format!(
         "Import and audit the .pzfx or .prism file at '{path}':\n\
          1. Import the file via `open_file` (`{{\"path\":\"{path}\"}}`) and review every entry in the returned `warnings` array for unsupported constructs, excluded cells, or metadata notes.\n\
-         2. Inspect the imported project inventory with `doc_inspect` (`{{\"detail\":\"standard\"}}`) to verify all data sheets, info sheets, analyses, graphs, and layouts.\n\
-         3. Recompute all derived analyses via `command_run` with `project.recalculate` (`{{\"command_id\":\"project.recalculate\",\"params\":{{}}}}`), then inspect each analysis sheet via `doc_inspect` (`include_cells: true`) or `result://<id>` to check status, exact P values, parameter CIs, and diagnostic checklists.\n\
+         2. Inspect the imported project inventory with `inspect_project` (`{{\"detail\":\"standard\"}}`) to verify all data sheets, info sheets, analyses, graphs, and layouts.\n\
+         3. Recompute all derived analyses via `run_command` with `project.recalculate` (`{{\"command_id\":\"project.recalculate\",\"params\":{{}}}}`), then inspect each analysis sheet via `inspect_project` (`include_cells: true`) or `result://<id>` to check status, exact P values, parameter CIs, and diagnostic checklists.\n\
          4. Run `result.generateReport` on key result sheets if a structured audit summary is needed, and run `graph.preflightCheck` + `render_preview` on every graph sheet to confirm visual fidelity.\n\
          5. Save the verified project as a native `.curvebook` archive via `save_file` (`{{\"path\":\"...curvebook\",\"format\":\"curvebook\"}}`)."
     );

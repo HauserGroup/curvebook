@@ -208,7 +208,7 @@ fn scan_mcp_leaf_string(ctx: McpScanCtx<'_>, ptr: &str, text: &str, out: &mut Ve
         {
             return scan_mcp_json_value(ctx, &format!("{ptr}#json"), &inner, out);
         }
-        if ctx.called_tool == Some("export") && text.contains("<svg") {
+        if matches!(ctx.called_tool, Some("export_file" | "export")) && text.contains("<svg") {
             return out.extend(check_svg_metadata(&format!("{}:{ptr}#svg", ctx.source), text));
         }
     }
@@ -220,13 +220,13 @@ fn scan_mcp_leaf_string(ctx: McpScanCtx<'_>, ptr: &str, text: &str, out: &mut Ve
     if matches!(text, "table_import_prism" | "project_export_prism")
         && ((ctx.method == "tools/list" && ctx.entry_tool == Some(text) && top_field("name"))
             || (ctx.method == "tools/call"
-                && matches!(ctx.called_tool, Some("list_toolsets" | "command_list"))
+                && matches!(ctx.called_tool, Some("list_toolsets" | "list_commands" | "command_list"))
                 && (ptr.ends_with("/name") || ptr.ends_with("/mcp_tool"))))
     {
         return;
     }
     let pol = if ctx.method == "tools/list"
-        && matches!(ctx.entry_tool, Some("open_file" | "save_file" | "export"))
+        && matches!(ctx.entry_tool, Some("open_file" | "save_file" | "export_file" | "export"))
         && ptr.contains("/inputSchema/properties/format/enum/")
         && text == "prism"
     {
@@ -235,7 +235,7 @@ fn scan_mcp_leaf_string(ctx: McpScanCtx<'_>, ptr: &str, text: &str, out: &mut Ve
         && matches!(ctx.entry_tool, Some("table_import_prism" | "project_export_prism"))
         && top_field("description"))
         || (ctx.method == "tools/call"
-            && matches!(ctx.called_tool, Some("list_toolsets" | "command_list" | "ui_inspect"))
+            && matches!(ctx.called_tool, Some("list_toolsets" | "list_commands" | "command_list" | "ui_inspect"))
             && (ptr.ends_with("/command_id") || ptr.ends_with("/id") || ptr.ends_with("/widget_id"))
             && (matches!(text, "table.importPrism" | "project.exportPrism")
                 || text.ends_with(".table.importPrism")

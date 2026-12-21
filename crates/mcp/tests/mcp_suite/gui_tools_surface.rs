@@ -248,18 +248,18 @@ fn normal_mode_preserves_defaults_and_supports_progressive_gui_toolset() {
     );
 
     let names: Vec<String> = list_tools_for_state(&state).into_iter().map(|t| t.name).collect();
-    assert_eq!(names.len(), 17);
+    assert_eq!(names.len(), 18);
     for expected in GUI_TOOL_NAMES {
         assert!(names.contains(&expected.to_owned()), "missing gui tool {expected}");
     }
 
     let disable_reply = call_ok_json(&mut state, "enable_toolset", json!({ "group": "gui", "enabled": false })).expect("disable gui");
     assert_eq!(disable_reply["enabled_groups"], json!([]));
-    assert_eq!(list_tools_for_state(&state).len(), 10);
+    assert_eq!(list_tools_for_state(&state).len(), 11);
 
     let (host, _) = RecordingGuiHost::new();
     let mut hosted = McpServerState::with_gui_host(Box::new(host));
-    assert_eq!(list_tools_for_state(&hosted).len(), 17);
+    assert_eq!(list_tools_for_state(&hosted).len(), 18);
     run_tool_cases(
         &mut hosted,
         &[

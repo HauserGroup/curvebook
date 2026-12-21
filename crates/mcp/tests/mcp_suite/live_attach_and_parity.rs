@@ -213,7 +213,7 @@ fn schema_open_file_docs_url_append_and_export_parity() -> TestResult {
         assert!(append_desc.contains(needle), "open_file.append missing '{needle}': {append_desc}");
     }
 
-    let export = tools.iter().find(|t| t.name == "export").ok_or("missing export tool")?;
+    let export = tools.iter().find(|t| t.name == "export_file").ok_or("missing export_file tool")?;
     let format_enum: Vec<&str> = export
         .input_schema
         .pointer("/properties/format/enum")

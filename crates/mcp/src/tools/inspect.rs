@@ -232,7 +232,7 @@ pub(super) fn handle_doc_inspect(state: &mut McpServerState, args: &Map<String, 
         let Some(section) = doc.sheet_section(&target) else {
             return Ok(errors::result_from_code(
                 ErrorCode::NotFound,
-                format!("sheet '{}' not found; call `doc_inspect` with no `sheet_id` to list valid sheet IDs", target.as_str()),
+                format!("sheet '{}' not found; call `inspect_project` with no `sheet_id` to list valid sheet IDs", target.as_str()),
             ));
         };
         let sec_name = match section {
@@ -293,7 +293,7 @@ fn inspect_single_sheet(
     let Some(section) = doc.sheet_section(target) else {
         return Ok(errors::result_from_code(
             ErrorCode::NotFound,
-            format!("sheet '{}' not found; call `doc_inspect` with no `sheet_id` to list valid sheet IDs", target.as_str()),
+            format!("sheet '{}' not found; call `inspect_project` with no `sheet_id` to list valid sheet IDs", target.as_str()),
         ));
     };
     let full_detail = detail == InspectDetail::Full;

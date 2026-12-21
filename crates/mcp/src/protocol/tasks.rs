@@ -604,9 +604,9 @@ fn parse_optional_ttl_ms(obj: &Map<String, Value>) -> Result<Option<u64>, &'stat
 /// Return `true` when `tool_name` (and its `arguments`) represents a potentially long-running
 /// analysis, curve-fit, transform, or batch operation eligible for async task execution.
 pub(crate) fn is_task_eligible_tool(tool_name: &str, arguments: &Value) -> bool {
-    match tool_name {
-        "command_batch" => is_task_eligible_batch(arguments),
-        "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_some_and(is_task_eligible_command_id),
+    match crate::tools::canonical_core_tool_name(tool_name) {
+        "run_command_batch" => is_task_eligible_batch(arguments),
+        "run_command" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_some_and(is_task_eligible_command_id),
         _ => crate::toolsets::find_command_spec_by_tool_name(tool_name).is_some_and(|spec| is_task_eligible_command_id(spec.id)),
     }
 }

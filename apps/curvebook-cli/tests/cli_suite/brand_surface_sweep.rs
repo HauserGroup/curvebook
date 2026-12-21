@@ -478,9 +478,9 @@ fn check_mcp_headless_mode(session: Session, hits: &mut Vec<BrandHit>) -> Result
     }
     hits.extend(check_mcp_rpc_response("mcp:headless:tools/list:all", "tools/list", None, &all_tools));
 
-    let cmd_list = send_mcp_rpc(&mut state, "tools/call", serde_json::json!({ "name": "command_list", "arguments": { "include_ui": true } }))?;
-    ensure_mcp_ok("headless:command_list", &cmd_list)?;
-    hits.extend(check_mcp_rpc_response("mcp:headless:command_list", "tools/call", Some("command_list"), &cmd_list));
+    let cmd_list = send_mcp_rpc(&mut state, "tools/call", serde_json::json!({ "name": "list_commands", "arguments": { "include_ui": true } }))?;
+    ensure_mcp_ok("headless:list_commands", &cmd_list)?;
+    hits.extend(check_mcp_rpc_response("mcp:headless:list_commands", "tools/call", Some("list_commands"), &cmd_list));
 
     check_mcp_resources_and_prompts(&mut state, "mcp:headless", hits)?;
     check_mcp_headless_previews_and_inspect(&mut state, hits)?;
@@ -488,15 +488,18 @@ fn check_mcp_headless_mode(session: Session, hits: &mut Vec<BrandHit>) -> Result
 }
 
 fn check_mcp_headless_previews_and_inspect(state: &mut McpServerState, hits: &mut Vec<BrandHit>) -> Result<(), String> {
-    let overview = send_mcp_rpc(state, "tools/call", serde_json::json!({ "name": "doc_inspect", "arguments": {} }))?;
-    ensure_mcp_ok("headless:doc_inspect", &overview)?;
-    hits.extend(check_mcp_rpc_response("mcp:headless:doc_inspect:root", "tools/call", Some("doc_inspect"), &overview));
+    let overview = send_mcp_rpc(state, "tools/call", serde_json::json!({ "name": "inspect_project", "arguments": {} }))?;
+    ensure_mcp_ok("headless:inspect_project", &overview)?;
+    hits.extend(check_mcp_rpc_response("mcp:headless:inspect_project:root", "tools/call", Some("inspect_project"), &overview));
 
     for sid in ["data-1", "info-1", "res-1", "graph-1", "layout-1"] {
-        let sheet_ins =
-            send_mcp_rpc(state, "tools/call", serde_json::json!({ "name": "doc_inspect", "arguments": { "sheet_id": sid, "include_cells": true } }))?;
-        ensure_mcp_ok("headless:doc_inspect:sheet", &sheet_ins)?;
-        hits.extend(check_mcp_rpc_response(&format!("mcp:headless:doc_inspect:{sid}"), "tools/call", Some("doc_inspect"), &sheet_ins));
+        let sheet_ins = send_mcp_rpc(
+            state,
+            "tools/call",
+            serde_json::json!({ "name": "inspect_project", "arguments": { "sheet_id": sid, "include_cells": true } }),
+        )?;
+        ensure_mcp_ok("headless:inspect_project:sheet", &sheet_ins)?;
+        hits.extend(check_mcp_rpc_response(&format!("mcp:headless:inspect_project:{sid}"), "tools/call", Some("inspect_project"), &sheet_ins));
     }
 
     for sid in ["graph-1", "layout-1"] {
@@ -510,9 +513,9 @@ fn check_mcp_headless_previews_and_inspect(state: &mut McpServerState, hits: &mu
     }
 
     let svg_export =
-        send_mcp_rpc(state, "tools/call", serde_json::json!({ "name": "export", "arguments": { "format": "svg", "sheet_id": "graph-1" } }))?;
-    ensure_mcp_ok("headless:export:svg", &svg_export)?;
-    hits.extend(check_mcp_rpc_response("mcp:headless:export:svg", "tools/call", Some("export"), &svg_export));
+        send_mcp_rpc(state, "tools/call", serde_json::json!({ "name": "export_file", "arguments": { "format": "svg", "sheet_id": "graph-1" } }))?;
+    ensure_mcp_ok("headless:export_file:svg", &svg_export)?;
+    hits.extend(check_mcp_rpc_response("mcp:headless:export_file:svg", "tools/call", Some("export_file"), &svg_export));
     Ok(())
 }
 
@@ -1413,7 +1416,7 @@ fn check_mcp_json_strict(ctx: &str, method: &str, called_tool: Option<&str>, res
         if let Some(tools) = resp.pointer("/result/tools").and_then(serde_json::Value::as_array) {
             for tool in tools {
                 let name = tool.get("name").and_then(serde_json::Value::as_str).unwrap_or("");
-                if matches!(name, "open_file" | "save_file" | "export") {
+                if matches!(name, "open_file" | "save_file" | "export_file" | "export") {
                     let desc = tool.get("description").and_then(serde_json::Value::as_str).unwrap_or("");
                     if desc.contains(&dot_ext) {
                         let clean_desc = desc.replace(&dot_ext, ".ext");
@@ -1473,7 +1476,7 @@ fn check_mcp_json_strict(ctx: &str, method: &str, called_tool: Option<&str>, res
                 }
             }
         }
-    } else if method == "tools/call" && matches!(called_tool, Some("list_toolsets" | "command_list" | "ui_inspect")) {
+    } else if method == "tools/call" && matches!(called_tool, Some("list_toolsets" | "list_commands" | "command_list" | "ui_inspect")) {
         masked = masked
             .replace(&mcp_tool_id, "table_import_ext")
             .replace(&cmd_id, "table.import_ext")

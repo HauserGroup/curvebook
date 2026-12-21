@@ -432,7 +432,7 @@ fn live_mcp_stdio_smoke_test_initialize_tools_prompts_resources_and_call() -> Te
     assert_eq!(responses.len(), 5);
     assert_eq!((&responses[0]["id"], &responses[0]["result"]["serverInfo"]["name"]), (&json!(1), &json!("curvebook")));
     assert_eq!(responses[1]["id"], json!(2));
-    assert!(responses[1]["result"]["tools"].as_array().ok_or("tools")?.iter().any(|t| t["name"] == json!("doc_inspect")));
+    assert!(responses[1]["result"]["tools"].as_array().ok_or("tools")?.iter().any(|t| t["name"] == json!("inspect_project")));
     assert_eq!(responses[2]["id"], json!(3));
     assert!(!responses[2]["result"]["prompts"].as_array().ok_or("prompts")?.is_empty());
     assert_eq!(responses[3]["id"], json!(4));

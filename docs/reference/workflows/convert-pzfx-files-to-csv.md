@@ -92,7 +92,7 @@ curvebook-cli convert experiment.pzfx experiment.curvebook
 curvebook-cli table.exportCsv --in experiment.curvebook --sheet-id groups --path groups-eu.csv --delimiter ";" --decimal-separator ","
 ```
 
-For semicolon/decimal-comma options and batch flags, see the [CLI reference](../automation/cli.md). In an AI assistant connected via MCP, use `open_file` and `export`, or run the built-in `import_and_audit_legacy_file` prompt.
+For semicolon/decimal-comma options and batch flags, see the [CLI reference](../automation/cli.md). In an AI assistant connected via MCP, use `open_file` and `export_file`, or run the built-in `import_and_audit_legacy_file` prompt.
 
 - **Export options at a glance {#exporting}:**
 

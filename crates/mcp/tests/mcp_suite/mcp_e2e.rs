@@ -29,7 +29,7 @@ fn slice0_handshake_and_catalog(state: &mut McpServerState) -> Result<(), String
     if r0.pointer("/result/protocolVersion") != Some(&json!("2024-11-05"))
         || r0.pointer("/result/serverInfo/name") != Some(&json!("curvebook"))
         || !r0.pointer("/result/capabilities/tools").is_some_and(Value::is_object)
-        || r2.pointer("/result/tools").and_then(Value::as_array).map(Vec::len) != Some(10)
+        || r2.pointer("/result/tools").and_then(Value::as_array).map(Vec::len) != Some(11)
         || !state.is_initialized()
     {
         return Err(format!("unexpected handshake replies: {r0} / {r2}"));

@@ -97,7 +97,7 @@ fn execute_batch_items(state: &mut McpServerState, items: Vec<(String, Value)>, 
                         ),
                     )
                     .with_remediation(
-                        "Do not re-run steps up to `truncated_index`: they were applied. Run the remaining steps in a new batch, inspect the result with `doc_inspect`, or write large artifacts to a guarded `path` with `return_bytes: false`.",
+                        "Do not re-run steps up to `truncated_index`: they were applied. Run the remaining steps in a new batch, inspect the result with `inspect_project`, or write large artifacts to a guarded `path` with `return_bytes: false`.",
                     )
                     .with_details(json!({
                         "command_id": command_id,

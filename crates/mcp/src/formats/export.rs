@@ -36,7 +36,7 @@ fn preview_over_inline_budget(raw_png_bytes: usize) -> Option<ToolCallResult> {
         ErrorCode::ResourceLimit,
         format!("render_preview PNG ({raw_png_bytes} bytes) exceeds maximum inline budget of {MAX_INLINE_EXPORT_BYTES} bytes"),
     )
-    .with_remediation("Lower `dpi`, `width_px`, or `height_px`, or use the `export` tool with `output_path` to write the figure to disk.");
+    .with_remediation("Lower `dpi`, `width_px`, or `height_px`, or use the `export_file` tool with `output_path` to write the figure to disk.");
     Some(errors::result_from_payload(&payload))
 }
 

@@ -64,7 +64,7 @@ The server supports these JSON-RPC methods: `server/discover`, `initialize`, `sh
 
 Stateless `2026-07-28` clients may call `server/discover` without a prior `initialize` handshake to inspect `supportedVersions`, `capabilities` (including the opt-in `io.modelcontextprotocol/tasks` extension), `serverInfo`, `_meta["io.modelcontextprotocol/serverInfo"]`, `instructions`, `ttlMs`, and `cacheScope`.
 
-Opt-in async task execution is available in headless mode for `command_batch` and statistical, fitting, transform, and analysis commands when a `tools/call` request declares `_meta["io.modelcontextprotocol/clientCapabilities"]["extensions"]["io.modelcontextprotocol/tasks"]` (or a `task` object). A batch that includes a file-writing or process-launching step (such as `project.save` or `export.*`) runs synchronously instead, because cancelling a task cannot undo a written file. When async execution runs, the server returns `CreateTaskResult` (`resultType: "task"`, `taskId`, `status: "working"`, `ttlMs`, `pollIntervalMs`), which clients poll with `tasks/get` and can cancel cooperatively with `tasks/cancel`. Synchronous `tools/call` and mid-flight `notifications/progress` remain the default when the tasks extension is not requested.
+Opt-in async task execution is available in headless mode for `run_command_batch` and statistical, fitting, transform, and analysis commands when a `tools/call` request declares `_meta["io.modelcontextprotocol/clientCapabilities"]["extensions"]["io.modelcontextprotocol/tasks"]` (or a `task` object). A batch that includes a file-writing or process-launching step (such as `project.save` or `export.*`) runs synchronously instead, because cancelling a task cannot undo a written file. When async execution runs, the server returns `CreateTaskResult` (`resultType: "task"`, `taskId`, `status: "working"`, `ttlMs`, `pollIntervalMs`), which clients poll with `tasks/get` and can cancel cooperatively with `tasks/cancel`. Synchronous `tools/call` and mid-flight `notifications/progress` remain the default when the tasks extension is not requested.
 
 An example `initialize` request and its response:
 
@@ -98,7 +98,7 @@ Live-attach mode uses these flags and environment variables:
 
 ## Core tools and dynamic toolsets
 
-When the server starts in normal mode, `tools/list` immediately offers the core MCP tools: `doc_inspect`, `open_file`, `save_file`, `command_list`, `command_run`, `command_batch`, `render_preview`, `export`, `list_toolsets`, and `enable_toolset`. Each `command_batch` call accepts up to 1,000 command steps. To load the engine tools for one command group, or to switch the `gui` toolset on or off, call `list_toolsets` and `enable_toolset`. The server then sends `notifications/tools/list_changed`.
+When the server starts in normal mode, `tools/list` immediately offers the core MCP tools: `create_project`, `inspect_project`, `open_file`, `save_file`, `export_file`, `render_preview`, `list_commands`, `run_command`, `run_command_batch`, `list_toolsets`, and `enable_toolset` (legacy names `doc_inspect`, `export`, `command_list`, `command_run`, and `command_batch` remain accepted as backwards-compatible `tools/call` aliases). Each `run_command_batch` call accepts up to 1,000 command steps. Use `list_commands` with `run_command` / `run_command_batch` by default; to load typed per-command engine tools for a command group, or to switch the `gui` toolset on or off, call `list_toolsets` and `enable_toolset`. The server then sends `notifications/tools/list_changed`.
 
 Every tool exposes a human-readable `title` alongside `name` and `description`, and each core tool declares a JSON Schema `outputSchema` describing its `structuredContent` response envelope. Every tool also carries the standard MCP annotations, which CurveBook derives from the effects of the underlying command:
 
@@ -107,25 +107,26 @@ Every tool exposes a human-readable `title` alongside `name` and `description`, 
 - `idempotentHint`: `true` when repeating the call with identical parameters produces the same state.
 - `openWorldHint`: `true` when the tool reads or writes files or launches a process, and `false` for tools that work only in memory. CurveBook never makes outbound network requests.
 
-An example `tools/call` request for `doc_inspect` and its response:
+An example `tools/call` request for `inspect_project` and its response:
 
 ```json
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"doc_inspect","arguments":{"include_cells":false}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_project","arguments":{"include_cells":false}}}
 ```
 
 ```json
 {"id":2,"jsonrpc":"2.0","result":{"content":[{"text":"{\"analyses\":[],\"dirty\":false,\"file_path\":null,\"graphs\":[],\"layouts\":[],\"schema_version\":13,\"sheets\":{\"data\":[],\"info\":[]},\"title\":\"Untitled Project\",\"total_sheet_count\":0,\"variables\":{\"result_scalars\":[]}}","type":"text"}],"isError":false,"structuredContent":{"analyses":[],"dirty":false,"file_path":null,"graphs":[],"layouts":[],"schema_version":13,"sheets":{"data":[],"info":[]},"title":"Untitled Project","total_sheet_count":0,"variables":{"result_scalars":[]}}}}
 ```
 
-In `--control-port` live-attach mode, `doc_inspect` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `doc_inspect` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
+In `--control-port` live-attach mode, `inspect_project` without a `sheet_id` returns `mode: "live_attach"`, `control_port`, a `snapshot` of the live desktop, and the project summary fields. This response ignores `include_cells`. With a `sheet_id`, `inspect_project` returns the details of that sheet, including optional `include_cells` previews, together with `mode` and `control_port`.
 
 The [MCP Tools & Surface Registry](../registry/mcp-tools.html) lists the exact schemas, annotations, and request and response examples for every core tool, every command-group toolset, and every `gui` tool.
 
-## Files: open, save, and export
+## Files: create, open, save, and export
 
+- `create_project` starts a new blank project, closing and discarding any active in-memory project (pass `discard_unsaved: false` to refuse when the active project has unsaved changes).
 - `open_file` opens or imports `.curvebook`, `.curvebook.d`, `.cbtemplate`, `.pzfx` files, `.prism` files, `.xlsx`, `.csv`, and `.tsv`. By default it replaces the open project. Pass `append: true` to merge the incoming sheets into the open project instead; this is the same merge as **File › Merge Project…**.
-- `save_file` writes `.curvebook`, `.curvebook.d`, or `.cbtemplate`. It can also write a data-only `.pzfx` file (`format: "pzfx"`, which requires `path`), or a data-only `.prism` file (which requires `path`). Writing a `.pzfx` or `.prism` file does not change the project's own file path or its unsaved-changes state.
-- `export` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `pptx`, `docx`, `csv`, `tsv`, or `json`, either to disk or inline in the response. It offers the same data-only `.pzfx` and `.prism` options as `save_file`.
+- `save_file` persists native CurveBook projects and templates (`.curvebook`, `.curvebook.d`, or `.cbtemplate`). Native `.curvebook` and `.curvebook.d` saves update the project's file path and clear its unsaved-changes state; `.cbtemplate` writes leave session state unchanged.
+- `export_file` writes a sheet or the whole project as `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `pptx`, `docx`, `csv`, `tsv`, `json`, or data-only `.pzfx` / `.prism` interchange files, either to disk (`output_path`) or inline in the response. Exporting never changes the project's own file path or its unsaved-changes state.
 
 A `.pzfx` or `.prism` export contains only data tables and info sheets (plus data-sheet floating notes for `.prism`); analyses, graphs, and layouts stay in the `.curvebook` project. `.pzfx` export follows the structure of real `.pzfx` files, but it has not been tested in other applications.
 
@@ -166,9 +167,9 @@ An example `resources/read` request:
 
 ### Progress and logging notifications
 
-- **Progress (`notifications/progress`):** Include `_meta.progressToken` (string or number) in `tools/call` parameters to receive mid-flight progress notifications on the active wire framing during `command_batch`, `export`, and `render_preview`.
-- **Logging (`logging/setLevel` and `notifications/message`):** Call `logging/setLevel` with `{"level":"<severity>"}` using RFC 5424 levels (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`). When configured, the server streams `notifications/message` notifications at or above that severity for non-fatal diagnostics such as import warnings from `open_file` and figure or export warnings from `export` and `render_preview`.
+- **Progress (`notifications/progress`):** Include `_meta.progressToken` (string or number) in `tools/call` parameters to receive mid-flight progress notifications on the active wire framing during `run_command_batch`, `export_file`, and `render_preview`.
+- **Logging (`logging/setLevel` and `notifications/message`):** Call `logging/setLevel` with `{"level":"<severity>"}` using RFC 5424 levels (`debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`). When configured, the server streams `notifications/message` notifications at or above that severity for non-fatal diagnostics such as import warnings from `open_file` and figure or export warnings from `export_file` and `render_preview`.
 
 ## Structured error payloads
 
-When a tool call fails, the server sets `result.isError: true` and returns a structured JSON error object with `code`, `category`, `message`, `retryable`, `remediation`, and `details`. A failure inside `command_batch` also includes `failed_index`, `failed_command_id`, and `error`. For the full list of error codes, see the [control protocol and batch reference](control-and-batch.md#error-codes).
+When a tool call fails, the server sets `result.isError: true` and returns a structured JSON error object with `code`, `category`, `message`, `retryable`, `remediation`, and `details`. A failure inside `run_command_batch` also includes `failed_index`, `failed_command_id`, and `error`. For the full list of error codes, see the [control protocol and batch reference](control-and-batch.md#error-codes).

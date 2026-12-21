@@ -46,10 +46,10 @@ pub const LEGACY_INITIALIZE_PROTOCOL_VERSION: &str = "2025-11-25";
 /// Guidance string advertised to MCP clients during `initialize` and `server/discover`.
 pub const SERVER_INSTRUCTIONS: &str = concat!(
     "CurveBook MCP server for scientific tables, statistical analysis, curve fitting, and publication figures. ",
-    "Inspect state with `doc_inspect` (supports `detail: 'compact'|'standard'|'full'`, `sections`, `sheet_id`, `tab_id`, `max_rows`, `max_scalars`) or resources (`sheet://<id>`, `result://<id>?include_curves=false`). ",
-    "Discover commands with `command_list` (`filter`, `group`, `command_id`, `include_schemas`) and `list_toolsets` / `enable_toolset` (emits `notifications/tools/list_changed`). ",
+    "Lifecycle & default workflow: start or reset a blank workspace with `create_project`, open/import files with `open_file`, inspect state with `inspect_project` (supports `detail: 'compact'|'standard'|'full'`, `sections`, `sheet_id`, `tab_id`, `max_rows`, `max_scalars`) or resources (`sheet://<id>`, `result://<id>?include_curves=false`), discover commands with `list_commands` (`filter`, `group`, `command_id`, `include_schemas`), mutate/analyze in memory with `run_command` / `run_command_batch`, preview graphs with `render_preview`, persist native projects with `save_file`, and export figures, tables, or interchange files with `export_file`. ",
+    "Optional progressive toolsets: call `list_toolsets` / `enable_toolset` (emits `notifications/tools/list_changed`) only if you want direct per-command tools or the `gui` toolset exposed in `tools/list`. ",
     "Use `fit.run` `method: 'rout'` + `identify_unstable_parameters: true` for dose-response outlier detection and identifiability diagnostics, inspect tool `annotations` before mutating/filesystem calls, and pass string arguments to `prompts/list` + `prompts/get`. ",
-    "When using the `gui` toolset, prefer `ui_inspect` (AccessKit tree) and `doc_inspect` to verify state, controls, and loaded data; reserve `ui_screenshot` for visual/layout checks and scope `target` (e.g. `'canvas'` or `'dialog'`) when inspecting a single panel or modal. ",
+    "When using the `gui` toolset, prefer `ui_inspect` (AccessKit tree) and `inspect_project` to verify state, controls, and loaded data; reserve `ui_screenshot` for visual/layout checks and scope `target` (e.g. `'canvas'` or `'dialog'`) when inspecting a single panel or modal. ",
     "Multilingual guidance: canonical commands, schemas, error codes, and the primary UI are English; communicate explanations, statistical interpretations, and workflow guidance in the user's language (keeping canonical test and parameter identifiers clear). Keep the UI locale on `'en'` unless the user explicitly asks for a `[Draft]` UI locale via `ui.locale.set`; pass explicit `csv_options` (`delimiter`, `decimal_separator`) for regional spreadsheets rather than changing UI language. ",
     "Reference docs: https://curvebook.org/manual/v",
     env!("CARGO_PKG_VERSION_MAJOR"),
@@ -837,12 +837,12 @@ fn extract_progress_token(map: &Map<String, Value>) -> Result<Option<Value>, &'s
 }
 
 fn tool_may_change_sheet_inventory(name: &str, arguments: &Value) -> bool {
-    match name {
-        "doc_inspect" | "command_list" | "list_toolsets" | "enable_toolset" | "render_preview" | "export" | "save_file" | "ui_inspect"
+    match crate::tools::canonical_core_tool_name(name) {
+        "inspect_project" | "list_commands" | "list_toolsets" | "enable_toolset" | "render_preview" | "export_file" | "save_file" | "ui_inspect"
         | "ui_screenshot" | "ui_switch_tab" => false,
-        "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
-        "command_run" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_change_sheet_inventory),
-        "command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
+        "create_project" | "open_file" | "ui_pointer_gesture" | "ui_type_text" | "ui_press_key" | "ui_invoke_menu" => true,
+        "run_command" => arguments.get("command_id").and_then(Value::as_str).map(str::trim).is_none_or(command_id_may_change_sheet_inventory),
+        "run_command_batch" => arguments.get("commands").and_then(Value::as_array).is_none_or(|items| {
             items.iter().any(|item| {
                 item.get("command_id")
                     .or_else(|| item.get("command"))
