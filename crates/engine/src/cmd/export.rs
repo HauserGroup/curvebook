@@ -1017,14 +1017,24 @@ mod tests {
         let ifd_off = u32::from_le_bytes(tiff_bytes[4..8].try_into().unwrap()) as usize;
         let count = u16::from_le_bytes(tiff_bytes[ifd_off..ifd_off + 2].try_into().unwrap()) as usize;
         let mut strip_off = 0usize;
+        let mut samples_per_pixel = 4u16;
         for i in 0..count {
             let e = ifd_off + 2 + i * 12;
             let tag = u16::from_le_bytes(tiff_bytes[e..e + 2].try_into().unwrap());
+            let val_count = u32::from_le_bytes(tiff_bytes[e + 4..e + 8].try_into().unwrap());
+            let val_or_off = u32::from_le_bytes(tiff_bytes[e + 8..e + 12].try_into().unwrap()) as usize;
             if tag == 273 {
-                strip_off = u32::from_le_bytes(tiff_bytes[e + 8..e + 12].try_into().unwrap()) as usize;
+                strip_off =
+                    if val_count <= 1 { val_or_off } else { u32::from_le_bytes(tiff_bytes[val_or_off..val_or_off + 4].try_into().unwrap()) as usize };
+            } else if tag == 277 {
+                samples_per_pixel = u16::from_le_bytes(tiff_bytes[e + 8..e + 10].try_into().unwrap());
             }
         }
-        [tiff_bytes[strip_off], tiff_bytes[strip_off + 1], tiff_bytes[strip_off + 2], tiff_bytes[strip_off + 3]]
+        if samples_per_pixel == 3 {
+            [tiff_bytes[strip_off], tiff_bytes[strip_off + 1], tiff_bytes[strip_off + 2], 255]
+        } else {
+            [tiff_bytes[strip_off], tiff_bytes[strip_off + 1], tiff_bytes[strip_off + 2], tiff_bytes[strip_off + 3]]
+        }
     }
 
     #[test]
