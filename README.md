@@ -1,35 +1,31 @@
 <!-- Audience: Tier 1 Scientist Guide — keep this overview concise and scientist-friendly; put technical reference details in docs/reference/ and contributor internals in docs/architecture.md. -->
-<p align="center">
-  <img src="docs/images/curvebook.png" alt="CurveBook app icon" width="128" />
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-header-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/readme-header-light.svg" />
+    <img src="docs/images/readme-header-light.svg" alt="CurveBook — Free, open-source statistics, curve fitting, and publication graphs for the lab." width="760" />
+  </picture>
 </p>
 
-<h1 align="center">CurveBook</h1>
-
-<p align="center">
-  <b>Free, open-source statistics, curve fitting, and publication graphs for the lab.</b>
+<p>
+  Offline on macOS, Windows, and Linux — opens .pzfx, .prism, .xlsx, and .csv files.<br />
+  Built by the <a href="https://hausergroup.org">Hauser Group</a> at the University of Copenhagen.
 </p>
 
-<p align="center">
-  Enter your data, run the right test, fit a curve, and export a figure ready for your paper.<br />
-  Works offline on macOS, Windows, and Linux, and opens existing <code>.pzfx</code>, <code>.prism</code>, <code>.xlsx</code>, and <code>.csv</code> files.<br />
-  Built by the <a href="https://hausergroup.org"><b>Hauser Group</b></a> (<a href="https://hausergroup.org">hausergroup.org</a>) at the University of Copenhagen.
-</p>
-
-<p align="center"><a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?style=flat-square&label=release&color=AF3029" alt="Latest release" /></a> <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-1C6C66?style=flat-square" alt="License: MIT or Apache-2.0" /></a> <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-205EA6?style=flat-square" alt="DOI: 10.5281/zenodo.24687273" /></a></p>
-
-<p align="center">
-  <a href="#downloads"><img src="https://img.shields.io/badge/Download%20CurveBook-AF3029?style=for-the-badge" alt="Download CurveBook" height="36" /></a>
-</p>
-
-<p align="center">
-  <a href="https://curvebook.org"><b>curvebook.org</b></a> ·
-  <a href="https://curvebook.org/manual/latest/index.html">User Manual</a> ·
-  <a href="https://curvebook.org/tutorials.html">Tutorials</a> ·
-  <a href="https://curvebook.org/releases.html">Releases</a> ·
+<p>
+  <a href="#downloads"><b>Download</b></a> &nbsp;·&nbsp;
+  <a href="https://curvebook.org">curvebook.org</a> &nbsp;·&nbsp;
+  <a href="https://curvebook.org/manual/latest/index.html">User Manual</a> &nbsp;·&nbsp;
+  <a href="https://curvebook.org/tutorials.html">Tutorials</a> &nbsp;·&nbsp;
+  <a href="https://curvebook.org/releases.html">Releases</a> &nbsp;·&nbsp;
   <a href="#citing-curvebook">Cite</a>
 </p>
 
-<br />
+<p>
+  <a href="https://curvebook.org/releases.html"><img src="https://img.shields.io/github/v/release/HauserGroup/curvebook?style=flat&label=release&labelColor=24292f&color=384454" alt="Latest release" /></a>
+  <a href="LICENSE-MIT"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-24837B?style=flat&labelColor=24292f" alt="License: MIT or Apache-2.0" /></a>
+  <a href="https://doi.org/10.5281/zenodo.24687273"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.24687273-205EA6?style=flat&labelColor=24292f" alt="DOI: 10.5281/zenodo.24687273" /></a>
+</p>
 
 <p align="center">
   <img src="docs/images/workspace-split-fit.png" alt="Split view showing a dose-response data table next to a live nonlinear curve fit with confidence bands" width="100%" />
