@@ -62,6 +62,7 @@ pub mod graph;
 pub mod graph_style_patch;
 pub mod ids;
 pub mod image;
+pub mod image_probe;
 pub mod info;
 pub mod layout;
 pub(crate) mod layout_grid;
@@ -156,6 +157,7 @@ pub use image::{
     MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
     sha256_bytes,
 };
+pub use image_probe::{ImageProbeError, MAX_PNG_METADATA_CHUNK_BYTES, TIFF_ALLOWED_COMPRESSIONS, validate_encoded_image_headers};
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
 pub use layout::{
     CanvasResizeMode, DEFAULT_LAYOUT_GUTTER_PT, FigureCanvasPreset, GridPanelPlacement, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec,
