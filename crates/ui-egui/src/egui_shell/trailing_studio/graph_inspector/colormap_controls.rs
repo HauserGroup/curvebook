@@ -219,11 +219,11 @@ pub(super) fn render_continuous_colormap_controls(
             meta,
             &StudioSwitchPatchSpec::new(
                 "inspector.graph.colormap.center_enabled",
-                tr(locale, "inspector.colormap.center"),
+                tr(locale, "inspector.colormap.center_switch"),
                 center_enabled,
                 ctx_in.enabled,
             )
-            .with_tooltip("Center diverging ramp symmetrically around a reference value (F4.13)."),
+            .with_tooltip(tr(locale, "studio.tip.colormap_center")),
             |next| {
                 *center = next.then_some(0.0);
                 changed = true;

@@ -1,6 +1,6 @@
 //! Graph Inspector `Legend`, `Annotations`, and `Canvas` tabs (`R10.40`).
 
-use curvebook_doc::{EquationDisplayMode, GraphAnnotation, GraphSheet, PairwiseDisplayMode};
+use curvebook_doc::{AnnotationShapeKind, EquationDisplayMode, GraphAnnotation, GraphSheet, ImageMimeKind, PairwiseDisplayMode, ResultSheet};
 use curvebook_palette::{CanvasPreviewFilter, Rgba8};
 use egui::{Id, Key};
 use serde_json::{Value, json};
@@ -48,12 +48,19 @@ pub(super) fn render_legends_tab(
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
         },
     );
+    let legend_hidden_reason = (ctx_in.enabled && !legend.visible).then_some(tr(locale, "studio.tip.legend_show_first"));
     studio_switch_patch_row(
         ui,
         tokens,
         meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.legend_border", tr(locale, "inspector.legend.border_box"), legend.bordered, ctx_in.enabled)
-            .with_tooltip(tr(locale, "tooltip.studio.legend.border")),
+        &StudioSwitchPatchSpec::new(
+            "inspector.graph.legend_border",
+            tr(locale, "inspector.legend.border_box"),
+            legend.bordered,
+            ctx_in.enabled && legend.visible,
+        )
+        .with_tooltip(tr(locale, "tooltip.studio.legend.border"))
+        .with_disabled_reason(legend_hidden_reason),
         |next| {
             legend.bordered = next;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
@@ -65,10 +72,12 @@ pub(super) fn render_legends_tab(
         meta,
         &StudioSwitchPatchSpec::new(
             "inspector.graph.legend_reverse_order",
-            tr(locale, "mv.vars.reverse_order"),
+            tr(locale, "inspector.legend.reverse_order"),
             legend.reverse_order,
             ctx_in.enabled && legend.visible,
-        ),
+        )
+        .with_tooltip(tr(locale, "studio.tip.legend_reverse_order"))
+        .with_disabled_reason(legend_hidden_reason),
         |next| {
             legend.reverse_order = next;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
@@ -210,14 +219,37 @@ pub(super) fn render_annotations_tab(
                         tr(locale, "inspector.graph.line").to_owned()
                     }
                 }
-                GraphAnnotation::Shape { kind, .. } => format!("{}: {kind:?}", tr(locale, "inspector.annotations.kind.shape")),
+                GraphAnnotation::Shape { kind, .. } => {
+                    let kind_label = match kind {
+                        AnnotationShapeKind::Rectangle => tr(locale, "inspector.annotations.shape.rectangle"),
+                        AnnotationShapeKind::RoundedRectangle => tr(locale, "inspector.annotations.shape.rounded_rectangle"),
+                        AnnotationShapeKind::Ellipse => tr(locale, "inspector.annotations.shape.ellipse"),
+                    };
+                    format!("{}: {kind_label}", tr(locale, "inspector.annotations.kind.shape"))
+                }
                 GraphAnnotation::EmbeddedResultTable { result_sheet_id, .. } => {
-                    format!("{}: {}", tr(locale, "import_preview.table_generic"), result_sheet_id.as_str())
+                    let prefix = tr(locale, "import_preview.table_generic");
+                    doc.result_sheet(result_sheet_id).map(ResultSheet::title).map_or_else(|| prefix.to_owned(), |title| format!("{prefix}: {title}"))
                 }
                 GraphAnnotation::ModelEquation { result_sheet_id, .. } => {
-                    format!("{}: {}", tr(locale, "inspector.annotations.kind.equation"), result_sheet_id.as_str())
+                    let prefix = tr(locale, "inspector.annotations.kind.equation");
+                    doc.result_sheet(result_sheet_id).map(ResultSheet::title).map_or_else(|| prefix.to_owned(), |title| format!("{prefix}: {title}"))
                 }
-                GraphAnnotation::EmbeddedImage { asset_id, .. } => format!("{}: {asset_id}", tr(locale, "inspector.annotations.kind.image")),
+                GraphAnnotation::EmbeddedImage { asset_id, .. } => {
+                    let prefix = tr(locale, "inspector.annotations.kind.image");
+                    doc.image_assets.iter().find(|a| a.asset_id == *asset_id).map_or_else(
+                        || prefix.to_owned(),
+                        |asset| {
+                            let fmt = match asset.media_type {
+                                ImageMimeKind::Png => "PNG",
+                                ImageMimeKind::Jpeg => "JPEG",
+                                ImageMimeKind::Tiff => "TIFF",
+                            };
+                            let (pw, ph) = asset.pixel_size;
+                            format!("{prefix} ({fmt}, {pw}×{ph} px)")
+                        },
+                    )
+                }
             };
             let wid = format!("inspector.graph.annot.remove.{idx}");
             if studio_full_button(
@@ -534,7 +566,7 @@ pub(super) fn render_canvas_tab(
         ui,
         tokens,
         meta,
-        &StudioSwitchPatchSpec::new("inspector.graph.grayscale_toggle", tr(locale, "inspector.canvas.grayscale_off"), is_gray, ctx_in.enabled)
+        &StudioSwitchPatchSpec::new("inspector.graph.grayscale_toggle", tr(locale, "inspector.canvas.grayscale_preview"), is_gray, ctx_in.enabled)
             .with_tooltip(tr(locale, "studio.tip.grayscale_preview")),
         |next_gray| {
             intents.push(UiIntent::SetPreviewFilter {

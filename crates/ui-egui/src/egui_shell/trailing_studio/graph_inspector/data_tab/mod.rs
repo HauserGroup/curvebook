@@ -496,7 +496,7 @@ pub(super) fn render_data_tab(
         meta,
         &StudioButtonSpec::new(
             "inspector.graph.apply_style",
-            tr(locale, "btn.apply_style_from"),
+            tr(locale, "cmd.ui.applyStyleFrom.open"),
             tr(locale, "studio.tip.apply_style_from"),
             ctx_in.enabled,
         )

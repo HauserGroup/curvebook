@@ -685,7 +685,7 @@ fn render_bubble_label_and_overlays(
     let locale = gctx.locale;
     if gctx.form(ui).modal_checkbox_with_tooltip(
         "bubble.show_convex_hulls",
-        "Show Convex Hulls",
+        "Show convex hulls",
         draft.show_convex_hulls,
         &ControlEnablement::enabled(),
         tr(locale, "tooltip.graph.bubble.convex_hulls"),
@@ -696,7 +696,7 @@ fn render_bubble_label_and_overlays(
 
     if gctx.form(ui).modal_checkbox_with_tooltip(
         "bubble.show_confidence_ellipses",
-        "Show Confidence Ellipses",
+        "Show confidence ellipses",
         draft.show_confidence_ellipses,
         &ControlEnablement::enabled(),
         tr(locale, "tooltip.graph.bubble.confidence_ellipses"),

@@ -345,26 +345,35 @@ fn render_graph_type_card(
         return resp;
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-    let stroke_color = if selected { gctx.tokens.accent } else { gctx.tokens.border };
     let fill_color = if selected {
         gctx.tokens.active_bg
+    } else if resp.is_pointer_button_down_on() {
+        gctx.tokens.pressed_bg
     } else if resp.hovered() {
-        gctx.tokens.panel_bg
+        gctx.tokens.hover_bg
     } else {
         gctx.tokens.surface_bg
     };
-    ui.painter().rect(rect, CornerRadius::same(6), fill_color, Stroke::new(if selected { 1.5 } else { 1.0 }, stroke_color), StrokeKind::Inside);
+    let stroke = if resp.has_focus() {
+        Stroke::new(gctx.tokens.metrics.stroke_focus_pt, gctx.tokens.focus_ring)
+    } else if selected {
+        Stroke::new(gctx.tokens.metrics.stroke_thin_pt, gctx.tokens.accent)
+    } else {
+        Stroke::new(gctx.tokens.metrics.stroke_thin_pt, gctx.tokens.border)
+    };
+    ui.painter().rect(rect, CornerRadius::same(gctx.tokens.metrics.radius_md), fill_color, stroke, StrokeKind::Inside);
 
     let thumb_rect = Rect::from_min_size(rect.min + Vec2::new(7.0, 7.0), Vec2::new(32.0, 32.0));
     paint_graph_type_thumbnail(ui.painter(), thumb_rect, opt.thumbnail, gctx.tokens, true);
 
     let text_x = thumb_rect.right() + 7.0;
     let text_w = (rect.right() - text_x - 6.0).max(40.0);
-    let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, 11.5);
+    let small_pt = gctx.tokens.metrics.font_ui_small_pt;
+    let (title_galley, elided) = layout_elided(ui.painter(), opt.label, text_w, gctx.tokens.text_primary, small_pt);
     ui.painter().galley(Pos2::new(text_x, rect.top() + 6.0), title_galley, gctx.tokens.text_primary);
 
     let tag = if compatible { opt.subtitle } else { "Cross-table format hint" };
-    let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, 10.0);
+    let (sub_galley, _) = layout_elided(ui.painter(), tag, text_w, gctx.tokens.text_muted, small_pt);
     ui.painter().galley(Pos2::new(text_x, rect.top() + 24.0), sub_galley, gctx.tokens.text_muted);
 
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, opt.label));

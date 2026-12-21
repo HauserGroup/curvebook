@@ -13,8 +13,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, wi
 use crate::i18n::{tr, tr_or_fallback};
 
 use super::helpers::{
-    StudioButtonSpec, StudioChipSpec, StudioSegmentItem, effective_disabled_reason, studio_chip, studio_full_button_with_shortcut,
-    studio_segmented_bar, studio_sized_button,
+    StudioButtonSpec, StudioChipSpec, StudioSegmentItem, effective_disabled_reason, studio_chip, studio_disclosure_button_with_tooltip,
+    studio_full_button_with_shortcut, studio_segmented_bar, studio_sized_button,
 };
 use super::{ResultsStudioTab, TrailingStudioContext, TrailingStudioEguiState};
 
@@ -264,10 +264,31 @@ pub(super) fn render_results_interpret_studio(
                         let link_text = format!("{insp_lbl} ↗");
                         let font = egui::FontId::proportional(small);
                         let galley = r.ctx().fonts_mut(|f| f.layout_no_wrap(link_text.clone(), font, tokens.text_primary));
-                        let btn_size = egui::Vec2::new(galley.size().x + 4.0, tokens.metrics.min_hit_target_pt.min(22.0));
+                        let btn_h = tokens.metrics.min_hit_target_pt;
+                        let btn_size = egui::Vec2::new((galley.size().x + tokens.metrics.space_md).max(btn_h), btn_h);
                         let (btn_rect, mut resp) =
                             r.allocate_exact_size(btn_size, if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() });
                         if r.is_rect_visible(btn_rect) {
+                            let bg = if !ctx_in.enabled {
+                                Color32::TRANSPARENT
+                            } else if resp.is_pointer_button_down_on() {
+                                tokens.pressed_bg
+                            } else if resp.hovered() {
+                                tokens.hover_bg
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            let stroke = if resp.has_focus() { Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { Stroke::NONE };
+                            if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+                                crate::egui_shell::ui_kit::paint_rect_snapped(
+                                    r.painter(),
+                                    btn_rect,
+                                    egui::CornerRadius::same(tokens.metrics.radius_sm),
+                                    bg,
+                                    stroke,
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                             let fg = if !ctx_in.enabled {
                                 tokens.text_disabled
                             } else if resp.hovered() {
@@ -341,7 +362,8 @@ pub(super) fn render_results_interpret_studio(
                                 tokens,
                                 crate::egui_shell::ui_kit::TooltipSpec::new(badge.name).with_summary(badge.tooltip),
                             );
-                            let copy_reserve = if is_flagged { 24.0 } else { 0.0 };
+                            let copy_dim = tokens.metrics.min_hit_target_pt;
+                            let copy_reserve = if is_flagged { copy_dim + tokens.metrics.space_xs } else { 0.0 };
                             let title_w = (card_inner_w - ICON_TEXT_PT - 6.0 - copy_reserve).max(40.0);
                             hdr.allocate_ui_with_layout(egui::Vec2::new(title_w, 0.0), egui::Layout::top_down(egui::Align::Min), |t_ui| {
                                 t_ui.add(
@@ -361,19 +383,40 @@ pub(super) fn render_results_interpret_studio(
                                     let vis_clip =
                                         if meta.viewport_rect.is_positive() { r.clip_rect().intersect(meta.viewport_rect) } else { r.clip_rect() };
                                     let btn_top = r.cursor().top();
-                                    let in_viewport = btn_top >= vis_clip.top() && btn_top + 20.0 <= vis_clip.bottom();
+                                    let in_viewport = btn_top >= vis_clip.top() && btn_top + copy_dim <= vis_clip.bottom();
                                     if !in_viewport {
-                                        r.allocate_space(egui::Vec2::splat(20.0));
+                                        r.allocate_space(egui::Vec2::splat(copy_dim));
                                         return;
                                     }
                                     let copy_wid = format!("inspector.results.assumption_copy.{idx}");
                                     let (c_rect, mut c_resp) = r.allocate_exact_size(
-                                        egui::Vec2::splat(20.0),
+                                        egui::Vec2::splat(copy_dim),
                                         if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() },
                                     );
                                     if r.is_rect_visible(c_rect) {
-                                        if ctx_in.enabled && c_resp.hovered() {
-                                            r.painter().rect_filled(c_rect, egui::CornerRadius::same(tokens.metrics.radius_sm), tokens.hover_bg);
+                                        let bg = if !ctx_in.enabled {
+                                            Color32::TRANSPARENT
+                                        } else if c_resp.is_pointer_button_down_on() {
+                                            tokens.pressed_bg
+                                        } else if c_resp.hovered() {
+                                            tokens.hover_bg
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        };
+                                        let stroke = if c_resp.has_focus() {
+                                            Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
+                                        } else {
+                                            Stroke::NONE
+                                        };
+                                        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
+                                            crate::egui_shell::ui_kit::paint_rect_snapped(
+                                                r.painter(),
+                                                c_rect,
+                                                egui::CornerRadius::same(tokens.metrics.radius_sm),
+                                                bg,
+                                                stroke,
+                                                egui::StrokeKind::Inside,
+                                            );
                                         }
                                         let fg = if !ctx_in.enabled {
                                             tokens.text_disabled
@@ -382,7 +425,7 @@ pub(super) fn render_results_interpret_studio(
                                         } else {
                                             tokens.text_muted
                                         };
-                                        paint_icon_at(r.painter(), c_rect.center(), 13.0, IconId::Copy, IconWeight::Regular, fg);
+                                        paint_icon_at(r.painter(), c_rect.center(), ICON_TEXT_PT, IconId::Copy, IconWeight::Regular, fg);
                                     }
                                     let copy_lbl = tr(locale, "results.methods_copy");
                                     let acc_lbl = format!("{copy_lbl}: {}", item.assumption);
@@ -504,18 +547,14 @@ fn render_why_default_section(
     let small = tokens.metrics.font_ui_small_pt;
     let body = tokens.metrics.font_ui_body_pt;
     let body_lh = tokens.metrics.line_height_ui_body_pt;
-    let toggle_lbl = if state.results.why_default_open {
-        format!("▾ {}", tr(locale, "results.why_default.title"))
-    } else {
-        format!("▸ {}", tr(locale, "results.why_default.title"))
-    };
-    ui.add_space(4.0);
-    if studio_sized_button(
+    ui.add_space(tokens.metrics.space_xs);
+    if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
         meta,
-        ui.available_width().max(120.0),
-        &StudioButtonSpec::new("inspector.results.why_default_toggle", &toggle_lbl, tr(locale, "tooltip.studio.results.why_default"), ctx_in.enabled),
+        ("inspector.results.why_default_toggle", tr(locale, "results.why_default.title"), Some(tr(locale, "tooltip.studio.results.why_default"))),
+        state.results.why_default_open,
+        ctx_in.enabled,
     ) {
         state.results.why_default_open = !state.results.why_default_open;
     }

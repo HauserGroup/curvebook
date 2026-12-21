@@ -39,10 +39,11 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
             draft.auto_add_from_analysis(gctx.app.document());
             dirty = true;
         }
+        let sig_only_lbl = tr(gctx.locale, "pairwise.show_significant_only");
         let hide_ns_tip = tr(gctx.locale, "tooltip.graph.pairwise.hide_ns");
         if gctx.form(ui).modal_checkbox_with_tooltip(
             "pairwise.hide_non_significant",
-            "Hide Non-Significant",
+            sig_only_lbl,
             draft.hide_non_significant,
             &ControlEnablement::enabled(),
             hide_ns_tip,
@@ -186,7 +187,7 @@ pub(super) fn render_pairwise_body(ui: &mut Ui, state: &mut GraphModalEguiState,
 
         let cld_en = cld_reason.map_or_else(ControlEnablement::enabled, ControlEnablement::disabled);
         let cld_tip = tr(gctx.locale, "tooltip.graph.pairwise.cld_uppercase");
-        if gctx.form(ui).modal_checkbox_with_tooltip("pairwise.cld_uppercase", "Uppercase CLD Letters (A, AB)", draft.cld_uppercase, &cld_en, cld_tip)
+        if gctx.form(ui).modal_checkbox_with_tooltip("pairwise.cld_uppercase", "Uppercase CLD letters (A, AB)", draft.cld_uppercase, &cld_en, cld_tip)
             && cld_enabled
         {
             draft.cld_uppercase = !draft.cld_uppercase;

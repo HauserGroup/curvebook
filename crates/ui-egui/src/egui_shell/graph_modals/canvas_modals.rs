@@ -693,7 +693,18 @@ pub(super) fn render_format_image_body(ui: &mut Ui, gctx: &mut GraphModalCtx<'_>
     let mut next_unit: Option<PhysicalUnit> = None;
 
     if let Some((pw, ph)) = draft.pixel_size {
-        ui.label(egui::RichText::new(format!("{} · {pw}×{ph} px", draft.asset_id)).small().color(gctx.tokens.text_muted));
+        let image_label = gctx.app.document().image_assets.iter().find(|a| a.asset_id == draft.asset_id).map_or_else(
+            || tr(gctx.locale, "inspector.annotations.kind.image").to_owned(),
+            |asset| {
+                let fmt = match asset.media_type {
+                    curvebook_doc::ImageMimeKind::Png => "PNG",
+                    curvebook_doc::ImageMimeKind::Jpeg => "JPEG",
+                    curvebook_doc::ImageMimeKind::Tiff => "TIFF",
+                };
+                format!("{} ({fmt})", tr(gctx.locale, "inspector.annotations.kind.image"))
+            },
+        );
+        ui.label(egui::RichText::new(format!("{image_label} · {pw}×{ph} px")).small().color(gctx.tokens.text_muted));
         ui.add_space(4.0);
     }
     render_format_image_geometry(ui, gctx, &mut draft, active_unit, &mut next_unit, &mut dirty);
@@ -812,7 +823,7 @@ fn render_format_image_geometry(
             *dirty = true;
         }
 
-        let lock_lbl = tr(locale, "r13.image.lock_aspect");
+        let lock_lbl = tr(locale, "r13.image.lock_aspect_chk");
         if gctx.form(ui).modal_checkbox_with_tooltip(
             "format_image.lock_aspect_ratio",
             lock_lbl,

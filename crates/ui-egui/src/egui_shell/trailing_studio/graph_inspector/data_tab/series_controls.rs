@@ -218,10 +218,11 @@ pub(super) fn render_symbol_controls(
     studio_section_header_with_tooltip(ui, tokens, tr(locale, "inspector.graph.symbol"), None, true, tr(locale, "tooltip.studio.data.symbol"));
 
     let shapes = [
-        StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle),
-        StudioSegmentedOption::new("inspector.graph.shape.Square", "■", MarkerShape::Square),
-        StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp),
-        StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond),
+        StudioSegmentedOption::new("inspector.graph.shape.Circle", "●", MarkerShape::Circle).with_tooltip(tr(locale, "inspector.shape.circle")),
+        StudioSegmentedOption::new("inspector.graph.shape.Square", "■", MarkerShape::Square).with_tooltip(tr(locale, "inspector.shape.square")),
+        StudioSegmentedOption::new("inspector.graph.shape.TriangleUp", "▲", MarkerShape::TriangleUp)
+            .with_tooltip(tr(locale, "inspector.shape.triangle")),
+        StudioSegmentedOption::new("inspector.graph.shape.Diamond", "◆", MarkerShape::Diamond).with_tooltip(tr(locale, "inspector.shape.diamond")),
     ];
     let uniform_shape = {
         let mut iter = targets.iter().enumerate().map(|(i, s)| {
@@ -231,21 +232,20 @@ pub(super) fn render_symbol_controls(
         iter.next().filter(|first| iter.all(|v| v == *first)).flatten()
     };
     let shape_tip = tr(locale, "studio.tip.marker_shape");
+    let no_sym_reason = (ctx_in.enabled && !any_marker).then_some(tr(locale, "tooltip.studio.data.disabled.no_symbols"));
     studio_two_col_row(ui, tokens, tr_or_fallback(locale, "fg.symbol_shape", "Shape"), ctx_in.enabled && any_marker, |right_ui, _| {
         studio_segmented_patch_row(
             right_ui,
             &mut StudioCtx::new(tokens, meta),
             &shapes,
             uniform_shape,
-            (Some(shape_tip), None),
-            ctx_in.enabled,
+            (Some(shape_tip), no_sym_reason),
+            ctx_in.enabled && any_marker,
             |shape| {
                 push_series_field(gs, sel_idx, apply_all, "marker", json!({ "shape": shape }), intents);
             },
         );
     });
-
-    let no_sym_reason = (ctx_in.enabled && !any_marker).then_some(tr(locale, "tooltip.studio.data.disabled.no_symbols"));
     studio_series_spinner_row(
         ui,
         &mut StudioEditCtx::new(app, tokens, meta, state, intents),
