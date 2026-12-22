@@ -37,10 +37,10 @@ pub use archive::{
     validate_project_document_skip_checkpoints_and_image_assets, validate_project_document_with_flags,
 };
 pub use csv::{
-    CsvMultiImportResult, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collapse_merged_header_rows, collect_xy_temporal_x_warnings,
-    convert_xy_time_x_cells, decode_delimited_text_bytes, export_datasheet_to_csv, export_datasheet_to_csv_with_neutralization, format_cell_token,
-    format_csv_field, import_csv_sheets_with_filter, import_csv_to_datasheet, import_csv_to_datasheet_with_x_mode, parse_cell_token,
-    parse_delimited_records, write_delimited_records,
+    CsvFilteredImportSpec, CsvMultiImportResult, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collapse_merged_header_rows,
+    collect_xy_temporal_x_warnings, convert_xy_time_x_cells, decode_delimited_text_bytes, export_datasheet_to_csv,
+    export_datasheet_to_csv_with_neutralization, format_cell_token, format_csv_field, import_csv_sheets_with_filter, import_csv_to_datasheet,
+    import_csv_to_datasheet_with_x_mode, parse_cell_token, parse_delimited_records, write_delimited_records,
 };
 pub use error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind, MAX_IMPORT_WARNINGS, cap_import_warnings};
 pub use export::{

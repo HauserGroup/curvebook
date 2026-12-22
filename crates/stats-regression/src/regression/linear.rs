@@ -151,11 +151,10 @@ struct LinearFitSummary {
     f_p_val: f64,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_linear_fit_summary(
-    y: &[f64],
-    residuals: &[f64],
-    w_vec: &[f64],
+struct LinearFitSummaryInput<'a> {
+    y: &'a [f64],
+    residuals: &'a [f64],
+    w_vec: &'a [f64],
     ybar_w: f64,
     rss: f64,
     ss_total: f64,
@@ -163,7 +162,10 @@ fn compute_linear_fit_summary(
     rank: usize,
     df_resid_f: f64,
     has_intercept: bool,
-) -> Result<LinearFitSummary, StatsError> {
+}
+
+fn compute_linear_fit_summary(input: &LinearFitSummaryInput<'_>) -> Result<LinearFitSummary, StatsError> {
+    let LinearFitSummaryInput { y, residuals, w_vec, ybar_w, rss, ss_total, max_w_term_scale, rank, df_resid_f, has_intercept } = *input;
     let n = y.len();
     let mse = rss / df_resid_f;
     let max_w_dev = y.iter().zip(w_vec.iter()).map(|(&yr, &wr)| (wr.sqrt() * (yr - ybar_w)).abs()).fold(0.0_f64, f64::max);
@@ -239,17 +241,19 @@ pub(crate) struct LinearRegressionCore {
     pub(crate) mse: f64,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn solve_linear_regression_core(
-    x: &DenseMatrix,
-    y: &[f64],
-    weights: Option<&[f64]>,
-    term_names: &[String],
-    has_intercept: bool,
-    compute_vif: bool,
-    use_sandwich: bool,
-    confidence: ConfidenceLevel,
-) -> Result<LinearRegressionCore, StatsError> {
+pub(crate) struct LinearRegressionCoreSpec<'a> {
+    pub(crate) x: &'a DenseMatrix,
+    pub(crate) y: &'a [f64],
+    pub(crate) weights: Option<&'a [f64]>,
+    pub(crate) term_names: &'a [String],
+    pub(crate) has_intercept: bool,
+    pub(crate) compute_vif: bool,
+    pub(crate) use_sandwich: bool,
+    pub(crate) confidence: ConfidenceLevel,
+}
+
+pub(crate) fn solve_linear_regression_core(spec: &LinearRegressionCoreSpec<'_>) -> Result<LinearRegressionCore, StatsError> {
+    let LinearRegressionCoreSpec { x, y, weights, term_names, has_intercept, compute_vif, use_sandwich, confidence } = *spec;
     let n = x.nrows();
     let p = x.ncols();
     if y.len() != n {
@@ -320,7 +324,18 @@ pub(crate) fn solve_linear_regression_core(
 
     let mse = rss / df_resid_f;
     let LinearFitSummary { ratio_scale, mse_r, ss_reg, residual_sd, exact_fit, df_model_f, r_squared, adj_r2, f_stat, f_p_val } =
-        compute_linear_fit_summary(y, &residuals, &w_vec, ybar_w, rss, ss_total, max_w_term_scale, rank, df_resid_f, has_intercept)?;
+        compute_linear_fit_summary(&LinearFitSummaryInput {
+            y,
+            residuals: &residuals,
+            w_vec: &w_vec,
+            ybar_w,
+            rss,
+            ss_total,
+            max_w_term_scale,
+            rank,
+            df_resid_f,
+            has_intercept,
+        })?;
 
     let mut aliased_flags = vec![false; p];
     for &idx in &sol.aliased_columns {
@@ -451,5 +466,15 @@ pub fn multiple_linear_regression(
     compute_vif: bool,
     confidence: ConfidenceLevel,
 ) -> Result<MultipleLinearResult, StatsError> {
-    Ok(solve_linear_regression_core(x, y, None, term_names, has_intercept, compute_vif, false, confidence)?.result)
+    Ok(solve_linear_regression_core(&LinearRegressionCoreSpec {
+        x,
+        y,
+        weights: None,
+        term_names,
+        has_intercept,
+        compute_vif,
+        use_sandwich: false,
+        confidence,
+    })?
+    .result)
 }

@@ -14,9 +14,9 @@ use curvebook_doc::{
     XyTable,
 };
 use curvebook_format::{
-    CsvOptions, ExportOptions, ExportSource, FormatError, FormatKind, FormatRegistry, ImportWarningKind, decode_delimited_text_bytes,
-    ensure_result_sheet_csv_exportable, export_datasheet_to_csv, export_result_sheet_json, export_result_sheet_tidy_csv, export_result_tab_csv,
-    import_csv_sheets_with_filter, import_csv_to_datasheet, open_project_bytes, parse_delimited_records, save_project_bytes,
+    CsvFilteredImportSpec, CsvOptions, ExportOptions, ExportSource, FormatError, FormatKind, FormatRegistry, ImportWarningKind,
+    decode_delimited_text_bytes, ensure_result_sheet_csv_exportable, export_datasheet_to_csv, export_result_sheet_json, export_result_sheet_tidy_csv,
+    export_result_tab_csv, import_csv_sheets_with_filter, import_csv_to_datasheet, open_project_bytes, parse_delimited_records, save_project_bytes,
     try_export_result_sheet_tidy_csv, try_export_result_tab_csv,
 };
 
@@ -120,12 +120,14 @@ fn csv_preamble_european_decimal_windowing_row_match_and_split() -> TestResult {
         "run1",
         "Kinetic CSV",
         raw_csv,
-        TableKind::Xy,
-        SubcolumnMode::Single,
-        &CsvOptions::csv(),
-        &bad_filter,
-        Some(0),
-        true,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::Xy,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &CsvOptions::csv(),
+            filter: &bad_filter,
+            split_by_column: Some(0),
+            extract_preamble_info: true,
+        },
     );
     assert!(matches!(conflict, Err(FormatError::InvalidPipeline { .. })));
 
@@ -133,12 +135,14 @@ fn csv_preamble_european_decimal_windowing_row_match_and_split() -> TestResult {
         "run1",
         "Kinetic CSV",
         raw_csv,
-        TableKind::Xy,
-        SubcolumnMode::Single,
-        &CsvOptions::csv(),
-        &filter,
-        Some(0),
-        true,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::Xy,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &CsvOptions::csv(),
+            filter: &filter,
+            split_by_column: Some(0),
+            extract_preamble_info: true,
+        },
     )?;
 
     assert!(res.warnings.iter().any(|w| w.kind == ImportWarningKind::IgnoredSection && w.message.contains("skipped 1 non-empty row(s)")));
@@ -186,12 +190,14 @@ fn csv_preamble_european_decimal_windowing_row_match_and_split() -> TestResult {
         "eu1",
         "EU Run",
         eu_csv,
-        TableKind::Xy,
-        SubcolumnMode::Single,
-        &CsvOptions::european_csv(),
-        &eu_filter,
-        None,
-        true,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::Xy,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &CsvOptions::european_csv(),
+            filter: &eu_filter,
+            split_by_column: None,
+            extract_preamble_info: true,
+        },
     )?;
     let eu_info = eu_res.info_sheet.as_ref().ok_or("missing EU InfoSheet")?;
     assert_eq!(eu_info.get_constant("Temperature").and_then(|c| c.value.as_finite_f64()), Some(37.5));
@@ -231,12 +237,14 @@ fn csv_interleaved_decimate_every_k_runs_within_split_and_row_match() -> TestRes
         "dec-split",
         "Interleaved Split",
         interleaved,
-        TableKind::Xy,
-        SubcolumnMode::Single,
-        &CsvOptions::csv(),
-        &ImportFilterSpec { decimate_every_k: Some(2), ..ImportFilterSpec::default() },
-        Some(0),
-        false,
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::Xy,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &CsvOptions::csv(),
+            filter: &ImportFilterSpec { decimate_every_k: Some(2), ..ImportFilterSpec::default() },
+            split_by_column: Some(0),
+            extract_preamble_info: false,
+        },
     )?;
     assert_eq!(split_dec.sheets.len(), 2);
     let ch1 = split_dec.sheets.first().ok_or("missing Ch1")?;
@@ -258,16 +266,18 @@ fn csv_interleaved_decimate_every_k_runs_within_split_and_row_match() -> TestRes
         "dec-match",
         "Interleaved Match",
         interleaved,
-        TableKind::Xy,
-        SubcolumnMode::Single,
-        &CsvOptions::csv(),
-        &ImportFilterSpec {
-            decimate_every_k: Some(2),
-            row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Ch2"), drop_column: true }),
-            ..ImportFilterSpec::default()
+        &CsvFilteredImportSpec {
+            target_kind: TableKind::Xy,
+            subcolumn_mode: SubcolumnMode::Single,
+            opts: &CsvOptions::csv(),
+            filter: &ImportFilterSpec {
+                decimate_every_k: Some(2),
+                row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Ch2"), drop_column: true }),
+                ..ImportFilterSpec::default()
+            },
+            split_by_column: None,
+            extract_preamble_info: false,
         },
-        None,
-        false,
     )?;
     let matched_sheet = match_dec.sheets.first().ok_or("missing matched Ch2 sheet")?;
     let TableArchetype::Xy(xy_m) = &matched_sheet.archetype else {

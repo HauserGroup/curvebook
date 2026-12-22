@@ -37,6 +37,17 @@ pub use transport::{
 pub(crate) use ui_dispatch::finalize_live_screenshot_payload_with_limit;
 pub(crate) use ui_dispatch::{DeferredLiveRequest, PendingLiveUiAction};
 
+pub(crate) struct LiveScreenshotPayloadInput<'a> {
+    pub(crate) request_id: &'a Value,
+    pub(crate) region_raw: &'a str,
+    pub(crate) width_px: u32,
+    pub(crate) height_px: u32,
+    pub(crate) dpi: u16,
+    pub(crate) png: &'a [u8],
+    pub(crate) validated_path: Option<&'a str>,
+    pub(crate) max_line_bytes: usize,
+}
+
 /// Hard bound on concurrent authenticated live-window control client connections (`RV-10`).
 pub const MAX_CONCURRENT_CONTROL_CLIENTS: usize = MAX_AUTHENTICATED_CONTROL_CLIENTS;
 

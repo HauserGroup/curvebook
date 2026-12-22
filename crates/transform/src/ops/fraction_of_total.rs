@@ -148,8 +148,26 @@ pub fn execute_fraction_of_total(
 
     let mut primary_grid: Option<Vec<Vec<FractionCell>>> = None;
     for (tab_idx, &basis) in bases.iter().enumerate() {
-        let (grid, omitted_ci_cells) = compute_basis_grid(&matrix, &row_totals, &col_totals, grand_total, basis_validity, basis, spec, alpha);
-        let tab = build_fraction_tab(&col_titles, &row_labels, &grid, basis, spec, conf, omitted_ci_cells, tab_idx == 0);
+        let (grid, omitted_ci_cells) = compute_basis_grid(&BasisGridInput {
+            matrix: &matrix,
+            row_totals: &row_totals,
+            col_totals: &col_totals,
+            grand_total,
+            validity: basis_validity,
+            basis,
+            spec,
+            alpha,
+        });
+        let tab = build_fraction_tab(&FractionTabInput {
+            col_titles: &col_titles,
+            row_labels: &row_labels,
+            grid: &grid,
+            basis,
+            spec,
+            conf,
+            omitted_ci: omitted_ci_cells,
+            is_main: tab_idx == 0,
+        });
         sheet.tabs.push(tab);
         if primary_grid.is_none() {
             primary_grid = Some(grid);
@@ -278,17 +296,19 @@ fn extract_numeric_matrix(arch: &TableArchetype, selected: &[usize]) -> Result<E
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compute_basis_grid(
-    matrix: &[Vec<Option<f64>>],
-    row_totals: &[f64],
-    col_totals: &[f64],
+struct BasisGridInput<'a> {
+    matrix: &'a [Vec<Option<f64>>],
+    row_totals: &'a [f64],
+    col_totals: &'a [f64],
     grand_total: f64,
-    validity: BasisCiValidity<'_>,
+    validity: BasisCiValidity<'a>,
     basis: Basis,
-    spec: &FractionOfTotalSpec,
+    spec: &'a FractionOfTotalSpec,
     alpha: f64,
-) -> (Vec<Vec<FractionCell>>, usize) {
+}
+
+fn compute_basis_grid(input: &BasisGridInput<'_>) -> (Vec<Vec<FractionCell>>, usize) {
+    let BasisGridInput { matrix, row_totals, col_totals, grand_total, validity, basis, spec, alpha } = *input;
     let scale = if spec.output_percent { 100.0 } else { 1.0 };
     let mut omitted_ci = 0_usize;
     let mut grid = Vec::with_capacity(matrix.len());
@@ -335,17 +355,19 @@ fn compute_basis_grid(
     (grid, omitted_ci)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_fraction_tab(
-    col_titles: &[String],
-    row_labels: &[String],
-    grid: &[Vec<FractionCell>],
+struct FractionTabInput<'a> {
+    col_titles: &'a [String],
+    row_labels: &'a [String],
+    grid: &'a [Vec<FractionCell>],
     basis: Basis,
-    spec: &FractionOfTotalSpec,
+    spec: &'a FractionOfTotalSpec,
     conf: f64,
     omitted_ci: usize,
     is_main: bool,
-) -> ResultTab {
+}
+
+fn build_fraction_tab(input: &FractionTabInput<'_>) -> ResultTab {
+    let FractionTabInput { col_titles, row_labels, grid, basis, spec, conf, omitted_ci, is_main } = *input;
     let with_ci = spec.ci_method != ProportionCiMethod::None;
     let mut column_headers = Vec::with_capacity(col_titles.len() * if with_ci { 3 } else { 1 });
     for title in col_titles {

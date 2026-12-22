@@ -17,7 +17,7 @@ mod families;
 
 use super::design::{GlmDesignMatrix, build_glm_design_with_factors};
 use super::{GlmTermEstimate, MultipleLinearResult};
-use crate::glm_ext::{GlmRowDiagnostics, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos};
+use crate::glm_ext::{GlmRowDiagnostics, LinearRegressionOptions, drop_matrix_columns, multiple_linear_regression_weighted, predict_linear_oos};
 use curvebook_stats_core::common::{
     KvTabBuilder, TabBuilder, append_ignored_text_checklist_and_footnote, append_listwise_filtered_checklist_and_footnote, checklist_item,
     count_cell, enforce_summary_mode_matrix, finite_ci_cell, init_result_sheet, num_cell, opt_num_cell, p_cell_at_alpha, push_scalar,
@@ -374,10 +374,12 @@ fn populate_linear_glm_sheet(
         &design.y_vec,
         design.weights.as_deref(),
         &design.term_names,
-        design.has_intercept,
-        glm_spec.compute_vif,
-        glm_spec.dispersion_mode,
-        confidence,
+        LinearRegressionOptions {
+            has_intercept: design.has_intercept,
+            compute_vif: glm_spec.compute_vif,
+            dispersion_mode: glm_spec.dispersion_mode,
+            confidence,
+        },
     )?;
     let res = &ext.core;
     push_scalar(out, "R squared", None, res.r_squared);
@@ -527,10 +529,12 @@ fn populate_linear_glm_sheet(
             &design.y_vec,
             design.weights.as_deref(),
             &nested.term_names,
-            nested.has_intercept,
-            false,
-            glm_spec.dispersion_mode,
-            confidence,
+            LinearRegressionOptions {
+                has_intercept: nested.has_intercept,
+                compute_vif: false,
+                dispersion_mode: glm_spec.dispersion_mode,
+                confidence,
+            },
         )?;
         append_linear_nested_comparison(out, res, &red_ext.core, p_fmt, confidence.alpha())?;
     }

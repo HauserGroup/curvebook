@@ -22,8 +22,8 @@ use curvebook_doc::{
 use curvebook_math::{ConfidenceLevel, DenseMatrix};
 use curvebook_stats_core::formula_design::remap_formula_columns;
 use curvebook_stats_regression::glm_ext::{
-    compute_logistic_diagnostics, compute_poisson_diagnostics, multiple_linear_regression_weighted, predict_linear_oos, predict_logistic_oos,
-    predict_poisson_oos, profile_ci_logistic, profile_ci_poisson,
+    LinearRegressionOptions, compute_logistic_diagnostics, compute_poisson_diagnostics, multiple_linear_regression_weighted, predict_linear_oos,
+    predict_logistic_oos, predict_poisson_oos, profile_ci_logistic, profile_ci_poisson,
 };
 use curvebook_stats_regression::regression::multiple_poisson_regression;
 use curvebook_stats_regression::{StatsError, run_regression_analysis as run_analysis};
@@ -756,10 +756,12 @@ fn regression_r23_5_wls_rejects_quasi_poisson_and_high_phi_profile_ci() {
             &[1.0, 2.0, 3.1, 4.2],
             None,
             &names2,
-            true,
-            false,
-            GlmDispersionMode::QuasiPoisson,
-            ConfidenceLevel::DEFAULT_95,
+            LinearRegressionOptions {
+                has_intercept: true,
+                compute_vif: false,
+                dispersion_mode: GlmDispersionMode::QuasiPoisson,
+                confidence: ConfidenceLevel::DEFAULT_95,
+            },
         ),
         Err(StatsError::IncompatibleAnalysisSpec { .. })
     ));

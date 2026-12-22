@@ -8,7 +8,8 @@ use curvebook_doc::{
 
 use crate::error::{FormatError, ImportWarning};
 use crate::import_common::{
-    TabularGridSource, assemble_tabular_datasheet, build_preamble_info_if_present, filter_tabular_rows_by_match, split_tabular_rows_by_column,
+    TabularGridSource, TabularMatchFilterSpec, TabularSplitSpec, assemble_tabular_datasheet, build_preamble_info_if_present,
+    filter_tabular_rows_by_match, split_tabular_rows_by_column,
 };
 
 use super::{
@@ -161,21 +162,28 @@ pub struct CsvMultiImportResult {
     pub warnings: Vec<ImportWarning>,
 }
 
+/// Options and filtering configuration for [`import_csv_sheets_with_filter`].
+#[derive(Debug, Clone, Copy)]
+pub struct CsvFilteredImportSpec<'a> {
+    pub target_kind: TableKind,
+    pub subcolumn_mode: SubcolumnMode,
+    pub opts: &'a CsvOptions,
+    pub filter: &'a ImportFilterSpec,
+    pub split_by_column: Option<usize>,
+    pub extract_preamble_info: bool,
+}
+
 /// Import delimited CSV/TSV text into one or more typed [`DataSheet`]s honoring [`ImportFilterSpec`]
 /// windowing (`row_window`, `col_window`, `row_match`, `decimate_every_k`), optional
 /// `split_by_column`, and optional `extract_preamble_info` (`R17.7`).
-#[allow(clippy::too_many_arguments)]
 pub fn import_csv_sheets_with_filter(
     base_id: impl Into<SheetId>,
     base_title: impl Into<String>,
     input: &str,
-    target_kind: TableKind,
-    subcolumn_mode: SubcolumnMode,
-    opts: &CsvOptions,
-    filter: &ImportFilterSpec,
-    split_by_column: Option<usize>,
-    extract_preamble_info_flag: bool,
+    spec: &CsvFilteredImportSpec<'_>,
 ) -> Result<CsvMultiImportResult, FormatError> {
+    let CsvFilteredImportSpec { target_kind, subcolumn_mode, opts, filter, split_by_column, extract_preamble_info: extract_preamble_info_flag } =
+        *spec;
     if split_by_column.is_some() && filter.row_match.is_some() {
         return Err(FormatError::InvalidPipeline {
             reason: String::from("cannot combine `split_by_column` and `filter.row_match` in the same CSV import"),
@@ -277,12 +285,7 @@ pub fn import_csv_sheets_with_filter(
         let (split_headers, blocks) = split_tabular_rows_by_column(
             headers,
             owned_data_rows,
-            disc_col,
-            raw_disc_col,
-            total_cols,
-            step,
-            base_title.as_str(),
-            "delimited input",
+            &TabularSplitSpec { disc_col, raw_disc_col, total_cols, step, source_label: base_title.as_str(), context_desc: "delimited input" },
             &mut warnings,
             |row, col| row.get(col).map(|f| f.text.trim().to_owned()).unwrap_or_default(),
             |row| row.iter().all(|f| f.text.trim().is_empty()),
@@ -327,11 +330,7 @@ pub fn import_csv_sheets_with_filter(
         let (eff_headers, eff_rows, _) = filter_tabular_rows_by_match(
             headers,
             owned_data_rows,
-            rm,
-            rel_col,
-            total_cols,
-            step,
-            "delimited input",
+            &TabularMatchFilterSpec { filter: rm, rel_col, total_cols, step, context_desc: "delimited input" },
             |row, col| row.get(col).map(|f| f.text.trim().to_owned()).unwrap_or_default(),
             |row, col| {
                 if col < row.len() {
@@ -772,7 +771,7 @@ pub fn collapse_merged_header_rows(rows: &[Vec<String>]) -> Vec<String> {
 mod tests {
     use curvebook_doc::{CellValue, ImportFilterSpec, MAX_DATA_SETS, SubcolumnMode, TableArchetype, TableKind};
 
-    use super::{CsvOptions, import_csv_sheets_with_filter};
+    use super::{CsvFilteredImportSpec, CsvOptions, import_csv_sheets_with_filter};
 
     #[test]
     fn csv_filter_applies_col_window_before_max_cols_and_reserves_multi_subcolumn_x() {
@@ -795,9 +794,20 @@ mod tests {
             wide.push('\n');
         }
         let filter = ImportFilterSpec { col_window: Some((300, 302)), ..ImportFilterSpec::default() };
-        let res =
-            import_csv_sheets_with_filter("wide", "Wide", &wide, TableKind::Column, SubcolumnMode::Single, &CsvOptions::csv(), &filter, None, false)
-                .expect("col_window on 320-col CSV must succeed");
+        let res = import_csv_sheets_with_filter(
+            "wide",
+            "Wide",
+            &wide,
+            &CsvFilteredImportSpec {
+                target_kind: TableKind::Column,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &filter,
+                split_by_column: None,
+                extract_preamble_info: false,
+            },
+        )
+        .expect("col_window on 320-col CSV must succeed");
         let ds = res.sheets.first().expect("one sheet");
         let TableArchetype::Column(col) = &ds.archetype else { panic!("expected Column") };
         assert_eq!(col.data_sets.len(), 3);
@@ -818,12 +828,14 @@ mod tests {
             "xy-wide",
             "XY Wide",
             &xy_csv,
-            TableKind::Xy,
-            SubcolumnMode::Single,
-            &CsvOptions::csv(),
-            &ImportFilterSpec::default(),
-            None,
-            false,
+            &CsvFilteredImportSpec {
+                target_kind: TableKind::Xy,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &CsvOptions::csv(),
+                filter: &ImportFilterSpec::default(),
+                split_by_column: None,
+                extract_preamble_info: false,
+            },
         )
         .expect("XY with 3 X subcols + MAX_DATA_SETS Y cols must succeed");
         let TableArchetype::Xy(xy) = &xy_res.sheets.first().expect("sheet").archetype else { panic!("expected Xy") };

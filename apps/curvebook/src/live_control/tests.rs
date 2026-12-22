@@ -385,22 +385,32 @@ fn r16_24_pin_live_screenshot_reply_envelope_exact_boundary() {
     let png = vec![0x89u8; 512];
     let dest = "/tmp/live_shot_pin.png";
 
+    let shot_input = |max_line_bytes| super::LiveScreenshotPayloadInput {
+        request_id: &req_id,
+        region_raw: "full_window",
+        width_px: 640,
+        height_px: 480,
+        dpi: 144,
+        png: &png,
+        validated_path: Some(dest),
+        max_line_bytes,
+    };
+
     // Compute exact serialized control reply envelope length with inline data_base64.
-    let inline_payload = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), 16 * 1024)
-        .expect("inline fits within generous limit");
+    let inline_payload = super::finalize_live_screenshot_payload_with_limit(&shot_input(16 * 1024)).expect("inline fits within generous limit");
     let exact_inline_len = super::control_bridge::serialized_control_reply_len(&req_id, &inline_payload).expect("envelope len");
 
     // 1. At exact reply-envelope length -> inline succeeds with `data_base64` and no `inline_omitted`.
-    let at_limit = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_inline_len)
-        .expect("inline fits at exact reply envelope length");
+    let at_limit =
+        super::finalize_live_screenshot_payload_with_limit(&shot_input(exact_inline_len)).expect("inline fits at exact reply envelope length");
     assert!(at_limit["data_base64"].as_str().is_some_and(|s| !s.is_empty()));
     assert!(at_limit.get("inline_omitted").is_none());
     assert!(at_limit.get("data_base64_omitted").is_none());
 
     // 2. One byte below reply-envelope length WITH `path` -> falls back with `inline_omitted: true`
     //    (and NOT offscreen `data_base64_omitted` / `omitted_reason`).
-    let fallback = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_inline_len - 1)
-        .expect("fallback metadata fits within limit");
+    let fallback =
+        super::finalize_live_screenshot_payload_with_limit(&shot_input(exact_inline_len - 1)).expect("fallback metadata fits within limit");
     assert_eq!(fallback["inline_omitted"], json!(true));
     assert!(fallback.get("data_base64").is_none());
     assert!(fallback.get("data_base64_omitted").is_none());
@@ -408,12 +418,11 @@ fn r16_24_pin_live_screenshot_reply_envelope_exact_boundary() {
 
     // 3. Exact metadata reply-envelope boundary.
     let exact_meta_len = super::control_bridge::serialized_control_reply_len(&req_id, &fallback).expect("meta envelope len");
-    let at_meta_limit = super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_meta_len)
-        .expect("metadata fits at exact reply envelope length");
+    let at_meta_limit =
+        super::finalize_live_screenshot_payload_with_limit(&shot_input(exact_meta_len)).expect("metadata fits at exact reply envelope length");
     assert_eq!(at_meta_limit["inline_omitted"], json!(true));
-    let over_meta_limit =
-        super::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some(dest), exact_meta_len - 1)
-            .expect_err("metadata 1 byte over reply envelope length must fail");
+    let over_meta_limit = super::finalize_live_screenshot_payload_with_limit(&shot_input(exact_meta_len - 1))
+        .expect_err("metadata 1 byte over reply envelope length must fail");
     assert_eq!(over_meta_limit.code, curvebook_doc::ErrorCode::ResourceLimit);
 }
 

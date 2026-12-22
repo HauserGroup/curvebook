@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod diagnostics_oos;
 
-use crate::regression::{LinearTermEstimate, MultipleLinearResult, solve_linear_regression_core};
+use crate::regression::{LinearRegressionCoreSpec, LinearTermEstimate, MultipleLinearResult, solve_linear_regression_core};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::solve_profile_ci_bound;
 pub use diagnostics_oos::*;
@@ -499,34 +499,44 @@ pub(crate) fn build_linear_terms(data: &LinearTermsData<'_>, ctx: LinearTermsCon
     Ok(terms)
 }
 
+/// Configuration options for [`multiple_linear_regression_weighted`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinearRegressionOptions {
+    /// Whether the design matrix `x` contains an intercept column.
+    pub has_intercept: bool,
+    /// Whether to compute variance inflation factors (`VIF`) for each predictor.
+    pub compute_vif: bool,
+    /// Covariance dispersion mode (`Canonical` OLS/WLS or `RobustSandwich` HC1).
+    pub dispersion_mode: GlmDispersionMode,
+    /// Confidence level for parameter confidence intervals.
+    pub confidence: ConfidenceLevel,
+}
+
 /// Fit Ordinary or Weighted Multiple Linear Regression (`WLS`) with full row diagnostics
 /// (standardized/studentized residuals, Cook's D, DFBETAs), optional Huber–White HC1 sandwich
 /// covariance, exact Gaussian log-likelihood AIC/AICc/BIC (including `-sum ln(w_i)`), and
 /// parameter correlation matrix (Golub 1965; Cook 1977; Belsley, Kuh & Welsch 1980; White 1980).
-#[allow(clippy::too_many_arguments)]
 pub fn multiple_linear_regression_weighted(
     x: &DenseMatrix,
     y: &[f64],
     weights: Option<&[f64]>,
     term_names: &[String],
-    has_intercept: bool,
-    compute_vif: bool,
-    dispersion_mode: GlmDispersionMode,
-    confidence: ConfidenceLevel,
+    options: LinearRegressionOptions,
 ) -> Result<LinearGlmExtendedResult, StatsError> {
+    let LinearRegressionOptions { has_intercept, compute_vif, dispersion_mode, confidence } = options;
     if dispersion_mode == GlmDispersionMode::QuasiPoisson {
         return Err(StatsError::IncompatibleAnalysisSpec { expected: "Poisson GLM family for QuasiPoisson dispersion mode" });
     }
-    let solved = solve_linear_regression_core(
+    let solved = solve_linear_regression_core(&LinearRegressionCoreSpec {
         x,
         y,
         weights,
         term_names,
         has_intercept,
         compute_vif,
-        dispersion_mode == GlmDispersionMode::RobustSandwich,
+        use_sandwich: dispersion_mode == GlmDispersionMode::RobustSandwich,
         confidence,
-    )?;
+    })?;
     let diagnostics = compute_linear_row_diagnostics(
         x,
         &solved.result.residuals,
@@ -877,6 +887,23 @@ pub fn profile_ci_logistic_cancellable(
     })
 }
 
+/// Fitted GLM inputs for Venzon–Moolgavkar profile-likelihood confidence intervals.
+#[derive(Debug, Clone, Copy)]
+pub struct ProfileCiFitInput<'a> {
+    /// Design matrix `X` (`n x p`).
+    pub x: &'a DenseMatrix,
+    /// Observed response vector `y` (length `n`).
+    pub y: &'a [f64],
+    /// Maximum-likelihood parameter estimates $\hat{\beta}$ (length `p`).
+    pub beta_hat: &'a [f64],
+    /// Effective parameter standard errors (length `p`).
+    pub se_hat: &'a [f64],
+    /// Maximized log-likelihood $\ell(\hat{\beta})$.
+    pub ll_max: f64,
+    /// Target confidence level for two-sided profile intervals.
+    pub confidence: ConfidenceLevel,
+}
+
 /// Compute Venzon–Moolgavkar (1988) profile-likelihood confidence intervals for every parameter
 /// in a Poisson (or quasi-Poisson) GLM via standardized warm-started offset IRLS and bounded Brent
 /// root-finding.
@@ -889,7 +916,7 @@ pub fn profile_ci_poisson(
     quasi_dispersion: Option<(f64, f64)>,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
-    match profile_ci_poisson_cancellable(x, y, beta_hat, se_hat, ll_max, quasi_dispersion, confidence, None) {
+    match profile_ci_poisson_cancellable(&ProfileCiFitInput { x, y, beta_hat, se_hat, ll_max, confidence }, quasi_dispersion, None) {
         Ok(v) => Ok(v),
         Err(CancellableStatsError::Stats(e)) => Err(e),
         Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "profile_ci_poisson_cancelled" }),
@@ -897,17 +924,12 @@ pub fn profile_ci_poisson(
 }
 
 /// Cooperative-cancellation variant of [`profile_ci_poisson`].
-#[allow(clippy::too_many_arguments)]
 pub fn profile_ci_poisson_cancellable(
-    x: &DenseMatrix,
-    y: &[f64],
-    beta_hat: &[f64],
-    se_hat: &[f64],
-    ll_max: f64,
+    fit: &ProfileCiFitInput<'_>,
     quasi_dispersion: Option<(f64, f64)>,
-    confidence: ConfidenceLevel,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<(f64, f64)>, CancellableStatsError> {
+    let ProfileCiFitInput { x, y, beta_hat, se_hat, ll_max, confidence } = *fit;
     let (drop_ll, step_mult) = match quasi_dispersion {
         Some((phi, df_resid)) if phi.is_finite() && phi > 0.0 && df_resid >= 1.0 => {
             let f_crit = f_isf(confidence.alpha(), 1.0, df_resid)?;
@@ -982,7 +1004,7 @@ pub fn profile_ci_negbin(
     ll_max: f64,
     confidence: ConfidenceLevel,
 ) -> Result<Vec<(f64, f64)>, StatsError> {
-    match profile_ci_negbin_cancellable(x, y, beta_hat, se_hat, theta, ll_max, confidence, None) {
+    match profile_ci_negbin_cancellable(&ProfileCiFitInput { x, y, beta_hat, se_hat, ll_max, confidence }, theta, None) {
         Ok(v) => Ok(v),
         Err(CancellableStatsError::Stats(e)) => Err(e),
         Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "profile_ci_negbin_cancelled" }),
@@ -990,20 +1012,15 @@ pub fn profile_ci_negbin(
 }
 
 /// Cooperative-cancellation variant of [`profile_ci_negbin`].
-#[allow(clippy::too_many_arguments)]
 pub fn profile_ci_negbin_cancellable(
-    x: &DenseMatrix,
-    y: &[f64],
-    beta_hat: &[f64],
-    se_hat: &[f64],
+    fit: &ProfileCiFitInput<'_>,
     theta: f64,
-    ll_max: f64,
-    confidence: ConfidenceLevel,
     cancelled: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Vec<(f64, f64)>, CancellableStatsError> {
     if !theta.is_finite() {
-        return profile_ci_poisson_cancellable(x, y, beta_hat, se_hat, ll_max, None, confidence, cancelled);
+        return profile_ci_poisson_cancellable(fit, None, cancelled);
     }
+    let ProfileCiFitInput { x, y, beta_hat, se_hat, ll_max, confidence } = *fit;
     let z = norm_two_sided_isf(confidence.alpha())?;
     let thresh = ll_max - 0.5 * z * z;
     let th = theta.max(1e-12);

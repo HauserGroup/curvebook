@@ -2,8 +2,9 @@
 
 use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, infer_number_separators};
 use curvebook_format::{
-    CsvOptions, XlsxExtractOptions, XlsxImportOptions, collapse_merged_header_rows, extract_xlsx_typed_grid, import_csv_sheets_with_filter,
-    import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
+    CsvFilteredImportSpec, CsvOptions, XlsxExtractOptions, XlsxImportOptions, collapse_merged_header_rows, extract_xlsx_typed_grid,
+    import_csv_sheets_with_filter, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records,
+    write_delimited_records,
 };
 
 use crate::grid_view::parse_localized_number_input;
@@ -395,12 +396,14 @@ impl ImportState {
             SheetId::new("preview"),
             self.default_title_stem(),
             &prepared.csv_text,
-            prepared.resolved_kind,
-            SubcolumnMode::Single,
-            &prepared.csv_opts,
-            &prepared.filter,
-            prepared.split_by_column,
-            prepared.extract_preamble_info,
+            &CsvFilteredImportSpec {
+                target_kind: prepared.resolved_kind,
+                subcolumn_mode: SubcolumnMode::Single,
+                opts: &prepared.csv_opts,
+                filter: &prepared.filter,
+                split_by_column: prepared.split_by_column,
+                extract_preamble_info: prepared.extract_preamble_info,
+            },
         ) {
             Ok(res) => res,
             Err(err) => return SpreadsheetPreviewSnapshot { error: Some(err.to_string()), ..SpreadsheetPreviewSnapshot::default() },
@@ -654,12 +657,14 @@ impl ImportState {
                     SheetId::new("plate-extract"),
                     self.default_title_stem(),
                     &prepared.csv_text,
-                    prepared.resolved_kind,
-                    SubcolumnMode::Single,
-                    &prepared.csv_opts,
-                    &prepared.filter,
-                    prepared.split_by_column,
-                    prepared.extract_preamble_info,
+                    &CsvFilteredImportSpec {
+                        target_kind: prepared.resolved_kind,
+                        subcolumn_mode: SubcolumnMode::Single,
+                        opts: &prepared.csv_opts,
+                        filter: &prepared.filter,
+                        split_by_column: prepared.split_by_column,
+                        extract_preamble_info: prepared.extract_preamble_info,
+                    },
                 )
                 .ok()?;
                 let ds = multi.sheets.first()?;

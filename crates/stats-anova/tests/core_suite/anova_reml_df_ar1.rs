@@ -731,7 +731,7 @@ fn unstructured_reml_ll_only_backtracking_preserves_scale_and_cluster_permutatio
 
 #[test]
 fn ar1_equal_spacing_rejects_unequal_submicrosecond_timepoints() {
-    use curvebook_stats_anova::fit_ar1_rm_reml_with_options;
+    use curvebook_stats_anova::{Ar1RemlSpec, fit_ar1_rm_reml_with_options};
     use curvebook_stats_core::error::StatsError;
 
     let mut c_ids = Vec::new();
@@ -748,32 +748,32 @@ fn ar1_equal_spacing_rejects_unequal_submicrosecond_timepoints() {
     let labels = vec![String::from("T0"), String::from("T1"), String::from("T2")];
 
     // Unequal sub-microsecond spacing [0.0, 1e-7, 5e-7] must be rejected.
-    let err = fit_ar1_rm_reml_with_options(
-        &x,
-        &y,
-        &c_ids,
-        &t_ids,
-        &labels,
-        Some(&[0.0, 1e-7, 5e-7]),
-        &[("Time", 1, 2)],
-        MixedModelDfMethod::KenwardRoger,
-        80,
-    )
+    let err = fit_ar1_rm_reml_with_options(&Ar1RemlSpec {
+        x: &x,
+        y: &y,
+        cluster_ids: &c_ids,
+        timepoint_ids: &t_ids,
+        timepoint_labels: &labels,
+        timepoint_positions: Some(&[0.0, 1e-7, 5e-7]),
+        terms: &[("Time", 1, 2)],
+        df_method: MixedModelDfMethod::KenwardRoger,
+        max_iters: 80,
+    })
     .expect_err("unequal sub-microsecond spacing must fail");
     assert!(matches!(err, StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. }));
 
     // Equal sub-microsecond spacing [0.0, 1e-7, 2e-7] must succeed.
-    let ok = fit_ar1_rm_reml_with_options(
-        &x,
-        &y,
-        &c_ids,
-        &t_ids,
-        &labels,
-        Some(&[0.0, 1e-7, 2e-7]),
-        &[("Time", 1, 2)],
-        MixedModelDfMethod::KenwardRoger,
-        80,
-    )
+    let ok = fit_ar1_rm_reml_with_options(&Ar1RemlSpec {
+        x: &x,
+        y: &y,
+        cluster_ids: &c_ids,
+        timepoint_ids: &t_ids,
+        timepoint_labels: &labels,
+        timepoint_positions: Some(&[0.0, 1e-7, 2e-7]),
+        terms: &[("Time", 1, 2)],
+        df_method: MixedModelDfMethod::KenwardRoger,
+        max_iters: 80,
+    })
     .expect("equal sub-microsecond spacing must succeed");
     assert!(ok.converged);
 }

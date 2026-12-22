@@ -8,8 +8,8 @@ use curvebook_doc::{
     SheetId, SubcolumnMode, TableArchetype, TableKind, VariableSource, validate_project_cells, validate_title,
 };
 use curvebook_format::{
-    CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collect_xy_temporal_x_warnings, convert_xy_time_x_cells, import_csv_sheets_with_filter,
-    import_csv_to_datasheet,
+    CsvFilteredImportSpec, CsvOptions, MAX_CSV_FILE_BYTES, XTimeUnit, collect_xy_temporal_x_warnings, convert_xy_time_x_cells,
+    import_csv_sheets_with_filter, import_csv_to_datasheet,
 };
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
@@ -332,7 +332,19 @@ pub(super) fn import_into_existing_sheet(
         };
         let extract_preamble = p.extract_preamble_info.unwrap_or(false);
         let (mut imported, created_info, mut warnings) = if p.filter.is_some() || extract_preamble {
-            let mut multi = import_csv_sheets_with_filter(id.clone(), title, &text, kind, subcolumn_mode, csv_opts, filter, None, extract_preamble)?;
+            let mut multi = import_csv_sheets_with_filter(
+                id.clone(),
+                title,
+                &text,
+                &CsvFilteredImportSpec {
+                    target_kind: kind,
+                    subcolumn_mode,
+                    opts: csv_opts,
+                    filter,
+                    split_by_column: None,
+                    extract_preamble_info: extract_preamble,
+                },
+            )?;
             let ds = multi.sheets.pop().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import returned no sheets"))?;
             let warns: Vec<String> = multi
                 .warnings
@@ -616,12 +628,14 @@ pub(crate) fn exec_import_csv(ctx: &mut Ctx<'_>, p: ImportCsvParams) -> Result<C
             id.clone(),
             title,
             &text,
-            kind,
-            subcolumn_mode,
-            &csv_opts,
-            &filter,
-            p.split_by_column,
-            p.extract_preamble_info.unwrap_or(false),
+            &CsvFilteredImportSpec {
+                target_kind: kind,
+                subcolumn_mode,
+                opts: &csv_opts,
+                filter: &filter,
+                split_by_column: p.split_by_column,
+                extract_preamble_info: p.extract_preamble_info.unwrap_or(false),
+            },
         )?;
         let added_sheet_count = multi.sheets.len().saturating_add(usize::from(multi.info_sheet.is_some()));
         let total_sheets = doc.total_sheet_count().saturating_add(added_sheet_count);

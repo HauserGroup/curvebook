@@ -15,7 +15,9 @@ use super::logistic::{
     standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
 };
 use super::{GlmFitOpts, MultiplePoissonResult};
-use crate::glm_ext::{accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_poisson_cancellable};
+use crate::glm_ext::{
+    ProfileCiFitInput, accumulate_glm_grad_and_info, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_poisson_cancellable,
+};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::compute_vifs;
 
@@ -60,15 +62,19 @@ pub(super) struct PoissonIrlsSolution {
     pub(super) converged: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+pub(super) struct CountGlmIrlsConfig {
+    pub(super) eta_err_name: &'static str,
+    pub(super) algo_name: &'static str,
+    pub(super) step_tol: f64,
+    pub(super) check_separation: bool,
+}
+
 pub(super) fn run_count_glm_irls_loop<E, S>(
     z_mat: &DenseMatrix,
     y_counts: &[f64],
     mut beta_z: Vec<f64>,
-    eta_err_name: &'static str,
-    algo_name: &'static str,
-    step_tol: f64,
-    check_separation: bool,
+    config: CountGlmIrlsConfig,
     eval_half_dev: E,
     score_and_weight: S,
 ) -> Result<PoissonIrlsSolution, StatsError>
@@ -76,6 +82,7 @@ where
     E: Fn(&[f64]) -> Option<(f64, Vec<f64>, Vec<f64>)>,
     S: Fn(f64, f64) -> (f64, f64),
 {
+    let CountGlmIrlsConfig { eta_err_name, algo_name, step_tol, check_separation } = config;
     let n = y_counts.len();
     let p = beta_z.len();
     let (mut hd_curr, mut mus, mut etas) = eval_half_dev(&beta_z).ok_or(StatsError::InvalidParameter { name: eta_err_name, value: beta_z[0] })?;
@@ -153,9 +160,14 @@ pub(super) fn run_poisson_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_
         }
         Some((half_dev.total().max(0.0), mu_vec, eta_vec))
     };
-    run_count_glm_irls_loop(z_mat, y_counts, beta_z, "poisson_eta", "Poisson GLM IRLS", 1.0e-7, false, eval_poisson_half_dev, |yr, mu| {
-        (yr - mu, mu.max(1e-12))
-    })
+    run_count_glm_irls_loop(
+        z_mat,
+        y_counts,
+        beta_z,
+        CountGlmIrlsConfig { eta_err_name: "poisson_eta", algo_name: "Poisson GLM IRLS", step_tol: 1.0e-7, check_separation: false },
+        eval_poisson_half_dev,
+        |yr, mu| (yr - mu, mu.max(1e-12)),
+    )
 }
 
 pub(super) fn multiple_poisson_regression_with_options(
@@ -279,7 +291,8 @@ pub(super) fn multiple_poisson_regression_with_options(
         ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich && converged,
         || {
             let quasi_disp = (dispersion_mode == GlmDispersionMode::QuasiPoisson).then_some((dispersion, df_resid));
-            match profile_ci_poisson_cancellable(x, y_counts, &beta, &se_effective, ll_curr, quasi_disp, confidence, cancelled) {
+            let fit_input = ProfileCiFitInput { x, y: y_counts, beta_hat: &beta, se_hat: &se_effective, ll_max: ll_curr, confidence };
+            match profile_ci_poisson_cancellable(&fit_input, quasi_disp, cancelled) {
                 Ok(v) => Ok(v),
                 Err(CancellableStatsError::Stats(e)) => Err(e),
                 Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_profile_ci_cancelled" }),

@@ -46,24 +46,29 @@ impl PointPx {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct AffineRenderSpec<'a> {
+    pub(super) width_px: u32,
+    pub(super) height_px: u32,
+    pub(super) dpi: u16,
+    pub(super) view_affine: [f64; 6],
+    pub(super) options: RenderOptions,
+    pub(super) aliasing_threshold: Option<u8>,
+    pub(super) typography: &'a ExportTypography,
+}
+
 pub(super) fn render_scene_with_affine(
     renderer: &mut SceneRenderer,
     scene: &ChartScene,
-    width_px: u32,
-    height_px: u32,
-    dpi: u16,
-    view_affine: [f64; 6],
-    options: RenderOptions,
-    typography: &ExportTypography,
+    spec: AffineRenderSpec<'_>,
     fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<RasterImage, RenderError> {
-    let total_pixels = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
+    let total_pixels = validate_raster_target_dims(spec.width_px, spec.height_px, spec.dpi, "raster")?;
     let pixel_count = usize::try_from(total_pixels)
         .map_err(|_| RenderError::InvalidTarget { message: String::from("raster dimensions overflow addressable pixel count") })?;
     let byte_len =
         pixel_count.checked_mul(4).ok_or_else(|| RenderError::InvalidTarget { message: String::from("raster byte buffer size overflow") })?;
-    let pixmap = render_scene_pixmap_with_affine(renderer, scene, width_px, height_px, dpi, view_affine, options, None, typography, fallbacks)?;
+    let (width_px, height_px, dpi) = (spec.width_px, spec.height_px, spec.dpi);
+    let pixmap = render_scene_pixmap_with_affine(renderer, scene, AffineRenderSpec { aliasing_threshold: None, ..spec }, fallbacks)?;
     let mut rgba = vec![0u8; byte_len];
     for (dst, &px) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(pixmap.data()) {
         *dst = unpremultiply_pixel(px);
@@ -71,19 +76,13 @@ pub(super) fn render_scene_with_affine(
     Ok(RasterImage { width_px, height_px, dpi, rgba })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_scene_pixmap_with_affine<'r>(
     renderer: &'r mut SceneRenderer,
     scene: &ChartScene,
-    width_px: u32,
-    height_px: u32,
-    dpi: u16,
-    view_affine: [f64; 6],
-    options: RenderOptions,
-    aliasing_threshold: Option<u8>,
-    typography: &ExportTypography,
+    spec: AffineRenderSpec<'_>,
     mut fallbacks: Option<&mut Vec<ExportFallbackEvent>>,
 ) -> Result<&'r Pixmap, RenderError> {
+    let AffineRenderSpec { width_px, height_px, dpi, view_affine, options, aliasing_threshold, typography } = spec;
     let _ = validate_raster_target_dims(width_px, height_px, dpi, "raster")?;
     let width_u16 =
         u16::try_from(width_px).map_err(|_| RenderError::InvalidTarget { message: format!("raster width {width_px} exceeds backend u16 limit") })?;
@@ -147,7 +146,13 @@ pub(super) fn render_scene_pixmap_with_affine<'r>(
                     } else if let Some(bounds_px) = visible_path_bounds_px(path, *fill, *stroke, view, stroke_scale, effective_clip) {
                         circle_batch.flush(ctx, &mut active_vello_clip, canvas_clip);
                         sync_vello_clip(ctx, &mut active_vello_clip, effective_clip, canvas_clip);
-                        draw_path(ctx, path, *fill, *stroke, view, stroke_scale, effective_clip, bounds_px, scratch_bez, scratch_flat_bez);
+                        draw_path(
+                            ctx,
+                            path,
+                            *fill,
+                            *stroke,
+                            DrawPathCtx { view, stroke_scale, clip: effective_clip, raw_bounds_px: bounds_px, scratch_bez, scratch_flat_bez },
+                        );
                     }
                 }
             }
@@ -1177,19 +1182,17 @@ fn blend_premul_over(src: PremulRgba8, dst: PremulRgba8) -> PremulRgba8 {
     PremulRgba8 { r: mix(src.r, dst.r), g: mix(src.g, dst.g), b: mix(src.b, dst.b), a: mix(src.a, dst.a) }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_path(
-    ctx: &mut RenderContext,
-    path: &Path2D,
-    fill: Option<FillPaint>,
-    stroke: Option<StrokePaint>,
+struct DrawPathCtx<'a> {
     view: Affine,
     stroke_scale: f64,
     clip: ClipRectPx,
     raw_bounds_px: Option<ClipRectPx>,
-    scratch_bez: &mut BezPath,
-    scratch_flat_bez: &mut BezPath,
-) {
+    scratch_bez: &'a mut BezPath,
+    scratch_flat_bez: &'a mut BezPath,
+}
+
+fn draw_path(ctx: &mut RenderContext, path: &Path2D, fill: Option<FillPaint>, stroke: Option<StrokePaint>, draw: DrawPathCtx<'_>) {
+    let DrawPathCtx { view, stroke_scale, clip, raw_bounds_px, scratch_bez, scratch_flat_bez } = draw;
     let needs_fill = fill.is_some_and(|f| f.color.a > 0);
     let needs_stroke = stroke.is_some_and(|s| s.color.a > 0 && s.width_pt.is_finite() && s.width_pt > 0.0);
     if !needs_fill && !needs_stroke {

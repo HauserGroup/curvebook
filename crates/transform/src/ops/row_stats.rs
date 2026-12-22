@@ -280,7 +280,16 @@ pub fn execute_row_statistics(
     };
 
     let tab = build_row_stats_tab(&series_list, &row_labels, spec.summary, conf, upper_p, non_pos_rows, pre_summarized_note);
-    let analyzable = build_analyzable_sheet(source, analysis, spec.summary, &selected, &series_list, &row_labels, upper_p, ctx)?;
+    let analyzable = build_analyzable_sheet(&RowStatsAnalyzableInput {
+        source,
+        analysis,
+        summary: spec.summary,
+        selected: &selected,
+        series_list: &series_list,
+        row_labels: &row_labels,
+        upper_p,
+        ctx,
+    })?;
 
     let mut sheet = ResultSheet::new(analysis.clone())?;
     sheet.status = ResultStatus::UpToDate;
@@ -705,17 +714,19 @@ fn metrics_to_subcells(m: &RowMetrics, summary: RowSummaryKind) -> Vec<Cell> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_analyzable_sheet(
-    source: &DataSheet,
-    analysis: &AnalysisSpec,
+struct RowStatsAnalyzableInput<'a> {
+    source: &'a DataSheet,
+    analysis: &'a AnalysisSpec,
     summary: RowSummaryKind,
-    selected: &[usize],
-    series_list: &[SeriesRowStats],
-    row_labels: &[String],
+    selected: &'a [usize],
+    series_list: &'a [SeriesRowStats],
+    row_labels: &'a [String],
     upper_p: f64,
-    ctx: &TransformContext<'_>,
-) -> Result<DataSheet, TransformError> {
+    ctx: &'a TransformContext<'a>,
+}
+
+fn build_analyzable_sheet(input: &RowStatsAnalyzableInput<'_>) -> Result<DataSheet, TransformError> {
+    let RowStatsAnalyzableInput { source, analysis, summary, selected, series_list, row_labels, upper_p, ctx } = *input;
     let data_id = ctx.output_id.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.id.as_str(), "-row-stats", MAX_SHEET_ID_BYTES));
     let data_title =
         ctx.output_title.clone().unwrap_or_else(|| bounded_suffixed_str(analysis.effective_title(), " (Row Statistics)", MAX_TITLE_BYTES));

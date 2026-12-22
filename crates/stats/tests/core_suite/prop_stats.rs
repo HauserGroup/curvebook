@@ -12,7 +12,7 @@ use curvebook_math::sum::SummaryMoments;
 use curvebook_stats::anova::ordinary_one_way_anova;
 use curvebook_stats::categorical::fisher_exact_2x2;
 use curvebook_stats::column::{normality_battery, one_sample_t_test, one_sample_wilcoxon, summarize_column};
-use curvebook_stats::glm_ext::multiple_linear_regression_weighted;
+use curvebook_stats::glm_ext::{LinearRegressionOptions, multiple_linear_regression_weighted};
 use curvebook_stats::lognormal::{lognormal_one_way_ordinary, lognormal_welch_t_test, one_sample_ratio_t_test};
 use curvebook_stats::multivariate::{consensus_optimal_k, pca_analysis, pearson_correlation, spearman_correlation};
 use curvebook_stats::power::{PowerAnalysisRequest, solve_power};
@@ -288,8 +288,14 @@ proptest! {
         let empty_x = DenseMatrix::from_row_major(0, 2, vec![]).unwrap();
         let one_x = DenseMatrix::from_row_major(1, 2, vec![1.0, 2.0]).unwrap();
         let names = vec![String::from("Intercept"), String::from("x1")];
-        prop_assert!(multiple_linear_regression_weighted(&empty_x, &[], None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
-        prop_assert!(multiple_linear_regression_weighted(&one_x, &[1.0], None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
+        let lin_opts = LinearRegressionOptions {
+            has_intercept: true,
+            compute_vif: false,
+            dispersion_mode: GlmDispersionMode::Canonical,
+            confidence: ConfidenceLevel::DEFAULT_95,
+        };
+        prop_assert!(multiple_linear_regression_weighted(&empty_x, &[], None, &names, lin_opts).is_err());
+        prop_assert!(multiple_linear_regression_weighted(&one_x, &[1.0], None, &names, lin_opts).is_err());
         prop_assert!(multiple_logistic_regression(&one_x, &[1.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(multiple_poisson_regression(&one_x, &[2.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(cox_ph_regression(&[], &[String::from("x1")], CoxTieMethod::Efron, ConfidenceLevel::DEFAULT_95).is_err());
@@ -299,8 +305,8 @@ proptest! {
         // Non-finite inputs (NaN / Inf) must return Err cleanly across all models.
         let nan_x = DenseMatrix::from_row_major(4, 2, vec![1.0, 1.0, 1.0, f64::NAN, 1.0, 3.0, 1.0, 4.0]).unwrap();
         let inf_y = vec![1.0, f64::INFINITY, 2.0, 3.0];
-        prop_assert!(multiple_linear_regression_weighted(&nan_x, &[1.0, 2.0, 3.0, 4.0], None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
-        prop_assert!(multiple_linear_regression_weighted(&DenseMatrix::from_row_major(4, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0]).unwrap(), &inf_y, None, &names, true, false, GlmDispersionMode::Canonical, ConfidenceLevel::DEFAULT_95).is_err());
+        prop_assert!(multiple_linear_regression_weighted(&nan_x, &[1.0, 2.0, 3.0, 4.0], None, &names, lin_opts).is_err());
+        prop_assert!(multiple_linear_regression_weighted(&DenseMatrix::from_row_major(4, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0]).unwrap(), &inf_y, None, &names, lin_opts).is_err());
         prop_assert!(multiple_logistic_regression(&nan_x, &[0.0, 1.0, 0.0, 1.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         prop_assert!(multiple_poisson_regression(&nan_x, &[1.0, 2.0, 3.0, 4.0], &names, false, ConfidenceLevel::DEFAULT_95).is_err());
         let nan_cox = vec![
@@ -336,17 +342,7 @@ proptest! {
         }
         let col_x = DenseMatrix::from_row_major(n, 3, col_flat).unwrap();
         let col_names = vec![String::from("Intercept"), String::from("x1"), String::from("x2")];
-        let lin_col = multiple_linear_regression_weighted(
-            &col_x,
-            &y_lin,
-            None,
-            &col_names,
-            true,
-            false,
-            GlmDispersionMode::Canonical,
-            ConfidenceLevel::DEFAULT_95,
-        )
-        .unwrap();
+        let lin_col = multiple_linear_regression_weighted(&col_x, &y_lin, None, &col_names, lin_opts).unwrap();
         prop_assert!(lin_col.core.aliased_columns.iter().any(|&a| a), "collinear predictor must be aliased");
         prop_assert!(lin_col.core.rss.is_finite());
         prop_assert!(multiple_logistic_regression(&col_x, &y_bin, &col_names, false, ConfidenceLevel::DEFAULT_95).is_err());

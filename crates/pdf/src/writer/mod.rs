@@ -29,7 +29,7 @@ use self::fonts::{
 };
 use self::images::{PdfImageRegistry, write_pdf_image_objects};
 use self::ocg::PdfOcgRegistry;
-use self::stream::encode_page_stream;
+use self::stream::{PageStreamEncodeCtx, encode_page_stream};
 
 const fn default_true() -> bool {
     true
@@ -404,15 +404,17 @@ fn render_pdf_page_refs_with_limits_and_typography(
         let (raw_stream, used) = encode_page_stream(
             scene,
             &page_layers,
-            options,
-            &embedded_fonts,
-            &mut doc_face_usage,
-            typography,
-            fallbacks.as_deref_mut(),
-            &mut text_ctx,
-            &mut image_registry,
-            &mut ocg_registry,
-            &mut budgets,
+            PageStreamEncodeCtx {
+                options,
+                embedded_fonts: &embedded_fonts,
+                doc_face_usage: &mut doc_face_usage,
+                typography,
+                fallbacks: fallbacks.as_deref_mut(),
+                text_ctx: &mut text_ctx,
+                images: &mut image_registry,
+                ocgs: &mut ocg_registry,
+                budgets: &mut budgets,
+            },
         )?;
         cumulative_raw_stream_bytes = cumulative_raw_stream_bytes
             .checked_add(raw_stream.len())

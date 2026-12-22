@@ -359,20 +359,39 @@ pub struct LognormalMultipleRowEntry {
     pub significant: bool,
 }
 
+/// Test configuration for [`multiple_row_lognormal_t_tests`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MultipleRowLognormalOptions {
+    /// Run ratio-paired *t*-tests (`true`) instead of unpaired lognormal *t*-tests (`false`).
+    pub paired: bool,
+    /// Use Welch unequal-variance *t*-tests (`true`) when `paired` is `false`.
+    pub welch: bool,
+    /// Familywise-error or FDR multiplicity adjustment procedure applied across rows.
+    pub procedure: MultiplicityProcedure,
+    /// Significance / FDR discovery threshold in `(0, 1)`.
+    pub threshold: f64,
+    /// Confidence level for geometric mean ratio confidence intervals.
+    pub confidence: ConfidenceLevel,
+}
+
+impl MultipleRowLognormalOptions {
+    /// Construct a [`MultipleRowLognormalOptions`] specification.
+    #[must_use]
+    pub const fn new(paired: bool, welch: bool, procedure: MultiplicityProcedure, threshold: f64, confidence: ConfidenceLevel) -> Self {
+        Self { paired, welch, procedure, threshold, confidence }
+    }
+}
+
 /// Run one lognormal unpaired (Student or Welch) or ratio-paired *t*-test per row across two groups
 /// and apply raw-*P* multiplicity adjustment (Holm–Šídák, BH, BY, two-stage BKY, etc.; Bland &
 /// Altman 1996; Benjamini, Krieger & Yekutieli 2006).
-#[allow(clippy::too_many_arguments)]
 pub fn multiple_row_lognormal_t_tests(
     row_labels: &[String],
     group_a_rows: &[Vec<f64>],
     group_b_rows: &[Vec<f64>],
-    paired: bool,
-    welch: bool,
-    procedure: MultiplicityProcedure,
-    threshold: f64,
-    confidence: ConfidenceLevel,
+    options: MultipleRowLognormalOptions,
 ) -> Result<Vec<LognormalMultipleRowEntry>, StatsError> {
+    let MultipleRowLognormalOptions { paired, welch, procedure, threshold, confidence } = options;
     if !threshold.is_finite() || threshold <= 0.0 || threshold >= 1.0 {
         return Err(StatsError::InvalidParameter { name: "threshold", value: threshold });
     }

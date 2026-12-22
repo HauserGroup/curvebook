@@ -25,20 +25,24 @@ use super::{
     norm_zero, rect_to_pdf_box,
 };
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct PageStreamEncodeCtx<'a, 'b> {
+    pub(super) options: &'b PdfExportOptions,
+    pub(super) embedded_fonts: &'b EmbeddedPdfFonts<'b>,
+    pub(super) doc_face_usage: &'b mut [EmbeddedFaceUsage],
+    pub(super) typography: &'b ExportTypography,
+    pub(super) fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
+    pub(super) text_ctx: &'b mut TextLayoutContext,
+    pub(super) images: &'b mut PdfImageRegistry<'a>,
+    pub(super) ocgs: &'b mut PdfOcgRegistry,
+    pub(super) budgets: &'b mut PageEncodeBudgets<'b>,
+}
+
 pub(super) fn encode_page_stream<'a, 'b>(
     scene: &'a ChartScene,
     resolved_layers: &[curvebook_render::ResolvedRasterLayer],
-    options: &'b PdfExportOptions,
-    embedded_fonts: &'b EmbeddedPdfFonts<'b>,
-    doc_face_usage: &'b mut [EmbeddedFaceUsage],
-    typography: &'b ExportTypography,
-    fallbacks: Option<&'b mut Vec<ExportFallbackEvent>>,
-    text_ctx: &'b mut TextLayoutContext,
-    images: &'b mut PdfImageRegistry<'a>,
-    ocgs: &'b mut PdfOcgRegistry,
-    budgets: &'b mut PageEncodeBudgets<'b>,
+    encode: PageStreamEncodeCtx<'a, 'b>,
 ) -> Result<(String, PageResourcesUsed), PdfError> {
+    let PageStreamEncodeCtx { options, embedded_fonts, doc_face_usage, typography, fallbacks, text_ctx, images, ocgs, budgets } = encode;
     let estimated_buf = scene.primitives.len().saturating_mul(96).max(1024).min(budgets.raw_stream_limit).min(1024 * 1024);
     let mut ctx = StreamCtx {
         buf: String::with_capacity(estimated_buf),
