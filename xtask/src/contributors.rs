@@ -123,19 +123,26 @@ pub fn parse_people_toml(text: &str) -> BTreeMap<String, PersonOverride> {
     let mut map: BTreeMap<String, PersonOverride> = BTreeMap::new();
     for entry in parse_toml_entries(text) {
         match entry {
-            TomlEntry::Section { path, .. } if path.len() == 2 && path[0] == "people" => {
-                map.entry(path[1].to_ascii_lowercase()).or_default();
-            }
-            TomlEntry::Leaf { path, value, .. } if path.len() == 3 && path[0] == "people" => {
-                let ov = map.entry(path[1].to_ascii_lowercase()).or_default();
-                match path[2].as_str() {
-                    "real_name" | "name" => ov.real_name = value.as_str().filter(|s| !s.is_empty()).map(str::to_owned),
-                    "display_name" => ov.display_name = value.as_str().filter(|s| !s.is_empty()).map(str::to_owned),
-                    "unlisted" => ov.unlisted = matches!(value, TomlVal::Other(s) if s == "true"),
-                    _ => {}
+            TomlEntry::Section { path, .. } => {
+                if let [root, person] = path.as_slice()
+                    && root == "people"
+                {
+                    map.entry(person.to_ascii_lowercase()).or_default();
                 }
             }
-            _ => {}
+            TomlEntry::Leaf { path, value, .. } => {
+                if let [root, person, field] = path.as_slice()
+                    && root == "people"
+                {
+                    let ov = map.entry(person.to_ascii_lowercase()).or_default();
+                    match field.as_str() {
+                        "real_name" | "name" => ov.real_name = value.as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                        "display_name" => ov.display_name = value.as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                        "unlisted" => ov.unlisted = matches!(value, TomlVal::Other(s) if s == "true"),
+                        _ => {}
+                    }
+                }
+            }
         }
     }
     map

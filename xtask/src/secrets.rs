@@ -92,8 +92,10 @@ fn run_history_command(mut cmd: Command, wall_timeout: Duration) -> Result<(), S
                     break;
                 }
                 let room = HISTORY_STDERR_CAP.saturating_sub(captured.len());
-                if room > 0 {
-                    captured.extend_from_slice(&chunk[..n.min(room)]);
+                if room > 0
+                    && let Some(slice) = chunk.get(..n.min(room))
+                {
+                    captured.extend_from_slice(slice);
                 }
             }
             captured
@@ -298,18 +300,20 @@ fn scan_git_diff_line(raw: &str, st: &mut DiffScanState, hits: &mut Vec<SecretHi
 
 fn unescape_git_quoted_path(escaped: &str) -> String {
     let (bytes, mut out, mut i) = (escaped.as_bytes(), Vec::with_capacity(escaped.len()), 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            if matches!(bytes[i + 1], b'0'..=b'7')
-                && i + 3 < bytes.len()
-                && let Ok(oct) = std::str::from_utf8(&bytes[i + 1..i + 4])
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\'
+            && let Some(&next) = bytes.get(i + 1)
+        {
+            if matches!(next, b'0'..=b'7')
+                && let Some(oct_bytes) = bytes.get(i + 1..i + 4)
+                && let Ok(oct) = std::str::from_utf8(oct_bytes)
                 && let Ok(val) = u8::from_str_radix(oct, 8)
             {
                 out.push(val);
                 i += 4;
                 continue;
             }
-            out.push(match bytes[i + 1] {
+            out.push(match next {
                 b'a' => 0x07,
                 b'b' => 0x08,
                 b't' => b'\t',
@@ -321,7 +325,7 @@ fn unescape_git_quoted_path(escaped: &str) -> String {
             });
             i += 2;
         } else {
-            out.push(bytes[i]);
+            out.push(b);
             i += 1;
         }
     }
@@ -451,9 +455,8 @@ fn has_aws_access_key(line: &str) -> bool {
         let mut start = 0usize;
         while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
             let (pos, tail) = (start + rel, start + rel + 4);
-            if (pos == 0 || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_'))
-                && bytes.len() >= tail + 16
-                && bytes[tail..tail + 16].iter().all(is_up)
+            if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_')
+                && bytes.get(tail..tail + 16).is_some_and(|s| s.iter().all(is_up))
                 && bytes.get(tail + 16).is_none_or(|b| !is_up(b))
             {
                 return true;
@@ -581,7 +584,9 @@ fn detect_inline_secret_assignment(line: &str) -> bool {
     }
     let r = raw_rhs.trim();
     let raw_str = find_raw_string_span(r.as_bytes(), 0).and_then(|(cs, end, h)| {
-        let closed = end >= cs + 1 + h && r.as_bytes().get(end - 1 - h) == Some(&b'"') && r.as_bytes()[end - h..end].iter().all(|&b| b == b'#');
+        let closed = end >= cs + 1 + h
+            && r.as_bytes().get(end - 1 - h) == Some(&b'"')
+            && r.as_bytes().get(end - h..end).is_some_and(|s| s.iter().all(|&b| b == b'#'));
         r.get(cs..if closed { end - 1 - h } else { end })
     });
     let dq_off = (r.starts_with("b\"") || r.starts_with("c\"")).then_some(1).or_else(|| r.starts_with('"').then_some(0));
@@ -633,7 +638,10 @@ fn detect_home_path(line: &str) -> Option<&'static str> {
     }
     let bytes = line.as_bytes();
     for i in 0..bytes.len().saturating_sub(9) {
-        if bytes[i].is_ascii_alphabetic() && bytes[i + 1] == b':' && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
+        if bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(i + 1) == Some(&b':')
+            && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
+        {
             let sep_info: Option<(&[u8], usize)> = if bytes.get(i + 2..i + 4) == Some(b"\\\\") {
                 Some((b"\\\\", i + 4))
             } else if bytes.get(i + 2) == Some(&b'\\') {
@@ -659,14 +667,16 @@ fn matches_non_placeholder_user(tail: &[u8], sep: &[u8]) -> bool {
     let n = tail.iter().take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')).count();
     n > 0
         && tail.get(n..).is_some_and(|r| r.starts_with(sep))
-        && !matches!(std::str::from_utf8(&tail[..n]).unwrap_or(""), "YOURNAME" | "YOUR_NAME" | "your-name" | "your_name")
+        && !matches!(tail.get(..n).and_then(|s| std::str::from_utf8(s).ok()).unwrap_or(""), "YOURNAME" | "YOUR_NAME" | "your-name" | "your_name")
 }
 
 fn has_unix_home_prefix(line: &str, prefix: &str) -> bool {
     let (bytes, mut start) = (line.as_bytes(), 0usize);
     while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
         let pos = start + rel;
-        if (pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric()) && matches_non_placeholder_user(&bytes[pos + prefix.len()..], b"/") {
+        if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
+            && bytes.get(pos + prefix.len()..).is_some_and(|tail| matches_non_placeholder_user(tail, b"/"))
+        {
             return true;
         }
         start = pos + 1;

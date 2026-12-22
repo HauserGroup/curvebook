@@ -29,7 +29,10 @@ fn alone(args: &[OsString]) -> bool {
 
 /// Extract rustc's `--crate-name` argument, or `None` for probe invocations (`-vV`, `--print`).
 fn crate_name(args: &[OsString]) -> Option<&OsString> {
-    args.windows(2).find(|pair| pair[0] == "--crate-name").map(|pair| &pair[1])
+    args.windows(2).find_map(|pair| match pair {
+        [flag, val] if flag == "--crate-name" => Some(val),
+        _ => None,
+    })
 }
 
 /// Execute `rustc` (or an outer wrapper in [`INNER_ENV`]) under a shared or exclusive file lock.

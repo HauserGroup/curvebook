@@ -67,7 +67,7 @@ fn oracle_comment_has_valid_source(tail: &str) -> bool {
 fn check_oracle_comments_in_ranges(rel: &str, raw: &str, ranges: &[(usize, usize)], violations: &mut Vec<CitationViolation>) -> bool {
     let (mut has_valid, bytes) = (false, raw.as_bytes());
     for &(start, end) in ranges {
-        let base_line = count_newlines(&bytes[..start]);
+        let base_line = count_newlines(bytes.get(..start).unwrap_or(&[]));
         let Some(slice) = raw.get(start..end) else { continue };
         let mut lex = RustLexer::new(slice);
         while !lex.is_eof() {
@@ -238,7 +238,7 @@ fn line_has_valid_oracle_comment(line: &str) -> bool {
 fn has_oracle_comment_near(raw_lines: &[&str], stmt_line: usize, lit_line: usize) -> bool {
     let start = stmt_line.saturating_sub(4);
     let end = lit_line.min(raw_lines.len());
-    raw_lines[start..end].iter().any(|line| line_has_valid_oracle_comment(line))
+    raw_lines.get(start..end).is_some_and(|s| s.iter().any(|line| line_has_valid_oracle_comment(line)))
 }
 
 fn test_code_ranges(blanked: &str, whole_file: bool) -> Vec<(usize, usize)> {
@@ -247,8 +247,8 @@ fn test_code_ranges(blanked: &str, whole_file: bool) -> Vec<(usize, usize)> {
     }
     let bytes = blanked.as_bytes();
     let (mut ranges, mut i) = (Vec::new(), 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'#'
+    while let Some(&b) = bytes.get(i) {
+        if b == b'#'
             && bytes.get(i + 1) == Some(&b'[')
             && let Some(attr_end) = find_matching_delim(bytes, i + 1, b'[', b']')
         {
@@ -271,8 +271,8 @@ fn test_code_ranges(blanked: &str, whole_file: bool) -> Vec<(usize, usize)> {
 fn next_item_brace_span(blanked: &str, from: usize) -> Option<(usize, usize)> {
     let bytes = blanked.as_bytes();
     let mut i = from;
-    while i < bytes.len() {
-        match bytes[i] {
+    while let Some(&b) = bytes.get(i) {
+        match b {
             b'#' if bytes.get(i + 1) == Some(&b'[') => {
                 i = find_matching_delim(bytes, i + 1, b'[', b']')? + 1;
             }
@@ -306,17 +306,17 @@ fn find_unannotated_d1_oracle_assertions(raw: &str, blanked: &str, ranges: &[(us
     for &(range_start, range_end) in ranges {
         let mut i = range_start;
         while i < range_end {
-            let b = bytes[i];
+            let Some(&b) = bytes.get(i) else { break };
             if !(b.is_ascii_alphabetic() || b == b'_') {
                 i += 1;
                 continue;
             }
             let ident_start = i;
-            while i < range_end && is_ident_byte(bytes[i]) {
+            while i < range_end && bytes.get(i).is_some_and(|&c| is_ident_byte(c)) {
                 i += 1;
             }
             let ident = blanked.get(ident_start..i).unwrap_or("");
-            let prev_ok = ident_start == 0 || (!is_ident_byte(bytes[ident_start - 1]) && bytes[ident_start - 1] != b'.');
+            let prev_ok = ident_start.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&c| !is_ident_byte(c) && c != b'.');
             if !prev_ok || !ASSERT_FNS.contains(&ident) {
                 continue;
             }
@@ -345,13 +345,13 @@ fn find_unannotated_d1_oracle_assertions(raw: &str, blanked: &str, ranges: &[(us
             let stmt_line = line_of(&line_starts, ident_start);
             let args = split_top_level_delim(inner, b',');
             let mut candidates = Vec::new();
-            match ident {
-                "assert_eq" | "assert_ne" if args.len() >= 2 => {
-                    candidates.push(args[0]);
-                    candidates.push(args[1]);
+            match (ident, args.as_slice()) {
+                ("assert_eq" | "assert_ne", [a0, a1, ..]) => {
+                    candidates.push(*a0);
+                    candidates.push(*a1);
                 }
-                "assert" if !args.is_empty() => collect_assert_cond_expected_slices(args[0], &mut candidates),
-                _ if args.len() >= 2 => candidates.push(args[1]),
+                ("assert", [a0, ..]) => collect_assert_cond_expected_slices(a0, &mut candidates),
+                (_, [_, a1, ..]) => candidates.push(*a1),
                 _ => {}
             }
             let mut first_hit: Option<(usize, String)> = None;
@@ -383,7 +383,7 @@ fn find_matching_paren_backwards(bytes: &[u8], close_pos: usize) -> Option<usize
     let (mut depth, mut i) = (0usize, close_pos + 1);
     while i > 0 {
         i -= 1;
-        match bytes[i] {
+        match *bytes.get(i)? {
             b')' => depth += 1,
             b'(' => {
                 depth -= 1;
@@ -403,11 +403,10 @@ fn collect_assert_cond_expected_slices<'a>(cond: &'a str, out: &mut Vec<&'a str>
     while let Some(rel) = cond.get(scan_from..).and_then(|s| s.find(".abs()")) {
         let abs_pos = scan_from + rel;
         let mut recv_end = abs_pos;
-        while recv_end > 0 && bytes[recv_end - 1].is_ascii_whitespace() {
+        while recv_end.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(u8::is_ascii_whitespace) {
             recv_end -= 1;
         }
-        if recv_end > 0
-            && bytes[recv_end - 1] == b')'
+        if recv_end.checked_sub(1).and_then(|k| bytes.get(k)) == Some(&b')')
             && let Some(open) = find_matching_paren_backwards(bytes, recv_end - 1)
             && let Some(inner) = cond.get(open + 1..recv_end - 1)
         {
@@ -416,7 +415,7 @@ fn collect_assert_cond_expected_slices<'a>(cond: &'a str, out: &mut Vec<&'a str>
         scan_from = abs_pos + ".abs()".len();
     }
     let (mut i, mut seg_start, mut has_eq) = (0usize, 0usize, false);
-    while i < bytes.len() {
+    while let Some(&b) = bytes.get(i) {
         if bytes.get(i..i + 2) == Some(b"==") || (bytes.get(i..i + 2) == Some(b"!=") && bytes.get(i.saturating_sub(1)) != Some(&b'!')) {
             out.push(cond.get(seg_start..i).unwrap_or(""));
             has_eq = true;
@@ -424,7 +423,7 @@ fn collect_assert_cond_expected_slices<'a>(cond: &'a str, out: &mut Vec<&'a str>
             seg_start = i;
             continue;
         }
-        if matches!(bytes[i], b'&' | b'|') && bytes.get(i + 1) == Some(&bytes[i]) {
+        if matches!(b, b'&' | b'|') && bytes.get(i + 1) == Some(&b) {
             if has_eq {
                 out.push(cond.get(seg_start..i).unwrap_or(""));
                 has_eq = false;
@@ -443,14 +442,14 @@ fn collect_assert_cond_expected_slices<'a>(cond: &'a str, out: &mut Vec<&'a str>
 fn strip_call_input_args(expr: &str) -> String {
     let bytes = expr.as_bytes();
     let (mut out, mut i) = (String::with_capacity(expr.len()), 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'(' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'(' {
             let mut k = i;
-            while k > 0 && bytes[k - 1].is_ascii_whitespace() {
+            while k.checked_sub(1).and_then(|p| bytes.get(p)).is_some_and(u8::is_ascii_whitespace) {
                 k -= 1;
             }
             let mut j = k;
-            while j > 0 && (is_ident_byte(bytes[j - 1]) || bytes[j - 1] == b'!') {
+            while j.checked_sub(1).and_then(|p| bytes.get(p)).is_some_and(|&c| is_ident_byte(c) || c == b'!') {
                 j -= 1;
             }
             let fn_name = expr.get(j..k).unwrap_or("");
@@ -459,7 +458,7 @@ fn strip_call_input_args(expr: &str) -> String {
                 && let Some(close) = find_matching_delim(bytes, i, b'(', b')')
             {
                 out.push_str("()");
-                for _ in 0..count_newlines(&bytes[i..=close]) {
+                for _ in 0..count_newlines(bytes.get(i..=close).unwrap_or(&[])) {
                     out.push('\n');
                 }
                 i = close + 1;
@@ -476,15 +475,15 @@ fn strip_call_input_args(expr: &str) -> String {
 fn find_first_nontrivial_float_literal(expr: &str) -> Option<(usize, String)> {
     let bytes = expr.as_bytes();
     let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_digit() && (i == 0 || (!is_ident_byte(bytes[i - 1]) && bytes[i - 1] != b'.')) {
+    while let Some(&b) = bytes.get(i) {
+        if b.is_ascii_digit() && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&p| !is_ident_byte(p) && p != b'.') {
             let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+            while bytes.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
                 i += 1;
             }
             if bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
                 i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                while bytes.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
                     i += 1;
                 }
                 if matches!(bytes.get(i), Some(b'e' | b'E')) {
@@ -494,7 +493,7 @@ fn find_first_nontrivial_float_literal(expr: &str) -> Option<(usize, String)> {
                     }
                     if bytes.get(ep).is_some_and(u8::is_ascii_digit) {
                         i = ep;
-                        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        while bytes.get(i).is_some_and(|&c| c.is_ascii_digit() || c == b'_') {
                             i += 1;
                         }
                     }

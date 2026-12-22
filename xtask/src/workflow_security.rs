@@ -112,8 +112,8 @@ fn flush_open_gha_expr(st: &mut WorkflowState) {
 fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
     let bytes = expr.as_bytes();
     let (mut i, mut in_single_quote) = (0usize, false);
-    while i < bytes.len() {
-        if bytes[i] == b'\'' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\'' {
             if in_single_quote && bytes.get(i + 1) == Some(&b'\'') {
                 i += 2;
                 continue;
@@ -124,7 +124,7 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
         }
         if !in_single_quote
             && bytes.get(i..i + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"secrets"))
-            && (i == 0 || (!is_ident_byte(bytes[i - 1]) && bytes[i - 1] != b'.'))
+            && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&prev| !is_ident_byte(prev) && prev != b'.')
         {
             let mut j = i + 7;
             while bytes.get(j).is_some_and(u8::is_ascii_whitespace) {
@@ -155,8 +155,8 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                 if let Some(&q) = bytes.get(j).filter(|&&b| b == b'\'' || b == b'"') {
                     j += 1;
                     let (mut key, mut closed_quote) = (String::new(), false);
-                    while j < bytes.len() {
-                        if bytes[j] == q {
+                    while let Some(&jb) = bytes.get(j) {
+                        if jb == q {
                             if q == b'\'' && bytes.get(j + 1) == Some(&b'\'') {
                                 key.push('\'');
                                 j += 2;
@@ -166,8 +166,11 @@ fn extract_secret_refs_from_expr(expr: &str, out: &mut Vec<String>) {
                             closed_quote = true;
                             break;
                         }
-                        if q == b'"' && bytes[j] == b'\\' && j + 1 < bytes.len() {
-                            key.push(char::from(bytes[j + 1]));
+                        if q == b'"'
+                            && jb == b'\\'
+                            && let Some(&esc) = bytes.get(j + 1)
+                        {
+                            key.push(char::from(esc));
                             j += 2;
                             continue;
                         }
@@ -381,8 +384,8 @@ fn has_approved_ref_guard(expr: &str) -> bool {
     let expr = expr.trim().strip_prefix("${{").and_then(|e| e.strip_suffix("}}")).unwrap_or(expr);
     let bytes = expr.as_bytes();
     let (mut depth, mut quoted, mut start, mut i, mut terms) = (0usize, false, 0usize, 0usize, Vec::new());
-    while i < bytes.len() {
-        match bytes[i] {
+    while let Some(&b) = bytes.get(i) {
+        match b {
             b'\'' => {
                 quoted = !quoted;
                 i += 1;
@@ -426,8 +429,7 @@ fn has_approved_ref_guard(expr: &str) -> bool {
 
 fn split_yaml_key(trimmed: &str) -> Option<(&str, &str)> {
     let (bytes, mut quote, mut i) = (trimmed.as_bytes(), 0u8, 0usize);
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if quote != 0 {
             if b == b'\\' && quote == b'"' {
                 i += 2;
@@ -511,8 +513,7 @@ fn audit_flow_step_chunk(
 ) {
     let bytes = chunk.as_bytes();
     let (mut quote, mut seg_start, mut i) = (0u8, (st.flow_step_brace_depth > 0).then_some(0usize), 0usize);
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if quote != 0 {
             if b == b'\\' && quote == b'"' {
                 i += 2;
@@ -589,8 +590,7 @@ fn audit_flow_step_entries(
 fn split_yaml_flow_entries(inner: &str) -> Vec<&str> {
     let bytes = inner.as_bytes();
     let (mut out, mut start, mut quote, mut brace_depth, mut i) = (Vec::new(), 0usize, 0u8, 0usize, 0usize);
-    while i < bytes.len() {
-        let b = bytes[i];
+    while let Some(&b) = bytes.get(i) {
         if quote != 0 {
             if b == b'\\' && quote == b'"' {
                 i += 2;
@@ -854,7 +854,8 @@ fn flush_run_block(rel: &str, st: &mut WorkflowState, violations: &mut Vec<Telem
         offset_lines.extend(std::iter::repeat_n(*ln, txt.len()));
     }
     flag_untrusted_event_expr_spans(rel, &combined, &offset_lines, violations);
-    let (mut logical_ln, mut logical_cmd) = (lines[0].0, String::new());
+    let Some(&(first_ln, _)) = lines.first() else { return };
+    let (mut logical_ln, mut logical_cmd) = (first_ln, String::new());
     for (ln, raw) in &lines {
         if logical_cmd.is_empty() {
             logical_ln = *ln;
@@ -890,8 +891,8 @@ fn flag_untrusted_event_expr_spans(rel: &str, text: &str, offset_lines: &[usize]
             let (bytes, mut p) = (compact.as_bytes(), 0usize);
             while let Some(r) = compact.get(p..).and_then(|s| s.find(needle)) {
                 let (h, e) = (p + r, p + r + needle.len());
-                if (h == 0 || (!is_ident_byte(bytes[h - 1]) && (!forbid_dot_left || bytes[h - 1] != b'.')))
-                    && (e == bytes.len() || !is_ident_byte(bytes[e]))
+                if h.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !is_ident_byte(b) && (!forbid_dot_left || b != b'.'))
+                    && bytes.get(e).is_none_or(|&b| !is_ident_byte(b))
                 {
                     push_v(
                         violations,

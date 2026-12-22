@@ -218,13 +218,16 @@ fn emit_stale_baselines(
 pub(crate) fn collapse_colon_whitespace(src: &str) -> (String, Vec<usize>) {
     let (bytes, mut out, mut lines, mut i, mut line) =
         (src.as_bytes(), String::with_capacity(src.len()), Vec::with_capacity(src.len()), 0usize, 1usize);
-    while i < bytes.len() {
-        if bytes[i].is_ascii_whitespace() {
+    while let Some(&b) = bytes.get(i) {
+        if b.is_ascii_whitespace() {
             let (mut j, mut nl) = (i, 0usize);
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                (nl, j) = (nl + usize::from(bytes[j] == b'\n'), j + 1);
+            while let Some(&ws) = bytes.get(j) {
+                if !ws.is_ascii_whitespace() {
+                    break;
+                }
+                (nl, j) = (nl + usize::from(ws == b'\n'), j + 1);
             }
-            if bytes[j..].starts_with(b"::") || out.ends_with("::") {
+            if bytes.get(j..).is_some_and(|s| s.starts_with(b"::")) || out.ends_with("::") {
                 (line, i) = (line + nl, j);
             } else {
                 for &b in bytes.get(i..j).unwrap_or(&[]) {
@@ -305,8 +308,8 @@ fn scan_use_statements(
 
 pub(crate) fn collect_use_statements(prod_src: &str) -> Vec<(usize, String)> {
     let (bytes, mut stmts, mut i, mut line) = (prod_src.as_bytes(), Vec::new(), 0usize, 1usize);
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\n' {
             (line, i) = (line + 1, i + 1);
             continue;
         }
@@ -314,9 +317,12 @@ pub(crate) fn collect_use_statements(prod_src: &str) -> Vec<(usize, String)> {
             let stmt_line = line;
             i += 3;
             let mut buf = String::new();
-            while i < bytes.len() && bytes[i] != b';' {
-                if bytes[i].is_ascii_whitespace() {
-                    line += usize::from(bytes[i] == b'\n');
+            while let Some(&cur) = bytes.get(i) {
+                if cur == b';' {
+                    break;
+                }
+                if cur.is_ascii_whitespace() {
+                    line += usize::from(cur == b'\n');
                     if !buf.is_empty() && !buf.ends_with(' ') {
                         buf.push(' ');
                     }
@@ -368,7 +374,8 @@ pub(crate) fn expand_use_tree_items(prefix: &str, tree: &str, out: &mut Vec<UseB
     let (item_path, alias) = trimmed
         .match_indices("as")
         .find(|&(i, _)| {
-            i > 0 && trimmed.as_bytes()[i - 1].is_ascii_whitespace() && trimmed.as_bytes().get(i + 2).is_some_and(u8::is_ascii_whitespace)
+            i.checked_sub(1).and_then(|k| trimmed.as_bytes().get(k)).is_some_and(u8::is_ascii_whitespace)
+                && trimmed.as_bytes().get(i + 2).is_some_and(u8::is_ascii_whitespace)
         })
         .and_then(|(i, _)| {
             let (h, t) = trimmed.split_at_checked(i)?;
@@ -398,18 +405,21 @@ fn scan_inline_locale_match(rel: &str, prod_src: &str, out: &mut Vec<HygieneViol
     }
     let bytes = prod_src.as_bytes();
     let (mut i, mut line) = (0usize, 1usize);
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\n' {
             line += 1;
             i += 1;
             continue;
         }
-        if is_word_at(bytes, i, b"match") && (i == 0 || bytes[i - 1] != b'.') {
+        if is_word_at(bytes, i, b"match") && i.checked_sub(1).and_then(|k| bytes.get(k)) != Some(&b'.') {
             let match_line = line;
             let mut j = i + 5;
             let mut nl = 0usize;
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                nl += usize::from(bytes[j] == b'\n');
+            while let Some(&ws) = bytes.get(j) {
+                if !ws.is_ascii_whitespace() {
+                    break;
+                }
+                nl += usize::from(ws == b'\n');
                 j += 1;
             }
             if j > i + 5 && is_word_at(bytes, j, b"locale") {
