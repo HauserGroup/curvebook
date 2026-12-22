@@ -24,7 +24,7 @@ use crate::i18n::{normalize_locale, tr};
 use crate::inspect::ZLayer;
 
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use apply_pipeline::render_apply_pipeline_body;
@@ -154,9 +154,7 @@ pub fn render_graph_modal(
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},

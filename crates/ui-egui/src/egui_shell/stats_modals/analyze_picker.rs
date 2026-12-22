@@ -22,8 +22,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{
-    AnalysisModalHost, ModalActionButtonSpec, render_modal_action_button, render_x_scale_warning_banner, resolve_source_data_sheet,
-    show_analysis_modal,
+    AnalysisModalHost, ModalActionButtonSpec, XScaleWarningBannerSpec, render_modal_action_button, render_x_scale_warning_banner,
+    resolve_source_data_sheet, show_analysis_modal,
 };
 use crate::egui_shell::ui_kit::ModalShellSpec;
 
@@ -767,16 +767,16 @@ fn render_analyze_log_x_scale_warning(
     ) else {
         return;
     };
-    if let Some(alt_id) = render_x_scale_warning_banner(
-        form,
-        eq_id,
-        &warn.reason,
-        warn.suggested_equation_id.as_deref(),
-        "analyze.warning.log_x_scale",
-        "analyze.warning.switch_non_log",
-        "analyze.warning.switch_log",
-        false,
-    ) {
+    let banner = XScaleWarningBannerSpec {
+        equation_id: eq_id,
+        reason: &warn.reason,
+        suggested_equation_id: warn.suggested_equation_id.as_deref(),
+        status_widget_id: "analyze.warning.log_x_scale",
+        switch_non_log_widget_id: "analyze.warning.switch_non_log",
+        switch_log_widget_id: "analyze.warning.switch_log",
+        use_segmented_switch: false,
+    };
+    if let Some(alt_id) = render_x_scale_warning_banner(form, banner) {
         intents.push(UiIntent::AnalyzePicker(AnalyzePickerIntent::SetEquationId { equation_id: alt_id }));
     }
 }

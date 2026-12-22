@@ -122,18 +122,23 @@ fn estimate_egui_button_width(ui: &egui::Ui, label: &str) -> f32 {
     (text_w + ui.spacing().button_padding.x * 2.0).max(ui.spacing().interact_size.x)
 }
 
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+pub(super) struct TrailingModalFooterSpec<'a> {
+    pub(super) body_w: f32,
+    pub(super) leading_labels: &'a [&'a str],
+    pub(super) trailing_labels: &'a [&'a str],
+    pub(super) tokens: &'a Tokens,
+}
+
+#[allow(clippy::cast_precision_loss)]
 pub(super) fn render_trailing_modal_footer<S>(
     ui: &mut Ui,
     meta: &mut FrameInspectMeta,
-    body_w: f32,
-    leading_labels: &[&str],
-    trailing_labels: &[&str],
-    tokens: &Tokens,
+    spec: TrailingModalFooterSpec<'_>,
     state: &mut S,
     render_leading: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     render_trailing: impl FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 ) {
+    let TrailingModalFooterSpec { body_w, leading_labels, trailing_labels, tokens } = spec;
     let item_gap = ui.spacing().item_spacing.x;
     let group_width = |labels: &[&str]| -> f32 {
         if labels.is_empty() {

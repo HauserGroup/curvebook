@@ -11,7 +11,7 @@ use crate::inspect::ZLayer;
 use super::super::form_ctx::FormCtx;
 use super::super::icons::IconId;
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
 use super::helpers::modal_bounds;
@@ -170,9 +170,7 @@ pub(crate) fn render_about_modal(
     let muted_ink = secondary_text_color(tokens);
 
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         intents,
         |ui, meta, intents| {
@@ -437,9 +435,7 @@ pub(super) fn render_cite_modal(
     let muted_ink = secondary_text_color(tokens);
 
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         intents,
         |ui, meta, intents| {

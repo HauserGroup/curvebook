@@ -22,8 +22,8 @@ use curvebook_doc::{
 };
 use curvebook_fit::{
     DataPoint, DatasetSeries, FitError, FitStatus, HookContext, InferenceAvailability, LikelihoodCriteriaAvailability, ModelComparisonOutcome,
-    SolverConfig, SynchronizedComparisonRequest, UnknownResponse, compare_models, compare_models_checked, compare_models_question,
-    compare_models_synchronized, fit_nonlinear, get_builtin_model,
+    ModelComparisonQuestionRequest, SolverConfig, SynchronizedComparisonRequest, UnknownResponse, compare_models, compare_models_checked,
+    compare_models_question, compare_models_synchronized, fit_nonlinear, get_builtin_model,
 };
 use curvebook_testkit::assert_approx_eq;
 use curvebook_testkit::oracle::{ActualValue, CaseFile};
@@ -655,17 +655,17 @@ fn aud_03_21_24_35_rout_row_means_union_and_shared_robust_rsdr() {
     let cfg_el =
         SolverConfig { method: FitMethod::RoutOutlierElimination { fdr_q_percent: 1.0 }, outlier_handling: OutlierHandling::Eliminate, ..cfg_fast() };
     let primary_el = fit_with(m_lin.as_ref(), &ds11, &cfg_el);
-    let q_res = compare_models_question(
-        m_lin.as_ref(),
-        &primary_el,
-        &ds11,
-        &HookContext::default(),
-        &cfg_el,
-        ModelComparisonMethod::ExtraSumOfSquaresF,
-        &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
-        false,
-        None,
-    )
+    let q_res = compare_models_question(&ModelComparisonQuestionRequest {
+        primary_model: m_lin.as_ref(),
+        primary_fit: &primary_el,
+        datasets: &ds11,
+        hooks: &HookContext::default(),
+        config: &cfg_el,
+        method: ModelComparisonMethod::ExtraSumOfSquaresF,
+        question: &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
+        prefer_well_defined_fit: false,
+        flag_rules: None,
+    })
     .unwrap();
     assert_eq!((q_res.model_a_fit.n_obs, q_res.model_a_fit.n_outliers_excluded), (q_res.model_b_fit.n_obs, q_res.model_b_fit.n_outliers_excluded));
 
@@ -747,17 +747,17 @@ fn independent_multi_dataset_branch_indices_predicted_y_comparison_and_gof_parit
     ] {
         let err = compare_models(&fit_py, m_quad.as_ref(), &ds_py, &HookContext::default(), &cfg_py, &spec_cmp).unwrap_err();
         assert!(matches!(err, FitError::InvalidParameter { .. }), "expected PredictedY IRLS rejection for {spec_cmp:?}, got {err:?}");
-        let out = compare_models_question(
-            m_lin.as_ref(),
-            &fit_py,
-            &ds_py,
-            &HookContext::default(),
-            &cfg_py,
-            method_cmp,
-            &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
-            false,
-            None,
-        )
+        let out = compare_models_question(&ModelComparisonQuestionRequest {
+            primary_model: m_lin.as_ref(),
+            primary_fit: &fit_py,
+            datasets: &ds_py,
+            hooks: &HookContext::default(),
+            config: &cfg_py,
+            method: method_cmp,
+            question: &ModelComparisonQuestion::AlternativeEquation { alternative_equation_id: "quadratic".into() },
+            prefer_well_defined_fit: false,
+            flag_rules: None,
+        })
         .unwrap()
         .outcome;
         assert!(

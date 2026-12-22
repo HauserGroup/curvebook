@@ -462,14 +462,16 @@ impl<'a> FormCtx<'a> {
         let mode = self.tooltip_mode();
         ui_kit::plain_clipped_label_with_tooltip(
             self.ui,
-            title,
-            self.ui.available_width().max(40.0),
-            18.0,
-            super::fonts::section_heading_font_id(self.ui.ctx(), self.tokens),
-            self.tokens.text_strong,
-            false,
-            Some(tooltip),
-            mode,
+            ui_kit::PlainClippedLabelSpec {
+                text: title,
+                max_w: self.ui.available_width().max(40.0),
+                min_h: 18.0,
+                font: super::fonts::section_heading_font_id(self.ui.ctx(), self.tokens),
+                color: self.tokens.text_strong,
+                skip_offscreen: false,
+                tooltip: Some(tooltip),
+                tooltip_mode: mode,
+            },
         );
     }
 

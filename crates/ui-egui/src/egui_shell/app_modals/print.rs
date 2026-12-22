@@ -10,11 +10,11 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal_with_close};
+use super::super::ui_kit::{ModalCloseSpec, ModalFrameCtx, ScrolledModalCfg, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 5. Print & About Modals (§8.14)
@@ -40,8 +40,7 @@ pub(super) fn render_print_modal(
     let close_lbl = tr(locale, "btn.close");
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let (capture, close_clicked) = show_scrolled_modal_with_close(
-        ctx,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         ScrolledModalCfg {
             tokens,
             modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.print")),
@@ -54,8 +53,7 @@ pub(super) fn render_print_modal(
             body_max_h: (max_h - 108.0).max(100.0),
             footer_separator: true,
         },
-        "dialog.print.close",
-        close_lbl,
+        ModalCloseSpec { widget_id: "dialog.print.close", label: close_lbl },
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
@@ -189,10 +187,7 @@ pub(super) fn render_print_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[system_dialog_lbl],
-                &[cancel_lbl, print_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[system_dialog_lbl], trailing_labels: &[cancel_lbl, print_lbl], tokens },
                 &mut **intents,
                 |ui, meta, intents| {
                     if {

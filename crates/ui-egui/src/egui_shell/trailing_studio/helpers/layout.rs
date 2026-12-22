@@ -102,8 +102,11 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button_with_tool
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, enabled, acc_lbl.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
     let disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
-    let resp =
-        ui_kit::show_domain_help_tooltip(ui, tokens, resp, enabled, disabled_reason, ellipsized, label, tooltip, ui_kit::TooltipMode::Standard);
+    let resp = ui_kit::show_domain_help_tooltip(
+        tokens,
+        resp,
+        ui_kit::ControlTooltipSpec { enabled, disabled_reason, ellipsized, label, custom_tip: tooltip, mode: ui_kit::TooltipMode::Standard },
+    );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new(widget_id, "button", label)
@@ -231,15 +234,16 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, en, sel, acc_lbl.clone()));
     let disabled_reason = effective_disabled_reason(spec.enabled, None, tokens.locale);
     resp = ui_kit::show_domain_help_tooltip(
-        ui,
         tokens,
         resp,
-        spec.enabled,
-        disabled_reason,
-        ellipsized,
-        spec.label,
-        (!spec.tooltip.is_empty()).then_some(spec.tooltip),
-        ui_kit::TooltipMode::Standard,
+        ui_kit::ControlTooltipSpec {
+            enabled: spec.enabled,
+            disabled_reason,
+            ellipsized,
+            label: spec.label,
+            custom_tip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+            mode: ui_kit::TooltipMode::Standard,
+        },
     );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,

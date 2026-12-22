@@ -16,7 +16,7 @@ use crate::egui_shell::form_ctx::{CheckItem, FormCtx, SegmentItem, StepperRowSpe
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::stat_anova_modal::{ClippedTextSpec, column_titles_for_draft, render_clipped_text, render_selectable_status_text};
 use crate::egui_shell::ui_kit::{
-    AnalysisParamFooterAction, AnalysisParamFooterSpec, ButtonRole, ButtonSpec, ButtonWidth, ModalShellSpec, button, record_widget,
+    AnalysisParamFooterAction, AnalysisParamFooterSpec, ButtonRole, ButtonSpec, ButtonWidth, ModalFrameCtx, ModalShellSpec, button, record_widget,
     render_analysis_param_footer, show_modal_shell,
 };
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, StatParamsIntent, Tokens, UiIntent};
@@ -50,9 +50,7 @@ where
     let footer_h = spec.footer_reserve_pt.max(36.0);
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |ui, meta, (state, intents)| header_extra(ui, state, meta, intents),
@@ -137,19 +135,29 @@ pub(in crate::egui_shell) fn render_pvalue_format_controls(
     }
 }
 
+/// Specification for [`render_x_scale_warning_banner`].
+pub(in crate::egui_shell) struct XScaleWarningBannerSpec<'a> {
+    pub(in crate::egui_shell) equation_id: &'a str,
+    pub(in crate::egui_shell) reason: &'a str,
+    pub(in crate::egui_shell) suggested_equation_id: Option<&'a str>,
+    pub(in crate::egui_shell) status_widget_id: &'a str,
+    pub(in crate::egui_shell) switch_non_log_widget_id: &'a str,
+    pub(in crate::egui_shell) switch_log_widget_id: &'a str,
+    pub(in crate::egui_shell) use_segmented_switch: bool,
+}
+
 /// Render the shared dose-response X-scale mismatch warning banner, returning the suggested
 /// alternative equation ID if the user clicks the quick-switch button (`CB-913`).
-#[allow(clippy::too_many_arguments)]
-pub(in crate::egui_shell) fn render_x_scale_warning_banner(
-    form: &mut FormCtx<'_>,
-    equation_id: &str,
-    reason: &str,
-    suggested_equation_id: Option<&str>,
-    status_widget_id: &str,
-    switch_non_log_widget_id: &str,
-    switch_log_widget_id: &str,
-    use_segmented_switch: bool,
-) -> Option<String> {
+pub(in crate::egui_shell) fn render_x_scale_warning_banner(form: &mut FormCtx<'_>, spec: XScaleWarningBannerSpec<'_>) -> Option<String> {
+    let XScaleWarningBannerSpec {
+        equation_id,
+        reason,
+        suggested_equation_id,
+        status_widget_id,
+        switch_non_log_widget_id,
+        switch_log_widget_id,
+        use_segmented_switch,
+    } = spec;
     let tokens = form.tokens;
     let is_log_model = curvebook_fit::is_log_x_equation_id(equation_id);
     let alt_name =

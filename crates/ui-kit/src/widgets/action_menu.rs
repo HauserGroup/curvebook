@@ -5,7 +5,7 @@ use egui::scroll_area::ScrollBarVisibility;
 use egui::{Color32, Context, CornerRadius, FontId, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo};
 use serde_json::{Value, json};
 
-use super::{TooltipMode, elided_galley, show_resolved_tooltip, slot_visible_in_clip};
+use super::{ControlTooltipSpec, TooltipMode, elided_galley, show_resolved_tooltip, slot_visible_in_clip};
 use crate::z_layer::ZLayer;
 use crate::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, Tokens};
 
@@ -541,7 +541,18 @@ fn render_action_menu_item_row(
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
     }
 
-    resp = show_resolved_tooltip(ui, tokens, resp, item.enabled, item.disabled_reason, ellipsized, item.label, item.tooltip, TooltipMode::Standard);
+    resp = show_resolved_tooltip(
+        tokens,
+        resp,
+        ControlTooltipSpec {
+            enabled: item.enabled,
+            disabled_reason: item.disabled_reason,
+            ellipsized,
+            label: item.label,
+            custom_tip: item.tooltip,
+            mode: TooltipMode::Standard,
+        },
+    );
 
     if let Some(meta_ref) = meta.as_deref_mut() {
         let vis = if meta_ref.viewport_rect.is_positive() {
@@ -650,7 +661,18 @@ fn render_action_menu_swatch_row(
         let ak_enabled = sw.enabled;
         let ak_selected = sw.selected;
         resp.widget_info(move || WidgetInfo::selected(Role::MenuItem, ak_enabled, ak_selected, ak_label.clone()));
-        resp = show_resolved_tooltip(ui, tokens, resp, sw.enabled, None, false, sw.label, Some(sw.label), TooltipMode::Standard);
+        resp = show_resolved_tooltip(
+            tokens,
+            resp,
+            ControlTooltipSpec {
+                enabled: sw.enabled,
+                disabled_reason: None,
+                ellipsized: false,
+                label: sw.label,
+                custom_tip: Some(sw.label),
+                mode: TooltipMode::Standard,
+            },
+        );
         if let Some(meta_ref) = meta.as_deref_mut() {
             let vis = if meta_ref.viewport_rect.is_positive() {
                 resp.interact_rect.intersect(ui.clip_rect()).intersect(meta_ref.viewport_rect)
@@ -726,7 +748,18 @@ fn render_action_menu_entries(
                     let hdr_a11y = (*title).to_owned();
                     resp.widget_info(move || WidgetInfo::labeled(Role::Label, true, hdr_a11y.clone()));
                     if elided {
-                        let _ = show_resolved_tooltip(ui, tokens, resp, true, None, true, title, None, TooltipMode::Standard);
+                        let _ = show_resolved_tooltip(
+                            tokens,
+                            resp,
+                            ControlTooltipSpec {
+                                enabled: true,
+                                disabled_reason: None,
+                                ellipsized: true,
+                                label: title,
+                                custom_tip: None,
+                                mode: TooltipMode::Standard,
+                            },
+                        );
                     }
                 }
             }

@@ -641,32 +641,8 @@ pub struct ModelComparisonQuestionRequest<'a> {
 /// Evaluate any of the 4 scientific [`ModelComparisonQuestion`] hypotheses (`AlternativeEquation`,
 /// `ParameterInvarianceAcrossDatasets`, `SingleGlobalCurveVsSeparate`, `ParameterEqualsTheoretical`)
 /// with optional `prefer_well_defined_fit` pre-check (§2.5.2).
-#[allow(clippy::too_many_arguments)]
-pub fn compare_models_question(
-    primary_model: &dyn ParametricModel,
-    primary_fit: &NonlinearFitResult,
-    datasets: &[DatasetSeries],
-    hooks: &HookContext,
-    config: &SolverConfig,
-    method: ModelComparisonMethod,
-    question: &ModelComparisonQuestion,
-    prefer_well_defined_fit: bool,
-    flag_rules: Option<&FitFlagRules>,
-) -> Result<ModelComparisonQuestionResult, FitError> {
-    compare_models_question_cancellable(
-        &ModelComparisonQuestionRequest {
-            primary_model,
-            primary_fit,
-            datasets,
-            hooks,
-            config,
-            method,
-            question,
-            prefer_well_defined_fit,
-            flag_rules,
-        },
-        None,
-    )
+pub fn compare_models_question(req: &ModelComparisonQuestionRequest<'_>) -> Result<ModelComparisonQuestionResult, FitError> {
+    compare_models_question_cancellable(req, None)
 }
 
 /// Derive a stripped-down [`SolverConfig`] for comparison refits that disables unused post-fit

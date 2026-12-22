@@ -184,15 +184,16 @@ fn studio_trigger_shell(
     let eff_disabled_reason = effective_disabled_reason(spec.enabled, spec.disabled_reason, tokens.locale);
     let tip_title = if has_label { clean_label } else { spec.value_text };
     let resp = ui_kit::show_domain_help_tooltip(
-        ui,
         tokens,
         resp,
-        spec.enabled,
-        eff_disabled_reason,
-        any_ellipsized,
-        tip_title,
-        (!spec.tooltip.is_empty()).then_some(spec.tooltip),
-        ui_kit::TooltipMode::Standard,
+        ui_kit::ControlTooltipSpec {
+            enabled: spec.enabled,
+            disabled_reason: eff_disabled_reason,
+            ellipsized: any_ellipsized,
+            label: tip_title,
+            custom_tip: (!spec.tooltip.is_empty()).then_some(spec.tooltip),
+            mode: ui_kit::TooltipMode::Standard,
+        },
     );
     FormCtx::workspace(ui, tokens, meta).record_visible(
         &resp,
