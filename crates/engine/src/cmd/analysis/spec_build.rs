@@ -900,6 +900,7 @@ const CUSTOM_HANDLED_PATCH_KEYS: &[&str] = &[
     "summary",
     "denominator",
     "ci_method",
+    "diagnostic_ci_method",
     "lognormal_mode",
     "sphericity_correction",
     "reml_zero_variance_policy",

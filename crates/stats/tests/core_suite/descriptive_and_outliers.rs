@@ -790,3 +790,67 @@ fn descriptive_moments_finite_guards_grubbs_stringent_alpha_and_levene_checklist
     assert!(!norm_metric.contains("0.0000"), "Normality checklist must not collapse small p to 0.0000: {norm_metric}");
     assert!(norm_metric.contains("< 0.0001"), "Normality checklist should show < 0.0001: {norm_metric}");
 }
+
+#[test]
+fn xy_descriptive_stats_include_x_column_toggle_and_non_xy_invariance() {
+    use curvebook_doc::{SequenceProgression, SubcolumnMode, XColumnMode, XyTable};
+
+    // 1. Standard XY table: include_x_column defaults to false (Y-only), true prepends X with exact stats.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 2, 5).unwrap();
+    xy.x_title = String::from("Dose");
+    xy.data_sets[0].title = String::from("RespA");
+    xy.data_sets[1].title = String::from("RespB");
+    let xs = [1.0, 2.0, 3.0, 4.0, 10.0];
+    let ya = [10.0, 20.0, 30.0, 40.0, 50.0];
+    let yb = [5.0, 6.0, 7.0, 8.0, 9.0];
+    for r in 0..5 {
+        xy.x_cells[r][0] = Cell::number(xs[r]);
+        xy.data_sets[0].cells[r][0] = Cell::number(ya[r]);
+        xy.data_sets[1].cells[r][0] = Cell::number(yb[r]);
+    }
+    xy.x_cells[4][0].excluded = true; // Exclude X=10.0 so active X = [1, 2, 3, 4], mean = 2.5, excluded = 1.
+    let ds = DataSheet::new("xy-desc-x", "XY Desc", TableArchetype::Xy(xy)).unwrap();
+
+    let rs_default = run_kind(&ds, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let tab_def = tab_by_id(&rs_default, "desc-summary");
+    assert_eq!(tab_def.column_headers, vec!["RespA", "RespB"]);
+    assert_eq!(rs_default.observation_accounting.as_ref().unwrap().excluded_cells, 0);
+
+    let rs_with_x = run_kind(&ds, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
+    let tab_x = tab_by_id(&rs_with_x, "desc-summary");
+    assert_eq!(tab_x.column_headers, vec!["Dose", "RespA", "RespB"]);
+    // oracle: exact analytical mean([1,2,3,4]) = 2.5, mean([10,20,30,40,50]) = 30.0
+    let x_mean_sc = rs_with_x.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index.is_none()).expect("X Mean scalar");
+    let y0_mean_sc = rs_with_x.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index == Some(0)).expect("Y0 Mean scalar");
+    assert!((x_mean_sc.value - 2.5).abs() < 1e-12);
+    assert!((y0_mean_sc.value - 30.0).abs() < 1e-12);
+    assert_eq!(rs_with_x.observation_accounting.as_ref().unwrap().excluded_cells, 1);
+
+    // 2. XY table with GeneratedSequence X includes generated sequence values when include_x_column is true.
+    let mut xy_seq = XyTable::new_with_x_mode(
+        XColumnMode::GeneratedSequence { start: 0.0, step: 2.0, progression: SequenceProgression::Arithmetic },
+        SubcolumnMode::Single,
+        1,
+        4,
+    )
+    .unwrap();
+    xy_seq.x_title = String::from("Time");
+    for (r, y) in [1.0, 3.0, 5.0, 7.0].into_iter().enumerate() {
+        xy_seq.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let ds_seq = DataSheet::new("xy-seq", "XY Seq", TableArchetype::Xy(xy_seq)).unwrap();
+    let rs_seq = run_kind(&ds_seq, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
+    let tab_seq = tab_by_id(&rs_seq, "desc-summary");
+    assert_eq!(tab_seq.column_headers, vec!["Time", "A"]);
+    // oracle: exact analytical mean([0, 2, 4, 6]) = 3.0
+    let seq_x_mean = rs_seq.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index.is_none()).unwrap().value;
+    assert!((seq_x_mean - 3.0).abs() < 1e-12);
+
+    // 3. Non-XY table (ColumnTable): include_x_column: true is a no-op identical to false.
+    let col_sh = col_sheet("col-desc-x", &[("Ctrl", &[2.0, 4.0, 6.0, 8.0]), ("Trt", &[3.0, 5.0, 7.0, 9.0])]);
+    let rs_col_f = run_kind(&col_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec::default())).unwrap();
+    let rs_col_t =
+        run_kind(&col_sh, AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() })).unwrap();
+    assert_eq!(tab_by_id(&rs_col_f, "desc-summary").column_headers, tab_by_id(&rs_col_t, "desc-summary").column_headers);
+    assert_eq!(rs_col_f.scalars, rs_col_t.scalars);
+}

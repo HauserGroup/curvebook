@@ -28,14 +28,23 @@
 //! Reference: Linnet, K. (1993). Evaluation of regression procedures for methods comparison studies. *Clinical Chemistry* 39(3), 424–432. doi:10.1093/clinchem/39.3.424
 //!
 //! Reference: Efron, B. & Tibshirani, R. J. (1993). *An Introduction to the Bootstrap*. Chapman & Hall.
+//!
+//! Reference: Working, H. & Hotelling, H. (1929). Applications of the theory of error to the interpretation of trends. *Journal of the American Statistical Association* 24(165A), 73–85. doi:10.1080/01621459.1929.10506274
 
 use curvebook_math::SafeClamp;
 use std::borrow::Cow;
 
 use curvebook_doc::{CiBound, CurveSamplePoint, ReplicateFitMode};
 use curvebook_math::ConfidenceLevel;
-use curvebook_math::dist::{f_sf, student_t_two_sided_isf};
-use curvebook_math::sum::{NeumaierSum, SummaryMoments};
+use curvebook_math::dist::{f_isf, f_sf, student_t_two_sided_isf};
+use curvebook_math::sum::NeumaierSum;
+
+#[cfg(test)]
+use crate::linear_deming::fit_deming_core;
+pub use crate::linear_deming::{
+    DemingDuplicatePairResult, DemingOptions, DemingRepeatabilityEstimate, DemingResult, deming_regression, deming_regression_from_duplicate_pairs,
+    deming_repeatability_from_duplicate_pairs, duplicate_pair_repeatability_sd,
+};
 
 use crate::diagnostics::{LackOfFitResult, RunsTestResult, replicates_lack_of_fit_at_alpha, runs_test_at_alpha};
 use curvebook_fit_models::error::FitError;
@@ -61,8 +70,11 @@ pub struct SimpleLinearOptions {
     pub extend_line_to_x_intercept: bool,
     /// Two-sided confidence level used for parameter CIs and pointwise regression bands (default `0.95` / 95%).
     pub confidence_level: ConfidenceLevel,
-    /// When `true`, populate pointwise mean-response confidence bands along `[x_min, x_max]`.
+    /// When `true`, populate mean-response confidence bands along `[x_min, x_max]`.
     pub compute_bands: bool,
+    /// When `true` alongside `compute_bands`, uses Working–Hotelling (1929) simultaneous bands (`sqrt(p * F_{1-alpha; p, df})`) instead of pointwise Student-*t* bands.
+    #[serde(default)]
+    pub working_hotelling_bands: bool,
     /// Number of evenly spaced grid points emitted in `SimpleLinearResult::bands` (minimum clamped internally when `compute_bands` is `true`).
     pub band_grid_points: usize,
     /// Inclusive X bounds for the observations used in estimation and inference.
@@ -103,6 +115,7 @@ impl Default for SimpleLinearOptions {
             extend_line_to_x_intercept: false,
             confidence_level: ConfidenceLevel::DEFAULT_95,
             compute_bands: true,
+            working_hotelling_bands: false,
             band_grid_points: 101,
             x_range_filter: None,
             plot_x_range: None,
@@ -339,8 +352,14 @@ pub struct SimpleLinearResult {
     pub runs_test: RunsTestResult,
     /// Optional pure-error vs lack-of-fit *F*-test when replicate `X` values (or summarized `SD, N`) exist; `None` without replicates or enough df.
     pub lack_of_fit: Option<LackOfFitResult>,
-    /// Pointwise fitted curve and two-sided confidence/prediction band samples along `X` (empty when `compute_bands` is `false`).
+    /// Fitted curve and two-sided confidence/prediction band samples along `X` (empty when `compute_bands` is `false`).
     pub bands: Vec<CurveSamplePoint>,
+    /// Whether `bands` used Working–Hotelling (1929) simultaneous confidence bands instead of pointwise Student-*t* bands.
+    #[serde(default)]
+    pub working_hotelling_bands: bool,
+    /// Critical multiplier applied to `SE(y_hat(x))` for `bands` (`sqrt(2 * F_{1-alpha; 2, df})` when simultaneous unconstrained, or `t_{1-alpha/2; df}` when pointwise/constrained; `None` when `bands` is empty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band_critical_multiplier: Option<f64>,
     /// Inverse calibration outputs (`X` from `Y`) for requested `unknown_y_values`.
     pub interpolated_x_from_y: Vec<LinearInterpolation>,
     /// Forward prediction outputs (`Y` from `X`) for requested `unknown_x_values`.
@@ -373,51 +392,6 @@ pub struct LinearComparisonResult {
     pub p_intercepts: Option<f64>,
     /// True when `p_intercepts < alpha` under parallel lines (`None` when forced through the origin).
     pub intercepts_significantly_different: Option<bool>,
-}
-
-/// Configuration for Model II Deming regression.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct DemingOptions {
-    /// Variance ratio `lambda = sigma_x^2 / sigma_y^2` (`1.0` for Orthogonal / Major Axis Deming).
-    pub variance_ratio_lambda: f64,
-    /// Two-sided confidence level for jackknife slope/intercept confidence intervals (default `0.95` / 95%).
-    pub confidence_level: ConfidenceLevel,
-}
-
-impl Default for DemingOptions {
-    fn default() -> Self {
-        Self { variance_ratio_lambda: 1.0, confidence_level: ConfidenceLevel::DEFAULT_95 }
-    }
-}
-
-/// Complete Model II Deming regression output with Leave-One-Out jackknife SEs and CIs
-/// (Deming 1943; Linnet 1990 / 1993).
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct DemingResult {
-    /// Number of paired `(x, y)` points included in the Deming fit (`n >= 3`).
-    pub n: usize,
-    /// Jackknife residual degrees of freedom (`n - 2`).
-    pub df: usize,
-    /// Applied error variance ratio $\lambda = \sigma_x^2 / \sigma_y^2$.
-    pub lambda: f64,
-    /// Model II Deming slope estimate in `Y / X` units.
-    pub slope: f64,
-    /// Model II Deming `Y`-intercept estimate $\bar{y} - b \bar{x}$ in `Y` units.
-    pub intercept: f64,
-    /// Leave-one-out jackknife standard error of `slope` (`Linnet 1990`).
-    pub se_slope: f64,
-    /// Leave-one-out jackknife standard error of `intercept` (`Linnet 1990`).
-    pub se_intercept: f64,
-    /// Two-sided `t(df)` jackknife confidence interval `(lower, upper)` for `slope`.
-    pub ci_slope: (f64, f64),
-    /// Two-sided `t(df)` jackknife confidence interval `(lower, upper)` for `intercept`.
-    pub ci_intercept: (f64, f64),
-    /// Weighted Deming residual standard deviation $S_{y.x}$ accounting for errors in both `X` and `Y`.
-    pub sy_x: f64,
-    /// X-intercept `-intercept / slope` (`None` when `slope == 0`).
-    pub x_intercept: Option<f64>,
-    /// Per-point Deming vertical residual diagnostics.
-    pub residuals: Vec<LinearResidual>,
 }
 
 struct WeightedXySeries {
@@ -689,21 +663,18 @@ pub(crate) fn fit_linear_points(
         if opts.standard_addition { (x_intercept.map(|xi| -xi), Some(x_intercept_ci.negate())) } else { (None, None) };
 
     let extend_x = if opts.extend_line_to_x_intercept { x_intercept } else { None };
-    let bands = if opts.compute_bands {
-        build_linear_bands(
-            &fit,
-            resolve_linear_grid_bounds(
-                fit.series.xs.iter().copied(),
-                opts.x_range_filter.unwrap_or_default(),
-                opts.plot_x_range.unwrap_or_default(),
-                extend_x,
-            )?,
-            t_crit,
-            is_constrained,
-            opts.band_grid_points,
-        )?
+    let (bands, band_critical_multiplier) = if opts.compute_bands {
+        let ci_crit =
+            if opts.working_hotelling_bands { working_hotelling_multiplier(opts.confidence_level, fit.df_res, is_constrained)? } else { t_crit };
+        let bounds = resolve_linear_grid_bounds(
+            fit.series.xs.iter().copied(),
+            opts.x_range_filter.unwrap_or_default(),
+            opts.plot_x_range.unwrap_or_default(),
+            extend_x,
+        )?;
+        (build_linear_bands(&fit, bounds, ci_crit, t_crit, is_constrained, opts.band_grid_points)?, Some(ci_crit))
     } else {
-        Vec::new()
+        (Vec::new(), None)
     };
 
     let interpolated_x_from_y = interpolate_x_list(&opts.unknown_y_values, &inv_ctx);
@@ -736,6 +707,8 @@ pub(crate) fn fit_linear_points(
         runs_test: runs,
         lack_of_fit,
         bands,
+        working_hotelling_bands: opts.compute_bands && opts.working_hotelling_bands,
+        band_critical_multiplier,
         interpolated_x_from_y,
         interpolated_y_from_x,
         residuals: fit.residuals,
@@ -898,13 +871,30 @@ pub(crate) fn linear_grid((x_min, x_max): (f64, f64), grid_points: usize) -> imp
     })
 }
 
-/// Pointwise confidence band `yhat +/- t s sqrt(h)` and prediction band
-/// `yhat +/- t s sqrt(1 + h)`, with `h = 1/n + (x - xbar)^2 / S_xx` (or `x^2 / S_xx` through the
-/// origin) (Draper & Smith 1998). Not simultaneous (Working–Hotelling) bands.
+/// Working–Hotelling (1929) simultaneous confidence-band multiplier `sqrt(p * F_{1-alpha; p, df})`
+/// (`p = 2` for unconstrained simple linear regression; `p = 1` under a fixed-point constraint,
+/// reducing identically to `t_{1-alpha/2; df}`).
+pub fn working_hotelling_multiplier(confidence_level: ConfidenceLevel, df_residual: usize, constrained: bool) -> Result<f64, FitError> {
+    if df_residual == 0 {
+        return Err(FitError::InsufficientData { required: 1, actual: 0 });
+    }
+    let p = if constrained { 1.0 } else { 2.0 };
+    let f_crit = f_isf(confidence_level.alpha(), p, df_residual as f64)?;
+    let mult = (p * f_crit).sqrt();
+    if !mult.is_finite() || mult < 0.0 {
+        return Err(FitError::InvalidParameter { name: "confidence_level", reason: String::from("Working-Hotelling multiplier is non-finite") });
+    }
+    Ok(mult)
+}
+
+/// Confidence band `yhat +/- ci_crit * s * sqrt(h)` (pointwise `t` or Working–Hotelling simultaneous)
+/// and single-observation prediction band `yhat +/- pi_crit * s * sqrt(1 + h)` (Draper & Smith 1998;
+/// Working & Hotelling 1929).
 fn build_linear_bands(
     fit: &OlsFitCore,
     bounds: (f64, f64),
-    t_crit: f64,
+    ci_crit: f64,
+    pi_crit: f64,
     origin: bool,
     grid_points: usize,
 ) -> Result<Vec<CurveSamplePoint>, FitError> {
@@ -915,8 +905,8 @@ fn build_linear_bands(
         let y = fit.intercept + fit.slope * x;
         let dx = x - fit.x_mean;
         let h = n_inv + (dx * dx) / fit.s_xx;
-        let ci_half = t_crit * fit.sy_x * h.sqrt();
-        let pi_half = t_crit * fit.sy_x * (1.0 + h).sqrt();
+        let ci_half = ci_crit * fit.sy_x * h.sqrt();
+        let pi_half = pi_crit * fit.sy_x * (1.0 + h).sqrt();
         let [ci_lower, ci_upper, pred_lower, pred_upper] = [y - ci_half, y + ci_half, y - pi_half, y + pi_half];
         if [y, ci_lower, ci_upper, pred_lower, pred_upper].into_iter().any(|v| !v.is_finite()) {
             return Err(FitError::InvalidParameter {
@@ -1323,279 +1313,6 @@ pub fn compare_linear_lines_at_alpha(datasets: &[&[DataPoint]], force_through_or
         p_intercepts: Some(p_int),
         intercepts_significantly_different: Some(p_int < alpha),
     })
-}
-
-/// Compute within-method repeatability standard deviation from `m >= 1` duplicate measurement pairs
-/// `(a_j, b_j)` using Dahlberg's formula:
-/// `s_err = sqrt(sum_{j=1}^m (a_j - b_j)^2 / (2 m))`
-/// (Dahlberg 1940; Linnet 1990; Bland & Altman 1996).
-///
-/// Suitable for supplying `sd_x` or `sd_y` to [`curvebook_doc::DemingErrorSpec::StandardDeviations`]
-/// in Model II Deming regression.
-///
-/// # Errors
-/// Returns [`FitError::EmptyInput`] when `pairs` is empty, or [`FitError::InvalidParameter`] when
-/// any observation is non-finite or the pair difference overflows `f64`.
-pub fn duplicate_pair_repeatability_sd(pairs: &[(f64, f64)]) -> Result<f64, FitError> {
-    if pairs.is_empty() {
-        return Err(FitError::EmptyInput);
-    }
-    let mut max_abs = 0.0_f64;
-    for &(a, b) in pairs {
-        if !a.is_finite() || !b.is_finite() {
-            return Err(FitError::InvalidParameter { name: "pairs", reason: String::from("duplicate pair contains non-finite value") });
-        }
-        let d = (a - b).abs();
-        if !d.is_finite() {
-            return Err(FitError::InvalidParameter { name: "pairs", reason: String::from("duplicate pair difference overflowed f64 range") });
-        }
-        if d > max_abs {
-            max_abs = d;
-        }
-    }
-    if max_abs == 0.0 {
-        return Ok(0.0);
-    }
-    let mut sum_sq = NeumaierSum::new();
-    for &(a, b) in pairs {
-        let scaled = (a - b) / max_abs;
-        sum_sq.add(scaled * scaled);
-    }
-    let sd = max_abs * (sum_sq.total().max(0.0) / (2.0 * (pairs.len() as f64))).sqrt();
-    if !sd.is_finite() {
-        return Err(FitError::InvalidParameter { name: "pairs", reason: String::from("repeatability SD overflowed f64 range") });
-    }
-    Ok(sd)
-}
-
-/// Model II Deming regression for errors in both `X` and `Y` (`lambda = sigma_x^2 / sigma_y^2`,
-/// where `lambda = 1.0` is Orthogonal / Major Axis regression), with Leave-One-Out jackknife SEs and CIs.
-///
-/// Unweighted Deming (1943) regression with jackknife standard errors and `t_{n-2}` intervals
-/// as evaluated for method-comparison studies by Linnet (1993). Intervals are centred on the
-/// full-sample estimates, not on the jackknife bias-corrected estimates. Weighted (constant-CV)
-/// Deming regression is not implemented here.
-///
-/// # Errors
-/// Returns [`FitError::InsufficientData`] if `points.len() < 3` or [`FitError::InvalidParameter`]
-/// if `lambda <= 0` or `X`/`Y` covariance is degenerate.
-pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<DemingResult, FitError> {
-    if points.is_empty() {
-        return Err(FitError::EmptyInput);
-    }
-    if points.iter().any(|p| p.sd.is_some() || p.n.is_some()) {
-        return Err(FitError::RequiresRawReplicates);
-    }
-    if points.len() < 3 {
-        return Err(FitError::InsufficientData { required: 3, actual: points.len() });
-    }
-    if !opts.variance_ratio_lambda.is_finite() || opts.variance_ratio_lambda <= 0.0 {
-        return Err(FitError::InvalidParameter { name: "variance_ratio_lambda", reason: String::from("lambda must be finite and > 0") });
-    }
-
-    let xs: Vec<f64> = points.iter().map(DataPoint::x0).collect();
-    let ys: Vec<f64> = points.iter().map(|p| p.y).collect();
-    if xs.iter().chain(ys.iter()).any(|v| !v.is_finite()) {
-        return Err(FitError::InvalidParameter { name: "xy", reason: String::from("non-finite value") });
-    }
-    let n = points.len();
-    let DemingMoments { slope, intercept, sy_x, x_mean: mx_mean, y_mean: my_mean, s_xx: s_xx_full, s_yy: s_yy_full, s_xy: s_xy_full } =
-        fit_deming_core_with_moments(&xs, &ys, opts.variance_ratio_lambda)?;
-
-    // Leave-One-Out Jackknife SEs for slope & intercept in O(n) via exact moment downdating
-    // (falling back to direct recomputation on the <= 2 high-leverage points where downdating
-    // would cancel >90% of S_xx or S_yy, preserving both O(n) scaling and full precision; AUD-03-38).
-    let mut jack_slopes = Vec::with_capacity(n);
-    let mut jack_ints = Vec::with_capacity(n);
-    let mut sub_x = Vec::new();
-    let mut sub_y = Vec::new();
-    let mut jack_valid = true;
-    let nf = n as f64;
-    let nm1 = (n - 1) as f64;
-    let factor = nf / nm1;
-    for (skip, (&x_skip, &y_skip)) in xs.iter().zip(ys.iter()).enumerate() {
-        let dx = x_skip - mx_mean;
-        let dy = y_skip - my_mean;
-        let dxx = factor * dx * dx;
-        let dyy = factor * dy * dy;
-        let dxy = factor * dx * dy;
-        let high_leverage = n <= 32 || dxx > 0.9 * s_xx_full || dyy > 0.9 * s_yy_full || !dxx.is_finite() || !dyy.is_finite();
-        let res = if high_leverage {
-            sub_x.clear();
-            sub_y.clear();
-            sub_x.reserve(n - 1);
-            sub_y.reserve(n - 1);
-            for (i, (&xi, &yi)) in xs.iter().zip(ys.iter()).enumerate() {
-                if i != skip {
-                    sub_x.push(xi);
-                    sub_y.push(yi);
-                }
-            }
-            fit_deming_core(&sub_x, &sub_y, opts.variance_ratio_lambda).map(|(js, ji, _)| (js, ji))
-        } else {
-            let sub_mx = mx_mean - dx / nm1;
-            let sub_my = my_mean - dy / nm1;
-            let sub_sxx = (s_xx_full - dxx).max(0.0);
-            let sub_syy = (s_yy_full - dyy).max(0.0);
-            let sub_sxy = s_xy_full - dxy;
-            deming_slope_and_intercept(sub_mx, sub_my, sub_sxx, sub_syy, sub_sxy, opts.variance_ratio_lambda)
-        };
-        if let Ok((js, ji)) = res {
-            jack_slopes.push(js);
-            jack_ints.push(ji);
-        } else {
-            jack_valid = false;
-            break;
-        }
-    }
-
-    let df = n - 2;
-    let t_crit = student_t_two_sided_isf(opts.confidence_level.alpha(), df as f64)?;
-    let (se_slope, se_intercept, ci_slope, ci_intercept) = if jack_valid {
-        let se_s = jackknife_se(&jack_slopes);
-        let se_i = jackknife_se(&jack_ints);
-        (se_s, se_i, (slope - t_crit * se_s, slope + t_crit * se_s), (intercept - t_crit * se_i, intercept + t_crit * se_i))
-    } else {
-        (f64::NAN, f64::NAN, (f64::NAN, f64::NAN), (f64::NAN, f64::NAN))
-    };
-
-    let residuals = xs
-        .iter()
-        .zip(ys.iter())
-        .map(|(&x, &y)| {
-            let pred = intercept + slope * x;
-            LinearResidual { x, y, predicted: pred, residual: y - pred }
-        })
-        .collect();
-
-    Ok(DemingResult {
-        n,
-        df,
-        lambda: opts.variance_ratio_lambda,
-        slope,
-        intercept,
-        se_slope,
-        se_intercept,
-        ci_slope,
-        ci_intercept,
-        sy_x,
-        x_intercept: if slope != 0.0 {
-            let xi = -intercept / slope;
-            xi.is_finite().then_some(xi)
-        } else {
-            None
-        },
-        residuals,
-    })
-}
-
-fn deming_slope_and_intercept(mx: f64, my: f64, s_xx: f64, s_yy: f64, s_xy: f64, lambda: f64) -> Result<(f64, f64), FitError> {
-    if !s_xx.is_finite() || !s_yy.is_finite() || !s_xy.is_finite() {
-        return Err(FitError::InvalidParameter { name: "data", reason: String::from("centered covariance overflowed f64 range") });
-    }
-    let slope = if s_xy == 0.0 {
-        let vertical_axis = if lambda <= 1.0 { lambda * s_yy >= s_xx } else { s_yy >= s_xx / lambda };
-        if vertical_axis {
-            return Err(FitError::InvalidParameter { name: "data", reason: String::from("zero X-Y covariance with vertical Deming axis") });
-        }
-        0.0
-    } else if lambda <= 1.0 {
-        let u = lambda * s_yy - s_xx;
-        let disc = u.hypot(2.0 * lambda.sqrt() * s_xy);
-        if u >= 0.0 { (u + disc) / (2.0 * lambda * s_xy) } else { (2.0 * s_xy) / (-u + disc) }
-    } else {
-        // Reformulate with inv_l = 1/lambda = sigma_y^2 / sigma_x^2 in (0, 1) to avoid lambda * s_yy overflow.
-        let inv_l = 1.0 / lambda;
-        let u = s_yy - inv_l * s_xx;
-        let disc = u.hypot(2.0 * inv_l.sqrt() * s_xy);
-        if u >= 0.0 { (u + disc) / (2.0 * s_xy) } else { (2.0 * inv_l * s_xy) / (-u + disc) }
-    };
-    if !slope.is_finite() {
-        return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming slope is non-finite") });
-    }
-    let intercept = my - slope * mx;
-    if !intercept.is_finite() {
-        return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming intercept is non-finite") });
-    }
-    Ok((slope, intercept))
-}
-
-/// Closed-form Deming regression (`lambda = sigma_x^2 / sigma_y^2`) minimizing
-/// `sum [(y_i - Yhat_i)^2 + (x_i - Xhat_i)^2 / lambda] = sum (y_i - (b0 + b1 x_i))^2 / (1 + lambda b1^2)`
-/// (Deming 1943, Ch. 9; Linnet 1990, eq. 2; Linnet 1993):
-/// `b1 = ((lambda S_yy - S_xx) + sqrt((lambda S_yy - S_xx)^2 + 4 lambda S_xy^2)) / (2 lambda S_xy)`,
-/// evaluated in overflow-safe cancellation-free form for both `lambda <= 1` and `lambda > 1` (via `1/lambda`).
-///
-/// As `lambda -> 0+` (`X` noiseless), `b1 -> S_xy / S_xx` (OLS of `Y` on `X`);
-/// as `lambda -> +inf` (`Y` noiseless), `b1 -> S_yy / S_xy` (OLS of `X` on `Y`, inverted).
-/// Residual SD `sy_x = sqrt(sum (y_i - yhat_i)^2 / ((1 + lambda b1^2) (n - 2)))` estimates `sigma_y`
-/// and satisfies the swap identity `sy_x' = sqrt(lambda) sy_x` under `(x, y, lambda) <-> (y, x, 1/lambda)`.
-/// Sufficient moments and closed-form estimates from Model II Deming regression.
-struct DemingMoments {
-    slope: f64,
-    intercept: f64,
-    sy_x: f64,
-    x_mean: f64,
-    y_mean: f64,
-    s_xx: f64,
-    s_yy: f64,
-    s_xy: f64,
-}
-
-fn fit_deming_core(xs: &[f64], ys: &[f64], lambda: f64) -> Result<(f64, f64, f64), FitError> {
-    let m = fit_deming_core_with_moments(xs, ys, lambda)?;
-    Ok((m.slope, m.intercept, m.sy_x))
-}
-
-fn fit_deming_core_with_moments(xs: &[f64], ys: &[f64], lambda: f64) -> Result<DemingMoments, FitError> {
-    let mx = SummaryMoments::from_slice(xs)?;
-    let my = SummaryMoments::from_slice(ys)?;
-    let mut dx_acc = NeumaierSum::new();
-    let mut dy_acc = NeumaierSum::new();
-    let mut xy_acc = NeumaierSum::new();
-    for (&x, &y) in xs.iter().zip(ys.iter()) {
-        let dx = x - mx.mean;
-        let dy = y - my.mean;
-        dx_acc.add(dx);
-        dy_acc.add(dy);
-        let p = dx * dy;
-        xy_acc.add(p);
-        xy_acc.add(dx.mul_add(dy, -p));
-    }
-    let s_xx = mx.css;
-    let s_yy = my.css;
-    let s_xy = xy_acc.total() - (dx_acc.total() * dy_acc.total()) / (xs.len() as f64);
-    let (slope, intercept) = deming_slope_and_intercept(mx.mean, my.mean, s_xx, s_yy, s_xy, lambda)?;
-
-    let sy_x = if xs.len() > 2 {
-        let scale = 1.0_f64.hypot(lambda.sqrt() * slope.abs());
-        let mut d_ss = NeumaierSum::new();
-        for (&x, &y) in xs.iter().zip(ys.iter()) {
-            let r = (y - (intercept + slope * x)) / scale;
-            d_ss.add(r * r);
-        }
-        (d_ss.total().max(0.0) / ((xs.len() - 2) as f64)).sqrt()
-    } else {
-        0.0
-    };
-    if !sy_x.is_finite() {
-        return Err(FitError::InvalidParameter { name: "data", reason: String::from("Deming residual SD overflowed f64 range") });
-    }
-    Ok(DemingMoments { slope, intercept, sy_x, x_mean: mx.mean, y_mean: my.mean, s_xx, s_yy, s_xy })
-}
-
-/// Leave-one-out jackknife standard error `sqrt((n - 1)/n * sum (theta_(i) - theta_bar)^2)`
-/// (Efron & Tibshirani 1993), equal to the SE of the mean of jackknife pseudo-values.
-fn jackknife_se(vals: &[f64]) -> f64 {
-    let n = vals.len();
-    if n < 2 {
-        return 0.0;
-    }
-    let Ok(m) = SummaryMoments::from_slice(vals) else {
-        return f64::NAN;
-    };
-    let factor = ((n - 1) as f64) / (n as f64);
-    (factor * m.css).sqrt()
 }
 
 #[cfg(test)]

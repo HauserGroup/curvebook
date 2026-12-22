@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use curvebook_doc::{
     ChecklistStatus, DataSheet, MixedModelDfMethod, MultiplicityMethod, ObservationAccounting, ObservationAccountingKind, OneWayAnovaSpec,
-    OneWayMethod, PValueFormat, ResidualCovariance, ResultCell, ResultSheet, ResultTabKind, TableArchetype,
+    OneWayMethod, PValueFormat, ResidualCovariance, ResultCell, ResultSheet, ResultTabKind, RmSphericityCorrection, TableArchetype,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::dist::f_sf;
@@ -97,10 +97,9 @@ pub(crate) fn run_rm_one_way_reml(
         MixedModelDfMethod::Satterthwaite => scalar_value_or_fallback(&out.scalars, "Treatment (between columns): Satterthwaite df", df_resid),
     };
     let is_lognormal = matches!(anova_spec.method, OneWayMethod::LognormalRepeatedMeasures { .. });
-    let gg_not_applied_under_cs = matches!(
-        anova_spec.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
-    ) && anova_spec.residual_covariance == ResidualCovariance::CompoundSymmetry;
+    let sph_corr = anova_spec.effective_sphericity_correction();
+    let unapplied_sphericity_under_cs =
+        (sph_corr != RmSphericityCorrection::None && anova_spec.residual_covariance == ResidualCovariance::CompoundSymmetry).then_some(sph_corr);
     emit_rm_one_way_reml_anova_summary(
         out,
         trt_term,
@@ -109,7 +108,7 @@ pub(crate) fn run_rm_one_way_reml(
             denom_df,
             compute_effect_sizes: anova_spec.compute_effect_sizes,
             is_lognormal,
-            gg_not_applied_under_cs,
+            unapplied_sphericity_under_cs,
             confidence,
             p_fmt,
         },
@@ -241,12 +240,18 @@ pub(crate) fn run_rm_one_way_reml(
         )),
         format!("Fitted mixed-effects REML ({model_desc}) with {df_lbl} degrees of freedom across all available repeated measurements without listwise deletion."),
     ));
-    if gg_not_applied_under_cs {
+    if let Some(corr) = unapplied_sphericity_under_cs {
+        let corr_name = match corr {
+            RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt",
+            RmSphericityCorrection::GreenhouseGeisser | RmSphericityCorrection::None => "Geisser-Greenhouse",
+        };
         out.checklist.push(checklist_item(
-            "Geisser-Greenhouse sphericity adjustment",
+            format!("{corr_name} sphericity adjustment"),
             ChecklistStatus::Warn,
             Some(String::from("CompoundSymmetry REML (sphericity assumed)")),
-            "Geisser-Greenhouse non-sphericity adjustment was not applied under CompoundSymmetry REML because missing data or mixed-effects mode engaged a compound-symmetry covariance structure; Unstructured residual covariance models arbitrary within-subject covariances without assuming sphericity.",
+            format!(
+                "{corr_name} non-sphericity adjustment was not applied under CompoundSymmetry REML because missing data or mixed-effects mode engaged a compound-symmetry covariance structure; Unstructured residual covariance models arbitrary within-subject covariances without assuming sphericity."
+            ),
         ));
     }
     out.observation_accounting = Some(ObservationAccounting {
@@ -332,9 +337,14 @@ pub(crate) fn run_rm_one_way_anova_sheet(
     };
 
     match anova_spec.method {
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
+        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             let rm = rm_one_way_anova(blocks)?;
-            let p_eff = if geisser_greenhouse { rm.p_greenhouse_geisser } else { rm.p_uncorrected };
+            let sph_corr = anova_spec.effective_sphericity_correction();
+            let p_eff = match sph_corr {
+                RmSphericityCorrection::None => rm.p_uncorrected,
+                RmSphericityCorrection::GreenhouseGeisser => rm.p_greenhouse_geisser,
+                RmSphericityCorrection::HuynhFeldt => rm.p_huynh_feldt,
+            };
             push_scalar(out, "F (treatment)", None, rm.f_treatment);
             push_scalar(out, "P value", None, p_eff);
             push_scalar(out, "Greenhouse-Geisser epsilon", None, rm.sphericity.greenhouse_geisser_eps);
@@ -397,6 +407,25 @@ pub(crate) fn run_rm_one_way_anova_sheet(
                     "Lognormal RM one-way ANOVA evaluated on natural-log-transformed strictly positive observations ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
                 );
             }
+            match sph_corr {
+                RmSphericityCorrection::GreenhouseGeisser => {
+                    let df1 = (rm.df_treatment * rm.sphericity.greenhouse_geisser_eps).max(1.0);
+                    let df2 = (rm.df_residual * rm.sphericity.greenhouse_geisser_eps).max(1.0);
+                    rm_tab.push_footnote(format!(
+                        "Primary omnibus P value uses Geisser-Greenhouse sphericity correction (epsilon_GG = {:.4}, adjusted df = {:.3}, {:.3}).",
+                        rm.sphericity.greenhouse_geisser_eps, df1, df2
+                    ));
+                }
+                RmSphericityCorrection::HuynhFeldt => {
+                    let df1 = (rm.df_treatment * rm.sphericity.huynh_feldt_eps).max(1.0);
+                    let df2 = (rm.df_residual * rm.sphericity.huynh_feldt_eps).max(1.0);
+                    rm_tab.push_footnote(format!(
+                        "Primary omnibus P value uses Huynh-Feldt (1976) sphericity correction (epsilon_HF = {:.4}, adjusted df = {:.3}, {:.3}).",
+                        rm.sphericity.huynh_feldt_eps, df1, df2
+                    ));
+                }
+                RmSphericityCorrection::None => {}
+            }
             out.tabs.push(rm_tab.build());
 
             // Group summaries from complete blocks for multiplicity.
@@ -415,7 +444,7 @@ pub(crate) fn run_rm_one_way_anova_sheet(
             if is_lognormal {
                 out.tabs.push(build_lognormal_group_summary_tab("condition-geometric-means", "Condition geometric means", &inputs));
             }
-            if geisser_greenhouse && anova_spec.multiplicity.method != MultiplicityMethod::None {
+            if sph_corr != RmSphericityCorrection::None && anova_spec.multiplicity.method != MultiplicityMethod::None {
                 match anova_spec.multiplicity.method {
                     MultiplicityMethod::LinearTrend => {
                         append_rm_subject_linear_trend(out, blocks, rm.ss_total, p_fmt, confidence.alpha())?;
@@ -447,18 +476,25 @@ pub(crate) fn run_rm_one_way_anova_sheet(
 
             let sph_status = if rm.sphericity.greenhouse_geisser_eps < 0.75 { ChecklistStatus::Warn } else { ChecklistStatus::Info };
             let mauchly_clause = crate::format_mauchly_p_clause("Mauchly P", rm.sphericity.mauchly_p, false);
+            let sph_explanation = match sph_corr {
+                RmSphericityCorrection::GreenhouseGeisser => {
+                    "Geisser-Greenhouse correction (epsilon_GG) is applied to treatment and residual degrees of freedom."
+                }
+                RmSphericityCorrection::HuynhFeldt => {
+                    "Huynh-Feldt (1976) correction (epsilon_HF) is applied to treatment and residual degrees of freedom."
+                }
+                RmSphericityCorrection::None => {
+                    "Greenhouse-Geisser epsilon < 0.75 indicates departure from covariance sphericity for unadjusted repeated-measures F degrees of freedom."
+                }
+            };
             out.checklist.push(checklist_item(
-                "Sphericity (Mauchly / Greenhouse-Geisser)",
+                "Sphericity (Mauchly / Greenhouse-Geisser / Huynh-Feldt)",
                 sph_status,
                 Some(format!(
                     "eps_GG = {:.4}, eps_HF = {:.4}, {mauchly_clause}",
                     rm.sphericity.greenhouse_geisser_eps, rm.sphericity.huynh_feldt_eps
                 )),
-                if geisser_greenhouse {
-                    "Geisser-Greenhouse correction is applied to treatment degrees of freedom."
-                } else {
-                    "Greenhouse-Geisser epsilon < 0.75 indicates departure from covariance sphericity for unadjusted repeated-measures F degrees of freedom."
-                },
+                sph_explanation,
             ));
             let condition_slices: Vec<Vec<f64>> = (0..indices.len()).map(|pos| blocks.iter().map(|b| b[pos]).collect()).collect();
             append_group_normality_checklist(
@@ -571,11 +607,16 @@ fn run_grouped_run_blocked_anova_sheet(
     }
     let ref_cond = anova_spec.multiplicity.effective_control_column().and_then(|cc| indices.iter().position(|&idx| idx == cc)).unwrap_or(0);
     let rb = run_blocked_comparison(&cond_labels, &runs, ref_cond, confidence)?;
-    let geisser_greenhouse = matches!(anova_spec.method, OneWayMethod::RepeatedMeasures { geisser_greenhouse: true });
-    let p_eff = if geisser_greenhouse { rb.anova.p_greenhouse_geisser } else { rb.anova.p_uncorrected };
+    let p_eff = match anova_spec.effective_sphericity_correction() {
+        RmSphericityCorrection::None => rb.anova.p_uncorrected,
+        RmSphericityCorrection::GreenhouseGeisser => rb.anova.p_greenhouse_geisser,
+        RmSphericityCorrection::HuynhFeldt => rb.anova.p_huynh_feldt,
+    };
 
     push_scalar(out, "F (treatment)", None, rb.anova.f_treatment);
     push_scalar(out, "P value", None, p_eff);
+    push_scalar(out, "Greenhouse-Geisser epsilon", None, rb.anova.sphericity.greenhouse_geisser_eps);
+    push_scalar(out, "Huynh-Feldt epsilon", None, rb.anova.sphericity.huynh_feldt_eps);
     push_scalar(out, "N runs", None, rb.n_runs as f64);
     push_scalar(out, "Technical replicates summarized", None, rb.technical_replicates_total as f64);
     push_scalar(out, "Partial eta squared", None, rb.anova.partial_eta_squared);
@@ -706,13 +747,13 @@ struct RmOneWayRemlSummaryOpts {
     denom_df: f64,
     compute_effect_sizes: bool,
     is_lognormal: bool,
-    gg_not_applied_under_cs: bool,
+    unapplied_sphericity_under_cs: Option<RmSphericityCorrection>,
     confidence: ConfidenceLevel,
     p_fmt: PValueFormat,
 }
 
 fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::results::FactorialAnovaTerm, opts: RmOneWayRemlSummaryOpts) {
-    let RmOneWayRemlSummaryOpts { sigma2_e, denom_df, compute_effect_sizes, is_lognormal, gg_not_applied_under_cs, confidence, p_fmt } = opts;
+    let RmOneWayRemlSummaryOpts { sigma2_e, denom_df, compute_effect_sizes, is_lognormal, unapplied_sphericity_under_cs, confidence, p_fmt } = opts;
     if let Some(f_trt) = trt_term.f_statistic {
         push_scalar(out, "F (treatment)", None, f_trt);
     }
@@ -752,10 +793,14 @@ fn emit_rm_one_way_reml_anova_summary(out: &mut ResultSheet, trt_term: &crate::r
             "Lognormal RM mixed-effects REML evaluated on ln(Y); pairwise contrasts are back-transformed to geometric mean ratios (A / B).",
         );
     }
-    if gg_not_applied_under_cs {
-        rm_tab.push_footnote(
-            "Warning: Geisser-Greenhouse non-sphericity adjustment was not applied under CompoundSymmetry REML (which assumes equal within-subject variance and correlation); Unstructured residual covariance models arbitrary within-subject covariances without assuming sphericity.",
-        );
+    if let Some(corr) = unapplied_sphericity_under_cs {
+        let corr_name = match corr {
+            RmSphericityCorrection::HuynhFeldt => "Huynh-Feldt",
+            RmSphericityCorrection::GreenhouseGeisser | RmSphericityCorrection::None => "Geisser-Greenhouse",
+        };
+        rm_tab.push_footnote(format!(
+            "Warning: {corr_name} non-sphericity adjustment was not applied under CompoundSymmetry REML (which assumes equal within-subject variance and correlation); Unstructured residual covariance models arbitrary within-subject covariances without assuming sphericity."
+        ));
     }
     out.tabs.push(rm_tab.build());
 }
@@ -793,7 +838,7 @@ mod tests {
                 denom_df: 10.0,
                 compute_effect_sizes: true,
                 is_lognormal: false,
-                gg_not_applied_under_cs: false,
+                unapplied_sphericity_under_cs: None,
                 confidence: ConfidenceLevel::DEFAULT_95,
                 p_fmt: PValueFormat::default(),
             },

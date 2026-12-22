@@ -945,3 +945,122 @@ fn three_way_rm_anova_populates_error_strata_and_stratum_partial_eta_cis() {
         }
     }
 }
+
+#[test]
+fn rm_one_way_huynh_feldt_primary_correction_matches_r_4_6_1_oracle_and_edge_cases() {
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, MultiplicityMethod, MultiplicitySpec, OneWayAnovaSpec, OneWayMethod, RmSphericityCorrection};
+    use curvebook_stats_anova::rm_one_way_anova;
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/stats/tests/oracles/diagnostic_and_rm_hf.json",
+        include_str!("../../../stats/tests/oracles/diagnostic_and_rm_hf.json"),
+    )
+    .expect("valid diagnostic_and_rm_hf.json");
+
+    for case_id in ["rm_one_way_hf_4cond", "rm_one_way_hf_3cond_high_eps", "rm_one_way_hf_2cond_k2"] {
+        let case = oracles.case(case_id).unwrap();
+        let blocks: Vec<Vec<f64>> = case
+            .inputs
+            .get("blocks")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect())
+            .collect();
+        let rm = rm_one_way_anova(&blocks).unwrap();
+        let mut actuals = vec![
+            ("f_treatment", ActualValue::from(rm.f_treatment)),
+            ("p_uncorrected", ActualValue::from(rm.p_uncorrected)),
+            ("eps_gg", ActualValue::from(rm.sphericity.greenhouse_geisser_eps)),
+            ("eps_hf", ActualValue::from(rm.sphericity.huynh_feldt_eps)),
+            ("p_greenhouse_geisser", ActualValue::from(rm.p_greenhouse_geisser)),
+            ("p_huynh_feldt", ActualValue::from(rm.p_huynh_feldt)),
+            ("mauchly_w", ActualValue::from(rm.sphericity.mauchly_w)),
+        ];
+        if blocks[0].len() > 2 {
+            actuals.push(("mauchly_p", ActualValue::from(rm.sphericity.mauchly_p)));
+        } else {
+            assert!(rm.sphericity.mauchly_p.is_nan(), "k = 2 Mauchly p must be NaN");
+            assert_eq!(rm.sphericity.greenhouse_geisser_eps, 1.0);
+            assert_eq!(rm.sphericity.huynh_feldt_eps, 1.0);
+        }
+        oracles.assert_case(case_id, &actuals);
+
+        // End-to-end OneWayMethod::RepeatedMeasures with HuynhFeldt primary correction.
+        let n_rows = blocks.len();
+        let k_cols = blocks[0].len();
+        let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, k_cols, n_rows).unwrap();
+        for r in 0..n_rows {
+            for c in 0..k_cols {
+                col.data_sets[c].cells[r][0] = Cell::number(blocks[r][c]);
+            }
+        }
+        let sheet = DataSheet::new("rm-hf", "RM HF", TableArchetype::Column(col)).unwrap();
+        let rs_hf = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+                sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::HolmBonferroni, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        let p_scalar = rs_hf.scalars.iter().find(|s| s.key == "P value").expect("P value scalar").value;
+        assert!((p_scalar - rm.p_huynh_feldt).abs() < 1e-14, "p_scalar={p_scalar} vs rm.p_huynh_feldt={}", rm.p_huynh_feldt);
+        let tab = tab_by_id(&rs_hf, "rm-one-way-anova");
+        assert!(tab.footnotes.iter().any(|f| f.contains("Huynh-Feldt")), "footnotes={:?}", tab.footnotes);
+        assert!(rs_hf.checklist.iter().any(|c| c.explanation.contains("Huynh-Feldt")), "checklist={:?}", rs_hf.checklist);
+
+        // Legacy geisser_greenhouse fallback preserved when sphericity_correction is None.
+        let rs_gg = run_kind(
+            &sheet,
+            AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+                method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+                sphericity_correction: None,
+                multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+                ..OneWayAnovaSpec::default()
+            }),
+        )
+        .unwrap();
+        let p_gg_scalar = rs_gg.scalars.iter().find(|s| s.key == "P value").unwrap().value;
+        assert!(
+            (p_gg_scalar - rm.p_greenhouse_geisser).abs() < 1e-14,
+            "p_gg_scalar={p_gg_scalar} vs rm.p_greenhouse_geisser={}",
+            rm.p_greenhouse_geisser
+        );
+    }
+
+    // Degenerate epsilon bounds: n = 2 subjects with k = 3 conditions (df_e = 1 -> eps_hf == eps_gg in [1/2, 1]).
+    let rm_n2 = rm_one_way_anova(&[vec![1.0, 2.0, 5.0], vec![2.0, 3.0, 9.0]]).unwrap();
+    assert!((rm_n2.sphericity.huynh_feldt_eps - rm_n2.sphericity.greenhouse_geisser_eps).abs() < 1e-12);
+    assert!(rm_n2.sphericity.huynh_feldt_eps >= 0.5 && rm_n2.sphericity.huynh_feldt_eps <= 1.0);
+
+    // Zero contrast covariance (constant within-subject differences): epsilon clamped to conservative lower bound 1/(k-1).
+    let rm_const = rm_one_way_anova(&[vec![1.0, 2.0, 3.0], vec![11.0, 12.0, 13.0], vec![21.0, 22.0, 23.0]]).unwrap();
+    assert!((rm_const.sphericity.greenhouse_geisser_eps - 0.5).abs() < 1e-12);
+    assert!((rm_const.sphericity.huynh_feldt_eps - 0.5).abs() < 1e-12);
+
+    // REML CompoundSymmetry warning honestly names Huynh-Feldt when HuynhFeldt was requested.
+    let mut col_reml = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4).unwrap();
+    for (r, vals) in [[10.0, 12.0, 15.0], [11.0, 14.0, 18.0], [9.0, 13.0, 17.0], [12.0, 15.0, 20.0]].into_iter().enumerate() {
+        for (c, v) in vals.into_iter().enumerate() {
+            col_reml.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    let sheet_reml = DataSheet::new("rm-hf-reml", "RM HF REML", TableArchetype::Column(col_reml)).unwrap();
+    let rs_reml = run_kind(
+        &sheet_reml,
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+            mixed_effects_reml: true,
+            multiplicity: MultiplicitySpec { method: MultiplicityMethod::None, ..MultiplicitySpec::default() },
+            ..OneWayAnovaSpec::default()
+        }),
+    )
+    .unwrap();
+    assert!(rs_reml.checklist.iter().any(|c| c.assumption.contains("Huynh-Feldt") && c.explanation.contains("Huynh-Feldt")));
+}

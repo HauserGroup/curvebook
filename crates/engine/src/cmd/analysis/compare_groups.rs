@@ -326,9 +326,11 @@ pub(super) fn is_key_allowed_for_compare_groups(kind: &AnalysisKind, key: &str, 
             (!MULTIPLICITY_GATED_KEYS.contains(&key) && desc_accepts(key)) || is_key_allowed_for_multiplicity(&mr.multiplicity, key, false, false)
         }
         AnalysisKind::OneWayAnova(spec) => {
-            (!MULTIPLICITY_GATED_KEYS.contains(&key) && !matches!(key, "method" | "geisser_greenhouse") && desc_accepts(key))
+            (!MULTIPLICITY_GATED_KEYS.contains(&key)
+                && !matches!(key, "method" | "geisser_greenhouse" | "sphericity_correction")
+                && desc_accepts(key))
                 || (matches!(spec.method, OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. })
-                    && key == "geisser_greenhouse")
+                    && matches!(key, "geisser_greenhouse" | "sphericity_correction"))
                 || is_key_allowed_for_multiplicity(&spec.multiplicity, key, true, true)
         }
         AnalysisKind::Ancova(AncovaSpec { multiplicity, .. })
@@ -479,7 +481,14 @@ pub(super) fn apply_compare_groups_overrides(kind: &mut AnalysisKind, norm: &Val
             if let OneWayMethod::RepeatedMeasures { ref mut geisser_greenhouse }
             | OneWayMethod::LognormalRepeatedMeasures { ref mut geisser_greenhouse } = spec.method
             {
+                let has_gg = norm.get("geisser_greenhouse").is_some();
+                let has_sph = norm.get("sphericity_correction").is_some();
                 apply_bool_opt_checked(norm, "geisser_greenhouse", geisser_greenhouse)?;
+                if has_sph {
+                    apply_opt_enum_field(norm, "sphericity_correction", &mut spec.sphericity_correction, "`sphericity_correction`")?;
+                } else if has_gg {
+                    spec.sphericity_correction = None;
+                }
             }
             if let Some(tp) = opt_f64_checked(norm, "trim_proportion")? {
                 spec.trim_proportion = tp;
@@ -547,6 +556,7 @@ fn apply_contingency_custom_overrides(spec: &mut ContingencySpec, norm: &Value) 
     if let Some(ep_val) = norm.get("expected_proportions") {
         spec.expected_proportions = parse_opt_expected_proportions(ep_val)?;
     }
+    apply_enum_field(norm, "diagnostic_ci_method", &mut spec.diagnostic_ci_method, "`diagnostic_ci_method`")?;
     Ok(())
 }
 

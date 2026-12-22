@@ -91,6 +91,10 @@ pub(crate) struct AnalysisStatsExtrasSchema {
     significant_digits: Option<u8>,
     /// Mark Descriptive Statistics configuration to be persisted as the user default.
     save_as_default: Option<bool>,
+    /// Include the independent X column alongside selected Y columns in XY Descriptive Statistics (default `false`).
+    include_x_column: Option<bool>,
+    /// Confidence-interval method for 2x2 diagnostic accuracy proportions (`wilson` default or `clopper_pearson`).
+    diagnostic_ci_method: Option<String>,
     /// RM ANOVA sphericity adjustment (`none`, `greenhouse_geisser`, `huynh_feldt`).
     sphericity_correction: Option<String>,
     /// REML zero-variance handling (`bound_at_zero`, `drop_zero_random_term`, `unbounded`, `legacy_fallback`).

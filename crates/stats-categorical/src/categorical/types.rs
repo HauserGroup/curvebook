@@ -130,18 +130,30 @@ pub struct TwoByTwoRatiosResult {
     pub sensitivity: Option<f64>,
     /// Two-sided Wilson (1927) score CI for `sensitivity` in `[0, 1]` (`None` when `a + c == 0`).
     pub sensitivity_wilson_ci: Option<(f64, f64)>,
+    /// Two-sided exact Clopper–Pearson (1934) CI for `sensitivity` in `[0, 1]` (`None` when `a + c == 0`).
+    #[serde(default)]
+    pub sensitivity_clopper_pearson_ci: Option<(f64, f64)>,
     /// Diagnostic specificity `d / (b + d)` in `[0, 1]` (`None` when column 1 total `b + d == 0`).
     pub specificity: Option<f64>,
     /// Two-sided Wilson (1927) score CI for `specificity` in `[0, 1]` (`None` when `b + d == 0`).
     pub specificity_wilson_ci: Option<(f64, f64)>,
+    /// Two-sided exact Clopper–Pearson (1934) CI for `specificity` in `[0, 1]` (`None` when `b + d == 0`).
+    #[serde(default)]
+    pub specificity_clopper_pearson_ci: Option<(f64, f64)>,
     /// Positive predictive value `a / (a + b)` in `[0, 1]`.
     pub ppv: f64,
     /// Two-sided Wilson (1927) score CI for `ppv` in `[0, 1]`.
     pub ppv_wilson_ci: (f64, f64),
+    /// Two-sided exact Clopper–Pearson (1934) CI for `ppv` in `[0, 1]`.
+    #[serde(default)]
+    pub ppv_clopper_pearson_ci: (f64, f64),
     /// Negative predictive value `d / (c + d)` in `[0, 1]`.
     pub npv: f64,
     /// Two-sided Wilson (1927) score CI for `npv` in `[0, 1]`.
     pub npv_wilson_ci: (f64, f64),
+    /// Two-sided exact Clopper–Pearson (1934) CI for `npv` in `[0, 1]`.
+    #[serde(default)]
+    pub npv_clopper_pearson_ci: (f64, f64),
 }
 
 /// Detailed McNemar paired-table result including discordant-pair odds ratio and exact Clopper–Pearson CI.

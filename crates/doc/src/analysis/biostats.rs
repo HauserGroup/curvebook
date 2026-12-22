@@ -247,6 +247,10 @@ pub struct DescriptiveSpec {
     /// Proportion trimmed from each tail in `[0.0, 0.5)` when `visible_metrics.trimmed_mean` is `true` (default `0.20`, i.e. 20% per tail; Tukey & McLaughlin 1963; Wilcox 2017).
     #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
     pub trim_proportion: f64,
+    /// When `true` on an [`crate::XyTable`], includes the independent *X* column alongside the
+    /// selected *Y* columns in Descriptive Statistics output (default `false`; ignored on non-XY tables).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_x_column: bool,
 }
 
 impl Default for DescriptiveSpec {
@@ -264,6 +268,7 @@ impl Default for DescriptiveSpec {
             bootstrap_ci: None,
             quantile_estimator: QuantileEstimator::HyndmanFanType6,
             trim_proportion: DEFAULT_TRIM_PROPORTION,
+            include_x_column: false,
         }
     }
 }
