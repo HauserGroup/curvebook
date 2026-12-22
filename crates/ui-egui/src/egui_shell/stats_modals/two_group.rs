@@ -21,6 +21,7 @@ use crate::egui_shell::{PendingUiIntents, UiIntent};
 
 use super::StatsModalsEguiState;
 use super::helpers::{render_dataset_checklist, render_mv_role_badge, resolve_source_data_sheet};
+use super::two_group_robust::{TWO_GROUP_TRIM_ERR_KEY, render_yuen_and_shift_controls};
 use super::{TwoGroupOptionTerm, two_group_method_definition, two_group_option_definition};
 
 const TWO_GROUP_HYP_ERR_KEY: &str = "edit.two_group.hypothetical";
@@ -138,6 +139,9 @@ fn apply_two_group_method_selection(state: &mut StatsModalsEguiState, spec: &Ana
     }
     if !curvebook_stats::two_group::two_group_method_supports_bootstrap_ci(method) {
         clear_bootstrap_ci_errors(state, "edit.tg");
+    }
+    if !matches!(method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+        state.numeric_field_errors.remove(TWO_GROUP_TRIM_ERR_KEY);
     }
     edit_two_group(spec, intents, |tg| {
         let was_bm = tg.method == TwoGroupMethod::BrunnerMunzel;
@@ -305,6 +309,7 @@ fn render_two_group_design_and_methods_card(
     }
 
     render_two_group_hypothetical_row(&mut form, app, state, spec, t.method, locale, intents);
+    render_yuen_and_shift_controls(&mut form, app, state, spec, t, locale, intents);
     render_brunner_munzel_permutation_controls(&mut form, state, spec, t, locale, intents);
     if form.modal_info_disclosure_with_tooltip(
         "edit.tg.why_welch_toggle",
@@ -344,6 +349,7 @@ pub(super) fn render_two_group_design(
         clear_tost_errors(state);
         clear_bootstrap_ci_errors(state, "edit.tg");
         state.numeric_field_errors.remove(TWO_GROUP_BF_SCALE_ERR_KEY);
+        state.numeric_field_errors.remove(TWO_GROUP_TRIM_ERR_KEY);
         return;
     };
     let locale = normalize_locale(&rcx.app.locale);
@@ -399,7 +405,7 @@ pub(super) fn render_two_group_design(
                     tg.two_tailed = matches!(alt, AlternativeHypothesis::TwoSided);
                 });
             }
-        } else if !matches!(t.method, TwoGroupMethod::KolmogorovSmirnov) {
+        } else if !matches!(t.method, TwoGroupMethod::KolmogorovSmirnov | TwoGroupMethod::ShiftFunction) {
             core_items.push(CheckItem::new("edit.tg.two_tailed", "Two-tailed P value", t.two_tailed, CoreOption::TwoTailed));
         }
 

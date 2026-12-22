@@ -28,6 +28,7 @@ pub(in crate::egui_shell) enum AnovaTerm {
     GeisserGreenhouse,
     HuynhFeldt,
     MixedEffectsReml,
+    TrimmedMeans,
 }
 
 /// Advanced inference options in the Two-Group dialog surfaced with in-situ scent.
@@ -141,6 +142,8 @@ pub(in crate::egui_shell) fn anova_term_definition(locale: &str, term: AnovaTerm
             .with_reference_detail("Huynh & Feldt (1976): Less conservative sphericity epsilon correction for repeated-measures F-tests when true ε > 0.75."),
         AnovaTerm::MixedEffectsReml => TermDefinitionSpec::new("Mixed-Effects REML", tr(locale, "term_def.anova.reml"))
             .with_reference_detail("Patterson & Thompson (1971); Kenward & Roger (1997): Restricted maximum likelihood fits repeated measures with missing cells and AR(1)/unstructured covariance."),
+        AnovaTerm::TrimmedMeans => TermDefinitionSpec::new(tr(locale, "stats.trimmed.anova_segment"), tr(locale, "stats.trimmed.anova_tooltip"))
+            .with_reference_detail("Wilcox (2017, §7.1): Heteroscedastic trimmed-mean F-test using Winsorized variances and Welch-type denominator df."),
     }
 }
 

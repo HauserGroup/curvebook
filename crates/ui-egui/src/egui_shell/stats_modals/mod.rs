@@ -16,6 +16,7 @@ mod result_viewer;
 mod stat_params;
 mod term_glossary;
 mod two_group;
+mod two_group_robust;
 
 #[cfg(test)]
 mod tests;
@@ -37,6 +38,7 @@ pub(in crate::egui_shell) use term_glossary::{
     AnovaTerm, TwoGroupOptionTerm, anova_term_definition, fit_compare_definition, fit_method_definition, fit_weighting_definition,
     multiplicity_term_definition, outlier_method_definition, render_method_reference_panel, two_group_method_definition, two_group_option_definition,
 };
+pub(in crate::egui_shell) use two_group_robust::{TrimPercentFieldCtx, render_trim_percent_input};
 
 /// Canonical sub-variant key for `saved_defaults` lookup & retention (`AUD-10-48`).
 pub(crate) fn saved_default_kind_key(kind: &curvebook_doc::AnalysisKind) -> &'static str {

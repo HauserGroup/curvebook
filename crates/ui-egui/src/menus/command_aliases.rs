@@ -184,7 +184,19 @@ pub const COMMAND_ALIASES: &[CommandAliasSpec] = &[
     CommandAliasSpec { command_id: "analysis.retargetData", aliases: &["change data", "switch input table", "rebind source"] },
     CommandAliasSpec {
         command_id: "ui.powerWizard.open",
-        aliases: &["power analysis", "sample size", "statistical power", "MDE", "minimum detectable effect", "study planning"],
+        aliases: &[
+            "power analysis",
+            "sample size",
+            "statistical power",
+            "MDE",
+            "minimum detectable effect",
+            "study planning",
+            "retrodesign",
+            "design analysis",
+            "Type S",
+            "exaggeration ratio",
+            "Type M",
+        ],
     },
     CommandAliasSpec {
         command_id: "ui.result.copyMethodsReport",

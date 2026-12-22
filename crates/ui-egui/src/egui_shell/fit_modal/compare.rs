@@ -1,16 +1,19 @@
 //! `[Compare]` tab for the `Nonlinear Curve Fitting` modal.
 
-use curvebook_doc::{ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec, NonlinearFitSpec};
+use curvebook_doc::{
+    CurveContrastAdjustment, CurveContrastFamily, CurveParameterContrastSpec, ModelComparisonMethod, ModelComparisonQuestion, ModelComparisonSpec,
+    NonlinearFitSpec, ProjectDocument, TableArchetype,
+};
 use curvebook_fit::{builtin_nesting_relation, nested_builtin_partners};
 use egui::{Id, Ui, Vec2};
 
 use crate::i18n::{LocalePreset, tr};
-use crate::modal_predicates::ControlEnablement;
+use crate::modal_predicates::{ControlEnablement, r_fit_contrast_control_picker, r_fit_parameter_contrasts};
 
-use super::super::form_ctx::{FormCtx, RadioItem};
+use super::super::form_ctx::{FormCtx, RadioItem, SegmentItem};
 use super::super::stats_modals::fit_compare_definition;
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
-use super::helpers::{edit_fit_draft, format_fit_number, parse_fit_number, uses_predicted_y_irls};
+use super::helpers::{edit_fit_draft, format_fit_number, parse_fit_number, resolve_fit_source_sheet, uses_predicted_y_irls};
 use super::{FitModalEguiState, builtin_catalog};
 
 fn is_nested_alternative(nl: &NonlinearFitSpec, alt_id: &str) -> bool {
@@ -38,11 +41,32 @@ fn default_alt_equation_id(nl: &NonlinearFitSpec, method: ModelComparisonMethod,
 }
 
 pub(super) struct FitCompareTabCtx<'a> {
+    pub(super) doc: Option<&'a ProjectDocument>,
     pub(super) spec: &'a curvebook_doc::AnalysisSpec,
     pub(super) nl: &'a NonlinearFitSpec,
     pub(super) param_names: &'a [String],
     pub(super) locale: &'a str,
     pub(super) locale_preset: &'a LocalePreset,
+}
+
+fn fit_dataset_titles_for_contrasts(doc: Option<&ProjectDocument>, spec: &curvebook_doc::AnalysisSpec) -> Vec<String> {
+    let Some(doc) = doc else {
+        return Vec::new();
+    };
+    let Some(sheet) = resolve_fit_source_sheet(doc, spec) else {
+        return Vec::new();
+    };
+    let all_titles: Vec<String> = match &sheet.archetype {
+        TableArchetype::Xy(xy) => xy.data_sets.iter().map(|ds| ds.title.clone()).collect(),
+        TableArchetype::Grouped(gr) => gr.data_sets.iter().map(|ds| ds.title.clone()).collect(),
+        TableArchetype::Column(col) => col.data_sets.iter().map(|ds| ds.title.clone()).collect(),
+        _ => Vec::new(),
+    };
+    if spec.selected_data_sets.is_empty() {
+        all_titles
+    } else {
+        spec.selected_data_sets.iter().filter_map(|&idx| all_titles.get(idx).cloned()).collect()
+    }
 }
 
 pub(super) fn render_fit_compare_tab(
@@ -53,7 +77,7 @@ pub(super) fn render_fit_compare_tab(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    let FitCompareTabCtx { spec, nl, param_names, locale, locale_preset } = *tab_ctx;
+    let FitCompareTabCtx { doc: _, spec, nl, param_names, locale, locale_preset } = *tab_ctx;
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
         "Compare Two Models",
@@ -198,6 +222,159 @@ pub(super) fn render_fit_compare_tab(
                 );
             }
         }
+    }
+
+    render_parameter_contrasts_section(&mut form, tab_ctx, intents);
+}
+
+fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompareTabCtx<'_>, intents: &mut PendingUiIntents) {
+    let FitCompareTabCtx { doc, spec, nl, locale, .. } = *tab_ctx;
+    form.ui.add_space(form.tokens.metrics.space_md);
+    crate::egui_shell::ui_kit::settings_row_divider(form.ui, form.tokens);
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.section_title_with_tooltip(tr(locale, "fit.cmp.contrast.heading"), tr(locale, "fit.cmp.contrast.heading_tooltip"));
+
+    let dataset_titles = fit_dataset_titles_for_contrasts(doc, spec);
+    let dataset_count = dataset_titles.len();
+    let base_gate = if doc.is_some() { r_fit_parameter_contrasts(dataset_count) } else { ControlEnablement::enabled() };
+    let enabled_gate = if !base_gate.enabled { ControlEnablement::disabled(tr(locale, "fit.cmp.contrast.need_two_datasets")) } else { base_gate };
+    let is_active = nl.parameter_contrasts.is_some();
+
+    if form.modal_checkbox("fit.cmp.contrast.enable", tr(locale, "fit.cmp.contrast.enable"), is_active && enabled_gate.enabled, &enabled_gate) {
+        edit_fit_draft(spec, intents, |fit| {
+            if fit.parameter_contrasts.is_some() {
+                fit.parameter_contrasts = None;
+            } else {
+                fit.parameter_contrasts =
+                    Some(CurveParameterContrastSpec { prefer_profile_ci: fit.profile_likelihood_ci, ..CurveParameterContrastSpec::default() });
+            }
+        });
+    }
+
+    let Some(ref pc) = nl.parameter_contrasts else {
+        return;
+    };
+    if !enabled_gate.enabled {
+        return;
+    }
+
+    let is_vs_control = matches!(pc.family, CurveContrastFamily::VsControl { .. });
+    let cur_control_idx = match pc.family {
+        CurveContrastFamily::VsControl { control_dataset_index } => {
+            if dataset_count > 0 {
+                control_dataset_index.min(dataset_count - 1)
+            } else {
+                control_dataset_index
+            }
+        }
+        CurveContrastFamily::AllPairs => 0,
+    };
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.ui.label(egui::RichText::new(tr(locale, "fit.cmp.contrast.family_label")).small().color(form.tokens.text_muted));
+    if let Some(pick_vs_control) = form.segmented_row([
+        SegmentItem::new("fit.cmp.contrast.family.all_pairs", tr(locale, "fit.cmp.contrast.all_pairs"), false, !is_vs_control),
+        SegmentItem::new("fit.cmp.contrast.family.vs_control", tr(locale, "fit.cmp.contrast.vs_control"), true, is_vs_control),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| {
+            let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+            entry.family = if pick_vs_control {
+                CurveContrastFamily::VsControl { control_dataset_index: cur_control_idx }
+            } else {
+                CurveContrastFamily::AllPairs
+            };
+        });
+    }
+
+    let ctrl_en = {
+        let gate = r_fit_contrast_control_picker(true, is_vs_control);
+        if gate.enabled { gate } else { ControlEnablement::disabled(tr(locale, "fit.cmp.contrast.control_disabled")) }
+    };
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.horizontal_wrapped(|row| {
+        row.ui.label(tr(locale, "fit.cmp.contrast.control_label"));
+        let cur_label = dataset_titles.get(cur_control_idx).cloned().unwrap_or_else(|| format!("Dataset {}", cur_control_idx + 1));
+        let mut picked_idx: Option<usize> = None;
+        let drop_resp = row
+            .ui
+            .add_enabled_ui(ctrl_en.enabled, |ui| {
+                crate::egui_shell::widgets::dropdown("fit.cmp.contrast.control_dataset", cur_label.clone())
+                    .width(200.0)
+                    .emphasized_border(true)
+                    .show_ui(ui, |ui| {
+                        let count = dataset_titles.len().max(2);
+                        for idx in 0..count {
+                            let lbl = dataset_titles.get(idx).cloned().unwrap_or_else(|| format!("Dataset {}", idx + 1));
+                            let selected = is_vs_control && cur_control_idx == idx;
+                            if ui
+                                .add(crate::egui_shell::ui_kit::egui_button(ui, &lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected))
+                                .clicked()
+                            {
+                                picked_idx = Some(idx);
+                            }
+                        }
+                    })
+            })
+            .inner;
+        let resp = if let Some(reason) = ctrl_en.disabled_reason.as_deref() {
+            crate::egui_shell::ui_kit::show_tooltip(
+                &drop_resp.response,
+                row.tokens,
+                crate::egui_shell::ui_kit::TooltipSpec::new(tr(locale, "fit.cmp.contrast.control_label")).with_disabled_reason(reason),
+            )
+        } else {
+            drop_resp.response
+        };
+        row.record_response(
+            &resp,
+            crate::egui_shell::FrameInspectEntryInput::new("fit.cmp.contrast.control_dataset", "combobox", &cur_label)
+                .enabled(ctrl_en.enabled)
+                .disabled_reason(ctrl_en.disabled_reason.as_deref())
+                .value(Some(serde_json::json!(cur_control_idx))),
+        );
+        if let Some(next_idx) = picked_idx {
+            edit_fit_draft(spec, intents, |fit| {
+                let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+                entry.family = CurveContrastFamily::VsControl { control_dataset_index: next_idx };
+            });
+        }
+    });
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.ui.label(egui::RichText::new(tr(locale, "fit.cmp.contrast.adj_label")).small().color(form.tokens.text_muted));
+    if let Some(adj) = form.segmented_row([
+        SegmentItem::new(
+            "fit.cmp.contrast.adj.holm",
+            tr(locale, "fit.cmp.contrast.adj_holm"),
+            CurveContrastAdjustment::Holm,
+            pc.adjustment == CurveContrastAdjustment::Holm,
+        ),
+        SegmentItem::new(
+            "fit.cmp.contrast.adj.unadjusted",
+            tr(locale, "fit.cmp.contrast.adj_unadjusted"),
+            CurveContrastAdjustment::Unadjusted,
+            pc.adjustment == CurveContrastAdjustment::Unadjusted,
+        ),
+        SegmentItem::new(
+            "fit.cmp.contrast.adj.bh_fdr",
+            tr(locale, "fit.cmp.contrast.adj_bh_fdr"),
+            CurveContrastAdjustment::BenjaminiHochbergFdr,
+            pc.adjustment == CurveContrastAdjustment::BenjaminiHochbergFdr,
+        ),
+    ]) {
+        edit_fit_draft(spec, intents, |fit| {
+            let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+            entry.adjustment = adj;
+        });
+    }
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    let prof_en = ControlEnablement::enabled();
+    if form.modal_checkbox("fit.cmp.contrast.prefer_profile", tr(locale, "fit.cmp.contrast.prefer_profile"), pc.prefer_profile_ci, &prof_en) {
+        edit_fit_draft(spec, intents, |fit| {
+            let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
+            entry.prefer_profile_ci = !pc.prefer_profile_ci;
+        });
     }
 }
 
@@ -471,7 +648,7 @@ mod tests {
         let mut out1 = ctx.run_ui(raw(), |ui| {
             render_fit_compare_tab(
                 ui,
-                &FitCompareTabCtx { spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &FitCompareTabCtx { doc: None, spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
                 &mut state,
                 &tokens,
                 &mut meta_inv,
@@ -487,7 +664,7 @@ mod tests {
         let mut out2 = ctx.run_ui(raw(), |ui| {
             render_fit_compare_tab(
                 ui,
-                &FitCompareTabCtx { spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &FitCompareTabCtx { doc: None, spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
                 &mut state,
                 &tokens,
                 &mut meta_theo,

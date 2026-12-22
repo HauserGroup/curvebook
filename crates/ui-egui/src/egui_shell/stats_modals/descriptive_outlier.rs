@@ -2,7 +2,7 @@
 
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, DescriptiveMetricVisibility, FrequencyBinningRule, FrequencyDistributionSpec, FrequencyOutputMode, OutlierSpec,
-    RowSummaryKind, SheetId, SubcolumnAggregation,
+    QuantileEstimator, RowSummaryKind, SheetId, SubcolumnAggregation,
 };
 use curvebook_math::SafeClamp;
 use egui::Ui;
@@ -19,6 +19,9 @@ use super::linear_regression::{
     render_optional_numeric_input,
 };
 use super::outlier_method_definition;
+use super::two_group_robust::{TrimPercentFieldCtx, render_trim_percent_input};
+
+const DESC_TRIM_ERR_KEY: &str = "edit.desc.trim_percent";
 
 pub(super) fn render_descriptive_design(
     ui: &mut Ui,
@@ -148,7 +151,11 @@ pub(super) fn render_descriptive_design(
                 });
             }
             let p_lo = ((100.0 - p_hi) * 1e6).round() / 1e6;
-            row.ui.label(egui::RichText::new(format!("({p_lo}% & {p_hi}%, Type 6)")).small().color(row.tokens.text_muted));
+            let q_tag = match d.quantile_estimator {
+                QuantileEstimator::HyndmanFanType6 => "Type 6",
+                QuantileEstimator::HarrellDavis => "Harrell\u{2013}Davis",
+            };
+            row.ui.label(egui::RichText::new(format!("({p_lo}% & {p_hi}%, {q_tag})")).small().color(row.tokens.text_muted));
         });
         render_numeric_field_errors(&mut form, state, &["edit.desc.custom_pct"]);
     } else {
@@ -201,6 +208,91 @@ pub(super) fn render_descriptive_design(
             .as_ref()
             .and_then(|src| super::helpers::resolve_source_data_sheet(doc, src))
             .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
+        let robust_spread_en = if is_pre_summarized {
+            ControlEnablement::disabled(tr(locale, "stats.robust_spread.pre_summarized_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
+        let trimmed_mean_en = if is_pre_summarized {
+            ControlEnablement::disabled(tr(locale, "stats.trimmed.pre_summarized_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
+        let hd_quantile_en = if is_pre_summarized {
+            ControlEnablement::disabled(tr(locale, "stats.hd_quantile.pre_summarized_disabled"))
+        } else {
+            ControlEnablement::enabled()
+        };
+
+        form.check_list(
+            [
+                CheckItem::new(
+                    "edit.desc.metric.robust_spread",
+                    tr(locale, "stats.robust_spread.checkbox"),
+                    vm.robust_spread && !is_pre_summarized,
+                    true,
+                )
+                .with_enablement(robust_spread_en)
+                .with_tooltip(tr(locale, "stats.robust_spread.tooltip")),
+                CheckItem::new("edit.desc.metric.trimmed_mean", tr(locale, "stats.trimmed.checkbox"), vm.trimmed_mean && !is_pre_summarized, false)
+                    .with_enablement(trimmed_mean_en)
+                    .with_tooltip(tr(locale, "stats.trimmed.checkbox_tooltip")),
+            ],
+            |is_robust_spread| {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        if is_robust_spread {
+                            ds.visible_metrics.robust_spread = !vm.robust_spread;
+                        } else {
+                            ds.visible_metrics.trimmed_mean = !vm.trimmed_mean;
+                        }
+                    }
+                });
+            },
+        );
+        if vm.trimmed_mean && !is_pre_summarized {
+            let sid = spec.source_sheet_id.as_ref().map_or("", SheetId::as_str);
+            if let Some(next_prop) = render_trim_percent_input(
+                &mut form,
+                TrimPercentFieldCtx {
+                    widget_id: DESC_TRIM_ERR_KEY,
+                    draft_salt: "edit_desc_trim_pct",
+                    spec_id: spec.id.as_str(),
+                    source_id: sid,
+                    open_generation: state.open_generation,
+                    trim_proportion: d.trim_proportion,
+                    locale,
+                    locale_preset: &app.locale_preset,
+                },
+                &mut state.numeric_field_errors,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let AnalysisKind::DescriptiveStats(ds) = kind {
+                        ds.trim_proportion = next_prop;
+                    }
+                });
+            }
+        } else {
+            state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
+        }
+
+        form.ui.add_space(form.tokens.metrics.space_xs);
+        form.section_title_with_tooltip(tr(locale, "stats.hd_quantile.section"), tr(locale, "stats.hd_quantile.section_tooltip"));
+        if let Some(qe) = form.radio_grid(
+            [
+                RadioItem::new("edit.desc.quantile.type6", tr(locale, "stats.hd_quantile.type6"), QuantileEstimator::HyndmanFanType6),
+                RadioItem::new("edit.desc.quantile.harrell_davis", tr(locale, "stats.hd_quantile.harrell_davis"), QuantileEstimator::HarrellDavis)
+                    .with_enablement(hd_quantile_en),
+            ],
+            |&cand| d.quantile_estimator == cand,
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::DescriptiveStats(ds) = kind {
+                    ds.quantile_estimator = qe;
+                }
+            });
+        }
+
         if !is_pre_summarized {
             super::two_group::render_bootstrap_ci_controls(&mut form, state, spec, d.bootstrap_ci, "edit.desc", locale, |updated| {
                 edit_analysis_draft(spec, intents, |kind| {
@@ -213,6 +305,7 @@ pub(super) fn render_descriptive_design(
             super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
         }
     } else {
+        state.numeric_field_errors.remove(DESC_TRIM_ERR_KEY);
         super::two_group::clear_bootstrap_ci_state(form.ui.ctx(), state, spec, "edit.desc");
     }
     render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);

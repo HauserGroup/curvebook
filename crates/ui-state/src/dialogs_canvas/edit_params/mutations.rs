@@ -403,8 +403,15 @@ impl EditAnalysisParametersState {
                     this.saved_one_way_param_posthoc = a.multiplicity.method;
                     a.multiplicity.method = MultiplicityMethod::DunnRankSum;
                 } else if !wants_nonparam && a.multiplicity.method == MultiplicityMethod::DunnRankSum {
-                    a.multiplicity.method =
-                        if a.multiplicity.selected_pairs.is_some() { MultiplicityMethod::HolmBonferroni } else { this.saved_one_way_param_posthoc };
+                    a.multiplicity.method = if method == OneWayMethod::TrimmedMeansAnova || a.multiplicity.selected_pairs.is_some() {
+                        MultiplicityMethod::HolmBonferroni
+                    } else {
+                        this.saved_one_way_param_posthoc
+                    };
+                } else if !wants_nonparam && method == OneWayMethod::TrimmedMeansAnova && prev_method != OneWayMethod::TrimmedMeansAnova {
+                    if a.multiplicity.method == prev_method.default_all_pairs_multiplicity() {
+                        a.multiplicity.method = OneWayMethod::TrimmedMeansAnova.default_all_pairs_multiplicity();
+                    }
                 } else if !wants_nonparam && prev_method.uses_welch_unequal_variances() != method.uses_welch_unequal_variances() {
                     sync_one_way_welch_multiplicity(a, prev_method);
                 }
@@ -417,6 +424,7 @@ impl EditAnalysisParametersState {
         let src = self.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
         let norm = method_name.trim().to_ascii_lowercase();
         let wants_nonparam = matches!(norm.as_str(), "kruskal" | "kruskal_wallis" | "friedman");
+        let wants_trimmed = matches!(norm.as_str(), "trimmed" | "trimmed_means" | "trimmed_means_anova" | "t1way");
         let wants_paired = matches!(norm.as_str(), "rm" | "repeated_measures" | "lognormal_rm" | "lognormal_repeated_measures" | "friedman");
         let wants_lognormal =
             matches!(norm.as_str(), "lognormal_ordinary" | "lognormal_welch" | "lognormal_welch_bf" | "lognormal_rm" | "lognormal_repeated_measures");
@@ -424,6 +432,12 @@ impl EditAnalysisParametersState {
             let g = crate::modal_predicates::r2_assume_gaussian_allowed(doc, src);
             if !g.enabled {
                 return Err(UiError::InvalidParam(g.disabled_reason.unwrap_or_else(|| String::from("Nonparametric tests unavailable"))));
+            }
+        }
+        if wants_trimmed {
+            let tg = crate::modal_predicates::r2_trimmed_or_robust_raw_allowed(doc, src);
+            if !tg.enabled {
+                return Err(UiError::InvalidParam(tg.disabled_reason.unwrap_or_else(|| String::from("Trimmed-means ANOVA unavailable"))));
             }
         }
         if wants_lognormal {
@@ -450,6 +464,7 @@ impl EditAnalysisParametersState {
             "lognormal_welch" | "lognormal_welch_anova" => OneWayMethod::LognormalWelch,
             "lognormal_welch_bf" => OneWayMethod::LognormalWelchBf,
             "lognormal_rm" | "lognormal_repeated_measures" => OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: saved_gg },
+            "trimmed" | "trimmed_means" | "trimmed_means_anova" | "t1way" => OneWayMethod::TrimmedMeansAnova,
             other => return Err(UiError::InvalidParam(format!("unknown one-way ANOVA method `{other}`"))),
         };
         self.set_one_way_method(next_method);

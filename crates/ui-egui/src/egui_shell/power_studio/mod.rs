@@ -3,6 +3,7 @@
 
 mod inputs;
 mod results;
+mod retrodesign;
 mod sidebar;
 mod stages;
 
@@ -37,13 +38,14 @@ fn edit_power_state(pw: &PowerWizardState, intents: &mut PendingUiIntents, mutat
     intents.push(UiIntent::UpdatePowerWizardState(Box::new(next)));
 }
 
-/// Three tabs rendered inside the `65%` Stage 4 results pane of `Power & Sample Size Studio`.
+/// Four tabs rendered inside the `65%` Stage 4 results pane of `Power & Sample Size Studio`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum PowerResultsSubTab {
     #[default]
     NarrativeReport,
     PowerCurve,
     SensitivityMatrix,
+    DesignAnalysis,
 }
 
 /// Persistent transient UI state for `render_power_studio_modal`.
@@ -57,6 +59,9 @@ pub struct PowerStudioEguiState {
     pub last_copied_narrative: Option<String>,
     pub narrative_copy_error: Option<String>,
     pub last_edit_result_sheet_id: Option<curvebook_doc::SheetId>,
+    pub retrodesign_x_axis_is_n: bool,
+    pub retrodesign_errors: std::collections::BTreeMap<String, String>,
+    pub retrodesign_open_generation: u64,
 }
 
 /// Clear transient Results sub-tab and hover state when the modal closes or commits.
@@ -67,6 +72,9 @@ pub(crate) fn reset_results_transient_state(state: &mut PowerStudioEguiState) {
     state.last_copied_narrative = None;
     state.narrative_copy_error = None;
     state.last_edit_result_sheet_id = None;
+    state.retrodesign_x_axis_is_n = false;
+    state.retrodesign_errors.clear();
+    state.retrodesign_open_generation = state.retrodesign_open_generation.wrapping_add(1);
 }
 
 /// Return `true` when `ActiveDialog::PowerAndSampleSize` OR `EditAnalysisParameters` (`PowerAnalysis`) is open.
@@ -138,16 +146,22 @@ pub fn render_power_studio_modal(
     } else {
         evaluate_dialog_button(&app.canvas_dialogs, app.document(), "back").unwrap_or_else(ControlEnablement::enabled)
     };
-    let can_create = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "create").unwrap_or_else(ControlEnablement::enabled);
-    let can_ok_edit = match &pw.validation_error {
-        Some(err) => ControlEnablement::disabled(err.clone()),
-        None => ControlEnablement::enabled(),
+    let first_retro_err = state.retrodesign_errors.values().next().cloned();
+    let can_create_base = evaluate_dialog_button(&app.canvas_dialogs, app.document(), "create").unwrap_or_else(ControlEnablement::enabled);
+    let can_create = match first_retro_err.as_ref() {
+        Some(err) if can_create_base.enabled => ControlEnablement::disabled(err.clone()),
+        _ => can_create_base,
+    };
+    let can_ok_edit = match (&pw.validation_error, first_retro_err.as_ref()) {
+        (Some(err), _) => ControlEnablement::disabled(err.clone()),
+        (None, Some(err)) => ControlEnablement::disabled(err.clone()),
+        (None, None) => ControlEnablement::enabled(),
     };
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
-        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 590.0)
+        ModalShellSpec::analysis_dialog(ctx, "dialog.power_and_sample_size", title, 880.0, 670.0)
             .with_banner(Some(&solved_summary), "power.status_banner")
             .with_body_scroll(false)
             .with_footer_reserve(42.0),

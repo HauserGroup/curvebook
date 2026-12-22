@@ -8,11 +8,12 @@ use serde_json::json;
 use crate::i18n::tr;
 use crate::modal_predicates::{
     ControlEnablement, is_reml_mixed_effects_active, r1_paired_or_matched_allowed, r1_sphericity_or_reml_control, r1b_post_hoc_option_enabled,
-    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed, source_table_shape,
+    r1b_sphericity_correction, r2_assume_gaussian_allowed, r2_one_way_lognormal_allowed_for_method, r2_trimmed_or_robust_raw_allowed,
+    source_table_shape,
 };
 
-use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem};
-use super::super::stats_modals::{AnovaTerm, anova_term_definition, multiplicity_term_definition};
+use super::super::form_ctx::{CheckItem, FormCtx, RadioItem, SegmentItem, edit_analysis_draft};
+use super::super::stats_modals::{AnovaTerm, TrimPercentFieldCtx, anova_term_definition, multiplicity_term_definition, render_trim_percent_input};
 use super::super::{PendingUiIntents, StatParamsIntent, UiIntent};
 use super::helpers::{modal_clipped_text, multiplicity_hover_help, post_hoc_banner_name, render_alpha_stepper, render_multiplicity_dropdown};
 use super::{AnovaModalEguiState, TabRenderCtx};
@@ -78,7 +79,8 @@ fn render_design_controls_left(
             | OneWayMethod::LognormalRepeatedMeasures { .. }
     );
     let src_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
-    let lognormal_en = r2_one_way_lognormal_allowed(rc.ep.assume_gaussian, rc.doc, src_id);
+    let lognormal_en = r2_one_way_lognormal_allowed_for_method(rc.ep.assume_gaussian, rc.anova.method, rc.doc, src_id);
+    let trimmed_en = r2_trimmed_or_robust_raw_allowed(rc.doc, src_id);
 
     enum DesignToggle {
         DialogClick(&'static str),
@@ -155,8 +157,46 @@ fn render_design_controls_left(
         .with_enablement(paired_en.clone())
         .with_tooltip("Repeated-measures ANOVA or Mixed-Effects REML for matched subject blocks.")
         .with_definition(anova_term_definition(rc.locale, AnovaTerm::RepeatedMeasures)),
+        SegmentItem::new(
+            "edit.anova.trimmed",
+            tr(rc.locale, "stats.trimmed.anova_segment"),
+            "trimmed_means",
+            rc.anova.method == OneWayMethod::TrimmedMeansAnova,
+        )
+        .with_enablement(trimmed_en)
+        .with_tooltip(tr(rc.locale, "stats.trimmed.anova_tooltip"))
+        .with_definition(anova_term_definition(rc.locale, AnovaTerm::TrimmedMeans)),
     ]) {
         intents.push(UiIntent::StatParams(StatParamsIntent::SetOneWayMethod { method: String::from(slug) }));
+    }
+
+    if rc.anova.method == OneWayMethod::TrimmedMeansAnova {
+        if let Some(spec) = rc.ep.draft.as_ref() {
+            form.ui.add_space(form.tokens.metrics.space_xs);
+            let sid = spec.source_sheet_id.as_ref().map_or("", curvebook_doc::SheetId::as_str);
+            if let Some(next_prop) = render_trim_percent_input(
+                form,
+                TrimPercentFieldCtx {
+                    widget_id: "edit.anova.trim_percent",
+                    draft_salt: "edit_anova_trim_pct",
+                    spec_id: spec.id.as_str(),
+                    source_id: sid,
+                    open_generation: state.open_generation,
+                    trim_proportion: rc.anova.trim_proportion,
+                    locale: rc.locale,
+                    locale_preset: rc.locale_preset,
+                },
+                &mut state.numeric_field_errors,
+            ) {
+                edit_analysis_draft(spec, intents, |kind| {
+                    if let curvebook_doc::AnalysisKind::OneWayAnova(a) = kind {
+                        a.trim_proportion = next_prop;
+                    }
+                });
+            }
+        }
+    } else {
+        state.numeric_field_errors.remove("edit.anova.trim_percent");
     }
 
     form.ui.add_space(form.tokens.metrics.space_xs);

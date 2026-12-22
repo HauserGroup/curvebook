@@ -167,7 +167,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         id: "stats.descriptive",
         kind_id: AnalysisKindId::DescriptiveStats,
         label: "Descriptive Statistics",
-        keywords: "column statistics descriptive mean sd sem median iqr percentile shapiro-wilk d'agostino normality",
+        keywords: "column statistics descriptive mean sd sem median iqr percentile shapiro-wilk d'agostino normality trimmed mean winsorized robust spread mad sn qn harrell-davis harrell davis quantile",
         summary: "Quantiles, parametric/nonparametric moments, CIs, and normality battery.",
     },
     AnalysisCatalogItem {
@@ -181,14 +181,14 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         id: "stats.two_group",
         kind_id: AnalysisKindId::TwoGroupComparison,
         label: "Two-Group and One-Sample Tests",
-        keywords: "t-test t test t tests one-sample one sample two-group unpaired welch paired mann-whitney u wilcoxon signed-rank kolmogorov smirnov lognormal effect size",
+        keywords: "t-test t test t tests one-sample one sample two-group unpaired welch paired mann-whitney u wilcoxon signed-rank kolmogorov smirnov lognormal effect size yuen trimmed mean paired yuen shift function doksum decile harrell-davis harrell davis",
         summary: "Compare two groups or test a sample against a reference value with parametric and nonparametric methods.",
     },
     AnalysisCatalogItem {
         id: "stats.one_way_anova",
         kind_id: AnalysisKindId::OneWayAnova,
         label: "One-Way ANOVA and Nonparametric Alternatives",
-        keywords: "one-way anova multi-group brown-forsythe welch repeated measures kruskal-wallis friedman tukey dunnett fdr",
+        keywords: "one-way anova multi-group brown-forsythe welch repeated measures kruskal-wallis friedman tukey dunnett fdr trimmed mean trimmed means yuen t1way winsorized",
         summary: "Compare three or more groups with multiplicity-adjusted comparisons.",
     },
     AnalysisCatalogItem {
@@ -230,7 +230,7 @@ pub const ANALYSIS_CATALOG: &[AnalysisCatalogItem] = &[
         id: "fit.nonlinear",
         kind_id: AnalysisKindId::NonlinearRegression,
         label: "Nonlinear Regression (Curve Fit)",
-        keywords: "nonlinear regression curve fit dose-response dose response ec50 ic50 4pl 5pl michaelis menten hill exponential aicc",
+        keywords: "nonlinear regression curve fit dose-response dose response ec50 ic50 4pl 5pl michaelis menten hill exponential aicc parameter contrast contrasts pairwise difference holm bh fdr",
         summary: "Fit 4PL/5PL dose\u{2013}response curves, enzyme kinetics, exponential, or custom nonlinear models.",
     },
     AnalysisCatalogItem {

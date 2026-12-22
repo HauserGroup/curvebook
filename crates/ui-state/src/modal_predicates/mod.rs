@@ -264,6 +264,7 @@ pub fn apply_r2_gaussian_toggle(kind: &mut AnalysisKind, assume_gaussian: bool, 
                         | curvebook_doc::OneWayMethod::LognormalOrdinary
                         | curvebook_doc::OneWayMethod::LognormalWelch
                         | curvebook_doc::OneWayMethod::LognormalWelchBf
+                        | curvebook_doc::OneWayMethod::TrimmedMeansAnova
                 ) {
                     spec.method = curvebook_doc::OneWayMethod::WelchAnova;
                 }
@@ -638,6 +639,89 @@ pub fn r2_two_group_lognormal_allowed(doc: &ProjectDocument, source_sheet_id: Op
         ControlEnablement::disabled(
             "Lognormal and ratio t-tests require raw replicates; disabled for pre-summarized (Mean +/- SD/SEM/%CV + n) Column tables.",
         )
+    } else {
+        ControlEnablement::enabled()
+    }
+}
+
+/// Raw-observations gate for trimmed means, robust spread (`MAD`, `Sn`, `Qn`), and Harrell–Davis quantiles (`R26.13`, `R26.14`, `R26.19`).
+#[must_use]
+pub fn r2_trimmed_or_robust_raw_allowed(doc: &ProjectDocument, source_sheet_id: Option<&SheetId>) -> ControlEnablement {
+    let is_pre_sum = resolve_data_sheet(doc, source_sheet_id)
+        .is_some_and(|ds| ds.archetype.primary_subcolumn_mode().is_some_and(curvebook_doc::SubcolumnMode::is_pre_summarized));
+    if is_pre_sum {
+        ControlEnablement::disabled(
+            "Trimmed-mean, robust spread (MAD/Sn/Qn), and Harrell\u{2013}Davis quantile methods require raw observations rather than pre-summarized Mean/SD/N columns.",
+        )
+    } else {
+        ControlEnablement::enabled()
+    }
+}
+
+/// One-Way ANOVA lognormal gate accounting for [`OneWayMethod::TrimmedMeansAnova`] (`R26.13`, `R26.19`).
+#[must_use]
+pub fn r2_one_way_lognormal_allowed_for_method(
+    assume_gaussian: bool,
+    method: OneWayMethod,
+    doc: &ProjectDocument,
+    source_sheet_id: Option<&SheetId>,
+) -> ControlEnablement {
+    if method == OneWayMethod::TrimmedMeansAnova {
+        return ControlEnablement::disabled("Lognormal transformation is not combined with trimmed-means one-way ANOVA.");
+    }
+    r2_one_way_lognormal_allowed(assume_gaussian, doc, source_sheet_id)
+}
+
+/// R4g: Two-group trimming proportion input enablement (`YuenT` and `PairedYuenT` only; `R26.13`, `R26.19`).
+#[must_use]
+pub fn r4_two_group_trim_controls(method: TwoGroupMethod) -> ControlEnablement {
+    if matches!(method, TwoGroupMethod::YuenT | TwoGroupMethod::PairedYuenT) {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled("Trimming percentage applies only to Yuen's trimmed-mean t-test and Paired Yuen's test.")
+    }
+}
+
+/// R4h: Paired Yuen estimand selector enablement (`PairedYuenT` only; `R26.13`, `R26.19`).
+#[must_use]
+pub fn r4_two_group_paired_yuen_estimand(method: TwoGroupMethod) -> ControlEnablement {
+    if method == TwoGroupMethod::PairedYuenT {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled("Paired trimmed-mean estimand applies only when Paired Yuen trimmed t is selected.")
+    }
+}
+
+/// Power Studio Gelman–Carlin design analysis (retrodesign) family gate (`R26.15`, `R26.19`).
+#[must_use]
+pub fn r_power_retrodesign_family(family: curvebook_stats::power::PowerTestFamily) -> ControlEnablement {
+    if curvebook_stats::power::design_analysis_supports_family(family) {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled(format!(
+            "Gelman\u{2013}Carlin retrodesign applies to t-test and simple linear regression slope families (not {}).",
+            family.label()
+        ))
+    }
+}
+
+/// Nonlinear fit pairwise curve parameter contrasts gate (`R26.16`, `R26.19`).
+#[must_use]
+pub fn r_fit_parameter_contrasts(dataset_count: usize) -> ControlEnablement {
+    if dataset_count >= 2 {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled("Curve parameter contrasts require at least two fitted datasets.")
+    }
+}
+
+/// Nonlinear fit contrast control-dataset picker gate (`R26.16`, `R26.19`).
+#[must_use]
+pub fn r_fit_contrast_control_picker(contrasts_enabled: bool, is_vs_control: bool) -> ControlEnablement {
+    if !contrasts_enabled {
+        ControlEnablement::disabled("Enable pairwise curve parameter contrasts first.")
+    } else if !is_vs_control {
+        ControlEnablement::disabled("Select \"Compare vs. control\" to choose a reference control dataset.")
     } else {
         ControlEnablement::enabled()
     }

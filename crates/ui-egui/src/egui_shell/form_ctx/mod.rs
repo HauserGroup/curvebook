@@ -42,6 +42,7 @@ pub(super) enum NumericBounds {
     NonNegative,
     StrictlyPositive,
     OpenRange(f64, f64),
+    HalfOpenRange(f64, f64),
     ClosedRange(f64, f64),
 }
 
@@ -49,6 +50,14 @@ fn clean_validation_field_label(label: &str) -> &str {
     label.trim().trim_end_matches([':', '：', ' '])
 }
 
+fn localized_numeric_error_half_open_range(locale: &str, lo: &str, hi: &str) -> String {
+    match crate::i18n::normalize_locale(locale) {
+        "de" => format!("Wert muss >= {lo} und < {hi} sein."),
+        "es" => format!("El valor debe ser >= {lo} y < {hi}."),
+        "fr" => format!("La valeur doit être >= {lo} et < {hi}."),
+        _ => format!("value must be >= {lo} and < {hi}."),
+    }
+}
 fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
     if let Some(lid) = label_id {
         let _ = resp.clone().labelled_by(lid);
@@ -73,6 +82,7 @@ impl NumericBounds {
             Self::NonNegative => value >= 0.0,
             Self::StrictlyPositive => value > 0.0,
             Self::OpenRange(lo, hi) => value > lo && value < hi,
+            Self::HalfOpenRange(lo, hi) => value >= lo && value < hi,
             Self::ClosedRange(lo, hi) => value >= lo && value <= hi,
         }
     }
@@ -104,6 +114,11 @@ impl NumericBounds {
                 let lo_s = format_localized_draft_f64(lo, locale_preset);
                 let hi_s = format_localized_draft_f64(hi, locale_preset);
                 Err(with_label(tr(&locale_preset.locale, "numeric_error.open_range").replace("{lo}", &lo_s).replace("{hi}", &hi_s)))
+            }
+            Self::HalfOpenRange(lo, hi) => {
+                let lo_s = format_localized_draft_f64(lo, locale_preset);
+                let hi_s = format_localized_draft_f64(hi, locale_preset);
+                Err(with_label(localized_numeric_error_half_open_range(&locale_preset.locale, &lo_s, &hi_s)))
             }
             Self::ClosedRange(lo, hi) => {
                 let lo_s = format_localized_draft_f64(lo, locale_preset);
