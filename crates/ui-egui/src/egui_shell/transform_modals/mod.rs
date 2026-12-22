@@ -28,7 +28,7 @@ use crate::dialogs_canvas::ActiveDialog;
 use crate::i18n::{normalize_locale, tr};
 
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 use crate::grid_view::format_localized_draft_f64;
@@ -140,9 +140,7 @@ pub fn render_transform_modal(
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |ui, _, _| {

@@ -19,7 +19,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::form_ctx::{FormCtx, RadioItem};
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalShellSpec, choice_pill, show_modal_shell};
+use super::ui_kit::{ModalFrameCtx, ModalShellSpec, choice_pill, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 
 #[path = "manage_vars_levels.rs"]
@@ -325,9 +325,7 @@ pub fn render_manage_vars_modal(
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |ui, meta, (state, intents)| {

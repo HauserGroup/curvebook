@@ -10,7 +10,7 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 8. Import Warnings Modal (R10.29)
@@ -98,10 +98,7 @@ pub(super) fn render_import_warnings_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[copy_lbl],
-                &[close_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[copy_lbl], trailing_labels: &[close_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     if {
@@ -152,17 +149,21 @@ pub(super) fn render_import_warnings_modal(
 // 9. Replace-or-Merge Import Project Mode Modal (R10.29)
 // ============================================================================
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct ImportProjectModeSpec<'a> {
+    pub(super) command_id: &'a str,
+    pub(super) path: &'a str,
+    pub(super) has_unsaved_changes: bool,
+}
+
 pub(super) fn render_import_project_mode_modal(
     ctx: &Context,
     app: &UiApp,
-    command_id: &str,
-    path: &str,
-    has_unsaved_changes: bool,
+    spec: ImportProjectModeSpec<'_>,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ModalCaptureReport {
+    let ImportProjectModeSpec { command_id, path, has_unsaved_changes } = spec;
     let locale = normalize_locale(&app.locale);
     let title = match command_id {
         "table.importPzfx" => tr(locale, "cmd.table.importPzfx"),
@@ -224,10 +225,7 @@ pub(super) fn render_import_project_mode_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[new_window_lbl, open_new_lbl],
-                &[cancel_lbl, add_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[new_window_lbl, open_new_lbl], trailing_labels: &[cancel_lbl, add_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     if {

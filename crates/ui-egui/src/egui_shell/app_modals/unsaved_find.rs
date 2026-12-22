@@ -10,7 +10,7 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, AppBtnRole, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
 use super::{AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind, WriteConflictPrompt};
 
 // ============================================================================
@@ -79,10 +79,7 @@ pub(super) fn render_unsaved_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[dont_save_lbl],
-                &[cancel_lbl, save_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[dont_save_lbl], trailing_labels: &[cancel_lbl, save_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     if app_destructive_button(
@@ -227,10 +224,7 @@ pub(super) fn render_write_conflict_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                leading,
-                &[cancel_lbl, save_as_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: leading, trailing_labels: &[cancel_lbl, save_as_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     if allow_overwrite
@@ -569,10 +563,7 @@ pub(super) fn render_find_replace_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[find_prev_lbl, replace_lbl],
-                &[cancel_lbl, find_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[find_prev_lbl, replace_lbl], trailing_labels: &[cancel_lbl, find_lbl], tokens },
                 &mut (&mut **state, &mut **intents),
                 |ui, meta, (state, intents)| {
                     if app_button(

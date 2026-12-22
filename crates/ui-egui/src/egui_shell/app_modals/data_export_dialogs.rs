@@ -11,7 +11,7 @@ use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 9b. Export All Data Tables: Existing Files Modal (R10.29)
@@ -86,10 +86,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[replace_lbl],
-                &[cancel_lbl, keep_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[replace_lbl], trailing_labels: &[cancel_lbl, keep_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
                     let btn = AppBtn {
@@ -349,10 +346,7 @@ pub(super) fn render_csv_export_options_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, export_lbl], tokens },
                 intents,
                 |_, _, _| {},
                 |ui, meta, intents| {
@@ -538,10 +532,7 @@ pub(super) fn render_data_only_export_confirm_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, export_lbl], tokens },
                 intents,
                 |_, _, _| {},
                 |ui, meta, intents| {

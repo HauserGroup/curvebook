@@ -1,9 +1,9 @@
 //! Token-backed button roles, interactive chrome, toolbar action buttons, and button finalization.
 
 use super::{
-    ActionRank, Arc, Color32, CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Galley, Pos2, Rect, Response, Role, SafeClamp, Sense,
-    Stroke, StrokeKind, Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y, elided_galley,
-    nested_corner_radius, paint_rect_snapped, record_visible_viewport, record_visible_viewport_ranked, show_domain_help_tooltip,
+    ActionRank, Arc, Color32, ControlTooltipSpec, CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Galley, Pos2, Rect, Response, Role,
+    SafeClamp, Sense, Stroke, StrokeKind, Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y,
+    elided_galley, nested_corner_radius, paint_rect_snapped, record_visible_viewport, record_visible_viewport_ranked, show_domain_help_tooltip,
     show_resolved_tooltip, show_tooltip_for_control_with_mode,
 };
 
@@ -680,9 +680,31 @@ fn finalize_button_response(ui: &mut Ui, tokens: &Tokens, meta: Option<&mut Fram
         };
         show_tooltip_for_control_with_mode(&resp, tokens, tip_control_label, ellipsized, tip_spec, spec.tooltip_mode)
     } else if spec.domain_help {
-        show_domain_help_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, tip_control_label, spec.tooltip, spec.tooltip_mode)
+        show_domain_help_tooltip(
+            tokens,
+            resp,
+            ControlTooltipSpec {
+                enabled: spec.enabled,
+                disabled_reason: spec.disabled_reason,
+                ellipsized,
+                label: tip_control_label,
+                custom_tip: spec.tooltip,
+                mode: spec.tooltip_mode,
+            },
+        )
     } else {
-        show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, tip_control_label, spec.tooltip, spec.tooltip_mode)
+        show_resolved_tooltip(
+            tokens,
+            resp,
+            ControlTooltipSpec {
+                enabled: spec.enabled,
+                disabled_reason: spec.disabled_reason,
+                ellipsized,
+                label: tip_control_label,
+                custom_tip: spec.tooltip,
+                mode: spec.tooltip_mode,
+            },
+        )
     };
 
     if let Some(m) = meta

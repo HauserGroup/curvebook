@@ -57,9 +57,7 @@ pub(super) fn render_progress_modal_if_open(
     let mut cancel_clicked = false;
     let locale = app.locale.as_str();
     let _ = crate::egui_shell::ui_kit::show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        crate::egui_shell::ui_kit::ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut cancel_clicked,
         |_, _, _| {},

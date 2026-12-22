@@ -507,17 +507,15 @@ pub(super) fn nav_sheet_icon_id(doc: &ProjectDocument, section: SheetSection, sh
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_nav_sheet_icon(
-    painter: &egui::Painter,
-    icon_rect: Rect,
-    doc: &ProjectDocument,
-    section: SheetSection,
-    sheet_id: &SheetId,
-    tokens: &Tokens,
-    enabled: bool,
-    tone: NavIconTone,
-) {
+pub(super) struct NavSheetIconSpec<'a> {
+    pub(super) section: SheetSection,
+    pub(super) sheet_id: &'a SheetId,
+    pub(super) enabled: bool,
+    pub(super) tone: NavIconTone,
+}
+
+pub(super) fn paint_nav_sheet_icon(painter: &egui::Painter, icon_rect: Rect, doc: &ProjectDocument, tokens: &Tokens, spec: NavSheetIconSpec<'_>) {
+    let NavSheetIconSpec { section, sheet_id, enabled, tone } = spec;
     let icon_id = nav_sheet_icon_id(doc, section, sheet_id);
     // Section colour lives on the group header and dock rail; rows use neutral ink at rest,
     // `text_strong` for quiet Family current-focus, and `selected_accent_text()` on primary
@@ -700,7 +698,13 @@ fn render_navigator_row(
     if show_icon {
         let icon_rect = Rect::from_min_size(Pos2::new(x_cur, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
         let icon_tone = if entry.is_active { NavIconTone::SelectedOnAccent } else { NavIconTone::Neutral };
-        paint_nav_sheet_icon(ui.painter(), icon_rect, doc, entry.section, &entry.sheet_id, tokens, enabled, icon_tone);
+        paint_nav_sheet_icon(
+            ui.painter(),
+            icon_rect,
+            doc,
+            tokens,
+            NavSheetIconSpec { section: entry.section, sheet_id: &entry.sheet_id, enabled, tone: icon_tone },
+        );
         x_cur += ICON_TEXT_PT + tokens.metrics.space_xs;
     }
 

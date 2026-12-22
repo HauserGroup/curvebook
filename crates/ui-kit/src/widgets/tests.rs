@@ -1187,9 +1187,7 @@ fn p8_p12_modal_shell_dual_shadow_dark_surface_why_popup_and_term_def_has_popup(
             spec.use_window_frame = true;
             spec.min_size = Vec2::new(260.0, 120.0);
             let _ = show_modal_shell(
-                ui.ctx(),
-                &dark,
-                &mut meta,
+                ModalFrameCtx { ctx: ui.ctx(), tokens: &dark, meta: &mut meta },
                 spec,
                 &mut shared,
                 |_, _, _| {},

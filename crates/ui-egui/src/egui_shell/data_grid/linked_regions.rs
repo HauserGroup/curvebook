@@ -12,7 +12,7 @@ use super::super::FrameInspectEntryInput;
 use super::super::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon};
 use super::super::tokens::Tokens;
 use super::super::ui_kit::{
-    ButtonSpec, LinkButtonSpec, ModalShellSpec, TooltipMode, TooltipSpec, link_button, primary_button, restore_modal_opener_focus,
+    ButtonSpec, LinkButtonSpec, ModalFrameCtx, ModalShellSpec, TooltipMode, TooltipSpec, link_button, primary_button, restore_modal_opener_focus,
     restore_modal_opener_focus_on_dismiss, secondary_button, show_modal_shell,
 };
 use super::shared::{
@@ -196,9 +196,7 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
 
     let mut action = (false, false, false, false, false);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        fstate.meta,
+        ModalFrameCtx { ctx, tokens, meta: fstate.meta },
         spec,
         &mut action,
         |_, _, _| {},

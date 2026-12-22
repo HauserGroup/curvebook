@@ -13,7 +13,7 @@ use super::super::form_ctx::{CheckItem, FormCtx, SegmentItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn vector_mode_segments<'a>(locale: &'a str, prefix: &str, current: OoxmlVectorMode) -> Vec<SegmentItem<'a, OoxmlVectorMode>> {
     vec![
@@ -106,10 +106,7 @@ fn render_office_export_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, export_lbl], tokens },
                 intents,
                 |_, _, _| {},
                 |ui, meta, intents| {

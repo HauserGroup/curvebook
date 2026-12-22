@@ -14,7 +14,7 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::super::form_ctx::{FormCtx, RadioItem, StepperRowSpec};
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::super::ui_kit::{self, ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
 use super::external_links::{
@@ -22,7 +22,7 @@ use super::external_links::{
     render_authorize_external_links_body, render_relink_external_source_body,
 };
 use super::help_modals::{render_help_links_body, render_user_manual_body};
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 /// Active shell action dialog rendered through [`super::render_app_modal`].
 #[derive(Debug, Clone, PartialEq)]
@@ -391,9 +391,7 @@ pub(crate) fn render_shell_action_modal(
 
     let mut shared = (&mut dialog, &mut close_now, &mut keep_open, &mut can_commit, &mut enter_submitted, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},
@@ -426,15 +424,17 @@ pub(crate) fn render_shell_action_modal(
                     ui,
                     tokens,
                     meta,
-                    *is_mv,
-                    insert_column,
-                    row_count,
-                    *at_row,
-                    insert_rows_at_selection,
-                    col_title,
-                    *at_col,
-                    insert_col_at_selection,
-                    mv_role_idx,
+                    InsertBodyView {
+                        is_mv: *is_mv,
+                        insert_column,
+                        row_count,
+                        at_row: *at_row,
+                        insert_rows_at_selection,
+                        col_title,
+                        at_col: *at_col,
+                        insert_col_at_selection,
+                        mv_role_idx,
+                    },
                 ),
                 ShellActionModal::UserManual { section } => {
                     if render_user_manual_body(ui, close_lbl, tokens, scroll_w, meta, section) {
@@ -464,10 +464,7 @@ pub(crate) fn render_shell_action_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                leading,
-                trailing,
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: leading, trailing_labels: trailing, tokens },
                 &mut footer_ctx,
                 |_, _, _| {},
                 |ui, meta, (keep_ref, dlg_ref, close_ref)| {
@@ -911,21 +908,21 @@ fn render_recode_levels_body(ui: &mut Ui, doc: &ProjectDocument, tokens: &Tokens
     has_change
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_insert_body(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+struct InsertBodyView<'a> {
     is_mv: bool,
-    insert_column: &mut bool,
-    row_count: &mut usize,
+    insert_column: &'a mut bool,
+    row_count: &'a mut usize,
     at_row: Option<usize>,
-    insert_rows_at_selection: &mut bool,
-    col_title: &mut String,
+    insert_rows_at_selection: &'a mut bool,
+    col_title: &'a mut String,
     at_col: Option<usize>,
-    insert_col_at_selection: &mut bool,
-    mv_role_idx: &mut usize,
-) -> bool {
+    insert_col_at_selection: &'a mut bool,
+    mv_role_idx: &'a mut usize,
+}
+
+fn render_insert_body(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, view: InsertBodyView<'_>) -> bool {
+    let InsertBodyView { is_mv, insert_column, row_count, at_row, insert_rows_at_selection, col_title, at_col, insert_col_at_selection, mv_role_idx } =
+        view;
     let mut fctx = FormCtx::modal(ui, tokens, meta);
     fctx.section_title("Insert Type");
     let kind_items = [

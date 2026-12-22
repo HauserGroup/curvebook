@@ -9,7 +9,7 @@ use crate::i18n::tr;
 
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
-use super::super::ui_kit::{ModalShellSpec, show_modal_shell};
+use super::super::ui_kit::{ModalFrameCtx, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::state::TransformModalsEguiState;
 
@@ -51,9 +51,7 @@ pub fn render_exclude_with_reason_modal(
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},

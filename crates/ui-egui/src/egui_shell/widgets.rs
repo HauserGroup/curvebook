@@ -731,14 +731,7 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
         ui.push_id(id_salt, |ui| {
             show_dropdown_inner(
                 ui,
-                selected_text,
-                width,
-                height,
-                max_popup_height,
-                enabled,
-                disabled_reason.as_deref(),
-                emphasized_border,
-                accessible_name,
+                DropdownInnerCfg { selected_text, width, height, max_popup_height, enabled, disabled_reason, emphasized_border, accessible_name },
                 add_contents,
             )
         })
@@ -746,19 +739,40 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn show_dropdown_inner<R>(
-    ui: &mut Ui,
+struct DropdownInnerCfg {
     selected_text: egui::WidgetText,
     width: Option<f32>,
     height: Option<f32>,
     max_popup_height: f32,
     enabled: bool,
-    disabled_reason: Option<&str>,
+    disabled_reason: Option<String>,
     emphasized_border: bool,
     accessible_name: Option<String>,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> DropdownOutput<R> {
+}
+
+struct DropdownTriggerPaintSpec<'a> {
+    rect: Rect,
+    resp: &'a Response,
+    is_open: bool,
+    row_enabled: bool,
+    emphasized_border: bool,
+    galley: std::sync::Arc<egui::Galley>,
+    pad_x: f32,
+    icon_size: f32,
+    icon_gap: f32,
+}
+
+struct DropdownPopupSpec<'a> {
+    trigger_resp: &'a Response,
+    popup_id: egui::Id,
+    button_w: f32,
+    max_popup_height: f32,
+    opened_by_kb: bool,
+}
+
+fn show_dropdown_inner<R>(ui: &mut Ui, cfg: DropdownInnerCfg, add_contents: impl FnOnce(&mut Ui) -> R) -> DropdownOutput<R> {
+    let DropdownInnerCfg { selected_text, width, height, max_popup_height, enabled, disabled_reason, emphasized_border, accessible_name } = cfg;
+    let disabled_reason = disabled_reason.as_deref();
     let t = Tokens::get(ui.ctx());
     let row_enabled = enabled && ui.is_enabled();
     let button_w = width.unwrap_or_else(|| ui.spacing().combo_width).max(32.0);
@@ -808,7 +822,11 @@ fn show_dropdown_inner<R>(
     }
 
     if ui.is_rect_visible(rect) {
-        paint_dropdown_trigger(ui, &t, rect, &resp, is_open, row_enabled, emphasized_border, galley, pad_x, icon_size, icon_gap);
+        paint_dropdown_trigger(
+            ui,
+            &t,
+            DropdownTriggerPaintSpec { rect, resp: &resp, is_open, row_enabled, emphasized_border, galley, pad_x, icon_size, icon_gap },
+        );
     }
 
     let none_fallback = i18n::tr_or_fallback(t.locale, "transform.extract.option.none", "(None)");
@@ -837,7 +855,8 @@ fn show_dropdown_inner<R>(
 
     let kb_enter_before = is_open && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     let (popup_response, inner) = if row_enabled {
-        match show_dropdown_popup(ui, &t, &resp, popup_id, button_w, max_popup_height, opened_by_kb, add_contents) {
+        match show_dropdown_popup(ui, &t, DropdownPopupSpec { trigger_resp: &resp, popup_id, button_w, max_popup_height, opened_by_kb }, add_contents)
+        {
             Some((p_resp, out)) => (Some(p_resp), Some(out)),
             None => (None, None),
         }
@@ -862,20 +881,8 @@ fn show_dropdown_inner<R>(
     DropdownOutput { response: resp, popup_response, inner, ellipsized }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_dropdown_trigger(
-    ui: &Ui,
-    t: &Tokens,
-    rect: Rect,
-    resp: &Response,
-    is_open: bool,
-    row_enabled: bool,
-    emphasized_border: bool,
-    galley: std::sync::Arc<egui::Galley>,
-    pad_x: f32,
-    icon_size: f32,
-    icon_gap: f32,
-) {
+fn paint_dropdown_trigger(ui: &Ui, t: &Tokens, spec: DropdownTriggerPaintSpec<'_>) {
+    let DropdownTriggerPaintSpec { rect, resp, is_open, row_enabled, emphasized_border, galley, pad_x, icon_size, icon_gap } = spec;
     let active_tint = resp.hovered() || is_open || resp.is_pointer_button_down_on();
     let is_hc = matches!(t.mode, crate::theme::UiThemeMode::HighContrast);
     let bg = if !row_enabled {
@@ -932,17 +939,8 @@ fn dropdown_opens_above(space_above: f32, space_below: f32, desired_height: f32)
     space_below < desired_height && space_above > space_below
 }
 
-#[allow(clippy::too_many_arguments)]
-fn show_dropdown_popup<R>(
-    ui: &Ui,
-    t: &Tokens,
-    trigger_resp: &Response,
-    popup_id: egui::Id,
-    button_w: f32,
-    max_popup_height: f32,
-    opened_by_kb: bool,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> Option<(Response, R)> {
+fn show_dropdown_popup<R>(ui: &Ui, t: &Tokens, spec: DropdownPopupSpec<'_>, add_contents: impl FnOnce(&mut Ui) -> R) -> Option<(Response, R)> {
+    let DropdownPopupSpec { trigger_resp, popup_id, button_w, max_popup_height, opened_by_kb } = spec;
     let screen = ui.ctx().content_rect();
     let space_below = (screen.bottom() - trigger_resp.rect.bottom() - 16.0).max(0.0);
     let space_above = (trigger_resp.rect.top() - screen.top() - 16.0).max(0.0);

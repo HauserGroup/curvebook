@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::UiApp;
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
 use crate::egui_shell::ui_kit::{ActionMenuEntry, ActionMenuItem, ActionMenuSpec, ActionMenuSwatch, action_menu_popup};
-use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ModalShellSpec, button, secondary_button, show_modal_shell};
+use crate::egui_shell::ui_kit::{ButtonRole, ButtonSpec, ModalFrameCtx, ModalShellSpec, button, secondary_button, show_modal_shell};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
 use crate::inspect::ZLayer;
 use crate::tr;
@@ -584,9 +584,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
 
     let mut shared = (&mut close_confirm, &mut execute_delete);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},

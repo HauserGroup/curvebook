@@ -3,10 +3,10 @@
 use curvebook_math::SafeClamp;
 
 use super::{
-    ActionRank, ButtonRole, ButtonSpec, ButtonWidth, Color32, Context, ControlEnablement, CornerRadius, FontId, FrameInspectEntryInput,
-    FrameInspectMeta, ModalCaptureReport, ModalCaptureSpec, Pos2, Response, Role, ScrollBarVisibility, Sense, Stroke, StrokeKind, Tokens,
-    TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, apply_platform_scroll_style, button, egui_button, elided_galley,
-    finalize_egui_modal_response, json, paint_focus_ring_snapped, paint_rect_snapped, show_resolved_tooltip, show_tooltip,
+    ActionRank, ButtonRole, ButtonSpec, ButtonWidth, Color32, Context, ControlEnablement, ControlTooltipSpec, CornerRadius, FontId,
+    FrameInspectEntryInput, FrameInspectMeta, ModalCaptureReport, ModalCaptureSpec, Pos2, Response, Role, ScrollBarVisibility, Sense, Stroke,
+    StrokeKind, Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, apply_platform_scroll_style, button, egui_button,
+    elided_galley, finalize_egui_modal_response, json, paint_focus_ring_snapped, paint_rect_snapped, show_resolved_tooltip, show_tooltip,
     show_tooltip_for_control_with_mode, tr,
 };
 
@@ -491,6 +491,13 @@ impl<'a> ModalShellSpec<'a> {
     }
 }
 
+/// Shared frame context (`Context`, `Tokens`, `FrameInspectMeta`) for modal shells.
+pub struct ModalFrameCtx<'a> {
+    pub ctx: &'a Context,
+    pub tokens: &'a Tokens,
+    pub meta: &'a mut FrameInspectMeta,
+}
+
 /// Capture and interaction outcome returned by [`show_modal_shell`].
 pub struct ModalShellOutcome {
     pub capture: ModalCaptureReport,
@@ -501,11 +508,8 @@ pub struct ModalShellOutcome {
 /// Render a unified `egui::Modal` shell with canonical frame styling, optional title+X header,
 /// optional `role: "status"` banner, optional vertical scroll container, `Role::Dialog` AccessKit
 /// metadata, and [`finalize_egui_modal_response`] backdrop/bounds capture.
-#[allow(clippy::too_many_arguments)]
 pub fn show_modal_shell<S, H, B, F>(
-    ctx: &Context,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
+    frame: ModalFrameCtx<'_>,
     spec: ModalShellSpec<'_>,
     shared: &mut S,
     header_extra: H,
@@ -517,6 +521,7 @@ where
     B: FnOnce(&mut Ui, f32, f32, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
+    let ModalFrameCtx { ctx, tokens, meta } = frame;
     let use_window_frame = spec.use_window_frame || spec.border_override.is_some();
     let mut modal = egui::Modal::new(spec.id_salt).backdrop_color(tokens.scrim);
     if use_window_frame {
@@ -774,6 +779,13 @@ pub struct ScrolledModalCfg<'a> {
     pub footer_separator: bool,
 }
 
+/// Top-right dismiss icon button specification for [`show_scrolled_modal_with_close`].
+#[derive(Debug, Clone, Copy)]
+pub struct ModalCloseSpec<'a> {
+    pub widget_id: &'a str,
+    pub label: &'a str,
+}
+
 /// Show a standard heading + vertical scroll body + optional separator + footer modal with `Role::Dialog` capture.
 ///
 /// Threads `shared: &mut S` sequentially through `header_extra`, `body_fn`, and `footer_fn` so all three
@@ -792,18 +804,16 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    show_scrolled_modal_inner(ctx, meta, cfg, None, shared, header_extra, body_fn, footer_fn).0
+    let tokens = cfg.tokens;
+    show_scrolled_modal_inner(ModalFrameCtx { ctx, tokens, meta }, cfg, None, shared, header_extra, body_fn, footer_fn).0
 }
 
 /// Variant of [`show_scrolled_modal`] that renders the standard top-right `×` dismiss icon button
 /// alongside the modal title and returns `(ModalCaptureReport, close_clicked)`.
-#[allow(clippy::too_many_arguments)]
 pub fn show_scrolled_modal_with_close<S, H, B, F>(
-    ctx: &Context,
-    meta: &mut FrameInspectMeta,
+    frame: ModalFrameCtx<'_>,
     cfg: ScrolledModalCfg<'_>,
-    close_widget_id: &str,
-    close_label: &str,
+    close: ModalCloseSpec<'_>,
     shared: &mut S,
     header_extra: H,
     body_fn: B,
@@ -814,15 +824,13 @@ where
     B: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
     F: FnOnce(&mut Ui, &mut FrameInspectMeta, &mut S),
 {
-    show_scrolled_modal_inner(ctx, meta, cfg, Some((close_widget_id, close_label)), shared, header_extra, body_fn, footer_fn)
+    show_scrolled_modal_inner(frame, cfg, Some(close), shared, header_extra, body_fn, footer_fn)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn show_scrolled_modal_inner<S, H, B, F>(
-    ctx: &Context,
-    meta: &mut FrameInspectMeta,
+    frame: ModalFrameCtx<'_>,
     cfg: ScrolledModalCfg<'_>,
-    close_btn: Option<(&str, &str)>,
+    close_btn: Option<ModalCloseSpec<'_>>,
     shared: &mut S,
     header_extra: H,
     body_fn: B,
@@ -844,25 +852,23 @@ where
     spec.use_window_frame = true;
     spec.header_bottom_space = cfg.tokens.metrics.space_md;
     spec.post_header_space = cfg.tokens.metrics.space_lg;
-    if let Some((close_wid, close_lbl)) = close_btn {
+    if let Some(close) = close_btn {
         spec.show_close_x = true;
-        spec.close_widget_id = Some(close_wid);
-        spec.close_label = Some(close_lbl);
+        spec.close_widget_id = Some(close.widget_id);
+        spec.close_label = Some(close.label);
     }
 
-    let tokens = cfg.tokens;
+    let tokens = frame.tokens;
     let footer_sep = cfg.footer_separator;
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        frame,
         spec,
         shared,
         header_extra,
         |ui, _w, _h, meta, shared| body_fn(ui, meta, shared),
         |ui, meta, shared| {
+            ui.add_space(tokens.metrics.space_lg);
             if footer_sep {
-                ui.add_space(tokens.metrics.space_lg);
                 let sep_w = ui.available_width().max(tokens.metrics.min_hit_target_pt);
                 let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(sep_w, tokens.metrics.stroke_thin_pt), Sense::hover());
                 super::paint_hline_snapped(
@@ -873,8 +879,6 @@ where
                     Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
                 );
                 ui.add_space(tokens.metrics.space_md);
-            } else {
-                ui.add_space(tokens.metrics.space_lg);
             }
             footer_fn(ui, meta, shared);
         },
@@ -988,7 +992,18 @@ pub fn link_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
         };
         show_tooltip_for_control_with_mode(&resp, tokens, spec.label, ellipsized, final_tip, spec.tooltip_mode)
     } else {
-        show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, None, spec.tooltip_mode)
+        show_resolved_tooltip(
+            tokens,
+            resp,
+            ControlTooltipSpec {
+                enabled: spec.enabled,
+                disabled_reason: spec.disabled_reason,
+                ellipsized,
+                label: spec.label,
+                custom_tip: None,
+                mode: spec.tooltip_mode,
+            },
+        )
     };
 
     if spec.record_in_meta {

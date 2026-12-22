@@ -10,8 +10,9 @@ use egui::{Color32, Context, CornerRadius, FontId, Id, Key, Modifiers, Order, Po
 use serde_json::{Value, json};
 
 use super::{
-    ButtonRole, TooltipMode, centered_singleline_text_y, elided_galley, nested_corner_radius, paint_focus_ring_snapped, paint_rect_snapped,
-    record_visible_viewport, record_visible_viewport_ranked, role_colors, show_float_frame, show_resolved_tooltip, snap_rect_px, snap_stroke_px,
+    ButtonRole, ControlTooltipSpec, TooltipMode, centered_singleline_text_y, elided_galley, nested_corner_radius, paint_focus_ring_snapped,
+    paint_rect_snapped, record_visible_viewport, record_visible_viewport_ranked, role_colors, show_float_frame, show_resolved_tooltip, snap_rect_px,
+    snap_stroke_px,
 };
 use crate::z_layer::ZLayer;
 use crate::{ActionRank, FrameInspectEntryInput, FrameInspectMeta, Tokens};
@@ -270,15 +271,16 @@ fn render_gallery_card(
     resp.widget_info(move || WidgetInfo::selected(Role::Button, ak_enabled, ak_selected, ak_name.clone()));
 
     let resp = show_resolved_tooltip(
-        grid_ui,
         tokens,
         resp,
-        item.enabled,
-        item.disabled_reason,
-        ellipsized,
-        item.accessible_name,
-        item.tooltip,
-        TooltipMode::Standard,
+        ControlTooltipSpec {
+            enabled: item.enabled,
+            disabled_reason: item.disabled_reason,
+            ellipsized,
+            label: item.accessible_name,
+            custom_tip: item.tooltip,
+            mode: TooltipMode::Standard,
+        },
     );
     record_gallery_entry(
         grid_ui,
@@ -345,15 +347,16 @@ fn render_gallery_more_button(
     resp.widget_info(move || WidgetInfo::labeled(Role::Button, ak_enabled, ak_name.clone()));
 
     let resp = show_resolved_tooltip(
-        grid_ui,
         tokens,
         resp,
-        more.enabled,
-        more.disabled_reason,
-        ellipsized,
-        more.accessible_name,
-        more.tooltip,
-        TooltipMode::Standard,
+        ControlTooltipSpec {
+            enabled: more.enabled,
+            disabled_reason: more.disabled_reason,
+            ellipsized,
+            label: more.accessible_name,
+            custom_tip: more.tooltip,
+            mode: TooltipMode::Standard,
+        },
     );
     record_gallery_entry(
         grid_ui,

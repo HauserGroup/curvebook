@@ -164,12 +164,12 @@ Eliminate the crate-wide `#![allow(clippy::indexing_slicing)]` escapes in `xtask
 - [x] Verify with `cargo xtask layers`, `cargo test -p xtask`, `cargo test -p curvebook-fit`, and `cargo clippy -p xtask -p curvebook-fit --all-targets -- -D warnings`.
 
 ### R35.4 Burn down ALLOWED_TOO_MANY_ARGS_BASELINE with context structs
-Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (burns down `ALLOWED_TOO_MANY_ARGS_BASELINE` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: codex, 2026-12-22, branch refactor/R35.4-finish-too-many-args · Status: in progress — claimed: codex, 2026-12-22, branch refactor/R35.4-finish-too-many-args · Was: audit systemic-guards follow-up 2026-12-15 (burns down `ALLOWED_TOO_MANY_ARGS_BASELINE` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)
 
 Group loose positional parameters into small typed context structs across the remaining baseline files so `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs` shrinks to zero.
 
-- [ ] Refactor remaining `#[allow(clippy::too_many_arguments)]` functions in `crates/{stats,fit,transform,format,render,pdf,engine,ui-egui}` and `apps/curvebook` into typed context structs, removing each cleaned file from `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs`.
-- [ ] Once empty, remove `ALLOWED_TOO_MANY_ARGS_BASELINE` so `allow(clippy::too_many_arguments)` is strictly forbidden across all production code, verified by `cargo xtask layers` and workspace `clippy`.
+- [x] Refactor remaining `#[allow(clippy::too_many_arguments)]` functions in `crates/{stats,fit,transform,format,render,pdf,engine,ui-egui}` and `apps/curvebook` into typed context structs, removing each cleaned file from `ALLOWED_TOO_MANY_ARGS_BASELINE` in `xtask/src/layers/lint_policy.rs`.
+- [x] Once empty, remove `ALLOWED_TOO_MANY_ARGS_BASELINE` so `allow(clippy::too_many_arguments)` is strictly forbidden across all production code, verified by `cargo xtask layers` and workspace `clippy`.
 
 ---
 

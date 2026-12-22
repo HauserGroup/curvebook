@@ -19,7 +19,7 @@ use crate::import_state::{ImportState, canonical_encoding_id, encoding_display_l
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalShellSpec, TooltipMode, TooltipSpec, show_modal_shell, show_tooltip_with_mode};
+use super::ui_kit::{ModalFrameCtx, ModalShellSpec, TooltipMode, TooltipSpec, show_modal_shell, show_tooltip_with_mode};
 use super::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub(crate) use plate_reshape::default_plate_roles;
@@ -358,9 +358,7 @@ pub fn render_import_or_convert_modal(
 
     let mut shared = (state, Some(wiz), wiz_dirty, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |_, _, _| {},

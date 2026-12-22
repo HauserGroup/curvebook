@@ -17,12 +17,13 @@ use crate::modal_predicates::ControlEnablement;
 use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{
-    ButtonRole, ButtonSpec, ButtonWidth, ScrolledModalCfg, TooltipMode, button, settings_card, show_scrolled_modal_with_close,
+    ButtonRole, ButtonSpec, ButtonWidth, ModalCloseSpec, ModalFrameCtx, ScrolledModalCfg, TooltipMode, button, settings_card,
+    show_scrolled_modal_with_close,
 };
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
     export_toggle_button_with_tooltip(ui, tokens, meta, entry, None)
@@ -150,8 +151,7 @@ pub(super) fn render_export_modal(
     let close_lbl = tr(locale, "btn.close");
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let (capture, close_clicked) = show_scrolled_modal_with_close(
-        ctx,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         ScrolledModalCfg {
             tokens,
             modal_id: egui::Id::unique(("egui_shell_app_modal", "dialog.export_figure")),
@@ -164,8 +164,7 @@ pub(super) fn render_export_modal(
             body_max_h: (max_h - 108.0).max(100.0),
             footer_separator: true,
         },
-        "dialog.export_figure.close",
-        close_lbl,
+        ModalCloseSpec { widget_id: "dialog.export_figure.close", label: close_lbl },
         &mut (&mut *state, &mut *intents),
         |_, _, _| {},
         |ui, meta, (state, intents)| {
@@ -195,10 +194,7 @@ pub(super) fn render_export_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[],
-                &[cancel_lbl, export_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, export_lbl], tokens },
                 &mut (&mut **state, &mut **intents),
                 |_, _, _| {},
                 |ui, meta, (state, intents)| {

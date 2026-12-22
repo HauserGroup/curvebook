@@ -1,10 +1,10 @@
 //! Choice rows, segmented controls, and underline tab bars.
 
 use super::{
-    CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind, TermDefinitionSpec, TermTriggerSpec,
-    Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y, elided_galley, json, nested_corner_radius,
-    paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped, record_visible_viewport, show_domain_help_tooltip, show_resolved_tooltip,
-    show_tooltip_for_control, snap_px, snap_rect_px, snap_stroke_px, term_definition_trigger,
+    ControlTooltipSpec, CornerRadius, FontId, FrameInspectEntryInput, FrameInspectMeta, Pos2, Rect, Role, Sense, Stroke, StrokeKind,
+    TermDefinitionSpec, TermTriggerSpec, Tokens, TooltipMode, TooltipSpec, Ui, Value, Vec2, WidgetInfo, ZLayer, centered_singleline_text_y,
+    elided_galley, json, nested_corner_radius, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped, record_visible_viewport,
+    show_domain_help_tooltip, show_resolved_tooltip, show_tooltip_for_control, snap_px, snap_rect_px, snap_stroke_px, term_definition_trigger,
 };
 
 /// Configuration for [`choice_row`] (checkbox or radio button with elided label).
@@ -172,15 +172,16 @@ fn choice_row_inner(
 
         let effective_tip = custom_tip.or_else(|| term_def.map(|d| d.definition));
         let resp = show_domain_help_tooltip(
-            target_ui,
             tokens,
             resp,
-            spec.enabled,
-            spec.disabled_reason,
-            ellipsized,
-            spec.label,
-            effective_tip,
-            spec.tooltip_mode,
+            ControlTooltipSpec {
+                enabled: spec.enabled,
+                disabled_reason: spec.disabled_reason,
+                ellipsized,
+                label: spec.label,
+                custom_tip: effective_tip,
+                mode: spec.tooltip_mode,
+            },
         );
 
         record_visible_viewport(
@@ -389,7 +390,11 @@ pub fn segmented_control(
         if !seg_enabled && let Some(reason) = disabled_reason {
             ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
         }
-        resp = show_resolved_tooltip(ui, tokens, resp, seg_enabled, disabled_reason, ellipsized, opt.label, opt.tooltip, tooltip_mode);
+        resp = show_resolved_tooltip(
+            tokens,
+            resp,
+            ControlTooltipSpec { enabled: seg_enabled, disabled_reason, ellipsized, label: opt.label, custom_tip: opt.tooltip, mode: tooltip_mode },
+        );
         record_visible_viewport(
             ui,
             meta,
@@ -690,8 +695,18 @@ fn underline_tab_bar_inner(
                     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
                 }
                 if !tab.enabled || draw_bottom_hairline {
-                    resp =
-                        show_resolved_tooltip(ui, tokens, resp, tab.enabled, tab.disabled_reason, ellipsized, tab.label, tab.tooltip, tooltip_mode);
+                    resp = show_resolved_tooltip(
+                        tokens,
+                        resp,
+                        ControlTooltipSpec {
+                            enabled: tab.enabled,
+                            disabled_reason: tab.disabled_reason,
+                            ellipsized,
+                            label: tab.label,
+                            custom_tip: tab.tooltip,
+                            mode: tooltip_mode,
+                        },
+                    );
                 } else if let Some(tip) = tab.tooltip {
                     resp = show_tooltip_for_control(&resp, tokens, tab.label, ellipsized, TooltipSpec::new(tab.label).with_summary(tip));
                 } else if ellipsized {

@@ -6,8 +6,9 @@ use egui::{Color32, CornerRadius, FontId, Pos2, Rect, Response, Role, Sense, Str
 use serde_json::{Value, json};
 
 use super::{
-    TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped, paint_rect_snapped,
-    paint_vline_snapped, record_visible_viewport, show_card_frame, show_domain_tooltip, show_resolved_tooltip, snap_px, snap_rect_px, snap_stroke_px,
+    ControlTooltipSpec, TooltipMode, TooltipSpec, centered_singleline_text_y, elided_galley, paint_focus_ring_snapped, paint_hline_snapped,
+    paint_rect_snapped, paint_vline_snapped, record_visible_viewport, show_card_frame, show_domain_tooltip, show_resolved_tooltip, snap_px,
+    snap_rect_px, snap_stroke_px,
 };
 use crate::icons::{ICON_BADGE_PT, ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use crate::z_layer::ZLayer;
@@ -125,7 +126,18 @@ pub fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spe
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(reason.to_owned()));
     }
 
-    let resp = show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, ellipsized, spec.label, spec.tooltip, spec.tooltip_mode);
+    let resp = show_resolved_tooltip(
+        tokens,
+        resp,
+        ControlTooltipSpec {
+            enabled: spec.enabled,
+            disabled_reason: spec.disabled_reason,
+            ellipsized,
+            label: spec.label,
+            custom_tip: spec.tooltip,
+            mode: spec.tooltip_mode,
+        },
+    );
 
     record_visible_viewport(
         ui,
@@ -335,8 +347,18 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
             let acc_lbl = spec.label.to_owned();
             let en = spec.enabled;
             resp.widget_info(move || WidgetInfo::slider(en, display_val, acc_lbl.clone()));
-            resp =
-                show_resolved_tooltip(ui, tokens, resp, spec.enabled, spec.disabled_reason, false, spec.label, spec.tooltip, TooltipMode::Standard);
+            resp = show_resolved_tooltip(
+                tokens,
+                resp,
+                ControlTooltipSpec {
+                    enabled: spec.enabled,
+                    disabled_reason: spec.disabled_reason,
+                    ellipsized: false,
+                    label: spec.label,
+                    custom_tip: spec.tooltip,
+                    mode: TooltipMode::Standard,
+                },
+            );
             record_visible_viewport(
                 ui,
                 meta,

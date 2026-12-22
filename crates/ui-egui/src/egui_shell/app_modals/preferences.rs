@@ -15,7 +15,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, SettingsRowSpec, settings_card, settings_row, settings_row_divider, show_scrolled_modal};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, TrailingModalFooterSpec, app_button, modal_bounds, render_trailing_modal_footer};
 use super::preferences_shortcuts::{ShortcutsTabCtx, apply_captured_shortcut, capture_keyboard_combo, render_prefs_shortcuts};
 use super::{AppModalsEguiState, PreferencesCategory};
 
@@ -130,10 +130,7 @@ pub(super) fn render_preferences_modal(
             render_trailing_modal_footer(
                 ui,
                 meta,
-                body_w,
-                &[],
-                &[cancel_lbl, ok_lbl],
-                tokens,
+                TrailingModalFooterSpec { body_w, leading_labels: &[], trailing_labels: &[cancel_lbl, ok_lbl], tokens },
                 &mut (&mut **state, &mut **intents),
                 |_, _, _| {},
                 |ui, meta, (state, intents)| {
