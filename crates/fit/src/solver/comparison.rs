@@ -1357,7 +1357,10 @@ pub fn compare_vs_horizontal_line(
         out
     } else {
         let horiz_fit = fit_nonlinear(&null_model, active_datasets, hooks, &horiz_cfg)?;
-        let label = if active_datasets.len() == 1 { active_datasets[0].label.clone() } else { String::from("Pooled datasets") };
+        let label = match active_datasets {
+            [only] => only.label.clone(),
+            _ => String::from("Pooled datasets"),
+        };
         let ds_idx = active_datasets.first().map_or(0, |d| d.data_set_index);
         let entry = classify_vs_horizontal(
             PrimaryHorizontalSummary {

@@ -133,17 +133,7 @@ pub(in crate::solver) fn build_curve_overlay(ctx: &CurveOverlayContext<'_>) -> F
             g.fill(0.0);
             let mut grad_ok = false;
             if ctx.model.grad(&[x], ctx.ds_params, model_ds_idx, &mut grad_buf) {
-                grad_ok = true;
-                for (p_idx, &gv) in grad_buf.iter().enumerate().take(p_m) {
-                    if let ParamBinding::Free(slot) = ctx.layout.bindings[ctx.ds_local_idx][p_idx] {
-                        let next_g = g[slot] + gv;
-                        if !gv.is_finite() || !next_g.is_finite() {
-                            grad_ok = false;
-                            break;
-                        }
-                        g[slot] = next_g;
-                    }
-                }
+                grad_ok = accumulate_analytic_grad(&ctx.layout.bindings, ctx.ds_local_idx, p_m, &grad_buf, &mut g);
             }
             if !grad_ok {
                 let pt = DeltaGradPoint { ds_local_idx: ctx.ds_local_idx, model_ds_idx, x, y0: Some(y) };
@@ -205,6 +195,25 @@ pub(in crate::solver) struct DeltaGradScratch<'a> {
     pub(in crate::solver) g_out: &'a mut [f64],
 }
 
+fn accumulate_analytic_grad(bindings: &[Vec<ParamBinding>], ds_local_idx: usize, p_m: usize, grad_buf: &[f64], g: &mut [f64]) -> bool {
+    let Some(row) = bindings.get(ds_local_idx) else {
+        return false;
+    };
+    for (&gv, binding) in grad_buf.iter().zip(row.iter()).take(p_m) {
+        if let ParamBinding::Free(slot) = *binding {
+            let Some(g_slot) = g.get_mut(slot) else {
+                return false;
+            };
+            let next_g = *g_slot + gv;
+            if !gv.is_finite() || !next_g.is_finite() {
+                return false;
+            }
+            *g_slot = next_g;
+        }
+    }
+    true
+}
+
 pub(in crate::solver) fn delta_grad_at_x_into(
     model: &dyn ParametricModel,
     layout: &ParameterLayout,
@@ -215,44 +224,51 @@ pub(in crate::solver) fn delta_grad_at_x_into(
     let DeltaGradPoint { ds_local_idx, model_ds_idx, x, y0 } = pt;
     let DeltaGradScratch { work, work_params, g_out } = scratch;
     let k = layout.k_free();
+    if theta.len() < k || work.len() < k || g_out.len() < k || layout.free_slots.len() < k {
+        return false;
+    }
     g_out.fill(0.0);
     work.copy_from_slice(theta);
     let mut cached_y0 = y0.filter(|v| v.is_finite());
-    for slot in 0..k {
-        let info = &layout.free_slots[slot];
+    for (slot, ((info, &xj), g_slot)) in layout.free_slots.iter().zip(theta.iter()).zip(g_out.iter_mut()).enumerate().take(k) {
         if let Some(local_d) = info.ds_local_idx
             && local_d != ds_local_idx
         {
             continue;
         }
-        let xj = theta[slot];
         let (lb, ub) = (info.lower, info.upper);
         let h_c = fd_step_size(xj, 1e-6, lb, ub);
         let in_ub_c = h_c > 0.0 && ub.is_none_or(|u| xj + h_c <= u);
         let in_lb_c = h_c > 0.0 && lb.is_none_or(|l| xj - h_c >= l);
 
         let fp = if in_ub_c {
-            work[slot] = xj + h_c;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = xj + h_c;
+            }
             layout.expand_params_into(work, ds_local_idx, work_params);
             model.eval(&[x], work_params, model_ds_idx).filter(|v| v.is_finite())
         } else {
             None
         };
         let fm = if in_lb_c {
-            work[slot] = xj - h_c;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = xj - h_c;
+            }
             layout.expand_params_into(work, ds_local_idx, work_params);
             model.eval(&[x], work_params, model_ds_idx).filter(|v| v.is_finite())
         } else {
             None
         };
-        work[slot] = xj;
+        if let Some(w_slot) = work.get_mut(slot) {
+            *w_slot = xj;
+        }
 
         if let (Some(p), Some(m)) = (fp, fm) {
             let deriv = (p - m) / (2.0 * h_c);
             if !deriv.is_finite() {
                 return false;
             }
-            g_out[slot] = deriv;
+            *g_slot = deriv;
             continue;
         }
 
@@ -276,14 +292,18 @@ pub(in crate::solver) fn delta_grad_at_x_into(
             if h_f <= 0.0 || lb.is_some_and(|l| x_try < l) || ub.is_some_and(|u| x_try > u) {
                 continue;
             }
-            work[slot] = x_try;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = x_try;
+            }
             layout.expand_params_into(work, ds_local_idx, work_params);
             let f_try = model.eval(&[x], work_params, model_ds_idx).filter(|v| v.is_finite());
-            work[slot] = xj;
+            if let Some(w_slot) = work.get_mut(slot) {
+                *w_slot = xj;
+            }
             if let Some(val) = f_try {
                 let deriv = (val - base_y) * (sign / h_f);
                 if deriv.is_finite() {
-                    g_out[slot] = deriv;
+                    *g_slot = deriv;
                     set = true;
                     break;
                 }
@@ -300,7 +320,7 @@ pub(in crate::solver) fn delta_grad_at_x_into(
             if !fallback.is_finite() {
                 return false;
             }
-            g_out[slot] = fallback;
+            *g_slot = fallback;
         }
     }
     true
@@ -321,18 +341,7 @@ pub(in crate::solver) fn delta_grad_at_x(
     let mut g = vec![0.0_f64; k];
     let mut grad_buf = vec![0.0_f64; p_m];
     if model.grad(&[x], ds_params, model_ds_idx, &mut grad_buf) {
-        let mut ok = true;
-        for (p_idx, &gv) in grad_buf.iter().enumerate().take(p_m) {
-            if let ParamBinding::Free(slot) = layout.bindings[ds_local_idx][p_idx] {
-                let next_g = g[slot] + gv;
-                if !gv.is_finite() || !next_g.is_finite() {
-                    ok = false;
-                    break;
-                }
-                g[slot] = next_g;
-            }
-        }
-        if ok {
+        if accumulate_analytic_grad(&layout.bindings, ds_local_idx, p_m, &grad_buf, &mut g) {
             return Some(g);
         }
         g.fill(0.0);
@@ -346,18 +355,29 @@ pub(in crate::solver) fn delta_grad_at_x(
 
 pub(in crate::solver) fn dataset_active_slots(layout: &ParameterLayout, cov_u: &DenseMatrix, ds_local_idx: usize) -> Vec<usize> {
     let n = layout.k_free().min(cov_u.nrows()).min(cov_u.ncols());
-    (0..n).filter(|&slot| layout.free_slots[slot].ds_local_idx.is_none_or(|local_d| local_d == ds_local_idx)).collect()
+    layout
+        .free_slots
+        .iter()
+        .enumerate()
+        .take(n)
+        .filter(|(_, slot)| slot.ds_local_idx.is_none_or(|local_d| local_d == ds_local_idx))
+        .map(|(idx, _)| idx)
+        .collect()
 }
 
 pub(in crate::solver) fn quadratic_form_active(m: &DenseMatrix, v: &[f64], active: &[usize]) -> f64 {
     let mut acc = NeumaierSum::new();
     for &i in active {
-        let vi = v[i];
+        let Some(&vi) = v.get(i) else {
+            continue;
+        };
         if vi == 0.0 {
             continue;
         }
         for &j in active {
-            let vj = v[j];
+            let Some(&vj) = v.get(j) else {
+                continue;
+            };
             if vj == 0.0 {
                 continue;
             }
@@ -485,17 +505,7 @@ impl DeltaMeanSeScratch {
         self.g.fill(0.0);
         let mut grad_ok = false;
         if ctx.model.grad(&[x], ctx.ds_params, model_ds_idx, &mut self.grad_buf) {
-            grad_ok = true;
-            for (p_idx, &gv) in self.grad_buf.iter().enumerate().take(p_m) {
-                if let ParamBinding::Free(slot) = ctx.layout.bindings[ctx.ds_local_idx][p_idx] {
-                    let next_g = self.g[slot] + gv;
-                    if !gv.is_finite() || !next_g.is_finite() {
-                        grad_ok = false;
-                        break;
-                    }
-                    self.g[slot] = next_g;
-                }
-            }
+            grad_ok = accumulate_analytic_grad(&ctx.layout.bindings, ctx.ds_local_idx, p_m, &self.grad_buf, &mut self.g);
         }
         if !grad_ok {
             let pt = DeltaGradPoint { ds_local_idx: ctx.ds_local_idx, model_ds_idx, x, y0: Some(y) };

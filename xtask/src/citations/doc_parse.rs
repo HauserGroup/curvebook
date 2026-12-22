@@ -83,8 +83,8 @@ pub fn scan_module_source(rel_path: &str, source: &str) -> ModuleScanReport {
 
 fn parse_container_items(tokens: &[Token], mut idx: usize, end: usize, rel_path: &str, report: &mut ModuleScanReport) {
     let (mut pending_doc, mut cfg_test_item) = (String::new(), false);
-    while idx < end {
-        match &tokens[idx] {
+    while let Some(tok) = tokens.get(idx).filter(|_| idx < end) {
+        match tok {
             Token::InnerDoc(_) => idx += 1,
             Token::OuterDoc(doc) => {
                 if !pending_doc.is_empty() {
@@ -161,9 +161,9 @@ fn enter_or_skip_container(
     report: &mut ModuleScanReport,
 ) -> usize {
     let (mut saw_for, mut in_where, mut p, mut b, mut a) = (false, false, 0usize, 0usize, 0usize);
-    while idx < end {
+    while let Some(tok) = tokens.get(idx).filter(|_| idx < end) {
         let flat = p == 0 && b == 0 && a == 0;
-        match &tokens[idx] {
+        match tok {
             Token::Punct(b';') if p == 0 && b == 0 => return idx + 1,
             Token::Punct(b'(') => p += 1,
             Token::Punct(b')') => p = p.saturating_sub(1),
@@ -193,8 +193,8 @@ fn enter_or_skip_container(
 
 fn skip_item(tokens: &[Token], mut idx: usize, end: usize) -> usize {
     let (mut p, mut b) = (0usize, 0usize);
-    while idx < end {
-        match tokens[idx] {
+    while let Some(tok) = tokens.get(idx).filter(|_| idx < end) {
+        match tok {
             Token::Punct(b'(') => p += 1,
             Token::Punct(b')') => p = p.saturating_sub(1),
             Token::Punct(b'[') => b += 1,
@@ -217,8 +217,8 @@ fn skip_item(tokens: &[Token], mut idx: usize, end: usize) -> usize {
 
 fn find_matching_rbrace(tokens: &[Token], open_idx: usize, end: usize) -> usize {
     let (mut depth, mut cur) = (0usize, open_idx);
-    while cur < end {
-        match tokens[cur] {
+    while let Some(tok) = tokens.get(cur).filter(|_| cur < end) {
+        match tok {
             Token::Punct(b'{') => depth += 1,
             Token::Punct(b'}') => {
                 depth = depth.saturating_sub(1);
@@ -241,7 +241,7 @@ pub fn cites_published_reference(doc: &str) -> bool {
     let lower = doc.to_ascii_lowercase();
     EXPLICIT_REFERENCE_MARKERS.split('|').any(|m| lower.contains(m))
         || lower.match_indices("isbn").any(|(pos, _)| {
-            (pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric())
+            pos.checked_sub(1).and_then(|k| lower.as_bytes().get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
                 && lower.get(pos + 4..).is_some_and(|r| {
                     r.strip_prefix("-13")
                         .or_else(|| r.strip_prefix("-10"))
@@ -310,11 +310,16 @@ fn author_clause_ends_with_surname(clause: &str) -> bool {
 }
 
 fn is_publication_year_at(bytes: &[u8], idx: usize) -> bool {
-    let Some(s) = bytes.get(idx..idx + 4).filter(|s| s.iter().all(u8::is_ascii_digit)) else { return false };
-    let year = usize::from(s[0] - b'0') * 1000 + usize::from(s[1] - b'0') * 100 + usize::from(s[2] - b'0') * 10 + usize::from(s[3] - b'0');
+    let Some([d0, d1, d2, d3]) = bytes.get(idx..idx + 4).and_then(|s| <[u8; 4]>::try_from(s).ok()).filter(|s| s.iter().all(u8::is_ascii_digit))
+    else {
+        return false;
+    };
+    let year = usize::from(d0 - b'0') * 1000 + usize::from(d1 - b'0') * 100 + usize::from(d2 - b'0') * 10 + usize::from(d3 - b'0');
     if !(1700..=2035).contains(&year)
-        || (idx > 0
-            && (bytes[idx - 1].is_ascii_alphanumeric() || matches!(bytes[idx - 1], b'<' | b'>' | b'=' | b'+' | b'-' | b'*' | b'/' | b'.' | b'_')))
+        || idx
+            .checked_sub(1)
+            .and_then(|k| bytes.get(k))
+            .is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'<' | b'>' | b'=' | b'+' | b'-' | b'*' | b'/' | b'.' | b'_'))
     {
         return false;
     }

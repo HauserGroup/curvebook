@@ -15,6 +15,26 @@ use super::{
     is_binary_asset_ext, scan_suite_lines_with_scope,
 };
 
+fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
+    bytes.get(off..off.checked_add(2)?).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_le_bytes)
+}
+
+fn read_u16_be(bytes: &[u8], off: usize) -> Option<u16> {
+    bytes.get(off..off.checked_add(2)?).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_be_bytes)
+}
+
+fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
+    bytes.get(off..off.checked_add(4)?).and_then(|s| <[u8; 4]>::try_from(s).ok()).map(u32::from_le_bytes)
+}
+
+fn read_u32_be(bytes: &[u8], off: usize) -> Option<u32> {
+    bytes.get(off..off.checked_add(4)?).and_then(|s| <[u8; 4]>::try_from(s).ok()).map(u32::from_be_bytes)
+}
+
+fn read_u64_be(bytes: &[u8], off: usize) -> Option<u64> {
+    bytes.get(off..off.checked_add(8)?).and_then(|s| <[u8; 8]>::try_from(s).ok()).map(u64::from_be_bytes)
+}
+
 pub(super) fn is_macos_ds_store(path: &str, bytes: &[u8]) -> bool {
     matches!(archive_leaf_name(path), "DS_Store" | ".DS_Store") && bytes.starts_with(b"\x00\x00\x00\x01Bud1")
 }
@@ -29,7 +49,7 @@ pub(crate) fn detect_binary_asset_magic(bytes: &[u8]) -> Option<&'static str> {
         Some("pdf")
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         Some("jpg")
-    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+    } else if bytes.get(..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
         Some("webp")
     } else if bytes.starts_with(b"II\x2A\x00")
         || bytes.starts_with(b"MM\x00\x2A")
@@ -37,11 +57,11 @@ pub(crate) fn detect_binary_asset_magic(bytes: &[u8]) -> Option<&'static str> {
         || bytes.starts_with(b"MM\x00\x2B")
     {
         Some("tif")
-    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && matches!(&bytes[8..12], b"avif" | b"avis") {
+    } else if bytes.get(4..8) == Some(b"ftyp") && matches!(bytes.get(8..12), Some(b"avif" | b"avis")) {
         Some("avif")
     } else if bytes.starts_with(b"icns") && bytes.len() >= 8 {
         Some("icns")
-    } else if bytes.len() >= 6 && matches!(&bytes[..4], [0, 0, 1, 0] | [0, 0, 2, 0]) {
+    } else if bytes.len() >= 6 && matches!(bytes.get(..4), Some([0, 0, 1, 0] | [0, 0, 2, 0])) {
         Some("ico")
     } else {
         None
@@ -86,19 +106,21 @@ pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Resu
             return Err(format!("cannot scan {source}: truncated PNG chunk header at offset {pos}"));
         }
         chunk_idx += 1;
-        let chunk_len = u32::from_be_bytes([png_bytes[pos], png_bytes[pos + 1], png_bytes[pos + 2], png_bytes[pos + 3]]) as usize;
-        let ctype = &png_bytes[pos + 4..pos + 8];
+        let chunk_len =
+            read_u32_be(png_bytes, pos).ok_or_else(|| format!("cannot scan {source}: truncated PNG chunk header at offset {pos}"))? as usize;
+        let ctype = png_bytes.get(pos + 4..pos + 8).ok_or_else(|| format!("cannot scan {source}: truncated PNG chunk header at offset {pos}"))?;
         let data_start = pos + 8;
         let data_end = data_start
             .checked_add(chunk_len)
             .filter(|&end| end.checked_add(4).is_some_and(|w| w <= png_bytes.len()))
             .ok_or_else(|| format!("cannot scan {source}: truncated PNG chunk {chunk_idx}"))?;
-        let cdata = &png_bytes[data_start..data_end];
+        let cdata = png_bytes.get(data_start..data_end).ok_or_else(|| format!("cannot scan {source}: truncated PNG chunk {chunk_idx}"))?;
         match ctype {
             b"tEXt" => check_single_string_with_extra(source, chunk_idx, &latin1_to_string(cdata), PrismPolicy::Strict, true, &mut out),
             b"zTXt" => {
                 let nul = cdata.iter().position(|&b| b == 0).ok_or_else(|| format!("cannot scan {source}: malformed PNG zTXt chunk {chunk_idx}"))?;
-                check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&cdata[..nul]), PrismPolicy::Strict, true, &mut out);
+                let key = cdata.get(..nul).ok_or_else(|| format!("cannot scan {source}: malformed PNG zTXt chunk {chunk_idx}"))?;
+                check_single_string_with_extra(source, chunk_idx, &latin1_to_string(key), PrismPolicy::Strict, true, &mut out);
                 let &method = cdata.get(nul + 1).ok_or_else(|| format!("cannot scan {source}: truncated PNG zTXt chunk {chunk_idx}"))?;
                 if method != 0 {
                     return Err(format!("cannot scan {source}: unsupported PNG zTXt compression method {method} in chunk {chunk_idx}"));
@@ -118,13 +140,15 @@ pub(crate) fn check_png_metadata_checked(source: &str, png_bytes: &[u8]) -> Resu
 fn check_png_itxt_chunk(source: &str, chunk_idx: usize, cdata: &[u8], out: &mut Vec<BrandHit>) -> Result<(), String> {
     let err = |m: &str| format!("cannot scan {source}: {m} PNG iTXt chunk {chunk_idx}");
     let nul1 = cdata.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
-    check_single_string_with_extra(source, chunk_idx, &latin1_to_string(&cdata[..nul1]), PrismPolicy::Strict, true, out);
+    let key = cdata.get(..nul1).ok_or_else(|| err("malformed"))?;
+    check_single_string_with_extra(source, chunk_idx, &latin1_to_string(key), PrismPolicy::Strict, true, out);
     let (&comp_flag, &comp_method) = (cdata.get(nul1 + 1).ok_or_else(|| err("truncated"))?, cdata.get(nul1 + 2).ok_or_else(|| err("truncated"))?);
     let rest_lang = cdata.get(nul1 + 3..).ok_or_else(|| err("truncated"))?;
     let nul2 = rest_lang.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
     let rest_trans = rest_lang.get(nul2 + 1..).ok_or_else(|| err("truncated"))?;
     let nul3 = rest_trans.iter().position(|&b| b == 0).ok_or_else(|| err("malformed"))?;
-    check_single_string_with_extra(source, chunk_idx, &String::from_utf8_lossy(&rest_trans[..nul3]), PrismPolicy::Strict, true, out);
+    let trans_key = rest_trans.get(..nul3).ok_or_else(|| err("malformed"))?;
+    check_single_string_with_extra(source, chunk_idx, &String::from_utf8_lossy(trans_key), PrismPolicy::Strict, true, out);
     let payload = rest_trans.get(nul3 + 1..).unwrap_or(&[]);
     let decoded = match (comp_flag, comp_method) {
         (0, _) => None,
@@ -147,7 +171,7 @@ pub(crate) fn check_icon_container_metadata_checked(source: &str, bytes: &[u8]) 
     const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
     let mut out = Vec::new();
     if bytes.starts_with(b"icns") && bytes.len() >= 8 {
-        let total_len = u32::from_be_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+        let total_len = read_u32_be(bytes, 4).ok_or_else(|| format!("cannot scan {source}: truncated ICNS header"))? as usize;
         if total_len < 8 || total_len > bytes.len() {
             return Err(format!("cannot scan {source}: truncated or invalid ICNS header length {total_len}"));
         }
@@ -155,23 +179,26 @@ pub(crate) fn check_icon_container_metadata_checked(source: &str, bytes: &[u8]) 
         while pos < total_len {
             let hdr = bytes.get(pos..pos + 8).ok_or_else(|| format!("cannot scan {source}: truncated ICNS chunk header at offset {pos}"))?;
             chunk_idx += 1;
-            let len = u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+            let len = read_u32_be(hdr, 4).ok_or_else(|| format!("cannot scan {source}: truncated ICNS chunk header at offset {pos}"))? as usize;
             if len < 8 || pos.checked_add(len).is_none_or(|end| end > total_len) {
                 return Err(format!("cannot scan {source}: truncated or invalid ICNS chunk {chunk_idx}"));
             }
-            let payload = &bytes[pos + 8..pos + len];
+            let payload =
+                bytes.get(pos + 8..pos + len).ok_or_else(|| format!("cannot scan {source}: truncated or invalid ICNS chunk {chunk_idx}"))?;
             if payload.starts_with(PNG_SIG) {
                 out.extend(check_png_metadata_checked(&format!("{source}#icns_png{chunk_idx}"), payload)?);
-            } else if matches!(&hdr[..4], b"info" | b"name" | b"icnV") {
-                let tag = String::from_utf8_lossy(&hdr[..4]);
+            } else if let Some(tag_bytes) = hdr.get(..4)
+                && matches!(tag_bytes, b"info" | b"name" | b"icnV")
+            {
+                let tag = String::from_utf8_lossy(tag_bytes);
                 scan_binary_ascii_runs(&format!("{source}#icns_{tag}"), chunk_idx, payload, &mut out);
             }
             pos += len;
         }
         return Ok(out);
     }
-    if bytes.len() >= 6 && matches!(&bytes[..4], [0, 0, 1, 0] | [0, 0, 2, 0]) {
-        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]]));
+    if bytes.len() >= 6 && matches!(bytes.get(..4), Some([0, 0, 1, 0] | [0, 0, 2, 0])) {
+        let count = usize::from(read_u16_le(bytes, 4).ok_or_else(|| format!("cannot scan {source}: truncated ICO header"))?);
         let dir_end =
             count.checked_mul(16).and_then(|n| 6usize.checked_add(n)).ok_or_else(|| format!("cannot scan {source}: ICO directory overflow"))?;
         if count == 0 || dir_end > bytes.len() {
@@ -179,13 +206,13 @@ pub(crate) fn check_icon_container_metadata_checked(source: &str, bytes: &[u8]) 
         }
         for idx in 0..count {
             let e = 6 + idx * 16;
-            let img_size = u32::from_le_bytes([bytes[e + 8], bytes[e + 9], bytes[e + 10], bytes[e + 11]]) as usize;
-            let img_off = u32::from_le_bytes([bytes[e + 12], bytes[e + 13], bytes[e + 14], bytes[e + 15]]) as usize;
+            let img_size = read_u32_le(bytes, e + 8).ok_or_else(|| format!("cannot scan {source}: truncated ICO entry {}", idx + 1))? as usize;
+            let img_off = read_u32_le(bytes, e + 12).ok_or_else(|| format!("cannot scan {source}: truncated ICO entry {}", idx + 1))? as usize;
             let img_end = img_off
                 .checked_add(img_size)
                 .filter(|&end| img_size > 0 && end <= bytes.len())
                 .ok_or_else(|| format!("cannot scan {source}: truncated ICO entry {}", idx + 1))?;
-            let payload = &bytes[img_off..img_end];
+            let payload = bytes.get(img_off..img_end).ok_or_else(|| format!("cannot scan {source}: truncated ICO entry {}", idx + 1))?;
             if payload.starts_with(PNG_SIG) {
                 out.extend(check_png_metadata_checked(&format!("{source}#png{}", idx + 1), payload)?);
             }
@@ -199,7 +226,10 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
     if !(bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) || bytes.len() < 13 {
         return Err(format!("cannot scan {source}: invalid GIF magic signature"));
     }
-    let gct_len = if (bytes[10] & 0x80) != 0 { 3usize * (1usize << ((bytes[10] & 0x07) + 1)) } else { 0 };
+    let Some(&packed) = bytes.get(10) else {
+        return Err(format!("cannot scan {source}: invalid GIF magic signature"));
+    };
+    let gct_len = if (packed & 0x80) != 0 { 3usize * (1usize << ((packed & 0x07) + 1)) } else { 0 };
     let (mut out, mut pos, mut ext_idx) = (Vec::new(), 13usize.saturating_add(gct_len), 0usize);
     // CB-1138: fail closed on unknown or truncated blocks (as the PNG/WebP/ICO walkers do), and scan any
     // bytes after the trailer, so metadata past a malformed block is never skipped silently.
@@ -208,7 +238,7 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
         pos += 1;
         match intro {
             0x3B => {
-                scan_binary_ascii_runs(&format!("{source}#gif_trailer"), 1, &bytes[pos..], &mut out);
+                scan_binary_ascii_runs(&format!("{source}#gif_trailer"), 1, bytes.get(pos..).unwrap_or(&[]), &mut out);
                 break;
             }
             0x21 => {
@@ -229,7 +259,8 @@ pub(crate) fn check_gif_metadata_checked(source: &str, bytes: &[u8]) -> Result<V
             }
             0x2C => {
                 let desc = bytes.get(pos..pos + 9).ok_or_else(|| truncated("image descriptor"))?;
-                let lct_len = if (desc[8] & 0x80) != 0 { 3usize * (1usize << ((desc[8] & 0x07) + 1)) } else { 0 };
+                let &lct_packed = desc.get(8).ok_or_else(|| truncated("image descriptor"))?;
+                let lct_len = if (lct_packed & 0x80) != 0 { 3usize * (1usize << ((lct_packed & 0x07) + 1)) } else { 0 };
                 pos = pos.saturating_add(9).saturating_add(lct_len);
                 if pos >= bytes.len() {
                     return Err(truncated("image data"));
@@ -262,7 +293,7 @@ pub(crate) fn check_raster_metadata_checked(source: &str, ext: &str, bytes: &[u8
         "webp" => check_webp_metadata(source, bytes),
         "tif" | "tiff" => check_tiff_metadata(source, bytes),
         "avif" => {
-            if bytes.len() < 12 || &bytes[4..8] != b"ftyp" || !matches!(&bytes[8..12], b"avif" | b"avis") {
+            if bytes.get(4..8) != Some(b"ftyp") || !matches!(bytes.get(8..12), Some(b"avif" | b"avis")) {
                 return Err(format!("cannot scan {source}: invalid AVIF/ISOBMFF magic signature"));
             }
             let mut out = Vec::new();
@@ -279,10 +310,10 @@ fn check_jpeg_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
     }
     let (mut out, mut pos, mut seg_idx) = (Vec::new(), 2usize, 0usize);
     while pos < bytes.len() {
-        while pos < bytes.len() && bytes[pos] != 0xFF {
+        while bytes.get(pos).is_some_and(|&b| b != 0xFF) {
             pos += 1;
         }
-        while pos < bytes.len() && bytes[pos] == 0xFF {
+        while bytes.get(pos) == Some(&0xFF) {
             pos += 1;
         }
         let Some(&marker) = bytes.get(pos) else { break };
@@ -292,14 +323,14 @@ fn check_jpeg_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
         if matches!(marker, 0x00 | 0x01 | 0xD0..=0xD9) {
             continue;
         }
-        let len_b = bytes.get(pos..pos + 2).ok_or_else(|| format!("cannot scan {source}: truncated JPEG segment length for 0x{marker:02X}"))?;
-        let seg_len = usize::from(u16::from_be_bytes([len_b[0], len_b[1]]));
+        let seg_len =
+            usize::from(read_u16_be(bytes, pos).ok_or_else(|| format!("cannot scan {source}: truncated JPEG segment length for 0x{marker:02X}"))?);
         if seg_len < 2 || pos.checked_add(seg_len).is_none_or(|end| end > bytes.len()) {
             return Err(format!("cannot scan {source}: truncated JPEG segment 0x{marker:02X}"));
         }
         if marker == 0xFE || (0xE1..=0xEF).contains(&marker) {
             seg_idx += 1;
-            let payload = &bytes[pos + 2..pos + seg_len];
+            let payload = bytes.get(pos + 2..pos + seg_len).ok_or_else(|| format!("cannot scan {source}: truncated JPEG segment 0x{marker:02X}"))?;
             let seg_src = format!("{source}#jpeg_seg{seg_idx}");
             scan_metadata_blob(&seg_src, seg_idx, payload, &mut out);
             if let Some(tiff_bytes) = payload.strip_prefix(b"Exif\0\0")
@@ -314,21 +345,21 @@ fn check_jpeg_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
 }
 
 fn check_webp_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
-    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+    if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WEBP") {
         return Err(format!("cannot scan {source}: invalid WebP magic signature"));
     }
     let (mut out, mut pos, mut chunk_idx) = (Vec::new(), 12usize, 0usize);
     while let Some(hdr) = bytes.get(pos..pos + 8) {
         chunk_idx += 1;
-        let fourcc = &hdr[..4];
-        let chunk_len = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        let Some(fourcc) = hdr.get(..4) else { break };
+        let Some(chunk_len) = read_u32_le(hdr, 4).map(|n| n as usize) else { break };
         let data_start = pos + 8;
         let data_end = data_start
             .checked_add(chunk_len)
             .filter(|&end| end <= bytes.len())
             .ok_or_else(|| format!("cannot scan {source}: truncated WebP chunk {chunk_idx}"))?;
         if matches!(fourcc, b"EXIF" | b"XMP " | b"ICCP") {
-            let chunk = &bytes[data_start..data_end];
+            let chunk = bytes.get(data_start..data_end).ok_or_else(|| format!("cannot scan {source}: truncated WebP chunk {chunk_idx}"))?;
             let chunk_src = format!("{source}#webp_{}", String::from_utf8_lossy(fourcc).trim());
             scan_metadata_blob(&chunk_src, chunk_idx, chunk, &mut out);
             if fourcc == b"EXIF" {
@@ -366,16 +397,8 @@ fn check_tiff_metadata(source: &str, bytes: &[u8]) -> Result<Vec<BrandHit>, Stri
         return Err(format!("cannot scan {source}: truncated TIFF header ({} bytes)", bytes.len()));
     }
     let mut out = Vec::new();
-    let u16_at = |off: usize| -> Option<u16> {
-        let end = off.checked_add(2)?;
-        let s = bytes.get(off..end)?;
-        Some(if little { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
-    };
-    let u32_at = |off: usize| -> Option<u32> {
-        let end = off.checked_add(4)?;
-        let s = bytes.get(off..end)?;
-        Some(if little { u32::from_le_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) })
-    };
+    let u16_at = |off: usize| -> Option<u16> { if little { read_u16_le(bytes, off) } else { read_u16_be(bytes, off) } };
+    let u32_at = |off: usize| -> Option<u32> { if little { read_u32_le(bytes, off) } else { read_u32_be(bytes, off) } };
     let first_ifd = u32_at(4).ok_or_else(|| format!("cannot scan {source}: truncated TIFF header"))? as usize;
     let (mut queue, mut visited) = (vec![first_ifd], BTreeSet::new());
     while let Some(ifd) = queue.pop() {
@@ -446,14 +469,14 @@ fn parse_isobmff_boxes<'a>(source: &str, bytes: &'a [u8]) -> Result<Vec<IsobmffB
     let (mut boxes, mut pos) = (Vec::new(), 0usize);
     while pos < bytes.len() {
         let hdr = bytes.get(pos..pos + 8).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF box header at offset {pos}"))?;
-        let size32 = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
-        let box_type: &[u8; 4] = hdr[4..8].try_into().map_err(|_| format!("cannot scan {source}: invalid ISOBMFF box header"))?;
+        let size32 = read_u32_be(hdr, 0).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF box header at offset {pos}"))? as usize;
+        let box_type: &[u8; 4] =
+            hdr.get(4..8).and_then(|s| s.try_into().ok()).ok_or_else(|| format!("cannot scan {source}: invalid ISOBMFF box header"))?;
         let (hdr_len, box_size) = if size32 == 0 {
             (8usize, bytes.len().saturating_sub(pos))
         } else if size32 == 1 {
-            let ext = bytes.get(pos + 8..pos + 16).ok_or_else(|| format!("cannot scan {source}: truncated 64-bit ISOBMFF box size"))?;
-            let sz = usize::try_from(u64::from_be_bytes([ext[0], ext[1], ext[2], ext[3], ext[4], ext[5], ext[6], ext[7]]))
-                .map_err(|_| format!("cannot scan {source}: oversized 64-bit ISOBMFF box size"))?;
+            let ext_u64 = read_u64_be(bytes, pos + 8).ok_or_else(|| format!("cannot scan {source}: truncated 64-bit ISOBMFF box size"))?;
+            let sz = usize::try_from(ext_u64).map_err(|_| format!("cannot scan {source}: oversized 64-bit ISOBMFF box size"))?;
             (16usize, sz)
         } else {
             (8usize, size32)
@@ -461,7 +484,10 @@ fn parse_isobmff_boxes<'a>(source: &str, bytes: &'a [u8]) -> Result<Vec<IsobmffB
         if box_size < hdr_len || pos.checked_add(box_size).is_none_or(|end| end > bytes.len()) {
             return Err(format!("cannot scan {source}: truncated or invalid ISOBMFF box `{}`", String::from_utf8_lossy(box_type)));
         }
-        boxes.push((box_type, &bytes[pos + hdr_len..pos + box_size]));
+        let body = bytes
+            .get(pos + hdr_len..pos + box_size)
+            .ok_or_else(|| format!("cannot scan {source}: truncated or invalid ISOBMFF box `{}`", String::from_utf8_lossy(box_type)))?;
+        boxes.push((box_type, body));
         pos += box_size;
     }
     Ok(boxes)
@@ -471,14 +497,14 @@ fn read_be_uint(bytes: &[u8], pos: &mut usize, size: u8) -> Option<u64> {
     match size {
         0 => Some(0),
         4 => {
-            let s = bytes.get(*pos..*pos + 4)?;
+            let v = read_u32_be(bytes, *pos)?;
             *pos += 4;
-            Some(u64::from(u32::from_be_bytes([s[0], s[1], s[2], s[3]])))
+            Some(u64::from(v))
         }
         8 => {
-            let s = bytes.get(*pos..*pos + 8)?;
+            let v = read_u64_be(bytes, *pos)?;
             *pos += 8;
-            Some(u64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+            Some(v)
         }
         _ => None,
     }
@@ -500,13 +526,17 @@ fn parse_iinf_metadata_items(source: &str, iinf_body: &[u8]) -> Result<BTreeMap<
         }
         let (item_id, type_off) = if ver == 2 {
             let h = body.get(4..12).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` v2"))?;
-            (u32::from(u16::from_be_bytes([h[0], h[1]])), 8usize)
+            let id = read_u16_be(h, 0).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` v2"))?;
+            (u32::from(id), 8usize)
         } else {
             let h = body.get(4..14).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` v3"))?;
-            (u32::from_be_bytes([h[0], h[1], h[2], h[3]]), 10usize)
+            let id = read_u32_be(h, 0).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` v3"))?;
+            (id, 10usize)
         };
-        let ts = body.get(type_off..type_off + 4).ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` item_type"))?;
-        let itype = [ts[0], ts[1], ts[2], ts[3]];
+        let itype: [u8; 4] = body
+            .get(type_off..type_off + 4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| format!("cannot scan {source}: truncated ISOBMFF `infe` item_type"))?;
         if matches!(&itype, b"Exif" | b"mime" | b"uri ") {
             items.insert(item_id, itype);
         }
@@ -526,20 +556,18 @@ fn scan_iloc_metadata_items(
     const MAX_ILOC_EXTENTS: usize = 65_536;
     const MAX_ILOC_ITEM_BYTES: usize = 16 * 1024 * 1024;
     let err = |m: &str| format!("cannot scan {source}: {m}");
-    if iloc.len() < 8 {
-        return Err(err("truncated ISOBMFF `iloc` box"));
-    }
-    let (ver, off_sz, len_sz, base_sz) = (iloc[0], (iloc[4] >> 4) & 0xF, iloc[4] & 0xF, (iloc[5] >> 4) & 0xF);
-    let idx_sz = if ver == 1 || ver == 2 { iloc[5] & 0xF } else { 0 };
+    let [ver, _, _, _, b4, b5, _, _] = iloc.get(..8).and_then(|s| <[u8; 8]>::try_from(s).ok()).ok_or_else(|| err("truncated ISOBMFF `iloc` box"))?;
+    let (off_sz, len_sz, base_sz) = ((b4 >> 4) & 0xF, b4 & 0xF, (b5 >> 4) & 0xF);
+    let idx_sz = if ver == 1 || ver == 2 { b5 & 0xF } else { 0 };
     if ![off_sz, len_sz, base_sz, idx_sz].iter().all(|s| matches!(s, 0 | 4 | 8)) {
         return Err(err("invalid ISOBMFF `iloc` field sizes"));
     }
     let (per_ext_bytes, mut total_extents, mut pos) = (usize::from(idx_sz) + usize::from(off_sz) + usize::from(len_sz), 0usize, 6usize);
     let take_u = |p: &mut usize, is32: bool, what: &str| -> Result<u32, String> {
-        let n = if is32 { 4 } else { 2 };
-        let s = iloc.get(*p..*p + n).ok_or_else(|| err(&format!("truncated `iloc` {what}")))?;
-        *p += n;
-        Ok(if is32 { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from(u16::from_be_bytes([s[0], s[1]])) })
+        let val = if is32 { read_u32_be(iloc, *p) } else { read_u16_be(iloc, *p).map(u32::from) }
+            .ok_or_else(|| err(&format!("truncated `iloc` {what}")))?;
+        *p += if is32 { 4 } else { 2 };
+        Ok(val)
     };
     let item_count = take_u(&mut pos, ver >= 2, "item_count")?;
     if item_count > MAX_ILOC_ITEMS {
@@ -589,7 +617,8 @@ fn scan_iloc_metadata_items(
                 if payload.len().saturating_add(end - abs_off) > MAX_ILOC_ITEM_BYTES {
                     return Err(err(&format!("ISOBMFF `iloc` item {item_id} exceeds {MAX_ILOC_ITEM_BYTES} B limit")));
                 }
-                payload.extend_from_slice(&bk[abs_off..end]);
+                let seg = bk.get(abs_off..end).ok_or_else(|| err(&format!("out-of-bounds ISOBMFF `iloc` extent for item {item_id}")))?;
+                payload.extend_from_slice(seg);
             }
         }
         if let Some(itype) = wanted
@@ -598,14 +627,11 @@ fn scan_iloc_metadata_items(
             let item_src = format!("{source}#avif_item{item_id}");
             scan_metadata_blob(&item_src, item_id as usize, &payload, out);
             if &itype == b"Exif"
-                && let Some(hdr) = payload.get(..4)
+                && let Some(tiff_off) = read_u32_be(&payload, 0).map(|n| n as usize)
+                && let Some(tiff_bytes) = 4usize.checked_add(tiff_off).and_then(|s| payload.get(s..))
+                && tiff_bytes.len() >= 8
             {
-                let tiff_off = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
-                if let Some(tiff_bytes) = 4usize.checked_add(tiff_off).and_then(|s| payload.get(s..))
-                    && tiff_bytes.len() >= 8
-                {
-                    out.extend(check_tiff_metadata(&format!("{item_src}_exif"), tiff_bytes)?);
-                }
+                out.extend(check_tiff_metadata(&format!("{item_src}_exif"), tiff_bytes)?);
             }
         }
     }

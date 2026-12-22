@@ -6,6 +6,53 @@ use super::super::layout::{ObsRecord, ParameterLayout, dsl_budget_error, is_canc
 use super::{compute_sweep_order, eval_residuals_with_domain_ordered};
 use curvebook_fit_models::library::ParametricModel;
 
+fn build_initial_simplex<F>(
+    layout: &ParameterLayout,
+    seed: &[f64],
+    zero_step: f64,
+    cancelled: Option<&AtomicBool>,
+    eval_obj: &mut F,
+) -> Option<Vec<(Vec<f64>, f64)>>
+where
+    F: FnMut(&[f64]) -> f64,
+{
+    let k = layout.k_free();
+    let bounds = layout.u_bounds();
+    let mut simplex: Vec<(Vec<f64>, f64)> = Vec::with_capacity(k + 1);
+    let mut v0 = seed.to_vec();
+    layout.project_u_feasible(&mut v0);
+    let f0 = eval_obj(&v0);
+    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+        return None;
+    }
+    simplex.push((v0.clone(), f0));
+
+    for (j, (&v0_j, &bound_j)) in v0.iter().zip(bounds.iter()).enumerate().take(k) {
+        let mut vj = v0.clone();
+        let step = if v0_j.abs() > 1e-8 { 0.1 * v0_j } else { zero_step };
+        let v_tol = 1e-15 * v0_j.abs().max(f64::MIN_POSITIVE);
+        *vj.get_mut(j)? = v0_j + step;
+        layout.project_u_feasible(&mut vj);
+        if (*vj.get(j)? - v0_j).abs() <= v_tol {
+            *vj.get_mut(j)? = v0_j - step;
+            layout.project_u_feasible(&mut vj);
+        }
+        if (*vj.get(j)? - v0_j).abs() <= v_tol
+            && let (Some(l), Some(u)) = bound_j
+            && u > l
+        {
+            *vj.get_mut(j)? = 0.5 * l + 0.5 * u;
+            layout.project_u_feasible(&mut vj);
+        }
+        let fj = eval_obj(&vj);
+        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+            return None;
+        }
+        simplex.push((vj, fj));
+    }
+    Some(simplex)
+}
+
 /// Nelder–Mead simplex warm-start / local rescue for difficult starts or non-finite initial points.
 ///
 /// Nelder & Mead (1965) with standard coefficients (reflection 1, expansion 2, contraction 0.5,
@@ -31,40 +78,10 @@ where
     if k == 0 {
         return Some(Vec::new());
     }
-    let bounds = layout.u_bounds();
-
-    let mut simplex: Vec<(Vec<f64>, f64)> = Vec::with_capacity(k + 1);
-    let mut v0 = seed.to_vec();
-    layout.project_u_feasible(&mut v0);
-    let f0 = eval_obj(&v0);
-    if is_cancelled(cancelled) || dsl_budget_error().is_some() {
+    if seed.len() != k {
         return None;
     }
-    simplex.push((v0.clone(), f0));
-
-    for j in 0..k {
-        let mut vj = v0.clone();
-        let step = if vj[j].abs() > 1e-8 { 0.1 * vj[j] } else { zero_step };
-        let v_tol = 1e-15 * v0[j].abs().max(f64::MIN_POSITIVE);
-        vj[j] = v0[j] + step;
-        layout.project_u_feasible(&mut vj);
-        if (vj[j] - v0[j]).abs() <= v_tol {
-            vj[j] = v0[j] - step;
-            layout.project_u_feasible(&mut vj);
-        }
-        if (vj[j] - v0[j]).abs() <= v_tol
-            && let (Some(l), Some(u)) = bounds[j]
-            && u > l
-        {
-            vj[j] = 0.5 * l + 0.5 * u;
-            layout.project_u_feasible(&mut vj);
-        }
-        let fj = eval_obj(&vj);
-        if is_cancelled(cancelled) || dsl_budget_error().is_some() {
-            return None;
-        }
-        simplex.push((vj, fj));
-    }
+    let mut simplex = build_initial_simplex(layout, seed, zero_step, cancelled, &mut eval_obj)?;
 
     let mut evals = k + 1;
     while evals < max_evals {
@@ -72,15 +89,19 @@ where
             return None;
         }
         simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
-        if simplex[0].1.is_finite() && simplex[k].1.is_finite() {
-            let spread = (simplex[k].1 - simplex[0].1).abs();
-            if spread <= 1e-12 * simplex[0].1.abs().max(f64::MIN_POSITIVE) {
+        let (worst_entry, rest) = simplex.split_last()?;
+        let best_f = rest.first()?.1;
+        let second_worst_f = rest.last()?.1;
+        let worst_f = worst_entry.1;
+        if best_f.is_finite() && worst_f.is_finite() {
+            let spread = (worst_f - best_f).abs();
+            if spread <= 1e-12 * best_f.abs().max(f64::MIN_POSITIVE) {
                 break;
             }
         }
 
         let mut centroid = vec![0.0_f64; k];
-        for (v, _) in &simplex[..k] {
+        for (v, _) in rest {
             for (c, &x) in centroid.iter_mut().zip(v.iter()) {
                 *c += x;
             }
@@ -89,33 +110,39 @@ where
             *c /= k as f64;
         }
 
-        let worst = &simplex[k].0;
-        let mut xr: Vec<f64> = centroid.iter().zip(worst.iter()).map(|(c, w)| c + (c - w)).collect();
+        let worst_v = &worst_entry.0;
+        let mut xr: Vec<f64> = centroid.iter().zip(worst_v.iter()).map(|(c, w)| c + (c - w)).collect();
         layout.project_u_feasible(&mut xr);
         let fr = eval_obj(&xr);
         evals += 1;
 
-        if fr < simplex[0].1 {
+        if fr < best_f {
             let mut xe: Vec<f64> = centroid.iter().zip(xr.iter()).map(|(c, r)| c + 2.0 * (r - c)).collect();
             layout.project_u_feasible(&mut xe);
             let fe = eval_obj(&xe);
             evals += 1;
-            simplex[k] = if fe < fr { (xe, fe) } else { (xr, fr) };
-        } else if fr < simplex[k - 1].1 {
-            simplex[k] = (xr, fr);
+            if let Some(last) = simplex.last_mut() {
+                *last = if fe < fr { (xe, fe) } else { (xr, fr) };
+            }
+        } else if fr < second_worst_f {
+            if let Some(last) = simplex.last_mut() {
+                *last = (xr, fr);
+            }
         } else {
-            let use_outside = fr < simplex[k].1;
-            let base = if use_outside { &xr } else { &simplex[k].0 };
-            let f_base = if use_outside { fr } else { simplex[k].1 };
+            let use_outside = fr < worst_f;
+            let base = if use_outside { xr.as_slice() } else { worst_v.as_slice() };
+            let f_base = if use_outside { fr } else { worst_f };
             let mut xc: Vec<f64> = centroid.iter().zip(base.iter()).map(|(c, b)| c + 0.5 * (b - c)).collect();
             layout.project_u_feasible(&mut xc);
             let fc = eval_obj(&xc);
             evals += 1;
             if fc <= f_base {
-                simplex[k] = (xc, fc);
-            } else {
-                let best = simplex[0].0.clone();
-                for vert in simplex.iter_mut().take(k + 1).skip(1) {
+                if let Some(last) = simplex.last_mut() {
+                    *last = (xc, fc);
+                }
+            } else if let Some((best_entry, tail)) = simplex.split_first_mut() {
+                let best = &best_entry.0;
+                for vert in tail {
                     if is_cancelled(cancelled) || dsl_budget_error().is_some() {
                         return None;
                     }
@@ -134,8 +161,10 @@ where
         return None;
     }
     simplex.sort_by(|a, b| a.1.total_cmp(&b.1));
-    if simplex[0].1.is_finite() {
-        let mut best = simplex[0].0.clone();
+    if let Some((best_vec, best_f)) = simplex.first()
+        && best_f.is_finite()
+    {
+        let mut best = best_vec.clone();
         layout.project_u_feasible(&mut best);
         Some(best)
     } else {

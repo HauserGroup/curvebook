@@ -634,7 +634,9 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
         let denom = (n_finite as f64) + 0.25;
         for (rank, &(orig_idx, _)) in finite_order.iter().enumerate() {
             let prob = ((rank as f64) + 0.625) / denom;
-            qq_quantiles[orig_idx] = norm_ppf(prob).unwrap_or(f64::NAN);
+            if let Some(slot) = qq_quantiles.get_mut(orig_idx) {
+                *slot = norm_ppf(prob).unwrap_or(f64::NAN);
+            }
         }
     }
 
@@ -651,9 +653,8 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
     let mut flat_idx = 0_usize;
     for ds in &active_datasets {
         let ds_label = ds_names.get(&ds.data_set_index).cloned().unwrap_or_else(|| format!("DS{}", ds.data_set_index + 1));
-        for i in 0..ds.y_hat.len() {
+        for (i, &yh) in ds.y_hat.iter().enumerate() {
             let lbl = if multi_ds { format!("{ds_label} #{}", i + 1) } else { format!("Pt {}", i + 1) };
-            let yh = ds.y_hat[i];
             let res = ds.residuals.get(i).copied().unwrap_or(f64::NAN);
             let w_res = ds.weighted_residuals.get(i).copied().unwrap_or(f64::NAN);
             let stud_cell = if fit.is_robust_cauchy() {
@@ -661,7 +662,7 @@ pub(super) fn append_nonlinear_residuals_tab(result: &mut ResultSheet, fit: &Non
             } else {
                 num_cell(ds.studentized_residuals.get(i).copied().unwrap_or(f64::NAN))
             };
-            let qq = qq_quantiles[flat_idx];
+            let qq = qq_quantiles.get(flat_idx).copied().unwrap_or(f64::NAN);
             tab.push_row(lbl, [num_cell(yh), num_cell(res), num_cell(w_res), stud_cell, num_cell(qq), text_cell(ds_label.clone())]);
             flat_idx += 1;
         }
@@ -686,7 +687,7 @@ pub(super) fn append_nonlinear_covariance_tab(result: &mut ResultSheet, fit: &No
     }
     let ds_names = dataset_display_names(fit);
     let partial = fit.has_partial_independent_convergence();
-    let keep_indices: Vec<usize> = fit
+    let (keep_indices, labels): (Vec<usize>, Vec<String>) = fit
         .parameters
         .iter()
         .enumerate()
@@ -696,18 +697,11 @@ pub(super) fn append_nonlinear_covariance_tab(result: &mut ResultSheet, fit: &No
                     .and_then(|idx| fit.datasets.iter().find(|d| d.data_set_index == idx))
                     .is_none_or(FittedDatasetResult::is_converged_or_ambiguous)
         })
-        .map(|(idx, _)| idx)
-        .collect();
+        .map(|(idx, p)| (idx, parameter_display_label(fit, &ds_names, &p.name, p.dataset_index)))
+        .unzip();
     if keep_indices.is_empty() {
         return;
     }
-    let labels: Vec<String> = keep_indices
-        .iter()
-        .map(|&idx| {
-            let p = &fit.parameters[idx];
-            parameter_display_label(fit, &ds_names, &p.name, p.dataset_index)
-        })
-        .collect();
     let mut tab = TabBuilder::new("nonlinear_covariance", "Covariance Matrix", ResultTabKind::CovarianceMatrix)
         .headers(labels.iter().map(String::as_str))
         .footnote(format!("Numerical rank: {}/{}", fit.covariance.numerical_rank, keep_indices.len()));

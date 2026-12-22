@@ -132,8 +132,8 @@ fn decode_entities(input: &str, html5_attr: bool) -> String {
         return input.to_owned();
     }
     let (bytes, mut out, mut i) = (input.as_bytes(), String::with_capacity(input.len()), 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'&'
+    while let Some(&b) = bytes.get(i) {
+        if b == b'&'
             && let Some((ch, next_i)) = try_decode_entity_at(input, bytes, i, html5_attr)
         {
             out.push(ch);
@@ -178,7 +178,7 @@ fn try_decode_entity_at(input: &str, bytes: &[u8], amp: usize, html5_attr: bool)
         return Some((ch, next_i));
     }
     let mut j = start;
-    while j < bytes.len() && j - start <= 16 && bytes[j].is_ascii_alphanumeric() {
+    while j - start <= 16 && bytes.get(j).is_some_and(u8::is_ascii_alphanumeric) {
         j += 1;
     }
     if j == start || bytes.get(j) != Some(&b';') {

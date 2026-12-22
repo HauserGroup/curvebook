@@ -23,7 +23,7 @@ const fn landing(rel_path: &'static str, label: &'static str, description: &'sta
     LandingPageSpec { rel_path, label, description }
 }
 
-pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &[
+const LANDING_PAGE_SPECS_ARRAY: [LandingPageSpec; 11] = [
     landing("index.html", "CurveBook home", "Overview, feature summary with links into the manual, and Beta release downloads."),
     landing(
         "open-pzfx-files.html",
@@ -73,19 +73,15 @@ pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &[
     landing("privacy.html", "Privacy Policy", "Local-first architecture, zero telemetry, no outbound network connections, and no auto-updater."),
 ];
 
-pub const LANDING_PAGES: &[&str] = &[
-    LANDING_PAGE_SPECS[0].rel_path,
-    LANDING_PAGE_SPECS[1].rel_path,
-    LANDING_PAGE_SPECS[2].rel_path,
-    LANDING_PAGE_SPECS[3].rel_path,
-    LANDING_PAGE_SPECS[4].rel_path,
-    LANDING_PAGE_SPECS[5].rel_path,
-    LANDING_PAGE_SPECS[6].rel_path,
-    LANDING_PAGE_SPECS[7].rel_path,
-    LANDING_PAGE_SPECS[8].rel_path,
-    LANDING_PAGE_SPECS[9].rel_path,
-    LANDING_PAGE_SPECS[10].rel_path,
-];
+#[cfg_attr(not(feature = "docs-site"), allow(dead_code))]
+pub const LANDING_PAGE_SPECS: &[LandingPageSpec] = &LANDING_PAGE_SPECS_ARRAY;
+
+const LANDING_PAGES_ARRAY: [&str; 11] = {
+    let [p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10] = &LANDING_PAGE_SPECS_ARRAY;
+    [p0.rel_path, p1.rel_path, p2.rel_path, p3.rel_path, p4.rel_path, p5.rel_path, p6.rel_path, p7.rel_path, p8.rel_path, p9.rel_path, p10.rel_path]
+};
+
+pub const LANDING_PAGES: &[&str] = &LANDING_PAGES_ARRAY;
 pub const COMMITTED_SITE_FILES: &[&str] = &["404.html", "site.css"];
 pub const GENERATED_SITE_FILES: &[&str] = &["sitemap.xml", "llms.txt", "llms-full.txt", "agents.md", "skill.md", ".well-known/mcp/server-card.json"];
 pub const MANUAL_ROOT_SUBDIR: &str = "_root";

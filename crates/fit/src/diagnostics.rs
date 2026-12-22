@@ -333,8 +333,7 @@ fn compute_rank_deficient_xtx_inv(j_scaled: &DenseMatrix, col_norms: &[f64]) -> 
     let mut inv = DenseMatrix::zeros(p, p)?;
     let mut deps = Vec::with_capacity(p);
     let mut unidentifiable = vec![false; p];
-    for i in 0..p {
-        let di = col_norms[i];
+    for (i, (&di, unid_slot)) in col_norms.iter().zip(unidentifiable.iter_mut()).enumerate() {
         let range_norm_sq: f64 = (0..r_sv)
             .map(|m| {
                 let v = sv_scaled.v.get(i, m).unwrap_or(0.0);
@@ -344,7 +343,7 @@ fn compute_rank_deficient_xtx_inv(j_scaled: &DenseMatrix, col_norms: &[f64]) -> 
         let null_proj_sq = (1.0 - range_norm_sq).max(0.0);
         let diag_prod = inv_scaled.get(i, i).unwrap_or(f64::NAN);
         let is_unid = di == 0.0 || !di.is_finite() || null_proj_sq > 1e-8 || !diag_prod.is_finite();
-        unidentifiable[i] = is_unid;
+        *unid_slot = is_unid;
         let dep = if is_unid {
             1.0
         } else if diag_prod <= 1.0 {
@@ -354,12 +353,10 @@ fn compute_rank_deficient_xtx_inv(j_scaled: &DenseMatrix, col_norms: &[f64]) -> 
         };
         deps.push(dep);
     }
-    for i in 0..p {
-        let di = col_norms[i];
-        for j in 0..p {
-            let dj = col_norms[j];
+    for (i, (&di, &unid_i)) in col_norms.iter().zip(unidentifiable.iter()).enumerate() {
+        for (j, (&dj, &unid_j)) in col_norms.iter().zip(unidentifiable.iter()).enumerate() {
             if let Some(slot) = inv.get_mut(i, j) {
-                *slot = if unidentifiable[i] || unidentifiable[j] || di <= 0.0 || dj <= 0.0 || !di.is_finite() || !dj.is_finite() {
+                *slot = if unid_i || unid_j || di <= 0.0 || dj <= 0.0 || !di.is_finite() || !dj.is_finite() {
                     f64::NAN
                 } else {
                     (inv_scaled.get(i, j).unwrap_or(f64::NAN) / di) / dj
@@ -410,8 +407,7 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
         let inv_scaled = pqr.xtx_inverse()?;
         let mut inv = DenseMatrix::zeros(p, p)?;
         let mut deps = Vec::with_capacity(p);
-        for i in 0..p {
-            let di = col_norms[i];
+        for (i, &di) in col_norms.iter().enumerate() {
             let diag_prod = inv_scaled.get(i, i).unwrap_or(1.0);
             let dep = if !diag_prod.is_finite() {
                 1.0
@@ -421,8 +417,7 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
                 (1.0 - 1.0 / diag_prod).clamp_or_lo(0.0, 1.0)
             };
             deps.push(dep);
-            for j in 0..p {
-                let dj = col_norms[j];
+            for (j, &dj) in col_norms.iter().enumerate() {
                 if let Some(slot) = inv.get_mut(i, j) {
                     *slot = if di > 0.0 && dj > 0.0 { (inv_scaled.get(i, j).unwrap_or(0.0) / di) / dj } else { f64::NAN };
                 }
@@ -438,7 +433,7 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
     let mut ci_lo = Vec::with_capacity(p);
     let mut ci_hi = Vec::with_capacity(p);
 
-    for i in 0..p {
+    for (i, (&theta_i, cov_row)) in theta.iter().zip(cov_vec.iter_mut()).enumerate() {
         let se_i = if sigma2.is_finite() {
             let raw_var = sigma2 * xtx_inv.get(i, i).unwrap_or(f64::NAN);
             if raw_var.is_finite() {
@@ -456,23 +451,23 @@ fn compute_covariance_from_scale(j_mat: &DenseMatrix, sigma2: f64, crit: f64, th
         };
         se.push(se_i);
         let half = if crit.is_finite() && se_i.is_finite() { crit * se_i } else { f64::NAN };
-        ci_lo.push(theta[i] - half);
-        ci_hi.push(theta[i] + half);
-        for (j, cell) in cov_vec[i].iter_mut().enumerate().take(p) {
+        ci_lo.push(theta_i - half);
+        ci_hi.push(theta_i + half);
+        for (j, cell) in cov_row.iter_mut().enumerate().take(p) {
             let raw_cov = if sigma2.is_finite() { sigma2 * xtx_inv.get(i, j).unwrap_or(f64::NAN) } else { f64::NAN };
             *cell = if raw_cov.is_finite() { raw_cov } else { f64::NAN };
         }
     }
 
-    for i in 0..p {
-        for j in 0..p {
-            let denom = se[i] * se[j];
-            corr_vec[i][j] = if !sigma2.is_finite() || !se[i].is_finite() || !se[j].is_finite() {
+    for (i, ((&se_i, cov_row), corr_row)) in se.iter().zip(cov_vec.iter()).zip(corr_vec.iter_mut()).enumerate() {
+        for (j, ((&se_j, &cov_ij), corr_cell)) in se.iter().zip(cov_row.iter()).zip(corr_row.iter_mut()).enumerate() {
+            let denom = se_i * se_j;
+            *corr_cell = if !sigma2.is_finite() || !se_i.is_finite() || !se_j.is_finite() {
                 f64::NAN
             } else if i == j {
                 1.0
-            } else if denom > 0.0 && denom.is_finite() && cov_vec[i][j].is_finite() {
-                (cov_vec[i][j] / denom).clamp_or_lo(-1.0, 1.0)
+            } else if denom > 0.0 && denom.is_finite() && cov_ij.is_finite() {
+                (cov_ij / denom).clamp_or_lo(-1.0, 1.0)
             } else {
                 0.0
             };
@@ -578,9 +573,11 @@ where
                 let l_ik = cov_unscaled.get(i, k).unwrap_or(f64::NAN);
                 for l in 0..p {
                     let l_il = cov_unscaled.get(i, l).unwrap_or(f64::NAN);
-                    let w_jkl = w_flat[(j * p + k) * p + l];
-                    let w_kjl = w_flat[(k * p + j) * p + l];
-                    let w_ljk = w_flat[(l * p + j) * p + k];
+                    let (Some(&w_jkl), Some(&w_kjl), Some(&w_ljk)) =
+                        (w_flat.get((j * p + k) * p + l), w_flat.get((k * p + j) * p + l), w_flat.get((l * p + j) * p + k))
+                    else {
+                        return vec![f64::NAN; p];
+                    };
                     s_acc.add(l_ij * l_ik * l_il * (w_jkl + w_kjl + w_ljk));
                 }
             }
@@ -609,15 +606,17 @@ impl<'a> HougaardAccum<'a> {
         for acc in &mut self.accs {
             *acc = NeumaierSum::new();
         }
-        for m in 0..self.n {
-            let d2 = ((fp[m] - f0[m]) - (f0[m] - fm[m])) * inv_h2;
-            let wd = self.sqrt_weights[m] * d2;
+        for (m, (((&fp_m, &f0_m), &fm_m), &sw_m)) in fp.iter().zip(f0.iter()).zip(fm.iter()).zip(self.sqrt_weights.iter()).enumerate().take(self.n) {
+            let d2 = ((fp_m - f0_m) - (f0_m - fm_m)) * inv_h2;
+            let wd = sw_m * d2;
             for (g, acc) in self.accs.iter_mut().enumerate() {
                 acc.add(self.j_mat.get(m, g).unwrap_or(0.0) * wd);
             }
         }
         for (g, acc) in self.accs.iter().enumerate() {
-            self.w_flat[(g * self.p + j) * self.p + j] = acc.total();
+            if let Some(slot) = self.w_flat.get_mut((g * self.p + j) * self.p + j) {
+                *slot = acc.total();
+            }
         }
     }
 
@@ -627,17 +626,23 @@ impl<'a> HougaardAccum<'a> {
         for acc in &mut self.accs {
             *acc = NeumaierSum::new();
         }
-        for m in 0..self.n {
-            let d2 = (fpp[m] - fpm[m] - fmp[m] + fmm[m]) * inv_4hk;
-            let wd = self.sqrt_weights[m] * d2;
+        for (m, ((((&fpp_m, &fpm_m), &fmp_m), &fmm_m), &sw_m)) in
+            fpp.iter().zip(fpm.iter()).zip(fmp.iter()).zip(fmm.iter()).zip(self.sqrt_weights.iter()).enumerate().take(self.n)
+        {
+            let d2 = (fpp_m - fpm_m - fmp_m + fmm_m) * inv_4hk;
+            let wd = sw_m * d2;
             for (g, acc) in self.accs.iter_mut().enumerate() {
                 acc.add(self.j_mat.get(m, g).unwrap_or(0.0) * wd);
             }
         }
         for (g, acc) in self.accs.iter().enumerate() {
             let val = acc.total();
-            self.w_flat[(g * self.p + j) * self.p + k] = val;
-            self.w_flat[(g * self.p + k) * self.p + j] = val;
+            if let Some(slot) = self.w_flat.get_mut((g * self.p + j) * self.p + k) {
+                *slot = val;
+            }
+            if let Some(slot) = self.w_flat.get_mut((g * self.p + k) * self.p + j) {
+                *slot = val;
+            }
         }
     }
 }
@@ -664,41 +669,39 @@ where
     let mut fmp = vec![0.0_f64; n];
     let mut fmm = vec![0.0_f64; n];
 
-    for j in 0..p {
-        let hj = steps[j];
-        work[j] = theta[j] + hj;
+    for (j, (&tj, &hj)) in theta.iter().zip(steps.iter()).enumerate() {
+        *work.get_mut(j)? = tj + hj;
         if !eval_into(&work, &mut fp) {
             return None;
         }
-        work[j] = theta[j] - hj;
+        *work.get_mut(j)? = tj - hj;
         if !eval_into(&work, &mut fm) {
             return None;
         }
-        work[j] = theta[j];
+        *work.get_mut(j)? = tj;
         accum.record_diag(j, 1.0 / (hj * hj), f0, &fp, &fm);
 
-        for k in (j + 1)..p {
-            let hk = steps[k];
-            work[j] = theta[j] + hj;
-            work[k] = theta[k] + hk;
+        for (k, (&tk, &hk)) in theta.iter().zip(steps.iter()).enumerate().skip(j + 1) {
+            *work.get_mut(j)? = tj + hj;
+            *work.get_mut(k)? = tk + hk;
             if !eval_into(&work, &mut fp) {
                 return None;
             }
-            work[k] = theta[k] - hk;
+            *work.get_mut(k)? = tk - hk;
             if !eval_into(&work, &mut fm) {
                 return None;
             }
-            work[j] = theta[j] - hj;
-            work[k] = theta[k] + hk;
+            *work.get_mut(j)? = tj - hj;
+            *work.get_mut(k)? = tk + hk;
             if !eval_into(&work, &mut fmp) {
                 return None;
             }
-            work[k] = theta[k] - hk;
+            *work.get_mut(k)? = tk - hk;
             if !eval_into(&work, &mut fmm) {
                 return None;
             }
-            work[j] = theta[j];
-            work[k] = theta[k];
+            *work.get_mut(j)? = tj;
+            *work.get_mut(k)? = tk;
             accum.record_mixed((j, k), 1.0 / (4.0 * hj * hk), [&fp, &fm, &fmp, &fmm]);
         }
     }
@@ -859,13 +862,13 @@ where
     let p = theta_hat.len();
     let mut out = Vec::with_capacity(p);
 
-    for k in 0..p {
+    for (k, &theta_k) in theta_hat.iter().enumerate() {
         if cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             out.resize(p, (CiBound::Open, CiBound::Open));
             return out;
         }
         let se_k = cov_diag.standard_errors.get(k).copied().unwrap_or(f64::NAN);
-        let base_step = if se_k.is_finite() && se_k > 0.0 { step_crit * se_k } else { 0.1 * theta_hat[k].abs().max(1e-12) };
+        let base_step = if se_k.is_finite() && se_k > 0.0 { step_crit * se_k } else { 0.1 * theta_k.abs().max(1e-12) };
         let (lb, ub) = bounds.get(k).copied().unwrap_or((None, None));
         let lo_ctx =
             ProfileRayCtx { k, dir: -1.0, theta_hat, ss_min, ss_crit, base_step, box_limit: lb, cov: &cov_diag.covariance_matrix, cancelled };
@@ -975,13 +978,16 @@ where
 
 fn tangent_warm_start(ctx: &ProfileRayCtx<'_>, cand: f64, base: &[f64]) -> Vec<f64> {
     let mut warm = base.to_vec();
+    let Some(&theta_k) = ctx.theta_hat.get(ctx.k) else {
+        return warm;
+    };
     let cov_kk = ctx.cov.get(ctx.k).and_then(|r| r.get(ctx.k)).copied().unwrap_or(0.0);
-    let delta = cand - ctx.theta_hat[ctx.k];
+    let delta = cand - theta_k;
     if cov_kk > 0.0 && cov_kk.is_finite() {
-        for (j, slot) in warm.iter_mut().enumerate() {
+        for (j, (slot, &theta_j)) in warm.iter_mut().zip(ctx.theta_hat.iter()).enumerate() {
             if j != ctx.k {
                 let cov_jk = ctx.cov.get(j).and_then(|r| r.get(ctx.k)).copied().unwrap_or(0.0);
-                let extrapolated = ctx.theta_hat[j] + (cov_jk / cov_kk) * delta;
+                let extrapolated = theta_j + (cov_jk / cov_kk) * delta;
                 if extrapolated.is_finite() {
                     *slot = extrapolated;
                 }
@@ -1004,12 +1010,15 @@ where
     F: FnMut(usize, f64, &[f64]) -> Option<ProfileStep>,
 {
     let k = ctx.k;
+    let Some(&theta_k) = ctx.theta_hat.get(k) else {
+        return CiBound::Open;
+    };
     let target_rise = (ctx.ss_crit - ctx.ss_min).max(0.0);
     let mono_tol = 1e-4 * target_rise.max(1e-12 * ctx.ss_min.abs());
-    let mut prev_val = ctx.theta_hat[k];
+    let mut prev_val = theta_k;
     let mut prev_diff = ctx.ss_min - ctx.ss_crit;
     let mut prev_warm = ctx.theta_hat.to_vec();
-    let min_step = if ctx.theta_hat[k] != 0.0 { 1e-12 * ctx.theta_hat[k].abs() } else { f64::MIN_POSITIVE };
+    let min_step = if theta_k != 0.0 { 1e-12 * theta_k.abs() } else { f64::MIN_POSITIVE };
     let mut step = ctx.base_step.max(min_step);
     let mut bracket: Option<ProfileBracket> = None;
     let mut last_ss = ctx.ss_min;
@@ -1019,7 +1028,7 @@ where
         if ctx.cancelled.is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed)) {
             return CiBound::Open;
         }
-        let (cand, hit_box) = clamp_to_box(ctx.theta_hat[k] + ctx.dir * step, ctx.dir, ctx.box_limit);
+        let (cand, hit_box) = clamp_to_box(theta_k + ctx.dir * step, ctx.dir, ctx.box_limit);
         if (cand - prev_val).abs() <= 1e-15 * prev_val.abs().max(ctx.base_step).max(f64::MIN_POSITIVE) && hit_box {
             return CiBound::Open;
         }
@@ -1257,7 +1266,7 @@ pub fn runs_test_at_alpha(residuals: &[f64], alpha: f64) -> RunsTestResult {
 
     let mut runs = 1_usize;
     for pair in signs.windows(2) {
-        if pair[0] != pair[1] {
+        if matches!(pair, [a, b] if a != b) {
             runs += 1;
         }
     }
@@ -1310,8 +1319,8 @@ pub(crate) fn combine_runs_tests(per_dataset: &[RunsTestResult], alpha: f64) -> 
     if per_dataset.is_empty() {
         return None;
     }
-    if per_dataset.len() == 1 {
-        let mut single = per_dataset[0].clone();
+    if let [only] = per_dataset {
+        let mut single = only.clone();
         single.deviates_significantly = single.p_too_few_runs < alpha;
         return Some(single);
     }
@@ -1388,8 +1397,8 @@ fn stratified_runs_pmf(per_dataset: &[RunsTestResult]) -> Vec<f64> {
             if pa == 0.0 {
                 continue;
             }
-            for (j, &pb) in stratum.iter().enumerate() {
-                next[i + j] += pa * pb;
+            for (dst, &pb) in next.iter_mut().skip(i).zip(stratum.iter()) {
+                *dst += pa * pb;
             }
         }
         dist = next;
@@ -1767,7 +1776,9 @@ pub(crate) fn rout_detect_outliers_core(
     let core = math_rout_detect_outliers_core(weighted_residuals, k_free, fdr_q_percent, rsdr_floor)?;
 
     let mut audit = Vec::with_capacity(n);
-    for (idx, pt) in points.iter().enumerate() {
+    for (idx, ((((pt, &res), &p_val), &q_val), &is_out)) in
+        points.iter().zip(weighted_residuals.iter()).zip(core.p_values.iter()).zip(core.q_values.iter()).zip(core.is_outlier.iter()).enumerate()
+    {
         audit.push(RoutPointAudit {
             index: idx,
             data_set_index: pt.data_set_index,
@@ -1775,10 +1786,10 @@ pub(crate) fn rout_detect_outliers_core(
             source_subcolumn: pt.source_subcolumn,
             x0: pt.x0(),
             y: pt.y,
-            residual: weighted_residuals[idx],
-            p_value: core.p_values[idx],
-            q_value: core.q_values[idx],
-            is_outlier: core.is_outlier[idx],
+            residual: res,
+            p_value: p_val,
+            q_value: q_val,
+            is_outlier: is_out,
         });
     }
 

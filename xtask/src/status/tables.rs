@@ -148,8 +148,10 @@ pub(super) fn count_ui_command_specs_in_source(src: &str) -> Option<usize> {
 fn cell_contains_number(row: &str, needle: &str) -> bool {
     let cell = row.split('|').nth(2).unwrap_or(row);
     let bytes = cell.as_bytes();
-    cell.match_indices(needle)
-        .any(|(p, _)| (p == 0 || !bytes[p - 1].is_ascii_digit()) && bytes.get(p + needle.len()).is_none_or(|b| !b.is_ascii_digit()))
+    cell.match_indices(needle).any(|(p, _)| {
+        p.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|b| !b.is_ascii_digit())
+            && bytes.get(p + needle.len()).is_none_or(|b| !b.is_ascii_digit())
+    })
 }
 
 fn read_doc(root: &Path, rel: &str, violations: &mut Vec<EvidenceViolation>) -> Option<String> {
