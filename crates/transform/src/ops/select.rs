@@ -117,18 +117,18 @@ pub fn execute_select_and_rearrange(
         )?;
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &pivot_out.coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &pivot_out.coord_map);
-        return finalize_select_output(
+        return finalize_select_output(SelectOutputInput {
             id,
             title,
-            pivot_out.archetype,
-            remapped_notes,
-            remapped_origins,
-            row_count,
-            mv_filtered.row_count(),
+            projected: pivot_out.archetype,
+            projected_notes: remapped_notes,
+            projected_origins: remapped_origins,
+            original_rows: row_count,
+            selected_rows: mv_filtered.row_count(),
             target_archetype,
-            derived_columns.len(),
-            pivot_out.warnings,
-        );
+            derived_count: derived_columns.len(),
+            warnings: pivot_out.warnings,
+        });
     }
 
     let custom_row_titles = options.row_title_column.map(|c| extract_column_labels(&working.archetype, c));
@@ -141,18 +141,18 @@ pub fn execute_select_and_rearrange(
     {
         let remapped_notes = remap_via_coord_map(&working.exclusion_notes, &coord_map);
         let remapped_origins = remap_via_coord_map(&working.plate_well_origins, &coord_map);
-        return finalize_select_output(
+        return finalize_select_output(SelectOutputInput {
             id,
             title,
             projected,
-            remapped_notes,
-            remapped_origins,
-            row_count,
-            kept_count,
+            projected_notes: remapped_notes,
+            projected_origins: remapped_origins,
+            original_rows: row_count,
+            selected_rows: kept_count,
             target_archetype,
-            derived_columns.len(),
+            derived_count: derived_columns.len(),
             warnings,
-        );
+        });
     }
 
     let effective_output_cols = exclude_label_cols(&output_cols, options.row_title_column, options.subject_column)?;
@@ -175,18 +175,18 @@ pub fn execute_select_and_rearrange(
 
     apply_post_rearrange_labels(&mut projected, &source.title, custom_row_titles, subject_row_titles, options.include_variable_name_prefixes);
 
-    finalize_select_output(
+    finalize_select_output(SelectOutputInput {
         id,
         title,
         projected,
         projected_notes,
         projected_origins,
-        row_count,
-        kept_count,
+        original_rows: row_count,
+        selected_rows: kept_count,
         target_archetype,
-        derived_columns.len(),
+        derived_count: derived_columns.len(),
         warnings,
-    )
+    })
 }
 
 fn prepare_select_input(
@@ -392,12 +392,14 @@ fn try_mv_specialized_rearrange(
     {
         return Ok(Some(rearrange_mv_by_subject(
             mv,
-            output_cols,
-            subj_col,
-            options.row_title_column,
-            target_archetype,
-            options.include_variable_name_prefixes,
-            coord_filter,
+            SubjectRearrangeSpec {
+                output_cols,
+                subject_col: subj_col,
+                row_title_col: options.row_title_column,
+                target: target_archetype,
+                include_prefixes: options.include_variable_name_prefixes,
+                coord_filter,
+            },
             warnings,
         )?));
     }
@@ -492,8 +494,7 @@ fn apply_post_rearrange_labels(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finalize_select_output(
+struct SelectOutputInput {
     id: String,
     title: String,
     projected: TableArchetype,
@@ -504,7 +505,21 @@ fn finalize_select_output(
     target_archetype: TableKind,
     derived_count: usize,
     warnings: Vec<String>,
-) -> Result<TransformOutput, TransformError> {
+}
+
+fn finalize_select_output(input: SelectOutputInput) -> Result<TransformOutput, TransformError> {
+    let SelectOutputInput {
+        id,
+        title,
+        projected,
+        projected_notes,
+        projected_origins,
+        original_rows,
+        selected_rows,
+        target_archetype,
+        derived_count,
+        warnings,
+    } = input;
     let mut out = DataSheet::new(id, title, projected)?;
     out.exclusion_notes = projected_notes;
     out.prune_stale_exclusion_notes();
@@ -628,17 +643,21 @@ fn rearrange_mv_to_contingency(
     Ok((out.archetype, out.coord_map))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rearrange_mv_by_subject(
-    mv: &MultipleVariablesTable,
-    output_cols: &[usize],
+struct SubjectRearrangeSpec<'a> {
+    output_cols: &'a [usize],
     subject_col: usize,
     row_title_col: Option<usize>,
     target: TableKind,
     include_prefixes: bool,
-    coord_filter: CoordFilter<'_>,
+    coord_filter: CoordFilter<'a>,
+}
+
+fn rearrange_mv_by_subject(
+    mv: &MultipleVariablesTable,
+    spec: SubjectRearrangeSpec<'_>,
     warnings: &mut Vec<String>,
 ) -> Result<(TableArchetype, BTreeMap<CellCoord, CellCoord>), TransformError> {
+    let SubjectRearrangeSpec { output_cols, subject_col, row_title_col, target, include_prefixes, coord_filter } = spec;
     let remaining: Vec<usize> = output_cols.iter().copied().filter(|&c| c != subject_col && Some(c) != row_title_col).collect();
 
     let is_numeric_var = |c: usize| -> bool {

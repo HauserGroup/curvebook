@@ -284,24 +284,30 @@ pub struct TabularSplitBlock<R> {
     pub rows: Vec<R>,
 }
 
-/// Partition `rows` into ordered blocks keyed by `disc_col`, removing `disc_col` from both
+/// Column-splitting configuration for [`split_tabular_rows_by_column`].
+#[derive(Debug, Clone, Copy)]
+pub struct TabularSplitSpec<'a> {
+    pub disc_col: usize,
+    pub raw_disc_col: usize,
+    pub total_cols: usize,
+    pub step: usize,
+    pub source_label: &'a str,
+    pub context_desc: &'a str,
+}
+
+/// Partition `rows` into ordered blocks keyed by `spec.disc_col`, removing `spec.disc_col` from both
 /// `headers` and each kept row, skipping all-empty rows, warning on unlabeled non-empty rows,
-/// and decimating each block by `step`.
-#[allow(clippy::too_many_arguments)]
+/// and decimating each block by `spec.step`.
 pub fn split_tabular_rows_by_column<H, R>(
     mut headers: Vec<H>,
     rows: Vec<R>,
-    disc_col: usize,
-    raw_disc_col: usize,
-    total_cols: usize,
-    step: usize,
-    source_label: &str,
-    context_desc: &str,
+    spec: &TabularSplitSpec<'_>,
     warnings: &mut Vec<ImportWarning>,
     mut cell_label: impl FnMut(&R, usize) -> String,
     mut row_is_empty: impl FnMut(&R) -> bool,
     mut remove_col: impl FnMut(&mut R, usize),
 ) -> Result<(Vec<H>, Vec<TabularSplitBlock<R>>), FormatError> {
+    let TabularSplitSpec { disc_col, raw_disc_col, total_cols, step, source_label, context_desc } = *spec;
     if disc_col >= total_cols {
         return Err(FormatError::InvalidPipeline {
             reason: format!("`split_by_column` index {raw_disc_col} is out of bounds for {total_cols}-column {context_desc}"),
@@ -350,20 +356,26 @@ pub fn split_tabular_rows_by_column<H, R>(
     Ok((headers, blocks))
 }
 
-/// Filter `rows` to those whose `rel_col` label equals `rm.equals.trim()`, optionally dropping
-/// `rel_col` from both `headers` and each kept row, and decimating the result by `step`.
-#[allow(clippy::too_many_arguments)]
+/// Row-matching configuration for [`filter_tabular_rows_by_match`].
+#[derive(Debug, Clone, Copy)]
+pub struct TabularMatchFilterSpec<'a> {
+    pub filter: &'a ColumnEqualsFilter,
+    pub rel_col: usize,
+    pub total_cols: usize,
+    pub step: usize,
+    pub context_desc: &'a str,
+}
+
+/// Filter `rows` to those whose `spec.rel_col` label equals `spec.filter.equals.trim()`, optionally
+/// dropping `spec.rel_col` from both `headers` and each kept row, and decimating the result by `spec.step`.
 pub fn filter_tabular_rows_by_match<H, R>(
     mut headers: Vec<H>,
     rows: Vec<R>,
-    rm: &ColumnEqualsFilter,
-    rel_col: usize,
-    total_cols: usize,
-    step: usize,
-    context_desc: &str,
+    spec: &TabularMatchFilterSpec<'_>,
     mut cell_label: impl FnMut(&R, usize) -> String,
     mut remove_col: impl FnMut(&mut R, usize),
 ) -> Result<(Vec<H>, Vec<R>, usize), FormatError> {
+    let TabularMatchFilterSpec { filter: rm, rel_col, total_cols, step, context_desc } = *spec;
     if rel_col >= total_cols {
         return Err(FormatError::InvalidPipeline {
             reason: format!("`row_match.column` index {} is out of bounds for {total_cols}-column {context_desc}", rm.column),
@@ -419,7 +431,6 @@ pub trait TabularGridSource {
 ///
 /// Shared by both `csv.rs` and `xlsx/mod.rs` so header handling (`:suffix` stripping, `Group:Sub`
 /// nested grouping, XY X-subcolumn detection) and archetype population never drift (`CB-798`).
-#[allow(clippy::too_many_arguments)]
 pub fn assemble_tabular_datasheet<S: TabularGridSource>(
     id: SheetId,
     title: String,

@@ -75,6 +75,17 @@ pub(in crate::grid_view) fn grid_disabled_err(reason: impl Into<String>) -> curv
         .with_details(json!({ "disabled": true, "disabled_reason": msg }))
 }
 
+/// Input parameters for [`apply_type_text_to_x_cell`].
+pub(crate) struct TypeTextXCellInput<'a> {
+    pub(crate) sheet_id: &'a SheetId,
+    pub(crate) wid: Option<&'a str>,
+    pub(crate) x_row: usize,
+    pub(crate) x_subcol: usize,
+    pub(crate) text: &'a str,
+    pub(crate) clear_existing: bool,
+    pub(crate) commit_enter: bool,
+}
+
 /// Paste delimited/scalar text starting at `(x_row, x_subcol)` in the active X/Time column,
 /// spilling multi-column TSV into Y columns atomically on failure.
 pub(crate) fn paste_text_into_active_x_cell(
@@ -84,20 +95,11 @@ pub(crate) fn paste_text_into_active_x_cell(
     x_subcol: usize,
     text: &str,
 ) -> Result<Value, curvebook_engine::EngineError> {
-    apply_type_text_to_x_cell(app, sheet_id, None, x_row, x_subcol, text, true, false)
+    apply_type_text_to_x_cell(app, TypeTextXCellInput { sheet_id, wid: None, x_row, x_subcol, text, clear_existing: true, commit_enter: false })
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_type_text_to_x_cell(
-    app: &mut crate::UiApp,
-    sheet_id: &SheetId,
-    wid: Option<&str>,
-    x_row: usize,
-    x_subcol: usize,
-    text: &str,
-    clear_existing: bool,
-    commit_enter: bool,
-) -> Result<Value, curvebook_engine::EngineError> {
+pub(crate) fn apply_type_text_to_x_cell(app: &mut crate::UiApp, input: TypeTextXCellInput<'_>) -> Result<Value, curvebook_engine::EngineError> {
+    let TypeTextXCellInput { sheet_id, wid, x_row, x_subcol, text, clear_existing, commit_enter } = input;
     if app.inline_editor.active {
         crate::interaction::commit_inline_edit_if_active(app)
             .map_err(|msg| curvebook_engine::EngineError::with_code(curvebook_doc::ErrorCode::BadInput, msg))?;
@@ -516,7 +518,19 @@ mod tests {
         let xy = XyTable::new(SubcolumnMode::Single, 1, 3).unwrap();
         doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
         let mut app = crate::UiApp::from_session(Session::from_document(doc));
-        let err = apply_type_text_to_x_cell(&mut app, &SheetId::new("xy-1"), None, curvebook_doc::MAX_ROWS - 1, 0, "1\n2\n3", false, false);
+        let sheet_id = SheetId::new("xy-1");
+        let err = apply_type_text_to_x_cell(
+            &mut app,
+            TypeTextXCellInput {
+                sheet_id: &sheet_id,
+                wid: None,
+                x_row: curvebook_doc::MAX_ROWS - 1,
+                x_subcol: 0,
+                text: "1\n2\n3",
+                clear_existing: false,
+                commit_enter: false,
+            },
+        );
         assert!(err.is_err(), "multi-line X paste exceeding MAX_ROWS must fail before allocating");
     }
 }

@@ -7,6 +7,7 @@
 
 use curvebook_doc::ErrorCode;
 use curvebook_engine::EngineError;
+use curvebook_render::RenderTargetSpec;
 use serde_json::{Value, json};
 
 use crate::UiApp;
@@ -62,7 +63,17 @@ fn measure_screenshot_frame_len(payload: &Value, contract: ScreenshotWireContrac
     }
 }
 
-/// Finalize a `ui.screenshot` response payload while enforcing `max_line_bytes` (`AUD-13-12`)
+/// Encoded PNG screenshot and framing metadata for [`finalize_screenshot_payload_with_contract`].
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenshotPayloadInput<'a> {
+    pub region_raw: &'a str,
+    pub target: RenderTargetSpec,
+    pub png: &'a [u8],
+    pub validated_path: Option<&'a str>,
+    pub max_line_bytes: usize,
+}
+
+/// Finalize a `ui.screenshot` response payload while enforcing `input.max_line_bytes` (`AUD-13-12`)
 /// according to the host's [`ScreenshotWireContract`].
 ///
 /// - When inline `data_base64` fits within `max_line_bytes`: writes `validated_path` (if provided)
@@ -75,21 +86,16 @@ fn measure_screenshot_frame_len(payload: &Value, contract: ScreenshotWireContrac
 ///
 /// # Errors
 /// Returns [`EngineError`] on serialization failure, frame-budget overflow, or `write_file` error.
-#[allow(clippy::too_many_arguments)]
 pub fn finalize_screenshot_payload_with_contract<F>(
-    region_raw: &str,
-    width_px: u32,
-    height_px: u32,
-    dpi: u16,
-    png: &[u8],
-    validated_path: Option<&str>,
-    max_line_bytes: usize,
+    input: &ScreenshotPayloadInput<'_>,
     contract: ScreenshotWireContract<'_>,
     write_file: F,
 ) -> Result<Value, EngineError>
 where
     F: FnOnce(&str, &[u8]) -> Result<(), EngineError>,
 {
+    let ScreenshotPayloadInput { region_raw, target, png, validated_path, max_line_bytes } = *input;
+    let RenderTargetSpec { width_px, height_px, dpi } = target;
     let mut base_payload = json!({
         "region": region_raw,
         "width_px": width_px,

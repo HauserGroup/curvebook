@@ -54,8 +54,19 @@ mod ar1;
 mod multi_vc;
 mod random_intercept;
 
-pub(crate) use ar1::{Ar1RemlSpec, fit_ar1_rm_reml_with_options_and_core};
-pub use ar1::{fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options};
+pub(crate) use ar1::fit_ar1_rm_reml_with_options_and_core;
+pub use ar1::{Ar1RemlSpec, fit_ar1_rm_reml, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options};
+
+pub(crate) struct LongitudinalRemlInput<'a> {
+    pub(crate) x: &'a DenseMatrix,
+    pub(crate) y: &'a [f64],
+    pub(crate) cluster_ids: &'a [usize],
+    pub(crate) timepoint_ids: &'a [usize],
+    pub(crate) timepoint_labels: &'a [String],
+    pub(crate) terms: &'a [(&'a str, usize, usize)],
+    pub(crate) compact_timepoints: bool,
+    pub(crate) context: &'static str,
+}
 pub(crate) use multi_vc::{cluster_ids_to_g_matrix, fit_multi_vc_reml_with_policy_and_core};
 pub use multi_vc::{fit_multi_vc_reml, fit_multi_vc_reml_with_df_method, fit_multi_vc_reml_with_policy};
 pub use random_intercept::{fit_random_intercept_reml, fit_random_intercept_reml_with_df_method, fit_random_intercept_reml_with_policy};

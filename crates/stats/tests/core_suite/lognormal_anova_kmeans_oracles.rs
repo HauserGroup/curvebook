@@ -48,8 +48,8 @@ use curvebook_stats::anova::{
 use curvebook_stats::column::{PreferredDistribution, normality_battery};
 use curvebook_stats::formula_design::{CategoricalCoding, FormulaPredictorColumn, MAX_FORMULA_DESIGN_COLS, compile_formula_design};
 use curvebook_stats::lognormal::{
-    back_transform_pairwise_contrasts, lognormal_one_way_ordinary, lognormal_one_way_rm, lognormal_one_way_welch_bf, lognormal_welch_t_test,
-    multiple_row_lognormal_t_tests, one_sample_ratio_t_test,
+    MultipleRowLognormalOptions, back_transform_pairwise_contrasts, lognormal_one_way_ordinary, lognormal_one_way_rm, lognormal_one_way_welch_bf,
+    lognormal_welch_t_test, multiple_row_lognormal_t_tests, one_sample_ratio_t_test,
 };
 use curvebook_stats::multiplicity::{GroupComparisonInput, MultiplicityProcedure, compare_groups_with_procedure};
 use curvebook_stats::multivariate::kmeans_feature_anova;
@@ -582,7 +582,8 @@ fn oracle_multiple_row_lognormal_and_ratio_paired() {
     for (section_key, paired, welch) in
         [("unpaired_lognormal_equal_var", false, false), ("unpaired_lognormal_welch", false, true), ("ratio_paired", true, false)]
     {
-        let run_mr = |proc| multiple_row_lognormal_t_tests(&labels, &gb, &ga, paired, welch, proc, 0.05, ConfidenceLevel::DEFAULT_95).unwrap();
+        let opts = |p| MultipleRowLognormalOptions::new(paired, welch, p, 0.05, ConfidenceLevel::DEFAULT_95);
+        let run_mr = |p| multiple_row_lognormal_t_tests(&labels, &gb, &ga, opts(p)).unwrap();
         let res_hs = run_mr(MultiplicityProcedure::HolmSidak);
         let res_bh = run_mr(MultiplicityProcedure::BenjaminiHochbergFdr);
         let res_by = run_mr(MultiplicityProcedure::BenjaminiYekutieliFdr);
@@ -598,14 +599,9 @@ fn oracle_multiple_row_lognormal_and_ratio_paired() {
                 vec![row.geometric_mean_ratio_ci.0, row.geometric_mean_ratio_ci.1],
             );
         }
-        let got_hs: Vec<f64> = res_hs.iter().map(|r| r.adjusted_p_or_q).collect();
-        let got_bh: Vec<f64> = res_bh.iter().map(|r| r.adjusted_p_or_q).collect();
-        let got_by: Vec<f64> = res_by.iter().map(|r| r.adjusted_p_or_q).collect();
-        let got_bky: Vec<f64> = res_bky.iter().map(|r| r.adjusted_p_or_q).collect();
-        oracles.assert_assertion(cid, &format!("{section_key}.p_holm_sidak"), got_hs);
-        oracles.assert_assertion(cid, &format!("{section_key}.q_bh"), got_bh);
-        oracles.assert_assertion(cid, &format!("{section_key}.q_by"), got_by);
-        oracles.assert_assertion(cid, &format!("{section_key}.bky_decision_q"), got_bky);
+        for (key, res) in [("p_holm_sidak", &res_hs), ("q_bh", &res_bh), ("q_by", &res_by), ("bky_decision_q", &res_bky)] {
+            oracles.assert_assertion(cid, &format!("{section_key}.{key}"), res.iter().map(|r| r.adjusted_p_or_q).collect::<Vec<_>>());
+        }
         oracles.assert_assertion(cid, &format!("{section_key}.bky_stage2_discoveries"), res_bky.iter().filter(|e| e.significant).count());
     }
 
@@ -1692,10 +1688,8 @@ fn w1b_mv_three_way_rm_subject_id_invariance_and_lognormal_scheffe_rejection() {
     let row_labels = vec!["R1".to_owned(), "R2".to_owned()];
     let grp_a = vec![vec![1.2, 1.5, 1.8], vec![2.1, 2.4, 2.7]];
     let grp_b = vec![vec![2.5, 2.9, 3.1], vec![4.0, 4.5, 4.9]];
-    assert!(matches!(
-        multiple_row_lognormal_t_tests(&row_labels, &grp_a, &grp_b, false, false, MultiplicityProcedure::Scheffe, 0.05, ConfidenceLevel::DEFAULT_95,),
-        Err(StatsError::IncompatibleAnalysisSpec { .. })
-    ));
+    let opts = MultipleRowLognormalOptions::new(false, false, MultiplicityProcedure::Scheffe, 0.05, ConfidenceLevel::DEFAULT_95);
+    assert!(matches!(multiple_row_lognormal_t_tests(&row_labels, &grp_a, &grp_b, opts), Err(StatsError::IncompatibleAnalysisSpec { .. })));
 }
 
 #[test]

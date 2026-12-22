@@ -137,18 +137,22 @@ fn toggle_outline(tokens: &Tokens, hovered: bool) -> Stroke {
     Stroke::new(tokens.metrics.stroke_thin_pt, if hovered { tokens.accent_hover } else { tokens.accent })
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct BandButtonLayout {
+    pub(super) selected: bool,
+    pub(super) chevron: bool,
+    pub(super) indicator: DropdownIndicator,
+    pub(super) size: Vec2,
+    pub(super) icon_pt: f32,
+}
+
 pub(super) fn render_band_item_button_sized(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     act: &Tier2ActionSpec,
-    selected: bool,
-    chevron: bool,
-    indicator: DropdownIndicator,
-    size: Vec2,
-    icon_pt: f32,
+    layout: BandButtonLayout,
 ) -> (egui::Response, bool) {
+    let BandButtonLayout { selected, chevron, indicator, size, icon_pt } = layout;
     let m = tokens.metrics;
     let (rect, mut resp) = ui.allocate_exact_size(size, if act.enabled { Sense::click() } else { Sense::hover() });
     resp = resp.on_hover_cursor(if act.enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
@@ -267,21 +271,31 @@ pub(super) fn render_band_item_button(
     chevron: bool,
 ) -> (egui::Response, bool) {
     let cell = tokens.metrics.toolbar_cell_pt();
-    render_band_item_button_sized(ui, tokens, meta, act, selected, chevron, DropdownIndicator::None, Vec2::splat(cell), ICON_TOOLBAR_PT)
+    render_band_item_button_sized(
+        ui,
+        tokens,
+        meta,
+        act,
+        BandButtonLayout { selected, chevron, indicator: DropdownIndicator::None, size: Vec2::splat(cell), icon_pt: ICON_TOOLBAR_PT },
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct SplitBandButtonSpec<'a> {
+    pub(super) act: &'a Tier2ActionSpec,
+    pub(super) trigger: &'a Tier2ActionSpec,
+    pub(super) selected: bool,
+    pub(super) trig_open: bool,
+    pub(super) cell_h: f32,
+    pub(super) icon_pt: f32,
+}
+
 pub(super) fn render_split_band_button(
     ui: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    act: &Tier2ActionSpec,
-    trigger: &Tier2ActionSpec,
-    selected: bool,
-    trig_open: bool,
-    cell_h: f32,
-    icon_pt: f32,
+    spec: SplitBandButtonSpec<'_>,
 ) -> (bool, Rect, bool) {
+    let SplitBandButtonSpec { act, trigger, selected, trig_open, cell_h, icon_pt } = spec;
     let m = tokens.metrics;
     let total_size = Vec2::new(SPLIT_TOTAL_W_PT, cell_h);
     let (outer_rect, _) = ui.allocate_exact_size(total_size, Sense::hover());

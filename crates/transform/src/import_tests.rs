@@ -379,36 +379,32 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
     let ctx_no_reparse = Stage2TargetContext {
         target: &col,
         placement: &Ips::default(),
+        filter: &rm_filter,
+        opts: &opts,
+        info_sheet: None,
         needs_literal_reparse: false,
         promote_first_row_header: false,
         promote_post_transpose_header: false,
         decimal_separator: '.',
     };
-    let s2_no_reparse = apply_stage2_filter(
-        with_raw.grid.clone(),
-        with_raw.raw_fields.clone(),
-        &rm_filter,
-        &opts,
-        &mut header_row,
-        &mut row_headers,
-        &ctx_no_reparse,
-        None,
-    )
-    .unwrap();
+    let s2_no_reparse =
+        apply_stage2_filter(with_raw.grid.clone(), with_raw.raw_fields.clone(), &mut header_row, &mut row_headers, &ctx_no_reparse).unwrap();
     assert_eq!(s2_no_reparse, vec![vec![Cell::number(10.0)]]);
 
     // Stage 2 reparses LiteralText columns early (both normal and transposed) before returning grid.
+    let default_filter = Ifs::default();
     let ctx_reparse = Stage2TargetContext {
         target: &mv_cat,
         placement: &Ips::default(),
+        filter: &default_filter,
+        opts: &opts,
+        info_sheet: None,
         needs_literal_reparse: true,
         promote_first_row_header: false,
         promote_post_transpose_header: false,
         decimal_separator: '.',
     };
-    let s2_reparse =
-        apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &Ifs::default(), &opts, &mut header_row, &mut row_headers, &ctx_reparse, None)
-            .unwrap();
+    let s2_reparse = apply_stage2_filter(with_raw.grid, with_raw.raw_fields, &mut header_row, &mut row_headers, &ctx_reparse).unwrap();
     assert_eq!(s2_reparse[0][0], Cell::text("01"));
 }
 

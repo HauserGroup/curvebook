@@ -24,8 +24,8 @@ use curvebook_ui_egui::egui_shell::driver::{
 };
 use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view};
 use curvebook_ui_egui::egui_shell::results_view::{
-    ResultTabCategory, ResultVisibleRows, ResultsViewEguiState, format_result_cell_display_text, render_results_view, render_results_view_for_sheet,
-    resolve_linked_graphs, resolve_linked_source_sheets,
+    ResultTabCategory, ResultVisibleRows, ResultsViewEguiState, ResultsViewRenderInput, format_result_cell_display_text, render_results_view,
+    render_results_view_for_sheet, resolve_linked_graphs, resolve_linked_source_sheets,
 };
 use curvebook_ui_egui::egui_shell::sheet_find_bar::{
     DataSheetFindMatch, ResultFindMatchKind, ResultSheetFindMatch, SheetFindBarContext, SheetFindBarState, X_OR_TIME_COL_SENTINEL,
@@ -1473,17 +1473,10 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
     let mut rv = ResultsViewEguiState::default();
     rv.scroll_to_match(SheetId::new("res-sw"), 0, ResultFindMatchKind::DataCell, 0, 0);
     let mut i_sc = PendingUiIntents::new();
+    let res_sw_id = SheetId::new("res-sw");
+    let sw_in = ResultsViewRenderInput { app: &sw_app, sheet_id: Some(&res_sw_id), tokens: &tok, enabled: true };
     run_egui_pass_with_ctx(&egui::Context::default(), egui::vec2(800.0, 500.0), Default::default(), true, |_, ui| {
-        let _ = render_results_view_for_sheet(
-            ui,
-            &sw_app,
-            Some(&SheetId::new("res-sw")),
-            &mut rv,
-            &tok,
-            true,
-            &mut FrameInspectMeta::default(),
-            &mut i_sc,
-        );
+        let _ = render_results_view_for_sheet(ui, sw_in, &mut rv, &mut FrameInspectMeta::default(), &mut i_sc);
     })?;
     assert!(
         i_sc.intents().iter().any(|i| matches!(i, UiIntent::SyncResultSelection { sheet_id, tab_index: 0, .. } if sheet_id.as_str() == "res-sw"))
@@ -1500,16 +1493,17 @@ fn aud_08_09_13_canvas_rulers_equation_tex_find_bar_and_split_results() -> BoxRe
         ..ResultsViewEguiState::default()
     };
     let (ctx_sw, mut m_sw) = (egui::Context::default(), FrameInspectMeta::default());
+    let sw_in2 = ResultsViewRenderInput { app: &sw_app, sheet_id: Some(&res_sw_id), tokens: &tok, enabled: true };
     run_egui_pass_with_ctx(&ctx_sw, egui::vec2(800.0, 500.0), Default::default(), true, |c, ui| {
         m_sw.begin_pass(c);
-        render_results_view_for_sheet(ui, &sw_app, Some(&SheetId::new("res-sw")), &mut rv2, &tok, true, &mut m_sw, &mut PendingUiIntents::new());
+        render_results_view_for_sheet(ui, sw_in2, &mut rv2, &mut m_sw, &mut PendingUiIntents::new());
     })?;
     let t1_r = m_sw.find_by_widget_id("result.tab.t1").ok_or("t1")?.clipped_rect;
     let mut i_t1 = PendingUiIntents::new();
     run_egui_pass_with_ctx(&ctx_sw, egui::vec2(800.0, 500.0), click_input(t1_r.center()), true, |c, ui| {
         let mut m2 = FrameInspectMeta::default();
         m2.begin_pass(c);
-        render_results_view_for_sheet(ui, &sw_app, Some(&SheetId::new("res-sw")), &mut rv2, &tok, true, &mut m2, &mut i_t1);
+        render_results_view_for_sheet(ui, sw_in2, &mut rv2, &mut m2, &mut i_t1);
     })?;
     assert!(rv2.selected_cell.is_none() && rv2.selection_anchor.is_none());
     let _ = i_t1.commit_all_if_settled(&mut sw_app, false);

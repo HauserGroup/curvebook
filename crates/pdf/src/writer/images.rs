@@ -58,9 +58,8 @@ fn convert_raster_chunk(pixels: &[[u8; 4]], color_space: PdfColorSpace, color_ou
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn encode_raster_streams(
-    rgba: &[u8],
+#[derive(Clone, Copy)]
+struct RasterStreamEncodeSpec {
     color_space: PdfColorSpace,
     compress: bool,
     raw_color_bytes: usize,
@@ -68,7 +67,11 @@ fn encode_raster_streams(
     has_alpha: bool,
     cumulative_stream_bytes: usize,
     max_output_bytes: usize,
-) -> Result<(Vec<u8>, Option<Vec<u8>>), PdfError> {
+}
+
+fn encode_raster_streams(rgba: &[u8], spec: RasterStreamEncodeSpec) -> Result<(Vec<u8>, Option<Vec<u8>>), PdfError> {
+    let RasterStreamEncodeSpec { color_space, compress, raw_color_bytes, raw_alpha_bytes, has_alpha, cumulative_stream_bytes, max_output_bytes } =
+        spec;
     let pixels = rgba.as_chunks::<4>().0;
     if !compress {
         let mut color_raw = Vec::with_capacity(raw_color_bytes);
@@ -215,13 +218,15 @@ impl<'a> PdfImageRegistry<'a> {
 
         let (color_stream, smask_stream) = encode_raster_streams(
             &raster.rgba,
-            options.color_space,
-            options.compress_streams,
-            raw_color_bytes,
-            raw_alpha_bytes,
-            has_alpha,
-            *cumulative_stream_bytes,
-            max_output_bytes,
+            RasterStreamEncodeSpec {
+                color_space: options.color_space,
+                compress: options.compress_streams,
+                raw_color_bytes,
+                raw_alpha_bytes,
+                has_alpha,
+                cumulative_stream_bytes: *cumulative_stream_bytes,
+                max_output_bytes,
+            },
         )?;
         let added = color_stream.len().saturating_add(smask_stream.as_ref().map_or(0, Vec::len));
         *cumulative_stream_bytes = cumulative_stream_bytes

@@ -12,7 +12,7 @@ use curvebook_ui_egui::{
 };
 use eframe::egui;
 
-use super::{LiveControlPostHook, LiveControlRequest};
+use super::{LiveControlPostHook, LiveControlRequest, LiveScreenshotPayloadInput};
 use crate::desktop_host::{ControlFrameKind, LiveControlFrameOutput, classify_control_frame};
 use crate::gui_window::CurveBookNativeApp;
 
@@ -92,26 +92,18 @@ fn should_defer_to_settled_frame(req: &LiveControlRequest) -> bool {
     matches!(parsed.method.as_str(), "ui.inspect" | "ui.screenshot" | "ui.pointer_gesture" | "ui.type_text" | "ui.press_key" | "ui.switch_tab")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn finalize_live_screenshot_payload_with_limit(
-    request_id: &serde_json::Value,
-    region_raw: &str,
-    width_px: u32,
-    height_px: u32,
-    dpi: u16,
-    png: &[u8],
-    validated_path: Option<&str>,
-    max_line_bytes: usize,
+    input: &LiveScreenshotPayloadInput<'_>,
 ) -> Result<serde_json::Value, curvebook_engine::EngineError> {
     control_bridge::finalize_screenshot_payload_with_contract(
-        region_raw,
-        width_px,
-        height_px,
-        dpi,
-        png,
-        validated_path,
-        max_line_bytes,
-        control_bridge::ScreenshotWireContract::LiveReplyEnvelope { request_id },
+        &control_bridge::ScreenshotPayloadInput {
+            region_raw: input.region_raw,
+            target: RenderTargetSpec { width_px: input.width_px, height_px: input.height_px, dpi: input.dpi },
+            png: input.png,
+            validated_path: input.validated_path,
+            max_line_bytes: input.max_line_bytes,
+        },
+        control_bridge::ScreenshotWireContract::LiveReplyEnvelope { request_id: input.request_id },
         |_, _| Ok(()),
     )
 }
@@ -654,16 +646,16 @@ impl CurveBookNativeApp {
                 }
             })?;
 
-        let final_payload = finalize_live_screenshot_payload_with_limit(
+        let final_payload = finalize_live_screenshot_payload_with_limit(&LiveScreenshotPayloadInput {
             request_id,
             region_raw,
-            actual_w,
-            actual_h,
+            width_px: actual_w,
+            height_px: actual_h,
             dpi,
-            &png,
-            validated_path.as_deref(),
-            MAX_CONTROL_LINE_BYTES,
-        )?;
+            png: &png,
+            validated_path: validated_path.as_deref(),
+            max_line_bytes: MAX_CONTROL_LINE_BYTES,
+        })?;
 
         if let Some(ref dest) = validated_path {
             win.app().session().write_host_file_atomic(dest, &png)?;

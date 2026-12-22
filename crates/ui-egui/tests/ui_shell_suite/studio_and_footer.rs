@@ -17,8 +17,8 @@ use curvebook_ui_egui::egui_shell::canvas_view::{CanvasHoverReadout, render_canv
 use curvebook_ui_egui::egui_shell::center_stage::SplitPaneSlot;
 use curvebook_ui_egui::egui_shell::data_grid::{ColumnGridEguiState, ColumnGridRenderContext, render_data_grid, resolve_grid_selection};
 use curvebook_ui_egui::egui_shell::driver::{RegionBudgets, check_region_control_budgets, collect_tooltip_texts_from_accesskit};
-use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, render_info_view_for_sheet};
-use curvebook_ui_egui::egui_shell::results_view::{ResultsViewEguiState, render_results_view_for_sheet};
+use curvebook_ui_egui::egui_shell::info_view::{InfoViewEguiState, InfoViewRenderInput, render_info_view_for_sheet};
+use curvebook_ui_egui::egui_shell::results_view::{ResultsViewEguiState, ResultsViewRenderInput, render_results_view_for_sheet};
 use curvebook_ui_egui::egui_shell::status_footer::{QUICK_STATS_CELL_CAP, QuickStatsCache, compute_cached_quick_stats};
 use curvebook_ui_egui::egui_shell::trailing_studio::{
     GraphStudioTab, ResultsStudioTab, StudioContextSurface, TrailingStudioContext, TrailingStudioEguiState, arrange_layout_grid_items,
@@ -794,7 +794,8 @@ fn aud_09_08_18_19_20_41_43_46_info_layout_grid_and_trailing_studio() -> TestRes
         |sid: &str, st: &mut InfoViewEguiState, raw: egui::RawInput, enabled: bool| -> Result<(FrameInspectMeta, PendingUiIntents), String> {
             let (mut m, mut i) = (FrameInspectMeta::default(), PendingUiIntents::new());
             run_egui_pass_with_ctx(&egui::Context::default(), vec2(900.0, 500.0), raw, true, |_, ui| {
-                render_info_view_for_sheet(ui, &iapp, Some(&SheetId::new(sid)), st, &itok, enabled, &mut m, &mut i);
+                let inp = InfoViewRenderInput { app: &iapp, sheet_id: Some(&SheetId::new(sid)), tokens: &itok, enabled };
+                render_info_view_for_sheet(ui, inp, st, &mut m, &mut i);
             })?;
             Ok((m, i))
         };
@@ -1624,8 +1625,9 @@ fn fa_sec17_02_info_notes_dirty_flushed_on_switch_and_hook_jump() -> TestRes {
         app.document().info_sheet(&SheetId::new("info-1")).ok_or("info-1")?.constants.iter().position(|c| c.name == "Conc").ok_or("Conc")?;
     let run_info = |ap: UiApp, st: InfoViewEguiState, sid: &'static str| {
         run_panel_driver((ap, st), 960.0, 640.0, move |ui, meta, (a, s)| {
-            let (mut intents, t) = (PendingUiIntents::new(), Tokens::get(ui.ctx()));
-            let _ = render_info_view_for_sheet(ui, a, Some(&SheetId::new(sid)), s, &t, true, meta, &mut intents);
+            let (mut intents, t, id) = (PendingUiIntents::new(), Tokens::get(ui.ctx()), SheetId::new(sid));
+            let _ =
+                render_info_view_for_sheet(ui, InfoViewRenderInput { app: a, sheet_id: Some(&id), tokens: &t, enabled: true }, s, meta, &mut intents);
             let _ = intents.commit_if_settled(a, ui.ctx().will_discard());
         })
     };
@@ -1856,17 +1858,14 @@ fn fa_sec17_07_results_copy_targets_rendered_sheet_and_virtualizes_5000_rows() -
     };
     let mut copy_drv = run_panel_driver((app.clone(), res_state, PendingUiIntents::new()), 900.0, 560.0, |ui, meta, (ap, st, cap)| {
         let (mut intents, t) = (PendingUiIntents::new(), Tokens::get(ui.ctx()));
-        let _ = render_results_view_for_sheet(ui, ap, Some(&SheetId::new("res-1")), st, &t, true, meta, &mut intents);
+        let inp = ResultsViewRenderInput { app: ap, sheet_id: Some(&SheetId::new("res-1")), tokens: &t, enabled: true };
+        let _ = render_results_view_for_sheet(ui, inp, st, meta, &mut intents);
         cap.merge_pass(intents);
     });
     // #35: inline result.copy_selection was removed; right-click context menu Copy Selection targets the rendered sheet.
     assert!(!has_widget(&copy_drv, "result.copy_selection"));
     let cell_pt = widget_rect(&copy_drv, "result.cell.0.0")?.center();
-    copy_drv.click_at_button(
-        cell_pt,
-        curvebook_ui_egui::interaction::PointerButton::Secondary,
-        curvebook_ui_egui::interaction::KeyModifiers::default(),
-    )?;
+    copy_drv.click_at_button(cell_pt, PointerButton::Secondary, curvebook_ui_egui::interaction::KeyModifiers::default())?;
     copy_drv.click_widget_id("result.ctx.copy_selection")?;
     assert!(
         copy_drv
@@ -1903,7 +1902,8 @@ fn fa_sec17_07_results_copy_targets_rendered_sheet_and_virtualizes_5000_rows() -
     app.sync_views();
     let big_drv = run_panel_driver((app, ResultsViewEguiState::default()), 900.0, 560.0, |ui, meta, (ap, st)| {
         let (mut intents, t) = (PendingUiIntents::new(), Tokens::get(ui.ctx()));
-        let _ = render_results_view_for_sheet(ui, ap, Some(&SheetId::new("res-big")), st, &t, true, meta, &mut intents);
+        let inp = ResultsViewRenderInput { app: ap, sheet_id: Some(&SheetId::new("res-big")), tokens: &t, enabled: true };
+        let _ = render_results_view_for_sheet(ui, inp, st, meta, &mut intents);
     });
     assert!(big_drv.frame_meta().entries.len() < 300, "5000-row table rendered {} entries", big_drv.frame_meta().entries.len());
     Ok(())

@@ -11,7 +11,8 @@ use curvebook_doc::{
 use curvebook_format_core::csv::{MAX_IMPORT_CELLS, collapse_merged_header_rows, make_deterministic_split_id};
 use curvebook_format_core::error::{FormatError, ImportWarning, ImportWarningKind};
 use curvebook_format_core::import_common::{
-    TabularGridSource, assemble_tabular_datasheet, build_preamble_info_if_present, filter_tabular_rows_by_match, split_tabular_rows_by_column,
+    TabularGridSource, TabularMatchFilterSpec, TabularSplitSpec, assemble_tabular_datasheet, build_preamble_info_if_present,
+    filter_tabular_rows_by_match, split_tabular_rows_by_column,
 };
 
 use super::worksheet::{DateTimeWarningWindow, emit_date_time_column_warning, emit_stray_far_cell_warning, reserve_text_bytes};
@@ -127,12 +128,7 @@ pub(super) fn build_datasheets_from_worksheet(
         let (split_headers, blocks) = split_tabular_rows_by_column(
             headers,
             data_rows,
-            disc_col,
-            disc_col,
-            total_cols,
-            1,
-            &sheet_info.name,
-            &ws_context,
+            &TabularSplitSpec { disc_col, raw_disc_col: disc_col, total_cols, step: 1, source_label: &sheet_info.name, context_desc: &ws_context },
             warnings,
             |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
             |row| row.iter().all(|c| cell_as_label(c).is_empty()),
@@ -158,11 +154,7 @@ pub(super) fn build_datasheets_from_worksheet(
         filter_tabular_rows_by_match(
             headers,
             data_rows,
-            rm,
-            rm.column,
-            total_cols,
-            1,
-            &ws_context,
+            &TabularMatchFilterSpec { filter: rm, rel_col: rm.column, total_cols, step: 1, context_desc: &ws_context },
             |row, col| row.get(col).map(cell_as_label).unwrap_or_default(),
             |row, col| {
                 if col < row.len() {

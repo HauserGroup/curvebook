@@ -223,6 +223,16 @@ struct AtomicBatchRollbackState {
     other_persisted_write_diverges: bool,
 }
 
+struct BatchStepSuccessCtx<'a> {
+    idx: usize,
+    command_id: &'a str,
+    writes_fs_hint: bool,
+    outcome: &'a CommandOutcome,
+    prev_clean_epoch: u64,
+    session: &'a Session,
+    baseline: &'a Session,
+}
+
 impl AtomicBatchRollbackState {
     fn new() -> Self {
         Self {
@@ -233,17 +243,8 @@ impl AtomicBatchRollbackState {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn record_step_success(
-        &mut self,
-        idx: usize,
-        command_id: &str,
-        writes_fs_hint: bool,
-        outcome: &CommandOutcome,
-        prev_clean_epoch: u64,
-        session: &Session,
-        baseline: &Session,
-    ) {
+    fn record_step_success(&mut self, ctx: BatchStepSuccessCtx<'_>) {
+        let BatchStepSuccessCtx { idx, command_id, writes_fs_hint, outcome, prev_clean_epoch, session, baseline } = ctx;
         let wrote_fs = writes_fs_hint || outcome_has_written_path(outcome);
         if !wrote_fs {
             return;
@@ -382,7 +383,15 @@ impl Session {
             let prev_clean_epoch = self.clean_epoch;
             match self.execute_with_caller(&step.command_id, step.params.clone(), caller, cancelled) {
                 Ok(outcome) => {
-                    rollback.record_step_success(idx, &step.command_id, writes_fs_hint, &outcome, prev_clean_epoch, self, &baseline);
+                    rollback.record_step_success(BatchStepSuccessCtx {
+                        idx,
+                        command_id: &step.command_id,
+                        writes_fs_hint,
+                        outcome: &outcome,
+                        prev_clean_epoch,
+                        session: self,
+                        baseline: &baseline,
+                    });
                     let remaining = max_outcome_bytes.saturating_sub(cumulative_outcome_bytes);
                     let Some(outcome_bytes) = serialized_json_len_bounded(&outcome, remaining) else {
                         let completed_count = outcomes.len();

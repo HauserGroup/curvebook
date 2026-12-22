@@ -205,7 +205,13 @@ fn r20_10_bounded_sampling_and_ci_first_layout_720_and_540_and_ellipsized_meta()
                 egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width_pt, 420.0))), ..Default::default() },
                 |ui| {
                     meta.begin_pass(ui.ctx());
-                    report = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                    report = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        &mut rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                 },
             );
             out.textures_delta.clear();
@@ -259,7 +265,13 @@ fn r20_10_bounded_sampling_and_ci_first_layout_720_and_540_and_ellipsized_meta()
         let mut out =
             ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(540.0, 420.0))), ..Default::default() }, |ui| {
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &narrow_app, Some(&narrow_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &narrow_app, sheet_id: Some(&narrow_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
             });
         out.textures_delta.clear();
     }
@@ -288,7 +300,13 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
             let mut out =
                 ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
                     meta.begin_pass(ui.ctx());
-                    let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                    let _ = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        &mut rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                 });
             out.textures_delta.clear();
             shapes = out.shapes;
@@ -317,7 +335,13 @@ fn r20_10_r20_13_underline_tabs_ghost_actions_subheader_and_sig_p_across_themes(
         let mut out =
             ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
             });
         out.textures_delta.clear();
         let new_g = meta.find_by_widget_id("result.new_graph_from_tab").expect("PlotReadyMatrix action");
@@ -428,7 +452,13 @@ fn r20_6_ambiguous_nl_banner_renders_once_and_preserves_ext01() {
     let mut intents = PendingUiIntents::new();
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960.0, 480.0))), ..Default::default() }, |ui| {
         meta.begin_pass(ui.ctx());
-        let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+        let _ = render_results_view_for_sheet(
+            ui,
+            ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+            &mut rv,
+            &mut meta,
+            &mut intents,
+        );
     });
     out.textures_delta.clear();
     assert!(meta.find_by_widget_id("result.ambiguity_callout").is_none(), "NL sheet must not render legacy top ambiguity_callout");
@@ -515,7 +545,13 @@ fn r20_21_results_diagnostic_headers_precision_and_signed_hougaard_tooltips() {
                 let mut meta = FrameInspectMeta::new();
                 let mut intents = PendingUiIntents::new();
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
                 if let Some(c0) = meta.find_by_widget_id("result.cell.0.0") {
                     r_prec = c0.clipped_rect;
                 }
@@ -711,7 +747,13 @@ fn r27_5_narrow_split_never_hides_pvalues_statistics_integers_or_long_ci() {
                     let mut meta = FrameInspectMeta::new();
                     let mut intents = PendingUiIntents::new();
                     meta.begin_pass(ui.ctx());
-                    let _ = render_results_view_for_sheet(ui, app, Some(&rs_id), rv, &tokens, true, &mut meta, &mut intents);
+                    let _ = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                     captured_meta = meta;
                 },
             );
@@ -941,7 +983,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         let mut out =
             ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(840.0, 420.0))), ..Default::default() }, |ui| {
                 meta.begin_pass(ui.ctx());
-                let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                let _ = render_results_view_for_sheet(
+                    ui,
+                    ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                    &mut rv,
+                    &mut meta,
+                    &mut intents,
+                );
             });
         out.textures_delta.clear();
     }
@@ -968,7 +1016,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         |ui| {
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents,
+            );
         },
     );
     out.textures_delta.clear();
@@ -990,7 +1044,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
         |ui| {
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents2);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents2,
+            );
         },
     );
     out2.textures_delta.clear();
@@ -1013,7 +1073,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
             let mut intents3 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents3);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents3,
+            );
         },
     );
     out3.textures_delta.clear();
@@ -1032,7 +1098,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
                     meta = FrameInspectMeta::new();
                     meta.begin_pass(ui.ctx());
                     let mut intents = PendingUiIntents::new();
-                    let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents);
+                    let _ = render_results_view_for_sheet(
+                        ui,
+                        ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                        &mut rv,
+                        &mut meta,
+                        &mut intents,
+                    );
                 },
             );
             output.textures_delta.clear();
@@ -1050,7 +1122,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
             let mut intents5 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents5);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents5,
+            );
         });
     out5.textures_delta.clear();
     let resized_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();
@@ -1062,7 +1140,13 @@ fn header_click_selects_column_cmd_click_toggles_discontiguous_and_manual_col_re
             meta = FrameInspectMeta::new();
             meta.begin_pass(ui.ctx());
             let mut intents6 = PendingUiIntents::new();
-            let _ = render_results_view_for_sheet(ui, &app, Some(&rs_id), &mut rv, &tokens, true, &mut meta, &mut intents6);
+            let _ = render_results_view_for_sheet(
+                ui,
+                ResultsViewRenderInput { app: &app, sheet_id: Some(&rs_id), tokens: &tokens, enabled: true },
+                &mut rv,
+                &mut meta,
+                &mut intents6,
+            );
         });
     out6.textures_delta.clear();
     let reset_w = meta.find_by_widget_id("result.header.col.0").expect("col 0 header").unclipped_rect.width();

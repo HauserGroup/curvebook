@@ -38,7 +38,7 @@ mod poisson;
 mod sheet;
 
 pub use linear::multiple_linear_regression;
-pub(crate) use linear::solve_linear_regression_core;
+pub(crate) use linear::{LinearRegressionCoreSpec, solve_linear_regression_core};
 pub use logistic::multiple_logistic_regression;
 pub use negbin::multiple_negbin_regression;
 pub use passing_bablok::{

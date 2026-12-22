@@ -176,13 +176,15 @@ pub fn apply_import_link_pipeline(
     let stage2_ctx = Stage2TargetContext {
         target,
         placement: &spec.placement,
+        filter: &spec.filter,
+        opts,
+        info_sheet: info_sheet.as_deref(),
         needs_literal_reparse,
         promote_first_row_header,
         promote_post_transpose_header,
         decimal_separator,
     };
-    let mut shaped =
-        apply_stage2_filter(raw_grid, raw_fields, &spec.filter, opts, &mut header_row, &mut row_headers, &stage2_ctx, info_sheet.as_deref())?;
+    let mut shaped = apply_stage2_filter(raw_grid, raw_fields, &mut header_row, &mut row_headers, &stage2_ctx)?;
 
     // Stage 3: Orientation (transpose), blank-skipping, and placement at anchor.
     if spec.placement.skip_contiguous_blanks {
@@ -639,23 +641,25 @@ fn slice_window_in_place<T>(items: &mut Vec<T>, start: usize, end: usize) {
 struct Stage2TargetContext<'a> {
     target: &'a DataSheet,
     placement: &'a curvebook_doc::ImportPlacementSpec,
+    filter: &'a ImportFilterSpec,
+    opts: &'a ImportPipelineOptions,
+    info_sheet: Option<&'a InfoSheet>,
     needs_literal_reparse: bool,
     promote_first_row_header: bool,
     promote_post_transpose_header: bool,
     decimal_separator: char,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_stage2_filter(
     mut grid: Vec<Vec<Cell>>,
     mut raw_fields: Vec<Vec<(String, bool)>>,
-    filter: &ImportFilterSpec,
-    opts: &ImportPipelineOptions,
     header_row: &mut Vec<Cell>,
     row_headers: &mut Vec<Cell>,
     ctx: &Stage2TargetContext<'_>,
-    info_sheet: Option<&InfoSheet>,
 ) -> Result<Vec<Vec<Cell>>, TransformError> {
+    let filter = ctx.filter;
+    let opts = ctx.opts;
+    let info_sheet = ctx.info_sheet;
     if let Some((r0, r1)) = filter.row_window {
         if r0 > r1 {
             return Err(TransformError::InvalidSpec { message: format!("row_window start {r0} > end {r1}") });

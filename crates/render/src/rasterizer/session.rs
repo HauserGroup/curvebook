@@ -13,7 +13,7 @@ use vello_cpu::{Level, Pixmap, RenderContext, RenderSettings, ResetOptions, Reso
 use crate::RenderTargetSpec;
 
 use super::supersample::{SUPERSAMPLE_ALIASING_THRESHOLD, downsample_2x_premul_to_rgba, supersampled_dims};
-use super::vello_backend::{render_scene_pixmap_with_affine, render_scene_with_affine, unpremultiply_pixel};
+use super::vello_backend::{AffineRenderSpec, render_scene_pixmap_with_affine, render_scene_with_affine, unpremultiply_pixel};
 use super::{RasterImage, RasterWords, RenderError, RenderOptions, apply_canvas_preview_filter, validate_raster_target_dims};
 
 /// Maximum automatic worker threads for `vello_cpu` multi-threaded rasterization.
@@ -149,19 +149,34 @@ impl SceneRenderer {
             let pixmap = render_scene_pixmap_with_affine(
                 self,
                 scene,
-                ss_w,
-                ss_h,
-                target.dpi,
-                ss_affine,
-                options,
-                Some(SUPERSAMPLE_ALIASING_THRESHOLD),
-                typography,
+                AffineRenderSpec {
+                    width_px: ss_w,
+                    height_px: ss_h,
+                    dpi: target.dpi,
+                    view_affine: ss_affine,
+                    options,
+                    aliasing_threshold: Some(SUPERSAMPLE_ALIASING_THRESHOLD),
+                    typography,
+                },
                 fallbacks,
             )?;
             let rgba = downsample_2x_premul_to_rgba(pixmap.data(), target.width_px, target.height_px)?;
             return Ok(RasterImage { width_px: target.width_px, height_px: target.height_px, dpi: target.dpi, rgba });
         }
-        render_scene_with_affine(self, scene, target.width_px, target.height_px, target.dpi, affine, options, typography, fallbacks)
+        render_scene_with_affine(
+            self,
+            scene,
+            AffineRenderSpec {
+                width_px: target.width_px,
+                height_px: target.height_px,
+                dpi: target.dpi,
+                view_affine: affine,
+                options,
+                aliasing_threshold: None,
+                typography,
+            },
+            fallbacks,
+        )
     }
 
     /// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
@@ -193,12 +208,15 @@ impl SceneRenderer {
         let mut img = render_scene_with_affine(
             self,
             scene,
-            width_px,
-            height_px,
-            dpi,
-            view_affine,
-            RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
-            ExportTypography::global_default(),
+            AffineRenderSpec {
+                width_px,
+                height_px,
+                dpi,
+                view_affine,
+                options: RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
+                aliasing_threshold: None,
+                typography: ExportTypography::global_default(),
+            },
             None,
         )?;
         if filter != CanvasPreviewFilter::Normal {
@@ -229,13 +247,15 @@ impl SceneRenderer {
         let pixmap = render_scene_pixmap_with_affine(
             self,
             scene,
-            width_px,
-            height_px,
-            dpi,
-            view_affine,
-            RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
-            None,
-            ExportTypography::global_default(),
+            AffineRenderSpec {
+                width_px,
+                height_px,
+                dpi,
+                view_affine,
+                options: RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
+                aliasing_threshold: None,
+                typography: ExportTypography::global_default(),
+            },
             None,
         )?;
         pixmap_to_raster_words(pixmap, width_px, height_px, dpi, pixel_count, filter)
@@ -268,13 +288,15 @@ impl SceneRenderer {
         let pixmap = render_scene_pixmap_with_affine(
             self,
             scene,
-            target.width_px,
-            target.height_px,
-            target.dpi,
-            affine,
-            RenderOptions::default(),
-            None,
-            ExportTypography::global_default(),
+            AffineRenderSpec {
+                width_px: target.width_px,
+                height_px: target.height_px,
+                dpi: target.dpi,
+                view_affine: affine,
+                options: RenderOptions::default(),
+                aliasing_threshold: None,
+                typography: ExportTypography::global_default(),
+            },
             None,
         )?;
         pixmap_to_raster_words(pixmap, target.width_px, target.height_px, target.dpi, pixel_count, filter)

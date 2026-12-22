@@ -1035,8 +1035,19 @@ fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     let req_id = serde_json::json!("shot-overflow");
     let png = vec![0x89u8; 512];
 
+    let shot = |region_raw, validated_path, max_line_bytes| crate::live_control::LiveScreenshotPayloadInput {
+        request_id: &req_id,
+        region_raw,
+        width_px: 640,
+        height_px: 480,
+        dpi: 144,
+        png: &png,
+        validated_path,
+        max_line_bytes,
+    };
+
     // 1. Fits within frame limit -> emits exact parity schema with single `data_base64` (no `png_base64`).
-    let ok_inline = crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "workspace", 640, 480, 144, &png, None, 16 * 1024)
+    let ok_inline = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("workspace", None, 16 * 1024))
         .expect("inline screenshot fits within limit");
     assert_eq!(ok_inline["region"], serde_json::json!("workspace"));
     assert_eq!(ok_inline["width_px"], serde_json::json!(640));
@@ -1051,9 +1062,8 @@ fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     assert!(ok_inline.get("inline_omitted").is_none());
 
     // 2. Exceeds inline limit WITH `path` -> falls back cleanly to path-only metadata (`inline_omitted: true`).
-    let path_only =
-        crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 512)
-            .expect("path-only fallback fits within metadata budget");
+    let path_only = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("full_window", Some("/tmp/out.png"), 512))
+        .expect("path-only fallback fits within metadata budget");
     assert_eq!(path_only["inline_omitted"], serde_json::json!(true));
     assert_eq!(path_only["path"], serde_json::json!("/tmp/out.png"));
     assert_eq!(path_only["bytes_len"], serde_json::json!(png.len()));
@@ -1061,14 +1071,13 @@ fn aud_13_12_live_screenshot_frame_budget_overflow_branches() {
     assert!(path_only.get("png_base64").is_none());
 
     // 3. Exceeds inline limit WITHOUT `path` -> ResourceLimit error (caller never writes disk).
-    let pathless_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, None, 512)
+    let pathless_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("full_window", None, 512))
         .expect_err("pathless overflow must fail with ResourceLimit");
     assert_eq!(pathless_err.code, curvebook_doc::ErrorCode::ResourceLimit);
 
     // 4. Even metadata overflows limit WITH `path` -> ResourceLimit error BEFORE disk write!
-    let meta_err =
-        crate::live_control::finalize_live_screenshot_payload_with_limit(&req_id, "full_window", 640, 480, 144, &png, Some("/tmp/out.png"), 64)
-            .expect_err("metadata overflow must fail before write");
+    let meta_err = crate::live_control::finalize_live_screenshot_payload_with_limit(&shot("full_window", Some("/tmp/out.png"), 64))
+        .expect_err("metadata overflow must fail before write");
     assert_eq!(meta_err.code, curvebook_doc::ErrorCode::ResourceLimit);
 }
 

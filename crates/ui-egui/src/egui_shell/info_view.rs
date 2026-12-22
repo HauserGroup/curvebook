@@ -151,6 +151,16 @@ pub struct InfoViewFrameReport {
     pub hook_badge_count: usize,
 }
 
+/// Read-only inputs for rendering a specific [`curvebook_doc::InfoSheet`] via
+/// [`render_info_view_for_sheet`].
+#[derive(Clone, Copy)]
+pub struct InfoViewRenderInput<'a> {
+    pub app: &'a UiApp,
+    pub sheet_id: Option<&'a SheetId>,
+    pub tokens: &'a Tokens,
+    pub enabled: bool,
+}
+
 /// Render the active [`curvebook_doc::InfoSheet`] (`38%` structured constants table + `62%` notes pane).
 pub fn render_info_view(
     ui: &mut egui::Ui,
@@ -162,21 +172,18 @@ pub fn render_info_view(
     intents: &mut PendingUiIntents,
 ) -> InfoViewFrameReport {
     let active_id = app.document().active_sheet_id.clone();
-    render_info_view_for_sheet(ui, app, active_id.as_ref(), state, tokens, enabled, meta, intents)
+    render_info_view_for_sheet(ui, InfoViewRenderInput { app, sheet_id: active_id.as_ref(), tokens, enabled }, state, meta, intents)
 }
 
 /// Render a specific [`curvebook_doc::InfoSheet`] inside `ui` (`38%` / `62%` split with draggable divider).
-#[allow(clippy::too_many_arguments)]
 pub fn render_info_view_for_sheet(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    sheet_id: Option<&SheetId>,
+    input: InfoViewRenderInput<'_>,
     state: &mut InfoViewEguiState,
-    tokens: &Tokens,
-    enabled: bool,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> InfoViewFrameReport {
+    let InfoViewRenderInput { app, sheet_id, tokens, enabled } = input;
     let mut report = InfoViewFrameReport { split_ratio: sanitize_split_ratio(state.split_ratio), ..InfoViewFrameReport::default() };
     let doc = app.document();
     let Some(target_id) = sheet_id else {

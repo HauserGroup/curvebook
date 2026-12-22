@@ -20,8 +20,8 @@ use curvebook_math::sum::{SummaryMoments, scaled_norm2};
 
 use crate::factorial::checked_dense_vec;
 use crate::reml::{
-    OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, eval_reml_wald_terms_for_df, invert_reml_info, reml_aic_bic, scale_dense,
-    symmetrize_dense, trace_product,
+    LongitudinalRemlInput, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RemlTermContrast, eval_reml_wald_terms_for_df, invert_reml_info,
+    reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
 };
 use crate::results::{UnstructuredFallbackReason, UnstructuredRemlResult};
 use curvebook_stats_core::common::validate_finite_slice;
@@ -379,17 +379,8 @@ pub(crate) fn unstructured_reduce_design(x: &DenseMatrix, terms: &[(&str, usize,
     Ok((x_red, reduced_terms, col_map, p_eff))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_longitudinal_reml_clusters(
-    x: &DenseMatrix,
-    y: &[f64],
-    cluster_ids: &[usize],
-    timepoint_ids: &[usize],
-    timepoint_labels: &[String],
-    terms: &[(&str, usize, usize)],
-    compact_timepoints: bool,
-    context: &'static str,
-) -> Result<UnstructuredPrepared, StatsError> {
+pub(crate) fn prepare_longitudinal_reml_clusters(input: &LongitudinalRemlInput<'_>) -> Result<UnstructuredPrepared, StatsError> {
+    let LongitudinalRemlInput { x, y, cluster_ids, timepoint_ids, timepoint_labels, terms, compact_timepoints, context } = *input;
     let n = x.nrows();
     if y.len() != n {
         return Err(StatsError::DimensionMismatch { expected: n, actual: y.len() });
@@ -1213,7 +1204,16 @@ pub(crate) fn fit_unstructured_rm_reml_with_method_and_core(
     terms: &[(&str, usize, usize)],
     df_method: MixedModelDfMethod,
 ) -> Result<(UnstructuredRemlResult, RemlContrastCore), StatsError> {
-    let prep = prepare_longitudinal_reml_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms, true, "unstructured RM REML")?;
+    let prep = prepare_longitudinal_reml_clusters(&LongitudinalRemlInput {
+        x,
+        y,
+        cluster_ids,
+        timepoint_ids,
+        timepoint_labels,
+        terms,
+        compact_timepoints: true,
+        context: "unstructured RM REML",
+    })?;
     let t_obs = prep.active_tp_indices.len();
     if t_obs > MAX_UNSTRUCTURED_TIMEPOINTS {
         return Err(StatsError::InvalidParameter { name: "unstructured_timepoints", value: t_obs as f64 });

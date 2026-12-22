@@ -599,13 +599,7 @@ where
     F: FnOnce(&str, &[u8]) -> Result<(), EngineError>,
 {
     super::super::control_bridge::finalize_screenshot_payload_with_contract(
-        region_raw,
-        target.width_px,
-        target.height_px,
-        target.dpi,
-        png,
-        validated_path,
-        max_line_bytes,
+        &super::super::control_bridge::ScreenshotPayloadInput { region_raw, target, png, validated_path, max_line_bytes },
         super::super::control_bridge::ScreenshotWireContract::OffscreenFixedHeadroom {
             headroom_bytes: super::super::control_bridge::OFFSCREEN_SCREENSHOT_ENVELOPE_HEADROOM_BYTES,
         },

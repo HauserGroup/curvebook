@@ -179,7 +179,7 @@ pub fn render_leading_dock(
         }
 
         if ctx_in.layout.leading_collapsed_to_rail {
-            render_collapsed_icon_rail(ui, app, state, tokens, ctx_in.layout.rtl_mirrored, ctx_in.enabled, meta, intents);
+            render_collapsed_icon_rail(ui, app, state, ctx_in, meta, intents);
             return;
         }
 
@@ -364,17 +364,17 @@ fn handle_leading_dock_shortcuts(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_collapsed_icon_rail(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut LeadingDockEguiState,
-    tokens: &Tokens,
-    rtl_mirrored: bool,
-    enabled: bool,
+    ctx_in: LeadingDockContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let tokens = ctx_in.tokens;
+    let rtl_mirrored = ctx_in.layout.rtl_mirrored;
+    let enabled = ctx_in.enabled;
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
         let expand_resp = render_rail_icon_button(
@@ -751,7 +751,7 @@ fn render_navigator_pane(
                 intents.push(UiIntent::SetNavigatorSearch { query: String::new() });
             }
         }
-        render_kind_filter_button(ui, app, state, tokens, filter_btn_w, ctx_in.layout.rtl_mirrored, enabled, meta);
+        render_kind_filter_button(ui, app, state, ctx_in, filter_btn_w, meta);
     });
     ui.add_space(tokens.metrics.space_xs);
     let strip_rect = ui.available_rect_before_wrap();
@@ -827,17 +827,17 @@ fn section_count_for_chip(app: &UiApp, chip: NavigatorKindChip) -> usize {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_kind_filter_button(
     ui: &mut egui::Ui,
     app: &UiApp,
     state: &mut LeadingDockEguiState,
-    tokens: &Tokens,
+    ctx_in: LeadingDockContext<'_>,
     btn_w: f32,
-    rtl_mirrored: bool,
-    enabled: bool,
     meta: &mut FrameInspectMeta,
 ) {
+    let tokens = ctx_in.tokens;
+    let rtl_mirrored = ctx_in.layout.rtl_mirrored;
+    let enabled = ctx_in.enabled;
     let locale = app.locale.as_str();
     let cur_count = section_count_for_chip(app, state.kind_chip);
     let active_label = format!("{} ({cur_count})", state.kind_chip.label(locale));

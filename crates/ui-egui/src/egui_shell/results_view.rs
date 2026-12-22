@@ -323,6 +323,16 @@ fn render_results_tab_strip(
     }
 }
 
+/// Read-only inputs for rendering a specific [`curvebook_doc::ResultSheet`] via
+/// [`render_results_view_for_sheet`].
+#[derive(Clone, Copy)]
+pub struct ResultsViewRenderInput<'a> {
+    pub app: &'a UiApp,
+    pub sheet_id: Option<&'a SheetId>,
+    pub tokens: &'a Tokens,
+    pub enabled: bool,
+}
+
 /// Render the active [`curvebook_doc::ResultSheet`] with borderless underline tabs, quiet header actions,
 /// consolidated diagnostic banner, and CI-first auto-sized table body.
 pub fn render_results_view(
@@ -335,21 +345,18 @@ pub fn render_results_view(
     intents: &mut PendingUiIntents,
 ) -> ResultsViewFrameReport {
     let active_id = app.document().active_sheet_id.clone();
-    render_results_view_for_sheet(ui, app, active_id.as_ref(), state, tokens, enabled, meta, intents)
+    render_results_view_for_sheet(ui, ResultsViewRenderInput { app, sheet_id: active_id.as_ref(), tokens, enabled }, state, meta, intents)
 }
 
 /// Render a specific [`curvebook_doc::ResultSheet`] inside `ui`.
-#[allow(clippy::too_many_arguments)]
 pub fn render_results_view_for_sheet(
     ui: &mut egui::Ui,
-    app: &UiApp,
-    sheet_id: Option<&SheetId>,
+    input: ResultsViewRenderInput<'_>,
     state: &mut ResultsViewEguiState,
-    tokens: &Tokens,
-    enabled: bool,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) -> ResultsViewFrameReport {
+    let ResultsViewRenderInput { app, sheet_id, tokens, enabled } = input;
     let mut rcx = super::ShellRenderCtx::new(app, tokens, meta, intents, ZLayer::Workspace);
     render_results_view_for_sheet_with_options(
         ui,

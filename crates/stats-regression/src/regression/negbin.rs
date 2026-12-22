@@ -19,9 +19,9 @@ use super::logistic::{
     build_glm_term_estimates, fisher_null_diagonal, invert_glm_fisher_information, resolve_glm_beta_cis, se_from_standardized_cov,
     standardize_glm_design, transform_cov_from_standardized, uncenter_beta,
 };
-use super::poisson::{PoissonIrlsSolution, run_count_glm_irls_loop, run_poisson_irls_loop};
+use super::poisson::{CountGlmIrlsConfig, PoissonIrlsSolution, run_count_glm_irls_loop, run_poisson_irls_loop};
 use super::{GlmFitOpts, MultipleNegBinResult};
-use crate::glm_ext::{accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_negbin_cancellable};
+use crate::glm_ext::{ProfileCiFitInput, accumulate_weighted_xtx, compute_glm_sandwich_cov, profile_ci_negbin_cancellable};
 use curvebook_stats_core::error::{CancellableStatsError, StatsError};
 use curvebook_stats_core::primitives::regression::compute_vifs;
 
@@ -310,10 +310,7 @@ fn run_negbin_irls_loop(z_mat: &DenseMatrix, y_counts: &[f64], beta_z: Vec<f64>,
         z_mat,
         y_counts,
         beta_z,
-        "negbin_eta",
-        "Negative Binomial NB2 IRLS",
-        1.0e-8,
-        true,
+        CountGlmIrlsConfig { eta_err_name: "negbin_eta", algo_name: "Negative Binomial NB2 IRLS", step_tol: 1.0e-8, check_separation: true },
         |b| eval_negbin_half_dev(z_mat, y_counts, theta, b),
         |yr, mu| {
             let m = mu.max(1e-12);
@@ -587,10 +584,13 @@ pub(super) fn multiple_negbin_regression_with_options(
         &se_effective,
         z_crit,
         ci_method == RegressionCiMethod::ProfileLikelihood && dispersion_mode != GlmDispersionMode::RobustSandwich,
-        || match profile_ci_negbin_cancellable(x, y_counts, &beta, &se_effective, theta_hat, ll_curr, confidence, cancelled) {
-            Ok(v) => Ok(v),
-            Err(CancellableStatsError::Stats(e)) => Err(e),
-            Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_profile_ci_cancelled" }),
+        || {
+            let fit_input = ProfileCiFitInput { x, y: y_counts, beta_hat: &beta, se_hat: &se_effective, ll_max: ll_curr, confidence };
+            match profile_ci_negbin_cancellable(&fit_input, theta_hat, cancelled) {
+                Ok(v) => Ok(v),
+                Err(CancellableStatsError::Stats(e)) => Err(e),
+                Err(CancellableStatsError::Cancelled) => Err(StatsError::NotConverged { algorithm: "glm_profile_ci_cancelled" }),
+            }
         },
     )?;
     let terms = build_glm_term_estimates(term_names, &beta, &se_effective, &beta_cis, &vifs, None)?;

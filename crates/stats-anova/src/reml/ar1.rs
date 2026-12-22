@@ -11,8 +11,8 @@ use curvebook_math::linalg::{DenseMatrix, cholesky};
 use curvebook_math::sum::NeumaierSum;
 
 use super::{
-    AR1_DEFAULT_MAX_ITERS, AR1_ETA_MAX, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RiProfileEval, eval_reml_wald_terms_for_df,
-    invert_reml_info, reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
+    AR1_DEFAULT_MAX_ITERS, AR1_ETA_MAX, LongitudinalRemlInput, OwnedRemlFisherMats, RemlContrastCore, RemlFisherQ, RiProfileEval,
+    eval_reml_wald_terms_for_df, invert_reml_info, reml_aic_bic, scale_dense, symmetrize_dense, trace_product,
 };
 use crate::factorial::checked_dense_vec;
 use crate::reml_unstructured::{UnstructuredClusterBlock, UnstructuredPrepared, prepare_longitudinal_reml_clusters};
@@ -166,16 +166,66 @@ fn ar1_eval_profile(blocks: &[UnstructuredClusterBlock], p_eff: usize, n_minus_p
     Ok((ll, sigma2, phi_rel, beta))
 }
 
-pub(crate) struct Ar1RemlSpec<'a> {
-    pub(crate) x: &'a DenseMatrix,
-    pub(crate) y: &'a [f64],
-    pub(crate) cluster_ids: &'a [usize],
-    pub(crate) timepoint_ids: &'a [usize],
-    pub(crate) timepoint_labels: &'a [String],
-    pub(crate) timepoint_positions: Option<&'a [f64]>,
-    pub(crate) terms: &'a [(&'a str, usize, usize)],
-    pub(crate) df_method: MixedModelDfMethod,
-    pub(crate) max_iters: usize,
+/// Input specification for [`fit_ar1_rm_reml_with_options`].
+#[derive(Debug, Clone, Copy)]
+pub struct Ar1RemlSpec<'a> {
+    /// Fixed-effects design matrix `X` (`n x p`).
+    pub x: &'a DenseMatrix,
+    /// Observed response vector `y` (length `n`).
+    pub y: &'a [f64],
+    /// Subject / cluster identifier for each observation (length `n`).
+    pub cluster_ids: &'a [usize],
+    /// Zero-based timepoint index for each observation (length `n`).
+    pub timepoint_ids: &'a [usize],
+    /// Declared timepoint labels indexed by `timepoint_ids`.
+    pub timepoint_labels: &'a [String],
+    /// Optional explicit numeric timepoint positions validated for equal spacing.
+    pub timepoint_positions: Option<&'a [f64]>,
+    /// Fixed-effect term spans `(name, start_col, col_count)`.
+    pub terms: &'a [(&'a str, usize, usize)],
+    /// Denominator degrees-of-freedom approximation method (Kenward–Roger or Satterthwaite).
+    pub df_method: MixedModelDfMethod,
+    /// Maximum optimization iterations for the profile-REML autocorrelation search.
+    pub max_iters: usize,
+}
+
+impl<'a> Ar1RemlSpec<'a> {
+    /// Construct an [`Ar1RemlSpec`] with default Kenward–Roger *df* and iteration limit.
+    #[must_use]
+    pub fn new(
+        x: &'a DenseMatrix,
+        y: &'a [f64],
+        cluster_ids: &'a [usize],
+        timepoint_ids: &'a [usize],
+        timepoint_labels: &'a [String],
+        terms: &'a [(&'a str, usize, usize)],
+    ) -> Self {
+        Self {
+            x,
+            y,
+            cluster_ids,
+            timepoint_ids,
+            timepoint_labels,
+            timepoint_positions: None,
+            terms,
+            df_method: MixedModelDfMethod::KenwardRoger,
+            max_iters: AR1_DEFAULT_MAX_ITERS,
+        }
+    }
+
+    /// Attach explicit numeric timepoint positions for equal-spacing validation.
+    #[must_use]
+    pub fn with_timepoint_positions(mut self, positions: Option<&'a [f64]>) -> Self {
+        self.timepoint_positions = positions;
+        self
+    }
+
+    /// Override the maximum profile-REML optimization iterations.
+    #[must_use]
+    pub fn with_max_iters(mut self, max_iters: usize) -> Self {
+        self.max_iters = max_iters;
+        self
+    }
 }
 
 fn ar1_build_fisher_mats(
@@ -335,36 +385,23 @@ pub fn fit_ar1_rm_reml_with_df_method(
 }
 
 /// Variant of [`fit_ar1_rm_reml`] accepting explicit numeric `timepoint_positions` (for equal-spacing
-/// validation), denominator *df* method, and bounded optimization iteration limit.
-#[allow(clippy::too_many_arguments)]
-pub fn fit_ar1_rm_reml_with_options(
-    x: &DenseMatrix,
-    y: &[f64],
-    cluster_ids: &[usize],
-    timepoint_ids: &[usize],
-    timepoint_labels: &[String],
-    timepoint_positions: Option<&[f64]>,
-    terms: &[(&str, usize, usize)],
-    df_method: MixedModelDfMethod,
-    max_iters: usize,
-) -> Result<Ar1RemlResult, StatsError> {
-    fit_ar1_rm_reml_with_options_and_core(&Ar1RemlSpec {
+/// validation), denominator *df* method, and bounded optimization iteration limit via [`Ar1RemlSpec`].
+pub fn fit_ar1_rm_reml_with_options(spec: &Ar1RemlSpec<'_>) -> Result<Ar1RemlResult, StatsError> {
+    fit_ar1_rm_reml_with_options_and_core(spec).map(|(res, _)| res)
+}
+
+pub(crate) fn fit_ar1_rm_reml_with_options_and_core(spec: &Ar1RemlSpec<'_>) -> Result<(Ar1RemlResult, RemlContrastCore), StatsError> {
+    let Ar1RemlSpec { x, y, cluster_ids, timepoint_ids, timepoint_labels, timepoint_positions, terms, df_method, max_iters } = *spec;
+    let prep = prepare_longitudinal_reml_clusters(&LongitudinalRemlInput {
         x,
         y,
         cluster_ids,
         timepoint_ids,
         timepoint_labels,
-        timepoint_positions,
         terms,
-        df_method,
-        max_iters,
-    })
-    .map(|(res, _)| res)
-}
-
-pub(crate) fn fit_ar1_rm_reml_with_options_and_core(spec: &Ar1RemlSpec<'_>) -> Result<(Ar1RemlResult, RemlContrastCore), StatsError> {
-    let Ar1RemlSpec { x, y, cluster_ids, timepoint_ids, timepoint_labels, timepoint_positions, terms, df_method, max_iters } = *spec;
-    let prep = prepare_longitudinal_reml_clusters(x, y, cluster_ids, timepoint_ids, timepoint_labels, terms, false, "AR(1) RM REML")?;
+        compact_timepoints: false,
+        context: "AR(1) RM REML",
+    })?;
     validate_ar1_spacing(timepoint_positions, timepoint_labels)?;
     let n_minus_p = (prep.n_obs - prep.p_eff) as f64;
     let mut has_any_lag = false;

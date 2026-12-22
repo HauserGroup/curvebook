@@ -17,6 +17,16 @@ use super::{
     point_to_logical, pt_to_dev_px, push_rect_bytes, scale_logical,
 };
 
+pub(super) struct EmfTextSpanSpec<'a> {
+    pub(super) span: &'a RichSpan,
+    pub(super) origin_pt: PointPt,
+    pub(super) size_pt: f64,
+    pub(super) rad: f64,
+    pub(super) escapement_tenths: i32,
+    pub(super) color: Rgba8,
+    pub(super) typography: &'a ExportTypography,
+}
+
 impl EmfWriter {
     pub(super) fn emit_text(
         &mut self,
@@ -65,7 +75,15 @@ impl EmfWriter {
                         let under_color = self.effective_under_color(span_box);
                         blend_over_bg(raw_color, under_color)
                     };
-                    self.emit_text_span(span, origin, span_size_pt, rad, escapement_tenths, color, typography)?;
+                    self.emit_text_span(EmfTextSpanSpec {
+                        span,
+                        origin_pt: origin,
+                        size_pt: span_size_pt,
+                        rad,
+                        escapement_tenths,
+                        color,
+                        typography,
+                    })?;
                 }
                 cursor_x += span_w;
             }
@@ -73,17 +91,8 @@ impl EmfWriter {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn emit_text_span(
-        &mut self,
-        span: &RichSpan,
-        origin_pt: PointPt,
-        size_pt: f64,
-        rad: f64,
-        escapement_tenths: i32,
-        color: Rgba8,
-        typography: &ExportTypography,
-    ) -> Result<(), RenderError> {
+    pub(super) fn emit_text_span(&mut self, spec: EmfTextSpanSpec<'_>) -> Result<(), RenderError> {
+        let EmfTextSpanSpec { span, origin_pt, size_pt, rad, escapement_tenths, color, typography } = spec;
         let remaining = self.max_output_bytes.saturating_sub(self.buf.len());
         let max_units = remaining.saturating_sub(84) / 6;
         let mut needed_units = 0usize;

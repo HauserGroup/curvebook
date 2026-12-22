@@ -19,7 +19,7 @@ use crate::egui_shell::canvas_view::{CanvasViewContext, CanvasViewEguiState, ren
 use crate::egui_shell::data_grid::{
     ColumnGridEguiState, ColumnGridRenderContext, DataGridScrollTarget, GridProfileTarget, render_data_grid_for_sheet_with_profiles,
 };
-use crate::egui_shell::info_view::{InfoViewEguiState, render_info_view_for_sheet};
+use crate::egui_shell::info_view::{InfoViewEguiState, InfoViewRenderInput, render_info_view_for_sheet};
 use crate::egui_shell::inspect_bridge::HybridCoexistenceDecision;
 use crate::egui_shell::results_view::{
     ResultsViewEguiState, render_horizontal_line_comparison_popup, render_results_view_for_sheet_with_options, trigger_horizontal_line_comparison,
@@ -864,7 +864,7 @@ fn render_single_pane_mode(
                 SplitPaneSlot::Primary => &mut views.info_view,
                 SplitPaneSlot::Secondary => &mut views.center_stage.secondary_info_view,
             };
-            let _ = render_info_view_for_sheet(ui, app, sheet_id, info_state, ctx_in.tokens, enabled, meta, intents);
+            let _ = render_info_view_for_sheet(ui, InfoViewRenderInput { app, sheet_id, tokens: ctx_in.tokens, enabled }, info_state, meta, intents);
         }
         CenterStageMode::ResultSheet => {
             report.handled_natively = true;

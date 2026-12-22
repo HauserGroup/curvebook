@@ -6,7 +6,6 @@ use curvebook_doc::SheetId;
 use egui::{CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::{Value, json};
 
-use crate::UiApp;
 use crate::egui_shell::icons::{ICON_TOOLBAR_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_with_palette_at};
 use crate::egui_shell::top_bar_fit::{
     CaptionedGroupId, CaptionedGroupSpec, CaptionedToolbarFitInput, GroupDisplayMode, fit_captioned_toolbar_groups,
@@ -19,11 +18,15 @@ use crate::tr;
 
 use super::dropdowns::emit_tier2_action_intent;
 use super::icons::{
-    BrandHomeGridAction, paint_band_divider, paint_toolbar_divider, render_brand_home_button, render_brand_home_grid_column, render_brand_mark_cell,
+    BrandHomeButtonSpec, BrandHomeGridAction, paint_band_divider, paint_toolbar_divider, render_brand_home_button, render_brand_home_grid_column,
+    render_brand_mark_cell,
 };
 use super::right_group::{UnifiedRightGroupSpec, render_unified_right_group};
+use super::tier2_buttons::{
+    BandButtonLayout, DropdownIndicator, SPLIT_TOTAL_W_PT, SplitBandButtonSpec, render_band_item_button, render_band_item_button_sized,
+    render_split_band_button,
+};
 pub(super) use super::tier2_buttons::{BandItemSpec, DropdownOptionSpec, band_item_to_dropdown_opt};
-use super::tier2_buttons::{DropdownIndicator, SPLIT_TOTAL_W_PT, render_band_item_button, render_band_item_button_sized, render_split_band_button};
 use super::tier2_groups::{RibbonZonesInput, Tier2RibbonZones, collect_ribbon_zones};
 use super::{ActiveDropdownState, Tier1Anchors, Tier1BarInput, Tier2ActionSpec, Tier2OverflowState, TopChromeEguiState, modal_reason};
 
@@ -134,101 +137,95 @@ fn toggle_band_dropdown(clicked: bool, widget_id: &str, state: &mut TopChromeEgu
     !open
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_band_slot(
-    ui: &mut egui::Ui,
-    tokens: &Tokens,
-    item: &BandItemSpec,
-    size: Vec2,
-    icon_pt: f32,
-    state: &mut TopChromeEguiState,
-    anchors: &mut Tier1Anchors,
-    active_dropdown: &mut Option<ActiveDropdownState>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
+struct RibbonBandFrameCtx<'a> {
+    tokens: &'a Tokens,
+    state: &'a mut TopChromeEguiState,
+    anchors: &'a mut Tier1Anchors,
+    active_dropdown: &'a mut Option<ActiveDropdownState>,
+    meta: &'a mut FrameInspectMeta,
+    intents: &'a mut PendingUiIntents,
+}
+
+fn render_band_slot(ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>, item: &BandItemSpec, size: Vec2, icon_pt: f32) {
     let act = &item.action;
     let normal_dropdown = item.split_trigger.is_none() && !item.dropdown_items.is_empty();
     let indicator = if item.has_dropdown_indicator() { DropdownIndicator::CornerPip } else { DropdownIndicator::None };
     let selected = if item.opens_palette_gallery {
-        state.palette_gallery_open
+        rcx.state.palette_gallery_open
     } else if item.opens_graph_type_gallery {
-        state.graph_type_gallery_open
+        rcx.state.graph_type_gallery_open
     } else if item.opens_split_menu {
-        act.active_fill || state.split_menu_open
+        act.active_fill || rcx.state.split_menu_open
     } else {
-        act.active_fill || (normal_dropdown && state.open_dropdown_id.as_deref() == Some(act.widget_id.as_str()))
+        act.active_fill || (normal_dropdown && rcx.state.open_dropdown_id.as_deref() == Some(act.widget_id.as_str()))
     };
 
     if let Some(trigger) = &item.split_trigger {
-        let trig_open = state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
-        let (clicked, outer_rect, opt_activated) = render_split_band_button(ui, tokens, meta, act, trigger, selected, trig_open, size.y, icon_pt);
+        let trig_open = rcx.state.open_dropdown_id.as_deref() == Some(trigger.widget_id.as_str());
+        let (clicked, outer_rect, opt_activated) =
+            render_split_band_button(ui, rcx.tokens, rcx.meta, SplitBandButtonSpec { act, trigger, selected, trig_open, cell_h: size.y, icon_pt });
         if clicked {
-            state.close_all_popups();
-            emit_tier2_action_intent(act, intents);
+            rcx.state.close_all_popups();
+            emit_tier2_action_intent(act, rcx.intents);
         }
-        if toggle_band_dropdown(opt_activated, &trigger.widget_id, state) {
-            anchors.dropdown_trigger = Some(outer_rect);
-            *active_dropdown =
+        if toggle_band_dropdown(opt_activated, &trigger.widget_id, rcx.state) {
+            rcx.anchors.dropdown_trigger = Some(outer_rect);
+            *rcx.active_dropdown =
                 Some(ActiveDropdownState { id: trigger.widget_id.clone(), title: trigger.label.clone(), items: item.dropdown_items.clone() });
         }
         return;
     }
 
-    let (resp, clicked) = render_band_item_button_sized(ui, tokens, meta, act, selected, false, indicator, size, icon_pt);
+    let (resp, clicked) =
+        render_band_item_button_sized(ui, rcx.tokens, rcx.meta, act, BandButtonLayout { selected, chevron: false, indicator, size, icon_pt });
     let alt_down = resp.has_focus() && act.enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
 
     if item.opens_split_menu {
-        anchors.split = Some(resp.rect);
+        rcx.anchors.split = Some(resp.rect);
         if clicked || alt_down {
-            let next = !state.split_menu_open;
-            state.close_all_popups();
-            state.split_menu_open = next;
+            let next = !rcx.state.split_menu_open;
+            rcx.state.close_all_popups();
+            rcx.state.split_menu_open = next;
         }
         return;
     }
 
     if item.opens_palette_gallery || item.opens_graph_type_gallery {
         let open = if item.opens_palette_gallery {
-            anchors.palette_gallery = Some(resp.rect);
-            state.palette_gallery_open
+            rcx.anchors.palette_gallery = Some(resp.rect);
+            rcx.state.palette_gallery_open
         } else {
-            anchors.graph_type_gallery = Some(resp.rect);
-            state.graph_type_gallery_open
+            rcx.anchors.graph_type_gallery = Some(resp.rect);
+            rcx.state.graph_type_gallery_open
         };
         if clicked || alt_down {
-            state.close_all_popups();
-            state.palette_gallery_open = !open && item.opens_palette_gallery;
-            state.graph_type_gallery_open = !open && item.opens_graph_type_gallery;
+            rcx.state.close_all_popups();
+            rcx.state.palette_gallery_open = !open && item.opens_palette_gallery;
+            rcx.state.graph_type_gallery_open = !open && item.opens_graph_type_gallery;
         }
         return;
     }
 
     if clicked && !normal_dropdown {
-        state.close_all_popups();
-        emit_tier2_action_intent(act, intents);
+        rcx.state.close_all_popups();
+        emit_tier2_action_intent(act, rcx.intents);
     }
 
-    if normal_dropdown && toggle_band_dropdown(clicked || alt_down, &act.widget_id, state) {
-        anchors.dropdown_trigger = Some(resp.rect);
-        *active_dropdown = Some(ActiveDropdownState { id: act.widget_id.clone(), title: act.label.clone(), items: item.dropdown_items.clone() });
+    if normal_dropdown && toggle_band_dropdown(clicked || alt_down, &act.widget_id, rcx.state) {
+        rcx.anchors.dropdown_trigger = Some(resp.rect);
+        *rcx.active_dropdown = Some(ActiveDropdownState { id: act.widget_id.clone(), title: act.label.clone(), items: item.dropdown_items.clone() });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_captioned_group_box(
     ui: &mut egui::Ui,
-    tokens: &Tokens,
+    rcx: &mut RibbonBandFrameCtx<'_>,
     group: &CaptionedGroupDef,
     measured: &CaptionedGroupSpec,
     mode: GroupDisplayMode,
     enabled: bool,
-    state: &mut TopChromeEguiState,
-    anchors: &mut Tier1Anchors,
-    active_dropdown: &mut Option<ActiveDropdownState>,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
 ) {
+    let tokens = rcx.tokens;
     let m = tokens.metrics;
     let cell = m.toolbar_cell_pt();
     let full_h = m.toolbar_caption_pt() + (cell + m.space_xs) * 2.0;
@@ -249,18 +246,29 @@ fn render_captioned_group_box(
             rank: ActionRank::Secondary,
             retarget_sheet_id: None,
         };
-        let open = state.open_dropdown_id.as_deref() == Some(group.widget_id);
-        let mut render_picker = |ui: &mut egui::Ui, meta: &mut FrameInspectMeta| {
+        let open = rcx.state.open_dropdown_id.as_deref() == Some(group.widget_id);
+        let render_picker = |ui: &mut egui::Ui, rcx: &mut RibbonBandFrameCtx<'_>| {
             // D19 / V4.6 / V4.8 / V7.7: every collapsed or compact group picker renders a visible
             // dropdown chevron (`DropdownIndicator::Chevron`) inside the `36 × 36 pt` target.
-            let (response, clicked) =
-                render_band_item_button_sized(ui, tokens, meta, &act, open, false, DropdownIndicator::Chevron, Vec2::splat(cell), ICON_TOOLBAR_PT);
+            let (response, clicked) = render_band_item_button_sized(
+                ui,
+                rcx.tokens,
+                rcx.meta,
+                &act,
+                BandButtonLayout {
+                    selected: open,
+                    chevron: false,
+                    indicator: DropdownIndicator::Chevron,
+                    size: Vec2::splat(cell),
+                    icon_pt: ICON_TOOLBAR_PT,
+                },
+            );
             let alt_down = response.has_focus()
                 && act.enabled
                 && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown);
-            if toggle_band_dropdown(clicked || alt_down, group.widget_id, state) {
-                anchors.dropdown_trigger = Some(response.rect);
-                *active_dropdown = Some(ActiveDropdownState {
+            if toggle_band_dropdown(clicked || alt_down, group.widget_id, rcx.state) {
+                rcx.anchors.dropdown_trigger = Some(response.rect);
+                *rcx.active_dropdown = Some(ActiveDropdownState {
                     id: group.widget_id.to_owned(),
                     title: group.caption.clone(),
                     items: collect_group_dropdown_options(group),
@@ -271,11 +279,11 @@ fn render_captioned_group_box(
             let width = measured.collapsed_dropdown_w_pt;
             ui.allocate_ui_with_layout(Vec2::new(width, full_h), egui::Layout::top_down(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.y = m.space_xs;
-                render_group_caption_row(ui, tokens, group, width, meta);
-                render_picker(ui, meta);
+                render_group_caption_row(ui, rcx.tokens, group, width, rcx.meta);
+                render_picker(ui, rcx);
             });
         } else {
-            render_picker(ui, meta);
+            render_picker(ui, rcx);
         }
         return;
     }
@@ -285,7 +293,7 @@ fn render_captioned_group_box(
         let rows_w = measure_group_body_width(tokens, group);
         ui.allocate_ui_with_layout(Vec2::new(width, full_h), egui::Layout::top_down(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = m.space_xs;
-            render_group_caption_row(ui, tokens, group, width, meta);
+            render_group_caption_row(ui, rcx.tokens, group, width, rcx.meta);
             ui.allocate_ui_with_layout(Vec2::new(rows_w, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = m.space_xs;
                 for row in &group.rows {
@@ -295,7 +303,7 @@ fn render_captioned_group_box(
                     ui.allocate_ui_with_layout(Vec2::new(rows_w, cell), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = m.space_xs;
                         for item in row {
-                            render_band_slot(ui, tokens, item, Vec2::splat(cell), ICON_TOOLBAR_PT, state, anchors, active_dropdown, meta, intents);
+                            render_band_slot(ui, rcx, item, Vec2::splat(cell), ICON_TOOLBAR_PT);
                         }
                     });
                 }
@@ -348,17 +356,8 @@ struct CachedRibbonGroups {
 }
 
 impl RibbonGroupsCacheKey {
-    #[allow(clippy::too_many_arguments)]
-    fn from_app(
-        app: &UiApp,
-        modal_enabled: bool,
-        has_pending_edit: bool,
-        host_draws_menu_bar: bool,
-        layout_dpi: u16,
-        live: super::TopChromeLiveViews,
-        include_trailing_utility: bool,
-        compact_mode: bool,
-    ) -> Self {
+    fn from_input(input: Tier1BarInput<'_>, include_trailing_utility: bool) -> Self {
+        let Tier1BarInput { app, ctx_in, enabled: modal_enabled } = input;
         let doc = app.document();
         let active_id = doc.active_sheet_id.as_ref();
         Self {
@@ -367,12 +366,12 @@ impl RibbonGroupsCacheKey {
             locale: app.locale.clone(),
             shortcut_rev: app.shortcuts.revision(),
             modal_enabled,
-            has_pending_edit: has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc),
-            host_draws_menu_bar,
-            layout_dpi,
+            has_pending_edit: ctx_in.has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc),
+            host_draws_menu_bar: ctx_in.host_draws_menu_bar,
+            layout_dpi: ctx_in.layout_dpi,
             include_trailing_utility,
-            compact_mode,
-            live,
+            compact_mode: ctx_in.layout.compact_toolbar,
+            live: ctx_in.live,
             undo_depth: app.session().undo_depth(),
             redo_depth: app.session().redo_depth(),
             is_dirty: app.session().is_dirty(),
@@ -437,16 +436,7 @@ pub(super) fn render_captioned_toolbar(
             .max(search_pill_min_w)
     };
 
-    let cache_key = RibbonGroupsCacheKey::from_app(
-        app,
-        enabled,
-        ctx_in.has_pending_edit,
-        ctx_in.host_draws_menu_bar,
-        ctx_in.layout_dpi,
-        ctx_in.live,
-        include_trailing_utility,
-        compact_mode,
-    );
+    let cache_key = RibbonGroupsCacheKey::from_input(input, include_trailing_utility);
     let cache_id = egui::Id::unique("cb_tier2_ribbon_groups_cache");
     let zones: Arc<Tier2RibbonZones> = ui.ctx().data_mut(|d| {
         if let Some(cached) = d.get_temp::<CachedRibbonGroups>(cache_id)
@@ -491,7 +481,13 @@ pub(super) fn render_captioned_toolbar(
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if compact_mode {
-            let home_resp = render_brand_home_button(ui, app, tokens, ctx_in.launcher_open, enabled, cell, ctx_in.live.active_easter_egg, meta);
+            let home_resp = render_brand_home_button(
+                ui,
+                app,
+                tokens,
+                meta,
+                BrandHomeButtonSpec { launcher_open: ctx_in.launcher_open, enabled, tile_h: cell, active_easter_egg: ctx_in.live.active_easter_egg },
+            );
             if home_resp.clicked() && enabled {
                 state.close_all_popups();
                 intents.push(UiIntent::SetLauncherOpen { open: !ctx_in.launcher_open });
@@ -551,7 +547,8 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             any_left_or_mid = true;
-            render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
+            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
         // Zone 2 (`MiddleContextual`): single bounded per-sheet middle zone (+ optional `More ▾`
@@ -567,7 +564,8 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             any_left_or_mid = true;
-            render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
+            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
         // Collect any spilled `RightGlobal` items into `overflow.items` before rendering `More ▾`,
@@ -648,7 +646,8 @@ pub(super) fn render_captioned_toolbar(
                 paint_sep(ui, meta);
             }
             rendered_right = true;
-            render_captioned_group_box(ui, tokens, group, measured, mode, enabled, state, anchors, &mut active_dropdown, meta, intents);
+            let mut band_rcx = RibbonBandFrameCtx { tokens, state, anchors, active_dropdown: &mut active_dropdown, meta, intents };
+            render_captioned_group_box(ui, &mut band_rcx, group, measured, mode, enabled);
         }
 
         render_trailing_utilities_section(

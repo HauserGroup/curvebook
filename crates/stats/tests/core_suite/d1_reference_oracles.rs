@@ -2576,7 +2576,7 @@ fn sum_contrast_one_way_design(timepoints: &[usize], n_levels: usize) -> DenseMa
 fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     use curvebook_doc::{MixedModelDfMethod, ResidualCovariance};
     use curvebook_stats::anova::{
-        fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_random_intercept_reml_with_df_method,
+        Ar1RemlSpec, fit_ar1_rm_reml_with_df_method, fit_ar1_rm_reml_with_options, fit_random_intercept_reml_with_df_method,
         fit_unstructured_rm_reml_with_df_method,
     };
 
@@ -2679,8 +2679,9 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
 
     // Degenerate case 1: Unequal timepoint spacing refused with typed error (explicit positions & numeric labels).
     let bad_pos = [0.0, 1.0, 3.0, 7.0];
+    let base_ar1 = Ar1RemlSpec::new(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, &terms);
     assert!(matches!(
-        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, Some(&bad_pos), &terms, MixedModelDfMethod::KenwardRoger, 80),
+        fit_ar1_rm_reml_with_options(&base_ar1.with_timepoint_positions(Some(&bad_pos))),
         Err(StatsError::InvalidParameter { name: "ar1_timepoint_spacing", .. })
     ));
     let unequal_labels = vec![String::from("0"), String::from("1"), String::from("3"), String::from("7")];
@@ -2690,10 +2691,7 @@ fn d1_reml_ar1_and_aic_bic_oracles_balanced_and_unbalanced() {
     ));
 
     // Degenerate case 2: Non-convergence returns typed StatsError::NotConverged.
-    assert!(matches!(
-        fit_ar1_rm_reml_with_options(&x_bal, &y_bal, &subj_bal, &tp_bal, &labels, None, &terms, MixedModelDfMethod::KenwardRoger, 1),
-        Err(StatsError::NotConverged { algorithm: "ar1_reml" })
-    ));
+    assert!(matches!(fit_ar1_rm_reml_with_options(&base_ar1.with_max_iters(1)), Err(StatsError::NotConverged { algorithm: "ar1_reml" })));
 
     // Degenerate case 3: Two timepoints -> AR(1) matches CompoundSymmetry and flags two_timepoint_cs_equivalent.
     let y_2tp = vec![10.1, 12.2, 8.3, 10.5, 12.0, 14.1, 9.4, 11.7, 11.2, 13.1, 7.9, 10.2];
