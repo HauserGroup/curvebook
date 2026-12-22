@@ -1,6 +1,9 @@
 //! GLM, Cox, Survival, Multiple-Imputation, and MV model-and-formula controls.
 
-use curvebook_doc::{AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, TableArchetype};
+use curvebook_doc::{
+    AnalysisKind, AnalysisSpec, CoxTieMethod, GlmFamily, MultivariateSpec, ProjectDocument, SurvivalAnalysisSpec, SurvivalOtherValuePolicy,
+    TableArchetype,
+};
 use curvebook_math::SafeClamp;
 use egui::Ui;
 
@@ -442,7 +445,7 @@ pub(super) fn render_survival_design(
     let doc = app.document();
     let mut form = FormCtx::modal(ui, tokens, meta);
     match surv {
-        SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, .. } => {
+        SurvivalAnalysisSpec::CoxProportionalHazards { tie_method, event_code, censored_code, treat_other_as, .. } => {
             form.section_title_with_tooltip(
                 "Tied Failure Likelihood Handling",
                 "Approximation used in Cox partial likelihood when multiple subjects experience events at the exact same time (Efron is more accurate than Breslow).",
@@ -461,6 +464,19 @@ pub(super) fn render_survival_design(
                     }
                 });
             }
+            form.ui.add_space(6.0);
+            render_survival_status_coding(
+                &mut form,
+                state,
+                &SurvivalStatusCoding {
+                    locale_preset: &app.locale_preset,
+                    spec,
+                    event_code: *event_code,
+                    censored_code: *censored_code,
+                    treat_other_as: *treat_other_as,
+                },
+                intents,
+            );
         }
         SurvivalAnalysisSpec::KaplanMeier {
             log_rank_mantel_cox,
@@ -468,6 +484,10 @@ pub(super) fn render_survival_design(
             trend_test,
             asymmetrical_greenwood_ci,
             mv_group_column,
+            event_code,
+            censored_code,
+            treat_other_as,
+            ratio_median_ci,
             compute_rmst,
             rmst_horizon,
             ..
@@ -485,7 +505,8 @@ pub(super) fn render_survival_design(
                     CheckItem::new("edit.km.gehan", "Gehan-Breslow-Wilcoxon test", *gehan_breslow_wilcoxon, 1),
                     CheckItem::new("edit.km.trend", "Log-rank test for trend (>= 3 cohorts)", *trend_test, 2).with_enablement(trend_en),
                     CheckItem::new("edit.km.asym_ci", "Asymmetrical ln(-ln S(t)) Greenwood CI bounds", *asymmetrical_greenwood_ci, 3),
-                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 4),
+                    CheckItem::new("edit.km.ratio_median_ci", tr(locale, "stat_params.km.ratio_median_ci"), *ratio_median_ci, 4),
+                    CheckItem::new("edit.km.rmst", tr(locale, "stat_params.km.compute_rmst"), *compute_rmst, 5),
                 ],
                 |idx| {
                     edit_analysis_draft(spec, intents, |kind| {
@@ -494,6 +515,7 @@ pub(super) fn render_survival_design(
                             gehan_breslow_wilcoxon: gb,
                             trend_test: tt,
                             asymmetrical_greenwood_ci: ac,
+                            ratio_median_ci: rmc,
                             compute_rmst: rm,
                             ..
                         }) = kind
@@ -503,6 +525,7 @@ pub(super) fn render_survival_design(
                                 1 => *gb = !*gb,
                                 2 => *tt = !*tt,
                                 3 => *ac = !*ac,
+                                4 => *rmc = !*rmc,
                                 _ => *rm = !*rm,
                             }
                         }
@@ -546,7 +569,122 @@ pub(super) fn render_survival_design(
                 state.numeric_field_errors.remove("edit.km.rmst_horizon");
             }
             form.ui.add_space(6.0);
+            render_survival_status_coding(
+                &mut form,
+                state,
+                &SurvivalStatusCoding {
+                    locale_preset: &app.locale_preset,
+                    spec,
+                    event_code: *event_code,
+                    censored_code: *censored_code,
+                    treat_other_as: *treat_other_as,
+                },
+                intents,
+            );
+            form.ui.add_space(6.0);
             render_dataset_checklist(form.ui, doc, spec, form.tokens, form.meta, intents);
         }
+    }
+}
+
+struct SurvivalStatusCoding<'a> {
+    locale_preset: &'a crate::i18n::LocalePreset,
+    spec: &'a AnalysisSpec,
+    event_code: Option<f64>,
+    censored_code: Option<f64>,
+    treat_other_as: SurvivalOtherValuePolicy,
+}
+
+fn render_survival_status_coding(
+    form: &mut FormCtx<'_>,
+    state: &mut super::StatsModalsEguiState,
+    coding: &SurvivalStatusCoding<'_>,
+    intents: &mut PendingUiIntents,
+) {
+    let SurvivalStatusCoding { locale_preset, spec, event_code, censored_code, treat_other_as } = *coding;
+    let locale = form.tokens.locale;
+    form.section_title_with_tooltip(tr(locale, "stat_params.surv.status_coding_title"), tr(locale, "stat_params.surv.status_coding_tooltip"));
+    let mut next_event: Option<Option<f64>> = None;
+    let mut next_censored: Option<Option<f64>> = None;
+    form.horizontal_wrapped(|row| {
+        next_event = super::linear_regression::render_optional_numeric_input(
+            row,
+            state,
+            locale_preset,
+            super::linear_regression::OptionalNumericInputSpec {
+                salt: ("surv_event_code", spec.id.as_str()),
+                widget_id: "edit.surv.event_code",
+                label: tr(locale, "stat_params.surv.event_code"),
+                hint: "1",
+                current: event_code,
+            },
+        );
+        next_censored = super::linear_regression::render_optional_numeric_input(
+            row,
+            state,
+            locale_preset,
+            super::linear_regression::OptionalNumericInputSpec {
+                salt: ("surv_censored_code", spec.id.as_str()),
+                widget_id: "edit.surv.censored_code",
+                label: tr(locale, "stat_params.surv.censored_code"),
+                hint: "0",
+                current: censored_code,
+            },
+        );
+    });
+    let eff_ev = next_event.unwrap_or(event_code).unwrap_or(1.0);
+    let eff_cen = next_censored.unwrap_or(censored_code).unwrap_or(0.0);
+    if (eff_ev - eff_cen).abs() <= f64::EPSILON {
+        state.numeric_field_errors.insert(String::from("edit.surv.code_conflict"), String::from(tr(locale, "stat_params.surv.codes_must_differ")));
+    } else {
+        state.numeric_field_errors.remove("edit.surv.code_conflict");
+    }
+    super::linear_regression::render_numeric_field_errors(
+        form,
+        state,
+        &["edit.surv.event_code", "edit.surv.censored_code", "edit.surv.code_conflict"],
+    );
+    if let Some(ev) = next_event {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { event_code: dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { event_code: dst, .. }) => *dst = ev,
+            _ => {}
+        });
+    }
+    if let Some(cen) = next_censored {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { censored_code: dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { censored_code: dst, .. }) => *dst = cen,
+            _ => {}
+        });
+    }
+
+    form.ui.add_space(4.0);
+    form.ui.label(egui::RichText::new(tr(locale, "stat_params.surv.other_policy")).color(form.tokens.text_primary));
+    if let Some(policy) = form.segmented_row([
+        SegmentItem::new(
+            "edit.surv.other.exclude",
+            tr(locale, "stat_params.surv.other.exclude"),
+            SurvivalOtherValuePolicy::Exclude,
+            treat_other_as == SurvivalOtherValuePolicy::Exclude,
+        ),
+        SegmentItem::new(
+            "edit.surv.other.censor",
+            tr(locale, "stat_params.surv.other.censor"),
+            SurvivalOtherValuePolicy::Censor,
+            treat_other_as == SurvivalOtherValuePolicy::Censor,
+        ),
+        SegmentItem::new(
+            "edit.surv.other.event",
+            tr(locale, "stat_params.surv.other.event"),
+            SurvivalOtherValuePolicy::Event,
+            treat_other_as == SurvivalOtherValuePolicy::Event,
+        ),
+    ]) {
+        edit_analysis_draft(spec, intents, |kind| match kind {
+            AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier { treat_other_as: dst, .. })
+            | AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards { treat_other_as: dst, .. }) => *dst = policy,
+            _ => {}
+        });
     }
 }

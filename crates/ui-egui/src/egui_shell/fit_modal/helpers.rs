@@ -11,7 +11,7 @@ use crate::grid_view::{format_localized_draft_f64, localize_decimal_str, parse_l
 use crate::i18n::LocalePreset;
 
 use super::super::form_ctx::edit_analysis_draft;
-use super::super::{PendingUiIntents, UiIntent};
+use super::super::{FitUserEquationIntent, PendingUiIntents, UiIntent};
 use super::{FitModalEguiState, FitModalTab};
 
 /// Return `true` when `nl` uses fixed-weight [`WeightingSource::PredictedY`] IRLS,
@@ -146,6 +146,7 @@ fn sync_localized_fit_drafts(effective_nl: &NonlinearFitSpec, preset: &LocalePre
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.relational_margin_drafts = effective_nl.relational_constraints.iter().map(|rc| format_fit_number(rc.margin, preset)).collect();
     for rule in &effective_nl.parameter_rules {
         if let ParameterScope::Constant(val) = rule.scope {
             state.constant_drafts.insert(rule.name.clone(), format_fit_number(val, preset));
@@ -195,11 +196,17 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
             nl
         };
         state.custom_dsl_enabled = effective_nl.custom_dsl.is_some();
+        state.last_builtin_equation_id =
+            if super::builtin_catalog().iter().any(|e| e.id == effective_nl.equation_id) { Some(effective_nl.equation_id.clone()) } else { None };
         let effective_spec = applied_holder.as_ref().unwrap_or(spec);
         state.output_advanced_open = !is_create_mode && super::output::count_output_advanced_modifications(effective_spec, effective_nl) > 0;
         state.weight_advanced_open = !is_create_mode && super::range_weight::count_weight_advanced_modifications(effective_nl) > 0;
         state.custom_equation_draft =
             effective_nl.custom_dsl.clone().unwrap_or_else(|| String::from("Y = Bottom + (Top - Bottom) / (1 + 10^((LogEC50 - X) * HillSlope))"));
+        state.user_equations_loaded = false;
+        state.user_eq_status_message = None;
+        state.user_eq_error_message = None;
+        intents.push(UiIntent::FitUserEquation(FitUserEquationIntent::List));
         sync_localized_fit_drafts(effective_nl, preset, state);
     } else if sep_changed {
         state.open_session_decimal_sep = Some(preset.decimal_separator);
@@ -287,6 +294,24 @@ fn check_draft_numeric_alerts(
             && parse_fit_number(raw, preset).is_none()
         {
             record_blocking(format!("Constraint alert on `{p}`: upper bound `{}` is not a finite number.", raw.trim()));
+        }
+    }
+    for (idx, rc) in nl.relational_constraints.iter().enumerate() {
+        if rc.lhs_param == rc.rhs_param {
+            record_blocking(format!("Relational constraint #{} cannot compare parameter `{}` against itself.", idx + 1, rc.lhs_param));
+        }
+        if !params.iter().any(|p| p == &rc.lhs_param) || !params.iter().any(|p| p == &rc.rhs_param) {
+            record_blocking(format!("Relational constraint #{} references unknown parameter (`{}` vs `{}`).", idx + 1, rc.lhs_param, rc.rhs_param));
+        }
+        if let Some(raw) = state.relational_margin_drafts.get(idx)
+            && !raw.trim().is_empty()
+        {
+            match parse_fit_number(raw, preset) {
+                Some(v) if v >= 0.0 => {}
+                _ => record_blocking(format!("Relational constraint #{} margin (`{}`) must be finite and >= 0.", idx + 1, raw.trim())),
+            }
+        } else if !rc.margin.is_finite() || rc.margin < 0.0 {
+            record_blocking(format!("Relational constraint #{} margin must be finite and >= 0.", idx + 1));
         }
     }
 }
@@ -423,6 +448,7 @@ pub(super) fn clear_fit_parameter_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.relational_margin_drafts.clear();
     state.inline_hook_param = None;
 }
 

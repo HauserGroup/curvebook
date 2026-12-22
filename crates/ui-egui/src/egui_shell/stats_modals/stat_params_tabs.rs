@@ -402,4 +402,7 @@ pub(super) fn render_stat_multiplicity_tab(
             });
         }
     }
+    if matches!(spec.kind, AnalysisKind::FactorialAnova(_)) {
+        super::super::factorial_mv::render_factorial_comparison_family_controls(ui, app, state, spec, tokens, meta, intents);
+    }
 }

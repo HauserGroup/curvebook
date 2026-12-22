@@ -378,6 +378,7 @@ pub(super) fn apply_single_ui_intent(app: &mut UiApp, intent: UiIntent) -> Resul
         UiIntent::RemoveGraphAnnotation { sheet_id, removed_idx } => execute_remove_graph_annotation(app, sheet_id, removed_idx),
         UiIntent::AnalyzePicker(action) => super::stat_params::apply_analyze_picker_intent(app, action),
         UiIntent::StatParams(action) => super::stat_params::apply_stat_params_intent(app, action),
+        UiIntent::FitUserEquation(action) => crate::egui_shell::fit_modal::apply_fit_user_equation_intent(app, action),
         other => workspace::apply_shell_workspace_intent(app, other),
     }
 }

@@ -176,23 +176,34 @@ pub(super) fn render_fit_model_tab(
 
     let builtin_count = builtin_catalog().len();
     let builtin_tab_lbl = format!("Built-in Library ({builtin_count})");
+    let custom_tab_lbl = format!("{} ({})", tr(tokens.locale, "fit.eq.mode.custom_library"), state.user_equations.len());
     form.ui.add_space(6.0);
     if let Some(use_dsl) = form.segmented_row([
         SegmentItem::new("fit.eq.mode.builtin", builtin_tab_lbl.as_str(), false, !state.custom_dsl_enabled),
-        SegmentItem::new("fit.eq.custom_toggle", "Custom Equation DSL (Explicit / Implicit / ODE)", true, state.custom_dsl_enabled),
+        SegmentItem::new("fit.eq.custom_toggle", custom_tab_lbl.as_str(), true, state.custom_dsl_enabled),
     ]) {
         state.custom_dsl_enabled = use_dsl;
         if use_dsl {
             edit_fit_draft(spec, intents, |fit| {
                 fit.custom_dsl = Some(state.custom_equation_draft.clone());
                 fit.parameter_rules.clear();
+                fit.relational_constraints.clear();
                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
         } else if nl.custom_dsl.is_some() {
+            let restore_id = if builtin_catalog().iter().any(|e| e.id == nl.equation_id) {
+                None
+            } else {
+                Some(state.last_builtin_equation_id.clone().unwrap_or_else(|| String::from("four_pl")))
+            };
             edit_fit_draft(spec, intents, |fit| {
+                if let Some(bid) = restore_id {
+                    fit.equation_id = bid;
+                }
                 fit.custom_dsl = None;
                 fit.parameter_rules.clear();
+                fit.relational_constraints.clear();
                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
@@ -214,6 +225,7 @@ pub(super) fn render_fit_model_tab(
             edit_fit_draft(spec, intents, |fit| {
                 fit.custom_dsl = Some(state.custom_equation_draft.clone());
                 fit.parameter_rules.clear();
+                fit.relational_constraints.clear();
                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
             });
             clear_fit_parameter_drafts(state);
@@ -232,7 +244,7 @@ pub(super) fn render_fit_model_tab(
         if edit_resp.changed() {
             edit_fit_draft(spec, intents, |fit| fit.custom_dsl = Some(state.custom_equation_draft.clone()));
         }
-        match super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft) {
+        let dsl_valid = match super::cached_dsl_compile(&state.dsl_compile_cache, &state.custom_equation_draft) {
             Ok(compiled) => {
                 let kind_str = match compiled.kind {
                     DslEquationKind::Explicit => "Explicit algebraic",
@@ -244,13 +256,17 @@ pub(super) fn render_fit_model_tab(
                         .small()
                         .color(tokens.text_muted),
                 );
+                true
             }
             Err(err) => {
                 let err_resp =
                     form.ui.add(egui::Label::new(egui::RichText::new(format!("Equation error: {err}")).small().color(tokens.error)).wrap());
                 form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new("fit.eq.custom_dsl.error", "alert", &err));
+                false
             }
-        }
+        };
+        form.ui.add_space(6.0);
+        super::user_equations::render_user_equation_library_panel(&mut form, dsl_valid, state, intents);
     } else {
         let mut active_cat = state.active_category_filter;
 
@@ -277,11 +293,11 @@ pub(super) fn render_fit_model_tab(
         form.ui.add_space(form.tokens.metrics.space_sm);
         let selected_cat_label = active_cat.map_or("All Categories", eq_category_label);
         let mut next_cat_pick: Option<Option<EquationCategory>> = None;
-        form.horizontal(|row| {
+        form.horizontal_wrapped(|row| {
             let m = row.tokens.metrics;
             row.ui.spacing_mut().item_spacing.x = m.space_md;
             row.ui.label(egui::RichText::new("Category:").color(row.tokens.text_primary));
-            let drop_w = (row.ui.available_width() - 4.0).clamp_or_lo(160.0, 280.0);
+            let drop_w = (row.ui.available_width() - 4.0).clamp_or_lo(150.0, 220.0);
             let cb = dropdown("fit_eq_category_filter", selected_cat_label)
                 .width(drop_w)
                 .emphasized_border(true)
@@ -351,6 +367,8 @@ pub(super) fn render_fit_model_tab(
                     ..WidgetMetaSpec::new("fit.eq.category_filter", "combobox", selected_cat_label, row.z_layer)
                 },
             );
+            let has_valid_builtin = nl.custom_dsl.is_none() && builtin_catalog().iter().any(|e| e.id == nl.equation_id);
+            super::user_equations::render_clone_builtin_button(row, &nl.equation_id, has_valid_builtin, state, intents);
         });
         if let Some(picked_cat) = next_cat_pick {
             active_cat = picked_cat;
@@ -421,10 +439,12 @@ pub(super) fn render_fit_model_tab(
                             state.last_scrolled_equation_id = Some(nl.equation_id.clone());
                         }
                         if clicked {
+                            state.last_builtin_equation_id = Some(entry.id.clone());
                             edit_fit_draft(spec, intents, |fit| {
                                 fit.equation_id = entry.id.clone();
                                 fit.custom_dsl = None;
                                 fit.parameter_rules.clear();
+                                fit.relational_constraints.clear();
                                 sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                             });
                             clear_fit_parameter_drafts(state);

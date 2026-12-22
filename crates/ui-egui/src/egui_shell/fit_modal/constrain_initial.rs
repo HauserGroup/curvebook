@@ -1,18 +1,23 @@
 //! `[Constrain]` and `[Initial Values]` tabs for the `Nonlinear Curve Fitting` modal.
 
-use curvebook_doc::{HookSource, ParameterRule, ParameterScope, ProjectDocument};
+use curvebook_doc::{HookSource, ParameterRule, ParameterScope, ProjectDocument, RelationalConstraint, RelationalConstraintOp};
 use curvebook_fit::resolve_model_from_spec;
 use egui::{Context, Id, Stroke, Ui, Vec2};
+use serde_json::json;
 
 use crate::dialogs_canvas::ConstantHookPickerState;
+use crate::i18n::tr;
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
-use super::super::form_ctx::{FormCtx, SegmentItem, StepperRowSpec};
-use super::super::ui_kit::{ButtonSpec, ButtonWidth, LinkButtonSpec, TooltipMode, TooltipSpec, link_button, toggle_button};
-use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+use super::super::form_ctx::{FormCtx, ModalButtonSpec, SegmentItem, StepperRowSpec};
+use super::super::ui_kit::{
+    ButtonSpec, ButtonWidth, LinkButtonSpec, TooltipMode, TooltipSpec, WidgetMetaSpec, link_button, record_widget, toggle_button,
+};
+use super::super::widgets::dropdown;
+use super::super::{FrameInspectEntryInput, FrameInspectMeta, FrameInspectNodeMeta, PendingUiIntents, Tokens};
 use super::InitialGuessCache;
-use super::helpers::{extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
+use super::helpers::{edit_fit_draft, extract_fit_data_points, format_fit_number, parse_fit_number, update_param_rule};
 use super::{FitModalEguiState, FitTabCtx};
 
 pub(super) fn render_fit_constrain_tab(
@@ -227,6 +232,309 @@ pub(super) fn render_fit_constrain_tab(
             }
         });
     }
+
+    form.ui.add_space(tokens.metrics.space_md);
+    render_relational_constraints_section(&mut form, tab_ctx, state, intents);
+}
+
+const ALL_REL_OPS: [RelationalConstraintOp; 4] = [
+    RelationalConstraintOp::GreaterThan,
+    RelationalConstraintOp::GreaterOrEqual,
+    RelationalConstraintOp::LessThan,
+    RelationalConstraintOp::LessOrEqual,
+];
+
+const fn rel_op_symbol(op: RelationalConstraintOp) -> &'static str {
+    match op {
+        RelationalConstraintOp::GreaterThan => ">",
+        RelationalConstraintOp::GreaterOrEqual => ">=",
+        RelationalConstraintOp::LessThan => "<",
+        RelationalConstraintOp::LessOrEqual => "<=",
+    }
+}
+
+const fn rel_op_slug(op: RelationalConstraintOp) -> &'static str {
+    match op {
+        RelationalConstraintOp::GreaterThan => "gt",
+        RelationalConstraintOp::GreaterOrEqual => "ge",
+        RelationalConstraintOp::LessThan => "lt",
+        RelationalConstraintOp::LessOrEqual => "le",
+    }
+}
+
+fn record_dropdown_popup(row: &mut FormCtx<'_>, popup_resp: Option<&egui::Response>, popup_wid: &str, label: &str) {
+    if let Some(resp) = popup_resp {
+        let popup_rect = resp.rect;
+        let clipped = if row.meta.viewport_rect.is_positive() { row.meta.viewport_rect.intersect(popup_rect) } else { popup_rect };
+        if clipped.is_positive() {
+            let owned = label.to_owned();
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Menu, true, owned.clone()));
+            row.meta.record(FrameInspectNodeMeta {
+                egui_id: resp.id,
+                accesskit_id: resp.id.accesskit_id(),
+                widget_id: popup_wid.to_owned(),
+                role: String::from("listbox"),
+                label: label.to_owned(),
+                command_id: None,
+                value: Some(json!(true)),
+                enabled: true,
+                disabled_reason: None,
+                unclipped_rect: popup_rect,
+                clipped_rect: clipped,
+                z_layer: ZLayer::DropdownMenu,
+                ellipsized: false,
+                full_label: None,
+                action_rank: None,
+            });
+        }
+    }
+}
+
+fn render_relational_constraints_section(
+    form: &mut FormCtx<'_>,
+    tab_ctx: &FitTabCtx<'_>,
+    state: &mut FitModalEguiState,
+    intents: &mut PendingUiIntents,
+) {
+    let FitTabCtx { spec, nl, param_names, locale_preset, .. } = *tab_ctx;
+    let locale = form.tokens.locale;
+    form.section_title_with_tooltip(tr(locale, "fit.con.rel.section"), tr(locale, "fit.con.rel.tooltip"));
+
+    while state.relational_margin_drafts.len() < nl.relational_constraints.len() {
+        let idx = state.relational_margin_drafts.len();
+        let val = nl.relational_constraints.get(idx).map_or(0.0, |rc| rc.margin);
+        state.relational_margin_drafts.push(format_fit_number(val, locale_preset));
+    }
+    state.relational_margin_drafts.truncate(nl.relational_constraints.len());
+
+    if nl.relational_constraints.is_empty() {
+        form.ui.label(egui::RichText::new(tr(locale, "fit.con.rel.empty")).small().color(form.tokens.text_muted));
+    }
+
+    let mut remove_idx: Option<usize> = None;
+    for (idx, rc) in nl.relational_constraints.iter().enumerate() {
+        let mut margin_text = state.relational_margin_drafts.get(idx).cloned().unwrap_or_else(|| format_fit_number(rc.margin, locale_preset));
+        let mut next_lhs: Option<String> = None;
+        let mut next_op: Option<RelationalConstraintOp> = None;
+        let mut next_rhs: Option<String> = None;
+        let mut next_margin: Option<f64> = None;
+
+        form.ui.group(|ui| {
+            let mut row = FormCtx::modal(ui, form.tokens, form.meta);
+            row.horizontal_wrapped(|r| {
+                let lhs_wid = format!("fit.con.rel.{idx}.lhs");
+                let lhs_cb = dropdown(format!("fit_rel_lhs_{idx}"), &rc.lhs_param)
+                    .width(120.0)
+                    .emphasized_border(true)
+                    .accessible_name(format!("Constraint {} LHS: {}", idx + 1, rc.lhs_param))
+                    .show_ui(r.ui, |ui| {
+                        for p in param_names {
+                            let is_sel = rc.lhs_param == *p;
+                            let resp = ui.add(egui::Button::selectable(is_sel, p));
+                            let opt_wid = format!("fit.con.rel.{idx}.lhs.{p}");
+                            record_widget(
+                                ui,
+                                r.meta,
+                                &resp,
+                                WidgetMetaSpec { value: Some(json!(is_sel)), ..WidgetMetaSpec::new(&opt_wid, "option", p, ZLayer::DropdownMenu) },
+                            );
+                            if resp.clicked() {
+                                next_lhs = Some(p.clone());
+                            }
+                        }
+                    });
+                record_dropdown_popup(r, lhs_cb.popup_response.as_ref(), &format!("popup.fit_rel_lhs_{idx}"), "LHS Parameter");
+                record_widget(
+                    r.ui,
+                    r.meta,
+                    &lhs_cb.response,
+                    WidgetMetaSpec {
+                        value: Some(json!(rc.lhs_param)),
+                        ellipsized: lhs_cb.ellipsized,
+                        full_label: lhs_cb.ellipsized.then_some(rc.lhs_param.as_str()),
+                        ..WidgetMetaSpec::new(&lhs_wid, "combobox", &rc.lhs_param, r.z_layer)
+                    },
+                );
+
+                let op_sym = rel_op_symbol(rc.op);
+                let op_wid = format!("fit.con.rel.{idx}.op");
+                let op_cb = dropdown(format!("fit_rel_op_{idx}"), op_sym)
+                    .width(64.0)
+                    .emphasized_border(true)
+                    .accessible_name(format!("Constraint {} Operator: {op_sym}", idx + 1))
+                    .show_ui(r.ui, |ui| {
+                        for &op in &ALL_REL_OPS {
+                            let sym = rel_op_symbol(op);
+                            let is_sel = rc.op == op;
+                            let resp = ui.add(egui::Button::selectable(is_sel, sym));
+                            let opt_wid = format!("fit.con.rel.{idx}.op.{}", rel_op_slug(op));
+                            record_widget(
+                                ui,
+                                r.meta,
+                                &resp,
+                                WidgetMetaSpec { value: Some(json!(is_sel)), ..WidgetMetaSpec::new(&opt_wid, "option", sym, ZLayer::DropdownMenu) },
+                            );
+                            if resp.clicked() {
+                                next_op = Some(op);
+                            }
+                        }
+                    });
+                record_dropdown_popup(r, op_cb.popup_response.as_ref(), &format!("popup.fit_rel_op_{idx}"), "Operator");
+                record_widget(
+                    r.ui,
+                    r.meta,
+                    &op_cb.response,
+                    WidgetMetaSpec { value: Some(json!(op_sym)), ..WidgetMetaSpec::new(&op_wid, "combobox", op_sym, r.z_layer) },
+                );
+
+                let rhs_wid = format!("fit.con.rel.{idx}.rhs");
+                let rhs_cb = dropdown(format!("fit_rel_rhs_{idx}"), &rc.rhs_param)
+                    .width(120.0)
+                    .emphasized_border(true)
+                    .accessible_name(format!("Constraint {} RHS: {}", idx + 1, rc.rhs_param))
+                    .show_ui(r.ui, |ui| {
+                        for p in param_names {
+                            let is_sel = rc.rhs_param == *p;
+                            let resp = ui.add(egui::Button::selectable(is_sel, p));
+                            let opt_wid = format!("fit.con.rel.{idx}.rhs.{p}");
+                            record_widget(
+                                ui,
+                                r.meta,
+                                &resp,
+                                WidgetMetaSpec { value: Some(json!(is_sel)), ..WidgetMetaSpec::new(&opt_wid, "option", p, ZLayer::DropdownMenu) },
+                            );
+                            if resp.clicked() {
+                                next_rhs = Some(p.clone());
+                            }
+                        }
+                    });
+                record_dropdown_popup(r, rhs_cb.popup_response.as_ref(), &format!("popup.fit_rel_rhs_{idx}"), "RHS Parameter");
+                record_widget(
+                    r.ui,
+                    r.meta,
+                    &rhs_cb.response,
+                    WidgetMetaSpec {
+                        value: Some(json!(rc.rhs_param)),
+                        ellipsized: rhs_cb.ellipsized,
+                        full_label: rhs_cb.ellipsized.then_some(rc.rhs_param.as_str()),
+                        ..WidgetMetaSpec::new(&rhs_wid, "combobox", &rc.rhs_param, r.z_layer)
+                    },
+                );
+
+                r.ui.label(tr(locale, "fit.con.rel.margin"));
+                let m_resp = crate::egui_shell::ui_kit::input_border_scope(r.ui, r.tokens, |ui| {
+                    ui.add_sized(
+                        Vec2::new(72.0, r.tokens.metrics.min_hit_target_pt),
+                        crate::egui_shell::ui_kit::singleline_text_edit(&mut margin_text).id(Id::unique(("fit_con_rel_margin", idx))).hint_text("0"),
+                    )
+                });
+                let margin_wid = format!("fit.con.rel.{idx}.margin");
+                let margin_lbl = format!("{} (#{})", tr(locale, "fit.con.rel.margin"), idx + 1);
+                r.record_response(&m_resp, FrameInspectEntryInput::new(&margin_wid, "textbox", &margin_lbl).value(Some(json!(margin_text))));
+                if m_resp.changed() {
+                    if margin_text.trim().is_empty() {
+                        next_margin = Some(0.0);
+                    } else if let Some(val) = parse_fit_number(&margin_text, locale_preset)
+                        && val >= 0.0
+                    {
+                        next_margin = Some(val);
+                    }
+                }
+
+                let rm_wid = format!("fit.con.rel.{idx}.remove");
+                if r.modal_button(ModalButtonSpec {
+                    widget_id: &rm_wid,
+                    label: tr(locale, "fit.con.rel.remove"),
+                    command_id: None,
+                    selected: false,
+                    primary: false,
+                    enabled: true,
+                    disabled_reason: None,
+                    ranked: false,
+                })
+                .clicked()
+                {
+                    remove_idx = Some(idx);
+                }
+            });
+        });
+
+        if let Some(slot) = state.relational_margin_drafts.get_mut(idx) {
+            *slot = margin_text;
+        }
+        if next_lhs.is_some() || next_op.is_some() || next_rhs.is_some() || next_margin.is_some() {
+            edit_fit_draft(spec, intents, |fit| {
+                if let Some(target) = fit.relational_constraints.get_mut(idx) {
+                    if let Some(lhs) = next_lhs {
+                        target.lhs_param = lhs;
+                    }
+                    if let Some(op) = next_op {
+                        target.op = op;
+                    }
+                    if let Some(rhs) = next_rhs {
+                        target.rhs_param = rhs;
+                    }
+                    if let Some(m) = next_margin {
+                        target.margin = m;
+                    }
+                }
+            });
+        }
+    }
+
+    if let Some(rm) = remove_idx {
+        if rm < state.relational_margin_drafts.len() {
+            state.relational_margin_drafts.remove(rm);
+        }
+        edit_fit_draft(spec, intents, |fit| {
+            if rm < fit.relational_constraints.len() {
+                fit.relational_constraints.remove(rm);
+            }
+        });
+    }
+
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    let add_en = if param_names.len() >= 2 {
+        ControlEnablement::enabled()
+    } else {
+        ControlEnablement::disabled(tr(locale, "fit.con.rel.disabled_few_params"))
+    };
+    if form
+        .modal_button(ModalButtonSpec {
+            widget_id: "fit.con.rel.add",
+            label: tr(locale, "fit.con.rel.add"),
+            command_id: None,
+            selected: false,
+            primary: false,
+            enabled: add_en.enabled,
+            disabled_reason: add_en.disabled_reason.as_deref(),
+            ranked: false,
+        })
+        .clicked()
+        && param_names.len() >= 2
+    {
+        let (lhs, rhs) = pick_default_relational_pair(param_names, &nl.relational_constraints);
+        state.relational_margin_drafts.push(String::from("0"));
+        edit_fit_draft(spec, intents, |fit| {
+            fit.relational_constraints.push(RelationalConstraint {
+                lhs_param: lhs,
+                op: RelationalConstraintOp::GreaterThan,
+                rhs_param: rhs,
+                margin: 0.0,
+            });
+        });
+    }
+}
+
+fn pick_default_relational_pair(params: &[String], existing: &[RelationalConstraint]) -> (String, String) {
+    for (i, lhs) in params.iter().enumerate() {
+        for (j, rhs) in params.iter().enumerate() {
+            if i != j && !existing.iter().any(|rc| rc.lhs_param == *lhs && rc.rhs_param == *rhs) {
+                return (lhs.clone(), rhs.clone());
+            }
+        }
+    }
+    (params[0].clone(), params[1].clone())
 }
 
 fn render_param_bound_inputs(
@@ -470,5 +778,65 @@ mod tests {
         );
         assert_eq!(label, "Experiment Setup: Baseline");
         assert!(!label.contains("info-1"), "must not leak internal SheetId `info-1`");
+    }
+
+    #[test]
+    fn relational_constraints_render_validate_and_parse_both_locales() {
+        let doc = ProjectDocument::new("Rel Con Test").unwrap();
+        let res_id = SheetId::try_new("res-fit").unwrap();
+        let mut nl = NonlinearFitSpec::new("two_phase_decay");
+        nl.relational_constraints.push(RelationalConstraint {
+            lhs_param: String::from("KFast"),
+            op: RelationalConstraintOp::GreaterThan,
+            rhs_param: String::from("KSlow"),
+            margin: 0.25,
+        });
+        let spec =
+            AnalysisSpec::new(res_id.clone(), SheetId::try_new("xy-1").unwrap(), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        let params = vec![String::from("Y0"), String::from("Plateau"), String::from("KFast"), String::from("KSlow")];
+
+        // Verify both dot_comma (en) and comma_semicolon (de) locales format and validate margins cleanly.
+        for (locale_code, expected_draft, valid_input, invalid_input) in [("en", "0.25", "1.5", "-0.5"), ("de", "0,25", "1,5", "-0,5")] {
+            let preset = crate::i18n::LocalePreset::for_locale(locale_code);
+            let mut state = FitModalEguiState { relational_margin_drafts: vec![String::from(expected_draft)], ..Default::default() };
+            let ctx = Context::default();
+            let tokens = Tokens::default();
+            let raw =
+                || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(820.0, 640.0))), ..Default::default() };
+            let tab_ctx = FitTabCtx {
+                result_sheet_id: &res_id,
+                doc: &doc,
+                spec: &spec,
+                nl: &nl,
+                param_names: &params,
+                locale_preset: &preset,
+                mutation_seq: 1,
+            };
+            let mut meta = FrameInspectMeta::default();
+            let mut out = ctx.run_ui(raw(), |ui| {
+                let ui_ctx = ui.ctx().clone();
+                render_fit_constrain_tab(&ui_ctx, ui, &tab_ctx, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+            });
+            out.textures_delta.clear();
+            for wid in
+                ["fit.con.rel.0.lhs", "fit.con.rel.0.op", "fit.con.rel.0.rhs", "fit.con.rel.0.margin", "fit.con.rel.0.remove", "fit.con.rel.add"]
+            {
+                assert!(meta.find_by_widget_id(wid).is_some(), "missing relational constraint widget `{wid}` in locale `{locale_code}`");
+            }
+            state.relational_margin_drafts[0] = String::from(valid_input);
+            let (_, blocking_ok) = super::super::helpers::compute_fit_alerts(&nl, &params, &state, &preset);
+            assert!(blocking_ok.is_none(), "valid localized margin `{valid_input}` must not block in `{locale_code}`");
+
+            state.relational_margin_drafts[0] = String::from(invalid_input);
+            let (_, blocking_neg) = super::super::helpers::compute_fit_alerts(&nl, &params, &state, &preset);
+            assert!(blocking_neg.is_some(), "negative margin `{invalid_input}` must block in `{locale_code}`");
+        }
+
+        // Self-comparison must produce a blocking alert.
+        let mut self_nl = nl.clone();
+        self_nl.relational_constraints[0].rhs_param = String::from("KFast");
+        let preset_en = crate::i18n::LocalePreset::for_locale("en");
+        let (_, blocking_self) = super::super::helpers::compute_fit_alerts(&self_nl, &params, &FitModalEguiState::default(), &preset_en);
+        assert!(blocking_self.is_some(), "comparing a parameter against itself must produce a blocking alert");
     }
 }

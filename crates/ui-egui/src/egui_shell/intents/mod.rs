@@ -83,6 +83,21 @@ pub enum StatParamsIntent {
     ToggleCurveCalculusGraph,
 }
 
+/// Typed User Equation Library actions backed by headless `fit.*UserEquation` / `fit.cloneBuiltinEquation` commands (`R34.13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FitUserEquationIntent {
+    /// Load or refresh saved user equations via `fit.listUserEquations`.
+    List,
+    /// Load one saved user equation into the modal editor and active fit draft via `fit.getUserEquation`.
+    Get { id: String },
+    /// Persist the active custom DSL equation via `fit.saveUserEquation` and refresh the list.
+    Save { id: String, name: String, category: Option<String>, dsl_source: String, cloned_from_builtin: Option<String>, overwrite: bool },
+    /// Delete a saved user equation via `fit.deleteUserEquation` and refresh the list.
+    Delete { id: String },
+    /// Clone a built-in equation into the user equation library via `fit.cloneBuiltinEquation` and load it.
+    CloneBuiltin { builtin_id: String, new_id: Option<String>, new_name: Option<String>, overwrite: bool },
+}
+
 /// User intent captured during an `egui` pass and deferred until `!ctx.will_discard()` settles.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiIntent {
@@ -152,6 +167,7 @@ pub enum UiIntent {
     ClearHookPickerSearch,
     AnalyzePicker(AnalyzePickerIntent),
     StatParams(StatParamsIntent),
+    FitUserEquation(FitUserEquationIntent),
     SelectResultTab {
         index: usize,
         sheet_id: Option<SheetId>,
@@ -981,6 +997,7 @@ impl UiIntent {
             | Self::ClearHookPickerSearch
             | Self::AnalyzePicker(_)
             | Self::StatParams(_)
+            | Self::FitUserEquation(_)
             | Self::SelectResultTab { .. }
             | Self::SetResultReportOptions { .. }
             | Self::OpenGraphInspector { .. }
