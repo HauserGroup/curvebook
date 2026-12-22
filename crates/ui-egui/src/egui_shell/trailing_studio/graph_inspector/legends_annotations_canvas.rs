@@ -1,6 +1,9 @@
 //! Graph Inspector `Legend`, `Annotations`, and `Canvas` tabs (`R10.40`).
 
-use curvebook_doc::{AnnotationShapeKind, EquationDisplayMode, GraphAnnotation, GraphSheet, ImageMimeKind, PairwiseDisplayMode, ResultSheet};
+use curvebook_doc::{
+    AnnotationShapeKind, BracketLabelMode, EquationDisplayMode, GraphAnnotation, GraphSheet, ImageMimeKind, LegendMode, PairwiseDisplayMode,
+    ResultSheet,
+};
 use curvebook_palette::{CanvasPreviewFilter, Rgba8};
 use egui::{Id, Key};
 use serde_json::{Value, json};
@@ -14,8 +17,9 @@ use crate::i18n::tr;
 
 use super::super::helpers::{
     MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioCtx, StudioDropdownOption, StudioMenuPatchSpec, StudioSegmentedOption,
-    StudioSwitchPatchSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_disclosure_button_with_tooltip,
-    studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_subheader_with_tooltip, studio_switch_patch_row, studio_text_input,
+    StudioSwitchPatchSpec, StudioTextInputSpec, render_canvas_media_buttons, studio_action_grid, studio_dim_label_with_tooltip,
+    studio_disclosure_button_with_tooltip, studio_full_button, studio_menu_patch_row, studio_segmented_patch_row, studio_subheader_with_tooltip,
+    studio_switch_patch_row, studio_text_input,
 };
 use super::super::{TrailingStudioContext, TrailingStudioEguiState};
 use super::GraphInspectorPopup;
@@ -81,6 +85,30 @@ pub(super) fn render_legends_tab(
         |next| {
             legend.reverse_order = next;
             intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": legend } }));
+        },
+    );
+
+    ui.add_space(gap);
+    studio_dim_label_with_tooltip(ui, tokens, tr(locale, "inspector.graph.legend_mode"), tr(locale, "inspector.graph.legend_mode.tooltip"));
+    let mode_opts = [
+        StudioSegmentedOption::new("inspector.graph.legend_mode.direct", tr(locale, "inspector.graph.legend_mode.direct"), LegendMode::DirectIfFits),
+        StudioSegmentedOption::new(
+            "inspector.graph.legend_mode.box_only",
+            tr(locale, "inspector.graph.legend_mode.box_only"),
+            LegendMode::LegendOnly,
+        ),
+    ];
+    studio_segmented_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &mode_opts,
+        Some(legend.mode),
+        (Some(tr(locale, "inspector.graph.legend_mode.tooltip")), legend_hidden_reason),
+        ctx_in.enabled && legend.visible,
+        |next_mode| {
+            let mut next_leg = legend;
+            next_leg.mode = next_mode;
+            intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "legend": next_leg } }));
         },
     );
 
@@ -344,6 +372,8 @@ pub(super) fn render_annotations_tab(
         |mode| intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "pairwise_display_mode": mode } })),
     );
 
+    render_bracket_label_mode_controls(ui, app, gs, state, ctx_in, meta, intents);
+
     let compat_results = resolve_compatible_pairwise_results(doc, gs);
     if (!ctx_in.enabled || compat_results.len() <= 1) && state.graph_inspector.auto_brackets_picker_open.as_ref() == Some(&gs.id) {
         state.graph_inspector.auto_brackets_picker_open = None;
@@ -451,6 +481,122 @@ pub(super) fn render_annotations_tab(
     }
 }
 
+fn render_bracket_label_mode_controls(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+    let bracket_count = gs.spec.comparisons.len();
+
+    ui.add_space(gap);
+    studio_dim_label_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.bracket_label.heading"),
+        tr(locale, "inspector.graph.bracket_label.tooltip"),
+    );
+    let custom_lbl_id = Id::unique(("inspector_bracket_custom_label", gs.id.as_str()));
+    let sync_key = (gs.id.clone(), app.mutation_seq());
+    let existing_custom = gs.spec.comparisons.iter().find_map(|b| match &b.label_mode {
+        BracketLabelMode::Custom(s) => Some(s.as_str()),
+        _ => None,
+    });
+    if state.graph_inspector.bracket_label_synced_key.as_ref() != Some(&sync_key) && !ui.ctx().memory(|m| m.has_focus(custom_lbl_id)) {
+        state.graph_inspector.bracket_label_synced_key = Some(sync_key);
+        if let Some(s) = existing_custom {
+            state.graph_inspector.bracket_custom_label_draft = s.to_owned();
+            state.graph_inspector.bracket_custom_label_mode = true;
+        } else if bracket_count == 0 {
+            state.graph_inspector.bracket_custom_label_mode = false;
+        }
+    }
+    let active_label_kind: Option<u8> = if bracket_count == 0 {
+        None
+    } else if state.graph_inspector.bracket_custom_label_mode || existing_custom.is_some() {
+        Some(2)
+    } else if gs.spec.comparisons.iter().all(|b| matches!(b.label_mode, BracketLabelMode::SummaryStars)) {
+        Some(0)
+    } else if gs.spec.comparisons.iter().all(|b| matches!(b.label_mode, BracketLabelMode::NumericPOrQ)) {
+        Some(1)
+    } else {
+        None
+    };
+    let no_brackets_reason = (ctx_in.enabled && bracket_count == 0).then_some(tr(locale, "inspector.graph.bracket_label.no_brackets"));
+    let label_mode_opts = [
+        StudioSegmentedOption::new("inspector.graph.bracket_label.stars", tr(locale, "inspector.graph.bracket_label.stars"), 0u8),
+        StudioSegmentedOption::new("inspector.graph.bracket_label.numeric", tr(locale, "inspector.graph.bracket_label.numeric"), 1u8),
+        StudioSegmentedOption::new("inspector.graph.bracket_label.custom", tr(locale, "inspector.graph.bracket_label.custom"), 2u8),
+    ];
+    let emit_all_brackets = |mode: BracketLabelMode, intents: &mut PendingUiIntents| {
+        let mut next_cmps = gs.spec.comparisons.clone();
+        for cmp in &mut next_cmps {
+            cmp.label_mode = mode.clone();
+        }
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "comparisons": next_cmps } }));
+    };
+    studio_segmented_patch_row(
+        ui,
+        &mut StudioCtx::new(tokens, meta),
+        &label_mode_opts,
+        active_label_kind,
+        (Some(tr(locale, "inspector.graph.bracket_label.tooltip")), no_brackets_reason),
+        ctx_in.enabled && bracket_count > 0,
+        |picked| match picked {
+            0 => {
+                state.graph_inspector.bracket_custom_label_mode = false;
+                emit_all_brackets(BracketLabelMode::SummaryStars, intents);
+            }
+            1 => {
+                state.graph_inspector.bracket_custom_label_mode = false;
+                emit_all_brackets(BracketLabelMode::NumericPOrQ, intents);
+            }
+            _ => {
+                state.graph_inspector.bracket_custom_label_mode = true;
+                let trimmed = state.graph_inspector.bracket_custom_label_draft.trim();
+                if !trimmed.is_empty() {
+                    emit_all_brackets(BracketLabelMode::Custom(trimmed.to_owned()), intents);
+                }
+            }
+        },
+    );
+    if bracket_count > 0 && (state.graph_inspector.bracket_custom_label_mode || existing_custom.is_some()) {
+        ui.add_space(gap);
+        let w = ui.available_width().max(80.0);
+        let resp = studio_text_input(
+            ui,
+            tokens,
+            meta,
+            &mut state.graph_inspector.bracket_custom_label_draft,
+            &StudioTextInputSpec {
+                id: custom_lbl_id,
+                widget_id: "inspector.graph.bracket_label.custom_text",
+                label: tr(locale, "inspector.graph.bracket_label.custom"),
+                hint: tr(locale, "inspector.graph.bracket_label.custom_hint"),
+                width: w,
+                enabled: ctx_in.enabled,
+            },
+            None,
+        );
+        let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
+        if ctx_in.enabled && (resp.lost_focus() || (enter_pressed && resp.has_focus())) {
+            let trimmed = state.graph_inspector.bracket_custom_label_draft.trim();
+            if !trimmed.is_empty() {
+                let target_mode = BracketLabelMode::Custom(trimmed.to_owned());
+                if gs.spec.comparisons.iter().any(|c| c.label_mode != target_mode) {
+                    emit_all_brackets(target_mode, intents);
+                }
+            }
+        }
+    }
+}
+
 fn render_annotations_advanced_section(
     ui: &mut egui::Ui,
     gs: &GraphSheet,
@@ -506,6 +652,7 @@ pub(super) fn render_canvas_tab(
     ui: &mut egui::Ui,
     app: &UiApp,
     gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
@@ -576,6 +723,32 @@ pub(super) fn render_canvas_tab(
     );
 
     render_graph_canvas_media_controls(ui, app, gs, ctx_in, meta, intents);
+
+    super::figure_style_section::render_figure_style_section(ui, app, gs, state, ctx_in, meta, intents);
+
+    // Restore dismissed chart advisories (`graph.restoreAdvisories`, `F5.10`).
+    ui.add_space(gap);
+    let dismissed_count = gs.spec.dismissed_advisories.len();
+    let restore_lbl = if dismissed_count > 0 {
+        format!("{} ({dismissed_count})", tr(locale, "inspector.graph.restore_advisories"))
+    } else {
+        tr(locale, "inspector.graph.restore_advisories").to_owned()
+    };
+    if studio_full_button(
+        ui,
+        tokens,
+        meta,
+        &StudioButtonSpec::new(
+            "inspector.graph.restore_advisories",
+            &restore_lbl,
+            tr(locale, "inspector.graph.restore_advisories.tooltip"),
+            ctx_in.enabled && dismissed_count > 0,
+        )
+        .with_command_id(Some("graph.restoreAdvisories"))
+        .with_disabled_reason((ctx_in.enabled && dismissed_count == 0).then_some(tr(locale, "inspector.graph.restore_advisories.disabled"))),
+    ) {
+        intents.push_engine("graph.restoreAdvisories", json!({ "sheet_id": gs.id.as_str() }));
+    }
 
     // R27.3: Keep toolbar.export_figure as the single on-screen Export Figure trigger when the
     // inspector targets the active graph; retain the inspector button only when pinned to a different graph.

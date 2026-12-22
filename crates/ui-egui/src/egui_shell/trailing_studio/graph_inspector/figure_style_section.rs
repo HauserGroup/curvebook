@@ -1,0 +1,316 @@
+//! Graph-level `FigureStyle` override and reset section (`F2.7`) rendered inside
+//! the Graph Inspector `Canvas` tab.
+
+use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphSheet};
+use curvebook_math::SafeClamp;
+use egui::Id;
+use serde_json::json;
+
+use crate::UiApp;
+use crate::egui_shell::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
+use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
+use crate::i18n::tr;
+use crate::inspect::ZLayer;
+
+use super::super::helpers::{
+    StudioButtonSpec, effective_disabled_reason, studio_disclosure_button_with_tooltip, studio_full_button, studio_subheader_with_tooltip,
+};
+use super::super::{TrailingStudioContext, TrailingStudioEguiState};
+
+fn fs_spinner_state(ui: &egui::Ui, sheet_id: &str, field: &str) -> ScrubUnitFieldState {
+    let id = Id::unique(("graph_figure_style_spinner", sheet_id, field));
+    ui.ctx().data(|d| d.get_temp::<ScrubUnitFieldState>(id)).unwrap_or_else(|| ScrubUnitFieldState::new(ScrubUnitKind::Points))
+}
+
+fn save_fs_spinner_state(ui: &egui::Ui, sheet_id: &str, field: &str, st: ScrubUnitFieldState) {
+    crate::egui_shell::insert_temp_gc(ui.ctx(), Id::unique(("graph_figure_style_spinner", sheet_id, field)), st);
+}
+
+struct StyleRoleSpinnerSpec<'a> {
+    field: &'a str,
+    widget_id: &'a str,
+    label_key: &'a str,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+}
+
+fn render_style_role_spinner(
+    ui: &mut egui::Ui,
+    gs: &GraphSheet,
+    spec: StyleRoleSpinnerSpec<'_>,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+    apply: impl FnOnce(&mut FigureStyle, f64),
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let mut st = fs_spinner_state(ui, gs.id.as_str(), spec.field);
+    let cfg = ScrubUnitFieldConfig {
+        command_id: Some("graph.setSpec"),
+        step_per_pt: spec.step,
+        decimals: 1,
+        enabled: ctx_in.enabled,
+        disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
+        allow_unit_switch: false,
+        z_layer: ZLayer::Workspace,
+        ..ScrubUnitFieldConfig::new(spec.widget_id, tr(locale, spec.label_key), spec.min, spec.max)
+    };
+    let out = render_scrub_unit_field(ui, spec.value, &mut st, cfg, tokens, meta);
+    save_fs_spinner_state(ui, gs.id.as_str(), spec.field, st);
+    if let Some(next_val) = out.committed_value.map(|v| v.clamp_or_lo(spec.min, spec.max))
+        && (next_val - spec.value).abs() > 1e-6
+    {
+        let mut next_style = gs.spec.figure_style.clone();
+        apply(&mut next_style, next_val);
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": next_style } }));
+    }
+}
+
+pub(super) fn render_figure_style_section(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    gs: &GraphSheet,
+    state: &mut TrailingStudioEguiState,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let tokens = ctx_in.tokens;
+    let locale = tokens.locale;
+    let gap = tokens.metrics.space_xs;
+
+    ui.add_space(tokens.metrics.space_sm);
+    widgets::divider(ui);
+    ui.add_space(gap);
+
+    if studio_disclosure_button_with_tooltip(
+        ui,
+        tokens,
+        meta,
+        (
+            "inspector.graph.figure_style.toggle",
+            tr(locale, "inspector.graph.figure_style.heading"),
+            Some(tr(locale, "inspector.graph.figure_style.tooltip")),
+        ),
+        state.graph_inspector.figure_style_open,
+        ctx_in.enabled,
+    ) {
+        state.graph_inspector.figure_style_open = !state.graph_inspector.figure_style_open;
+    }
+
+    if !state.graph_inspector.figure_style_open {
+        return;
+    }
+
+    ui.add_space(gap);
+    let profile_key = match gs.spec.figure_style.profile {
+        FigureStyleProfile::UnifiedV1 => "inspector.graph.figure_style.profile_unified",
+        FigureStyleProfile::LegacyV1 => "inspector.graph.figure_style.profile_legacy",
+    };
+    widgets::dim_name(ui, tr(locale, profile_key));
+
+    if gs.spec.figure_style.profile == FigureStyleProfile::LegacyV1 {
+        ui.add_space(gap);
+        if studio_full_button(
+            ui,
+            tokens,
+            meta,
+            &StudioButtonSpec::new(
+                "inspector.graph.figure_style.upgrade_unified",
+                tr(locale, "inspector.graph.figure_style.upgrade_unified"),
+                tr(locale, "inspector.graph.figure_style.upgrade_unified.tooltip"),
+                ctx_in.enabled,
+            )
+            .with_command_id(Some("graph.updateFigureStyle")),
+        ) {
+            intents.push_engine("graph.updateFigureStyle", json!({ "sheet_id": gs.id.as_str() }));
+        }
+    }
+
+    let resolved = curvebook_chart::resolve_figure_style(app.document(), &gs.spec);
+
+    // Sub-group 1: Typography roles (`I5.8`).
+    ui.add_space(tokens.metrics.space_sm);
+    studio_subheader_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.figure_style.typography"),
+        tr(locale, "inspector.graph.figure_style.tooltip"),
+    );
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "title_pt",
+            widget_id: "inspector.graph.figure_style.title_pt",
+            label_key: "inspector.graph.figure_style.title_pt",
+            value: resolved.title_pt,
+            min: 6.0,
+            max: 48.0,
+            step: 0.5,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.type_roles.title_pt = Some(v),
+    );
+    ui.add_space(gap);
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "legend_pt",
+            widget_id: "inspector.graph.figure_style.legend_pt",
+            label_key: "inspector.graph.figure_style.legend_pt",
+            value: resolved.legend_pt,
+            min: 4.0,
+            max: 36.0,
+            step: 0.5,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.type_roles.legend_pt = Some(v),
+    );
+    ui.add_space(gap);
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "annotation_pt",
+            widget_id: "inspector.graph.figure_style.annotation_pt",
+            label_key: "inspector.graph.figure_style.annotation_pt",
+            value: resolved.annotation_pt,
+            min: 4.0,
+            max: 36.0,
+            step: 0.5,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.type_roles.annotation_pt = Some(v),
+    );
+
+    // Sub-group 2: Strokes & Markers (`I5.8`).
+    ui.add_space(tokens.metrics.space_sm);
+    studio_subheader_with_tooltip(
+        ui,
+        tokens,
+        tr(locale, "inspector.graph.figure_style.strokes_markers"),
+        tr(locale, "inspector.graph.figure_style.tooltip"),
+    );
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "axis_pt",
+            widget_id: "inspector.graph.figure_style.axis_pt",
+            label_key: "inspector.graph.figure_style.axis_pt",
+            value: resolved.axis_pt,
+            min: 0.25,
+            max: 6.0,
+            step: 0.25,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.stroke_roles.axis_pt = Some(v),
+    );
+    ui.add_space(gap);
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "data_line_pt",
+            widget_id: "inspector.graph.figure_style.data_line_pt",
+            label_key: "inspector.graph.figure_style.data_line_pt",
+            value: resolved.data_line_pt,
+            min: 0.25,
+            max: 6.0,
+            step: 0.25,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.stroke_roles.data_line_pt = Some(v),
+    );
+    ui.add_space(gap);
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "fit_curve_pt",
+            widget_id: "inspector.graph.figure_style.fit_curve_pt",
+            label_key: "inspector.graph.figure_style.fit_curve_pt",
+            value: resolved.fit_curve_pt,
+            min: 0.25,
+            max: 6.0,
+            step: 0.25,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.stroke_roles.fit_curve_pt = Some(v),
+    );
+    ui.add_space(gap);
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "error_bar_pt",
+            widget_id: "inspector.graph.figure_style.error_bar_pt",
+            label_key: "inspector.graph.figure_style.error_bar_pt",
+            value: resolved.error_bar_pt,
+            min: 0.25,
+            max: 6.0,
+            step: 0.25,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.stroke_roles.error_bar_pt = Some(v),
+    );
+    ui.add_space(gap);
+    render_style_role_spinner(
+        ui,
+        gs,
+        StyleRoleSpinnerSpec {
+            field: "marker_diameter_pt",
+            widget_id: "inspector.graph.figure_style.marker_diameter_pt",
+            label_key: "inspector.graph.figure_style.marker_diameter_pt",
+            value: resolved.marker_diameter_pt,
+            min: 1.0,
+            max: 24.0,
+            step: 0.5,
+        },
+        ctx_in,
+        meta,
+        intents,
+        |fs, v| fs.marker_role.diameter_pt = Some(v),
+    );
+
+    ui.add_space(tokens.metrics.space_sm);
+    let has_overrides = gs.spec.figure_style.has_overrides();
+    if studio_full_button(
+        ui,
+        tokens,
+        meta,
+        &StudioButtonSpec::new(
+            "inspector.graph.figure_style.reset",
+            tr(locale, "inspector.graph.figure_style.reset"),
+            tr(locale, "inspector.graph.figure_style.reset.tooltip"),
+            ctx_in.enabled && has_overrides,
+        )
+        .with_command_id(Some("graph.setSpec"))
+        .with_disabled_reason((ctx_in.enabled && !has_overrides).then_some(tr(locale, "inspector.graph.figure_style.reset.disabled"))),
+    ) {
+        let clean_style = match gs.spec.figure_style.profile {
+            FigureStyleProfile::UnifiedV1 => FigureStyle::unified_v1(),
+            FigureStyleProfile::LegacyV1 => FigureStyle::legacy_v1(),
+        };
+        intents.push_engine("graph.setSpec", json!({ "sheet_id": gs.id.as_str(), "spec": { "figure_style": clean_style } }));
+    }
+}

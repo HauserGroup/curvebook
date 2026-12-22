@@ -484,3 +484,45 @@ fn graph_inspector_and_modals_audit_hygiene_regressions() -> TestRes {
     verify_layout_and_results_studio_audit_hygiene(&mut drv, &col_id)?;
     assert_clean_frame(&drv, "graph_inspector_and_modals_audit_hygiene")
 }
+
+#[test]
+fn canvas_inspector_restores_dismissed_advisories_and_upgrades_legacy_figure_style() -> TestRes {
+    let (mut app, xy_id) = seed_xy_app(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]);
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-adv", "data_sheet_id": xy_id.as_str(), "title": "Legacy Advisory Graph", "kind": "xy" }))?;
+    exec(&mut app, "graph.dismissAdvisory", json!({ "sheet_id": "g-adv", "code": "advisory_overplotting" }))?;
+    exec(&mut app, "graph.setSpec", json!({ "sheet_id": "g-adv", "spec": { "figure_style": { "profile": "LegacyV1" } } }))?;
+    select_sheet_app_synced(&mut app, "g-adv")?;
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut driver = make_sync_driver(app, 1440.0, 860.0);
+
+    driver.click_widget_id("inspector.graph.tab.canvas")?;
+
+    // 1. Restore dismissed advisories via Canvas tab button.
+    scroll_inspector_to(&mut driver, "inspector.graph.restore_advisories")?;
+    {
+        let btn = driver.frame_meta().find_by_widget_id("inspector.graph.restore_advisories").ok_or("missing restore_advisories")?;
+        assert!(btn.enabled, "restore_advisories should be enabled when 1 advisory is dismissed");
+        assert!(btn.label.contains("(1)"), "expected dismissed count in label, got {:?}", btn.label);
+    }
+    driver.click_widget_id("inspector.graph.restore_advisories")?;
+    assert!(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-adv")).is_some_and(|g| g.spec.dismissed_advisories.is_empty()),
+        "clicking Restore Advisories must clear dismissed_advisories"
+    );
+    {
+        let btn = driver.frame_meta().find_by_widget_id("inspector.graph.restore_advisories").ok_or("missing restore_advisories after click")?;
+        assert!(!btn.enabled && btn.disabled_reason.is_some(), "restore_advisories should disable with reason once empty");
+    }
+
+    // 2. Upgrade LegacyV1 graph to UnifiedV1 via Figure Style disclosure.
+    scroll_inspector_to(&mut driver, "inspector.graph.figure_style.toggle")?;
+    driver.click_widget_id("inspector.graph.figure_style.toggle")?;
+    scroll_inspector_to(&mut driver, "inspector.graph.figure_style.upgrade_unified")?;
+    driver.click_widget_id("inspector.graph.figure_style.upgrade_unified")?;
+    assert_eq!(
+        driver.state().app.document().graph_sheet(&SheetId::new("g-adv")).map(|g| g.spec.figure_style.profile),
+        Some(curvebook_doc::FigureStyleProfile::UnifiedV1),
+        "Update to Unified Style must upgrade LegacyV1 to UnifiedV1"
+    );
+    assert_clean_frame(&driver, "canvas_restore_advisories_and_legacy_upgrade")
+}

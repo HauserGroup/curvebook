@@ -455,6 +455,7 @@ pub enum UiIntent {
     UpdateExportPptxState(Box<ExportPptxState>),
     UpdateExportDocxState(Box<ExportDocxState>),
     SaveExportFigureDefault,
+    RestoreExportFigureDefaults,
     UpdatePrintDialogState(Box<PrintDialogState>),
     UpdateCreateGraphState(Box<CreateGraphDialogState>),
     UpdateEqualizeScalingState(Box<EqualizeScalingDialogState>),
@@ -1090,6 +1091,7 @@ impl UiIntent {
             | Self::UpdateExportPptxState(_)
             | Self::UpdateExportDocxState(_)
             | Self::SaveExportFigureDefault
+            | Self::RestoreExportFigureDefaults
             | Self::UpdatePrintDialogState(_)
             | Self::UpdateCreateGraphState(_)
             | Self::UpdateEqualizeScalingState(_)

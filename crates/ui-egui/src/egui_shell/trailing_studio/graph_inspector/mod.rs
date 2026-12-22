@@ -5,6 +5,7 @@ mod advanced_mv_heatmap;
 mod axes_tab;
 mod colormap_controls;
 mod data_tab;
+mod figure_style_section;
 mod legends_annotations_canvas;
 
 use std::collections::BTreeMap;
@@ -41,6 +42,7 @@ pub enum GraphInspectorPopup {
     LegendPosition,
     EstimationEffectSize,
     EstimationComparisonMode,
+    LinkAxisPeer,
 }
 
 /// Out-of-range clamp behavior for Multivariate continuous color ramps.
@@ -147,6 +149,12 @@ pub struct GraphInspectorEguiState {
     // Pairwise one-click auto-add brackets picker (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
 
+    // Bracket custom label draft (`F4.6`) & Figure Style disclosure (`F2.7`)
+    pub bracket_custom_label_mode: bool,
+    pub bracket_custom_label_draft: String,
+    pub bracket_label_synced_key: Option<(SheetId, u64)>,
+    pub figure_style_open: bool,
+
     // Volcano plot spinners (`R26.11`)
     pub volcano_p_spinner: ScrubUnitFieldState,
     pub volcano_fc_spinner: ScrubUnitFieldState,
@@ -230,6 +238,10 @@ impl Default for GraphInspectorEguiState {
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,
+            bracket_custom_label_mode: false,
+            bracket_custom_label_draft: String::new(),
+            bracket_label_synced_key: None,
+            figure_style_open: false,
             volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_top_n_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
@@ -462,6 +474,6 @@ pub(in crate::egui_shell::trailing_studio) fn render_graph_inspector_studio(
         GraphStudioTab::Axes => axes_tab::render_axes_tab(ui, app, gs, state, ctx_in, meta, intents),
         GraphStudioTab::Legends => legends_annotations_canvas::render_legends_tab(ui, app, gs, state, ctx_in, meta, intents),
         GraphStudioTab::Annotations => legends_annotations_canvas::render_annotations_tab(ui, app, gs, state, ctx_in, meta, intents),
-        GraphStudioTab::Canvas => legends_annotations_canvas::render_canvas_tab(ui, app, gs, ctx_in, meta, intents),
+        GraphStudioTab::Canvas => legends_annotations_canvas::render_canvas_tab(ui, app, gs, state, ctx_in, meta, intents),
     }
 }
