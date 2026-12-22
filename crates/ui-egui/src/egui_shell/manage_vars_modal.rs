@@ -10,17 +10,22 @@ use curvebook_doc::{
     VariableRole, VariableSource,
 };
 use curvebook_math::SafeClamp;
-use egui::{Align, Context, Layout, Rect, RichText, Stroke, Ui, vec2};
+use egui::{Align, Context, Layout, RichText, Ui, vec2};
 use serde_json::json;
 
 use crate::UiApp;
 use crate::i18n::{normalize_locale, tr};
 use crate::modal_predicates::ControlEnablement;
 
-use super::form_ctx::FormCtx;
+use super::form_ctx::{FormCtx, RadioItem};
 use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{ModalShellSpec, choice_pill, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
+
+#[path = "manage_vars_levels.rs"]
+mod levels;
+
+use levels::{MvBtnMeta, MvFieldMeta, record_mv_btn, record_mv_input, render_levels_inspector};
 
 /// Filter tabs exposed in the `Manage Variables...` upper master list (`gui-layout-spec.md` §8.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -442,7 +447,18 @@ pub fn render_manage_vars_modal(
             ui.add_space(6.0);
             widgets::divider(ui);
             ui.add_space(4.0);
-            ui.horizontal(|footer| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |footer| {
+                let ok_lbl = tr(locale, "btn.ok");
+                let (ok_resp, ok_clicked) =
+                    crate::egui_shell::ui_kit::primary_button(footer, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(ok_lbl));
+                if let Some(r) = ok_resp.as_ref() {
+                    FormCtx::modal(footer, tokens, meta).record_modal_button(r, "modal.ok", ok_lbl, true);
+                }
+                if ok_clicked {
+                    stage_active_manage_var_title_draft(app, mv_ctx, state);
+                    intents.push(UiIntent::DialogButtonAction { action: String::from("__manage_vars_ok") });
+                }
+                footer.add_space(tokens.metrics.space_md);
                 let cancel_lbl = tr(locale, "btn.cancel");
                 let (cancel_resp, cancel_clicked) =
                     crate::egui_shell::ui_kit::secondary_button(footer, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(cancel_lbl));
@@ -454,19 +470,6 @@ pub fn render_manage_vars_modal(
                     state.staged_title_unit_drafts.clear();
                     intents.push(UiIntent::CancelManageVariables { revert_steps: steps });
                 }
-
-                footer.with_layout(Layout::right_to_left(Align::Center), |rhs| {
-                    let ok_lbl = tr(locale, "btn.ok");
-                    let (ok_resp, ok_clicked) =
-                        crate::egui_shell::ui_kit::primary_button(rhs, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new(ok_lbl));
-                    if let Some(r) = ok_resp.as_ref() {
-                        FormCtx::modal(rhs, tokens, meta).record_modal_button(r, "modal.ok", ok_lbl, true);
-                    }
-                    if ok_clicked {
-                        stage_active_manage_var_title_draft(app, mv_ctx, state);
-                        intents.push(UiIntent::DialogButtonAction { action: String::from("__manage_vars_ok") });
-                    }
-                });
             });
         },
     );
@@ -495,6 +498,7 @@ fn render_master_pane(
     let sr = super::ui_kit::input_border_scope(ui, tokens, |ui| {
         ui.add(super::ui_kit::singleline_text_edit(&mut state.search_query).hint_text("Search variables").desired_width(avail_w))
     });
+    sr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "Search variables"));
     FormCtx::modal(ui, tokens, meta).record_modal(
         &sr,
         "mv_formula.vars.search",
@@ -504,19 +508,14 @@ fn render_master_pane(
         true,
     );
 
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|row| {
-        for (filter_kind, slug, label) in ManageVarsFilter::ALL_FILTERS {
-            let active = state.filter == filter_kind;
-            let resp = choice_pill(row, tokens, label, active, true);
-            let wid = format!("mv_formula.vars.filter.{slug}");
-            FormCtx::modal(row, tokens, meta).record_modal_button(&resp, &wid, label, true);
-            if resp.clicked() {
-                state.filter = filter_kind;
-            }
-        }
-    });
-    ui.add_space(4.0);
+    ui.add_space(tokens.metrics.space_xs);
+    let filter_items = ManageVarsFilter::ALL_FILTERS
+        .into_iter()
+        .map(|(filter_kind, slug, label)| RadioItem::new(format!("mv_formula.vars.filter.{slug}"), label, filter_kind));
+    if let Some(picked) = FormCtx::modal(ui, tokens, meta).radio_grid(filter_items, |f| *f == state.filter) {
+        state.filter = picked;
+    }
+    ui.add_space(tokens.metrics.space_xs);
 
     let missing_counts = cached_missing_counts(state, sheet);
     let q_low = state.search_query.trim().to_lowercase();
@@ -640,39 +639,57 @@ fn render_detail_metadata_and_role_section(
     // Title & Unit metadata editing.
     let name_w = if tight_h { 92.0 } else { 120.0 };
     let unit_w = if tight_h { 64.0 } else { 82.0 };
+    let frozen_reason = ds.frozen.then_some("Table is frozen");
     ui.horizontal_wrapped(|row| {
         row.label("Name:");
         let nr = super::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(!ds.frozen, super::ui_kit::singleline_text_edit(&mut state.title_draft).hint_text("Variable name").desired_width(name_w))
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
+        record_mv_input(
+            row,
             &nr,
-            "mv_formula.vars.title_input",
-            "textbox",
-            "Variable Name",
-            Some(state.title_draft.clone()),
-            !ds.frozen,
+            tokens,
+            meta,
+            MvFieldMeta {
+                wid: "mv_formula.vars.title_input",
+                label: "Variable Name",
+                text: &state.title_draft,
+                enabled: !ds.frozen,
+                disabled_reason: frozen_reason,
+            },
         );
         row.label("Unit:");
         let ur = super::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(!ds.frozen, super::ui_kit::singleline_text_edit(&mut state.unit_draft).hint_text("e.g. uM, mg/kg").desired_width(unit_w))
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
+        record_mv_input(
+            row,
             &ur,
-            "mv_formula.vars.unit_input",
-            "textbox",
-            "Variable Unit",
-            Some(state.unit_draft.clone()),
-            !ds.frozen,
+            tokens,
+            meta,
+            MvFieldMeta {
+                wid: "mv_formula.vars.unit_input",
+                label: "Variable Unit",
+                text: &state.unit_draft,
+                enabled: !ds.frozen,
+                disabled_reason: frozen_reason,
+            },
         );
         if !ds.frozen && (nr.changed() || ur.changed()) {
             state.staged_title_unit_drafts.insert((ds.id.clone(), col), (state.title_draft.clone(), state.unit_draft.clone()));
         }
         let apply_lbl = "Save";
         let can_save = !ds.frozen && !state.title_draft.trim().is_empty();
+        let save_reason = frozen_reason.or_else(|| (!can_save).then_some("Enter a variable name"));
         let ar = row
             .add_enabled(can_save, crate::egui_shell::ui_kit::egui_button(row, apply_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal_button(&ar, "mv_formula.vars.meta.apply", apply_lbl, can_save);
+        record_mv_btn(
+            row,
+            &ar,
+            tokens,
+            meta,
+            MvBtnMeta { wid: "mv_formula.vars.meta.apply", label: apply_lbl, enabled: can_save, disabled_reason: save_reason },
+        );
         if ar.clicked() {
             let next_title = combine_title_and_unit(&state.title_draft, &state.unit_draft);
             state.staged_title_unit_drafts.remove(&(ds.id.clone(), col));
@@ -721,15 +738,17 @@ fn render_detail_metadata_and_role_section(
                 role: target_role.to_owned(),
             }));
         }
+        let role_reason = frozen_reason.or_else(|| is_calc.then_some("Calculated variables always use the Calculated role"));
         for (role_kind, slug, label) in [
             (VariableRole::Continuous, "continuous", "Continuous (NUM)"),
             (VariableRole::Categorical, "categorical", "Categorical (CAT)"),
             (VariableRole::Label, "label", "Label (LBL)"),
         ] {
             let active = var.role == role_kind;
-            let rr = choice_pill(row, tokens, label, active, !ds.frozen && !is_calc);
+            let role_en = !ds.frozen && !is_calc;
+            let rr = choice_pill(row, tokens, label, active, role_en);
             let wid = format!("mv_formula.vars.role.{slug}");
-            FormCtx::modal(row, tokens, meta).record_modal_button(&rr, &wid, label, !ds.frozen && !is_calc);
+            record_mv_btn(row, &rr, tokens, meta, MvBtnMeta { wid: &wid, label, enabled: role_en, disabled_reason: role_reason });
             if rr.clicked() {
                 intents.push_exec(curvebook_engine::EngineCommand::TableSetVariableRole(curvebook_engine::cmd::table::SetVariableRoleParams {
                     sheet_id: ds.id.as_str().to_owned(),
@@ -770,6 +789,7 @@ fn render_detail_level_ordering_section(
     intents: &mut PendingUiIntents,
 ) {
     let ManageVarsSheetCtx { ds, col, tokens, .. } = sheet;
+    let frozen_reason = ds.frozen.then_some("Table is frozen");
     // Level Ordering & Reference Level Controls.
     ui.label(RichText::new("Categorical Level Ordering & Reference Pin").strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
@@ -782,7 +802,7 @@ fn render_detail_level_ordering_section(
             let active = std::mem::discriminant(&vd.level_order.order) == std::mem::discriminant(&kind);
             let r = choice_pill(row, tokens, label, active, !ds.frozen);
             let wid = format!("mv_formula.vars.order.{slug}");
-            FormCtx::modal(row, tokens, meta).record_modal_button(&r, &wid, label, !ds.frozen);
+            record_mv_btn(row, &r, tokens, meta, MvBtnMeta { wid: &wid, label, enabled: !ds.frozen, disabled_reason: frozen_reason });
             if r.clicked() {
                 intents.push(UiIntent::ApplyManageVarOrder {
                     sheet_id: ds.id.clone(),
@@ -807,7 +827,13 @@ fn render_detail_level_ordering_section(
             !ds.frozen,
             crate::egui_shell::ui_kit::egui_button(row, apply_ord_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
         );
-        FormCtx::modal(row, tokens, meta).record_modal_button(&apply_ord, "mv_formula.vars.order.apply", apply_ord_lbl, !ds.frozen);
+        record_mv_btn(
+            row,
+            &apply_ord,
+            tokens,
+            meta,
+            MvBtnMeta { wid: "mv_formula.vars.order.apply", label: apply_ord_lbl, enabled: !ds.frozen, disabled_reason: frozen_reason },
+        );
         if apply_ord.clicked() {
             intents.push(UiIntent::ApplyManageVarOrder {
                 sheet_id: ds.id.clone(),
@@ -832,6 +858,7 @@ fn render_detail_bulk_recode_section(
     intents: &mut PendingUiIntents,
 ) {
     let ManageVarsSheetCtx { ds, tokens, .. } = sheet;
+    let frozen_reason = ds.frozen.then_some("Table is frozen");
     // Bulk Recode & Merge staging.
     ui.label(RichText::new("Stage Level Rename / Merge").strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
@@ -839,31 +866,48 @@ fn render_detail_bulk_recode_section(
         let rf = super::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(!ds.frozen, super::ui_kit::singleline_text_edit(&mut state.recode_from_draft).hint_text("Old level").desired_width(92.0))
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
+        record_mv_input(
+            row,
             &rf,
-            "mv_formula.vars.recode_from.input",
-            "textbox",
-            "Recode From",
-            Some(state.recode_from_draft.clone()),
-            !ds.frozen,
+            tokens,
+            meta,
+            MvFieldMeta {
+                wid: "mv_formula.vars.recode_from.input",
+                label: "Recode From",
+                text: &state.recode_from_draft,
+                enabled: !ds.frozen,
+                disabled_reason: frozen_reason,
+            },
         );
         row.label("To:");
         let rt = super::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(!ds.frozen, super::ui_kit::singleline_text_edit(&mut state.recode_to_draft).hint_text("New level").desired_width(92.0))
         });
-        FormCtx::modal(row, tokens, meta).record_modal(
+        record_mv_input(
+            row,
             &rt,
-            "mv_formula.vars.recode_to.input",
-            "textbox",
-            "Recode To",
-            Some(state.recode_to_draft.clone()),
-            !ds.frozen,
+            tokens,
+            meta,
+            MvFieldMeta {
+                wid: "mv_formula.vars.recode_to.input",
+                label: "Recode To",
+                text: &state.recode_to_draft,
+                enabled: !ds.frozen,
+                disabled_reason: frozen_reason,
+            },
         );
         let stage_lbl = tr(tokens.locale, "mv.vars.stage_btn");
         let can_stage = !ds.frozen && !state.recode_from_draft.trim().is_empty();
+        let stage_reason = frozen_reason.or_else(|| (!can_stage).then_some("Enter an existing level name to recode"));
         let stage_r = row
             .add_enabled(can_stage, crate::egui_shell::ui_kit::egui_button(row, stage_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal_button(&stage_r, "mv_formula.vars.recode_stage", stage_lbl, can_stage);
+        record_mv_btn(
+            row,
+            &stage_r,
+            tokens,
+            meta,
+            MvBtnMeta { wid: "mv_formula.vars.recode_stage", label: stage_lbl, enabled: can_stage, disabled_reason: stage_reason },
+        );
         if stage_r.clicked() {
             intents.push(UiIntent::StageManageVarRecode { from: (state.recode_from_draft.trim()).into(), to: (state.recode_to_draft.trim()).into() });
         }
@@ -872,20 +916,31 @@ fn render_detail_bulk_recode_section(
     ui.add_space(4.0);
     ui.horizontal_wrapped(|row| {
         let can_apply = !ds.frozen && !vd.recode_mappings.is_empty();
+        let apply_reason = frozen_reason.or_else(|| (!can_apply).then_some("Stage at least one recode mapping first"));
         let clear_r =
             row.add_enabled(can_apply, crate::egui_shell::ui_kit::egui_button(row, "Clear", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        FormCtx::modal(row, tokens, meta).record_modal_button(&clear_r, "mv_formula.vars.recode_clear", "Clear", can_apply);
+        record_mv_btn(
+            row,
+            &clear_r,
+            tokens,
+            meta,
+            MvBtnMeta { wid: "mv_formula.vars.recode_clear", label: "Clear", enabled: can_apply, disabled_reason: apply_reason },
+        );
         if clear_r.clicked() {
             intents.push(UiIntent::ClearManageVarRecodes);
         }
-        let (apply_r, apply_clicked) = crate::egui_shell::ui_kit::secondary_button(
-            row,
-            tokens,
-            None,
-            crate::egui_shell::ui_kit::ButtonSpec::new("Apply Recodes").with_enabled(can_apply),
-        );
+        let mut apply_spec = crate::egui_shell::ui_kit::ButtonSpec::new("Apply Recodes").with_enabled(can_apply);
+        apply_spec.disabled_reason = apply_reason;
+        apply_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+        apply_spec.tooltip_mode = crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen;
+        let (apply_r, apply_clicked) = crate::egui_shell::ui_kit::secondary_button(row, tokens, None, apply_spec);
         if let Some(r) = apply_r.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal_button(r, "mv_formula.vars.recode_apply", "Apply Recodes", can_apply);
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
+                r,
+                crate::egui_shell::FrameInspectEntryInput::new("mv_formula.vars.recode_apply", "button", "Apply Recodes")
+                    .enabled(can_apply)
+                    .disabled_reason(apply_reason),
+            );
         }
         if apply_clicked {
             intents.push(UiIntent::ApplyManageVarRecodes { sheet_id: ds.id.clone() });
@@ -902,238 +957,4 @@ fn render_detail_bulk_recode_section(
         let pr = row.label(RichText::new(&preview_txt).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         FormCtx::modal(row, tokens, meta).record_modal(&pr, "mv_formula.vars.recode_preview", "label", &preview_txt, Some(preview_txt.clone()), true);
     });
-}
-
-fn render_levels_inspector(
-    ui: &mut Ui,
-    sheet: ManageVarsSheetCtx<'_>,
-    levels: &[CategoricalLevelSummary],
-    state: &mut ManageVarsModalEguiState,
-    meta: &mut FrameInspectMeta,
-    intents: &mut PendingUiIntents,
-) {
-    let ManageVarsSheetCtx { ds, col, tokens, .. } = sheet;
-    let mut explicit_names: Vec<String> = levels.iter().map(|l| l.level.clone()).collect();
-    let sel_idx = state.selected_level.as_ref().and_then(|s| explicit_names.iter().position(|x| x == s));
-
-    // Toolbar Move Top / Up / Down / End.
-    ui.horizontal_wrapped(|bar| {
-        let can_up = !ds.frozen && sel_idx.is_some_and(|i| i > 0);
-        let can_dn = !ds.frozen && sel_idx.is_some_and(|i| i + 1 < explicit_names.len());
-        let top_lbl = tr(tokens.locale, "w7.mv.move_to_top");
-        let up_lbl = tr(tokens.locale, "w7.mv.move_up");
-        let dn_lbl = tr(tokens.locale, "w7.mv.move_down");
-        let end_lbl = tr(tokens.locale, "w7.mv.move_to_end");
-
-        for (wid, lbl, en, target_pos) in [
-            ("mv_formula.vars.move_top", top_lbl, can_up, 0usize),
-            ("mv_formula.vars.move_up", up_lbl, can_up, sel_idx.unwrap_or(0).saturating_sub(1)),
-            ("mv_formula.vars.move_down", dn_lbl, can_dn, (sel_idx.unwrap_or(0) + 1).min(explicit_names.len().saturating_sub(1))),
-            ("mv_formula.vars.move_end", end_lbl, can_dn, explicit_names.len().saturating_sub(1)),
-        ] {
-            let r = choice_pill(bar, tokens, lbl, false, en);
-            FormCtx::modal(bar, tokens, meta).record_modal_button(&r, wid, lbl, en);
-            if r.clicked()
-                && let Some(i) = sel_idx
-                && i < explicit_names.len()
-            {
-                let item = explicit_names.remove(i);
-                explicit_names.insert(target_pos.min(explicit_names.len()), item);
-                intents.push(UiIntent::ApplyManageVarOrder {
-                    sheet_id: ds.id.clone(),
-                    column: col,
-                    order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names.clone()), reversed: false },
-                    reference_level: None,
-                });
-                break;
-            }
-        }
-    });
-
-    if levels.is_empty() {
-        ui.label(RichText::new("No categorical levels in this variable.").color(tokens.text_muted));
-        return;
-    }
-
-    let mut row_rects: Vec<(usize, Rect)> = Vec::new();
-    let mut commit_reorder: Option<(usize, usize)> = None;
-    const LEVEL_ROW_H: f32 = 34.0;
-    const VIRTUALIZE_LEVELS_THRESHOLD: usize = 25;
-
-    let mut render_level_rows = |ui: &mut Ui, row_range: std::ops::Range<usize>| {
-        for idx in row_range {
-            let Some(item) = levels.get(idx) else {
-                continue;
-            };
-            let is_selected = state.selected_level.as_deref() == Some(item.level.as_str());
-            if is_selected && state.synced_level_key.as_deref() != Some(item.level.as_str()) {
-                state.synced_level_key = Some(item.level.clone());
-                state.rename_draft = item.level.clone();
-            }
-            let frame_fill = if is_selected { tokens.accent.linear_multiply(0.14) } else { tokens.panel_bg };
-            let resp_frame = egui::Frame::new()
-                .fill(frame_fill)
-                .stroke(Stroke::new(1.0, if idx == 0 { tokens.accent } else { tokens.border }))
-                .corner_radius(4.0)
-                .inner_margin(vec2(6.0, 3.0))
-                .show(ui, |row| {
-                    row.horizontal(|h| {
-                        let drag_lbl = "::";
-                        let dr =
-                            h.add_enabled(!ds.frozen, egui::Label::new(RichText::new(drag_lbl).color(tokens.text_muted)).sense(egui::Sense::drag()));
-                        if dr.drag_started() {
-                            state.dragging_level = Some(idx);
-                            state.selected_level = Some(item.level.clone());
-                        }
-
-                        let title_lbl = if idx == 0 { format!("{} [Ref]", item.level) } else { item.level.clone() };
-                        let lvl_r = choice_pill(h, tokens, &title_lbl, is_selected, true);
-                        FormCtx::modal(h, tokens, meta).record_modal_button(&lvl_r, &format!("mv_formula.vars.level.{idx}"), &title_lbl, true);
-                        if lvl_r.clicked() {
-                            state.selected_level = Some(item.level.clone());
-                            state.synced_level_key = Some(item.level.clone());
-                            state.rename_draft = item.level.clone();
-                        }
-
-                        h.label(
-                            RichText::new(format!("{} incl / {} excl", item.included_count, item.excluded_count))
-                                .size(tokens.metrics.font_ui_small_pt)
-                                .color(tokens.text_muted),
-                        );
-
-                        let up_r = choice_pill(h, tokens, "Up", false, !ds.frozen && idx > 0);
-                        FormCtx::modal(h, tokens, meta).record_modal_button(
-                            &up_r,
-                            &format!("mv_formula.vars.level_up.{idx}"),
-                            "Move Level Up",
-                            !ds.frozen && idx > 0,
-                        );
-                        if up_r.clicked() {
-                            commit_reorder = Some((idx, idx.saturating_sub(1)));
-                        }
-
-                        let dn_r = choice_pill(h, tokens, "Dn", false, !ds.frozen && idx + 1 < levels.len());
-                        FormCtx::modal(h, tokens, meta).record_modal_button(
-                            &dn_r,
-                            &format!("mv_formula.vars.level_dn.{idx}"),
-                            "Move Level Down",
-                            !ds.frozen && idx + 1 < levels.len(),
-                        );
-                        if dn_r.clicked() {
-                            commit_reorder = Some((idx, idx + 1));
-                        }
-
-                        let ref_r = choice_pill(h, tokens, "Pin Ref", idx == 0, !ds.frozen);
-                        FormCtx::modal(h, tokens, meta).record_modal_button(
-                            &ref_r,
-                            &format!("mv_formula.vars.level_ref.{idx}"),
-                            "Pin Ref",
-                            !ds.frozen,
-                        );
-                        if ref_r.clicked() {
-                            intents.push(UiIntent::ApplyManageVarOrder {
-                                sheet_id: ds.id.clone(),
-                                column: col,
-                                order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names.clone()), reversed: false },
-                                reference_level: Some(item.level.clone()),
-                            });
-                        }
-                    });
-                });
-            row_rects.push((idx, resp_frame.response.rect));
-        }
-    };
-
-    if levels.len() > VIRTUALIZE_LEVELS_THRESHOLD {
-        egui::ScrollArea::vertical().id_salt(("mv_vars_levels_scroll", ds.id.as_str(), col)).max_height(220.0).auto_shrink([false, true]).show_rows(
-            ui,
-            LEVEL_ROW_H,
-            levels.len(),
-            |ui, row_range| {
-                render_level_rows(ui, row_range);
-            },
-        );
-    } else {
-        render_level_rows(ui, 0..levels.len());
-    }
-
-    if let Some(idx) = sel_idx
-        && let Some(item) = levels.get(idx)
-    {
-        if state.synced_level_key.as_deref() != Some(item.level.as_str()) {
-            state.synced_level_key = Some(item.level.clone());
-            state.rename_draft = item.level.clone();
-        }
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|edit_row| {
-            edit_row.label("Rename/Merge to:");
-            let er = super::ui_kit::input_border_scope(edit_row, tokens, |ui| {
-                ui.add_enabled(
-                    !ds.frozen,
-                    super::ui_kit::singleline_text_edit(&mut state.rename_draft).hint_text("New level name").desired_width(105.0),
-                )
-            });
-            FormCtx::modal(edit_row, tokens, meta).record_modal(
-                &er,
-                &format!("mv_formula.vars.level_rename.{idx}"),
-                "textbox",
-                "Inline Level Rename",
-                Some(state.rename_draft.clone()),
-                !ds.frozen,
-            );
-            let mr_lbl = tr(tokens.locale, "mv.vars.apply_rename_merge");
-            let trimmed = state.rename_draft.trim();
-            let can_recode = !ds.frozen && !trimmed.is_empty() && trimmed != item.level;
-            let mr = edit_row.add_enabled(
-                can_recode,
-                crate::egui_shell::ui_kit::egui_button(edit_row, mr_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-            );
-            FormCtx::modal(edit_row, tokens, meta).record_modal_button(&mr, &format!("mv_formula.vars.level_merge.{idx}"), mr_lbl, can_recode);
-            if mr.clicked()
-                || (er.lost_focus()
-                    && can_recode
-                    && crate::egui_shell::ui_kit::consume_key_if_ctx(&er.ctx, true, egui::Modifiers::NONE, egui::Key::Enter))
-            {
-                intents.push_exec(curvebook_engine::EngineCommand::TableRecodeLevels(curvebook_engine::cmd::table::RecodeLevelsParams {
-                    sheet_id: ds.id.as_str().to_owned(),
-                    col: Some(curvebook_engine::cmd::table::ColRef::Index(col)),
-                    title: None,
-                    mappings: curvebook_engine::cmd::table::RecodeMappingsInput::Pairs(vec![curvebook_engine::cmd::table::RecodeEntryInput {
-                        from: item.level.clone(),
-                        to: trimmed.to_owned(),
-                    }]),
-                }));
-                state.selected_level = Some(trimmed.to_owned());
-                state.synced_level_key = None;
-            }
-        });
-    }
-
-    // Complete pointer drag-to-reorder on pointer release.
-    if let Some(drag_src) = state.dragging_level
-        && ui.input(|i| i.pointer.any_released())
-    {
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos())
-            && let Some(&(dst, _)) = row_rects.iter().find(|(_, r)| r.contains(pos))
-            && dst != drag_src
-        {
-            commit_reorder = Some((drag_src, dst));
-        }
-        state.dragging_level = None;
-    }
-
-    if let Some((src, dst)) = commit_reorder
-        && src < explicit_names.len()
-        && dst < explicit_names.len()
-        && src != dst
-    {
-        let moved = explicit_names.remove(src);
-        explicit_names.insert(dst.min(explicit_names.len()), moved);
-        intents.push(UiIntent::ApplyManageVarOrder {
-            sheet_id: ds.id.clone(),
-            column: col,
-            order: LevelOrderSpec { order: LevelOrderKind::Explicit(explicit_names), reversed: false },
-            reference_level: None,
-        });
-    }
 }

@@ -78,13 +78,15 @@ fn render_gallery_sort_dropdown(
                     tokens,
                 );
                 let col = if is_sel { tokens.selected_accent_text() } else { tokens.text_primary };
-                pop_ui.painter().text(
-                    Pos2::new(row_r.left() + tokens.metrics.space_sm, row_r.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    opt_lbl,
-                    FontId::proportional(tokens.metrics.font_ui_body_pt),
-                    col,
-                );
+                let font_id = FontId::proportional(tokens.metrics.font_ui_body_pt);
+                let galley = pop_ui.painter().layout_no_wrap(opt_lbl.to_owned(), font_id, col);
+                let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(pop_ui.painter(), row_r, &galley);
+                pop_ui.painter().galley(Pos2::new(row_r.left() + tokens.metrics.space_md, text_y), galley, col);
+                let ak_lbl = opt_lbl.to_owned();
+                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListBoxOption, enabled, is_sel, ak_lbl.clone()));
+                pop_ui.ctx().accesskit_node_builder(row_resp.id, |node| {
+                    node.set_selected(is_sel);
+                });
                 meta.record_response(
                     pop_ui,
                     &row_resp,
@@ -102,7 +104,9 @@ fn render_gallery_sort_dropdown(
                     },
                 );
                 if row_resp.clicked() && enabled {
-                    chosen_sort = Some(opt);
+                    if !is_sel {
+                        chosen_sort = Some(opt);
+                    }
                     pop_ui.close();
                 }
             }
@@ -308,13 +312,15 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                                     tokens,
                                 );
                                 let col = if is_sel { tokens.selected_accent_text() } else { tokens.text_primary };
-                                pop_ui.painter().text(
-                                    Pos2::new(row_r.left() + tokens.metrics.space_sm, row_r.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    opt_lbl,
-                                    FontId::proportional(tokens.metrics.font_ui_body_pt),
-                                    col,
-                                );
+                                let font_id = FontId::proportional(tokens.metrics.font_ui_body_pt);
+                                let galley = pop_ui.painter().layout_no_wrap(opt_lbl.to_owned(), font_id, col);
+                                let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(pop_ui.painter(), row_r, &galley);
+                                pop_ui.painter().galley(Pos2::new(row_r.left() + tokens.metrics.space_md, text_y), galley, col);
+                                let ak_lbl = opt_lbl.to_owned();
+                                row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::ListBoxOption, enabled, is_sel, ak_lbl.clone()));
+                                pop_ui.ctx().accesskit_node_builder(row_resp.id, |node| {
+                                    node.set_selected(is_sel);
+                                });
                                 meta.record_response(
                                     pop_ui,
                                     &row_resp,
@@ -332,7 +338,9 @@ pub(super) fn render_gallery_primary_toolbar(ui: &mut egui::Ui, app: &UiApp, spe
                                     },
                                 );
                                 if row_resp.clicked() && enabled {
-                                    chosen_folder = Some(folder_param);
+                                    if !is_sel {
+                                        chosen_folder = Some(folder_param);
+                                    }
                                     pop_ui.close();
                                 }
                             }

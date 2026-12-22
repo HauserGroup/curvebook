@@ -1,17 +1,15 @@
 //! Remove Baseline modal body.
 
 use curvebook_doc::{AnalysisKind, BaselineOperation, TransformAnalysisSpec};
-use egui::RichText;
 
 use super::super::UiIntent;
-use super::super::form_ctx::FormCtx;
-use super::helpers::{TitleAtExt, TransformModalCtx, modal_pill_with_val, modal_radio_pill, modal_secondary_btn, toggle_col_nonempty};
+use super::super::form_ctx::{CheckItem, FormCtx, RadioItem};
+use super::helpers::{TitleAtExt, TransformModalCtx, modal_secondary_btn, toggle_col_nonempty};
 
 pub(super) fn render_remove_baseline_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let ds = cx.ds;
     let from_edit = cx.from_edit;
-    let tokens = form.tokens;
     let state = &mut *cx.state;
     let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
@@ -22,7 +20,7 @@ pub(super) fn render_remove_baseline_body(form: &mut FormCtx<'_>, cx: &mut Trans
         _ => (if state.baseline.cols.is_empty() { vec![0] } else { state.baseline.cols.clone() }, state.baseline.op),
     };
 
-    form.ui.label(RichText::new("Baseline Columns (row-wise mean when multiple selected):").strong().color(tokens.text_primary));
+    form.section_title("Baseline Columns (row-wise mean when multiple selected)");
     let col_count = ds.map_or(2, |s| s.archetype.column_count());
     let mut patch_rb = |update: &dyn Fn(&mut Vec<usize>, &mut BaselineOperation)| {
         if from_edit
@@ -33,48 +31,48 @@ pub(super) fn render_remove_baseline_body(form: &mut FormCtx<'_>, cx: &mut Trans
             intents.push(UiIntent::SetEditParamsDraft { spec: Box::new(spec.clone()) });
         }
     };
-    form.horizontal_wrapped(|row| {
-        for c in 0..col_count {
+    let col_items: Vec<CheckItem<'_, usize>> = (0..col_count)
+        .map(|c| {
             let selected = cur_cols.contains(&c);
             let title = ds.map_or_else(|| format!("Col {}", c + 1), |s| s.title_at(c));
-            if modal_pill_with_val(row, &format!("edit.transform.baseline_col.{c}"), "checkbox", &title, (selected, true)) {
-                let mut next_cols = cur_cols.clone();
-                toggle_col_nonempty(&mut next_cols, c);
-                if from_edit {
-                    patch_rb(&|cols, _| *cols = next_cols.clone());
-                } else {
-                    state.baseline.cols = next_cols;
-                }
-            }
+            CheckItem::new(format!("edit.transform.baseline_col.{c}"), title, selected, c)
+        })
+        .collect();
+    let mut toggled_col = None;
+    form.check_list(col_items, |c| toggled_col = Some(c));
+    if let Some(c) = toggled_col {
+        let mut next_cols = cur_cols.clone();
+        toggle_col_nonempty(&mut next_cols, c);
+        if from_edit {
+            patch_rb(&|cols, _| *cols = next_cols.clone());
+        } else {
+            state.baseline.cols = next_cols;
         }
-    });
+    }
 
-    form.ui.add_space(6.0);
-    form.ui.label(RichText::new("Baseline Operation:").strong().color(tokens.text_primary));
-    form.horizontal_wrapped(|row| {
-        for (op, slug, lbl) in [
-            (BaselineOperation::Difference, "difference", "Difference (Y - B)"),
-            (BaselineOperation::Ratio, "ratio", "Ratio (Y / B)"),
-            (BaselineOperation::PercentChange, "percent", "Percent Change 100*(Y-B)/B"),
-            (BaselineOperation::FractionalChange, "fraction", "Fractional (Y-B)/B"),
-        ] {
-            if modal_radio_pill(row, &format!("edit.transform.baseline_operation.{slug}"), lbl, cur_op == op) {
-                if from_edit {
-                    patch_rb(&|_, operation| *operation = op);
-                } else {
-                    state.baseline.op = op;
-                }
-            }
+    form.ui.add_space(form.tokens.metrics.space_md);
+    form.section_title("Baseline Operation");
+    let op_items = [
+        RadioItem::new("edit.transform.baseline_operation.difference", "Difference (Y - B)", BaselineOperation::Difference),
+        RadioItem::new("edit.transform.baseline_operation.ratio", "Ratio (Y / B)", BaselineOperation::Ratio),
+        RadioItem::new("edit.transform.baseline_operation.percent", "Percent Change 100*(Y-B)/B", BaselineOperation::PercentChange),
+        RadioItem::new("edit.transform.baseline_operation.fraction", "Fractional (Y-B)/B", BaselineOperation::FractionalChange),
+    ];
+    if let Some(op) = form.radio_grid(op_items, |&o| cur_op == o) {
+        if from_edit {
+            patch_rb(&|_, operation| *operation = op);
+        } else {
+            state.baseline.op = op;
         }
-        if modal_secondary_btn(row, "edit.transform.baseline_operation", "Cycle Operation", "Baseline Operation") {
-            if from_edit {
-                let next = next_baseline_operation(cur_op);
-                patch_rb(&|_, operation| *operation = next);
-            } else {
-                state.baseline.op = next_baseline_operation(state.baseline.op);
-            }
+    }
+    if modal_secondary_btn(form, "edit.transform.baseline_operation", "Cycle Operation", "Baseline Operation") {
+        if from_edit {
+            let next = next_baseline_operation(cur_op);
+            patch_rb(&|_, operation| *operation = next);
+        } else {
+            state.baseline.op = next_baseline_operation(state.baseline.op);
         }
-    });
+    }
 
     state.validation_error = if cur_cols.is_empty() { Some(String::from("Select at least one baseline column.")) } else { None };
 }

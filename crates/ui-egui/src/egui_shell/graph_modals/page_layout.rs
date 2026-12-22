@@ -115,10 +115,11 @@ pub(super) fn render_page_layout_body(ui: &mut Ui, state: &mut GraphModalEguiSta
     render_grid_and_orientation_row(ui, gctx, &mut draft, &mut dirty);
 
     ui.add_space(4.0);
+    let align_lbl = tr(gctx.locale, "inspector.layout.align_origins");
     let align_tip = tr(gctx.locale, "tooltip.graph.layout.align_origins");
     if gctx.form(ui).modal_checkbox_with_tooltip(
         "layout.align_plot_origins",
-        "Align Plot Origins",
+        align_lbl,
         draft.align_plot_origins,
         &ControlEnablement::enabled(),
         align_tip,

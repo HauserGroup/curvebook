@@ -378,3 +378,95 @@ fn scrub_unit_field_commits_relative_percent_draft_and_steps_through_preset_stop
     let stepped = run_stop(vec![key_press(Key::ArrowUp)], 0.5, &mut stop_state).expect("stepped to preset stop");
     assert!((stepped - 0.75).abs() < 1e-6, "expected 0.5 -> 0.75 via STROKE_WIDTH_STOPS, got {stepped}");
 }
+
+#[test]
+fn p5_unit_spinner_wires_unit_meta_child_a11y_no_drag_focus_ring_and_invalid_alert() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::default();
+    let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+    let cfg = ScrubUnitFieldConfig {
+        widget_id: "p5.width",
+        label: "Width",
+        command_id: None,
+        min: 1.0,
+        max: 500.0,
+        step_per_pt: 1.0,
+        decimals: 1,
+        enabled: true,
+        disabled_reason: None,
+        allow_unit_switch: true,
+        buffer_keyboard_steps: false,
+        preset_stops: &[],
+        z_layer: ZLayer::ModalDialog,
+    };
+
+    // Frame 1: dragging without focus must NOT paint a 2 pt focus_ring stroke, and unit button must record meta + a11y label.
+    state.dragging = true;
+    let mut meta = FrameInspectMeta::default();
+    let mut out = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 100.0))), ..Default::default() },
+        |ui| {
+            let _ = render_scrub_unit_field(ui, 12.0, &mut state, cfg, &tokens, &mut meta);
+        },
+    );
+    let unit_entry = meta.find_by_widget_id("p5.width.unit").expect("unit_btn must record FrameInspectMeta");
+    assert_eq!(unit_entry.role, "button");
+    let ak_nodes = &out.platform_output.accesskit_update.as_ref().expect("accesskit").nodes;
+    let unit_ak = ak_nodes.iter().find(|(id, _)| *id == unit_entry.accesskit_id).map(|(_, n)| n).expect("unit_btn AccessKit node");
+    assert!(unit_ak.label().is_some_and(|l| l.contains("Width")), "unit_btn AccessKit label must reference field: {:?}", unit_ak.label());
+
+    fn has_focus_ring_stroke(s: &egui::Shape, col: egui::Color32, width: f32) -> bool {
+        match s {
+            egui::Shape::Rect(r) => r.stroke.color == col && (r.stroke.width - width).abs() < 0.25,
+            egui::Shape::Vec(v) => v.iter().any(|c| has_focus_ring_stroke(c, col, width)),
+            _ => false,
+        }
+    }
+    assert!(
+        !out.shapes.iter().any(|cs| has_focus_ring_stroke(&cs.shape, tokens.focus_ring, tokens.metrics.stroke_focus_pt)),
+        "dragging unfocused spinner must not reuse 2 pt focus_ring stroke (V6.4)"
+    );
+    out.textures_delta.clear();
+    state.dragging = false;
+
+    // Frame 2: submitting invalid typed text must surface an inline alert (`p5.width.error`) with Role::Alert + Live::Polite.
+    state.editing = true;
+    state.draft_text = String::from("not-a-number");
+    let mut meta2 = FrameInspectMeta::default();
+    let mut out2 = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))),
+            events: vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        },
+        |ui| {
+            let _ = render_scrub_unit_field(ui, 12.0, &mut state, cfg, &tokens, &mut meta2);
+        },
+    );
+    out2.textures_delta.clear();
+
+    // Subsequent frame displays the persisted invalid-input alert.
+    let mut meta3 = FrameInspectMeta::default();
+    let mut out3 = ctx.run_ui(
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 120.0))), ..Default::default() },
+        |ui| {
+            let _ = render_scrub_unit_field(ui, 12.0, &mut state, cfg, &tokens, &mut meta3);
+        },
+    );
+    let err_entry = meta3.find_by_widget_id("p5.width.error").expect("invalid typed input must surface inline error alert");
+    assert_eq!(err_entry.role, "alert");
+    let ak_err = out3
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accesskit")
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == err_entry.accesskit_id)
+        .map(|(_, n)| n)
+        .expect("alert AccessKit node");
+    assert_eq!(ak_err.role(), egui::accesskit::Role::Alert);
+    assert_eq!(ak_err.live(), Some(egui::accesskit::Live::Polite));
+    out3.textures_delta.clear();
+}

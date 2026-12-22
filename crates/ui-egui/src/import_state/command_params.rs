@@ -27,6 +27,7 @@ impl ImportState {
             }
             ImportOriginKind::ExternalDelimitedFile => LinkSource::ExternalDelimitedFile {
                 path: self.file_path.clone(),
+                relative_path: None,
                 delimiter: self.delimiter,
                 decimal_separator: self.decimal_separator,
             },
@@ -76,14 +77,35 @@ impl ImportState {
         }
 
         let selected = self.selected_xlsx_sheet_names();
-        if self.open {
-            if !self.xlsx_sheets.is_empty() {
-                obj.insert(String::from("sheets"), json!(selected));
+        match self.xlsx_target_mode {
+            super::XlsxTargetMode::Table => {
+                if let Some(ref table_name) = self.selected_xlsx_table {
+                    obj.insert(String::from("table_name"), json!(table_name));
+                    if self.include_totals_row {
+                        obj.insert(String::from("include_totals_row"), json!(true));
+                    }
+                }
             }
-        } else {
-            let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
-            if use_explicit_sheets && !selected.is_empty() {
-                obj.insert(String::from("sheets"), json!(selected));
+            super::XlsxTargetMode::DefinedName => {
+                if let Some(ref name) = self.selected_xlsx_defined_name {
+                    obj.insert(String::from("defined_name"), json!(name));
+                }
+            }
+            super::XlsxTargetMode::WorksheetRange => {
+                if self.open {
+                    if !self.xlsx_sheets.is_empty() {
+                        obj.insert(String::from("sheets"), json!(selected));
+                    }
+                } else {
+                    let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+                    if use_explicit_sheets && !selected.is_empty() {
+                        obj.insert(String::from("sheets"), json!(selected));
+                    }
+                }
+                let range_trim = self.cell_range.trim();
+                if !range_trim.is_empty() && (self.open || selected.len() <= 1) {
+                    obj.insert(String::from("cell_range"), json!(range_trim));
+                }
             }
         }
 
@@ -95,10 +117,6 @@ impl ImportState {
         obj.insert(String::from("include_hidden"), json!(if self.open { true } else { self.include_hidden_sheets }));
         if let Some(kind) = self.target_kind {
             obj.insert(String::from("archetype"), json!(kind.as_wire_name()));
-        }
-        let range_trim = self.cell_range.trim();
-        if !range_trim.is_empty() && (self.open || selected.len() <= 1) {
-            obj.insert(String::from("cell_range"), json!(range_trim));
         }
         if self.skip_rows > 0 {
             obj.insert(String::from("skip_rows"), json!(self.skip_rows));
@@ -113,6 +131,13 @@ impl ImportState {
         }
         if self.extract_preamble_info {
             obj.insert(String::from("extract_preamble_info"), json!(true));
+        }
+        let use_live_link = self.is_live_link && self.supports_live_link();
+        if use_live_link {
+            obj.insert(String::from("link"), json!(true));
+        }
+        if use_live_link || self.record_source_constants {
+            obj.insert(String::from("record_source_constants"), json!(self.record_source_constants));
         }
         Some(Value::Object(obj))
     }

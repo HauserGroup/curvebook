@@ -62,7 +62,7 @@ pub(super) const STARTER_TEMPLATES: [StarterTemplateSpec; 4] = [
     },
     StarterTemplateSpec {
         id: "kaplan_meier_cohort",
-        title: "Kaplan-Meier Survival",
+        title: "Kaplan–Meier Survival",
         archetype: WelcomeArchetypeChoice::Survival,
         summary: "2-cohort Survival table (1=event, 0=censored) + step curve scaffold",
     },
@@ -235,7 +235,7 @@ pub(super) fn render_middle_import_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddl
 
     if let Some(err_msg) = cx.state.open_file_error.as_deref() {
         ui.add_space(tokens.metrics.space_xs);
-        render_wrapped_status_text(ui, "welcome.import.error", err_msg, tokens.link_red, true, z_layer, cx.meta);
+        render_wrapped_status_text(ui, "welcome.import.error", err_msg, tokens.error, true, z_layer, cx.meta);
     }
 }
 
@@ -399,7 +399,7 @@ pub(super) fn render_middle_sample_data(ui: &mut egui::Ui, cx: &mut WelcomeMiddl
 
     if let Some(err_msg) = cx.state.sample_error.as_deref() {
         ui.add_space(tokens.metrics.space_xs);
-        render_wrapped_status_text(ui, "welcome.sample.error", err_msg, tokens.link_red, true, z_layer, cx.meta);
+        render_wrapped_status_text(ui, "welcome.sample.error", err_msg, tokens.error, true, z_layer, cx.meta);
     }
 
     ui.add_space(tokens.metrics.space_xs);
@@ -832,7 +832,7 @@ fn render_middle_starter_templates(ui: &mut egui::Ui, cx: &mut WelcomeMiddleCtx<
     }
     if let Some(ref err_msg) = cx.state.template_error {
         ui.add_space(4.0);
-        render_wrapped_status_text(ui, "welcome.template.error", err_msg, tokens.link_red, true, z_layer, cx.meta);
+        render_wrapped_status_text(ui, "welcome.template.error", err_msg, tokens.error, true, z_layer, cx.meta);
     }
     ui.add_space(6.0);
     render_title_field(ui, cx, "");

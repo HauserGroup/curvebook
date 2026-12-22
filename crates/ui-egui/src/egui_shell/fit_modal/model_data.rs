@@ -240,13 +240,15 @@ pub(super) fn render_fit_model_tab(
                     DslEquationKind::OdeFirstOrder => "First-order RK45 ODE",
                 };
                 form.ui.label(
-                    egui::RichText::new(format!("Compiled OK ({kind_str}): params [{}]", compiled.param_names.join(", ")))
+                    egui::RichText::new(format!("Valid equation ({kind_str}): parameters {}", compiled.param_names.join(", ")))
                         .small()
-                        .color(tokens.link_green),
+                        .color(tokens.text_muted),
                 );
             }
             Err(err) => {
-                form.ui.label(egui::RichText::new(format!("DSL syntax note: {err}")).small().color(tokens.link_red));
+                let err_resp =
+                    form.ui.add(egui::Label::new(egui::RichText::new(format!("Equation error: {err}")).small().color(tokens.error)).wrap());
+                form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new("fit.eq.custom_dsl.error", "alert", &err));
             }
         }
     } else {
@@ -256,7 +258,7 @@ pub(super) fn render_fit_model_tab(
         form.horizontal(|row| {
             let q_resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                 ui.add_sized(
-                    Vec2::new((ui.available_width() - 64.0).max(120.0), 22.0),
+                    Vec2::new((ui.available_width() - 64.0).max(120.0), row.tokens.metrics.min_hit_target_pt),
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut state.model_search)
                         .id(Id::unique("fit.eq.search"))
                         .hint_text(search_hint.as_str()),

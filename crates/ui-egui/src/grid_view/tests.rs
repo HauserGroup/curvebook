@@ -318,6 +318,9 @@ fn discontiguous_selection_and_sparse_linked_region_overlap_stay_consistent() {
         target_range: curvebook_doc::SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(4, 0, 0)),
         provenance_summary: String::new(),
         owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(4, 0, 0)]),
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     };
     let gap = curvebook_doc::SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(2, 0, 0));
     assert!(!crate::grid_view::range_overlaps_linked_region(gap, &reg));

@@ -206,6 +206,7 @@ define_icon_registry! {
     ListChecks => ("list_checks", "material/checklist.svg", None, ("material/checklist.svg")),
     ListNumbers => ("list_numbers", "material/format_list_numbered.svg", None, None),
     MagnifyingGlass => ("magnifying_glass", "material/search.svg", None, ("material/search.svg")),
+    Mail => ("mail", "mail.svg", None, None),
     Minus => ("minus", "material/remove-opsz24.svg", None, None),
     MinusCircle => ("minus_circle", "material/do_not_disturb_on.svg", ("material/do_not_disturb_on-fill.svg"), ("material/do_not_disturb_on.svg")),
     Note => ("note", "material/sticky_note.svg", ("material/sticky_note-fill.svg"), None),

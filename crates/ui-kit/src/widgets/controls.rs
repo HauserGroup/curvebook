@@ -51,7 +51,7 @@ pub fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spe
     let (galley, ellipsized) = elided_galley(ui.painter(), spec.label, FontId::proportional(spec.font_size), fg, label_max_w, false);
 
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), if spec.enabled { Sense::click() } else { Sense::hover() });
-    let resp = if spec.enabled { resp } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+    let resp = if spec.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
 
     if ui.is_rect_visible(rect) {
         let ppp = ui.painter().pixels_per_point();
@@ -78,7 +78,7 @@ pub fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spe
                 tokens.accent_strong
             };
             let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.accent) } else { Stroke::NONE };
-            let rim = if high_contrast { Stroke::NONE } else { Stroke::new(0.5, Color32::from_black_alpha(32)) };
+            let rim = if high_contrast { Stroke::NONE } else { Stroke::new(0.5, tokens.border.gamma_multiply(0.35)) };
             (fill, stroke, tokens.on_accent, rim)
         } else if high_contrast {
             let border_col = if hovered || pressed { tokens.text_primary } else { tokens.button_border };
@@ -98,7 +98,7 @@ pub fn switch_row(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spe
             } else {
                 tokens.button_border
             };
-            (fill, Stroke::NONE, tokens.on_accent, Stroke::new(0.5, Color32::from_black_alpha(40)))
+            (fill, Stroke::NONE, tokens.on_accent, Stroke::new(0.5, tokens.border.gamma_multiply(0.45)))
         };
         paint_rect_snapped(ui.painter(), track_rect, pill_r, track_fill, track_stroke, StrokeKind::Inside);
 
@@ -449,7 +449,16 @@ fn render_tick_slider_stops(
         let tick_id = ui.make_persistent_id(("egui_shell.tick_slider.stop", spec.widget_id, idx));
         let tick_resp = ui.interact(cell_rect, tick_id, if spec.enabled { Sense::click() } else { Sense::hover() });
         if ui.is_rect_visible(cell_rect) {
-            if spec.enabled && tick_resp.hovered() && !is_active {
+            if spec.enabled && tick_resp.is_pointer_button_down_on() && !is_active {
+                paint_rect_snapped(
+                    ui.painter(),
+                    cell_rect.shrink(1.0),
+                    CornerRadius::same(m.radius_sm),
+                    tokens.pressed_bg,
+                    Stroke::NONE,
+                    StrokeKind::Inside,
+                );
+            } else if spec.enabled && tick_resp.hovered() && !is_active {
                 paint_rect_snapped(
                     ui.painter(),
                     cell_rect.shrink(1.0),
@@ -458,6 +467,9 @@ fn render_tick_slider_stops(
                     Stroke::NONE,
                     StrokeKind::Inside,
                 );
+            }
+            if spec.enabled && tick_resp.has_focus() {
+                paint_focus_ring_snapped(ui.painter(), cell_rect.shrink(1.0), CornerRadius::same(m.radius_sm), tokens);
             }
             let text_x = cell_rect.center().x - galley.size().x * 0.5;
             let text_y = centered_singleline_text_y(ui.painter(), cell_rect, &galley);
@@ -849,7 +861,7 @@ pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: 
     let t = Tokens::get(ui.ctx());
     let rect = resp.rect;
     let size = rect.width();
-    super::paint_interactive_chrome(
+    super::paint_interactive_chrome_with_focus(
         ui,
         rect,
         &t,
@@ -862,6 +874,7 @@ pub fn paint_icon_button_state(ui: &mut Ui, resp: Response, icon: IconId, name: 
             pressed: enabled && resp.is_pointer_button_down_on(),
             enabled,
         },
+        enabled && resp.has_focus(),
     );
     let icon_side = ICON_INLINE_PT.min((size - t.metrics.space_xs).max(ICON_BADGE_PT));
     let weight = if selected { IconWeight::Fill } else { IconWeight::Regular };
@@ -884,24 +897,25 @@ pub fn paint_icon_button_named(ui: &mut Ui, resp: Response, icon: IconId, name: 
     paint_icon_button_state(ui, resp, icon, name, tip, selected, enabled)
 }
 
-/// Draw a high-visibility sidebar rail collapse/expand toggle button (`<<` / `>>`) with a tactile
-/// resting card border and primary-ink glyph so pane collapse/expand controls stay unmistakably legible.
+/// Draw a ghost sidebar rail collapse/expand toggle button (`<<` / `>>`) (`V3.6`, `V6.3`, `V7.3`).
 pub fn paint_rail_toggle_button(ui: &mut Ui, resp: Response, icon: IconId, name: &str, tip: &str, enabled: bool) -> Response {
     let t = Tokens::get(ui.ctx());
     let rect = resp.rect;
-    super::paint_interactive_chrome(
+    let is_hc = matches!(t.mode, crate::theme::UiThemeMode::HighContrast);
+    super::paint_interactive_chrome_with_focus(
         ui,
         rect,
         &t,
         super::InteractiveChromeSpec {
             radius: CornerRadius::same(t.metrics.radius_md),
-            base_bg: t.surface_card,
-            base_border: Some(t.button_border),
+            base_bg: if is_hc { t.button_bg } else { Color32::TRANSPARENT },
+            base_border: is_hc.then_some(t.button_border),
             hovered: enabled && resp.hovered(),
             selected: false,
             pressed: enabled && resp.is_pointer_button_down_on(),
             enabled,
         },
+        enabled && resp.has_focus(),
     );
     let icon_side = ICON_INLINE_PT.min((rect.width() - t.metrics.space_xs).max(ICON_BADGE_PT));
     let fg = if enabled { t.text_primary } else { t.text_disabled };
@@ -917,7 +931,7 @@ pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &st
     let label = curvebook_i18n::tr_or(t.locale, tip).into_owned();
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     let enabled = ui.is_enabled();
-    super::paint_interactive_chrome(
+    super::paint_interactive_chrome_with_focus(
         ui,
         rect,
         &t,
@@ -930,6 +944,7 @@ pub fn orientation_button(ui: &mut Ui, landscape: bool, selected: bool, tip: &st
             pressed: resp.is_pointer_button_down_on(),
             enabled,
         },
+        enabled && resp.has_focus(),
     );
     let size = if landscape { egui::vec2(16.0, 12.0) } else { egui::vec2(12.0, 16.0) };
     let page = Rect::from_center_size(rect.center(), size);
@@ -962,7 +977,7 @@ pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str)
     let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
     let enabled = ui.is_enabled();
-    super::paint_interactive_chrome(
+    super::paint_interactive_chrome_with_focus(
         ui,
         rect,
         &t,
@@ -975,6 +990,7 @@ pub fn layout_button(ui: &mut Ui, tiles: &[(u8, u8)], selected: bool, tip: &str)
             pressed: resp.is_pointer_button_down_on(),
             enabled,
         },
+        enabled && resp.has_focus(),
     );
     let color = if !enabled {
         t.text_disabled

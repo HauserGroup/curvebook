@@ -36,7 +36,8 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
     let is_robust = inference_availability.is_not_applicable_in_robust_mode();
     let mut parameters = Vec::with_capacity(layout.k_free());
     for (idx, slot) in layout.free_slots.iter().enumerate() {
-        let est = theta[idx];
+        let est = theta.get(idx).copied().unwrap_or(f64::NAN);
+        let (ci_lo, ci_hi) = profile_cis.get(idx).copied().unwrap_or((CiBound::Open, CiBound::Open));
         let mut notes = Vec::new();
         if slot.is_shared {
             notes.push(ParameterNote::SharedGlobal);
@@ -59,7 +60,7 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
                 notes.push(ParameterNote::Ambiguous);
             }
         }
-        if !is_robust && (matches!(profile_cis[idx].0, CiBound::Open) || matches!(profile_cis[idx].1, CiBound::Open)) {
+        if !is_robust && (matches!(ci_lo, CiBound::Open) || matches!(ci_hi, CiBound::Open)) {
             notes.push(ParameterNote::UnboundedCi);
         }
 
@@ -69,8 +70,8 @@ pub(in crate::solver) fn build_fitted_parameter_summaries(layout: &ParameterLayo
             dataset_index: slot.dataset_idx,
             estimate: est,
             se: if is_robust { f64::NAN } else { cov.standard_errors.get(idx).copied().unwrap_or(f64::NAN) },
-            ci_lower: if is_robust { CiBound::Open } else { profile_cis[idx].0 },
-            ci_upper: if is_robust { CiBound::Open } else { profile_cis[idx].1 },
+            ci_lower: if is_robust { CiBound::Open } else { ci_lo },
+            ci_upper: if is_robust { CiBound::Open } else { ci_hi },
             symmetric_ci_lower: if is_robust { f64::NAN } else { cov.symmetric_ci_lower.get(idx).copied().unwrap_or(f64::NAN) },
             symmetric_ci_upper: if is_robust { f64::NAN } else { cov.symmetric_ci_upper.get(idx).copied().unwrap_or(f64::NAN) },
             dependency: if is_robust { f64::NAN } else { cov.dependencies.get(idx).copied().unwrap_or(f64::NAN) },
@@ -122,37 +123,41 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
     let mut work_theta = ctx.theta.to_vec();
     let mut work_params = vec![0.0_f64; ctx.layout.p_model];
 
-    for slot in 0..k {
-        let info = &ctx.layout.free_slots[slot];
+    for (slot, (info, &xj)) in ctx.layout.free_slots.iter().zip(ctx.theta.iter()).enumerate().take(k) {
         if let Some(local_d) = info.ds_local_idx
             && local_d != ctx.ds_local_idx
         {
             continue;
         }
-        let xj = ctx.theta[slot];
         let h_c = fd_step_size(xj, 1e-6, info.lower, info.upper);
         let in_ub = h_c > 0.0 && info.upper.is_none_or(|u| xj + h_c <= u);
         let in_lb = h_c > 0.0 && info.lower.is_none_or(|l| xj - h_c >= l);
 
         let plus_list = if in_ub {
-            work_theta[slot] = xj + h_c;
+            if let Some(w) = work_theta.get_mut(slot) {
+                *w = xj + h_c;
+            }
             ctx.layout.expand_params_into(&work_theta, ctx.ds_local_idx, &mut work_params);
             Some(ctx.model.derived_transforms_for_dataset(&work_params, ctx.model_ds_idx))
         } else {
             None
         };
         let minus_list = if in_lb {
-            work_theta[slot] = xj - h_c;
+            if let Some(w) = work_theta.get_mut(slot) {
+                *w = xj - h_c;
+            }
             ctx.layout.expand_params_into(&work_theta, ctx.ds_local_idx, &mut work_params);
             Some(ctx.model.derived_transforms_for_dataset(&work_params, ctx.model_ds_idx))
         } else {
             None
         };
-        work_theta[slot] = xj;
+        if let Some(w) = work_theta.get_mut(slot) {
+            *w = xj;
+        }
 
-        for (m, sc) in scalars.iter().enumerate() {
+        for ((sc, grad_row), valid_slot) in scalars.iter().zip(grads.iter_mut()).zip(grad_valid.iter_mut()) {
             if !sc.value.is_finite() {
-                grad_valid[m] = false;
+                *valid_slot = false;
                 continue;
             }
             let vp = plus_list.as_deref().and_then(|l| lookup_finite_scalar(l, &sc.name));
@@ -160,7 +165,9 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
             if let (Some(p), Some(q)) = (vp, vm) {
                 let d = (p - q) / (2.0 * h_c);
                 if d.is_finite() {
-                    grads[m][slot] = d;
+                    if let Some(g_cell) = grad_row.get_mut(slot) {
+                        *g_cell = d;
+                    }
                     continue;
                 }
             }
@@ -172,10 +179,14 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
                 if h_f <= 0.0 || info.lower.is_some_and(|l| xt < l) || info.upper.is_some_and(|u| xt > u) {
                     continue;
                 }
-                work_theta[slot] = xt;
+                if let Some(w) = work_theta.get_mut(slot) {
+                    *w = xt;
+                }
                 ctx.layout.expand_params_into(&work_theta, ctx.ds_local_idx, &mut work_params);
                 let trial = ctx.model.derived_transforms_for_dataset(&work_params, ctx.model_ds_idx);
-                work_theta[slot] = xj;
+                if let Some(w) = work_theta.get_mut(slot) {
+                    *w = xj;
+                }
                 if let Some(vt) = lookup_finite_scalar(&trial, &sc.name) {
                     let d = (vt - sc.value) / (sign * h_f);
                     if d.is_finite() {
@@ -185,9 +196,11 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
                 }
             }
             if let Some(d) = found {
-                grads[m][slot] = d;
+                if let Some(g_cell) = grad_row.get_mut(slot) {
+                    *g_cell = d;
+                }
             } else {
-                grad_valid[m] = false;
+                *valid_slot = false;
             }
         }
     }
@@ -195,26 +208,32 @@ fn compute_derived_scalar_grads(ctx: &DerivedEvalCtx<'_>, scalars: &[DerivedScal
 }
 
 fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedScalar, slot: usize, grad_s: f64, cfg: &DatasetAssemblyConfig<'_>) {
-    let var_s = cfg.cov.covariance_matrix[slot][slot];
+    let var_s = cfg.cov.covariance_matrix.get(slot).and_then(|r| r.get(slot)).copied().unwrap_or(f64::NAN);
     if var_s >= 0.0 && var_s.is_finite() {
         let se = grad_s.abs() * var_s.sqrt();
         if se.is_finite() {
             sc.se = Some(se);
         }
     }
-    let (CiBound::Finite(p_lo), CiBound::Finite(p_hi)) = (cfg.parameters[slot].ci_lower, cfg.parameters[slot].ci_upper) else {
+    let Some(param) = cfg.parameters.get(slot) else {
+        return;
+    };
+    let (CiBound::Finite(p_lo), CiBound::Finite(p_hi)) = (param.ci_lower, param.ci_upper) else {
         return;
     };
     if !p_lo.is_finite() || !p_hi.is_finite() || p_lo > p_hi {
         return;
     }
+    let Some(&base_val) = ctx.theta.get(slot) else {
+        return;
+    };
     let mut work_theta = ctx.theta.to_vec();
     let mut work_params = vec![0.0_f64; ctx.layout.p_model];
     let mut eval_at = |val: f64| -> Option<f64> {
-        work_theta[slot] = val;
+        *work_theta.get_mut(slot)? = val;
         ctx.layout.expand_params_into(&work_theta, ctx.ds_local_idx, &mut work_params);
         let list = ctx.model.derived_transforms_for_dataset(&work_params, ctx.model_ds_idx);
-        work_theta[slot] = ctx.theta[slot];
+        *work_theta.get_mut(slot)? = base_val;
         lookup_finite_scalar(&list, &sc.name)
     };
     // Verify strict monotonicity across [p_lo, p_hi] so singularities (e.g. K crossing 0) suppress CI.
@@ -227,13 +246,14 @@ fn propagate_single_param_derived_ci(ctx: &DerivedEvalCtx<'_>, sc: &mut DerivedS
         };
         *dst = sy;
     }
+    let [y0, _, _, _, y4] = sample_ys;
     let monotone = if grad_s > 0.0 {
-        sample_ys.windows(2).all(|w| w[1] >= w[0]) && sample_ys[4] >= sample_ys[0]
+        sample_ys.windows(2).all(|w| matches!(w, [a, b] if b >= a)) && y4 >= y0
     } else {
-        sample_ys.windows(2).all(|w| w[1] <= w[0]) && sample_ys[0] >= sample_ys[4]
+        sample_ys.windows(2).all(|w| matches!(w, [a, b] if b <= a)) && y0 >= y4
     };
     if monotone {
-        let (lo_v, hi_v) = if grad_s > 0.0 { (sample_ys[0], sample_ys[4]) } else { (sample_ys[4], sample_ys[0]) };
+        let (lo_v, hi_v) = if grad_s > 0.0 { (y0, y4) } else { (y4, y0) };
         if lo_v.is_finite() && hi_v.is_finite() && lo_v <= hi_v {
             sc.ci_lower = Some(lo_v);
             sc.ci_upper = Some(hi_v);
@@ -260,24 +280,23 @@ fn compute_derived_scalars_with_ci(
     let ctx = DerivedEvalCtx { model, layout, theta, ds_local_idx, model_ds_idx };
     let (grads, grad_valid) = compute_derived_scalar_grads(&ctx, &scalars);
 
-    for (m, sc) in scalars.iter_mut().enumerate() {
-        if !grad_valid[m] || !sc.value.is_finite() {
+    for ((sc, g), &valid) in scalars.iter_mut().zip(grads.iter()).zip(grad_valid.iter()) {
+        if !valid || !sc.value.is_finite() {
             continue;
         }
-        let g = &grads[m];
         let mut weighted_contrib = vec![0.0_f64; k];
         let mut max_contrib = 0.0_f64;
-        for s in 0..k {
-            let gs = g[s].abs();
+        for (s, ((&gs_raw, &theta_s), w_slot)) in g.iter().zip(theta.iter()).zip(weighted_contrib.iter_mut()).enumerate().take(k) {
+            let gs = gs_raw.abs();
             if !gs.is_finite() || gs == 0.0 {
                 continue;
             }
             let var_s = cfg.cov.covariance_matrix.get(s).and_then(|r| r.get(s)).copied().unwrap_or(0.0);
             let se_scale = if var_s.is_finite() && var_s > 0.0 { var_s.sqrt() } else { 0.0 };
-            let param_scale = se_scale.max(theta[s].abs() * 1e-12).max(f64::MIN_POSITIVE);
+            let param_scale = se_scale.max(theta_s.abs() * 1e-12).max(f64::MIN_POSITIVE);
             let contrib = gs * param_scale;
             if contrib.is_finite() {
-                weighted_contrib[s] = contrib;
+                *w_slot = contrib;
                 if contrib > max_contrib {
                     max_contrib = contrib;
                 }
@@ -286,7 +305,14 @@ fn compute_derived_scalars_with_ci(
         if !max_contrib.is_finite() || max_contrib == 0.0 {
             continue;
         }
-        let sig_slots: Vec<usize> = (0..k).filter(|&s| g[s] != 0.0 && weighted_contrib[s] > 1e-12 * max_contrib).collect();
+        let sig_slots: Vec<usize> = g
+            .iter()
+            .zip(weighted_contrib.iter())
+            .enumerate()
+            .take(k)
+            .filter(|&(_, (&gs, &wc))| gs != 0.0 && wc > 1e-12 * max_contrib)
+            .map(|(s, _)| s)
+            .collect();
         if sig_slots.is_empty() {
             continue;
         }
@@ -305,15 +331,21 @@ fn compute_derived_scalars_with_ci(
             continue;
         }
 
-        if sig_slots.len() == 1 {
-            let s = sig_slots[0];
-            propagate_single_param_derived_ci(&ctx, sc, s, g[s], cfg);
+        if let &[s] = sig_slots.as_slice() {
+            if let Some(&gs) = g.get(s) {
+                propagate_single_param_derived_ci(&ctx, sc, s, gs, cfg);
+            }
         } else {
             // Multi-parameter first-order delta method: Var(h) = g^T Cov g.
             let mut var_acc = NeumaierSum::new();
             for &a in &sig_slots {
+                let Some(&ga) = g.get(a) else {
+                    continue;
+                };
                 for &b in &sig_slots {
-                    var_acc.add(g[a] * cfg.cov.covariance_matrix[a][b] * g[b]);
+                    if let (Some(&gb), Some(&cov_ab)) = (g.get(b), cfg.cov.covariance_matrix.get(a).and_then(|r| r.get(b))) {
+                        var_acc.add(ga * cov_ab * gb);
+                    }
                 }
             }
             let var_h = var_acc.total();
@@ -362,7 +394,9 @@ fn compute_slot_dataset_counts(layout: &ParameterLayout, obs: &[ObsRecord], n_da
                 && !*flag
             {
                 *flag = true;
-                slot_ds_count[slot] += 1;
+                if let Some(count) = slot_ds_count.get_mut(slot) {
+                    *count += 1;
+                }
             }
         }
     }
@@ -423,7 +457,7 @@ pub(in crate::solver) fn assemble_dataset_results(
         let mut scalar_x = true;
         let mut x_min = f64::INFINITY;
         let mut x_max = f64::NEG_INFINITY;
-        for (i, rec) in obs.iter().enumerate() {
+        for (i, ((rec, &yh), &w_res)) in obs.iter().zip(lm_out.y_hat.iter()).zip(lm_out.weighted_res.iter()).enumerate() {
             if rec.ds_local_idx == ds_local_idx {
                 match rec.point.x.as_slice() {
                     [x] if x.is_finite() => {
@@ -432,14 +466,13 @@ pub(in crate::solver) fn assemble_dataset_results(
                     }
                     _ => scalar_x = false,
                 }
-                let yh = lm_out.y_hat[i];
                 let r = rec.point.y - yh;
                 let w_rep = rec.rep_n as f64;
                 ds_y_hat.push(yh);
                 ds_res.push(r);
                 ds_x_res.push((rec.point.x0(), r));
                 ds_base_w_abs_res.push((r * rec.sqrt_weight).abs());
-                ds_w_res.push(lm_out.weighted_res[i]);
+                ds_w_res.push(w_res);
                 if cfg.solver.method != FitMethod::RobustCauchy {
                     ds_stud_res.push(studentized_all.get(i).copied().unwrap_or(0.0));
                 }
@@ -600,11 +633,10 @@ pub(in crate::solver) fn assemble_dataset_results(
         } else {
             let mut ds_w_ss_acc = NeumaierSum::new();
             let mut ds_ss_within = NeumaierSum::new();
-            for i in 0..obs.len() {
-                if obs[i].ds_local_idx == ds_local_idx {
-                    let wr = lm_out.weighted_res[i];
+            for (rec, &wr) in obs.iter().zip(lm_out.weighted_res.iter()) {
+                if rec.ds_local_idx == ds_local_idx {
                     ds_w_ss_acc.add(wr * wr);
-                    ds_ss_within.add(obs[i].ss_within);
+                    ds_ss_within.add(rec.ss_within);
                 }
             }
             ds_w_ss_acc.total() + ds_ss_within.total()

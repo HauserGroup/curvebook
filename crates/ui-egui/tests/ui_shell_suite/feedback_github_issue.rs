@@ -228,3 +228,148 @@ fn human_path_cite_dialog_opens_from_help_about_and_methods_copies_and_opens_lin
     assert_eq!(ctl_app.canvas_dialogs.status_banner.as_deref(), Some(format!("Could not open browser. Visit {expected_url}").as_str()));
     Ok(())
 }
+
+#[test]
+fn help_and_manual_scroll_cleanly_at_small_viewport_and_high_scale() -> Result<(), Box<dyn std::error::Error>> {
+    for (cmd, wid, vp) in [
+        ("app.feedback", "dialog.help", ViewportMetrics::new(640.0, 420.0, 1.0)),
+        ("app.manual", "dialog.help.manual", ViewportMetrics::new(640.0, 420.0, 1.0)),
+        ("app.feedback", "dialog.help", ViewportMetrics::new(1280.0, 800.0, 2.0)),
+        ("app.manual", "dialog.help.manual", ViewportMetrics::new(1280.0, 800.0, 2.0)),
+    ] {
+        let mut app = UiApp::new();
+        let _ = ui_cmd(&mut app, cmd, json!({}))?;
+        app.sync_views();
+        let driver = make_shell_driver(app, vp);
+        let dlg = driver.frame_meta().find_by_widget_id(wid).ok_or("missing help/manual dialog")?;
+        assert!(
+            f64::from(dlg.clipped_rect.height()) <= vp.logical_height + 1.0 && f64::from(dlg.clipped_rect.width()) <= vp.logical_width + 1.0,
+            "{cmd} at {vp:?} must stay within viewport bounds: {:?}",
+            dlg.clipped_rect
+        );
+        if cmd == "app.feedback" {
+            assert!(driver.frame_meta().find_by_widget_id("dialog.help.email").is_some(), "Help dialog must expose tracked-SVG email row");
+        }
+    }
+    Ok(())
+}
+
+fn assert_trailing_pair(
+    driver: &EguiHumanPathDriver<'_, ShellTestState>,
+    cancel_id: &str,
+    primary_id: &str,
+    ctx: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cancel = driver.frame_meta().find_by_widget_id(cancel_id).ok_or(format!("{ctx}: missing {cancel_id}"))?;
+    let primary = driver.frame_meta().find_by_widget_id(primary_id).ok_or(format!("{ctx}: missing {primary_id}"))?;
+    assert!(
+        cancel.clipped_rect.right() <= primary.clipped_rect.left() + 1.0,
+        "{ctx}: {cancel_id} ({:?}) must precede {primary_id} ({:?})",
+        cancel.clipped_rect,
+        primary.clipped_rect
+    );
+    let gap = primary.clipped_rect.left() - cancel.clipped_rect.right();
+    assert!(gap <= 32.0, "{ctx}: {cancel_id} and {primary_id} must be grouped on the trailing edge (gap={gap:.1})");
+    Ok(())
+}
+
+#[test]
+fn app_dialogs_footer_order_enter_polarity_disabled_reasons_and_target_sizes() -> Result<(), Box<dyn std::error::Error>> {
+    let (mut base_app, xy_id) = crate::helpers::seed_xy_app(&[10.0, 20.0, 30.0], &[100.0, 200.0, 100.0]);
+    base_app.sync_views();
+
+    // 1. RenameSheet uses commit-and-close "OK" (not "Apply") and ReorderSheets gives disabled_reason on Move Up.
+    {
+        let mut app = base_app.clone();
+        let _ = ui_cmd(&mut app, "ui.sheet.rename.open", json!({ "sheet_id": xy_id.as_str() }))?;
+        app.sync_views();
+        let drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let ok = drv.frame_meta().find_by_widget_id("modal.ok").ok_or("missing rename modal.ok")?;
+        assert_eq!(ok.label, "OK", "RenameSheet primary commit-and-close button must be OK");
+        assert_trailing_pair(&drv, "modal.cancel", "modal.ok", "RenameSheet")?;
+    }
+    {
+        let mut app = base_app.clone();
+        let _ = ui_cmd(&mut app, "ui.sheet.reorder.open", json!({}))?;
+        app.sync_views();
+        let drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let up = drv.frame_meta().find_by_widget_id("dialog.sheet.reorder.up").ok_or("missing reorder up")?;
+        assert!(!up.enabled && up.disabled_reason.as_deref().is_some_and(|r| !r.is_empty()), "disabled Move Up must expose disabled_reason");
+    }
+
+    // 2. Find & Replace aligns trailing primary Find Next with Key::Enter without running Replace All.
+    {
+        let mut app = base_app.clone();
+        app.egui_views.app_modals.find_replace_open = true;
+        app.egui_views.app_modals.find_replace.find_query = String::from("100");
+        app.egui_views.app_modals.find_replace.replace_with = String::from("999");
+        let mut drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        assert_trailing_pair(&drv, "modal.cancel", "find_replace.find", "Find & Replace")?;
+        let rep = drv.frame_meta().find_by_widget_id("find_replace.replace_all").ok_or("missing replace_all")?;
+        let cancel = drv.frame_meta().find_by_widget_id("modal.cancel").ok_or("missing cancel")?;
+        assert!(rep.clipped_rect.right() <= cancel.clipped_rect.left(), "Replace All must sit on the leading side of Cancel");
+        drv.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(drv.state().views.app_modals.find_replace.match_count >= 1, "Enter must run Find Next");
+        let ds = drv.state().app.document().data_sheet(&xy_id).ok_or("missing xy sheet")?;
+        assert_eq!(ds.cell(CellCoord::new(0, 0, 0)).map(|c| &c.value), Some(&CellValue::Number(100.0)), "Enter must not trigger Replace All");
+    }
+
+    // 3. Clone Options submodal uses trailing [Cancel] [OK], disabled_reason, and Enter commits; Welcome footer groups [Cancel] [Primary].
+    {
+        let mut app = base_app.clone();
+        app.nav.welcome.open = true;
+        app.sync_views();
+        app.egui_views.welcome_hub.left_mode = curvebook_ui_egui::egui_shell::welcome_hub::WelcomeLeftMode::ClonePipeline;
+        let drv_hub = make_shell_driver(app.clone(), ViewportMetrics::new(1280.0, 800.0, 1.0));
+        assert_trailing_pair(&drv_hub, "welcome.action.cancel", "welcome.btn.create", "Welcome Hub")?;
+
+        app.egui_views.welcome_hub.clone_options_open = true;
+        app.egui_views.welcome_hub.schema.clone_include_downstream = false;
+        let mut drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        assert_trailing_pair(&drv, "welcome.clone_modal.close", "welcome.clone_modal.apply", "Clone Options")?;
+        assert_eq!(drv.frame_meta().find_by_widget_id("welcome.clone_modal.close").ok_or("close")?.label, "Cancel");
+        assert_eq!(drv.frame_meta().find_by_widget_id("welcome.clone_modal.apply").ok_or("apply")?.label, "OK");
+        let graphs_cb = drv.frame_meta().find_by_widget_id("welcome.clone.graphs").ok_or("graphs cb")?;
+        assert!(
+            !graphs_cb.enabled && graphs_cb.disabled_reason.as_deref().is_some_and(|r| !r.is_empty()),
+            "disabled graphs checkbox must expose disabled_reason"
+        );
+        drv.press_egui_key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(!drv.state().views.welcome_hub.clone_options_open, "Enter must commit and close Clone Options");
+    }
+
+    // 4. Convert Table Type target radios use "XY" and replicate steppers meet >= 24 pt height.
+    {
+        let mut app = base_app.clone();
+        let _ = app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "xy-rep", "kind": "xy", "title": "XY Rep", "cols": 1, "rows": 3, "replicates": 3, "auto_graph": false, "auto_info": false }),
+        )?;
+        let _ = ui_cmd(&mut app, "ui.table.convertArchetype.open", json!({ "sheet_id": "xy-rep" }))?;
+        app.sync_views();
+        let drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        let xy_radio = drv.frame_meta().find_by_widget_id("convert.target.xy").ok_or("missing convert.target.xy")?;
+        assert_eq!((xy_radio.role.as_str(), xy_radio.label.as_str()), ("radio", "XY"));
+        let dec = drv.frame_meta().find_by_widget_id("convert.subcol.replicates_dec").ok_or("missing dec")?;
+        let inc = drv.frame_meta().find_by_widget_id("convert.subcol.replicates_inc").ok_or("missing inc")?;
+        assert!(dec.clipped_rect.height() >= 23.5 && inc.clipped_rect.height() >= 23.5, "replicate steppers must meet >= 24 pt target height");
+    }
+
+    // 5. Manage Variables groups [Cancel] [OK] on the trailing edge and exposes disabled_reason on Stage.
+    {
+        let mut app = UiApp::new();
+        let _ = app.execute_command(
+            "sheet.createData",
+            json!({ "sheet_id": "mv-1", "kind": "multiple_variables", "title": "MV", "cols": 2, "rows": 3, "auto_graph": false, "auto_info": false }),
+        )?;
+        let mut drv = make_shell_driver(app, ViewportMetrics::new(1280.0, 800.0, 1.0));
+        push_and_commit_intent(&mut drv, UiIntent::OpenManageVariables { sheet_id: SheetId::from("mv-1"), column: Some(0) })?;
+        assert_trailing_pair(&drv, "modal.cancel", "modal.ok", "Manage Variables")?;
+        let stage = drv.frame_meta().find_by_widget_id("mv_formula.vars.recode_stage").ok_or("missing stage")?;
+        assert!(
+            !stage.enabled && stage.disabled_reason.as_deref().is_some_and(|r| !r.is_empty()),
+            "disabled Stage button must expose disabled_reason"
+        );
+    }
+    Ok(())
+}

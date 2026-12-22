@@ -307,3 +307,259 @@ fn linear_regression_drafts_format_with_comma_decimal_locale() {
     assert_eq!(state.lin_plot_min_draft, "-1,5");
     assert_eq!(state.lin_plot_max_draft, "15,75");
 }
+
+#[test]
+fn analyze_picker_enter_while_search_focused_does_not_submit_modal() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+    use super::{StatsModalsEguiState, render_analyze_sheet_modal};
+    use crate::dialogs_canvas::ActiveDialog;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable};
+
+    let mut doc = ProjectDocument::new("Analyze Enter Guard").unwrap();
+    let col =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap())).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document({
+        doc.add_data_sheet(col.clone()).unwrap();
+        doc
+    }));
+    app.canvas_dialogs.analyze.open_for_data_sheet(&col);
+    app.canvas_dialogs.active_dialog = ActiveDialog::AnalyzeSheet { source_sheet_id: SheetId::new("col-1") };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0)));
+    // First pass focuses `analyze.search`.
+    let mut out0 = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| {
+        let _ = render_analyze_sheet_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out0.textures_delta.clear();
+    assert!(ctx.egui_wants_keyboard_input(), "analyze.search should hold keyboard focus after initial open");
+
+    // Pressing Enter while search input has focus must NOT submit the dialog.
+    let mut intents = PendingUiIntents::default();
+    let mut raw_enter = egui::RawInput { screen_rect: screen, ..Default::default() };
+    raw_enter.events.push(egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    let mut out1 = ctx.run_ui(raw_enter, |ui| {
+        let _ = render_analyze_sheet_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut intents);
+    });
+    out1.textures_delta.clear();
+    assert!(
+        !intents.intents().iter().any(|i| matches!(i, UiIntent::DialogButtonAction { action } if action == "ok")),
+        "Enter while typing in analyze.search must not prematurely submit Analyze modal"
+    );
+}
+
+#[test]
+fn simple_logistic_plot_bounds_have_labels_and_linear_range_validates_inline() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{LinearRegressionSpec, SimpleLogisticSpec, SubcolumnMode, XyTable};
+
+    let mut doc = ProjectDocument::new("Regression Labels & Bounds").unwrap();
+    let xy = DataSheet::new("xy-1", "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 4).unwrap())).unwrap();
+    doc.add_data_sheet(xy).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let sl = SimpleLogisticSpec { plot_x_min: Some(0.0), plot_x_max: Some(10.0), ..Default::default() };
+    let spec = AnalysisSpec::new("res-sl", "xy-1", AnalysisKind::SimpleLogisticRegression(sl)).unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-sl") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let mut meta = FrameInspectMeta::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+    });
+    out.textures_delta.clear();
+    for wid in ["edit.sl.plot_x_min", "edit.sl.plot_x_max"] {
+        let entry = meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}`"));
+        assert!(!entry.label.trim().is_empty(), "`{wid}` must expose a non-empty localized label");
+    }
+
+    // Linear regression Range & Curve inline validation blocks OK when x_min > x_max.
+    let lin = LinearRegressionSpec { x_range_filter: Some((Some(10.0), Some(2.0))), ..Default::default() };
+    let lin_spec = AnalysisSpec::new("res-lin", "xy-1", AnalysisKind::LinearRegression(lin)).unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-lin") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(lin_spec), active_tab: String::from("range"), ..Default::default() };
+    let mut lin_state = StatsModalsEguiState { active_tab: String::from("range"), ..Default::default() };
+    let mut lin_meta = FrameInspectMeta::default();
+    let mut out2 = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut lin_state, &tokens, &mut lin_meta, &mut PendingUiIntents::default());
+    });
+    out2.textures_delta.clear();
+    assert!(lin_state.numeric_field_errors.contains_key("fit.lr.range.input.x_order"), "inverted X bounds must set inline validation error");
+    assert!(lin_meta.find_by_widget_id("fit.lr.range.input.x_order.error").is_some(), "inverted X bounds error alert must be recorded");
+}
+
+#[test]
+fn two_group_exposes_yuen_and_shift_function_and_omits_duplicate_rm_tab() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, TwoGroupSpec};
+
+    let mut doc = ProjectDocument::new("TwoGroup").unwrap();
+    let col =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 6).unwrap())).unwrap();
+    doc.add_data_sheet(col).unwrap();
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let spec = AnalysisSpec::new("res-tg", "col-1", AnalysisKind::TwoGroupComparison(TwoGroupSpec::default())).unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-tg") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let mut out0 = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out0.textures_delta.clear();
+
+    state.two_group_more_methods_open = true;
+    let mut meta = FrameInspectMeta::default();
+    let mut out1 = ctx.run_ui(raw(), |ui| {
+        let _ = render_stat_params_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+    });
+    out1.textures_delta.clear();
+
+    assert!(meta.find_by_widget_id("edit.tab.repeated_measures").is_none(), "TwoGroup must not duplicate Repeated Measures tab");
+    for wid in ["edit.tg.yuen_t", "edit.tg.paired_yuen_t", "edit.tg.shift_function"] {
+        assert!(meta.find_by_widget_id(wid).is_some(), "TwoGroup More methods must expose `{wid}`");
+    }
+}
+
+#[test]
+fn result_viewer_and_power_studio_expose_accesskit_grids_and_target_power_disable() {
+    use super::super::power_studio::{PowerResultsSubTab, PowerStudioEguiState, render_power_studio_modal};
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::render_result_viewer_modal;
+    use crate::dialogs_canvas::ActiveDialog;
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, ResultCell, ResultSheet, ResultTab, ResultTabKind};
+    use curvebook_stats::power::PowerSolveTarget;
+
+    let mut doc = ProjectDocument::new("Viewer & Power").unwrap();
+    let col =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 4).unwrap())).unwrap();
+    doc.add_data_sheet(col).unwrap();
+    let mut rs = ResultSheet::new(AnalysisSpec::new("res-1", "col-1", AnalysisKind::DescriptiveStats(Default::default())).unwrap()).unwrap();
+    let tab = ResultTab {
+        id: String::from("tab-0"),
+        title: String::from("Summary"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Group A"), String::from("Group B")],
+        row_labels: vec![String::from("Mean")],
+        rows: vec![vec![ResultCell::Integer(4), ResultCell::Number { value: 12.5, prefix: None, units: None }]],
+        footnotes: Vec::new(),
+    };
+    rs.tabs.push(tab);
+    doc.result_sheets.push(rs);
+
+    let mut app = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    app.canvas_dialogs.active_dialog = ActiveDialog::ResultViewer { result_sheet_id: SheetId::new("res-1") };
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0))), ..Default::default() };
+    let mut rv_update = None;
+    for _ in 0..3 {
+        let mut out_rv = ctx.run_ui(raw(), |ui| {
+            let _ = render_result_viewer_modal(ui.ctx(), &app, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out_rv.textures_delta.clear();
+        rv_update = out_rv.platform_output.accesskit_update.take();
+    }
+    let rv_update = rv_update.expect("ResultViewer AccessKit update");
+    assert!(rv_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Grid), "ResultViewer must emit AccessKit Grid role");
+    assert!(rv_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Row), "ResultViewer must emit AccessKit Row role");
+    assert!(
+        rv_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Cell && n.row_index().is_some() && n.column_index().is_some()),
+        "ResultViewer must emit AccessKit Cell role with row/column indices"
+    );
+
+    // Power Studio: Target Power disabled when solving for Power, and SensitivityMatrix emits Grid/Row/Cell.
+    app.canvas_dialogs.power_wizard = crate::power_wizard::PowerWizardState::default();
+    app.canvas_dialogs.power_wizard.solve_target = PowerSolveTarget::Power;
+    app.canvas_dialogs.power_wizard.stage = crate::power_wizard::PowerWizardStage::SignificanceAndSolve;
+    let _ = app.canvas_dialogs.power_wizard.recalculate();
+    app.canvas_dialogs.active_dialog = ActiveDialog::PowerAndSampleSize;
+    let mut pw_state = PowerStudioEguiState::default();
+    let mut pw_meta = FrameInspectMeta::default();
+    for _ in 0..2 {
+        pw_meta = FrameInspectMeta::default();
+        let mut out_pw3 = ctx.run_ui(raw(), |ui| {
+            let _ = render_power_studio_modal(ui.ctx(), &app, &mut pw_state, &tokens, &mut pw_meta, &mut PendingUiIntents::default());
+        });
+        out_pw3.textures_delta.clear();
+    }
+    let slider = pw_meta.find_by_widget_id("power.stage3.power_slider").expect("power.stage3.power_slider");
+    assert!(!slider.enabled, "Target Power slider must be disabled when solving for Power");
+    assert!(slider.disabled_reason.is_some(), "Disabled Target Power slider must explain why");
+
+    app.canvas_dialogs.power_wizard.stage = crate::power_wizard::PowerWizardStage::Results;
+    pw_state.results_tab = PowerResultsSubTab::SensitivityMatrix;
+    let mut pw_update = None;
+    for _ in 0..3 {
+        let mut out_pw4 = ctx.run_ui(raw(), |ui| {
+            let _ =
+                render_power_studio_modal(ui.ctx(), &app, &mut pw_state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+        });
+        out_pw4.textures_delta.clear();
+        pw_update = out_pw4.platform_output.accesskit_update.take();
+    }
+    let pw_update = pw_update.expect("Power Sensitivity AccessKit update");
+    assert!(pw_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Grid), "SensitivityMatrix must emit AccessKit Grid role");
+    assert!(
+        pw_update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Cell && n.row_index().is_some() && n.column_index().is_some()),
+        "SensitivityMatrix must emit AccessKit Cell role with row/column indices"
+    );
+}
+
+#[test]
+fn retarget_picker_table_structure_summary_spells_out_dimensions_and_localizes() {
+    use super::analyze_picker::{format_retarget_candidate_label, format_table_structure_summary};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, GroupedTable, NestedTable, SubcolumnMode, TableKind, XyTable};
+
+    let mut doc = ProjectDocument::new("Picker Dims").unwrap();
+    let xy_rep =
+        DataSheet::new("xy-rep", "Dose response", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 7, 20).unwrap())).unwrap();
+    let xy_sd = DataSheet::new("xy-sd", "Summary curve", TableArchetype::Xy(XyTable::new(SubcolumnMode::MeanSd, 7, 20).unwrap())).unwrap();
+    let col_tbl =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 7, 20).unwrap())).unwrap();
+    let grp_tbl =
+        DataSheet::new("grp-1", "Factorial", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 10).unwrap())).unwrap();
+    let nested_tbl = DataSheet::new("nes-1", "Nested", TableArchetype::Nested(NestedTable::new(3, 4, 8).unwrap())).unwrap();
+
+    assert_eq!(format_table_structure_summary(&xy_rep, "en"), "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+    assert_eq!(format_table_structure_summary(&xy_sd, "en"), "XY table \u{00b7} 20 rows, 7 data sets (Mean / SD)");
+    assert_eq!(format_table_structure_summary(&col_tbl, "en"), "Column table \u{00b7} 20 rows, 7 columns");
+    assert_eq!(format_table_structure_summary(&grp_tbl, "en"), "Grouped table \u{00b7} 10 rows, 4 data sets, 2 replicates");
+    assert_eq!(format_table_structure_summary(&nested_tbl, "en"), "Nested table \u{00b7} 8 rows, 3 groups, 4 subcolumns");
+
+    // Pseudo locale wraps every localized noun in `⟦…⟧` so pseudo_locale_audit never flags bare ASCII prose.
+    let pseudo = format_table_structure_summary(&xy_rep, crate::i18n::PSEUDO_LOCALE);
+    assert!(
+        pseudo.contains("⟦XY⟧")
+            && pseudo.contains("⟦table⟧")
+            && pseudo.contains("⟦rows⟧")
+            && pseudo.contains("⟦data sets⟧")
+            && pseudo.contains("⟦replicates⟧"),
+        "pseudo={pseudo}"
+    );
+    assert!(!pseudo.contains('×'), "must not emit ambiguous × readout: {pseudo}");
+
+    doc.add_data_sheet(xy_rep).unwrap();
+    let cand_lbl = format_retarget_candidate_label(&doc, &SheetId::new("xy-rep"), "Dose response", TableKind::Xy, "en");
+    assert_eq!(cand_lbl, "Dose response \u{2014} XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+}

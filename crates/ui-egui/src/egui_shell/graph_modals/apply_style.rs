@@ -11,6 +11,16 @@ use crate::modal_predicates::ControlEnablement;
 
 use super::helpers::{ButtonEntry, GraphModalCtx, record_button};
 
+fn frame_preset_label(locale: &str, preset: FramePreset) -> &'static str {
+    match preset {
+        FramePreset::OpenL => tr(locale, "inspector.axes.frame.open_l"),
+        FramePreset::OffsetRangeTufte => tr(locale, "inspector.axes.frame.tufte"),
+        FramePreset::PlainBoxed => tr(locale, "inspector.axes.frame.boxed"),
+        FramePreset::DualYSecondaryRight => tr(locale, "inspector.axes.frame.dual_y"),
+        FramePreset::OriginCrossing => tr(locale, "inspector.axes.frame.origin"),
+    }
+}
+
 fn rgba8_to_color32(c: Rgba8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a) // design-token-exempt: plotted figure palette/paper preview swatch
 }
@@ -90,9 +100,9 @@ fn render_compact_style_preview(ui: &mut Ui, gctx: &GraphModalCtx<'_>, preview: 
                 ui.label(egui::RichText::new(tr(gctx.locale, "r13.apply_style.preview")).strong());
                 ui.label(
                     egui::RichText::new(format!(
-                        "{} · {:?} · {:.0}×{:.0} pt",
+                        "{} · {} · {:.0}×{:.0} pt",
                         preview.palette.label(),
-                        preview.frame_preset,
+                        frame_preset_label(gctx.locale, preview.frame_preset),
                         preview.canvas_size_pt.width,
                         preview.canvas_size_pt.height
                     ))

@@ -136,7 +136,7 @@ pub fn accumulate_file_exact(rel: &str, src: &str, st: &mut PkgStats) {
     }
     let mut i = 0usize;
     while i + 1 < bytes.len() {
-        if bytes[i] == b'#' && bytes[i + 1] == b'[' {
+        if bytes.get(i..i + 2) == Some(b"#[") {
             let end = find_matching_delim(bytes, i + 1, b'[', b']').map_or(bytes.len(), |c| c + 1);
             let attr: String = stripped.get(i..end).unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
             st.tests += usize::from(attr == "#[test]" || attr.contains("::test]") || attr.contains("::test("));

@@ -340,9 +340,9 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
         )
         .with_doc_mut(|doc| {
             if let Some(ds) = doc.data_sheet_mut(&SheetId::new("col-1")) {
-                ds.linked_regions.push(LinkedDataRegion {
-                    id: "lnk-1".into(),
-                    spec: ImportLinkSpec {
+                ds.linked_regions.push(LinkedDataRegion::new(
+                    "lnk-1",
+                    ImportLinkSpec {
                         source: LinkSource::InternalSheet {
                             sheet_id: SheetId::new("mv-1"),
                             kind: InternalLinkKind::DataSheet,
@@ -352,10 +352,10 @@ fn seed_full_workspace_app() -> Result<UiApp, String> {
                         filter: ImportFilterSpec::default(),
                         placement: ImportPlacementSpec::default(),
                     },
-                    target_range: SheetCellRange::new(CellCoord::new(0, 2, 0), CellCoord::new(3, 2, 0)),
-                    owned_cells: None,
-                    provenance_summary: "Linked from PK Multiple Variables".into(),
-                });
+                    SheetCellRange::new(CellCoord::new(0, 2, 0), CellCoord::new(3, 2, 0)),
+                    "Linked from PK Multiple Variables",
+                    None,
+                ));
             }
             if let Some(info) = doc.info_sheet_mut(&SheetId::new("info-1")) {
                 info.linked_data_sheets.push(SheetId::new("col-1"));
@@ -1747,13 +1747,13 @@ fn fa_sec17_04_frozen_headers_shortcuts_links_and_mv_studio_guards() -> TestRes 
     edit_doc(&mut mv_app, |mv_doc| {
         let mv_ds = mv_doc.data_sheet_mut(&SheetId::new("ds-mv")).ok_or("ds-mv")?;
         mv_ds
-            .add_linked_region(LinkedDataRegion {
-                id: String::from("link-mv"),
-                spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-                owned_cells: None,
-                provenance_summary: String::from("Imported Paste"),
-            })
+            .add_linked_region(LinkedDataRegion::new(
+                String::from("link-mv"),
+                ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                String::from("Imported Paste"),
+                None,
+            ))
             .map_err(|e| e.to_string())?;
         mv_ds.frozen = true;
         Ok(())

@@ -7,10 +7,11 @@ use egui::{Color32, FontId, Response, Ui};
 use crate::UiApp;
 
 use super::super::form_ctx::FormCtx;
-use super::super::ui_kit::ModalButtonSpec;
+use super::super::ui_kit::{ButtonRole, ButtonSpec, ButtonWidth, ModalButtonSpec, TooltipMode, button};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, ScrubUnitFieldState, ScrubUnitKind, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
 use super::state::{GraphModalEguiState, GraphTypeFamily};
+use crate::inspect::ZLayer;
 
 pub(super) struct GraphModalCtx<'a> {
     pub(super) app: &'a UiApp,
@@ -60,7 +61,39 @@ pub(super) fn layout_elided(
     crate::egui_shell::ui_kit::elided_galley(painter, text, FontId::proportional(font_size), color, max_width, true)
 }
 
+/// Render a non-footer body button in `graph_modals` (`V3.6`: transparent resting fill with quiet
+/// `divider` hairline for Pitfall #16 modal resting affordance; `Toggle` when selected).
 pub(super) fn record_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: ButtonEntry<'_>, tokens: &Tokens) -> Response {
+    let role = if entry.selected { ButtonRole::Toggle } else { ButtonRole::Ghost };
+    let (resp_opt, _) = button(
+        ui,
+        tokens,
+        Some(meta),
+        role,
+        ButtonSpec {
+            widget_id: entry.widget_id,
+            role: "button",
+            a11y_selectable: entry.selected,
+            command_id: entry.command_id,
+            width: ButtonWidth::FitText { min_w: tokens.metrics.min_hit_target_pt, max_w: f32::INFINITY, pad_x: 16.0 },
+            height: tokens.metrics.min_hit_target_pt,
+            font_size: tokens.metrics.font_ui_body_pt,
+            radius: Some(tokens.metrics.radius_md),
+            selected: entry.selected,
+            enabled: entry.enabled,
+            border_override: (!entry.selected).then_some(tokens.divider),
+            disabled_reason: entry.disabled_reason,
+            value: Some(serde_json::json!({ "selected": entry.selected })),
+            z_layer: ZLayer::ModalDialog,
+            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+            ..ButtonSpec::new(entry.label)
+        },
+    );
+    resp_opt.unwrap_or_else(|| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover()))
+}
+
+/// Render a dialog-footer secondary button in `graph_modals` (`§7`: `Secondary` in dialog footers only).
+pub(super) fn record_footer_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: ButtonEntry<'_>, tokens: &Tokens) -> Response {
     FormCtx::modal(ui, tokens, meta).modal_button(ModalButtonSpec {
         widget_id: entry.widget_id,
         label: entry.label,

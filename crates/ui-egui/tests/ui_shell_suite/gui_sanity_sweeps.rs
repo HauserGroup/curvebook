@@ -886,13 +886,16 @@ fn shape_has_visible_affordance(shape: &egui::Shape, target: Rect, modal_bg: Opt
                     && r.width() <= target.width() + 12.0
                     && r.height() <= target.height() + 12.0;
             }
-            if role_lc == "tab" {
-                // Accept either a boxed pill tab OR an underline tab-bar baseline/indicator intersecting
-                // the tab's bottom edge (`modal_underline_tab_bar`).
-                let is_underline = r.intersects(target.expand(4.0)) && r.height() <= 4.0 && r.width() >= (target.width() * 0.4).max(12.0);
-                if is_underline {
-                    return true;
-                }
+            if role_lc == "radio"
+                && r.contains(target.center())
+                && r.height() >= (target.height() * 0.5).max(8.0)
+                && r.height() <= target.height() + 16.0
+                && r.width() >= target.width()
+            {
+                return true;
+            }
+            if role_lc == "tab" && r.intersects(target.expand(4.0)) && r.height() <= 4.0 && r.width() >= (target.width() * 0.4).max(12.0) {
+                return true;
             }
             r.intersects(target)
                 && r.width() <= target.width() + 24.0
@@ -901,20 +904,16 @@ fn shape_has_visible_affordance(shape: &egui::Shape, target: Rect, modal_bg: Opt
                 && r.height() >= (target.height() * 0.5).max(8.0)
         }
         egui::Shape::LineSegment { points, stroke } if role_lc == "disclosure" => {
-            let has_stroke = stroke.width > 0.0 && stroke.color.a() > 0;
-            has_stroke && target.contains(points[0]) && target.contains(points[1])
+            stroke.width > 0.0 && stroke.color.a() > 0 && target.contains(points[0]) && target.contains(points[1])
         }
         egui::Shape::LineSegment { points, stroke } if role_lc == "tab" => {
-            let has_stroke = stroke.width > 0.0 && stroke.color.a() > 0;
-            if !has_stroke {
+            if stroke.width <= 0.0 || stroke.color.a() == 0 {
                 return false;
             }
-            let min_x = points[0].x.min(points[1].x);
-            let max_x = points[0].x.max(points[1].x);
-            let min_y = points[0].y.min(points[1].y);
-            let max_y = points[0].y.max(points[1].y);
-            let seg_rect = Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y));
-            seg_rect.intersects(target.expand(6.0)) && (max_x - min_x) >= (target.width() * 0.4).max(12.0)
+            let (min_x, max_x) = (points[0].x.min(points[1].x), points[0].x.max(points[1].x));
+            let (min_y, max_y) = (points[0].y.min(points[1].y), points[0].y.max(points[1].y));
+            Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y)).intersects(target.expand(6.0))
+                && (max_x - min_x) >= (target.width() * 0.4).max(12.0)
         }
         egui::Shape::Circle(cs) => {
             target.contains(cs.center)

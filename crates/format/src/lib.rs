@@ -103,7 +103,9 @@ pub use versioned::{
 };
 pub use virtual_workspace::VirtualWorkspaceFolder;
 pub use xlsx::{
-    XlsxImportOptions, XlsxSheetInfo, import_xlsx_bytes, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, list_xlsx_sheets,
+    XlsxDefinedNameInfo, XlsxExtractOptions, XlsxExtractedGrid, XlsxImportOptions, XlsxSheetInfo, XlsxTableInfo, XlsxWorkbookTargets,
+    extract_xlsx_typed_grid, import_xlsx_bytes, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, inspect_xlsx_targets,
+    list_xlsx_sheets,
 };
 pub use xml::{
     MAX_XML_BYTES, MAX_XML_DEPTH, MAX_XML_DOM_BYTES, MAX_XML_NODES, MAX_XML_OPAQUE_BYTES, ParsedXml, SkippedOpaqueElement, XmlElement, XmlEncoding,

@@ -1066,6 +1066,8 @@ fn render_recent_pill_button(
 
 fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: ActionButtonSpec<'_>) -> bool {
     let role = if spec.primary { super::ui_kit::ButtonRole::Primary } else { super::ui_kit::ButtonRole::Secondary };
+    let tooltip_mode =
+        if spec.z_layer == ZLayer::ModalDialog { super::ui_kit::TooltipMode::ModalAlwaysOpen } else { super::ui_kit::TooltipMode::Standard };
     let (_, clicked) = super::ui_kit::button(
         ui,
         tokens,
@@ -1080,6 +1082,7 @@ fn render_action_button(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInsp
             enabled: spec.enabled,
             disabled_reason: (!spec.enabled).then(|| spec.disabled_reason.unwrap_or("unavailable")),
             z_layer: spec.z_layer,
+            tooltip_mode,
             skip_offscreen: true,
             ..super::ui_kit::ButtonSpec::new(spec.label)
         },
@@ -1103,7 +1106,11 @@ fn render_check_toggle(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspe
             row_height: tokens.metrics.min_hit_target_pt,
             z_layer: spec.z_layer,
             value: json!({ "checked": spec.checked }),
-            tooltip_mode: super::ui_kit::TooltipMode::Standard,
+            tooltip_mode: if spec.z_layer == ZLayer::ModalDialog {
+                super::ui_kit::TooltipMode::ModalAlwaysOpen
+            } else {
+                super::ui_kit::TooltipMode::Standard
+            },
         },
     )
 }
@@ -1116,50 +1123,41 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
         ui.allocate_space(slot);
         return out;
     }
-    let dec_id = format!("{widget_id}.dec");
-    let inc_id = format!("{widget_id}.inc");
+    let (dec_id, inc_id) = (format!("{widget_id}.dec"), format!("{widget_id}.inc"));
+    let off = (!enabled).then_some("Enable the option above to edit");
+    let dec_reason = off.or_else(|| (out <= *range.start()).then_some("Already at minimum value"));
+    let inc_reason = off.or_else(|| (out >= *range.end()).then_some("Already at maximum value"));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let lbl_w = (ui.available_width() - 96.0).max(40.0);
         super::ui_kit::plain_clipped_label(ui, label, lbl_w, 22.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_primary, false);
-
-        if render_action_button(
-            ui,
-            tokens,
-            meta,
-            ActionButtonSpec {
-                max_w: 24.0,
-                primary: false,
-                enabled: enabled && out > *range.start(),
-                label: "-",
-                widget_id: &dec_id,
-                command_id: None,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-            && out > *range.start()
-        {
+        let can_dec = enabled && out > *range.start();
+        let dec_spec = ActionButtonSpec {
+            max_w: 24.0,
+            primary: false,
+            enabled: can_dec,
+            label: "-",
+            widget_id: &dec_id,
+            command_id: None,
+            disabled_reason: dec_reason,
+            z_layer,
+        };
+        if render_action_button(ui, tokens, meta, dec_spec) && can_dec {
             out -= 1;
         }
         render_plain_clipped_label_w(ui, &out.to_string(), 32.0, FontId::proportional(tokens.metrics.font_ui_body_pt), tokens.text_strong);
-        if render_action_button(
-            ui,
-            tokens,
-            meta,
-            ActionButtonSpec {
-                max_w: 24.0,
-                primary: false,
-                enabled: enabled && out < *range.end(),
-                label: "+",
-                widget_id: &inc_id,
-                command_id: None,
-                disabled_reason: None,
-                z_layer,
-            },
-        ) && enabled
-            && out < *range.end()
-        {
+        let can_inc = enabled && out < *range.end();
+        let inc_spec = ActionButtonSpec {
+            max_w: 24.0,
+            primary: false,
+            enabled: can_inc,
+            label: "+",
+            widget_id: &inc_id,
+            command_id: None,
+            disabled_reason: inc_reason,
+            z_layer,
+        };
+        if render_action_button(ui, tokens, meta, inc_spec) && can_inc {
             out += 1;
         }
     });

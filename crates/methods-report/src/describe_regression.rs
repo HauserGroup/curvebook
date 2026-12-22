@@ -478,6 +478,7 @@ pub(super) fn format_hook_source_with_doc(doc: Option<&ProjectDocument>, hook: &
             }
             None => format!("column {} title on sheet '{}'", data_set_index + 1, data_sheet_id.as_str()),
         },
+        HookSource::FileConstant(kind) => format!("project file constant '{}'", kind.token_key()),
     }
 }
 

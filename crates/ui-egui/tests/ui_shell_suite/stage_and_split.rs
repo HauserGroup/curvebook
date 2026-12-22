@@ -550,17 +550,17 @@ fn center_stage_qol7_bottom_banners_diagnostic_clipping_and_linked() -> BoxRes {
     let app3 = ShellFixture::from_doc(make_full_project_app()?.document().clone())
         .with_column_grid("col-src", "Source Cohort", 2, 4)
         .with_doc_mut(|doc| {
-            doc.data_sheets[0].linked_regions.push(LinkedDataRegion {
-                id: String::from("link-1"),
-                spec: ImportLinkSpec {
+            doc.data_sheets[0].linked_regions.push(LinkedDataRegion::new(
+                String::from("link-1"),
+                ImportLinkSpec {
                     source: LinkSource::InternalSheet { sheet_id: SheetId::new("col-src"), kind: InternalLinkKind::DataSheet, tab_id: None, range },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: range,
-                owned_cells: None,
-                provenance_summary: String::from("From Source Cohort"),
-            });
+                range,
+                String::from("From Source Cohort"),
+                None,
+            ));
         })
         .with_active_sheet("col-1")
         .into_app();
@@ -583,8 +583,7 @@ fn center_stage_progress_modal_chrono_free_indeterminate_determinate_cancel() ->
     });
     let mut driver = make_stage_driver(StageHarness::new(app), ViewportMetrics::new(960.0, 600.0, 1.0), Tokens::default());
     assert!(
-        driver.frame_meta().find_by_widget_id("modal.progress.backdrop").is_some()
-            && driver.frame_meta().find_by_widget_id("modal.progress.card").is_some()
+        driver.frame_meta().find_by_widget_id("modal.backdrop").is_some() && driver.frame_meta().find_by_widget_id("modal.progress.card").is_some()
     );
     driver.state_mut().views.progress_modal.as_mut().unwrap().progress_0_to_1 = Some(0.42);
     driver.run_settled();
@@ -3101,9 +3100,9 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
     let mut app = ShellFixture::default_project().with_xy("xy-d", "Linked XY", "X", &[1.0, 2.0], &[("Y", &[3.0, 4.0])]).into_app();
     let mut doc = app.document().clone();
     if let Some(ds) = doc.data_sheet_mut(&SheetId::new("xy-d")) {
-        ds.linked_regions.push(LinkedDataRegion {
-            id: String::from("lnk-deleted"),
-            spec: ImportLinkSpec {
+        ds.linked_regions.push(LinkedDataRegion::new(
+            String::from("lnk-deleted"),
+            ImportLinkSpec {
                 source: LinkSource::InternalSheet {
                     sheet_id: SheetId::new("deleted-res-999"),
                     kind: InternalLinkKind::AnalyzableResultSheet,
@@ -3113,10 +3112,10 @@ fn n11_diagnostic_banner_excludes_summary_headers_and_deleted_upstream_links() -
                 placement: ImportPlacementSpec::default(),
                 filter: ImportFilterSpec::default(),
             },
-            target_range: SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
-            provenance_summary: String::from("Deleted Result"),
-            owned_cells: None,
-        });
+            SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
+            String::from("Deleted Result"),
+            None,
+        ));
     }
     app = UiApp::from_session(Session::from_document(doc));
     app.execute_command("sheet.select", json!({ "sheet_id": "xy-d" }))?;

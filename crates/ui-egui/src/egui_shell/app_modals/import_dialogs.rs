@@ -10,7 +10,7 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 8. Import Warnings Modal (R10.29)
@@ -112,6 +112,7 @@ pub(super) fn render_import_warnings_modal(
                             selected: false,
                             enabled: count > 0,
                             disabled_reason: (count == 0).then_some("No warnings to copy"),
+                            role: AppBtnRole::FooterSecondary,
                         };
                         let (_lbl, _en) = (_btn.label, _btn.enabled);
                         let _resp = app_button(ui, meta, _btn, tokens);
@@ -133,6 +134,7 @@ pub(super) fn render_import_warnings_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -236,6 +238,7 @@ pub(super) fn render_import_project_mode_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         };
                         let (_lbl, _en) = (_btn.label, _btn.enabled);
                         let _resp = app_button(ui, meta, _btn, tokens);
@@ -254,6 +257,7 @@ pub(super) fn render_import_project_mode_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         };
                         let (_lbl, _en) = (_btn.label, _btn.enabled);
                         let _resp = app_button(ui, meta, _btn, tokens);
@@ -275,6 +279,7 @@ pub(super) fn render_import_project_mode_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -290,6 +295,7 @@ pub(super) fn render_import_project_mode_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         };
                         let (_lbl, _en) = (_btn.label, _btn.enabled);
                         let _resp = app_button(ui, meta, _btn, tokens);

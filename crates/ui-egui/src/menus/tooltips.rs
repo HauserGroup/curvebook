@@ -59,7 +59,7 @@ pub struct ToolbarButtonSpec {
 
 /// Primary desktop toolbar actions exposing rich `summary` + `beginner` tooltips.
 pub const TOOLBAR_BUTTONS: &[ToolbarButtonSpec] = &[
-    ToolbarButtonSpec { id: "toolbar.new", label_key: "menu.file.new_project", command_id: "project.new", rank: ActionRank::Secondary },
+    ToolbarButtonSpec { id: "toolbar.new", label_key: "menu.file.new_project", command_id: "file.new", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.open", label_key: "menu.file.open", command_id: "project.open", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.save", label_key: "menu.file.save", command_id: "project.save", rank: ActionRank::Secondary },
     ToolbarButtonSpec { id: "toolbar.undo", label_key: "menu.edit.undo", command_id: "edit.undo", rank: ActionRank::Overflow },
@@ -298,6 +298,10 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         "ui.table.clear" => ("menu.edit", "Edit/Clear"),
+        "ui.links.refreshExternal" => ("menu.edit", "Edit/Linked Data/Refresh External Links"),
+        "ui.links.authorizeExternal" => ("menu.edit", "Edit/Linked Data/Authorize External Links"),
+        "ui.links.relinkExternal" => ("menu.edit", "Edit/Linked Data/Relink External Source"),
+        "ui.links.unlinkRegion" => ("menu.edit", "Edit/Linked Data/Unlink Region"),
         "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
         "ui.sheet.reorder.open" => ("menu.family", "Family/Reorder Sheets"),
         "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
@@ -368,15 +372,23 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
         "ui.family.goToDownstream" => {
             doc.active_sheet_id.as_ref().is_some_and(|id| !crate::control_io::ui_commands::collect_downstream_sheets_in_nav_order(doc, id).is_empty())
         }
-        "ui.editParams.open"
-        | "ui.result.copyMethodsReport"
-        | "ui.result.applyRemediation"
-        | "ui.result.inspectDiagnostics"
-        | "ui.export.resultsCsv.open" => !doc.result_sheets.is_empty(),
+        "ui.editParams.open" => {
+            let target_rs = doc.active_sheet_id.as_ref().and_then(|id| doc.result_sheet(id)).or_else(|| doc.result_sheets.first());
+            target_rs.is_some_and(|rs| !rs.frozen && !rs.is_imported())
+        }
+        "ui.result.copyMethodsReport" | "ui.result.applyRemediation" | "ui.result.inspectDiagnostics" | "ui.export.resultsCsv.open" => {
+            !doc.result_sheets.is_empty()
+        }
         "ui.result.appendClusterColumn" => doc
             .result_sheets
             .iter()
             .any(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))),
+        "ui.links.refreshExternal" | "ui.links.authorizeExternal" | "ui.links.relinkExternal" => {
+            doc.data_sheets.iter().any(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external()))
+        }
+        "ui.links.unlinkRegion" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && !ds.linked_regions.is_empty())
+        }
         "ui.table.openFormulaBar" => doc.data_sheets.iter().any(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
         "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
@@ -479,6 +491,14 @@ pub(crate) fn layout_panel_reorder_enabled_with_views(
 
 pub(crate) fn ui_command_enabled(app: &UiApp, id: &str) -> bool {
     match id {
+        "edit.pasteGraphStyle" => !app.document().graph_sheets.is_empty() && app.copied_graph_style.is_some(),
+        "ui.editParams.open" => {
+            let doc = app.document();
+            let target_rs = crate::interaction::resolve_result_sheet_for_shortcut(app, true)
+                .and_then(|sid| doc.result_sheet(&sid))
+                .or_else(|| doc.result_sheets.first());
+            target_rs.is_some_and(|rs| !rs.frozen && !rs.is_imported())
+        }
         "ui.text.setFont"
         | "ui.text.setSize"
         | "ui.text.larger"
@@ -532,12 +552,22 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
     match command_id {
         "edit.undo" => i18n::tr(loc, "tooltip.disabled.nothing_undo"),
         "edit.redo" => i18n::tr(loc, "tooltip.disabled.nothing_redo"),
+        "ui.editParams.open" => {
+            let target_rs = crate::interaction::resolve_result_sheet_for_shortcut(app, true)
+                .and_then(|sid| doc.result_sheet(&sid))
+                .or_else(|| doc.result_sheets.first());
+            match target_rs {
+                None => i18n::tr(loc, "tooltip.disabled.need_result"),
+                Some(rs) if rs.is_imported() => i18n::tr(loc, "toolbar.result.imported_readonly"),
+                Some(rs) if rs.frozen => i18n::tr(loc, "toolbar.result.frozen_readonly"),
+                Some(_) => i18n::tr(loc, "tooltip.disabled.select_command_sheet"),
+            }
+        }
         "analysis.updateParams"
         | "analysis.retargetData"
         | "analysis.exportCsv"
         | "analysis.exportJson"
         | "result.generateReport"
-        | "ui.editParams.open"
         | "ui.result.copyMethodsReport"
         | "ui.result.applyRemediation"
         | "ui.result.inspectDiagnostics"
@@ -550,7 +580,7 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
         "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
-        "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+        "edit.cut" | "edit.paste" | "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {
@@ -583,6 +613,21 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
                 i18n::tr(loc, "tooltip.disabled.need_linked_graph_for_table")
             }
         }
+        "ui.graph.compactLetterDisplay" => {
+            if doc.graph_sheets.is_empty() {
+                i18n::tr(loc, "tooltip.disabled.need_graph")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_categorical_graph")
+            }
+        }
+        "edit.pasteGraphStyle" => {
+            if doc.graph_sheets.is_empty() {
+                i18n::tr(loc, "tooltip.disabled.need_graph")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_copied_graph_style")
+            }
+        }
+        "ui.graph.updateFigureStyle" => i18n::tr(loc, "nav.disabled_need_graph_or_layout"),
         "ui.changeGraphType.open"
         | "ui.inspector.open"
         | "ui.inspector.openAxes"
@@ -590,11 +635,8 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "ui.graph.bubblePlot.open"
         | "ui.graph.pairwise.open"
         | "ui.graph.goToSourceData"
-        | "ui.graph.compactLetterDisplay"
         | "ui.applyStyleFrom.open"
         | "edit.copyGraphStyle"
-        | "edit.pasteGraphStyle"
-        | "ui.graph.updateFigureStyle"
         | "graph.updateFigureStyle"
         | "graph.setAxes"
         | "graph.setKind"
@@ -608,13 +650,16 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         | "graph.formatSelectedPoints"
         | "graph.setRegressionOverlay" => i18n::tr(loc, "tooltip.disabled.need_graph"),
         "ui.applyPipeline.open" => i18n::tr(loc, "tooltip.disabled.need_data_table"),
+        "ui.layout.bringToFront" | "ui.layout.bringForward" | "ui.layout.sendBackward" | "ui.layout.sendToBack" => {
+            match doc.active_sheet_id.as_ref().and_then(|id| doc.layout_sheet(id)) {
+                None => i18n::tr(loc, "tooltip.disabled.need_layout"),
+                Some(ls) if ls.spec.items.len() < 2 => i18n::tr(loc, "tooltip.disabled.need_two_layout_panels"),
+                Some(_) => i18n::tr(loc, "tooltip.disabled.select_layout_panel"),
+            }
+        }
         "ui.layout.composer.open"
         | "ui.layout.equalizeScaling.open"
         | "ui.layout.distribute"
-        | "ui.layout.bringToFront"
-        | "ui.layout.bringForward"
-        | "ui.layout.sendBackward"
-        | "ui.layout.sendToBack"
         | "layout.setSpec"
         | "layout.addPanel"
         | "layout.alignOrigins"
@@ -748,7 +793,7 @@ mod tests {
                 assert!(seen.insert(item.command_id), "duplicate menu command {}", item.command_id);
             }
         }
-        assert!(seen.len() >= 60 && seen.len() <= 135, "expected curated menu size, got {}", seen.len());
+        assert!(seen.len() >= 60 && seen.len() <= 145, "expected curated menu size, got {}", seen.len());
         Ok(())
     }
 

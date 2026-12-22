@@ -54,16 +54,15 @@ fn file_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let open_btn = b.ui_act("toolbar.open", IconId::FolderOpen, tr(locale, "toolbar.open"), "project.open", true, false);
 
     let new_options = b.ui_act("toolbar.new.options", IconId::FilePlus, tr(locale, "toolbar.new_options"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.new.project", tr(locale, "toolbar.new"), "project.new", true, json!({}), None),
+        b.cmd_opt("toolbar.new.project", tr(locale, "toolbar.new"), "file.new", true, json!({}), None),
         b.cmd_opt("toolbar.new.template", tr(locale, "menu.file.new_from_template"), "project.instantiateTemplate", true, json!({}), None),
-        b.cmd_opt("toolbar.new.example", tr(locale, "menu.file.open_example"), "ui.project.openExample", false, json!({}), None),
     ]);
     let new_split = b
         .eng_act(
             "toolbar.new",
             IconId::FilePlus,
             tr(locale, "toolbar.new"),
-            "project.new",
+            "file.new",
             EngActOpts::new(true, json!({})).primary(matches!(ctx.context, Tier2SheetContext::EmptyWorkspace)),
         )
         .split_with(new_options);
@@ -150,7 +149,7 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         )
         .with_dropdown(vec![
             b.cmd_opt("toolbar.paste_special.default", tr(locale, "menu.edit.paste"), "edit.paste", false, json!({}), None),
-            b.cmd_opt("toolbar.paste_special.paste", tr(locale, "menu.edit.paste_special"), "table.paste", false, json!({}), None),
+            b.cmd_opt("toolbar.paste_special.paste", tr(locale, "menu.edit.paste_with_options"), "table.paste", false, json!({}), None),
             b.cmd_opt("toolbar.paste_special.transpose", tr(locale, "menu.edit.paste_transpose"), "table.pasteTranspose", false, json!({}), None),
             b.cmd_opt("toolbar.paste_special.link", tr(locale, "menu.edit.paste_link"), "table.pasteLink", true, json!({}), None),
             b.cmd_opt("toolbar.paste_special.result", tr(locale, "cmd.edit.pasteResultTable"), "edit.pasteResultTable", true, json!({}), None),
@@ -172,7 +171,7 @@ fn clipboard_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         .ui_act_with(
             "toolbar.table_clear.options",
             IconId::MinusCircle,
-            tr(locale, "toolbar.clear_cells"),
+            tr(locale, "toolbar.clear_options"),
             "",
             UiActOpts::enabled(is_data && !ctx.active_id_str.is_empty()).reason(clear_reason),
         )
@@ -230,7 +229,7 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
 
     let primary_export = if is_canvas {
         let fig_opts =
-            b.ui_act("toolbar.export_figure.options", IconId::Export, tr(locale, "menu.file.export"), "", true, false).with_dropdown(vec![
+            b.ui_act("toolbar.export_figure.options", IconId::Export, tr(locale, "toolbar.export_options"), "", true, false).with_dropdown(vec![
                 b.cmd_opt(
                     "toolbar.export.figure",
                     tr(locale, "toolbar.export_svg"),
@@ -320,7 +319,7 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
             .ui_act_with(
                 "toolbar.export.options",
                 IconId::ExportTable,
-                tr(locale, "menu.file.export"),
+                tr(locale, "toolbar.export_options"),
                 "",
                 UiActOpts::enabled(export_enabled).reason(export_reason),
             )
@@ -372,7 +371,7 @@ fn export_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         .ui_act_with(
             "toolbar.print.options",
             IconId::Printer,
-            tr(locale, "toolbar.print"),
+            tr(locale, "toolbar.print_options"),
             "",
             UiActOpts::enabled(print_enabled).reason(print_reason),
         )

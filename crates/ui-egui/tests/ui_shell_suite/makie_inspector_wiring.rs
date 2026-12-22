@@ -291,3 +291,196 @@ fn result_sheet_freeze_banner_and_sheet_color_tag_ui_actions() -> TestRes {
     assert_eq!(driver.state().app.document().sheet_color_tag(&SheetId::new("res-1")), Some(None));
     assert_clean_frame(&driver, "result_freeze_banner_and_color_tag")
 }
+
+fn verify_graph_inspector_tabs_audit_hygiene(drv: &mut EguiHumanPathDriver<'static, ShellTestState>, rs_title: &str, png_asset_id: &str) -> TestRes {
+    // Data tab: SeriesColor popover opens and dismisses cleanly on Escape (`V7.3`/`I3.3`).
+    drv.click_widget_id("inspector.graph.tab.data")?;
+    scroll_inspector_to(drv, "inspector.graph.series_color")?;
+    drv.click_widget_id("inspector.graph.series_color")?;
+    assert!(drv.frame_meta().find_by_widget_id("popup.inspector.graph.series_color").is_some());
+    drv.press_egui_key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+    drv.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(drv.frame_meta().find_by_widget_id("popup.inspector.graph.series_color").is_none());
+
+    // Legend tab: hidden legend disables Reverse legend order & border box with explicit legend reason (not modal active).
+    drv.click_widget_id("inspector.graph.tab.legends")?;
+    scroll_inspector_to(drv, "inspector.graph.legend_reverse_order")?;
+    let rev = drv.frame_meta().find_by_widget_id("inspector.graph.legend_reverse_order").ok_or("missing legend_reverse_order")?;
+    assert_eq!(rev.label, "Reverse legend order");
+    assert!(!rev.enabled);
+    let rev_reason = rev.disabled_reason.as_deref().unwrap_or("");
+    assert!(!rev_reason.is_empty() && !rev_reason.to_ascii_lowercase().contains("modal"), "bad disabled_reason: {rev_reason:?}");
+    let brd = drv.frame_meta().find_by_widget_id("inspector.graph.legend_border").ok_or("missing legend_border")?;
+    assert!(!brd.enabled);
+
+    // Annotations tab: human-readable shape/sheet/image labels (no Debug variant or raw IDs), ellipsis on dialog triggers.
+    drv.click_widget_id("inspector.graph.tab.annotations")?;
+    scroll_inspector_to(drv, "inspector.graph.annot.remove.0")?;
+    let a0 = drv.frame_meta().find_by_widget_id("inspector.graph.annot.remove.0").ok_or("missing annot 0")?.label.clone();
+    let a1 = drv.frame_meta().find_by_widget_id("inspector.graph.annot.remove.1").ok_or("missing annot 1")?.label.clone();
+    let a2 = drv.frame_meta().find_by_widget_id("inspector.graph.annot.remove.2").ok_or("missing annot 2")?.label.clone();
+    let a3 = drv.frame_meta().find_by_widget_id("inspector.graph.annot.remove.3").ok_or("missing annot 3")?.label.clone();
+    assert!(a0.contains("Rounded Rectangle") && !a0.contains("RoundedRectangle"), "raw Debug shape: {a0}");
+    assert!(a1.contains(rs_title) && !a1.contains("res-desc"), "raw result_sheet_id in table annot: {a1}");
+    assert!(a2.contains(rs_title) && !a2.contains("res-desc"), "raw result_sheet_id in equation annot: {a2}");
+    assert!(a3.contains("PNG") && !a3.contains(png_asset_id), "raw asset_id in image annot: {a3}");
+    let add_eq = drv.frame_meta().find_by_widget_id("inspector.graph.add_equation").ok_or("missing add_equation")?;
+    assert!(add_eq.label.ends_with('…'), "expected ellipsis on add_equation: {}", add_eq.label);
+
+    // Canvas tab: neutral affirmative grayscale print preview switch label (no `: Off` / `: On`).
+    drv.click_widget_id("inspector.graph.tab.canvas")?;
+    scroll_inspector_to(drv, "inspector.graph.grayscale_toggle")?;
+    let gray = drv.frame_meta().find_by_widget_id("inspector.graph.grayscale_toggle").ok_or("missing grayscale_toggle")?;
+    assert_eq!(gray.label, "Grayscale print preview");
+    drv.click_widget_id("inspector.graph.grayscale_toggle")?;
+    let gray_on = drv.frame_meta().find_by_widget_id("inspector.graph.grayscale_toggle").ok_or("missing grayscale_toggle after toggle")?;
+    assert_eq!(gray_on.label, "Grayscale print preview");
+    Ok(())
+}
+
+fn verify_graph_modals_audit_hygiene(drv: &mut EguiHumanPathDriver<'static, ShellTestState>) -> TestRes {
+    let doc_snap = drv.state().app.document().clone();
+    assert!(drv.state_mut().app.canvas_dialogs.open_pairwise_comparisons(&doc_snap, &SheetId::new("g-hyg")));
+    drv.state_mut().app.sync_views();
+    drv.run_settled();
+    let pw_chk = drv.frame_meta().find_by_widget_id("pairwise.hide_non_significant").ok_or("missing pairwise chk")?;
+    assert_eq!(pw_chk.label, "Show significant pairs only");
+    drv.state_mut().app.canvas_dialogs.active_dialog = curvebook_ui_egui::ActiveDialog::None;
+    drv.run_settled();
+
+    assert!(drv.state_mut().app.canvas_dialogs.open_format_selected_points(&doc_snap, &SheetId::new("g-hyg"), vec![(0, 0)]));
+    drv.state_mut().app.sync_views();
+    drv.run_settled();
+    let fp_chk = drv.frame_meta().find_by_widget_id("fmt_pts.hidden").ok_or("missing fmt_pts.hidden")?;
+    assert_eq!(fp_chk.label, "Show selected points");
+    let fp_clr = drv.frame_meta().find_by_widget_id("fmt_pts.clear").ok_or("missing fmt_pts.clear")?;
+    assert_eq!(fp_clr.label, "Clear point overrides");
+    drv.state_mut().app.canvas_dialogs.active_dialog = curvebook_ui_egui::ActiveDialog::None;
+    drv.run_settled();
+    Ok(())
+}
+
+fn verify_layout_and_results_studio_audit_hygiene(drv: &mut EguiHumanPathDriver<'static, ShellTestState>, col_id: &SheetId) -> TestRes {
+    // Page Layout studio: neutral Snap to grid label, disclosure `expanded` state, clear Z-order a11y labels.
+    exec(&mut drv.state_mut().app, "layout.create", json!({ "sheet_id": "lay-hyg", "title": "Hygiene Layout" }))?;
+    select_sheet_app_synced(&mut drv.state_mut().app, "lay-hyg")?;
+    drv.run_settled();
+    scroll_inspector_to(drv, "inspector.layout.section.page")?;
+    let page_sec = drv.frame_meta().find_by_widget_id("inspector.layout.section.page").ok_or("missing layout.section.page")?;
+    assert!(page_sec.value.as_ref().and_then(|v| v["expanded"].as_bool()).is_some(), "missing expanded state on disclosure");
+    assert!(!page_sec.label.contains('▾') && !page_sec.label.contains('▸'), "Unicode disclosure glyph leaked: {}", page_sec.label);
+    scroll_inspector_to(drv, "inspector.layout.snap")?;
+    let snap = drv.frame_meta().find_by_widget_id("inspector.layout.snap").ok_or("missing layout.snap")?;
+    assert_eq!(snap.label, "Snap to grid");
+    scroll_inspector_to(drv, "inspector.layout.zorder.front")?;
+    for (wid, expected) in [
+        ("inspector.layout.zorder.front", "Bring to Front"),
+        ("inspector.layout.zorder.forward", "Bring Forward"),
+        ("inspector.layout.zorder.backward", "Send Backward"),
+        ("inspector.layout.zorder.back", "Send to Back"),
+    ] {
+        let btn = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing {wid}"))?;
+        assert_eq!(btn.label, expected);
+        assert!(btn.unclipped_rect.height() >= 24.0 && btn.unclipped_rect.width() >= 24.0, "{wid} below 24pt WCAG floor");
+    }
+
+    // Results studio: >= 24pt targets and accessible disclosure toggle for Why this default?
+    exec(&mut drv.state_mut().app, "stats.run", json!({ "sheet_id": "res-w", "source_sheet_id": col_id.as_str(), "kind": "welch_t" }))?;
+    select_sheet_app_synced(&mut drv.state_mut().app, "res-w")?;
+    drv.run_settled();
+    let why = drv.frame_meta().find_by_widget_id("inspector.results.why_default_toggle").ok_or("missing why_default_toggle")?;
+    assert!(why.value.as_ref().and_then(|v| v["expanded"].as_bool()) == Some(false));
+    assert!(!why.label.contains('▾') && !why.label.contains('▸'));
+    if let Some(insp) = drv.frame_meta().find_by_widget_id("inspector.results.inspect_diagnostics") {
+        assert!(insp.unclipped_rect.height() >= 24.0, "inspect_diagnostics height {} < 24pt", insp.unclipped_rect.height());
+    }
+    for entry in &drv.frame_meta().entries {
+        if entry.widget_id.starts_with("inspector.results.assumption_copy.") {
+            assert!(
+                entry.unclipped_rect.width() >= 24.0 && entry.unclipped_rect.height() >= 24.0,
+                "{} below 24x24pt floor: {:?}",
+                entry.widget_id,
+                entry.unclipped_rect.size()
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn graph_inspector_and_modals_audit_hygiene_regressions() -> TestRes {
+    use curvebook_doc::{AnnotationShapeKind, GraphAnnotation, ImageMimeKind, ProjectImageAsset, RectPt};
+
+    // 1. i18n catalog hygiene: missing table_selection keys present; no internal type/spec IDs in user-facing copy.
+    for key in ["inspector.table.subcolumns", "inspector.table.subcol.mode_label", "inspector.table.subcol.count_label"] {
+        assert!(curvebook_ui_egui::i18n::try_tr("en", key).is_some(), "missing i18n key `{key}`");
+    }
+    for (key, banned) in [
+        ("inspector.info.no_references", "InfoSheet"),
+        ("studio.disabled.need_one_live_graph", "LiveGraph"),
+        ("studio.tip.save_constant", "InfoSheet"),
+        ("studio.tip.colormap_center", "F4.13"),
+        ("modal.insert_equation.no_regression", "ResultSheet"),
+    ] {
+        assert!(!curvebook_ui_egui::i18n::tr("en", key).contains(banned), "{key} leaked `{banned}`");
+    }
+
+    // 2. Seed graph with shape, embedded result table, model equation, and valid embedded PNG asset.
+    let (mut app, col_id) = seed_column_app(&[("Ctrl", &[10.0, 12.0, 14.0]), ("Drug", &[20.0, 22.0, 24.0])], ColumnDesignHint::UnpairedReplicates);
+    exec(&mut app, "stats.run", json!({ "sheet_id": "res-desc", "source_sheet_id": col_id.as_str(), "kind": "descriptive" }))?;
+    exec(&mut app, "graph.create", json!({ "sheet_id": "g-hyg", "data_sheet_id": col_id.as_str(), "title": "Hygiene Graph" }))?;
+
+    let png_bytes =
+        curvebook_render::encode_png(&curvebook_render::RasterImage { width_px: 8, height_px: 8, dpi: 96, rgba: vec![180_u8; 8 * 8 * 4] })
+            .map_err(|e| e.to_string())?;
+    let png_asset_id = curvebook_doc::content_addressed_asset_id(&png_bytes);
+    let png_asset = ProjectImageAsset { asset_id: png_asset_id.clone(), media_type: ImageMimeKind::Png, pixel_size: (8, 8), bytes: png_bytes };
+    let mut doc = app.document().clone();
+    doc.image_assets.push(png_asset);
+    let rs_title = doc.result_sheet(&SheetId::new("res-desc")).ok_or("missing res-desc")?.title().to_owned();
+    let gs = doc.graph_sheet_mut(&SheetId::new("g-hyg")).ok_or("missing g-hyg")?;
+    gs.spec.legend.visible = false;
+    gs.spec.annotations = vec![
+        GraphAnnotation::Shape {
+            kind: AnnotationShapeKind::RoundedRectangle,
+            bounds_pt: RectPt::new(10.0, 10.0, 40.0, 20.0),
+            fill_color: None,
+            stroke_color: Rgba8::BLACK,
+            stroke_width_pt: 1.0,
+            dash: curvebook_palette::LineDashStyle::Solid,
+        },
+        GraphAnnotation::EmbeddedResultTable {
+            result_sheet_id: SheetId::new("res-desc"),
+            tab_id: None,
+            bounds_pt: RectPt::new(10.0, 40.0, 80.0, 40.0),
+            selected_rows: None,
+            selected_cols: None,
+            style: Default::default(),
+        },
+        GraphAnnotation::ModelEquation {
+            result_sheet_id: SheetId::new("res-desc"),
+            data_set_index: 0,
+            bounds_pt: RectPt::new(10.0, 90.0, 80.0, 24.0),
+            mode: curvebook_doc::EquationDisplayMode::Substituted,
+            font_size_pt: 9.0,
+            bordered: true,
+        },
+        GraphAnnotation::EmbeddedImage {
+            asset_id: png_asset_id.clone(),
+            bounds_pt: RectPt::new(10.0, 110.0, 60.0, 40.0),
+            rotation_deg: 0.0,
+            lock_aspect_ratio: true,
+            crop: Default::default(),
+            border: None,
+        },
+    ];
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    select_sheet_app_synced(&mut app, "g-hyg")?;
+    app.egui_views.trailing_collapsed_rail = false;
+    let mut drv = make_sync_driver(app, 1440.0, 860.0);
+
+    verify_graph_inspector_tabs_audit_hygiene(&mut drv, &rs_title, &png_asset_id)?;
+    verify_graph_modals_audit_hygiene(&mut drv)?;
+    verify_layout_and_results_studio_audit_hygiene(&mut drv, &col_id)?;
+    assert_clean_frame(&drv, "graph_inspector_and_modals_audit_hygiene")
+}

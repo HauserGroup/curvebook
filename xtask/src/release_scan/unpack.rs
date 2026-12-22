@@ -111,13 +111,21 @@ pub(crate) fn find_squashfs_offset(bytes: &[u8]) -> Option<usize> {
     let mut search = 0usize;
     while let Some(rel) = bytes.get(search..).and_then(|s| s.windows(4).position(|w| w == b"hsqs")) {
         let off = search + rel;
-        if let Some(sb) = bytes.get(off..off + 96) {
-            let block_size = u32::from_le_bytes([sb[12], sb[13], sb[14], sb[15]]);
-            let (comp_id, block_log) = (u16::from_le_bytes([sb[20], sb[21]]), u16::from_le_bytes([sb[22], sb[23]]));
-            let (s_major, s_minor) = (u16::from_le_bytes([sb[28], sb[29]]), u16::from_le_bytes([sb[30], sb[31]]));
-            if s_major == 4 && s_minor == 0 && (12..=20).contains(&block_log) && (1u32 << block_log) == block_size && (1..=6).contains(&comp_id) {
-                return Some(off);
-            }
+        if let Some(sb) = bytes.get(off..off + 96)
+            && let (Some(block_size), Some(comp_id), Some(block_log), Some(s_major), Some(s_minor)) = (
+                sb.get(12..16).and_then(|s| <[u8; 4]>::try_from(s).ok()).map(u32::from_le_bytes),
+                sb.get(20..22).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_le_bytes),
+                sb.get(22..24).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_le_bytes),
+                sb.get(28..30).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_le_bytes),
+                sb.get(30..32).and_then(|s| <[u8; 2]>::try_from(s).ok()).map(u16::from_le_bytes),
+            )
+            && s_major == 4
+            && s_minor == 0
+            && (12..=20).contains(&block_log)
+            && (1u32 << block_log) == block_size
+            && (1..=6).contains(&comp_id)
+        {
+            return Some(off);
         }
         search = off + 1;
     }
@@ -142,7 +150,7 @@ pub(super) fn unpack_appimage(
     };
     if off > 0 {
         let runtime_label = format!("{asset_name}#runtime");
-        let runtime_bytes = &header_bytes[..off];
+        let runtime_bytes = header_bytes.get(..off).ok_or_else(|| format!("`{asset_name}`: SquashFS offset {off} out of bounds"))?;
         violations.extend(
             crate::cleanroom::scan_compliance_bytes(&runtime_label, runtime_bytes)
                 .into_iter()
@@ -353,11 +361,11 @@ fn validate_listing_with_policy(asset_name: &str, listing: &str, allow_squashfs_
 fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str, allow_symlinks: bool) -> Result<(bool, u64, &'a str), String> {
     let (b, mut tokens, mut i) = (line.as_bytes(), Vec::new(), 0usize);
     while i < b.len() {
-        while i < b.len() && b[i].is_ascii_whitespace() {
+        while b.get(i).is_some_and(u8::is_ascii_whitespace) {
             i += 1;
         }
         let s = i;
-        while i < b.len() && !b[i].is_ascii_whitespace() {
+        while b.get(i).is_some_and(|c| !c.is_ascii_whitespace()) {
             i += 1;
         }
         if s < i
@@ -367,11 +375,13 @@ fn parse_verbose_listing_entry<'a>(asset_name: &str, line: &'a str, allow_symlin
         }
     }
     let Some((_, mode)) = tokens.first().copied() else { return Err(format!("`{asset_name}`: empty archive listing entry")) };
-    let mb = mode.as_bytes();
-    if mb.len() < 10 || !mb[1..10].iter().all(|c| matches!(c, b'r' | b'w' | b'x' | b'-' | b's' | b'S' | b't' | b'T')) {
+    let Some((&first_mode, rest_mode)) = mode.as_bytes().split_first() else {
+        return Err(format!("`{asset_name}`: unexpected archive listing format `{line}`"));
+    };
+    if rest_mode.get(..9).is_none_or(|m| !m.iter().all(|c| matches!(c, b'r' | b'w' | b'x' | b'-' | b's' | b'S' | b't' | b'T'))) {
         return Err(format!("`{asset_name}`: unexpected archive listing format `{line}`"));
     }
-    let (is_regular, is_symlink) = match mb[0] {
+    let (is_regular, is_symlink) = match first_mode {
         b'-' => (true, false),
         b'd' => (false, false),
         b'l' if allow_symlinks => (false, true),
@@ -399,35 +409,38 @@ fn locate_listing_path_anchor(tokens: &[(usize, &str)]) -> Option<(u64, usize)> 
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     let parse_sz = |t: &str| digits(t).then(|| t.parse::<u64>().ok()).flatten();
     let is_iso = |t: &str| {
-        let b = t.as_bytes();
-        b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b[..4].iter().chain(&b[5..7]).chain(&b[8..10]).all(u8::is_ascii_digit)
+        let Ok([y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1]) = <[u8; 10]>::try_from(t.as_bytes()) else { return false };
+        [y0, y1, y2, y3, m0, m1, d0, d1].iter().all(u8::is_ascii_digit)
     };
-    let is_ty = |t: &str| {
-        let b = t.as_bytes();
-        (b.len() == 4 && digits(t))
-            || (b.len() == 5 && b[2] == b':' && b[..2].iter().chain(&b[3..5]).all(u8::is_ascii_digit))
-            || (b.len() == 8 && b[2] == b':' && b[5] == b':' && b[..2].iter().chain(&b[3..5]).chain(&b[6..8]).all(u8::is_ascii_digit))
+    let is_ty = |t: &str| match t.as_bytes() {
+        [_, _, _, _] => digits(t),
+        [h0, h1, b':', m0, m1] => [h0, h1, m0, m1].iter().all(|b| b.is_ascii_digit()),
+        [h0, h1, b':', m0, m1, b':', s0, s1] => [h0, h1, m0, m1, s0, s1].iter().all(|b| b.is_ascii_digit()),
+        _ => false,
     };
-    if tokens.len() >= 6
-        && tokens[1].1.contains('/')
-        && let Some(sz) = parse_sz(tokens[2].1)
-        && is_iso(tokens[3].1)
-        && is_ty(tokens[4].1)
+    if let [_, t1, t2, t3, t4, t5, ..] = tokens
+        && t1.1.contains('/')
+        && let Some(sz) = parse_sz(t2.1)
+        && is_iso(t3.1)
+        && is_ty(t4.1)
     {
-        return Some((sz, tokens[5].0));
+        return Some((sz, t5.0));
     }
     parse_sz(tokens.get(1)?.1)?;
     for idx in 5..tokens.len() {
-        let Some(sz) = parse_sz(tokens[idx - 1].1) else { continue };
-        if idx + 2 < tokens.len() && is_iso(tokens[idx].1) && is_ty(tokens[idx + 1].1) {
-            return Some((sz, tokens[idx + 2].0));
-        }
-        if idx + 3 < tokens.len()
-            && MONTHS.split_ascii_whitespace().any(|m| m == tokens[idx].1)
-            && digits(tokens[idx + 1].1)
-            && is_ty(tokens[idx + 2].1)
-        {
-            return Some((sz, tokens[idx + 3].0));
+        let Some(&(_, prev_tok)) = tokens.get(idx - 1) else { continue };
+        let Some(sz) = parse_sz(prev_tok) else { continue };
+        if let Some([t0, t1, t2, ..]) = tokens.get(idx..) {
+            if is_iso(t0.1) && is_ty(t1.1) {
+                return Some((sz, t2.0));
+            }
+            if let Some(t3) = tokens.get(idx + 3)
+                && MONTHS.split_ascii_whitespace().any(|m| m == t0.1)
+                && digits(t1.1)
+                && is_ty(t2.1)
+            {
+                return Some((sz, t3.0));
+            }
         }
     }
     None

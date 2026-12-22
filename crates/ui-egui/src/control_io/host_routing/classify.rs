@@ -192,6 +192,8 @@ pub fn is_read_only_ui_command(command_id: &str) -> bool {
             | "ui.table.insertColumnOrRows.open"
             | "ui.graph.linkConstant.open"
             | "ui.graph.goToSourceData"
+            | "ui.links.authorizeExternal"
+            | "ui.links.relinkExternal"
             | "app.manual"
     )
 }

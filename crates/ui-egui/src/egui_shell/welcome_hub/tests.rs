@@ -548,8 +548,8 @@ fn offscreen_recent_cards_and_clone_backdrop_have_no_unnamed_interactive_a11y_no
     assert!(clone_st.clone_options_open, "backdrop click must not dismiss Clone Options while enabled == false");
     if let Some(update) = out2.platform_output.accesskit_update.as_ref() {
         assert!(
-            update.nodes.iter().any(|(_, n)| n.label() == Some("Clone Options Backdrop")),
-            "Clone Options Backdrop AccessKit label must be present"
+            update.nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::Dialog && n.label() == Some("Clone Options")),
+            "Clone Options Role::Dialog AccessKit node must be present"
         );
     }
 }

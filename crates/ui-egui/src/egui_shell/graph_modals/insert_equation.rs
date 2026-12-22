@@ -17,7 +17,7 @@ use super::state::GraphModalEguiState;
 pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEguiState, gctx: &mut GraphModalCtx<'_>) {
     let eq = &gctx.app.canvas_dialogs.insert_model_equation;
     if eq.available_result_ids.is_empty() {
-        ui.label(egui::RichText::new("No regression ResultSheet available to link.").color(gctx.tokens.text_muted));
+        ui.label(egui::RichText::new(tr(gctx.locale, "modal.insert_equation.no_regression")).color(gctx.tokens.text_muted));
     } else {
         ui.horizontal_wrapped(|ui| {
             ui.set_max_width(gctx.body_w);
@@ -95,14 +95,9 @@ pub(super) fn render_insert_equation_body(ui: &mut Ui, state: &mut GraphModalEgu
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));
     }
 
+    let eq_border_lbl = tr(gctx.locale, "modal.insert_equation.bordered");
     let eq_border_tip = tr(gctx.locale, "tooltip.graph.eq.bordered");
-    if gctx.form(ui).modal_checkbox_with_tooltip(
-        "eq.bordered",
-        "Draw Bordered Callout Box",
-        eq.bordered,
-        &ControlEnablement::enabled(),
-        eq_border_tip,
-    ) {
+    if gctx.form(ui).modal_checkbox_with_tooltip("eq.bordered", eq_border_lbl, eq.bordered, &ControlEnablement::enabled(), eq_border_tip) {
         let mut next = eq.clone();
         next.bordered = !eq.bordered;
         gctx.intents.push(UiIntent::UpdateInsertModelEquationState(Box::new(next)));

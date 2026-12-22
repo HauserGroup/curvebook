@@ -11,7 +11,7 @@ use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 9b. Export All Data Tables: Existing Files Modal (R10.29)
@@ -99,6 +99,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                         selected: false,
                         enabled: true,
                         disabled_reason: None,
+                        role: AppBtnRole::FooterSecondary,
                     };
                     if {
                         let _btn = btn;
@@ -121,7 +122,8 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                         ("modal.cancel", cancel_lbl, false, "cancel", None),
                         ("export_existing_files.keep_both", keep_lbl, true, "keep_both", Some("tooltip.app.csv_export.existing_keep")),
                     ] {
-                        let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None };
+                        let role = if selected { AppBtnRole::Primary } else { AppBtnRole::FooterSecondary };
+                        let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None, role };
                         let resp = match tip_key {
                             Some(k) => {
                                 let _btn = btn;
@@ -255,6 +257,7 @@ pub(super) fn render_csv_export_options_modal(
                             selected: opts.tab_id.is_none(),
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Toggle,
                         },
                         tokens,
                     )
@@ -269,7 +272,15 @@ pub(super) fn render_csv_export_options_modal(
                         if app_button(
                             ui,
                             meta,
-                            AppBtn { widget_id: &wid, label: &tab.title, command_id: None, selected, enabled: true, disabled_reason: None },
+                            AppBtn {
+                                widget_id: &wid,
+                                label: &tab.title,
+                                command_id: None,
+                                selected,
+                                enabled: true,
+                                disabled_reason: None,
+                                role: AppBtnRole::Toggle,
+                            },
                             tokens,
                         )
                         .clicked()
@@ -355,6 +366,7 @@ pub(super) fn render_csv_export_options_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -372,6 +384,7 @@ pub(super) fn render_csv_export_options_modal(
                             selected: true,
                             enabled: target_valid,
                             disabled_reason: (!target_valid).then_some("No eligible sheet available to export"),
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -494,7 +507,22 @@ pub(super) fn render_data_only_export_confirm_modal(
             for (idx, group) in preflight.dropped.iter().enumerate() {
                 let kind_lbl = pzfx_dropped_kind_label(locale, group.kind);
                 let header = format!("{kind_lbl} ({})", group.count);
-                let hdr_resp = form.ui.add(egui::Label::new(egui::RichText::new(&header).strong().color(tokens.warning)).wrap());
+                let hdr_resp = form
+                    .ui
+                    .horizontal(|row| {
+                        let icon_sz = tokens.metrics.font_ui_body_pt;
+                        let (ir, _) = row.allocate_exact_size(egui::Vec2::splat(icon_sz), egui::Sense::hover());
+                        crate::egui_shell::icons::paint_icon_at(
+                            row.painter(),
+                            ir.center(),
+                            icon_sz,
+                            crate::egui_shell::icons::IconId::WarningTriangle,
+                            crate::egui_shell::icons::IconWeight::Regular,
+                            tokens.warning,
+                        );
+                        row.add(egui::Label::new(egui::RichText::new(&header).strong().color(tokens.warning)).wrap())
+                    })
+                    .inner;
                 form.record_text(&hdr_resp, &format!("{prefix}.group.{idx}"), &header);
                 if !group.items.is_empty() {
                     let items_text = group.items.join(", ");
@@ -505,45 +533,58 @@ pub(super) fn render_data_only_export_confirm_modal(
             }
         },
         |ui, meta, intents| {
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(body_w);
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: "modal.cancel",
-                        label: tr(locale, "btn.cancel"),
-                        command_id: None,
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
-                    intents.push(UiIntent::CloseAllModals);
-                }
-                let export_widget_id = if is_archive { "archive_export_confirm.export" } else { "pzfx_export_confirm.export" };
-                if app_button(
-                    ui,
-                    meta,
-                    AppBtn {
-                        widget_id: export_widget_id,
-                        label: tr(locale, "export.pzfx.confirm_action"),
-                        command_id: Some(confirm_cmd),
-                        selected: true,
-                        enabled: true,
-                        disabled_reason: None,
-                    },
-                    tokens,
-                )
-                .clicked()
-                {
-                    intents.push(UiIntent::EngineCommand { command_id: String::from(confirm_cmd), params: json!({}) });
-                    intents.push(UiIntent::CloseAllModals);
-                }
-            });
+            let cancel_lbl = tr(locale, "btn.cancel");
+            let export_lbl = tr(locale, "export.pzfx.confirm_action");
+            render_trailing_modal_footer(
+                ui,
+                meta,
+                body_w,
+                &[],
+                &[cancel_lbl, export_lbl],
+                tokens,
+                intents,
+                |_, _, _| {},
+                |ui, meta, intents| {
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "modal.cancel",
+                            label: cancel_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::CloseAllModals);
+                    }
+                    let export_widget_id = if is_archive { "archive_export_confirm.export" } else { "pzfx_export_confirm.export" };
+                    if app_button(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: export_widget_id,
+                            label: export_lbl,
+                            command_id: Some(confirm_cmd),
+                            selected: true,
+                            enabled: true,
+                            disabled_reason: None,
+                            role: AppBtnRole::Primary,
+                        },
+                        tokens,
+                    )
+                    .clicked()
+                    {
+                        intents.push(UiIntent::EngineCommand { command_id: String::from(confirm_cmd), params: json!({}) });
+                        intents.push(UiIntent::CloseAllModals);
+                    }
+                },
+            );
         },
     )
 }

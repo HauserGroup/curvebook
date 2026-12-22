@@ -1,14 +1,13 @@
 //! Simulate XY / curve data modal body, draft sync, and parameter parser.
 
 use curvebook_doc::{AnalysisKind, MAX_ROWS, MAX_SUBCOLUMNS, SimulationNoise, TransformAnalysisSpec};
-use egui::RichText;
 
 use crate::UiApp;
 use crate::grid_view::parse_localized_number_input;
 
-use super::super::form_ctx::FormCtx;
+use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::{PendingUiIntents, UiIntent};
-use super::helpers::{TransformModalCtx, modal_radio_pill, modal_text_field};
+use super::helpers::{TransformModalCtx, modal_text_field};
 use super::state::TransformModalsEguiState;
 
 pub(super) fn push_simulate_draft(app: &UiApp, mut tr_spec: TransformAnalysisSpec, intents: &mut PendingUiIntents) {
@@ -32,38 +31,47 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     let state = &mut *cx.state;
     let mut changed = false;
 
-    form.ui.label(RichText::new("Equation Preset & Curve Expression").strong().color(tokens.text_primary));
-    form.horizontal_wrapped(|row| {
-        for (eq_id, lbl) in [
-            ("hill_4pl", "4PL Sigmoidal"),
-            ("hill_3pl", "3PL Sigmoidal"),
-            ("linear", "Linear"),
-            ("quadratic", "Quadratic"),
-            ("one_phase_decay", "1-Phase Decay"),
-            ("michaelis_menten", "Michaelis-Menten"),
-            ("gaussian", "Gaussian"),
-            ("sine", "Sine"),
-        ] {
-            let sel = state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq_id);
-            if modal_radio_pill(row, &format!("edit.transform.simulate.equation.{eq_id}"), lbl, sel) {
-                state.simulate.equation_id_draft = eq_id.to_owned();
-                changed = true;
-            }
-        }
-    });
+    const SIMULATE_PRESETS: [(&str, &str); 8] = [
+        ("hill_4pl", "4PL Sigmoidal"),
+        ("hill_3pl", "3PL Sigmoidal"),
+        ("linear", "Linear"),
+        ("quadratic", "Quadratic"),
+        ("one_phase_decay", "1-Phase Decay"),
+        ("michaelis_menten", "Michaelis\u{2013}Menten"),
+        ("gaussian", "Gaussian"),
+        ("sine", "Sine"),
+    ];
 
-    form.ui.add_space(4.0);
+    let _ = tokens;
+    form.section_title("Equation Preset & Curve Expression");
+    let eq_items = SIMULATE_PRESETS.map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id));
+    if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
+        state.simulate.equation_id_draft = eq_id.to_owned();
+        changed = true;
+    }
+
+    let matched_preset_label =
+        SIMULATE_PRESETS.iter().find(|(id, _)| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(id)).map(|(_, lbl)| *lbl);
+    form.ui.add_space(tokens.metrics.space_xs);
     form.horizontal_wrapped(|row| {
-        row.ui.label("Equation ID / formula:");
-        changed |= modal_text_field(
+        row.ui.label("Model or Custom Equation:");
+        let mut display_draft = matched_preset_label.map_or_else(|| state.simulate.equation_id_draft.clone(), str::to_owned);
+        let resp = modal_text_field(
             row,
             "edit.transform.simulate.equation_id",
-            "Equation ID",
-            &mut state.simulate.equation_id_draft,
-            Some("hill_4pl"),
-            180.0,
-        )
-        .changed();
+            "Model or Custom Equation",
+            &mut display_draft,
+            Some("4PL Sigmoidal or Y = A * X + B"),
+            200.0,
+        );
+        if resp.changed() {
+            let trimmed = display_draft.trim();
+            state.simulate.equation_id_draft = SIMULATE_PRESETS
+                .iter()
+                .find(|(id, lbl)| trimmed.eq_ignore_ascii_case(lbl) || trimmed.eq_ignore_ascii_case(id))
+                .map_or_else(|| display_draft.clone(), |(id, _)| (*id).to_owned());
+            changed = true;
+        }
     });
 
     form.ui.add_space(4.0);
@@ -94,23 +102,25 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
         .changed();
     });
 
-    form.ui.add_space(4.0);
-    form.horizontal_wrapped(|row| {
-        row.ui.label("Noise:");
-        for (idx, slug, lbl) in
-            [(0usize, "none", "None"), (1, "gaussian", "Gaussian (SD)"), (2, "relative_cv", "Relative (%CV)"), (3, "poisson", "Poisson")]
-        {
-            if modal_radio_pill(row, &format!("edit.transform.simulate.noise.{slug}"), lbl, state.simulate.noise_kind == idx) {
-                state.simulate.noise_kind = idx;
-                changed = true;
-            }
-        }
-        if matches!(state.simulate.noise_kind, 1 | 2) {
+    form.ui.add_space(form.tokens.metrics.space_xs);
+    form.ui.label("Noise:");
+    let noise_items = [
+        RadioItem::new("edit.transform.simulate.noise.none", "None", 0usize),
+        RadioItem::new("edit.transform.simulate.noise.gaussian", "Gaussian (SD)", 1),
+        RadioItem::new("edit.transform.simulate.noise.relative_cv", "Relative (%CV)", 2),
+        RadioItem::new("edit.transform.simulate.noise.poisson", "Poisson", 3),
+    ];
+    if let Some(idx) = form.radio_grid(noise_items, |&i| state.simulate.noise_kind == i) {
+        state.simulate.noise_kind = idx;
+        changed = true;
+    }
+    if matches!(state.simulate.noise_kind, 1 | 2) {
+        form.horizontal(|row| {
             row.ui.label(if state.simulate.noise_kind == 1 { "SD:" } else { "CV (%):" });
             changed |= modal_text_field(row, "edit.transform.simulate.noise_param", "Noise Level", &mut state.simulate.noise_param_draft, None, 64.0)
                 .changed();
-        }
-    });
+        });
+    }
 
     match validate_and_build_simulate_spec(state, &app.locale_preset) {
         Ok(tr_spec) => {
@@ -131,7 +141,7 @@ pub(super) fn validate_and_build_simulate_spec(
 ) -> Result<TransformAnalysisSpec, String> {
     let eq = state.simulate.equation_id_draft.trim();
     if eq.is_empty() {
-        return Err(String::from("Enter a simulation equation ID or expression."));
+        return Err(String::from("Choose a model preset or enter a custom equation."));
     }
     let seed = state.simulate.seed_draft.trim().parse::<u64>().map_err(|_| String::from("Simulation seed must be a non-negative integer."))?;
     let row_count = state

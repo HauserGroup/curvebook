@@ -347,6 +347,7 @@ pub fn term_definition_trigger(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameIns
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_description(ak_desc);
         node.set_expanded(now_open);
+        node.set_has_popup(egui::accesskit::HasPopup::Dialog);
     });
 
     record_visible_viewport(

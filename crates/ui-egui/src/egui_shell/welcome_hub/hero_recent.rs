@@ -497,7 +497,7 @@ pub(super) fn render_middle_open_file(ui: &mut egui::Ui, cx: &mut WelcomeMiddleC
     }
     if let Some(err_msg) = state.open_file_error.as_deref() {
         ui.add_space(4.0);
-        render_wrapped_status_text(ui, "welcome.open.error", err_msg, tokens.link_red, true, z_layer, meta);
+        render_wrapped_status_text(ui, "welcome.open.error", err_msg, tokens.error, true, z_layer, meta);
     }
     render_recent_items_section(ui, cx, enabled);
 }
@@ -513,88 +513,71 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
     let meta = &mut *cx.meta;
     let intents = &mut *cx.intents;
 
-    ui.horizontal(|ui| {
-        if cancel_visible
-            && render_action_button(
-                ui,
-                tokens,
-                meta,
-                ActionButtonSpec {
-                    max_w: 92.0,
-                    primary: false,
-                    enabled,
-                    label: tr(locale, "btn.cancel"),
-                    widget_id: "welcome.action.cancel",
-                    command_id: None,
-                    disabled_reason: None,
-                    z_layer,
-                },
+    let external_rejected = matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal);
+    let (cta_id, cta_label, cta_cmd, cta_enabled, disabled_reason) = match state.left_mode {
+        WelcomeLeftMode::OpenFile => (
+            "welcome.btn.open_file",
+            tr(locale, "menu.file.open"),
+            Some("project.open"),
+            enabled && !external_rejected,
+            external_rejected.then_some("External file access is disabled by host security policy"),
+        ),
+        WelcomeLeftMode::ImportData => {
+            let blocked = external_rejected && state.import_source.requires_external_file();
+            (
+                "welcome.btn.import",
+                tr(locale, "menu.file.import"),
+                state.import_source.command_id(),
+                enabled && !blocked,
+                blocked.then_some("External file access is disabled by host security policy"),
             )
-            && enabled
-        {
-            clear_pending_open(state);
-            intents.push(UiIntent::SetLauncherOpen { open: false });
         }
-
-        let external_rejected = matches!(app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal);
-        let (cta_id, cta_label, cta_cmd, cta_enabled, disabled_reason) = match state.left_mode {
-            WelcomeLeftMode::OpenFile => (
-                "welcome.btn.open_file",
-                tr(locale, "menu.file.open"),
-                Some("project.open"),
-                enabled && !external_rejected,
-                external_rejected.then_some("External file access is disabled by host security policy"),
-            ),
-            WelcomeLeftMode::ImportData => {
-                let blocked = external_rejected && state.import_source.requires_external_file();
-                (
-                    "welcome.btn.import",
-                    tr(locale, "menu.file.import"),
-                    state.import_source.command_id(),
-                    enabled && !blocked,
-                    blocked.then_some("External file access is disabled by host security policy"),
-                )
-            }
-            WelcomeLeftMode::NewTableArchetype(_) => {
-                ("welcome.btn.create", tr(locale, "welcome.btn.create_table"), Some("sheet.createData"), enabled, None)
-            }
-            WelcomeLeftMode::OpenExample => {
-                let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
-                let label = match state.schema.example_open_mode {
-                    curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.btn.open_example"),
-                    curvebook_engine::ExampleOpenMode::StarterData => tr(locale, "welcome.btn.open_starter_data"),
-                };
-                ("welcome.btn.open_example", label, Some("ui.project.openExample"), enabled && has_example, None)
-            }
-            WelcomeLeftMode::SampleData => {
-                let has_fixture = !SAMPLE_FIXTURES.is_empty();
-                (
-                    "welcome.btn.create",
-                    tr(locale, "welcome.btn.load_sample"),
-                    Some("sheet.createData"),
-                    enabled && has_fixture,
-                    (!has_fixture).then(|| tr(locale, "welcome.sample.unavailable")),
-                )
-            }
-            WelcomeLeftMode::StarterTemplates => {
-                ("welcome.btn.create", tr(locale, "welcome.btn.instantiate_template"), Some("project.instantiateTemplate"), enabled, None)
-            }
-            WelcomeLeftMode::ClonePipeline => {
-                let has_src = state.schema.clone_source_sheet_id.is_some();
-                (
-                    "welcome.btn.create",
-                    tr(locale, "welcome.btn.clone_pipeline"),
-                    Some("sheet.clonePipeline"),
-                    enabled && has_src,
-                    (!has_src).then_some("Select a Data table to clone"),
-                )
-            }
-        };
-
-        let btn_w = ui.available_width().clamp_or_lo(72.0_f32.min(ui.available_width().max(48.0)), 240.0);
-        if ui.available_width() > btn_w {
-            ui.add_space(ui.available_width() - btn_w);
+        WelcomeLeftMode::NewTableArchetype(_) => {
+            ("welcome.btn.create", tr(locale, "welcome.btn.create_table"), Some("sheet.createData"), enabled, None)
         }
+        WelcomeLeftMode::OpenExample => {
+            let has_example = !curvebook_engine::EXAMPLE_PROJECTS.is_empty();
+            let label = match state.schema.example_open_mode {
+                curvebook_engine::ExampleOpenMode::CompleteProject => tr(locale, "welcome.btn.open_example"),
+                curvebook_engine::ExampleOpenMode::StarterData => tr(locale, "welcome.btn.open_starter_data"),
+            };
+            (
+                "welcome.btn.open_example",
+                label,
+                Some("ui.project.openExample"),
+                enabled && has_example,
+                (!has_example).then_some("No example projects available"),
+            )
+        }
+        WelcomeLeftMode::SampleData => {
+            let has_fixture = !SAMPLE_FIXTURES.is_empty();
+            (
+                "welcome.btn.create",
+                tr(locale, "welcome.btn.load_sample"),
+                Some("sheet.createData"),
+                enabled && has_fixture,
+                (!has_fixture).then(|| tr(locale, "welcome.sample.unavailable")),
+            )
+        }
+        WelcomeLeftMode::StarterTemplates => {
+            ("welcome.btn.create", tr(locale, "welcome.btn.instantiate_template"), Some("project.instantiateTemplate"), enabled, None)
+        }
+        WelcomeLeftMode::ClonePipeline => {
+            let has_src = state.schema.clone_source_sheet_id.is_some();
+            (
+                "welcome.btn.create",
+                tr(locale, "welcome.btn.clone_pipeline"),
+                Some("sheet.clonePipeline"),
+                enabled && has_src,
+                (!has_src).then_some("Select a Data table to clone"),
+            )
+        }
+    };
+
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let cancel_reserve = if cancel_visible { 92.0 + tokens.metrics.space_md } else { 0.0 };
+        let avail_for_cta = (ui.available_width() - cancel_reserve).max(48.0);
+        let btn_w = avail_for_cta.clamp_or_lo(72.0_f32.min(avail_for_cta), 240.0);
         if render_action_button(
             ui,
             tokens,
@@ -612,6 +595,28 @@ pub(super) fn render_card_footer(ui: &mut egui::Ui, cx: &mut WelcomeFooterCtx<'_
         ) && cta_enabled
         {
             dispatch_welcome_primary_action(app, state, ui.ctx().cumulative_frame_nr(), intents);
+        }
+        if cancel_visible {
+            ui.add_space(tokens.metrics.space_md);
+            if render_action_button(
+                ui,
+                tokens,
+                meta,
+                ActionButtonSpec {
+                    max_w: 92.0,
+                    primary: false,
+                    enabled,
+                    label: tr(locale, "btn.cancel"),
+                    widget_id: "welcome.action.cancel",
+                    command_id: None,
+                    disabled_reason: (!enabled).then_some("Blocked by modal"),
+                    z_layer,
+                },
+            ) && enabled
+            {
+                clear_pending_open(state);
+                intents.push(UiIntent::SetLauncherOpen { open: false });
+            }
         }
     });
 }

@@ -225,7 +225,7 @@ fn render_random_sample_modal(
             let titles = column_titles_for_draft(doc, rs.source_sheet_id.as_ref());
             let render_left = |ui: &mut Ui, meta: &mut FrameInspectMeta, intents: &mut PendingUiIntents| {
                 let mut form = FormCtx::modal(ui, tokens, meta);
-                form.section_title_with_tooltip("Source DataSheet", "Select the data table from which rows will be randomly sampled.");
+                form.section_title_with_tooltip("Source Data Table", "Select the data table from which rows will be randomly sampled.");
                 for (idx, ds) in doc.data_sheets.iter().enumerate() {
                     let selected = rs.source_sheet_id.as_ref() == Some(&ds.id);
                     if form.modal_radio(&format!("rand_sample.src.{idx}"), &ds.title, selected, &ControlEnablement::enabled()) {
@@ -361,7 +361,7 @@ fn render_simulate_dist_modal(
             }
             if form.modal_checkbox(
                 "simulate.use_multiple_variables",
-                "Create MultipleVariables table",
+                "Create Multiple Variables table",
                 sd.use_multiple_variables,
                 &ControlEnablement::enabled(),
             ) {

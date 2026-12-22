@@ -56,9 +56,9 @@ pub(crate) use ticks::{
     emit_additional_y_tick_primitives, resolve_template_hooks_with_info, tick_span_offsets,
 };
 pub use ticks::{
-    AxisTick, CategoricalTick, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,
+    AxisTick, CategoricalTick, FileHookContext, ResolvedAdditionalTick, TickComputeConfig, TickKind, compute_additional_ticks, compute_axis_ticks,
     compute_axis_ticks_with_warnings, compute_segment_ticks, compute_segment_ticks_with_warnings, format_tick_rich, format_tick_series_rich,
-    resolve_template_hooks,
+    resolve_template_hooks, resolve_template_hooks_with_context,
 };
 #[doc(hidden)]
 pub use ticks::{compute_segment_tick_values, format_scalar_clean};

@@ -94,6 +94,9 @@ fn linked_region_sparse_owned_cells_binary_search_and_partition_point() {
             CellCoord::new(25, 0, 0),
             CellCoord::new(50, 2, 0),
         ]),
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     };
     region.sort_owned_cells();
     assert_eq!(
@@ -191,6 +194,9 @@ fn add_linked_region_sorts_sparse_owned_cells_for_binary_search() {
         target_range: SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(7, 1, 0)),
         provenance_summary: String::from("Sparse paste"),
         owned_cells: Some(unsorted),
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     };
     ds.add_linked_region(region).expect("add_linked_region");
     let stored = &ds.linked_regions[0];
@@ -213,6 +219,9 @@ fn linked_regions_validation_and_total_cell_text_bytes_include_notes_and_origins
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("ok"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     };
 
     // Empty region id rejected.

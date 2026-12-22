@@ -145,7 +145,6 @@ Known gaps between these principles (and their binding spec rules) and current c
 
 | ID | Principle / Rule | Gap | Closed by |
 |---|---|---|---|
-| `DPD1` | `DP3`, `V2.2`, `V2.5` | `error` (`27.8°`) and `warning` (`45.0°`) sit `17.2°` apart in OKLCH hue, and `role_cat` reuses `45.0°` (`crates/ui-egui/src/theme.rs`). | `R10.65` (#3.1, #3.2) |
 | `DPD2` | `DP3`, `DP4.1`, `V4.9` | `platform_scroll_style_for` paints `foreground_color = true`, leaves `scroll_bar_hover_thickness` unused, lacks subtle macOS overflow cues, and is overridden by four panes (`leading_dock.rs`, `trailing_studio/mod.rs` leaking `inactive.bg_fill = border`, `data_grid/multi_archetype/body.rs`, `results_view.rs`). | `R36.1`, `R10.65` (#5.1, #5.2) |
 | `DPD3` | `DP2.1`, `DP3`, `V4.11`, `V7.4` | Graph Inspector `Data` tab duplicates `All Color Palettes` in `Advanced`, disconnects local `CVD Swatch Preview` from the canvas, buries `Series Display` / `Opacity` in `Advanced`, and misaligns two-column rows by ~35–44 pt (`studio_two_col_widths` 62% vs. `render_scrub_unit_field` 44%). | `R10.65` (#1.1–#1.6, #6.2) |
 | `DPD4` | `DP1`, `DP3`, `DP4`, `DP7` | Project Navigator styles `Family` identically to the five sheet-type folders, draws misleading single-chain `L`-connectors for multi-source DAGs, highlights double selection, repeats category icons on child rows, swaps Material/Phosphor icon families on selection with unverified contrast on `active_bg` in the collapsed rail and kind filter, and forces two-line truncating rows on every Result and Graph sheet. | `R10.65` (#2.1–#2.8, #4.3) |

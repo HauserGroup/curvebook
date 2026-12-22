@@ -56,6 +56,7 @@ const MIGRATION_STEPS: &[VersionStep] = &[
     VersionStep { from_version: 11, apply: migrate_v11_to_v12 },
     VersionStep { from_version: 12, apply: migrate_v12_to_v13 },
     VersionStep { from_version: 13, apply: migrate_v13_to_v14 },
+    VersionStep { from_version: 14, apply: migrate_v14_to_v15 },
 ];
 
 const _: () = assert!(MIGRATION_STEPS.len() == CURRENT_SCHEMA_VERSION as usize);
@@ -123,6 +124,14 @@ fn strip_legacy_error_bar_sentinels(eb: &mut serde_json::Value) {
     if obj.get("dash_style").and_then(serde_json::Value::as_str) == Some("Solid") {
         obj.remove("dash_style");
     }
+}
+
+fn migrate_v14_to_v15(value: &mut serde_json::Value) -> Result<(), FormatError> {
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(String::from("schema_version"), serde_json::Value::from(15_u32));
+        backfill_top_level_fields(obj);
+    }
+    Ok(())
 }
 
 fn migrate_v13_to_v14(value: &mut serde_json::Value) -> Result<(), FormatError> {

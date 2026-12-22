@@ -63,7 +63,7 @@ pub const CURVEBOOK_CITATION: SoftwareCitation = SoftwareCitation {
             given_name: Some("Jakob"),
             family_name: Some("Madsen"),
             orcid: Some("https://orcid.org/0000-0002-2841-7284"),
-            affiliation: Some("University of Copenhagen"),
+            affiliation: Some("Hauser Group"),
             website: None,
         },
         SoftwareAuthor {
@@ -286,7 +286,9 @@ mod tests {
 
         let cff_no_doi = CURVEBOOK_CITATION.render_citation_cff_with_doi("0.1.0-alpha.2", None);
         assert!(cff_no_doi.starts_with("cff-version: 1.2.0\ntitle: CurveBook\n"));
-        assert!(cff_no_doi.contains("  - family-names: Madsen\n    given-names: Jakob\n    orcid: https://orcid.org/0000-0002-2841-7284\n    affiliation: University of Copenhagen\n"));
+        assert!(cff_no_doi.contains(
+            "  - family-names: Madsen\n    given-names: Jakob\n    orcid: https://orcid.org/0000-0002-2841-7284\n    affiliation: Hauser Group\n"
+        ));
         assert!(cff_no_doi.contains("  - name: CurveBook Contributors\n    website: https://hausergroup.org\n"));
         assert!(cff_no_doi.contains("license: Apache-2.0\n"));
         assert!(cff_no_doi.contains("version: 0.1.0-alpha.2\n"));

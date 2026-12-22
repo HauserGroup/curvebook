@@ -737,6 +737,9 @@ impl DesktopHostRuntime {
         }
         for (id, win) in &mut self.windows {
             win.focused = *id == window_id;
+            if win.focused {
+                let _ = win.app.probe_authorized_external_links_on_focus();
+            }
         }
         self.focused_window = Some(window_id);
         Ok(DesktopEventOutcome::window_action(true, window_id, "window.focused"))

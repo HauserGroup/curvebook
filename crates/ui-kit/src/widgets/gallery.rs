@@ -454,6 +454,7 @@ pub fn popover_gallery(
     if items.is_empty() {
         return output;
     }
+    super::capture_popover_opener(ctx, spec.area_id, None);
     let m = tokens.metrics;
     let screen = ctx.content_rect();
     #[allow(clippy::cast_possible_truncation)]
@@ -544,8 +545,14 @@ pub fn popover_gallery(
         i.pointer.any_click()
             && i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()).is_some_and(|p| !popup_rect.contains(p) && !spec.anchor.contains(p))
     });
-    if esc_pressed || clicked_outside {
+    if output.clicked_index.is_some() || output.more_clicked {
+        super::clear_popover_opener(ctx, spec.area_id);
+    } else if esc_pressed {
         output.dismissed = true;
+        let _ = super::restore_popover_opener(ctx, spec.area_id);
+    } else if clicked_outside {
+        output.dismissed = true;
+        super::clear_popover_opener(ctx, spec.area_id);
     }
     output
 }

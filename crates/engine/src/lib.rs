@@ -1297,6 +1297,7 @@ impl Session {
                 || matches!(&command, EngineCommand::TableImportPzfx(p) if !p.merge.unwrap_or(false))
                 || matches!(&command, EngineCommand::TableImportXlsx(p) if !p.merge.unwrap_or(false))
                 || (matches!(&command, EngineCommand::ProjectOpen(_)) && !opens_project_path);
+        let keeps_fresh_xlsx_link_auth = matches!(&command, EngineCommand::TableImportXlsx(p) if p.link.unwrap_or(false));
         let clears_fingerprints_on_mutate = clears_file_path_on_mutate
             || opens_project_path
             || matches!(&command, EngineCommand::ProjectMerge(_) | EngineCommand::ProjectRestoreCheckpoint(_));
@@ -1367,7 +1368,7 @@ impl Session {
                     if clears_fingerprints_on_mutate {
                         self.recalc_fingerprints.clear();
                     }
-                    if clears_file_path_on_mutate || opens_project_path {
+                    if (clears_file_path_on_mutate && !keeps_fresh_xlsx_link_auth) || opens_project_path {
                         self.authorized_external_link_paths.clear();
                     }
                     self.dirty = !opens_project_path;

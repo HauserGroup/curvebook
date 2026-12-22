@@ -445,7 +445,7 @@ impl DerivedUiPalette {
                     text_link: accent,
                     link_green,
                     link_red: error,
-                    excluded_cell_text: step(&n, 14),
+                    excluded_cell_text: step(&n, 15),
                     graph_thumb_primary: Oklch::new(0.86, 0.115, 212.0).to_rgba8_gamut_mapped(),
                     graph_thumb_secondary: Oklch::new(0.84, 0.140, 52.0).to_rgba8_gamut_mapped(),
                     graph_thumb_muted: step(&n, 13),

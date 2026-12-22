@@ -140,11 +140,15 @@ fn human_path_requires_evidence(cell: &str) -> bool {
 fn parse_workflow_fractions(text: &str) -> Vec<(usize, usize, Option<&str>)> {
     let (bytes, mut out) = (text.as_bytes(), Vec::new());
     for (slash, _) in bytes.iter().enumerate().filter(|&(_, &b)| b == b'/') {
-        let le = bytes[..slash].iter().rposition(|b| !b.is_ascii_whitespace()).map_or(0, |p| p + 1);
-        let ls = bytes[..le].iter().rposition(|b| !b.is_ascii_digit()).map_or(0, |p| p + 1);
-        let rs = bytes[slash + 1..].iter().position(|b| !b.is_ascii_whitespace()).map_or(bytes.len(), |p| slash + 1 + p);
-        let re = bytes[rs..].iter().position(|b| !b.is_ascii_digit()).map_or(bytes.len(), |p| rs + p);
-        if ls == le || rs == re || (ls > 0 && bytes[ls - 1].is_ascii_alphanumeric()) || bytes.get(re).is_some_and(u8::is_ascii_alphanumeric) {
+        let le = bytes.get(..slash).and_then(|s| s.iter().rposition(|b| !b.is_ascii_whitespace())).map_or(0, |p| p + 1);
+        let ls = bytes.get(..le).and_then(|s| s.iter().rposition(|b| !b.is_ascii_digit())).map_or(0, |p| p + 1);
+        let rs = bytes.get(slash + 1..).and_then(|s| s.iter().position(|b| !b.is_ascii_whitespace())).map_or(bytes.len(), |p| slash + 1 + p);
+        let re = bytes.get(rs..).and_then(|s| s.iter().position(|b| !b.is_ascii_digit())).map_or(bytes.len(), |p| rs + p);
+        if ls == le
+            || rs == re
+            || ls.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(u8::is_ascii_alphanumeric)
+            || bytes.get(re).is_some_and(u8::is_ascii_alphanumeric)
+        {
             continue;
         }
         if let (Some(num), Some(den)) = (text.get(ls..le).and_then(|s| s.parse().ok()), text.get(rs..re).and_then(|s| s.parse().ok())) {
@@ -387,12 +391,10 @@ fn parse_shard_wf_range(shard_cell: &str) -> Option<(u8, u8)> {
             lower.get(i + 3..)?.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u8>().ok().filter(|v| (1..=TOTAL_WORKFLOWS_U8).contains(v))
         })
         .collect();
-    if nums.len() >= 2 && nums[0] <= nums[1] {
-        Some((nums[0], nums[1]))
-    } else if nums.len() == 1 {
-        Some((nums[0], nums[0]))
-    } else {
-        SHARDS.iter().find_map(|&(pat, s, e)| lower.contains(pat).then_some((s, e)))
+    match nums.as_slice() {
+        [a, b, ..] if a <= b => Some((*a, *b)),
+        [a] => Some((*a, *a)),
+        _ => SHARDS.iter().find_map(|&(pat, s, e)| lower.contains(pat).then_some((s, e))),
     }
 }
 
@@ -400,7 +402,7 @@ fn parse_labeled_fraction(text: &str, label: &str) -> Vec<(usize, usize)> {
     let (lower, mut out) = (text.to_ascii_lowercase(), Vec::new());
     let bytes = lower.as_bytes();
     for (pos, _) in lower.match_indices(label) {
-        if pos > 0 && bytes[pos - 1].is_ascii_alphanumeric() {
+        if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(u8::is_ascii_alphanumeric) {
             continue;
         }
         let rest =

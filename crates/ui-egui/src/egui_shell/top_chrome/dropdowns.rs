@@ -40,41 +40,54 @@ pub(super) fn render_split_preset_popup(
     let two_up_pair = collect_two_up_pair(doc, &input.app.split);
     let (cur_primary, cur_secondary) = input.app.split.resolve_sheets(doc);
     let tokens = input.tokens;
+    let locale = input.app.locale.as_str();
 
     let single_sel = !input.app.split.enabled;
     let dg_enabled = first_ds.is_some() && first_gs.is_some();
     let dr_enabled = first_ds.is_some() && first_rs.is_some();
     let two_enabled = two_up_pair.is_some();
-    let two_sel = input.app.split.enabled;
+    let p_is_data = cur_primary.as_ref().is_some_and(|id| doc.data_sheet(id).is_some());
+    let s_is_graph = cur_secondary.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
+    let s_is_result = cur_secondary.as_ref().is_some_and(|id| doc.result_sheet(id).is_some());
+    let dg_sel = input.app.split.enabled
+        && p_is_data
+        && s_is_graph
+        && (input.app.split.ratio - crate::dialogs_canvas::SplitWorkspaceState::DATA_GRAPH_DEFAULT_RATIO).abs() <= 0.05;
+    let dr_sel = input.app.split.enabled && p_is_data && s_is_result && !dg_sel;
+    let two_sel = input.app.split.enabled && !dg_sel && !dr_sel;
     let swap_enabled = input.app.split.enabled && cur_primary.is_some() && cur_secondary.is_some();
 
     let entries = [
         ActionMenuEntry::Item(
-            ActionMenuItem::button_item("toolbar.split.preset.single", "Single Pane (Off)").selected(single_sel).value(Some(json!(single_sel))),
+            ActionMenuItem::button_item("toolbar.split.preset.single", tr(locale, "toolbar.split.preset.single"))
+                .selected(single_sel)
+                .value(Some(json!(single_sel))),
         ),
         ActionMenuEntry::Item(
-            ActionMenuItem::button_item("toolbar.split.preset.data_graph", "Data + Graph")
+            ActionMenuItem::button_item("toolbar.split.preset.data_graph", tr(locale, "menu.window.split.data_graph"))
+                .selected(dg_sel)
                 .enabled(dg_enabled)
-                .disabled_reason((!dg_enabled).then_some("Requires a DataSheet and a GraphSheet"))
-                .value(Some(json!(false))),
+                .disabled_reason((!dg_enabled).then_some(tr(locale, "menu.window.split.need_data_graph")))
+                .value(Some(json!(dg_sel))),
         ),
         ActionMenuEntry::Item(
-            ActionMenuItem::button_item("toolbar.split.preset.data_results", "Data + Results")
+            ActionMenuItem::button_item("toolbar.split.preset.data_results", tr(locale, "menu.window.split.data_results"))
+                .selected(dr_sel)
                 .enabled(dr_enabled)
-                .disabled_reason((!dr_enabled).then_some("Requires a DataSheet and a ResultSheet"))
-                .value(Some(json!(false))),
+                .disabled_reason((!dr_enabled).then_some(tr(locale, "menu.window.split.need_data_results")))
+                .value(Some(json!(dr_sel))),
         ),
         ActionMenuEntry::Item(
-            ActionMenuItem::button_item("toolbar.split.preset.two_up", "2-Up (50 / 50)")
+            ActionMenuItem::button_item("toolbar.split.preset.two_up", tr(locale, "toolbar.split.preset.two_up"))
                 .selected(two_sel)
                 .enabled(two_enabled)
-                .disabled_reason((!two_enabled).then_some("Open at least two sheets for 2-Up view"))
+                .disabled_reason((!two_enabled).then_some(tr(locale, "menu.window.split.need_two_sheets")))
                 .value(Some(json!(two_sel))),
         ),
         ActionMenuEntry::Item(
-            ActionMenuItem::button_item("toolbar.split.preset.swap", "Swap Panes")
+            ActionMenuItem::button_item("toolbar.split.preset.swap", tr(locale, "toolbar.split.preset.swap"))
                 .enabled(swap_enabled)
-                .disabled_reason((!swap_enabled).then_some("Enable split view with two sheets to swap"))
+                .disabled_reason((!swap_enabled).then_some(tr(locale, "toolbar.split.need_swap")))
                 .value(Some(json!(false))),
         ),
     ];
@@ -90,7 +103,7 @@ pub(super) fn render_split_preset_popup(
         ActionMenuSpec::dropdown(
             Id::unique("egui_shell.split.preset_popup"),
             "popup.toolbar.split",
-            "Split View Presets",
+            tr(locale, "toolbar.split.title"),
             ActionMenuAnchor::Trigger(anchor),
         ),
         &entries,

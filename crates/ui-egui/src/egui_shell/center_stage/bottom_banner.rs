@@ -30,7 +30,8 @@ pub(super) enum BottomBannerKind {
     ResultDiagnostic { sheet_id: SheetId, banner: AssumptionDiagnosticBanner },
     GraphClipping { sheet_id: SheetId, count: usize, notices: Vec<GraphBannerNotice>, show_fit_range: bool },
     GraphAdvisory { sheet_id: SheetId, advisories: Vec<GraphAdvisoryNotice> },
-    DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId> },
+    DataLinkedRegion { sheet_id: SheetId, region_count: usize, upstream_id: Option<SheetId>, has_external: bool, has_unauthorized_external: bool },
+    ExternalFileChanged { sheet_id: SheetId, files: Vec<String> },
     ProjectReopenRollup { sheet_id: SheetId, rollup: Arc<ProjectReopenRollup> },
 }
 
@@ -101,6 +102,11 @@ pub(super) fn detect_bottom_banner(
         }
     }
 
+    let changed_files = &app.external_link_watch.0.changed_files;
+    if !changed_files.is_empty() && !app.external_link_watch.0.dismissed {
+        return Some(BottomBannerKind::ExternalFileChanged { sheet_id: sheet_id.clone(), files: changed_files.clone() });
+    }
+
     let reopen_armed = views.center_stage.reopen_rollup_armed || app.egui_views.center_stage.reopen_rollup_armed;
     let reopen_dismissed = views.center_stage.reopen_rollup_dismissed || app.egui_views.center_stage.reopen_rollup_dismissed;
     if reopen_armed && !reopen_dismissed {
@@ -124,10 +130,16 @@ pub(super) fn detect_bottom_banner(
             .collect();
         if !active_regions.is_empty() {
             let upstream = active_regions.iter().filter_map(|r| r.spec.source.upstream_sheet_id()).next().cloned();
+            let has_external = active_regions.iter().any(|r| r.spec.source.is_external());
+            let has_unauthorized_external = active_regions.iter().any(|r| {
+                r.spec.source.is_external() && !crate::egui_shell::app_modals::external_links::is_external_link_authorized(app, &r.spec.source)
+            });
             return Some(BottomBannerKind::DataLinkedRegion {
                 sheet_id: sheet_id.clone(),
                 region_count: active_regions.len(),
                 upstream_id: upstream,
+                has_external,
+                has_unauthorized_external,
             });
         }
     }
@@ -366,7 +378,11 @@ fn bottom_banner_text_reserve(app: &UiApp, kind: &BottomBannerKind) -> (bool, f3
     let text_reserve = if is_nl_result {
         345.0
     } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
-        330.0
+        370.0
+    } else if matches!(kind, BottomBannerKind::DataLinkedRegion { has_external: true, .. }) {
+        335.0
+    } else if matches!(kind, BottomBannerKind::ExternalFileChanged { .. }) {
+        235.0
     } else {
         195.0
     };
@@ -397,6 +413,14 @@ fn bottom_banner_summary_text(app: &UiApp, kind: &BottomBannerKind) -> String {
         },
         BottomBannerKind::DataLinkedRegion { region_count, .. } => {
             format!("{region_count} {}", tr(locale, "banner.live_linked_readonly"))
+        }
+        BottomBannerKind::ExternalFileChanged { files, .. } => {
+            let joined = match files.as_slice() {
+                [] => String::new(),
+                [one] => one.clone(),
+                [first, rest @ ..] => format!("{first} (+{})", rest.len()),
+            };
+            tr(locale, "banner.external_changed").replace("{file}", &joined)
         }
         BottomBannerKind::ProjectReopenRollup { rollup, .. } => rollup.format_summary(locale),
     }
@@ -431,7 +455,9 @@ pub(super) fn render_bottom_banner(
         }
         BottomBannerKind::GraphClipping { .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
         BottomBannerKind::GraphAdvisory { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
+        BottomBannerKind::DataLinkedRegion { has_unauthorized_external: true, .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
         BottomBannerKind::DataLinkedRegion { .. } => (tokens.active_bg, tokens.accent, tokens.text_primary, false),
+        BottomBannerKind::ExternalFileChanged { .. } => (warn_bg, tokens.warning, tokens.text_primary, true),
         BottomBannerKind::ProjectReopenRollup { rollup, .. } => {
             if !rollup.stale_results.is_empty() {
                 (warn_bg, tokens.warning, tokens.text_primary, true)
@@ -486,6 +512,9 @@ pub(super) fn render_bottom_banner(
         }
         BottomBannerKind::DataLinkedRegion { sheet_id, .. } => {
             (sheet_id, "canvas.linked_banner", Some(tr(locale, "banner.live_linked_hint").to_owned()))
+        }
+        BottomBannerKind::ExternalFileChanged { sheet_id, .. } => {
+            (sheet_id, "canvas.external_changed_banner", Some(tr(locale, "banner.external_changed_hint").to_owned()))
         }
         BottomBannerKind::ProjectReopenRollup { sheet_id, rollup } => (sheet_id, "project.reopen_banner", Some(rollup.format_details(locale))),
     };
@@ -645,7 +674,7 @@ pub(super) fn render_bottom_banner(
                 }
             }
             BottomBannerKind::GraphAdvisory { .. } => {}
-            BottomBannerKind::DataLinkedRegion { sheet_id, upstream_id, .. } => {
+            BottomBannerKind::DataLinkedRegion { sheet_id, upstream_id, has_external, has_unauthorized_external, .. } => {
                 let unlink_lbl = tr(locale, "banner.unlink_to_edit");
                 if render_banner_action_btn(
                     btns,
@@ -661,6 +690,61 @@ pub(super) fn render_bottom_banner(
                     enabled,
                 ) {
                     intents.push_engine("table.clearCells", json!({ "sheet_id": sheet_id.as_str(), "cells": [], "unlink": true }));
+                }
+
+                if *has_external {
+                    let relink_lbl = tr(locale, "banner.linked.relink");
+                    if render_banner_action_btn(
+                        btns,
+                        tokens,
+                        meta,
+                        BannerBtnSpec {
+                            widget_id: "canvas.linked_banner.relink",
+                            label: relink_lbl,
+                            command_id: Some("ui.links.relinkExternal"),
+                            min_w: 68.0,
+                            rank: None,
+                        },
+                        enabled,
+                    ) {
+                        intents.push_ui("ui.links.relinkExternal", json!({ "sheet_id": sheet_id.as_str() }));
+                    }
+
+                    if *has_unauthorized_external {
+                        let auth_lbl = tr(locale, "dialog.external_links.btn_authorize_refresh");
+                        if render_banner_action_btn(
+                            btns,
+                            tokens,
+                            meta,
+                            BannerBtnSpec {
+                                widget_id: "canvas.linked_banner.authorize",
+                                label: auth_lbl,
+                                command_id: Some("ui.links.authorizeExternal"),
+                                min_w: 112.0,
+                                rank: Some(crate::menus::ActionRank::Primary),
+                            },
+                            enabled,
+                        ) {
+                            intents.push_ui("ui.links.authorizeExternal", json!({}));
+                        }
+                    } else {
+                        let refresh_lbl = tr(locale, "banner.linked.refresh");
+                        if render_banner_action_btn(
+                            btns,
+                            tokens,
+                            meta,
+                            BannerBtnSpec {
+                                widget_id: "canvas.linked_banner.refresh",
+                                label: refresh_lbl,
+                                command_id: Some("ui.links.refreshExternal"),
+                                min_w: 68.0,
+                                rank: Some(crate::menus::ActionRank::Primary),
+                            },
+                            enabled,
+                        ) {
+                            intents.push_ui("ui.links.refreshExternal", json!({}));
+                        }
+                    }
                 }
 
                 if let Some(up_id) = upstream_id {
@@ -682,8 +766,27 @@ pub(super) fn render_bottom_banner(
                     }
                 }
             }
+            BottomBannerKind::ExternalFileChanged { .. } => {
+                let refresh_lbl = tr(locale, "banner.external_changed.refresh_now");
+                if render_banner_action_btn(
+                    btns,
+                    tokens,
+                    meta,
+                    BannerBtnSpec {
+                        widget_id: "canvas.external_changed_banner.refresh",
+                        label: refresh_lbl,
+                        command_id: Some("ui.links.refreshExternal"),
+                        min_w: 92.0,
+                        rank: Some(crate::menus::ActionRank::Primary),
+                    },
+                    enabled,
+                ) {
+                    intents.push_ui("ui.links.refreshExternal", json!({}));
+                }
+            }
             BottomBannerKind::ProjectReopenRollup { rollup, .. } => {
-                render_reopen_rollup_actions(btns, tokens, meta, locale, rollup, enabled, intents);
+                let has_unauth = !crate::egui_shell::app_modals::external_links::collect_unauthorized_external_links(app).is_empty();
+                render_reopen_rollup_actions(btns, tokens, meta, rollup, has_unauth, enabled, intents);
             }
         }
     });
@@ -713,7 +816,7 @@ pub(super) fn render_bottom_banner(
                     border_color: border,
                     copy_label: tr(locale, "results.methods_copy"),
                     close_tooltip: tr_or_fallback(locale, "btn.close", "Close"),
-                    order: Order::Middle,
+                    order: Order::Foreground,
                 },
             ) {
                 views.center_stage.banner_details_open = None;
@@ -736,6 +839,8 @@ fn dismiss_bottom_banner(views: &mut EguiShellViewState, kind: &BottomBannerKind
         if let Some(first) = advisories.first() {
             intents.push_engine("graph.dismissAdvisory", json!({ "sheet_id": adv_sheet.as_str(), "code": first.code }));
         }
+    } else if matches!(kind, BottomBannerKind::ExternalFileChanged { .. }) {
+        intents.push(UiIntent::DismissExternalFileChanged);
     } else if matches!(kind, BottomBannerKind::ProjectReopenRollup { .. }) {
         views.center_stage.reopen_rollup_dismissed = true;
         intents.push(UiIntent::DismissReopenRollup);
@@ -751,11 +856,30 @@ fn render_reopen_rollup_actions(
     btns: &mut egui::Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
-    locale: &str,
     rollup: &ProjectReopenRollup,
+    has_unauthorized_external: bool,
     enabled: bool,
     intents: &mut PendingUiIntents,
 ) {
+    let locale = tokens.locale;
+    if has_unauthorized_external {
+        let auth_lbl = tr(locale, "dialog.external_links.btn_authorize_refresh");
+        if render_banner_action_btn(
+            btns,
+            tokens,
+            meta,
+            BannerBtnSpec {
+                widget_id: "project.reopen_banner.authorize_external",
+                label: auth_lbl,
+                command_id: Some("ui.links.authorizeExternal"),
+                min_w: 112.0,
+                rank: Some(crate::menus::ActionRank::Primary),
+            },
+            enabled,
+        ) {
+            intents.push_ui("ui.links.authorizeExternal", json!({}));
+        }
+    }
     if !rollup.stale_results.is_empty() {
         let recalc_lbl = tr(locale, "banner.reopen.recalculate_all");
         if render_banner_action_btn(

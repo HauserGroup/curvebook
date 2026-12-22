@@ -2,11 +2,10 @@
 
 use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, DataSheet, TransformAnalysisSpec};
-use egui::RichText;
 
 use super::super::UiIntent;
-use super::super::form_ctx::FormCtx;
-use super::helpers::{TitleAtExt, TransformModalCtx, modal_checkbox, modal_radio_pill, modal_text_field};
+use super::super::form_ctx::{FormCtx, RadioItem};
+use super::helpers::{TitleAtExt, TransformModalCtx, modal_checkbox, modal_text_field};
 use super::state::TransformModalsEguiState;
 
 pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
@@ -17,8 +16,8 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
     let state = &mut *cx.state;
     let mut changed = false;
 
-    form.ui.label(RichText::new("Deterministic Random / Stratified Row Sampling").strong().color(tokens.text_primary));
-    form.ui.add_space(4.0);
+    form.section_title("Deterministic Random / Stratified Row Sampling");
+    form.ui.add_space(tokens.metrics.space_xs);
     form.horizontal_wrapped(|row| {
         row.ui.label("Sample size (rows):");
         changed |= modal_text_field(
@@ -35,24 +34,18 @@ pub(super) fn render_random_sample_body(form: &mut FormCtx<'_>, cx: &mut Transfo
             modal_text_field(row, "edit.transform.random_sample.seed", "RNG Seed", &mut state.random_sample.seed_draft, Some("42"), 80.0).changed();
     });
 
-    form.ui.add_space(6.0);
+    form.ui.add_space(tokens.metrics.space_md);
     form.ui.label("Stratification column:");
-    form.horizontal_wrapped(|row| {
-        if modal_radio_pill(row, "edit.transform.random_sample.stratify.none", "None (Simple Random)", state.random_sample.stratify_col.is_none()) {
-            state.random_sample.stratify_col = None;
-            changed = true;
+    let mut strat_items = vec![RadioItem::new("edit.transform.random_sample.stratify.none", "None (Simple Random)", None)];
+    if let Some(sheet) = ds {
+        for col in 0..sheet.archetype.column_count() {
+            strat_items.push(RadioItem::new(format!("edit.transform.random_sample.stratify.{col}"), sheet.title_at(col), Some(col)));
         }
-        if let Some(sheet) = ds {
-            for col in 0..sheet.archetype.column_count() {
-                let lbl = sheet.title_at(col);
-                if modal_radio_pill(row, &format!("edit.transform.random_sample.stratify.{col}"), &lbl, state.random_sample.stratify_col == Some(col))
-                {
-                    state.random_sample.stratify_col = Some(col);
-                    changed = true;
-                }
-            }
-        }
-    });
+    }
+    if let Some(picked_col) = form.radio_grid(strat_items, |&c| state.random_sample.stratify_col == c) {
+        state.random_sample.stratify_col = picked_col;
+        changed = true;
+    }
 
     form.ui.add_space(4.0);
     let proportional_enablement = if state.random_sample.stratify_col.is_some() {

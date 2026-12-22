@@ -796,16 +796,10 @@ fn layout_metrics_canonical_scale_motion_cap_and_style_tokens() {
 fn broken_link_provenance_exposes_non_color_text_and_tooltip() -> TestRes {
     let target_id = SheetId::from("ds-xy");
     let z = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0));
-    let mk_region = |id: &str, src_id: &str, kind: InternalLinkKind, summary: &str| LinkedDataRegion {
-        id: id.to_owned(),
-        spec: ImportLinkSpec {
-            source: LinkSource::InternalSheet { sheet_id: SheetId::from(src_id), kind, tab_id: None, range: z },
-            filter: Default::default(),
-            placement: Default::default(),
-        },
-        target_range: z,
-        owned_cells: None,
-        provenance_summary: summary.to_owned(),
+    let mk_region = |id: &str, src_id: &str, kind: InternalLinkKind, summary: &str| {
+        let source = LinkSource::InternalSheet { sheet_id: SheetId::from(src_id), kind, tab_id: None, range: z };
+        let spec = ImportLinkSpec { source, filter: Default::default(), placement: Default::default() };
+        LinkedDataRegion::new(id, spec, z, summary, None)
     };
     for (check_tooltip, add_failed_rs, region) in [
         (true, false, mk_region("link-missing-ds", "ds-deleted", InternalLinkKind::DataSheet, "Deleted Table › A1:A2")),

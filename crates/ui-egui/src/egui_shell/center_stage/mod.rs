@@ -43,7 +43,9 @@ pub(super) use super::portfolio_gallery::compute_gallery_fit_zoom_pt;
 pub use super::portfolio_gallery::{GalleryContextMenuState, GalleryInlineRenameState};
 
 mod bottom_banner;
+mod progress_modal;
 pub(crate) use bottom_banner::quiet_result_note_text;
+use progress_modal::render_progress_modal_if_open;
 #[cfg(test)]
 #[path = "tests.rs"]
 mod floating_note_authoring_tests;
@@ -1084,112 +1086,4 @@ fn render_mv_formula_bar_if_active(
     });
 
     views.center_stage.last_formula_bar_active = true;
-}
-
-fn render_progress_modal_if_open(ui: &mut egui::Ui, app: &UiApp, views: &mut EguiShellViewState, tokens: &Tokens, meta: &mut FrameInspectMeta) {
-    let Some(snapshot) = views.progress_modal.clone() else {
-        return;
-    };
-    let screen = ui.ctx().viewport_rect();
-
-    egui::Area::new(Id::unique("center_stage.progress_modal.backdrop"))
-        .order(Order::Middle)
-        .fixed_pos(screen.min)
-        .fade_in(false)
-        .interactable(true)
-        .show(ui.ctx(), |bg_ui| {
-            let (_, resp) = bg_ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Region, true, "Progress Backdrop"));
-            bg_ui.painter().rect_filled(screen, CornerRadius::ZERO, tokens.scrim);
-            meta.record_response(
-                bg_ui,
-                &resp,
-                inspect_input("modal.progress.backdrop", "region", "Progress Backdrop", None, None, true, ZLayer::ModalBackdrop),
-            );
-        });
-
-    let card_w = (screen.width() - 48.0).clamp_or_lo(240.0, 400.0);
-    let card_h = 136.0;
-    let card_rect = Rect::from_center_size(screen.center(), vec2(card_w, card_h));
-
-    egui::Area::new(Id::unique("center_stage.progress_modal.card"))
-        .order(Order::Foreground)
-        .fixed_pos(card_rect.min)
-        .fade_in(false)
-        .interactable(true)
-        .show(ui.ctx(), |card_ui| {
-            card_ui.set_min_size(card_rect.size());
-            card_ui.set_max_size(card_rect.size());
-            let card_a11y = card_ui.interact(card_rect, Id::unique("center_stage.progress_modal.a11y"), Sense::hover());
-            let dlg_title = snapshot.operation_label.clone();
-            card_a11y.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Dialog, true, dlg_title.clone()));
-            let frame = egui::Frame::window(card_ui.style())
-                .fill(tokens.panel_bg)
-                .stroke(Stroke::new(1.0, tokens.border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(14));
-            let inner = frame.show(card_ui, |body| {
-                body.label(RichText::new(&snapshot.operation_label).strong().size(tokens.metrics.font_ui_title_pt).color(tokens.text_primary));
-                body.add_space(4.0);
-                body.label(RichText::new(&snapshot.detail).small().color(tokens.text_muted));
-                body.add_space(10.0);
-
-                let bar_w = (card_w - 28.0).max(120.0);
-                let (bar_rect, _) = body.allocate_exact_size(vec2(bar_w, 10.0), Sense::hover());
-                let bar_r = CornerRadius::same(tokens.metrics.radius_md);
-                body.painter().rect_filled(bar_rect, bar_r, tokens.surface_bg);
-
-                if let Some(frac) = snapshot.progress_0_to_1 {
-                    let clamped = frac.clamp_or_lo(0.0, 1.0);
-                    let fill_rect = Rect::from_min_max(bar_rect.min, pos2(bar_rect.left() + bar_rect.width() * clamped, bar_rect.bottom()));
-                    body.painter().rect_filled(fill_rect, bar_r, tokens.accent);
-                    body.add_space(4.0);
-                    body.label(RichText::new(format!("{:.0}%", clamped * 100.0)).small().monospace().color(tokens.text_muted));
-                } else if tokens.reduced_motion {
-                    // V9.4 / D19: under OS reduce-motion the indeterminate bar holds still. A dimmed
-                    // full-width fill reads as "working, amount unknown" without implying a percentage.
-                    body.painter().rect_filled(bar_rect, bar_r, tokens.accent.gamma_multiply(0.35));
-                } else {
-                    // chrono-free monotonic pulse driven exclusively by egui input time.
-                    let t = body.ctx().input(|i| i.time);
-                    let phase = ((t * 0.75) % 1.0) as f32;
-                    let span = 0.28_f32;
-                    let start = (phase * (1.0 + span) - span).clamp_or_lo(0.0, 1.0 - 0.08);
-                    let end = (start + span).clamp_or_lo(start + 0.08, 1.0);
-                    let pulse_rect = Rect::from_min_max(
-                        pos2(bar_rect.left() + bar_rect.width() * start, bar_rect.top()),
-                        pos2(bar_rect.left() + bar_rect.width() * end, bar_rect.bottom()),
-                    );
-                    body.painter().rect_filled(pulse_rect, bar_r, tokens.accent);
-                    // Cap indeterminate spinner pulse to ~30 FPS rather than unbounded max-rate spinning.
-                    body.ctx().request_repaint_after(std::time::Duration::from_millis(33));
-                }
-
-                if snapshot.cancellable {
-                    body.add_space(8.0);
-                    let cancel_lbl = crate::i18n::tr(app.locale.as_str(), "btn.cancel");
-                    let cancel_resp = body.add_enabled(
-                        !snapshot.cancel_requested,
-                        crate::egui_shell::ui_kit::egui_button(body, cancel_lbl, crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
-                    );
-                    meta.record_response(
-                        body,
-                        &cancel_resp,
-                        inspect_input("modal.progress.cancel", "button", cancel_lbl, None, None, !snapshot.cancel_requested, ZLayer::ModalDialog),
-                    );
-                    if cancel_resp.clicked()
-                        && let Some(m) = views.progress_modal.as_mut()
-                    {
-                        m.cancel_requested = true;
-                    }
-                }
-            });
-            let _ = inner;
-            record_region_meta(
-                meta,
-                card_ui,
-                &card_a11y,
-                inspect_input("modal.progress.card", "dialog", &snapshot.operation_label, None, None, true, ZLayer::ModalDialog),
-            );
-        });
 }

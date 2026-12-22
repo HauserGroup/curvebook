@@ -4,7 +4,7 @@ mod dropdowns;
 mod layout;
 
 use curvebook_doc::SheetId;
-use egui::{Color32, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Color32, Sense, Vec2};
 use serde_json::json;
 
 use crate::UiApp;
@@ -292,10 +292,10 @@ pub(super) fn studio_sized_button_with_shortcut(
     } else if spec.selected {
         crate::egui_shell::ui_kit::ButtonRole::Toggle
     } else {
-        crate::egui_shell::ui_kit::ButtonRole::Secondary
+        crate::egui_shell::ui_kit::ButtonRole::Ghost
     };
-    let border_override = if !spec.primary && !spec.selected { Some(tokens.divider) } else { None };
-    let (resp, clicked) = crate::egui_shell::ui_kit::button(
+    let border_override = None;
+    let (_, clicked) = crate::egui_shell::ui_kit::button(
         ui,
         tokens,
         Some(meta),
@@ -318,18 +318,6 @@ pub(super) fn studio_sized_button_with_shortcut(
             ..crate::egui_shell::ui_kit::ButtonSpec::new(spec.label)
         },
     );
-    if !spec.enabled
-        && !spec.selected
-        && let Some(r) = resp
-        && ui.is_rect_visible(r.rect)
-    {
-        ui.painter().rect_stroke(
-            r.rect,
-            egui::CornerRadius::same(tokens.metrics.radius_md),
-            Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
-            StrokeKind::Inside,
-        );
-    }
     clicked && !(spec.pick_one && spec.selected)
 }
 
@@ -355,7 +343,7 @@ pub(super) fn render_collapsed_rail(
     intents: &mut PendingUiIntents,
 ) {
     use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
-    use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome, show_tooltip};
+    use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome_with_focus, show_tooltip};
 
     let locale = &tokens.locale;
     let expand_sc = super::studio_toggle_shortcut(app);
@@ -367,19 +355,21 @@ pub(super) fn render_collapsed_rail(
         let expand_icon = if is_rtl_locale(locale) { IconId::CaretDoubleRight } else { IconId::CaretDoubleLeft };
         let expand_tip = tr(locale, "studio.tip.expand_studio");
         let (exp_rect, mut exp_resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
-        paint_interactive_chrome(
+        exp_resp = exp_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+        paint_interactive_chrome_with_focus(
             ui,
             exp_rect,
             tokens,
             InteractiveChromeSpec {
                 radius: egui::CornerRadius::same(tokens.metrics.radius_md),
-                base_bg: tokens.surface_card,
-                base_border: Some(tokens.button_border),
+                base_bg: Color32::TRANSPARENT,
+                base_border: None,
                 hovered: exp_resp.hovered(),
                 selected: false,
                 pressed: exp_resp.is_pointer_button_down_on(),
                 enabled,
             },
+            exp_resp.has_focus(),
         );
         paint_icon_at(
             ui.painter(),

@@ -27,7 +27,7 @@ fn make_note(id: &str, body: &str) -> FloatingNote {
 
 #[test]
 fn v9_display_metadata_roundtrip_and_validation() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
 
     let mut xy = XyTable::new(SubcolumnMode::MeanSd, 1, 2).unwrap();
     xy.x_mode = XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSem };
@@ -311,6 +311,9 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Internal link"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.data_sheets.push(ds1);
     doc.data_sheets.push(ds2);
@@ -372,6 +375,9 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Derived link"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     derived.floating_notes.push(make_note("fn-drv", &format!("Info {{{{info:{old_info}:Unit}}}}")));
     res_fit.analyzable_data = Some(derived);

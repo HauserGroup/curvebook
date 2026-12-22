@@ -960,10 +960,20 @@ impl CurveBookNativeApp {
         let mut dismiss_btn_id = None;
         let mut toast_visible = false;
 
-        let (fill_color, stroke_color, message_color, remediation_color) = match notice.severity {
-            NoticeSeverity::Error => (tokens.error_bg, tokens.error, tokens.text_primary, tokens.error),
-            NoticeSeverity::Warning => (tokens.warning_bg, tokens.warning, tokens.text_primary, tokens.warning),
-            NoticeSeverity::Info => (tokens.surface_card, tokens.accent, tokens.text_primary, tokens.text_muted),
+        let (fill_color, stroke_color, message_color, remediation_color, status_icon) = match notice.severity {
+            NoticeSeverity::Error => {
+                (tokens.error_bg, tokens.error, tokens.text_primary, tokens.error, curvebook_ui_egui::egui_shell::icons::IconId::XCircle)
+            }
+            NoticeSeverity::Warning => (
+                tokens.warning_bg,
+                tokens.warning,
+                tokens.text_primary,
+                tokens.warning,
+                curvebook_ui_egui::egui_shell::icons::IconId::WarningTriangle,
+            ),
+            NoticeSeverity::Info => {
+                (tokens.surface_card, tokens.accent, tokens.text_primary, tokens.text_muted, curvebook_ui_egui::egui_shell::icons::IconId::InfoCircle)
+            }
         };
         let copy_lbl = if notice.copied { i18n::tr(&locale, "status.toast.copied") } else { i18n::tr(&locale, "status.toast.copy") };
         let copy_tip = i18n::tr(&locale, "status.toast.copy_tooltip");
@@ -975,7 +985,8 @@ impl CurveBookNativeApp {
         // and dismissible (`R10.58`).
         egui::Area::new(egui::Id::unique("desktop.status_banner"))
             .order(egui::Order::Tooltip)
-            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
+            .fade_in(false)
+            .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -tokens.metrics.space_lg))
             .show(ctx, |ui| {
                 toast_visible = ui.is_visible();
                 ui.style_mut().interaction.selectable_labels = true;
@@ -986,21 +997,27 @@ impl CurveBookNativeApp {
                     .stroke(egui::Stroke::new(1.0, stroke_color))
                     .inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |row| {
-                        let max_toast_w = (rect.width() - 48.0).max(220.0);
-                        row.set_max_width(max_toast_w);
-                        // One vertically centred row: message (and optional remediation) at body size,
-                        // then bordered `ui_kit` buttons at the same text size, so the controls never
-                        // render as bare, oversized text (`docs/pitfalls.md` #16).
                         let m = &tokens.metrics;
+                        let max_toast_w = (rect.width() - 48.0).clamp_or_lo(220.0, ui_kit::PROSE_MAX_WIDTH_PT + 180.0);
+                        row.set_max_width(max_toast_w);
                         let body_font = egui::FontId::proportional(m.font_ui_body_pt);
-                        let btn_h = 24.0_f32;
+                        let btn_h = m.min_hit_target_pt;
                         row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |h| {
-                            h.spacing_mut().item_spacing.x = m.space_sm;
-                            let text_max_w = (max_toast_w - 140.0).max(120.0);
+                            h.spacing_mut().item_spacing.x = m.space_md;
+                            let icon_sz = curvebook_ui_egui::egui_shell::icons::ICON_INLINE_PT;
+                            let (icon_rect, _) = h.allocate_exact_size(egui::vec2(icon_sz, icon_sz), egui::Sense::hover());
+                            curvebook_ui_egui::egui_shell::icons::paint_icon(
+                                h.painter(),
+                                icon_rect,
+                                status_icon,
+                                curvebook_ui_egui::egui_shell::icons::IconWeight::Regular,
+                                stroke_color,
+                            );
+                            let text_max_w = (max_toast_w - 168.0).clamp_or_lo(120.0, ui_kit::PROSE_MAX_WIDTH_PT);
                             h.scope(|text_ui| {
                                 text_ui.set_max_width(text_max_w);
                                 text_ui.vertical(|col| {
-                                    col.spacing_mut().item_spacing.y = 2.0;
+                                    col.spacing_mut().item_spacing.y = m.space_xxs;
                                     col.add(
                                         egui::Label::new(egui::RichText::new(&notice.message).font(body_font.clone()).color(message_color))
                                             .wrap()
@@ -1026,7 +1043,7 @@ impl CurveBookNativeApp {
                             copy_spec.font_size = m.font_ui_body_pt;
                             copy_spec.tooltip = Some(copy_tip);
                             copy_spec.z_layer = ZLayer::Tooltip;
-                            let (copy_resp, copy_hit) = ui_kit::secondary_button(h, &tokens, None, copy_spec);
+                            let (copy_resp, copy_hit) = ui_kit::ghost_button(h, &tokens, None, copy_spec);
                             if let Some(resp) = copy_resp.as_ref() {
                                 copy_btn_id = Some(resp.id);
                                 ctx.accesskit_node_builder(resp.id, |node| {

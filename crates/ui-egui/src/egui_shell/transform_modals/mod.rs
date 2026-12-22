@@ -20,7 +20,7 @@ mod tests;
 
 use curvebook_doc::{AnalysisKind, DataSheet, DerivedColumnFormula, NormalizeAnchor, SimulationNoise, TableKind, TransformAnalysisSpec};
 use curvebook_math::SafeClamp;
-use egui::{Context, Key, Modifiers, RichText, Vec2};
+use egui::{Context, Key, Modifiers, Vec2};
 use serde_json::{Value, json};
 
 use crate::UiApp;
@@ -123,7 +123,7 @@ pub fn render_transform_modal(
 
     let vp = ctx.content_rect();
     let dlg_w = (vp.width() - 24.0).clamp_or_lo(320.0, 620.0);
-    let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, 500.0);
+    let dlg_h = (vp.height() - 24.0).clamp_or_lo(240.0, 640.0);
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
     let source_sheet = resolve_source_sheet(app, state, from_edit);
@@ -150,6 +150,19 @@ pub fn render_transform_modal(
         },
         |body, _w, _h, meta, (state, intents)| {
             let mut form = super::form_ctx::FormCtx::modal(body, tokens, meta);
+            if state.show_method_reference {
+                let summary = transform_method_reference_summary(effective_kind);
+                super::stats_modals::render_method_reference_panel(
+                    form.ui,
+                    tokens,
+                    form.meta,
+                    tokens.locale,
+                    summary,
+                    None,
+                    &mut state.show_method_reference,
+                );
+                form.ui.add_space(tokens.metrics.space_md);
+            }
             let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, intents };
             match effective_kind {
                 TransformModalKind::TransformValues => render_transform_values_body(&mut form, &mut modal_cx),
@@ -163,24 +176,20 @@ pub fn render_transform_modal(
                 TransformModalKind::RandomSample => render_random_sample_body(&mut form, &mut modal_cx),
             }
 
-            if modal_cx.state.values.hook_picker_open {
-                form.ui.add_space(6.0);
+            if effective_kind != TransformModalKind::TransformValues && modal_cx.state.values.hook_picker_open {
+                form.ui.add_space(tokens.metrics.space_md);
                 render_inline_hook_picker(form.ui, &mut modal_cx, form.tokens, form.meta);
-            }
-
-            if let Some(err) = &modal_cx.state.validation_error {
-                form.ui.add_space(4.0);
-                form.ui.add(
-                    egui::Label::new(RichText::new(err).color(form.tokens.link_red).size(form.tokens.metrics.font_ui_small_pt))
-                        .wrap()
-                        .selectable(true),
-                );
             }
         },
         |ui, meta, (state, intents)| {
-            ui.add_space(6.0);
+            if let Some(err) = state.validation_error.clone() {
+                ui.add_space(tokens.metrics.space_xs);
+                let mut err_form = super::form_ctx::FormCtx::modal(ui, tokens, meta);
+                err_form.inline_field_error("edit.transform.validation_error", &err);
+            }
+            ui.add_space(tokens.metrics.space_xs);
             widgets::divider(ui);
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_xs);
             let mut form = super::form_ctx::FormCtx::modal(ui, tokens, meta);
             let mut modal_cx = TransformModalCtx { app, ds: source_sheet, state, from_edit, intents };
             render_transform_footer(&mut form, &mut modal_cx, effective_kind);
@@ -191,10 +200,15 @@ pub fn render_transform_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         if state.values.hook_picker_open {
             state.values.hook_picker_open = false;
-        } else if from_edit {
-            intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+        } else if state.show_method_reference {
+            state.show_method_reference = false;
         } else {
-            intents.push(UiIntent::CloseTransformModal);
+            let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+            if from_edit {
+                intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
+            } else {
+                intents.push(UiIntent::CloseTransformModal);
+            }
         }
     } else if !wants_kb_before
         && !ctx.egui_wants_keyboard_input()
@@ -404,6 +418,36 @@ fn sync_transform_edit_state(app: &UiApp, state: &mut TransformModalsEguiState) 
     }
 }
 
+fn transform_method_reference_summary(kind: TransformModalKind) -> &'static str {
+    match kind {
+        TransformModalKind::TransformValues => {
+            "Applies deterministic algebraic, logarithmic, molar-concentration, or enzyme-kinetics transforms to X and/or Y values, propagating replicate error bars via exact endpoints or first-order delta-method standard errors."
+        }
+        TransformModalKind::Normalize => {
+            "Rescales each series linearly so the chosen 0% and 100% anchors map to 0–100% (or 0–1 fraction), preserving relative spacing within each dataset or across the table."
+        }
+        TransformModalKind::RemoveBaseline => {
+            "Computes the row-wise mean across selected baseline columns and transforms each value as difference (Y − B), ratio (Y / B), fractional change, or percent change."
+        }
+        TransformModalKind::MvFilterAndTransform => {
+            "Evaluates derived-variable formulas and conjunctive row-filter predicates across multiple-variable tables before projecting selected columns into a target table layout."
+        }
+        TransformModalKind::ExtractAndRearrange => {
+            "Reshapes and pivots columns or multiple-variable role bindings (X, Response, Group, Row/Column factors, Replicate/Subject) into a clean downstream analysis table."
+        }
+        TransformModalKind::Transpose => {
+            "Swaps rows and columns of the source data table, optionally exchanging row and column titles to preserve metadata alignment."
+        }
+        TransformModalKind::PruneRows => "Downsamples dense recordings by retaining every K-th row or averaging non-overlapping K-row windows.",
+        TransformModalKind::Simulate => {
+            "Generates reproducible synthetic XY curves from built-in parametric models or custom expressions using a seeded PRNG with optional Gaussian, relative %CV, or Poisson noise."
+        }
+        TransformModalKind::RandomSample => {
+            "Draws a deterministic without-replacement random or stratified row sample governed by an explicit RNG seed."
+        }
+    }
+}
+
 fn render_transform_footer(form: &mut super::form_ctx::FormCtx<'_>, cx: &mut TransformModalCtx<'_>, kind: TransformModalKind) {
     let app = cx.app;
     let ds = cx.ds;
@@ -419,14 +463,18 @@ fn render_transform_footer(form: &mut super::form_ctx::FormCtx<'_>, cx: &mut Tra
     let footer_spec = super::ui_kit::AnalysisParamFooterSpec {
         locale: tokens.locale,
         is_create_mode,
-        show_method_reference: false,
-        method_reference_open: false,
+        show_method_reference: true,
+        method_reference_open: state.show_method_reference,
         ok_enablement: enablement.clone(),
         apply_enablement: enablement,
     };
     match super::ui_kit::render_analysis_param_footer(form.ui, tokens, form.meta, &footer_spec) {
-        super::ui_kit::AnalysisParamFooterAction::None | super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {}
+        super::ui_kit::AnalysisParamFooterAction::None => {}
+        super::ui_kit::AnalysisParamFooterAction::ToggleMethodReference => {
+            state.show_method_reference = !state.show_method_reference;
+        }
         super::ui_kit::AnalysisParamFooterAction::Cancel => {
+            let _ = super::ui_kit::restore_modal_opener_focus_on_dismiss(form.ui.ctx());
             if from_edit {
                 intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
             } else {

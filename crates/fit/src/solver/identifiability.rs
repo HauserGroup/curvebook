@@ -55,10 +55,9 @@ pub fn assemble_objective_hessian(j_mat: &DenseMatrix, is_poisson: bool) -> Resu
     let k = j_mat.ncols();
     let scale = if is_poisson { 1.0 } else { 2.0 };
     let col_norms: Vec<f64> = (0..k).map(|c| j_mat.col_norm2(c)).collect();
-    let mut data = vec![0.0_f64; k * k];
-    for a in 0..k {
-        let na = col_norms[a];
-        data[a * k + a] = if na.is_finite() {
+    let mut mat = DenseMatrix::zeros(k, k)?;
+    for (a, &na) in col_norms.iter().enumerate() {
+        let diag = if na.is_finite() {
             scale * na * na
         } else {
             let mut acc = NeumaierSum::new();
@@ -68,8 +67,10 @@ pub fn assemble_objective_hessian(j_mat: &DenseMatrix, is_poisson: bool) -> Resu
             }
             scale * acc.total()
         };
-        for b in (a + 1)..k {
-            let nb = col_norms[b];
+        if let Some(slot) = mat.get_mut(a, a) {
+            *slot = diag;
+        }
+        for (b, &nb) in col_norms.iter().enumerate().skip(a + 1) {
             let val = if na.is_finite() && nb.is_finite() {
                 if na == 0.0 || nb == 0.0 {
                     0.0
@@ -91,11 +92,15 @@ pub fn assemble_objective_hessian(j_mat: &DenseMatrix, is_poisson: bool) -> Resu
                 }
                 scale * acc.total()
             };
-            data[a * k + b] = val;
-            data[b * k + a] = val;
+            if let Some(slot) = mat.get_mut(a, b) {
+                *slot = val;
+            }
+            if let Some(slot) = mat.get_mut(b, a) {
+                *slot = val;
+            }
         }
     }
-    Ok(DenseMatrix::from_row_major(k, k, data)?)
+    Ok(mat)
 }
 
 /// Compute the 2-norm / spectral condition number `kappa(H) = sigma_max(H) / sigma_min(H)` of a
@@ -167,26 +172,29 @@ fn equilibrate_hessian_for_reduction(h: &DenseMatrix) -> Result<(DenseMatrix, Ve
     let k = h.nrows();
     let mut bad = Vec::new();
     let mut sqrt_d = vec![0.0_f64; k];
-    for i in 0..k {
+    for (i, sd) in sqrt_d.iter_mut().enumerate() {
         let d = h.get(i, i).unwrap_or(f64::NAN);
         let row_finite = (0..k).all(|j| h.get(i, j).is_some_and(f64::is_finite));
         if !row_finite || !d.is_finite() || d <= 0.0 {
             bad.push(i);
         } else {
-            sqrt_d[i] = d.sqrt();
+            *sd = d.sqrt();
         }
     }
-    let mut data = vec![0.0_f64; k * k];
-    for i in 0..k {
-        let si = sqrt_d[i];
-        for j in 0..k {
-            let sj = sqrt_d[j];
-            if si > 0.0 && sj > 0.0 {
-                data[i * k + j] = if i == j { 1.0 } else { (h.get(i, j).unwrap_or(0.0) / si) / sj };
+    let mut mat = DenseMatrix::zeros(k, k)?;
+    for (i, &si) in sqrt_d.iter().enumerate() {
+        if si <= 0.0 {
+            continue;
+        }
+        for (j, &sj) in sqrt_d.iter().enumerate() {
+            if sj > 0.0
+                && let Some(slot) = mat.get_mut(i, j)
+            {
+                *slot = if i == j { 1.0 } else { (h.get(i, j).unwrap_or(0.0) / si) / sj };
             }
         }
     }
-    Ok((DenseMatrix::from_row_major(k, k, data)?, bad))
+    Ok((mat, bad))
 }
 
 /// Equilibrate a weighted Jacobian `J` directly by its overflow-safe column 2-norms
@@ -209,15 +217,15 @@ fn equilibrate_jacobian_for_reduction(j_mat: &DenseMatrix) -> Result<(DenseMatri
             col_norms.push(cn);
         }
     }
-    let mut data = vec![0.0_f64; k * k];
-    for a in 0..k {
-        let na = col_norms[a];
+    let mut mat = DenseMatrix::zeros(k, k)?;
+    for (a, &na) in col_norms.iter().enumerate() {
         if na <= 0.0 {
             continue;
         }
-        data[a * k + a] = 1.0;
-        for b in (a + 1)..k {
-            let nb = col_norms[b];
+        if let Some(slot) = mat.get_mut(a, a) {
+            *slot = 1.0;
+        }
+        for (b, &nb) in col_norms.iter().enumerate().skip(a + 1) {
             if nb <= 0.0 {
                 continue;
             }
@@ -228,11 +236,15 @@ fn equilibrate_jacobian_for_reduction(j_mat: &DenseMatrix) -> Result<(DenseMatri
                 acc.add(ja * jb);
             }
             let val = acc.total();
-            data[a * k + b] = val;
-            data[b * k + a] = val;
+            if let Some(slot) = mat.get_mut(a, b) {
+                *slot = val;
+            }
+            if let Some(slot) = mat.get_mut(b, a) {
+                *slot = val;
+            }
         }
     }
-    Ok((DenseMatrix::from_row_major(k, k, data)?, col_norms, bad))
+    Ok((mat, col_norms, bad))
 }
 
 /// Greedily delete columns directly from a column-equilibrated weighted Jacobian `J` until
@@ -323,7 +335,7 @@ fn greedy_reduce_equilibrated(
             let mut best_orig_idx = 0_usize;
             let mut candidate = Vec::with_capacity(active.len() - 1);
 
-            for pos in 0..active.len() {
+            for (pos, &orig_idx) in active.iter().enumerate() {
                 candidate.clear();
                 for (i, &orig) in active.iter().enumerate() {
                     if i != pos {
@@ -332,7 +344,6 @@ fn greedy_reduce_equilibrated(
                 }
                 let sub = principal_submatrix(h_eq, &candidate)?;
                 let cand_kappa = hessian_condition_number(&sub)?;
-                let orig_idx = active[pos];
                 let diag = diag_order.get(orig_idx).copied().unwrap_or(0.0).max(0.0);
 
                 let strictly_better = if cand_kappa.is_finite() && !best_kappa.is_finite() {

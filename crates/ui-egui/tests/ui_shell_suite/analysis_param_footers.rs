@@ -213,7 +213,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tr_standalone.sync_views();
     verify_footer_contract(
         tr_standalone,
-        FooterExpectation { dialog_name: "transform_modals_standalone", is_create_mode: true, has_save_default: false, has_method_ref: false },
+        FooterExpectation { dialog_name: "transform_modals_standalone", is_create_mode: true, has_save_default: false, has_method_ref: true },
     )?;
 
     let (mut tr_create, xy_id) = seed_xy_app()?;
@@ -227,7 +227,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tr_create.sync_views();
     verify_footer_contract(
         tr_create,
-        FooterExpectation { dialog_name: "transform_modals", is_create_mode: true, has_save_default: false, has_method_ref: false },
+        FooterExpectation { dialog_name: "transform_modals", is_create_mode: true, has_save_default: false, has_method_ref: true },
     )?;
 
     let (mut tr_edit, xy_id) = seed_xy_app()?;
@@ -239,7 +239,7 @@ fn unified_analysis_param_footers_enforce_labels_order_and_compact_wide_parity()
     tr_edit.sync_views();
     verify_footer_contract(
         tr_edit,
-        FooterExpectation { dialog_name: "transform_modals", is_create_mode: false, has_save_default: false, has_method_ref: false },
+        FooterExpectation { dialog_name: "transform_modals", is_create_mode: false, has_save_default: false, has_method_ref: true },
     )?;
 
     Ok(())

@@ -155,7 +155,7 @@ pub(super) fn render_stat_mv_data_tab(
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if let Some(role) = row.segmented_row([
+                    if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.ancova.resp.{idx}"), "Response (Y)", AncovaRole::Resp, anc.response_column == idx),
                         SegmentItem::new(format!("edit.ancova.group.{idx}"), "Group", AncovaRole::Group, anc.group_column == idx),
                         SegmentItem::new(format!("edit.ancova.cov.{idx}"), "Covariate", AncovaRole::Cov, anc.covariate_columns.contains(&idx))
@@ -246,7 +246,7 @@ pub(super) fn render_stat_mv_data_tab(
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if let Some(role) = row.segmented_row([
+                    if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.cox.time.{idx}"), "Time", CoxRole::Time, *time_column == idx),
                         SegmentItem::new(format!("edit.cox.status.{idx}"), "Event (0/1)", CoxRole::Status, *status_column == idx),
                         SegmentItem::new(format!("edit.cox.pred.{idx}"), "Covariate", CoxRole::Pred, predictor_columns.contains(&idx))
@@ -303,7 +303,7 @@ pub(super) fn render_stat_mv_data_tab(
                     } else {
                         ControlEnablement::enabled()
                     };
-                    if let Some(is_resp) = row.segmented_row([
+                    if let Some(is_resp) = row.toggle_row([
                         SegmentItem::new(format!("edit.fac.resp.{idx}"), "Response (Y)", true, f.response_column == Some(idx)),
                         SegmentItem::new(format!("edit.fac.col.{idx}"), "Factor", false, f.multifactor_columns.contains(&idx))
                             .with_enablement(fac_en),
@@ -336,7 +336,7 @@ pub(super) fn render_stat_mv_data_tab(
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
-                    if let Some(role) = row.segmented_row([
+                    if let Some(role) = row.toggle_row([
                         SegmentItem::new(format!("edit.km.time.{idx}"), "Time", KmRole::Time, *mv_time_column == Some(idx)),
                         SegmentItem::new(format!("edit.km.status.{idx}"), "Status", KmRole::Status, *mv_status_column == Some(idx)),
                         SegmentItem::new(format!("edit.km.group.{idx}"), "Cohort", KmRole::Group, *mv_group_column == Some(idx)),
@@ -395,7 +395,7 @@ pub(super) fn render_stat_mv_data_tab(
                 form.horizontal_wrapped(|row| {
                     render_mv_role_badge(row.ui, row.tokens, var.role, var.role_inferred);
                     row.ui.label(&var.title);
-                    if let Some(is_outcome) = row.segmented_row([
+                    if let Some(is_outcome) = row.toggle_row([
                         SegmentItem::new(format!("edit.mi.resp.{idx}"), "Outcome", true, *response_column == Some(idx)),
                         SegmentItem::new(format!("edit.mi.pred.{idx}"), "Predictor", false, predictor_columns.contains(&idx)),
                     ]) {

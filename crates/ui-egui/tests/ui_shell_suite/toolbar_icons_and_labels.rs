@@ -570,3 +570,69 @@ fn v8_7_selected_toggles_and_narrow_collapse_pass_ui_inspect_audit() -> TestRes 
     capture_swiss_screenshots_if_requested(&base)?;
     Ok(())
 }
+
+#[test]
+fn split_button_halves_have_distinct_names_results_omits_dead_sort_and_split_presets_clean() -> TestRes {
+    let base = ShellFixture::rich_workspace_app();
+    let split_pairs = [
+        ("toolbar.save", "toolbar.save.options"),
+        ("toolbar.new", "toolbar.new.options"),
+        ("toolbar.paste", "toolbar.paste_special"),
+        ("toolbar.table_clear", "toolbar.table_clear.options"),
+        ("toolbar.export", "toolbar.export.options"),
+        ("toolbar.export_figure", "toolbar.export_figure.options"),
+        ("toolbar.print", "toolbar.print.options"),
+        ("toolbar.analyze", "toolbar.analyze.options"),
+        ("toolbar.recalculate", "toolbar.recalculate.options"),
+        ("toolbar.apply_pipeline", "toolbar.apply_pipeline.options"),
+        ("toolbar.graph_change_data", "toolbar.graph_options"),
+        ("toolbar.pairwise", "toolbar.pairwise.options"),
+        ("toolbar.draw_shape", "toolbar.draw_shape.options"),
+    ];
+    for sheet_opt in [Some("ds-xy"), Some("rs-anova"), Some("gs-xy")] {
+        let app = app_for_context(&base, sheet_opt, false)?;
+        let driver = ShellFixture::driver_for_locale(app, "en", 1.0, 1440.0, 900.0);
+        for (main_id, opt_id) in split_pairs {
+            if let (Some(main_e), Some(opt_e)) = (driver.frame_meta().find_by_widget_id(main_id), driver.frame_meta().find_by_widget_id(opt_id)) {
+                assert_ne!(
+                    main_e.label, opt_e.label,
+                    "V7.6: split button `{main_id}` and `{opt_id}` must have distinct accessible names (both `{}`)",
+                    main_e.label
+                );
+            }
+        }
+        if sheet_opt == Some("rs-anova") {
+            assert!(driver.frame_meta().find_by_widget_id("toolbar.sort").is_none(), "Results Change group must not render dead Sort dropdown");
+        }
+    }
+
+    // Graph Source Data dropdown: default first, zero duplicate Go to Source Data.
+    let graph_app = app_for_context(&base, Some("gs-xy"), false)?;
+    let mut g_driver = ShellFixture::driver_for_locale(graph_app, "en", 1.0, 1440.0, 900.0);
+    g_driver.click_widget_id("toolbar.graph_options")?;
+    let source_items: Vec<_> = g_driver.frame_meta().entries.iter().filter(|e| e.z_layer == ZLayer::DropdownMenu && e.role == "button").collect();
+    assert_eq!(source_items.first().map(|e| e.widget_id.as_str()), Some("toolbar.go_to_source_data"));
+    assert_eq!(
+        source_items.iter().filter(|e| matches!(e.command_id.as_deref(), Some("ui.graph.goToSourceData" | "ui.family.goToSource"))).count(),
+        1,
+        "Source Data dropdown must not duplicate Go to Source Data"
+    );
+
+    // Split Preset popup: zero raw Rust type names (DataSheet/GraphSheet/ResultSheet) and accurate selection.
+    let mut split_app = UiApp::new();
+    split_app.nav.welcome.open = false;
+    exec(&mut split_app, "sheet.createData", json!({ "sheet_id": "d1", "kind": "column", "title": "Only Data" }))?;
+    split_app.sync_views();
+    let mut s_driver = ShellFixture::driver_for_locale(split_app, "en", 1.0, 1440.0, 900.0);
+    s_driver.click_widget_id("toolbar.split")?;
+    for entry in &s_driver.frame_meta().entries {
+        if entry.widget_id.starts_with("toolbar.split.preset.") {
+            let reason = entry.disabled_reason.as_deref().unwrap_or("");
+            assert!(
+                !reason.contains("DataSheet") && !reason.contains("GraphSheet") && !reason.contains("ResultSheet"),
+                "Split Preset disabled reason must not leak Rust type names: `{reason}`"
+            );
+        }
+    }
+    Ok(())
+}

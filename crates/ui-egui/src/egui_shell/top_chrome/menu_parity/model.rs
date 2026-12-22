@@ -65,6 +65,31 @@ pub fn submenu_variants_for_command(command_id: &str) -> Option<&'static [(&'sta
 
 pub(crate) fn localized_submenu_variant_label<'a>(locale: &str, command_id: &str, variant: &str, fallback: &'a str) -> &'a str {
     match command_id {
+        "ui.theme.set" => match variant {
+            "light" => tr(locale, "theme.light"),
+            "dark" => tr(locale, "theme.dark"),
+            "high_contrast" => tr(locale, "theme.high_contrast"),
+            _ => fallback,
+        },
+        "ui.previewFilter.set" => match variant {
+            "normal" => tr(locale, "status.preview_filter.item.normal"),
+            "deuteranopia" => tr(locale, "status.preview_filter.item.deuteranopia"),
+            "protanopia" => tr(locale, "status.preview_filter.item.protanopia"),
+            "tritanopia" => tr(locale, "status.preview_filter.item.tritanopia"),
+            "grayscale" => tr(locale, "status.preview_filter.item.grayscale"),
+            _ => fallback,
+        },
+        "sheet.setColorTag" => match variant {
+            "#FFE680" => tr(locale, "menu.highlight.yellow"),
+            "#FFA8A8" => tr(locale, "menu.highlight.red"),
+            "#A8E6B8" => tr(locale, "menu.highlight.green"),
+            "#A8D0FF" => tr(locale, "menu.highlight.blue"),
+            "#D8B8FF" => tr(locale, "menu.highlight.purple"),
+            "#FFC890" => tr(locale, "menu.highlight.orange"),
+            "#D0D4DA" => tr(locale, "menu.highlight.gray"),
+            "clear" => tr(locale, "menu.highlight.clear"),
+            _ => fallback,
+        },
         "ui.canvas.applyPreset" | "graph.applyCanvasPreset" | "layout.applyCanvasPreset" => match variant {
             "SingleColumn88mm" => tr(locale, "inspector.canvas.preset.width_88mm"),
             "ColumnAndHalf130mm" => tr(locale, "inspector.canvas.preset.width_130mm"),
@@ -131,11 +156,11 @@ pub(super) fn submenu_disabled_reason(app: &UiApp, nodes: &[InWindowMenuNode]) -
     None
 }
 
-pub(super) fn split_variant_disabled_reason(variant: &str) -> Option<&'static str> {
+pub(super) fn split_variant_disabled_reason(locale: &str, variant: &str) -> Option<&'static str> {
     match variant {
-        "data_graph" => Some("Requires a Data table and a Graph sheet."),
-        "data_results" => Some("Requires a Data table and a Result sheet."),
-        "two_up" => Some("Open at least two sheets for 2-Up view."),
+        "data_graph" => Some(tr(locale, "menu.window.split.need_data_graph")),
+        "data_results" => Some(tr(locale, "menu.window.split.need_data_results")),
+        "two_up" => Some(tr(locale, "menu.window.split.need_two_sheets")),
         _ => None,
     }
 }
@@ -152,7 +177,26 @@ pub(super) fn is_submenu_variant_selected(app: &UiApp, command_id: &str, variant
         }
         "ui.previewFilter.set" => Some(app.preview_filter.as_str() == variant),
         "ui.workspace.preset" => Some(app.active_workspace_preset().map(|p| p.as_str()) == Some(variant)),
-        "ui.split.toggle" => (variant == "toggle").then_some(app.split.enabled),
+        "ui.split.toggle" => {
+            let doc = app.document();
+            let (cur_primary, cur_secondary) = app.split.resolve_sheets(doc);
+            let p_is_data = cur_primary.as_ref().is_some_and(|id| doc.data_sheet(id).is_some());
+            let s_is_graph = cur_secondary.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some());
+            let s_is_result = cur_secondary.as_ref().is_some_and(|id| doc.result_sheet(id).is_some());
+            let dg_sel = app.split.enabled
+                && p_is_data
+                && s_is_graph
+                && (app.split.ratio - crate::dialogs_canvas::SplitWorkspaceState::DATA_GRAPH_DEFAULT_RATIO).abs() <= 0.05;
+            let dr_sel = app.split.enabled && p_is_data && s_is_result && !dg_sel;
+            let two_sel = app.split.enabled && !dg_sel && !dr_sel;
+            match variant {
+                "toggle" => Some(app.split.enabled),
+                "data_graph" => Some(dg_sel),
+                "data_results" => Some(dr_sel),
+                "two_up" => Some(two_sel),
+                _ => None,
+            }
+        }
         "sheet.setColorTag" => {
             let active_tag = app.document().active_sheet_id.as_ref().and_then(|id| app.document().sheet_color_tag(id)).flatten();
             if variant == "clear" {
@@ -188,7 +232,7 @@ pub fn flatten_nodes_for_overflow(nodes: &[InWindowMenuNode]) -> Vec<InWindowMen
             match node {
                 InWindowMenuNode::Action(item) => out.push(InWindowMenuNode::Action(item.clone())),
                 InWindowMenuNode::SectionHeader(title) => {
-                    if matches!(out.last(), Some(InWindowMenuNode::Separator)) {
+                    while matches!(out.last(), Some(InWindowMenuNode::Separator | InWindowMenuNode::SectionHeader(_))) {
                         out.pop();
                     }
                     out.push(InWindowMenuNode::SectionHeader(title.clone()));
@@ -199,10 +243,13 @@ pub fn flatten_nodes_for_overflow(nodes: &[InWindowMenuNode]) -> Vec<InWindowMen
                     }
                 }
                 InWindowMenuNode::Submenu { title, children, .. } => {
-                    if matches!(out.last(), Some(InWindowMenuNode::Separator)) {
+                    while matches!(out.last(), Some(InWindowMenuNode::Separator)) {
                         out.pop();
                     }
                     if !matches!(children.first(), Some(InWindowMenuNode::SectionHeader(_))) {
+                        while matches!(out.last(), Some(InWindowMenuNode::SectionHeader(_))) {
+                            out.pop();
+                        }
                         out.push(InWindowMenuNode::SectionHeader(title.clone()));
                     }
                     push_flattened(children, out);
@@ -347,8 +394,11 @@ pub(super) struct MenuBarCacheKey {
     welcome_open: bool,
     family_open: bool,
     split_enabled: bool,
+    split_ratio_bits: u64,
     split_inspector_pinned: bool,
+    split_primary: Option<curvebook_doc::SheetId>,
     split_secondary: Option<curvebook_doc::SheetId>,
+    has_copied_graph_style: bool,
     rulers_visible: bool,
     preview_filter: crate::CanvasPreviewFilter,
     theme_mode: crate::UiThemeMode,
@@ -391,8 +441,11 @@ impl MenuBarCacheKey {
             welcome_open: app.nav.welcome.open,
             family_open: app.family_open,
             split_enabled: app.split.enabled,
+            split_ratio_bits: app.split.ratio.to_bits(),
             split_inspector_pinned: app.split.inspector_pinned,
+            split_primary: app.split.primary_sheet_id.clone(),
             split_secondary: app.split.secondary_sheet_id.clone(),
+            has_copied_graph_style: app.copied_graph_style.is_some(),
             rulers_visible: app.canvas_dialogs.rulers_visible,
             preview_filter: app.preview_filter,
             theme_mode: app.theme.mode,

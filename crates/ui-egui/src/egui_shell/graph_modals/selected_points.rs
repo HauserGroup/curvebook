@@ -209,22 +209,18 @@ pub(super) fn render_format_selected_points_body(ui: &mut Ui, state: &mut GraphM
     }
 
     ui.add_space(4.0);
-    let hidden = fp.hidden.unwrap_or(false);
+    let visible = !fp.hidden.unwrap_or(false);
+    let show_lbl = tr(gctx.locale, "selected_points.show_selected");
     let hidden_tip = tr(gctx.locale, "tooltip.graph.selected_points.hidden");
-    if gctx.form(ui).modal_checkbox_with_tooltip("fmt_pts.hidden", "Hide Selected Points", hidden, &ControlEnablement::enabled(), hidden_tip) {
+    if gctx.form(ui).modal_checkbox_with_tooltip("fmt_pts.hidden", show_lbl, visible, &ControlEnablement::enabled(), hidden_tip) {
         let mut next = fp.clone();
-        next.hidden = Some(!hidden);
+        next.hidden = Some(visible);
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));
     }
 
+    let clear_lbl = tr(gctx.locale, "selected_points.clear_overrides");
     let clear_tip = tr(gctx.locale, "tooltip.graph.selected_points.clear");
-    if gctx.form(ui).modal_checkbox_with_tooltip(
-        "fmt_pts.clear",
-        "Clear Point Overrides",
-        fp.clear_overrides,
-        &ControlEnablement::enabled(),
-        clear_tip,
-    ) {
+    if gctx.form(ui).modal_checkbox_with_tooltip("fmt_pts.clear", clear_lbl, fp.clear_overrides, &ControlEnablement::enabled(), clear_tip) {
         let mut next = fp.clone();
         next.clear_overrides = !fp.clear_overrides;
         gctx.intents.push(UiIntent::UpdateFormatSelectedPointsState(Box::new(next)));

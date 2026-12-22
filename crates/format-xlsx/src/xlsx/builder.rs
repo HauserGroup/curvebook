@@ -218,7 +218,7 @@ fn create_empty_datasheet(
     )
 }
 
-fn extract_xlsx_headers_window(
+pub(super) fn extract_xlsx_headers_window(
     ws: &ParsedWorksheet,
     row_lo: usize,
     col_lo: usize,
@@ -299,7 +299,7 @@ fn bounded_header_text(cell: &Cell) -> String {
     }
 }
 
-fn cell_as_label(cell: &Cell) -> String {
+pub(super) fn cell_as_label(cell: &Cell) -> String {
     match &cell.value {
         CellValue::Empty => String::new(),
         CellValue::Text(s) => s.trim().to_owned(),

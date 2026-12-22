@@ -184,7 +184,7 @@ fn render_pca_design_controls(form: &mut FormCtx<'_>, mvx: MultivariateDesignCtx
             let en = r10_pcr_outcome_column(idx, &spec.selected_data_sets);
             Some(SegmentItem::new(format!("edit.pcr.outcome.{idx}"), var.title.as_str(), idx, selected_outcome == Some(idx)).with_enablement(en))
         });
-        if let Some(idx) = form.segmented_row(items) {
+        if let Some(idx) = form.toggle_row(items) {
             let mut next = spec.clone();
             let next_outcome = if selected_outcome == Some(idx) { None } else { Some(idx) };
             if let AnalysisKind::Multivariate(MultivariateSpec::Pca { pcr_outcome_column: out_col, .. }) = &mut next.kind {
@@ -242,7 +242,7 @@ pub(super) fn render_multivariate_design_controls(
             }
             if !ep.mv_corr.correlation_all_pairs {
                 form.ui.label(
-                    egui::RichText::new("Engine computes all selected column pairs; unchecking disables heatmap graph creation.")
+                    egui::RichText::new("All selected column pairs are computed; unchecking disables heatmap graph creation.")
                         .small()
                         .color(form.tokens.text_muted),
                 );

@@ -98,17 +98,18 @@ pub(crate) fn visit_lossy_text_with_nul_fallback(bytes: &[u8], mut on_text: impl
 
 pub(crate) fn visit_ascii_graphic_runs(bytes: &[u8], min_len: usize, mut on_run: impl FnMut(&str)) {
     let mut idx = 0usize;
-    while idx < bytes.len() {
-        if !(bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+    while let Some(&b) = bytes.get(idx) {
+        if !(b.is_ascii_graphic() || b == b' ') {
             idx += 1;
             continue;
         }
         let start = idx;
-        while idx < bytes.len() && (bytes[idx].is_ascii_graphic() || bytes[idx] == b' ') {
+        while bytes.get(idx).is_some_and(|&c| c.is_ascii_graphic() || c == b' ') {
             idx += 1;
         }
         if idx - start >= min_len
-            && let Ok(run) = std::str::from_utf8(&bytes[start..idx])
+            && let Some(slice) = bytes.get(start..idx)
+            && let Ok(run) = std::str::from_utf8(slice)
         {
             on_run(run);
         }
@@ -198,12 +199,13 @@ pub(crate) fn match_prefixed_token_rules(line: &str, rules: &[PrefixedTokenRule]
             let mut start = 0usize;
             while let Some(rel) = line.get(start..).and_then(|s| s.find(prefix)) {
                 let pos = start + rel;
-                let left_ok = pos == 0
-                    || (!bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_' && (!rule.reject_hyphen_left || bytes[pos - 1] != b'-'));
-                let tail_len = bytes[pos + prefix.len()..]
-                    .iter()
-                    .take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || (rule.allow_hyphen_in_tail && b == b'-'))
-                    .count();
+                let left_ok = pos
+                    .checked_sub(1)
+                    .and_then(|k| bytes.get(k))
+                    .is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_' && (!rule.reject_hyphen_left || b != b'-'));
+                let tail_len = bytes.get(pos + prefix.len()..).map_or(0, |s| {
+                    s.iter().take_while(|&&b| b.is_ascii_alphanumeric() || b == b'_' || (rule.allow_hyphen_in_tail && b == b'-')).count()
+                });
                 if left_ok && tail_len >= rule.min_tail {
                     return Some(rule.kind);
                 }
@@ -611,7 +613,7 @@ pub(crate) fn strip_hash_comment(line: &str, require_ws_before_hash: bool) -> &s
             }
         } else if matches!(b, b'"' | b'\'') {
             quote = b;
-        } else if b == b'#' && (!require_ws_before_hash || i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+        } else if b == b'#' && (!require_ws_before_hash || i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(u8::is_ascii_whitespace)) {
             return line.get(..i).unwrap_or(line);
         }
     }
@@ -627,7 +629,7 @@ pub(crate) fn next_ident_pattern_match<'a>(line: &str, from: usize, patterns: &[
         let mut search = from;
         while let Some(rel) = line.get(search..).and_then(|s| s.find(pat)) {
             let (pos, end) = (search + rel, search + rel + pat.len());
-            if (pos == 0 || !is_ident_byte(bytes[pos - 1])) && (end == bytes.len() || !is_ident_byte(bytes[end])) {
+            if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !is_ident_byte(b)) && bytes.get(end).is_none_or(|&b| !is_ident_byte(b)) {
                 if best.is_none_or(|(bp, bpat)| pos < bp || (pos == bp && pat.len() > bpat.len())) {
                     best = Some((pos, pat));
                 }
@@ -671,7 +673,7 @@ pub(crate) fn find_html_raw_close_tag_start(html: &str, body_start: usize, tag_l
     let (b, t) = (html.as_bytes(), tag_lower.as_bytes());
     // CB-1145: a body shorter than `</tag` has no close tag; never index past the end.
     (body_start..=b.len().checked_sub(2 + t.len())?).find(|&i| {
-        b.get(i..i + 2 + t.len()).is_some_and(|w| w.starts_with(b"</") && w[2..].eq_ignore_ascii_case(t))
+        b.get(i..i + 2 + t.len()).and_then(|w| w.strip_prefix(b"</")).is_some_and(|rest| rest.eq_ignore_ascii_case(t))
             && matches!(b.get(i + 2 + t.len()), Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n' | b'\x0c'))
     })
 }
@@ -688,8 +690,8 @@ pub(crate) fn find_html_tag_close(rest: &str) -> Option<usize> {
         return rest.find('>');
     }
     let (mut s, mut i) = (0u8, usize::from(bytes.first() == Some(&b'/')));
-    while i < bytes.len() {
-        s = match (s, bytes[i]) {
+    while let Some(&ch) = bytes.get(i) {
+        s = match (s, ch) {
             (5, b'"') | (6, b'\'') => 1,
             (5 | 6, _) => s,
             (_, b'>') => return Some(i),
@@ -721,7 +723,7 @@ pub(crate) fn extract_html_tag_name(trimmed_tag: &str) -> &str {
 pub(crate) fn parse_html_tag_attributes(tag_body: &str) -> Vec<(String, String)> {
     let (b, mut attrs) = (tag_body.as_bytes(), Vec::new());
     let skip = |i: &mut usize, pred: fn(&u8) -> bool| {
-        while *i < b.len() && pred(&b[*i]) {
+        while b.get(*i).is_some_and(pred) {
             *i += 1;
         }
     };
@@ -744,10 +746,10 @@ pub(crate) fn parse_html_tag_attributes(tag_body: &str) -> Vec<(String, String)>
         }
         i += 1;
         skip(&mut i, u8::is_ascii_whitespace);
-        let (vs, ve) = if matches!(b.get(i), Some(b'"' | b'\'')) {
-            let (q, vs) = (b[i], i + 1);
+        let (vs, ve) = if let Some(&q) = b.get(i).filter(|&&c| matches!(c, b'"' | b'\'')) {
+            let vs = i + 1;
             i = vs;
-            while i < b.len() && b[i] != q {
+            while b.get(i).is_some_and(|&c| c != q) {
                 i += 1;
             }
             let ve = i;

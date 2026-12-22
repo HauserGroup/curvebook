@@ -7,6 +7,22 @@ use super::super::ui_kit::{ButtonRole, TooltipMode, TooltipSpec, egui_button, sh
 use super::super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 use crate::inspect::ZLayer;
 
+/// Explicit visual hierarchy role for [`AppBtn`] (`H1`, `V2.3`, `V3.6`, `I4.1`).
+///
+/// Replaces the legacy 4-ID primary allowlist so every modal explicitly distinguishes primary
+/// commit CTAs, dialog-footer secondary actions, body ghost actions, and selectable toggles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AppBtnRole {
+    /// Primary commit CTA (`ButtonRole::Primary`; accented fill with `on_accent` ink).
+    Primary,
+    /// Dialog-footer secondary action (`ButtonRole::Secondary`; dialog footers only per `§7`).
+    FooterSecondary,
+    /// Non-footer body action (`ButtonRole::Ghost`; transparent at rest per `V3.6`).
+    Ghost,
+    /// Selectable body toggle/option (`ButtonRole::Toggle` when selected, `ButtonRole::Ghost` at rest).
+    Toggle,
+}
+
 pub(super) struct AppBtn<'a> {
     pub(super) widget_id: &'a str,
     pub(super) label: &'a str,
@@ -14,6 +30,7 @@ pub(super) struct AppBtn<'a> {
     pub(super) selected: bool,
     pub(super) enabled: bool,
     pub(super) disabled_reason: Option<&'a str>,
+    pub(super) role: AppBtnRole,
 }
 
 // ============================================================================
@@ -39,7 +56,7 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
     } else {
         entry.label.into()
     };
-    let is_selected_pill = entry.selected && !primary;
+    let is_selected_pill = entry.role == AppBtnRole::Toggle && entry.selected;
     let btn = egui_button(ui, label_text, role, is_selected_pill);
     let mut resp = ui.add_enabled(entry.enabled, btn);
     if is_selected_pill {
@@ -71,15 +88,26 @@ fn app_button_with_role(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<
     }
     resp
 }
+
 pub(super) fn app_button(ui: &mut Ui, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tokens: &Tokens) -> Response {
-    let primary =
-        entry.selected && matches!(entry.widget_id, "modal.ok" | "dialog.button.save" | "dialog.button.save_as" | "import_project_mode.merge");
-    let role = if primary && entry.enabled {
-        ButtonRole::Primary
-    } else if entry.selected {
-        ButtonRole::Toggle
-    } else {
-        ButtonRole::Secondary
+    let primary = entry.role == AppBtnRole::Primary;
+    let role = match entry.role {
+        AppBtnRole::Primary => {
+            if entry.enabled {
+                ButtonRole::Primary
+            } else {
+                ButtonRole::Secondary
+            }
+        }
+        AppBtnRole::FooterSecondary => ButtonRole::Secondary,
+        AppBtnRole::Ghost => ButtonRole::Ghost,
+        AppBtnRole::Toggle => {
+            if entry.selected {
+                ButtonRole::Toggle
+            } else {
+                ButtonRole::Ghost
+            }
+        }
     };
     app_button_with_role(ui, meta, entry, role, primary, tokens)
 }
@@ -150,5 +178,66 @@ pub(super) fn render_trailing_modal_footer<S>(
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppBtn, AppBtnRole, app_button};
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+
+    fn has_rect_fill(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> bool {
+        fn walk(s: &egui::Shape, fill: egui::Color32) -> bool {
+            match s {
+                egui::Shape::Rect(r) => r.fill == fill,
+                egui::Shape::Vec(v) => v.iter().any(|c| walk(c, fill)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| walk(&cs.shape, fill))
+    }
+
+    #[test]
+    fn h1_app_btn_role_primary_renders_accent_without_id_allowlist() {
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        tokens.apply_to_ctx(&ctx);
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 120.0))), ..Default::default() },
+            |ui| {
+                let _ = app_button(
+                    ui,
+                    &mut meta,
+                    AppBtn {
+                        widget_id: "export_office.commit_custom",
+                        label: "Export Slides",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::Primary,
+                    },
+                    &tokens,
+                );
+                let _ = app_button(
+                    ui,
+                    &mut meta,
+                    AppBtn {
+                        widget_id: "body.ghost_action",
+                        label: "Refresh",
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::Ghost,
+                    },
+                    &tokens,
+                );
+            },
+        );
+        assert!(has_rect_fill(&out.shapes, tokens.accent_strong), "AppBtnRole::Primary must render accent_strong fill");
+        assert!(!has_rect_fill(&out.shapes, tokens.button_bg), "Primary + Ghost buttons must not paint resting button_bg fill");
+        out.textures_delta.clear();
     }
 }

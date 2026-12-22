@@ -631,10 +631,10 @@ fn extract_display_math_block(lines: &[&str], idx: usize, no_close_until: &mut u
 
 fn protect_line_math(line: &str, sentinel_open: &str, slots: &mut Vec<MathSlot>, out: &mut String) {
     let (b, mut last_ticks, mut j) = (line.as_bytes(), BTreeMap::new(), 0usize);
-    while j < b.len() {
-        if b[j] == b'`' {
+    while let Some(&ch) = b.get(j) {
+        if ch == b'`' {
             let s = j;
-            while j < b.len() && b[j] == b'`' {
+            while b.get(j) == Some(&b'`') {
                 j += 1;
             }
             last_ticks.insert(j - s, s);

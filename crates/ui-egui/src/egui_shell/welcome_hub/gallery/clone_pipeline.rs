@@ -1,11 +1,12 @@
 //! Clone-pipeline source selection, replicate overrides, and clone-options submodal.
 
 use super::{
-    ActionButtonSpec, Align, CornerRadius, DataSheet, FontId, FrameInspectMeta, Id, Key, LabelSpec, Layout, Modifiers, ProjectDocument, Rect,
-    SafeClamp, Sense, StepperSpec, Stroke, TableArchetype, Tokens, UiApp, Vec2, WelcomeHubEguiState, WelcomeMiddleCtx, WelcomeSchemaDraft, ZLayer,
-    doc_sheet_title, render_action_button, render_check_toggle_mut, render_clipped_text_label, render_pill_button, render_plain_clipped_label,
-    render_radio_list, render_title_field, render_usize_stepper, tr, tr_or_fallback,
+    ActionButtonSpec, Align, DataSheet, FontId, FrameInspectMeta, Id, Key, LabelSpec, Layout, Modifiers, ProjectDocument, Rect, SafeClamp,
+    StepperSpec, TableArchetype, Tokens, UiApp, Vec2, WelcomeHubEguiState, WelcomeMiddleCtx, WelcomeSchemaDraft, ZLayer, doc_sheet_title,
+    render_action_button, render_check_toggle_mut, render_clipped_text_label, render_pill_button, render_plain_clipped_label, render_radio_list,
+    render_title_field, render_usize_stepper, tr, tr_or_fallback,
 };
+use crate::egui_shell::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
 
 fn source_sheet_replicate_count(ds: &DataSheet) -> Option<(usize, std::ops::RangeInclusive<usize>)> {
     match &ds.archetype {
@@ -60,11 +61,11 @@ pub(in crate::egui_shell::welcome_hub) fn format_clone_pipeline_summary(doc: &Pr
         .filter(|_| schema.clone_override_replicates)
         .map(|range| {
             let reps = schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end());
-            format!(" • {}: {}", tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"), reps)
+            format!(" · {}: {}", tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"), reps)
         })
         .unwrap_or_default();
     format!(
-        "Links: {} • Data: {} • Analyses: {}{}",
+        "Links: {} · Data: {} · Analyses: {}{}",
         if schema.clone_include_downstream { "Preserve" } else { "Table only" },
         if schema.clone_clear_values { "Clear" } else { "Copy" },
         if schema.clone_rerun_analyses { "Re-run" } else { "Deferred" },
@@ -169,202 +170,216 @@ pub(in crate::egui_shell::welcome_hub) fn render_clone_options_submodal(
     enabled: bool,
     meta: &mut FrameInspectMeta,
 ) -> Option<Rect> {
+    let ctx = ui.ctx();
     let locale = &app.locale;
-    let screen = ui.ctx().content_rect();
+    let screen = ctx.content_rect();
     let modal_w = (screen.width() - 24.0).clamp_or_lo(260.0, 420.0);
     let modal_h = (screen.height() - 24.0).clamp_or_lo(240.0, 420.0);
-    let modal_rect = Rect::from_center_size(screen.center(), Vec2::new(modal_w, modal_h));
-    let mut modal_rect_out = None;
 
-    egui::Area::new(Id::unique("welcome_clone_options_modal")).order(egui::Order::Foreground).fixed_pos(screen.min).fade_in(false).show(
-        ui.ctx(),
-        |ui| {
-            let bg_sense = if enabled { Sense::click() } else { Sense::hover() };
-            let (_, bg_resp) = ui.allocate_exact_size(screen.size(), bg_sense);
-            bg_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Region, enabled, "Clone Options Backdrop"));
-            ui.painter().rect_filled(screen, CornerRadius::ZERO, tokens.scrim);
-            if enabled && (bg_resp.clicked() || crate::egui_shell::ui_kit::consume_key_if(ui, true, Modifiers::NONE, Key::Escape)) {
-                if let Some(snap) = state.clone_options_snapshot.take() {
-                    state.schema = snap;
-                }
-                state.clone_options_open = false;
+    if enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        if let Some(snap) = state.clone_options_snapshot.take() {
+            state.schema = snap;
+        }
+        state.clone_options_open = false;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+        return None;
+    }
+
+    let z = ZLayer::ModalDialog;
+    let mut spec = ModalShellSpec::new(Id::unique("welcome_clone_options_modal"), "welcome.clone_modal", "Clone Options");
+    spec.scroll_id_salt = Some(Id::unique("welcome_clone_options_scroll"));
+    spec.min_size = Vec2::new(modal_w, 0.0);
+    spec.max_size = Vec2::new(modal_w, modal_h);
+    spec.render_default_title = false;
+    spec.show_close_x = false;
+    spec.post_header_space = tokens.metrics.space_xs;
+    spec.scroll_mode = ModalScrollMode::Vertical { drag_scroll: true, gutter_pt: 0.0, always_visible: false };
+    spec.scroll_max_height = Some((modal_h - 86.0).max(96.0));
+    spec.footer_separator = true;
+    spec.constrain_to_screen = true;
+
+    let mut cancel_clicked = false;
+    let mut ok_clicked = false;
+    let mut shared = (&mut *state, &mut cancel_clicked, &mut ok_clicked);
+    let out = show_modal_shell(
+        ctx,
+        tokens,
+        meta,
+        spec,
+        &mut shared,
+        |ui, meta, _| {
+            render_clipped_text_label(
+                ui,
+                "welcome.clone_modal.heading",
+                "Clone Options",
+                crate::egui_shell::fonts::title_font_id(ui.ctx(), tokens),
+                tokens.text_strong,
+                z,
+                meta,
+            );
+        },
+        |ui, _w, _h, meta, (state, _, _)| {
+            let downstream_en = enabled && state.schema.clone_include_downstream;
+            let graphs_reason =
+                (!downstream_en).then_some(if !enabled { "Blocked by modal" } else { "Enable Preserve linked analyses to clone downstream graphs" });
+            let layouts_reason =
+                (!downstream_en).then_some(if !enabled { "Blocked by modal" } else { "Enable Preserve linked analyses to clone page layouts" });
+            let rerun_reason = (!downstream_en).then_some(if !enabled {
+                "Blocked by modal"
+            } else {
+                "Enable Preserve linked analyses to re-run analyses immediately"
+            });
+            render_check_toggle_mut(
+                ui,
+                tokens,
+                meta,
+                "welcome.clone.preserve_links",
+                tr(locale, "welcome.clone.analyses"),
+                &mut state.schema.clone_include_downstream,
+                (enabled, (!enabled).then_some("Blocked by modal"), z),
+            );
+            render_check_toggle_mut(
+                ui,
+                tokens,
+                meta,
+                "welcome.clone.graphs",
+                tr(locale, "welcome.clone.graphs"),
+                &mut state.schema.clone_graphs,
+                (downstream_en, graphs_reason, z),
+            );
+            render_check_toggle_mut(
+                ui,
+                tokens,
+                meta,
+                "welcome.clone.layouts",
+                tr(locale, "welcome.clone.layouts"),
+                &mut state.schema.clone_layouts,
+                (downstream_en, layouts_reason, z),
+            );
+
+            ui.add_space(tokens.metrics.space_md);
+            let row_w = (ui.available_width() - tokens.metrics.space_md).max(120.0);
+            let data_opts =
+                [(0, "welcome.clone.copy_data", "Copy existing data"), (1, "welcome.clone.clear_data", tr(locale, "welcome.clone.clear_y"))];
+            if let Some(choice) =
+                render_radio_list(ui, row_w, tokens, meta, &data_opts, usize::from(state.schema.clone_clear_values), (enabled, z, 2.0))
+            {
+                state.schema.clone_clear_values = choice == 1;
             }
 
-            let mut modal_ui = ui.new_child(egui::UiBuilder::new().max_rect(modal_rect).layout(Layout::top_down(Align::Min)));
-            modal_ui.set_clip_rect(modal_rect);
-            let frame_resp = egui::Frame::NONE
-                .fill(tokens.surface_bg)
-                .stroke(Stroke::new(1.0, tokens.border))
-                .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-                .inner_margin(egui::Margin::symmetric(12, 10))
-                .show(&mut modal_ui, |ui| {
-                    let z = ZLayer::ModalDialog;
-                    render_clipped_text_label(
-                        ui,
-                        "welcome.clone_modal.heading",
-                        "Clone Options",
-                        FontId::proportional(tokens.metrics.font_ui_title_pt),
-                        tokens.text_strong,
-                        z,
-                        meta,
-                    );
-                    ui.add_space(6.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("welcome_clone_options_scroll")
-                        .max_height((modal_h - 86.0).max(96.0))
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            let downstream_en = enabled && state.schema.clone_include_downstream;
-                            render_check_toggle_mut(
-                                ui,
-                                tokens,
-                                meta,
-                                "welcome.clone.preserve_links",
-                                tr(locale, "welcome.clone.analyses"),
-                                &mut state.schema.clone_include_downstream,
-                                (enabled, None, z),
-                            );
-                            render_check_toggle_mut(
-                                ui,
-                                tokens,
-                                meta,
-                                "welcome.clone.graphs",
-                                tr(locale, "welcome.clone.graphs"),
-                                &mut state.schema.clone_graphs,
-                                (downstream_en, None, z),
-                            );
-                            render_check_toggle_mut(
-                                ui,
-                                tokens,
-                                meta,
-                                "welcome.clone.layouts",
-                                tr(locale, "welcome.clone.layouts"),
-                                &mut state.schema.clone_layouts,
-                                (downstream_en, None, z),
-                            );
+            ui.add_space(tokens.metrics.space_xxs);
+            render_check_toggle_mut(
+                ui,
+                tokens,
+                meta,
+                "welcome.clone.keep_x",
+                tr(locale, "welcome.clone.keep_x"),
+                &mut state.schema.clone_keep_x,
+                (enabled, (!enabled).then_some("Blocked by modal"), z),
+            );
+            render_check_toggle_mut(
+                ui,
+                tokens,
+                meta,
+                "welcome.clone.rerun_analyses",
+                "Re-run analyses immediately",
+                &mut state.schema.clone_rerun_analyses,
+                (downstream_en, rerun_reason, z),
+            );
 
-                            ui.add_space(6.0);
-                            let row_w = (ui.available_width() - 8.0).max(120.0);
-                            let data_opts = [
-                                (0, "welcome.clone.copy_data", "Copy existing data"),
-                                (1, "welcome.clone.clear_data", tr(locale, "welcome.clone.clear_y")),
-                            ];
-                            if let Some(choice) = render_radio_list(
-                                ui,
-                                row_w,
-                                tokens,
-                                meta,
-                                &data_opts,
-                                usize::from(state.schema.clone_clear_values),
-                                (enabled, z, 2.0),
-                            ) {
-                                state.schema.clone_clear_values = choice == 1;
-                            }
+            let override_cap = match state.schema.clone_source_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)) {
+                Some(ds) => clone_override_replicates_capability(ds, state.schema.clone_clear_values),
+                None => Err("Select a Data table to clone"),
+            };
+            let (override_allowed, override_range, override_disabled_reason) = match override_cap {
+                Ok(range) => (true, range, (!enabled).then_some("Blocked by modal")),
+                Err(reason) => {
+                    state.schema.clone_override_replicates = false;
+                    (false, 1..=256, Some(reason))
+                }
+            };
+            let override_checkbox_enabled = enabled && override_allowed;
+            render_check_toggle_mut(
+                ui,
+                tokens,
+                meta,
+                "welcome.clone.override_replicates",
+                tr_or_fallback(locale, "welcome.clone.override_replicates", "Override replicate subcolumns"),
+                &mut state.schema.clone_override_replicates,
+                (override_checkbox_enabled, override_disabled_reason, z),
+            );
 
-                            ui.add_space(2.0);
-                            render_check_toggle_mut(
-                                ui,
-                                tokens,
-                                meta,
-                                "welcome.clone.keep_x",
-                                tr(locale, "welcome.clone.keep_x"),
-                                &mut state.schema.clone_keep_x,
-                                (enabled, None, z),
-                            );
-                            render_check_toggle_mut(
-                                ui,
-                                tokens,
-                                meta,
-                                "welcome.clone.rerun_analyses",
-                                "Re-run analyses immediately",
-                                &mut state.schema.clone_rerun_analyses,
-                                (enabled && state.schema.clone_include_downstream, None, z),
-                            );
-
-                            let override_cap = match state.schema.clone_source_sheet_id.as_ref().and_then(|id| app.document().data_sheet(id)) {
-                                Some(ds) => clone_override_replicates_capability(ds, state.schema.clone_clear_values),
-                                None => Err("Select a Data table to clone"),
-                            };
-                            let (override_allowed, override_range, override_disabled_reason) = match override_cap {
-                                Ok(range) => (true, range, (!enabled).then_some("Blocked by modal")),
-                                Err(reason) => {
-                                    state.schema.clone_override_replicates = false;
-                                    (false, 1..=256, Some(reason))
-                                }
-                            };
-                            let override_checkbox_enabled = enabled && override_allowed;
-                            render_check_toggle_mut(
-                                ui,
-                                tokens,
-                                meta,
-                                "welcome.clone.override_replicates",
-                                tr_or_fallback(locale, "welcome.clone.override_replicates", "Override replicate subcolumns"),
-                                &mut state.schema.clone_override_replicates,
-                                (override_checkbox_enabled, override_disabled_reason, z),
-                            );
-
-                            let stepper_enabled = override_checkbox_enabled && state.schema.clone_override_replicates;
-                            state.schema.clone_override_replicates_count = render_usize_stepper(
-                                ui,
-                                tokens,
-                                meta,
-                                StepperSpec {
-                                    widget_id: "welcome.clone.override_replicates_count",
-                                    label: tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"),
-                                    value: state.schema.clone_override_replicates_count.clamp_or_lo(*override_range.start(), *override_range.end()),
-                                    range: override_range,
-                                    enabled: stepper_enabled,
-                                    z_layer: z,
-                                },
-                            );
-                        });
-
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if render_action_button(
-                            ui,
-                            tokens,
-                            meta,
-                            ActionButtonSpec {
-                                max_w: 92.0,
-                                primary: false,
-                                enabled,
-                                label: tr(locale, "btn.close"),
-                                widget_id: "welcome.clone_modal.close",
-                                command_id: None,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                        {
-                            if let Some(snap) = state.clone_options_snapshot.take() {
-                                state.schema = snap;
-                            }
-                            state.clone_options_open = false;
-                        }
-                        if render_action_button(
-                            ui,
-                            tokens,
-                            meta,
-                            ActionButtonSpec {
-                                max_w: 92.0,
-                                primary: true,
-                                enabled,
-                                label: tr(locale, "btn.apply"),
-                                widget_id: "welcome.clone_modal.apply",
-                                command_id: None,
-                                disabled_reason: None,
-                                z_layer: z,
-                            },
-                        ) && enabled
-                        {
-                            state.clone_options_snapshot = None;
-                            state.clone_options_open = false;
-                        }
-                    });
-                });
-            modal_rect_out = Some(frame_resp.response.rect);
+            let stepper_enabled = override_checkbox_enabled && state.schema.clone_override_replicates;
+            state.schema.clone_override_replicates_count = render_usize_stepper(
+                ui,
+                tokens,
+                meta,
+                StepperSpec {
+                    widget_id: "welcome.clone.override_replicates_count",
+                    label: tr_or_fallback(locale, "welcome.clone.replicates_count", "Replicates"),
+                    value: state.schema.clone_override_replicates_count.clamp_or_lo(*override_range.start(), *override_range.end()),
+                    range: override_range,
+                    enabled: stepper_enabled,
+                    z_layer: z,
+                },
+            );
+        },
+        |ui, meta, (_, cancel_clicked, ok_clicked)| {
+            ui.add_space(tokens.metrics.space_xs);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if render_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ActionButtonSpec {
+                        max_w: 92.0,
+                        primary: true,
+                        enabled,
+                        label: tr(locale, "btn.ok"),
+                        widget_id: "welcome.clone_modal.apply",
+                        command_id: None,
+                        disabled_reason: (!enabled).then_some("Blocked by modal"),
+                        z_layer: z,
+                    },
+                ) && enabled
+                {
+                    **ok_clicked = true;
+                }
+                ui.add_space(tokens.metrics.space_md);
+                if render_action_button(
+                    ui,
+                    tokens,
+                    meta,
+                    ActionButtonSpec {
+                        max_w: 92.0,
+                        primary: false,
+                        enabled,
+                        label: tr(locale, "btn.cancel"),
+                        widget_id: "welcome.clone_modal.close",
+                        command_id: None,
+                        disabled_reason: (!enabled).then_some("Blocked by modal"),
+                        z_layer: z,
+                    },
+                ) && enabled
+                {
+                    **cancel_clicked = true;
+                }
+            });
         },
     );
-    modal_rect_out
+
+    if enabled && (out.backdrop_clicked || cancel_clicked) {
+        if let Some(snap) = state.clone_options_snapshot.take() {
+            state.schema = snap;
+        }
+        state.clone_options_open = false;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+    } else if enabled
+        && (ok_clicked || (!ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)))
+    {
+        state.clone_options_snapshot = None;
+        state.clone_options_open = false;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
+    }
+    out.capture.dialog_rect_pt
 }

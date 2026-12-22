@@ -525,10 +525,7 @@ fn button_family_roles_render_and_honor_control_stroke_invariants() {
             control_stroke(&tokens, true, false, false),
             if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.button_border) } else { Stroke::NONE }
         );
-        assert_eq!(
-            control_stroke(&tokens, true, true, false),
-            if is_hc { Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent) } else { Stroke::NONE }
-        );
+        assert_eq!(control_stroke(&tokens, true, true, false), Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent));
         assert_eq!(
             role_colors(&tokens, ButtonRole::Toggle, true, true, false, false, None).1,
             Stroke::new(tokens.metrics.stroke_thin_pt, tokens.accent)
@@ -777,4 +774,535 @@ fn disabled_modal_and_menu_tooltips_fire_on_dwell_without_shortcut_echo() {
         !menu_dwell.iter().any(|t| t.contains("Cmd+S")),
         "enabled menu row with shortcut only must not emit redundant echo tooltip: {menu_dwell:?}"
     );
+}
+
+fn shape_has_focus_ring(shapes: &[egui::epaint::ClippedShape], focus_color: Color32) -> bool {
+    fn walk(shape: &egui::Shape, focus_color: Color32) -> bool {
+        match shape {
+            egui::Shape::Rect(r) => r.stroke.color == focus_color && r.stroke.width >= 1.5,
+            egui::Shape::Circle(c) => c.stroke.color == focus_color && c.stroke.width >= 1.5,
+            egui::Shape::Vec(v) => v.iter().any(|child| walk(child, focus_color)),
+            _ => false,
+        }
+    }
+    shapes.iter().any(|cs| walk(&cs.shape, focus_color))
+}
+
+#[test]
+fn p2_action_menu_typography_accesskit_selected_focus_ring_and_apg_keyboard_nav() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    let area_id = egui::Id::unique("test_p2_action_menu");
+    let opener_id = egui::Id::unique("test_p2_opener");
+    ctx.memory_mut(|m| m.request_focus(opener_id));
+
+    let swatches = [
+        ActionMenuSwatch {
+            widget_id: "sw.red",
+            label: "Red Tag",
+            command_id: None,
+            value: None,
+            color: Some(tokens.error),
+            selected: true,
+            enabled: true,
+        },
+        ActionMenuSwatch { widget_id: "sw.clear", label: "Clear Tag", command_id: None, value: None, color: None, selected: false, enabled: true },
+    ];
+
+    let run_menu = |events: Vec<egui::Event>, time: f64| -> (egui::FullOutput, FrameInspectMeta, ActionMenuOutput) {
+        let mut meta = FrameInspectMeta::new();
+        let mut res = ActionMenuOutput { clicked_entry: None, clicked_swatch: None, dismissed: false, popup_rect: Rect::NOTHING };
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 420.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            let entries = [
+                ActionMenuEntry::Header("Display"),
+                ActionMenuEntry::Item(ActionMenuItem::menu_item("menu.checked", "Show Grid").icon(Some(ActionMenuIcon::Check(true))).selected(true)),
+                ActionMenuEntry::Item(
+                    ActionMenuItem::menu_item("menu.disabled", "Locked Action").enabled(false).disabled_reason(Some("Sheet is frozen")),
+                ),
+                ActionMenuEntry::Item(ActionMenuItem::menu_item("menu.second", "Export CSV")),
+                ActionMenuEntry::SwatchRow(&swatches),
+            ];
+            res = action_menu_popup(
+                ui.ctx(),
+                &tokens,
+                Some(&mut meta),
+                ActionMenuSpec::dropdown(
+                    area_id,
+                    "popup.p2",
+                    "Display Menu",
+                    ActionMenuAnchor::Trigger(Rect::from_min_size(Pos2::new(40.0, 20.0), Vec2::new(80.0, 24.0))),
+                ),
+                &entries,
+            );
+        });
+        out.textures_delta.clear();
+        (out, meta, res)
+    };
+
+    // Pass 1-2: settle Area layout, then verify typography sizes (11.5 pt header, 13.0 pt item) and AccessKit selected/checked state.
+    let _ = run_menu(Vec::new(), 0.0);
+    let (out1, meta1, _) = run_menu(Vec::new(), 0.016);
+    let mut header_pt = None;
+    let mut item_pt = None;
+    fn scan_fonts(shape: &egui::Shape, header_pt: &mut Option<f32>, item_pt: &mut Option<f32>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                let txt = t.galley.text();
+                let sz = t.galley.job.sections.first().map(|s| s.format.font_id.size);
+                if txt == "Display" {
+                    *header_pt = sz;
+                } else if txt == "Show Grid" {
+                    *item_pt = sz;
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| scan_fonts(s, header_pt, item_pt)),
+            _ => {}
+        }
+    }
+    for cs in &out1.shapes {
+        scan_fonts(&cs.shape, &mut header_pt, &mut item_pt);
+    }
+    assert_eq!(header_pt, Some(tokens.metrics.font_ui_small_pt), "V5.2: header must be 11.5 pt");
+    assert_eq!(item_pt, Some(tokens.metrics.font_ui_body_pt), "V5.1: menu item must be 13.0 pt");
+
+    let ak_upd = out1.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    let checked_node_ok = ak_upd
+        .nodes
+        .iter()
+        .any(|(_, n)| n.label() == Some("Show Grid") && (n.is_selected() == Some(true) || n.toggled() == Some(egui::accesskit::Toggled::True)));
+    assert!(checked_node_ok, "I9.3: checked/selected menu item must expose AccessKit selected/toggled state");
+    let swatch_node_ok = ak_upd
+        .nodes
+        .iter()
+        .any(|(_, n)| n.label() == Some("Red Tag") && (n.is_selected() == Some(true) || n.toggled() == Some(egui::accesskit::Toggled::True)));
+    assert!(swatch_node_ok, "I9.3: selected swatch must expose AccessKit selected/toggled state");
+
+    let first_id = meta1.find_by_widget_id("menu.checked").expect("menu.checked").egui_id;
+    let second_id = meta1.find_by_widget_id("menu.second").expect("menu.second").egui_id;
+
+    // Pass 2: ArrowDown focuses first enabled item and paints focus ring on subsequent pass.
+    let _ = run_menu(
+        vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        0.1,
+    );
+    let (out_f1, _, _) = run_menu(Vec::new(), 0.12);
+    assert!(ctx.memory(|m| m.has_focus(first_id)), "ArrowDown must focus first enabled menu item");
+    assert!(shape_has_focus_ring(&out_f1.shapes, tokens.focus_ring), "V7.3: focused menu item must paint 2 pt focus ring");
+
+    // Pass 3: ArrowDown skips disabled item and focuses `menu.second`; Enter activates it.
+    let _ = run_menu(
+        vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        0.2,
+    );
+    let _ = run_menu(Vec::new(), 0.22);
+    assert_eq!(
+        ctx.memory(|m| m.focused()),
+        Some(second_id),
+        "ArrowDown must skip disabled item and focus menu.second (first={first_id:?}, second={second_id:?})"
+    );
+
+    let (_, _, enter_res) = run_menu(
+        vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        0.3,
+    );
+    assert_eq!(enter_res.clicked_entry, Some(3), "Enter on focused menu item must activate it");
+
+    // Reopen with opener focus and press Escape -> dismisses and restores focus to opener.
+    ctx.memory_mut(|m| m.request_focus(opener_id));
+    let _ = run_menu(Vec::new(), 0.4);
+    ctx.memory_mut(|m| m.request_focus(first_id));
+    let (_, _, esc_res) = run_menu(
+        vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        0.5,
+    );
+    assert!(esc_res.dismissed, "Escape must dismiss action_menu_popup");
+    assert!(ctx.memory(|m| m.has_focus(opener_id)), "Escape must restore focus to opener");
+}
+
+#[test]
+fn p4_p11_p12_focus_rings_rail_toggle_radio_overshoot_and_apg_horizontal_nav() {
+    let ctx = Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+
+    struct ControlsPass {
+        out: egui::FullOutput,
+        next_tab: Option<usize>,
+        next_seg: Option<usize>,
+        rail_id: egui::Id,
+        icon_id: egui::Id,
+        utab_btn_id: egui::Id,
+        tab_ids: Vec<egui::Id>,
+        seg_ids: Vec<egui::Id>,
+    }
+
+    let run_controls = |events: Vec<egui::Event>, time: f64, cur_tab: usize, cur_seg: usize| -> ControlsPass {
+        let mut meta = FrameInspectMeta::new();
+        let mut next_tab = None;
+        let mut next_seg = None;
+        let mut rail_id = egui::Id::NULL;
+        let mut icon_id = egui::Id::NULL;
+        let mut utab_btn_id = egui::Id::NULL;
+        let mut tab_ids = Vec::new();
+        let mut seg_ids = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 420.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            tokens.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = choice_row(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    ChoiceRowSpec {
+                        widget_id: "p12.radio",
+                        label: "Welch",
+                        checked: true,
+                        is_radio: true,
+                        enabled: true,
+                        disabled_reason: None,
+                        font_size: tokens.metrics.font_ui_body_pt,
+                        row_height: 24.0,
+                        z_layer: ZLayer::Workspace,
+                        value: json!(true),
+                        tooltip_mode: TooltipMode::Standard,
+                    },
+                );
+                let (_, r_alloc) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                rail_id = r_alloc.id;
+                let _ = paint_rail_toggle_button(ui, r_alloc, crate::icons::IconId::SidebarSimple, "Toggle Rail", "", true);
+
+                let ib = icon_button(ui, crate::icons::IconId::X, "Close", false, 24.0);
+                icon_id = ib.id;
+
+                let (utab_r, _) = underline_tab_button(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    TabButtonSpec {
+                        widget_id: "p4.utab",
+                        label: "Summary",
+                        full_label: "Summary",
+                        width_pt: 80.0,
+                        height_pt: 28.0,
+                        selected: true,
+                        enabled: true,
+                        value: None,
+                    },
+                );
+                utab_btn_id = utab_r.id;
+
+                next_tab = underline_tab_bar(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    &[
+                        UnderlineTabSpec { widget_id: "tb.0", label: "Data", tooltip: None },
+                        UnderlineTabSpec { widget_id: "tb.1", label: "Axes", tooltip: None },
+                        UnderlineTabSpec { widget_id: "tb.2", label: "Style", tooltip: None },
+                    ],
+                    cur_tab,
+                    ZLayer::Workspace,
+                );
+                next_seg = segmented_control(
+                    ui,
+                    &tokens,
+                    &mut meta,
+                    &[
+                        SegmentedOption { widget_id: "sg.0", label: "Linear", tooltip: None, value: None, disabled_reason: None },
+                        SegmentedOption { widget_id: "sg.1", label: "Locked", tooltip: None, value: None, disabled_reason: Some("Needs positive") },
+                        SegmentedOption { widget_id: "sg.2", label: "Log10", tooltip: None, value: None, disabled_reason: None },
+                    ],
+                    cur_seg,
+                    true,
+                    ZLayer::Workspace,
+                );
+                tab_ids = ["tb.0", "tb.1", "tb.2"].iter().filter_map(|w| meta.find_by_widget_id(w).map(|e| e.egui_id)).collect();
+                seg_ids = ["sg.0", "sg.1", "sg.2"].iter().filter_map(|w| meta.find_by_widget_id(w).map(|e| e.egui_id)).collect();
+            });
+        });
+        out.textures_delta.clear();
+        ControlsPass { out, next_tab, next_seg, rail_id, icon_id, utab_btn_id, tab_ids, seg_ids }
+    };
+
+    let rest = run_controls(Vec::new(), 0.0, 0, 0);
+    // Verify V6.8 8.0 pt radio radius circle was painted.
+    let has_16pt_radio = rest.out.shapes.iter().any(|cs| {
+        fn walk(s: &egui::Shape) -> bool {
+            match s {
+                egui::Shape::Circle(c) => (c.radius - 8.0).abs() <= 0.1,
+                egui::Shape::Vec(v) => v.iter().any(walk),
+                _ => false,
+            }
+        }
+        walk(&cs.shape)
+    });
+    assert!(has_16pt_radio, "V6.8: radio circle must have 8.0 pt radius (16 pt diameter vs 15 pt checkbox)");
+
+    // Verify V3.6/V6.3: resting rail toggle button has NO resting border/fill in Light mode.
+    let rail_has_resting_box = rest.out.shapes.iter().any(|cs| {
+        fn walk(s: &egui::Shape, border: Color32) -> bool {
+            match s {
+                egui::Shape::Rect(r) => r.stroke.color == border && r.rect.width() <= 30.0 && r.rect.height() <= 30.0,
+                egui::Shape::Vec(v) => v.iter().any(|c| walk(c, border)),
+                _ => false,
+            }
+        }
+        walk(&cs.shape, tokens.button_border)
+    });
+    assert!(!rail_has_resting_box, "V3.6/V6.3: rail toggle must not paint resting button_border in Light mode");
+
+    // Verify focus rings on rail_toggle, icon_button, underline_tab_button, and underline_tab_bar!
+    for (idx, fid) in [rest.rail_id, rest.icon_id, rest.utab_btn_id, rest.tab_ids[0]].into_iter().enumerate() {
+        ctx.memory_mut(|m| m.request_focus(fid));
+        let pass_f = run_controls(Vec::new(), 0.1 + (idx as f64) * 0.05, 0, 0);
+        assert!(shape_has_focus_ring(&pass_f.out.shapes, tokens.focus_ring), "V7.3: control #{idx} must paint focus ring when focused");
+    }
+
+    // Verify APG Left/Right arrow navigation on underline_tab_bar and segmented_control (skipping disabled segment 1).
+    ctx.memory_mut(|m| m.request_focus(rest.tab_ids[0]));
+    let _ = run_controls(Vec::new(), 0.5, 0, 0);
+    let tab_pass = run_controls(
+        vec![egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        0.55,
+        0,
+        0,
+    );
+    assert_eq!(tab_pass.next_tab, Some(1), "APG ArrowRight on underline_tab_bar must activate tab 1");
+
+    ctx.memory_mut(|m| m.request_focus(rest.seg_ids[0]));
+    let _ = run_controls(Vec::new(), 0.6, 1, 0);
+    let seg_pass = run_controls(
+        vec![egui::Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        0.65,
+        1,
+        0,
+    );
+    assert_eq!(seg_pass.next_seg, Some(2), "APG ArrowRight on segmented_control must skip disabled segment 1 and select 2");
+}
+
+#[test]
+fn p7_modal_tooltip_honors_grace_time_and_anchors_below_parent_rect() {
+    let ctx = Context::default();
+    let tokens = Tokens::for_mode(UiThemeMode::Light);
+    ctx.all_styles_mut(|s| tokens.configure_style(s));
+
+    let run_pass = |events: Vec<egui::Event>, time: f64| -> (Vec<String>, Rect, Rect, Option<Rect>) {
+        let mut rect_a = Rect::NOTHING;
+        let mut rect_b = Rect::NOTHING;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 320.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let ra = ui.button("Alpha");
+                    rect_a = ra.rect;
+                    let _ = show_tooltip_with_mode(
+                        &ra,
+                        &tokens,
+                        TooltipSpec::new("Alpha Tip").with_summary("First modal help"),
+                        TooltipMode::ModalAlwaysOpen,
+                    );
+                    let rb = ui.button("Beta");
+                    rect_b = rb.rect;
+                    let _ = show_tooltip_with_mode(
+                        &rb,
+                        &tokens,
+                        TooltipSpec::new("Beta Tip").with_summary("Second modal help"),
+                        TooltipMode::ModalAlwaysOpen,
+                    );
+                });
+            });
+        });
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        collect_shape_texts(&out.shapes, &mut texts);
+        // Find bounding rect of "First modal help" text shape to verify placement below rect_a.
+        let mut tip_rect = None;
+        fn find_tip(s: &egui::Shape, needle: &str, out_rect: &mut Option<Rect>) {
+            match s {
+                egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                    *out_rect = Some(Rect::from_min_size(t.pos, t.galley.size()));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|c| find_tip(c, needle, out_rect)),
+                _ => {}
+            }
+        }
+        for cs in &out.shapes {
+            find_tip(&cs.shape, "First modal help", &mut tip_rect);
+        }
+        (texts, rect_a, rect_b, tip_rect)
+    };
+
+    let (_, rect_a, rect_b, _) = run_pass(Vec::new(), 0.0);
+    // Hover button A and dwell past 0.28 s -> tooltip opens anchored below ParentRect(rect_a).
+    let _ = run_pass(vec![egui::Event::PointerMoved(rect_a.center())], 1.0);
+    let _ = run_pass(Vec::new(), 1.35);
+    let (texts_a, _, _, tip_rect_a) = run_pass(Vec::new(), 1.38);
+    assert!(texts_a.iter().any(|t| t.contains("First modal help")), "A tooltip should open after delay: {texts_a:?}");
+    let tip_a = tip_rect_a.expect("tooltip rect for A");
+    assert!(tip_a.top() >= rect_a.bottom() - 1.0, "ModalAlwaysOpen tooltip must anchor below ParentRect(rect_a), got {tip_a:?} vs {rect_a:?}");
+
+    // Sweep to neighbor button B within tooltip_grace_time (0.10 s < 0.30 s): must open at once!
+    let _ = run_pass(vec![egui::Event::PointerMoved(rect_b.center())], 1.45);
+    let (texts_b, _, _, _) = run_pass(Vec::new(), 1.48);
+    assert!(
+        texts_b.iter().any(|t| t.contains("Second modal help")),
+        "I8.5: moving to neighbor within tooltip_grace_time must show tooltip without another 280ms wait, got {texts_b:?}"
+    );
+}
+
+#[test]
+fn p8_p12_modal_shell_dual_shadow_dark_surface_why_popup_and_term_def_has_popup() {
+    // 1. Dark modal shell paints surface_card fill (V3.2) and dual ambient + key shadow layers (V3.3).
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    let dark = Tokens::for_mode(UiThemeMode::Dark);
+    let run_modal = |time: f64| {
+        let mut meta = FrameInspectMeta::new();
+        let mut shared = ();
+        let raw =
+            egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), time: Some(time), ..Default::default() };
+        let mut modal_out = ctx.run_ui(raw, |ui| {
+            dark.apply_theme_to_ctx(ui.ctx());
+            meta.begin_pass(ui.ctx());
+            let mut spec = ModalShellSpec::new(egui::Id::unique("p8_dark_modal"), "dialog.p8", "Dark Modal");
+            spec.use_window_frame = true;
+            spec.min_size = Vec2::new(260.0, 120.0);
+            let _ = show_modal_shell(
+                ui.ctx(),
+                &dark,
+                &mut meta,
+                spec,
+                &mut shared,
+                |_, _, _| {},
+                |ui, _, _, _, _| {
+                    ui.label("Body");
+                },
+                |_, _, _| {},
+            );
+        });
+        modal_out.textures_delta.clear();
+        modal_out
+    };
+    let _ = run_modal(0.0);
+    let modal_out = run_modal(0.016);
+    let mut blur_count = 0usize;
+    let mut has_dark_surface_card = false;
+    fn scan_modal(s: &egui::Shape, surface_card: Color32, blur_count: &mut usize, has_card: &mut bool) {
+        match s {
+            egui::Shape::Rect(r) => {
+                if r.blur_width > 0.0 {
+                    *blur_count += 1;
+                }
+                if r.fill == surface_card && r.rect.width() >= 200.0 {
+                    *has_card = true;
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|c| scan_modal(c, surface_card, blur_count, has_card)),
+            _ => {}
+        }
+    }
+    for cs in &modal_out.shapes {
+        scan_modal(&cs.shape, dark.surface_card, &mut blur_count, &mut has_dark_surface_card);
+    }
+    assert!(has_dark_surface_card, "V3.2: Dark modal shell must fill with elevated surface_card");
+    assert!(blur_count >= 2, "V3.3: modal shell must emit both ambient and key shadow layers, got {blur_count}");
+
+    // 2. show_why_explanation_popup: Escape dismisses and restores opener focus; outside click dismisses.
+    let light = Tokens::for_mode(UiThemeMode::Light);
+    let why_ctx = Context::default();
+    let opener = egui::Id::unique("why_opener");
+    let why_area = egui::Id::unique("why_area");
+    why_ctx.memory_mut(|m| m.request_focus(opener));
+    let run_why = |events: Vec<egui::Event>, time: f64| -> bool {
+        let mut dismissed = false;
+        let mut m = FrameInspectMeta::new();
+        let mut out = why_ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                m.begin_pass(ui.ctx());
+                dismissed = show_why_explanation_popup(
+                    ui.ctx(),
+                    &light,
+                    &mut m,
+                    WhyPopupSpec {
+                        area_id: why_area,
+                        close_widget_id: "why.close",
+                        pos: Pos2::new(40.0, 40.0),
+                        width: 240.0,
+                        summary: "Variance warning",
+                        detail: "Sample sizes are unequal.",
+                        border_color: light.warning,
+                        copy_label: "Copy",
+                        close_tooltip: "Close",
+                        order: egui::Order::Foreground,
+                    },
+                );
+            },
+        );
+        out.textures_delta.clear();
+        dismissed
+    };
+    assert!(!run_why(Vec::new(), 0.0));
+    assert!(
+        run_why(
+            vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            0.1
+        ),
+        "I3.3: Escape must dismiss show_why_explanation_popup"
+    );
+    assert!(why_ctx.memory(|m| m.has_focus(opener)), "I3.2: Escape must restore focus to opener");
+
+    // 3. term_definition_trigger exposes AccessKit Role::Button + HasPopup::Dialog (I9.2).
+    let td_ctx = Context::default();
+    td_ctx.enable_accesskit();
+    let mut td_meta = FrameInspectMeta::new();
+    let mut td_out =
+        td_ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))), ..Default::default() }, |ui| {
+            light.apply_theme_to_ctx(ui.ctx());
+            td_meta.begin_pass(ui.ctx());
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = term_definition_trigger(
+                    ui,
+                    &light,
+                    &mut td_meta,
+                    TermTriggerSpec {
+                        widget_id: "test.holm.info",
+                        control_rect: Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(140.0, 24.0)),
+                        def: TermDefinitionSpec::new("Holm–Šídák", "Step-down family-wise error rate correction."),
+                        parent_enabled: true,
+                        z_layer: ZLayer::ModalDialog,
+                    },
+                );
+            });
+        });
+    td_out.textures_delta.clear();
+    let td_entry = td_meta.find_by_widget_id("test.holm.info").expect("trigger recorded");
+    let td_ak = td_out.platform_output.accesskit_update.as_ref().expect("accesskit update");
+    let (_, td_node) = td_ak.nodes.iter().find(|(id, _)| *id == td_entry.accesskit_id).expect("trigger AccessKit node");
+    assert_eq!(td_node.role(), Role::Button, "term_definition_trigger must expose Role::Button");
+    assert_eq!(td_node.has_popup(), Some(egui::accesskit::HasPopup::Dialog), "term_definition_trigger must expose HasPopup::Dialog");
 }

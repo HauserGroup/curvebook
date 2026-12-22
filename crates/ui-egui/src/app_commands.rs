@@ -41,6 +41,7 @@ impl UiApp {
             recent_items: RecentItemsPreferences::default(),
             last_quick_stats_key: EqIgnore::default(),
             copied_graph_style: None,
+            external_link_watch: crate::shell_state::EqIgnore(crate::shell_state::ExternalLinkWatchState::default()),
         };
         app.shell.grid.apply_locale_preset(&app.shell.locale_preset);
         app.sync_views();
@@ -452,8 +453,16 @@ impl UiApp {
         }
         if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
             self.arm_reopen_rollup_if_needed();
+            self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
+            self.snapshot_authorized_external_link_fingerprints();
         } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
             self.clear_reopen_rollup();
+            self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
+        } else if matches!(
+            command_id,
+            "project.recalculate" | "project.save" | "table.importCsv" | "table.importXlsx" | "table.pasteLink" | "table.relinkSource"
+        ) {
+            self.snapshot_authorized_external_link_fingerprints();
         }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);

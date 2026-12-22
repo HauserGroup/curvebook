@@ -326,7 +326,7 @@ fn measure_action_menu_content(ctx: &Context, tokens: &Tokens, entries: &[Action
 
 fn solve_action_menu_layout(ctx: &Context, tokens: &Tokens, spec: &ActionMenuSpec<'_>, entries: &[ActionMenuEntry<'_>]) -> ActionMenuLayout {
     let m = tokens.metrics;
-    let font_size = (m.font_ui_small_pt + 0.5).max(12.0);
+    let font_size = m.font_ui_body_pt;
     #[allow(clippy::cast_possible_truncation)]
     let margin_i8 = m.space_sm.round() as i8;
     let frame_pad = (f32::from(margin_i8) + m.stroke_thin_pt) * 2.0;
@@ -431,28 +431,45 @@ fn paint_action_menu_icon(ui: &Ui, rect: Rect, icon: ActionMenuIcon, color: Colo
     }
 }
 
+#[derive(Clone, Copy)]
+struct ActionMenuRenderCtx<'a> {
+    tokens: &'a Tokens,
+    layout: &'a ActionMenuLayout,
+    area_id: egui::Id,
+    scroll_to_id: Option<egui::Id>,
+    z_layer: ZLayer,
+}
+
 fn render_action_menu_item_row(
     ui: &mut Ui,
-    tokens: &Tokens,
-    layout: &ActionMenuLayout,
-    z_layer: ZLayer,
+    rcx: ActionMenuRenderCtx<'_>,
+    entry_idx: usize,
     item: &ActionMenuItem<'_>,
     meta: &mut Option<&mut FrameInspectMeta>,
+    focus_targets: &mut Vec<(egui::Id, bool)>,
 ) -> bool {
+    let tokens = rcx.tokens;
+    let layout = rcx.layout;
+    let z_layer = rcx.z_layer;
     let m = tokens.metrics;
     let row_size = Vec2::new(layout.row_w, layout.row_h);
-    if layout.needs_scroll && !slot_visible_in_clip(ui, None, row_size) {
+    let item_id = rcx.area_id.with(("action_menu_item", entry_idx, item.widget_id));
+    focus_targets.push((item_id, item.enabled));
+    let keep_for_focus = ui.ctx().memory(|mem| mem.has_focus(item_id)) || rcx.scroll_to_id == Some(item_id);
+    if layout.needs_scroll && !keep_for_focus && !slot_visible_in_clip(ui, None, row_size) {
         ui.allocate_space(row_size);
         return false;
     }
 
     let sense = if item.enabled { Sense::click() } else { Sense::hover() };
-    let (rect, mut resp) = ui.allocate_exact_size(row_size, sense);
-    if !item.enabled {
-        resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+    let (rect, _) = ui.allocate_exact_size(row_size, Sense::hover());
+    let mut resp = ui.interact(rect, item_id, sense);
+    if rcx.scroll_to_id == Some(item_id) {
+        resp.scroll_to_me(None);
     }
+    resp = if item.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
 
-    super::paint_interactive_chrome(
+    super::paint_interactive_chrome_with_focus(
         ui,
         rect,
         tokens,
@@ -465,6 +482,7 @@ fn render_action_menu_item_row(
             pressed: resp.is_pointer_button_down_on(),
             enabled: item.enabled,
         },
+        item.enabled && resp.has_focus(),
     );
 
     let fg = if !item.enabled {
@@ -505,10 +523,18 @@ fn render_action_menu_item_row(
     let text_clip = Rect::from_min_max(Pos2::new(text_left - 1.0, rect.top()), Pos2::new(text_right + 1.0, rect.bottom())).intersect(ui.clip_rect());
     ui.painter().with_clip_rect(text_clip).galley(Pos2::new(text_left, super::centered_singleline_text_y(ui.painter(), rect, &galley)), galley, fg);
 
+    let is_check_item = item.icon.is_some();
+    let is_checked = matches!(item.icon, Some(ActionMenuIcon::Check(true))) || item.selected;
     let ak_label = item.label.to_owned();
     let ak_role = item.a11y_role;
     let ak_enabled = item.enabled;
-    resp.widget_info(move || WidgetInfo::labeled(ak_role, ak_enabled, ak_label.clone()));
+    resp.widget_info(move || {
+        if is_check_item || is_checked {
+            WidgetInfo::selected(ak_role, ak_enabled, is_checked, ak_label.clone())
+        } else {
+            WidgetInfo::labeled(ak_role, ak_enabled, ak_label.clone())
+        }
+    });
     if !item.enabled
         && let Some(reason) = item.disabled_reason
     {
@@ -543,21 +569,31 @@ fn render_action_menu_item_row(
         }
     }
 
-    item.enabled && resp.clicked()
+    let enter_activate = item.enabled && resp.has_focus() && super::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
+    item.enabled && (resp.clicked() || enter_activate)
 }
 
 fn render_action_menu_swatch_row(
     ui: &mut Ui,
-    tokens: &Tokens,
-    layout: &ActionMenuLayout,
-    z_layer: ZLayer,
+    rcx: ActionMenuRenderCtx<'_>,
+    entry_idx: usize,
     swatches: &[ActionMenuSwatch<'_>],
     meta: &mut Option<&mut FrameInspectMeta>,
+    focus_targets: &mut Vec<(egui::Id, bool)>,
 ) -> Option<usize> {
+    let tokens = rcx.tokens;
+    let layout = rcx.layout;
+    let z_layer = rcx.z_layer;
     let m = tokens.metrics;
     let (cols, rows) = swatch_grid_dims(swatches.len());
     let row_size = Vec2::new(layout.row_w, (rows as f32) * layout.row_h);
-    if layout.needs_scroll && !slot_visible_in_clip(ui, None, row_size) {
+    let sw_ids: Vec<egui::Id> =
+        swatches.iter().enumerate().map(|(sidx, sw)| rcx.area_id.with(("action_menu_swatch", entry_idx, sw.widget_id, sidx))).collect();
+    for (&sw_id, sw) in sw_ids.iter().zip(swatches.iter()) {
+        focus_targets.push((sw_id, sw.enabled));
+    }
+    let keep_for_focus = sw_ids.iter().any(|&id| ui.ctx().memory(|mem| mem.has_focus(id)) || rcx.scroll_to_id == Some(id));
+    if layout.needs_scroll && !keep_for_focus && !slot_visible_in_clip(ui, None, row_size) {
         ui.allocate_space(row_size);
         return None;
     }
@@ -572,8 +608,13 @@ fn render_action_menu_swatch_row(
             Vec2::new(cell_w, layout.row_h),
         );
         let sense = if sw.enabled { Sense::click() } else { Sense::hover() };
-        let mut resp = ui.interact(btn_rect, ui.scope_id().with(("swatch", sw.widget_id, sidx)), sense);
-        super::paint_interactive_chrome(
+        let sw_id = sw_ids.get(sidx).copied().unwrap_or_else(|| ui.scope_id().with(("swatch", sw.widget_id, sidx)));
+        let mut resp = ui.interact(btn_rect, sw_id, sense);
+        if rcx.scroll_to_id == Some(sw_id) {
+            resp.scroll_to_me(None);
+        }
+        resp = if sw.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
+        super::paint_interactive_chrome_with_focus(
             ui,
             btn_rect.shrink(1.0),
             tokens,
@@ -586,6 +627,7 @@ fn render_action_menu_swatch_row(
                 pressed: resp.is_pointer_button_down_on(),
                 enabled: sw.enabled,
             },
+            sw.enabled && resp.has_focus(),
         );
         let painter = ui.painter().with_clip_rect(row_rect.intersect(ui.clip_rect()));
         let center = btn_rect.center();
@@ -606,7 +648,8 @@ fn render_action_menu_swatch_row(
         }
         let ak_label = sw.label.to_owned();
         let ak_enabled = sw.enabled;
-        resp.widget_info(move || WidgetInfo::labeled(Role::MenuItem, ak_enabled, ak_label.clone()));
+        let ak_selected = sw.selected;
+        resp.widget_info(move || WidgetInfo::selected(Role::MenuItem, ak_enabled, ak_selected, ak_label.clone()));
         resp = show_resolved_tooltip(ui, tokens, resp, sw.enabled, None, false, sw.label, Some(sw.label), TooltipMode::Standard);
         if let Some(meta_ref) = meta.as_deref_mut() {
             let vis = if meta_ref.viewport_rect.is_positive() {
@@ -633,7 +676,8 @@ fn render_action_menu_swatch_row(
                 );
             }
         }
-        if sw.enabled && resp.clicked() {
+        let enter_activate = sw.enabled && resp.has_focus() && super::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Enter);
+        if sw.enabled && (resp.clicked() || enter_activate) {
             clicked_idx = Some(sidx);
         }
     }
@@ -642,24 +686,25 @@ fn render_action_menu_swatch_row(
 
 fn render_action_menu_entries(
     ui: &mut Ui,
-    tokens: &Tokens,
-    layout: &ActionMenuLayout,
-    z_layer: ZLayer,
+    rcx: ActionMenuRenderCtx<'_>,
     entries: &[ActionMenuEntry<'_>],
     meta: &mut Option<&mut FrameInspectMeta>,
+    focus_targets: &mut Vec<(egui::Id, bool)>,
 ) -> (Option<usize>, Option<(usize, usize)>) {
+    let tokens = rcx.tokens;
+    let layout = rcx.layout;
     let m = tokens.metrics;
     let mut clicked = None;
     let mut clicked_swatch = None;
     for (idx, entry) in entries.iter().enumerate() {
         match entry {
             ActionMenuEntry::Item(item) => {
-                if render_action_menu_item_row(ui, tokens, layout, z_layer, item, meta) {
+                if render_action_menu_item_row(ui, rcx, idx, item, meta, focus_targets) {
                     clicked = Some(idx);
                 }
             }
             ActionMenuEntry::SwatchRow(swatches) => {
-                if let Some(sidx) = render_action_menu_swatch_row(ui, tokens, layout, z_layer, swatches, meta) {
+                if let Some(sidx) = render_action_menu_swatch_row(ui, rcx, idx, swatches, meta, focus_targets) {
                     clicked_swatch = Some((idx, sidx));
                 }
             }
@@ -668,16 +713,21 @@ fn render_action_menu_entries(
                 if layout.needs_scroll && !slot_visible_in_clip(ui, None, sz) {
                     ui.allocate_space(sz);
                 } else {
-                    let (rect, _) = ui.allocate_exact_size(sz, Sense::hover());
+                    let (rect, resp) = ui.allocate_exact_size(sz, Sense::hover());
                     let text_left = rect.left() + m.space_md + layout.icon_col_w;
                     let text_max_w = (rect.right() - m.space_md - text_left).max(m.space_xl);
-                    let hdr_font = FontId::proportional((m.font_ui_small_pt - 1.0).max(10.0));
-                    let (galley, _) = elided_galley(ui.painter(), title, hdr_font, tokens.text_muted, text_max_w, true);
+                    let hdr_font = FontId::proportional(m.font_ui_small_pt);
+                    let (galley, elided) = elided_galley(ui.painter(), title, hdr_font, tokens.text_muted, text_max_w, true);
                     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
                         Pos2::new(text_left, super::centered_singleline_text_y(ui.painter(), rect, &galley)),
                         galley,
                         tokens.text_muted,
                     );
+                    let hdr_a11y = (*title).to_owned();
+                    resp.widget_info(move || WidgetInfo::labeled(Role::Label, true, hdr_a11y.clone()));
+                    if elided {
+                        let _ = show_resolved_tooltip(ui, tokens, resp, true, None, true, title, None, TooltipMode::Standard);
+                    }
                 }
             }
             ActionMenuEntry::Separator => {
@@ -701,6 +751,65 @@ fn render_action_menu_entries(
     (clicked, clicked_swatch)
 }
 
+fn handle_action_menu_keyboard_nav(ctx: &Context, area_id: egui::Id, targets: &[(egui::Id, bool)]) {
+    if !targets.iter().any(|(_, enabled)| *enabled) {
+        return;
+    }
+    let focused_idx = ctx.memory(|mem| targets.iter().position(|(id, enabled)| *enabled && mem.has_focus(*id)));
+    if let Some(idx) = focused_idx
+        && let Some(&(focused_id, true)) = targets.get(idx)
+    {
+        ctx.memory_mut(|mem| {
+            mem.set_focus_lock_filter(focused_id, egui::EventFilter { tab: false, horizontal_arrows: false, vertical_arrows: true, escape: false });
+        });
+    }
+    let step_enabled = |start: usize, step: isize| -> Option<usize> {
+        let len = targets.len();
+        let mut cur = start as isize;
+        for _ in 0..len {
+            cur = (cur + step).rem_euclid(len as isize);
+            let idx = cur as usize;
+            if targets.get(idx).is_some_and(|(_, en)| *en) {
+                return Some(idx);
+            }
+        }
+        None
+    };
+
+    let target_idx = if super::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::ArrowDown) {
+        match focused_idx {
+            Some(idx) => step_enabled(idx, 1),
+            None => targets.iter().position(|(_, en)| *en),
+        }
+    } else if super::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::ArrowUp) {
+        match focused_idx {
+            Some(idx) => step_enabled(idx, -1),
+            None => targets.iter().rposition(|(_, en)| *en),
+        }
+    } else if super::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::Home) {
+        targets.iter().position(|(_, en)| *en)
+    } else if super::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, egui::Key::End) {
+        targets.iter().rposition(|(_, en)| *en)
+    } else {
+        None
+    };
+
+    if let Some(idx) = target_idx
+        && let Some(&(id, true)) = targets.get(idx)
+    {
+        ctx.memory_mut(|mem| {
+            mem.request_focus(id);
+            mem.set_focus_lock_filter(id, egui::EventFilter { tab: false, horizontal_arrows: false, vertical_arrows: true, escape: false });
+        });
+        // Re-pin `id` on the immediate repaint pass so egui's spatial `FocusDirection` from
+        // `begin_pass` (when the prior frame hadn't yet settled a vertical-arrow lock) can never
+        // double-step past the exact APG target item.
+        ctx.data_mut(|d| d.insert_temp(area_id.with("pending_focus"), id));
+        ctx.data_mut(|d| d.insert_temp(area_id.with("scroll_to_focus"), id));
+        ctx.request_repaint();
+    }
+}
+
 /// Canonical content-measured action, overflow, and context menu popup (`R20.16`).
 ///
 /// Measures every visible item label plus optional icon and right-aligned shortcut columns with
@@ -708,8 +817,9 @@ fn render_action_menu_entries(
 /// sets `ui.set_width(content_w)` explicitly for Frame-1-to-Frame-2 stability, right-aligns triggers
 /// on the right half of the viewport, flips above `anchor.top() - 4.0` when needed, clamps within
 /// `viewport_rect.shrink(4.0)`, scrolls vertically only when taller than `(viewport_h - 16.0)`,
-/// handles `Escape` and outside clicks uniformly, and always registers a `role: "menu"` container
-/// node in [`FrameInspectMeta`] on `ZLayer::DropdownMenu` or `ZLayer::ContextMenu`.
+/// handles `Escape`, APG `Up`/`Down`/`Home`/`End`/`Enter`, and outside clicks uniformly, and always
+/// registers a `role: "menu"` container node in [`FrameInspectMeta`] on `ZLayer::DropdownMenu` or
+/// `ZLayer::ContextMenu`.
 pub fn action_menu_popup(
     ctx: &Context,
     tokens: &Tokens,
@@ -719,9 +829,33 @@ pub fn action_menu_popup(
 ) -> ActionMenuOutput {
     let m = tokens.metrics;
     super::capture_popover_opener(ctx, spec.area_id, None);
+    let pending_focus_key = spec.area_id.with("pending_focus");
+    if let Some(pending_id) = ctx.data_mut(|d| {
+        let id = d.get_temp::<egui::Id>(pending_focus_key);
+        if id.is_some() {
+            d.remove::<egui::Id>(pending_focus_key);
+        }
+        id
+    }) {
+        ctx.memory_mut(|mem| {
+            mem.request_focus(pending_id);
+            mem.set_focus_lock_filter(pending_id, egui::EventFilter { tab: false, horizontal_arrows: false, vertical_arrows: true, escape: false });
+        });
+    }
     let layout = solve_action_menu_layout(ctx, tokens, &spec, entries);
     let mut clicked_entry = None;
     let mut clicked_swatch = None;
+    let mut focus_targets: Vec<(egui::Id, bool)> = Vec::with_capacity(entries.len());
+    let scroll_to_key = spec.area_id.with("scroll_to_focus");
+    let scroll_to_id: Option<egui::Id> = ctx.data_mut(|d| {
+        let id = d.get_temp(scroll_to_key);
+        if id.is_some() {
+            d.remove::<egui::Id>(scroll_to_key);
+        }
+        id
+    });
+
+    let rcx = ActionMenuRenderCtx { tokens, layout: &layout, area_id: spec.area_id, scroll_to_id, z_layer: spec.z_layer };
 
     let area = egui::Area::new(spec.area_id)
         .fixed_pos(layout.pos)
@@ -734,27 +868,34 @@ pub fn action_menu_popup(
                 ui.set_max_width(layout.content_w);
                 ui.spacing_mut().item_spacing.y = layout.spacing_y;
                 if layout.needs_scroll {
-                    super::apply_platform_scroll_style(ui, tokens);
-                    egui::ScrollArea::vertical()
+                    let saved_scroll = super::apply_muted_scroll_visuals(ui, tokens);
+                    let scroll_out = egui::ScrollArea::vertical()
                         .id_salt(spec.area_id.with("scroll"))
                         .max_height(layout.max_inner_h)
                         .auto_shrink([false, true])
                         .scroll_bar_visibility(ScrollBarVisibility::AlwaysVisible)
                         .show(ui, |scroll_ui| {
+                            saved_scroll.restore(scroll_ui);
                             scroll_ui.set_width(layout.row_w);
                             scroll_ui.set_max_width(layout.row_w);
                             scroll_ui.spacing_mut().item_spacing.y = layout.spacing_y;
-                            let (hit_entry, hit_swatch) = render_action_menu_entries(scroll_ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                            let (hit_entry, hit_swatch) = render_action_menu_entries(scroll_ui, rcx, entries, &mut meta, &mut focus_targets);
                             clicked_entry = hit_entry;
                             clicked_swatch = hit_swatch;
                         });
+                    saved_scroll.restore(ui);
+                    super::paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
                 } else {
-                    let (hit_entry, hit_swatch) = render_action_menu_entries(ui, tokens, &layout, spec.z_layer, entries, &mut meta);
+                    let (hit_entry, hit_swatch) = render_action_menu_entries(ui, rcx, entries, &mut meta, &mut focus_targets);
                     clicked_entry = hit_entry;
                     clicked_swatch = hit_swatch;
                 }
             });
         });
+
+    if clicked_entry.is_none() && clicked_swatch.is_none() {
+        handle_action_menu_keyboard_nav(ctx, spec.area_id, &focus_targets);
+    }
 
     let popup_rect = area.response.rect;
     let menu_a11y_label = spec.label.to_owned();

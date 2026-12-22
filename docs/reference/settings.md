@@ -73,14 +73,14 @@ Every active Beta UI locale has complete UI string coverage with no missing keys
 | European (additional) | `it`, `nl`, `pl`, `ru`, `tr` | LTR | Marked `[Draft]` until native scientific review |
 | Right-to-left (RTL) | `ar`, `he` | RTL | Catalog and PDF/SVG BiDi ready; excluded from the Beta desktop locale picker |
 
-- **`[Draft]` indicator:** Unreviewed non-English entries in **View › Set UI Locale** end with `[Draft]` (`<Autonym> (<code>) [Draft]`) to show that the translation was machine-drafted and awaits native scientific review. Reviewed locales (`en`, `es`, `da`) omit `[Draft]`.
+- **`[Draft]` indicator:** Unreviewed non-English entries in **View › Language** end with `[Draft]` (`<Autonym> (<code>) [Draft]`) to show that the translation was machine-drafted and awaits native scientific review. Reviewed locales (`en`, `es`, `da`) omit `[Draft]`.
 - **Locale normalization:** Regional variants map to supported tags (for example `en-US` → `en`, `zh-Hans` → `zh-CN`, `zh-Hant` → `zh-TW`, `pt` → `pt-BR`).
 
 ---
 
 ## Right-to-left (RTL) and bidirectional text {#rtl-mirroring}
 
-Full mirroring of the desktop GUI layout for Arabic (`ar`) and Hebrew (`he`) is unscheduled and unlikely. In **View › Set UI Locale**, CurveBook lists only active LTR and CJK locales; if `preferences.json` contains an RTL tag, CurveBook falls back to `"en"`. Mathematical axes and formulas stay left-to-right.
+Full mirroring of the desktop GUI layout for Arabic (`ar`) and Hebrew (`he`) is unscheduled and unlikely. In **View › Language**, CurveBook lists only active LTR and CJK locales; if `preferences.json` contains an RTL tag, CurveBook falls back to `"en"`. Mathematical axes and formulas stay left-to-right.
 
 Unicode bidirectional reordering of visual runs stays active for multi-script figure labels and for PDF and SVG exports, while desktop GUI layout mirroring stays off.
 

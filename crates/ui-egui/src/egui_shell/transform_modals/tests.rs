@@ -507,3 +507,140 @@ fn sync_transform_edit_state_distinguishes_nonzero_fixed_normalize_anchor() {
     assert_eq!(state.normalize.zero_idx, None, "non-zero FixedValue must not select Fixed 0.0 radio");
     assert_eq!(state.normalize.hundred_idx, None, "custom FixedValue 100% anchor must not select preset radio");
 }
+
+#[test]
+fn prune_rows_buttons_meet_24pt_floor_and_mv_filter_records_predicates_with_delete() {
+    use curvebook_doc::{DataSheet, MultipleVariablesTable, ProjectDocument, TableArchetype};
+    use curvebook_engine::Session;
+
+    use super::{TransformModalKind, render_transform_modal};
+    use crate::UiApp;
+    use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens};
+
+    let mut doc = ProjectDocument::new("Transform Hygiene").unwrap();
+    let mv = MultipleVariablesTable::new(2, 4).unwrap();
+    doc.add_data_sheet(DataSheet::new("mv-1", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let app = UiApp::from_session(Session::from_document(doc));
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 680.0))), ..Default::default() };
+
+    // Prune Rows: minus/plus buttons must meet 24x24 pt WCAG floor.
+    let mut prune_state = TransformModalsEguiState {
+        open_kind: Some(TransformModalKind::PruneRows),
+        target_sheet_id: Some(curvebook_doc::SheetId::new("mv-1")),
+        ..Default::default()
+    };
+    let mut prune_meta = FrameInspectMeta::default();
+    let mut out_p = ctx.run_ui(raw(), |ui| {
+        let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, &tokens, &mut prune_meta, &mut PendingUiIntents::default());
+    });
+    out_p.textures_delta.clear();
+    for wid in ["edit.transform.prune.every_k.minus", "edit.transform.prune.every_k.plus"] {
+        let e = prune_meta.find_by_widget_id(wid).unwrap_or_else(|| panic!("expected `{wid}`"));
+        assert!(e.clipped_rect.width() >= 24.0 && e.clipped_rect.height() >= 24.0, "`{wid}` rect {:?} must be >= 24x24 pt", e.clipped_rect);
+    }
+    // At minimum bound k=1, minus button must be disabled with explicit disabled_reason.
+    prune_state.transpose_prune.prune_every_k_rows = 1;
+    prune_state.transpose_prune.prune_every_k_draft = String::from("1");
+    let mut prune_meta_min = FrameInspectMeta::default();
+    let mut out_p_min = ctx.run_ui(raw(), |ui| {
+        let _ = render_transform_modal(ui.ctx(), &app, &mut prune_state, &tokens, &mut prune_meta_min, &mut PendingUiIntents::default());
+    });
+    out_p_min.textures_delta.clear();
+    let minus_min = prune_meta_min.find_by_widget_id("edit.transform.prune.every_k.minus").expect("minus at k=1");
+    assert!(!minus_min.enabled, "minus button must be disabled at k=1");
+    assert!(minus_min.disabled_reason.is_some(), "disabled minus button must carry an explicit disabled_reason");
+
+    // MV Filter: Add Filter Rule and per-row predicate controls + Remove button must be recorded.
+    let mut f_state = TransformModalsEguiState {
+        open_kind: Some(TransformModalKind::MvFilterAndTransform),
+        target_sheet_id: Some(curvebook_doc::SheetId::new("mv-1")),
+        ..Default::default()
+    };
+    let mut out_f0 = ctx.run_ui(raw(), |ui| {
+        let _ = render_transform_modal(ui.ctx(), &app, &mut f_state, &tokens, &mut FrameInspectMeta::default(), &mut PendingUiIntents::default());
+    });
+    out_f0.textures_delta.clear();
+    f_state.active_tab = 1;
+    f_state.mv_filter.filter_rows.push(super::state::MvFilterPredicateRow {
+        left_col: 0,
+        op: String::from(">"),
+        right_value_or_col: String::from("5"),
+        compare_variable: false,
+    });
+    let mut f_meta = FrameInspectMeta::default();
+    let mut out_f = ctx.run_ui(raw(), |ui| {
+        let _ = render_transform_modal(ui.ctx(), &app, &mut f_state, &tokens, &mut f_meta, &mut PendingUiIntents::default());
+    });
+    out_f.textures_delta.clear();
+    for wid in [
+        "edit.transform.mv_filter.add_rule",
+        "edit.transform.mv_filter.row.0.col",
+        "edit.transform.mv_filter.row.0.op.0",
+        "edit.transform.mv_filter.row.0.value",
+        "edit.transform.mv_filter.row.0.build",
+        "edit.transform.mv_filter.row.0.remove",
+    ] {
+        assert!(f_meta.find_by_widget_id(wid).is_some(), "MV Filter must record `{wid}` in FrameInspectMeta");
+    }
+}
+
+#[test]
+fn h2_transform_modal_exposes_method_reference_and_alert_validation_error() {
+    use super::TransformModalKind;
+    use crate::UiApp;
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+    use curvebook_doc::{DataSheet, ProjectDocument, SubcolumnMode, TableArchetype, XyTable};
+    use curvebook_engine::Session;
+
+    let mut doc = ProjectDocument::new("H2 Transform Test").unwrap();
+    let xy = XyTable::new(SubcolumnMode::RawReplicates(1), 1, 3).unwrap();
+    doc.add_data_sheet(DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let app = UiApp::from_session(Session::from_document(doc));
+    let mut state = TransformModalsEguiState {
+        open_kind: Some(TransformModalKind::TransformValues),
+        values: super::state::TransformValuesDraft {
+            standalone_y_preset: Some(String::from("divide_k")),
+            constant_k_draft: String::from("0"),
+            ..Default::default()
+        },
+        ..TransformModalsEguiState::default()
+    };
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let tokens = Tokens::default();
+    tokens.apply_to_ctx(&ctx);
+    let mut meta = FrameInspectMeta::default();
+    let mut ak_update = None;
+    for pass in 0..3 {
+        if pass == 1 {
+            state.values.standalone_y_preset = Some(String::from("divide_k"));
+            state.values.constant_k_draft = String::from("0");
+        }
+        meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))), ..Default::default() },
+            |ui| {
+                let _ = render_transform_modal(ui.ctx(), &app, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+            },
+        );
+        ak_update = out.platform_output.accesskit_update.take();
+        out.textures_delta.clear();
+    }
+
+    assert!(meta.find_by_widget_id("dialog.button.method_ref").is_some(), "H2: transform modal must expose Method Reference button");
+    let err_entry = meta.find_by_widget_id("edit.transform.validation_error").expect("H2: division by K=0 must render inline error");
+    assert_eq!(err_entry.role, "alert");
+    let ak_err = ak_update
+        .as_ref()
+        .expect("accesskit")
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == err_entry.accesskit_id)
+        .map(|(_, n)| n)
+        .expect("validation alert AccessKit node");
+    assert_eq!(ak_err.role(), egui::accesskit::Role::Alert);
+    assert_eq!(ak_err.live(), Some(egui::accesskit::Live::Polite));
+}
