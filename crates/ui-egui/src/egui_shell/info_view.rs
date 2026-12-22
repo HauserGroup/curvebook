@@ -606,6 +606,8 @@ fn render_inline_constant_editor(
                 edit_resp.request_focus();
                 state.editing_focus_seen = true;
             }
+            let ak_val = constant.name.clone();
+            edit_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, ak_val.clone()));
             meta.record_response(
                 ui,
                 &edit_resp,
@@ -626,12 +628,43 @@ fn render_inline_constant_editor(
             let units_resp = super::ui_kit::input_border_scope(ui, tokens, |ui| {
                 ui.add_enabled(enabled, super::ui_kit::singleline_text_edit(&mut state.editing_units).hint_text("units").desired_width(48.0))
             });
+            units_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "Constant Units"));
+            meta.record_response(
+                ui,
+                &units_resp,
+                FrameInspectEntryInput {
+                    widget_id: "info.const.editor_units",
+                    role: "textbox",
+                    label: "Constant Units",
+                    command_id: Some("info.setConstant"),
+                    value: Some(json!(state.editing_units)),
+                    enabled,
+                    disabled_reason: (!enabled).then_some("modal dialog is active"),
+                    z_layer: ZLayer::Workspace,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+
+            let cancel_resp = ui
+                .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
 
             let save_enabled = enabled && valid_input;
+            let save_reason = if !enabled {
+                Some("modal dialog is active")
+            } else if !valid_input {
+                Some("Enter a valid value for selected constant type")
+            } else {
+                None
+            };
             let save_resp = ui.add_enabled(
                 save_enabled,
                 crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Secondary, false),
             );
+            if let Some(reason) = save_reason {
+                let _ =
+                    super::ui_kit::show_tooltip(&save_resp, tokens, super::ui_kit::TooltipSpec::new("Save Constant").with_disabled_reason(reason));
+            }
             meta.record_response(
                 ui,
                 &save_resp,
@@ -642,15 +675,13 @@ fn render_inline_constant_editor(
                     command_id: Some("info.setConstant"),
                     value: None,
                     enabled: save_enabled,
-                    disabled_reason: (!save_enabled).then_some("Enter a valid value for selected constant type"),
+                    disabled_reason: save_reason,
                     z_layer: ZLayer::Workspace,
                     ellipsized: false,
                     full_label: None,
                 },
             );
 
-            let cancel_resp = ui
-                .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(ui, "Cancel", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
             let enter_commit = (edit_resp.lost_focus() || units_resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
             let esc_cancel = enabled && crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape);
 
@@ -668,7 +699,21 @@ fn render_inline_constant_editor(
                 InfoConstantKind::Date => "Expected ISO date YYYY-MM-DD",
                 _ => "Invalid value",
             };
-            let err_resp = ui.colored_label(tokens.link_red, err_msg);
+            let err_resp = ui
+                .horizontal(|row| {
+                    let icon_sz = tokens.metrics.font_ui_small_pt;
+                    let (ir, _) = row.allocate_exact_size(Vec2::splat(icon_sz), Sense::hover());
+                    super::icons::paint_icon_at(
+                        row.painter(),
+                        ir.center(),
+                        icon_sz,
+                        super::icons::IconId::WarningTriangle,
+                        super::icons::IconWeight::Regular,
+                        tokens.error,
+                    );
+                    row.colored_label(tokens.error, err_msg)
+                })
+                .inner;
             meta.record_response(
                 ui,
                 &err_resp,
@@ -832,10 +877,21 @@ fn render_notes_pane(
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let save_enabled = enabled && state.notes_dirty;
+                let save_reason = if !enabled {
+                    Some("modal dialog is active")
+                } else if !state.notes_dirty {
+                    Some("No unsaved notes changes")
+                } else {
+                    None
+                };
                 let save_resp = ui.add_enabled(
                     save_enabled,
                     crate::egui_shell::ui_kit::egui_button(ui, "Save", crate::egui_shell::ui_kit::ButtonRole::Ghost, false),
                 );
+                if let Some(reason) = save_reason {
+                    let _ =
+                        super::ui_kit::show_tooltip(&save_resp, tokens, super::ui_kit::TooltipSpec::new("Save Notes").with_disabled_reason(reason));
+                }
                 meta.record_response(
                     ui,
                     &save_resp,
@@ -846,7 +902,7 @@ fn render_notes_pane(
                         command_id: Some("info.setNote"),
                         value: None,
                         enabled: save_enabled,
-                        disabled_reason: (!save_enabled).then_some("No unsaved notes changes"),
+                        disabled_reason: save_reason,
                         z_layer: ZLayer::Workspace,
                         ellipsized: false,
                         full_label: None,
@@ -967,6 +1023,8 @@ fn render_notes_pane(
                     if (cmd_enter || focus_commit) && state.notes_dirty && enabled {
                         commit_now = true;
                     }
+                    let ak_notes = notes_heading.to_owned();
+                    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, ak_notes.clone()));
                     meta.record_response(
                         ui,
                         &resp,

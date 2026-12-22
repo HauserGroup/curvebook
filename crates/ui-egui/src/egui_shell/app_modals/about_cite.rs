@@ -360,7 +360,7 @@ fn paint_cite_copy_button(ui: &mut Ui, widget_id: &str, label: &str, copied: boo
     } else {
         tokens.button_bg
     };
-    let fg = if copied { tokens.link_green } else { tokens.text_strong };
+    let fg = tokens.text_strong;
     let stroke = if resp.has_focus() {
         Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
     } else if is_hc {
@@ -533,6 +533,8 @@ pub(super) fn render_cite_modal(
                             .desired_width((card_w - tokens.metrics.space_sm * 2.0).max(100.0))
                             .desired_rows(2),
                     );
+                    let ak_ref = ref_heading.to_owned();
+                    edit_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_ref.clone()));
                     FormCtx::modal(ui, tokens, meta).record_if_visible(
                         &edit_resp,
                         FrameInspectEntryInput::new("dialog.cite.reference_text", "textbox", ref_heading).value(Some(json!(reference))),
@@ -596,6 +598,8 @@ pub(super) fn render_cite_modal(
                                     .desired_width(code_w)
                                     .desired_rows(7),
                             );
+                            let ak_bib = bib_heading.to_owned();
+                            edit_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_bib.clone()));
                             FormCtx::modal(ui, tokens, meta).record_if_visible(
                                 &edit_resp,
                                 FrameInspectEntryInput::new("dialog.cite.bibtex_text", "textbox", bib_heading).value(Some(json!(bibtex))),

@@ -80,6 +80,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                             .desired_width(140.0),
                     )
                 });
+                tr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Sheet Title"));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &tr,
                     "import_paste.input.title",
@@ -104,6 +105,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                             .desired_width(110.0),
                     )
                 });
+                xr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "X Title"));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &xr,
                     "import_paste.input.x_title",
@@ -174,6 +176,8 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                                 crate::egui_shell::ui_kit::singleline_text_edit(draft).id(egui::Id::unique(wid)).hint_text(hint).desired_width(82.0),
                             )
                         });
+                        let ak_lbl = lbl.to_owned();
+                        ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_lbl.clone()));
                         FormCtx::modal(row, tokens, meta).record_modal(&ed, wid, "textbox", lbl, Some(draft.clone()), true);
                         if ed.changed() {
                             let val = draft.clone();
@@ -200,6 +204,7 @@ pub(super) fn render_import_reshape_body(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                             .desired_width((avail_w - 28.0).clamp_or_lo(180.0, 560.0)),
                     )
                 });
+                csv_ed.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Delimited Tidy-Long CSV"));
                 FormCtx::modal(body, tokens, meta).record_modal(
                     &csv_ed,
                     "import_paste.input.csv",

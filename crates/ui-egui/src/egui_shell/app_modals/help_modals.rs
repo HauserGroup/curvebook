@@ -181,36 +181,9 @@ fn render_resource_card(
     }
 }
 
-enum SupportRowIcon {
-    Catalog(IconId),
-    MailEnvelope,
-}
-
-/// Paint a crisp, pixel-snapped vector mail envelope icon balanced in visual weight with the
-/// `16 pt` GitHub mark (`V6.7`, `V8.2`).
-fn paint_mail_envelope_icon(painter: &egui::Painter, center: egui::Pos2, size: f32, color: egui::Color32) {
-    let ppp = painter.pixels_per_point();
-    let w = ui_kit::snap_px(size * 0.94, ppp);
-    let h = ui_kit::snap_px(size * 0.72, ppp);
-    let rect = ui_kit::snap_rect_px(egui::Rect::from_center_size(center, Vec2::new(w, h)), ppp);
-    let stroke = Stroke::new(ui_kit::snap_stroke_px(1.5, ppp), color);
-    painter.rect_stroke(rect, egui::CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
-    let flap_inset_x = stroke.width * 0.75;
-    let flap_top_y = rect.top() + stroke.width * 0.85;
-    let apex_y = ui_kit::snap_px(rect.center().y + h * 0.08, ppp);
-    painter.add(egui::Shape::line(
-        vec![
-            egui::pos2(rect.left() + flap_inset_x, flap_top_y),
-            egui::pos2(rect.center().x, apex_y),
-            egui::pos2(rect.right() - flap_inset_x, flap_top_y),
-        ],
-        stroke,
-    ));
-}
-
 struct SupportRow<'a> {
     widget_id: &'a str,
-    icon: SupportRowIcon,
+    icon: IconId,
     title: &'a str,
     subtitle: &'a str,
     tooltip_url: &'a str,
@@ -267,14 +240,7 @@ fn render_support_row(ui: &mut Ui, row: SupportRow<'_>, width: f32, tokens: &Tok
 
     let icon_center = egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y);
     let icon_fg = if is_hc || hovered { tokens.text_strong } else { tokens.icon };
-    match row.icon {
-        SupportRowIcon::Catalog(id) => {
-            crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, icon_sz, id, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
-        }
-        SupportRowIcon::MailEnvelope => {
-            paint_mail_envelope_icon(ui.painter(), icon_center, icon_sz, icon_fg);
-        }
-    }
+    crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, icon_sz, row.icon, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
 
     let text_left = rect.left() + text_left_off;
     let arrow_col = if hovered { tokens.text_strong } else { muted_ink };
@@ -336,7 +302,7 @@ fn render_copy_env_row(ui: &mut Ui, app: &UiApp, width: f32, tokens: &Tokens, me
     let text_left_off = pad_x + icon_sz + icon_gap;
     let text_max_w = (width - text_left_off - pad_x - trailing_m.size().x - tokens.metrics.space_md).max(40.0);
 
-    let title_col = if copied && !is_hc { tokens.link_green } else { tokens.text_strong };
+    let title_col = tokens.text_strong;
     let (title_galley, _) =
         ui_kit::elided_galley(ui.painter(), title, crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens), title_col, text_max_w, false);
     let (sub_galley, _) =
@@ -370,23 +336,11 @@ fn render_copy_env_row(ui: &mut Ui, app: &UiApp, width: f32, tokens: &Tokens, me
 
     let icon_center = egui::pos2(rect.left() + pad_x + icon_sz * 0.5, rect.center().y);
     let icon_id = if copied { IconId::Check } else { IconId::Copy };
-    let icon_fg = if copied && !is_hc {
-        tokens.link_green
-    } else if is_hc || hovered {
-        tokens.text_strong
-    } else {
-        tokens.icon
-    };
+    let icon_fg = if copied || is_hc || hovered { tokens.text_strong } else { tokens.icon };
     crate::egui_shell::icons::paint_icon_at(ui.painter(), icon_center, icon_sz, icon_id, crate::egui_shell::icons::IconWeight::Regular, icon_fg);
 
     let text_left = rect.left() + text_left_off;
-    let trailing_col = if copied && !is_hc {
-        tokens.link_green
-    } else if hovered || is_hc {
-        tokens.text_strong
-    } else {
-        muted_ink
-    };
+    let trailing_col = if copied || hovered || is_hc { tokens.text_strong } else { muted_ink };
     let trailing_galley = ui.painter().layout_no_wrap(trailing_text.to_owned(), trailing_font, trailing_col);
     let trailing_x = rect.right() - pad_x - trailing_galley.size().x;
     let trailing_y = ui_kit::centered_singleline_text_y(ui.painter(), rect, &trailing_galley);
@@ -523,7 +477,7 @@ pub(super) fn render_help_links_body(
                 ui,
                 SupportRow {
                     widget_id: "dialog.help.github_issues",
-                    icon: SupportRowIcon::Catalog(IconId::GithubLogo),
+                    icon: IconId::GithubLogo,
                     title: "GitHub Issues",
                     subtitle: "Bug reports, numerical edge cases, and feature requests",
                     tooltip_url: crate::os_integration::GITHUB_ISSUES_URL,
@@ -546,7 +500,7 @@ pub(super) fn render_help_links_body(
                 ui,
                 SupportRow {
                     widget_id: "dialog.help.email",
-                    icon: SupportRowIcon::MailEnvelope,
+                    icon: IconId::Mail,
                     title: "Email Jakob",
                     subtitle: "jakob@curvebook.org",
                     tooltip_url: crate::os_integration::HELP_MAILTO_URL,

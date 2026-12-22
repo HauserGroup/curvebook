@@ -8,7 +8,7 @@ use crate::egui_shell::UiIntent;
 use crate::grid_view::ImportOriginKind;
 use crate::import_state::encoding_display_label;
 
-use super::super::{ImportModalCtx, PendingImportWizardCommit};
+use super::super::{ImportModalCtx, PendingImportWizardCommit, WizardBlockReshape};
 use super::preview::{prepare_wizard_import_data, serialize_grid_for_import};
 use super::steps::sync_wizard_filter_from_drafts;
 
@@ -96,11 +96,23 @@ pub(in crate::egui_shell::import_wizard) fn commit_wizard_import(cx: &mut Import
         note_parts.push(cx.wiz.provenance_note.trim().to_owned());
     }
     if cx.state.wizard.add_floating_note {
+        let origin_label = match cx.wiz.origin_kind {
+            ImportOriginKind::Clipboard => "Clipboard",
+            ImportOriginKind::ExternalDelimitedFile => "External delimited file",
+            ImportOriginKind::XlsxWorkbook => "Excel workbook",
+            ImportOriginKind::InternalDataSheet => "Data table",
+            ImportOriginKind::InternalResultSheet => "Result sheet",
+            ImportOriginKind::Reshape => "Reshape / Plate map",
+        };
+        let reshape_label = match cx.state.wizard.block_reshape {
+            WizardBlockReshape::None => "None",
+            WizardBlockReshape::Plate96 => "96-well plate",
+            WizardBlockReshape::Plate384 => "384-well plate",
+            WizardBlockReshape::RowWrapBlock => "Row-wrapped block",
+        };
         let mut summary = format!(
-            "[Import Summary] {row_count} rows x {col_count} cols · Origin: {:?} · Encoding: {} · Reshape: {:?}",
-            cx.wiz.origin_kind,
+            "[Import Summary] {row_count} rows x {col_count} cols · Origin: {origin_label} · Encoding: {} · Reshape: {reshape_label}",
             encoding_display_label(&cx.wiz.encoding),
-            cx.state.wizard.block_reshape
         );
         if !cx.wiz.provenance_note.trim().is_empty() && note_parts.is_empty() {
             summary.push_str(&format!(" · Note: {}", cx.wiz.provenance_note.trim()));

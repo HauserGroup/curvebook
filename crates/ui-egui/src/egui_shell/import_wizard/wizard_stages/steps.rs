@@ -155,6 +155,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         let r0 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_start_draft).hint_text("start").desired_width(48.0))
         });
+        r0.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Row Start"));
         FormCtx::modal(row, tokens, meta).record_modal(
             &r0,
             "import_paste.input.row_start",
@@ -166,6 +167,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         let r1 = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_end_draft).hint_text("end").desired_width(48.0))
         });
+        r1.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Row End"));
         FormCtx::modal(row, tokens, meta).record_modal(
             &r1,
             "import_paste.input.row_end",
@@ -188,8 +190,11 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut state.col_start_draft).hint_text("start").desired_width(48.0),
             )
         });
+        let col_start_lbl = tr(tokens.locale, "import.wizard.col_start");
+        let ak_c0 = col_start_lbl.to_owned();
+        c0.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, col_range_enabled, ak_c0.clone()));
         if let Some(reason) = col_range_reason {
-            attach_modal_disabled_tooltip(&c0, tokens, tr(tokens.locale, "import.wizard.col_start"), reason);
+            attach_modal_disabled_tooltip(&c0, tokens, col_start_lbl, reason);
         }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &c0,
@@ -198,7 +203,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 ..FrameInspectEntryInput::modal(
                     "import_paste.input.col_start",
                     "textbox",
-                    tr(tokens.locale, "import.wizard.col_start"),
+                    col_start_lbl,
                     Some(state.col_start_draft.clone()),
                     col_range_enabled,
                 )
@@ -210,8 +215,11 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 crate::egui_shell::ui_kit::singleline_text_edit(&mut state.col_end_draft).hint_text("end").desired_width(48.0),
             )
         });
+        let col_end_lbl = tr(tokens.locale, "import.wizard.col_end");
+        let ak_c1 = col_end_lbl.to_owned();
+        c1.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, col_range_enabled, ak_c1.clone()));
         if let Some(reason) = col_range_reason {
-            attach_modal_disabled_tooltip(&c1, tokens, tr(tokens.locale, "import.wizard.col_end"), reason);
+            attach_modal_disabled_tooltip(&c1, tokens, col_end_lbl, reason);
         }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &c1,
@@ -220,7 +228,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 ..FrameInspectEntryInput::modal(
                     "import_paste.input.col_end",
                     "textbox",
-                    tr(tokens.locale, "import.wizard.col_end"),
+                    col_end_lbl,
                     Some(state.col_end_draft.clone()),
                     col_range_enabled,
                 )
@@ -239,6 +247,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         let dr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.decimate_draft).hint_text("1").desired_width(48.0))
         });
+        dr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Decimate Every K Rows"));
         FormCtx::modal(row, tokens, meta).record_modal(
             &dr,
             "import_paste.input.decimate",
@@ -256,6 +265,7 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
         let fr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.filter_predicate_draft).hint_text("substring").desired_width(140.0))
         });
+        fr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Row Filter Pattern"));
         FormCtx::modal(row, tokens, meta).record_modal(
             &fr,
             "import_paste.input.filter_pattern",
@@ -306,11 +316,14 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
             let col_ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.split_filter_col_draft).hint_text("0").desired_width(52.0))
             });
+            let split_col_lbl = tr(locale, "import.col_split.col");
+            let ak_sc = split_col_lbl.to_owned();
+            col_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_sc.clone()));
             FormCtx::modal(row, tokens, meta).record_modal(
                 &col_ed,
                 "import_paste.input.split_col",
                 "textbox",
-                tr(locale, "import.col_split.col"),
+                split_col_lbl,
                 Some(state.split_filter_col_draft.clone()),
                 true,
             );
@@ -323,11 +336,14 @@ pub(super) fn render_step_filter_unstack(ui: &mut Ui, cx: &mut ImportModalCtx<'_
                 let eq_ed = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                     ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.row_match_equals_draft).hint_text("Value").desired_width(124.0))
                 });
+                let eq_lbl = tr(locale, "import.col_split.equals");
+                let ak_eq = eq_lbl.to_owned();
+                eq_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_eq.clone()));
                 FormCtx::modal(row, tokens, meta).record_modal(
                     &eq_ed,
                     "import_paste.input.row_match_equals",
                     "textbox",
-                    tr(locale, "import.col_split.equals"),
+                    eq_lbl,
                     Some(state.row_match_equals_draft.clone()),
                     true,
                 );
@@ -502,6 +518,7 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
             let vr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.plate_values_per_row_draft).hint_text("12").desired_width(56.0))
             });
+            vr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Values Per Row"));
             FormCtx::modal(row, tokens, meta).record_modal(
                 &vr,
                 "import_paste.input.plate_values_per_row",
@@ -514,6 +531,7 @@ pub(super) fn render_step_placement(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>
             let rr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut state.plate_rows_per_dataset_draft).hint_text("8").desired_width(56.0))
             });
+            rr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Rows Per DataSet"));
             FormCtx::modal(row, tokens, meta).record_modal(
                 &rr,
                 "import_paste.input.plate_rows_per_dataset",
@@ -572,6 +590,7 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>)
         let lr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut link_id_draft).hint_text("Optional link ID").desired_width(140.0))
         });
+        lr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Link ID"));
         FormCtx::modal(row, tokens, meta).record_modal(&lr, "import_paste.input.link_id", "textbox", "Link ID", Some(link_id_draft.clone()), true);
         if lr.changed() {
             wiz.to_mut().link_id = link_id_draft;
@@ -588,6 +607,7 @@ pub(super) fn render_step_metadata(ui: &mut Ui, cx: &mut ImportModalCtx<'_, '_>)
                 .desired_width((ui.available_width() - 20.0).clamp_or_lo(180.0, 480.0)),
         )
     });
+    nr.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Provenance Note"));
     FormCtx::modal(ui, tokens, meta).record_modal(&nr, "import_paste.input.notes", "textbox", "Provenance Note", Some(note_draft.clone()), true);
     if nr.changed() {
         wiz.to_mut().provenance_note = note_draft;

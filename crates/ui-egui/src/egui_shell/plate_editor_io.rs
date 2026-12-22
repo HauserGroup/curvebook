@@ -85,7 +85,8 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
     // Section A: Save / Load .cbplate
     ui.label(RichText::new(tr(locale, "plate.cbplate.section")).strong().color(tokens.text_primary));
     ui.horizontal_wrapped(|row| {
-        row.label(tr(locale, "plate.cbplate.path"));
+        let path_lbl = tr(locale, "plate.cbplate.path");
+        row.label(path_lbl);
         let path_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add_enabled(
                 external_allowed,
@@ -94,9 +95,19 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
                     .desired_width((avail_w - 280.0).clamp_or_lo(140.0, 340.0)),
             )
         });
+        let ak_path = path_lbl.to_owned();
+        path_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, external_allowed, ak_path.clone()));
+        if let Some(reason) = external_disabled_reason {
+            let _ = ui_kit::show_tooltip_with_mode(
+                &path_ed,
+                tokens,
+                ui_kit::TooltipSpec::new(path_lbl).with_disabled_reason(reason),
+                ui_kit::TooltipMode::ModalAlwaysOpen,
+            );
+        }
         FormCtx::modal(row, tokens, meta).record_modal_entry(
             &path_ed,
-            crate::egui_shell::FrameInspectEntryInput::new("import_plate.input.cbplate_path", "textbox", tr(locale, "plate.cbplate.path"))
+            crate::egui_shell::FrameInspectEntryInput::new("import_plate.input.cbplate_path", "textbox", path_lbl)
                 .value(Some(Value::String(state.cbplate_path_draft.clone())))
                 .enabled(external_allowed)
                 .disabled_reason(external_disabled_reason),
@@ -140,30 +151,36 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
 
     // Section B: Control label rules (shared by Load Sheet and Paste Grid)
     ui.horizontal_wrapped(|row| {
-        row.label(tr(locale, "plate.blank_labels.label"));
+        let blank_lbl = tr(locale, "plate.blank_labels.label");
+        row.label(blank_lbl);
         let b_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut state.blank_labels_draft).hint_text("Buffer, Blank").desired_width(140.0))
         });
+        let ak_b = blank_lbl.to_owned();
+        b_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_b.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &b_ed,
             "import_plate.input.blank_labels",
             "textbox",
-            tr(locale, "plate.blank_labels.label"),
+            blank_lbl,
             Some(state.blank_labels_draft.clone()),
             true,
         );
         if b_ed.changed() {
             update_ir(ir, intents, |n| n.plate_blank_labels = parse_label_csv(&state.blank_labels_draft));
         }
-        row.label(tr(locale, "plate.pos_ctrl_labels.label"));
+        let pos_lbl = tr(locale, "plate.pos_ctrl_labels.label");
+        row.label(pos_lbl);
         let p_ed = ui_kit::input_border_scope(row, tokens, |ui| {
             ui.add(ui_kit::singleline_text_edit(&mut state.pos_ctrl_labels_draft).hint_text("PosCtrl").desired_width(140.0))
         });
+        let ak_p = pos_lbl.to_owned();
+        p_ed.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_p.clone()));
         FormCtx::modal(row, tokens, meta).record_modal(
             &p_ed,
             "import_plate.input.pos_ctrl_labels",
             "textbox",
-            tr(locale, "plate.pos_ctrl_labels.label"),
+            pos_lbl,
             Some(state.pos_ctrl_labels_draft.clone()),
             true,
         );
@@ -240,21 +257,19 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
             !doc.data_sheets.is_empty(),
         );
 
-        let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(
-            row,
-            tokens,
-            None,
-            ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")).with_enabled(state.layout_sheet_draft.is_some()),
-        );
         let has_layout = state.layout_sheet_draft.is_some();
+        let load_sh_reason = (!has_layout).then_some("Select a layout sheet first");
+        let mut load_sh_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.load_sheet")).with_enabled(has_layout);
+        load_sh_spec.disabled_reason = load_sh_reason;
+        load_sh_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+        load_sh_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+        let (load_sh_btn, load_sh_clicked) = ui_kit::secondary_button(row, tokens, None, load_sh_spec);
         if let Some(r) = load_sh_btn.as_ref() {
-            FormCtx::modal(row, tokens, meta).record_modal(
+            FormCtx::modal(row, tokens, meta).record_modal_entry(
                 r,
-                "import_plate.btn.load_layout_sheet",
-                "button",
-                tr(locale, "plate.btn.load_sheet"),
-                None,
-                has_layout,
+                crate::egui_shell::FrameInspectEntryInput::new("import_plate.btn.load_layout_sheet", "button", tr(locale, "plate.btn.load_sheet"))
+                    .enabled(has_layout)
+                    .disabled_reason(load_sh_reason),
             );
         }
         if load_sh_clicked && let Some(lsid) = &state.layout_sheet_draft {
@@ -276,23 +291,27 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
     let half_w = ((avail_w - 40.0) * 0.5).clamp_or_lo(140.0, 340.0);
     ui.horizontal_top(|cols_ui| {
         cols_ui.vertical(|v| {
-            v.label(tr(locale, "plate.label_grid.label"));
+            let lg_lbl = tr(locale, "plate.label_grid.label");
+            v.label(lg_lbl);
             let lg = ui_kit::input_border_scope(v, tokens, |ui| {
                 ui.add(
                     ui_kit::multiline_text_edit(&mut state.label_grid_draft).hint_text("8×12 or 16×24 labels").desired_rows(3).desired_width(half_w),
                 )
             });
+            let ak_lg = lg_lbl.to_owned();
+            lg.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_lg.clone()));
             FormCtx::modal(v, tokens, meta).record_modal(
                 &lg,
                 "import_plate.input.label_grid",
                 "textbox",
-                tr(locale, "plate.label_grid.label"),
+                lg_lbl,
                 Some(state.label_grid_draft.clone()),
                 true,
             );
         });
         cols_ui.vertical(|v| {
-            v.label(tr(locale, "plate.x_grid.label"));
+            let xg_lbl = tr(locale, "plate.x_grid.label");
+            v.label(xg_lbl);
             let xg = ui_kit::input_border_scope(v, tokens, |ui| {
                 ui.add(
                     ui_kit::multiline_text_edit(&mut state.x_grid_draft)
@@ -301,32 +320,26 @@ pub(super) fn render_plate_grids_io_subtab(ui: &mut Ui, rcx: &mut super::super::
                         .desired_width(half_w),
                 )
             });
-            FormCtx::modal(v, tokens, meta).record_modal(
-                &xg,
-                "import_plate.input.x_grid",
-                "textbox",
-                tr(locale, "plate.x_grid.label"),
-                Some(state.x_grid_draft.clone()),
-                true,
-            );
+            let ak_xg = xg_lbl.to_owned();
+            xg.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, ak_xg.clone()));
+            FormCtx::modal(v, tokens, meta).record_modal(&xg, "import_plate.input.x_grid", "textbox", xg_lbl, Some(state.x_grid_draft.clone()), true);
         });
     });
 
     ui.add_space(4.0);
-    let (apply_grids_btn, apply_grids_clicked) = ui_kit::secondary_button(
-        ui,
-        tokens,
-        None,
-        ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_grids")).with_enabled(!state.label_grid_draft.trim().is_empty()),
-    );
+    let can_apply_grids = !state.label_grid_draft.trim().is_empty();
+    let apply_grids_reason = (!can_apply_grids).then_some("Paste a well label grid first");
+    let mut apply_grids_spec = ui_kit::ButtonSpec::new(tr(locale, "plate.btn.apply_grids")).with_enabled(can_apply_grids);
+    apply_grids_spec.disabled_reason = apply_grids_reason;
+    apply_grids_spec.z_layer = crate::inspect::ZLayer::ModalDialog;
+    apply_grids_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
+    let (apply_grids_btn, apply_grids_clicked) = ui_kit::secondary_button(ui, tokens, None, apply_grids_spec);
     if let Some(r) = apply_grids_btn.as_ref() {
-        FormCtx::modal(ui, tokens, meta).record_modal(
+        FormCtx::modal(ui, tokens, meta).record_modal_entry(
             r,
-            "import_plate.btn.apply_grids",
-            "button",
-            tr(locale, "plate.btn.apply_grids"),
-            None,
-            !state.label_grid_draft.trim().is_empty(),
+            crate::egui_shell::FrameInspectEntryInput::new("import_plate.btn.apply_grids", "button", tr(locale, "plate.btn.apply_grids"))
+                .enabled(can_apply_grids)
+                .disabled_reason(apply_grids_reason),
         );
     }
     if apply_grids_clicked && !state.label_grid_draft.trim().is_empty() {

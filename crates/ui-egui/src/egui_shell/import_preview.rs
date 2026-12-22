@@ -21,7 +21,7 @@ use crate::import_state::{
 };
 use crate::modal_predicates::ControlEnablement;
 
-use super::form_ctx::FormCtx;
+use super::form_ctx::{CheckItem, FormCtx, RadioItem};
 use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{self, ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, record_modal_input, record_modal_text, show_scrolled_modal};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
@@ -157,7 +157,7 @@ pub fn render_import_data_preview_modal(
     let vp = ctx.content_rect();
     let margin = tokens.metrics.space_xl;
     let inner_w = (vp.width() - margin * 2.0).clamp_or_lo(320.0, 860.0);
-    let max_h = (vp.height() - margin * 2.0).clamp_or_lo(280.0, 740.0);
+    let max_h = (vp.height() - margin * 2.0).clamp_or_lo(280.0, 780.0);
     let body_w = (inner_w - tokens.metrics.space_xl).max(260.0);
     let body_max_h = (max_h - 116.0).max(120.0);
 
@@ -348,18 +348,13 @@ fn render_destination_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut
     ui.horizontal_wrapped(|row| {
         row.set_max_width(sh.body_w);
         row.label(RichText::new(tr(locale, "import_preview.destination")).strong().color(tokens.text_primary));
-        for (dest, wid, key) in [
-            (SpreadsheetImportDestination::AddToCurrentProject, "import_preview.dest.add", "import_preview.dest.add"),
-            (SpreadsheetImportDestination::OpenAsNewProject, "import_preview.dest.new", "import_preview.dest.new"),
-        ] {
-            let lbl = tr(locale, key);
-            let active = sh.st.destination == dest;
-            let resp = choice_pill(row, tokens, lbl, active, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-            if resp.clicked() && !active {
-                sh.st.to_mut().destination = dest;
-                sh.dirty = true;
-            }
+        let dests = [
+            (SpreadsheetImportDestination::AddToCurrentProject, "import_preview.dest.add", tr(locale, "import_preview.dest.add")),
+            (SpreadsheetImportDestination::OpenAsNewProject, "import_preview.dest.new", tr(locale, "import_preview.dest.new")),
+        ];
+        if let Some(dest) = render_inline_radios(row, tokens, meta, sh.st.destination, &dests) {
+            sh.st.to_mut().destination = dest;
+            sh.dirty = true;
         }
     });
     if sh.st.destination == SpreadsheetImportDestination::OpenAsNewProject && sh.app.session().is_dirty() {
@@ -378,64 +373,63 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
     let eligible_count = sh.st.xlsx_sheets.iter().filter(|s| sh.st.include_hidden_sheets || !any_visible || !s.hidden).count();
     let all_selected = sh.st.all_eligible_xlsx_sheets_selected();
 
-    ui.horizontal_wrapped(|row| {
-        row.set_max_width(sh.body_w);
-        row.label(RichText::new(tr(locale, "import_preview.worksheet")).strong().color(tokens.text_primary));
-
+    ui.label(RichText::new(tr(locale, "import_preview.worksheet")).strong().color(tokens.text_primary));
+    let sheets_snapshot = sh.st.xlsx_sheets.clone();
+    let multi_mode = sh.st.multi_select_sheets;
+    let fmt_sheet = |name: &str, hidden: bool| {
+        if hidden { format!("{name} ({})", tr(locale, "import_preview.sheet_hidden")) } else { name.to_owned() }
+    };
+    if multi_mode {
         if sheet_count > 1 {
             let all_lbl = format!("{} ({})", tr(locale, "import_preview.sheets.all"), eligible_count);
-            let resp = choice_pill(row, tokens, &all_lbl, all_selected, true);
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &resp,
-                "import_preview.sheet.all",
-                "radio",
-                &all_lbl,
-                Some(all_selected.to_string()),
-                true,
-            );
-            if resp.clicked() {
+            if FormCtx::modal(ui, tokens, meta).modal_checkbox("import_preview.sheet.all", &all_lbl, all_selected, &ControlEnablement::enabled()) {
                 sh.st.to_mut().select_all_eligible_worksheets();
                 sh.dirty = true;
             }
         }
-
-        let sheets_snapshot = sh.st.xlsx_sheets.clone();
-        let multi_mode = sh.st.multi_select_sheets;
-        for (idx, sheet) in sheets_snapshot.iter().enumerate() {
-            let wid = format!("import_preview.sheet.{idx}");
-            let label = if sheet.hidden { format!("{} ({})", sheet.name, tr(locale, "import_preview.sheet_hidden")) } else { sheet.name.clone() };
-            let pill_active = if multi_mode { sheet.selected } else { sheet.selected && (!all_selected || sheet_count == 1) };
-            let resp = choice_pill(row, tokens, &label, pill_active, true);
-            let role = if multi_mode { "checkbox" } else { "radio" };
-            FormCtx::modal(row, tokens, meta).record_modal(&resp, &wid, role, &label, Some(sheet.selected.to_string()), true);
-            if resp.clicked() {
-                if multi_mode {
-                    sh.st.to_mut().toggle_worksheet_selected(idx);
-                } else {
-                    sh.st.to_mut().select_single_worksheet(idx);
-                }
-                sh.dirty = true;
-            }
-        }
-
+        let check_items: Vec<CheckItem<'_, usize>> = sheets_snapshot
+            .iter()
+            .enumerate()
+            .map(|(i, s)| CheckItem::new(format!("import_preview.sheet.{i}"), fmt_sheet(&s.name, s.hidden), s.selected, i))
+            .collect();
+        FormCtx::modal(ui, tokens, meta).check_list(check_items, |idx| {
+            sh.st.to_mut().toggle_worksheet_selected(idx);
+            sh.dirty = true;
+        });
+    } else {
+        let mut radio_items: Vec<RadioItem<'_, Option<usize>>> = Vec::new();
         if sheet_count > 1 {
-            let multi_lbl = tr(locale, "import_preview.header_multiple");
-            let m_resp = choice_pill(row, tokens, multi_lbl, multi_mode, true);
-            FormCtx::modal(row, tokens, meta).record_modal(
-                &m_resp,
-                "import_preview.sheets.multi_toggle",
-                "checkbox",
-                multi_lbl,
-                Some(multi_mode.to_string()),
-                true,
-            );
-            if m_resp.clicked() {
-                let next_multi = !sh.st.multi_select_sheets;
-                sh.st.to_mut().multi_select_sheets = next_multi;
-                sh.dirty = true;
-            }
+            radio_items.push(RadioItem::new(
+                "import_preview.sheet.all",
+                format!("{} ({})", tr(locale, "import_preview.sheets.all"), eligible_count),
+                None,
+            ));
         }
-    });
+        for (i, s) in sheets_snapshot.iter().enumerate() {
+            radio_items.push(RadioItem::new(format!("import_preview.sheet.{i}"), fmt_sheet(&s.name, s.hidden), Some(i)));
+        }
+        if let Some(choice) = FormCtx::modal(ui, tokens, meta).radio_grid(radio_items, |opt| match opt {
+            None => all_selected,
+            Some(idx) => sheets_snapshot.get(*idx).is_some_and(|s| s.selected && (!all_selected || sheet_count == 1)),
+        }) {
+            match choice {
+                None => sh.st.to_mut().select_all_eligible_worksheets(),
+                Some(idx) => sh.st.to_mut().select_single_worksheet(idx),
+            }
+            sh.dirty = true;
+        }
+    }
+    if sheet_count > 1
+        && FormCtx::modal(ui, tokens, meta).modal_checkbox(
+            "import_preview.sheets.multi_toggle",
+            tr(locale, "import_preview.header_multiple"),
+            multi_mode,
+            &ControlEnablement::enabled(),
+        )
+    {
+        sh.st.to_mut().multi_select_sheets = !multi_mode;
+        sh.dirty = true;
+    }
 
     if has_hidden {
         let lbl = tr(locale, "import_preview.opt.include_hidden");
@@ -453,6 +447,27 @@ fn render_worksheet_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut P
             sh.dirty = true;
         }
     }
+}
+
+fn render_inline_radios<T: Copy + PartialEq>(
+    row: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    current: T,
+    opts: &[(T, &str, &str)],
+) -> Option<T> {
+    let mut picked = None;
+    for &(val, wid, lbl) in opts {
+        let active = current == val;
+        let resp = choice_pill(row, tokens, lbl, active, true);
+        let ak = lbl.to_owned();
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, ak.clone()));
+        FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
+        if resp.clicked() && !active {
+            picked = Some(val);
+        }
+    }
+    picked
 }
 
 fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewModalShared<'_>) {
@@ -479,45 +494,55 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
             let range_lbl = tr(locale, "import_preview.cell_range");
             let range_enabled = sh.st.selected_xlsx_sheet_names().len() <= 1;
             row.label(RichText::new(range_lbl).strong().color(tokens.text_primary));
+            let range_reason = (!range_enabled).then_some("Select a single worksheet to specify a cell range");
             let range_resp = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add_enabled(
                     range_enabled,
                     crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.cell_range_draft).hint_text("A1:D10").desired_width(110.0),
                 )
             });
-            record_modal_input(row, &range_resp, meta, "import_preview.input.cell_range", range_lbl, &sh.ui_state.cell_range_draft, range_enabled);
+            let ak_range = range_lbl.to_owned();
+            range_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, range_enabled, ak_range.clone()));
+            if let Some(reason) = range_reason {
+                let _ = ui_kit::show_tooltip_with_mode(
+                    &range_resp,
+                    tokens,
+                    ui_kit::TooltipSpec::new(range_lbl).with_disabled_reason(reason),
+                    ui_kit::TooltipMode::ModalAlwaysOpen,
+                );
+            }
+            let entry = crate::egui_shell::FrameInspectEntryInput::modal(
+                "import_preview.input.cell_range",
+                "textbox",
+                range_lbl,
+                Some(sh.ui_state.cell_range_draft.clone()),
+                range_enabled,
+            );
+            FormCtx::modal(row, tokens, meta)
+                .record_modal_entry(&range_resp, crate::egui_shell::FrameInspectEntryInput { disabled_reason: range_reason, ..entry });
             if range_resp.changed() {
                 sh.st.to_mut().cell_range = sh.ui_state.cell_range_draft.clone();
                 sh.dirty = true;
             }
         } else {
             row.label(RichText::new(tr(locale, "import_preview.delimiter")).strong().color(tokens.text_primary));
-            for (ch, wid, lbl) in [
+            let delims = [
                 (',', "import_preview.delim.comma", tr(locale, "import_preview.delim.comma")),
                 ('\t', "import_preview.delim.tab", tr(locale, "import_preview.delim.tab")),
                 (';', "import_preview.delim.semicolon", tr(locale, "import_preview.delim.semicolon")),
-            ] {
-                let active = sh.st.delimiter == ch;
-                let resp = choice_pill(row, tokens, lbl, active, true);
-                FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-                if resp.clicked() && !active {
-                    sh.st.to_mut().delimiter = ch;
-                    sh.dirty = true;
-                }
+            ];
+            if let Some(ch) = render_inline_radios(row, tokens, meta, sh.st.delimiter, &delims) {
+                sh.st.to_mut().delimiter = ch;
+                sh.dirty = true;
             }
-
             row.label(RichText::new(tr(locale, "import_preview.decimal")).strong().color(tokens.text_primary));
-            for (ch, wid, lbl) in [
+            let decs = [
                 ('.', "import_preview.dec.dot", tr(locale, "import_preview.dec.dot")),
                 (',', "import_preview.dec.comma", tr(locale, "import_preview.dec.comma")),
-            ] {
-                let active = sh.st.decimal_separator == ch;
-                let resp = choice_pill(row, tokens, lbl, active, true);
-                FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-                if resp.clicked() && !active {
-                    sh.st.to_mut().decimal_separator = ch;
-                    sh.dirty = true;
-                }
+            ];
+            if let Some(ch) = render_inline_radios(row, tokens, meta, sh.st.decimal_separator, &decs) {
+                sh.st.to_mut().decimal_separator = ch;
+                sh.dirty = true;
             }
         }
     });
@@ -530,21 +555,16 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
     ui.horizontal_wrapped(|row| {
         row.set_max_width(sh.body_w);
         row.label(RichText::new(tr(locale, "import_preview.headers")).strong().color(tokens.text_primary));
-        for (n, wid, lbl) in [
+        let hdrs = [
             (0usize, "import_preview.header_rows.0", tr(locale, "import_preview.header_none")),
             (1usize, "import_preview.header_rows.1", tr(locale, "import_preview.header_1_row")),
             (2usize, "import_preview.header_rows.2", tr(locale, "import_preview.header_2_rows")),
             (3usize, "import_preview.header_rows.3", tr(locale, "import_preview.header_3_rows")),
-        ] {
-            let active = sh.st.header_rows == n;
-            let resp = choice_pill(row, tokens, lbl, active, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-            if resp.clicked() && !active {
-                sh.st.to_mut().header_rows = n;
-                sh.dirty = true;
-            }
+        ];
+        if let Some(n) = render_inline_radios(row, tokens, meta, sh.st.header_rows, &hdrs) {
+            sh.st.to_mut().header_rows = n;
+            sh.dirty = true;
         }
-
         let rt_lbl = tr(locale, "import_preview.opt.row_titles");
         if FormCtx::modal(row, tokens, meta).modal_checkbox(
             "import_preview.opt.row_titles",
@@ -552,8 +572,7 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
             sh.st.has_row_titles,
             &ControlEnablement::enabled(),
         ) {
-            let next_row_titles = !sh.st.has_row_titles;
-            sh.st.to_mut().has_row_titles = next_row_titles;
+            sh.st.to_mut().has_row_titles = !sh.st.has_row_titles;
             sh.dirty = true;
         }
     });
@@ -574,52 +593,60 @@ fn render_headers_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Pre
 }
 
 fn render_table_type_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewModalShared<'_>) {
-    let tokens = sh.tokens;
-    let locale = sh.locale;
-
-    ui.horizontal_wrapped(|row| {
-        row.set_max_width(sh.body_w);
-        row.label(RichText::new(tr(locale, "import_preview.table_type")).strong().color(tokens.text_primary));
-
-        let auto_active = sh.st.target_kind.is_none();
-        let auto_lbl = match sh.snapshot.table.as_ref().and_then(|t| t.resolved_kind) {
-            Some(kind) if auto_active => format!("{} ({})", tr(locale, "import_preview.table_type.auto"), table_kind_label(locale, kind)),
-            _ => tr(locale, "import_preview.table_type.auto").to_owned(),
-        };
-        let auto_resp = choice_pill(row, tokens, &auto_lbl, auto_active, true);
-        FormCtx::modal(row, tokens, meta).record_modal(
-            &auto_resp,
-            "import_preview.kind.auto",
-            "radio",
-            &auto_lbl,
-            Some(auto_active.to_string()),
-            true,
-        );
-        if auto_resp.clicked() && !auto_active {
-            sh.st.to_mut().target_kind = None;
-            sh.dirty = true;
-        }
-
-        for (kind, wid) in [
-            (TableKind::Xy, "import_preview.kind.xy"),
-            (TableKind::Column, "import_preview.kind.column"),
-            (TableKind::Grouped, "import_preview.kind.grouped"),
-            (TableKind::MultipleVariables, "import_preview.kind.multiple_variables"),
-            (TableKind::Contingency, "import_preview.kind.contingency"),
-            (TableKind::Survival, "import_preview.kind.survival"),
-            (TableKind::PartsOfWhole, "import_preview.kind.parts_of_whole"),
-            (TableKind::Nested, "import_preview.kind.nested"),
-        ] {
-            let lbl = table_kind_label(locale, kind);
-            let active = sh.st.target_kind == Some(kind);
-            let resp = choice_pill(row, tokens, lbl, active, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-            if resp.clicked() && !active {
-                sh.st.to_mut().target_kind = Some(kind);
-                sh.dirty = true;
-            }
-        }
-    });
+    const KIND_SPECS: [(TableKind, &str); 8] = [
+        (TableKind::Xy, "import_preview.kind.xy"),
+        (TableKind::Column, "import_preview.kind.column"),
+        (TableKind::Grouped, "import_preview.kind.grouped"),
+        (TableKind::MultipleVariables, "import_preview.kind.multiple_variables"),
+        (TableKind::Contingency, "import_preview.kind.contingency"),
+        (TableKind::Survival, "import_preview.kind.survival"),
+        (TableKind::PartsOfWhole, "import_preview.kind.parts_of_whole"),
+        (TableKind::Nested, "import_preview.kind.nested"),
+    ];
+    let (tokens, locale) = (sh.tokens, sh.locale);
+    let auto_active = sh.st.target_kind.is_none();
+    let auto_lbl = match sh.snapshot.table.as_ref().and_then(|t| t.resolved_kind) {
+        Some(k) if auto_active => format!("{} ({})", tr(locale, "import_preview.table_type.auto"), table_kind_label(locale, k)),
+        _ => tr(locale, "import_preview.table_type.auto").to_owned(),
+    };
+    let mut entries: Vec<(&str, String, Option<TableKind>)> = Vec::with_capacity(9);
+    entries.push(("import_preview.kind.auto", auto_lbl, None));
+    for (k, wid) in KIND_SPECS {
+        entries.push((wid, table_kind_label(locale, k).to_owned(), Some(k)));
+    }
+    let mut picked = None;
+    let en = ControlEnablement::enabled();
+    if sh.body_w >= 540.0 {
+        ui.horizontal_top(|row| {
+            row.label(RichText::new(tr(locale, "import_preview.table_type")).strong().color(tokens.text_primary));
+            let grid_w = (row.available_width() - tokens.metrics.space_md).max(300.0);
+            let col_w = ((grid_w - tokens.metrics.space_md * 2.0) / 3.0).max(96.0);
+            egui::Grid::new("import_preview.kind.grid")
+                .num_columns(3)
+                .spacing([tokens.metrics.space_md, tokens.metrics.space_xxs])
+                .min_col_width(col_w)
+                .show(row, |g| {
+                    for (i, (wid, lbl, kind)) in entries.iter().enumerate() {
+                        if FormCtx::modal(g, tokens, meta).modal_radio(wid, lbl, *kind == sh.st.target_kind, &en) {
+                            picked = Some(*kind);
+                        }
+                        if i % 3 == 2 {
+                            g.end_row();
+                        }
+                    }
+                });
+        });
+    } else {
+        ui.label(RichText::new(tr(locale, "import_preview.table_type")).strong().color(tokens.text_primary));
+        let items = entries.into_iter().map(|(wid, lbl, kind)| RadioItem::new(wid, lbl, kind));
+        picked = FormCtx::modal(ui, tokens, meta).radio_grid(items, |k| *k == sh.st.target_kind);
+    }
+    if let Some(next_kind) = picked
+        && next_kind != sh.st.target_kind
+    {
+        sh.st.to_mut().target_kind = next_kind;
+        sh.dirty = true;
+    }
 }
 
 fn render_inline_diagnostics(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &PreviewModalShared<'_>) {
@@ -691,7 +718,7 @@ fn render_live_table_preview(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
     });
     ui.add_space(tokens.metrics.space_xs);
 
-    let preview_max_h = if sh.st.more_options_expanded { 112.0_f32 } else { 168.0_f32 };
+    let preview_max_h = if sh.st.more_options_expanded { 60.0_f32 } else { 168.0_f32 };
     egui::Frame::NONE
         .fill(tokens.surface_bg)
         .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))
@@ -790,6 +817,7 @@ fn render_more_options_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mu
     }
 
     ui.add_space(tokens.metrics.space_xs);
+    let prev_filter_mode = sh.st.row_filter.mode;
     let panel_resp = egui::Frame::NONE
         .fill(tokens.panel_bg)
         .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))
@@ -807,7 +835,7 @@ fn render_more_options_section(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mu
             panel.add_space(tokens.metrics.space_xs);
             render_more_source_linking(panel, meta, sh);
         });
-    if just_expanded {
+    if just_expanded || sh.st.row_filter.mode != prev_filter_mode {
         ui.scroll_to_rect(panel_resp.response.rect, Some(Align::BOTTOM));
     }
 }
@@ -819,18 +847,14 @@ fn render_more_row_filtering(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
     ui.add_space(tokens.metrics.space_xs);
 
     ui.horizontal_wrapped(|row| {
-        for (mode, wid, lbl) in [
+        let modes = [
             (SpreadsheetRowFilterMode::None, "import_preview.filter.none", tr(locale, "import_preview.filter.none")),
             (SpreadsheetRowFilterMode::SplitByColumn, "import_preview.filter.split", tr(locale, "import_preview.filter.split")),
             (SpreadsheetRowFilterMode::MatchColumnValue, "import_preview.filter.match", tr(locale, "import_preview.filter.match")),
-        ] {
-            let active = sh.st.row_filter.mode == mode;
-            let resp = choice_pill(row, tokens, lbl, active, true);
-            FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-            if resp.clicked() && !active {
-                sh.st.to_mut().row_filter.mode = mode;
-                sh.dirty = true;
-            }
+        ];
+        if let Some(mode) = render_inline_radios(row, tokens, meta, sh.st.row_filter.mode, &modes) {
+            sh.st.to_mut().row_filter.mode = mode;
+            sh.dirty = true;
         }
     });
 
@@ -974,18 +998,14 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
         }
     } else {
         ui.horizontal_wrapped(|row| {
-            for (kind, wid, lbl) in [
+            let shapes = [
                 (SpreadsheetReshapeKind::StandardGrid, "import_preview.reshape.standard", tr(locale, "import_preview.reshape.standard")),
                 (SpreadsheetReshapeKind::Transpose, "import_preview.reshape.transpose", tr(locale, "import_preview.reshape.transpose")),
                 (SpreadsheetReshapeKind::RowWrapBlock, "import_preview.reshape.row_wrap", tr(locale, "import_preview.reshape.row_wrap")),
-            ] {
-                let active = sh.st.reshape.kind == kind;
-                let resp = choice_pill(row, tokens, lbl, active, true);
-                FormCtx::modal(row, tokens, meta).record_modal(&resp, wid, "radio", lbl, Some(active.to_string()), true);
-                if resp.clicked() && !active {
-                    sh.st.to_mut().reshape.kind = kind;
-                    sh.dirty = true;
-                }
+            ];
+            if let Some(kind) = render_inline_radios(row, tokens, meta, sh.st.reshape.kind, &shapes) {
+                sh.st.to_mut().reshape.kind = kind;
+                sh.dirty = true;
             }
         });
 
@@ -1119,43 +1139,30 @@ fn render_preview_footer(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
     ui.horizontal(|outer| {
         outer.set_width(sh.body_w);
         outer.with_layout(Layout::right_to_left(Align::Center), |row| {
-            if modal_button(
-                row,
-                meta,
-                ModalButtonSpec {
-                    widget_id: "modal.ok",
-                    label: import_lbl,
-                    command_id: None,
-                    selected: false,
-                    primary: true,
-                    enabled: can_import,
-                    disabled_reason,
-                    ranked: true,
-                },
-                tokens,
-            )
-            .clicked()
-            {
+            let ok_spec = ModalButtonSpec {
+                widget_id: "modal.ok",
+                label: import_lbl,
+                command_id: None,
+                selected: false,
+                primary: true,
+                enabled: can_import,
+                disabled_reason,
+                ranked: true,
+            };
+            if modal_button(row, meta, ok_spec, tokens).clicked() {
                 sh.intents.push(UiIntent::CommitImportDataPreview);
             }
-
-            if modal_button(
-                row,
-                meta,
-                ModalButtonSpec {
-                    widget_id: "modal.cancel",
-                    label: cancel_lbl,
-                    command_id: None,
-                    selected: false,
-                    primary: false,
-                    enabled: true,
-                    disabled_reason: None,
-                    ranked: true,
-                },
-                tokens,
-            )
-            .clicked()
-            {
+            let cancel_spec = ModalButtonSpec {
+                widget_id: "modal.cancel",
+                label: cancel_lbl,
+                command_id: None,
+                selected: false,
+                primary: false,
+                enabled: true,
+                disabled_reason: None,
+                ranked: true,
+            };
+            if modal_button(row, meta, cancel_spec, tokens).clicked() {
                 sh.intents.push(UiIntent::CloseImportDataPreview);
             }
         });
@@ -1178,22 +1185,7 @@ fn render_callout_box(ui: &mut Ui, meta: &mut FrameInspectMeta, tokens: &Tokens,
                 let copy_tip = tr(tokens.locale, "status.copy_message");
                 let copy_resp = ui_kit::icon_button(box_ui, super::icons::IconId::Copy, copy_tip, false, tokens.metrics.min_hit_target_pt);
                 let copy_wid = format!("{widget_id}.copy");
-                meta.record_response(
-                    box_ui,
-                    &copy_resp,
-                    crate::egui_shell::FrameInspectEntryInput {
-                        widget_id: &copy_wid,
-                        role: "button",
-                        label: copy_tip,
-                        command_id: None,
-                        value: None,
-                        enabled: true,
-                        disabled_reason: None,
-                        z_layer: crate::ZLayer::ModalDialog,
-                        ellipsized: false,
-                        full_label: None,
-                    },
-                );
+                meta.record_response(box_ui, &copy_resp, crate::egui_shell::FrameInspectEntryInput::modal(&copy_wid, "button", copy_tip, None, true));
                 if copy_resp.clicked() {
                     box_ui.ctx().copy_text(message.to_owned());
                 }
@@ -1203,17 +1195,14 @@ fn render_callout_box(ui: &mut Ui, meta: &mut FrameInspectMeta, tokens: &Tokens,
 
 fn format_table_summary(table: &SpreadsheetPreviewTable, locale: &str) -> String {
     let kind_lbl = table.resolved_kind.map_or_else(|| tr(locale, "import_preview.table_generic"), |k| table_kind_label(locale, k));
-    let mut parts = vec![
-        table.sheet_title.clone(),
-        kind_lbl.to_owned(),
-        format!(
-            "{} {} × {} {}",
-            table.total_rows,
-            tr(locale, "import_preview.unit.rows"),
-            table.total_cols,
-            tr(locale, "import_preview.unit.columns")
-        ),
-    ];
+    let dims = format!(
+        "{} {} × {} {}",
+        table.total_rows,
+        tr(locale, "import_preview.unit.rows"),
+        table.total_cols,
+        tr(locale, "import_preview.unit.columns")
+    );
+    let mut parts = vec![table.sheet_title.clone(), kind_lbl.to_owned(), dims];
     if table.emitted_sheet_count > 1 {
         parts.push(format!("{} {}", table.emitted_sheet_count, tr(locale, "import_preview.unit.sheets_total")));
     }

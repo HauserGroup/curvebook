@@ -425,7 +425,7 @@ pub(in crate::egui_shell::welcome_hub) fn build_starter_template_bytes(template_
         }
         "kaplan_meier_cohort" => {
             let surv = SurvivalTable::new(2, 16).map_err(|e| e.to_string())?;
-            ("Kaplan-Meier Cohort", TableArchetype::Survival(surv))
+            ("Kaplan–Meier Cohort", TableArchetype::Survival(surv))
         }
         _ => {
             let grp = GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 3).map_err(|e| e.to_string())?;

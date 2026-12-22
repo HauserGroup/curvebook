@@ -465,6 +465,8 @@ pub(super) fn render_find_replace_modal(
         intents.push(UiIntent::CloseFindReplace);
     }
 
+    let mut enter_in_query = false;
+    let mut shift_enter_in_query = false;
     let capture = show_scrolled_modal(
         ctx,
         meta,
@@ -480,9 +482,9 @@ pub(super) fn render_find_replace_modal(
             body_max_h: (max_h - 108.0).max(90.0),
             footer_separator: true,
         },
-        &mut (&mut *state, &mut *intents),
+        &mut (&mut *state, &mut *intents, &mut enter_in_query, &mut shift_enter_in_query),
         |_, _, _| {},
-        |ui, meta, (state, _)| {
+        |ui, meta, (state, _, enter_in_query, shift_enter_in_query)| {
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(body_w);
                 ui.label(tr(locale, "find.label.find"));
@@ -492,6 +494,13 @@ pub(super) fn render_find_replace_modal(
                             .desired_width((body_w - 110.0).max(120.0)),
                     )
                 });
+                if q_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if ui.input(|i| i.modifiers.shift) {
+                        **shift_enter_in_query = true;
+                    } else {
+                        **enter_in_query = true;
+                    }
+                }
                 FormCtx::modal(ui, tokens, meta).record_input(
                     &q_resp,
                     "find_replace.query",
@@ -545,7 +554,7 @@ pub(super) fn render_find_replace_modal(
             let s_resp = ui.label(&status_txt);
             FormCtx::modal(ui, tokens, meta).record_text(&s_resp, "find_replace.status", &status_txt);
         },
-        |ui, meta, (state, intents)| {
+        |ui, meta, (state, intents, _, _)| {
             let can_search = !state.find_replace.find_query.is_empty();
             let find_prev_lbl = tr(locale, "find.btn.previous");
             let find_lbl = tr(locale, "find.btn.next");
@@ -555,8 +564,8 @@ pub(super) fn render_find_replace_modal(
                 ui,
                 meta,
                 body_w,
-                &[find_prev_lbl, find_lbl],
-                &[cancel_lbl, replace_lbl],
+                &[find_prev_lbl, replace_lbl],
+                &[cancel_lbl, find_lbl],
                 tokens,
                 &mut (&mut **state, &mut **intents),
                 |ui, meta, (state, intents)| {
@@ -581,8 +590,8 @@ pub(super) fn render_find_replace_modal(
                         ui,
                         meta,
                         AppBtn {
-                            widget_id: "find_replace.find",
-                            label: find_lbl,
+                            widget_id: "find_replace.replace_all",
+                            label: replace_lbl,
                             command_id: None,
                             selected: false,
                             enabled: can_search,
@@ -593,7 +602,7 @@ pub(super) fn render_find_replace_modal(
                     .clicked()
                     {
                         intents.push(UiIntent::ExecuteFindReplace {
-                            replace_all: false,
+                            replace_all: true,
                             find_query: state.find_replace.find_query.clone(),
                             replace_with: state.find_replace.replace_with.clone(),
                             match_case: state.find_replace.match_case,
@@ -623,8 +632,8 @@ pub(super) fn render_find_replace_modal(
                         ui,
                         meta,
                         AppBtn {
-                            widget_id: "find_replace.replace_all",
-                            label: replace_lbl,
+                            widget_id: "find_replace.find",
+                            label: find_lbl,
                             command_id: None,
                             selected: true,
                             enabled: can_search,
@@ -635,7 +644,7 @@ pub(super) fn render_find_replace_modal(
                     .clicked()
                     {
                         intents.push(UiIntent::ExecuteFindReplace {
-                            replace_all: true,
+                            replace_all: false,
                             find_query: state.find_replace.find_query.clone(),
                             replace_with: state.find_replace.replace_with.clone(),
                             match_case: state.find_replace.match_case,
@@ -647,10 +656,14 @@ pub(super) fn render_find_replace_modal(
         },
     );
 
-    if !state.find_replace.find_query.is_empty() && !ctx.egui_wants_keyboard_input() {
-        if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::SHIFT, Key::Enter) {
+    if !state.find_replace.find_query.is_empty() {
+        let do_prev = shift_enter_in_query
+            || (!ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::SHIFT, Key::Enter));
+        let do_next = enter_in_query
+            || (!ctx.egui_wants_keyboard_input() && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter));
+        if do_prev {
             push_find_previous_on_active_sheet(app, state, intents);
-        } else if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, egui::Modifiers::NONE, Key::Enter) {
+        } else if do_next {
             intents.push(UiIntent::ExecuteFindReplace {
                 replace_all: false,
                 find_query: state.find_replace.find_query.clone(),
