@@ -685,7 +685,7 @@ pub(in crate::egui_shell) fn render_horizontal_line_comparison_popup(
     let Some(readout) = state.compare_horizontal_cached.as_ref().filter(|c| &c.sheet_id == sheet_id).cloned() else {
         return;
     };
-    let pop_w = (anchor_rect.width() - 16.0).clamp_or_lo(240.0, 560.0);
+    let pop_w = (anchor_rect.width() - 16.0).clamp_or_lo(240.0, crate::egui_shell::ui_kit::PROSE_MAX_WIDTH_PT);
     let pop_x = anchor_rect.left() + 8.0;
     let (pivot, pop_pos) = if above {
         (egui::Align2::LEFT_BOTTOM, pos2(pop_x, (anchor_rect.top() - 4.0).max(48.0)))
@@ -694,9 +694,10 @@ pub(in crate::egui_shell) fn render_horizontal_line_comparison_popup(
     };
 
     let mut close_clicked = false;
-    // popup-size-exempt: bounded diagnostic readout card (width clamped 240..560pt, viewport-constrained, non-menu popover)
+    // popup-size-exempt: bounded diagnostic readout card (width clamped 240..540pt, viewport-constrained, non-menu popover)
     let area_resp = egui::Area::new(Id::unique(("results_compare_horizontal", sheet_id.as_str())))
         .order(egui::Order::Foreground)
+        .fade_in(false)
         .pivot(pivot)
         .fixed_pos(pop_pos)
         .constrain_to(ui.ctx().content_rect().shrink(4.0))

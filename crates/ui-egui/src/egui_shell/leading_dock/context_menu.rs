@@ -578,6 +578,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     let mut spec = ModalShellSpec::new(Id::unique("nav_delete_confirm_modal"), "dialog.nav_delete_confirm", &heading);
     spec.min_size = egui::Vec2::new(modal_w, 0.0);
     spec.max_size = egui::Vec2::new(modal_w, 0.0);
+    spec.use_window_frame = true;
     spec.header_bottom_space = tokens.metrics.space_md;
     spec.footer_separator = true;
 
@@ -595,7 +596,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
                 ui.add(egui::Label::new(intro).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for item_title in confirm.titles.iter().take(6) {
-                    ui.add(egui::Label::new(format!("• {item_title}")).wrap());
+                    ui.add(egui::Label::new(format!("– {item_title}")).wrap());
                 }
             } else {
                 let intro = tr(locale, "nav.ctx.delete_single_intro").replace("{title}", &confirm.title);
@@ -606,7 +607,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
                 ui.add(egui::Label::new(tr(locale, "nav.ctx.delete_dependents_heading")).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, dep_title) in &confirm.dependents {
-                    ui.add(egui::Label::new(format!("• {dep_title}")).wrap());
+                    ui.add(egui::Label::new(format!("– {dep_title}")).wrap());
                 }
             }
             if !confirm.affected_surviving.is_empty() {
@@ -614,14 +615,15 @@ pub(crate) fn render_navigator_delete_confirm_modal(
                 ui.add(egui::Label::new(tr(locale, "nav.ctx.delete_affected_heading")).wrap());
                 ui.add_space(tokens.metrics.space_xs);
                 for (_, aff_title) in &confirm.affected_surviving {
-                    ui.add(egui::Label::new(format!("• {aff_title}")).wrap());
+                    ui.add(egui::Label::new(format!("– {aff_title}")).wrap());
                 }
             }
             ui.add_space(tokens.metrics.space_md);
             ui.add(egui::Label::new(egui::RichText::new(tr(locale, "nav.ctx.delete_undo_hint")).small().color(tokens.text_muted)).wrap());
         },
         |ui, meta, (close_ref, exec_ref)| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let wrap_footer = ui.ctx().content_rect().width() < 640.0;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(wrap_footer), |ui| {
                 ui.spacing_mut().item_spacing.x = tokens.metrics.space_md;
                 let (_, delete_clicked) = button(
                     ui,
@@ -666,6 +668,7 @@ pub(crate) fn render_navigator_delete_confirm_modal(
     }
     if close_confirm && (!execute_delete || !dependents_changed) {
         state.delete_confirm = None;
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
     }
     capture
 }

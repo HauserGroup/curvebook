@@ -95,7 +95,7 @@ Undo/redo history lives only in the active session and is not written to `.curve
 
 ### Named in-file checkpoints {#named-checkpoints}
 
-Named checkpoints (**File › Checkpoints › Create Checkpoint**) store milestone snapshots inside the project archive so they persist across sessions. Each project supports up to 32 created checkpoints (and opens existing archives with up to 64).
+Named checkpoints (**File › Checkpoints › Create Checkpoint…**) store milestone snapshots inside the project archive so they persist across sessions. Each project supports up to 32 created checkpoints (and opens existing archives with up to 64).
 
 Every checkpoint records a name, optional note, UTC timestamp, and validated project snapshot. Restoring a checkpoint enforces archive size limits and records a single undoable step in the current session.
 

@@ -117,7 +117,7 @@ fn sheet_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
     let new_sheet_btn = b.ui_act("toolbar.new_sheet", IconId::StackPlus, tr(locale, "toolbar.group.sheet"), "", true, false).with_dropdown(vec![
         b.cmd_opt(
             "toolbar.new_sheet.data",
-            tr(locale, "menu.insert.new_data_table"),
+            tr(locale, "toolbar.new_data_table"),
             "sheet.createData",
             true,
             json!({ "kind": "column", "cols": 3, "rows": 8 }),
@@ -239,12 +239,13 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
         None
     };
 
-    let analyze_opts = b.ui_act("toolbar.analyze.options", IconId::CurvePlus, tr(locale, "menu.analyze"), "", true, false).with_dropdown(vec![
-        b.cmd_opt("toolbar.analyze.dialog", tr(locale, "menu.analyze"), "ui.analyze.open", false, json!({}), None),
-        b.cmd_opt("toolbar.analyze.apply_pipeline", tr(locale, "toolbar.apply_pipeline"), "ui.applyPipeline.open", false, json!({}), None),
-        b.cmd_opt("toolbar.analyze.clone_pipeline", tr(locale, "toolbar.clone"), "ui.clonePipeline.open", false, json!({}), None),
-        b.cmd_opt("toolbar.analyze.power", tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", false, json!({}), None),
-    ]);
+    let analyze_opts =
+        b.ui_act("toolbar.analyze.options", IconId::CurvePlus, tr(locale, "toolbar.analyze_options"), "", true, false).with_dropdown(vec![
+            b.cmd_opt("toolbar.analyze.dialog", tr(locale, "menu.analyze"), "ui.analyze.open", false, json!({}), None),
+            b.cmd_opt("toolbar.analyze.apply_pipeline", tr(locale, "toolbar.apply_pipeline"), "ui.applyPipeline.open", false, json!({}), None),
+            b.cmd_opt("toolbar.analyze.clone_pipeline", tr(locale, "toolbar.clone"), "ui.clonePipeline.open", false, json!({}), None),
+            b.cmd_opt("toolbar.analyze.power", tr(locale, "cmd.ui.powerWizard.open"), "ui.powerWizard.open", false, json!({}), None),
+        ]);
     let analyze_split =
         b.ui_act("toolbar.analyze", IconId::CurvePlus, tr(locale, "menu.analyze"), "ui.analyze.open", true, primary_analyze).split_with(analyze_opts);
 
@@ -276,7 +277,7 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
             .ui_act_with(
                 "toolbar.recalculate.options",
                 IconId::ArrowsClockwise,
-                tr(locale, "cmd.analysis.run"),
+                tr(locale, "toolbar.recalculate_options"),
                 "",
                 UiActOpts::enabled(recalc_enabled).reason(edit_reason),
             )
@@ -298,7 +299,7 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
                 IconId::ArrowsClockwise,
                 tr(locale, "cmd.analysis.run"),
                 "analysis.run",
-                EngActOpts::new(recalc_enabled, json!({ "sheet_id": rs_id.as_ref().map(SheetId::as_str) })),
+                EngActOpts::new(recalc_enabled, json!({ "sheet_id": rs_id.as_ref().map(SheetId::as_str) })).reason(edit_reason),
             )
             .split_with(recalc_opts);
         let clone_btn = b.ui_act("toolbar.clone_pipeline", IconId::FlowArrow, tr(locale, "toolbar.clone"), "ui.clonePipeline.open", true, false);
@@ -318,35 +319,33 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
         // Row 1: `Source Data / Graph Options ▾` (Neutral)
         let go_source_btn =
             b.ui_act("toolbar.go_to_source_data", IconId::Table, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false);
-        let graph_options = b.ui_act("toolbar.graph_options", IconId::Ruler, tr(locale, "toolbar.overflow"), "", true, false).with_dropdown(
-            [
-                b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
-                b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
-                b.cmd_opt(
-                    "toolbar.graph_options.update_figure_style",
-                    tr(locale, "cmd.ui.graph.updateFigureStyle"),
-                    "ui.graph.updateFigureStyle",
-                    false,
-                    json!({}),
-                    None,
-                ),
-            ]
-            .into_iter()
-            .chain(size_dropdown_btn(ctx).dropdown_items)
-            .chain([
-                band_item_to_dropdown_opt(&go_source_btn),
-                b.cmd_opt("toolbar.graph_change_data.family", tr(locale, "cmd.ui.family.goToSource"), "ui.family.goToSource", false, json!({}), None),
-                b.cmd_opt(
-                    "toolbar.graph_change_data.bubble",
-                    tr(locale, "cmd.ui.graph.bubblePlot.open"),
-                    "ui.graph.bubblePlot.open",
-                    false,
-                    json!({}),
-                    None,
-                ),
-            ])
-            .collect(),
-        );
+        let graph_options =
+            b.ui_act("toolbar.graph_options", IconId::Ruler, tr(locale, "toolbar.source_data_options"), "", true, false).with_dropdown(
+                [
+                    band_item_to_dropdown_opt(&go_source_btn),
+                    b.cmd_opt(
+                        "toolbar.graph_change_data.bubble",
+                        tr(locale, "cmd.ui.graph.bubblePlot.open"),
+                        "ui.graph.bubblePlot.open",
+                        false,
+                        json!({}),
+                        None,
+                    ),
+                    b.cmd_opt("toolbar.graph_options.grid", tr(locale, "cmd.ui.gridOverlay.toggle"), "ui.gridOverlay.toggle", false, json!({}), None),
+                    b.cmd_opt("toolbar.graph_options.rulers", tr(locale, "cmd.ui.rulers.toggle"), "ui.rulers.toggle", false, json!({}), None),
+                    b.cmd_opt(
+                        "toolbar.graph_options.update_figure_style",
+                        tr(locale, "cmd.ui.graph.updateFigureStyle"),
+                        "ui.graph.updateFigureStyle",
+                        false,
+                        json!({}),
+                        None,
+                    ),
+                ]
+                .into_iter()
+                .chain(size_dropdown_btn(ctx).dropdown_items)
+                .collect(),
+            );
         let change_data_split = b
             .ui_act("toolbar.graph_change_data", IconId::GitFork, tr(locale, "toolbar.source_data"), "ui.graph.goToSourceData", true, false)
             .split_with(graph_options);
@@ -385,7 +384,14 @@ fn analysis_group(ctx: &GroupBuildCtx<'_>, primary_analyze: bool) -> CaptionedGr
     let col2_top = if !quick_btns.is_empty() { quick_btns.remove(0) } else { power_btn };
 
     let apply_pipe_opts = b
-        .ui_act("toolbar.apply_pipeline.options", IconId::WizardHat, tr(locale, "toolbar.apply_pipeline"), "", !doc.data_sheets.is_empty(), false)
+        .ui_act(
+            "toolbar.apply_pipeline.options",
+            IconId::WizardHat,
+            tr(locale, "toolbar.apply_pipeline_options"),
+            "",
+            !doc.data_sheets.is_empty(),
+            false,
+        )
         .with_dropdown(vec![
             b.cmd_opt("toolbar.apply_pipeline.apply", tr(locale, "toolbar.apply_pipeline"), "ui.applyPipeline.open", false, json!({}), None),
             b.cmd_opt("toolbar.apply_pipeline.clone", tr(locale, "toolbar.clone"), "ui.clonePipeline.open", false, json!({}), None),
@@ -601,7 +607,7 @@ fn text_group(ctx: &GroupBuildCtx<'_>) -> CaptionedGroupDef {
         .ui_act_with(
             "toolbar.text_options",
             IconId::TextAa,
-            tr(locale, "toolbar.overflow"),
+            tr(locale, "toolbar.text.font_and_size"),
             "",
             UiActOpts::enabled(text_selected).reason(Some(need_text_reason)),
         )
@@ -824,12 +830,13 @@ fn build_result_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         )
         .disabled_reason(cluster_reason),
     ));
+    let find_btn = b.ui_act("toolbar.sheet_find", IconId::MagnifyingGlass, tr(locale, "menu.edit.find"), "ui.sheet.find", true, false);
     let change_group = CaptionedGroupDef::grid(
         CaptionedGroupId::Change,
         "toolbar.group.change",
         tr(locale, "menu.change").to_owned(),
         IconId::Table,
-        [vec![tab_btn, decimal_btn], vec![sort_dropdown_btn(ctx), append_cluster]],
+        [vec![tab_btn, decimal_btn], vec![find_btn, append_cluster]],
     );
     vec![sheet_group(ctx), analysis_group(ctx, false), interpret_group, change_group]
 }
@@ -870,7 +877,7 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
     // Row 1: `Shapes & Arrows ▾`
     let cld_btn = b.ui_act("toolbar.compact_letter_display", IconId::LettersAbc, "Letters", "ui.graph.compactLetterDisplay", true, false);
     let pairwise_opts =
-        b.ui_act("toolbar.pairwise.options", IconId::PairwiseBrackets, tr(locale, "toolbar.pairwise"), "", true, false).with_dropdown(vec![
+        b.ui_act("toolbar.pairwise.options", IconId::PairwiseBrackets, tr(locale, "toolbar.pairwise_options"), "", true, false).with_dropdown(vec![
             b.cmd_opt("toolbar.pairwise.brackets", tr(locale, "toolbar.pairwise"), "ui.graph.pairwise.open", false, json!({}), None),
             band_item_to_dropdown_opt(&cld_btn),
         ]);
@@ -879,7 +886,7 @@ fn build_graph_groups(ctx: &GroupBuildCtx<'_>) -> Vec<CaptionedGroupDef> {
         .split_with(pairwise_opts);
 
     let shape_opts = b
-        .ui_act("toolbar.draw_shape.options", IconId::Shapes, tr(locale, "toolbar.group.draw"), "", !ctx.active_id_str.is_empty(), false)
+        .ui_act("toolbar.draw_shape.options", IconId::Shapes, tr(locale, "toolbar.draw_options"), "", !ctx.active_id_str.is_empty(), false)
         .with_dropdown(vec![
             b.cmd_opt(
                 "toolbar.draw_shape.arrow",

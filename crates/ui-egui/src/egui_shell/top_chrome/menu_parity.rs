@@ -105,13 +105,14 @@ pub(super) fn render_tier1_menu_bar(
             arc
         });
         let dirty_slot_title = format!("{} •", ctx_in.project_title);
-        let (title_galley, _) = layout_single_line_job(ui.painter(), &dirty_slot_title, 220.0, tokens.text_strong, 12.0);
+        let menu_font_pt = tokens.metrics.font_ui_body_pt;
+        let (title_galley, _) = layout_single_line_job(ui.painter(), &dirty_slot_title, 220.0, tokens.text_strong, menu_font_pt);
         let desired_title_w = (title_galley.size().x + 12.0).clamp_or_lo(48.0, 220.0);
 
         let all_menus_w: f32 = sections
             .iter()
             .map(|sec| {
-                let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, 12.0);
+                let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, menu_font_pt);
                 (galley.size().x + 14.0).clamp_or_lo(32.0, 108.0) + 4.0
             })
             .sum();
@@ -152,8 +153,9 @@ pub(super) fn render_inline_menu_bar(
     let mut visible_count = 0usize;
     let mut acc_w = 0.0_f32;
     let mut measured_widths = Vec::with_capacity(sections.len());
+    let menu_font_pt = tokens.metrics.font_ui_body_pt;
     for sec in sections {
-        let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, 12.0);
+        let (galley, _) = layout_single_line_job(ui.painter(), &sec.title, 96.0, tokens.text_primary, menu_font_pt);
         measured_widths.push((galley.size().x + 14.0).clamp_or_lo(32.0, 108.0));
     }
     for (idx, w) in measured_widths.iter().enumerate() {
@@ -203,7 +205,7 @@ pub(super) fn render_inline_menu_bar(
                     );
                 }
                 let ov_fg = if enabled { tokens.text_primary } else { tokens.text_disabled };
-                let (ov_galley, _) = layout_single_line_job(ui.painter(), overflow_lbl, (overflow_btn_w - 6.0).max(12.0), ov_fg, 12.0);
+                let (ov_galley, _) = layout_single_line_job(ui.painter(), overflow_lbl, (overflow_btn_w - 6.0).max(12.0), ov_fg, menu_font_pt);
                 ui.painter().with_clip_rect(ov_resp.rect.shrink(2.0)).galley(
                     Pos2::new(ov_resp.rect.center().x - ov_galley.size().x * 0.5, ov_resp.rect.center().y - ov_galley.size().y * 0.5),
                     ov_galley,
@@ -212,7 +214,13 @@ pub(super) fn render_inline_menu_bar(
                 if first_menu_id.is_none() {
                     first_menu_id = Some(ov_resp.id);
                 }
-                let ak_lbl = tr(&app.locale, "toolbar.overflow").to_owned();
+                let ov_lbl_text = tr(&app.locale, "toolbar.overflow");
+                let ov_resp = crate::egui_shell::ui_kit::show_tooltip(
+                    &ov_resp,
+                    tokens,
+                    TooltipSpec { title: ov_lbl_text, shortcut: None, summary: None, disabled_reason: modal_reason(enabled) },
+                );
+                let ak_lbl = ov_lbl_text.to_owned();
                 ov_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_lbl.clone()));
                 meta.record_response(
                     ui,
@@ -363,8 +371,9 @@ fn render_top_menu_button(
     intents: &mut PendingUiIntents,
 ) -> egui::Id {
     let TopMenuButtonSpec { app, tokens, sec, sec_w, enabled, live } = spec;
-    let (galley, ellipsized) = layout_single_line_job(ui.painter(), &sec.title, (sec_w - 10.0).max(16.0), tokens.text_primary, 12.0);
-    let resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(Vec2::new(sec_w, 22.0), Sense::click())).inner;
+    let (galley, ellipsized) =
+        layout_single_line_job(ui.painter(), &sec.title, (sec_w - 10.0).max(16.0), tokens.text_primary, tokens.metrics.font_ui_body_pt);
+    let resp = ui.add_enabled_ui(enabled, |ui| ui.allocate_response(Vec2::new(sec_w, tokens.metrics.min_hit_target_pt), Sense::click())).inner;
     let is_open = enabled && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let bg = if is_open {
         tokens.active_bg
@@ -519,12 +528,20 @@ fn record_menu_popup_response(ui: &egui::Ui, resp: &egui::Response, meta: &mut F
     );
 }
 
-fn menu_section_header_color(tokens: &crate::egui_shell::Tokens) -> Color32 {
-    match tokens.mode {
-        crate::theme::UiThemeMode::HighContrast => tokens.text_muted,
-        crate::theme::UiThemeMode::Light => tokens.text_muted.lerp_to_gamma(tokens.text_disabled, 0.62),
-        crate::theme::UiThemeMode::Dark => tokens.text_muted.lerp_to_gamma(tokens.text_disabled, 0.45),
+fn attach_menu_item_a11y(ui: &egui::Ui, resp: &egui::Response, label: &str, enabled: bool, checked: Option<bool>) {
+    let ak_lbl = label.to_owned();
+    if let Some(is_checked) = checked {
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, enabled, is_checked, ak_lbl.clone()));
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_toggled(if is_checked { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
+        });
+    } else {
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::MenuItem, enabled, ak_lbl.clone()));
     }
+}
+
+const fn menu_section_header_color(tokens: &crate::egui_shell::Tokens) -> Color32 {
+    tokens.text_muted
 }
 
 fn render_menu_section_header(
@@ -636,10 +653,12 @@ fn render_section_menu_nodes(
             InWindowMenuNode::Submenu { id, title, children } => {
                 if flatten_submenus {
                     let flat_children = flatten_nodes_for_overflow(children);
-                    let wid = format!("menu.section.{section_key}.{header_counter}");
-                    header_counter += 1;
-                    render_menu_section_header(ui, mctx.tokens, title, reserve_check_gutter, emitted_any, meta, &wid);
-                    emitted_any = true;
+                    if !matches!(flat_children.first(), Some(InWindowMenuNode::SectionHeader(_))) {
+                        let wid = format!("menu.section.{section_key}.{header_counter}");
+                        header_counter += 1;
+                        render_menu_section_header(ui, mctx.tokens, title, reserve_check_gutter, emitted_any, meta, &wid);
+                        emitted_any = true;
+                    }
                     pending_separator = false;
                     render_section_menu_nodes(ui, mctx, id, &flat_children, true, meta, intents);
                     continue;
@@ -711,7 +730,7 @@ fn render_submenu_variant_items(
                 true
             };
         let v_disabled_reason = if !v_enabled {
-            disabled_reason.or_else(|| (item.command_id == "ui.split.toggle").then(|| split_variant_disabled_reason(variant)).flatten())
+            disabled_reason.or_else(|| (item.command_id == "ui.split.toggle").then(|| split_variant_disabled_reason(mctx.locale, variant)).flatten())
         } else {
             None
         };
@@ -732,6 +751,7 @@ fn render_submenu_variant_items(
             btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, v_enabled));
         }
         let mut resp = ui.add_enabled(v_enabled, btn);
+        attach_menu_item_a11y(ui, &resp, v_label, v_enabled, is_selected);
         if item.command_id == "sheet.setColorTag"
             && variant != "clear"
             && let Some((_, rgba)) =
@@ -792,6 +812,7 @@ fn render_locale_option_row(
     let display_caption = if is_selected { format!("✓ {caption}") } else { format!("    {caption}") };
     let btn = egui_button(ui, display_caption, ButtonRole::Ghost, false).min_size(Vec2::new(0.0, ctx.row_height_pt));
     let mut opt_resp = ui.add_enabled(ctx.item.enabled, btn);
+    attach_menu_item_a11y(ui, &opt_resp, &caption, ctx.item.enabled, Some(is_selected));
     opt_resp = show_menu_item_tooltip(
         &opt_resp,
         ctx.mctx.tokens,
@@ -1017,6 +1038,7 @@ fn render_menu_leaf_item(
         btn = btn.shortcut_text(shortcut_rich_text(mctx.tokens, sc, item.enabled));
     }
     let mut resp = ui.add_enabled(item.enabled, btn);
+    attach_menu_item_a11y(ui, &resp, &item.label, item.enabled, is_checked);
     resp = show_menu_item_tooltip(
         &resp,
         mctx.tokens,

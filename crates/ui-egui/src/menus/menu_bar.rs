@@ -94,7 +94,9 @@ fn push_os_adaptive_app_item(
 }
 
 fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandTooltip> {
-    let has_sheet = app.document().total_sheet_count() > 0;
+    let doc = app.document();
+    let has_sheet = doc.total_sheet_count() > 0;
+    let active_data_editable = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen);
     match command_id {
         "file.open_unpacked_dir" => Some(CommandTooltip {
             command_id: "file.open_unpacked_dir",
@@ -130,7 +132,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             summary: "Copy the selected table cells to the clipboard and clear them.",
             beginner: "Cut the current grid cell selection onto the clipboard.",
             menu_path: "Edit/Cut",
-            enabled: has_sheet,
+            enabled: active_data_editable,
             read_only: false,
             destructive: false,
             needs_consent: false,
@@ -159,7 +161,7 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             summary: "Paste tabular values from the clipboard into the active sheet.",
             beginner: "Paste clipboard text or TSV rows starting at the selected cell.",
             menu_path: "Edit/Paste",
-            enabled: has_sheet,
+            enabled: active_data_editable,
             read_only: false,
             destructive: false,
             needs_consent: false,
@@ -229,7 +231,7 @@ fn submenu_node(id: &'static str, label_key: &'static str, app: &UiApp, children
 fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.project")));
-    push_action(&mut nodes, app, "project.new", Some("menu.file.new_project"));
+    push_action(&mut nodes, app, "file.new", Some("menu.file.new_project"));
     push_action(&mut nodes, app, "project.open", Some("menu.file.open"));
     push_action(&mut nodes, app, "file.open_unpacked_dir", Some("menu.file.open_unpacked_dir"));
     push_action(&mut nodes, app, "ui.project.openExample", Some("menu.file.open_example"));
@@ -270,8 +272,8 @@ fn build_file_menu(app: &UiApp) -> CuratedMenuSection {
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.templates_checkpoints")));
     let mut checkpoint_children = Vec::new();
-    push_action(&mut checkpoint_children, app, "project.createCheckpoint", None);
-    push_action(&mut checkpoint_children, app, "project.listCheckpoints", None);
+    push_action(&mut checkpoint_children, app, "project.createCheckpoint", Some("menu.file.create_checkpoint"));
+    push_action(&mut checkpoint_children, app, "project.listCheckpoints", Some("menu.file.list_checkpoints"));
     nodes.push(submenu_node("menu.file.checkpoints", "menu.file.checkpoints", app, checkpoint_children));
     push_action(&mut nodes, app, "project.saveTemplate", Some("menu.file.save_template"));
     push_action(&mut nodes, app, "project.instantiateTemplate", Some("menu.file.new_from_template"));
@@ -325,6 +327,7 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.clipboard")));
     push_action(&mut nodes, app, "edit.cut", Some("menu.edit.cut"));
     push_action(&mut nodes, app, "edit.copy", Some("menu.edit.copy"));
+    push_action(&mut nodes, app, "edit.copyGraphStyle", None);
     push_action(&mut nodes, app, "edit.paste", Some("menu.edit.paste"));
     let mut paste_special_children = Vec::new();
     push_action(&mut paste_special_children, app, "table.paste", Some("menu.edit.paste_with_options"));
@@ -334,7 +337,6 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut paste_special_children, app, "edit.pasteResultTable", None);
     push_action(&mut paste_special_children, app, "edit.pasteImage", None);
     paste_special_children.push(CuratedMenuNode::Separator);
-    push_action(&mut paste_special_children, app, "edit.copyGraphStyle", None);
     push_action(&mut paste_special_children, app, "edit.pasteGraphStyle", None);
     nodes.push(submenu_node("menu.edit.paste_special", "menu.edit.paste_special", app, paste_special_children));
     push_action(&mut nodes, app, "ui.table.clear", None);
@@ -355,7 +357,6 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.sheet")));
     let active_frozen = app.document().active_sheet_id.as_ref().is_some_and(|id| app.document().is_sheet_frozen(id));
     push_action(&mut nodes, app, if active_frozen { "sheet.unfreeze" } else { "sheet.freeze" }, None);
-    push_action(&mut nodes, app, "sheet.setColorTag", None);
     push_action(&mut nodes, app, "ui.sheet.rename.open", None);
     push_action(&mut nodes, app, "sheet.delete", None);
     push_os_adaptive_app_item(&mut nodes, app, "app.preferences", Some("menu.edit.settings"), true);
@@ -364,13 +365,12 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
 
 fn build_view_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.panels")));
     push_action(&mut nodes, app, "ui.palette.open", Some("menu.view.command_palette"));
-    nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.navigator.toggle", Some("menu.view.navigator"));
     push_action(&mut nodes, app, "ui.inspector.toggle", Some("menu.view.inspector"));
-    nodes.push(CuratedMenuNode::Separator);
     push_action(&mut nodes, app, "ui.gallery.toggle", Some("w5.gallery.status_prefix"));
-    nodes.push(CuratedMenuNode::Separator);
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.canvas")));
     push_action(&mut nodes, app, "ui.rulers.toggle", None);
     push_action(&mut nodes, app, "ui.gridOverlay.toggle", None);
     push_action(&mut nodes, app, "ui.view.rowTitles.toggle", None);
@@ -381,10 +381,10 @@ fn build_view_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut zoom_children, app, "ui.zoom.fitSheet", Some("menu.view.zoom_fit"));
     push_action(&mut zoom_children, app, "view.zoomActualSize", None);
     nodes.push(submenu_node("menu.view.zoom", "menu.view.zoom", app, zoom_children));
-    nodes.push(CuratedMenuNode::Separator);
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.appearance")));
     push_action(&mut nodes, app, "ui.theme.set", Some("menu.view.theme"));
     push_action(&mut nodes, app, "ui.previewFilter.set", None);
-    push_action(&mut nodes, app, "ui.locale.set", None);
+    push_action(&mut nodes, app, "ui.locale.set", Some("prefs.cat.language"));
     CuratedMenuSection { menu_key: "menu.view", title: app.tr("menu.view"), nodes }
 }
 
@@ -426,14 +426,15 @@ fn build_insert_menu(app: &UiApp) -> CuratedMenuSection {
 
 fn build_analyze_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.analysis")));
     push_action(&mut nodes, app, "ui.analyze.open", Some("menu.analyze.analyze"));
     push_action(&mut nodes, app, "ui.editParams.open", Some("menu.analyze.change_params"));
     push_action(&mut nodes, app, "analysis.retargetData", Some("menu.analyze.change_data"));
     push_action(&mut nodes, app, "ui.applyPipeline.open", Some("menu.analyze.apply_pipeline"));
-    nodes.push(CuratedMenuNode::Separator);
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.run_design")));
     push_action(&mut nodes, app, "project.recalculate", Some("menu.analyze.run_all"));
     push_action(&mut nodes, app, "ui.powerWizard.open", None);
-    nodes.push(CuratedMenuNode::Separator);
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.results")));
     push_action(&mut nodes, app, "ui.result.inspectDiagnostics", None);
     push_action(&mut nodes, app, "ui.result.copyMethodsReport", None);
     push_action(&mut nodes, app, "ui.result.appendClusterColumn", None);
@@ -448,7 +449,6 @@ fn build_change_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.table.randomSampleRows", Some("menu.data.random_sample"));
     push_action(&mut nodes, app, "ui.table.decimalFormat.open", None);
     push_action(&mut nodes, app, "ui.table.recodeLevels.open", None);
-    push_action(&mut nodes, app, "ui.info.removeConstant", None);
 
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.graph")));
     push_action(&mut nodes, app, "ui.changeGraphType.open", Some("menu.graph.change_type"));
@@ -464,7 +464,10 @@ fn build_change_menu(app: &UiApp) -> CuratedMenuSection {
     let mut object_children = Vec::new();
     push_action(&mut object_children, app, "ui.embeddedTable.format.open", None);
     push_action(&mut object_children, app, "ui.image.format.open", None);
-    nodes.push(submenu_node("menu.change.object", "menu.insert.object", app, object_children));
+    nodes.push(submenu_node("menu.change.object", "menu.change.object", app, object_children));
+
+    nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.info_sheet")));
+    push_action(&mut nodes, app, "ui.info.removeConstant", None);
     CuratedMenuSection { menu_key: "menu.change", title: app.tr("menu.change"), nodes }
 }
 
@@ -492,6 +495,7 @@ fn build_family_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut nodes, app, "ui.family.goToSource", None);
     push_action(&mut nodes, app, "ui.family.goToDownstream", None);
     nodes.push(CuratedMenuNode::Separator);
+    push_action(&mut nodes, app, "sheet.setColorTag", None);
     push_action(&mut nodes, app, "ui.sheet.reorder.open", None);
     CuratedMenuSection { menu_key: "menu.family", title: app.tr("menu.family"), nodes }
 }

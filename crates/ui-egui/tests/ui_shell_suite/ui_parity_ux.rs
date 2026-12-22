@@ -514,3 +514,45 @@ fn result_banners_and_notes_are_quiet_non_prescriptive_and_stay_dismissed() {
         "dismissed ambiguity callout must stay dismissed after switching sheets"
     );
 }
+
+#[test]
+fn portfolio_gallery_sort_and_filter_dropdown_options_expose_accesskit_listbox_options() {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.nav.gallery.open = true;
+    app.sync_views();
+    let mut driver = make_shell_driver(app, ViewportMetrics::new(1440.0, 900.0, 1.0));
+    driver.run_settled();
+
+    // Sort dropdown options must emit AccessKit Role::ListBoxOption with label and selected state.
+    driver.click_widget_id("gallery.sort").expect("open gallery.sort");
+    let sort_tree = driver.accesskit_tree().expect("sort AccessKit tree");
+    let sort_opts: Vec<_> = driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("gallery.sort.")).collect();
+    assert!(sort_opts.len() >= 3, "expected sort dropdown options");
+    let mut sort_selected_count = 0usize;
+    for opt in &sort_opts {
+        let (_, ak) = sort_tree.nodes.iter().find(|(id, _)| *id == opt.accesskit_id).expect("sort option AccessKit node");
+        assert_eq!(ak.role(), egui::accesskit::Role::ListBoxOption, "sort option `{}` must use Role::ListBoxOption", opt.widget_id);
+        assert!(ak.label().is_some_and(|l| !l.trim().is_empty()), "sort option `{}` must have non-empty AccessKit label", opt.widget_id);
+        if ak.is_selected() == Some(true) {
+            sort_selected_count += 1;
+        }
+    }
+    assert_eq!(sort_selected_count, 1, "exactly one sort option must report selected=true in AccessKit");
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+
+    // Filter dropdown options must emit AccessKit Role::ListBoxOption with label and selected state.
+    driver.click_widget_id("gallery.filter").expect("open gallery.filter");
+    let filter_tree = driver.accesskit_tree().expect("filter AccessKit tree");
+    let filter_opts: Vec<_> = driver.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("gallery.filter.")).collect();
+    assert_eq!(filter_opts.len(), 6, "expected 6 gallery filter options");
+    let mut filter_selected_count = 0usize;
+    for opt in &filter_opts {
+        let (_, ak) = filter_tree.nodes.iter().find(|(id, _)| *id == opt.accesskit_id).expect("filter option AccessKit node");
+        assert_eq!(ak.role(), egui::accesskit::Role::ListBoxOption, "filter option `{}` must use Role::ListBoxOption", opt.widget_id);
+        assert!(ak.label().is_some_and(|l| !l.trim().is_empty()), "filter option `{}` must have non-empty AccessKit label", opt.widget_id);
+        if ak.is_selected() == Some(true) {
+            filter_selected_count += 1;
+        }
+    }
+    assert_eq!(filter_selected_count, 1, "exactly one filter option must report selected=true in AccessKit");
+}

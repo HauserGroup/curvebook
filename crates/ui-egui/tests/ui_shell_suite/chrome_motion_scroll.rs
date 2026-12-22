@@ -796,3 +796,127 @@ fn modal_escape_restores_opener_focus_and_hygiene_invariants_hold() -> Result<()
     assert!(!cvd_zh.trim().is_empty() && cvd_zh != "inspector.cvd.normal", "zh-CN cvd label must resolve from catalog: {cvd_zh}");
     Ok(())
 }
+
+#[test]
+fn command_palette_traps_tab_focus_and_restores_opener_on_escape() -> TestRes {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.host_draws_menu_bar = false;
+    let ctx = egui::Context::default();
+    let vp = egui::vec2(1280.0, 800.0);
+    let mut opener_id = None;
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(0.0), ..Default::default() }, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+            opener_id = meta.find_by_widget_id("toolbar.analyze").map(|e| e.egui_id);
+            app.egui_views = views;
+        });
+    out.textures_delta.clear();
+    let opener_id = opener_id.ok_or("missing toolbar.analyze opener")?;
+    ctx.memory_mut(|m| m.request_focus(opener_id));
+    let mut out =
+        ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)), time: Some(0.05), ..Default::default() }, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+            app.egui_views = views;
+        });
+    out.textures_delta.clear();
+
+    app.canvas_dialogs.open_command_palette();
+    app.egui_views.command_palette.just_opened = true;
+    let mut allowed_ids = Vec::new();
+    for step in 0..2 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)),
+                time: Some(0.10 + f64::from(step) * 0.05),
+                ..Default::default()
+            },
+            |ui| {
+                let mut views = std::mem::take(&mut app.egui_views);
+                let mut meta = FrameInspectMeta::default();
+                let mut intents = PendingUiIntents::default();
+                let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+                allowed_ids = meta
+                    .entries
+                    .iter()
+                    .filter(|e| e.widget_id == "palette.query" || e.widget_id.starts_with("palette.scope."))
+                    .map(|e| e.egui_id)
+                    .collect();
+                app.egui_views = views;
+            },
+        );
+        out.textures_delta.clear();
+    }
+    assert!(allowed_ids.len() >= 6, "expected query + 5 scope pills in palette");
+
+    // Tab and Shift+Tab must remain trapped inside the Command Palette focus ring.
+    for (idx, mods) in [egui::Modifiers::NONE, egui::Modifiers::NONE, egui::Modifiers::SHIFT].into_iter().enumerate() {
+        let raw_tab = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)),
+            time: Some(0.25 + (idx as f64) * 0.05),
+            events: vec![egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: mods }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw_tab, |ui| {
+            let mut views = std::mem::take(&mut app.egui_views);
+            let mut meta = FrameInspectMeta::default();
+            let mut intents = PendingUiIntents::default();
+            let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut intents);
+            app.egui_views = views;
+        });
+        out.textures_delta.clear();
+        let focused = ctx.memory(|m| m.focused()).ok_or("focus lost inside Command Palette on Tab")?;
+        assert!(allowed_ids.contains(&focused), "I3.3: Tab escaped Command Palette modal to {focused:?}");
+    }
+
+    // Escape closes Command Palette and restores opener focus.
+    let raw_esc = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vp)),
+        time: Some(0.50),
+        events: vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        ..Default::default()
+    };
+    let mut esc_intents = PendingUiIntents::default();
+    let mut out = ctx.run_ui(raw_esc, |ui| {
+        let mut views = std::mem::take(&mut app.egui_views);
+        let mut meta = FrameInspectMeta::default();
+        let _ = render_egui_shell_frame(ui, &app, &mut views, &mut meta, &mut esc_intents);
+        app.egui_views = views;
+    });
+    out.textures_delta.clear();
+    let _ = esc_intents.commit_all_if_settled(&mut app, false);
+    assert!(!app.has_open_modal(), "Escape must close Command Palette");
+    assert!(ctx.memory(|m| m.has_focus(opener_id)), "I3.2: Escape must restore focus to opener widget");
+    Ok(())
+}
+
+#[test]
+fn progress_modal_exposes_progress_indicator_live_polite_escape_cancel_and_disabled_reason() -> TestRes {
+    let mut app = ShellFixture::rich_workspace_app();
+    app.egui_views.progress_modal = Some(curvebook_ui_egui::egui_shell::center_stage::ProgressModalState {
+        operation_label: String::from("Opening CurveBook Archive"),
+        detail: String::from("Parsing 48 sheets…"),
+        progress_0_to_1: Some(0.42),
+        cancellable: true,
+        cancel_requested: false,
+    });
+    let mut driver = ShellFixture::driver_at(app, 960.0, 600.0);
+    assert!(driver.frame_meta().find_by_widget_id("modal.backdrop").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("modal.progress.card").is_some());
+    let ak_nodes = driver.accesskit_tree().ok_or("missing AccessKit tree")?.nodes.as_slice();
+    assert!(
+        ak_nodes.iter().any(|(_, n)| n.role() == egui::accesskit::Role::ProgressIndicator && n.numeric_value() == Some(42.0)),
+        "determinate ProgressModal must expose Role::ProgressIndicator with numeric value"
+    );
+    assert!(ak_nodes.iter().any(|(_, n)| n.live() == Some(egui::accesskit::Live::Polite)), "ProgressModal must expose Live::Polite status updates");
+    driver.press_egui_key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(driver.state().app.egui_views.progress_modal.as_ref().is_some_and(|p| p.cancel_requested));
+    let cancel_after = driver.frame_meta().find_by_widget_id("modal.progress.cancel").ok_or("missing cancel button after Esc")?;
+    assert!(!cancel_after.enabled && cancel_after.disabled_reason.as_deref().is_some_and(|r| !r.trim().is_empty()));
+    Ok(())
+}

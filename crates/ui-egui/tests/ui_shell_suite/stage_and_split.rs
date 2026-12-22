@@ -583,8 +583,7 @@ fn center_stage_progress_modal_chrono_free_indeterminate_determinate_cancel() ->
     });
     let mut driver = make_stage_driver(StageHarness::new(app), ViewportMetrics::new(960.0, 600.0, 1.0), Tokens::default());
     assert!(
-        driver.frame_meta().find_by_widget_id("modal.progress.backdrop").is_some()
-            && driver.frame_meta().find_by_widget_id("modal.progress.card").is_some()
+        driver.frame_meta().find_by_widget_id("modal.backdrop").is_some() && driver.frame_meta().find_by_widget_id("modal.progress.card").is_some()
     );
     driver.state_mut().views.progress_modal.as_mut().unwrap().progress_0_to_1 = Some(0.42);
     driver.run_settled();
