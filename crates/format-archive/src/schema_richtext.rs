@@ -41,10 +41,24 @@ pub(crate) const FLOATING_NOTE_COLORS: [(&str, Rgba8); 4] = [
 ];
 
 pub(crate) fn parse_note_position(val: Option<&serde_json::Value>) -> Option<(f64, f64)> {
-    let (xs, ys) = val?.as_str()?.split_once(';')?;
-    let x: f64 = xs.trim().parse().ok()?;
-    let y: f64 = ys.trim().parse().ok()?;
-    (x.is_finite() && y.is_finite()).then_some((x, y))
+    let val = val?;
+    if let Some(raw) = val.as_str() {
+        let (xs, ys) = raw.split_once(';')?;
+        let x: f64 = xs.trim().parse().ok()?;
+        let y: f64 = ys.trim().parse().ok()?;
+        return (x.is_finite() && y.is_finite()).then_some((x, y));
+    }
+    if let Some(obj) = val.as_object() {
+        let x = obj.get("x").and_then(serde_json::Value::as_f64)?;
+        let y = obj.get("y").and_then(serde_json::Value::as_f64)?;
+        return (x.is_finite() && y.is_finite()).then_some((x, y));
+    }
+    if let Some(arr) = val.as_array() {
+        let x = arr.first().and_then(serde_json::Value::as_f64)?;
+        let y = arr.get(1).and_then(serde_json::Value::as_f64)?;
+        return (x.is_finite() && y.is_finite()).then_some((x, y));
+    }
+    None
 }
 
 /// Parse neutral hex, `rgb(...)`, `rgba(...)`, or W3C named color tags into [`Rgba8`].

@@ -27,6 +27,7 @@ pub mod graphs;
 pub mod import;
 pub mod layouts;
 pub mod schema;
+pub(crate) mod schema_meta;
 mod schema_richtext;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

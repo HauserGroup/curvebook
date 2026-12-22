@@ -9,6 +9,7 @@ mod codec_xml_zip;
 mod corrupt_archive_fuzz;
 mod graph_style_schema_migration;
 mod ingestion_locale_matrix;
+mod interchange_import_fidelity;
 mod interop_and_export;
 mod ooxml_export;
 mod prop_format;

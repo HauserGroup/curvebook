@@ -849,7 +849,9 @@ impl ProjectDocument {
     #[must_use]
     pub fn first_non_finite_data_sheet_float(ds: &DataSheet) -> Option<String> {
         let ctx = ds.id.as_str();
-        first_non_finite_archetype_float(&ds.archetype, ctx).or_else(|| first_non_finite_notes_float(&ds.floating_notes, ctx))
+        first_non_finite_archetype_float(&ds.archetype, ctx)
+            .or_else(|| first_non_finite_notes_float(&ds.floating_notes, ctx))
+            .or_else(|| ds.format_metadata.as_ref().and_then(|fmt| fmt.first_non_finite_float(ctx)))
     }
 
     /// Inspect every sheet in this project for any non-finite (`NaN` or `±Inf`) floating-point
@@ -1417,6 +1419,9 @@ fn data_sheet_cell_text_bytes(ds: &DataSheet) -> usize {
     }
     for origin in &ds.plate_well_origins {
         total = total.saturating_add(origin.well.len());
+    }
+    if let Some(fmt) = &ds.format_metadata {
+        total = total.saturating_add(fmt.text_bytes());
     }
     total
 }

@@ -73,9 +73,11 @@ fn estimate_table_cells_matches_allocated_cell_slots_across_all_archetypes() {
         .unwrap();
         let parsed_x = ParsedXColumn {
             source_el: table_el.first_child("XColumn"),
+            advanced_el: None,
             title: String::from("X"),
             mode: x_res.mode,
             display_decimals: None,
+            scientific: false,
             declared_subs: None,
             sub_titles: Vec::new(),
             cols: x_cols,
@@ -89,6 +91,7 @@ fn estimate_table_cells_matches_allocated_cell_slots_across_all_archetypes() {
                 title: default_column_label(i),
                 declared_subcolumns: None,
                 display_decimals: None,
+                scientific: false,
                 mv_type: None,
                 sub_titles: Vec::new(),
                 subcolumns: extract_column_subcolumns(y_el),
@@ -126,6 +129,7 @@ fn estimate_table_cells_rejects_usize_overflow_cleanly() {
             title: String::from("A"),
             declared_subcolumns: None,
             display_decimals: None,
+            scientific: false,
             mv_type: None,
             sub_titles: Vec::new(),
             subcolumns: vec![vec![]],

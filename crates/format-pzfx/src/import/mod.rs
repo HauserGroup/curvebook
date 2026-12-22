@@ -23,13 +23,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use curvebook_doc::{
     Cell, ConstantValue, DataSetColumn, DataSheet, DocError, FloatingNote, InfoSheet, MAX_DISPLAY_DECIMALS, MAX_SHEETS_PER_PROJECT, NestedTable,
-    ProjectDocument, RectPt, SheetId, SubcolumnMode, TableArchetype, TableKind, ValidationMode, VariableRole, XColumnMode, default_column_label,
-    validate_data_sets, validate_rows, validate_subcolumns,
+    ProjectDocument, RectPt, SheetId, SubcolumnMode, TableArchetype, TableFormatMetadata, TableKind, ValidationMode, VariableRole, XColumnMode,
+    XTimeDisplayFormat, default_column_label, validate_data_sets, validate_rows, validate_subcolumns,
 };
 
 use super::export::PZFX_ROOT_ELEMENT;
 use super::richtext::{
-    extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup, pzfx_element_to_plain_and_markup, pzfx_element_to_plain_text,
+    attr_ci, extract_pzfx_table_color_tag, parse_pzfx_constant_date, pzfx_element_to_markup, pzfx_element_to_plain_and_markup,
+    pzfx_element_to_plain_text,
 };
 use curvebook_format_core::archive::{validate_archive_save_limits, validate_project_document_with_mode};
 use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
@@ -732,8 +733,10 @@ fn parse_table_element(
     apply_table_subcolumn_titles(&mut arch, &parsed_y, subcol_titles_spec.as_ref());
     warn_domain_and_non_numeric_anomalies(id.as_str(), kind, &parsed_x.cols, &parsed_y, warnings);
 
+    let format_metadata = build_pzfx_format_metadata(table_el, &parsed_x, &parsed_y, id.as_str(), row_count, warnings);
     let mut sheet = DataSheet::new(id, title, arch)?;
     sheet.color_tag = extract_pzfx_table_color_tag(table_el);
+    sheet.format_metadata = format_metadata;
     let sheet_src = sheet.id.as_str().to_owned();
     let mut used_note_ids = HashSet::new();
     sheet.floating_notes = extract_floating_notes(table_el, &sheet_src, &mut used_note_ids, warnings);
@@ -746,9 +749,11 @@ fn parse_table_element(
 
 struct ParsedXColumn<'a> {
     source_el: Option<&'a XmlElement>,
+    advanced_el: Option<&'a XmlElement>,
     title: String,
     mode: XColumnMode,
     display_decimals: Option<u8>,
+    scientific: bool,
     declared_subs: Option<usize>,
     sub_titles: Vec<Option<String>>,
     cols: Vec<Vec<Cell>>,
@@ -805,6 +810,8 @@ fn parse_table_x_column<'a>(
     let explicit_x_title =
         x_el.and_then(extract_element_title).or_else(|| x_adv_el.and_then(extract_element_title)).map(|raw| clamp_title(&raw, table_id, warnings));
     let display_decimals = x_el.and_then(parse_display_decimals_u8).or_else(|| x_adv_el.and_then(parse_display_decimals_u8));
+    let scientific =
+        x_el.is_some_and(|el| is_truthy_attr(attr_ci(el, "scientific"))) || x_adv_el.is_some_and(|el| is_truthy_attr(attr_ci(el, "scientific")));
 
     let x_resolution = resolve_x_mode(
         &PzfxXModeCtx {
@@ -836,9 +843,11 @@ fn parse_table_x_column<'a>(
 
     Ok(ParsedXColumn {
         source_el: chosen_el,
+        advanced_el: x_adv_el,
         title: x_title,
         mode: x_mode,
         display_decimals,
+        scientific,
         declared_subs: x_declared_subs,
         sub_titles: x_sub_titles,
         cols: x_cols,
@@ -863,10 +872,20 @@ fn parse_table_y_columns(
         let col_title = extract_element_title(y_el).map(|raw| clamp_title(&raw, table_id, warnings)).unwrap_or_else(|| default_column_label(c_idx));
         let declared_subcolumns = parse_subcolumns_attr(y_el, table_id, &col_title, warnings)?;
         let display_decimals = parse_display_decimals_u8(y_el);
+        let scientific = is_truthy_attr(attr_ci(y_el, "scientific"));
         let mv_type = parse_mv_type_attr(y_el);
         let y_opts = CellParseOptions { column_excluded: element_is_excluded(y_el), ..cell_opts };
         let (sub_titles, subcolumns, sub_stats) = extract_labeled_subcolumns(y_el, table_id, warnings, y_opts, num_ctx);
-        parsed_y.push(ParsedYColumn { title: col_title, declared_subcolumns, display_decimals, mv_type, sub_titles, subcolumns, sub_stats });
+        parsed_y.push(ParsedYColumn {
+            title: col_title,
+            declared_subcolumns,
+            display_decimals,
+            scientific,
+            mv_type,
+            sub_titles,
+            subcolumns,
+            sub_stats,
+        });
     }
     Ok(parsed_y)
 }
@@ -907,10 +926,63 @@ struct ParsedYColumn {
     title: String,
     declared_subcolumns: Option<usize>,
     display_decimals: Option<u8>,
+    scientific: bool,
     mv_type: Option<VariableRole>,
     sub_titles: Vec<Option<String>>,
     subcolumns: Vec<Vec<Cell>>,
     sub_stats: Vec<SubcolumnNumericStats>,
+}
+
+fn build_pzfx_format_metadata(
+    table_el: &XmlElement,
+    parsed_x: &ParsedXColumn<'_>,
+    parsed_y: &[ParsedYColumn],
+    table_id: &str,
+    row_count: usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<TableFormatMetadata> {
+    let mut meta = TableFormatMetadata {
+        x_scientific: parsed_x.scientific,
+        scientific_columns: parsed_y.iter().enumerate().filter_map(|(idx, col)| col.scientific.then_some(idx)).collect(),
+        ..TableFormatMetadata::default()
+    };
+    if let Some(adv_el) = parsed_x.advanced_el {
+        meta.x_time_display = parse_x_advanced_time_display(table_el, adv_el, table_id, row_count, warnings);
+    }
+    (!meta.is_empty()).then_some(meta)
+}
+
+fn parse_x_advanced_time_display(
+    table_el: &XmlElement,
+    adv_el: &XmlElement,
+    table_id: &str,
+    row_count: usize,
+    warnings: &mut Vec<ImportWarning>,
+) -> Option<XTimeDisplayFormat> {
+    let title = extract_element_title(adv_el).map(|raw| clamp_title(&raw, table_id, warnings)).filter(|s| !s.is_empty());
+    let display_decimals = parse_display_decimals_u8(adv_el);
+    let format_hint = attr_ci(adv_el, "xformat")
+        .or_else(|| attr_ci(adv_el, "format"))
+        .or_else(|| attr_ci(table_el, "xformat"))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| clamp_title(raw, table_id, warnings));
+    let mut formatted_labels = extract_raw_subcolumn_strings(adv_el)
+        .into_iter()
+        .next()
+        .map(|raw_col| {
+            raw_col
+                .into_iter()
+                .take(row_count)
+                .map(|raw| clamp_title(raw.trim(), &format!("table `{table_id}` XAdvancedColumn"), warnings))
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+    if formatted_labels.iter().all(|s| s.is_empty()) {
+        formatted_labels.clear();
+    }
+    let td = XTimeDisplayFormat { title, display_decimals, format_hint, formatted_labels };
+    (!td.is_empty()).then_some(td)
 }
 
 fn estimate_table_cells(

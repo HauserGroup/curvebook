@@ -419,6 +419,9 @@ pub struct DataSheet {
     /// Optional external import/merge origin metadata; `None` for natively authored sheets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<crate::ids::SheetOrigin>,
+    /// Optional table- and cell-level formatting metadata preserved from interchange imports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_metadata: Option<crate::TableFormatMetadata>,
 }
 
 #[derive(serde::Deserialize)]
@@ -437,6 +440,8 @@ pub(crate) struct RawDataSheet {
     plate_well_origins: Vec<PlateCellOrigin>,
     #[serde(default)]
     origin: Option<crate::ids::SheetOrigin>,
+    #[serde(default)]
+    format_metadata: Option<crate::TableFormatMetadata>,
 }
 
 impl DataSheet {
@@ -462,6 +467,7 @@ impl DataSheet {
             exclusion_notes: raw.exclusion_notes,
             plate_well_origins: raw.plate_well_origins,
             origin: raw.origin,
+            format_metadata: raw.format_metadata,
         }
     }
 
@@ -504,6 +510,7 @@ impl DataSheet {
             exclusion_notes: Vec::new(),
             plate_well_origins: Vec::new(),
             origin: None,
+            format_metadata: None,
         };
         sheet.validate()?;
         Ok(sheet)
@@ -562,6 +569,9 @@ impl DataSheet {
         if let Some(origin) = &self.origin {
             origin.validate()?;
         }
+        if let Some(fmt) = &self.format_metadata {
+            fmt.validate(self.archetype.kind(), self.archetype.row_count(), self.archetype.column_count())?;
+        }
         Ok(())
     }
 
@@ -574,6 +584,9 @@ impl DataSheet {
             _ => {}
         }
         crate::ids::validate_floating_notes(&self.floating_notes)?;
+        if let Some(fmt) = &self.format_metadata {
+            fmt.validate_finite(self.archetype.kind())?;
+        }
         Ok(())
     }
 
@@ -595,6 +608,9 @@ impl DataSheet {
             crate::ids::validate_floating_notes_with_mode(&mut self.floating_notes, false, mode, warnings)?;
             if let Some(sheet_origin) = &mut self.origin {
                 sheet_origin.validate_with_mode(mode, warnings)?;
+            }
+            if let Some(fmt) = &mut self.format_metadata {
+                fmt.validate_with_mode(self.archetype.kind(), self.archetype.row_count(), self.archetype.column_count(), mode, warnings)?;
             }
         }
         self.validate()
@@ -1058,6 +1074,12 @@ impl DataSheet {
         cloned.prune_stale_exclusion_notes();
         if opts.clear_y_values {
             cloned.plate_well_origins.clear();
+            if let Some(fmt) = &mut cloned.format_metadata {
+                fmt.clear_row_values(!opts.keep_x_values);
+                if fmt.is_empty() {
+                    cloned.format_metadata = None;
+                }
+            }
         } else {
             cloned.prune_stale_plate_well_origins();
         }

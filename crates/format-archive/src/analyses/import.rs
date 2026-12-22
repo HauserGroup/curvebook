@@ -9,6 +9,7 @@ use crate::schema::{
     ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, IdLookup, parse_archive_color, parse_rich_text_value,
     resolve_sheet_title,
 };
+use crate::schema_meta::import_analysis_floating_notes;
 use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use curvebook_format_core::csv::{CsvOptions, parse_delimited_records};
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
@@ -200,6 +201,7 @@ pub(crate) fn import_external_analyses(
         };
 
         result_sheet.color_tag = color_tag;
+        result_sheet.floating_notes = import_analysis_floating_notes(zip_index, ctx.id_index, analysis_uid, sheet_obj, ctx.warnings)?;
         ctx.uid_to_sheet_id.insert(analysis_uid.clone(), result_sheet.id.clone());
         doc.add_result_sheet(result_sheet)?;
     }

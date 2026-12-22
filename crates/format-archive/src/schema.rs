@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use curvebook_doc::MAX_ROWS;
 use curvebook_format_core::richtext as rt;
 use curvebook_palette::Rgba8;
 
 use curvebook_format_core::error::FormatError;
 use curvebook_format_core::zip::ZipIndex;
 
+use crate::schema_meta::{parse_external_replicate, parse_zero_date_value};
 pub(crate) use crate::schema_richtext::{FLOATING_NOTE_COLORS, parse_note_position, resolve_sheet_title};
 pub use crate::schema_richtext::{parse_archive_color, parse_strict_iso8601_date};
 
@@ -71,6 +71,12 @@ impl RowIndexSet {
         self.ranges.get(idx - 1).is_some_and(|&(start, end)| target >= start && target <= end)
     }
 
+    /// Return the normalized, sorted, disjoint inclusive `(start, end)` row intervals.
+    #[must_use]
+    pub fn ranges(&self) -> &[(usize, usize)] {
+        &self.ranges
+    }
+
     /// Iterate over all contained row indices strictly below `exclusive_end` in ascending order.
     pub fn iter_up_to(&self, exclusive_end: usize) -> impl Iterator<Item = usize> + '_ {
         self.ranges.iter().take_while(move |&&(start, _)| start < exclusive_end).flat_map(move |&(start, end)| {
@@ -106,9 +112,9 @@ pub enum IdLookup {
 /// decompressing any payloads.
 #[derive(Debug, Default)]
 pub struct ArchiveIdIndex {
-    paths: Vec<String>,
-    by_segment: BTreeMap<String, Vec<usize>>,
-    by_stem: BTreeMap<String, Vec<usize>>,
+    pub(crate) paths: Vec<String>,
+    pub(crate) by_segment: BTreeMap<String, Vec<usize>>,
+    pub(crate) by_stem: BTreeMap<String, Vec<usize>>,
 }
 
 impl ArchiveIdIndex {
@@ -142,7 +148,7 @@ impl ArchiveIdIndex {
         Self { paths, by_segment, by_stem }
     }
 
-    fn resolve_from_indices(&self, indices: &[usize], predicate: impl Fn(&str) -> bool) -> IdLookup {
+    pub(crate) fn resolve_from_indices(&self, indices: &[usize], predicate: impl Fn(&str) -> bool) -> IdLookup {
         let mut matches = Vec::new();
         for &idx in indices {
             if let Some(p) = self.paths.get(idx)
@@ -542,6 +548,9 @@ pub struct ExternalDataSheetJson {
     pub flags: Vec<String>,
     pub highlight_color: Option<Rgba8>,
     pub date_time_units: Option<String>,
+    pub date_time_zero_date: Option<String>,
+    pub subcolumn_title_type: Option<String>,
+    pub pairwise_comparisons_data_uid: Option<String>,
     pub table: ExternalTableJson,
 }
 
@@ -564,6 +573,16 @@ impl ExternalDataSheetJson {
             .unwrap_or_default();
         let highlight_color = obj.get("highlightColor").and_then(serde_json::Value::as_str).and_then(parse_archive_color);
         let date_time_units = obj.get("dateTimeConversion").and_then(|d| d.get("units")).and_then(serde_json::Value::as_str).map(str::to_owned);
+        let date_time_zero_date = parse_zero_date_value(obj);
+        let subcolumn_title_type =
+            obj.get("subColumnTitleType").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let pairwise_comparisons_data_uid = obj
+            .get("pairwiseComparisonsDataUid")
+            .or_else(|| obj.get("table").and_then(|t| t.get("pairwiseComparisonsDataUid")))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
 
         let table = if let Some(t) = obj.get("table").and_then(serde_json::Value::as_object) {
             ExternalTableJson {
@@ -586,7 +605,18 @@ impl ExternalDataSheetJson {
             ExternalTableJson::default()
         };
 
-        Some(Self { uid, title, title_plain, flags, highlight_color, date_time_units, table })
+        Some(Self {
+            uid,
+            title,
+            title_plain,
+            flags,
+            highlight_color,
+            date_time_units,
+            date_time_zero_date,
+            subcolumn_title_type,
+            pairwise_comparisons_data_uid,
+            table,
+        })
     }
 
     #[must_use]
@@ -611,6 +641,11 @@ pub struct ExternalReplicate {
     pub excluded_rows: RowIndexSet,
     pub censored_rows: RowIndexSet,
     pub text_rows: RowIndexSet,
+    pub common_sci_notation: bool,
+    pub common_section_title: bool,
+    pub sci_notation_rows: RowIndexSet,
+    pub section_title_rows: RowIndexSet,
+    pub cell_alignments: Vec<(curvebook_doc::CellHorizontalAlignment, RowIndexSet)>,
 }
 
 /// Parsed `data/sets/<uid>.json` (`@class="DataSet"` or `"VariableDataSet"`).
@@ -622,6 +657,7 @@ pub struct ExternalDataSetJson {
     pub current_type: Option<String>,
     pub is_manual: bool,
     pub date_time_units: Option<String>,
+    pub date_time_zero_date: Option<String>,
     pub replicates: Vec<Arc<ExternalReplicate>>,
 }
 
@@ -658,6 +694,7 @@ impl ExternalDataSetJson {
         let current_type = obj.get("currentType").and_then(serde_json::Value::as_str).map(str::to_owned);
         let is_manual = obj.get("isManual").and_then(serde_json::Value::as_bool).unwrap_or(false);
         let date_time_units = obj.get("dateTimeConversion").and_then(|d| d.get("units")).and_then(serde_json::Value::as_str).map(str::to_owned);
+        let date_time_zero_date = parse_zero_date_value(obj);
 
         let is_variable = obj.get("@class").and_then(serde_json::Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case("VariableDataSet"));
         let mut rep_by_idx: BTreeMap<usize, Arc<ExternalReplicate>> = BTreeMap::new();
@@ -704,7 +741,7 @@ impl ExternalDataSetJson {
             Vec::new()
         };
 
-        Ok(Some(Self { title_markup, title_plain, format, current_type, is_manual, date_time_units, replicates }))
+        Ok(Some(Self { title_markup, title_plain, format, current_type, is_manual, date_time_units, date_time_zero_date, replicates }))
     }
 }
 
@@ -752,70 +789,7 @@ pub fn parse_elapsed_hms_to_unit(raw: &str, unit_label: &str) -> Option<f64> {
     val.is_finite().then_some(val)
 }
 
-fn parse_external_replicate(
-    val: &serde_json::Value,
-    remaining_attr_ranges: &mut usize,
-    strict_budget: bool,
-    is_variable: bool,
-) -> Result<Option<ExternalReplicate>, FormatError> {
-    let Some(obj) = val.as_object() else {
-        return Ok(None);
-    };
-    let value_type = obj.get("valueType").and_then(serde_json::Value::as_str).map(str::to_owned);
-    let decimals_length = obj.get("decimalsLength").and_then(serde_json::Value::as_u64).and_then(|d| u8::try_from(d).ok()).filter(|&d| d <= 15);
-    let start_value = obj.get("startValue").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite());
-    let interval = obj.get("interval").and_then(serde_json::Value::as_f64).filter(|v| v.is_finite());
-
-    let numeric_by_default =
-        is_variable && obj.get("commonAttributes").and_then(serde_json::Value::as_array).is_some_and(|attrs| has_cell_attribute(attrs, "NUMERIC"));
-    let mut text_intervals = Vec::new();
-    let mut excluded_intervals: Vec<(usize, usize)> = Vec::new();
-    let mut censored_intervals: Vec<(usize, usize)> = Vec::new();
-    if let Some(cell_attrs) = obj.get("cellAttributes").and_then(serde_json::Value::as_array) {
-        for entry in cell_attrs {
-            let Some(eobj) = entry.as_object() else {
-                continue;
-            };
-            let Some(rows_str) = eobj.get("rows").and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            let Some(attrs) = eobj.get("attributes").and_then(serde_json::Value::as_array) else {
-                continue;
-            };
-            let is_excluded = has_cell_attribute(attrs, "EXCLUDED");
-            let is_censored = has_cell_attribute(attrs, "CENSORED");
-            let is_text = numeric_by_default && !has_cell_attribute(attrs, "NUMERIC");
-            if is_excluded || is_censored || is_text {
-                let parsed = parse_bounded_index_intervals(rows_str, MAX_ROWS, remaining_attr_ranges, strict_budget)?;
-                if is_excluded {
-                    excluded_intervals.extend_from_slice(&parsed);
-                }
-                if is_censored {
-                    censored_intervals.extend_from_slice(&parsed);
-                }
-                if is_text {
-                    text_intervals.extend(parsed);
-                }
-            }
-        }
-    }
-
-    Ok(Some(ExternalReplicate {
-        value_type,
-        decimals_length,
-        start_value,
-        interval,
-        excluded_rows: RowIndexSet::from_ranges(excluded_intervals),
-        censored_rows: RowIndexSet::from_ranges(censored_intervals),
-        text_rows: RowIndexSet::from_ranges(text_intervals),
-    }))
-}
-
-fn has_cell_attribute(attrs: &[serde_json::Value], name: &str) -> bool {
-    attrs.iter().any(|attribute| attribute.as_str().is_some_and(|value| value.eq_ignore_ascii_case(name)))
-}
-
-fn parse_bounded_index_intervals(
+pub(crate) fn parse_bounded_index_intervals(
     spec: &str,
     exclusive_max_index: usize,
     remaining_ranges: &mut usize,
@@ -929,6 +903,7 @@ pub struct ExternalInfoSheetJson {
     pub title_plain: Option<String>,
     pub experiment_date: Option<String>,
     pub notes_text: Option<String>,
+    pub alert_text: Option<String>,
     pub constants: Vec<(String, String)>,
     pub linked_data_sheet_id: Option<String>,
     pub highlight_color: Option<Rgba8>,
@@ -948,6 +923,7 @@ impl ExternalInfoSheetJson {
         let experiment_date =
             obj.get("experimentDate").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let notes_text = obj.get("notesText").map(|v| parse_rich_text_value(v).0).filter(|s| !s.is_empty());
+        let alert_text = obj.get("alertText").map(|v| parse_rich_text_value(v).0).filter(|s| !s.trim().is_empty());
         let linked_data_sheet_id =
             obj.get("linkedDataSheetID").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let highlight_color = obj.get("highlightColor").and_then(serde_json::Value::as_str).and_then(parse_archive_color);
@@ -967,7 +943,7 @@ impl ExternalInfoSheetJson {
                 constants.push((trimmed.to_owned(), value));
             }
         }
-        Some(Self { title, title_plain, experiment_date, notes_text, constants, linked_data_sheet_id, highlight_color })
+        Some(Self { title, title_plain, experiment_date, notes_text, alert_text, constants, linked_data_sheet_id, highlight_color })
     }
 }
 
