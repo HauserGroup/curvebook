@@ -14,7 +14,7 @@ Append-only ledger for verified code-audit findings. Once findings are remediate
   - `P1` — Wrong scientific/statistical result, major functional bug, or severe robustness gap
   - `P2` — Moderate bug, edge-case gap, or meaningful performance/maintainability issue
   - `P3` — Minor issue or low-risk cleanup
-- **Finding IDs:** Sequential starting at `CB-1408` (`CB-001`–`CB-1407` were remediated; recurring classes distilled into [docs/pitfalls.md](../pitfalls.md) and [docs/pitfalls-engineering.md](../pitfalls-engineering.md)). Zero gaps or duplicates.
+- **Finding IDs:** Sequential starting at `CB-1408` (`CB-001`–`CB-1407` were remediated; recurring classes distilled into [docs/pitfalls.md](../pitfalls.md) and [docs/pitfalls-engineering.md](../pitfalls-engineering.md)). Zero gaps or duplicates (`CB-1416`–`CB-1428` belong to the unmerged branch `audit/v0.3.0-pass1-wave`).
 
 ### Entry Template
 
@@ -109,3 +109,576 @@ _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Sc
 - Reviewed line by line with no further findings: `#604` dirty-rect partial patching (stale worker results commit only on an exact `RasterRequestKey` match), premultiplied `RasterWords` path, gallery thumbnail settle delay, pan reuse, i18n deflate catalog, screen-density PPI probe; `#605` closed-form gradients and D'Agostino rationalization; `#603`; `#602` nextest serialization; `#600` doc links; `c64707f1`; `bf3ec824`; open `#607` (SHA-pinned Actions bumps only).
 - Mechanical refactors checked for removed-but-not-re-added lines: `#592`, `#594`, `#597`, `#598` (bodies identical apart from visibility, tupled parameters, and `get()` in place of indexing); `#593` (tests moved to `telemetry_tests.rs`, gate logic unchanged); `#591` (duplicate helpers were byte-identical); `#596` (127 named tests merged into matrix tests; sampled `audit_74_*` and `fa_sec13_*` assertions survive verbatim).
 - Pass 2 (hunks no finding touched) found nothing new: `#599` gutter `Option` plumbing, `is_computed_readable` methods-report switch, Monte Carlo scratch unfreeze, Apply Style From error-bar roles; `#601` v13→v14 error-bar/bracket/CLD sentinel stripping and `style_overrides` flags; `#595` accept-errno split and batch-eligibility parse; `#603` checklist copy; `#605` D'Agostino `w2 - 1` rewrite.
+
+### Audit wave `v0.3.0..66bcaf8d` (Passes 1–4)
+
+_Line numbers in this wave refer to `66bcaf8d`. Scope: every line added or changed on `main` after the `v0.3.0` tag (`051ee3e1`), 25 commits. IDs start at `CB-1429` because `CB-1416`–`CB-1428` are held by the separate, unmerged wave on branch `audit/v0.3.0-pass1-wave`. "Reproduced" means the behaviour was observed by running code at `66bcaf8d`; "traced" means it was established by reading the code path only. Findings are appended as each area is verified._
+
+#### Live `.xlsx` links (`ce3457e3`, `629de12e` / #631)
+
+### CB-1429 — Refreshing a linked `.xlsx` import moves X (or time, or slice values) into the Y columns
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/table/import/interchange.rs:565` (`exec_import_xlsx`); `crates/engine/src/dag/links.rs:735` (`refresh_single_region`, `TypedGrid` arm)
+- **Evidence:** The first import builds the sheet with `assemble_datasheet`, which sends column 1 to `x_cells` (XY), `times` (Survival) or the slice column (Parts of whole). The stored link is a plain overwrite anchored at data cell `(0, 0)`, and refresh runs the generic grid pipeline, which only writes data-set columns. Reproduced: an unchanged workbook `A,B,C,D` imported as XY has data sets `B,C,D`; after `project.recalculate {include_external_links:true}` it has `A,B,C,D`, with X values as the first Y series and `warnings=[]`. Survival, Parts of whole, XY with row titles and XY `MeanSdN` (subcolumns also regroup) change the same way. Column, Grouped, Contingency, Multiple variables and Nested were stable.
+- **Trigger / Impact:** Import a workbook with `link: true` (XY is the default archetype) and press Refresh, even with no edit to the file. Every series shifts by one, and dependent fits and analyses recalculate on the wrong columns without a warning. The X column itself never updates from the file.
+- **Suggested Fix:** Refresh through the same assembly as the import, or persist the X/time/slice column in the link's placement and write it on refresh. Test that import followed by refresh of an unchanged file is a no-op for every archetype and subcolumn mode.
+
+### CB-1430 — A linked Excel table without a header row loses its first data row on refresh
+- **Severity:** `P1`
+- **Location:** `crates/format-xlsx/src/xlsx/targets.rs:369` (`extract_xlsx_typed_grid`); `crates/engine/src/cmd/table/import/interchange.rs:576`; `crates/engine/src/cmd/table/import/paste_link.rs:382`
+- **Evidence:** For `headerRowCount="0"` tables extraction uses `effective_header_rows = 0` and prepends no header row, but the persisted link keeps `header_rows ≥ 1` with `propagate_title_header = true`, so the pipeline promotes the first data row to titles. Reproduced: three rows `1,2,3 / 10,20,30 / …` become two rows with column titles `1`, `10`, `100`, `7`; no warning.
+- **Trigger / Impact:** Link any Excel table whose header row is switched off, then refresh: *n* drops by one in every column.
+- **Suggested Fix:** Return the effective header count from extraction and drive `propagate_title_header` from it at import, paste, refresh and relink.
+
+### CB-1431 — `row_match` on a linked workbook with row titles filters the wrong column on refresh and empties the table
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/dag/links.rs:735` (`refresh_single_region`); `crates/format-xlsx/src/xlsx/targets.rs:441`; `crates/transform/src/import.rs:750` (`apply_stage2_row_match`)
+- **Evidence:** At import `row_match.column` counts the row-title column; on refresh that column has already been stripped, so the same index points one column to the right. Reproduced: `Id,Grp,V` with `has_row_titles` and `row_match {column:1, equals:"y"}` imports `V = 2, 4`; refreshing the unchanged file leaves both cells empty (`rows_after: 0`, `warnings=[]`).
+- **Trigger / Impact:** Refresh silently clears the data, or keeps the wrong rows when the neighbouring column happens to match.
+- **Suggested Fix:** Apply `row_match` before stripping row titles, or rebase the persisted index. Warn when a refresh takes a populated region to zero rows.
+
+### CB-1432 — Row titles are written unfiltered, so they label the wrong rows after a filter
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/table/import/provenance.rs:152` (`apply_row_titles_to_sheet`); callers in `crates/engine/src/dag/links.rs`, `relink.rs`, `import/mod.rs`
+- **Evidence:** Titles are split off before the pipeline, then written from the region's first row without following the rows the pipeline dropped. Reproduced with `table.pasteLink`: rows `r1..r4 = 1..4` with `decimate_every_k: 2` place values `1, 3` beside titles `r1, r2` (should be `r1, r3`). With `propagate_title_header: false` the header occupies row 1 and all titles are one row off (`r1` labels the header text). Titles past a shrunken range are also kept: after the source shrank to one row, `r2` and `r3` remained beside empty cells.
+- **Trigger / Impact:** Subject or sample identifiers sit beside another subject's values.
+- **Suggested Fix:** Carry titles through the pipeline as a parallel column (as `row_headers` already is), and clear the titles of rows the region no longer owns.
+
+### CB-1433 — Error cells and other extraction warnings are dropped when pasting, relinking or refreshing a link
+- **Severity:** `P2`
+- **Location:** `crates/format-xlsx/src/xlsx/targets.rs:114` (`XlsxExtractedGrid::warnings`); `crates/engine/src/dag/links.rs` (`resolve_refresh_source`)
+- **Evidence:** Nothing outside the format crate reads the `warnings` of the extracted grid. Reproduced: with a `#DIV/0!` cell in the workbook, plain import warns (`1 error cell(s) (first: B3=#DIV/0!)`); `table.pasteLink` and a refresh return `warnings=[]` and store the text `#DIV/0!` in the cell.
+- **Trigger / Impact:** A value that turns into an Excel error disappears from the analysis on refresh, and *n* falls without notice.
+- **Suggested Fix:** Return the extraction warnings from the resolver and append them to the command outcome (pitfall #10).
+
+### CB-1434 — Drawing a linked sheet hashes the whole linked file on every frame
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/external_links.rs:73` (`resolve_external_link_display_path`); callers `crates/ui-egui/src/egui_shell/center_stage/bottom_banner.rs:135`, `crates/ui-egui/src/egui_shell/data_grid/linked_regions.rs:81`
+- **Evidence:** Traced. To learn whether the project-relative candidate exists, the helper calls `FileFingerprint::capture`, which opens the file and computes its SHA-256 (`crates/platform/src/fs/mod.rs:120`). The bottom banner and the link chips call it for each external region while painting, with no cache. `snapshot_authorized_external_link_fingerprints` and the focus probe also hash every linked file on the UI thread.
+- **Trigger / Impact:** In a saved project, each frame reads and hashes the full workbook (up to the archive limit) at least twice per linked region. Large files or network shares make the window stall (pitfall #20).
+- **Suggested Fix:** Use a metadata existence check and cache the authorization state by document revision and grant set.
+
+### CB-1435 — Saving or importing hides the "linked file changed" banner although the data was not refreshed
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/app_commands.rs:461` (`finish_ui_command_execution`); `crates/ui-egui/src/app_methods.rs:93`
+- **Evidence:** Traced. `project.save`, `table.importCsv`, `table.importXlsx`, `table.pasteLink`, `table.relinkSource` and any `project.recalculate` (also without `include_external_links`) re-baseline the fingerprints of all authorized files and clear `changed_files`.
+- **Trigger / Impact:** A colleague updates the workbook, the banner appears, the user presses Save: the banner is gone for good and the project keeps old values that look current.
+- **Suggested Fix:** Re-baseline only the files a command actually read.
+
+### CB-1436 — `{{file:name}}` and the other file hooks are never resolved in graphs, layouts or exports
+- **Severity:** `P2`
+- **Location:** `crates/chart-core/src/scales/template_hooks.rs:36` (`resolve_template_hooks_with_context`); `crates/ui-egui/src/egui_shell/info_view.rs:580`
+- **Evidence:** Traced. The context-taking resolver and `FileHookContext` have no caller outside chart-core's own tests; every render path uses `resolve_template_hooks`, which passes `None`, and the module's test states that path hooks then remain literal. `docs/file-formats.md:99` says the tokens are resolved at render and export time, and the Info sheet offers "Copy {{file:name}}". `{{file:saved_date}}` returns nothing even in the Info preview (`info_view_refs.rs:321`).
+- **Trigger / Impact:** A user pastes the offered token into a figure title and the exported figure prints `{{file:name}}`.
+- **Suggested Fix:** Pass a `FileHookContext` from the host through the render and export entry points; until then remove the copy action and correct the document.
+
+### CB-1437 — "Unlink Region" removes every link on the sheet, and can act on a sheet that is not active
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/control_io/ui_commands.rs:214` (`dispatch_ui_links_unlink_region`); `crates/ui-egui/src/control_io/host_routing/command_routes.rs:139` (`resolve_linked_sheet_id`); `crates/engine/src/cmd/table/exclude_clear.rs:570`
+- **Evidence:** Traced. The menu command sends no `region_id`, and `table.clearCells {unlink:true}` without one runs `linked_regions.clear()`, internal links included. If the active sheet has no link, the route picks the first sheet in the project that has one. `ui.links.relinkExternal` uses the same fallback and reaches only the first external region.
+- **Trigger / Impact:** With several linked regions, one click freezes them all; on an unlinked sheet, the click detaches another sheet's links out of sight. Undo restores them.
+- **Suggested Fix:** Use the region under the selection, ask when there are several, and disable the command when the active sheet has no link.
+
+### CB-1438 — Sheet-scoped defined names always resolve to the first match
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/import_state/preview_eval.rs:257`; `crates/engine/src/cmd/table/import/interchange.rs:493`; `paste_link.rs:292`; `relink.rs:121`
+- **Evidence:** Every shorthand builds `XlsxLinkTarget::DefinedName { scope_sheet: None }`, and `table.importXlsx` has no parameter for the scope. Reproduced: a workbook with `Vals` scoped to `Plain` and to `Run2` lists both targets, but importing `Vals` always reads `Plain`; `scope_sheet` is rejected as an unknown field. Only a raw `link_spec` can express it.
+- **Trigger / Impact:** Copying a worksheet in Excel duplicates its names per sheet. Picking the second entry in the import dialog reads the first sheet's data.
+- **Suggested Fix:** Carry `scope_sheet` through the picker, the command parameters and the relink dialog; fail when an unscoped name is ambiguous.
+
+### CB-1439 — Defined names on sheets such as `Sheet1 (2)` are not offered and cannot be linked
+- **Severity:** `P2`
+- **Location:** `crates/format-xlsx/src/xlsx/targets.rs:498` (`parse_single_area_formula`)
+- **Evidence:** The parser rejects any reference that contains `(`, `,` or `[` before it looks at quoting, so a quoted sheet name with one of these characters is treated as a formula. Reproduced: `'Run (2)'!$A$1:$D$4` gives "defined name `Paren` not found".
+- **Trigger / Impact:** Excel names copied sheets `Name (2)`, so their named ranges are missing with a misleading error.
+- **Suggested Fix:** Parse the quoted sheet name first and apply the character checks to the range part only.
+
+### CB-1440 — An unreadable linked workbook aborts the whole recalculation
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/dag/links.rs` (`resolve_refresh_source`, `Err(err) => return Err(..)`)
+- **Evidence:** Missing files, unauthorized paths, missing targets and uncached formulas each become a warning with cached cells kept. A workbook that fails to parse is returned as an error instead. Reproduced: `project.recalculate` fails with `invalid ZIP archive` and names neither the file nor the region.
+- **Trigger / Impact:** One half-written or damaged file blocks the refresh of every other link.
+- **Suggested Fix:** Treat read and parse failures as a per-region warning with the path.
+
+### CB-1441 — Save As to a distant folder keeps the old relative path, which then shadows the real file
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/provenance.rs:85` (`refresh_external_link_relative_paths`)
+- **Evidence:** The slot is only overwritten when a new relative path of at most three parent hops exists; otherwise the old one stays. Refresh prefers the relative candidate. Reproduced: after saving five folders away, with another `w.xlsx` beside the project, refresh targeted that file and reported it as unauthorized instead of reading the authorized original.
+- **Trigger / Impact:** A valid link stops refreshing, and the approval prompt offers a different file with the same name.
+- **Suggested Fix:** Store `None` when no relative path can be computed.
+
+### CB-1442 — A dismissed "linked file changed" banner returns at every refocus
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/app_methods.rs:108` (`probe_authorized_external_links_on_focus`)
+- **Evidence:** Traced. The probe keeps the old baseline and sets `dismissed = false` whenever the file still differs, although the dismiss action is documented as lasting until the next detected modification.
+- **Trigger / Impact:** The banner reappears each time the window regains focus five seconds or more after the last probe.
+- **Suggested Fix:** Remember the fingerprint that was dismissed and reopen only when it changes.
+
+### CB-1443 — Link provenance constants overwrite user values and can name a sheet that was not read
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/table/import/provenance.rs:113` (`upsert_external_source_info_constants`); `crates/engine/src/cmd/table/import/interchange.rs:636`
+- **Evidence:** Traced. Recording is on by default for links and replaces any existing `Source File` / `Source Location` constant; two links on one sheet overwrite each other. A non-link import with `record_source_constants: true` and no named sheet records `Sheet1` whatever the workbook's sheet is called. `LinkedDataRegion::last_refreshed_at` is persisted but never written.
+- **Trigger / Impact:** Hand-entered metadata is lost, and the Info sheet can state a wrong source.
+- **Suggested Fix:** Leave user-entered values alone, take the location from the sheet actually read, key constants per region, and set or remove `last_refreshed_at`.
+
+#### Coverage: live `.xlsx` links
+- Read: `link_types.rs`, target extraction, paste/relink/refresh/provenance, path authorization, v14→v15 migration, the external-link dialogs, focus probe and host routes.
+- Checked and refuted: older releases refuse v15 files; `.cbtemplate` export strips external links; desktop Save refreshes relative paths; external files are read only on explicit refresh; uncached formulas keep cached cells.
+- Not reviewed line by line: the import wizard stage widgets and the new tests' assertion strength.
+
+#### Interop, images and imported table metadata (`561c8d7e` / #616, `e9b4a638` / #632)
+
+### CB-1444 — Projects holding a large progressive or CMYK JPEG saved by 0.3.0 no longer open
+- **Severity:** `P1`
+- **Location:** `crates/format-core/src/image_asset.rs:168` (`validate_image_asset_parts`); `crates/doc/src/image_probe.rs:304` (`probe_jpeg`); `crates/format-core/src/archive/validation.rs:133`
+- **Evidence:** The new header pre-check charges progressive and CMYK JPEGs for decoder working memory against the unchanged 64 MiB output limit, and runs on every stored asset at open, where one failure aborts the whole load. Reproduced with two real files (4000×3000 progressive, 3000×3000 CMYK): `v0.3.0` ingests, saves and reopens both projects; at `66bcaf8d` both fail with `failed header pre-check: image/jpeg estimated decode size 72064000 bytes (4000x3000) exceeds limit 67108864 bytes`. The TIFF compression allowlist and the stricter JPEG marker walk apply at the same point (traced only).
+- **Trigger / Impact:** Insert a 12-megapixel progressive photo in 0.3.0, save, upgrade: no table, analysis or figure in the project can be reached. The file itself is undamaged and still opens in 0.3.0. Inserting such a photo is refused too.
+- **Suggested Fix:** Keep the strict budget at ingest and before decoding, but on open keep the asset, warn, and draw a placeholder. Give working memory its own, larger limit. Test with a real progressive file written by 0.3.0.
+
+### CB-1445 — Imported format metadata makes average-bins pruning (and other shape-changing transforms) fail
+- **Severity:** `P2`
+- **Location:** `crates/transform/src/ops/prune.rs:63` (`PruneMethod::AverageBins`); `crates/transform/src/ops/math.rs` (`retain_single_xy_dataset`); `crates/doc/src/links.rs:221` (`DataSheet::validate`)
+- **Evidence:** The transform clones the source sheet with its new `format_metadata`, shortens the rows, then validates; only `plate_well_origins` is cleared. Reproduced: `prune_rows` with `average_window: true` on a 24-row XY table with X-error metadata fails with `format_metadata.x_error_cells exceeds table row count`. The Scatchard path is the same pattern, traced only.
+- **Trigger / Impact:** Tables imported from `.prism` files or `.pzfx` files that carry alignments, date errors or elapsed-time labels cannot be binned; the same import worked in 0.3.0.
+- **Suggested Fix:** Clear or remap `format_metadata` wherever an operation changes the table shape.
+
+### CB-1446 — Imported format metadata stays on the old rows after inserting or sorting rows
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/links.rs:594` (`shift_rows_down`), `:633` (`permute_rows`)
+- **Evidence:** Exclusion notes and plate origins are remapped; `format_metadata` (X errors, time labels, alignments, scientific and section-title ranges) is not. Reproduced for insertion: after `table.insertRows {at_row: 0}` the first stored X error is still at row 0. Sorting and column edits traced only.
+- **Trigger / Impact:** X errors and date labels are saved against the wrong observations. Nothing displays them yet, so the harm is latent, but it is persisted in the project.
+- **Suggested Fix:** Remap it beside its two peers, or drop the row-bound parts on reorder (pitfall #18).
+
+### CB-1447 — X errors from `date_se` columns are stored but neither used nor reported
+- **Severity:** `P2`
+- **Location:** `crates/format-archive/src/import/external.rs` (`extract_xy_x_subcolumns`); `crates/format-archive/src/export/preflight.rs:122`; `crates/format-pzfx/src/export.rs` (`collect_sheet_metadata_preflight_notes`)
+- **Evidence:** Traced. 0.3.0 warned that the secondary `date_se` column was not represented. The warning was removed and the values moved to `x_error_cells`, which no table view, graph, analysis or exporter reads. The export preflights do not list the field.
+- **Trigger / Impact:** Imported X errors are invisible with no notice, and exporting drops them silently (pitfall #10).
+- **Suggested Fix:** Warn that the values are kept but not shown or used, and add the field to both preflights.
+
+### CB-1448 — File-format reference omits two persisted schema v15 fields
+- **Severity:** `P3`
+- **Location:** `docs/file-formats.md:97`
+- **Evidence:** `DataSheet.format_metadata` and `InfoSheet.alert_text` appear in `docs/schemas/document.schema.json` and nowhere else under `docs/`.
+- **Trigger / Impact:** The canonical format reference is incomplete.
+- **Suggested Fix:** Add both with their meaning and bounds.
+
+#### Coverage: interop, images and imported table metadata
+- Read: `table_format.rs`, `image_probe.rs`, `image_asset.rs`, and the import/export diffs of `format-archive`, `format-pzfx`, `format-core` and `format-xlsx`.
+- Checked and refuted: swapped fields in the context-struct refactors; importer metadata exceeding table bounds; missing schema bump; probe overflow or unbounded scans; dropped import warnings in the `.prism`, `.pzfx` and `.xlsx` engine paths.
+- Open: `.pzfx` title colours now import as colour tags, and dark-mode legibility and every title consumer were not checked; cosmetic cell attributes now count toward a 65,536-range budget that fails the import when exceeded, and no realistic file was shown to reach it.
+- Not reviewed: most test bodies in `crates/format*`; CLI and MCP import wrappers beyond a search.
+
+#### Numerics and analysis dialogs (`3e23b677` / #633, `860360ad` / #626, `18e19558` / #620, `15958f62` / #623)
+
+### CB-1449 — Preselected-pair picker compares different cells than the ones chosen on three-way ANOVA
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs:256` (`collect_factorial_cell_labels`); `crates/stats-anova/src/sheet/factorial/grouped.rs:688`, `:755`
+- **Evidence:** The picker numbers cells `row * columns + column`; the three-way kernel uses radices `[2, 2, rows]`, that is `column * rows + row`. The picker never checks `three_way`. Reproduced on the kernel side: for a 4-column, 3-row table, pair `(0, 1)` — which the picker labels "Row 1 / Col 1" vs "Row 1 / Col 2" — returns `A1:B1:Row 1 vs. A1:B1:Row 2`. The picker's labels are from reading.
+- **Trigger / Impact:** The dialog yields a valid-looking *P* value for a contrast the user did not pick, adjusted over the wrong family; only the result row label shows it. `P2` rather than `P1` because no dialog control creates a three-way design, so it needs an analysis made by automation.
+- **Suggested Fix:** Export one flat-cell-index helper from the kernel crate and use it in both places.
+
+### CB-1450 — Preselected-pair picker shows anonymous "Cell 1" to "Cell 6" for Multiple Variables designs
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs:263`
+- **Evidence:** Traced. Every table type except Grouped falls back to six generic labels, while the kernel indexes the real factor-level combinations.
+- **Trigger / Impact:** Users cannot tell which cells a pair compares; cells past the sixth cannot be chosen; a 2×2 design offers cells 5 and 6, which the engine rejects.
+- **Suggested Fix:** Build labels from the ordered factor levels, or disable the mode with a reason.
+
+### CB-1451 — A parameter-ordering constraint makes the whole fit fail when comparing with a simpler equation
+- **Severity:** `P2`
+- **Location:** `crates/fit/src/solver/comparison.rs:130` (`filter_config_rules_for_alt_model`)
+- **Evidence:** Per-parameter rules are filtered to those the alternative model has; relational constraints are not. Reproduced: `two_phase_decay` compared with `one_phase_decay` by AICc converges, and adding `KFast > KSlow` turns the run into `Unknown parameter KFast in relational constraint`. The primary fit is lost as well, because only errors named `comparison` are downgraded. The kernel gap predates 0.3.0; #633 made it reachable from the dialog, which leaves OK enabled.
+- **Trigger / Impact:** The ordinary "one or two phases?" question fails as soon as the phases are ordered.
+- **Suggested Fix:** Also drop constraints whose parameters are absent from the alternative model, and state in the result that they were dropped.
+
+### CB-1452 — "Save to Library" silently clears the open fit's constraints and fixed values
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/user_equations.rs:83` (`apply_loaded_user_equation_to_modal`), called at `:154`
+- **Evidence:** Save reuses the Load helper, which clears parameter rules, relational constraints and their drafts. Reproduced for a relational constraint: one before Save, none after, no error or notice. Parameter rules are cleared on the adjacent line.
+- **Trigger / Impact:** Fix `Bottom = 0`, save the equation, press OK: the fit runs unconstrained and reports different estimates.
+- **Suggested Fix:** On Save update only the id, name, category and `equation_id`; clear rules only on Load.
+
+### CB-1453 — Columns named "Dependency …" show small results as `0.0000`
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/result/rounding.rs:53` (`classify_diagnostic_fixed_label`)
+- **Evidence:** The four-decimal rule for fit diagnostics matches label text in every result tab, including user-supplied column titles. Reproduced: in a descriptive-statistics tab a column titled `Dependency score` gets four fixed decimals for the value `3.2e-5`, and its neighbour `Control` gets none. Names containing `Hougaard` or `|g1|` match too.
+- **Trigger / Impact:** Small non-zero statistics display as `0.0000` on screen and in the results report. Stored and exported values are unaffected.
+- **Suggested Fix:** Apply the rule only to the nonlinear-parameters tab.
+
+### CB-1454 — Normalize dialog hides a custom 0% anchor
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/normalize.rs:126` (`render_normalize_body`)
+- **Evidence:** Traced. The "(Custom: …)" label for the 0% anchor moved inside the branch that has just set the choice, so its condition can never hold. The 100% block below it was converted correctly.
+- **Trigger / Impact:** Editing an analysis with a custom 0% anchor shows three unselected options and no hint of the active value, inviting an accidental overwrite.
+- **Suggested Fix:** Move the label out of the click branch, as in the 100% block.
+
+### CB-1455 — Removing a row-filter rule leaves it active in the filter formula
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/transform_modals/mv_filter.rs:300`
+- **Evidence:** Traced. Remove deletes the rule from the list but does not rebuild the formula, which is what the analysis uses. When the last rule goes, so does the only Apply Rule button.
+- **Trigger / Impact:** Rows stay filtered by a rule no longer shown. The formula text still shows it, but nothing says the two differ.
+- **Suggested Fix:** Rebuild the formula when it still equals the one generated from the rules; otherwise mark it as differing.
+
+### CB-1456 — Overwriting a library equation from the dialog erases its description and origin
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/user_equations.rs:137`; `crates/engine/src/services/equation_library.rs:398`
+- **Evidence:** Traced. The dialog sends neither the description nor the built-in origin, and the store replaces the whole entry.
+- **Trigger / Impact:** Both fields are lost from the library file.
+- **Suggested Fix:** Preserve omitted fields when overwriting.
+
+### CB-1457 — Deleting a library equation has no confirmation and no undo
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/user_equations.rs:352`
+- **Evidence:** Traced. One click removes the entry from the user-wide library file, which neither Undo nor Cancel restores.
+- **Trigger / Impact:** A misclick loses the equation unless a project still embeds it.
+- **Suggested Fix:** Confirm, or offer Restore while the dialog is open.
+
+### CB-1458 — Clearing the PCA parallel-analysis seed turns parallel analysis off
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs:630`
+- **Evidence:** Traced. The optional seed doubles as the on/off flag, so an empty field while retyping removes the field and unticks the option.
+- **Trigger / Impact:** Component retention falls back to another rule; the only sign is the unticked box.
+- **Suggested Fix:** Treat an empty seed as a field error.
+
+### CB-1459 — Comparison-family choices the engine rejects are offered without a warning
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/stats_modals/factorial_mv.rs:508`; `crates/stats-anova/src/posthoc/factorial_families.rs:147`, `:640`
+- **Evidence:** Traced. Only Dunnett with preselected pairs is caught in the dialog. The engine also rejects Newman–Keuls and Duncan with preselected pairs, and control or selected-pair targets with the one-factor and single-family modes.
+- **Trigger / Impact:** OK is enabled and the analysis then fails; no wrong numbers result.
+- **Suggested Fix:** Disable the incompatible choices with a reason.
+
+#### Coverage: numerics and analysis dialogs
+- Read: the `fit`, `fit-models`, `stats`, `stats-anova`, `stats-regression`, `transform*` and `methods-report` diffs; the fit, statistics, transform and power dialogs.
+- Checked and refuted: length mismatches hidden by the `indexing_slicing` rewrites; swapped arguments in the context structs; rounding leaking into stored or exported values; two-way pair indices with blank rows or column subsets; weakened assertions in the numeric crates.
+- Pre-existing, not counted: the methods report prints `<` constraints as `lhs < rhs + margin` while the solver enforces `rhs - margin` (`crates/methods-report/src/describe_regression.rs`); this is now reachable from the dialog and deserves its own check.
+- No change in range: `math`, `monte-carlo`, `stats-core`, `stats-power`, `stats-survival`, `stats-categorical`, `stats-multivariate`.
+- Not reviewed: accuracy of translated strings; several transform and ANOVA dialog test files.
+
+#### Canvas and page layout (`3be44aa5` / #614, `b7ccaf58` / #613, `18e19558` / #620)
+
+### CB-1460 — Deleting a panel just after nudging it brings the panel back
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/nudge.rs:123` (`flush_pending_nudge`); `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs:352`
+- **Evidence:** Reproduced at the command level: Arrow then Delete 0.1 s later queues `layout.removePanel` followed by a `layout.setSpec` holding the old item list with the deleted panel at its nudged position. The pending nudge commits the whole array from the document before the delete.
+- **Trigger / Impact:** Delete within 350 ms of an arrow key announces a removal, but the panel stays.
+- **Suggested Fix:** Drop the pending nudge when its target is deleted, and commit nudges as a change to one item.
+
+### CB-1461 — Deleting a graph annotation just after nudging it moves the next annotation
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view.rs:248` (`on_graph_annotation_removed`)
+- **Evidence:** Reproduced that the pending nudge survives the removal. Traced from there: it then commits to whichever annotation took the deleted index, giving it the deleted object's position and, for shapes, tables and images, its size.
+- **Trigger / Impact:** An untouched object jumps to where the deleted one was.
+- **Suggested Fix:** Clear or re-index the pending nudge in the same function as the other indices.
+
+### CB-1462 — Distribute collapses a grid of panels into overlapping panels
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/layout/panels.rs:587` (`exec_layout_distribute`)
+- **Evidence:** Reproduced: a 2×2 grid at x = 0, 0, 250, 250 (width 200) becomes x = 0, 83.3, 166.7, 250. All items are treated as one row, which gives a negative gap that is not refused, although an explicit negative gap is.
+- **Trigger / Impact:** The menu command sends no panel selection, so it breaks any multi-row layout; callouts and images are included. One Undo restores it.
+- **Suggested Fix:** Distribute per row or column band, and refuse when the computed gap is negative.
+
+### CB-1463 — Pasting an untouched graph style thickens the target's lines
+- **Severity:** `P2`
+- **Location:** `crates/doc/src/graph_style_patch.rs:267` (`first_series_line_width_pt`)
+- **Evidence:** Reproduced: with no line-width override on either graph, copy and paste sets the target's `data_line_pt` to `1.5`. That raw stored width is the renderer's "inherit" value; the inherited role is 1.0 pt.
+- **Trigger / Impact:** Lines go from 1.0 to 1.5 pt, no longer match the donor, and carry an explicit override. This is the default-value sentinel of pitfall #34.
+- **Suggested Fix:** Copy role overrides only, or series widths flagged as overridden.
+
+### CB-1464 — Undo just after a nudge undoes the previous edit instead
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/nudge.rs:207` (`check_nudge_flush_triggers`)
+- **Evidence:** Traced. Undo does not see the pending nudge, so it reverts the earlier edit; the nudge then commits as a new edit.
+- **Trigger / Impact:** The wrong edit is undone and can probably no longer be redone.
+- **Suggested Fix:** Treat a pending nudge as a pending edit: Undo cancels it, and save or close flushes it.
+
+### CB-1465 — Pasting a graph style overwrites error-bar styling set on individual series
+- **Severity:** `P3`
+- **Location:** `crates/doc/src/graph_style_patch.rs:436` (`apply_style`)
+- **Evidence:** Traced. Lines and markers respect per-series overrides; error-bar dash, width and cap are written unconditionally, and only for Y bars. `graph.applyStyleFrom` keeps them.
+- **Trigger / Impact:** Custom error bars are lost, and X and Y bars can end up different.
+- **Suggested Fix:** Set the figure-level roles only.
+
+### CB-1466 — Shift-constrained dragging is pulled off its axis by snapping
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs:314`; `crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs:262`
+- **Evidence:** Traced. The constraint is applied first, then snapping may move both axes.
+- **Trigger / Impact:** A horizontal Shift-drag can jump vertically near another object's edge.
+- **Suggested Fix:** Discard snaps that leave the constrained direction.
+
+### CB-1467 — Holding an arrow key can create two undo steps
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/nudge.rs:220`
+- **Evidence:** Traced. The nudge expires 350 ms after the last key event without checking whether the key is still down.
+- **Trigger / Impact:** Occurs only where the system's initial key-repeat delay exceeds 350 ms; one Undo then leaves the object 1 pt off.
+- **Suggested Fix:** Do not expire while an arrow key is held.
+
+### CB-1468 — Alt-drag duplication is announced as a move
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/canvas_view/nudge.rs:382`, `:444`
+- **Evidence:** Traced. Both duplicate branches use the "moved" announcement, and the layout one names the original.
+- **Trigger / Impact:** Screen-reader users are told the original moved.
+- **Suggested Fix:** Add a localized "duplicated" message naming the copy.
+
+### CB-1469 — Stepper names for screen readers are partly hardcoded English
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/helpers/layout.rs:645` (`studio_stepper`)
+- **Evidence:** Traced. `Decrease` and `Increase` are joined to a localized tooltip.
+- **Trigger / Impact:** Mixed-language names in every non-English locale.
+- **Suggested Fix:** Use localized format strings.
+
+#### Coverage: canvas and page layout
+- Read: style copy/paste, nudging, guide editor, distance guides, layout and graph command diffs, canvas and inspector diffs.
+- Checked and refuted: shortcuts firing in text fields; `graph.applyStyle` skipping validation; titles or data bindings carried by style paste; duplicate panel ids; drag offsets under zoom; guides leaking into the document.
+- Not settled: whether arrow keys in the series colour popup skip a row (`data_tab/palette.rs:353`, the same mechanism as the Command Palette finding below, not run); whether opening the text editor after Alt-dragging a callout is intended.
+- Not reviewed: most of `trailing_studio/table_selection.rs`.
+
+#### Export and rendering (`561c8d7e` / #616, `b7ccaf58` / #613)
+
+### CB-1470 — Strict export refuses healthy figures because notices count as defects
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/services/export/mod.rs:366` (`is_informational_export_warning`)
+- **Evidence:** Only `custom_bracket_labels` is exempt. Reproduced: `nested_summary_level`, `estimation_plot_ks_median_shift` and `imported_result_provenance` are all refused. Traced: the first is emitted for every nested box or violin graph, including when all groups are large enough.
+- **Trigger / Impact:** `strict: true` or `--strict` can never succeed for these figures, and the advice to resolve the issue cannot be followed, so users drop strict mode and lose its real checks.
+- **Suggested Fix:** Put a severity on `ChartWarning`, or exempt pure notices and give the low-*n* case its own code.
+
+### CB-1471 — SVG export with embedded fonts drops kerning, ligature and mark-placement tables
+- **Severity:** `P3`
+- **Location:** `crates/text/src/embed.rs:156` (`subset_sfnt`)
+- **Evidence:** Traced. The subset restores only `cmap` and `OS/2`; `GSUB`, `GPOS`, `GDEF` and `kern` are not carried over. 0.3.0 embedded the whole face. Which of these tables the bundled export faces contain was not checked.
+- **Trigger / Impact:** With `embed_fonts: true` and live text, spacing may differ from the canvas and other formats. Off by default.
+- **Suggested Fix:** Keep the layout tables with a layout-aware subset, or embed the whole face for combining marks and complex scripts.
+
+### CB-1472 — PDF text shaping ignores an exhausted shaping budget
+- **Severity:** `P3`
+- **Location:** `crates/pdf/src/writer/text_shaping.rs:71`
+- **Evidence:** Traced. Only the error return is checked. The sibling at `crates/text/src/shaping/ot_shape.rs:161` also requires `allocation_successful()`, and an existing test there shows a hostile font returning success with that flag false.
+- **Trigger / Impact:** A pathological custom font could give truncated text in a PDF instead of the per-character fallback.
+- **Suggested Fix:** Add the same check.
+
+### CB-1473 — `convert --strict` is ignored for `.pzfx` and `.prism` output
+- **Severity:** `P3`
+- **Location:** `apps/curvebook-cli/src/cmd_convert.rs:542`
+- **Evidence:** Traced. This branch writes the file and returns its dropped-feature warnings without reading the strict flag. The flag is also missing from the CLI catalogue and the reference pages.
+- **Trigger / Impact:** A script relying on `--strict` gets a success exit although content was dropped.
+- **Suggested Fix:** Refuse before writing when there are warnings, or reject the combination; document the flag.
+
+#### Coverage: export and rendering
+- Read: PDF, SVG, PNG, TIFF, EMF and text-crate diffs, export services and dialogs.
+- Checked and refuted: TIFF tag order and strip counts; PNG colour type; PDF optional-content balance; swapped fields in the writer refactors; font checksum and `cmap` building; raster export skipping strict checks.
+- Not checked: no exported file was opened in an external viewer; clipboard encoding by the operating system; the test diffs `ui_shaping.rs` and `equations_and_overlays.rs`.
+
+#### Platform, live control and MCP (`561c8d7e` / #616, `3be44aa5` / #614, `922934f1` / #618, `b7ccaf58` / #613)
+
+### CB-1474 — On macOS `xtask` no longer compiles on its own, which breaks the pre-commit hook and every documented gate
+- **Severity:** `P2`
+- **Location:** `crates/platform/Cargo.toml:33`; `crates/platform/src/fs/hardening.rs:98`
+- **Evidence:** The new macOS dependency on `rustix` turns off default features and enables only `fs`, but the code converts its error into `std::io::Error`, which needs `std`. Reproduced: `cargo check --locked -p xtask` fails with three `E0277` errors. It compiles beside `curvebook-mcp`, and `cargo check -p curvebook-platform` alone passes too, because other packages switch the feature on; that hides it from larger builds.
+- **Trigger / Impact:** On a Mac `git commit` with the repository hook fails, as does any `cargo run -p xtask` gate. The macOS release job runs `cargo run --locked -p xtask -- release-scan` (`.github/workflows/release.yml:393`, `:549`) and should fail the same way; that job was not run.
+- **Suggested Fix:** `features = ["fs", "std"]`; tested locally, and it builds. Add a macOS CI step that builds `xtask` alone.
+
+### CB-1475 — Paste Graph Style and Distribute are listed as read-only but change the document
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/control_io/host_routing/classify.rs:158`, `:161` (`is_read_only_ui_command`); `apps/curvebook/src/desktop_host/session.rs:84` (`is_pure_ui_command`)
+- **Evidence:** Reproduced that both are classified read-only; both handlers run mutating engine commands. The consequences are traced: the desktop host skips the recovery checkpoint for "pure" commands, an atomic batch takes no baseline for them, and the background-task guard lets them through.
+- **Trigger / Impact:** After a crash the edit is missing from recovery, and a following native-menu Undo can replay against an earlier edit. A failed atomic batch reports a rollback while keeping the style change. A running background analysis can have its result discarded.
+- **Suggested Fix:** Remove both entries, and add a test that runs every listed command and asserts the mutation counter is unchanged.
+
+### CB-1476 — Live MCP clients can keep a stale sheet list after a failed batch or a new project
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/mod.rs:964`, `:912` (`live_tool_result_reports_sheet_change`)
+- **Evidence:** Traced. One check still compares with the old name `command_batch`, so `run_command_batch` misses it; the other special-cases only `open_file`, not `create_project`.
+- **Trigger / Impact:** No list-changed notice after a non-atomic batch creates sheets and then fails, or when `create_project` is the first change.
+- **Suggested Fix:** Compare canonical tool names and include `create_project`.
+
+### CB-1477 — Withheld from the public ledger
+- **Severity:** `P3`
+- **Evidence:** Handled privately under [SECURITY.md](../../SECURITY.md). Add the entry here once it is fixed.
+
+### CB-1478 — Withheld from the public ledger
+- **Severity:** `P3`
+- **Evidence:** Handled privately under [SECURITY.md](../../SECURITY.md). Add the entry here once it is fixed.
+
+### CB-1479 — MCP error messages name tools that are no longer listed
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/protocol/mod.rs:999`, `:1009`, `:1011`; `crates/mcp/src/protocol/live_resources.rs:267`; `crates/mcp/src/resources.rs:112`
+- **Evidence:** Traced. The messages recommend `command_run`, `command_list` and `export`; the advertised names are `run_command`, `list_commands` and `export_file`. The old names still work as aliases.
+- **Trigger / Impact:** Clients that check names against the tool list cannot follow the advice.
+- **Suggested Fix:** Update the strings and test them against the tool list.
+
+### CB-1480 — A new MCP client blames the token when the desktop app is older
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/tools/live_control.rs:529` (`perform_mutual_auth_handshake_with_nonce`), `:942` (`parse_control_error`)
+- **Evidence:** Traced against the 0.3.0 source; the version pair was not run. The older app rejects the unknown handshake as unauthorized.
+- **Trigger / Impact:** After updating only the CLI, a correct token is reported as wrong.
+- **Suggested Fix:** Mention a possible version mismatch.
+
+### CB-1481 — Live `create_project` checks for unsaved changes and discards them in separate steps
+- **Severity:** `P3`
+- **Location:** `crates/mcp/src/tools/dispatch.rs:124` (`handle_create_project`)
+- **Evidence:** Traced. It reads the dirty flag, then sends an unconditional `project.new`.
+- **Trigger / Impact:** An edit made in the window between the two requests is dropped although the caller asked for a refusal. Undo normally restores it.
+- **Suggested Fix:** Check the condition inside the desktop's own request.
+
+### CB-1482 — `write_staged_sibling` lost its documentation to a private enum
+- **Severity:** `P3`
+- **Location:** `crates/platform/src/fs/atomic.rs:147`
+- **Evidence:** `StageError` was inserted between the doc comment and the function.
+- **Trigger / Impact:** The function's contract on naming, permissions and cleanup is attached to the wrong item.
+- **Suggested Fix:** Move the enum above the comment.
+
+#### Coverage: platform, live control and MCP
+- Read: file hardening and atomic writes, control authentication, live control, single-instance hand-off, menus, batch and export services, MCP protocol and tools.
+- Checked and refuted: handshake replay or downgrade; unlimited pre-auth attempts; lost replies at shutdown; the macOS fallback overwriting an existing file; `create_project` bypassing the path policy.
+- Pre-existing, not counted: `live_request_blocked_by_background_task` (`apps/curvebook/src/live_control/mod.rs:306`) matches names that are not the wire method names, so those requests are not blocked; copying a deny-delete ACL to a staged file leaves the temporary file behind.
+- Not exercised: Windows-only code and native macOS menus.
+
+#### Shell, widgets and import preview (`095f16cf` / #621, `18e19558` / #620, `d192e057` / #617, `a40a024a` / #624)
+
+### CB-1483 — Armed shortcut capture binds the first key typed into the search box
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/app_modals/preferences.rs:72`; `crates/ui-egui/src/egui_shell/app_modals/preferences_shortcuts.rs` (`apply_captured_shortcut`)
+- **Evidence:** Traced. Capture now applies the key at once, does not check for a focused text field, and is not disarmed by clicking into the search or combination field. Bare letters are accepted.
+- **Trigger / Impact:** Typing "save" after arming binds `S` to the selected command. Cancel discards it; OK keeps it.
+- **Suggested Fix:** Disarm when a text field gains focus.
+
+### CB-1484 — Tab in the Command Palette skips every other stop
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/command_palette/mod.rs:548` (`cycle_palette_focus`)
+- **Evidence:** Reproduced: Tab goes from the query to stop 2, then stop 4; Shift+Tab goes to stop 3. egui applies its own focus move on top of the requested one. The existing test passes because it only checks that focus stays inside the palette.
+- **Trigger / Impact:** Keyboard users cannot step through the scope filters in order.
+- **Suggested Fix:** Reset egui's focus direction after requesting focus, and assert the exact next stop.
+
+### CB-1485 — A spinner's "invalid value" error follows the control to other sheets and dialogs
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/unit_spinners/mod.rs:28` (`scrub_invalid_err_key`)
+- **Evidence:** Traced. The message is keyed by widget id only and cleared only by using the same control.
+- **Trigger / Impact:** A valid value on another graph is shown in red with an error about text typed elsewhere.
+- **Suggested Fix:** Store the owner and value with the message and drop it when either changes.
+
+### CB-1486 — Info buttons under segmented choices are positioned from test-only data
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/form_ctx/choices.rs:655` (`segmented_row`)
+- **Evidence:** Traced. Positions come from inspection records, which normal desktop frames do not collect (`apps/curvebook/src/gui_window.rs:641`), so the app uses equal-width slots while tests see exact positions. This is what pitfall #33 forbids. The visible offset was not measured.
+- **Trigger / Impact:** In the ANOVA Design tab an info button can sit under the wrong choice.
+- **Suggested Fix:** Return the segment rectangles from the control.
+
+### CB-1487 — Edit › Paste is greyed out on graphs and layouts although pasting works there
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/menus/menu_bar.rs:97` (`host_routed_tooltip`)
+- **Evidence:** Traced. Paste is enabled only for an editable data table, while Cmd/Ctrl+V and the palette paste canvas objects.
+- **Trigger / Impact:** The menu contradicts the shortcut. The former enabled state was no better: on the desktop it pasted into the first data table.
+- **Suggested Fix:** Enable it for figure sheets and route it to the canvas paste.
+
+### CB-1488 — The cell-range box is editable but ignored for Excel tables and defined names
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/import_preview.rs:502`; `crates/ui-egui/src/import_state/preview_eval.rs:283`
+- **Evidence:** Traced. The enabled state ignores the target mode, while the range is dropped for named targets and the explanatory notice is suppressed.
+- **Trigger / Impact:** A typed range has no effect and nothing says so. Preview and import agree, so no wrong data is imported.
+- **Suggested Fix:** Disable the box in those modes with a reason.
+
+### CB-1489 — The `.xlsx` preview parses the workbook twice per option change
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/import_state/preview_eval.rs:308` (`compute_xlsx_preview`)
+- **Evidence:** Traced. A second extraction runs on the interface thread only to obtain formula counts. Cost not measured.
+- **Trigger / Impact:** Extra delay while editing options on large workbooks.
+- **Suggested Fix:** Return the counts from the import report.
+
+### CB-1490 — A treatment group can have the same colour as positive controls on the plate map
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/plate_editor.rs:115` (`group_color_index`), `:955`
+- **Evidence:** Traced. Controls use palette slot 3; group names hash to any slot except 0, at the same tint.
+- **Trigger / Impact:** About one group name in seven looks identical to controls; tags and tooltips still differ.
+- **Suggested Fix:** Reserve slot 3, or give controls a pattern.
+
+### CB-1491 — New interface text bypasses translation
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/data_grid/linked_regions.rs:43`; `crates/ui-egui/src/egui_shell/import_preview.rs:503`; `crates/ui-egui/src/egui_shell/unit_spinners/mod.rs:192`; `crates/ui-egui/src/egui_shell/plate_editor.rs`; `crates/ui-egui/src/egui_shell/form_ctx/mod.rs:52`
+- **Evidence:** Traced. Link prompts, range reasons and spinner errors are English literals, and numeric-error text for three languages is written in Rust instead of the catalogue.
+- **Trigger / Impact:** Mixed-language dialogs that the translation gates cannot see.
+- **Suggested Fix:** Move the strings to catalogue keys.
+
+### CB-1492 — The UI command table is exempt from formatting and lost its field documentation
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/menus/ui_commands.rs:49`
+- **Evidence:** `#[rustfmt::skip]` was added to the registry, and doc-comment lines in the file fell from 11 to 1, including those on `HeadlessReach`. The file is 1,113 lines against a ceiling of 1,200.
+- **Trigger / Impact:** Contributors must choose a `HeadlessReach` variant without its explanation. Maintainability only.
+- **Suggested Fix:** Move the types to a sibling module with their docs and drop the skip.
+
+#### Coverage: shell, widgets and import preview
+- Read: `ui-kit`, `ui-nav`, `ui-state`, dock, palette, welcome hub, gallery, plate editor, import preview, menus, dialogs.
+- Checked and refuted: Clone Options keys reaching the Welcome hub; progress dialog losing cancel or reduced motion; swapped fields in the refactors; German shortcut names; unsaved-changes prompt after the `file.new` change.
+- Not checked: rendered appearance (contrast, clipping); added test bodies beyond the palette and progress tests.
+
+#### Tests, tooling and documentation (`c37299ef` / #627, `561c8d7e` / #616, `3e23b677` / #633, `18e19558` / #620)
+
+### CB-1493 — Scripts using the old fit tab titles now fail
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/cmd/helpers.rs:310` (`select_result_tab`)
+- **Evidence:** Traced. #627 changed titles such as "Best-fit values" to "Best-Fit Values", and this lookup is case-sensitive.
+- **Trigger / Impact:** `sheet.extractResultTab` and `table.pasteLink` with an old title return `NotFound`. Ids and saved links still work.
+- **Suggested Fix:** Ignore ASCII case when comparing titles.
+
+### CB-1494 — Result-tab titles are re-cased in some places only
+- **Severity:** `P3`
+- **Location:** `crates/transform-curve/src/spline/execute.rs:242`; `crates/methods-report/src/describe_regression.rs:748`; `crates/i18n/locales/catalog.tsv:1020`
+- **Evidence:** Splines still emit "Interpolated unknowns" while fits emit "Interpolated Unknowns"; the report and checkbox still say "Cleaned data".
+- **Trigger / Impact:** The same tab has two spellings. Cosmetic.
+- **Suggested Fix:** Update the three strings.
+
+### CB-1495 — The control-protocol reference omits challenge-response sign-in
+- **Severity:** `P3`
+- **Location:** `docs/reference/automation/control-and-batch.md`
+- **Evidence:** `auth_challenge` appears nowhere under `docs/`, although the transport accepts it.
+- **Trigger / Impact:** Client authors cannot find the form that keeps the raw token off the socket.
+- **Suggested Fix:** Document both methods with one example.
+
+### CB-1496 — Roadmap and status pages are out of date
+- **Severity:** `P3`
+- **Location:** `docs/STATUS.md:17`, `:30`; `docs/ROADMAP.md:5`, `:125`, `:134`, `:158`
+- **Evidence:** The schema version is 15; the status page and roadmap baseline say v14. `R34.10`, `R34.13` and `R35.1` are on `main` with every box ticked but still read "in progress".
+- **Trigger / Impact:** Finished work looks claimed, and the live-health page states a wrong version.
+- **Suggested Fix:** Correct the version and close the finished items.
+
+### CB-1497 — Unreleased notes and guides miss schema v15 and new features
+- **Severity:** `P3`
+- **Location:** `docs/release/unreleased-notes.md:7`; `docs/reference/using-the-app.md:74`; `docs/reference/automation/mcp.md:88`
+- **Evidence:** The notes describe only the v14 change and mention neither v15 nor live `.xlsx` links. The Arrange row omits distribution, and the containment text names delimited files only.
+- **Trigger / Impact:** If released as is, users sharing files with 0.3.0 colleagues are not warned that 0.3.0 refuses v15 files.
+- **Suggested Fix:** Add a v15 "Action needed" item, the new features, and `.xlsx` in the containment text.
+
+### CB-1498 — Some new tests do not check the feature they are named for
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/tests/human_wf_suite/human_wf_user_equations_and_options.rs:398`; `crates/ui-egui/tests/ui_shell_suite/toolbar_icons_and_labels.rs:596`
+- **Evidence:** The factorial workflow compares only `MS residual`, which does not depend on the comparison family or chosen pairs, and it has no missing cell and switches REML off. The split-button test skips any pair whose controls are not found.
+- **Trigger / Impact:** The options could stop working with the tests still green (pitfalls #7, #25).
+- **Suggested Fix:** Compare an adjusted *P* value, add a missing cell with REML on, and require every button pair to be seen.
+
+### CB-1499 — The live-Excel workflow test never calls `finish()`
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/tests/human_wf_suite/xlsx_live_link_wf.rs:93`
+- **Evidence:** It ends with `Ok(())`, so the up-to-date, background-panic, locale and paint-budget checks do not run. Pitfall #7 requires the call.
+- **Trigger / Impact:** Stale or failed downstream results after relinking would go unnoticed.
+- **Suggested Fix:** End with `run.finish()`.
+
+### CB-1500 — The visible-control sweep accepts any wide rectangle for radio buttons
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/tests/ui_shell_suite/gui_sanity_sweeps.rs:889` (`shape_has_visible_affordance`)
+- **Evidence:** Traced. The new radio rule has no maximum width, so a painted row behind an invisible radio passes. No control that is wrongly passed today was found.
+- **Trigger / Impact:** The sweep can miss the defect it exists for (pitfall #16).
+- **Suggested Fix:** Accept a wide rectangle only when it is the shared track of several radios.
+
+### CB-1501 — Two English strings changed without their translations
+- **Severity:** `P3`
+- **Location:** `crates/i18n/locales/catalog.tsv:1502`, `:2659`
+- **Evidence:** Other languages still name a "model / link field", and most still show the internal id `(info.setConstant)` in a tooltip.
+- **Trigger / Impact:** Outdated button name and an engine command id visible to users.
+- **Suggested Fix:** Remove the id and retranslate the button.
+
+#### Coverage: tests, tooling and documentation
+- Read: the `xtask` and packaging diffs, documentation diffs, every changed-test hunk with removed lines, and the new link, target, metadata and workflow tests. Scripted checks covered catalogue structure, schema keys, and removed or ignored tests.
+- Checked and refuted: gates failing open after the indexing rewrites; loosened baselines; deleted or ignored tests; renamed MCP tools breaking old callers; removed catalogue keys still in use.
+- Pre-existing, not counted: six tests in `human_wf_import_export.rs` also omit `finish()`; `docs/evidence/overview.md` still says schema v13.
+- Not reviewed: many added-only test bodies; translations outside Danish, German, Spanish and French; PowerShell scripts were read, not run.
+
+_Wave method: eight area reviews by reading, then each recorded finding was re-checked against the source or by a throwaway test. The full test suites, linters and hosted CI were not run for this wave, and the desktop app was not driven by hand._
