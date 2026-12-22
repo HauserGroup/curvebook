@@ -740,7 +740,7 @@ fn se_driven_rounding_in_methods_report_preserves_full_precision_in_storage_and_
     rs.status = ResultStatus::UpToDate;
     rs.tabs.push(ResultTab {
         id: String::from("params"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::MainSummary,
         column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
         row_labels: vec![String::from("Slope")],

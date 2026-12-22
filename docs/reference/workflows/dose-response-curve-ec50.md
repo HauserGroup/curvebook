@@ -93,7 +93,7 @@ If your data are in long format (one row per well with a group column), use a **
 
 - **Best-fit parameters:** Check **Bottom**, **Top**, **LogIC50** (or **LogEC50**), **HillSlope**, and the derived **IC50** / **EC50**. Report the asymmetrical profile-likelihood 95% CI, which is selected by default.
 - **Goodness of fit:** Review *R*², adjusted *R*², residual standard deviation, residual normality, and the replicates test for lack of fit.
-- **Outliers and unknowns:** ROUT (`Q = 1%`) excludes flagged spikes from the final fit while keeping them visible on the plot. Interpolated rows appear on the **Interpolated unknowns** tab with warnings if they extrapolate outside the fitted range.
+- **Outliers and unknowns:** ROUT (`Q = 1%`) excludes flagged spikes from the final fit while keeping them visible on the plot. Interpolated rows appear on the **Interpolated Unknowns** tab with warnings if they extrapolate outside the fitted range.
 - **Exporting results and figures {#exporting}:** Open the results sheet and choose **File › Export › Results (CSV)…**, **File › Export › Results (JSON)…**, or **File › Export › Methods Report…**. Open the graph and choose **File › Export › Figure…** to save as **PDF (Vector)**, **SVG (Vector)**, or **PNG (Raster)**.
 - **Automate this workflow {#cli-mcp-steps}:** To run this fit in a headless script, see the [dose-response batch recipe](../automation/batch-recipes.md#dose-response). In an AI assistant connected via MCP, use the built-in `dose_response_curve_fit` prompt.
 
