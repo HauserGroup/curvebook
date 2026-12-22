@@ -1280,3 +1280,86 @@ fn results_find_matches_localized_status_text_and_se_aligned_decimals() {
     let se_hits = find_matches_in_result_sheet_with_locale(&se_rs, 0, false, "1.235", false, true, "en");
     assert_eq!(se_hits.len(), 1, "Cmd+F must match SE-aligned formatted decimal '1.235'");
 }
+
+#[test]
+fn diagnostic_columns_dependency_and_hougaard_format_uniformly_and_preserve_raw_values() {
+    use super::formatting::{format_result_cell_semantic_with_se, full_precision_detail_for_cell};
+    use crate::dialogs_canvas::copy_result_table_to_clipboard;
+    use curvebook_doc::ResultTabSeContext;
+
+    let tab = ResultTab {
+        id: String::from("params"),
+        title: String::from("Best-fit values"),
+        kind: ResultTabKind::MainSummary,
+        column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("Dependency"), String::from("Hougaard |g1|")],
+        row_labels: vec![String::from("Top"), String::from("Bottom"), String::from("LogIC50"), String::from("HillSlope")],
+        rows: vec![
+            vec![
+                ResultCell::Number { value: 98.5432, prefix: None, units: None },
+                ResultCell::Number { value: 1.23, prefix: None, units: None },
+                ResultCell::Number { value: 0.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.649, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: 4.1234, prefix: None, units: None },
+                ResultCell::Number { value: 0.45, prefix: None, units: None },
+                ResultCell::Number { value: 4.441e-16, prefix: None, units: None },
+                ResultCell::Number { value: 1.6019, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: -6.4321, prefix: None, units: None },
+                ResultCell::Number { value: 0.082, prefix: None, units: None },
+                ResultCell::Number { value: 0.851_234_56, prefix: None, units: None },
+                ResultCell::Number { value: -4.441e-16, prefix: None, units: None },
+            ],
+            vec![
+                ResultCell::Number { value: 1.0, prefix: None, units: None },
+                ResultCell::Number { value: 0.25, prefix: None, units: None },
+                ResultCell::Number { value: 1.0, prefix: None, units: None },
+                ResultCell::Number { value: 1.5e6, prefix: None, units: None },
+            ],
+        ],
+        footnotes: Vec::new(),
+    };
+
+    let se_ctx = ResultTabSeContext::from_tab(&tab);
+    let fmt = |r: usize, c: usize, sig: Option<u8>| {
+        format_result_cell_semantic_with_se(&tab.rows[r][c], PValueFormat::FourDecimal, false, sig, se_ctx.decimals_for_cell(r, c), "en").text
+    };
+
+    // Dependency: uniform 4 decimal places (`0.0000`–`1.0000`), near-zero IEEE-754 noise snaps to `0.0000`.
+    assert_eq!(fmt(0, 2, None), "0.0000");
+    assert_eq!(fmt(1, 2, None), "0.0000");
+    assert_eq!(fmt(2, 2, None), "0.8512");
+    assert_eq!(fmt(3, 2, None), "1.0000");
+
+    // Hougaard |g1|: uniform 4 decimal places for `< 1e6`, near-zero snaps to `0.0000`, scientific for `>= 1e6`.
+    assert_eq!(fmt(0, 3, None), "1.6490");
+    assert_eq!(fmt(1, 3, None), "1.6019");
+    assert_eq!(fmt(2, 3, None), "0.0000");
+    assert_eq!(fmt(3, 3, None), "1.500e6");
+
+    // Explicit sig_figs override takes precedence over diagnostic fixed-decimal formatting.
+    assert_eq!(fmt(0, 3, Some(3)), "1.65");
+    assert_eq!(fmt(2, 2, Some(6)), "0.851235");
+
+    // Hover full-precision tooltip still exposes unrounded stored f64 values.
+    let tip = full_precision_detail_for_cell(&tab.rows[2][2], &fmt(2, 2, None), "en", &crate::i18n::LocalePreset::for_locale("en"))
+        .expect("full-precision tooltip for rounded Dependency");
+    assert!(tip.contains("0.85123456"), "expected full stored Dependency in tooltip, got {tip}");
+
+    // Stored f64 values and clipboard export remain untouched by display-only diagnostic formatting.
+    assert_eq!(tab.rows[1][2], ResultCell::Number { value: 4.441e-16, prefix: None, units: None });
+    assert_eq!(tab.rows[2][2], ResultCell::Number { value: 0.851_234_56, prefix: None, units: None });
+    let (mut doc, rs_id) = make_nl_test_sheet();
+    if let Some(rs) = doc.result_sheet_mut(&rs_id) {
+        rs.tabs = vec![tab].into();
+    }
+    let mut app = UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let copied = copy_result_table_to_clipboard(&mut app, rs_id.as_str(), true).command_result.expect("copied_text")["copied_text"]
+        .as_str()
+        .expect("string")
+        .to_owned();
+    assert!(copied.contains("4.441e-16"), "clipboard copy must remain untouched by display-only near-zero snapping: {copied}");
+    assert!(copied.contains("1.649\n"), "clipboard copy must remain untouched by display-only zero-padding: {copied}");
+}

@@ -707,3 +707,165 @@ fn family_row_fits_endpoint_efficacy_at_100_nm_with_multisource_badge_without_mi
     );
     Ok(())
 }
+
+#[test]
+fn navigator_per_table_kind_icons_and_inspector_structure_readout_parity() -> BoxRes {
+    use curvebook_doc::TableKind;
+    use curvebook_ui_egui::egui_shell::icons::IconId;
+    use curvebook_ui_egui::egui_shell::leading_dock::data_sheet_table_kind_icon;
+
+    assert_eq!(data_sheet_table_kind_icon(TableKind::Xy), IconId::ScatterCurve);
+    assert_eq!(data_sheet_table_kind_icon(TableKind::Column), IconId::BarChart);
+    assert_eq!(data_sheet_table_kind_icon(TableKind::Grouped), IconId::BarChart);
+    assert_eq!(data_sheet_table_kind_icon(TableKind::Survival), IconId::SurvivalSteps);
+    assert_eq!(data_sheet_table_kind_icon(TableKind::PartsOfWhole), IconId::ChartDonut);
+    assert_eq!(data_sheet_table_kind_icon(TableKind::Contingency), IconId::Table);
+
+    let mut app = UiApp::new();
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.nav.navigator_open = true;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.family_open = true;
+
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-xy", "title": "Dose Screen", "kind": "xy", "cols": 7, "rows": 20, "subcolumn_mode": "raw_replicates", "replicates": 3, "auto_graph": false, "auto_info": false }),
+    )?;
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-col", "title": "Endpoint Groups", "kind": "column", "cols": 4, "rows": 12, "auto_graph": false, "auto_info": false }),
+    )?;
+    app.execute_command(
+        "sheet.createData",
+        json!({ "sheet_id": "ds-surv", "title": "Cohort Survival", "kind": "survival", "cols": 2, "rows": 10, "auto_graph": false, "auto_info": false }),
+    )?;
+    app.execute_command("sheet.select", json!({ "sheet_id": "ds-xy", "mode": "navigator" }))?;
+    app.sync_views();
+
+    let mut driver = ShellFixture::driver_at(app, 1440.0, 900.0);
+    assert_clean_parity(&driver, "table inspector structure summary + folder mode")?;
+
+    // Folder mode preserves `#2.5`: Data Tables folder rows stay icon-free.
+    let folder_xy = driver.frame_meta().find_by_widget_id("nav.sheet.ds-xy").ok_or("missing nav.sheet.ds-xy")?;
+    assert_eq!(folder_xy.value.as_ref().and_then(|v| v.get("has_icon")).and_then(|v| v.as_bool()), Some(false));
+
+    // Table Inspector exposes spelled-out table type and replicate structure (no ambiguous `20×7`).
+    let summary_node =
+        driver.frame_meta().find_by_widget_id("inspector.table.structure_summary").ok_or("missing inspector.table.structure_summary")?;
+    assert_eq!(summary_node.label, "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+
+    // Nested Pipeline mode is a mixed view -> Data rows show per-TableKind icons (`has_icon == true`).
+    driver.click_widget_id("nav.view_mode.toggle")?;
+    assert_clean_parity(&driver, "nested pipeline mode per-table-kind icons")?;
+    let nested_xy = driver.frame_meta().find_by_widget_id("nav.sheet.ds-xy").ok_or("missing nested nav.sheet.ds-xy")?;
+    assert_eq!(nested_xy.value.as_ref().and_then(|v| v.get("has_icon")).and_then(|v| v.as_bool()), Some(true));
+
+    // §9.1 ui_inspect verification on the Data Table + Nested Navigator + Family state.
+    let data_snap = inspect_ui_tree(&driver.state().app, None, true);
+    assert!(data_snap.navigator_sheets.as_ref().is_some_and(|s| s.len() >= 3), "ui_inspect must list all data tables");
+
+    if let Ok(dir) = std::env::var("CURVEBOOK_CAPTURE_R1065_DIR") {
+        let out_dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&out_dir)?;
+        let spec = RenderTargetSpec { width_px: 1440, height_px: 900, dpi: 96 };
+
+        // 1. Data Table Inspector + Nested Navigator per-TableKind icons + Family pane (Light theme).
+        let mut cap_app = driver.state().app.clone();
+        cap_app.set_theme_mode(UiThemeMode::Light);
+        cap_app.nav.navigator_open = true;
+        cap_app.nav.inspector_open = true;
+        cap_app.egui_views.trailing_collapsed_rail = false;
+        cap_app.family_open = true;
+        cap_app.sync_views();
+        let (png1, _, _) = cap_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(out_dir.join("r1065-table-readout-and-nav-icons-light.png"), png1)?;
+        let snap1 = inspect_ui_tree(&cap_app, None, true);
+        std::fs::write(out_dir.join("r1065-table-readout-ui-inspect.json"), serde_json::to_string_pretty(&snap1)?)?;
+
+        // 2. Results view showing uniform 4-decimal Dependency & Hougaard |g1| formatting (Light theme).
+        let mut res_doc = cap_app.document().clone();
+        let tab = curvebook_doc::ResultTab {
+            id: String::from("params"),
+            title: String::from("Best-fit values"),
+            kind: curvebook_doc::ResultTabKind::MainSummary,
+            column_headers: vec![
+                String::from("Best-fit value"),
+                String::from("Std. Error"),
+                String::from("95% CI"),
+                String::from("Dependency"),
+                String::from("Hougaard |g1|"),
+            ],
+            row_labels: vec![String::from("Top"), String::from("Bottom"), String::from("LogIC50"), String::from("HillSlope")],
+            rows: vec![
+                vec![
+                    curvebook_doc::ResultCell::Number { value: 98.5432, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 1.23, prefix: None, units: None },
+                    curvebook_doc::ResultCell::ConfidenceInterval {
+                        lower: curvebook_doc::CiBound::Finite(96.01),
+                        upper: curvebook_doc::CiBound::Finite(101.08),
+                    },
+                    curvebook_doc::ResultCell::Number { value: 0.0, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 1.649, prefix: None, units: None },
+                ],
+                vec![
+                    curvebook_doc::ResultCell::Number { value: 4.1234, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 0.45, prefix: None, units: None },
+                    curvebook_doc::ResultCell::ConfidenceInterval {
+                        lower: curvebook_doc::CiBound::Finite(3.21),
+                        upper: curvebook_doc::CiBound::Finite(5.04),
+                    },
+                    curvebook_doc::ResultCell::Number { value: 4.441e-16, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 1.6019, prefix: None, units: None },
+                ],
+                vec![
+                    curvebook_doc::ResultCell::Number { value: -6.4321, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 0.082, prefix: None, units: None },
+                    curvebook_doc::ResultCell::ConfidenceInterval {
+                        lower: curvebook_doc::CiBound::Finite(-6.598),
+                        upper: curvebook_doc::CiBound::Finite(-6.266),
+                    },
+                    curvebook_doc::ResultCell::Number { value: 0.8512, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: -4.441e-16, prefix: None, units: None },
+                ],
+                vec![
+                    curvebook_doc::ResultCell::Number { value: 1.024, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 0.14, prefix: None, units: None },
+                    curvebook_doc::ResultCell::ConfidenceInterval {
+                        lower: curvebook_doc::CiBound::Finite(0.74),
+                        upper: curvebook_doc::CiBound::Finite(1.31),
+                    },
+                    curvebook_doc::ResultCell::Number { value: 1.0, prefix: None, units: None },
+                    curvebook_doc::ResultCell::Number { value: 1.5e6, prefix: None, units: None },
+                ],
+            ],
+            footnotes: Vec::new(),
+        };
+        let mut spec_an = curvebook_doc::AnalysisSpec::new(
+            SheetId::new("res-nl-1"),
+            SheetId::new("ds-xy"),
+            curvebook_doc::AnalysisKind::NonlinearRegression(Box::new(curvebook_doc::NonlinearFitSpec::new("log_agonist_vs_response_4pl"))),
+        )?;
+        spec_an.custom_title = Some(String::from("4PL Dose-Response Fit"));
+        let mut rs = curvebook_doc::ResultSheet::new(spec_an)?;
+        rs.status = curvebook_doc::ResultStatus::UpToDate;
+        rs.tabs = vec![tab].into();
+        res_doc.result_sheets.push(rs);
+        res_doc.active_sheet_id = Some(SheetId::new("res-nl-1"));
+
+        let mut res_app = UiApp::from_session(curvebook_engine::Session::from_document(res_doc));
+        res_app.set_theme_mode(UiThemeMode::Light);
+        res_app.nav.welcome.open = false;
+        res_app.egui_views.launcher_open = false;
+        res_app.nav.navigator_open = true;
+        res_app.nav.inspector_open = false;
+        res_app.family_open = true;
+        res_app.sync_views();
+        let (png2, _, _) = res_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(out_dir.join("r1065-results-diagnostic-formatting-light.png"), png2)?;
+        let snap2 = inspect_ui_tree(&res_app, None, true);
+        std::fs::write(out_dir.join("r1065-results-ui-inspect.json"), serde_json::to_string_pretty(&snap2)?)?;
+    }
+    Ok(())
+}

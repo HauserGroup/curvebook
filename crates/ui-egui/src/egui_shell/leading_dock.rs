@@ -35,6 +35,7 @@ use crate::workspace_nav::NavigatorNestingMode;
 pub(super) use context_menu::build_delete_confirm_state;
 pub(crate) use context_menu::render_navigator_delete_confirm_modal;
 pub use state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
+pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;

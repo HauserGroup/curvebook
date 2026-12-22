@@ -45,7 +45,7 @@ pub(in crate::egui_shell) use graph_inspector::{
 pub use metadata_hooks::collect_info_downstream_references;
 pub use mv_formula::{resolve_formula_operand_highlights, studio_formula_signature};
 pub use page_layout::arrange_layout_grid_items;
-pub use table_selection::build_set_display_decimals_payloads;
+pub use table_selection::{build_set_display_decimals_payloads, format_data_sheet_structure_summary};
 
 use drill_back::render_data_point_drill_back_studio;
 use graph_inspector::render_graph_inspector_studio;

@@ -525,3 +525,60 @@ fn cb_1327_family_row_skips_tooltip_popup_when_unhovered_and_builds_hover_summar
     );
     Ok(())
 }
+
+#[test]
+fn data_sheet_table_kind_icon_matches_gallery_and_preserves_icon_free_folder_rows() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{
+        ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, GroupedTable, MultipleVariablesTable, NestedTable, PartsOfWholeTable,
+        SubcolumnMode, SurvivalTable, TableArchetype, TableKind, XyTable,
+    };
+
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Xy), IconId::ScatterCurve);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Column), IconId::BarChart);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Grouped), IconId::BarChart);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Survival), IconId::SurvivalSteps);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::PartsOfWhole), IconId::ChartDonut);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Contingency), IconId::Table);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::MultipleVariables), IconId::Table);
+    assert_eq!(tree_rows::data_sheet_table_kind_icon(TableKind::Nested), IconId::Table);
+
+    // #2.5: Single-type Data Tables folder stays icon-free, while mixed views (Family / Search / Nested) paint per-TableKind icons.
+    assert!(!tree_rows::should_show_nav_row_icon(SheetSection::Data, false));
+    assert!(tree_rows::should_show_nav_row_icon(SheetSection::Data, true));
+
+    let mut doc = ProjectDocument::new("TableKinds")?;
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-xy"), "XY", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 7, 20)?))?);
+    doc.data_sheets.push(DataSheet::new(
+        SheetId::new("ds-col"),
+        "Col",
+        TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 4, 10)?),
+    )?);
+    doc.data_sheets.push(DataSheet::new(
+        SheetId::new("ds-grp"),
+        "Grp",
+        TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 3, 5)?),
+    )?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-surv"), "Surv", TableArchetype::Survival(SurvivalTable::new(2, 8)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-pow"), "PoW", TableArchetype::PartsOfWhole(PartsOfWholeTable::new(1, 4)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-cont"), "Cont", TableArchetype::Contingency(ContingencyTable::new(2, 2)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-mv"), "MV", TableArchetype::MultipleVariables(MultipleVariablesTable::new(3, 5)?))?);
+    doc.data_sheets.push(DataSheet::new(SheetId::new("ds-nest"), "Nest", TableArchetype::Nested(NestedTable::new(2, 3, 5)?))?);
+
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-xy")), IconId::ScatterCurve);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-col")), IconId::BarChart);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-grp")), IconId::BarChart);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-surv")), IconId::SurvivalSteps);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-pow")), IconId::ChartDonut);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-cont")), IconId::Table);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-mv")), IconId::Table);
+    assert_eq!(tree_rows::nav_sheet_icon_id(&doc, SheetSection::Data, &SheetId::new("ds-nest")), IconId::Table);
+
+    // Hover summaries use the shared spelled-out table structure helper (no `×` or `•`).
+    assert_eq!(
+        family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-xy"), None, "en"),
+        "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates"
+    );
+    assert_eq!(family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-col"), None, "en"), "Column table \u{00b7} 10 rows, 4 columns");
+    assert_eq!(family_pane::build_sheet_hover_summary(&doc, &SheetId::new("ds-surv"), None, "en"), "Survival table \u{00b7} 8 rows, 2 cohorts");
+    Ok(())
+}

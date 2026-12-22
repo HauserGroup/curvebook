@@ -744,8 +744,7 @@ fn build_sheet_hover_summary_with_sources(
     upstream_sources: Option<&[SheetId]>,
 ) -> String {
     if let Some(ds) = doc.data_sheet(sheet_id) {
-        let arch = crate::i18n::table_kind_label(locale, ds.kind());
-        let dims = format!("{}×{}", ds.archetype.row_count(), ds.archetype.column_count());
+        let base = crate::egui_shell::trailing_studio::format_data_sheet_structure_summary(ds, locale);
         let mut seen = BTreeSet::new();
         let mut linked_srcs = Vec::new();
         for reg in &ds.linked_regions {
@@ -753,11 +752,7 @@ fn build_sheet_hover_summary_with_sources(
                 push_unique_source_title(doc, up_id, &mut seen, &mut linked_srcs);
             }
         }
-        return if linked_srcs.is_empty() {
-            format!("{arch} • {dims}")
-        } else {
-            format!("{arch} • {dims} • Sources ({}): {}", linked_srcs.len(), linked_srcs.join(", "))
-        };
+        return if linked_srcs.is_empty() { base } else { format!("{base} \u{00b7} Sources ({}): {}", linked_srcs.len(), linked_srcs.join(", ")) };
     }
     if let Some(info) = doc.info_sheet(sheet_id) {
         if let Some(summary) = summarize_info_sheet(info, locale) {
@@ -928,8 +923,7 @@ fn render_hover_preview_contents(ui: &mut egui::Ui, doc: &ProjectDocument, sheet
     let title = doc_sheet_title(doc, sheet_id).unwrap_or(sheet_id.as_str());
     ui.label(egui::RichText::new(title).font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
     if let Some(ds) = doc.data_sheet(sheet_id) {
-        let kind_lbl = crate::i18n::table_kind_label(tokens.locale, ds.archetype.kind());
-        let summary = format!("Data ({kind_lbl}) • {}×{}", ds.archetype.row_count(), ds.archetype.column_count());
+        let summary = crate::egui_shell::trailing_studio::format_data_sheet_structure_summary(ds, tokens.locale);
         ui.label(egui::RichText::new(&summary).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         if ds.frozen {
             ui.label(egui::RichText::new(tr(tokens.locale, "nav.frozen_badge")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));

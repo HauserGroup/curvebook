@@ -34,23 +34,71 @@ fn format_ci_bound_with_decimals(bound: CiBound, decimals: Option<usize>) -> Str
     }
 }
 
-/// Precomputed per-cell SE-driven decimal-place map for a [`ResultTab`].
+/// Magnitude threshold below which IEEE-754 floating-point noise in fixed-decimal diagnostic
+/// columns (`Dependency`, `Hougaard |g1|`) snaps to exact `0.0000` for display.
+const DIAGNOSTIC_FIXED_DECIMALS: usize = 4;
+
+/// Magnitude threshold at or above which `Hougaard |g1|` switches from fixed 4-decimal display
+/// to scientific notation.
+const HOUGAARD_SCI_NOTATION_THRESHOLD: f64 = 1e6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagnosticFixedKind {
+    /// Parameter collinearity dependency in `[0, 1]`: always 4 fixed decimals (`0.0000`–`1.0000`).
+    Dependency,
+    /// Hougaard nonlinearity skewness `|g1|`: 4 fixed decimals for `|v| < 1e6`, scientific notation otherwise.
+    HougaardG1,
+}
+
+fn classify_diagnostic_fixed_label(label: &str) -> Option<DiagnosticFixedKind> {
+    let lower = label.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower == "dependency"
+        || lower == "parameter dependency"
+        || lower.starts_with("dependency ")
+        || lower.starts_with("dependency(")
+        || lower.starts_with("dependency[")
+    {
+        Some(DiagnosticFixedKind::Dependency)
+    } else if lower.contains("hougaard") || lower.contains("|g1|") {
+        Some(DiagnosticFixedKind::HougaardG1)
+    } else {
+        None
+    }
+}
+
+fn diagnostic_cell_decimals(kind: DiagnosticFixedKind, value: f64) -> Option<usize> {
+    if !value.is_finite() {
+        return None;
+    }
+    match kind {
+        DiagnosticFixedKind::Dependency => Some(DIAGNOSTIC_FIXED_DECIMALS),
+        DiagnosticFixedKind::HougaardG1 => (value.abs() < HOUGAARD_SCI_NOTATION_THRESHOLD).then_some(DIAGNOSTIC_FIXED_DECIMALS),
+    }
+}
+
+/// Precomputed per-cell SE-driven and diagnostic fixed-decimal map for a [`ResultTab`].
 ///
 /// Pairs standard error cells (in either multi-column parameter/comparison tables or key-value
 /// summary tables) with their corresponding estimate and confidence-interval cells so display
 /// formatters round the SE to 2 significant digits and match both the estimate and CI bounds to
-/// that exact decimal precision (`SP1.6`, Cole 2015).
+/// that exact decimal precision (`SP1.6`, Cole 2015). Also assigns uniform 4-decimal display
+/// precision to `Dependency` and `Hougaard |g1|` (`|v| < 1e6`) diagnostic cells so columns do not
+/// mix stripped trailing zeros or near-zero scientific-notation noise (`R10.65`).
 #[derive(Debug, Clone, Default)]
 pub struct ResultTabSeContext {
     /// Number of columns per row in the flat [`Self::decimals`] buffer.
     num_cols: usize,
-    /// Row-major flat `decimals[row * num_cols + col]` when a cell is paired with a valid SE;
-    /// empty when the tab has no paired SE columns or rows.
+    /// Row-major flat `decimals[row * num_cols + col]` when a cell is paired with a valid SE or
+    /// belongs to a fixed-decimal diagnostic column/row; empty when none apply.
     decimals: Vec<Option<usize>>,
 }
 
 impl ResultTabSeContext {
-    /// Inspect `tab`'s column headers and row labels to pair estimates, SEs, and CIs.
+    /// Inspect `tab`'s column headers and row labels to pair estimates, SEs, CIs, and fixed-decimal
+    /// diagnostic columns (`Dependency`, `Hougaard |g1|`).
     #[must_use]
     pub fn from_tab(tab: &ResultTab) -> Self {
         let num_rows = tab.rows.len();
@@ -60,10 +108,14 @@ impl ResultTabSeContext {
         }
 
         let se_cols: Vec<usize> = tab.column_headers.iter().enumerate().filter_map(|(idx, h)| is_se_header(h).then_some(idx)).collect();
+        let diag_cols: Vec<(usize, DiagnosticFixedKind)> =
+            tab.column_headers.iter().enumerate().filter_map(|(idx, h)| classify_diagnostic_fixed_label(h).map(|k| (idx, k))).collect();
 
         let has_kv_se = tab.row_labels.iter().any(|lbl| classify_kv_se_row(lbl).is_some());
+        let diag_rows: Vec<(usize, DiagnosticFixedKind)> =
+            tab.row_labels.iter().enumerate().filter_map(|(idx, lbl)| classify_diagnostic_fixed_label(lbl).map(|k| (idx, k))).collect();
 
-        if se_cols.is_empty() && !has_kv_se {
+        if se_cols.is_empty() && !has_kv_se && diag_cols.is_empty() && diag_rows.is_empty() {
             return Self::default();
         }
 
@@ -106,6 +158,36 @@ impl ResultTabSeContext {
         // 2. Key-value layout: pair SE rows with their corresponding estimate and CI rows per column.
         if has_kv_se {
             apply_kv_se_pairing(tab, num_cols, &mut decimals);
+        }
+
+        // 3. Multi-column diagnostic fixed-decimal formatting (`Dependency`, `Hougaard |g1|`).
+        for &(c_idx, kind) in &diag_cols {
+            for (r_idx, row) in tab.rows.iter().enumerate() {
+                if let Some(ResultCell::Number { value, .. }) = row.get(c_idx)
+                    && let Some(d) = diagnostic_cell_decimals(kind, *value)
+                    && let Some(slot) = decimals.get_mut(r_idx * num_cols + c_idx)
+                    && slot.is_none()
+                {
+                    *slot = Some(d);
+                }
+            }
+        }
+
+        // 4. Key-value diagnostic fixed-decimal formatting (`Dependency`, `Hougaard |g1|`).
+        for &(r_idx, kind) in &diag_rows {
+            let Some(row) = tab.rows.get(r_idx) else {
+                continue;
+            };
+            let row_offset = r_idx * num_cols;
+            for (c_idx, cell) in row.iter().enumerate() {
+                if let ResultCell::Number { value, .. } = cell
+                    && let Some(d) = diagnostic_cell_decimals(kind, *value)
+                    && let Some(slot) = decimals.get_mut(row_offset + c_idx)
+                    && slot.is_none()
+                {
+                    *slot = Some(d);
+                }
+            }
         }
 
         Self { num_cols, decimals }
@@ -475,5 +557,86 @@ mod tests {
         }
         assert_eq!(ctx.decimals_for_cell(0, 2), None);
         assert_eq!(ctx.decimals_for_cell(3, 0), None);
+    }
+
+    #[test]
+    fn diagnostic_columns_dependency_and_hougaard_get_fixed_four_decimals_and_sci_fallback() {
+        let tab = ResultTab {
+            id: String::from("params"),
+            title: String::from("Best-fit values"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![
+                String::from("Best-fit value"),
+                String::from("Std. Error"),
+                String::from("Dependency"),
+                String::from("Hougaard |g1|"),
+            ],
+            row_labels: vec![String::from("Top"), String::from("Bottom"), String::from("LogIC50"), String::from("HillSlope")],
+            rows: vec![
+                vec![
+                    ResultCell::Number { value: 100.2, prefix: None, units: None },
+                    ResultCell::Number { value: 2.34, prefix: None, units: None },
+                    ResultCell::Number { value: 0.0, prefix: None, units: None },
+                    ResultCell::Number { value: 1.649, prefix: None, units: None },
+                ],
+                vec![
+                    ResultCell::Number { value: 5.12, prefix: None, units: None },
+                    ResultCell::Number { value: 0.45, prefix: None, units: None },
+                    ResultCell::Number { value: 4.441e-16, prefix: None, units: None },
+                    ResultCell::Number { value: 1.6019, prefix: None, units: None },
+                ],
+                vec![
+                    ResultCell::Number { value: -6.5, prefix: None, units: None },
+                    ResultCell::Number { value: 0.12, prefix: None, units: None },
+                    ResultCell::Number { value: 0.9942, prefix: None, units: None },
+                    ResultCell::Number { value: 1.5e6, prefix: None, units: None },
+                ],
+                vec![
+                    ResultCell::Number { value: 1.0, prefix: None, units: None },
+                    ResultCell::Empty,
+                    ResultCell::Number { value: 1.0, prefix: None, units: None },
+                    ResultCell::Number { value: 1e6, prefix: None, units: None },
+                ],
+            ],
+            footnotes: Vec::new(),
+        };
+
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        // SE-paired estimates/SEs still follow SE precision (1, 2, 2, None).
+        assert_eq!(ctx.decimals_for_cell(0, 0), Some(1));
+        assert_eq!(ctx.decimals_for_cell(1, 0), Some(2));
+        assert_eq!(ctx.decimals_for_cell(2, 0), Some(2));
+        assert_eq!(ctx.decimals_for_cell(3, 0), None);
+        // Dependency always gets 4 fixed decimals regardless of SE precision or near-zero noise.
+        for r in 0..4 {
+            assert_eq!(ctx.decimals_for_cell(r, 2), Some(4), "Dependency row {r}");
+        }
+        // Hougaard |g1| gets 4 fixed decimals for |v| < 1e6, and None (scientific notation fallback) for >= 1e6.
+        assert_eq!(ctx.decimals_for_cell(0, 3), Some(4));
+        assert_eq!(ctx.decimals_for_cell(1, 3), Some(4));
+        assert_eq!(ctx.decimals_for_cell(2, 3), None);
+        assert_eq!(ctx.decimals_for_cell(3, 3), None);
+    }
+
+    #[test]
+    fn diagnostic_columns_work_without_se_column_present() {
+        let tab = ResultTab {
+            id: String::from("params-no-se"),
+            title: String::from("Best-fit values"),
+            kind: ResultTabKind::MainSummary,
+            column_headers: vec![String::from("Best-fit value"), String::from("Dependency"), String::from("Hougaard |g1|")],
+            row_labels: vec![String::from("LogIC50")],
+            rows: vec![vec![
+                ResultCell::Number { value: -6.5, prefix: None, units: None },
+                ResultCell::Number { value: 4.441e-16, prefix: None, units: None },
+                ResultCell::Number { value: 0.12, prefix: None, units: None },
+            ]],
+            footnotes: Vec::new(),
+        };
+
+        let ctx = ResultTabSeContext::from_tab(&tab);
+        assert_eq!(ctx.decimals_for_cell(0, 0), None);
+        assert_eq!(ctx.decimals_for_cell(0, 1), Some(4));
+        assert_eq!(ctx.decimals_for_cell(0, 2), Some(4));
     }
 }
