@@ -567,6 +567,8 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
         let was_frozen = ds.frozen;
         let notes = ds.floating_notes.clone();
         let mut linked = ds.linked_regions.clone();
+        // Strip external file links so shared `.cbtemplate` archives never leak host paths.
+        linked.retain(|r| !r.spec.source.is_external());
         if !dropped_result_ids.is_empty() {
             linked.retain(|r| r.spec.source.upstream_sheet_id().is_none_or(|id| !dropped_result_ids.contains(id)));
         }

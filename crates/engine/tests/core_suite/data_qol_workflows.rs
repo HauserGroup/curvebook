@@ -1103,6 +1103,9 @@ fn batch_clear_exclude_audit_and_sparse_linked_region_guards_scale_linearly() {
             target_range: SheetCellRange::new(CellCoord::new(1_500, 0, 0), CellCoord::new(ROWS - 1, 0, 0)),
             provenance_summary: String::from("sparse linked block"),
             owned_cells: Some(owned_coords),
+            last_refreshed_at: None,
+            source_digest: None,
+            record_source_constants: false,
         })
         .unwrap();
 

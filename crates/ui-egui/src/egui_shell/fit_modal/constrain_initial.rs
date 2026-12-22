@@ -407,6 +407,7 @@ fn format_hook_source_short(doc: &ProjectDocument, src: &HookSource) -> String {
                 .map_or_else(|| format!("Column {}", data_set_index + 1), str::to_owned);
             format!("{sheet_name}: {col_name}")
         }
+        HookSource::FileConstant(kind) => format!("File({})", kind.token_key()),
     }
 }
 

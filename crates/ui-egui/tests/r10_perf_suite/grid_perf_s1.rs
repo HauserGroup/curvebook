@@ -31,6 +31,9 @@ fn make_link(id: &str, source: LinkSource, start: CellCoord, end: CellCoord, sum
         target_range: SheetCellRange::new(start, end),
         owned_cells: None,
         provenance_summary: summary.into(),
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     }
 }
 
@@ -250,7 +253,12 @@ fn two_tier_headers_and_all_four_provenance_colors() {
         ("link-blue", internal_link_src("src-data", None, InternalLinkKind::DataSheet, z, z), 0, 0),
         ("link-green", internal_link_src("res-norm", Some("transformed"), InternalLinkKind::AnalyzableResultSheet, z, z), 0, 2),
         ("link-red", internal_link_src("res-stats", Some("summary"), InternalLinkKind::TerminalResultSheet, z, z), 1, 0),
-        ("link-charcoal", LinkSource::ExternalDelimitedFile { path: "/data/plate.tsv".into(), delimiter: '\t', decimal_separator: '.' }, 1, 2),
+        (
+            "link-charcoal",
+            LinkSource::ExternalDelimitedFile { path: "/data/plate.tsv".into(), delimiter: '\t', decimal_separator: '.', relative_path: None },
+            1,
+            2,
+        ),
     ] {
         let c = CellCoord::new(0, col, sub);
         target.linked_regions.push(make_link(id, src, c, c, "test link"));
@@ -291,7 +299,7 @@ fn navigator_five_folders_nesting_transitive_bold_badges_and_family_anchor() {
     d1.frozen = true;
     d1.linked_regions.push(make_link(
         "ext-1",
-        LinkSource::ExternalDelimitedFile { path: "/data/assay.csv".into(), delimiter: ',', decimal_separator: '.' },
+        LinkSource::ExternalDelimitedFile { path: "/data/assay.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None },
         CellCoord::new(0, 0, 0),
         CellCoord::new(3, 0, 0),
         "/data/assay.csv",

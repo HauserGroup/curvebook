@@ -4,7 +4,7 @@ use std::path::Path;
 
 use curvebook_doc::SheetId;
 use curvebook_engine::ExternalPathPolicy;
-use curvebook_format::{CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, decode_delimited_text_bytes, list_xlsx_sheets};
+use curvebook_format::{CsvOptions, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, decode_delimited_text_bytes, inspect_xlsx_targets};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::ImportWizardStage;
@@ -100,7 +100,8 @@ impl ImportState {
 
         match kind {
             SpreadsheetFileKind::Xlsx => {
-                let infos = list_xlsx_sheets(&bytes).map_err(|err| format!("Could not read workbook `{}`: {err}", next.file_name))?;
+                let targets = inspect_xlsx_targets(&bytes).map_err(|err| format!("Could not read workbook `{}`: {err}", next.file_name))?;
+                let infos = targets.sheets;
                 let any_visible = infos.iter().any(|s| !matches!(s.state.as_deref(), Some("hidden" | "veryHidden")));
                 next.xlsx_sheets = infos
                     .into_iter()
@@ -109,6 +110,11 @@ impl ImportState {
                         XlsxSheetInfo { index: s.index, name: s.name, rows: 0, cols: 0, hidden, selected: if any_visible { !hidden } else { true } }
                     })
                     .collect();
+                next.selected_xlsx_table = targets.tables.first().map(|t| t.display_name.clone());
+                next.selected_xlsx_defined_name = targets.defined_names.first().map(|d| d.name.clone());
+                next.xlsx_tables = targets.tables;
+                next.xlsx_defined_names = targets.defined_names;
+                next.xlsx_target_mode = super::XlsxTargetMode::WorksheetRange;
                 next.active_preview_sheet_index = next.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
                 next.raw_bytes_cache = std::sync::Arc::from(bytes);
                 next.xlsx_loaded_from_path = true;
@@ -144,11 +150,12 @@ impl ImportState {
             self.load_error = Some(msg.clone());
             return Err(msg);
         }
-        let infos = list_xlsx_sheets(bytes).map_err(|err| {
+        let targets = inspect_xlsx_targets(bytes).map_err(|err| {
             let msg = err.to_string();
             self.load_error = Some(msg.clone());
             msg
         })?;
+        let infos = targets.sheets;
         let any_visible = infos.iter().any(|s| s.state.as_deref() != Some("hidden") && s.state.as_deref() != Some("veryHidden"));
         let sheets: Vec<XlsxSheetInfo> = infos
             .into_iter()
@@ -161,6 +168,11 @@ impl ImportState {
         self.raw_bytes_cache = std::sync::Arc::from(bytes);
         self.xlsx_loaded_from_path = false;
         self.xlsx_sheets = sheets;
+        self.selected_xlsx_table = targets.tables.first().map(|t| t.display_name.clone());
+        self.selected_xlsx_defined_name = targets.defined_names.first().map(|d| d.name.clone());
+        self.xlsx_tables = targets.tables;
+        self.xlsx_defined_names = targets.defined_names;
+        self.xlsx_target_mode = super::XlsxTargetMode::WorksheetRange;
         self.active_preview_sheet_index = self.xlsx_sheets.iter().position(|s| s.selected).unwrap_or(0);
         self.load_error = None;
         self.file_kind = SpreadsheetFileKind::Xlsx;

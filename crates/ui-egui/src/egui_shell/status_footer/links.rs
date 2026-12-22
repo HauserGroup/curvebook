@@ -262,7 +262,15 @@ fn build_data_links_summary(doc: &ProjectDocument, ds: &DataSheet, tokens: &Toke
             None => {}
         }
         let up_id = reg.spec.source.upstream_sheet_id().cloned();
-        let up_label = up_id.as_ref().and_then(|sid| doc_sheet_title(doc, sid)).map_or_else(|| reg.provenance_summary.clone(), str::to_owned);
+        let up_label = up_id.as_ref().and_then(|sid| doc_sheet_title(doc, sid)).map_or_else(
+            || match &reg.spec.source {
+                LinkSource::ExternalXlsx { path, .. } | LinkSource::ExternalDelimitedFile { path, .. } => {
+                    path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path.as_str()).to_owned()
+                }
+                _ => reg.provenance_summary.clone(),
+            },
+            str::to_owned,
+        );
         upstream_links.push((up_label, String::from(status_lbl), up_id, clr));
     }
 

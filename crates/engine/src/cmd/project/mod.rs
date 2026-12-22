@@ -1,7 +1,7 @@
 //! Project lifecycle, file I/O, template, inspection, recalculation, and checkpoint commands.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ProjectDocument, SheetId};
@@ -85,14 +85,15 @@ pub(super) fn recalculate_with_links_under_policy_and_warnings(
     include_external_links: bool,
     policy: &ExternalPathPolicy,
     authorized_paths: &BTreeSet<PathBuf>,
+    project_dir: Option<&Path>,
     cancelled: Option<&AtomicBool>,
     recalc_fingerprints: &mut dag::RecalcFingerprintCache,
-) -> Result<(RecalcSummary, Vec<String>), EngineError> {
-    let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths });
+) -> Result<(RecalcSummary, Vec<String>, Vec<dag::LinkRefreshDelta>), EngineError> {
+    let external_links = include_external_links.then_some(dag::ExternalLinkRefreshContext { policy, authorized_paths, project_dir });
     let (report, refreshed_links) = dag::recalculate_project_with_links_report_cached(doc, external_links, cancelled, true, recalc_fingerprints)?;
     let link_warnings = report.warning_messages();
     let failed_result_sheets = dag::collect_failed_result_sheets_for_ids(doc, &report.failed_result_sheets);
-    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings))
+    Ok((RecalcSummary { recalculated_sheets: report.total_updated(), refreshed_links, failed_result_sheets }, link_warnings, report.link_deltas))
 }
 
 /// Incrementally recalculate the dirty transitive closure of `dirty_seeds` (plus any pending

@@ -43,3 +43,4 @@ mod table_conversion_and_mutations;
 mod typed_command_parity;
 mod undo_and_methods_qol;
 mod wire_contract_sweeps;
+mod xlsx_live_links;

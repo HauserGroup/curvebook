@@ -78,7 +78,8 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
 
     let (command_id, outcome) = match st.file_kind {
         SpreadsheetFileKind::Xlsx => {
-            if !st.xlsx_sheets.is_empty() && st.selected_xlsx_sheet_names().is_empty() {
+            let is_named = matches!(st.xlsx_target_mode, super::XlsxTargetMode::Table | super::XlsxTargetMode::DefinedName);
+            if !is_named && !st.xlsx_sheets.is_empty() && st.selected_xlsx_sheet_names().is_empty() {
                 return Err(EngineError::with_code(ErrorCode::BadInput, "select at least one worksheet before importing"));
             }
             let Some(params) = st.build_xlsx_import_params() else {
@@ -124,6 +125,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                     let link_spec = ImportLinkSpec {
                         source: LinkSource::ExternalDelimitedFile {
                             path: st.file_path.trim().to_owned(),
+                            relative_path: None,
                             delimiter: prepared.csv_opts.delimiter,
                             decimal_separator: prepared.csv_opts.decimal_separator,
                         },
@@ -147,6 +149,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                             target_sheet_id: target_id.as_str().to_owned(),
                             link_id,
                             link_spec: Some(json!(link_spec)),
+                            record_source_constants: Some(st.record_source_constants),
                             ..Default::default()
                         },
                     ))?;
@@ -166,6 +169,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                         has_row_titles: Some(st.has_row_titles),
                         split_by_column: prepared.split_by_column,
                         extract_preamble_info: prepared.extract_preamble_info.then_some(true),
+                        record_source_constants: st.record_source_constants.then_some(true),
                         ..Default::default()
                     };
                     if prepared.use_disk_path {

@@ -19,8 +19,8 @@ use curvebook_doc::{
     CellCoord, CellExclusionNote, CellValue, ColorChannelMapping, ColumnDesignHint, ColumnEqualsFilter, ColumnTable, ConnectingLineStyle,
     ConstantValue, ContingencySpec, ContingencyTable, CropInsetsPt, DataSheet, DescriptiveSpec, DocError, ErrorBarSpec, FactorialAnovaSpec,
     FitMethod, FloatingNote, GraphAnnotation, GraphSheet, GraphicalDataObject, GroupedTable, ImageBorderSpec, ImageMimeKind, ImportFilterSpec,
-    ImportLinkSpec, ImportPlacementSpec, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, LinkSource,
-    LinkedDataRegion, MAX_IMAGE_ASSET_BYTES, MAX_TITLE_BYTES, MathTransformPreset, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicitySpec,
+    ImportLinkSpec, InfoSheet, JournalWidthPreset, LayoutItem, LayoutSheet, LayoutSpec, LineConnectionKind, LinkSource, LinkedDataRegion,
+    MAX_IMAGE_ASSET_BYTES, MAX_TITLE_BYTES, MathTransformPreset, MultipleRowTestsSpec, MultipleVariablesTable, MultiplicitySpec,
     MultivariateGraphEncoding, MultivariatePlotMode, NestedAnalysisSpec, NestedGroupColumn, NestedTable, NonlinearFitSpec, NormalizeAnchor,
     OneWayAnovaSpec, OutlierSpec, ParameterScope, PartsOfWholeTable, PlateCellOrigin, PlateGeometry, PlateWellRole, PointStyleOverride,
     ProjectDocument, ProjectImageAsset, RectPt, ReplicateLineMode, ResultSheet, ResultStatus, ResultTab, ResultTabKind, SequenceProgression,
@@ -93,20 +93,17 @@ fn build_v8_plate_project() -> Result<ProjectDocument, FormatError> {
         PlateCellOrigin { coord: CellCoord::new(2, 0, 0), well: String::from("H12") },
         PlateCellOrigin { coord: CellCoord::new(0, 1, 0), well: String::from("A12") },
     ];
-    col_sheet.add_linked_region(LinkedDataRegion {
-        id: String::from("link-1"),
-        spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("kinetic.csv"), delimiter: ',', decimal_separator: '.' },
-            filter: ImportFilterSpec {
-                row_match: Some(ColumnEqualsFilter { column: 0, equals: String::from("Em 460"), drop_column: true }),
-                ..ImportFilterSpec::default()
-            },
-            placement: ImportPlacementSpec::default(),
-        },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
-        provenance_summary: String::from("Filtered channel Em 460"),
-        owned_cells: None,
-    })?;
+    let src = LinkSource::ExternalDelimitedFile { path: "kinetic.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None };
+    let filter =
+        ImportFilterSpec { row_match: Some(ColumnEqualsFilter { column: 0, equals: "Em 460".into(), drop_column: true }), ..Default::default() };
+    let spec = ImportLinkSpec { source: src, filter, placement: Default::default() };
+    col_sheet.add_linked_region(LinkedDataRegion::new(
+        "link-1",
+        spec,
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
+        "Filtered channel Em 460",
+        None,
+    ))?;
     doc.add_data_sheet(col_sheet)?;
 
     let mut xy = XyTable::new(SubcolumnMode::Single, 2, 3)?;
@@ -549,17 +546,15 @@ fn v7_to_v8_migration_and_v7_forward_cap_rejection() -> TestResult {
         }
     }
     let mut ds = DataSheet::new("data-v7", "Legacy Table", TableArchetype::Column(col))?;
-    ds.add_linked_region(LinkedDataRegion {
-        id: String::from("legacy-link"),
-        spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("legacy.csv"), delimiter: ',', decimal_separator: '.' },
-            filter: ImportFilterSpec::default(),
-            placement: ImportPlacementSpec::default(),
-        },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-        provenance_summary: String::from("Legacy CSV"),
-        owned_cells: None,
-    })?;
+    let src = LinkSource::ExternalDelimitedFile { path: "legacy.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None };
+    let spec = ImportLinkSpec { source: src, filter: Default::default(), placement: Default::default() };
+    ds.add_linked_region(LinkedDataRegion::new(
+        "legacy-link",
+        spec,
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        "Legacy CSV",
+        None,
+    ))?;
     baseline_doc.add_data_sheet(ds)?;
 
     let mut v7_val = serde_json::to_value(&baseline_doc)?;
@@ -1641,7 +1636,7 @@ fn schema_v11_to_v12_migration_stamps_legacy_v1_preserves_elements_and_refuses_v
     use curvebook_chart::compile_graph;
     use curvebook_doc::{FigureStyle, FigureStyleProfile, FigureTypeRoles};
 
-    assert_eq!(CURRENT_SCHEMA_VERSION, 14);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 15);
 
     // 1. Build a representative v11 project with per-element values and compile before migration.
     let mut doc = base_image_project();

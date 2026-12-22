@@ -8,10 +8,14 @@ use super::{ClipboardBundle, ControlAuth, PrintJobSpec, UiApp, parse_control_por
 
 #[test]
 fn ui_commands_table_covers_parity_surface() {
-    assert_eq!(UI_COMMANDS.len(), 114);
+    assert_eq!(UI_COMMANDS.len(), 118);
     for required in [
         "ui.project.openExample",
         "ui.import.data.open",
+        "ui.links.refreshExternal",
+        "ui.links.authorizeExternal",
+        "ui.links.relinkExternal",
+        "ui.links.unlinkRegion",
         "ui.export.pzfx.open",
         "ui.export.archive.open",
         "ui.export.pptx.open",

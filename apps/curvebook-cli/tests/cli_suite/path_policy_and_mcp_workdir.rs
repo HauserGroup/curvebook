@@ -19,13 +19,16 @@ fn save_project_with_external_link(archive_path: &Path, link_target: &str) {
     doc.data_sheet_mut(&SheetId::new("d1")).expect("d1").linked_regions.push(LinkedDataRegion {
         id: String::from("link-ext"),
         spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: link_target.to_owned(), delimiter: ',', decimal_separator: '.' },
+            source: LinkSource::ExternalDelimitedFile { path: link_target.to_owned(), delimiter: ',', decimal_separator: '.', relative_path: None },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external link"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     save_project_file(archive_path, &doc).expect("save project archive");
 }

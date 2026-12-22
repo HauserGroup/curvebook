@@ -271,13 +271,13 @@ fn format_hook_result_scalar(value: f64, locale_preset: &LocalePreset) -> String
     crate::grid_view::localize_decimal_str(raw, locale_preset)
 }
 
-/// Resolve `{{info:...}}` and `{{result:...}}` template hooks for Info-sheet notes and
-/// floating-note overlays using `locale_preset` and `owning_info` (falling back to
-/// `doc.info_sheets.first()` for unscoped `{{info:Name}}` hooks on non-info sheets).
-pub(crate) fn resolve_hook_preview(
+/// Resolve `{{info:...}}`, `{{result:...}}`, and `{{file:...}}` template hooks with explicit active
+/// project file path metadata.
+pub(crate) fn resolve_hook_preview_with_file(
     doc: &ProjectDocument,
     owning_info: Option<&InfoSheet>,
     locale_preset: &LocalePreset,
+    file_path: Option<&std::path::Path>,
     token: &str,
 ) -> Option<String> {
     let trimmed = token.trim();
@@ -311,6 +311,17 @@ pub(crate) fn resolve_hook_preview(
                 .and_then(|rs| rs.lookup_scalar(key, Some(idx)))
                 .map(|v| format_hook_result_scalar(v, locale_preset));
         }
+    }
+    if let Some(rest) = trimmed.strip_prefix("file:") {
+        let kind = curvebook_doc::FileConstantKind::from_token(rest)?;
+        return match kind {
+            curvebook_doc::FileConstantKind::FileName => file_path.and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(str::to_owned),
+            curvebook_doc::FileConstantKind::FileStem => file_path.and_then(|p| p.file_stem()).and_then(|s| s.to_str()).map(str::to_owned),
+            curvebook_doc::FileConstantKind::CurveBookVersion => Some(env!("CARGO_PKG_VERSION").to_owned()),
+            curvebook_doc::FileConstantKind::SavedDate => None,
+            curvebook_doc::FileConstantKind::DataSheetCount => Some(doc.data_sheets.len().to_string()),
+            curvebook_doc::FileConstantKind::GraphSheetCount => Some(doc.graph_sheets.len().to_string()),
+        };
     }
     None
 }

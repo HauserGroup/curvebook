@@ -17,17 +17,17 @@ fn build_doc_with_external_link(external_path: &str) -> ProjectDocument {
     builder.execute("table.setCells", json!({ "sheet_id": "col-1", "edits": [{ "row": 0, "col": 0, "value": 42.0 }] })).expect("seed cell");
     let mut doc = builder.document().clone();
     let ds = doc.data_sheet_mut(&SheetId::new("col-1")).expect("col-1");
-    ds.linked_regions.push(LinkedDataRegion {
-        id: String::from("ext-link-1"),
-        spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: external_path.to_owned(), delimiter: ',', decimal_separator: '.' },
+    ds.linked_regions.push(LinkedDataRegion::new(
+        String::from("ext-link-1"),
+        ImportLinkSpec {
+            source: LinkSource::ExternalDelimitedFile { path: external_path.to_owned(), delimiter: ',', decimal_separator: '.', relative_path: None },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
         },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-        provenance_summary: String::from("stored external link"),
-        owned_cells: None,
-    });
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        String::from("stored external link"),
+        None,
+    ));
     doc
 }
 
@@ -497,17 +497,17 @@ mod fifo_and_oversized_file_guards {
         linked_session.execute("sheet.createData", json!({ "sheet_id": "d1", "title": "D1", "kind": "Column", "rows": 2, "cols": 1 }))?;
         let mut doc = linked_session.document().clone();
         if let Some(ds) = doc.data_sheet_mut(&SheetId::new("d1")) {
-            ds.linked_regions.push(LinkedDataRegion {
-                id: String::from("fifo-link"),
-                spec: ImportLinkSpec {
-                    source: LinkSource::ExternalDelimitedFile { path: fifo_str.clone(), delimiter: ',', decimal_separator: '.' },
+            ds.linked_regions.push(LinkedDataRegion::new(
+                String::from("fifo-link"),
+                ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: fifo_str.clone(), delimiter: ',', decimal_separator: '.', relative_path: None },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
-                provenance_summary: String::from("fifo link"),
-                owned_cells: None,
-            });
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+                String::from("fifo link"),
+                None,
+            ));
         }
         let fifo_auth = fifo_str.clone();
         let res = run_with_timeout(timeout, move || {
@@ -588,17 +588,17 @@ mod fifo_and_oversized_file_guards {
         // Stored ExternalDelimitedFile link pointing to an oversized CSV must reject during recalculate.
         let mut doc = base.document().clone();
         if let Some(ds) = doc.data_sheet_mut(&SheetId::new("d1")) {
-            ds.linked_regions.push(LinkedDataRegion {
-                id: String::from("big-link"),
-                spec: ImportLinkSpec {
-                    source: LinkSource::ExternalDelimitedFile { path: big_csv_str, delimiter: ',', decimal_separator: '.' },
+            ds.linked_regions.push(LinkedDataRegion::new(
+                String::from("big-link"),
+                ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: big_csv_str, delimiter: ',', decimal_separator: '.', relative_path: None },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
-                provenance_summary: String::from("oversized link"),
-                owned_cells: None,
-            });
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
+                String::from("oversized link"),
+                None,
+            ));
         }
         let mut s = Session::from_document(doc).with_path_policy(ExternalPathPolicy::Unconstrained);
         s.authorize_external_link_path(&big_csv)?;
@@ -860,9 +860,7 @@ mod arbitrary_dir_path_policy {
 
     #[test]
     fn unconstrained_relative_external_link_requires_explicit_resolution_on_reopen() {
-        use curvebook_doc::{
-            CellCoord, ErrorCode, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion, SheetCellRange, SheetId,
-        };
+        use curvebook_doc::{CellCoord, ErrorCode, ImportLinkSpec, LinkSource, LinkedDataRegion, SheetCellRange, SheetId};
         use curvebook_engine::ExternalPathPolicy;
 
         let dir = TempDir::new("rel-link-reopen");
@@ -874,17 +872,16 @@ mod arbitrary_dir_path_policy {
             json!({ "sheet_id": "col-1", "edits": [{ "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 20.0 }, { "row": 2, "col": 0, "value": 30.0 }] }),
         );
         let mut doc = s.document().clone();
-        doc.data_sheet_mut(&SheetId::new("col-1")).unwrap().linked_regions.push(LinkedDataRegion {
-            id: String::from("legacy-rel"),
-            spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile { path: String::from("readings.csv"), delimiter: ',', decimal_separator: '.' },
-                filter: ImportFilterSpec::default(),
-                placement: ImportPlacementSpec::default(),
-            },
-            target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
-            provenance_summary: String::from("legacy relative link"),
-            owned_cells: None,
-        });
+        let source = LinkSource::ExternalDelimitedFile { path: "readings.csv".into(), delimiter: ',', decimal_separator: '.', relative_path: None };
+        let spec = ImportLinkSpec { source, filter: Default::default(), placement: Default::default() };
+        let range = SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0));
+        doc.data_sheet_mut(&SheetId::new("col-1")).unwrap().linked_regions.push(LinkedDataRegion::new(
+            "legacy-rel",
+            spec,
+            range,
+            "legacy relative link",
+            None,
+        ));
         let archive = dir.child("legacy_rel.curvebook");
         let mut builder = Session::from_document(doc);
         ok_cmd(&mut builder, "project.save", json!({ "path": archive.to_string_lossy() }));
@@ -1216,17 +1213,17 @@ mod persisted_external_link_authorization {
         let mut doc = builder.document().clone();
         for &(sheet_id, region_id, path, _cached_val) in links {
             let ds = doc.data_sheet_mut(&SheetId::new(sheet_id)).expect("sheet");
-            ds.linked_regions.push(LinkedDataRegion {
-                id: region_id.to_owned(),
-                spec: ImportLinkSpec {
-                    source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter: ',', decimal_separator: '.' },
+            ds.linked_regions.push(LinkedDataRegion::new(
+                region_id.to_owned(),
+                ImportLinkSpec {
+                    source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter: ',', decimal_separator: '.', relative_path: None },
                     filter: ImportFilterSpec::default(),
                     placement: ImportPlacementSpec::default(),
                 },
-                target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-                provenance_summary: format!("external link to {path}"),
-                owned_cells: None,
-            });
+                SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+                format!("external link to {path}"),
+                None,
+            ));
         }
         doc
     }

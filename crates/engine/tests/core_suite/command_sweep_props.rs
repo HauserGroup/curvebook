@@ -19,7 +19,7 @@ use proptest::prelude::TestCaseError;
 use proptest::strategy::{BoxedStrategy, Just, Strategy};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 
-use super::common::{TempDir, col_sheet, col_sheet_opts, encode_base64, mv_sheet, unique_temp_path as next_temp_file, xy_sheet};
+use super::common::{TempDir, col_sheet, col_sheet_opts, mv_sheet, unique_temp_path as next_temp_file, xy_sheet};
 
 fn check_no_panic(command_id: &str, res: &Result<CommandOutcome, EngineError>) {
     if let Err(err) = res {
@@ -380,7 +380,11 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
     ] {
         xlsx_zip.add_file(name, bytes.to_vec()).map_err(|e| e.to_string())?;
     }
-    let xlsx_b64 = encode_base64(&xlsx_zip.finish().map_err(|e| e.to_string())?);
+    let xlsx_bytes = xlsx_zip.finish().map_err(|e| e.to_string())?;
+    let xlsx_a = dir.child("sweep_a.xlsx");
+    let xlsx_b = dir.child("sweep_b.xlsx");
+    fs::write(&xlsx_a, &xlsx_bytes).map_err(|e| e.to_string())?;
+    fs::write(&xlsx_b, &xlsx_bytes).map_err(|e| e.to_string())?;
 
     run_valid_batch(
         s,
@@ -391,7 +395,20 @@ fn sweep_valid_export_and_project_commands(s: &mut Session, covered: &mut BTreeS
                 "table.importPzfx",
                 json!({ "xml": "<PrismFile><Table ID=\"T1\" TableType=\"XY\"><Title>Imported XY</Title><XColumn><Title>X</Title><Subcolumn><d>1</d><d>2</d></Subcolumn></XColumn><YColumn><Title>Y</Title><Subcolumn><d>10</d><d>20</d></Subcolumn></YColumn></Table></PrismFile>" }),
             ),
-            ("table.importXlsx", json!({ "bytes_base64": xlsx_b64 })),
+            ("table.importXlsx", json!({ "path": xlsx_a, "link": true })),
+        ],
+    )?;
+    let (xlsx_sheet_id, xlsx_region_id) = s
+        .document()
+        .data_sheets
+        .iter()
+        .find_map(|ds| ds.linked_regions.first().map(|r| (ds.id.as_str().to_owned(), r.id.clone())))
+        .ok_or_else(|| String::from("expected linked region from table.importXlsx"))?;
+    run_valid_batch(
+        s,
+        covered,
+        &[
+            ("table.relinkSource", json!({ "sheet_id": xlsx_sheet_id, "region_id": xlsx_region_id, "path": xlsx_b })),
             ("file.new", json!({ "title": "Reset File" })),
             ("project.open", json!({ "bytes_base64": saved_b64 })),
             ("project.merge", json!({ "bytes_base64": saved_b64, "merged_at": "unix:1700000000" })),
@@ -479,6 +496,10 @@ fn run_targeted_hostile_cases(base: &Session, command_id: &str) {
         "table.pasteLink" => vec![
             json!({ "target_sheet_id": "xy-1", "source_sheet_id": "xy-1" }),
             json!({ "target_sheet_id": "xy-dest", "source_sheet_id": "nonexistent" }),
+        ],
+        "table.relinkSource" => vec![
+            json!({ "sheet_id": "xy-1", "region_id": "missing" }),
+            json!({ "sheet_id": "missing", "region_id": "r1", "path": "/nonexistent/a.xlsx" }),
         ],
         "table.pasteTranspose" => vec![
             json!({ "sheet_id": "xy-dest" }),

@@ -531,6 +531,9 @@ fn build_v9_provenance_fixture() -> ProjectDocument {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("Imported link"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.add_data_sheet(ds2).unwrap();
 

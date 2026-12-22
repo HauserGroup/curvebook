@@ -183,22 +183,9 @@ fn build_mv_sheet(
 }
 
 fn linked_region(id: &str, src_sheet: &str, src_range: SheetCellRange, target_range: SheetCellRange, summary: &str) -> LinkedDataRegion {
-    LinkedDataRegion {
-        id: id.to_owned(),
-        spec: ImportLinkSpec {
-            source: LinkSource::InternalSheet {
-                sheet_id: SheetId::from(src_sheet),
-                kind: InternalLinkKind::DataSheet,
-                tab_id: None,
-                range: src_range,
-            },
-            filter: ImportFilterSpec::default(),
-            placement: ImportPlacementSpec::default(),
-        },
-        target_range,
-        owned_cells: None,
-        provenance_summary: summary.to_owned(),
-    }
+    let source = LinkSource::InternalSheet { sheet_id: SheetId::from(src_sheet), kind: InternalLinkKind::DataSheet, tab_id: None, range: src_range };
+    let spec = ImportLinkSpec { source, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() };
+    LinkedDataRegion::new(id, spec, target_range, summary, None)
 }
 
 fn build_xlsx_zip(entries: &[(&str, &str)]) -> Result<Vec<u8>, String> {
@@ -760,13 +747,13 @@ fn aud_07_and_09_grid_selection_linked_subcol_paste_dup_and_discard_regressions(
         }
     }
     let mut gds = DataSheet::new("grp-1", "Grp", TableArchetype::Grouped(grp)).map_err(err_str)?;
-    gds.linked_regions.push(LinkedDataRegion {
-        id: "link-sub0".into(),
-        spec: ImportLinkSpec { source: LinkSource::Clipboard {}, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
-        owned_cells: None,
-        provenance_summary: "sub0".into(),
-    });
+    gds.linked_regions.push(LinkedDataRegion::new(
+        "link-sub0",
+        ImportLinkSpec { source: LinkSource::Clipboard {}, filter: ImportFilterSpec::default(), placement: ImportPlacementSpec::default() },
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
+        "sub0",
+        None,
+    ));
     gdoc.data_sheets.push(gds);
     gdoc.active_sheet_id = Some(SheetId::new("grp-1"));
     let mut gapp = app_from_doc(gdoc);
@@ -3655,13 +3642,13 @@ fn cb164_cb165_sparse_linked_region_editability_and_blocked_refresh_conflict_sta
         xy.x_cells[r][0] = Cell::number((r + 1) as f64);
     }
     let mut ds_target = DataSheet::new("ds-target", "Target", TableArchetype::Xy(xy)).map_err(err_str)?;
-    let reg = LinkedDataRegion {
-        id: String::from("lnk-sparse"),
-        spec: ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 0, 1)),
-        provenance_summary: String::from("[Conflict] Linked from src"),
-        owned_cells: Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)]),
-    };
+    let reg = LinkedDataRegion::new(
+        String::from("lnk-sparse"),
+        ImportLinkSpec { source: LinkSource::Clipboard, filter: Default::default(), placement: Default::default() },
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(3, 0, 1)),
+        String::from("[Conflict] Linked from src"),
+        Some(vec![CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)]),
+    );
     ds_target.add_linked_region(reg).map_err(err_str)?;
     doc.add_data_sheet(ds_target).map_err(err_str)?;
 

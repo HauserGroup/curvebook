@@ -254,13 +254,7 @@ pub fn apply_import_link_pipeline(
         let mut persisted_spec = spec.clone();
         persisted_spec.filter.baseline = opts.baseline.or(spec.filter.baseline);
         persisted_spec.filter.exclude_row_predicate = opts.exclude_row_predicate.clone().or_else(|| spec.filter.exclude_row_predicate.clone());
-        target.add_linked_region(LinkedDataRegion {
-            id: link_id,
-            spec: persisted_spec,
-            target_range,
-            provenance_summary: provenance_summary.clone(),
-            owned_cells: owned_cells.clone(),
-        })?;
+        target.add_linked_region(LinkedDataRegion::new(link_id, persisted_spec, target_range, provenance_summary.clone(), owned_cells.clone()))?;
     }
     if let Some(ref mut info) = info_sheet {
         if !info.notes_markdown.is_empty() {
@@ -426,7 +420,7 @@ fn extract_stage1(
             validate_internal_data_extract_budget(sheet, full)?;
             Ok(ExtractedStage1::grid_only(sheet.extract_cell_grid(full)))
         }
-        (LinkSource::Clipboard, ImportSourcePayload::TypedGrid(grid)) => {
+        (LinkSource::Clipboard | LinkSource::ExternalXlsx { .. }, ImportSourcePayload::TypedGrid(grid)) => {
             let total_cells = grid.iter().try_fold(0_usize, |acc, r| acc.checked_add(r.len()));
             check_transform_cell_budget(total_cells, "typed grid paste")?;
             Ok(ExtractedStage1::grid_only(grid.to_vec()))
@@ -1680,6 +1674,7 @@ fn format_provenance(spec: &ImportLinkSpec, rows: usize, cols: usize) -> String 
         LinkSource::Clipboard => String::from("clipboard"),
         LinkSource::InternalSheet { sheet_id, .. } => format!("sheet:{sheet_id}"),
         LinkSource::ExternalDelimitedFile { path, .. } => format!("file:{path}"),
+        LinkSource::ExternalXlsx { path, target, .. } => format!("xlsx:{path} ({})", target.display_label()),
     };
     let tx = if spec.placement.transpose { ", transposed" } else { "" };
     format!("Linked {rows}x{cols} from {origin}{tx}")

@@ -19,7 +19,6 @@ crates/chart/tests/chart_suite/equations_and_overlays.rs	1576
 crates/chart/tests/chart_suite/scales_axes.rs	2590
 crates/chart/tests/chart_suite/survival_diagnostics_and_multivariate.rs	2107
 crates/chart/tests/chart_suite/xy_col.rs	3724
-crates/doc/src/links.rs	1318
 crates/doc/src/param_spellings.rs	1590
 crates/doc/src/project.rs	1486
 crates/doc/src/schema.rs	1433
@@ -86,7 +85,6 @@ crates/ui-egui/src/dialogs_canvas/tests.rs	1657
 crates/ui-egui/src/egui_shell/canvas_view/embedded_objects.rs	1395
 crates/ui-egui/src/egui_shell/canvas_view/layout_hud.rs	1369
 crates/ui-egui/src/egui_shell/dialog_actions.rs	1614
-crates/ui-egui/src/egui_shell/import_preview.rs	1224
 crates/ui-egui/src/egui_shell/inspect_bridge/input.rs	1610
 crates/ui-egui/src/egui_shell/intents/mod.rs	1690
 crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/advanced_mv_heatmap.rs	1280

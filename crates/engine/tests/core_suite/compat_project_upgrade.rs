@@ -559,24 +559,40 @@ mod deprecation_and_migration {
         doc.data_sheet_mut(&SheetId::new("d-rag")).unwrap().linked_regions.push(LinkedDataRegion {
             id: String::from("rag-link"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile { path: ragged_csv.to_string_lossy().into_owned(), delimiter: ',', decimal_separator: '.' },
+                source: LinkSource::ExternalDelimitedFile {
+                    path: ragged_csv.to_string_lossy().into_owned(),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                    relative_path: None,
+                },
                 filter: ImportFilterSpec::default(),
                 placement: ImportPlacementSpec::default(),
             },
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
             provenance_summary: String::from("v10 ragged"),
             owned_cells: None,
+            last_refreshed_at: None,
+            source_digest: None,
+            record_source_constants: false,
         });
         doc.data_sheet_mut(&SheetId::new("d-emp")).unwrap().linked_regions.push(LinkedDataRegion {
             id: String::from("emp-link"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile { path: empty_csv.to_string_lossy().into_owned(), delimiter: ',', decimal_separator: '.' },
+                source: LinkSource::ExternalDelimitedFile {
+                    path: empty_csv.to_string_lossy().into_owned(),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                    relative_path: None,
+                },
                 filter: ImportFilterSpec::default(),
                 placement: ImportPlacementSpec::default(),
             },
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
             provenance_summary: String::from("v10 empty"),
             owned_cells: None,
+            last_refreshed_at: None,
+            source_digest: None,
+            record_source_constants: false,
         });
 
         // Synthesize a schema v9 archive ZIP lacking `owned_cells` fields.

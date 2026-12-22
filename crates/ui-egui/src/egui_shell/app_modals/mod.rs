@@ -8,6 +8,7 @@ mod checkpoints;
 mod data_export_dialogs;
 mod export_figure;
 mod export_office;
+pub(crate) mod external_links;
 mod help_modals;
 mod helpers;
 mod import_dialogs;
@@ -33,6 +34,10 @@ use super::{FrameInspectMeta, PendingUiIntents, Tokens};
 
 pub(crate) use about_cite::render_about_modal;
 pub(crate) use export_figure::{build_export_figure_commands, gallery_selected_renderable_ids};
+pub use external_links::{
+    AuthorizeExternalLinksState, RelinkExternalSourceState, build_authorize_external_links_modal, build_relink_external_source_modal,
+    collect_unauthorized_external_links, is_external_link_authorized, resolve_external_link_display_path,
+};
 pub use shell_actions::{
     DecimalFormatModalState, ShellActionModal, build_decimal_format_modal, build_insert_col_or_rows_modal, build_recode_levels_modal,
     build_rename_sheet_modal, build_reorder_sheets_modal,

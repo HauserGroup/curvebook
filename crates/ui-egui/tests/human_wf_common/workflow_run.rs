@@ -461,6 +461,14 @@ impl WorkflowRun {
         self.harness.app()
     }
 
+    /// Simulate a desktop window-focus regain event (matching `DesktopHostEvent::WindowFocused`)
+    /// and pump a settled frame so any focus-time external-link change banner renders.
+    pub fn simulate_window_focus(&mut self) -> bool {
+        let changed = self.harness.app_mut().probe_authorized_external_links_on_focus();
+        self.harness.driver.advance_time(0.05);
+        changed
+    }
+
     /// Read-only access to the active [`ProjectDocument`].
     #[must_use]
     pub fn document(&self) -> &ProjectDocument {

@@ -20,6 +20,7 @@ mod release_compat;
 mod schema_and_migrations;
 mod schemas_doc_parity;
 mod unpacked_and_pzfx_budget;
+mod v15_migration_and_template;
 mod versioned_and_seams;
 mod welch_schema_migration;
 mod xlsx_and_delimited;

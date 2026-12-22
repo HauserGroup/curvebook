@@ -37,7 +37,7 @@ pub(crate) use text_sync::sync_text_buffers_into_state;
 pub use types::{
     ImportOriginKind, ImportWizardStage, PreparedDelimitedImport, SpreadsheetFileKind, SpreadsheetImportDestination, SpreadsheetImportRequest,
     SpreadsheetImportTrigger, SpreadsheetPreviewSnapshot, SpreadsheetPreviewTable, SpreadsheetReshapeKind, SpreadsheetReshapeOptions,
-    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo,
+    SpreadsheetRowFilterMode, SpreadsheetRowFilterOptions, SpreadsheetSourceLinkOptions, XlsxSheetInfo, XlsxTargetMode,
 };
 
 fn default_header_rows() -> usize {
@@ -108,6 +108,12 @@ pub struct ImportState {
 
     // --- XLSX Workbook Options ---
     pub xlsx_sheets: Vec<XlsxSheetInfo>,
+    pub xlsx_tables: Vec<curvebook_format::XlsxTableInfo>,
+    pub xlsx_defined_names: Vec<curvebook_format::XlsxDefinedNameInfo>,
+    pub xlsx_target_mode: XlsxTargetMode,
+    pub selected_xlsx_table: Option<String>,
+    pub selected_xlsx_defined_name: Option<String>,
+    pub include_totals_row: bool,
     pub active_preview_sheet_index: usize,
     pub multi_select_sheets: bool,
     pub include_hidden_sheets: bool,
@@ -138,6 +144,7 @@ pub struct ImportState {
     pub provenance_note: String,
     #[serde(default = "default_true")]
     pub record_in_info_sheet: bool,
+    pub record_source_constants: bool,
     pub extract_preamble_info: bool,
 
     // --- Disclosure UI ---
@@ -169,6 +176,12 @@ impl Default for ImportState {
             detected_header_rows: default_header_rows(),
             has_row_titles: false,
             xlsx_sheets: Vec::new(),
+            xlsx_tables: Vec::new(),
+            xlsx_defined_names: Vec::new(),
+            xlsx_target_mode: XlsxTargetMode::WorksheetRange,
+            selected_xlsx_table: None,
+            selected_xlsx_defined_name: None,
+            include_totals_row: false,
             active_preview_sheet_index: 0,
             multi_select_sheets: false,
             include_hidden_sheets: false,
@@ -191,6 +204,7 @@ impl Default for ImportState {
             link_id: default_link_id(),
             provenance_note: String::new(),
             record_in_info_sheet: true,
+            record_source_constants: false,
             extract_preamble_info: false,
             more_options_expanded: false,
         }

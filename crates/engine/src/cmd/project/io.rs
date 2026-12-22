@@ -709,6 +709,12 @@ pub(crate) fn exec_project_save(ctx: &mut Ctx<'_>, parsed: SaveProjectParams) ->
     let return_bytes = parsed.return_bytes.unwrap_or(parsed.path.is_none());
     let allow_overwrite = parsed.overwrite.unwrap_or(false);
 
+    if let Some(ref path) = parsed.path
+        && let Ok(resolved_save_path) = ctx.session.path_policy.resolve_write_path(path, "project file")
+        && let Some(project_dir) = resolved_save_path.parent()
+    {
+        crate::cmd::table::import::provenance::refresh_external_link_relative_paths(&mut ctx.session.doc, project_dir);
+    }
     let pre_serialized = if return_bytes || parsed.path.is_none() {
         let bytes = save_project_bytes(&ctx.session.doc)?;
         check_mcp_inline_return_budget(ctx.caller, return_bytes, "project.save", bytes.len())?;
@@ -863,12 +869,14 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
     let include_external = parsed.include_external_links.unwrap_or(true);
     let recalc_policy = ctx.session.path_policy.clone();
     let authorized_paths = ctx.session.authorized_external_link_paths.clone();
+    let project_dir = ctx.session.file_path().and_then(|p| p.parent()).map(Path::to_path_buf);
     let session = &mut *ctx.session;
-    let (summary, link_warnings) = recalculate_with_links_under_policy_and_warnings(
+    let (summary, link_warnings, link_deltas) = recalculate_with_links_under_policy_and_warnings(
         &mut session.doc,
         include_external,
         &recalc_policy,
         &authorized_paths,
+        project_dir.as_deref(),
         Some(ctx.cancelled),
         &mut session.recalc_fingerprints,
     )?;
@@ -882,6 +890,7 @@ pub(crate) fn exec_project_recalculate(ctx: &mut Ctx<'_>, parsed: RecalculatePar
         json!({
             "recalculated_sheets": summary.recalculated_sheets,
             "refreshed_links": summary.refreshed_links,
+            "link_deltas": link_deltas,
             "failed_count": summary.failed_result_sheets.len(),
             "failed_result_sheets": summary.failed_json(),
         }),

@@ -2367,21 +2367,12 @@ fn structural_mutation_matrix_preserves_links_graphs_formulas_roles_and_legacy_m
     dst_t.data_sets[1].title = "LinkedCol".into();
     dst_t.data_sets[1].cells = vec![vec![Cell::number(50.0)], vec![Cell::number(150.0)], vec![Cell::empty()]].into();
     let mut dst_out = DataSheet::new("dst-out", "DestOut", TableArchetype::Column(dst_t)).unwrap();
-    let mk_region = |id: &str, src: &str, sc: usize, tr_r: usize, dc: usize, owned: Option<Vec<CellCoord>>| LinkedDataRegion {
-        id: id.into(),
-        spec: ImportLinkSpec {
-            source: LinkSource::InternalSheet {
-                sheet_id: SheetId::new(src),
-                kind: InternalLinkKind::DataSheet,
-                range: SheetCellRange::new(CellCoord::new(0, sc, 0), CellCoord::new(1, sc, 0)),
-                tab_id: None,
-            },
-            filter: ImportFilterSpec::default(),
-            placement: ImportPlacementSpec { anchor: CellCoord::new(0, dc, 0), mode: PlacementMode::Overwrite, ..ImportPlacementSpec::default() },
-        },
-        target_range: SheetCellRange::new(CellCoord::new(0, dc, 0), CellCoord::new(tr_r, dc, 0)),
-        owned_cells: owned,
-        provenance_summary: src.into(),
+    let mk_region = |id: &str, src: &str, sc: usize, tr_r: usize, dc: usize, owned: Option<Vec<CellCoord>>| {
+        let range = SheetCellRange::new(CellCoord::new(0, sc, 0), CellCoord::new(1, sc, 0));
+        let source = LinkSource::InternalSheet { sheet_id: SheetId::new(src), kind: InternalLinkKind::DataSheet, range, tab_id: None };
+        let placement = ImportPlacementSpec { anchor: CellCoord::new(0, dc, 0), mode: PlacementMode::Overwrite, ..Default::default() };
+        let spec = ImportLinkSpec { source, filter: Default::default(), placement };
+        LinkedDataRegion::new(id, spec, SheetCellRange::new(CellCoord::new(0, dc, 0), CellCoord::new(tr_r, dc, 0)), src, owned)
     };
     dst_out.linked_regions.push(mk_region("lnk-matrix", "mv-main", 2, 2, 0, None));
     dst_out.linked_regions.push(mk_region("lnk-col-src", "col-src", 0, 1, 1, Some(vec![CellCoord::new(0, 1, 0), CellCoord::new(1, 1, 0)])));
