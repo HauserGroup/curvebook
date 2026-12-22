@@ -487,6 +487,16 @@ struct SvgPathParser<'a> {
     commands: Vec<PathCmd>,
 }
 
+struct SvgArcSpec {
+    rx_in: f64,
+    ry_in: f64,
+    x_rot_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+    x2: f64,
+    y2: f64,
+}
+
 impl<'a> SvgPathParser<'a> {
     fn new(d: &'a str) -> Self {
         Self {
@@ -615,24 +625,16 @@ impl<'a> SvgPathParser<'a> {
 
     /// Convert an SVG 1.1 Appendix F.6.5 elliptical arc endpoint parameterization into cubic
     /// Bezier segments (following F.6.5 / F.6.6 center parameterization and <= pi/2 splitting).
-    #[allow(clippy::too_many_arguments)]
-    fn push_svg_arc(&mut self, rx_in: f64, ry_in: f64, x_rot_deg: f64, large_arc: bool, sweep: bool, x2: f64, y2: f64) -> Result<(), SvgIconError> {
-        let x1 = self.cur_x;
-        let y1 = self.cur_y;
-        let _ = (
-            validate_coord(x1)?,
-            validate_coord(y1)?,
-            validate_coord(rx_in)?,
-            validate_coord(ry_in)?,
-            validate_coord(x_rot_deg)?,
-            validate_coord(x2)?,
-            validate_coord(y2)?,
-        );
+    fn push_svg_arc(&mut self, arc: SvgArcSpec) -> Result<(), SvgIconError> {
+        let SvgArcSpec { rx_in, ry_in, x_rot_deg, large_arc, sweep, x2, y2 } = arc;
+        let (x1, y1) = (self.cur_x, self.cur_y);
+        for coord in [x1, y1, rx_in, ry_in, x_rot_deg, x2, y2] {
+            validate_coord(coord)?;
+        }
         if (x1 - x2).abs() <= 1e-12 && (y1 - y2).abs() <= 1e-12 {
             return Ok(());
         }
-        let mut rx = rx_in.abs();
-        let mut ry = ry_in.abs();
+        let (mut rx, mut ry) = (rx_in.abs(), ry_in.abs());
         if rx <= 1e-12 || ry <= 1e-12 {
             return self.push_cmd(PathCmd::LineTo(PointPt::new(x2, y2)));
         }
@@ -654,10 +656,7 @@ impl<'a> SvgPathParser<'a> {
             ry *= scale;
         }
 
-        let rx_sq = rx * rx;
-        let ry_sq = ry * ry;
-        let x1p_sq = x1p * x1p;
-        let y1p_sq = y1p * y1p;
+        let (rx_sq, ry_sq, x1p_sq, y1p_sq) = (rx * rx, ry * ry, x1p * x1p, y1p * y1p);
         let den = rx_sq * y1p_sq + ry_sq * x1p_sq;
         if !den.is_finite() || den <= 1e-24 {
             return self.push_cmd(PathCmd::LineTo(PointPt::new(x2, y2)));
@@ -909,7 +908,7 @@ impl<'a> SvgPathParser<'a> {
                             x += self.cur_x;
                             y += self.cur_y;
                         }
-                        self.push_svg_arc(rx, ry, x_rot, large_arc, sweep, x, y)?;
+                        self.push_svg_arc(SvgArcSpec { rx_in: rx, ry_in: ry, x_rot_deg: x_rot, large_arc, sweep, x2: x, y2: y })?;
                         self.cur_x = x;
                         self.cur_y = y;
                         self.last_cubic_ctrl = None;

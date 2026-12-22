@@ -497,6 +497,12 @@ struct UnderlineTabItem<'a> {
     disabled_reason: Option<&'a str>,
 }
 
+struct UnderlineTabBarStyle {
+    z_layer: ZLayer,
+    draw_bottom_hairline: bool,
+    tooltip_mode: TooltipMode,
+}
+
 /// Render borderless full-word underline panel tabs with a `2 pt` bottom accent indicator (`R20.2` / `R20.4`).
 pub fn underline_tab_bar(
     ui: &mut Ui,
@@ -510,7 +516,14 @@ pub fn underline_tab_bar(
         .iter()
         .map(|tab| UnderlineTabItem { widget_id: tab.widget_id, label: tab.label, tooltip: tab.tooltip, enabled: true, disabled_reason: None })
         .collect();
-    underline_tab_bar_inner(ui, tokens, meta, &items, current, z_layer, false, TooltipMode::Standard)
+    underline_tab_bar_inner(
+        ui,
+        tokens,
+        meta,
+        &items,
+        current,
+        UnderlineTabBarStyle { z_layer, draw_bottom_hairline: false, tooltip_mode: TooltipMode::Standard },
+    )
 }
 
 /// Render borderless full-word underline modal tabs with a `2 pt` bottom accent indicator,
@@ -533,20 +546,25 @@ pub fn modal_underline_tab_bar(
             disabled_reason: tab.disabled_reason,
         })
         .collect();
-    underline_tab_bar_inner(ui, tokens, meta, &items, current, z_layer, true, TooltipMode::ModalAlwaysOpen)
+    underline_tab_bar_inner(
+        ui,
+        tokens,
+        meta,
+        &items,
+        current,
+        UnderlineTabBarStyle { z_layer, draw_bottom_hairline: true, tooltip_mode: TooltipMode::ModalAlwaysOpen },
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn underline_tab_bar_inner(
     ui: &mut Ui,
     tokens: &Tokens,
     meta: &mut FrameInspectMeta,
     tabs: &[UnderlineTabItem<'_>],
     current: usize,
-    z_layer: ZLayer,
-    draw_bottom_hairline: bool,
-    tooltip_mode: TooltipMode,
+    style: UnderlineTabBarStyle,
 ) -> Option<usize> {
+    let UnderlineTabBarStyle { z_layer, draw_bottom_hairline, tooltip_mode } = style;
     if tabs.is_empty() {
         return None;
     }

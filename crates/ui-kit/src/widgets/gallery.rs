@@ -152,8 +152,13 @@ pub fn render_gallery_well(
                 let idx = idx_base + col_idx;
                 let card_x = start_x + (col_idx as f32) * (card_w + gap);
                 let card_rect = Rect::from_min_size(Pos2::new(card_x, row_y), Vec2::new(card_w, card_h));
-                let (focus_id, clicked, hovered) =
-                    render_gallery_card(grid_ui, tokens, meta.as_deref_mut(), spec, item, card_rect, card_radius, idx, &mut paint_thumb);
+                let (focus_id, clicked, hovered) = render_gallery_card(
+                    grid_ui,
+                    tokens,
+                    meta.as_deref_mut(),
+                    GalleryCardDraw { spec, item, card_rect, card_radius, idx },
+                    &mut paint_thumb,
+                );
                 focus_targets.push((focus_id, item.enabled));
                 if hovered {
                     output.hovered_index = Some(idx);
@@ -197,18 +202,22 @@ fn record_gallery_entry(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct GalleryCardDraw<'a> {
+    spec: &'a GalleryWellSpec<'a>,
+    item: &'a GalleryItemSpec<'a>,
+    card_rect: Rect,
+    card_radius: CornerRadius,
+    idx: usize,
+}
+
 fn render_gallery_card(
     grid_ui: &mut Ui,
     tokens: &Tokens,
     meta: Option<&mut FrameInspectMeta>,
-    spec: &GalleryWellSpec<'_>,
-    item: &GalleryItemSpec<'_>,
-    card_rect: Rect,
-    card_radius: CornerRadius,
-    idx: usize,
+    card: GalleryCardDraw<'_>,
     paint_thumb: &mut impl FnMut(&egui::Painter, Rect, usize, bool),
 ) -> (Id, bool, bool) {
+    let GalleryCardDraw { spec, item, card_rect, card_radius, idx } = card;
     let m = tokens.metrics;
     let card_id = grid_ui.make_persistent_id(("egui_shell.gallery.card", spec.gallery_id, item.widget_id));
     if !ui_rect_visible(grid_ui, card_rect) {

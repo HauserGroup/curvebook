@@ -360,7 +360,8 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
         // Labelled click-to-tick row (non-compact mode) for single-pointer jumps (SC 2.5.7).
         if !spec.compact
             && !spec.ticks.is_empty()
-            && let Some(jumped) = render_tick_slider_stops(ui, tokens, meta, spec, vis_clip, track_hit_w, lo, hi, step, display_val)
+            && let Some(jumped) =
+                render_tick_slider_stops(ui, tokens, meta, spec, TickSliderStopsLayout { vis_clip, track_hit_w, lo, hi, step, display_val })
         {
             next_val = Some(jumped);
         }
@@ -369,19 +370,23 @@ pub fn tick_slider(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, sp
     next_val
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_tick_slider_stops(
-    ui: &mut Ui,
-    tokens: &Tokens,
-    meta: &mut FrameInspectMeta,
-    spec: &TickSliderSpec<'_>,
+struct TickSliderStopsLayout {
     vis_clip: Rect,
     track_hit_w: f32,
     lo: f64,
     hi: f64,
     step: f64,
     display_val: f64,
+}
+
+fn render_tick_slider_stops(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &TickSliderSpec<'_>,
+    layout: TickSliderStopsLayout,
 ) -> Option<f64> {
+    let TickSliderStopsLayout { vis_clip, track_hit_w, lo, hi, step, display_val } = layout;
     let m = tokens.metrics;
     let tick_h = m.min_hit_target_pt;
     let ticks_top = ui.cursor().top();

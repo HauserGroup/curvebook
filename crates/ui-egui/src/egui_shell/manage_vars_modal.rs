@@ -610,7 +610,7 @@ fn render_detail_pane(
         widgets::divider(ui);
         ui.add_space(if tight_h { tokens.metrics.space_xxs } else { tokens.metrics.space_sm });
 
-        render_detail_level_ordering_section(ui, sheet, var, vd, tight_h, state, meta, intents);
+        render_detail_level_ordering_section(ui, LevelOrderingDetailCtx { sheet, var, vd, tight_h }, state, meta, intents);
 
         if !tight_h {
             ui.add_space(8.0);
@@ -777,17 +777,21 @@ fn render_detail_metadata_and_role_section(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct LevelOrderingDetailCtx<'a> {
+    sheet: ManageVarsSheetCtx<'a>,
+    var: &'a curvebook_doc::VariableColumn,
+    vd: &'a crate::grid_view::VariablesDialogState,
+    tight_h: bool,
+}
+
 fn render_detail_level_ordering_section(
     ui: &mut Ui,
-    sheet: ManageVarsSheetCtx<'_>,
-    var: &curvebook_doc::VariableColumn,
-    vd: &crate::grid_view::VariablesDialogState,
-    tight_h: bool,
+    ctx: LevelOrderingDetailCtx<'_>,
     state: &mut ManageVarsModalEguiState,
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
+    let LevelOrderingDetailCtx { sheet, var, vd, tight_h } = ctx;
     let ManageVarsSheetCtx { ds, col, tokens, .. } = sheet;
     let frozen_reason = ds.frozen.then_some("Table is frozen");
     // Level Ordering & Reference Level Controls.

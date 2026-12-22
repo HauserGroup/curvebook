@@ -328,17 +328,21 @@ pub(super) fn render_brand_home_grid_column(
     action
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct BrandHomeButtonSpec {
+    pub(super) launcher_open: bool,
+    pub(super) enabled: bool,
+    pub(super) tile_h: f32,
+    pub(super) active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
+}
+
 pub(super) fn render_brand_home_button(
     ui: &mut egui::Ui,
     app: &UiApp,
     tokens: &Tokens,
-    launcher_open: bool,
-    enabled: bool,
-    tile_h: f32,
-    active_easter_egg: Option<crate::search_engine::SearchEasterEgg>,
     meta: &mut FrameInspectMeta,
+    spec: BrandHomeButtonSpec,
 ) -> egui::Response {
+    let BrandHomeButtonSpec { launcher_open, enabled, tile_h, active_easter_egg } = spec;
     let home_label = localized_home_label(&app.locale);
     let mark_size = crate::egui_shell::brand::TOOLBAR_MARK_SIZE;
     let btn_size = Vec2::new(mark_size.x + tokens.metrics.space_md, tile_h);
@@ -431,19 +435,18 @@ pub(super) struct SplitIconSpec<'a> {
     pub(super) in_grid: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_grid_utility_icon(
-    ui: &egui::Ui,
-    tokens: &Tokens,
-    _meta: &mut FrameInspectMeta,
+struct GridUtilityIconSpec<'a> {
     rect: Rect,
-    _widget_id: &str,
+    widget_id: &'a str,
     icon_id: IconId,
     selected: bool,
     enabled: bool,
-    _in_grid: bool,
+    in_grid: bool,
     icon_size_pt: f32,
-) {
+}
+
+fn paint_grid_utility_icon(ui: &egui::Ui, tokens: &Tokens, _meta: &mut FrameInspectMeta, spec: GridUtilityIconSpec<'_>) {
+    let GridUtilityIconSpec { rect, widget_id: _widget_id, icon_id, selected, enabled, in_grid: _in_grid, icon_size_pt } = spec;
     let icon = Rect::from_center_size(rect.center(), Vec2::splat(icon_size_pt));
     let palette = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
     let weight = if selected && icon_id.has_fill() { IconWeight::Fill } else { IconWeight::Toolbar };
@@ -484,7 +487,20 @@ pub(super) fn render_split_icon_button(ui: &mut egui::Ui, tokens: &Tokens, meta:
         resp.has_focus(),
     );
     let icon_pt = if in_grid { ICON_TOOLBAR_PT } else { ICON_INLINE_PT };
-    paint_grid_utility_icon(ui, tokens, meta, rect, "toolbar.split", IconId::SquareSplitHorizontal, selected, enabled, in_grid, icon_pt);
+    paint_grid_utility_icon(
+        ui,
+        tokens,
+        meta,
+        GridUtilityIconSpec {
+            rect,
+            widget_id: "toolbar.split",
+            icon_id: IconId::SquareSplitHorizontal,
+            selected,
+            enabled,
+            in_grid,
+            icon_size_pt: icon_pt,
+        },
+    );
 
     resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, label.to_owned()));
     let resp =
@@ -545,7 +561,20 @@ pub(super) fn render_command_palette_icon_button(
         resp.has_focus(),
     );
     let icon_pt = if in_grid { ICON_TOOLBAR_PT } else { ICON_INLINE_PT };
-    paint_grid_utility_icon(ui, tokens, meta, rect, "toolbar.command_palette", IconId::MagnifyingGlass, selected, enabled, in_grid, icon_pt);
+    paint_grid_utility_icon(
+        ui,
+        tokens,
+        meta,
+        GridUtilityIconSpec {
+            rect,
+            widget_id: "toolbar.command_palette",
+            icon_id: IconId::MagnifyingGlass,
+            selected,
+            enabled,
+            in_grid,
+            icon_size_pt: icon_pt,
+        },
+    );
 
     let ak_label = label.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, ak_label.clone()));

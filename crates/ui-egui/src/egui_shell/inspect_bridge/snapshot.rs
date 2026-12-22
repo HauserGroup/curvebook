@@ -752,16 +752,16 @@ pub struct LiveInspectSnapshotInput<'a> {
 /// [`FrameInspectMeta`], [`EguiShellViewState`], and active `egui::Context` focus.
 #[must_use]
 pub fn build_live_ui_tree_snapshot(input: LiveInspectSnapshotInput<'_>) -> UiTreeSnapshot {
-    build_ui_tree_snapshot_inner(
-        input.app,
-        input.views,
-        input.meta,
-        None,
-        input.focused_egui_id,
-        input.host_close_dialog_open,
-        input.scope,
-        input.include_bounds,
-    )
+    build_ui_tree_snapshot_inner(UiTreeSnapshotInput {
+        app: input.app,
+        views: input.views,
+        meta: input.meta,
+        accesskit_update: None,
+        live_focused_egui_id: input.focused_egui_id,
+        host_close_dialog_open: input.host_close_dialog_open,
+        scope: input.scope,
+        include_bounds: input.include_bounds,
+    })
 }
 
 /// Build a [`UiTreeSnapshot`] (`ui.inspect`) using the freshly rendered [`EguiShellViewState`]
@@ -776,20 +776,31 @@ pub fn build_ui_tree_snapshot_from_egui_with_views(
     include_bounds: bool,
     _metrics: ViewportMetrics,
 ) -> UiTreeSnapshot {
-    build_ui_tree_snapshot_inner(app, views, meta, accesskit_update, None, false, scope, include_bounds)
+    build_ui_tree_snapshot_inner(UiTreeSnapshotInput {
+        app,
+        views,
+        meta,
+        accesskit_update,
+        live_focused_egui_id: None,
+        host_close_dialog_open: false,
+        scope,
+        include_bounds,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_ui_tree_snapshot_inner(
-    app: &UiApp,
-    views: &EguiShellViewState,
-    meta: &FrameInspectMeta,
-    accesskit_update: Option<&egui::accesskit::TreeUpdate>,
+struct UiTreeSnapshotInput<'a> {
+    app: &'a UiApp,
+    views: &'a EguiShellViewState,
+    meta: &'a FrameInspectMeta,
+    accesskit_update: Option<&'a egui::accesskit::TreeUpdate>,
     live_focused_egui_id: Option<egui::Id>,
     host_close_dialog_open: bool,
-    scope: Option<&str>,
+    scope: Option<&'a str>,
     include_bounds: bool,
-) -> UiTreeSnapshot {
+}
+
+fn build_ui_tree_snapshot_inner(input: UiTreeSnapshotInput<'_>) -> UiTreeSnapshot {
+    let UiTreeSnapshotInput { app, views, meta, accesskit_update, live_focused_egui_id, host_close_dialog_open, scope, include_bounds } = input;
     let doc = app.document();
     let ak = AccessKitLookup::from_update(accesskit_update);
 
