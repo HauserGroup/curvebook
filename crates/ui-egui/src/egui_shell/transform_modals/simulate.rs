@@ -31,18 +31,20 @@ pub(super) fn render_simulate_body(form: &mut FormCtx<'_>, cx: &mut TransformMod
     let state = &mut *cx.state;
     let mut changed = false;
 
+    const SIMULATE_PRESETS: [(&str, &str); 8] = [
+        ("hill_4pl", "4PL Sigmoidal"),
+        ("hill_3pl", "3PL Sigmoidal"),
+        ("linear", "Linear"),
+        ("quadratic", "Quadratic"),
+        ("one_phase_decay", "1-Phase Decay"),
+        ("michaelis_menten", "Michaelis\u{2013}Menten"),
+        ("gaussian", "Gaussian"),
+        ("sine", "Sine"),
+    ];
+
     let _ = tokens;
     form.section_title("Equation Preset & Curve Expression");
-    let eq_items = [
-        RadioItem::new("edit.transform.simulate.equation.hill_4pl", "4PL Sigmoidal", "hill_4pl"),
-        RadioItem::new("edit.transform.simulate.equation.hill_3pl", "3PL Sigmoidal", "hill_3pl"),
-        RadioItem::new("edit.transform.simulate.equation.linear", "Linear", "linear"),
-        RadioItem::new("edit.transform.simulate.equation.quadratic", "Quadratic", "quadratic"),
-        RadioItem::new("edit.transform.simulate.equation.one_phase_decay", "1-Phase Decay", "one_phase_decay"),
-        RadioItem::new("edit.transform.simulate.equation.michaelis_menten", "Michaelis\u{2013}Menten", "michaelis_menten"),
-        RadioItem::new("edit.transform.simulate.equation.gaussian", "Gaussian", "gaussian"),
-        RadioItem::new("edit.transform.simulate.equation.sine", "Sine", "sine"),
-    ];
+    let eq_items = SIMULATE_PRESETS.map(|(eq_id, lbl)| RadioItem::new(format!("edit.transform.simulate.equation.{eq_id}"), lbl, eq_id));
     if let Some(eq_id) = form.radio_grid(eq_items, |eq| state.simulate.equation_id_draft.trim().eq_ignore_ascii_case(eq)) {
         state.simulate.equation_id_draft = eq_id.to_owned();
         changed = true;

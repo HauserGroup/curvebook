@@ -281,14 +281,14 @@ fn render_error_prop_and_preview(
     state.validation_error = validate_transform_k(state.values.selected_k_op, &state.values.constant_k_draft, locale_preset);
 
     let y_preview = match (state.values.selected_k_op, cur_y) {
-        (_, Some(p)) => format_math_transform_preset(p, &app.locale_preset),
+        (_, Some(p)) => format_math_transform_preset(p, locale_preset),
         (Some(_), None) => String::from("Invalid Constant K"),
         (None, None) => String::from("Unchanged"),
     };
     let preview = format!(
         "Preview ({}): X \u{2192} {}, Y \u{2192} {} | Error: {}",
         ds.map_or("No sheet", |s| s.title.as_str()),
-        cur_x.map_or_else(|| String::from("Unchanged"), |p| format_math_transform_preset(p, &app.locale_preset)),
+        cur_x.map_or_else(|| String::from("Unchanged"), |p| format_math_transform_preset(p, locale_preset)),
         y_preview,
         format_error_propagation_mode(cur_ep),
     );

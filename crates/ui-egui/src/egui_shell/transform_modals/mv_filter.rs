@@ -207,8 +207,7 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
                             ..ButtonSpec::new(&col_lbl)
                         },
                     )
-                    .1
-                        && let Some(s) = ds
+                    .1 && let Some(s) = ds
                     {
                         pred.left_col = (pred.left_col + 1) % s.archetype.column_count().max(1);
                     }

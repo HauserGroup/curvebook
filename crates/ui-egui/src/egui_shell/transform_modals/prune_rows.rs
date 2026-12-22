@@ -10,7 +10,6 @@ use super::helpers::{TransformModalCtx, modal_checkbox, modal_text_field};
 pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
-    let tokens = form.tokens;
     let state = &mut *cx.state;
     let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
@@ -26,7 +25,6 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
         }
     };
 
-    let min_h = tokens.metrics.min_hit_target_pt;
     form.section_title("Row Pruning Options");
     form.horizontal(|row| {
         row.ui.label("Keep every K rows:");
