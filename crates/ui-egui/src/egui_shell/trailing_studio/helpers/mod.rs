@@ -342,46 +342,23 @@ pub(super) fn render_collapsed_rail(
     meta: &mut FrameInspectMeta,
     intents: &mut PendingUiIntents,
 ) {
-    use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
-    use crate::egui_shell::ui_kit::{InteractiveChromeSpec, TooltipSpec, paint_interactive_chrome_with_focus, show_tooltip};
+    use crate::egui_shell::icons::IconId;
+    use crate::egui_shell::ui_kit::{TooltipSpec, paint_rail_toggle_button, show_tooltip};
 
     let locale = &tokens.locale;
     let expand_sc = super::studio_toggle_shortcut(app);
-    let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    let rail_btn_sz = tokens.metrics.min_hit_target_pt;
     let disabled_reason = effective_disabled_reason(enabled, None, locale);
 
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = tokens.metrics.space_xs;
         let expand_icon = if is_rtl_locale(locale) { IconId::CaretDoubleRight } else { IconId::CaretDoubleLeft };
         let expand_tip = tr(locale, "studio.tip.expand_studio");
-        let (exp_rect, mut exp_resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
-        exp_resp = exp_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
-        paint_interactive_chrome_with_focus(
-            ui,
-            exp_rect,
-            tokens,
-            InteractiveChromeSpec {
-                radius: egui::CornerRadius::same(tokens.metrics.radius_md),
-                base_bg: Color32::TRANSPARENT,
-                base_border: None,
-                hovered: exp_resp.hovered(),
-                selected: false,
-                pressed: exp_resp.is_pointer_button_down_on(),
-                enabled,
-            },
-            exp_resp.has_focus(),
-        );
-        paint_icon_at(
-            ui.painter(),
-            exp_rect.center(),
-            ICON_INLINE_PT,
-            expand_icon,
-            IconWeight::Regular,
-            if enabled { tokens.text_primary } else { tokens.text_disabled },
-        );
-        exp_resp = show_tooltip(&exp_resp, tokens, TooltipSpec { title: expand_tip, shortcut: expand_sc.as_deref(), summary: None, disabled_reason });
-        let exp_a11y = expand_tip.to_owned();
-        exp_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, exp_a11y.clone()));
+        let (_, exp_alloc) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
+        let exp_alloc = exp_alloc.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+        let exp_resp = paint_rail_toggle_button(ui, exp_alloc, expand_icon, expand_tip, "", enabled);
+        let exp_resp =
+            show_tooltip(&exp_resp, tokens, TooltipSpec { title: expand_tip, shortcut: expand_sc.as_deref(), summary: None, disabled_reason });
         meta.record_response(
             ui,
             &exp_resp,

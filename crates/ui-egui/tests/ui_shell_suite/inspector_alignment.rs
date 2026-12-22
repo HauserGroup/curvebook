@@ -469,3 +469,261 @@ fn graph_inspector_symbol_shape_uses_selected_series_slot_for_shape_cycle() -> T
     assert_eq!(circle.value, Some(json!({ "selected": false })), "series 1 must not highlight slot 0 (Circle)");
     Ok(())
 }
+
+#[test]
+fn inspector_rail_toggle_open_and_closed_match_24pt_size_and_vertical_center() -> TestRes {
+    let app = build_inspector_audit_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 900.0, 1.0),
+        tokens,
+    );
+    drv.run_settled();
+
+    let open_btn = drv.frame_meta().find_by_widget_id("inspector.collapse_rail").ok_or("missing inspector.collapse_rail")?.unclipped_rect;
+    assert!(
+        (open_btn.width() - 24.0).abs() <= 0.5 && (open_btn.height() - 24.0).abs() <= 0.5,
+        "inspector.collapse_rail must be 24x24 pt, got {:?}",
+        open_btn.size()
+    );
+    assert_clean_parity(&drv, "inspector_rail_open")?;
+
+    drv.click_widget_id("inspector.collapse_rail")?;
+    assert!(drv.state().views.trailing_collapsed_rail, "clicking collapse_rail must collapse Inspector");
+    let closed_btn = drv.frame_meta().find_by_widget_id("inspector.expand_rail").ok_or("missing inspector.expand_rail")?.unclipped_rect;
+    assert!(
+        (closed_btn.width() - 24.0).abs() <= 0.5 && (closed_btn.height() - 24.0).abs() <= 0.5,
+        "inspector.expand_rail must be 24x24 pt, got {:?}",
+        closed_btn.size()
+    );
+    assert!(
+        (closed_btn.width() - open_btn.width()).abs() <= 0.5 && (closed_btn.height() - open_btn.height()).abs() <= 0.5,
+        "open ({:?}) vs closed ({:?}) Inspector rail toggle sizes must match",
+        open_btn.size(),
+        closed_btn.size()
+    );
+    assert!(
+        (closed_btn.center().y - open_btn.center().y).abs() <= 0.5,
+        "open y_center ({:.2}) vs closed y_center ({:.2}) Inspector rail toggle must align",
+        open_btn.center().y,
+        closed_btn.center().y
+    );
+    assert_clean_parity(&drv, "inspector_rail_closed")?;
+
+    drv.click_widget_id("inspector.expand_rail")?;
+    assert!(!drv.state().views.trailing_collapsed_rail, "clicking expand_rail must reopen Inspector");
+    let reopened_btn = drv.frame_meta().find_by_widget_id("inspector.collapse_rail").ok_or("missing reopened collapse_rail")?.unclipped_rect;
+    assert!((reopened_btn.center().y - open_btn.center().y).abs() <= 0.5);
+    Ok(())
+}
+
+fn build_interpret_hougaard_result_app() -> Result<UiApp, String> {
+    let mut doc = ProjectDocument::new("Interpret Panel Audit").map_err(|e| e.to_string())?;
+    let log_concs = [-11.0_f64, -10.0, -9.0, -8.0, -7.0, -6.0, -5.0, -4.0];
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(4), 4, log_concs.len()).map_err(|e| e.to_string())?;
+    xy.x_title = String::from("Log10 [Ligand] (M)");
+    for (idx, name) in ["Vehicle", "Reference Agonist", "Partial Compound A", "Partial Compound B"].iter().enumerate() {
+        xy.data_sets[idx].title = String::from(*name);
+    }
+    let rep_offsets = [-1.15_f64, -0.35, 0.45, 1.05];
+    for (row, &x) in log_concs.iter().enumerate() {
+        xy.x_cells[row][0] = Cell::number(x);
+        let y_vals = [
+            100.0 / (1.0 + 10.0_f64.powf((-5.2 - x) * 0.9)),
+            100.0 / (1.0 + 10.0_f64.powf((-8.6 - x) * 1.05)),
+            8.0 + 18.0 / (1.0 + 10.0_f64.powf((-2.4 - x) * 0.65)),
+            5.0 + 14.0 / (1.0 + 10.0_f64.powf((-2.1 - x) * 0.60)),
+        ];
+        for (ds_idx, &base_y) in y_vals.iter().enumerate() {
+            let phase = if (row + ds_idx).is_multiple_of(2) { 1.0 } else { -1.0 };
+            let spread = 0.8 + 0.025 * base_y.abs();
+            for (rep, &jit) in rep_offsets.iter().enumerate() {
+                xy.data_sets[ds_idx].cells[row][rep] = Cell::number(((base_y + jit * phase * spread) * 100.0).round() / 100.0);
+            }
+        }
+    }
+    let ds = DataSheet::new(SheetId::new("xy-dose"), "Dose Response", TableArchetype::Xy(xy)).map_err(|e| e.to_string())?;
+    doc.add_data_sheet(ds).map_err(|e| e.to_string())?;
+
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    exec(
+        &mut app,
+        "fit.run",
+        json!({
+            "sheet_id": "fit-4pl",
+            "source_sheet_id": "xy-dose",
+            "kind": "log_agonist_vs_response_normalized",
+            "title": "Nonlinear regression 4PL"
+        }),
+    )?;
+    exec(&mut app, "sheet.select", json!({ "sheet_id": "fit-4pl" }))?;
+    let doc_snap = app.document().clone();
+    app.canvas_dialogs.on_sheet_selected(&doc_snap, &SheetId::new("fit-4pl"));
+    app.nav.welcome.open = false;
+    app.egui_views.launcher_open = false;
+    app.nav.navigator_open = true;
+    app.nav.inspector_open = true;
+    app.egui_views.trailing_collapsed_rail = false;
+    app.sync_views();
+    Ok(app)
+}
+
+fn assert_interpret_accesskit_and_ui_inspect(drv: &EguiHumanPathDriver<'_, ShellTestState>) -> TestRes {
+    let ak_tree = drv.accesskit_tree().ok_or("missing AccessKit tree on Interpret frame")?;
+    let mut checked_ak = 0usize;
+    for entry in &drv.frame_meta().entries {
+        if !entry.widget_id.starts_with("inspector.results.") && entry.widget_id != "inspector.collapse_rail" {
+            continue;
+        }
+        let (_, ak_node) = ak_tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == entry.accesskit_id)
+            .ok_or_else(|| format!("missing AccessKit node for `{}`", entry.widget_id))?;
+        assert!(!ak_node.is_hidden(), "AccessKit node for `{}` must not be hidden", entry.widget_id);
+        let ak_label = ak_node.label().unwrap_or("").trim();
+        assert!(!ak_label.is_empty(), "unlabelled AccessKit node for `{}` (role={:?})", entry.widget_id, ak_node.role());
+        checked_ak += 1;
+    }
+    assert!(checked_ak >= 7, "expected >= 7 Interpret AccessKit nodes, got {checked_ak}");
+    for (wid, expected_ak_role) in [
+        ("inspector.collapse_rail", egui::accesskit::Role::Button),
+        ("inspector.results.tab.assumptions", egui::accesskit::Role::Tab),
+        ("inspector.results.tab.methods", egui::accesskit::Role::Tab),
+        ("inspector.results.filter_all", egui::accesskit::Role::RadioButton),
+        ("inspector.results.filter_flagged", egui::accesskit::Role::RadioButton),
+        ("inspector.results.inspect_diagnostics", egui::accesskit::Role::Link),
+        ("inspector.results.assumption_copy.0", egui::accesskit::Role::Button),
+    ] {
+        let entry = drv.frame_meta().find_by_widget_id(wid).ok_or_else(|| format!("missing `{wid}`"))?;
+        let (_, ak_node) =
+            ak_tree.nodes.iter().find(|(id, _)| *id == entry.accesskit_id).ok_or_else(|| format!("missing AccessKit node for `{wid}`"))?;
+        assert_eq!(ak_node.role(), expected_ak_role, "AccessKit role mismatch on `{wid}`");
+    }
+
+    let inspect_app = build_interpret_hougaard_result_app()?;
+    let snap = inspect_ui_tree_for_metrics(&inspect_app, ViewportMetrics::new(1440.0, 900.0, 1.0), None, true);
+    assert!(snap.result_diagnostic_banner.is_some(), "ui_inspect must report diagnostic banner on 4PL result");
+    for tab_wid in ["inspector.results.tab.assumptions", "inspector.results.tab.methods"] {
+        let hit = snap.find_widget(tab_wid).ok_or_else(|| format!("ui_inspect missing `{tab_wid}`"))?;
+        assert_eq!(hit.role, "tab", "ui_inspect role mismatch on `{tab_wid}`");
+        assert!(!hit.label.trim().is_empty(), "ui_inspect label empty on `{tab_wid}`");
+        assert!(hit.bounds.is_some(), "ui_inspect missing bounds on `{tab_wid}`");
+    }
+    Ok(())
+}
+
+#[test]
+fn interpret_panel_uniform_cards_styled_actions_spelled_out_summary_and_unified_toggles() -> TestRes {
+    let app = build_interpret_hougaard_result_app()?;
+    let tokens = Tokens::from_theme_spec(&app.theme, &app.locale);
+    let mut drv = make_shell_driver_with_state(
+        ShellTestState::new(app).with_commit_all().with_merge_passes(),
+        ViewportMetrics::new(1440.0, 1200.0, 1.0),
+        tokens,
+    );
+    drv.run_settled();
+
+    // 1. Unified toggle hierarchy (`V7.4`): primary underline tabs (`Assumptions` | `Methods`)
+    //    paired with segmented filter control (`All` | `Flagged`).
+    let tab_assump = drv.frame_meta().find_by_widget_id("inspector.results.tab.assumptions").ok_or("missing assumptions tab")?;
+    let tab_methods = drv.frame_meta().find_by_widget_id("inspector.results.tab.methods").ok_or("missing methods tab")?;
+    assert_eq!(tab_assump.role, "tab");
+    assert_eq!(tab_methods.role, "tab");
+    let filt_all = drv.frame_meta().find_by_widget_id("inspector.results.filter_all").ok_or("missing filter_all")?;
+    let filt_flag = drv.frame_meta().find_by_widget_id("inspector.results.filter_flagged").ok_or("missing filter_flagged")?;
+    assert_eq!(filt_all.role, "radio", "All filter must be a segmented_control radio segment");
+    assert_eq!(filt_flag.role, "radio", "Flagged filter must be a segmented_control radio segment");
+
+    // 2. Styled `Inspect Details` link button (`V2.4`, `V4.6`).
+    let insp = drv.frame_meta().find_by_widget_id("inspector.results.inspect_diagnostics").ok_or("missing inspect_diagnostics link")?;
+    assert_eq!(insp.role, "link", "Inspect Details must use ui_kit::link_button");
+    assert!(insp.unclipped_rect.height() >= 24.0, "Inspect Details target below 24 pt: {:?}", insp.unclipped_rect);
+
+    // 3. Uniform full-width cards (including Hougaard) and aligned 24x24 pt Copy buttons.
+    let copy_entries: Vec<_> = drv.frame_meta().entries.iter().filter(|e| e.widget_id.starts_with("inspector.results.assumption_copy.")).collect();
+    assert!(copy_entries.len() >= 2, "expected multiple checklist cards with Copy buttons, found {}", copy_entries.len());
+    let expected_copy_right = copy_entries[0].unclipped_rect.right();
+    for entry in &copy_entries {
+        assert!(
+            entry.unclipped_rect.width() >= 24.0 && entry.unclipped_rect.height() >= 24.0,
+            "{} below 24x24 pt WCAG floor: {:?}",
+            entry.widget_id,
+            entry.unclipped_rect.size()
+        );
+        assert!(
+            (entry.unclipped_rect.right() - expected_copy_right).abs() <= 1.0,
+            "card Copy button `{}` right edge {:.2} drifted from first card {:.2} (uneven card widths)",
+            entry.widget_id,
+            entry.unclipped_rect.right(),
+            expected_copy_right
+        );
+    }
+
+    let hdr_rect = drv.frame_meta().find_by_widget_id("inspector.panel_header").ok_or("missing inspector header")?.unclipped_rect;
+    let mut card_rects = Vec::new();
+    for cs in drv.clipped_shapes() {
+        collect_shape_rects(&cs.shape, &mut card_rects);
+    }
+    let interpret_cards: Vec<Rect> = card_rects
+        .into_iter()
+        .filter(|r| {
+            r.left() >= hdr_rect.left()
+                && r.right() <= hdr_rect.right()
+                && r.top() > filt_all.unclipped_rect.bottom()
+                && r.width() >= 180.0
+                && r.height() >= 50.0
+        })
+        .collect();
+    assert!(interpret_cards.len() >= 2, "expected >= 2 painted checklist card frames, got {}", interpret_cards.len());
+    let ref_card = interpret_cards[0];
+    for card in &interpret_cards {
+        assert!(
+            (card.left() - ref_card.left()).abs() <= 1.0 && (card.right() - ref_card.right()).abs() <= 1.0,
+            "checklist card rect {card:?} misaligned with reference card {ref_card:?}"
+        );
+    }
+
+    // 4. Spelled-out checklist summary (no abbreviated `warn` or `viol` tokens).
+    let mut painted_texts = Vec::new();
+    for cs in drv.clipped_shapes() {
+        collect_shape_texts(&cs.shape, &mut painted_texts);
+    }
+    let summary_text = painted_texts
+        .iter()
+        .filter(|(r, _)| r.left() >= hdr_rect.left() && r.top() > hdr_rect.bottom())
+        .map(|(_, t)| t.as_str())
+        .find(|t| t.contains("info") && t.contains('·'))
+        .ok_or("missing spelled-out checklist summary line in Interpret panel")?;
+    assert!(
+        (summary_text.contains("warning") || summary_text.contains("warnings"))
+            && (summary_text.contains("violation") || summary_text.contains("violations")),
+        "expected spelled-out warnings/violations in summary, got `{summary_text}`"
+    );
+    assert!(!summary_text.contains(" warn") || summary_text.contains("warning"), "abbreviated `warn` leaked in `{summary_text}`");
+    assert!(!summary_text.contains(" viol") || summary_text.contains("violation"), "abbreviated `viol` leaked in `{summary_text}`");
+
+    // 5. AccessKit + `ui_inspect` §9.1 verification on Assumptions tab (`I9.2`, `I9.3`).
+    assert_interpret_accesskit_and_ui_inspect(&drv)?;
+
+    // 6. Full parity + AccessKit sanity on Assumptions and Methods tabs.
+    assert_clean_parity(&drv, "interpret_assumptions_4pl")?;
+    drv.click_widget_id("inspector.results.tab.methods")?;
+    let scope_m = drv.frame_meta().find_by_widget_id("inspector.methods.scope.methods").ok_or("missing methods scope")?;
+    let fmt_md = drv.frame_meta().find_by_widget_id("inspector.methods.fmt.markdown").ok_or("missing methods fmt md")?;
+    assert_eq!(scope_m.role, "radio", "Methods scope toggle must use segmented_control");
+    assert_eq!(fmt_md.role, "radio", "Methods format toggle must use segmented_control");
+    assert_clean_parity(&drv, "interpret_methods_4pl")?;
+
+    if let Ok(out_dir) = std::env::var("CURVEBOOK_INTERPRET_SHOT_DIR") {
+        let dir = std::path::PathBuf::from(out_dir);
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut shot_app = build_interpret_hougaard_result_app()?;
+        shot_app.set_theme_mode(UiThemeMode::Light);
+        let spec = RenderTargetSpec { width_px: 2880, height_px: 1800, dpi: 192 };
+        let (png, _, _) = shot_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("interpret-panel-4pl-light.png"), png).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}

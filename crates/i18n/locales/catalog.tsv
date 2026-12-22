@@ -2160,8 +2160,10 @@ results.banner.why	Why?	Warum?	¿Por qué?	Pourquoi ?	理由	이유	Por quê?	�
 results.cell.full_precision	Full precision	Volle Genauigkeit	Precisión completa	Précision complète	完全精度	전체 정밀도	Precisão completa	完整精度	完整精度	Precisione completa	Volledige precisie	Pełna precyzja	Полная точность	Tam duyarlılık	Fuld præcision	الدقة الكاملة	דיוק מלא
 results.checklist.info_short	info	Info	info	info	情報	정보	info	信息	資訊	info	info	info	инфо	bilgi	info	معلومات	מידע
 results.checklist.pass_short	pass	OK	ok	ok	合格	통과	ok	通过	通過	ok	ok	ok	норма	geçti	ok	ناجح	עבר
-results.checklist.viol_short	viol	Verst.	viol.	viol.	違反	위반	viol.	违反	違反	viol.	schend.	narusz.	наруш.	ihlal	brud	مخالف	חריגה
-results.checklist.warn_short	warn	Warn.	adv.	avert.	警告	경고	aviso	警告	警告	avv.	waarsch.	ostrz.	предупр.	uyarı	adv.	تحذير	אזהרה
+results.checklist.viol_one	violation	Verstoß	infracción	violation	違反	위반	violação	违规	違規	violazione	schending	naruszenie	нарушение	ihlal	overtrædelse	مخالفة	חריגה
+results.checklist.viol_short	violations	Verstöße	infracciones	violations	違反	위반	violações	违规	違規	violazioni	schendingen	naruszenia	нарушения	ihlal	overtrædelser	مخالفات	חריגות
+results.checklist.warn_one	warning	Warnung	advertencia	avertissement	警告	경고	aviso	警告	警告	avviso	waarschuwing	ostrzeżenie	предупреждение	uyarı	advarsel	تحذير	אזהרה
+results.checklist.warn_short	warnings	Warnungen	advertencias	avertissements	警告	경고	avisos	警告	警告	avvisi	waarschuwingen	ostrzeżenia	предупреждения	uyarı	advarsler	تحذيرات	אזהרות
 results.ci.not_bounded	Unbounded	Unbeschränkt	No acotado	Non borné	上下限なし	상한·하한 없음	Não limitado	无界	無界	Non limitato	Onbegrensd	Nieograniczony	Не ограничено	Sınırsız	Ubegrænset	غير محدود	לא חסום
 results.ci.not_reached	Not reached	Nicht erreicht	No alcanzado	Non atteint	未到達	미도달	Não alcançado	未达到	未達到	Non raggiunto	Niet bereikt	Nie osiągnięto	Не достигнуто	Ulaşılamadı	Ikke nået	لم يتم الوصول	לא הושג
 results.ci.unavailable	Unavailable	Nicht verfügbar	No disponible	Indisponible	利用不可	사용 불가	Indisponível	不可用	無法使用	Non disponibile	Niet beschikbaar	Niedostępne	Недоступно	Kullanılamıyor	Ikke tilgængelig	غير متاح	לא זמין

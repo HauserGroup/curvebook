@@ -1,6 +1,6 @@
 //! Results Interpret & Diagnostics studio surface (`Assumptions`, `Methods`).
 
-use curvebook_doc::{ChecklistStatus, ProjectDocument, ResultSheet, ResultStatus};
+use curvebook_doc::{ChecklistItem, ChecklistStatus, ProjectDocument, ResultSheet, ResultStatus};
 use curvebook_engine::methods_report::{ReportFormat, ReportScope, generate_methods_report_with_scope};
 use egui::{Color32, Stroke};
 use serde_json::json;
@@ -9,12 +9,17 @@ use crate::UiApp;
 use crate::dialogs_canvas::{AssumptionDiagnosticBanner, sanitize_diagnostics_only_text_for_shortcut};
 use crate::egui_shell::form_ctx::FormCtx;
 use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconWeight, paint_icon_at};
+use crate::egui_shell::ui_kit::{
+    ButtonSpec, ButtonWidth, InteractiveChromeSpec, LinkButtonSpec, TooltipSpec, UnderlineTabSpec, link_button, paint_interactive_chrome_with_focus,
+    secondary_button, show_tooltip, underline_tab_bar,
+};
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, widgets};
 use crate::i18n::{tr, tr_or_fallback};
+use crate::inspect::ZLayer;
 
 use super::helpers::{
-    StudioButtonSpec, StudioChipSpec, StudioSegmentItem, effective_disabled_reason, studio_chip, studio_disclosure_button_with_tooltip,
-    studio_full_button_with_shortcut, studio_segmented_bar, studio_sized_button,
+    StudioButtonSpec, StudioSegmentItem, effective_disabled_reason, studio_disclosure_button_with_tooltip, studio_full_button_with_shortcut,
+    studio_segmented_bar, studio_sized_button,
 };
 use super::{ResultsStudioTab, TrailingStudioContext, TrailingStudioEguiState};
 
@@ -31,13 +36,200 @@ fn checklist_badge(status: ChecklistStatus, tokens: &Tokens) -> ChecklistIconSpe
             ChecklistIconSpec { icon: IconId::WarningTriangle, name: "Warning", tooltip: "Assumption check warning", color: tokens.warning }
         }
         ChecklistStatus::Violated => {
-            ChecklistIconSpec { icon: IconId::XCircle, name: "Violated", tooltip: "Assumption check violated", color: tokens.link_red }
+            ChecklistIconSpec { icon: IconId::XCircle, name: "Violated", tooltip: "Assumption check violated", color: tokens.error }
         }
         // Reopened legacy `Pass` items render cleanly as informational (`SP7.3`, decision 17).
         ChecklistStatus::Pass | ChecklistStatus::Info => {
             ChecklistIconSpec { icon: IconId::InfoCircle, name: "Info", tooltip: "Informational diagnostic note", color: tokens.text_muted }
         }
     }
+}
+
+fn format_checklist_summary(locale: &str, info_n: usize, warn_n: usize, violated_n: usize) -> String {
+    let info_word = tr(locale, "results.checklist.info_short");
+    let warn_word = tr(locale, if warn_n == 1 { "results.checklist.warn_one" } else { "results.checklist.warn_short" });
+    let viol_word = tr(locale, if violated_n == 1 { "results.checklist.viol_one" } else { "results.checklist.viol_short" });
+    format!("{info_n} {info_word} · {warn_n} {warn_word} · {violated_n} {viol_word}")
+}
+
+fn render_inspect_details_link(
+    ui: &mut egui::Ui,
+    tokens: &Tokens,
+    rs: &ResultSheet,
+    banner: &AssumptionDiagnosticBanner,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+    intents: &mut PendingUiIntents,
+) {
+    let locale = tokens.locale;
+    let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
+    let link_text = format!("{insp_lbl} ↗");
+    let insp_disabled_reason = effective_disabled_reason(enabled, None, locale);
+    let insp_tip = TooltipSpec::new(insp_lbl).with_summary(tr(locale, "results.diagnostics_only"));
+    let mut spec = LinkButtonSpec::new("inspector.results.inspect_diagnostics", &link_text, ZLayer::Workspace);
+    spec.font_size = tokens.metrics.font_ui_small_pt;
+    spec.min_height = tokens.metrics.min_hit_target_pt;
+    spec.pad_x = 0.0;
+    spec.command_id = Some("ui.result.inspectDiagnostics");
+    spec.enabled = enabled;
+    spec.disabled_reason = insp_disabled_reason;
+    spec.tooltip = Some(insp_tip);
+    let resp = link_button(ui, tokens, meta, spec);
+    if enabled && resp.clicked() {
+        let mut params = json!({ "result_sheet_id": rs.id.as_str() });
+        if let Some(tab_id) = banner.detail_tab_ids.first() {
+            params["tab_id"] = json!(tab_id);
+        }
+        intents.push_ui("ui.result.inspectDiagnostics", params);
+    }
+}
+
+fn render_checklist_card(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    idx: usize,
+    item: &ChecklistItem,
+    panel_w: f32,
+    ctx_in: TrailingStudioContext<'_>,
+    meta: &mut FrameInspectMeta,
+) {
+    let tokens = ctx_in.tokens;
+    let enabled = ctx_in.enabled;
+    let locale = tokens.locale;
+    let m = tokens.metrics;
+    let small = m.font_ui_small_pt;
+    let body = m.font_ui_body_pt;
+    let body_lh = m.line_height_ui_body_pt;
+    let pad = m.space_md;
+    let gap = m.space_xs;
+    let card_inner_w = (panel_w - pad * 2.0).max(80.0);
+    let badge = checklist_badge(item.status, tokens);
+    let safe_text = crate::egui_shell::center_stage::quiet_result_note_text(
+        &sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default()),
+        &item.assumption,
+    );
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    let card_stroke = Stroke::new(m.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
+    egui::Frame::NONE
+        .fill(tokens.surface_card)
+        .stroke(card_stroke)
+        .corner_radius(egui::CornerRadius::same(m.radius_md))
+        .inner_margin(egui::Margin::same(pad as i8))
+        .show(ui, |card_ui| {
+            card_ui.set_min_width(card_inner_w);
+            card_ui.set_max_width(card_inner_w);
+            card_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+
+            // Card header: status icon + title on left, styled `24×24 pt` copy icon button on right (`V4.11`, `V7.8`).
+            let copy_dim = m.min_hit_target_pt;
+            let title_w = (card_inner_w - ICON_TEXT_PT - gap - copy_dim - gap).max(40.0);
+            card_ui.allocate_ui_with_layout(egui::Vec2::new(card_inner_w, 0.0), egui::Layout::left_to_right(egui::Align::Min), |hdr| {
+                hdr.spacing_mut().item_spacing.x = 0.0;
+                let (icon_rect, icon_resp) = hdr.allocate_exact_size(egui::Vec2::new(ICON_TEXT_PT, body_lh), egui::Sense::hover());
+                paint_icon_at(hdr.painter(), icon_rect.center(), ICON_TEXT_PT, badge.icon, IconWeight::Regular, badge.color);
+                let acc_name = badge.name.to_owned();
+                icon_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, acc_name.clone()));
+                let _ = show_tooltip(&icon_resp, tokens, TooltipSpec::new(badge.name).with_summary(badge.tooltip));
+
+                hdr.add_space(gap);
+                hdr.allocate_ui_with_layout(egui::Vec2::new(title_w, 0.0), egui::Layout::top_down(egui::Align::Min), |t_ui| {
+                    t_ui.set_min_width(title_w);
+                    t_ui.set_max_width(title_w);
+                    t_ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&item.assumption).size(body).strong().line_height(Some(body_lh)).color(tokens.text_strong),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                });
+
+                hdr.add_space(gap);
+                let vis_clip = if meta.viewport_rect.is_positive() { hdr.clip_rect().intersect(meta.viewport_rect) } else { hdr.clip_rect() };
+                let btn_top = hdr.cursor().top();
+                let in_viewport = btn_top >= vis_clip.top() && btn_top + copy_dim <= vis_clip.bottom();
+                if !in_viewport {
+                    hdr.allocate_space(egui::Vec2::splat(copy_dim));
+                    return;
+                }
+                let copy_wid = format!("inspector.results.assumption_copy.{idx}");
+                let (c_rect, mut c_resp) =
+                    hdr.allocate_exact_size(egui::Vec2::splat(copy_dim), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+                c_resp = c_resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+                if hdr.is_rect_visible(c_rect) {
+                    paint_interactive_chrome_with_focus(
+                        hdr,
+                        c_rect,
+                        tokens,
+                        InteractiveChromeSpec {
+                            radius: egui::CornerRadius::same(m.radius_md),
+                            base_bg: if enabled { tokens.button_bg } else { tokens.panel_bg },
+                            base_border: Some(if is_hc { tokens.button_border } else { tokens.divider }),
+                            hovered: enabled && c_resp.hovered(),
+                            selected: false,
+                            pressed: enabled && c_resp.is_pointer_button_down_on(),
+                            enabled,
+                        },
+                        enabled && c_resp.has_focus(),
+                    );
+                    let fg = if !enabled {
+                        tokens.text_disabled
+                    } else if c_resp.hovered() {
+                        tokens.text_strong
+                    } else {
+                        tokens.icon
+                    };
+                    paint_icon_at(hdr.painter(), c_rect.center(), ICON_TEXT_PT, IconId::Copy, IconWeight::Regular, fg);
+                }
+                let copy_lbl = tr(locale, "results.methods_copy");
+                let acc_lbl = format!("{copy_lbl}: {}", item.assumption);
+                c_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
+                let copy_disabled_reason = effective_disabled_reason(enabled, None, locale);
+                let mut copy_tip = TooltipSpec::new(copy_lbl);
+                if let Some(reason) = copy_disabled_reason {
+                    copy_tip = copy_tip.with_disabled_reason(reason);
+                }
+                c_resp = show_tooltip(&c_resp, tokens, copy_tip);
+                FormCtx::workspace(hdr, tokens, meta).record_visible(
+                    &c_resp,
+                    crate::egui_shell::FrameInspectEntryInput::new(&copy_wid, "button", copy_lbl)
+                        .enabled(enabled)
+                        .disabled_reason(copy_disabled_reason),
+                );
+                if enabled && c_resp.clicked() {
+                    let copy_payload = match &item.diagnostic_metric {
+                        Some(metric) if !metric.is_empty() => format!("{}: {metric}\n{safe_text}", item.assumption),
+                        _ => format!("{}\n{safe_text}", item.assumption),
+                    };
+                    hdr.ctx().copy_text(copy_payload);
+                }
+            });
+
+            if let Some(metric) = &item.diagnostic_metric {
+                card_ui.add_space(gap);
+                let metric_pad_x = m.space_xs;
+                let metric_max_w = (card_inner_w - metric_pad_x * 2.0).max(40.0);
+                egui::Frame::NONE
+                    .fill(tokens.surface_recessed)
+                    .corner_radius(egui::CornerRadius::same(m.radius_sm))
+                    .inner_margin(egui::Margin::symmetric(metric_pad_x as i8, m.space_xxs as i8))
+                    .show(card_ui, |m_ui| {
+                        m_ui.set_max_width(metric_max_w);
+                        m_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        m_ui.add(
+                            egui::Label::new(egui::RichText::new(metric).font(egui::FontId::monospace(small)).color(tokens.text_primary))
+                                .wrap()
+                                .selectable(true),
+                        );
+                    });
+            }
+            card_ui.add_space(gap);
+            card_ui.add(
+                egui::Label::new(egui::RichText::new(&safe_text).size(small).line_height(Some(m.line_height_ui_small_pt)).color(tokens.text_muted))
+                    .wrap()
+                    .selectable(true),
+            );
+        });
 }
 
 fn canonical_format_slug(raw: &str) -> &'static str {
@@ -144,9 +336,7 @@ pub(super) fn render_results_interpret_studio(
             let failed_lbl = tr(locale, "results.status.failed");
             let fail_text = format!("{failed_lbl}: {message}");
             ui.add(
-                egui::Label::new(egui::RichText::new(&fail_text).size(body).line_height(Some(body_lh)).color(tokens.link_red))
-                    .wrap()
-                    .selectable(true),
+                egui::Label::new(egui::RichText::new(&fail_text).size(body).line_height(Some(body_lh)).color(tokens.error)).wrap().selectable(true),
             );
             let copy_lbl = tr(locale, "results.methods_copy");
             let copy_resp = ui.add_enabled(
@@ -154,178 +344,149 @@ pub(super) fn render_results_interpret_studio(
                 crate::egui_shell::ui_kit::egui_button(
                     ui,
                     egui::RichText::new(copy_lbl).size(body),
-                    crate::egui_shell::ui_kit::ButtonRole::Ghost,
+                    crate::egui_shell::ui_kit::ButtonRole::Secondary,
                     false,
                 ),
             );
             if !ctx_in.enabled {
-                let _ = crate::egui_shell::ui_kit::show_tooltip(
+                let _ = show_tooltip(
                     &copy_resp,
                     tokens,
-                    crate::egui_shell::ui_kit::TooltipSpec::new(copy_lbl).with_disabled_reason(tr(locale, "studio.disabled.modal_dialog_active")),
+                    TooltipSpec::new(copy_lbl).with_disabled_reason(tr(locale, "studio.disabled.modal_dialog_active")),
                 );
             }
             if copy_resp.clicked() {
                 ui.ctx().copy_text(fail_text);
             }
-            (failed_lbl, tokens.link_red)
+            (failed_lbl, tokens.error)
         }
     };
     let violated_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Violated).count();
     let warn_n = rs.checklist.iter().filter(|c| c.status == ChecklistStatus::Warn).count();
     let info_n = rs.checklist.iter().filter(|c| matches!(c.status, ChecklistStatus::Info | ChecklistStatus::Pass)).count();
+    let panel_w = ui.available_width().max(120.0);
 
     let cur_tab_idx = match state.results_tab {
         ResultsStudioTab::Assumptions => 0,
         ResultsStudioTab::Methods => 1,
     };
-    let tab_items = [
-        StudioSegmentItem {
+    let tab_specs = [
+        UnderlineTabSpec {
             widget_id: "inspector.results.tab.assumptions",
             label: tr(locale, "results.assumptions"),
-            tooltip: tr(locale, "tooltip.studio.results.tab_assumptions"),
-            selected: cur_tab_idx == 0,
-            enabled: ctx_in.enabled,
+            tooltip: Some(tr(locale, "tooltip.studio.results.tab_assumptions")),
         },
-        StudioSegmentItem {
+        UnderlineTabSpec {
             widget_id: "inspector.results.tab.methods",
             label: tr(locale, "results.methods"),
-            tooltip: tr(locale, "tooltip.studio.results.tab_methods"),
-            selected: cur_tab_idx == 1,
-            enabled: ctx_in.enabled,
+            tooltip: Some(tr(locale, "tooltip.studio.results.tab_methods")),
         },
     ];
-    if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &tab_items) {
+    let tab_bar_top = ui.cursor().min;
+    if let Some(hit) = underline_tab_bar(ui, tokens, meta, &tab_specs, cur_tab_idx, ZLayer::Workspace)
+        && ctx_in.enabled
+    {
         state.results_tab = if hit == 0 { ResultsStudioTab::Assumptions } else { ResultsStudioTab::Methods };
     }
+    let tab_hairline_y = ui.cursor().min.y - ui.spacing().item_spacing.y;
+    crate::egui_shell::ui_kit::paint_hline_snapped(
+        ui.painter(),
+        tab_bar_top.x,
+        tab_bar_top.x + panel_w,
+        tab_hairline_y,
+        Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+    );
+    ui.add_space(tokens.metrics.space_xs);
 
-    ui.add_space(6.0);
     match state.results_tab {
         ResultsStudioTab::Assumptions => {
-            // Compact single-row status + filter bar
+            let banner = AssumptionDiagnosticBanner::from_result_localized(rs, locale);
+            let small_font = egui::FontId::proportional(small);
+            let filter_items = [
+                StudioSegmentItem {
+                    widget_id: "inspector.results.filter_all",
+                    label: tr(locale, "results.filter_all"),
+                    tooltip: tr(locale, "studio.tip.assumptions_all"),
+                    selected: !state.results.severity_flagged_only,
+                    enabled: ctx_in.enabled,
+                },
+                StudioSegmentItem {
+                    widget_id: "inspector.results.filter_flagged",
+                    label: tr(locale, "results.filter_flagged"),
+                    tooltip: tr(locale, "studio.tip.assumptions_flagged"),
+                    selected: state.results.severity_flagged_only,
+                    enabled: ctx_in.enabled,
+                },
+            ];
+            let status_w = ui.painter().layout_no_wrap(status_lbl.to_owned(), small_font.clone(), status_clr).size().x + 16.0;
+            let max_filter_lbl_w = filter_items
+                .iter()
+                .map(|it| ui.painter().layout_no_wrap(it.label.to_owned(), small_font.clone(), tokens.text_primary).size().x)
+                .fold(0.0_f32, f32::max);
+            let seg_w = ((max_filter_lbl_w + tokens.metrics.space_lg) * 2.0 + tokens.metrics.space_xs).max(112.0);
+            let inline_filter = status_w + seg_w + tokens.metrics.space_md <= panel_w;
+            let track_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs;
+
+            // Compact status + `All | Flagged` segmented control row (stacks cleanly in verbose locales).
             ui.horizontal(|row| {
-                row.spacing_mut().item_spacing.x = 5.0;
-                let (dot_rect, _) = row.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                row.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+                let (dot_rect, _) = row.allocate_exact_size(egui::Vec2::splat(tokens.metrics.space_md), egui::Sense::hover());
                 row.painter().circle_filled(dot_rect.center(), 3.0, status_clr);
                 row.label(egui::RichText::new(status_lbl).size(small).strong().color(status_clr));
-                row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                    r.spacing_mut().item_spacing.x = 4.0;
-                    if studio_chip(
-                        r,
-                        tokens,
-                        meta,
-                        &StudioChipSpec::new(
-                            "inspector.results.filter_flagged",
-                            tr(locale, "results.filter_flagged"),
-                            tr(locale, "studio.tip.assumptions_flagged"),
-                            84.0,
-                            ctx_in.enabled,
-                        )
-                        .with_selected(state.results.severity_flagged_only)
-                        .with_pick_one(true),
-                    ) {
-                        state.results.severity_flagged_only = true;
-                    }
-                    if studio_chip(
-                        r,
-                        tokens,
-                        meta,
-                        &StudioChipSpec::new(
-                            "inspector.results.filter_all",
-                            tr(locale, "results.filter_all"),
-                            tr(locale, "studio.tip.assumptions_all"),
-                            64.0,
-                            ctx_in.enabled,
-                        )
-                        .with_selected(!state.results.severity_flagged_only)
-                        .with_pick_one(true),
-                    ) {
-                        state.results.severity_flagged_only = false;
-                    }
-                });
-            });
-
-            ui.add_space(4.0);
-            // Compact summary + Inspect Details link strip (keeps diagnostics trigger visible without scrolling)
-            ui.horizontal(|row| {
-                row.label(
-                    egui::RichText::new(format!(
-                        "{info_n} {} · {warn_n} {} · {violated_n} {}",
-                        tr(locale, "results.checklist.info_short"),
-                        tr(locale, "results.checklist.warn_short"),
-                        tr(locale, "results.checklist.viol_short")
-                    ))
-                    .size(small)
-                    .color(tokens.text_muted),
-                );
-                if let Some(banner) = AssumptionDiagnosticBanner::from_result_localized(rs, locale) {
+                if inline_filter {
                     row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
-                        let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
-                        let link_text = format!("{insp_lbl} ↗");
-                        let font = egui::FontId::proportional(small);
-                        let galley = r.ctx().fonts_mut(|f| f.layout_no_wrap(link_text.clone(), font, tokens.text_primary));
-                        let btn_h = tokens.metrics.min_hit_target_pt;
-                        let btn_size = egui::Vec2::new((galley.size().x + tokens.metrics.space_md).max(btn_h), btn_h);
-                        let (btn_rect, mut resp) =
-                            r.allocate_exact_size(btn_size, if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() });
-                        if r.is_rect_visible(btn_rect) {
-                            let bg = if !ctx_in.enabled {
-                                Color32::TRANSPARENT
-                            } else if resp.is_pointer_button_down_on() {
-                                tokens.pressed_bg
-                            } else if resp.hovered() {
-                                tokens.hover_bg
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let stroke = if resp.has_focus() { Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { Stroke::NONE };
-                            if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-                                crate::egui_shell::ui_kit::paint_rect_snapped(
-                                    r.painter(),
-                                    btn_rect,
-                                    egui::CornerRadius::same(tokens.metrics.radius_sm),
-                                    bg,
-                                    stroke,
-                                    egui::StrokeKind::Inside,
-                                );
+                        r.allocate_ui_with_layout(egui::Vec2::new(seg_w, track_h), egui::Layout::top_down(egui::Align::Min), |seg_ui| {
+                            seg_ui.set_min_width(seg_w);
+                            seg_ui.set_max_width(seg_w);
+                            if let Some(hit) = studio_segmented_bar(seg_ui, tokens, meta, &filter_items) {
+                                state.results.severity_flagged_only = hit == 1;
                             }
-                            let fg = if !ctx_in.enabled {
-                                tokens.text_disabled
-                            } else if resp.hovered() {
-                                tokens.text_strong
-                            } else {
-                                tokens.text_primary
-                            };
-                            r.painter().text(btn_rect.center(), egui::Align2::CENTER_CENTER, &link_text, egui::FontId::proportional(small), fg);
-                        }
-                        let acc_lbl = insp_lbl.to_owned();
-                        let en = ctx_in.enabled;
-                        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
-                        let insp_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
-                        let mut insp_tip = crate::egui_shell::ui_kit::TooltipSpec::new(insp_lbl).with_summary(tr(locale, "results.diagnostics_only"));
-                        if let Some(reason) = insp_disabled_reason {
-                            insp_tip = insp_tip.with_disabled_reason(reason);
-                        }
-                        resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, insp_tip);
-                        FormCtx::workspace(r, tokens, meta).record_visible(
-                            &resp,
-                            crate::egui_shell::FrameInspectEntryInput::new("inspector.results.inspect_diagnostics", "button", insp_lbl)
-                                .command_id(Some("ui.result.inspectDiagnostics"))
-                                .enabled(ctx_in.enabled)
-                                .disabled_reason(insp_disabled_reason),
-                        );
-                        if ctx_in.enabled && resp.clicked() {
-                            let mut params = json!({ "result_sheet_id": rs.id.as_str() });
-                            if let Some(tab_id) = banner.detail_tab_ids.first() {
-                                params["tab_id"] = json!(tab_id);
-                            }
-                            intents.push_ui("ui.result.inspectDiagnostics", params);
-                        }
+                        });
                     });
                 }
             });
-            ui.add_space(6.0);
-            render_why_default_section(ui, rs, state, ctx_in, meta);
+            if !inline_filter {
+                ui.add_space(tokens.metrics.space_xs);
+                if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &filter_items) {
+                    state.results.severity_flagged_only = hit == 1;
+                }
+            }
+
+            ui.add_space(tokens.metrics.space_xs);
+            let summary_text = format_checklist_summary(locale, info_n, warn_n, violated_n);
+            let summary_w = ui.painter().layout_no_wrap(summary_text.clone(), small_font.clone(), tokens.text_muted).size().x;
+            let insp_link_w = if banner.is_some() {
+                let insp_lbl = tr_or_fallback(locale, "w5.banner.inspect", "Inspect Details");
+                ui.painter().layout_no_wrap(format!("{insp_lbl} ↗"), small_font, Color32::PLACEHOLDER).size().x + tokens.metrics.space_md
+            } else {
+                0.0
+            };
+            let inline_inspect = banner.is_some() && summary_w + insp_link_w + tokens.metrics.space_md <= panel_w;
+            if inline_inspect && let Some(ref b) = banner {
+                ui.horizontal(|row| {
+                    row.label(egui::RichText::new(&summary_text).size(small).color(tokens.text_muted));
+                    row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |r| {
+                        render_inspect_details_link(r, tokens, rs, b, ctx_in.enabled, meta, intents);
+                    });
+                });
+            } else {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&summary_text)
+                            .size(small)
+                            .line_height(Some(tokens.metrics.line_height_ui_small_pt))
+                            .color(tokens.text_muted),
+                    )
+                    .wrap(),
+                );
+                if let Some(ref b) = banner {
+                    ui.add_space(tokens.metrics.space_xxs);
+                    render_inspect_details_link(ui, tokens, rs, b, ctx_in.enabled, meta, intents);
+                }
+            }
+
+            ui.add_space(tokens.metrics.space_xs);
+            render_why_default_section(ui, rs, state, panel_w, ctx_in, meta);
 
             let mut shown = 0usize;
             for (idx, item) in rs.checklist.iter().enumerate() {
@@ -333,151 +494,8 @@ pub(super) fn render_results_interpret_studio(
                     continue;
                 }
                 shown += 1;
-                let badge = checklist_badge(item.status, tokens);
-                let safe_text = crate::egui_shell::center_stage::quiet_result_note_text(
-                    &sanitize_diagnostics_only_text_for_shortcut(item, app.shortcuts.active_combo("ui.editParams.open").unwrap_or_default()),
-                    &item.assumption,
-                );
-                let is_flagged = matches!(item.status, ChecklistStatus::Warn | ChecklistStatus::Violated);
-                let card_inner_w = (ui.available_width() - 22.0).max(80.0);
-                egui::Frame::NONE
-                    .fill(tokens.input_bg)
-                    .stroke(Stroke::new(1.0, tokens.divider))
-                    .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-                    .inner_margin(egui::Margin::symmetric(10, 9))
-                    .show(ui, |ui| {
-                        ui.set_width(card_inner_w);
-                        ui.set_max_width(card_inner_w);
-                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-
-                        // Card header: status icon + title on left, quiet copy icon button on right
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |hdr| {
-                            hdr.spacing_mut().item_spacing.x = 6.0;
-                            let (icon_rect, icon_resp) = hdr.allocate_exact_size(egui::Vec2::new(ICON_TEXT_PT, body_lh), egui::Sense::hover());
-                            paint_icon_at(hdr.painter(), icon_rect.center(), ICON_TEXT_PT, badge.icon, IconWeight::Regular, badge.color);
-                            let acc_name = badge.name.to_owned();
-                            icon_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, acc_name.clone()));
-                            let _ = crate::egui_shell::ui_kit::show_tooltip(
-                                &icon_resp,
-                                tokens,
-                                crate::egui_shell::ui_kit::TooltipSpec::new(badge.name).with_summary(badge.tooltip),
-                            );
-                            let copy_dim = tokens.metrics.min_hit_target_pt;
-                            let copy_reserve = if is_flagged { copy_dim + tokens.metrics.space_xs } else { 0.0 };
-                            let title_w = (card_inner_w - ICON_TEXT_PT - 6.0 - copy_reserve).max(40.0);
-                            hdr.allocate_ui_with_layout(egui::Vec2::new(title_w, 0.0), egui::Layout::top_down(egui::Align::Min), |t_ui| {
-                                t_ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&item.assumption)
-                                            .size(body)
-                                            .strong()
-                                            .line_height(Some(body_lh))
-                                            .color(tokens.text_strong),
-                                    )
-                                    .wrap()
-                                    .selectable(true),
-                                );
-                            });
-                            if is_flagged {
-                                hdr.with_layout(egui::Layout::right_to_left(egui::Align::Min), |r| {
-                                    let vis_clip =
-                                        if meta.viewport_rect.is_positive() { r.clip_rect().intersect(meta.viewport_rect) } else { r.clip_rect() };
-                                    let btn_top = r.cursor().top();
-                                    let in_viewport = btn_top >= vis_clip.top() && btn_top + copy_dim <= vis_clip.bottom();
-                                    if !in_viewport {
-                                        r.allocate_space(egui::Vec2::splat(copy_dim));
-                                        return;
-                                    }
-                                    let copy_wid = format!("inspector.results.assumption_copy.{idx}");
-                                    let (c_rect, mut c_resp) = r.allocate_exact_size(
-                                        egui::Vec2::splat(copy_dim),
-                                        if ctx_in.enabled { egui::Sense::click() } else { egui::Sense::hover() },
-                                    );
-                                    if r.is_rect_visible(c_rect) {
-                                        let bg = if !ctx_in.enabled {
-                                            Color32::TRANSPARENT
-                                        } else if c_resp.is_pointer_button_down_on() {
-                                            tokens.pressed_bg
-                                        } else if c_resp.hovered() {
-                                            tokens.hover_bg
-                                        } else {
-                                            Color32::TRANSPARENT
-                                        };
-                                        let stroke = if c_resp.has_focus() {
-                                            Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring)
-                                        } else {
-                                            Stroke::NONE
-                                        };
-                                        if bg != Color32::TRANSPARENT || stroke != Stroke::NONE {
-                                            crate::egui_shell::ui_kit::paint_rect_snapped(
-                                                r.painter(),
-                                                c_rect,
-                                                egui::CornerRadius::same(tokens.metrics.radius_sm),
-                                                bg,
-                                                stroke,
-                                                egui::StrokeKind::Inside,
-                                            );
-                                        }
-                                        let fg = if !ctx_in.enabled {
-                                            tokens.text_disabled
-                                        } else if c_resp.hovered() {
-                                            tokens.text_primary
-                                        } else {
-                                            tokens.text_muted
-                                        };
-                                        paint_icon_at(r.painter(), c_rect.center(), ICON_TEXT_PT, IconId::Copy, IconWeight::Regular, fg);
-                                    }
-                                    let copy_lbl = tr(locale, "results.methods_copy");
-                                    let acc_lbl = format!("{copy_lbl}: {}", item.assumption);
-                                    let en = ctx_in.enabled;
-                                    c_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, en, acc_lbl.clone()));
-                                    let copy_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
-                                    let mut copy_tip = crate::egui_shell::ui_kit::TooltipSpec::new(copy_lbl);
-                                    if let Some(reason) = copy_disabled_reason {
-                                        copy_tip = copy_tip.with_disabled_reason(reason);
-                                    }
-                                    c_resp = crate::egui_shell::ui_kit::show_tooltip(&c_resp, tokens, copy_tip);
-                                    FormCtx::workspace(r, tokens, meta).record_visible(
-                                        &c_resp,
-                                        crate::egui_shell::FrameInspectEntryInput::new(&copy_wid, "button", copy_lbl)
-                                            .enabled(ctx_in.enabled)
-                                            .disabled_reason(copy_disabled_reason),
-                                    );
-                                    if ctx_in.enabled && c_resp.clicked() {
-                                        let copy_payload = match &item.diagnostic_metric {
-                                            Some(metric) if !metric.is_empty() => format!("{}: {metric}\n{safe_text}", item.assumption),
-                                            _ => format!("{}\n{safe_text}", item.assumption),
-                                        };
-                                        r.ctx().copy_text(copy_payload);
-                                    }
-                                });
-                            }
-                        });
-
-                        if let Some(metric) = &item.diagnostic_metric {
-                            ui.add_space(4.0);
-                            egui::Frame::NONE
-                                .fill(tokens.surface_recessed)
-                                .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_sm))
-                                .inner_margin(egui::Margin::symmetric(6, 2))
-                                .show(ui, |m_ui| {
-                                    m_ui.add(
-                                        egui::Label::new(egui::RichText::new(metric).font(egui::FontId::monospace(small)).color(tokens.text_primary))
-                                            .wrap()
-                                            .selectable(true),
-                                    );
-                                });
-                        }
-                        ui.add_space(4.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&safe_text).size(small).line_height(Some((body_lh - 1.5).max(14.5))).color(tokens.text_muted),
-                            )
-                            .wrap()
-                            .selectable(true),
-                        );
-                    });
-                ui.add_space(6.0);
+                render_checklist_card(ui, app, idx, item, panel_w, ctx_in, meta);
+                ui.add_space(tokens.metrics.space_md);
             }
             if shown == 0 {
                 widgets::dim_name(ui, tr(locale, "results.no_checklist"));
@@ -485,12 +503,12 @@ pub(super) fn render_results_interpret_studio(
         }
         ResultsStudioTab::Methods => {
             ui.horizontal(|row| {
-                row.spacing_mut().item_spacing.x = 5.0;
-                let (dot_rect, _) = row.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                row.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
+                let (dot_rect, _) = row.allocate_exact_size(egui::Vec2::splat(tokens.metrics.space_md), egui::Sense::hover());
                 row.painter().circle_filled(dot_rect.center(), 3.0, status_clr);
                 row.label(egui::RichText::new(status_lbl).size(small).strong().color(status_clr));
             });
-            ui.add_space(4.0);
+            ui.add_space(tokens.metrics.space_md);
             render_methods_tab(ui, app, rs, state, ctx_in, meta, intents);
         }
     }
@@ -535,6 +553,7 @@ fn render_why_default_section(
     ui: &mut egui::Ui,
     rs: &ResultSheet,
     state: &mut TrailingStudioEguiState,
+    panel_w: f32,
     ctx_in: TrailingStudioContext<'_>,
     meta: &mut FrameInspectMeta,
 ) {
@@ -544,10 +563,13 @@ fn render_why_default_section(
     }
     let tokens = ctx_in.tokens;
     let locale = &tokens.locale;
-    let small = tokens.metrics.font_ui_small_pt;
-    let body = tokens.metrics.font_ui_body_pt;
-    let body_lh = tokens.metrics.line_height_ui_body_pt;
-    ui.add_space(tokens.metrics.space_xs);
+    let m = tokens.metrics;
+    let small = m.font_ui_small_pt;
+    let body = m.font_ui_body_pt;
+    let body_lh = m.line_height_ui_body_pt;
+    let small_lh = m.line_height_ui_small_pt;
+    let pad = m.space_md;
+    let is_hc = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
     if studio_disclosure_button_with_tooltip(
         ui,
         tokens,
@@ -559,18 +581,21 @@ fn render_why_default_section(
         state.results.why_default_open = !state.results.why_default_open;
     }
     if !state.results.why_default_open {
+        ui.add_space(m.space_xs);
         return;
     }
-    ui.add_space(4.0);
-    let card_inner_w = (ui.available_width() - 22.0).max(80.0);
+    ui.add_space(m.space_xs);
+    let card_inner_w = (panel_w - pad * 2.0).max(80.0);
+    let card_stroke = Stroke::new(m.stroke_thin_pt, if is_hc { tokens.border } else { tokens.card_edge });
+    let copy_disabled_reason = effective_disabled_reason(ctx_in.enabled, None, locale);
     for rat in rationales {
         egui::Frame::NONE
-            .fill(tokens.input_bg)
-            .stroke(Stroke::new(1.0, tokens.divider))
-            .corner_radius(egui::CornerRadius::same(tokens.metrics.radius_md))
-            .inner_margin(egui::Margin::symmetric(10, 8))
+            .fill(tokens.surface_card)
+            .stroke(card_stroke)
+            .corner_radius(egui::CornerRadius::same(m.radius_md))
+            .inner_margin(egui::Margin::same(pad as i8))
             .show(ui, |ui| {
-                ui.set_width(card_inner_w);
+                ui.set_min_width(card_inner_w);
                 ui.set_max_width(card_inner_w);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 ui.add(
@@ -578,55 +603,61 @@ fn render_why_default_section(
                         .wrap()
                         .selectable(true),
                 );
-                ui.add_space(3.0);
+                ui.add_space(m.space_xs);
                 ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(rat.brief_rationale).size(small).line_height(Some((body_lh - 1.5).max(14.5))).color(tokens.text_muted),
-                    )
-                    .wrap()
-                    .selectable(true),
+                    egui::Label::new(egui::RichText::new(rat.brief_rationale).size(small).line_height(Some(small_lh)).color(tokens.text_muted))
+                        .wrap()
+                        .selectable(true),
                 );
-                ui.add_space(3.0);
+                ui.add_space(m.space_xs);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!("{}: {}", tr(locale, "results.why_default.when_applies"), rat.when_it_applies))
                             .size(small)
-                            .line_height(Some((body_lh - 1.5).max(14.5)))
+                            .line_height(Some(small_lh))
                             .color(tokens.text_muted),
                     )
                     .wrap()
                     .selectable(true),
                 );
-                ui.add_space(3.0);
+                ui.add_space(m.space_xs);
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!("{}: \"{}\"", tr(locale, "results.why_default.reviewer_sentence"), rat.reviewer_sentence))
                             .size(small)
                             .italics()
-                            .line_height(Some((body_lh - 1.5).max(14.5)))
+                            .line_height(Some(small_lh))
                             .color(tokens.text_primary),
                     )
                     .wrap()
                     .selectable(true),
                 );
-                ui.add_space(4.0);
+                ui.add_space(m.space_md);
                 let copy_wid = format!("inspector.results.why_default_copy.{}", rat.id);
-                if studio_sized_button(
+                let (_, clicked) = secondary_button(
                     ui,
                     tokens,
-                    meta,
-                    card_inner_w.min(180.0),
-                    &StudioButtonSpec::new(
-                        &copy_wid,
-                        tr(locale, "results.why_default.copy_sentence"),
-                        tr(locale, "tooltip.studio.results.copy_reviewer"),
-                        ctx_in.enabled,
-                    ),
-                ) {
+                    Some(meta),
+                    ButtonSpec {
+                        widget_id: &copy_wid,
+                        tooltip: Some(tr(locale, "tooltip.studio.results.copy_reviewer")),
+                        domain_help: true,
+                        width: ButtonWidth::FitText { min_w: 72.0, max_w: card_inner_w, pad_x: m.space_lg },
+                        height: m.min_hit_target_pt,
+                        font_size: small,
+                        break_anywhere: true,
+                        enabled: ctx_in.enabled,
+                        disabled_reason: copy_disabled_reason,
+                        z_layer: ZLayer::Workspace,
+                        clip_interact_to_viewport: true,
+                        ..ButtonSpec::new(tr(locale, "results.why_default.copy_sentence"))
+                    },
+                );
+                if clicked {
                     ui.ctx().copy_text(String::from(rat.reviewer_sentence));
                 }
             });
-        ui.add_space(6.0);
+        ui.add_space(m.space_md);
     }
 }
 
@@ -646,51 +677,72 @@ fn render_methods_tab(
     let cur_scope = canonical_scope_slug(&state.results.methods_scope);
     let cur_fmt = canonical_format_slug(&state.results.methods_format);
 
-    // Scope toggle (`Methods` manuscript prose vs. `Full Report` ARRIVE/ICMJE audit report).
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let half_w = ((ui.available_width() - 4.0) / 2.0).max(56.0);
-        let scopes = [
-            ("methods", "inspector.methods.scope.methods", tr(locale, "results.methods_scope_methods"), tr(locale, "studio.tip.methods_scope_brief")),
-            ("full", "inspector.methods.scope.full", tr(locale, "results.methods_scope_full"), tr(locale, "studio.tip.methods_scope_full")),
-        ];
-        for (slug, wid, lbl, tip) in scopes {
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec::new(wid, lbl, tip, half_w, ctx_in.enabled).with_selected(cur_scope == slug).with_pick_one(true),
-            ) && cur_scope != slug
-            {
-                state.results.methods_scope = String::from(slug);
-                state.results.methods_synced_app_scope = Some(String::from(slug));
-                state.results.last_copied_methods = false;
-                intents.push(UiIntent::SetResultReportOptions { format: String::from(cur_fmt), scope: String::from(slug) });
-            }
+    // Scope segmented control (`Methods` manuscript prose vs. `Full Report` ARRIVE/ICMJE audit report).
+    let scope_items = [
+        StudioSegmentItem {
+            widget_id: "inspector.methods.scope.methods",
+            label: tr(locale, "results.methods_scope_methods"),
+            tooltip: tr(locale, "studio.tip.methods_scope_brief"),
+            selected: cur_scope == "methods",
+            enabled: ctx_in.enabled,
+        },
+        StudioSegmentItem {
+            widget_id: "inspector.methods.scope.full",
+            label: tr(locale, "results.methods_scope_full"),
+            tooltip: tr(locale, "studio.tip.methods_scope_full"),
+            selected: cur_scope == "full",
+            enabled: ctx_in.enabled,
+        },
+    ];
+    if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &scope_items) {
+        let slug = if hit == 0 { "methods" } else { "full" };
+        if cur_scope != slug {
+            state.results.methods_scope = String::from(slug);
+            state.results.methods_synced_app_scope = Some(String::from(slug));
+            state.results.last_copied_methods = false;
+            intents.push(UiIntent::SetResultReportOptions { format: String::from(cur_fmt), scope: String::from(slug) });
         }
-    });
+    }
 
-    ui.add_space(4.0);
-    // Format selector (`Txt`, `MD`, `TeX`) synchronized with `result_view.report_format`.
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (slug, lbl) in [("plain", "Txt"), ("markdown", "MD"), ("latex", "TeX")] {
-            let wid = format!("inspector.methods.fmt.{slug}");
-            let sel = cur_fmt == slug;
-            if studio_chip(
-                ui,
-                tokens,
-                meta,
-                &StudioChipSpec::new(&wid, lbl, tr(locale, "studio.tip.methods_format"), 48.0, ctx_in.enabled).with_selected(sel).with_pick_one(true),
-            ) && cur_fmt != slug
-            {
-                state.results.methods_format = String::from(slug);
-                state.results.methods_synced_app_format = Some(String::from(slug));
-                state.results.last_copied_methods = false;
-                intents.push(UiIntent::SetResultReportOptions { format: String::from(slug), scope: state.results.methods_scope.clone() });
-            }
+    ui.add_space(tokens.metrics.space_xs);
+    // Format segmented control (`Txt`, `MD`, `TeX`) synchronized with `result_view.report_format`.
+    let fmt_tip = tr(locale, "studio.tip.methods_format");
+    let fmt_items = [
+        StudioSegmentItem {
+            widget_id: "inspector.methods.fmt.plain",
+            label: "Txt",
+            tooltip: fmt_tip,
+            selected: cur_fmt == "plain",
+            enabled: ctx_in.enabled,
+        },
+        StudioSegmentItem {
+            widget_id: "inspector.methods.fmt.markdown",
+            label: "MD",
+            tooltip: fmt_tip,
+            selected: cur_fmt == "markdown",
+            enabled: ctx_in.enabled,
+        },
+        StudioSegmentItem {
+            widget_id: "inspector.methods.fmt.latex",
+            label: "TeX",
+            tooltip: fmt_tip,
+            selected: cur_fmt == "latex",
+            enabled: ctx_in.enabled,
+        },
+    ];
+    if let Some(hit) = studio_segmented_bar(ui, tokens, meta, &fmt_items) {
+        let slug = match hit {
+            0 => "plain",
+            1 => "markdown",
+            _ => "latex",
+        };
+        if cur_fmt != slug {
+            state.results.methods_format = String::from(slug);
+            state.results.methods_synced_app_format = Some(String::from(slug));
+            state.results.last_copied_methods = false;
+            intents.push(UiIntent::SetResultReportOptions { format: String::from(slug), scope: state.results.methods_scope.clone() });
         }
-    });
+    }
 
     ui.add_space(4.0);
     let _ = resolve_methods_paragraph(doc, app, rs, state);
@@ -842,5 +894,26 @@ mod tests {
         let text = resolve_methods_paragraph(app.document(), &app, &detached, &mut state);
         assert!(!text.contains("CROSS_SHEET_LEAK_SENTINEL"), "Error path must never fall back to cross-sheet last_methods_report: {text}");
         assert!(text.contains(detached.title()), "Error fallback should mention the target result sheet title: {text}");
+    }
+
+    #[test]
+    fn checklist_summary_spells_out_counts_and_violation_uses_error_token() {
+        let s0 = format_checklist_summary("en", 4, 0, 0);
+        assert_eq!(s0, "4 info · 0 warnings · 0 violations");
+        assert!(!s0.contains("warn ") && !s0.contains("viol "), "abbreviated summary leaked: {s0}");
+
+        let s1 = format_checklist_summary("en", 2, 1, 1);
+        assert_eq!(s1, "2 info · 1 warning · 1 violation");
+
+        let s_de = format_checklist_summary("de", 3, 2, 1);
+        assert_eq!(s_de, "3 Info · 2 Warnungen · 1 Verstoß");
+
+        for mode in [crate::theme::UiThemeMode::Light, crate::theme::UiThemeMode::Dark, crate::theme::UiThemeMode::HighContrast] {
+            let tokens = Tokens::for_mode(mode);
+            let viol = checklist_badge(ChecklistStatus::Violated, &tokens);
+            assert_eq!(viol.color, tokens.error, "V2.5/V2.6: violation icon must use tokens.error, not tokens.link_red");
+            assert_eq!(checklist_badge(ChecklistStatus::Warn, &tokens).color, tokens.warning);
+            assert_eq!(checklist_badge(ChecklistStatus::Info, &tokens).color, tokens.text_muted);
+        }
     }
 }
