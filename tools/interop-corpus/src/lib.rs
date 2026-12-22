@@ -4,7 +4,8 @@
 //! Safety invariants:
 //! - Refuses to run if a repo-internal corpus path is not gitignored (`git check-ignore`), has any
 //!   tracked files (`git ls-files`), or contains symlinks escaping the corpus root.
-//! - Verifies SHA-256 checksums against `provenance.tsv`, skipping dotfiles and non-format files.
+//! - Verifies SHA-256 checksums against `provenance.tsv` (generated or verified via
+//!   `tools/interop-corpus/scripts/fetch_corpus.py`), skipping dotfiles and non-format files.
 //! - Emits aggregate counts only on stdout (never prints filenames, titles, cell values, or vendor
 //!   strings). `--observe` writes structural-only observations into a gitignored ledger directory.
 
