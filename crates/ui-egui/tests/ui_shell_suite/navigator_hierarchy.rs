@@ -119,6 +119,25 @@ fn count_connector_segments_in(shapes: &[Shape], region: Rect) -> usize {
         .count()
 }
 
+fn assert_family_header_aligned_with_nav_section(meta: &FrameInspectMeta, mode: UiThemeMode) -> Result<(), &'static str> {
+    let fam_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
+    let nav_data_hdr = meta.find_by_widget_id("nav.section.data").ok_or("missing nav.section.data")?;
+    assert_eq!(fam_hdr.value.as_ref().and_then(|v| v.get("sub_pane")).and_then(serde_json::Value::as_bool), Some(true));
+    assert!(
+        (fam_hdr.clipped_rect.left() - nav_data_hdr.clipped_rect.left()).abs() <= 0.5,
+        "{mode:?}: Family header left rail ({:.1}) must align with Navigator section header ({:.1})",
+        fam_hdr.clipped_rect.left(),
+        nav_data_hdr.clipped_rect.left()
+    );
+    assert!(
+        (fam_hdr.clipped_rect.height() - nav_data_hdr.clipped_rect.height()).abs() <= 0.5,
+        "{mode:?}: Family header height ({:.1}) must match Navigator section header ({:.1})",
+        fam_hdr.clipped_rect.height(),
+        nav_data_hdr.clipped_rect.height()
+    );
+    Ok(())
+}
+
 #[test]
 fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_source_dag() -> BoxRes {
     let mut app = build_publication_figure_app()?;
@@ -134,9 +153,10 @@ fn navigator_family_sub_pane_distinct_single_primary_selection_and_honest_multi_
     for mode in [UiThemeMode::Light, UiThemeMode::Dark, UiThemeMode::HighContrast] {
         let (shapes, meta, tokens) = render_settled_shapes(&mut app, mode, vec2(1440.0, 900.0));
 
-        // #2.1: Family header is a distinct docked sub-pane without heavy `surface_recessed` pill or phantom 26 pt dead slot.
+        // #2.1: Family header matches Navigator section-header visual weight, height, and vertical rail
+        // while staying a distinct docked sub-pane without heavy `surface_recessed` pill or phantom dead slot.
+        assert_family_header_aligned_with_nav_section(&meta, mode)?;
         let fam_hdr = meta.find_by_widget_id("family.header.toggle").ok_or("missing family.header.toggle")?;
-        assert_eq!(fam_hdr.value.as_ref().and_then(|v| v.get("sub_pane")).and_then(serde_json::Value::as_bool), Some(true));
         assert!(
             !has_filled_rect_in(&shapes, fam_hdr.clipped_rect, tokens.surface_recessed, 0.7),
             "{mode:?}: Family header must not paint a heavy folder-style surface_recessed pill"
@@ -598,7 +618,7 @@ fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes
     let restored_fam_h = family_pane_rect(&driver)?.height();
     assert!((restored_fam_h - auto_fam_h).abs() <= 2.0, "restoring focus-expand must return to auto height ({restored_fam_h:.1} vs {auto_fam_h:.1})");
 
-    // Standalone single-sheet project stays compact (~54–60 pt) and expands cleanly once a linked sheet exists;
+    // Standalone single-sheet project stays comfortable (~70–80 pt) and expands cleanly once a linked sheet exists;
     // a 2-sheet family shrinks compactly rather than claiming 35% dead empty height.
     let mut small_app = UiApp::new();
     small_app.execute_command(
@@ -609,8 +629,15 @@ fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes
     assert_eq!(small_app.nav.family_nodes.len(), 1);
     let mut small_driver = ShellFixture::driver_at(small_app, 1440.0, 900.0);
     assert_clean_parity(&small_driver, "standalone 1-sheet compact family")?;
-    let solo_fam_h = family_pane_rect(&small_driver)?.height();
-    assert!((52.0..=64.0).contains(&solo_fam_h), "standalone 1-sheet Family must stay compact (~54–60 pt), got {solo_fam_h:.1}");
+    let solo_fam_rect = family_pane_rect(&small_driver)?;
+    let solo_fam_h = solo_fam_rect.height();
+    assert!((68.0..=82.0).contains(&solo_fam_h), "standalone 1-sheet Family must stay comfortable (~72 pt), got {solo_fam_h:.1}");
+    let solo_row = small_driver.frame_meta().find_by_widget_id("family.node.solo-1").ok_or("missing family.node.solo-1")?.clipped_rect;
+    assert!(
+        solo_fam_rect.bottom() - solo_row.bottom() >= 8.0,
+        "standalone Family row needs >= 8 pt bottom breathing padding, got {:.1} pt",
+        solo_fam_rect.bottom() - solo_row.bottom()
+    );
     assert!(small_driver.frame_meta().find_by_widget_id("family.header.expand").is_none(), "standalone Family hides focus-expand button");
 
     small_driver
@@ -624,13 +651,13 @@ fn family_splitter_pin_reset_focus_expand_and_compact_small_families() -> BoxRes
     let pair_fam_h = pair_fam_rect.height();
     let pair_dock_h = small_driver.state().leading_rect_pt.ok_or("missing 2-sheet dock_rect")?.height();
     assert!(
-        pair_fam_h > solo_fam_h + 24.0 && pair_fam_h <= 130.0 && pair_fam_h < pair_dock_h * 0.22,
+        pair_fam_h > solo_fam_h + 24.0 && pair_fam_h <= 150.0 && pair_fam_h < pair_dock_h * 0.24,
         "2-sheet Family must grow cleanly for 2 rows while staying compact (got {pair_fam_h:.1} pt on {pair_dock_h:.1} pt dock)"
     );
     let r1 = small_driver.frame_meta().find_by_widget_id("family.node.solo-1").ok_or("missing family.node.solo-1")?.clipped_rect;
     let r2 = small_driver.frame_meta().find_by_widget_id("family.node.solo-g1").ok_or("missing family.node.solo-g1")?.clipped_rect;
     let pair_bottom_gap = pair_fam_rect.bottom() - r1.bottom().max(r2.bottom());
-    assert!(pair_bottom_gap >= 4.0, "2-sheet Family last row needs >= 4 pt bottom breathing padding, got {pair_bottom_gap:.1} pt");
+    assert!(pair_bottom_gap >= 8.0, "2-sheet Family last row needs >= 8 pt bottom breathing padding, got {pair_bottom_gap:.1} pt");
     Ok(())
 }
 
@@ -866,6 +893,18 @@ fn navigator_per_table_kind_icons_and_inspector_structure_readout_parity() -> Bo
         std::fs::write(out_dir.join("r1065-results-diagnostic-formatting-light.png"), png2)?;
         let snap2 = inspect_ui_tree(&res_app, None, true);
         std::fs::write(out_dir.join("r1065-results-ui-inspect.json"), serde_json::to_string_pretty(&snap2)?)?;
+
+        // 3. Connected Data -> Analysis -> Graph -> Layout pipeline showing refreshed Family sub-pane (Light theme).
+        let mut fam_app = build_publication_figure_app()?;
+        fam_app.set_theme_mode(UiThemeMode::Light);
+        fam_app.execute_command("sheet.select", json!({ "sheet_id": "data-2", "mode": "navigator" }))?;
+        fam_app.execute_command("sheet.select", json!({ "sheet_id": "layout-1", "mode": "family" }))?;
+        fam_app.family_open = true;
+        fam_app.sync_views();
+        let (png3, _, _) = fam_app.render_egui_shell_screenshot_png(spec, ScreenshotRegionTarget::FullWindow)?;
+        std::fs::write(out_dir.join("r1065-family-connected-pipeline-light.png"), png3)?;
+        let snap3 = inspect_ui_tree(&fam_app, None, true);
+        std::fs::write(out_dir.join("r1065-family-connected-ui-inspect.json"), serde_json::to_string_pretty(&snap3)?)?;
     }
     Ok(())
 }

@@ -395,9 +395,9 @@ fn solve_family_pane_height_handles_standalone_auto_overflow_pinned_and_focus_mo
     let inner_h = 732.0;
     let splitter_h = 4.0;
 
-    // 1. Standalone single-sheet stays compact (~54–60 pt).
-    let solo = state::solve_family_pane_height(inner_h, splitter_h, 240.0, 55.0, 1, &state);
-    assert!((solo - 55.0).abs() <= 0.5, "solo={solo}");
+    // 1. Standalone single-sheet stays comfortable (~72 pt) without cramping the bottom edge.
+    let solo = state::solve_family_pane_height(inner_h, splitter_h, 240.0, 72.0, 1, &state);
+    assert!((solo - 72.0).abs() <= 0.5, "solo={solo}");
 
     // 2. Both panes fit -> Family gets exact natural height (8-sheet example: 260 pt).
     let fit8 = state::solve_family_pane_height(inner_h, splitter_h, 468.0, 260.0, 8, &state);

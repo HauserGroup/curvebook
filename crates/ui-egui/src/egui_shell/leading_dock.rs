@@ -194,7 +194,8 @@ pub fn render_leading_dock(
         let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
-        let family_bar_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs + tokens.metrics.stroke_thin_pt;
+        let family_bar_h =
+            tokens.metrics.stroke_thin_pt + tokens.metrics.space_xs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
         let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
         let family_h = if show_family_body {
             let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);

@@ -9,7 +9,7 @@ use egui::{CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2
 use serde_json::json;
 
 use crate::UiApp;
-use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconPalette, IconWeight, paint_icon_at, paint_icon_with_palette};
+use crate::egui_shell::icons::{ICON_TEXT_PT, IconId, IconPalette, IconWeight, ToolbarIconInk, paint_icon_at, paint_icon_with_palette};
 use crate::egui_shell::ui_kit::{TooltipSpec, show_domain_tooltip, show_tooltip, show_tooltip_for_control};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, doc_sheet_title};
 use crate::inspect::ZLayer;
@@ -70,21 +70,22 @@ fn estimate_family_scroll_content_height(app: &UiApp, tokens: &Tokens) -> f32 {
         item_count += 1;
     }
     let gaps_h = (item_count as f32) * row_gap;
-    // Clean `6 pt` bottom breathing padding (`space_xs` space + `space_xxs` trailing cushion)
-    // so the last Family row never sits flush/clipped against the status footer divider.
-    let bottom_pad = m.space_xs + m.space_xxs;
+    // Clean `10 pt` bottom breathing padding (`space_md` space + `space_xxs` trailing cushion)
+    // so the last Family row never crowds or kisses the status footer divider.
+    let bottom_pad = m.space_md + m.space_xxs;
     (rows_h + extra_h + gaps_h + bottom_pad).ceil()
 }
 
 /// Estimate the natural content height of the expanded `Family` sub-pane so the Leading Dock
-/// auto-split fits all linked sheets cleanly when vertical space allows and stays compact (`~54–60 pt`)
-/// on standalone single-sheet projects (`R10.65`, `R31.9`).
+/// auto-split fits all linked sheets cleanly when vertical space allows and stays comfortable
+/// (`~72 pt`) on standalone single-sheet projects (`R10.65`, `R31.9`).
 #[must_use]
 pub(super) fn estimate_family_needed_height(app: &UiApp, tokens: &Tokens) -> f32 {
     let m = tokens.metrics;
-    let chrome_h = m.stroke_thin_pt + m.min_hit_target_pt + m.space_xxs;
+    let header_h = m.min_hit_target_pt + m.space_xxs;
+    let chrome_h = m.stroke_thin_pt + m.space_xs + header_h + m.space_xs;
     if app.nav.family_nodes.is_empty() {
-        return chrome_h + m.line_height_ui_small_pt + m.space_lg;
+        return chrome_h + m.line_height_ui_small_pt + m.space_lg + m.space_xs;
     }
     (chrome_h + estimate_family_scroll_content_height(app, tokens)).ceil()
 }
@@ -101,15 +102,20 @@ fn render_family_header(
     let tokens = ctx_in.tokens;
     let enabled = ctx_in.enabled;
     let avail_w = ui.available_width().max(96.0);
-    let header_h = tokens.metrics.min_hit_target_pt;
+    let header_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
     let pad_x = tokens.metrics.space_md;
+    let right_pad = pad_x + tokens.metrics.space_xs;
     let count = app.nav.family_nodes.len();
     let show_expand_btn = !collapsed && (count > 1 || state.family_focused_expanded);
 
-    let (full_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, header_h), Sense::hover());
+    let (row_rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, header_h), Sense::hover());
+    // Align Family header horizontally with Navigator section headers (`row_w = avail_w - pad_x * 2 - 4`)
+    // so the disclosure chevron, icon, title, and flush-right count sit on the exact same vertical rails.
+    let inner_left = row_rect.left() + pad_x;
+    let inner_right = (row_rect.right() - right_pad).max(inner_left + 96.0);
+    let full_rect = Rect::from_min_max(Pos2::new(inner_left, row_rect.top()), Pos2::new(inner_right, row_rect.bottom()));
     let btn_w = tokens.metrics.min_hit_target_pt;
-    let btn_rect =
-        Rect::from_min_max(Pos2::new(full_rect.right() - pad_x - btn_w, full_rect.top()), Pos2::new(full_rect.right() - pad_x, full_rect.bottom()));
+    let btn_rect = Rect::from_min_max(Pos2::new(full_rect.right() - btn_w, full_rect.top()), full_rect.max);
     let rect = if show_expand_btn {
         Rect::from_min_max(full_rect.min, Pos2::new((btn_rect.left() - tokens.metrics.space_xxs).max(full_rect.left() + btn_w), full_rect.bottom()))
     } else {
@@ -117,33 +123,32 @@ fn render_family_header(
     };
 
     let mut resp = ui.interact(rect, ui.make_persistent_id("family_header_toggle"), if enabled { Sense::click() } else { Sense::hover() });
-    // Distinct docked secondary sub-pane header (`#2.1`, `V3.6`, `V6.5`): full-width square-edged
-    // bar on `surface_backdrop` with no heavy folder-style recessed grey pill and no phantom `+` slot.
+    // Distinct docked bottom sub-pane header (`#2.1`, `V3.6`, `V6.5`): matches Navigator section-header
+    // visual weight and vertical rails with no heavy folder-style recessed grey pill.
+    let pill_r = CornerRadius::same(tokens.metrics.radius_md);
     if enabled && resp.hovered() {
         let stroke = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
             crate::egui_shell::ui_kit::control_stroke(tokens, true, false, true)
         } else {
             Stroke::NONE
         };
-        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, CornerRadius::ZERO, tokens.hover_bg, stroke, StrokeKind::Inside);
+        crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, pill_r, tokens.hover_bg, stroke, StrokeKind::Inside);
     }
 
     let hovered = enabled && resp.hovered();
-    let header_fg = if !enabled {
+    let tri_fg = if !enabled {
         tokens.text_disabled
     } else if hovered {
         tokens.text_strong
     } else {
         tokens.text_muted
     };
-    draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + pad_x + tokens.metrics.space_xs, rect.center().y), collapsed, header_fg);
+    draw_disclosure_triangle(ui.painter(), Pos2::new(rect.left() + tokens.metrics.space_md, rect.center().y), collapsed, tri_fg);
 
-    let icon_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + pad_x + tokens.metrics.space_lg + tokens.metrics.space_xxs, rect.center().y - ICON_TEXT_PT * 0.5),
-        Vec2::splat(ICON_TEXT_PT),
-    );
-    let family_palette = IconPalette::from_colors(header_fg, header_fg, header_fg);
-    paint_icon_with_palette(ui.painter(), icon_rect, IconId::GitFork, IconWeight::Regular, family_palette);
+    let icon_x = rect.left() + tokens.metrics.space_xl + tokens.metrics.space_xxs;
+    let icon_rect = Rect::from_min_size(Pos2::new(icon_x, rect.center().y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
+    let family_palette = IconPalette::toolbar_solid(tokens, ToolbarIconInk::Neutral, enabled, false);
+    paint_icon_with_palette(ui.painter(), icon_rect, IconId::GitFork, IconWeight::Toolbar, family_palette);
 
     let family_title = tr(&app.locale, "nav.family");
     let label = format!("{family_title} ({count})");
@@ -151,11 +156,19 @@ fn render_family_header(
     let count_str = count.to_string();
     let small_font = FontId::proportional(tokens.metrics.font_ui_small_pt);
     let count_fg = if enabled { tokens.text_muted } else { tokens.text_disabled };
-    let count_galley = ui.painter().layout_no_wrap(count_str, small_font.clone(), count_fg);
-    let count_right = if show_expand_btn { rect.right() - tokens.metrics.space_xs } else { rect.right() - pad_x };
+    let count_galley = ui.painter().layout_no_wrap(count_str, small_font, count_fg);
+    let count_right = rect.right() - tokens.metrics.space_xs;
     let count_w = count_galley.size().x;
     let text_max_w = (count_right - count_w - text_x - tokens.metrics.space_md).max(tokens.metrics.space_xl);
-    let (galley, elided) = crate::egui_shell::ui_kit::elided_galley(ui.painter(), family_title, small_font, header_fg, text_max_w, true);
+    let header_fg = if enabled { tokens.text_strong } else { tokens.text_disabled };
+    let (galley, elided) = crate::egui_shell::ui_kit::elided_galley(
+        ui.painter(),
+        family_title,
+        crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens),
+        header_fg,
+        text_max_w,
+        true,
+    );
     ui.painter().with_clip_rect(rect.shrink(tokens.metrics.space_xxs)).galley(
         Pos2::new(text_x, crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley)),
         galley,
@@ -297,7 +310,7 @@ pub(super) fn render_family_collapsed_strip(
     let tokens = ctx_in.tokens;
     ui.spacing_mut().item_spacing.y = 0.0;
     paint_family_top_divider(ui, tokens);
-    ui.add_space(tokens.metrics.space_xxs);
+    ui.add_space(tokens.metrics.space_xs);
     render_family_header(ui, app, state, ctx_in, true, meta, intents);
 }
 
@@ -367,12 +380,13 @@ pub(super) fn render_family_pane(
     ui.spacing_mut().item_spacing.y = 0.0;
 
     paint_family_top_divider(ui, tokens);
+    ui.add_space(tokens.metrics.space_xs);
     render_family_header(ui, app, state, ctx_in, false, meta, intents);
-    ui.add_space(tokens.metrics.space_xxs);
+    ui.add_space(tokens.metrics.space_xs);
 
     if app.nav.family_nodes.is_empty() {
         ui.horizontal(|ui| {
-            ui.add_space(pad_x);
+            ui.add_space(pad_x + tokens.metrics.space_xs);
             ui.label(egui::RichText::new(tr(locale, "nav.family_empty")).size(tokens.metrics.font_ui_small_pt).color(tokens.text_muted));
         });
         return;
@@ -431,9 +445,9 @@ pub(super) fn render_family_pane(
                         );
                     }
                 }
-                // `item_spacing.y` (`2 pt`) + `space_xs` (`4 pt`) = `6 pt` bottom breathing padding
-                // so the final Family row never rests flush against the status bar divider.
-                ui.add_space(tokens.metrics.space_xs);
+                // `item_spacing.y` (`2 pt`) + `space_md` (`8 pt`) = `10 pt` bottom breathing padding
+                // so the final Family row never crowds or kisses the status bar divider.
+                ui.add_space(tokens.metrics.space_md);
             });
         });
     });
