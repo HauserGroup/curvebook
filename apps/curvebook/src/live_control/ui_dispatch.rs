@@ -96,13 +96,13 @@ pub(crate) fn finalize_live_screenshot_payload_with_limit(
     input: &LiveScreenshotPayloadInput<'_>,
 ) -> Result<serde_json::Value, curvebook_engine::EngineError> {
     control_bridge::finalize_screenshot_payload_with_contract(
-        input.region_raw,
-        input.width_px,
-        input.height_px,
-        input.dpi,
-        input.png,
-        input.validated_path,
-        input.max_line_bytes,
+        &control_bridge::ScreenshotPayloadInput {
+            region_raw: input.region_raw,
+            target: RenderTargetSpec { width_px: input.width_px, height_px: input.height_px, dpi: input.dpi },
+            png: input.png,
+            validated_path: input.validated_path,
+            max_line_bytes: input.max_line_bytes,
+        },
         control_bridge::ScreenshotWireContract::LiveReplyEnvelope { request_id: input.request_id },
         |_, _| Ok(()),
     )
