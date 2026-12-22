@@ -15,7 +15,10 @@ use curvebook::gui_window::{
     menu_action_triggers_native_file_dialog, native_import_replaces_project_file_path,
 };
 use curvebook_chart::{PointPt, compile_graph};
-use curvebook_doc::{BracketLabelMode, CellCoord, FigureCanvasPreset, ProjectDocument, SheetId};
+use curvebook_doc::{
+    BracketLabelMode, CellCoord, FigureCanvasPreset, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, LinkSource, LinkedDataRegion,
+    ProjectDocument, SheetCellRange, SheetId,
+};
 use curvebook_engine::{Session, cmd};
 use curvebook_format::{FormatRegistry, save_project_file};
 use curvebook_render::{RasterImage, png::encode_png};
@@ -77,10 +80,30 @@ fn build_populated_routing_app() -> Result<UiApp, Box<dyn std::error::Error>> {
         ("edit.pasteResultTable", json!({ "source_sheet_id": result_id, "target_sheet_id": "graph-xy" })),
         ("graph.insertImage", json!({ "sheet_id": "graph-xy", "bytes_base64": tiny_png_b64.clone() })),
         ("layout.insertImage", json!({ "sheet_id": "layout-1", "bytes_base64": tiny_png_b64 })),
+        (
+            "sheet.createData",
+            json!({ "sheet_id": "data-linked", "title": "Linked Data", "kind": "column", "cols": 2, "rows": 2, "auto_info": false, "auto_graph": false }),
+        ),
         ("sheet.select", json!({ "sheet_id": "data-xy" })),
     ] {
         let _ = app.execute_command(cmd_id, params)?;
     }
+    let mut doc = app.document().clone();
+    let ext_csv_path = std::env::temp_dir().join("curvebook_routing_sample.csv").to_string_lossy().into_owned();
+    if let Some(ds) = doc.data_sheets.iter_mut().find(|ds| ds.id.as_str() == "data-linked") {
+        ds.linked_regions.push(LinkedDataRegion::new(
+            "ext-link-1",
+            ImportLinkSpec {
+                source: LinkSource::ExternalDelimitedFile { path: ext_csv_path, relative_path: None, delimiter: ',', decimal_separator: '.' },
+                filter: ImportFilterSpec::default(),
+                placement: ImportPlacementSpec::default(),
+            },
+            SheetCellRange { start: CellCoord::new(0, 0, 0), end: CellCoord::new(1, 0, 0) },
+            "curvebook_routing_sample.csv",
+            None,
+        ));
+    }
+    let mut app = UiApp::from_session(Session::from_document(doc));
     app.grid.select_single_for_sheet(&SheetId::new("data-xy"), CellCoord::new(0, 0, 0).into());
     app.sync_views();
     Ok(app)

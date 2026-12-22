@@ -99,7 +99,7 @@ fn r18_1_engine_commands_cleaned_data_chaining_and_methods_report() {
     );
     let rs1 = rs(&session, "nl1");
     assert_eq!(rs1.status, ResultStatus::UpToDate);
-    assert!(rs1.tabs.iter().any(|t| t.id == "cleaned_data" && t.title == "Cleaned data") && rs1.analyzable_data.is_some());
+    assert!(rs1.tabs.iter().any(|t| t.id == "cleaned_data" && t.title == "Cleaned Data") && rs1.analyzable_data.is_some());
     assert!(
         matches!(&rs1.analysis.kind, AnalysisKind::NonlinearRegression(nl) if nl.weighting == WeightingScheme::RelativeSquare && nl.weighting_source == WeightingSource::PredictedY && nl.outlier_handling == OutlierHandling::Eliminate && nl.emit_cleaned_data_tab && nl.replicate_fit_mode == ReplicateFitMode::RowMeansOnly && nl.convergence_strictness == ConvergenceStrictness::Medium)
     );

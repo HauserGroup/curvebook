@@ -267,7 +267,7 @@ fn rewrite_hook_token(raw_inner: &str, remap: &BTreeMap<SheetId, SheetId>) -> Op
                     format!("{{{{result:{new_id}:{param}}}}}")
                 }
             }),
-            ParsedHookToken::InfoUnscoped { .. } => None,
+            ParsedHookToken::InfoUnscoped { .. } | ParsedHookToken::FileConstant(_) => None,
         };
         if rewritten.is_some() {
             return rewritten;

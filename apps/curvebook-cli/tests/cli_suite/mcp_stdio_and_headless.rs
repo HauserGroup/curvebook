@@ -325,13 +325,21 @@ fn r73_stdio_workdir_guard_and_structured_errors() -> Result<(), String> {
     link_doc.data_sheet_mut(&SheetId::new("linked-ds")).ok_or("missing linked-ds")?.linked_regions.push(LinkedDataRegion {
         id: String::from("link-1"),
         spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: escape_csv.to_string_lossy().into_owned(), delimiter: ',', decimal_separator: '.' },
+            source: LinkSource::ExternalDelimitedFile {
+                path: escape_csv.to_string_lossy().into_owned(),
+                delimiter: ',',
+                decimal_separator: '.',
+                relative_path: None,
+            },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external link"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     save_project_file(&wd.child("with_external_link.curvebook"), &link_doc).map_err(|e| e.to_string())?;
 

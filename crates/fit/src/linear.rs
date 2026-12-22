@@ -1413,9 +1413,9 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
     let nf = n as f64;
     let nm1 = (n - 1) as f64;
     let factor = nf / nm1;
-    for skip in 0..n {
-        let dx = xs[skip] - mx_mean;
-        let dy = ys[skip] - my_mean;
+    for (skip, (&x_skip, &y_skip)) in xs.iter().zip(ys.iter()).enumerate() {
+        let dx = x_skip - mx_mean;
+        let dy = y_skip - my_mean;
         let dxx = factor * dx * dx;
         let dyy = factor * dy * dy;
         let dxy = factor * dx * dy;
@@ -1425,10 +1425,10 @@ pub fn deming_regression(points: &[DataPoint], opts: &DemingOptions) -> Result<D
             sub_y.clear();
             sub_x.reserve(n - 1);
             sub_y.reserve(n - 1);
-            for i in 0..n {
+            for (i, (&xi, &yi)) in xs.iter().zip(ys.iter()).enumerate() {
                 if i != skip {
-                    sub_x.push(xs[i]);
-                    sub_y.push(ys[i]);
+                    sub_x.push(xi);
+                    sub_y.push(yi);
                 }
             }
             fit_deming_core(&sub_x, &sub_y, opts.variance_ratio_lambda).map(|(js, ji, _)| (js, ji))

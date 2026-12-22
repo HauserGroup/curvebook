@@ -288,10 +288,10 @@ pub(super) fn append_nonlinear_parameter_tab(result: &mut ResultSheet, fit: &Non
     let sig_figs = nl_spec.output_significant_digits;
     let mut tab =
         if show_se {
-            TabBuilder::new("nonlinear_parameters", "Best-fit values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals)
+            TabBuilder::new("nonlinear_parameters", "Best-Fit Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals)
                 .headers(["Best-fit value", "Std. Error", "Confidence Interval", "Dependency", "Hougaard |g1|"])
         } else {
-            TabBuilder::new("nonlinear_parameters", "Best-fit values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals)
+            TabBuilder::new("nonlinear_parameters", "Best-Fit Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals)
                 .headers(["Best-fit value", "Confidence Interval", "Dependency", "Hougaard |g1|"])
         };
     let mut emitted_scalars: HashSet<(String, Option<usize>)> = HashSet::new();
@@ -478,14 +478,14 @@ pub(super) fn append_nonlinear_derived_tab(
         return;
     }
     let mut dtab = if show_se {
-        TabBuilder::new("nonlinear_derived", "Derived values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        TabBuilder::new("nonlinear_derived", "Derived Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
             "Best-fit value",
             "Std. Error",
             "Confidence Interval",
             "Units",
         ])
     } else {
-        TabBuilder::new("nonlinear_derived", "Derived values & confidence intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
+        TabBuilder::new("nonlinear_derived", "Derived Values & Confidence Intervals", ResultTabKind::ParametersAndConfidenceIntervals).headers([
             "Best-fit value",
             "Confidence Interval",
             "Units",

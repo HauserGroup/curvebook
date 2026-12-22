@@ -239,7 +239,7 @@ mod tests {
     fn citation_cff_version_check_and_replacement_enforce_parity() {
         let dir = TestDir::new("version-citation-cff");
         dir.write("Cargo.toml", "[workspace.package]\nversion = \"0.2.0-beta.1\"\n");
-        let cff = "cff-version: 1.2.0\ntitle: CurveBook\nmessage: Please cite this software.\nauthors:\n  - family-names: Madsen\n    given-names: Jakob\n    orcid: https://orcid.org/0000-0002-2841-7284\n    affiliation: University of Copenhagen\n  - name: CurveBook Contributors\nrepository-code: https://github.com/HauserGroup/curvebook\nlicense: Apache-2.0\nversion: 0.2.0-beta.1\ndate-released: 2026-11-29\n";
+        let cff = "cff-version: 1.2.0\ntitle: CurveBook\nmessage: Please cite this software.\nauthors:\n  - family-names: Madsen\n    given-names: Jakob\n    orcid: https://orcid.org/0000-0002-2841-7284\n    affiliation: Hauser Group\n  - name: CurveBook Contributors\nrepository-code: https://github.com/HauserGroup/curvebook\nlicense: Apache-2.0\nversion: 0.2.0-beta.1\ndate-released: 2026-11-29\n";
         dir.write("CITATION.cff", cff);
         check_citation_cff(dir.path()).unwrap();
 

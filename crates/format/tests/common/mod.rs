@@ -229,7 +229,7 @@ pub fn raw_datasheet(id: &str, archetype: TableArchetype) -> DataSheet {
 
 pub fn make_import_link_spec(mode: PlacementMode, anchor: CellCoord, propagate_title_header: bool) -> ImportLinkSpec {
     ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("test.csv"), delimiter: ',', decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("test.csv"), delimiter: ',', decimal_separator: '.', relative_path: None },
         filter: ImportFilterSpec::default(),
         placement: ImportPlacementSpec {
             mode,

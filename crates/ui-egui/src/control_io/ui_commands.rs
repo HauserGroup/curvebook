@@ -115,6 +115,10 @@ pub(super) fn lookup_ui_command_handler(command_id: &str) -> Option<UiCommandHan
         "ui.text.setColor" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setColor", p))),
         "ui.text.setAlign" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_text_style(app, "ui.text.setAlign", p))),
         "ui.analyze.quick" => Some(|app, p| map_ui_err(text_and_analyze::dispatch_ui_analyze_quick(app, p))),
+        "ui.links.refreshExternal" => Some(dispatch_ui_links_refresh_external),
+        "ui.links.authorizeExternal" => Some(dispatch_ui_links_authorize_external),
+        "ui.links.relinkExternal" => Some(dispatch_ui_links_relink_external),
+        "ui.links.unlinkRegion" => Some(dispatch_ui_links_unlink_region),
         "app.manual" => Some(|app, _| Ok(sheet_dialogs::dispatch_ui_app_manual(app))),
         _ => None,
     }
@@ -166,6 +170,62 @@ fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, Co
     };
     let force = opt_bool_param(params, &["force"]).map_err(ControlCallError::from)?.unwrap_or(false);
     open_example_project_in_app(app, example_id, mode, force).map_err(ControlCallError::from)
+}
+
+fn dispatch_ui_links_refresh_external(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+    let outcome = app.execute_command("project.recalculate", json!({ "include_external_links": true })).map_err(ControlCallError::from)?;
+    app.snapshot_authorized_external_link_fingerprints();
+    Ok(outcome.payload)
+}
+
+fn dispatch_ui_links_authorize_external(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
+    let Some(modal) = crate::egui_shell::app_modals::build_authorize_external_links_modal(app) else {
+        return Ok(json!({ "dialog": "AuthorizeExternalLinks", "open": false, "unauthorized_count": 0 }));
+    };
+    let count = match &modal {
+        crate::egui_shell::app_modals::ShellActionModal::AuthorizeExternalLinks(st) => st.entries.len(),
+        _ => 0,
+    };
+    app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
+    app.egui_views.app_modals.shell_action = Some(modal);
+    Ok(json!({ "dialog": "AuthorizeExternalLinks", "open": true, "unauthorized_count": count }))
+}
+
+fn dispatch_ui_links_relink_external(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let doc = app.document();
+    let explicit_sid = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?.map(curvebook_doc::SheetId::new);
+    let region_id = opt_non_empty_str_param(params, &["region_id"]).map_err(ControlCallError::from)?;
+    let target_sid = explicit_sid
+        .or_else(|| {
+            doc.active_sheet_id
+                .clone()
+                .filter(|id| doc.data_sheet(id).is_some_and(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())))
+        })
+        .or_else(|| doc.data_sheets.iter().find(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())).map(|ds| ds.id.clone()))
+        .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, "no external linked data region found in project")))?;
+    let modal = crate::egui_shell::app_modals::build_relink_external_source_modal(doc, &target_sid, region_id).ok_or_else(|| {
+        ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("no external linked region found on `{target_sid}`")))
+    })?;
+    app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
+    app.egui_views.app_modals.shell_action = Some(modal);
+    Ok(json!({ "dialog": "RelinkExternalSource", "open": true, "sheet_id": target_sid.as_str() }))
+}
+
+fn dispatch_ui_links_unlink_region(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
+    let explicit_sid = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?;
+    let region_id = opt_non_empty_str_param(params, &["region_id"]).map_err(ControlCallError::from)?;
+    let sheet_id = explicit_sid
+        .map(str::to_owned)
+        .or_else(|| app.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned()))
+        .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, "no active data sheet to unlink")))?;
+    let mut cmd_params = json!({ "sheet_id": sheet_id, "cells": [], "unlink": true });
+    if let Some(rid) = region_id
+        && let Some(obj) = cmd_params.as_object_mut()
+    {
+        obj.insert(String::from("region_id"), json!(rid));
+    }
+    let outcome = app.execute_command("table.clearCells", cmd_params).map_err(ControlCallError::from)?;
+    Ok(outcome.payload)
 }
 
 fn dispatch_ui_app_feedback(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {

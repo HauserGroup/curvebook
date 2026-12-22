@@ -87,6 +87,9 @@ fn aud_04_17_insert_rows_shifts_linked_regions_and_saturates_exclusion_notes() {
         target_range: rng((2, 1, 0), (3, 1, 0)),
         provenance_summary: String::from("existing"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     let spec = clip(Ifs::default(), Ips { mode: PlacementMode::InsertRows, anchor: Cc::new(0, 0, 0), ..Default::default() });
     csv(&mut target, &spec, "1\n2\n3\n").unwrap();
@@ -121,7 +124,7 @@ fn aud_04_18_and_43_header_validation_propagation_decimal_sep_and_unique_link_id
 
     let mut lnk = col_dst("dst-lnk", 1, 1);
     let file_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("a.csv"), delimiter: ',', decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("a.csv"), delimiter: ',', decimal_separator: '.', relative_path: None },
         filter: Ifs::default(),
         placement: Ips::default(),
     };
@@ -139,7 +142,7 @@ fn r10_33_live_link_missing_sentinels_filter_pattern_and_plate_reshapes() {
     // 1. Custom missing_sentinels + filter_pattern persist on ImportFilterSpec.
     let mut target = col_dst("dst-filt", 2, 1);
     let filt_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ',', decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ',', decimal_separator: '.', relative_path: None },
         filter: Ifs {
             missing_sentinels: vec![String::from("BLQ"), String::from("ND")],
             filter_pattern: Some(String::from("ctrl")),
@@ -159,7 +162,7 @@ fn r10_33_live_link_missing_sentinels_filter_pattern_and_plate_reshapes() {
     // 2. ByRows with values_per_row + wrap_after_rows (e.g. two 2x3 plate blocks side-by-side -> 2x6).
     let mut plate = col_dst("dst-plate", 1, 1);
     let by_rows_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("wells.csv"), delimiter: ',', decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("wells.csv"), delimiter: ',', decimal_separator: '.', relative_path: None },
         filter: Ifs::default(),
         placement: Ips { reshape: ImportReshapeMode::ByRows { values_per_row: 3, wrap_after_rows: Some(2) }, ..Default::default() },
     };
@@ -173,7 +176,7 @@ fn r10_33_live_link_missing_sentinels_filter_pattern_and_plate_reshapes() {
     // 3. ByColumns stacking (2x2 -> 4x1).
     let mut stacked = col_dst("dst-stack", 1, 1);
     let by_cols_spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("cols.csv"), delimiter: ',', decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("cols.csv"), delimiter: ',', decimal_separator: '.', relative_path: None },
         filter: Ifs::default(),
         placement: Ips { reshape: ImportReshapeMode::ByColumns { values_per_col: None }, ..Default::default() },
     };
@@ -489,7 +492,7 @@ fn import_filter_pattern_uses_unicode_case_and_locale_decimal_separator() {
     // comma-decimal CSV filter_pattern="3,5" matches 3.5, and non-ASCII "änderung" matches "Änderung".
     let mut target = mv_dst("mv-de-filter", &[VariableRole::Categorical, VariableRole::Continuous], 1);
     let spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("de.csv"), delimiter: ';', decimal_separator: ',' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("de.csv"), delimiter: ';', decimal_separator: ',', relative_path: None },
         filter: Ifs { filter_pattern: Some(String::from("3,5")), ..Default::default() },
         placement: Ips::default(),
     };

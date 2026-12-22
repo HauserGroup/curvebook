@@ -322,6 +322,18 @@ impl BatchUndoTracker {
     }
 }
 
+/// Lightweight focus-time disk-change tracker for already-authorized external link files.
+///
+/// Never runs inside per-frame `egui` layout; probed only on desktop window-focus regain with a
+/// 5-second monotonic throttle via `curvebook_platform::fs::FileFingerprint::capture`.
+#[derive(Debug, Clone, Default)]
+pub struct ExternalLinkWatchState {
+    pub fingerprints: std::collections::HashMap<std::path::PathBuf, Option<curvebook_platform::fs::FileFingerprint>>,
+    pub changed_files: Vec<String>,
+    pub dismissed: bool,
+    pub last_probe: Option<std::time::Instant>,
+}
+
 /// Top-level application state driving the CurveBook native desktop UI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiApp {
@@ -336,6 +348,8 @@ pub struct UiApp {
     pub(crate) last_quick_stats_key: EqIgnore<Option<QuickStatsSyncKey>>,
     /// Visual formatting snapshot stored by `edit.copyGraphStyle` and applied by `edit.pasteGraphStyle`.
     pub copied_graph_style: Option<curvebook_doc::GraphStyleSnapshot>,
+    /// Throttled focus-time change detector for already-authorized external linked files.
+    pub(crate) external_link_watch: EqIgnore<ExternalLinkWatchState>,
 }
 
 impl std::ops::Deref for UiApp {

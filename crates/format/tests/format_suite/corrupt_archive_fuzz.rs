@@ -62,6 +62,9 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
         provenance_summary: String::from("Imported from assay.csv"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.add_data_sheet(col_sheet).unwrap();
 
@@ -109,6 +112,9 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         target_range: SheetCellRange::default(),
         provenance_summary: String::from("Linked from data-col"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     doc.add_data_sheet(nest_sheet).unwrap();
 
@@ -127,7 +133,7 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
     res.scalars.push(ResultScalarEntry { key: String::from("EC50"), data_set_index: Some(0), value: 1.25e-8, units: Some(String::from("M")) });
     res.tabs.push(ResultTab {
         id: String::from("params"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
         column_headers: vec![String::from("Value"), String::from("95% CI"), String::from("P value")],
         row_labels: vec![String::from("EC50")],

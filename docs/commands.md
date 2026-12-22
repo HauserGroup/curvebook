@@ -1,6 +1,6 @@
 # CurveBook Command Reference
 
-Registered commands: 141
+Registered commands: 142
 
 ## Project & Files (`project`)
 
@@ -374,7 +374,7 @@ Registered commands: 141
 - **Menu:** `File/Import/CSV or TSV`
 - **Summary:** Import CSV or TSV data from a file path or inline text into a new or existing data table.
 - **Beginner note:** Create a new data table or populate an existing one from a CSV or TSV file.
-- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
+- **Parameters:** `anchor` (any), `archetype` (string|null), `convert_x_time_unit` (any), `csv` (string|null), `decimal_separator` (string|null), `delimiter` (string|null), `extract_preamble_info` (boolean|null), `filter` (any), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `link` (boolean|null), `mode` (string|null), `normalize_decimal` (boolean|null), `path` (string|null), `propagate_title_header` (boolean|null), `record_source_constants` (boolean|null), `replace` (boolean|null), `replicates` (integer|null), `sheet_id` (string|null), `skip_contiguous_blanks` (boolean|null), `split_by_column` (integer|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `subcolumn_mode` (any), `title` (string|null), `transpose` (boolean|null)
 
 ### `table.importPlateMap` — Import Plate Map
 
@@ -414,7 +414,7 @@ Registered commands: 141
 - **Menu:** `File/Import/XLSX Workbook`
 - **Summary:** Import one or more worksheets (or list available sheets) from an .xlsx workbook file, base64, or byte array.
 - **Beginner note:** Open or merge worksheets from a spreadsheet workbook (.xlsx) into the project.
-- **Parameters:** `archetype` (string|null), `bytes` (array|null), `bytes_base64` (string|null), `cell_range` (string|null), `extract_preamble_info` (boolean|null), `fill_merged_cells` (boolean|null), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `include_hidden` (boolean|null), `list_sheets` (boolean|null), `merge` (boolean|null), `merged_at` (string|null), `path` (string|null), `row_match` (any), `sheet_indices` (array|null), `sheets` (array|null), `skip_rows` (integer|null), `split_by_column` (integer|null), `subcolumn_mode` (any), `title` (string|null)
+- **Parameters:** `archetype` (string|null), `bytes` (array|null), `bytes_base64` (string|null), `cell_range` (string|null), `defined_name` (string|null), `extract_preamble_info` (boolean|null), `fill_merged_cells` (boolean|null), `has_header` (boolean|null), `has_row_titles` (boolean|null), `header_rows` (integer|null), `include_hidden` (boolean|null), `include_totals_row` (boolean|null), `link` (boolean|null), `list_sheets` (boolean|null), `list_targets` (boolean|null), `merge` (boolean|null), `merged_at` (string|null), `path` (string|null), `record_source_constants` (boolean|null), `row_match` (any), `sheet_indices` (array|null), `sheets` (array|null), `skip_rows` (integer|null), `split_by_column` (integer|null), `subcolumn_mode` (any), `table_name` (string|null), `title` (string|null)
 
 ### `table.insertColumn` — Insert Column
 
@@ -445,9 +445,9 @@ Registered commands: 141
 
 - **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
 - **Menu:** `Edit/Paste Special/Paste Link`
-- **Summary:** Attach a live linked region from an internal sheet or external delimited file and sync immediately.
-- **Beginner note:** Link a range from another sheet or CSV/TSV file so updates flow through automatically.
-- **Parameters:** `anchor` (any), `baseline` (any), `decimal_separator` (string|null), `delimiter` (string|null), `exclude_row_predicate` (string|null), `filter` (any), `link_id` (string|null), `link_spec` (object|null), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `provenance` (string|null), `skip_contiguous_blanks` (boolean|null), `source_kind` (string|null), `source_path` (string|null), `source_range` (any), `source_sheet_id` (string|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null)
+- **Summary:** Attach a live linked region from an internal sheet or external delimited/.xlsx file and sync immediately.
+- **Beginner note:** Link a range from another sheet or CSV/TSV/.xlsx file so updates flow through automatically.
+- **Parameters:** `anchor` (any), `baseline` (any), `decimal_separator` (string|null), `delimiter` (string|null), `exclude_row_predicate` (string|null), `filter` (any), `link_id` (string|null), `link_spec` (object|null), `mode` (string|null), `normalize_decimal` (boolean|null), `propagate_title_header` (boolean|null), `provenance` (string|null), `record_source_constants` (boolean|null), `skip_contiguous_blanks` (boolean|null), `source_kind` (string|null), `source_path` (string|null), `source_range` (any), `source_sheet_id` (string|null), `start_col` (integer|null), `start_row` (integer|null), `start_subcol` (integer|null), `tab_id` (string|null), `target_sheet_id*` (string), `transpose` (boolean|null), `xlsx_cell_range` (string|null), `xlsx_defined_name` (string|null), `xlsx_fill_merged_cells` (boolean|null), `xlsx_has_row_titles` (boolean|null), `xlsx_header_rows` (integer|null), `xlsx_include_totals_row` (boolean|null), `xlsx_sheet` (string|null), `xlsx_skip_rows` (integer|null), `xlsx_table_name` (string|null)
 
 ### `table.pasteTranspose` — Paste Transpose
 
@@ -480,6 +480,14 @@ Registered commands: 141
 - **Summary:** Map and rewrite categorical values in a MultipleVariables column.
 - **Beginner note:** Rename or merge category labels within a MultipleVariables column.
 - **Parameters:** `col` (any), `mappings*` (any), `sheet_id*` (string), `title` (string|null)
+
+### `table.relinkSource` — Relink External Source
+
+- **Effects:** `MUTATES_DOCUMENT | READS_FILESYSTEM`
+- **Menu:** `Edit/Linked Data/Relink External Source`
+- **Summary:** Point an existing external CSV/TSV or .xlsx linked region at a new file path or workbook target and refresh atomically.
+- **Beginner note:** Reconnect a moved or renamed external data file or choose a different Excel table or cell range.
+- **Parameters:** `decimal_separator` (string|null), `delimiter` (string|null), `path` (string|null), `record_source_constants` (boolean|null), `region_id*` (string), `sheet_id*` (string), `xlsx_cell_range` (string|null), `xlsx_defined_name` (string|null), `xlsx_include_totals_row` (boolean|null), `xlsx_sheet` (string|null), `xlsx_table_name` (string|null), `xlsx_target` (any)
 
 ### `table.setCalculatedVariable` — Add / Update Calculated Variable
 

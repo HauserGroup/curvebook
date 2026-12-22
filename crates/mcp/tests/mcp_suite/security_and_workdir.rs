@@ -479,6 +479,7 @@ fn build_poisoned_archive_b64(secret_csv_path: &std::path::Path) -> Result<Strin
                 path: secret_csv_path.to_string_lossy().into_owned(),
                 delimiter: ',',
                 decimal_separator: '.',
+                relative_path: None,
             },
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
@@ -486,6 +487,9 @@ fn build_poisoned_archive_b64(secret_csv_path: &std::path::Path) -> Result<Strin
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     let bytes = save_project_bytes(&doc).map_err(|err| format!("save poisoned archive: {err}"))?;
     Ok(encode_base64(&bytes))

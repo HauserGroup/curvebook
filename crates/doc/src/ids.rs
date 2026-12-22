@@ -418,8 +418,55 @@ pub fn validate_floating_notes_with_mode(
     if check_geometry { validate_floating_notes(notes) } else { validate_floating_notes_metadata(notes) }
 }
 
+/// Dynamic project/file metadata constant resolved at display or export time (`{{file:...}}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileConstantKind {
+    /// Active project file basename including extension (e.g. `"qpcr_run3.curvebook"`).
+    FileName,
+    /// Active project file stem without extension (e.g. `"qpcr_run3"`).
+    FileStem,
+    /// Running CurveBook version string (e.g. `"0.2.0"`).
+    CurveBookVersion,
+    /// Last saved UTC timestamp/date when the project has been saved.
+    SavedDate,
+    /// Current number of data-table sheets in the project.
+    DataSheetCount,
+    /// Current number of graph sheets in the project.
+    GraphSheetCount,
+}
+
+impl FileConstantKind {
+    /// Parse a `{{file:<key>}}` token suffix into its typed [`FileConstantKind`].
+    #[must_use]
+    pub fn from_token(key: &str) -> Option<Self> {
+        match key.trim() {
+            "name" => Some(Self::FileName),
+            "stem" => Some(Self::FileStem),
+            "version" => Some(Self::CurveBookVersion),
+            "saved_date" => Some(Self::SavedDate),
+            "data_sheets" => Some(Self::DataSheetCount),
+            "graphs" => Some(Self::GraphSheetCount),
+            _ => None,
+        }
+    }
+
+    /// Canonical `{{file:<key>}}` token suffix for this constant.
+    #[must_use]
+    pub const fn token_key(self) -> &'static str {
+        match self {
+            Self::FileName => "name",
+            Self::FileStem => "stem",
+            Self::CurveBookVersion => "version",
+            Self::SavedDate => "saved_date",
+            Self::DataSheetCount => "data_sheets",
+            Self::GraphSheetCount => "graphs",
+        }
+    }
+}
+
 /// Upstream source for a hooked constant used in regression parameter constraints, normalization
-/// anchors, or dynamic figure/layout text spans (`{{info:...}}`, `{{result:...}}`).
+/// anchors, or dynamic figure/layout text spans (`{{info:...}}`, `{{result:...}}`, `{{file:...}}`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum HookSource {
     /// Named constant on an `InfoSheet` (`info_sheet_id: None` resolves the paired or primary info sheet).
@@ -445,6 +492,9 @@ pub enum HookSource {
         /// Zero-based data-set column index whose title is parsed as a finite `f64`.
         data_set_index: usize,
     },
+    /// Dynamic project/file metadata constant (`{{file:name}}`, `{{file:stem}}`, `{{file:version}}`,
+    /// `{{file:saved_date}}`, `{{file:data_sheets}}`, `{{file:graphs}}`).
+    FileConstant(FileConstantKind),
 }
 
 impl HookSource {
@@ -455,12 +505,13 @@ impl HookSource {
             Self::InfoConstant { info_sheet_id, .. } => info_sheet_id.as_ref(),
             Self::ResultScalar { result_sheet_id, .. } => Some(result_sheet_id),
             Self::ColumnTitleValue { data_sheet_id, .. } => Some(data_sheet_id),
+            Self::FileConstant(_) => None,
         }
     }
 }
 
 /// Extract inline template hooks (`{{info:Name}}`, `{{info:sheet-id:Name}}`,
-/// `{{result:fit-1:EC50}}`, `{{result:fit-1:0:EC50}}`) from rich text or titles without panicking.
+/// `{{result:fit-1:EC50}}`, `{{result:fit-1:0:EC50}}`, `{{file:name}}`) from rich text or titles without panicking.
 #[must_use]
 pub fn extract_template_hooks(text: &str) -> Vec<HookSource> {
     let mut hooks = Vec::new();
@@ -483,6 +534,7 @@ pub(crate) enum ParsedHookToken<'a> {
     InfoUnscoped { name: &'a str },
     InfoScoped { sheet: &'a str, name: &'a str },
     ResultScalar { sheet: &'a str, data_set_index: Option<usize>, param: &'a str },
+    FileConstant(FileConstantKind),
 }
 
 pub(crate) fn parse_hook_token_borrowed(token: &str) -> Option<ParsedHookToken<'_>> {
@@ -517,6 +569,13 @@ pub(crate) fn parse_hook_token_borrowed(token: &str) -> Option<ParsedHookToken<'
                 _ => None,
             }
         }
+        "file" => {
+            let key = parts.next()?;
+            if parts.next().is_some() {
+                return None;
+            }
+            FileConstantKind::from_token(key).map(ParsedHookToken::FileConstant)
+        }
         _ => None,
     }
 }
@@ -530,6 +589,7 @@ fn parse_single_hook_token(token: &str) -> Option<HookSource> {
         ParsedHookToken::ResultScalar { sheet, data_set_index, param } => {
             Some(HookSource::ResultScalar { result_sheet_id: SheetId::new(sheet), parameter_key: param.to_owned(), data_set_index })
         }
+        ParsedHookToken::FileConstant(kind) => Some(HookSource::FileConstant(kind)),
     }
 }
 

@@ -14,5 +14,7 @@ pub use ooxml::{
     export_docx_bytes, export_pptx_bytes,
 };
 pub use xlsx::{
-    XlsxImportOptions, XlsxSheetInfo, import_xlsx_bytes, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, list_xlsx_sheets,
+    XlsxDefinedNameInfo, XlsxExtractOptions, XlsxExtractedGrid, XlsxImportOptions, XlsxSheetInfo, XlsxTableInfo, XlsxWorkbookTargets,
+    extract_xlsx_typed_grid, import_xlsx_bytes, import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, inspect_xlsx_targets,
+    list_xlsx_sheets,
 };

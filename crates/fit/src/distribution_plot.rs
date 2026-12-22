@@ -112,28 +112,28 @@ fn resolve_distribution_params(spec: &TheoreticalDistributionSpec, hooks: &HookC
         resolved.push(val);
     }
 
-    match spec.family {
-        TheoreticalDistributionFamily::Normal => {
-            if resolved[1] <= 0.0 || !(1.0 / resolved[1]).is_finite() {
+    match (spec.family, resolved.as_mut_slice()) {
+        (TheoreticalDistributionFamily::Normal, [_, sd]) => {
+            if *sd <= 0.0 || !(1.0 / *sd).is_finite() {
                 return Err(FitError::InvalidParameter { name: "SD", reason: "must be strictly positive and within representable scale".to_owned() });
             }
         }
-        TheoreticalDistributionFamily::StudentT | TheoreticalDistributionFamily::ChiSquare => {
-            if resolved[0] <= 0.0 {
+        (TheoreticalDistributionFamily::StudentT | TheoreticalDistributionFamily::ChiSquare, [df]) => {
+            if *df <= 0.0 {
                 return Err(FitError::InvalidParameter { name: "DF", reason: "must be strictly positive".to_owned() });
             }
         }
-        TheoreticalDistributionFamily::FisherF => {
-            if resolved[0] <= 0.0 {
+        (TheoreticalDistributionFamily::FisherF, [df1, df2]) => {
+            if *df1 <= 0.0 {
                 return Err(FitError::InvalidParameter { name: "DF1", reason: "must be strictly positive".to_owned() });
             }
-            if resolved[1] <= 0.0 {
+            if *df2 <= 0.0 {
                 return Err(FitError::InvalidParameter { name: "DF2", reason: "must be strictly positive".to_owned() });
             }
         }
-        TheoreticalDistributionFamily::Binomial => {
-            let n = resolved[0];
-            let p = resolved[1];
+        (TheoreticalDistributionFamily::Binomial, [n_slot, p_slot]) => {
+            let n = *n_slot;
+            let p = *p_slot;
             if n < 0.0 || n > (MAX_DISTRIBUTION_GRID_POINTS - 1) as f64 || (n - n.round()).abs() > 1e-9 {
                 return Err(FitError::InvalidParameter {
                     name: "N",
@@ -143,12 +143,15 @@ fn resolve_distribution_params(spec: &TheoreticalDistributionSpec, hooks: &HookC
             if !(0.0..=1.0).contains(&p) {
                 return Err(FitError::InvalidParameter { name: "p", reason: "must lie in [0, 1]".to_owned() });
             }
-            resolved[0] = n.round();
+            *n_slot = n.round();
         }
-        TheoreticalDistributionFamily::Poisson => {
-            if resolved[0] <= 0.0 {
+        (TheoreticalDistributionFamily::Poisson, [lambda]) => {
+            if *lambda <= 0.0 {
                 return Err(FitError::InvalidParameter { name: "Lambda", reason: "must be strictly positive".to_owned() });
             }
+        }
+        _ => {
+            return Err(FitError::InvalidParameter { name: "parameters", reason: format!("expected {expected} distribution parameter(s)") });
         }
     }
     Ok(resolved)
@@ -176,40 +179,38 @@ fn validate_tail_shade(shade: DistributionTailShade) -> Result<(), FitError> {
 }
 
 fn eval_continuous_point(family: TheoreticalDistributionFamily, p: &[f64], x: f64) -> (f64, f64, f64) {
-    match family {
-        TheoreticalDistributionFamily::Normal => {
-            let z = (x - p[0]) / p[1];
+    match (family, p) {
+        (TheoreticalDistributionFamily::Normal, &[mean, sd]) => {
+            let z = (x - mean) / sd;
             let pdf = if z.is_finite() {
-                let raw = norm_pdf(z) / p[1];
+                let raw = norm_pdf(z) / sd;
                 if raw.is_finite() { raw } else { 0.0 }
             } else {
                 0.0
             };
             let cdf = if z.is_finite() {
                 norm_cdf(z)
-            } else if x < p[0] {
+            } else if x < mean {
                 0.0
             } else {
                 1.0
             };
             let sf = if z.is_finite() {
                 norm_sf(z)
-            } else if x < p[0] {
+            } else if x < mean {
                 1.0
             } else {
                 0.0
             };
             (pdf, cdf, sf)
         }
-        TheoreticalDistributionFamily::StudentT => {
-            let df = p[0];
+        (TheoreticalDistributionFamily::StudentT, &[df]) => {
             let pdf = student_t_pdf(x, df).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
             let cdf = student_t_cdf(x, df).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
             let sf = student_t_sf(x, df).ok().filter(|v| v.is_finite()).unwrap_or(0.0);
             (pdf, cdf, sf)
         }
-        TheoreticalDistributionFamily::FisherF => {
-            let (df1, df2) = (p[0], p[1]);
+        (TheoreticalDistributionFamily::FisherF, &[df1, df2]) => {
             if x < 0.0 {
                 (0.0, 0.0, 1.0)
             } else if x == 0.0 {
@@ -222,8 +223,7 @@ fn eval_continuous_point(family: TheoreticalDistributionFamily, p: &[f64], x: f6
                 (pdf, cdf, sf)
             }
         }
-        TheoreticalDistributionFamily::ChiSquare => {
-            let df = p[0];
+        (TheoreticalDistributionFamily::ChiSquare, &[df]) => {
             if x < 0.0 {
                 (0.0, 0.0, 1.0)
             } else if x == 0.0 {
@@ -242,7 +242,7 @@ fn eval_continuous_point(family: TheoreticalDistributionFamily, p: &[f64], x: f6
                 (pdf, cdf, sf)
             }
         }
-        TheoreticalDistributionFamily::Binomial | TheoreticalDistributionFamily::Poisson => (0.0, 0.0, 0.0),
+        _ => (0.0, 0.0, 0.0),
     }
 }
 
@@ -290,21 +290,20 @@ fn eval_poisson_point(lambda: f64, k: u64) -> (f64, f64, f64) {
 }
 
 fn eval_cdf_at(family: TheoreticalDistributionFamily, p: &[f64], x: f64) -> f64 {
-    match family {
-        TheoreticalDistributionFamily::Binomial => {
+    match (family, p) {
+        (TheoreticalDistributionFamily::Binomial, &[n_f, prob]) => {
             if x < 0.0 {
                 0.0
             } else {
-                let n = p[0] as u64;
+                let n = n_f as u64;
                 let xf = x.floor();
-                if xf >= n as f64 { 1.0 } else { eval_binomial_point(n, p[1], xf as u64).1 }
+                if xf >= n as f64 { 1.0 } else { eval_binomial_point(n, prob, xf as u64).1 }
             }
         }
-        TheoreticalDistributionFamily::Poisson => {
+        (TheoreticalDistributionFamily::Poisson, &[lambda]) => {
             if x < 0.0 {
                 0.0
             } else {
-                let lambda = p[0];
                 let xf = x.floor();
                 if xf >= MAX_EXACT_DISCRETE_K_F64 {
                     let spread = 40.0 * lambda.sqrt().max(1.0);
@@ -325,21 +324,20 @@ fn eval_cdf_at(family: TheoreticalDistributionFamily, p: &[f64], x: f64) -> f64 
 }
 
 fn eval_sf_at(family: TheoreticalDistributionFamily, p: &[f64], x: f64) -> f64 {
-    match family {
-        TheoreticalDistributionFamily::Binomial => {
+    match (family, p) {
+        (TheoreticalDistributionFamily::Binomial, &[n_f, prob]) => {
             if x <= 0.0 {
                 1.0
             } else {
-                let n = p[0] as u64;
+                let n = n_f as u64;
                 let xc = x.ceil();
-                if xc > n as f64 { 0.0 } else { eval_binomial_point(n, p[1], xc as u64).2 }
+                if xc > n as f64 { 0.0 } else { eval_binomial_point(n, prob, xc as u64).2 }
             }
         }
-        TheoreticalDistributionFamily::Poisson => {
+        (TheoreticalDistributionFamily::Poisson, &[lambda]) => {
             if x <= 0.0 {
                 1.0
             } else {
-                let lambda = p[0];
                 let xc = x.ceil();
                 if xc >= MAX_EXACT_DISCRETE_K_F64 {
                     let spread = 40.0 * lambda.sqrt().max(1.0);
@@ -410,21 +408,20 @@ fn build_shaded_regions(
 }
 
 fn default_continuous_range(family: TheoreticalDistributionFamily, p: &[f64]) -> (f64, f64) {
-    match family {
-        TheoreticalDistributionFamily::Normal => (p[0] - 4.0 * p[1], p[0] + 4.0 * p[1]),
-        TheoreticalDistributionFamily::StudentT => (-4.0, 4.0),
-        TheoreticalDistributionFamily::FisherF => {
-            let hi = f_isf(0.001, p[0], p[1]).unwrap_or(6.0).clamp_or_lo(6.0, 50.0);
+    match (family, p) {
+        (TheoreticalDistributionFamily::Normal, &[mean, sd]) => (mean - 4.0 * sd, mean + 4.0 * sd),
+        (TheoreticalDistributionFamily::StudentT, _) => (-4.0, 4.0),
+        (TheoreticalDistributionFamily::FisherF, &[df1, df2]) => {
+            let hi = f_isf(0.001, df1, df2).unwrap_or(6.0).clamp_or_lo(6.0, 50.0);
             (0.0, hi)
         }
-        TheoreticalDistributionFamily::ChiSquare => {
-            let df = p[0];
+        (TheoreticalDistributionFamily::ChiSquare, &[df]) => {
             let fallback = (df + 5.0 * (2.0 * df).sqrt()).max(10.0);
             let max_hi = fallback.max(200.0) * 2.0;
             let hi = chi2_isf(0.001, df).ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(fallback).clamp_or_lo(10.0, max_hi);
             (0.0, hi)
         }
-        TheoreticalDistributionFamily::Binomial | TheoreticalDistributionFamily::Poisson => (0.0, 10.0),
+        _ => (0.0, 10.0),
     }
 }
 
@@ -510,10 +507,9 @@ pub fn evaluate_theoretical_distribution(
     validate_tail_shade(spec.tail_shade)?;
 
     let (x, y, cdf_le, sf_ge) = if is_discrete {
-        match spec.family {
-            TheoreticalDistributionFamily::Binomial => {
-                let n = resolved_parameters[0] as u64;
-                let p = resolved_parameters[1];
+        match (spec.family, resolved_parameters.as_slice()) {
+            (TheoreticalDistributionFamily::Binomial, &[n_f, p]) => {
+                let n = n_f as u64;
                 let (k_min, k_max, count) = checked_discrete_range(plot_x_min, plot_x_max, || 0, || Ok(n), Some(n))?;
                 let mut xs = Vec::with_capacity(count);
                 let mut ys = Vec::with_capacity(count);
@@ -528,8 +524,7 @@ pub fn evaluate_theoretical_distribution(
                 }
                 (xs, ys, cdfs, sfs)
             }
-            TheoreticalDistributionFamily::Poisson => {
-                let lambda = resolved_parameters[0];
+            (TheoreticalDistributionFamily::Poisson, &[lambda]) => {
                 let (k_min, k_max, count) = checked_discrete_range(
                     plot_x_min,
                     plot_x_max,
@@ -706,14 +701,14 @@ pub(crate) fn populate_distribution_plot_result(result: &mut ResultSheet, spec: 
     }
     let mut coords =
         TabBuilder::new("distribution_coordinates", "Curve coordinates", ResultTabKind::CurveCoordinates).headers(headers.iter().map(String::as_str));
-    for i in 0..plot.x.len() {
+    for (i, (((&xi, &yi), &cdfi), &sfi)) in plot.x.iter().zip(&plot.y).zip(&plot.cdf_le).zip(&plot.sf_ge).enumerate() {
         let mut row = Vec::with_capacity(4 + plot.shaded_regions.len());
-        row.push(num_cell(plot.x[i]));
-        row.push(num_cell(plot.y[i]));
-        row.push(num_cell(plot.cdf_le[i]));
-        row.push(num_cell(plot.sf_ge[i]));
+        row.push(num_cell(xi));
+        row.push(num_cell(yi));
+        row.push(num_cell(cdfi));
+        row.push(num_cell(sfi));
         for region in &plot.shaded_regions {
-            row.push(num_cell(region.y[i]));
+            row.push(num_cell(region.y.get(i).copied().unwrap_or(f64::NAN)));
         }
         coords.push_row(format!("{}", i + 1), row);
     }
@@ -734,11 +729,13 @@ pub(crate) fn populate_distribution_plot_result(result: &mut ResultSheet, spec: 
         }
         let curve_id = derived_curve_sheet_id(result.id.as_str());
         if let Ok(mut sheet) = DataSheet::new(curve_id, display_name, TableArchetype::Xy(xy)) {
-            for r in 0..n_rows {
-                let _ = sheet.set_x_or_time_cell(r, 0, Cell::number(plot.x[r]));
-                let _ = sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(plot.y[r]));
+            for (r, (&xr, &yr)) in plot.x.iter().zip(&plot.y).enumerate().take(n_rows) {
+                let _ = sheet.set_x_or_time_cell(r, 0, Cell::number(xr));
+                let _ = sheet.set_cell(CellCoord::new(r, 0, 0), Cell::number(yr));
                 for (c_idx, region) in plot.shaded_regions.iter().enumerate() {
-                    let _ = sheet.set_cell(CellCoord::new(r, c_idx + 1, 0), Cell::number(region.y[r]));
+                    if let Some(&ry) = region.y.get(r) {
+                        let _ = sheet.set_cell(CellCoord::new(r, c_idx + 1, 0), Cell::number(ry));
+                    }
                 }
             }
             result.analyzable_data = Some(sheet);

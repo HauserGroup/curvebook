@@ -111,7 +111,9 @@ fn render_info_constants_selector_and_sync(
         let max_w = ui.available_width();
         for (idx, c) in info.constants.iter().enumerate() {
             let selected = state.info.selected_constant.as_deref().is_some_and(|sel| sel.eq_ignore_ascii_case(&c.name));
-            let lbl = format!("{} = {}", c.name, c.value.display_text());
+            let val_text = c.value.display_text();
+            let full_lbl = if val_text.is_empty() { c.name.clone() } else { format!("{} = {val_text}", c.name) };
+            let (lbl, tip) = if full_lbl.chars().count() <= 24 { (full_lbl, String::new()) } else { (c.name.clone(), full_lbl) };
             let wid = format!("inspector.info.const.{idx}");
             if studio_chip(
                 ui,
@@ -119,7 +121,7 @@ fn render_info_constants_selector_and_sync(
                 meta,
                 &StudioChipSpec {
                     label: &lbl,
-                    tooltip: "",
+                    tooltip: &tip,
                     max_w,
                     selected,
                     pick_one: true,

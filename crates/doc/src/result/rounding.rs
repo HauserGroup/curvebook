@@ -351,7 +351,7 @@ mod tests {
     fn multi_column_tab_pairs_estimate_se_and_ci_while_skipping_diagnostics() {
         let tab = ResultTab {
             id: String::from("params"),
-            title: String::from("Best-fit values"),
+            title: String::from("Best-Fit Values"),
             kind: ResultTabKind::MainSummary,
             column_headers: vec![
                 String::from("Best-fit value"),

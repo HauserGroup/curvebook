@@ -89,6 +89,70 @@ impl UiApp {
         &self.session
     }
 
+    /// Snapshot current on-disk fingerprints for all external link paths already authorized in this session.
+    pub fn snapshot_authorized_external_link_fingerprints(&mut self) {
+        let paths: Vec<std::path::PathBuf> = self.session.authorized_external_link_paths().iter().cloned().collect();
+        let watch = &mut self.external_link_watch.0;
+        watch.fingerprints.clear();
+        for path in paths {
+            let fp = curvebook_platform::fs::FileFingerprint::capture(&path).ok().flatten();
+            watch.fingerprints.insert(path, fp);
+        }
+        watch.changed_files.clear();
+        watch.dismissed = false;
+        watch.last_probe = None;
+    }
+
+    /// Throttled (>= 5 s) focus-time check for external file modifications among *already-authorized*
+    /// linked files. Never auto-overwrites data; records basenames for a non-destructive banner.
+    pub fn probe_authorized_external_links_on_focus(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.external_link_watch.0.last_probe
+            && now.duration_since(last) < std::time::Duration::from_secs(5)
+        {
+            return false;
+        }
+        self.external_link_watch.0.last_probe = Some(now);
+        let authorized: Vec<std::path::PathBuf> = self.session.authorized_external_link_paths().iter().cloned().collect();
+        if authorized.is_empty() {
+            return false;
+        }
+        let mut changed = Vec::new();
+        for path in authorized {
+            let current = curvebook_platform::fs::FileFingerprint::capture(&path).ok().flatten();
+            let entry = self.external_link_watch.0.fingerprints.entry(path.clone());
+            match entry {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(current);
+                }
+                std::collections::hash_map::Entry::Occupied(o) => {
+                    let matches = match (o.get(), &current) {
+                        (Some(prev), Some(curr)) => prev.matches_on_disk(curr),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                    if !matches {
+                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("linked file").to_owned();
+                        if !changed.contains(&name) {
+                            changed.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        if !changed.is_empty() {
+            self.external_link_watch.0.changed_files = changed;
+            self.external_link_watch.0.dismissed = false;
+            return true;
+        }
+        false
+    }
+
+    /// Dismiss the non-destructive external file change banner until the next detected modification.
+    pub fn dismiss_external_file_changed_banner(&mut self) {
+        self.external_link_watch.0.dismissed = true;
+    }
+
     /// Monotonic counter incremented on every mutating engine/workspace transition.
     #[must_use]
     pub const fn mutation_seq(&self) -> u64 {

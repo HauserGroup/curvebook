@@ -9,7 +9,7 @@
 
 <p>
   Offline on macOS, Windows, and Linux — opens .pzfx, .prism, .xlsx, and .csv files.<br />
-  Built by the <a href="https://hausergroup.org">Hauser Group</a> at the University of Copenhagen.
+  Built by the <a href="https://hausergroup.org">Hauser Group</a>.
 </p>
 
 <p>
@@ -117,5 +117,5 @@ Citation managers can read [`CITATION.cff`](CITATION.cff) directly. The concept 
 <sub>CurveBook is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Dotmatics, GraphPad Software, or any other provider of scientific or statistical software. All trademarks and product names are the property of their respective owners.</sub> <!-- brand-ok -->
 
 <p align="center">
-  <sub>Built by the <a href="https://hausergroup.org"><b>Hauser Group</b></a> at the University of Copenhagen.</sub>
+  <sub>Built by the <a href="https://hausergroup.org"><b>Hauser Group</b></a>.</sub>
 </p>

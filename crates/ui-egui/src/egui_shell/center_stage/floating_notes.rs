@@ -271,6 +271,7 @@ fn push_floating_note_bounds_intent(intents: &mut PendingUiIntents, sheet_id: &S
 
 struct FloatingNoteCardCtx<'a> {
     doc: &'a ProjectDocument,
+    file_path: Option<&'a std::path::Path>,
     sheet_id: &'a SheetId,
     note: &'a FloatingNote,
     note_id: &'a str,
@@ -628,7 +629,7 @@ fn render_floating_note_body_and_resize(
     } else {
         let owning_info = cx.doc.info_sheet(cx.sheet_id);
         let expanded = expand_template_hooks(&cx.note.body_markdown, |tok| {
-            crate::egui_shell::info_view::resolve_hook_preview(cx.doc, owning_info, cx.locale_preset, tok)
+            crate::egui_shell::info_view::resolve_hook_preview_with_file(cx.doc, owning_info, cx.locale_preset, cx.file_path, tok)
         });
         let mut body_job = egui::text::LayoutJob::single_section(
             expanded,
@@ -794,6 +795,7 @@ pub(super) fn render_floating_notes_overlay(
 
         let cx = FloatingNoteCardCtx {
             doc,
+            file_path: app.session.file_path(),
             sheet_id,
             note,
             note_id: &note_id,
@@ -889,7 +891,7 @@ mod tests {
         AnalysisKind, AnalysisSpec, ConstantValue, InfoConstant, InfoSheet, ProjectDocument, ResultScalarEntry, ResultSheet, ResultStatus,
     };
 
-    use crate::egui_shell::info_view::resolve_hook_preview;
+    use crate::egui_shell::info_view::resolve_hook_preview_with_file;
     use crate::i18n::LocalePreset;
 
     #[test]
@@ -907,12 +909,20 @@ mod tests {
 
         let de = LocalePreset::comma_semicolon("de");
         // Resolves secondary info sheet constant (not just info_sheets[0]) with German comma decimal.
-        let info_out = resolve_hook_preview(&doc, Some(&doc.info_sheets[1]), &de, "info:Dose").expect("info hook");
+        let info_out = resolve_hook_preview_with_file(&doc, Some(&doc.info_sheets[1]), &de, None, "info:Dose").expect("info hook");
         assert_eq!(info_out, "0,0000025");
 
         // Resolves small result value (< 5e-5) without collapsing to 0.0000 and with German comma decimal.
-        let res_out = resolve_hook_preview(&doc, None, &de, "result:res-1:IC50").expect("result hook");
+        let res_out = resolve_hook_preview_with_file(&doc, None, &de, None, "result:res-1:IC50").expect("result hook");
         assert!(res_out.contains("1,23") && res_out.contains('e'), "expected localized scientific notation in `{res_out}`");
+
+        // Resolves dynamic FileConstant hooks from active project path and document counts.
+        let path = std::path::Path::new("/lab/qpcr_run3.curvebook");
+        assert_eq!(resolve_hook_preview_with_file(&doc, None, &de, Some(path), "file:name").as_deref(), Some("qpcr_run3.curvebook"));
+        assert_eq!(resolve_hook_preview_with_file(&doc, None, &de, Some(path), "file:stem").as_deref(), Some("qpcr_run3"));
+        assert_eq!(resolve_hook_preview_with_file(&doc, None, &de, Some(path), "file:data_sheets").as_deref(), Some("0"));
+        assert_eq!(resolve_hook_preview_with_file(&doc, None, &de, Some(path), "file:graphs").as_deref(), Some("0"));
+        assert!(resolve_hook_preview_with_file(&doc, None, &de, None, "file:version").is_some());
     }
 
     #[test]

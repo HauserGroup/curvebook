@@ -121,7 +121,7 @@ pub fn render_hook_constant_modal(
                     match &opt.source {
                         HookSource::InfoConstant { .. } => info_opts.push((raw_idx, opt)),
                         HookSource::ResultScalar { .. } => analysis_opts.push((raw_idx, opt)),
-                        HookSource::ColumnTitleValue { .. } => doc_opts.push((raw_idx, opt)),
+                        HookSource::ColumnTitleValue { .. } | HookSource::FileConstant(_) => doc_opts.push((raw_idx, opt)),
                     }
                 }
             }

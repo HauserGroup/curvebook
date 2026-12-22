@@ -55,7 +55,10 @@ pub fn has_font_magic(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || ![&[0x00, 0x01, 0x00, 0x00][..], b"true", b"typ1"].iter().any(|m| bytes.starts_with(m)) {
         return false;
     }
-    let num_tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+    let Some([b4, b5]) = bytes.get(4..6).and_then(|s| <[u8; 2]>::try_from(s).ok()) else {
+        return false;
+    };
+    let num_tables = usize::from(u16::from_be_bytes([b4, b5]));
     let Some(records) = bytes.get(12..12 + num_tables * 16).filter(|_| (1..=256).contains(&num_tables)) else {
         return false;
     };

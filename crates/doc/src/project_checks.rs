@@ -7,7 +7,7 @@ use crate::cell::{Cell, CellValue};
 use crate::error::{DocError, MAX_SHEET_CELLS, MAX_SHEET_ID_BYTES, ValidationMode, validate_title, validate_title_with_mode};
 use crate::ids::FloatingNote;
 use crate::info::{ConstantValue, InfoSheet};
-use crate::links::{LinkSource, LinkedDataRegion};
+use crate::links::{LinkSource, LinkedDataRegion, XlsxLinkTarget};
 use crate::project::{LegacyLinkRef, MAX_LEGACY_UNVERIFIED_LINKS, MAX_PROJECT_CHECKPOINT_BYTES, MAX_PROJECT_CHECKPOINTS, NamedCheckpoint};
 use crate::result::{CiBound, ResultCell, ResultSheet};
 
@@ -27,6 +27,12 @@ pub(crate) fn validate_linked_regions(regions: &[LinkedDataRegion]) -> Result<()
         }
         validate_title(&region.id)?;
         validate_title(&region.provenance_summary)?;
+        if let Some(ts) = &region.last_refreshed_at {
+            validate_title(ts)?;
+        }
+        if let Some(digest) = &region.source_digest {
+            validate_title(digest)?;
+        }
         if let Some(coords) = &region.owned_cells
             && coords.len() > MAX_SHEET_CELLS
         {
@@ -40,8 +46,82 @@ pub(crate) fn validate_linked_regions(regions: &[LinkedDataRegion]) -> Result<()
                     validate_title(tid)?;
                 }
             }
-            LinkSource::ExternalDelimitedFile { path, .. } => {
+            LinkSource::ExternalDelimitedFile { path, relative_path, .. } => {
+                if path.contains('\0') {
+                    return Err(DocError::InvalidIdentifier { reason: "external link path must not contain NUL bytes" });
+                }
                 validate_title(path)?;
+                if let Some(rel) = relative_path {
+                    if rel.contains('\0') {
+                        return Err(DocError::InvalidIdentifier { reason: "external link relative_path must not contain NUL bytes" });
+                    }
+                    validate_title(rel)?;
+                }
+            }
+            LinkSource::ExternalXlsx { path, relative_path, target, header_rows, .. } => {
+                if path.trim().is_empty() {
+                    return Err(DocError::EmptyIdentifier);
+                }
+                if path.contains('\0') {
+                    return Err(DocError::InvalidIdentifier { reason: "external xlsx path must not contain NUL bytes" });
+                }
+                validate_title(path)?;
+                if let Some(rel) = relative_path {
+                    if rel.contains('\0') {
+                        return Err(DocError::InvalidIdentifier { reason: "external xlsx relative_path must not contain NUL bytes" });
+                    }
+                    validate_title(rel)?;
+                }
+                if *header_rows > 16 {
+                    return Err(DocError::InvalidIdentifier { reason: "external xlsx header_rows must be at most 16" });
+                }
+                match target {
+                    XlsxLinkTarget::WorksheetRange { sheet_name, cell_range } => {
+                        if sheet_name.trim().is_empty() {
+                            return Err(DocError::EmptyIdentifier);
+                        }
+                        if sheet_name.contains('\0') {
+                            return Err(DocError::InvalidIdentifier { reason: "xlsx sheet_name must not contain NUL bytes" });
+                        }
+                        validate_title(sheet_name)?;
+                        if let Some(range) = cell_range {
+                            if range.trim().is_empty() {
+                                return Err(DocError::EmptyIdentifier);
+                            }
+                            if range.contains('\0') {
+                                return Err(DocError::InvalidIdentifier { reason: "xlsx cell_range must not contain NUL bytes" });
+                            }
+                            validate_title(range)?;
+                        }
+                    }
+                    XlsxLinkTarget::Table { table_name, .. } => {
+                        if table_name.trim().is_empty() {
+                            return Err(DocError::EmptyIdentifier);
+                        }
+                        if table_name.contains('\0') {
+                            return Err(DocError::InvalidIdentifier { reason: "xlsx table_name must not contain NUL bytes" });
+                        }
+                        validate_title(table_name)?;
+                    }
+                    XlsxLinkTarget::DefinedName { name, scope_sheet } => {
+                        if name.trim().is_empty() {
+                            return Err(DocError::EmptyIdentifier);
+                        }
+                        if name.contains('\0') {
+                            return Err(DocError::InvalidIdentifier { reason: "xlsx defined name must not contain NUL bytes" });
+                        }
+                        validate_title(name)?;
+                        if let Some(scope) = scope_sheet {
+                            if scope.trim().is_empty() {
+                                return Err(DocError::EmptyIdentifier);
+                            }
+                            if scope.contains('\0') {
+                                return Err(DocError::InvalidIdentifier { reason: "xlsx scope_sheet must not contain NUL bytes" });
+                            }
+                            validate_title(scope)?;
+                        }
+                    }
+                }
             }
         }
         let filter = &region.spec.filter;

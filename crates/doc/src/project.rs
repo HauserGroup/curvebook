@@ -1328,6 +1328,7 @@ fn push_hook_dep(deps: &mut Vec<SheetId>, hook: &HookSource, fallback_info: Opti
         }
         HookSource::ResultScalar { result_sheet_id, .. } => deps.push(result_sheet_id.clone()),
         HookSource::ColumnTitleValue { data_sheet_id, .. } => deps.push(data_sheet_id.clone()),
+        HookSource::FileConstant(_) => {}
     }
 }
 

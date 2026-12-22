@@ -32,7 +32,7 @@ fn hdr_spec(filter: ImportFilterSpec) -> ImportLinkSpec {
 
 fn file_hdr_spec(path: &str, delimiter: char, filter: ImportFilterSpec) -> ImportLinkSpec {
     ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator: '.' },
+        source: LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator: '.', relative_path: None },
         filter,
         placement: ImportPlacementSpec { propagate_title_header: true, ..Default::default() },
     }
@@ -443,6 +443,9 @@ fn internal_link_region(link_id: &str, src_sheet: &str, provenance: &str) -> Lin
         target_range: range,
         provenance_summary: provenance.to_owned(),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     }
 }
 
@@ -452,7 +455,7 @@ fn import_link_pipeline_four_stages_and_cycle_detection() {
     let mut info = info_with_numbers("info_imp", &[]);
     let csv = "Group;Value\nG1;1,5\nG1;*2,5\nG2;3,5\nG2;4,5";
     let spec = ImportLinkSpec {
-        source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ';', decimal_separator: ',' },
+        source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ';', decimal_separator: ',', relative_path: None },
         filter: ImportFilterSpec {
             row_window: Some((1, 4)),
             unstack_group_column: Some(0),
@@ -1124,7 +1127,7 @@ fn import_link_pipeline_insert_rows_shifts_existing_rows_and_titles() {
     let mut sheet = DataSheet::new("xy-ins", "XY Insert", TableArchetype::Xy(xy)).unwrap();
 
     let mut spec = clipboard_spec(PlacementMode::InsertRows, CellCoord::new(1, 0, 0), ImportFilterSpec::default());
-    spec.source = LinkSource::ExternalDelimitedFile { path: String::from("ins.csv"), delimiter: ',', decimal_separator: '.' };
+    spec.source = LinkSource::ExternalDelimitedFile { path: String::from("ins.csv"), delimiter: ',', decimal_separator: '.', relative_path: None };
     import_csv(&mut sheet, "100,200\n300,400\n", &spec).unwrap();
 
     let after = as_xy(&sheet);

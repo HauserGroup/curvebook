@@ -6,6 +6,7 @@
 mod builder;
 mod merge;
 mod styles;
+mod targets;
 #[cfg(test)]
 mod tests;
 mod worksheet;
@@ -31,6 +32,10 @@ use self::builder::{AssembleDatasheetSpec, assemble_datasheet};
 use self::builder::{WorksheetBuildContext, build_datasheets_from_worksheet, clamp_title, effective_subcolumn_mode};
 use self::merge::{expand_merged_cells, merge_anchor_range_for_import, parse_a1_cell_range};
 use self::styles::{XlsxDateFormatKind, load_xlsx_styles};
+pub use self::targets::{
+    XlsxDefinedNameInfo, XlsxExtractOptions, XlsxExtractedGrid, XlsxTableInfo, XlsxWorkbookTargets, extract_xlsx_typed_grid, inspect_xlsx_targets,
+};
+use self::targets::{parse_defined_names_from_workbook, parse_workbook_tables, resolve_xlsx_target};
 use self::worksheet::{
     WorksheetParseConfig, append_entity, decode_ooxml_escapes, emit_worksheet_warnings, enter_depth, parse_worksheet_xml, reader_offset,
     reserve_text_bytes,
@@ -144,6 +149,15 @@ pub struct XlsxImportOptions {
     /// When `true` and `skip_rows > 0`, save skipped `Key: Value` rows & notes into one shared linked `InfoSheet` (default `false`).
     #[serde(default)]
     pub extract_preamble_info: bool,
+    /// Optional OOXML structured Table `name` or `displayName` (mutually exclusive with `cell_range` and `defined_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_name: Option<String>,
+    /// Optional single-area workbook `<definedName>` (mutually exclusive with `cell_range` and `table_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defined_name: Option<String>,
+    /// When importing a structured Excel `table_name`, include its trailing totals row (`totalsRowCount > 0`); default `false`.
+    #[serde(default)]
+    pub include_totals_row: bool,
 }
 
 impl Default for XlsxImportOptions {
@@ -164,24 +178,28 @@ impl Default for XlsxImportOptions {
             split_by_column: None,
             row_match: None,
             extract_preamble_info: false,
+            table_name: None,
+            defined_name: None,
+            include_totals_row: false,
         }
     }
 }
 
 #[derive(Debug, Clone)]
-struct RelationshipTarget {
-    rel_type: String,
-    target: String,
-    external: bool,
+pub(super) struct RelationshipTarget {
+    pub(super) rel_type: String,
+    pub(super) target: String,
+    pub(super) external: bool,
 }
 
 #[derive(Debug, Clone)]
-struct WorkbookManifest {
-    sheets: Vec<XlsxSheetInfo>,
-    shared_strings_path: Option<String>,
-    styles_path: Option<String>,
-    date_1904: bool,
-    warnings: Vec<ImportWarning>,
+pub(super) struct WorkbookManifest {
+    pub(super) sheets: Vec<XlsxSheetInfo>,
+    pub(super) defined_names: Vec<XlsxDefinedNameInfo>,
+    pub(super) shared_strings_path: Option<String>,
+    pub(super) styles_path: Option<String>,
+    pub(super) date_1904: bool,
+    pub(super) warnings: Vec<ImportWarning>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -333,7 +351,7 @@ impl SparseWorksheetCells {
 
     /// Densify rows `[row_start..row_start + row_count]` and columns `[col_lo..col_lo + total_cols]`
     /// by moving cells out of the row-major sparse storage in a single linear pass (`CB-1200`).
-    fn take_dense_window(&mut self, row_start: usize, row_count: usize, col_lo: usize, total_cols: usize) -> Vec<Vec<Cell>> {
+    pub(super) fn take_dense_window(&mut self, row_start: usize, row_count: usize, col_lo: usize, total_cols: usize) -> Vec<Vec<Cell>> {
         let mut out: Vec<Vec<Cell>> = Vec::with_capacity(row_count);
         let row_end = row_start.saturating_add(row_count);
         let col_end = col_lo.saturating_add(total_cols);
@@ -364,13 +382,13 @@ impl SparseWorksheetCells {
 pub(super) struct ParsedWorksheet {
     pub(super) cells: SparseWorksheetCells,
     sparse_map_bytes: usize,
-    max_row: Option<usize>,
-    max_col: Option<usize>,
+    pub(super) max_row: Option<usize>,
+    pub(super) max_col: Option<usize>,
     merges: Vec<MergeRange>,
     seen_merges: HashSet<MergeRange>,
     merge_tag_count: usize,
     /// Formula cells with a usable typed stored result.
-    cached_formula_cells: usize,
+    pub(super) cached_formula_cells: usize,
     /// Formula cells without a usable stored result (missing `<v>`/`<is>`, or empty non-string cache), imported as empty.
     pub(super) uncached_formula_cells: BoundedDiagnosticCounter<MAX_UNCACHED_FORMULA_EXAMPLES>,
     pub(super) error_cells: BoundedDiagnosticCounter<1>,
@@ -448,7 +466,19 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
             reason: String::from("cannot combine `split_by_column` and `row_match` in the same .xlsx import"),
         });
     }
-    let parsed_range = opts.cell_range.as_deref().map(parse_a1_cell_range).transpose()?;
+    let named_selector_count =
+        usize::from(opts.cell_range.is_some()) + usize::from(opts.table_name.is_some()) + usize::from(opts.defined_name.is_some());
+    if named_selector_count > 1 {
+        return Err(FormatError::InvalidPipeline {
+            reason: String::from("`table_name`, `defined_name`, and `cell_range` are mutually exclusive in .xlsx import"),
+        });
+    }
+    if (opts.table_name.is_some() || opts.defined_name.is_some()) && (opts.sheet_names.is_some() || opts.sheet_indices.is_some()) {
+        return Err(FormatError::InvalidPipeline {
+            reason: String::from("cannot combine `table_name` or `defined_name` with explicit `sheet_names` / `sheet_indices`"),
+        });
+    }
+    let mut parsed_range = opts.cell_range.as_deref().map(parse_a1_cell_range).transpose()?;
 
     // Lazy central-directory index (`CB-1194`): inflate only workbook/rels/sharedStrings/styles
     // and the selected worksheet XML parts, leaving unselected sheets and media uninflated.
@@ -460,7 +490,22 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
         return Err(FormatError::InvalidPipeline { reason: String::from("workbook contains no worksheets") });
     }
 
-    let selected = select_target_sheets(&manifest.sheets, opts, &mut warnings)?;
+    let mut table_header_override: Option<usize> = None;
+    let selected: Vec<&XlsxSheetInfo> = if let Some(ref table_name) = opts.table_name {
+        let tables = parse_workbook_tables(&mut index, &manifest.sheets)?;
+        let target = curvebook_doc::XlsxLinkTarget::Table { table_name: table_name.clone(), include_totals_row: opts.include_totals_row };
+        let resolved = resolve_xlsx_target(&manifest, &tables, &target)?;
+        parsed_range = resolved.range;
+        table_header_override = resolved.table_header_rows;
+        vec![resolved.sheet]
+    } else if let Some(ref defined_name) = opts.defined_name {
+        let target = curvebook_doc::XlsxLinkTarget::DefinedName { name: defined_name.clone(), scope_sheet: None };
+        let resolved = resolve_xlsx_target(&manifest, &[], &target)?;
+        parsed_range = resolved.range;
+        vec![resolved.sheet]
+    } else {
+        select_target_sheets(&manifest.sheets, opts, &mut warnings)?
+    };
     if parsed_range.is_some() && selected.len() > 1 {
         return Err(FormatError::InvalidPipeline {
             reason: format!(
@@ -487,7 +532,11 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
     let mut cumulative_cells = 0_usize;
     let mut cumulative_text_bytes = 0_usize;
 
-    let effective_header_rows = if opts.has_header { opts.header_rows.max(1) } else { 0 };
+    let effective_header_rows = match table_header_override {
+        Some(0) => 0,
+        _ if opts.has_header => opts.header_rows.max(1),
+        _ => 0,
+    };
     let merge_anchor_range = merge_anchor_range_for_import(parsed_range, opts.fill_merged_cells, opts.skip_rows, effective_header_rows);
     for sheet_info in selected {
         let Some(ws_bytes) = read_zip_entry(&mut index, &sheet_info.path)? else {
@@ -592,7 +641,7 @@ pub(super) fn decode_xml_entry(bytes: &[u8], path: &str) -> Result<String, Forma
     Ok(text.strip_prefix('\u{FEFF}').unwrap_or(text).to_owned())
 }
 
-fn parse_workbook_manifest(index: &mut ZipIndex<'_>) -> Result<WorkbookManifest, FormatError> {
+pub(super) fn parse_workbook_manifest(index: &mut ZipIndex<'_>) -> Result<WorkbookManifest, FormatError> {
     let mut warnings = Vec::new();
     let workbook_path = resolve_root_workbook_path(index)?;
     let Some(wb_bytes) = read_zip_entry(index, &workbook_path)? else {
@@ -664,7 +713,9 @@ fn parse_workbook_manifest(index: &mut ZipIndex<'_>) -> Result<WorkbookManifest,
         }
     }
 
-    Ok(WorkbookManifest { sheets, shared_strings_path, styles_path, date_1904, warnings })
+    let defined_names = parse_defined_names_from_workbook(&wb_root, &sheets);
+
+    Ok(WorkbookManifest { sheets, defined_names, shared_strings_path, styles_path, date_1904, warnings })
 }
 
 fn resolve_root_workbook_path(index: &mut ZipIndex<'_>) -> Result<String, FormatError> {
@@ -678,11 +729,11 @@ fn resolve_root_workbook_path(index: &mut ZipIndex<'_>) -> Result<String, Format
     Ok(String::from(DEFAULT_WORKBOOK_PATH))
 }
 
-fn workbook_dir(workbook_path: &str) -> &str {
+pub(super) fn workbook_dir(workbook_path: &str) -> &str {
     workbook_path.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
-fn workbook_rels_path(workbook_path: &str) -> String {
+pub(super) fn workbook_rels_path(workbook_path: &str) -> String {
     match workbook_path.rsplit_once('/') {
         Some((dir, file)) => format!("{dir}/_rels/{file}.rels"),
         None => format!("_rels/{workbook_path}.rels"),
@@ -697,7 +748,7 @@ fn parse_relationships(index: &mut ZipIndex<'_>, rels_path: &str, base_dir: &str
     parse_rels_xml(&xml, base_dir)
 }
 
-fn parse_rels_xml(xml: &str, base_dir: &str) -> Result<HashMap<String, RelationshipTarget>, FormatError> {
+pub(super) fn parse_rels_xml(xml: &str, base_dir: &str) -> Result<HashMap<String, RelationshipTarget>, FormatError> {
     let root = parse_xml_with_limits(xml, XmlLimits::default())?;
     let mut out = HashMap::new();
     for rel_el in root.children_named("Relationship") {
@@ -809,7 +860,7 @@ fn select_target_sheets<'a>(
     Ok(out)
 }
 
-fn load_shared_strings(index: &mut ZipIndex<'_>, shared_strings_path: Option<&str>) -> Result<Vec<String>, FormatError> {
+pub(super) fn load_shared_strings(index: &mut ZipIndex<'_>, shared_strings_path: Option<&str>) -> Result<Vec<String>, FormatError> {
     let Some(path) = shared_strings_path else {
         return Ok(Vec::new());
     };

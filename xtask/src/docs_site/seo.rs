@@ -87,13 +87,8 @@ pub fn build_sitemap_for_manual_pages(root: &Path, snapshot_sub: &str, manual_re
 }
 
 fn is_iso_date(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b[0..4].iter().all(u8::is_ascii_digit)
-        && b[5..7].iter().all(u8::is_ascii_digit)
-        && b[8..10].iter().all(u8::is_ascii_digit)
+    let Ok([y0, y1, y2, y3, b'-', m0, m1, b'-', d0, d1]) = <[u8; 10]>::try_from(s.as_bytes()) else { return false };
+    [y0, y1, y2, y3, m0, m1, d0, d1].iter().all(u8::is_ascii_digit)
 }
 
 fn parse_git_lastmod_log(raw: &str) -> (BTreeMap<String, String>, Option<String>) {
@@ -267,7 +262,7 @@ pub(crate) fn check_search_metadata_with_built(
         }
         let expected_url = published_url(page);
         let (canonical_hrefs, metas) = extract_seo_tags(page, &html)?;
-        if canonical_hrefs.len() != 1 || canonical_hrefs[0] != expected_url {
+        if !matches!(canonical_hrefs.as_slice(), [href] if href == &expected_url) {
             return Err(format!("docs/{page}: expected exactly one canonical link `{}`", canonical_link_tag(page)));
         }
         check_landing_page_social_meta(root, page, &expected_url, &metas)?;

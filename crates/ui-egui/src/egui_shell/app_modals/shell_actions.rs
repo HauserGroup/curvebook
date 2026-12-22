@@ -17,6 +17,10 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{self, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
+use super::external_links::{
+    AuthorizeExternalLinksState, RelinkExternalSourceState, emit_authorize_external_links_commit, emit_relink_external_source_commit,
+    render_authorize_external_links_body, render_relink_external_source_body,
+};
 use super::help_modals::{render_help_links_body, render_user_manual_body};
 use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
@@ -55,6 +59,8 @@ pub enum ShellActionModal {
         section: usize,
     },
     HelpLinks,
+    AuthorizeExternalLinks(AuthorizeExternalLinksState),
+    RelinkExternalSource(RelinkExternalSourceState),
 }
 
 /// Target state for `Change › Decimal Format…`.
@@ -326,6 +332,10 @@ pub(crate) fn render_shell_action_modal(
     let cancel_lbl = tr(locale, "btn.cancel");
     let commit_lbl = match &dialog {
         ShellActionModal::InsertColumnOrRows { .. } => tr(locale, "btn.insert"),
+        ShellActionModal::AuthorizeExternalLinks(_) => {
+            crate::i18n::tr_or_fallback(locale, "dialog.external_links.btn_authorize_refresh", "Authorize & Refresh")
+        }
+        ShellActionModal::RelinkExternalSource(_) => crate::i18n::tr_or_fallback(locale, "dialog.external_links.btn_relink", "Relink & Refresh"),
         _ => tr(locale, "btn.ok"),
     };
 
@@ -337,6 +347,16 @@ pub(crate) fn render_shell_action_modal(
         ShellActionModal::InsertColumnOrRows { .. } => ("dialog.table.insert_col_rows", String::from("Insert Column or Rows"), 440.0),
         ShellActionModal::UserManual { .. } => ("dialog.help.manual", String::from("CurveBook User Manual"), 736.0),
         ShellActionModal::HelpLinks => ("dialog.help", String::from("Help & Feedback"), 496.0),
+        ShellActionModal::AuthorizeExternalLinks(_) => (
+            "dialog.external_links.authorize",
+            crate::i18n::tr_or_fallback(locale, "dialog.external_links.authorize_title", "Authorize External Links").to_owned(),
+            520.0,
+        ),
+        ShellActionModal::RelinkExternalSource(_) => (
+            "dialog.external_links.relink",
+            crate::i18n::tr_or_fallback(locale, "dialog.external_links.relink_title", "Relink External Source").to_owned(),
+            520.0,
+        ),
     };
     let title: &str = &title_owned;
     let (inner_w, max_h, body_w) = modal_bounds(ctx, preferred_w);
@@ -428,6 +448,8 @@ pub(crate) fn render_shell_action_modal(
                     }
                     false
                 }
+                ShellActionModal::AuthorizeExternalLinks(st) => render_authorize_external_links_body(ui, tokens, locale, st),
+                ShellActionModal::RelinkExternalSource(st) => render_relink_external_source_body(ui, app, tokens, meta, locale, st),
             };
         },
         |ui, meta, (dialog_ref, close_ref, keep_ref, can_commit_ref, enter_ref, intents)| {
@@ -472,6 +494,8 @@ pub(crate) fn render_shell_action_modal(
                         ShellActionModal::RenameSheet { .. } => "Enter a non-empty sheet name within the length limit",
                         ShellActionModal::RecodeLevels { .. } => "Edit at least one level name before recoding",
                         ShellActionModal::InsertColumnOrRows { .. } => "Column title exceeds the maximum allowed length",
+                        ShellActionModal::AuthorizeExternalLinks(_) => "No unauthorized external links to approve",
+                        ShellActionModal::RelinkExternalSource(_) => "Enter a source file path and target before relinking",
                         ShellActionModal::DecimalFormat(_) | ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {
                             "Enter valid values before continuing"
                         }
@@ -1080,6 +1104,8 @@ fn emit_shell_action_commit(dialog: &ShellActionModal, intents: &mut PendingUiIn
                 }));
             }
         }
+        ShellActionModal::AuthorizeExternalLinks(st) => emit_authorize_external_links_commit(st, intents),
+        ShellActionModal::RelinkExternalSource(st) => emit_relink_external_source_commit(st, intents),
         ShellActionModal::UserManual { .. } | ShellActionModal::HelpLinks => {}
     }
 }

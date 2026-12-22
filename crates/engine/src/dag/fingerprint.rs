@@ -485,6 +485,12 @@ pub(crate) fn compute_result_input_fingerprint(
                     None => hasher.write_tag(0),
                 }
             }
+            HookSource::FileConstant(kind) => {
+                hasher.write_tag(13);
+                hasher.write_str(kind.token_key());
+                hasher.write_u64(doc.data_sheets.len() as u64);
+                hasher.write_u64(doc.graph_sheets.len() as u64);
+            }
         }
     }
 

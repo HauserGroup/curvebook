@@ -221,7 +221,7 @@ fn analyze_modal_surfaces_log_x_scale_warning_and_very_wide_ci_formatting() {
     nl_rs.status = ResultStatus::UpToDate;
     let tab = ResultTab {
         id: String::from("nonlinear_parameters"),
-        title: String::from("Best-fit values & confidence intervals"),
+        title: String::from("Best-Fit Values & Confidence Intervals"),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
         column_headers: vec![String::from("Best-fit value"), String::from("Confidence Interval")],
         row_labels: vec![String::from("C")],

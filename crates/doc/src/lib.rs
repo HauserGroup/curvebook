@@ -66,6 +66,7 @@ pub mod image_probe;
 pub mod info;
 pub mod layout;
 pub(crate) mod layout_grid;
+mod link_types;
 pub mod links;
 pub mod param_spellings;
 pub mod plate;
@@ -150,8 +151,8 @@ pub use graph::{
 };
 pub use graph_style_patch::{AxisStyleSnapshot, GraphStyleSnapshot};
 pub use ids::{
-    FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin, SizePt, SourceCellId,
-    extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
+    FileConstantKind, FloatingNote, HookSource, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, NoteId, RectPt, SheetId, SheetOrigin,
+    SizePt, SourceCellId, extract_template_hooks, validate_floating_notes, validate_floating_notes_metadata, validate_floating_notes_with_mode,
 };
 pub use image::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
@@ -167,7 +168,7 @@ pub use layout::{
 pub use links::{
     CellExclusionNote, CloneDataSheetOptions, ColumnEqualsFilter, DataSheet, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec,
     ImportReshapeMode, InternalLinkKind, LinkBorderColor, LinkSource, LinkedDataRegion, PlacementMode, PlateCellOrigin, SheetCellRange,
-    transpose_cell_grid,
+    XlsxLinkTarget, transpose_cell_grid,
 };
 pub use plate::{MAX_PLATE_WELLS, PlateGeometry, PlateWellRole};
 pub use profile::{
@@ -641,6 +642,9 @@ mod tests {
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("Linked transposed from Paired Subjects"),
                 owned_cells: None,
+                last_refreshed_at: None,
+                source_digest: None,
+                record_source_constants: false,
             })
             .unwrap();
         assert_eq!(xy_sheet.linked_regions[0].border_color(), Some(LinkBorderColor::Blue));
@@ -951,6 +955,9 @@ mod tests {
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
                 provenance_summary: String::from("Linked column"),
                 owned_cells: None,
+                last_refreshed_at: None,
+                source_digest: None,
+                record_source_constants: false,
             })
             .unwrap();
         xy_sheet.floating_notes.push(FloatingNote::new("note-1", RectPt::new(4.0, 8.0, 120.0, 50.0), "Check dilution"));

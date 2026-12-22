@@ -142,7 +142,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
 
     // Main summary tab across datasets.
     let conf_pct = format_percent_label(options.confidence_level.percent());
-    let mut summary_tab = TabBuilder::new("linear_summary", "Best-fit values", ResultTabKind::MainSummary)
+    let mut summary_tab = TabBuilder::new("linear_summary", "Best-Fit Values", ResultTabKind::MainSummary)
         .headers(fits.iter().map(|(_, lbl, _)| lbl.as_str()))
         .row("Slope", fits.iter().map(|(_, _, f)| num_cell(f.slope)))
         .row("Y-intercept", fits.iter().map(|(_, _, f)| num_cell(f.intercept)))
@@ -221,7 +221,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
 
     // Interpolated unknowns tab.
     if lin_spec.interpolate_unknowns {
-        let mut tab = TabBuilder::new("linear_interpolated", "Interpolated unknowns", ResultTabKind::InterpolatedUnknowns).headers([
+        let mut tab = TabBuilder::new("linear_interpolated", "Interpolated Unknowns", ResultTabKind::InterpolatedUnknowns).headers([
             "Input",
             "Interpolated",
             "Mean-Response CI",
@@ -379,7 +379,7 @@ fn build_deming_result_sheet(
             format!("Deming regression uses error variance ratio lambda = sigma_X^2 / sigma_Y^2 = {}.", format_adaptive_scalar(lambda, 6))
         }
     };
-    let mut tab = TabBuilder::new("deming_summary", "Deming (Model II) linear regression", ResultTabKind::MainSummary)
+    let mut tab = TabBuilder::new("deming_summary", "Deming (Model II) Linear Regression", ResultTabKind::MainSummary)
         .headers(dems.iter().map(|(lbl, _, _)| *lbl))
         .row("Slope", dems.iter().map(|(_, d, _)| num_cell(d.slope)))
         .row("Y-intercept", dems.iter().map(|(_, d, _)| num_cell(d.intercept)))

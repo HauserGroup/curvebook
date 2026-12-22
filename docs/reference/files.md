@@ -49,7 +49,7 @@ CurveBook can also read and write a project as an unpacked `.curvebook.d/` direc
 
 ### `.cbtemplate` reusable templates {#cbtemplate}
 
-Saving a template (**File › Save Template…**) writes a `.cbtemplate` archive with project-specific measurements removed—raw table observations, exclusion notes, plate well origins, navigator origin badges, cached result numbers, and imported result snapshots—while pruning any overlays or layout items that referred to dropped imported results.
+Saving a template (**File › Save Template…**) writes a `.cbtemplate` archive with project-specific measurements removed—raw table observations, exclusion notes, plate well origins, external linked file references, navigator origin badges, cached result numbers, and imported result snapshots—while pruning any overlays or layout items that referred to dropped imported results.
 
 A template keeps:
 
@@ -74,13 +74,14 @@ A `.curvebook` archive bundles all data tables, exclusion notes, plate well orig
 
 | Format or record | Current version | Migration and compatibility |
 |---|---:|---|
-| Project and template (`document.json`, `manifest.json`) | 14 | Upgrades schemas 0–14 automatically; rejects versions > 14. |
+| Project and template (`document.json`, `manifest.json`) | 15 | Upgrades schemas 0–15 automatically; rejects versions > 15. |
 | Plate map layout (`.cbplate`) | 1 | Upgrades legacy v0 to v1 in memory; rejects versions > 1. |
 | User preferences (`preferences.json`) | 1 | Preserves unknown extension keys; refuses to overwrite versions > 1. |
 | Recovery WAL (`ops.journal` / `curvebook.lock`) | 2 / 1 | Validates per-line CRC-32; upgrades v1 journals to v2 in memory. |
 
 Recent project schema additions:
 
+- **v15:** Adds live external `.xlsx` workbook links (targeting Excel structured Tables, single-area defined names, or worksheet A1 ranges with fail-closed uncached-formula protection), relative-path fallback for cross-machine folder portability, linked-region refresh audit metadata, dynamic `{{file:...}}` template hooks, and automatic stripping of external file links when saving `.cbtemplate` templates (projects from v0–v14 open with additive defaults).
 - **v14:** Adds Raincloud plot type, bi-symmetric `symlog10` and `asinh` axis scales, asymmetric autolimit margins, plot aspect-ratio lock modes, semantic palette-slot binding, pattern fills, continuous colormap binning/clip caps/diverging centre/`NaN` swatches, selective dense-scatter rasterization thresholds, protrusion-based multi-panel grid layouts with gutters and shared/reversed page legends, figure marker shape cycles, linear-regression `ReplicateFitMode`, frozen result sheets, and explicit series/overlay style-override inheritance (projects from v0–v13 open with additive defaults).
 - **v13:** Supports Welch-first statistical defaults for new analyses and additive study/provenance metadata while preserving legacy `UnpairedT` and `OrdinaryAnova` selections on reopened v0–v12 projects.
 - **v12:** Adds shared figure styling (defaulting new graphs to the unified publication profile while stamping older graphs with the legacy profile so reopened figures render identically until explicitly updated).
