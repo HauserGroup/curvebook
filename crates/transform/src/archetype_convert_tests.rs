@@ -107,7 +107,6 @@ fn aud_04_35_and_44_mv_xy_text_y_consistency_warnings_and_duplicate_rep_ordering
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("test"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

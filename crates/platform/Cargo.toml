@@ -30,7 +30,7 @@ windows-permissions = "0.2.4"
 # macOS `F_FULLFSYNC` fallback to plain `fsync(2)` on SMB/network/virtual filesystems where
 # `File::sync_all()` fails with `ENOTSUP`/`EINVAL`/`ENOTTY`.
 [target.'cfg(target_os = "macos")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["fs"] }
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [[test]]
 name = "platform_suite"

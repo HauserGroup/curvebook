@@ -19,7 +19,7 @@ pub fn execute_transpose(source: &DataSheet, swap_titles: bool, ctx: &TransformC
     out.exclusion_notes = remap_transposed_coords(&source.exclusion_notes, &source.archetype);
     out.prune_stale_exclusion_notes();
     out.plate_well_origins = remap_transposed_coords(&source.plate_well_origins, &source.archetype);
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
     out.archetype.validate()?;
 
     let summary_tab = build_summary_tab(

@@ -941,7 +941,6 @@ fn merge_preserves_legacy_unverified_link_markers_across_save_and_refresh() {
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 0, 0)),
             owned_cells: None,
             provenance_summary: String::from("src"),
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         });

@@ -49,7 +49,6 @@ fn build_million_cell_grouped_sheet() -> Result<DataSheet, DocError> {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(25, 4, 3)),
         provenance_summary: String::from("live link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     })?;

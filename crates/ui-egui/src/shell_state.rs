@@ -1,10 +1,14 @@
 //! Top-level [`UiApp`] and [`UiShellState`] definitions, rollback snapshots, and notice formatters.
 
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
 use curvebook_chart::SourceCellId;
 use curvebook_doc::SheetId;
 use curvebook_engine::{CommandOutcome, EngineError, Session};
 use curvebook_format::VirtualWorkspaceFolder;
 use curvebook_palette::CanvasPreviewFilter;
+use curvebook_platform::fs::FileFingerprint;
 
 use crate::control_io::ControlResponse;
 use crate::dialogs_canvas::{CanvasDialogState, SplitWorkspaceState};
@@ -328,10 +332,49 @@ impl BatchUndoTracker {
 /// 5-second monotonic throttle via `curvebook_platform::fs::FileFingerprint::capture`.
 #[derive(Debug, Clone, Default)]
 pub struct ExternalLinkWatchState {
-    pub fingerprints: std::collections::HashMap<std::path::PathBuf, Option<curvebook_platform::fs::FileFingerprint>>,
-    pub changed_files: Vec<String>,
-    pub dismissed: bool,
+    /// Contents each file had when the project last read it.
+    pub fingerprints: HashMap<PathBuf, Option<FileFingerprint>>,
+    /// Contents last seen on disk, so an untouched file is not hashed again.
+    pub last_seen: HashMap<PathBuf, Option<FileFingerprint>>,
+    /// Contents for which the user dismissed the banner.
+    pub dismissed: HashMap<PathBuf, Option<FileFingerprint>>,
+    /// Files that differ from [`Self::fingerprints`] in a way the user has not dismissed.
+    pub changed: BTreeSet<PathBuf>,
     pub last_probe: Option<std::time::Instant>,
+    /// Memo behind the per-frame link authorization checks.
+    pub auth_cache: std::sync::Arc<curvebook_platform::sync::Mutex<crate::egui_shell::app_modals::external_links::LinkAuthCache>>,
+}
+
+impl ExternalLinkWatchState {
+    /// Contents of `path` on disk, hashed only when its size or modification time moved.
+    pub(crate) fn current_contents(&mut self, path: &Path) -> Option<FileFingerprint> {
+        if let Some(Some(seen)) = self.last_seen.get(path)
+            && seen.modified.is_some()
+            && let Ok(meta) = std::fs::metadata(path)
+            && meta.len() == seen.len
+            && meta.modified().ok() == seen.modified
+        {
+            return Some(seen.clone());
+        }
+        let current = FileFingerprint::capture(path).ok().flatten();
+        self.last_seen.insert(path.to_path_buf(), current.clone());
+        current
+    }
+
+    /// File names to list in the "linked file changed" banner.
+    pub(crate) fn changed_file_names(&self) -> Vec<String> {
+        let names: BTreeSet<String> =
+            self.changed.iter().map(|path| path.file_name().and_then(|n| n.to_str()).unwrap_or("linked file").to_owned()).collect();
+        names.into_iter().collect()
+    }
+}
+
+pub(crate) fn same_file_contents(a: Option<&FileFingerprint>, b: Option<&FileFingerprint>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.matches_on_disk(b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Top-level application state driving the CurveBook native desktop UI.

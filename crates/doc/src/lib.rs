@@ -156,8 +156,8 @@ pub use ids::{
 };
 pub use image::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
-    MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id,
-    sha256_bytes,
+    MAX_IMAGE_PIXELS, MAX_PROJECT_IMAGE_ASSET_BYTES, MAX_PROJECT_IMAGE_ASSETS, MAX_STORED_IMAGE_WORKING_BYTES, ProjectImageAsset,
+    content_addressed_asset_id, is_valid_asset_id, sha256_bytes,
 };
 pub use image_probe::{ImageProbeError, MAX_PNG_METADATA_CHUNK_BYTES, TIFF_ALLOWED_COMPRESSIONS, validate_encoded_image_headers};
 pub use info::{ConstantValue, InfoConstant, InfoSheet, STANDARD_INFO_KEYS};
@@ -642,7 +642,6 @@ mod tests {
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("Linked transposed from Paired Subjects"),
                 owned_cells: None,
-                last_refreshed_at: None,
                 source_digest: None,
                 record_source_constants: false,
             })
@@ -955,7 +954,6 @@ mod tests {
                 target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
                 provenance_summary: String::from("Linked column"),
                 owned_cells: None,
-                last_refreshed_at: None,
                 source_digest: None,
                 record_source_constants: false,
             })

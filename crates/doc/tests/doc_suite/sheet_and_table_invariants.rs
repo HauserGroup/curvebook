@@ -125,7 +125,6 @@ fn fa_sec02_02_datasheet_shift_rows_down_updates_exclusions_and_links() -> TestR
         target_range: SheetCellRange::new(CellCoord::new(2, 0, 0), CellCoord::new(4, 1, 0)),
         provenance_summary: String::from("Clipboard"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     })?;
@@ -893,7 +892,6 @@ fn sheet_index_matches_direct_lookups_and_cycle_detection_on_450_sheet_project()
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("chain link"),
                 owned_cells: None,
-                last_refreshed_at: None,
                 source_digest: None,
                 record_source_constants: false,
             })?;
@@ -1043,7 +1041,6 @@ fn set_excluded_batch_and_linked_region_box_and_sparse_helpers() -> TestRes {
         target_range,
         provenance_summary: String::from("test"),
         owned_cells,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     };

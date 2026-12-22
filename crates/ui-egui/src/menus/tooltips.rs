@@ -383,9 +383,14 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             .result_sheets
             .iter()
             .any(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))),
-        "ui.links.refreshExternal" | "ui.links.authorizeExternal" | "ui.links.relinkExternal" => {
+        "ui.links.refreshExternal" | "ui.links.authorizeExternal" => {
             doc.data_sheets.iter().any(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external()))
         }
+        "ui.links.relinkExternal" => doc
+            .active_sheet_id
+            .as_ref()
+            .and_then(|id| doc.data_sheet(id))
+            .is_some_and(|ds| !ds.frozen && ds.linked_regions.iter().any(|r| r.spec.source.is_external())),
         "ui.links.unlinkRegion" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && !ds.linked_regions.is_empty())
         }

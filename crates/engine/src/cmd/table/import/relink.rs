@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use curvebook_doc::{LinkSource, PlacementMode, XlsxLinkTarget};
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxExtractOptions, extract_xlsx_typed_grid};
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES};
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,10 +18,8 @@ use crate::cmd::project::{extract_source_label, recalculate_dirty_with_links_and
 use crate::cmd::table::{resolve_decimal_char, resolve_delimiter, validate_project_cell_budget};
 use crate::{CommandOutcome, EngineError, ErrorCode, dag};
 
-use super::provenance::{
-    apply_row_titles_to_sheet, compute_project_relative_link_path, format_uncached_formulas_message, short_sha256_hex,
-    upsert_external_source_info_constants,
-};
+use super::provenance::{compute_project_relative_link_path, short_sha256_hex, upsert_external_source_info_constants};
+use super::workbook_source::{extract_complete_workbook_source, workbook_payload, workbook_warnings};
 
 /// JSON-schema mirror of [`XlsxLinkTarget`] for `table.relinkSource`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +84,9 @@ pub struct RelinkSourceParams {
     /// Shorthand replacement `.xlsx` workbook defined name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xlsx_defined_name: Option<String>,
+    /// Worksheet that owns `xlsx_defined_name` (needed when several worksheets define the same name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xlsx_defined_name_scope: Option<String>,
     /// Include trailing totals row when relinking to an Excel Table (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xlsx_include_totals_row: Option<bool>,
@@ -118,7 +119,7 @@ fn resolve_shorthand_xlsx_target(p: &RelinkSourceParams) -> Result<Option<XlsxLi
         }));
     }
     if let Some(ref name) = p.xlsx_defined_name {
-        return Ok(Some(XlsxLinkTarget::DefinedName { name: name.trim().to_owned(), scope_sheet: None }));
+        return Ok(Some(XlsxLinkTarget::DefinedName { name: name.trim().to_owned(), scope_sheet: p.xlsx_defined_name_scope.clone() }));
     }
     if let Some(ref sheet_name) = p.xlsx_sheet {
         return Ok(Some(XlsxLinkTarget::WorksheetRange {
@@ -211,6 +212,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         }
     }
 
+    let mut source_warnings: Vec<String> = Vec::new();
     let (resolved_range, source_digest, provenance_summary, pipe_report, staged_ds) = {
         let target_ds = doc.data_sheets.get(ds_idx).ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "missing target sheet"))?;
         let mut staged = target_ds.clone();
@@ -221,28 +223,11 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         refresh_spec.placement.mode = PlacementMode::Overwrite;
         refresh_spec.placement.anchor = old_region.target_range.start;
 
-        let (resolved_range, source_digest, row_titles, pipe_report) = match &new_spec.source {
-            LinkSource::ExternalXlsx { path, target, skip_rows, header_rows, has_row_titles, fill_merged_cells, .. } => {
+        let (resolved_range, source_digest, pipe_report) = match &new_spec.source {
+            LinkSource::ExternalXlsx { path, target, .. } => {
                 let bytes = policy.read_binary_file(path, "linked workbook", MAX_ARCHIVE_FILE_BYTES)?;
                 let digest = short_sha256_hex(&bytes);
-                let grid = extract_xlsx_typed_grid(
-                    &bytes,
-                    target,
-                    &XlsxExtractOptions {
-                        skip_rows: *skip_rows,
-                        header_rows: *header_rows,
-                        has_row_titles: *has_row_titles,
-                        fill_merged_cells: *fill_merged_cells,
-                        include_header_row: *header_rows > 0,
-                    },
-                )?;
-                if grid.uncached_formula_cells > 0 {
-                    return Err(EngineError::with_code(
-                        ErrorCode::BadInput,
-                        format_uncached_formulas_message(path, grid.uncached_formula_cells, &grid.uncached_formula_examples),
-                    )
-                    .with_remediation("Open and save the workbook in Excel or LibreOffice Calc so cached formula values are written, then retry."));
-                }
+                let grid = extract_complete_workbook_source(&bytes, &new_spec.source)?;
                 let prov = format!("Link from `{}` · {}", extract_source_label(Some(path), "workbook.xlsx"), target.display_label());
                 let opts = ImportPipelineOptions {
                     baseline: new_spec.filter.baseline,
@@ -251,8 +236,9 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                     link_id: Some(old_region.id.clone()),
                     provenance_summary: Some(prov),
                 };
-                let rep = apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::TypedGrid(&grid.rows), &opts, None)?;
-                (Some(grid.resolved_range), digest, grid.row_titles, rep)
+                let rep = apply_import_link_pipeline(&mut staged, &refresh_spec, workbook_payload(&grid), &opts, None)?;
+                source_warnings.extend(workbook_warnings(&grid));
+                (Some(grid.resolved_range), digest, rep)
             }
             LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator, .. } => {
                 let raw_bytes = policy.read_binary_file(path, "linked file", MAX_CSV_FILE_BYTES)?;
@@ -273,7 +259,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                     &opts,
                     None,
                 )?;
-                (None, digest, Vec::new(), rep)
+                (None, digest, rep)
             }
             LinkSource::Clipboard | LinkSource::InternalSheet { .. } => {
                 return Err(EngineError::with_code(
@@ -284,9 +270,6 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         };
 
         staged.linked_regions = saved_regions;
-        if !row_titles.is_empty() && !refresh_spec.placement.transpose {
-            apply_row_titles_to_sheet(&mut staged, pipe_report.target_range.start.row, &row_titles);
-        }
         if pipe_report.rows_placed > 0
             && pipe_report.cols_placed > 0
             && let Some(conflict_msg) = dag::find_link_expansion_conflict_for_relink(
@@ -295,7 +278,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                 &old_region,
                 pipe_report.target_range,
                 pipe_report.owned_cells.as_deref(),
-                &staged.archetype,
+                &staged,
             )
         {
             return Err(EngineError::with_code(ErrorCode::Conflict, conflict_msg)
@@ -306,7 +289,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
                 .with_remediation("Adjust calculated variable formulas or disable header propagation before relinking."));
         }
         staged.prune_stale_exclusion_notes();
-        staged.prune_stale_plate_well_origins();
+        staged.prune_stale_cell_metadata();
         let prov = pipe_report.provenance_summary.clone();
         if let Some(slot) = staged.linked_regions.get_mut(reg_idx) {
             slot.spec = new_spec.clone();
@@ -343,7 +326,7 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         }
         info.notes_markdown.push_str(&format!("- Relink `{sheet_title}`: {provenance_summary}"));
         if record_constants {
-            upsert_external_source_info_constants(info, &new_spec.source, resolved_range.as_deref());
+            upsert_external_source_info_constants(info, &new_spec.source, Some(&old_region.spec.source), resolved_range.as_deref());
         }
         dirty_seeds.push(iid.clone());
     }
@@ -371,5 +354,6 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
     });
     let mut outcome = CommandOutcome::mutated("table.relinkSource", format!("relinked external source for `{}`", p.region_id), payload);
     outcome.warnings = link_warnings;
+    outcome.warnings.extend(source_warnings);
     Ok(outcome)
 }

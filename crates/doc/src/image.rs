@@ -24,6 +24,13 @@ pub const MAX_IMAGE_PIXELS: u64 = 67_108_864;
 /// Hard ceiling on decoded raster byte size per image (`64 MiB`).
 pub const MAX_IMAGE_DECODED_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Ceiling on estimated decoder working memory (`192 MiB`) for an image already stored in a project.
+///
+/// Larger than the [`MAX_IMAGE_DECODED_BYTES`] budget applied when a picture is inserted, because
+/// progressive and CMYK JPEGs need several times their output size while decoding and earlier
+/// releases stored and drew them.
+pub const MAX_STORED_IMAGE_WORKING_BYTES: u64 = 192 * 1024 * 1024;
+
 /// Decoder scanline/zlib scratch headroom (`4 MiB`) added on top of [`MAX_IMAGE_DECODED_BYTES`]
 /// so exact `64 MiB` images (such as `4096 × 4096` RGBA8) decode reliably while `Limits::max_alloc`
 /// stays capped at `68 MiB`.

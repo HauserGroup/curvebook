@@ -263,5 +263,5 @@ fn desktop_workflow_live_xlsx_table_import_focus_refresh_info_provenance_relink_
         "Unlink must preserve cached values as regular editable cells",
     )?;
     run.assert_shell_health("after_unlink")?;
-    Ok(())
+    run.finish()
 }

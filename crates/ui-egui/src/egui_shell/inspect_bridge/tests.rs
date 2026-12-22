@@ -180,7 +180,6 @@ fn m2_type_text_on_linked_data_region_returns_conflict() -> Result<(), String> {
             target_range: curvebook_doc::SheetCellRange::new(curvebook_doc::CellCoord::new(0, 0, 0), curvebook_doc::CellCoord::new(1, 0, 0)),
             owned_cells: None,
             provenance_summary: String::from("Linked"),
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         })

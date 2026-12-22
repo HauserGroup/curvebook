@@ -788,7 +788,6 @@ fn linked_data_region_schema() -> SchemaNode {
             ("target_range", range),
             ("provenance_summary", string_schema()),
             ("owned_cells", nullable_schema(array_schema(ref_schema("CellCoord")))),
-            ("last_refreshed_at", nullable_schema(title_string_schema())),
             ("source_digest", nullable_schema(title_string_schema())),
             ("record_source_constants", bool_schema()),
         ],

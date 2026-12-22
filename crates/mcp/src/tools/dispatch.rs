@@ -1,5 +1,6 @@
 //! Core MCP tool invocation dispatch (`tools/call`), `command_run`, and single-command execution.
 
+use curvebook_engine::services::with_file_hook_path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -83,8 +84,12 @@ fn dispatch_tool_inner(state: &mut McpServerState, name: &str, arguments: Value)
         "list_commands" => handle_command_list(state, args),
         "run_command" => handle_command_run(state, args),
         "run_command_batch" => handle_command_batch(state, args),
-        "render_preview" => formats::handle_render_preview(state, args),
-        "export_file" => formats::handle_export(state, args),
+        "render_preview" => with_file_hook_path(state.session().file_path().map(std::path::Path::to_path_buf).as_deref(), || {
+            formats::handle_render_preview(state, args)
+        }),
+        "export_file" => {
+            with_file_hook_path(state.session().file_path().map(std::path::Path::to_path_buf).as_deref(), || formats::handle_export(state, args))
+        }
         "list_toolsets" => toolsets::handle_list_toolsets(state, args),
         "enable_toolset" => toolsets::handle_enable_toolset(state, args),
         _ => {

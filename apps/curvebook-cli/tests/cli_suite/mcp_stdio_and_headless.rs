@@ -337,7 +337,6 @@ fn r73_stdio_workdir_guard_and_structured_errors() -> Result<(), String> {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

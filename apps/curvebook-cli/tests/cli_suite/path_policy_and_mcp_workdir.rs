@@ -26,7 +26,6 @@ fn save_project_with_external_link(archive_path: &Path, link_target: &str) {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

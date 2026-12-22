@@ -62,7 +62,6 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 0)),
         provenance_summary: String::from("Imported from assay.csv"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });
@@ -112,7 +111,6 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
         target_range: SheetCellRange::default(),
         provenance_summary: String::from("Linked from data-col"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

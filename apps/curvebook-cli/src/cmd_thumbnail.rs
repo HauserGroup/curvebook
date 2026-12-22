@@ -9,7 +9,7 @@ use std::path::Path;
 
 use curvebook_doc::ProjectDocument;
 use curvebook_engine::services::{
-    LoadedProject, compile_visual_scene_for_sheet, load_project_from_bytes_with_xlsx_options, resolve_visual_sheet_by_name_or_id,
+    LoadedProject, compile_visual_scene_for_sheet, load_project_from_bytes_with_xlsx_options, resolve_visual_sheet_by_name_or_id, with_file_hook_path,
 };
 use curvebook_format::registry::FormatRegistry;
 use curvebook_format::thumbnail::{DEFAULT_THUMBNAIL_SIZE, MAX_THUMBNAIL_ARCHIVE_BYTES, clamp_thumbnail_size, extract_embedded_preview_png_file};
@@ -146,7 +146,7 @@ pub fn run_thumbnail(args: &[String]) -> Result<(), CliError> {
         } else {
             // Fallback: read bytes once via the no-follow reader and render primary graph/layout.
             let loaded = load_thumbnail_fallback_no_follow(in_path)?;
-            render_project_thumbnail_png(&loaded.doc, parsed.size)?
+            with_file_hook_path(Some(in_path), || render_project_thumbnail_png(&loaded.doc, parsed.size))?
         };
 
         curvebook_platform::fs::write_atomic(out_path, &png_bytes)?;

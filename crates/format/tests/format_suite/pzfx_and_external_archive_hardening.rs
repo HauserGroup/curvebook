@@ -252,7 +252,6 @@ fn audit_29_pzfx_and_prism_validate_and_sanitize_invalid_sheet_ids() {
         target_range: zero_range,
         provenance_summary: String::from("upstream link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

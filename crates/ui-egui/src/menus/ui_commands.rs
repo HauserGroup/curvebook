@@ -1106,7 +1106,7 @@ pub const UI_COMMANDS: &[UiCommandSpec] = &[
         label: "Unlink Region",
         shortcut: "",
         params_doc: "{\"sheet_id\":\"optional DataSheetId\",\"region_id\":\"optional string\"}",
-        summary: "Detach live link metadata on the active data sheet while preserving its cached cell values.",
+        summary: "Detach the linked region under the selection (or the only one) on the active data sheet, keeping its cell values.",
         beginner: "Freezes linked data in place as regular editable values for publication or standalone sharing.",
         rank: ActionRank::Secondary, headless: HeadlessReach::Engine(&["table.clearCells"]),
     },

@@ -203,7 +203,7 @@ fn assemble_datasheet(
     }
     out.plate_well_origins.sort_by_key(|o| o.coord);
     out.plate_well_origins.dedup_by_key(|o| o.coord);
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
 
     let preserved_exclusions = count_archetype_cells(&out.archetype, |c| c.excluded);
     let lossy = acc.dropped > 0 || dropped_notes > 0 || acc.schema_lossy;

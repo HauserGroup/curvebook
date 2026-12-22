@@ -957,3 +957,24 @@ fn extract_docx_document_xml(docx_bytes: &[u8]) -> String {
     let reader = curvebook_format::zip::ZipArchive::from_bytes(docx_bytes).expect("valid docx zip");
     reader.get_utf8("word/document.xml").expect("utf8 xml").expect("word/document.xml").to_owned()
 }
+
+/// `{{file:…}}` in an axis title must reach the exported file, not only the canvas.
+#[test]
+fn exported_figures_resolve_file_name_hooks_from_the_open_project() {
+    let ws = TempWorkspace::new("file-hook-export");
+    let mut s = Session::from_document(ProjectDocument::new("Hooks").unwrap()).with_path_policy(ExternalPathPolicy::workdir(&ws.workdir).unwrap());
+    s.execute("sheet.createData", json!({ "sheet_id": "d", "kind": "column", "cols": 2, "rows": 3 })).unwrap();
+    s.execute("table.setCells", json!({ "sheet_id": "d", "edits": [{ "row": 0, "col": 0, "value": 1.0 }, { "row": 1, "col": 0, "value": 2.0 }, { "row": 0, "col": 1, "value": 3.0 }] })).unwrap();
+    s.execute("graph.create", json!({ "data_sheet_id": "d", "title": "Hooks" })).unwrap();
+    let graph = s.document().graph_sheets[0].id.clone();
+    s.execute("graph.setAxes", json!({ "sheet_id": graph.as_str(), "y_axis": { "title": "Run {{file:stem}}" } })).unwrap();
+    let export = |s: &mut Session, name: &str| {
+        let out = ws.workdir.join(name);
+        s.execute("export.svg", json!({ "sheet_id": graph.as_str(), "path": out.display().to_string() })).unwrap();
+        std::fs::read_to_string(out).unwrap()
+    };
+    assert!(!export(&mut s, "before.svg").contains("assay_7"));
+    s.execute("project.save", json!({ "path": ws.workdir.join("assay_7.curvebook").display().to_string() })).unwrap();
+    let svg = export(&mut s, "after.svg");
+    assert!(svg.contains("assay_7") && !svg.contains("{{file:"), "file name missing from the exported figure");
+}

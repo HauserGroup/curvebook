@@ -2,8 +2,8 @@
 //! `table.importCsv`, plus `table.importPrism`, `table.importPzfx`, `table.importPlateMap`, and
 //! `table.importTidyLong`. Command specs stay in the parent `table` module.
 
-use curvebook_doc::{Cell, DataSheet, ImportLinkSpec, InfoSheet, LinkSource, ProjectDocument, ResultSheet, SheetId};
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxExtractOptions, extract_xlsx_typed_grid};
+use curvebook_doc::{DataSheet, ImportLinkSpec, InfoSheet, LinkSource, ProjectDocument, ResultSheet, SheetId};
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES};
 use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport, ImportSourcePayload, apply_import_link_pipeline};
 
 use crate::{EngineError, ErrorCode, ExternalPathPolicy, dag};
@@ -20,6 +20,7 @@ mod relink;
 #[cfg(test)]
 mod tests;
 mod tidy;
+pub(crate) mod workbook_source;
 
 pub use csv::ImportCsvParams;
 pub(crate) use csv::exec_import_csv;
@@ -50,7 +51,7 @@ pub(super) enum OwnedSourcePayload {
     Data { sheet: Box<DataSheet>, propagate_titles: bool },
     Result(Box<ResultSheet>),
     Delimited { text: String, delimiter: char, decimal_separator: char, source_digest: String },
-    TypedGrid { rows: Vec<Vec<Cell>>, row_titles: Vec<String>, resolved_range: String, source_digest: String },
+    Workbook { grid: Box<curvebook_format::XlsxExtractedGrid>, source_digest: String },
 }
 
 pub(super) fn resolve_initial_link_source_payload(
@@ -80,33 +81,11 @@ pub(super) fn resolve_initial_link_source_payload(
             let text = curvebook_format::decode_delimited_text_bytes(&bytes, "linked file")?;
             Ok(Some(OwnedSourcePayload::Delimited { text, delimiter: *delimiter, decimal_separator: *decimal_separator, source_digest }))
         }
-        LinkSource::ExternalXlsx { path, target, skip_rows, header_rows, has_row_titles, fill_merged_cells, .. } => {
+        LinkSource::ExternalXlsx { path, .. } => {
             let bytes = policy.read_binary_file(path, "linked workbook", MAX_ARCHIVE_FILE_BYTES)?;
             let source_digest = provenance::short_sha256_hex(&bytes);
-            let grid = extract_xlsx_typed_grid(
-                &bytes,
-                target,
-                &XlsxExtractOptions {
-                    skip_rows: *skip_rows,
-                    header_rows: *header_rows,
-                    has_row_titles: *has_row_titles,
-                    fill_merged_cells: *fill_merged_cells,
-                    include_header_row: *header_rows > 0,
-                },
-            )?;
-            if grid.uncached_formula_cells > 0 {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    provenance::format_uncached_formulas_message(path, grid.uncached_formula_cells, &grid.uncached_formula_examples),
-                )
-                .with_remediation("Open and save the workbook in Excel or LibreOffice Calc so cached formula values are written, then retry."));
-            }
-            Ok(Some(OwnedSourcePayload::TypedGrid {
-                rows: grid.rows,
-                row_titles: grid.row_titles,
-                resolved_range: grid.resolved_range,
-                source_digest,
-            }))
+            let grid = Box::new(workbook_source::extract_complete_workbook_source(&bytes, source)?);
+            Ok(Some(OwnedSourcePayload::Workbook { grid, source_digest }))
         }
     }
 }
@@ -130,16 +109,12 @@ pub(super) fn run_import_pipeline(
             let src = ImportSourcePayload::DelimitedText { text, delimiter: *delimiter, decimal_separator: *decimal_separator };
             apply_import_link_pipeline(target_ds, spec, src, opts, info_sheet)?
         }
-        OwnedSourcePayload::TypedGrid { rows, row_titles, .. } => {
-            let rep = apply_import_link_pipeline(target_ds, spec, ImportSourcePayload::TypedGrid(rows), opts, info_sheet)?;
-            if !row_titles.is_empty() && !spec.placement.transpose {
-                provenance::apply_row_titles_to_sheet(target_ds, rep.target_range.start.row, row_titles);
-            }
-            rep
+        OwnedSourcePayload::Workbook { grid, .. } => {
+            apply_import_link_pipeline(target_ds, spec, workbook_source::workbook_payload(grid), opts, info_sheet)?
         }
     };
     target_ds.prune_stale_exclusion_notes();
-    target_ds.prune_stale_plate_well_origins();
+    target_ds.prune_stale_cell_metadata();
     Ok(report)
 }
 

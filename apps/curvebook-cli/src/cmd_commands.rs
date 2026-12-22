@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_engine::Session;
 use curvebook_engine::cmd::{Caller, CommandGroup, CommandSpec, registry};
+use curvebook_engine::services::with_file_hook_path;
 use serde_json::{Map, Value, json};
 
 use crate::cmd_convert::{
@@ -145,14 +146,16 @@ pub fn run_direct_command_with_cancel(spec: &CommandSpec, args: &[String], cance
 
     session.set_path_policy(policy);
 
-    let outcome = session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled)?;
+    let outcome = with_file_hook_path(resolved_in.as_deref(), || session.execute_with_caller(spec.id, parsed.params, Caller::Cli, cancelled))?;
     let warnings: Vec<String> = input_warnings.into_iter().map(|w| format!("input: {w}")).chain(outcome.warnings).collect();
     for w in &warnings {
         eprintln!("warning: {w}");
     }
 
     let saved_out = if let Some((ref out_path, format)) = out_target {
-        run_guarded_cli("cli.direct.export_out", || persist_session_output(&session, out_path, format))?;
+        run_guarded_cli("cli.direct.export_out", || {
+            with_file_hook_path(resolved_in.as_deref(), || persist_session_output(&session, out_path, format))
+        })?;
         Some(out_path.to_string_lossy().into_owned())
     } else {
         None

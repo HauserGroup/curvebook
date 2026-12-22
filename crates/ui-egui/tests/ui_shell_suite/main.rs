@@ -22,6 +22,7 @@ mod descriptive_custom_percentile_ui;
 mod dialog_hygiene;
 mod dialogs_canvas;
 mod duplicate_controls;
+mod external_links;
 mod feedback_github_issue;
 mod fixtures;
 mod form_ctx_parity;

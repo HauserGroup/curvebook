@@ -621,7 +621,7 @@ pub(crate) fn exec_set_calculated_variable(ctx: &mut Ctx<'_>, p: SetCalculatedVa
         {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
             evaluate_data_sheet_calculated_variables_cancellable(ds, info_snapshot.as_ref(), Some(cancelled))?;
-            ds.prune_stale_plate_well_origins();
+            ds.prune_stale_cell_metadata();
             ds.prune_stale_exclusion_notes();
         }
         if !created_new && p.title.is_some() {

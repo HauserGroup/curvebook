@@ -5,8 +5,7 @@ use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use curvebook_doc::{
-    ConstantValue, DataSheet, InfoConstant, InfoSheet, LinkSource, MAX_TITLE_BYTES, ProjectDocument, TableArchetype, XlsxLinkTarget, sha256_bytes,
-    truncate_utf8_to_bytes,
+    ConstantValue, InfoConstant, InfoSheet, LinkSource, MAX_TITLE_BYTES, ProjectDocument, XlsxLinkTarget, sha256_bytes, truncate_utf8_to_bytes,
 };
 
 use crate::cmd::project::extract_source_label;
@@ -88,9 +87,8 @@ pub(crate) fn refresh_external_link_relative_paths(doc: &mut ProjectDocument, pr
             let stored = region.spec.source.external_path().map(str::to_owned);
             if let (Some(path), Some(rel_slot)) = (stored, region.spec.source.external_relative_path_mut()) {
                 let target = Path::new(&path);
-                if let Some(rel) = compute_project_relative_link_path(project_dir, target) {
-                    *rel_slot = Some(rel);
-                }
+                // `None` when the file is too far away: a leftover path would point at a different file.
+                *rel_slot = compute_project_relative_link_path(project_dir, target);
             }
         }
     }
@@ -109,19 +107,71 @@ pub(crate) fn short_sha256_hex(bytes: &[u8]) -> String {
 
 /// Upsert basename-only `Source File` and `Source Location` constants on a paired [`InfoSheet`].
 ///
+/// Each link keeps its own pair (`Source File`, `Source File 2`, …). A pair that already describes
+/// `source` (or `previous`, when relinking) is updated; anything else, such as a value the user
+/// typed, is left alone and the next free pair is used.
+///
 /// Obeys `SheetOrigin`'s privacy rule: never writes host directory paths into the InfoSheet.
-pub(crate) fn upsert_external_source_info_constants(info: &mut InfoSheet, source: &LinkSource, resolved_range: Option<&str>) {
-    let Some(raw_path) = source.external_path() else {
+pub(crate) fn upsert_external_source_info_constants(
+    info: &mut InfoSheet,
+    source: &LinkSource,
+    previous: Option<&LinkSource>,
+    resolved_range: Option<&str>,
+) {
+    let Some((file, location_key)) = source_identity(source) else {
         return;
     };
-    let basename = extract_source_label(Some(raw_path), "external");
     let location = match source {
         LinkSource::ExternalXlsx { target, .. } => format_xlsx_source_location(target, resolved_range),
-        LinkSource::ExternalDelimitedFile { .. } => String::from("Delimited file"),
-        LinkSource::Clipboard | LinkSource::InternalSheet { .. } => return,
+        _ => location_key.clone(),
     };
-    upsert_text_constant(info, "Source File", &basename);
-    upsert_text_constant(info, "Source Location", &location);
+    let previous = previous.and_then(source_identity);
+    let text = |info: &InfoSheet, key: &str| {
+        let constant = info.constants.iter().find(|c| c.name.trim().eq_ignore_ascii_case(key));
+        constant.map(|c| c.value.display_text().trim().to_owned()).unwrap_or_default()
+    };
+    let slot_names = |n: usize| match n {
+        1 => (String::from("Source File"), String::from("Source Location")),
+        n => (format!("Source File {n}"), format!("Source Location {n}")),
+    };
+    let describes = |(want_file, want_location): &(String, String), n: usize| {
+        let (file_key, location_key) = slot_names(n);
+        let recorded = text(info, &location_key);
+        let same_location = recorded
+            .strip_prefix(want_location.as_str())
+            .is_some_and(|rest| rest.is_empty() || (has_range_suffix(want_location) && rest.starts_with(" (")));
+        text(info, &file_key) == *want_file && same_location
+    };
+    let is_free = |n: usize| {
+        let (file_key, location_key) = slot_names(n);
+        text(info, &file_key).is_empty() && text(info, &location_key).is_empty()
+    };
+    let last = info.constants.len().saturating_add(1);
+    let identity = (file, location_key);
+    let slot = (1..=last)
+        .find(|&n| previous.as_ref().is_some_and(|prev| describes(prev, n)))
+        .or_else(|| (1..=last).find(|&n| describes(&identity, n)))
+        .or_else(|| (1..=last).find(|&n| is_free(n)))
+        .unwrap_or(last);
+    let (file_key, location_key) = slot_names(slot);
+    upsert_text_constant(info, &file_key, &identity.0);
+    upsert_text_constant(info, &location_key, &location);
+}
+
+/// Table and defined-name locations record the resolved range after the name.
+fn has_range_suffix(location: &str) -> bool {
+    location.starts_with("Table: ") || location.starts_with("Name: ")
+}
+
+/// File name and stable location prefix that identify an external source on an info sheet.
+fn source_identity(source: &LinkSource) -> Option<(String, String)> {
+    let file = extract_source_label(Some(source.external_path()?), "external");
+    let location = match source {
+        LinkSource::ExternalXlsx { target: XlsxLinkTarget::DefinedName { name, .. }, .. } => format!("Name: {name}"),
+        LinkSource::ExternalXlsx { target, .. } => target.display_label().replace('$', ""),
+        _ => String::from("Delimited file"),
+    };
+    Some((file, location))
 }
 
 fn format_xlsx_source_location(target: &XlsxLinkTarget, resolved_range: Option<&str>) -> String {
@@ -146,28 +196,6 @@ fn upsert_text_constant(info: &mut InfoSheet, key: &str, raw_value: &str) {
         return;
     }
     info.constants.push(InfoConstant { name: key.to_owned(), value: ConstantValue::Text(clamped), units: None });
-}
-
-/// Apply extracted row titles onto `target` starting at `start_row`, clamping to table row count.
-pub(crate) fn apply_row_titles_to_sheet(target: &mut DataSheet, start_row: usize, row_titles: &[String]) {
-    if row_titles.is_empty() || target.frozen {
-        return;
-    }
-    let slots: &mut Vec<String> = match &mut target.archetype {
-        TableArchetype::Xy(t) => &mut t.row_titles,
-        TableArchetype::Column(t) => &mut t.row_titles,
-        TableArchetype::Grouped(t) => &mut t.row_titles,
-        TableArchetype::Contingency(t) => &mut t.row_titles,
-        TableArchetype::Survival(t) => &mut t.row_titles,
-        TableArchetype::PartsOfWhole(t) => &mut t.slice_labels,
-        TableArchetype::MultipleVariables(t) => &mut t.row_titles,
-        TableArchetype::Nested(t) => &mut t.row_titles,
-    };
-    for (offset, label) in row_titles.iter().enumerate() {
-        if let Some(slot) = slots.get_mut(start_row.saturating_add(offset)) {
-            *slot = truncate_utf8_to_bytes(label.trim(), MAX_TITLE_BYTES).to_owned();
-        }
-    }
 }
 
 /// Format a clear, actionable fail-closed warning/error for uncached Excel formula cells.

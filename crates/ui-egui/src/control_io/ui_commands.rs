@@ -174,7 +174,6 @@ fn dispatch_ui_open_example(app: &mut UiApp, params: &Value) -> Result<Value, Co
 
 fn dispatch_ui_links_refresh_external(app: &mut UiApp, _params: &Value) -> Result<Value, ControlCallError> {
     let outcome = app.execute_command("project.recalculate", json!({ "include_external_links": true })).map_err(ControlCallError::from)?;
-    app.snapshot_authorized_external_link_fingerprints();
     Ok(outcome.payload)
 }
 
@@ -192,38 +191,50 @@ fn dispatch_ui_links_authorize_external(app: &mut UiApp, _params: &Value) -> Res
 }
 
 fn dispatch_ui_links_relink_external(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    let doc = app.document();
-    let explicit_sid = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?.map(curvebook_doc::SheetId::new);
-    let region_id = opt_non_empty_str_param(params, &["region_id"]).map_err(ControlCallError::from)?;
-    let target_sid = explicit_sid
-        .or_else(|| {
-            doc.active_sheet_id
-                .clone()
-                .filter(|id| doc.data_sheet(id).is_some_and(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())))
-        })
-        .or_else(|| doc.data_sheets.iter().find(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())).map(|ds| ds.id.clone()))
-        .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, "no external linked data region found in project")))?;
-    let modal = crate::egui_shell::app_modals::build_relink_external_source_modal(doc, &target_sid, region_id).ok_or_else(|| {
-        ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("no external linked region found on `{target_sid}`")))
-    })?;
+    let (target_sid, region_id) = resolve_target_linked_region(app, params, true)?;
+    let modal =
+        crate::egui_shell::app_modals::build_relink_external_source_modal(app.document(), &target_sid, Some(&region_id)).ok_or_else(|| {
+            ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, format!("no external linked region found on `{target_sid}`")))
+        })?;
     app.canvas_dialogs.active_dialog = crate::dialogs_canvas::ActiveDialog::None;
     app.egui_views.app_modals.shell_action = Some(modal);
-    Ok(json!({ "dialog": "RelinkExternalSource", "open": true, "sheet_id": target_sid.as_str() }))
+    Ok(json!({ "dialog": "RelinkExternalSource", "open": true, "sheet_id": target_sid.as_str(), "region_id": region_id }))
+}
+
+/// Pick the linked region a menu or palette action means: the named one, else the one under the
+/// selection, else the only one on the sheet. Never guesses between several and never leaves the active sheet.
+fn resolve_target_linked_region(app: &UiApp, params: &Value, external_only: bool) -> Result<(curvebook_doc::SheetId, String), ControlCallError> {
+    let not_found = |message: String| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, message));
+    let doc = app.document();
+    let sheet_id = opt_non_empty_str_param(params, &["sheet_id"])
+        .map_err(ControlCallError::from)?
+        .map(curvebook_doc::SheetId::new)
+        .or_else(|| doc.active_sheet_id.clone())
+        .ok_or_else(|| not_found(String::from("no active data sheet")))?;
+    let ds = doc.data_sheet(&sheet_id).ok_or_else(|| not_found(format!("`{sheet_id}` is not a data sheet")))?;
+    let regions: Vec<_> = ds.linked_regions.iter().filter(|r| !external_only || r.spec.source.is_external()).collect();
+    if let Some(named) = opt_non_empty_str_param(params, &["region_id"]).map_err(ControlCallError::from)? {
+        let region = regions.iter().find(|r| r.id == named).ok_or_else(|| not_found(format!("linked region `{named}` not found on `{sheet_id}`")))?;
+        return Ok((sheet_id, region.id.clone()));
+    }
+    let selected = app.grid.active_cell_for_sheet(&sheet_id).map(curvebook_doc::CellCoord::from);
+    let under_selection = selected.and_then(|coord| regions.iter().find(|r| r.owns_coord(coord)));
+    match (under_selection, regions.as_slice()) {
+        (Some(region), _) | (None, [region]) => Ok((sheet_id, region.id.clone())),
+        (None, []) => Err(not_found(format!("sheet \"{}\" has no matching linked region", ds.title))),
+        (None, several) => {
+            let ids: Vec<&str> = several.iter().map(|r| r.id.as_str()).collect();
+            Err(EngineError::with_code(ErrorCode::BadInput, format!("sheet \"{}\" has {} linked regions", ds.title, several.len()))
+                .with_remediation("Select a cell inside the linked region you mean, then try again.")
+                .with_details(json!({ "sheet_id": sheet_id.as_str(), "region_ids": ids }))
+                .into())
+        }
+    }
 }
 
 fn dispatch_ui_links_unlink_region(app: &mut UiApp, params: &Value) -> Result<Value, ControlCallError> {
-    let explicit_sid = opt_non_empty_str_param(params, &["sheet_id"]).map_err(ControlCallError::from)?;
-    let region_id = opt_non_empty_str_param(params, &["region_id"]).map_err(ControlCallError::from)?;
-    let sheet_id = explicit_sid
-        .map(str::to_owned)
-        .or_else(|| app.document().active_sheet_id.as_ref().map(|id| id.as_str().to_owned()))
-        .ok_or_else(|| ControlCallError::from(EngineError::with_code(ErrorCode::NotFound, "no active data sheet to unlink")))?;
-    let mut cmd_params = json!({ "sheet_id": sheet_id, "cells": [], "unlink": true });
-    if let Some(rid) = region_id
-        && let Some(obj) = cmd_params.as_object_mut()
-    {
-        obj.insert(String::from("region_id"), json!(rid));
-    }
+    let (sheet_id, region_id) = resolve_target_linked_region(app, params, false)?;
+    let cmd_params = json!({ "sheet_id": sheet_id.as_str(), "cells": [], "unlink": true, "region_id": region_id });
     let outcome = app.execute_command("table.clearCells", cmd_params).map_err(ControlCallError::from)?;
     Ok(outcome.payload)
 }

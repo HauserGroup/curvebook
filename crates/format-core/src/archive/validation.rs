@@ -10,7 +10,7 @@ use curvebook_doc::{
 };
 
 use crate::error::FormatError;
-use crate::image_asset::validate_image_asset;
+use crate::image_asset::check_stored_image_asset;
 
 use super::MAX_ARCHIVE_FILE_BYTES;
 use super::streaming::decode_and_validate_document_inner;
@@ -130,7 +130,7 @@ pub(super) fn validate_post_parse_document(
         if !seen_asset_ids.insert(asset.asset_id.as_str()) {
             return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
         }
-        validate_image_asset(asset)?;
+        warnings.extend(check_stored_image_asset(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)?);
     }
 
     if validate_checkpoint_entries {
@@ -179,7 +179,7 @@ pub(super) fn validate_project_document_inner(
             if !seen_asset_ids.insert(asset.asset_id.as_str()) {
                 return Err(FormatError::DuplicateEntry { path: asset.asset_id.clone() });
             }
-            validate_image_asset(asset)?;
+            check_stored_image_asset(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)?;
         }
     }
 

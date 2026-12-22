@@ -21,7 +21,7 @@ use curvebook_format_core::archive::{
     parse_bounded_json_outcome, parse_streamed_document_outcome, validate_archive_save_limits, validate_project_document_with_mode,
 };
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportReport, ImportWarning, ImportWarningKind};
-use curvebook_format_core::image_asset::validate_image_asset_parts;
+use curvebook_format_core::image_asset::check_stored_image_asset;
 use curvebook_format_core::zip::{BoundedByteCounter, ZipEntryClass, ZipIndex, ZipLimits, ZipReadOptions};
 use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 
@@ -449,7 +449,7 @@ fn hydrate_embedded_image_assets(zip_index: &mut ZipIndex<'_>, root_prefix: &str
                     max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
                 }));
             }
-            validate_image_asset_parts(&asset.asset_id, asset.media_type, asset.pixel_size, &bytes)?;
+            check_stored_image_asset(&asset.asset_id, asset.media_type, asset.pixel_size, &bytes)?;
             asset.bytes = bytes;
         } else {
             total_asset_bytes = total_asset_bytes.saturating_add(asset.bytes.len());
@@ -459,7 +459,7 @@ fn hydrate_embedded_image_assets(zip_index: &mut ZipIndex<'_>, root_prefix: &str
                     max_bytes: MAX_PROJECT_IMAGE_ASSET_BYTES,
                 }));
             }
-            validate_image_asset_parts(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)?;
+            check_stored_image_asset(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)?;
             if let Some(archived) = entry_bytes
                 && archived != asset.bytes
             {

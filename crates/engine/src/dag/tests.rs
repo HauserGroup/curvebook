@@ -249,7 +249,6 @@ fn topological_order_with_dependents_matches_reference_kahn_on_450_sheet_project
                 target_range: SheetCellRange::default(),
                 provenance_summary: String::from("linked chain"),
                 owned_cells: None,
-                last_refreshed_at: None,
                 source_digest: None,
                 record_source_constants: false,
             })

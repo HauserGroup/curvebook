@@ -443,7 +443,6 @@ fn internal_link_region(link_id: &str, src_sheet: &str, provenance: &str) -> Lin
         target_range: range,
         provenance_summary: provenance.to_owned(),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     }

@@ -318,7 +318,6 @@ pub(crate) fn resolve_hook_preview_with_file(
             curvebook_doc::FileConstantKind::FileName => file_path.and_then(|p| p.file_name()).and_then(|s| s.to_str()).map(str::to_owned),
             curvebook_doc::FileConstantKind::FileStem => file_path.and_then(|p| p.file_stem()).and_then(|s| s.to_str()).map(str::to_owned),
             curvebook_doc::FileConstantKind::CurveBookVersion => Some(env!("CARGO_PKG_VERSION").to_owned()),
-            curvebook_doc::FileConstantKind::SavedDate => None,
             curvebook_doc::FileConstantKind::DataSheetCount => Some(doc.data_sheets.len().to_string()),
             curvebook_doc::FileConstantKind::GraphSheetCount => Some(doc.graph_sheets.len().to_string()),
         };

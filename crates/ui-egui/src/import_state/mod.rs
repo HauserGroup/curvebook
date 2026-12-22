@@ -113,6 +113,9 @@ pub struct ImportState {
     pub xlsx_target_mode: XlsxTargetMode,
     pub selected_xlsx_table: Option<String>,
     pub selected_xlsx_defined_name: Option<String>,
+    /// Worksheet that scopes [`Self::selected_xlsx_defined_name`]; `None` for a workbook-wide name.
+    #[serde(default)]
+    pub selected_xlsx_defined_name_scope: Option<String>,
     pub include_totals_row: bool,
     pub active_preview_sheet_index: usize,
     pub multi_select_sheets: bool,
@@ -181,6 +184,7 @@ impl Default for ImportState {
             xlsx_target_mode: XlsxTargetMode::WorksheetRange,
             selected_xlsx_table: None,
             selected_xlsx_defined_name: None,
+            selected_xlsx_defined_name_scope: None,
             include_totals_row: false,
             active_preview_sheet_index: 0,
             multi_select_sheets: false,

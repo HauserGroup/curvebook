@@ -159,7 +159,7 @@ pub(crate) fn exec_convert_archetype(ctx: &mut Ctx<'_>, p: ConvertArchetypeParam
     validate_project_cell_budget_after_change(doc, Some(&sheet_id), converted.archetype.allocated_cell_slots())?;
     preserve_mappable_incoming_links(&old_ds, &mut converted, &impact.col_plan);
     converted.prune_stale_exclusion_notes();
-    converted.prune_stale_plate_well_origins();
+    converted.prune_stale_cell_metadata();
     if let Some(slot) = doc.data_sheets.get_mut(idx) {
         *slot = converted;
     }

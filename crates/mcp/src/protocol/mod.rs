@@ -1048,7 +1048,11 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "resources/read requires a non-empty string \"uri\"", None);
     };
     run_guarded_rpc(id, "mcp.resources_read", |req_id| {
-        let result = if state.control_port().is_some() { read_live_resource(state, uri) } else { read_resource(state.session().document(), uri) };
+        let result = if state.control_port().is_some() {
+            read_live_resource(state, uri)
+        } else {
+            state.session().with_file_hooks(|| read_resource(state.session().document(), uri))
+        };
         Ok(match result {
             Ok(contents) => JsonRpcResponse::ok(req_id.clone(), json!({ "contents": contents })),
             Err(ResourceError::InvalidUri(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INVALID_PARAMS, msg, None),

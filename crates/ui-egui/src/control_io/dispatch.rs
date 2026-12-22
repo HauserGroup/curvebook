@@ -227,10 +227,10 @@ fn dispatch_command_by_id(
         }
         "command.list" => return Ok(handle_command_list(app)),
         "doc.inspect" => return handle_doc_inspect(app.session().document(), app.session().is_dirty(), app.session().file_path(), &params),
-        "doc.export" => return handle_doc_export(app, &params),
-        "render.svg" => return handle_render_svg(app, &params),
-        "render.pdf" => return handle_render_pdf(app, &params),
-        "render.preview" => return handle_render_preview(app, &params),
+        "doc.export" => return app.session().with_file_hooks(|| handle_doc_export(app, &params)),
+        "render.svg" => return app.session().with_file_hooks(|| handle_render_svg(app, &params)),
+        "render.pdf" => return app.session().with_file_hooks(|| handle_render_pdf(app, &params)),
+        "render.preview" => return app.session().with_file_hooks(|| handle_render_preview(app, &params)),
         "ui.state" | "state.snapshot" => return Ok(handle_ui_state(app)),
         _ => {}
     }

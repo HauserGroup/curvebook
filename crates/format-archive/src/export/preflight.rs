@@ -128,6 +128,9 @@ pub fn preflight_archive_export(doc: &ProjectDocument) -> ExportPreflight {
         if !ds.plate_well_origins.is_empty() {
             unrep_items.push(format!("{} (plate well origin metadata)", ds.title));
         }
+        if ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
+            unrep_items.push(format!("{} (imported X error values)", ds.title));
+        }
     }
     for info in &doc.info_sheets {
         for id in info.linked_data_sheets.iter().skip(1) {

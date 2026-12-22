@@ -127,24 +127,6 @@ pub fn resolve_host_command_route(app: &UiApp, session_file_path: Option<&Path>,
     Ok(HostCommandRoute::engine(base_cmd, json!({})))
 }
 
-fn resolve_external_linked_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id
-        .as_ref()
-        .filter(|id| doc.data_sheet(id).is_some_and(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())))
-        .cloned()
-        .or_else(|| doc.data_sheets.iter().find(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())).map(|ds| ds.id.clone()))
-        .or_else(|| active_data_sheet_id(doc))
-}
-
-fn resolve_linked_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id
-        .as_ref()
-        .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.linked_regions.is_empty()))
-        .cloned()
-        .or_else(|| doc.data_sheets.iter().find(|ds| !ds.linked_regions.is_empty()).map(|ds| ds.id.clone()))
-        .or_else(|| active_data_sheet_id(doc))
-}
-
 fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Result<Option<HostCommandRoute>, String> {
     if let Some(params) = cycling_ui_command_params(app, base_cmd, variant, false) {
         return Ok(Some(HostCommandRoute::ui(base_cmd, params)));
@@ -159,8 +141,8 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "edit.paste" => HostCommandRoute::host("edit.paste"),
         "edit.copyGraphStyle" | "edit.pasteGraphStyle" => HostCommandRoute::ui_sheet(base_cmd, resolve_graph_sheet_id(doc)),
         "ui.links.refreshExternal" | "ui.links.authorizeExternal" => HostCommandRoute::ui(base_cmd, json!({})),
-        "ui.links.relinkExternal" => HostCommandRoute::ui_sheet(base_cmd, resolve_external_linked_sheet_id(doc)),
-        "ui.links.unlinkRegion" => HostCommandRoute::ui_sheet(base_cmd, resolve_linked_sheet_id(doc)),
+        "ui.links.relinkExternal" => HostCommandRoute::ui_sheet(base_cmd, active_data_sheet_id(doc)),
+        "ui.links.unlinkRegion" => HostCommandRoute::ui_sheet(base_cmd, active_data_sheet_id(doc)),
         "table.pasteTranspose" => HostCommandRoute::host("table.pasteTranspose"),
         "toolbar.format" => HostCommandRoute::ui_sheet("ui.inspector.open", resolve_graph_sheet_id(doc)),
         "file.print" => HostCommandRoute::ui_sheet("ui.print.open", resolve_any_sheet_id(doc)),
@@ -277,7 +259,7 @@ fn resolve_table_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str) -> Re
             HostCommandRoute::engine("table.sortRows", build_sort_rows_params(app, "table.sortRows", None))
         }
         "table.pasteLink" => HostCommandRoute::dialog(HostDialogOpener::ImportWizardPasteLink, active_data_sheet_id(doc), None),
-        "table.relinkSource" => HostCommandRoute::ui_sheet("ui.links.relinkExternal", resolve_external_linked_sheet_id(doc)),
+        "table.relinkSource" => HostCommandRoute::ui_sheet("ui.links.relinkExternal", active_data_sheet_id(doc)),
         "table.importXlsx" | "table.importCsv" => HostCommandRoute::dialog(HostDialogOpener::ImportDataPreview, active_data_sheet_id(doc), None),
         "table.importPrism" | "table.importPzfx" => {
             HostCommandRoute::dialog(HostDialogOpener::CommandPalette, active_data_sheet_id(doc), Some(base_cmd))

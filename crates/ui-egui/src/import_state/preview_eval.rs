@@ -253,9 +253,10 @@ impl ImportState {
                 .selected_xlsx_table
                 .as_ref()
                 .map(|name| XlsxLinkTarget::Table { table_name: name.clone(), include_totals_row: self.include_totals_row }),
-            super::XlsxTargetMode::DefinedName => {
-                self.selected_xlsx_defined_name.as_ref().map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: None })
-            }
+            super::XlsxTargetMode::DefinedName => self
+                .selected_xlsx_defined_name
+                .as_ref()
+                .map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: self.selected_xlsx_defined_name_scope.clone() }),
             super::XlsxTargetMode::WorksheetRange => {
                 let selected = self.selected_xlsx_sheet_names();
                 if selected.len() != 1 {
@@ -302,6 +303,7 @@ impl ImportState {
             extract_preamble_info: self.extract_preamble_info,
             table_name,
             defined_name,
+            defined_name_scope: self.selected_xlsx_defined_name_scope.clone(),
             include_totals_row: self.include_totals_row,
         };
 
@@ -642,6 +644,7 @@ impl ImportState {
                     defined_name: (self.xlsx_target_mode == super::XlsxTargetMode::DefinedName)
                         .then(|| self.selected_xlsx_defined_name.clone())
                         .flatten(),
+                    defined_name_scope: self.selected_xlsx_defined_name_scope.clone(),
                     include_totals_row: self.include_totals_row,
                 };
                 let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).ok()?;

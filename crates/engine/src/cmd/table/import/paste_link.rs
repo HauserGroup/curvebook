@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use curvebook_doc::{
     CellCoord, ImportLinkSpec, InternalLinkKind, LinkSource, PlacementMode, ProjectDocument, SheetCellRange, SheetId, SheetSection, XlsxLinkTarget,
 };
-use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxExtractOptions, extract_xlsx_typed_grid, list_xlsx_sheets};
+use curvebook_format::{MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, list_xlsx_sheets};
 use curvebook_transform::{ImportPipelineOptions, ImportPipelineReport};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,7 @@ use crate::cmd::helpers::{
 use crate::cmd::params::deserialize_strict;
 use crate::cmd::project::recalculate_dirty_with_links_and_warnings;
 
+use super::workbook_source::{extract_complete_workbook_source, workbook_warnings};
 use super::{OwnedSourcePayload, apply_pipeline_with_split_info, resolve_initial_link_source_payload};
 
 /// Boxed `.xlsx` shorthand fields for [`PasteLinkParams`] to keep `EngineCommand` compact.
@@ -43,6 +44,9 @@ pub struct PasteLinkXlsxFields {
     /// Shorthand `.xlsx` single-area workbook defined name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xlsx_defined_name: Option<String>,
+    /// Worksheet that owns `xlsx_defined_name` (needed when several worksheets define the same name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xlsx_defined_name_scope: Option<String>,
     /// Include trailing totals row when linking to an Excel Table (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xlsx_include_totals_row: Option<bool>,
@@ -289,7 +293,7 @@ pub(super) fn build_paste_link_spec(
                     include_totals_row: p.xlsx.xlsx_include_totals_row.unwrap_or(false),
                 }
             } else if let Some(ref name) = p.xlsx.xlsx_defined_name {
-                XlsxLinkTarget::DefinedName { name: name.trim().to_owned(), scope_sheet: None }
+                XlsxLinkTarget::DefinedName { name: name.trim().to_owned(), scope_sheet: p.xlsx.xlsx_defined_name_scope.clone() }
             } else {
                 let sheet_name = match p.xlsx.xlsx_sheet.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                     Some(name) => name.to_owned(),
@@ -308,18 +312,6 @@ pub(super) fn build_paste_link_spec(
             let header_rows = p.xlsx.xlsx_header_rows.unwrap_or(1);
             let has_row_titles = p.xlsx.xlsx_has_row_titles.unwrap_or(false);
             let fill_merged_cells = p.xlsx.xlsx_fill_merged_cells.unwrap_or(false);
-            let grid = extract_xlsx_typed_grid(
-                &bytes,
-                &target,
-                &XlsxExtractOptions { skip_rows, header_rows, has_row_titles, fill_merged_cells, include_header_row: header_rows > 0 },
-            )?;
-            if grid.uncached_formula_cells > 0 {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    super::provenance::format_uncached_formulas_message(path, grid.uncached_formula_cells, &grid.uncached_formula_examples),
-                )
-                .with_remediation("Open and save the workbook in Excel or LibreOffice Calc so cached formula values are written, then retry."));
-            }
             let mut src = LinkSource::ExternalXlsx {
                 path: path.to_owned(),
                 relative_path: None,
@@ -329,13 +321,9 @@ pub(super) fn build_paste_link_spec(
                 has_row_titles,
                 fill_merged_cells,
             };
+            let grid = Box::new(extract_complete_workbook_source(&bytes, &src)?);
             policy.normalize_stored_link_source(&mut src)?;
-            preread_payload = Some(OwnedSourcePayload::TypedGrid {
-                rows: grid.rows,
-                row_titles: grid.row_titles,
-                resolved_range: grid.resolved_range,
-                source_digest,
-            });
+            preread_payload = Some(OwnedSourcePayload::Workbook { grid, source_digest });
             src
         } else {
             let raw_bytes = policy.read_binary_file(path, "external link file", MAX_CSV_FILE_BYTES)?;
@@ -470,7 +458,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     let record_source_constants = p.record_source_constants.unwrap_or(spec.source.is_external());
     let (payload_digest, payload_resolved_range) = match &payload {
         OwnedSourcePayload::Delimited { source_digest, .. } => (Some(source_digest.clone()), None),
-        OwnedSourcePayload::TypedGrid { source_digest, resolved_range, .. } => (Some(source_digest.clone()), Some(resolved_range.clone())),
+        OwnedSourcePayload::Workbook { source_digest, grid } => (Some(source_digest.clone()), Some(grid.resolved_range.clone())),
         OwnedSourcePayload::Data { .. } | OwnedSourcePayload::Result(_) => (None, None),
     };
     if let Some(ds) = doc.data_sheets.get_mut(target_idx)
@@ -486,7 +474,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         && let Some(idx) = info_idx
         && let Some(info) = doc.info_sheets.get_mut(idx)
     {
-        super::provenance::upsert_external_source_info_constants(info, &spec.source, payload_resolved_range.as_deref());
+        super::provenance::upsert_external_source_info_constants(info, &spec.source, None, payload_resolved_range.as_deref());
     }
 
     if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
@@ -528,6 +516,9 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     );
     if let Some(path) = spec.source.external_path() {
         let _ = ctx.session.authorize_external_link_path(std::path::Path::new(path))?;
+    }
+    if let OwnedSourcePayload::Workbook { grid, .. } = &payload {
+        link_warnings.extend(workbook_warnings(grid));
     }
     outcome.warnings = link_warnings;
     Ok(outcome)

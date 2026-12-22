@@ -493,9 +493,22 @@ impl DataSheet {
             .map(|entry| entry.well.as_str())
     }
 
+    /// Rewrite the imported format metadata, dropping it when nothing is left.
+    pub fn update_format_metadata(&mut self, update: impl FnOnce(&mut crate::TableFormatMetadata)) {
+        if let Some(fmt) = &mut self.format_metadata {
+            update(fmt);
+            if fmt.is_empty() {
+                self.format_metadata = None;
+            }
+        }
+    }
+
     /// Remove any `plate_well_origins` entry whose target cell is out of bounds or empty, preserving
-    /// origins attached to excluded numeric/text cells (`R17.7`).
-    pub fn prune_stale_plate_well_origins(&mut self) {
+    /// origins attached to excluded numeric/text cells (`R17.7`), and cut imported format metadata
+    /// to the current table shape.
+    pub fn prune_stale_cell_metadata(&mut self) {
+        let (rows, cols) = (self.archetype.row_count(), self.archetype.column_count());
+        self.update_format_metadata(|fmt| fmt.fit_to_table(rows, cols));
         if self.plate_well_origins.is_empty() {
             return;
         }
@@ -606,6 +619,11 @@ impl DataSheet {
                 origin.coord.row = origin.coord.row.saturating_add(insert_rows);
             }
         }
+        let (rows, cols) = (self.archetype.row_count(), self.archetype.column_count());
+        self.update_format_metadata(|fmt| {
+            fmt.insert_rows(start_row, insert_rows);
+            fmt.fit_to_table(rows, cols);
+        });
         for region in &mut self.linked_regions {
             if region.target_range.start.row >= start_row {
                 region.target_range.start.row = region.target_range.start.row.saturating_add(insert_rows);
@@ -657,6 +675,7 @@ impl DataSheet {
             }
             self.plate_well_origins.sort_by_key(|o| o.coord);
         }
+        self.update_format_metadata(|fmt| fmt.select_rows(perm));
         Ok(())
     }
 
@@ -723,14 +742,9 @@ impl DataSheet {
         cloned.prune_stale_exclusion_notes();
         if opts.clear_y_values {
             cloned.plate_well_origins.clear();
-            if let Some(fmt) = &mut cloned.format_metadata {
-                fmt.clear_row_values(!opts.keep_x_values);
-                if fmt.is_empty() {
-                    cloned.format_metadata = None;
-                }
-            }
+            cloned.update_format_metadata(|fmt| fmt.clear_row_values(!opts.keep_x_values));
         } else {
-            cloned.prune_stale_plate_well_origins();
+            cloned.prune_stale_cell_metadata();
         }
         cloned.validate()?;
         Ok(cloned)

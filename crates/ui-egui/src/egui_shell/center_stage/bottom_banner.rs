@@ -102,9 +102,9 @@ pub(super) fn detect_bottom_banner(
         }
     }
 
-    let changed_files = &app.external_link_watch.0.changed_files;
-    if !changed_files.is_empty() && !app.external_link_watch.0.dismissed {
-        return Some(BottomBannerKind::ExternalFileChanged { sheet_id: sheet_id.clone(), files: changed_files.clone() });
+    if !app.external_link_watch.0.changed.is_empty() {
+        let files = app.external_link_watch.0.changed_file_names();
+        return Some(BottomBannerKind::ExternalFileChanged { sheet_id: sheet_id.clone(), files });
     }
 
     let reopen_armed = views.center_stage.reopen_rollup_armed || app.egui_views.center_stage.reopen_rollup_armed;

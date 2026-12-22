@@ -1,20 +1,26 @@
 //! [`UiApp`] preferences, OS adapter helpers, modals, workspace layout, brushing, printing, and shortcuts.
 
+use std::path::{Path, PathBuf};
+
 use curvebook_chart::{PointPt, SourceCellId};
 use curvebook_doc::{ProjectDocument, SheetId, TableKind};
 use curvebook_engine::{CommandOutcome, Session};
 use curvebook_math::SafeClamp;
+use curvebook_platform::fs::FileFingerprint;
 use curvebook_tools::GridCellCoord;
 
 use crate::control_io::PrintSpoolOutput;
 use crate::dialogs_canvas::{ActiveDialog, NoticeKey, NoticeSeverity};
+use crate::egui_shell::app_modals::resolve_external_link_display_path;
 use crate::error::UiError;
 use crate::import_state::SpreadsheetImportRequest;
 use crate::menus::ShortcutExecution;
 use crate::os_integration::{
     ClipboardBundle, GITHUB_FEEDBACK_URL, OsAdapterStatus, PlatformClipboardAdapter, PlatformUrlOpener, validate_external_url,
 };
-use crate::shell_state::{ActiveModalKind, ClipboardAdapterInner, EqIgnore, ImportWarningItem, ImportWarningsState, UiApp, UrlOpenerInner};
+use crate::shell_state::{
+    ActiveModalKind, ClipboardAdapterInner, EqIgnore, ImportWarningItem, ImportWarningsState, UiApp, UrlOpenerInner, same_file_contents,
+};
 use crate::theme::{UiThemeMode, UiThemeSpec};
 use crate::workspace_prefs::{DEFAULT_UI_SCALE, RecentItemsPreferences, UI_SCALE_STEP, WorkspaceLayoutPreferences, WorkspacePreset, clamp_ui_scale};
 use crate::{control_io, egui_shell, i18n, interaction, os_integration, workspace_nav};
@@ -89,22 +95,41 @@ impl UiApp {
         &self.session
     }
 
-    /// Snapshot current on-disk fingerprints for all external link paths already authorized in this session.
-    pub fn snapshot_authorized_external_link_fingerprints(&mut self) {
-        let paths: Vec<std::path::PathBuf> = self.session.authorized_external_link_paths().iter().cloned().collect();
-        let watch = &mut self.external_link_watch.0;
-        watch.fingerprints.clear();
+    /// Record which authorized linked files the project has now read.
+    ///
+    /// A file seen for the first time becomes the baseline. A file that had changed on disk is
+    /// accepted only when every region linked to it was last read from the current contents, so
+    /// importing or relinking one file cannot hide that another one is out of date.
+    pub fn sync_external_link_baselines(&mut self) {
+        let paths: Vec<PathBuf> = self.session.authorized_external_link_paths().iter().cloned().collect();
         for path in paths {
-            let fp = curvebook_platform::fs::FileFingerprint::capture(&path).ok().flatten();
-            watch.fingerprints.insert(path, fp);
+            let current = self.external_link_watch.0.current_contents(&path);
+            let known = self.external_link_watch.0.fingerprints.contains_key(&path);
+            if !known || self.linked_regions_read_contents(&path, current.as_ref()) {
+                let watch = &mut self.external_link_watch.0;
+                watch.changed.remove(&path);
+                watch.dismissed.remove(&path);
+                watch.fingerprints.insert(path, current);
+            }
         }
-        watch.changed_files.clear();
-        watch.dismissed = false;
-        watch.last_probe = None;
+        self.external_link_watch.0.last_probe = None;
+    }
+
+    /// Whether every region linked to `path` was last read from `current`.
+    fn linked_regions_read_contents(&self, path: &Path, current: Option<&FileFingerprint>) -> bool {
+        let Some(current) = current else {
+            return false;
+        };
+        let digest = curvebook_platform::sha256::digest_to_hex(&current.sha256);
+        self.document().data_sheets.iter().flat_map(|ds| &ds.linked_regions).all(|region| {
+            let linked_here = resolve_external_link_display_path(self, &region.spec.source)
+                .is_some_and(|linked| curvebook_platform::fs::paths_refer_to_same_file(Path::new(&linked), path));
+            !linked_here || region.source_digest.as_deref().is_some_and(|read| !read.is_empty() && digest.starts_with(read))
+        })
     }
 
     /// Throttled (>= 5 s) focus-time check for external file modifications among *already-authorized*
-    /// linked files. Never auto-overwrites data; records basenames for a non-destructive banner.
+    /// linked files. Never auto-overwrites data; records the files for a non-destructive banner.
     pub fn probe_authorized_external_links_on_focus(&mut self) -> bool {
         let now = std::time::Instant::now();
         if let Some(last) = self.external_link_watch.0.last_probe
@@ -113,44 +138,30 @@ impl UiApp {
             return false;
         }
         self.external_link_watch.0.last_probe = Some(now);
-        let authorized: Vec<std::path::PathBuf> = self.session.authorized_external_link_paths().iter().cloned().collect();
-        if authorized.is_empty() {
-            return false;
-        }
-        let mut changed = Vec::new();
+        let authorized: Vec<PathBuf> = self.session.authorized_external_link_paths().iter().cloned().collect();
+        let watch = &mut self.external_link_watch.0;
+        watch.changed.retain(|path| authorized.contains(path));
         for path in authorized {
-            let current = curvebook_platform::fs::FileFingerprint::capture(&path).ok().flatten();
-            let entry = self.external_link_watch.0.fingerprints.entry(path.clone());
-            match entry {
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    v.insert(current);
-                }
-                std::collections::hash_map::Entry::Occupied(o) => {
-                    let matches = match (o.get(), &current) {
-                        (Some(prev), Some(curr)) => prev.matches_on_disk(curr),
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    if !matches {
-                        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("linked file").to_owned();
-                        if !changed.contains(&name) {
-                            changed.push(name);
-                        }
-                    }
-                }
+            let current = watch.current_contents(&path);
+            let baseline = watch.fingerprints.entry(path.clone()).or_insert_with(|| current.clone());
+            let unchanged = same_file_contents(baseline.as_ref(), current.as_ref());
+            let dismissed = watch.dismissed.get(&path).is_some_and(|seen| same_file_contents(seen.as_ref(), current.as_ref()));
+            if unchanged || dismissed {
+                watch.changed.remove(&path);
+            } else {
+                watch.changed.insert(path);
             }
         }
-        if !changed.is_empty() {
-            self.external_link_watch.0.changed_files = changed;
-            self.external_link_watch.0.dismissed = false;
-            return true;
-        }
-        false
+        !watch.changed.is_empty()
     }
 
     /// Dismiss the non-destructive external file change banner until the next detected modification.
     pub fn dismiss_external_file_changed_banner(&mut self) {
-        self.external_link_watch.0.dismissed = true;
+        let watch = &mut self.external_link_watch.0;
+        for path in std::mem::take(&mut watch.changed) {
+            let seen = watch.last_seen.get(&path).cloned().flatten();
+            watch.dismissed.insert(path, seen);
+        }
     }
 
     /// Monotonic counter incremented on every mutating engine/workspace transition.

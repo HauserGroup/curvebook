@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus, SheetId};
 use curvebook_engine::EngineError;
+use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{
     self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
     export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
@@ -208,7 +209,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             }
         }
 
-        let summary = export_from_document(&ExportRequest {
+        let export = ExportRequest {
             doc: &loaded.doc,
             out_path,
             format,
@@ -221,7 +222,8 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             experimental: parsed.experimental,
             advanced: parsed.advanced.clone(),
             cancelled: None,
-        })?;
+        };
+        let summary = with_file_hook_path(Some(Path::new(&parsed.input_path)), || export_from_document(&export))?;
 
         if parsed.json {
             let mut combined_warnings = loaded.warnings;

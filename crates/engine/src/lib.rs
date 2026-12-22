@@ -313,9 +313,12 @@ fn invoke_typed_command(
     cancelled: &AtomicBool,
 ) -> Result<CommandOutcome, EngineError> {
     let command_id = command.command_id();
+    let file_path = session.file_path.clone();
     guard::run_guarded(command_id, || {
-        let mut ctx = cmd::Ctx { session, caller, cancelled };
-        command.execute(&mut ctx)
+        curvebook_chart::scales::with_file_hook_path(file_path.as_deref(), || {
+            let mut ctx = cmd::Ctx { session, caller, cancelled };
+            command.execute(&mut ctx)
+        })
     })
 }
 
@@ -1473,7 +1476,15 @@ impl Session {
 
     /// Compile a graph or layout sheet into a resolution-independent [`ChartScene`].
     pub fn render_sheet_scene(&self, sheet_id: &SheetId) -> Result<ChartScene, EngineError> {
-        guard::run_guarded("session.render_sheet_scene", || cmd::helpers::compile_sheet_scene(&self.doc, sheet_id))
+        guard::run_guarded("session.render_sheet_scene", || self.with_file_hooks(|| cmd::helpers::compile_sheet_scene(&self.doc, sheet_id)))
+    }
+
+    /// Run `f` with this session's project file bound to the `{{file:...}}` template hooks.
+    ///
+    /// Commands and [`Self::render_sheet_scene`] do this themselves; hosts that compile or export
+    /// [`Self::document`] directly wrap that work in this scope.
+    pub fn with_file_hooks<R>(&self, f: impl FnOnce() -> R) -> R {
+        curvebook_chart::scales::with_file_hook_path(self.file_path.as_deref(), f)
     }
 }
 

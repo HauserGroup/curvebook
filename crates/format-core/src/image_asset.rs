@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use curvebook_doc::{
     ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX, MAX_IMAGE_PIXELS,
-    ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id, validate_encoded_image_headers,
+    MAX_STORED_IMAGE_WORKING_BYTES, ProjectImageAsset, content_addressed_asset_id, is_valid_asset_id, validate_encoded_image_headers,
 };
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
 
@@ -134,12 +134,33 @@ pub fn ingest_image_asset(bytes: &[u8]) -> Result<ProjectImageAsset, FormatError
 /// Verify an existing [`ProjectImageAsset`]'s ID syntax, size limit, SHA-256 content address,
 /// container header signature, and intrinsic pixel dimensions.
 pub fn validate_image_asset(asset: &ProjectImageAsset) -> Result<(), FormatError> {
-    validate_image_asset_parts(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)
+    verify_asset_integrity(&asset.asset_id, asset.media_type, &asset.bytes)?;
+    validate_encoded_image_headers(&asset.bytes, asset.media_type, MAX_IMAGE_DECODED_BYTES)
+        .map_err(|err| FormatError::UnsupportedFormat { reason: format!("image asset `{}` failed header pre-check: {err}", asset.asset_id) })?;
+    verify_asset_header(&asset.asset_id, asset.media_type, asset.pixel_size, &asset.bytes)
 }
 
-/// Validate image asset metadata and payload bytes directly from a borrowed slice without
-/// allocating or cloning `bytes` upfront.
-pub fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pixel_size: (u32, u32), bytes: &[u8]) -> Result<(), FormatError> {
+/// Check an image that is already part of a project, without deciding whether the project may open.
+///
+/// Damaged or mislabelled payloads are errors, as in [`validate_image_asset`]. An intact picture
+/// that this release will not decode is kept, and the reason is returned: one such picture must not
+/// lock the user out of the tables and analyses around it. Drawing applies the same pre-check
+/// again before any decoder runs.
+pub fn check_stored_image_asset(
+    asset_id: &str,
+    media_type: ImageMimeKind,
+    pixel_size: (u32, u32),
+    bytes: &[u8],
+) -> Result<Option<String>, FormatError> {
+    verify_asset_integrity(asset_id, media_type, bytes)?;
+    if let Err(err) = validate_encoded_image_headers(bytes, media_type, MAX_STORED_IMAGE_WORKING_BYTES) {
+        return Ok(Some(format!("image `{asset_id}` is kept in the project but cannot be drawn: {err}")));
+    }
+    verify_asset_header(asset_id, media_type, pixel_size, bytes)?;
+    Ok(None)
+}
+
+fn verify_asset_integrity(asset_id: &str, media_type: ImageMimeKind, bytes: &[u8]) -> Result<(), FormatError> {
     if !is_valid_asset_id(asset_id) {
         return Err(FormatError::UnsupportedFormat { reason: format!("invalid image asset identifier `{asset_id}`") });
     }
@@ -165,8 +186,10 @@ pub fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pix
             reason: format!("image asset `{asset_id}` declares {media_type:?} but magic bytes are {sniffed:?}"),
         });
     }
-    validate_encoded_image_headers(bytes, media_type, MAX_IMAGE_DECODED_BYTES)
-        .map_err(|err| FormatError::UnsupportedFormat { reason: format!("image asset `{asset_id}` failed header pre-check: {err}") })?;
+    Ok(())
+}
+
+fn verify_asset_header(asset_id: &str, media_type: ImageMimeKind, pixel_size: (u32, u32), bytes: &[u8]) -> Result<(), FormatError> {
     let decoder = bounded_reader(bytes, media_type)
         .into_decoder()
         .map_err(|err| FormatError::UnsupportedFormat { reason: format!("image asset `{asset_id}` header could not be decoded: {err}") })?;
@@ -187,7 +210,7 @@ pub fn validate_image_asset_parts(asset_id: &str, media_type: ImageMimeKind, pix
 mod tests {
     use curvebook_doc::{ImageMimeKind, MAX_PNG_METADATA_CHUNK_BYTES, ProjectImageAsset, content_addressed_asset_id};
 
-    use super::{ingest_image_asset, validate_image_asset};
+    use super::{check_stored_image_asset, ingest_image_asset, validate_image_asset};
     use crate::error::FormatError;
 
     fn classic_tiff_le(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
@@ -221,7 +244,11 @@ mod tests {
             out.push((hs << 4) | vs);
             out.push(0);
         }
-        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+        out.extend_from_slice(&[0xFF, 0xDA, 0x00, 6 + 2 * sampling.len() as u8, sampling.len() as u8]);
+        for i in 0..sampling.len() {
+            out.extend_from_slice(&[(i + 1) as u8, 0]);
+        }
+        out.extend_from_slice(&[0, 0, 0, 0xFF, 0xD9]);
         out
     }
 
@@ -236,6 +263,31 @@ mod tests {
         out.extend_from_slice(b"iCCP");
         out.extend_from_slice(&[0, 0, 0, 0]);
         out
+    }
+
+    #[test]
+    fn stored_images_that_cannot_be_decoded_are_kept_but_damaged_ones_are_errors() {
+        let check = |bytes: &[u8], media_type, size| check_stored_image_asset(&content_addressed_asset_id(bytes), media_type, size, bytes);
+
+        // Pictures 0.3.0 accepted: over the insert budget, within the stored one.
+        let progressive = jpeg_sof(0xC2, 4000, 3000, &[(2, 2), (1, 1), (1, 1)]);
+        let cmyk = jpeg_sof(0xC0, 3000, 3000, &[(1, 1), (1, 1), (1, 1), (1, 1)]);
+        for bytes in [&progressive, &cmyk] {
+            assert!(ingest_image_asset(bytes).is_err(), "inserting keeps the strict budget");
+        }
+        assert_eq!(check(&progressive, ImageMimeKind::Jpeg, (4000, 3000)).unwrap(), None);
+        assert_eq!(check(&cmyk, ImageMimeKind::Jpeg, (3000, 3000)).unwrap(), None);
+
+        // Never decoded, but not a reason to refuse the project either.
+        let jpeg_tiff = classic_tiff_le(&[(256, 4, 1, 64), (257, 4, 1, 64), (259, 3, 1, 7)]);
+        let note = check(&jpeg_tiff, ImageMimeKind::Tiff, (64, 64)).unwrap().expect("undrawable image is reported");
+        assert!(note.contains("cannot be drawn") && note.contains("compression code 7"), "{note}");
+
+        // Integrity stays a hard error.
+        let err = check_stored_image_asset("img-0000000000000000", ImageMimeKind::Jpeg, (4000, 3000), &progressive).unwrap_err();
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("digest mismatch")));
+        let err = check(&progressive, ImageMimeKind::Jpeg, (4000, 3001)).unwrap_err();
+        assert!(matches!(err, FormatError::UnsupportedFormat { ref reason } if reason.contains("pixel_size")));
     }
 
     #[test]

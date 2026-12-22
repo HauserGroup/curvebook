@@ -25,6 +25,11 @@ pub(super) fn build_external_format_metadata(
 
     if let Some(x_err) = extract_date_se_error_cells(inp, row_count) {
         meta.x_error_cells = x_err;
+        warnings.push(ImportWarning::new(
+            ImportWarningKind::MissingMetadata,
+            inp.sheet_uid,
+            format!("X error values (`date_se`) on `{}` are kept in the project but not shown, plotted, analyzed or exported", inp.sheet_uid),
+        ));
     }
     populate_scalar_metadata(inp, &mut meta, warnings);
     collect_axis_and_row_title_metadata(inp, row_count, &mut meta, &mut truncated_ranges);

@@ -388,8 +388,13 @@ fn prism_preserves_date_se_cell_attributes_alignments_sheet_metadata_and_info_al
         .build();
 
     let rep = import_prism_bytes(&zip).unwrap();
-    // Zero dropped date_se warning!
-    assert!(!rep.warnings.iter().any(|w| w.message.contains("date_se")), "unexpected date_se warning: {:?}", rep.warnings);
+    // The X errors are kept, but nothing reads them, so the user is told once.
+    let x_error_notes: Vec<_> = rep.warnings.iter().filter(|w| w.message.contains("date_se")).collect();
+    assert!(
+        matches!(x_error_notes.as_slice(), [w] if w.message.contains("kept in the project but not shown")),
+        "expected one date_se notice: {:?}",
+        rep.warnings
+    );
 
     let ds = &rep.document.data_sheets[0];
     let TableArchetype::Xy(ref xy) = ds.archetype else { panic!("expected Xy") };

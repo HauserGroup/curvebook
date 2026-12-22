@@ -204,7 +204,6 @@ fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataShe
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 2)),
             provenance_summary: String::from("CSV import"),
             owned_cells: None,
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         })
@@ -1323,7 +1322,6 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
         provenance_summary: String::from("CSV link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     })

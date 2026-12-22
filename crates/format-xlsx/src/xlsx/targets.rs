@@ -98,6 +98,8 @@ pub struct XlsxExtractedGrid {
     pub rows: Vec<Vec<Cell>>,
     /// Collapsed column header strings (empty when `header_rows == 0`).
     pub headers: Vec<String>,
+    /// Whether row 0 of `rows` holds column headers (Excel tables can switch their header row off).
+    pub has_header_row: bool,
     /// Extracted row titles when `has_row_titles` is true (aligned with data rows).
     pub row_titles: Vec<String>,
     /// Canonical resolved worksheet/range string (e.g. `"dCt!B4:F24"`).
@@ -305,7 +307,7 @@ pub(super) fn resolve_xlsx_target<'a>(
         }
         XlsxLinkTarget::DefinedName { name, scope_sheet } => {
             let needle = name.trim();
-            let dn = find_defined_name(&manifest.defined_names, needle, scope_sheet.as_deref()).ok_or_else(|| {
+            let dn = find_defined_name(&manifest.defined_names, needle, scope_sheet.as_deref())?.ok_or_else(|| {
                 let available: Vec<&str> = manifest.defined_names.iter().map(|d| d.name.as_str()).collect();
                 FormatError::InvalidPipeline {
                     reason: if available.is_empty() {
@@ -356,6 +358,7 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
         return Ok(XlsxExtractedGrid {
             rows: Vec::new(),
             headers: Vec::new(),
+            has_header_row: false,
             row_titles: Vec::new(),
             resolved_range,
             sheet_name,
@@ -418,6 +421,7 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
                 return Ok(XlsxExtractedGrid {
                     rows: Vec::new(),
                     headers: Vec::new(),
+                    has_header_row: false,
                     row_titles: Vec::new(),
                     resolved_range,
                     sheet_name,
@@ -459,7 +463,8 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
     }
 
     let mut rows = Vec::with_capacity(data_rows.len() + usize::from(opts.include_header_row && !headers.is_empty()));
-    if opts.include_header_row && !headers.is_empty() {
+    let has_header_row = opts.include_header_row && !headers.is_empty();
+    if has_header_row {
         rows.push(headers.iter().map(|h| if h.trim().is_empty() { Cell::empty() } else { Cell::text(h.clone()) }).collect());
     }
     rows.extend(data_rows);
@@ -467,6 +472,7 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
     Ok(XlsxExtractedGrid {
         rows,
         headers,
+        has_header_row,
         row_titles,
         resolved_range,
         sheet_name,
@@ -477,18 +483,31 @@ pub fn extract_xlsx_typed_grid(bytes: &[u8], target: &XlsxLinkTarget, opts: &Xls
     })
 }
 
-fn find_defined_name<'a>(names: &'a [XlsxDefinedNameInfo], needle: &str, scope_sheet: Option<&str>) -> Option<&'a XlsxDefinedNameInfo> {
+fn find_defined_name<'a>(
+    names: &'a [XlsxDefinedNameInfo],
+    needle: &str,
+    scope_sheet: Option<&str>,
+) -> Result<Option<&'a XlsxDefinedNameInfo>, FormatError> {
     if let Some(scope) = scope_sheet.map(str::trim).filter(|s| !s.is_empty()) {
-        return names.iter().find(|d| d.name == needle && d.scope_sheet.as_deref() == Some(scope)).or_else(|| {
+        return Ok(names.iter().find(|d| d.name == needle && d.scope_sheet.as_deref() == Some(scope)).or_else(|| {
             names.iter().find(|d| d.name.eq_ignore_ascii_case(needle) && d.scope_sheet.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(scope)))
-        });
+        }));
     }
-    names
+    let global = names
         .iter()
         .find(|d| d.name == needle && d.local_sheet_id.is_none())
-        .or_else(|| names.iter().find(|d| d.name == needle))
-        .or_else(|| names.iter().find(|d| d.name.eq_ignore_ascii_case(needle) && d.local_sheet_id.is_none()))
-        .or_else(|| names.iter().find(|d| d.name.eq_ignore_ascii_case(needle)))
+        .or_else(|| names.iter().find(|d| d.name.eq_ignore_ascii_case(needle) && d.local_sheet_id.is_none()));
+    if global.is_some() {
+        return Ok(global);
+    }
+    let scoped: Vec<&XlsxDefinedNameInfo> = names.iter().filter(|d| d.name.eq_ignore_ascii_case(needle)).collect();
+    if scoped.len() > 1 {
+        let sheets: Vec<&str> = scoped.iter().filter_map(|d| d.scope_sheet.as_deref()).collect();
+        return Err(FormatError::InvalidPipeline {
+            reason: format!("defined name `{needle}` exists on several worksheets ({}); choose one worksheet for it", sheets.join(", ")),
+        });
+    }
+    Ok(scoped.first().copied())
 }
 
 fn strip_a1_anchors(raw: &str) -> String {
@@ -497,9 +516,7 @@ fn strip_a1_anchors(raw: &str) -> String {
 
 fn parse_single_area_formula(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim().strip_prefix('=').unwrap_or(raw.trim()).trim();
-    if trimmed.is_empty() || trimmed.contains(',') || trimmed.contains('(') || trimmed.contains('[') || trimmed.contains("#REF!") {
-        return None;
-    }
+    let is_plain_reference = |part: &str| !part.contains([',', '(', '[', ' ', '!']) && !part.contains("#REF");
     let (sheet_part, range_part) = if let Some(rest) = trimmed.strip_prefix('\'') {
         let mut sheet = String::new();
         let mut chars = rest.chars().peekable();
@@ -527,12 +544,13 @@ fn parse_single_area_formula(raw: &str) -> Option<(String, String)> {
         let (sheet, range) = trimmed.split_once('!')?;
         let sheet = sheet.trim();
         let range = range.trim();
-        if sheet.is_empty() || range.is_empty() {
+        // Excel quotes every sheet name that holds one of these characters.
+        if !is_plain_reference(sheet) || sheet.is_empty() || range.is_empty() {
             return None;
         }
         (sheet.to_owned(), range.to_owned())
     };
-    if range_part.contains('!') || range_part.contains(' ') {
+    if !is_plain_reference(&range_part) {
         return None;
     }
     let clean_range = strip_a1_anchors(&range_part);

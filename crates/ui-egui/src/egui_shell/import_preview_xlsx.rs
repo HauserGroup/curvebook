@@ -65,7 +65,8 @@ pub(super) fn render_xlsx_target_section(ui: &mut Ui, meta: &mut FrameInspectMet
                 let st = sh.st.to_mut();
                 st.xlsx_target_mode = XlsxTargetMode::DefinedName;
                 if st.selected_xlsx_defined_name.is_none() {
-                    st.selected_xlsx_defined_name = st.xlsx_defined_names.first().map(|d| d.name.clone());
+                    let first = st.xlsx_defined_names.first().cloned();
+                    st.select_xlsx_defined_name(first.as_ref());
                 }
                 sh.dirty = true;
             }
@@ -128,17 +129,17 @@ pub(super) fn render_xlsx_target_section(ui: &mut Ui, meta: &mut FrameInspectMet
         XlsxTargetMode::DefinedName => {
             ui.add_space(tokens.metrics.space_xs);
             let names_snap = sh.st.xlsx_defined_names.clone();
-            let current = sh.st.selected_xlsx_defined_name.clone();
+            let current = (sh.st.selected_xlsx_defined_name.clone(), sh.st.selected_xlsx_defined_name_scope.clone());
             ui.horizontal_wrapped(|row| {
                 row.set_max_width(sh.body_w);
                 for (idx, dn) in names_snap.iter().enumerate() {
-                    let active = current.as_deref() == Some(dn.name.as_str());
+                    let active = current.0.as_deref() == Some(dn.name.as_str()) && current.1 == dn.scope_sheet;
                     let pill_lbl = format!("{} ({}!{})", dn.name, dn.sheet_name, dn.ref_range);
                     let wid = format!("import_preview.xlsx_name.{idx}");
                     let resp = choice_pill(row, tokens, &pill_lbl, active, true);
                     FormCtx::modal(row, tokens, meta).record_modal(&resp, &wid, "radio", &pill_lbl, Some(active.to_string()), true);
                     if resp.clicked() && !active {
-                        sh.st.to_mut().selected_xlsx_defined_name = Some(dn.name.clone());
+                        sh.st.to_mut().select_xlsx_defined_name(Some(dn));
                         sh.dirty = true;
                     }
                 }
