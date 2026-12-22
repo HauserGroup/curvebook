@@ -192,7 +192,7 @@ fn nonlinear_4pl_unknown_interpolation_emits_interpolated_unknowns_tab() {
 
     let interp_tab = res.tabs.iter().find(|t| t.kind == ResultTabKind::InterpolatedUnknowns).expect("InterpolatedUnknowns tab");
     assert_eq!(interp_tab.id, "nonlinear_interpolated");
-    assert_eq!(interp_tab.title, "Interpolated unknowns");
+    assert_eq!(interp_tab.title, "Interpolated Unknowns");
     assert_eq!(
         interp_tab.column_headers,
         vec!["Input", "Interpolated", "Mean-Response CI", "Calibration / Prediction Interval", "Direction", "Dataset"]
@@ -1287,5 +1287,47 @@ fn weighted_objective_detection_and_cleaned_data_row_counts_handle_small_ss_and_
     let mut rs_grp = ResultSheet::new(spec_grp).unwrap();
     append_cleaned_data_tab_and_analyzable_sheet(&mut rs_grp, &sheet_grp, &[]);
     let cleaned_grp = rs_grp.tabs.iter().find(|t| t.id == "cleaned_data").expect("cleaned_data tab");
+    assert_eq!(cleaned_grp.title, "Cleaned Data");
     assert_eq!(cleaned_grp.rows.len(), 4, "Grouped table with empty row_titles must have all 4 rows");
+}
+
+#[test]
+fn result_tab_titles_follow_title_case_i6_2() {
+    // 1. Nonlinear 4PL emits Title Case parameter, derived, goodness-of-fit, and AUC tabs.
+    let xy_nl = build_4pl_sheet_with_unknowns(None);
+    let nl_res = execute_analysis(&make_4pl_spec("res-tc-nl", true), &xy_nl, &HookContext::default()).unwrap();
+    fn tab_title<'a>(rs: &'a curvebook_doc::ResultSheet, id: &str) -> Option<&'a str> {
+        rs.tabs.iter().find(|t| t.id == id).map(|t| t.title.as_str())
+    }
+    assert_eq!(tab_title(&nl_res, "nonlinear_parameters"), Some("Best-Fit Values & Confidence Intervals"));
+    assert_eq!(tab_title(&nl_res, "nonlinear_derived"), Some("Derived Values & Confidence Intervals"));
+    assert_eq!(tab_title(&nl_res, "nonlinear_gof"), Some("Goodness of Fit"));
+    assert_eq!(tab_title(&nl_res, "nonlinear_interpolated"), Some("Interpolated Unknowns"));
+
+    // 2. Simple linear & Deming (Model II) regression emit Title Case summary and interpolated tabs.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+    for (r, (x, y)) in [(1.0, 2.1), (2.0, 4.0), (3.0, 6.2), (4.0, 7.9), (5.0, 10.1)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    xy.data_sets[0].cells[5][0] = Cell::number(5.0);
+    let sheet = DataSheet::new("xy-lin-tc", "Lin", TableArchetype::Xy(xy)).unwrap();
+    let lin_spec = AnalysisSpec::new(
+        "res-tc-lin",
+        "xy-lin-tc",
+        AnalysisKind::LinearRegression(LinearRegressionSpec { interpolate_unknowns: true, ..Default::default() }),
+    )
+    .unwrap();
+    let lin_res = execute_analysis(&lin_spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(tab_title(&lin_res, "linear_summary"), Some("Best-Fit Values"));
+    assert_eq!(tab_title(&lin_res, "linear_interpolated"), Some("Interpolated Unknowns"));
+
+    let dem_spec = AnalysisSpec::new(
+        "res-tc-dem",
+        "xy-lin-tc",
+        AnalysisKind::LinearRegression(LinearRegressionSpec { deming_model_ii: true, ..Default::default() }),
+    )
+    .unwrap();
+    let dem_res = execute_analysis(&dem_spec, &sheet, &HookContext::default()).unwrap();
+    assert_eq!(tab_title(&dem_res, "deming_summary"), Some("Deming (Model II) Linear Regression"));
 }

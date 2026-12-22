@@ -73,7 +73,7 @@ CurveBook adds a results sheet under **Results** in the Navigator on the left, a
 
 Check your numbers:
 
-- On the **Best-fit values & confidence intervals** tab, **LogEC50** is about −7.28.
+- On the **Best-Fit Values & Confidence Intervals** tab, **LogEC50** is about −7.28.
 - On the **Goodness of Fit** tab, **R squared** (*R*²) is about 0.954.
 
 ---
@@ -98,7 +98,7 @@ Now open the results sheet again. You did not need to rerun anything: the fit up
 
 - **LogEC50** is now about −7.00.
 - **R squared** (*R*²) is now about 0.9998.
-- On the **Derived values & confidence intervals** tab, **EC50** is about 9.9 × 10⁻⁸ M, roughly 100 nM.
+- On the **Derived Values & Confidence Intervals** tab, **EC50** is about 9.9 × 10⁻⁸ M, roughly 100 nM.
 
 In a real study, record why you excluded a value. See [Cell exclusions](concepts.md#cell-exclusions).
 

@@ -272,19 +272,23 @@ fn downscale_rgba_lanczos3(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
             let (mut acc, mut wsum) = ([0.0; 4], 0.0);
             for ix in lo..=hi {
                 let w = lanczos3((ix as f64 - center) * inv_sx);
-                let px = src.get((y * sw + ix) * 4..(y * sw + ix) * 4 + 4).ok_or_else(|| String::from("source pixel out of bounds"))?;
-                let pa = f64::from(px[3]) / 255.0;
-                for c in 0..3 {
-                    acc[c] += f64::from(px[c]) * pa * w;
-                }
-                acc[3] += pa * w;
+                let [r, g, b, a] = src
+                    .get((y * sw + ix) * 4..(y * sw + ix) * 4 + 4)
+                    .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                    .ok_or_else(|| String::from("source pixel out of bounds"))?;
+                let pa = f64::from(a) / 255.0;
+                let [ar, ag, ab, aa] = &mut acc;
+                *ar += f64::from(r) * pa * w;
+                *ag += f64::from(g) * pa * w;
+                *ab += f64::from(b) * pa * w;
+                *aa += pa * w;
                 wsum += w;
             }
             if wsum.abs() > 1e-12
                 && let Some(dst) = horiz.get_mut((y * dw + x) * 4..(y * dw + x) * 4 + 4)
             {
-                for c in 0..4 {
-                    dst[c] = acc[c] / wsum;
+                for (d, a) in dst.iter_mut().zip(acc) {
+                    *d = a / wsum;
                 }
             }
         }
@@ -298,18 +302,20 @@ fn downscale_rgba_lanczos3(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
             for iy in lo..=hi {
                 let w = lanczos3((iy as f64 - center) * inv_sy);
                 let px = horiz.get((iy * dw + x) * 4..(iy * dw + x) * 4 + 4).ok_or_else(|| String::from("intermediate pixel out of bounds"))?;
-                for c in 0..4 {
-                    acc[c] += px[c] * w;
+                for (a, &p) in acc.iter_mut().zip(px) {
+                    *a += p * w;
                 }
                 wsum += w;
             }
-            if let Some(dst) = out.get_mut((y * dw + x) * 4..(y * dw + x) * 4 + 4) {
+            if let Some(dst) = out.get_mut((y * dw + x) * 4..(y * dw + x) * 4 + 4).and_then(|s| <&mut [u8; 4]>::try_from(s).ok()) {
                 let norm = if wsum.abs() > 1e-12 { wsum } else { 1.0 };
-                let alpha = clamp_f64_or_lo(acc[3] / norm, 0.0, 1.0);
-                for c in 0..3 {
-                    dst[c] = if alpha > 1e-6 { clamp_f64_or_lo(acc[c] / norm / alpha, 0.0, 255.0).round() as u8 } else { 0 };
+                let [ar, ag, ab, aa] = acc;
+                let alpha = clamp_f64_or_lo(aa / norm, 0.0, 1.0);
+                let [dr, dg, db, da] = dst;
+                for (d, a) in [(dr, ar), (dg, ag), (db, ab)] {
+                    *d = if alpha > 1e-6 { clamp_f64_or_lo(a / norm / alpha, 0.0, 255.0).round() as u8 } else { 0 };
                 }
-                dst[3] = clamp_f64_or_lo(alpha * 255.0, 0.0, 255.0).round() as u8;
+                *da = clamp_f64_or_lo(alpha * 255.0, 0.0, 255.0).round() as u8;
             }
         }
     }

@@ -27,6 +27,13 @@ use curvebook_fit_models::dsl::explicit_fit_budget_exceeded;
 use curvebook_fit_models::error::{FitError, FitStatus};
 use curvebook_fit_models::library::ParametricModel;
 
+fn cmp_obs_sweep(obs: &[ObsRecord], a: usize, b: usize) -> std::cmp::Ordering {
+    match (obs.get(a), obs.get(b)) {
+        (Some(ra), Some(rb)) => ra.ds_local_idx.cmp(&rb.ds_local_idx).then_with(|| ra.point.x0().total_cmp(&rb.point.x0())),
+        _ => a.cmp(&b),
+    }
+}
+
 /// Precompute the per-dataset ascending-X sweep order once per fit when `obs` is not already sorted.
 /// Returns `None` when `obs` is already globally sweep-ordered (zero allocation on the fast path).
 pub(in crate::solver) fn compute_sweep_order(obs: &[ObsRecord]) -> Option<Vec<usize>> {
@@ -34,7 +41,7 @@ pub(in crate::solver) fn compute_sweep_order(obs: &[ObsRecord]) -> Option<Vec<us
         return None;
     }
     let mut order: Vec<usize> = (0..obs.len()).collect();
-    order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
+    order.sort_by(|&a, &b| cmp_obs_sweep(obs, a, b));
     Some(order)
 }
 
@@ -81,27 +88,28 @@ fn eval_predictions_with_flat_params(
     }
     let p_m = layout.p_model;
     let mut eval_count = 0_usize;
-    let mut eval_at = |idx: usize| -> bool {
-        let rec = &obs[idx];
+    let mut eval_at = |idx: usize| -> Option<()> {
+        let rec = obs.get(idx)?;
         if (eval_count & 15) == 0 && (is_cancelled(cancelled) || explicit_fit_budget_exceeded().is_some()) {
-            return false;
+            return None;
         }
         eval_count += 1;
         let start = rec.ds_local_idx * p_m;
-        let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-        let Some(pred) = model.eval(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg) else {
-            return false;
-        };
+        let ds_params = flat_params.get(start..(start + p_m))?;
+        let pred = model.eval(&rec.point.x, ds_params, layout.model_ds_index(rec.ds_local_idx))?;
         if !pred.is_finite() {
-            return false;
+            return None;
         }
-        y_hat_out[idx] = pred;
-        true
+        *y_hat_out.get_mut(idx)? = pred;
+        Some(())
     };
 
     if let Some(order) = sweep_order {
         for &idx in order {
-            if slot_ds.is_none_or(|d| d == obs[idx].ds_local_idx) && !eval_at(idx) {
+            let Some(rec) = obs.get(idx) else {
+                return false;
+            };
+            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && eval_at(idx).is_none() {
                 return false;
             }
         }
@@ -110,7 +118,7 @@ fn eval_predictions_with_flat_params(
 
     if obs_is_sweep_ordered(obs, slot_ds) {
         for (idx, rec) in obs.iter().enumerate() {
-            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && !eval_at(idx) {
+            if slot_ds.is_none_or(|d| d == rec.ds_local_idx) && eval_at(idx).is_none() {
                 return false;
             }
         }
@@ -120,9 +128,9 @@ fn eval_predictions_with_flat_params(
     // Evaluate unsorted observations in per-dataset ascending X order so stateful/ODE sweeps reuse
     // integration trajectories across points while writing back into original observation indices.
     let mut order: Vec<usize> = obs.iter().enumerate().filter(|(_, rec)| slot_ds.is_none_or(|d| d == rec.ds_local_idx)).map(|(i, _)| i).collect();
-    order.sort_by(|&a, &b| obs[a].ds_local_idx.cmp(&obs[b].ds_local_idx).then_with(|| obs[a].point.x0().total_cmp(&obs[b].point.x0())));
+    order.sort_by(|&a, &b| cmp_obs_sweep(obs, a, b));
     for idx in order {
-        if !eval_at(idx) {
+        if eval_at(idx).is_none() {
             return false;
         }
     }
@@ -326,32 +334,35 @@ fn try_analytical_jacobian_subset(
         }
         grad_buf.fill(0.0);
         let start = rec.ds_local_idx * p_m;
+        let ds_params = flat_params.get(start..(start + p_m))?;
         let ds_arg = layout.model_ds_index(rec.ds_local_idx);
-        if !model.grad(&rec.point.x, &flat_params[start..(start + p_m)], ds_arg, &mut grad_buf) {
+        if !model.grad(&rec.point.x, ds_params, ds_arg, &mut grad_buf) {
             return None;
         }
+        let bind_row = layout.bindings.get(rec.ds_local_idx)?;
         if layout.has_relational {
             g_orig_k.fill(0.0);
-            for (p_idx, &g_val) in grad_buf.iter().enumerate().take(p_m) {
-                if let ParamBinding::Free(slot) = layout.bindings[rec.ds_local_idx][p_idx] {
-                    let next_val = g_orig_k[slot] + g_val;
+            for (&g_val, binding) in grad_buf.iter().zip(bind_row.iter()).take(p_m) {
+                if let ParamBinding::Free(slot) = *binding {
+                    let g_slot = g_orig_k.get_mut(slot)?;
+                    let next_val = *g_slot + g_val;
                     if !g_val.is_finite() || !next_val.is_finite() {
                         return None;
                     }
-                    g_orig_k[slot] = next_val;
+                    *g_slot = next_val;
                 }
             }
             layout.apply_chain_rule_grad(&g_orig_k, &mut g_u_k, &theta_orig);
             for (col, &slot) in active_slots.iter().enumerate() {
-                let weighted_g = rec.sqrt_weight * g_u_k[slot];
+                let weighted_g = rec.sqrt_weight * (*g_u_k.get(slot)?);
                 if !weighted_g.is_finite() {
                     return None;
                 }
                 mat_set(&mut j_mat, i, col, weighted_g);
             }
         } else {
-            for (p_idx, &g_val) in grad_buf.iter().enumerate().take(p_m) {
-                if let ParamBinding::Free(slot) = layout.bindings[rec.ds_local_idx][p_idx]
+            for (&g_val, binding) in grad_buf.iter().zip(bind_row.iter()).take(p_m) {
+                if let ParamBinding::Free(slot) = *binding
                     && let Some(col) = slot_to_col.get(slot).copied().flatten()
                 {
                     let next_val = mat_get(&j_mat, i, col) + rec.sqrt_weight * g_val;
@@ -417,36 +428,36 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
         if is_cancelled(cancelled) || dsl_budget_error().is_some() {
             return None;
         }
-        let info = &layout.free_slots[slot];
+        let info = layout.free_slots.get(slot)?;
         let fd_slot_ds = if layout.has_relational { None } else { info.ds_local_idx };
-        let xj = theta[slot];
-        let (lb, ub) = bounds[slot];
+        let xj = *theta.get(slot)?;
+        let (lb, ub) = *bounds.get(slot)?;
         let h_c = fd_step_size(xj, eps_central, lb, ub);
 
         let mut can_plus = h_c > 0.0 && ub.is_none_or(|u| xj + h_c <= u);
         let mut can_minus = h_c > 0.0 && lb.is_none_or(|l| xj - h_c >= l);
 
         if can_plus {
-            work[slot] = xj + h_c;
+            *work.get_mut(slot)? = xj + h_c;
             can_plus = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
             if !can_plus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
                 return None;
             }
         }
         if can_minus {
-            work[slot] = xj - h_c;
+            *work.get_mut(slot)? = xj - h_c;
             can_minus = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut ym);
             if !can_minus && (is_cancelled(cancelled) || dsl_budget_error().is_some()) {
                 return None;
             }
         }
-        work[slot] = xj;
+        *work.get_mut(slot)? = xj;
 
         if can_plus && can_minus {
             let inv_2h = 1.0 / (2.0 * h_c);
-            for (i, rec) in obs.iter().enumerate() {
+            for (i, ((rec, &yp_i), &ym_i)) in obs.iter().zip(yp.iter()).zip(ym.iter()).enumerate() {
                 if fd_slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                    let jv = rec.sqrt_weight * (yp[i] - ym[i]) * inv_2h;
+                    let jv = rec.sqrt_weight * (yp_i - ym_i) * inv_2h;
                     if !jv.is_finite() {
                         return None;
                     }
@@ -468,9 +479,9 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
             if h_f <= 0.0 || lb.is_some_and(|l| x_try < l) || ub.is_some_and(|u| x_try > u) {
                 continue;
             }
-            work[slot] = x_try;
+            *work.get_mut(slot)? = x_try;
             let ok = eval_predictions_ordered_with_sweep(eval, &work, &mut flat_params, fd_slot_ds, effective_order, &mut yp);
-            work[slot] = xj;
+            *work.get_mut(slot)? = xj;
             if ok {
                 found_sign = Some(sign);
                 break;
@@ -481,9 +492,9 @@ pub(in crate::solver) fn compute_jacobian_subset_ordered(
         }
         let sign = found_sign?;
         let inv_h = sign / h_f;
-        for (i, rec) in obs.iter().enumerate() {
+        for (i, ((rec, &yp_i), &y0_i)) in obs.iter().zip(yp.iter()).zip(y_hat0.iter()).enumerate() {
             if fd_slot_ds.is_none_or(|d| d == rec.ds_local_idx) {
-                let jv = rec.sqrt_weight * (yp[i] - y_hat0[i]) * inv_h;
+                let jv = rec.sqrt_weight * (yp_i - y0_i) * inv_h;
                 if !jv.is_finite() {
                     return None;
                 }
@@ -819,7 +830,7 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad(
         return f64::INFINITY;
     }
     let mut max_g_cos = 0.0_f64;
-    for (j, d_j) in diag.iter_mut().enumerate() {
+    for (j, ((d_j, &theta_j), &(lb_j, ub_j))) in diag.iter_mut().zip(theta.iter()).zip(bounds.iter()).enumerate() {
         let cnorm = j_mat.col_norm2(j);
         if !cnorm.is_finite() {
             return f64::INFINITY;
@@ -847,8 +858,8 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad(
             if !cos_j.is_finite() {
                 return f64::INFINITY;
             }
-            let at_lo = bounds[j].0.is_some_and(|l| (theta[j] - l).abs() <= 1e-12 * l.abs().max(f64::MIN_POSITIVE) && cos_j < 0.0);
-            let at_hi = bounds[j].1.is_some_and(|u| (u - theta[j]).abs() <= 1e-12 * u.abs().max(f64::MIN_POSITIVE) && cos_j > 0.0);
+            let at_lo = lb_j.is_some_and(|l| (theta_j - l).abs() <= 1e-12 * l.abs().max(f64::MIN_POSITIVE) && cos_j < 0.0);
+            let at_hi = ub_j.is_some_and(|u| (u - theta_j).abs() <= 1e-12 * u.abs().max(f64::MIN_POSITIVE) && cos_j > 0.0);
             if !at_lo && !at_hi {
                 max_g_cos = max_g_cos.max(cos_j.abs());
             }
@@ -895,10 +906,10 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
         return u_g_cos;
     }
     let theta_orig = layout.u_to_theta(theta_u);
-    let any_child_orig_bound_active = layout.free_slots.iter().enumerate().any(|(j, slot)| {
-        !layout.rel_parents[j].is_empty()
-            && (slot.lower.is_some_and(|l| (theta_orig[j] - l).abs() <= 1e-9 * l.abs().max(f64::MIN_POSITIVE))
-                || slot.upper.is_some_and(|u| (u - theta_orig[j]).abs() <= 1e-9 * u.abs().max(f64::MIN_POSITIVE)))
+    let any_child_orig_bound_active = layout.free_slots.iter().zip(layout.rel_parents.iter()).zip(theta_orig.iter()).any(|((slot, parents), &th)| {
+        !parents.is_empty()
+            && (slot.lower.is_some_and(|l| (th - l).abs() <= 1e-9 * l.abs().max(f64::MIN_POSITIVE))
+                || slot.upper.is_some_and(|u| (u - th).abs() <= 1e-9 * u.abs().max(f64::MIN_POSITIVE)))
     });
     if !any_child_orig_bound_active {
         return u_g_cos;
@@ -906,7 +917,7 @@ pub(in crate::solver) fn update_lm_diag_and_projected_grad_with_layout(
     // If any relational inequality gap is simultaneously active (`u[j] == 0`), keep the `u`-space
     // check so active relational edges cannot be bypassed.
     let any_rel_edge_active =
-        layout.free_slots.iter().enumerate().any(|(j, _)| !layout.rel_parents[j].is_empty() && theta_u.get(j).copied().unwrap_or(0.0) <= 1e-12);
+        layout.rel_parents.iter().enumerate().any(|(j, parents)| !parents.is_empty() && theta_u.get(j).copied().unwrap_or(0.0) <= 1e-12);
     if any_rel_edge_active {
         return u_g_cos;
     }
@@ -1058,7 +1069,10 @@ impl LmSubproblemFactor {
         let r_eq = pqr.r()?;
         let perm = pqr.permutation().to_vec();
         let qtf = pqr.apply_qt(r)?;
-        let qtf_head = qtf[..m].to_vec();
+        let qtf_head = qtf
+            .get(..m)
+            .ok_or_else(|| FitError::InvalidParameter { name: "qtf", reason: "QR projection shorter than leading dimension".to_owned() })?
+            .to_vec();
 
         let p_gn = if rank == k && col_scales.iter().all(|&c| c > 0.0 && c.is_finite()) {
             // Solve R_eq z = qtf_head by back-substitution (matching PivotedQr::solve_basic).
@@ -1070,11 +1084,15 @@ impl LmSubproblemFactor {
                 for (j, &zj) in z.iter().enumerate().take(k).skip(i + 1) {
                     acc.add(-mat_get(&r_eq, i, j) * zj);
                 }
-                z[i] = acc.total() / diag_r;
+                if let Some(zi) = z.get_mut(i) {
+                    *zi = acc.total() / diag_r;
+                }
             }
             let mut p = vec![0.0_f64; k];
-            for (piv_idx, &orig_col) in perm.iter().enumerate() {
-                p[orig_col] = z[piv_idx] / col_scales[orig_col];
+            for (&orig_col, &z_val) in perm.iter().zip(z.iter()) {
+                if let (Some(dst), Some(&cs)) = (p.get_mut(orig_col), col_scales.get(orig_col)) {
+                    *dst = z_val / cs;
+                }
             }
             if p.iter().all(|v| v.is_finite()) {
                 let p_norm = scaled_l2_norm(diag, &p);
@@ -1094,7 +1112,9 @@ impl LmSubproblemFactor {
             for (i, &qi) in qtf_head.iter().enumerate().take(row_end) {
                 g_eq += mat_get(&r_eq, i, c) * qi;
             }
-            (col_scales[orig_j] / diag[orig_j]) * g_eq
+            let cs = col_scales.get(orig_j).copied().unwrap_or(f64::NAN);
+            let dj = diag.get(orig_j).copied().unwrap_or(f64::NAN);
+            (cs / dj) * g_eq
         }));
         let gnorm = if !gn_scale.is_finite() {
             gn_scale
@@ -1174,11 +1194,17 @@ impl LmSubproblemFactor {
         let sqrt_lam = lambda.sqrt();
         for (c, &orig_j) in self.perm.iter().enumerate().take(k) {
             let dj = diag.get(orig_j).copied().unwrap_or(1.0);
-            let cj = self.col_scales[orig_j];
+            let cj = self
+                .col_scales
+                .get(orig_j)
+                .copied()
+                .ok_or_else(|| FitError::InvalidParameter { name: "col_scales", reason: "permutation column index out of bounds".to_owned() })?;
             let lam_dj = sqrt_lam * dj;
             let raw_sj = cj.hypot(lam_dj);
             let sj = if raw_sj > 0.0 && raw_sj.is_finite() { raw_sj } else { 1.0 };
-            ws.col_scales[orig_j] = sj;
+            if let Some(dst) = ws.col_scales.get_mut(orig_j) {
+                *dst = sj;
+            }
             let r_scale = if raw_sj > 0.0 && raw_sj.is_finite() { cj / sj } else { 0.0 };
             let d_scale = lam_dj / sj;
             let row_end = m.min(c + 1);
@@ -1192,8 +1218,12 @@ impl LmSubproblemFactor {
                 mat_set(&mut ws.aug, m + i, orig_j, if i == orig_j { d_scale } else { 0.0 });
             }
         }
-        ws.rhs[..m].copy_from_slice(&self.qtf_head);
-        ws.rhs[m..(m + k)].fill(0.0);
+        if let Some(head) = ws.rhs.get_mut(..m) {
+            head.copy_from_slice(&self.qtf_head);
+        }
+        if let Some(tail) = ws.rhs.get_mut(m..(m + k)) {
+            tail.fill(0.0);
+        }
 
         let qr_res = qr(&ws.aug)?;
         let mut p = qr_res.solve_basic(&ws.rhs)?;
@@ -1238,11 +1268,14 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
     let k = diag.len();
     let mut s = vec![0.0_f64; k];
     for j in 0..k {
-        let orig_j = perm.map_or(j, |pm| pm[j]);
-        let d = diag[orig_j];
-        let dp_unit = (d * p[orig_j]) / p_norm;
+        let orig_j = match perm {
+            Some(pm) => *pm.get(j)?,
+            None => j,
+        };
+        let d = *diag.get(orig_j)?;
+        let dp_unit = (d * (*p.get(orig_j)?)) / p_norm;
         let mut sum = if let Some(cs) = col_scales {
-            let c = cs[orig_j];
+            let c = *cs.get(orig_j)?;
             if !c.is_finite() || c <= 0.0 {
                 return None;
             }
@@ -1257,7 +1290,7 @@ pub(in crate::solver) fn more_r_inv_t_norm_sq(
         if !rjj.is_finite() || rjj.abs() <= 1e-300 {
             return None;
         }
-        s[j] = sum / rjj;
+        *s.get_mut(j)? = sum / rjj;
     }
     let (s_scale, s_ssq) = scaled_sum_squares(s.iter().copied());
     let norm_sq = if !s_scale.is_finite() {
@@ -1326,7 +1359,15 @@ pub(in crate::solver) fn solve_active_face_subproblem(
     let (j_mat, r, diag, theta) = (ctx.j_mat, ctx.w_res, ctx.diag, ctx.theta);
     let n = j_mat.nrows();
     let k = j_mat.ncols();
-    let free_cols: Vec<usize> = (0..k).filter(|&j| !is_bound_actively_blocked(theta[j], unconstrained_step[j], bounds[j])).collect();
+    let free_cols: Vec<usize> = theta
+        .iter()
+        .zip(unconstrained_step.iter())
+        .zip(bounds.iter())
+        .enumerate()
+        .take(k)
+        .filter(|&(_, ((&tj, &sj), &b))| !is_bound_actively_blocked(tj, sj, b))
+        .map(|(j, _)| j)
+        .collect();
     if free_cols.is_empty() || free_cols.len() == k {
         return Ok(None);
     }
@@ -1335,8 +1376,11 @@ pub(in crate::solver) fn solve_active_face_subproblem(
     let mut diag_free = Vec::with_capacity(kf);
     let mut theta_free = Vec::with_capacity(kf);
     for (col_idx, &orig_j) in free_cols.iter().enumerate() {
-        diag_free.push(diag[orig_j]);
-        theta_free.push(theta[orig_j]);
+        let (Some(&dj), Some(&tj)) = (diag.get(orig_j), theta.get(orig_j)) else {
+            return Ok(None);
+        };
+        diag_free.push(dj);
+        theta_free.push(tj);
         for i in 0..n {
             mat_set(&mut j_free, i, col_idx, mat_get(j_mat, i, orig_j));
         }
@@ -1344,8 +1388,10 @@ pub(in crate::solver) fn solve_active_face_subproblem(
     let mut ws_free = LmDampWorkspace::new(n, kf)?;
     let (sub_step, sub_lam) = solve_trust_region_subproblem(&j_free, r, &diag_free, &theta_free, delta, lambda_hint, &mut ws_free)?;
     let mut full_step = vec![0.0_f64; k];
-    for (col_idx, &orig_j) in free_cols.iter().enumerate() {
-        full_step[orig_j] = sub_step[col_idx];
+    for (&orig_j, &sv) in free_cols.iter().zip(sub_step.iter()) {
+        if let Some(dst) = full_step.get_mut(orig_j) {
+            *dst = sv;
+        }
     }
     Ok(Some((full_step, sub_lam)))
 }

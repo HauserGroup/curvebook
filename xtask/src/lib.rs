@@ -1,7 +1,7 @@
 //! Workspace quality gates, packaging helpers, and architectural checks for CurveBook.
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
-#![allow(clippy::indexing_slicing)] // Build/policy CLI scanners with heavy tabular/parser slicing (FA-SEC23-03); string_slice remains denied and all 14 I/O/boundary/app crates enforce workspace indexing_slicing = "deny".
+#![deny(clippy::indexing_slicing)]
 
 mod assets;
 pub mod brands;

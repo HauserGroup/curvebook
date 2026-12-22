@@ -648,7 +648,8 @@ fn sha256_file_hex(path: &Path) -> Result<String, String> {
         if n == 0 {
             break;
         }
-        hasher.update(&buf[..n]);
+        let chunk = buf.get(..n).ok_or_else(|| format!("read `{}` returned {n} > buffer size {}", path.display(), buf.len()))?;
+        hasher.update(chunk);
     }
     let mut out = String::with_capacity(64);
     for b in hasher.finalize() {

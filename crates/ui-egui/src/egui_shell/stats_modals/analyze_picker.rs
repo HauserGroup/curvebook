@@ -1,6 +1,6 @@
 //! `Analyze Data...`, `DuplicateAnalysisPrompt`, and `Change Data Analyzed...` modals (§8.7).
 
-use curvebook_doc::{PValueStackMethod, ProjectDocument, SheetId, TableArchetype, VariableRole};
+use curvebook_doc::{DataSheet, PValueStackMethod, ProjectDocument, SheetId, SubcolumnMode, TableArchetype, TableKind, VariableRole};
 use curvebook_math::SafeClamp;
 use egui::{Context, Id, Key, Modifiers, Ui, Vec2};
 use serde_json::json;
@@ -8,11 +8,12 @@ use serde_json::json;
 use crate::UiApp;
 use crate::dialogs_canvas::{
     ActiveDialog, AnalysisCatalogItem, AnalyzeDialogState, DoseResponseXScale, DuplicateChoice, VariableRoleFilter, catalog_item_by_id,
+    subcolumn_mode_label,
 };
 use crate::egui_shell::AnalyzePickerIntent;
 use crate::i18n::{analysis_summary, analysis_title, normalize_locale, table_kind_label, tr};
 use crate::inspect::ZLayer;
-use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column, source_table_shape};
+use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button, r7_correlation_heatmap_toggle, r10_pcr_outcome_column};
 
 use crate::egui_shell::form_ctx::{FormCtx, RadioItem, SegmentItem, StepperRowSpec};
 use crate::egui_shell::inspect_bridge::ModalCaptureReport;
@@ -1102,8 +1103,7 @@ pub fn render_change_data_analyzed_modal(
                     } else {
                         ControlEnablement::disabled(cand.incompatible_reason.as_deref().unwrap_or("Incompatible table format"))
                     };
-                    let (rows, cols, _) = source_table_shape(doc, Some(&cand.sheet_id));
-                    let lbl = format!("{} [{} — {}×{}]", cand.title, cand.table_kind.label(), rows, cols);
+                    let lbl = format_retarget_candidate_label(doc, &cand.sheet_id, &cand.title, cand.table_kind, locale);
                     if form.modal_radio(&format!("change_data.candidate.{idx}"), &lbl, selected, &en) {
                         intents.push(UiIntent::SelectRetargetSource { target_data_sheet_id: cand.sheet_id.clone() });
                     }
@@ -1165,4 +1165,35 @@ pub fn render_change_data_analyzed_modal(
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
+}
+
+/// Format a spelled-out, localized table structure summary (`"XY table · 20 rows, 7 data sets, 3 replicates"`).
+pub(super) fn format_table_structure_summary(ds: &DataSheet, locale: &str) -> String {
+    let (rows, cols) = (ds.archetype.row_count(), ds.archetype.column_count());
+    let (k, t_word, r_word) = (table_kind_label(locale, ds.kind()), tr(locale, "table.dim.table"), tr(locale, "import_preview.unit.rows"));
+    let col_unit = match &ds.archetype {
+        TableArchetype::Xy(_) | TableArchetype::Grouped(_) | TableArchetype::PartsOfWhole(_) => tr(locale, "table.dim.data_sets"),
+        TableArchetype::Column(_) | TableArchetype::Contingency(_) => tr(locale, "import_preview.unit.columns"),
+        TableArchetype::Survival(_) => tr(locale, "table.dim.cohorts"),
+        TableArchetype::MultipleVariables(_) => tr(locale, "table.dim.variables"),
+        TableArchetype::Nested(_) => tr(locale, "table.dim.groups"),
+    };
+    let tail = match (&ds.archetype, ds.archetype.primary_subcolumn_mode()) {
+        (_, Some(SubcolumnMode::RawReplicates(n))) if n > 1 => format!(", {n} {}", tr(locale, "table.dim.replicates")),
+        (_, Some(SubcolumnMode::Single | SubcolumnMode::RawReplicates(_))) => String::new(),
+        (_, Some(summary)) => format!(" ({})", subcolumn_mode_label(locale, summary)),
+        (TableArchetype::Nested(nt), None) => {
+            let n = nt.groups.iter().map(|g| g.subcolumn_titles.len()).max().unwrap_or(0);
+            if n > 1 { format!(", {n} {}", tr(locale, "table.dim.subcolumns")) } else { String::new() }
+        }
+        (_, None) => String::new(),
+    };
+    format!("{k} {t_word} \u{00b7} {rows} {r_word}, {cols} {col_unit}{tail}")
+}
+
+pub(super) fn format_retarget_candidate_label(doc: &ProjectDocument, sheet_id: &SheetId, title: &str, kind: TableKind, locale: &str) -> String {
+    match doc.data_sheet(sheet_id) {
+        Some(ds) => format!("{title} \u{2014} {}", format_table_structure_summary(ds, locale)),
+        None => format!("{title} \u{2014} {} {}", table_kind_label(locale, kind), tr(locale, "table.dim.table")),
+    }
 }

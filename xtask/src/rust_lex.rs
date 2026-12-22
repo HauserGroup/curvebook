@@ -8,7 +8,7 @@ pub(crate) const fn is_ident_byte(b: u8) -> bool {
 }
 #[must_use]
 pub(crate) fn prev_is_ident(bytes: &[u8], i: usize) -> bool {
-    i > 0 && is_ident_byte(bytes[i - 1])
+    i.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(|&b| is_ident_byte(b))
 }
 #[must_use]
 pub(crate) fn is_word_at(bytes: &[u8], pos: usize, word: &[u8]) -> bool {
@@ -39,8 +39,8 @@ fn skip_block_comment_end(bytes: &[u8], start: usize) -> usize {
 #[must_use]
 pub(crate) fn skip_quoted_string_end(bytes: &[u8], start: usize) -> usize {
     let mut i = start.saturating_add(1);
-    while i < bytes.len() {
-        match bytes[i] {
+    while let Some(&b) = bytes.get(i) {
+        match b {
             b'\\' => i = i.saturating_add(2).min(bytes.len()),
             b'"' => return i + 1,
             _ => i += 1,
@@ -65,7 +65,7 @@ pub(crate) fn find_raw_string_span(bytes: &[u8], start: usize) -> Option<(usize,
     (bytes.get(open_q) == Some(&b'"')).then(|| {
         let prefix_end = open_q + 1;
         let close = (prefix_end..bytes.len())
-            .find(|&i| bytes[i] == b'"' && bytes.get(i + 1..i + 1 + hashes).is_some_and(|s| s.iter().all(|&b| b == b'#')))
+            .find(|&i| bytes.get(i) == Some(&b'"') && bytes.get(i + 1..i + 1 + hashes).is_some_and(|s| s.iter().all(|&b| b == b'#')))
             .map_or(bytes.len(), |i| i + 1 + hashes);
         (prefix_end, close, hashes)
     })
@@ -119,25 +119,29 @@ pub(crate) fn blank_comments_and_literals_both(src: &str, keep_delims: bool) -> 
     let bytes = src.as_bytes();
     let (mut prod, mut keep, mut i) = (Vec::with_capacity(bytes.len()), Vec::with_capacity(bytes.len()), 0usize);
     let emit = |prod: &mut Vec<u8>, keep: &mut Vec<u8>, os: usize, bs: usize, be: usize, ce: usize| {
-        keep.extend_from_slice(&bytes[os..ce]);
-        if keep_delims {
-            prod.extend_from_slice(&bytes[os..bs]);
-            push_blanked(&bytes[bs..be], prod);
-            prod.extend_from_slice(&bytes[be..ce]);
-        } else {
-            push_blanked(&bytes[os..ce], prod);
+        if let Some(full) = bytes.get(os..ce) {
+            keep.extend_from_slice(full);
+            if keep_delims {
+                prod.extend_from_slice(bytes.get(os..bs).unwrap_or(&[]));
+                push_blanked(bytes.get(bs..be).unwrap_or(&[]), prod);
+                prod.extend_from_slice(bytes.get(be..ce).unwrap_or(&[]));
+            } else {
+                push_blanked(full, prod);
+            }
         }
     };
-    while i < bytes.len() {
+    while let Some(&b) = bytes.get(i) {
         if matches!(bytes.get(i..i + 2), Some(b"//" | b"/*")) {
-            let end = if bytes[i + 1] == b'/' {
+            let end = if bytes.get(i + 1) == Some(&b'/') {
                 let e = skip_line_comment_end(bytes, i);
                 e + usize::from(bytes.get(e) == Some(&b'\n'))
             } else {
                 skip_block_comment_end(bytes, i)
             };
-            push_blanked(&bytes[i..end], &mut prod);
-            push_blanked(&bytes[i..end], &mut keep);
+            if let Some(span) = bytes.get(i..end) {
+                push_blanked(span, &mut prod);
+                push_blanked(span, &mut keep);
+            }
             i = end;
         } else if let Some((pe, ce, h)) = find_raw_string_span(bytes, i) {
             emit(&mut prod, &mut keep, i, pe, raw_string_body_end(bytes, pe, ce, h), ce);
@@ -145,14 +149,14 @@ pub(crate) fn blank_comments_and_literals_both(src: &str, keep_delims: bool) -> 
         } else if let Some((qp, eq)) = find_char_literal_span(src, i) {
             emit(&mut prod, &mut keep, i, qp + 1, eq, eq + 1);
             i = eq + 1;
-        } else if bytes[i] == b'"' || (matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'"') && !prev_is_ident(bytes, i)) {
-            let q = i + usize::from(bytes[i] != b'"');
+        } else if b == b'"' || (matches!(b, b'b' | b'c') && bytes.get(i + 1) == Some(&b'"') && !prev_is_ident(bytes, i)) {
+            let q = i + usize::from(b != b'"');
             let ce = skip_quoted_string_end(bytes, q);
-            emit(&mut prod, &mut keep, i, q + 1, ce.saturating_sub(usize::from(ce >= q + 2 && bytes[ce - 1] == b'"')), ce);
+            emit(&mut prod, &mut keep, i, q + 1, ce.saturating_sub(usize::from(ce >= q + 2 && bytes.get(ce - 1) == Some(&b'"'))), ce);
             i = ce;
         } else {
-            prod.push(bytes[i]);
-            keep.push(bytes[i]);
+            prod.push(b);
+            keep.push(b);
             i += 1;
         }
     }
@@ -192,9 +196,9 @@ pub(crate) fn strip_cfg_test_items(code: &str) -> String {
 #[must_use]
 pub(crate) fn find_fn_body_braces(bytes: &[u8], mut p: usize) -> Option<(usize, usize)> {
     let (mut paren, mut bracket, mut angle, mut saw_params) = (0usize, 0usize, 0usize, false);
-    while p < bytes.len() {
+    while let Some(&b) = bytes.get(p) {
         let flat = paren == 0 && bracket == 0 && angle == 0;
-        match bytes[p] {
+        match b {
             b';' if flat => return None,
             b'(' => (saw_params, paren) = (saw_params | flat, paren + 1),
             b')' => paren = paren.saturating_sub(1),
@@ -268,17 +272,17 @@ impl CfgTestSubmoduleCache {
         let norm = rel.replace('\\', "/");
         let Some((crate_prefix, inside_src)) = norm.split_once("/src/") else { return false };
         let (parts, src_root) = (inside_src.split('/').collect::<Vec<_>>(), format!("{crate_prefix}/src"));
-        for depth in (0..parts.len()).rev() {
+        for (depth, &part) in parts.iter().enumerate().rev() {
             let mod_name = if depth + 1 == parts.len() {
-                let Some(stem) = parts[depth].strip_suffix(".rs") else { return false };
+                let Some(stem) = part.strip_suffix(".rs") else { return false };
                 if matches!(stem, "lib" | "main" | "mod") {
                     continue;
                 }
                 stem
             } else {
-                parts[depth]
+                part
             };
-            let dir = if depth == 0 { src_root.clone() } else { format!("{src_root}/{}", parts[..depth].join("/")) };
+            let dir = if depth == 0 { src_root.clone() } else { format!("{src_root}/{}", parts.get(..depth).unwrap_or(&[]).join("/")) };
             let parents =
                 if depth == 0 { [format!("{dir}/lib.rs"), format!("{dir}/main.rs")] } else { [format!("{dir}/mod.rs"), format!("{dir}.rs")] };
             let (mut saw_test, mut saw_prod) = (false, false);
@@ -305,7 +309,7 @@ impl CfgTestSubmoduleCache {
 fn has_external_mod_decl(code: &str, mod_name: &str) -> bool {
     let (bytes, target) = (code.as_bytes(), mod_name.as_bytes());
     code.match_indices("mod").any(|(i, _)| {
-        !prev_is_ident(bytes, i) && (i < 2 || &bytes[i - 2..i] != b"r#") && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace) && {
+        !prev_is_ident(bytes, i) && (i < 2 || bytes.get(i - 2..i) != Some(b"r#")) && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace) && {
             let mut p = skip_ws(bytes, i + 3);
             p += 2 * usize::from(bytes.get(p..p + 2) == Some(b"r#"));
             bytes.get(p..p + target.len()) == Some(target)
@@ -320,8 +324,9 @@ pub(crate) fn for_each_cfg_test_item(code_bytes: &[u8], mut on_item: impl FnMut(
     while i < code_bytes.len() {
         if code_bytes.get(i..i + 2) == Some(b"#[")
             && let Some(close) = find_matching_delim(code_bytes, i + 1, b'[', b']')
-            && std::str::from_utf8(&code_bytes[i + 2..close])
-                .ok()
+            && code_bytes
+                .get(i + 2..close)
+                .and_then(|s| std::str::from_utf8(s).ok())
                 .is_some_and(|s| is_cfg_test_only(&s.chars().filter(|c| !c.is_whitespace()).collect::<String>()))
         {
             let mut body_start = skip_ws(code_bytes, close + 1);
@@ -443,7 +448,7 @@ fn classify_item_decl(bytes: &[u8], mut pos: usize) -> ItemDeclKind {
         while bytes.get(pos).is_some_and(|b| is_ident_byte(*b)) {
             pos += 1;
         }
-        match &bytes[start..pos] {
+        match bytes.get(start..pos).unwrap_or(&[]) {
             b"pub" => {
                 pos = skip_ws(bytes, pos);
                 if bytes.get(pos) == Some(&b'(')
@@ -478,16 +483,16 @@ fn find_item_end(bytes: &[u8], mut pos: usize) -> usize {
     // or shifts, not generics. Stop angle counting after its top-level `=`, and never run to EOF when a
     // flat `;` exists.
     let (has_init, mut in_init, mut first_semi) = (matches!(kind, ItemDeclKind::SemiTerminated | ItemDeclKind::NonItem), false, None);
-    while pos < bytes.len() {
+    while let Some(&b) = bytes.get(pos) {
         let flat = brace == 0 && paren == 0 && bracket == 0 && angle == 0;
         if brace == 0 && paren == 0 && bracket == 0 {
-            match bytes[pos] {
+            match b {
                 b'=' if has_init && angle == 0 && !matches!(bytes.get(pos.wrapping_sub(1)), Some(b'=' | b'!' | b'<' | b'>')) => in_init = true,
                 b';' if first_semi.is_none() => first_semi = Some(pos + 1),
                 _ => {}
             }
         }
-        match bytes[pos] {
+        match b {
             b'{' => {
                 if kind != ItemDeclKind::SemiTerminated && paren == 0 && bracket == 0 && angle == 0 {
                     saw_brace = true;
@@ -589,7 +594,7 @@ impl<'a> RustLexer<'a> {
             let is_outer = self.bytes.get(self.pos + 2) == Some(&b'*') && !matches!(self.bytes.get(self.pos + 3), Some(b'*' | b'/'));
             let end = skip_block_comment_end(self.bytes, self.pos);
             let doc = (is_inner || is_outer).then(|| self.src.get(self.pos + 3..end.saturating_sub(2)).map(|body| (is_inner, body.trim()))).flatten();
-            (self.line, self.pos) = (self.line + count_newlines(&self.bytes[self.pos..end]), end);
+            (self.line, self.pos) = (self.line + count_newlines(self.bytes.get(self.pos..end).unwrap_or(&[])), end);
             return Some(doc);
         }
         None
@@ -599,7 +604,7 @@ impl<'a> RustLexer<'a> {
     /// literal, `Some(false)` for a char literal, or `None` if not at a literal.
     pub(crate) fn try_skip_string_or_char(&mut self) -> Option<bool> {
         if let Some((_, end, _)) = find_raw_string_span(self.bytes, self.pos) {
-            self.line += count_newlines(&self.bytes[self.pos..end]);
+            self.line += count_newlines(self.bytes.get(self.pos..end).unwrap_or(&[]));
             self.pos = end;
             return Some(true);
         }
@@ -608,7 +613,7 @@ impl<'a> RustLexer<'a> {
         if self.peek() == Some(b'"') || is_prefixed_str {
             let q = self.pos + usize::from(is_prefixed_str);
             let end = skip_quoted_string_end(self.bytes, q);
-            self.line += count_newlines(&self.bytes[self.pos..end]);
+            self.line += count_newlines(self.bytes.get(self.pos..end).unwrap_or(&[]));
             self.pos = end;
             return Some(true);
         }
@@ -660,7 +665,7 @@ impl<'a> RustLexer<'a> {
         if self.bytes.get(self.pos..bs) == Some(b"/*") {
             let end = skip_block_comment_end(self.bytes, self.pos);
             let be = if end >= bs + 2 && self.bytes.get(end - 2..end) == Some(b"*/") { end - 2 } else { end };
-            (self.line, self.pos) = (self.line + count_newlines(&self.bytes[self.pos..end]), end);
+            (self.line, self.pos) = (self.line + count_newlines(self.bytes.get(self.pos..end).unwrap_or(&[])), end);
             return Some((sl, self.src.get(bs..be).unwrap_or("")));
         }
         None
@@ -872,7 +877,7 @@ pub(crate) fn strip_trailing_as_cast(s: &str) -> Option<&str> {
             b')' | b']' | b'}' => depth = depth.saturating_sub(1),
             b'a' if depth == 0
                 && b.get(i + 1) == Some(&b's')
-                && (i == 0 || !is_ident_byte(b[i - 1]))
+                && i.checked_sub(1).and_then(|k| b.get(k)).is_none_or(|&prev| !is_ident_byte(prev))
                 && b.get(i + 2).is_none_or(|&n| !is_ident_byte(n)) =>
             {
                 last_as = Some(i)

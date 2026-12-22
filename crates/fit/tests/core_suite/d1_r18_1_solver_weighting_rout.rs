@@ -331,7 +331,7 @@ fn d1_r18_1_rout_identify_count_only_and_cleaned_data_tab() {
     let rs_elim = exec_nl(&sheet, nl_elim);
     assert_eq!(rs_elim.status, ResultStatus::UpToDate);
     assert_eq!(rs_elim.eliminated_outliers.len(), 1);
-    assert!(rs_elim.tabs.iter().any(|t| t.id == "cleaned_data" && t.title == "Cleaned data"));
+    assert!(rs_elim.tabs.iter().any(|t| t.id == "cleaned_data" && t.title == "Cleaned Data"));
     let cleaned_ds = rs_elim.analyzable_data.as_ref().expect("analyzable Cleaned data sheet");
     assert!(
         matches!(&cleaned_ds.archetype, TableArchetype::Xy(cleaned_xy) if cleaned_xy.data_sets[0].cells[13][0].excluded && !cleaned_xy.data_sets[0].cells[0][0].excluded),

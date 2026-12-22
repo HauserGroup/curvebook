@@ -57,24 +57,28 @@ struct WordList {
 
 impl WordList {
     const fn new(plain: &'static str, hyphenated: &'static str) -> Self {
-        let (b, mut mask, mut min_l, mut max_l, mut i) = (plain.as_bytes(), 0u32, usize::MAX, 0usize, 0usize);
-        while i < b.len() {
-            while i < b.len() && b[i] == b' ' {
-                i += 1;
+        let (mut rest, mut mask, mut min_l, mut max_l) = (plain.as_bytes(), 0u32, usize::MAX, 0usize);
+        while let Some((&b, tail)) = rest.split_first() {
+            if b == b' ' {
+                rest = tail;
+                continue;
             }
-            let s = i;
-            while i < b.len() && b[i] != b' ' {
-                i += 1;
+            let first = b;
+            let mut len = 1usize;
+            rest = tail;
+            while let Some((&c, next)) = rest.split_first() {
+                if c == b' ' {
+                    break;
+                }
+                len += 1;
+                rest = next;
             }
-            if i > s {
-                let len = i - s;
-                mask |= 1u32 << (b[s] - b'a');
-                if len < min_l {
-                    min_l = len;
-                }
-                if len > max_l {
-                    max_l = len;
-                }
+            mask |= 1u32 << (first - b'a');
+            if len < min_l {
+                min_l = len;
+            }
+            if len > max_l {
+                max_l = len;
             }
         }
         Self { plain, hyphenated, first_mask: mask, min_len: min_l, max_len: max_l }
@@ -87,7 +91,9 @@ impl WordList {
     #[inline]
     fn find_plain(&self, bytes: &[u8]) -> Option<&'static str> {
         let n = bytes.len();
-        (n >= self.min_len && n <= self.max_len && self.may_start_with(bytes[0]))
+        bytes
+            .first()
+            .is_some_and(|&b0| n >= self.min_len && n <= self.max_len && self.may_start_with(b0))
             .then(|| self.plain.split_ascii_whitespace().find(|w| w.len() == n && w.as_bytes().eq_ignore_ascii_case(bytes)))
             .flatten()
     }
@@ -456,14 +462,13 @@ fn scan_locale_catalog_tsv(path: &str, text: &str, out: &mut Vec<BrandHit>) {
 }
 
 fn dedup_tail_hits(hits: &mut Vec<BrandHit>, from: usize) {
-    let (mut seen, mut i) = (BTreeSet::new(), from);
-    while i < hits.len() {
-        if seen.insert((hits[i].line, hits[i].brand)) {
-            i += 1;
-        } else {
-            hits.remove(i);
-        }
-    }
+    let mut seen = BTreeSet::new();
+    let mut idx = 0usize;
+    hits.retain(|h| {
+        let keep = idx < from || seen.insert((h.line, h.brand));
+        idx += 1;
+        keep
+    });
 }
 
 fn scan_suite_lines_with_scope(path: &str, text: &str, allow_packaged: bool, out: &mut Vec<BrandHit>) {
@@ -538,10 +543,10 @@ fn mask_generated_docs_html_tokens(path: &str, line: &str) -> Option<String> {
 
 fn mask_capped_phrases(line: &str, allowed: &[(&str, usize)], used: &mut [usize], marker: &str) -> Option<String> {
     let (mut work, mut changed) = (line.to_owned(), false);
-    for (idx, &(phrase, cap)) in allowed.iter().enumerate() {
-        while used[idx] < cap {
+    for (&(phrase, cap), count) in allowed.iter().zip(used.iter_mut()) {
+        while *count < cap {
             let Some((before, after)) = work.split_once(phrase) else { break };
-            used[idx] += 1;
+            *count += 1;
             work = format!("{before}{marker}{after}");
             changed = true;
         }
@@ -641,7 +646,8 @@ fn scan_part_subs(
     let (bytes, mut sub_s) = (raw.as_bytes(), rs);
     subs.clear();
     for i in (rs + 1)..re {
-        let (p, c, n) = (bytes[i - 1], bytes[i], bytes.get(i + 1).copied());
+        let (Some(&p), Some(&c)) = (bytes.get(i - 1), bytes.get(i)) else { continue };
+        let n = bytes.get(i + 1).copied();
         if ((p.is_ascii_lowercase() || p.is_ascii_digit()) && c.is_ascii_uppercase())
             || (p.is_ascii_uppercase() && c.is_ascii_uppercase() && n.is_some_and(|x| x.is_ascii_lowercase()))
             || (p.is_ascii_digit() != c.is_ascii_digit())
@@ -651,20 +657,22 @@ fn scan_part_subs(
         }
     }
     if subs.is_empty() {
-        if let Some(w) = list.find_plain(&bytes[rs..re]).filter(|&w| !is_token_match_exempt(raw, w, rs, re, policy)) {
+        if let Some(slice) = bytes.get(rs..re)
+            && let Some(w) = list.find_plain(slice).filter(|&w| !is_token_match_exempt(raw, w, rs, re, policy))
+        {
             on_match(rs, w);
         }
         return;
     }
     subs.push((sub_s, re));
-    for s in 0..subs.len() {
-        let a = subs[s].0;
-        if !list.may_start_with(bytes[a]) {
+    for (s, &(a, _)) in subs.iter().enumerate() {
+        if !bytes.get(a).is_some_and(|&ch| list.may_start_with(ch)) {
             continue;
         }
-        for count in 1..=3.min(subs.len() - s) {
-            let b = subs[s + count - 1].1;
-            if let Some(w) = list.find_plain(&bytes[a..b]).filter(|&w| !is_token_match_exempt(raw, w, a, b, policy)) {
+        for &(_, b) in subs.get(s..(s + 3).min(subs.len())).unwrap_or(&[]) {
+            if let Some(slice) = bytes.get(a..b)
+                && let Some(w) = list.find_plain(slice).filter(|&w| !is_token_match_exempt(raw, w, a, b, policy))
+            {
                 on_match(a, w);
             }
         }
@@ -673,19 +681,20 @@ fn scan_part_subs(
 
 fn scan_joined_parts(raw: &str, parts: &[(usize, usize)], list: &WordList, policy: PrismPolicy<'_>, on_match: &mut impl FnMut(usize, &'static str)) {
     let (bytes, mut buf) = (raw.as_bytes(), [0u8; 16]);
-    for i in 0..parts.len() {
-        let p0 = parts[i];
-        if !list.may_start_with(bytes[p0.0]) {
+    for (i, &p0) in parts.iter().enumerate() {
+        if !bytes.get(p0.0).is_some_and(|&ch| list.may_start_with(ch)) {
             continue;
         }
         let mut len = 0usize;
-        for (k, &(ps, pe)) in parts[i..(i + 3).min(parts.len())].iter().enumerate() {
-            let Some(next) = len.checked_add(pe - ps).filter(|&n| n <= list.max_len && n <= buf.len()) else { break };
-            buf[len..next].copy_from_slice(&bytes[ps..pe]);
+        for (k, &(ps, pe)) in parts.get(i..(i + 3).min(parts.len())).unwrap_or(&[]).iter().enumerate() {
+            let Some(next) = pe.checked_sub(ps).and_then(|d| len.checked_add(d)).filter(|&n| n <= list.max_len && n <= buf.len()) else { break };
+            let (Some(dst), Some(src)) = (buf.get_mut(len..next), bytes.get(ps..pe)) else { break };
+            dst.copy_from_slice(src);
             len = next;
             if k > 0
                 && len >= 4
-                && let Some(w) = list.find_plain(&buf[..len]).filter(|&w| !is_token_match_exempt(raw, w, p0.0, pe, policy))
+                && let Some(slice) = buf.get(..len)
+                && let Some(w) = list.find_plain(slice).filter(|&w| !is_token_match_exempt(raw, w, p0.0, pe, policy))
             {
                 on_match(p0.0, w);
             }
@@ -712,7 +721,9 @@ fn collect_word_matches(
             let mut start = 0usize;
             while let Some(rel) = lower.get(start..).and_then(|s| s.find(word)) {
                 let (pos, end) = (start + rel, start + rel + word.len());
-                if (pos == 0 || !lb[pos - 1].is_ascii_alphanumeric()) && (end == lb.len() || !lb[end].is_ascii_alphanumeric()) {
+                if pos.checked_sub(1).and_then(|k| lb.get(k)).is_none_or(|b| !b.is_ascii_alphanumeric())
+                    && lb.get(end).is_none_or(|b| !b.is_ascii_alphanumeric())
+                {
                     on_match(pos, word);
                 }
                 start = pos + 1;
@@ -720,25 +731,25 @@ fn collect_word_matches(
         }
     }
     let mut idx = 0usize;
-    while idx < bytes.len() {
-        if !bytes[idx].is_ascii_alphanumeric() {
+    while let Some(&b) = bytes.get(idx) {
+        if !b.is_ascii_alphanumeric() {
             idx += 1;
             continue;
         }
         let s0 = idx;
-        while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+        while bytes.get(idx).is_some_and(u8::is_ascii_alphanumeric) {
             idx += 1;
         }
-        if !(idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric)) {
+        if !(matches!(bytes.get(idx), Some(b'_' | b'-')) && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric)) {
             scan_part_subs(raw, (s0, idx), list, policy, subs, &mut on_match);
             continue;
         }
         parts.clear();
         parts.push((s0, idx));
-        while idx < bytes.len() && matches!(bytes[idx], b'_' | b'-') && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric) {
+        while matches!(bytes.get(idx), Some(b'_' | b'-')) && bytes.get(idx + 1).is_some_and(u8::is_ascii_alphanumeric) {
             idx += 1;
             let s = idx;
-            while idx < bytes.len() && bytes[idx].is_ascii_alphanumeric() {
+            while bytes.get(idx).is_some_and(u8::is_ascii_alphanumeric) {
                 idx += 1;
             }
             parts.push((s, idx));
@@ -836,11 +847,13 @@ fn is_import_export_prism_literal(path: &str, src: &str, lit: &ExtractedLiteral)
 }
 
 fn is_prism_extension_token(bytes: &[u8], pos: usize, end: usize) -> bool {
-    if pos == 0 || bytes[pos - 1] != b'.' || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric)) {
+    if pos.checked_sub(1).and_then(|k| bytes.get(k)) != Some(&b'.')
+        || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric))
+    {
         return false;
     }
     let mut i = pos - 1;
-    while i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b'-' | b'.')) {
+    while i.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')) {
         i -= 1;
     }
     !(i >= 3 && bytes.get(i - 3..i) == Some(b"://"))
@@ -849,7 +862,7 @@ fn is_prism_extension_token(bytes: &[u8], pos: usize, end: usize) -> bool {
 fn trailing_ascii_word(s: &str) -> &str {
     let b = s.as_bytes();
     let mut start = b.len();
-    while start > 0 && (b[start - 1].is_ascii_alphanumeric() || b[start - 1] == b'-') {
+    while start.checked_sub(1).and_then(|k| b.get(k)).is_some_and(|&c| c.is_ascii_alphanumeric() || c == b'-') {
         start -= 1;
     }
     s.get(start..).unwrap_or("")

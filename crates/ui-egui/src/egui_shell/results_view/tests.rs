@@ -1171,7 +1171,7 @@ fn se_driven_rounding_in_results_view_preserves_full_precision_tooltip_and_clipb
 
     let tab = ResultTab {
         id: String::from("params"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::MainSummary,
         column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("95% CI")],
         row_labels: vec![String::from("Slope")],
@@ -1350,7 +1350,7 @@ fn results_find_matches_localized_status_text_and_se_aligned_decimals() {
     let mut se_rs = rs.clone();
     se_rs.tabs = vec![ResultTab {
         id: String::from("t-se"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::MainSummary,
         column_headers: vec![String::from("Best-fit value"), String::from("Std. Error")],
         row_labels: vec![String::from("Slope")],

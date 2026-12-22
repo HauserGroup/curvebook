@@ -30,8 +30,8 @@ pub(super) fn scan_xml_text_fragment(source: &str, start_line: usize, raw: &str,
 fn percent_decode_utf8_lossy(input: &str) -> String {
     let bytes = input.as_bytes();
     let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0usize);
-    while i < bytes.len() {
-        if bytes[i] == b'%'
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
             && let (Some(&h), Some(&l)) = (bytes.get(i + 1), bytes.get(i + 2))
             && let (Some(hd), Some(ld)) = (char::from(h).to_digit(16), char::from(l).to_digit(16))
         {
@@ -39,7 +39,7 @@ fn percent_decode_utf8_lossy(input: &str) -> String {
             i += 3;
             continue;
         }
-        out.push(bytes[i]);
+        out.push(b);
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -62,7 +62,7 @@ pub(super) fn decode_base64_for_data_uri(raw: &str) -> Option<Vec<u8>> {
 fn find_data_uri_end(decoded: &str, hit: usize, marker_len: usize, inside_attr: bool) -> usize {
     let bytes = decoded.as_bytes();
     let mut back = hit;
-    while back > 0 && bytes[back - 1].is_ascii_whitespace() {
+    while back.checked_sub(1).and_then(|k| bytes.get(k)).is_some_and(u8::is_ascii_whitespace) {
         back -= 1;
     }
     let closing_delim = match bytes.get(back.saturating_sub(1)).filter(|_| back > 0) {
@@ -79,11 +79,8 @@ fn find_data_uri_end(decoded: &str, hit: usize, marker_len: usize, inside_attr: 
         return after.len();
     }
     let stops: &[char] = if inside_attr { &['"', '\'', ')', ';'] } else { &['"', '\'', ')', '<', '>', ';'] };
-    after
-        .find(stops)
-        .filter(|&sep| after.find(',').is_some_and(|comma| sep > comma))
-        .or_else(|| after.find(&stops[..stops.len() - 1]))
-        .unwrap_or(after.len())
+    let stops_no_semi: &[char] = if inside_attr { &['"', '\'', ')'] } else { &['"', '\'', ')', '<', '>'] };
+    after.find(stops).filter(|&sep| after.find(',').is_some_and(|comma| sep > comma)).or_else(|| after.find(stops_no_semi)).unwrap_or(after.len())
 }
 
 #[derive(Clone, Copy)]
@@ -363,8 +360,9 @@ pub(super) fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize)
         b'(' => {
             *pos += 1;
             let (mut depth, mut raw) = (1usize, Vec::new());
-            while *pos < bytes.len() && depth > 0 {
-                let b = bytes[*pos];
+            while depth > 0
+                && let Some(&b) = bytes.get(*pos)
+            {
                 *pos += 1;
                 match b {
                     b'(' => {
@@ -377,8 +375,11 @@ pub(super) fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize)
                             raw.push(b);
                         }
                     }
-                    b'\\' if *pos < bytes.len() => {
-                        let e = bytes[*pos];
+                    b'\\' => {
+                        let Some(&e) = bytes.get(*pos) else {
+                            raw.push(b);
+                            continue;
+                        };
                         *pos += 1;
                         match e {
                             b'\n' => *line += 1,
@@ -422,8 +423,10 @@ pub(super) fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize)
         b'<' if bytes.get(*pos + 1) != Some(&b'<') => {
             *pos += 1;
             let mut nibs = Vec::new();
-            while *pos < bytes.len() && bytes[*pos] != b'>' {
-                let b = bytes[*pos];
+            while let Some(&b) = bytes.get(*pos) {
+                if b == b'>' {
+                    break;
+                }
                 (*pos, *line) = (*pos + 1, *line + usize::from(b == b'\n'));
                 nibs.extend((b as char).to_digit(16).and_then(|n| u8::try_from(n).ok()));
             }
@@ -440,25 +443,29 @@ pub(super) fn decode_pdf_string(bytes: &[u8], pos: &mut usize, line: &mut usize)
 
 pub fn check_pdf_metadata_checked(source: &str, pdf_bytes: &[u8]) -> Result<Vec<BrandHit>, String> {
     const KEYS: &str = "Creator Producer Title Author Subject Keywords";
-    if !pdf_bytes[..pdf_bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+    let header_len = pdf_bytes.len().min(1024);
+    if !pdf_bytes.get(..header_len).is_some_and(|h| h.windows(5).any(|w| w == b"%PDF-")) {
         return Err(format!("cannot scan {source}: invalid PDF magic header (missing `%PDF-`)"));
     }
     let (mut out, mut line, mut pos) = (Vec::new(), 1usize, 0usize);
-    while pos < pdf_bytes.len() {
-        if pdf_bytes[pos] == b'\n' {
+    while let Some(&b) = pdf_bytes.get(pos) {
+        if b == b'\n' {
             (line, pos) = (line + 1, pos + 1);
-        } else if pdf_bytes[pos] == b'/' {
+        } else if b == b'/' {
             let start = pos + 1;
             pos = start;
-            while pos < pdf_bytes.len()
-                && !pdf_bytes[pos].is_ascii_whitespace()
-                && !matches!(pdf_bytes[pos], b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
-            {
+            while let Some(&c) = pdf_bytes.get(pos) {
+                if c.is_ascii_whitespace() || matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%') {
+                    break;
+                }
                 pos += 1;
             }
-            if std::str::from_utf8(&pdf_bytes[start..pos]).is_ok_and(|k| words_has(KEYS, k)) {
-                while pos < pdf_bytes.len() && matches!(pdf_bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | 0 | 0x0C) {
-                    (line, pos) = (line + usize::from(pdf_bytes[pos] == b'\n'), pos + 1);
+            if pdf_bytes.get(start..pos).is_some_and(|key| std::str::from_utf8(key).is_ok_and(|k| words_has(KEYS, k))) {
+                while let Some(&ws) = pdf_bytes.get(pos) {
+                    if !matches!(ws, b' ' | b'\t' | b'\r' | b'\n' | 0 | 0x0C) {
+                        break;
+                    }
+                    (line, pos) = (line + usize::from(ws == b'\n'), pos + 1);
                 }
                 let val_line = line;
                 if let Some(val) = decode_pdf_string(pdf_bytes, &mut pos, &mut line) {
@@ -466,9 +473,11 @@ pub fn check_pdf_metadata_checked(source: &str, pdf_bytes: &[u8]) -> Result<Vec<
                 }
             }
         } else if pdf_bytes.get(pos..pos + 10) == Some(b"<x:xmpmeta") || pdf_bytes.get(pos..pos + 9) == Some(b"<?xpacket") {
-            let end = pdf_bytes[pos..].windows(9).position(|w| w == b"endstream").map_or(pdf_bytes.len(), |r| pos + r);
-            scan_xml_text_fragment(source, line, &String::from_utf8_lossy(&pdf_bytes[pos..end]), false, &mut out);
-            (line, pos) = (line + count_newlines(&pdf_bytes[pos..end]), end);
+            let tail = pdf_bytes.get(pos..).unwrap_or(&[]);
+            let rel_end = tail.windows(9).position(|w| w == b"endstream").unwrap_or(tail.len());
+            let xmp = tail.get(..rel_end).unwrap_or(tail);
+            scan_xml_text_fragment(source, line, &String::from_utf8_lossy(xmp), false, &mut out);
+            (line, pos) = (line + count_newlines(xmp), pos + rel_end);
         } else {
             pos += 1;
         }

@@ -30,11 +30,9 @@ const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "crates/stats-survival",
     "crates/stats",
     "crates/fit-models",
-    "crates/fit",
     "crates/ui-egui",
     "crates/testkit",
     "tools/interop-corpus",
-    "xtask",
 ];
 const DOC_SCREENSHOTS_REL: &str = "crates/ui-egui/examples/doc_screenshots.rs";
 
@@ -105,29 +103,36 @@ fn check_banned_src_modules(root: &Path, pkg_rel: &str, cache: &mut WorkspaceRsC
         let blanked = file.blanked();
         let bytes = blanked.as_bytes();
         let (mut i, mut line) = (0usize, 1usize);
-        while i < bytes.len() {
-            if bytes[i] == b'\n' {
+        while let Some(&b) = bytes.get(i) {
+            if b == b'\n' {
                 line += 1;
                 i += 1;
                 continue;
             }
             if is_word_at(bytes, i, b"mod")
-                && (i == 0 || (!matches!(bytes[i - 1], b'.' | b'#') && !(i >= 2 && &bytes[i - 2..i] == b"::")))
+                && (i == 0
+                    || (!matches!(i.checked_sub(1).and_then(|k| bytes.get(k)), Some(b'.' | b'#')) && !(i >= 2 && bytes.get(i - 2..i) == Some(b"::"))))
                 && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace)
             {
                 let mut p = i + 3;
-                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
-                    line += usize::from(bytes[p] == b'\n');
+                while let Some(&ws) = bytes.get(p) {
+                    if !ws.is_ascii_whitespace() {
+                        break;
+                    }
+                    line += usize::from(ws == b'\n');
                     p += 1;
                 }
                 let id_start = p;
-                while p < bytes.len() && is_ident_byte(bytes[p]) {
+                while bytes.get(p).is_some_and(|&c| is_ident_byte(c)) {
                     p += 1;
                 }
                 let mod_name = blanked.get(id_start..p).unwrap_or("");
                 let mod_line = line;
-                while p < bytes.len() && bytes[p].is_ascii_whitespace() {
-                    line += usize::from(bytes[p] == b'\n');
+                while let Some(&ws) = bytes.get(p) {
+                    if !ws.is_ascii_whitespace() {
+                        break;
+                    }
+                    line += usize::from(ws == b'\n');
                     p += 1;
                 }
                 if !mod_name.is_empty() && matches!(bytes.get(p), Some(b';' | b'{')) && is_banned_test_stem(mod_name) {
@@ -558,7 +563,7 @@ fn find_lint_escape<'a>(src: &str, lint: &'a str) -> Option<&'a str> {
         let mut s = 0usize;
         while let Some(rel) = compact.get(s..).and_then(|r| r.find(attr)) {
             let (pos, inner_start) = (s + rel, s + rel + attr.len());
-            if (pos == 0 || !is_ident_byte(bytes[pos - 1]))
+            if pos.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&b| !is_ident_byte(b))
                 && let Some(close) = compact.get(inner_start..).and_then(|r| r.find(')'))
             {
                 for item in compact.get(inner_start..inner_start + close).unwrap_or("").split(',') {

@@ -606,7 +606,7 @@ mod tests {
         let num = |value: f64| ResultCell::Number { value, prefix: None, units: None };
         rs.tabs.push(ResultTab {
             id: String::from("best_fit"),
-            title: String::from("Best-fit values & confidence intervals"),
+            title: String::from("Best-Fit Values & Confidence Intervals"),
             kind: ResultTabKind::ParametersAndConfidenceIntervals,
             column_headers: vec![String::from("Best-fit value"), String::from("Std. Error"), String::from("Confidence Interval")],
             row_labels: vec![
