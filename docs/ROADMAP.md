@@ -155,13 +155,13 @@ Closes small self-contained statistical parity items (`D1`) and promotes the two
 Follow-up hardening items distilled from [`docs/audit/ledger.md`](audit/ledger.md) (`CB-831`–`CB-1155`) after the initial preventive gates landed in PR `#423`.
 
 ### R35.1 Remove crate-wide indexing_slicing allows in xtask and crates/fit
-Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (closes the lint escape behind `CB-899` and `CB-1145`) · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: claimed: codex, 2026-12-22, branch refactor/R35.1-deny-indexing-slicing · Status: in progress — claimed: codex, 2026-12-22, branch refactor/R35.1-deny-indexing-slicing · Was: audit systemic-guards follow-up 2026-12-15 (closes the lint escape behind `CB-899` and `CB-1145`) · Depends on: none · Gate: post-Beta (non-blocking)
 
 Eliminate the crate-wide `#![allow(clippy::indexing_slicing)]` escapes in `xtask` and `crates/fit` so out-of-bounds panics in scanners and built-in model evaluators are caught at compile time.
 
-- [ ] Replace unchecked slice/vec indexing in `xtask/src/` with checked `.get(...)` / iterators, switch `xtask/src/lib.rs` to `#![deny(clippy::indexing_slicing)]`, and remove `"xtask"` from `LEGACY_INDEXING_ALLOWLIST` in `xtask/src/layers/lint_policy.rs`.
-- [ ] Replace unchecked slice/vec indexing in `crates/fit/src/` with checked access / iterators, switch `crates/fit/src/lib.rs` to `#![deny(clippy::indexing_slicing)]`, and remove `"crates/fit"` from `LEGACY_INDEXING_ALLOWLIST` in `xtask/src/layers/lint_policy.rs`.
-- [ ] Verify with `cargo xtask layers`, `cargo test -p xtask`, `cargo test -p curvebook-fit`, and `cargo clippy -p xtask -p curvebook-fit --all-targets -- -D warnings`.
+- [x] Replace unchecked slice/vec indexing in `xtask/src/` with checked `.get(...)` / iterators, switch `xtask/src/lib.rs` to `#![deny(clippy::indexing_slicing)]`, and remove `"xtask"` from `LEGACY_INDEXING_ALLOWLIST` in `xtask/src/layers/lint_policy.rs`.
+- [x] Replace unchecked slice/vec indexing in `crates/fit/src/` with checked access / iterators, switch `crates/fit/src/lib.rs` to `#![deny(clippy::indexing_slicing)]`, and remove `"crates/fit"` from `LEGACY_INDEXING_ALLOWLIST` in `xtask/src/layers/lint_policy.rs`.
+- [x] Verify with `cargo xtask layers`, `cargo test -p xtask`, `cargo test -p curvebook-fit`, and `cargo clippy -p xtask -p curvebook-fit --all-targets -- -D warnings`.
 
 ### R35.4 Burn down ALLOWED_TOO_MANY_ARGS_BASELINE with context structs
 Owner: open · Status: todo · Was: audit systemic-guards follow-up 2026-12-15 (burns down `ALLOWED_TOO_MANY_ARGS_BASELINE` from PR `#423`) · Depends on: none · Gate: post-Beta (non-blocking)

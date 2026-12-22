@@ -30,7 +30,6 @@ const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
     "crates/stats-survival",
     "crates/stats",
     "crates/fit-models",
-    "crates/fit",
     "crates/ui-egui",
     "crates/testkit",
     "tools/interop-corpus",
