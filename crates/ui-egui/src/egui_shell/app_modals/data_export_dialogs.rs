@@ -11,7 +11,7 @@ use super::super::form_ctx::{FormCtx, RadioItem};
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 9b. Export All Data Tables: Existing Files Modal (R10.29)
@@ -99,6 +99,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                         selected: false,
                         enabled: true,
                         disabled_reason: None,
+                        role: AppBtnRole::FooterSecondary,
                     };
                     if {
                         let _btn = btn;
@@ -121,7 +122,8 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                         ("modal.cancel", cancel_lbl, false, "cancel", None),
                         ("export_existing_files.keep_both", keep_lbl, true, "keep_both", Some("tooltip.app.csv_export.existing_keep")),
                     ] {
-                        let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None };
+                        let role = if selected { AppBtnRole::Primary } else { AppBtnRole::FooterSecondary };
+                        let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None, role };
                         let resp = match tip_key {
                             Some(k) => {
                                 let _btn = btn;
@@ -255,6 +257,7 @@ pub(super) fn render_csv_export_options_modal(
                             selected: opts.tab_id.is_none(),
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Toggle,
                         },
                         tokens,
                     )
@@ -269,7 +272,15 @@ pub(super) fn render_csv_export_options_modal(
                         if app_button(
                             ui,
                             meta,
-                            AppBtn { widget_id: &wid, label: &tab.title, command_id: None, selected, enabled: true, disabled_reason: None },
+                            AppBtn {
+                                widget_id: &wid,
+                                label: &tab.title,
+                                command_id: None,
+                                selected,
+                                enabled: true,
+                                disabled_reason: None,
+                                role: AppBtnRole::Toggle,
+                            },
                             tokens,
                         )
                         .clicked()
@@ -355,6 +366,7 @@ pub(super) fn render_csv_export_options_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -372,6 +384,7 @@ pub(super) fn render_csv_export_options_modal(
                             selected: true,
                             enabled: target_valid,
                             disabled_reason: (!target_valid).then_some("No eligible sheet available to export"),
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -542,6 +555,7 @@ pub(super) fn render_data_only_export_confirm_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -560,6 +574,7 @@ pub(super) fn render_data_only_export_confirm_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )

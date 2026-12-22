@@ -2124,8 +2124,8 @@ fn b1_r15_gui_09_standalone_pharmacology_transform_y_none_does_not_apply_log10()
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
     click_seq(&mut driver, &["edit.transform.mode.pharmacology", "edit.transform.y_transform.none"])?;
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.none")?, Some(json!("true")));
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!("false")));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.none")?, Some(json!(true)));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!(false)));
     assert_absent(&driver, &["edit.transform.zero_conc_sub", "edit.transform.create_graph"], "pharmacology transform");
 
     driver.click_widget_id("modal.ok")?;
@@ -2157,8 +2157,8 @@ fn b1_r15_gui_10_constant_k_validation_and_commit_time_linear_scale_in_both_mode
     open_transform_modal(&mut driver, "xy-pharma", TransformModalKind::TransformValues)?;
 
     driver.click_widget_id("edit.transform.y_transform.divide_k")?;
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.divide_k")?, Some(json!("true")));
-    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!("false")));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.divide_k")?, Some(json!(true)));
+    assert_eq!(widget_value(&driver, "edit.transform.y_transform.log10")?, Some(json!(false)));
 
     set_textbox(&mut driver, "edit.transform.constant_k", "0")?;
     assert!(driver.state().views.transform_modals.validation_error.is_some());

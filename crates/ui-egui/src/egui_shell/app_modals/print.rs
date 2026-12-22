@@ -14,7 +14,7 @@ use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal_with_close};
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
 // ============================================================================
 // 5. Print & About Modals (§8.14)
@@ -140,36 +140,25 @@ pub(super) fn render_print_modal(
             }
 
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(body_w);
-                FormCtx::modal(ui, tokens, &mut FrameInspectMeta::default())
-                    .label_with_tooltip(tr(normalize_locale(&app.locale), "w5.export.colorspace"), tr(locale, "tooltip.app.print.color_space"));
-                for (lbl, cs, tip_key) in [
-                    ("sRGB", PdfColorSpace::Srgb, "tooltip.app.export.color_srgb"),
-                    ("CMYK", PdfColorSpace::Cmyk, "tooltip.app.export.color_cmyk"),
-                    (tr(locale, "inspector.cvd.grayscale"), PdfColorSpace::Grayscale, "tooltip.app.export.color_gray"),
-                ] {
-                    if {
-                        let _btn = AppBtn {
-                            widget_id: &format!("print.cs.{cs:?}"),
-                            label: lbl,
-                            command_id: None,
-                            selected: pd.job.color_space == cs,
-                            enabled: true,
-                            disabled_reason: None,
-                        };
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, tip_key))
-                    }
-                    .clicked()
-                    {
-                        let mut next = pd.clone();
-                        next.job.color_space = cs;
-                        intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
-                    }
-                }
-            });
+            let mut cs_form = FormCtx::modal(ui, tokens, meta);
+            cs_form.label_with_tooltip(tr(normalize_locale(&app.locale), "w5.export.colorspace"), tr(locale, "tooltip.app.print.color_space"));
+            if let Some(cs) = cs_form.segmented_row([
+                super::super::form_ctx::SegmentItem::new("print.cs.Srgb", "sRGB", PdfColorSpace::Srgb, pd.job.color_space == PdfColorSpace::Srgb)
+                    .with_tooltip(tr(locale, "tooltip.app.export.color_srgb")),
+                super::super::form_ctx::SegmentItem::new("print.cs.Cmyk", "CMYK", PdfColorSpace::Cmyk, pd.job.color_space == PdfColorSpace::Cmyk)
+                    .with_tooltip(tr(locale, "tooltip.app.export.color_cmyk")),
+                super::super::form_ctx::SegmentItem::new(
+                    "print.cs.Grayscale",
+                    tr(locale, "inspector.cvd.grayscale"),
+                    PdfColorSpace::Grayscale,
+                    pd.job.color_space == PdfColorSpace::Grayscale,
+                )
+                .with_tooltip(tr(locale, "tooltip.app.export.color_gray")),
+            ]) {
+                let mut next = pd.clone();
+                next.job.color_space = cs;
+                intents.push(UiIntent::UpdatePrintDialogState(Box::new(next)));
+            }
 
             ui.add_space(4.0);
             let submit_os = pd.submit_to_os;
@@ -214,6 +203,7 @@ pub(super) fn render_print_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         };
                         let (_lbl, _en) = (_btn.label, _btn.enabled);
                         let _resp = app_button(ui, meta, _btn, tokens);
@@ -235,6 +225,7 @@ pub(super) fn render_print_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -245,7 +236,15 @@ pub(super) fn render_print_modal(
                     if app_button(
                         ui,
                         meta,
-                        AppBtn { widget_id: "modal.ok", label: print_lbl, command_id: None, selected: true, enabled: true, disabled_reason: None },
+                        AppBtn {
+                            widget_id: "modal.ok",
+                            label: print_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: true,
+                            disabled_reason: None,
+                            role: AppBtnRole::Primary,
+                        },
                         tokens,
                     )
                     .clicked()

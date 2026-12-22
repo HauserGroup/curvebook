@@ -3,161 +3,42 @@
 //! `gui-layout-spec.md` §9.3).
 
 pub mod stepper;
+mod types;
 
 use curvebook_math::SafeClamp;
 use egui::{Align2, CornerRadius, CursorIcon, FontId, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde_json::json;
 
-use crate::grid_view::parse_localized_number_input;
 use crate::i18n::LocalePreset;
 use crate::inspect::ZLayer;
 
+use super::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use super::{FrameInspectEntryInput, FrameInspectMeta, Tokens};
 
 pub use stepper::{
     FONT_SIZE_STOPS, MARKER_SIZE_STOPS, MAX_STEP_COUNT, STROKE_WIDTH_STOPS, parse_relative_percent_draft, step_through_stops, step_to_multiple,
 };
+use types::format_display_number;
+pub use types::{ScrubUnitFieldState, ScrubUnitKind, parse_scrub_text_input};
 
-const POINTS_PER_INCH: f64 = 72.0;
-const MM_PER_INCH: f64 = 25.4;
-
-/// Physical or dimensionless unit attached to a scrubbable numeric spinner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ScrubUnitKind {
-    #[default]
-    Points,
-    Millimeters,
-    Inches,
-    Percent,
-    Generic,
+const fn scrub_tooltip_mode(z_layer: ZLayer) -> super::ui_kit::TooltipMode {
+    if matches!(z_layer, ZLayer::ModalDialog) { super::ui_kit::TooltipMode::ModalAlwaysOpen } else { super::ui_kit::TooltipMode::Standard }
 }
 
-impl ScrubUnitKind {
-    /// Length units offered by physical size converters (`Points`, `Millimeters`, `Inches`).
-    pub const LENGTH_UNITS: [Self; 3] = [Self::Points, Self::Millimeters, Self::Inches];
-
-    /// Display suffix rendered next to the numeric readout.
-    #[must_use]
-    pub const fn suffix(self) -> &'static str {
-        match self {
-            Self::Points => "pt",
-            Self::Millimeters => "mm",
-            Self::Inches => "in",
-            Self::Percent => "%",
-            Self::Generic => "",
-        }
-    }
-
-    /// Return `true` when this unit converts freely among `pt`, `mm`, and `in`.
-    #[must_use]
-    pub const fn is_length(self) -> bool {
-        matches!(self, Self::Points | Self::Millimeters | Self::Inches)
-    }
-
-    /// Parse a trailing unit suffix token (`pt`, `mm`, `in`, `%`) case-insensitively.
-    #[must_use]
-    pub fn parse_suffix(token: &str) -> Option<Self> {
-        match token.trim().to_ascii_lowercase().as_str() {
-            "pt" | "pts" | "point" | "points" => Some(Self::Points),
-            "mm" | "millimeter" | "millimeters" => Some(Self::Millimeters),
-            "in" | "inch" | "inches" | "\"" => Some(Self::Inches),
-            "%" | "pct" | "percent" => Some(Self::Percent),
-            _ => None,
-        }
-    }
-
-    /// Convert a quantity expressed in `self` into typographic points (`pt`).
-    #[must_use]
-    pub fn to_points(self, value: f64) -> f64 {
-        match self {
-            Self::Points | Self::Percent | Self::Generic => value,
-            Self::Millimeters => value * (POINTS_PER_INCH / MM_PER_INCH),
-            Self::Inches => value * POINTS_PER_INCH,
-        }
-    }
-
-    /// Convert a quantity expressed in typographic points (`pt`) into `self`.
-    #[must_use]
-    pub fn from_points(self, points: f64) -> f64 {
-        match self {
-            Self::Points | Self::Percent | Self::Generic => points,
-            Self::Millimeters => points * (MM_PER_INCH / POINTS_PER_INCH),
-            Self::Inches => points / POINTS_PER_INCH,
-        }
-    }
-
-    /// Convert `value` from `self` to `target` (preserving dimensionless values when either is non-length).
-    #[must_use]
-    pub fn convert(self, value: f64, target: Self) -> f64 {
-        if self == target || !self.is_length() || !target.is_length() {
-            return value;
-        }
-        target.from_points(self.to_points(value))
-    }
-
-    /// Cycle to the next length unit (`Points` -> `Millimeters` -> `Inches` -> `Points`).
-    #[must_use]
-    pub const fn next_length_unit(self) -> Self {
-        match self {
-            Self::Points => Self::Millimeters,
-            Self::Millimeters => Self::Inches,
-            Self::Inches => Self::Points,
-            other => other,
-        }
-    }
+fn scrub_invalid_err_key(widget_id: &str) -> Id {
+    Id::unique(("scrub_unit_invalid_err", widget_id))
 }
 
-/// Per-widget buffered draft and pointer-scrub state for `render_scrub_unit_field`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ScrubUnitFieldState {
-    pub unit: ScrubUnitKind,
-    pub editing: bool,
-    pub draft_text: String,
-    pub dragging: bool,
-    /// `true` while buffered keyboard arrow stepping is active (`R17.10`, `#125`).
-    /// The widget owns no timer; callers own pause timing and boundary flushes.
-    pub stepping: bool,
-    pub drag_anchor_value: f64,
-    pub drag_current_value: f64,
-    pub drag_accum_dx_pt: f32,
-    pub last_committed_value: Option<f64>,
+fn clear_scrub_invalid_error(ctx: &egui::Context, widget_id: &str) {
+    ctx.data_mut(|d| d.remove::<String>(scrub_invalid_err_key(widget_id)));
 }
 
-impl Default for ScrubUnitFieldState {
-    fn default() -> Self {
-        Self::new(ScrubUnitKind::Points)
-    }
+fn set_scrub_invalid_error(ctx: &egui::Context, widget_id: &str, msg: String) {
+    ctx.data_mut(|d| d.insert_temp(scrub_invalid_err_key(widget_id), msg));
 }
 
-impl ScrubUnitFieldState {
-    /// Create a fresh buffered spinner state initialized with `unit`.
-    #[must_use]
-    pub const fn new(unit: ScrubUnitKind) -> Self {
-        Self {
-            unit,
-            editing: false,
-            draft_text: String::new(),
-            dragging: false,
-            stepping: false,
-            drag_anchor_value: 0.0,
-            drag_current_value: 0.0,
-            drag_accum_dx_pt: 0.0,
-            last_committed_value: None,
-        }
-    }
-
-    /// Clear buffered keyboard stepping state after an external flush or cancel.
-    pub const fn clear_stepping(&mut self) {
-        self.stepping = false;
-    }
-
-    /// Reset transient draft when an external model value changes outside active drag/text/step editing.
-    pub fn sync_external(&mut self, value: f64) {
-        if !self.editing && !self.dragging && !self.stepping {
-            self.drag_anchor_value = value;
-            self.drag_current_value = value;
-        }
-    }
+fn get_scrub_invalid_error(ctx: &egui::Context, widget_id: &str) -> Option<String> {
+    ctx.data(|d| d.get_temp::<String>(scrub_invalid_err_key(widget_id)))
 }
 
 /// Visual and behavioral configuration for `render_scrub_unit_field`.
@@ -262,6 +143,11 @@ fn render_scrub_text_editor(
             })
         })
         .inner;
+    let clean_lbl = cfg.label.trim_end_matches([':', '：', ' ']);
+    let edit_a11y = if state.unit.suffix().is_empty() { clean_lbl.to_owned() } else { format!("{clean_lbl} ({})", state.unit.suffix()) };
+    if !edit_a11y.trim().is_empty() {
+        ui.ctx().accesskit_node_builder(edit.id, |node| node.set_label(edit_a11y));
+    }
     if ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_edit_flag)).unwrap_or(false) {
         edit.request_focus();
         ui.ctx().data_mut(|d| d.remove::<bool>(bounds.focus_edit_flag));
@@ -272,6 +158,7 @@ fn render_scrub_text_editor(
         state.editing = false;
         state.draft_text.clear();
         state.drag_current_value = bounds.clamped_in;
+        clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
         *step_cancelled = true;
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
         ui.ctx().request_repaint();
@@ -279,10 +166,12 @@ fn render_scrub_text_editor(
         let relative_pct = (state.unit != ScrubUnitKind::Percent)
             .then(|| parse_relative_percent_draft(&state.draft_text, state.drag_anchor_value, preset, bounds.min_val, bounds.max_val))
             .flatten();
+        let mut parsed_ok = false;
         if let Some(finalized) = relative_pct {
             state.drag_current_value = finalized;
             state.last_committed_value = Some(finalized);
             *committed_value = Some(finalized);
+            parsed_ok = true;
         } else if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
             let converted = match typed_unit {
                 Some(u) if u.is_length() && state.unit.is_length() => u.convert(parsed_val, state.unit),
@@ -293,7 +182,15 @@ fn render_scrub_text_editor(
                 state.drag_current_value = finalized;
                 state.last_committed_value = Some(finalized);
                 *committed_value = Some(finalized);
+                parsed_ok = true;
             }
+        }
+        if parsed_ok || state.draft_text.trim().is_empty() {
+            clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
+        } else {
+            let raw = state.draft_text.trim();
+            let err_msg = if clean_lbl.is_empty() { format!("Invalid value `{raw}`.") } else { format!("{clean_lbl}: invalid value `{raw}`.") };
+            set_scrub_invalid_error(ui.ctx(), cfg.widget_id, err_msg);
         }
         state.editing = false;
         if enter_pressed {
@@ -317,6 +214,8 @@ fn render_scrub_value_chip(
 ) {
     let m = tokens.metrics;
     let formatted = format_display_number(bounds.active_display, bounds.decimals, preset);
+    let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
+    let has_invalid_err = get_scrub_invalid_error(ui.ctx(), cfg.widget_id).is_some();
     let (chip_rect, val_btn) = ui.allocate_exact_size(Vec2::new(bounds.chip_w, m.min_hit_target_pt), Sense::click_and_drag());
     let just_focused = cfg.enabled && ui.ctx().data(|d| d.get_temp::<bool>(bounds.focus_chip_flag)).unwrap_or(false);
     if just_focused {
@@ -325,7 +224,7 @@ fn render_scrub_value_chip(
     }
     let chip_bg = if !cfg.enabled {
         tokens.panel_bg
-    } else if state.dragging {
+    } else if state.dragging || state.stepping {
         tokens.active_bg
     } else if val_btn.hovered() {
         tokens.hover_bg
@@ -334,8 +233,10 @@ fn render_scrub_value_chip(
     };
     let chip_border = if !cfg.enabled {
         tokens.divider
-    } else if state.dragging || state.stepping || val_btn.has_focus() {
-        tokens.focus_ring
+    } else if has_invalid_err {
+        tokens.error
+    } else if state.dragging || state.stepping {
+        tokens.accent
     } else if val_btn.hovered() {
         tokens.border
     } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) || cfg.z_layer != ZLayer::Workspace {
@@ -343,10 +244,11 @@ fn render_scrub_value_chip(
     } else {
         tokens.divider
     };
-    let stroke_w = if cfg.enabled && (state.dragging || state.stepping || val_btn.has_focus()) { m.stroke_focus_pt } else { m.stroke_thin_pt };
     let r_md = CornerRadius::same(m.radius_md);
-    ui.painter().rect_filled(chip_rect, r_md, chip_bg);
-    ui.painter().rect_stroke(chip_rect, r_md, Stroke::new(stroke_w, chip_border), egui::StrokeKind::Inside);
+    super::ui_kit::paint_rect_snapped(ui.painter(), chip_rect, r_md, chip_bg, Stroke::new(m.stroke_thin_pt, chip_border), egui::StrokeKind::Inside);
+    if cfg.enabled && val_btn.has_focus() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), chip_rect, r_md, tokens);
+    }
 
     if cfg.enabled && state.dragging && bounds.max_val > bounds.min_val {
         let frac = ((bounds.active_display - bounds.min_val) / (bounds.max_val - bounds.min_val)).clamp_or_lo(0.0, 1.0) as f32;
@@ -359,13 +261,28 @@ fn render_scrub_value_chip(
     }
 
     let val_fg = if cfg.enabled { tokens.text_primary } else { tokens.text_disabled };
-    let val_galley = ui.painter().layout_no_wrap(formatted.clone(), FontId::proportional(m.font_ui_body_pt), val_fg);
+    let val_font = super::fonts::aligned_numeral_font_id(ui.ctx(), tokens);
+    let val_galley = ui.painter().layout_no_wrap(formatted.clone(), val_font, val_fg);
     let val_y = super::ui_kit::centered_singleline_text_y(ui.painter(), chip_rect, &val_galley);
     ui.painter().with_clip_rect(chip_rect.shrink(m.space_xxs).intersect(ui.clip_rect())).galley(
-        Pos2::new(chip_rect.left() + m.space_sm, val_y),
+        Pos2::new(chip_rect.left() + m.space_xs, val_y),
         val_galley,
         val_fg,
     );
+
+    let unit_sfx = state.unit.suffix();
+    let val_a11y = match (clean_label.is_empty(), unit_sfx.is_empty()) {
+        (true, true) => formatted.clone(),
+        (true, false) => format!("{formatted} {unit_sfx}"),
+        (false, true) => format!("{clean_label}: {formatted}"),
+        (false, false) => format!("{clean_label}: {formatted} {unit_sfx}"),
+    };
+    val_btn.widget_info(move || egui::WidgetInfo::labeled(egui::Role::SpinButton, cfg.enabled, val_a11y.clone()));
+    if !cfg.enabled
+        && let Some(reason) = cfg.disabled_reason
+    {
+        ui.ctx().accesskit_node_builder(val_btn.id, |node| node.set_description(reason.to_owned()));
+    }
 
     if cfg.enabled {
         if val_btn.hovered() && !state.dragging {
@@ -411,10 +328,11 @@ fn render_scrub_value_chip(
             });
         }
     } else if let Some(reason) = cfg.disabled_reason {
-        let _ = super::ui_kit::show_tooltip(
+        let _ = super::ui_kit::show_tooltip_with_mode(
             &val_btn,
             tokens,
-            super::ui_kit::TooltipSpec::new(cfg.label.trim_end_matches([':', '：', ' '])).with_disabled_reason(reason),
+            super::ui_kit::TooltipSpec::new(clean_label).with_disabled_reason(reason),
+            scrub_tooltip_mode(cfg.z_layer),
         );
     }
 }
@@ -485,6 +403,7 @@ fn handle_chip_keyboard(
 
     if !cfg.buffer_keyboard_steps {
         if had_arrow {
+            clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
             let next = apply_keyboard_step(bounds.clamped_in, normal_steps, total_step, has_fine, bounds, cfg, preset);
             state.drag_current_value = next;
             state.last_committed_value = Some(next);
@@ -492,6 +411,7 @@ fn handle_chip_keyboard(
         } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
             || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
         {
+            clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
             state.drag_anchor_value = bounds.clamped_in;
             state.editing = true;
             state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
@@ -501,6 +421,7 @@ fn handle_chip_keyboard(
     }
 
     if had_arrow {
+        clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
         if !state.stepping {
             state.drag_anchor_value = bounds.clamped_in;
             state.drag_current_value = bounds.clamped_in;
@@ -541,17 +462,25 @@ fn render_scrub_unit_badge(
     cfg: &ScrubUnitFieldConfig<'_>,
     preset: &LocalePreset,
     tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
     state: &mut ScrubUnitFieldState,
     committed_value: &mut Option<f64>,
     pending_step_value: &mut Option<f64>,
 ) -> bool {
     let m = tokens.metrics;
+    let tip_mode = scrub_tooltip_mode(cfg.z_layer);
+    let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
     let mut converted = false;
     if state.unit.is_length() && cfg.allow_unit_switch {
         let unit_lbl = state.unit.suffix();
-        let (u_rect, unit_btn) = ui.allocate_exact_size(Vec2::new(bounds.unit_w, m.min_hit_target_pt), Sense::click());
+        let next_unit_lbl = state.unit.next_length_unit().suffix();
+        let (u_rect, unit_btn) =
+            ui.allocate_exact_size(Vec2::new(bounds.unit_w, m.min_hit_target_pt), if cfg.enabled { Sense::click() } else { Sense::hover() });
+        let mut unit_btn = unit_btn.on_hover_cursor(if cfg.enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
         let u_bg = if !cfg.enabled {
             egui::Color32::TRANSPARENT
+        } else if unit_btn.is_pointer_button_down_on() {
+            tokens.pressed_bg
         } else if unit_btn.hovered() {
             tokens.hover_bg
         } else if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) {
@@ -568,11 +497,62 @@ fn render_scrub_unit_badge(
             super::ui_kit::control_stroke(tokens, cfg.enabled, false, unit_btn.hovered()),
             egui::StrokeKind::Inside,
         );
+        if cfg.enabled && unit_btn.has_focus() {
+            super::ui_kit::paint_focus_ring_snapped(ui.painter(), u_rect, r_md, tokens);
+        }
         let unit_fg = if cfg.enabled { tokens.text_primary } else { tokens.text_disabled };
         let unit_galley = ui.painter().layout_no_wrap(unit_lbl.to_owned(), FontId::proportional(m.font_ui_small_pt), unit_fg);
         let unit_x = super::ui_kit::snap_px(u_rect.center().x - unit_galley.size().x * 0.5, ui.painter().pixels_per_point());
         let unit_y = super::ui_kit::centered_singleline_text_y(ui.painter(), u_rect, &unit_galley);
         ui.painter().with_clip_rect(u_rect.intersect(ui.clip_rect())).galley(Pos2::new(unit_x, unit_y), unit_galley, unit_fg);
+
+        let unit_a11y = if clean_label.is_empty() { format!("Unit: {unit_lbl}") } else { format!("{clean_label} unit: {unit_lbl}") };
+        let ak_lbl = unit_a11y.clone();
+        let unit_enabled = cfg.enabled;
+        unit_btn.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, unit_enabled, ak_lbl.clone()));
+        if !cfg.enabled
+            && let Some(reason) = cfg.disabled_reason
+        {
+            ui.ctx().accesskit_node_builder(unit_btn.id, |node| node.set_description(reason.to_owned()));
+        }
+
+        if cfg.enabled {
+            let tip_title = if clean_label.is_empty() { format!("Unit ({unit_lbl})") } else { format!("{clean_label} ({unit_lbl})") };
+            let tip_summary = format!("Click to switch unit to {next_unit_lbl}");
+            unit_btn = super::ui_kit::show_tooltip_with_mode(
+                &unit_btn,
+                tokens,
+                super::ui_kit::TooltipSpec::new(&tip_title).with_summary(&tip_summary),
+                tip_mode,
+            );
+        } else if let Some(reason) = cfg.disabled_reason {
+            unit_btn = super::ui_kit::show_tooltip_with_mode(
+                &unit_btn,
+                tokens,
+                super::ui_kit::TooltipSpec::new(clean_label).with_disabled_reason(reason),
+                tip_mode,
+            );
+        }
+
+        let unit_wid = format!("{}.unit", cfg.widget_id);
+        super::ui_kit::record_visible_viewport(
+            ui,
+            meta,
+            &unit_btn,
+            FrameInspectEntryInput {
+                widget_id: &unit_wid,
+                role: "button",
+                label: &unit_a11y,
+                command_id: None,
+                value: Some(json!(unit_lbl)),
+                enabled: cfg.enabled,
+                disabled_reason: cfg.disabled_reason,
+                z_layer: cfg.z_layer,
+                ellipsized: false,
+                full_label: None,
+            },
+        );
+
         if cfg.enabled && unit_btn.clicked() {
             let prev = state.unit;
             let next = prev.next_length_unit();
@@ -593,14 +573,6 @@ fn render_scrub_unit_badge(
                 let display_val = committed_value.unwrap_or_else(|| prev.convert(bounds.clamped_in, next));
                 state.draft_text = format_display_number(display_val, bounds.decimals, preset);
             }
-        } else if !cfg.enabled
-            && let Some(reason) = cfg.disabled_reason
-        {
-            let _ = super::ui_kit::show_tooltip(
-                &unit_btn,
-                tokens,
-                super::ui_kit::TooltipSpec::new(cfg.label.trim_end_matches([':', '：', ' '])).with_disabled_reason(reason),
-            );
         }
     } else if !state.unit.suffix().is_empty() {
         let color = if cfg.enabled { tokens.text_muted } else { tokens.text_disabled };
@@ -695,6 +667,7 @@ pub fn render_scrub_unit_field(
             state.editing = false;
             state.draft_text.clear();
         }
+        clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
     }
 
     let active_display = if state.dragging || state.stepping { state.drag_current_value } else { committed_value.unwrap_or(clamped_in) };
@@ -787,11 +760,24 @@ pub fn render_scrub_unit_field(
                     lbl_rect.center().y - galley.size().y * 0.5
                 };
                 ui.painter().with_clip_rect(lbl_rect).galley(Pos2::new(lbl_rect.left(), lbl_y), galley, lbl_fg);
+                let lbl_a11y = clean_label.to_owned();
+                label_btn.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, cfg.enabled, lbl_a11y.clone()));
+                if !cfg.enabled
+                    && let Some(reason) = cfg.disabled_reason
+                {
+                    ui.ctx().accesskit_node_builder(label_btn.id, |node| node.set_description(reason.to_owned()));
+                }
                 if ellipsized {
-                    let _ = super::ui_kit::show_tooltip(&label_btn, tokens, super::ui_kit::TooltipSpec::new(clean_label));
+                    let _ = super::ui_kit::show_tooltip_with_mode(
+                        &label_btn,
+                        tokens,
+                        super::ui_kit::TooltipSpec::new(clean_label),
+                        scrub_tooltip_mode(cfg.z_layer),
+                    );
                 }
                 apply_drag_interaction(&label_btn, ui, cfg, &bounds, state, &mut committed_value, &mut step_cancelled);
                 if cfg.enabled && label_btn.clicked() && !state.dragging {
+                    clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
                     if state.stepping {
                         state.stepping = false;
                         step_cancelled = true;
@@ -813,7 +799,7 @@ pub fn render_scrub_unit_field(
             if has_unit_widget {
                 ui.add_space(gap);
                 unit_switched_conversion =
-                    render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value, &mut pending_step_value);
+                    render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, meta, state, &mut committed_value, &mut pending_step_value);
             }
         })
         .response;
@@ -830,10 +816,15 @@ pub fn render_scrub_unit_field(
     let mut final_resp = resp;
     if !cfg.enabled {
         if final_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+            ui.ctx().set_cursor_icon(CursorIcon::Default);
         }
         if let Some(reason) = cfg.disabled_reason {
-            final_resp = super::ui_kit::show_tooltip(&final_resp, tokens, super::ui_kit::TooltipSpec::new(clean_label).with_disabled_reason(reason));
+            final_resp = super::ui_kit::show_tooltip_with_mode(
+                &final_resp,
+                tokens,
+                super::ui_kit::TooltipSpec::new(clean_label).with_disabled_reason(reason),
+                scrub_tooltip_mode(cfg.z_layer),
+            );
         }
     }
     let a11y_label = clean_label.to_owned();
@@ -855,6 +846,49 @@ pub fn render_scrub_unit_field(
                 full_label: label_ellipsized.then_some(clean_label),
             },
         );
+    }
+
+    if cfg.enabled
+        && !state.editing
+        && let Some(err_msg) = get_scrub_invalid_error(ui.ctx(), cfg.widget_id)
+    {
+        ui.horizontal(|err_ui| {
+            err_ui.spacing_mut().item_spacing.x = m.space_xs;
+            let (icon_rect, _) = err_ui.allocate_exact_size(Vec2::new(ICON_INLINE_PT, m.line_height_ui_small_pt), Sense::hover());
+            if err_ui.is_rect_visible(icon_rect) {
+                paint_icon_at(err_ui.painter(), icon_rect.center(), ICON_INLINE_PT, IconId::XCircle, IconWeight::Fill, tokens.error);
+            }
+            let max_err_w = (avail_w - ICON_INLINE_PT - m.space_xs).clamp_or_lo(80.0, super::ui_kit::PROSE_MAX_WIDTH_PT);
+            let err_resp = err_ui
+                .allocate_ui(Vec2::new(max_err_w, m.line_height_ui_small_pt), |t_ui| {
+                    t_ui.add(egui::Label::new(egui::RichText::new(&err_msg).size(m.font_ui_small_pt).color(tokens.error)).wrap())
+                })
+                .inner;
+            let ak_err = err_msg.clone();
+            err_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Alert, true, ak_err.clone()));
+            err_ui.ctx().accesskit_node_builder(err_resp.id, |node| {
+                node.set_role(egui::accesskit::Role::Alert);
+                node.set_live(egui::accesskit::Live::Polite);
+            });
+            let err_wid = format!("{}.error", cfg.widget_id);
+            super::ui_kit::record_visible_viewport(
+                err_ui,
+                meta,
+                &err_resp,
+                FrameInspectEntryInput {
+                    widget_id: &err_wid,
+                    role: "alert",
+                    label: &err_msg,
+                    command_id: None,
+                    value: None,
+                    enabled: true,
+                    disabled_reason: None,
+                    z_layer: cfg.z_layer,
+                    ellipsized: false,
+                    full_label: None,
+                },
+            );
+        });
     }
 
     ScrubUnitFieldOutput {
@@ -919,14 +953,15 @@ fn apply_drag_interaction(
     let ScrubChipBounds { min_val, max_val, clamped_in, .. } = *bounds;
     if !cfg.enabled {
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+            ui.ctx().set_cursor_icon(CursorIcon::Default);
         }
         if let Some(reason) = cfg.disabled_reason {
             let tokens = Tokens::get(ui.ctx());
-            let _ = super::ui_kit::show_tooltip(
+            let _ = super::ui_kit::show_tooltip_with_mode(
                 resp,
                 &tokens,
                 super::ui_kit::TooltipSpec::new(cfg.label.trim_end_matches([':', '：', ' '])).with_disabled_reason(reason),
+                scrub_tooltip_mode(cfg.z_layer),
             );
         }
         return;
@@ -936,6 +971,7 @@ fn apply_drag_interaction(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     if resp.drag_started() {
+        clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
         let start_val = if state.stepping { state.drag_current_value.clamp_or_lo(min_val, max_val) } else { clamped_in };
         if state.stepping {
             state.stepping = false;
@@ -968,65 +1004,6 @@ fn apply_drag_interaction(
         state.last_committed_value = Some(finalized);
         *committed_value = Some(finalized);
     }
-}
-
-/// Parse localized numeric text plus an optional unit suffix (`pt`, `mm`, `in`, `%`).
-#[must_use]
-pub fn parse_scrub_text_input(raw: &str, default_unit: ScrubUnitKind, preset: &LocalePreset) -> Option<(f64, Option<ScrubUnitKind>)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    let suffix_candidates = ["points", "point", "pts", "pt", "millimeters", "millimeter", "mm", "inches", "inch", "in", "percent", "pct", "%", "\""];
-    let lower = trimmed.to_ascii_lowercase();
-    for sfx in suffix_candidates {
-        if let Some(prefix_len) = lower.strip_suffix(sfx).map(str::len)
-            && let Some(unit) = ScrubUnitKind::parse_suffix(sfx)
-            && let Some(num_raw) = trimmed.get(..prefix_len)
-        {
-            let num_part = num_raw.trim();
-            if let Some(val) = parse_localized_number_input(num_part, preset).filter(|v| v.is_finite()) {
-                return Some((val, Some(unit)));
-            }
-        }
-    }
-
-    if let Some(val) = parse_localized_number_input(trimmed, preset).filter(|v| v.is_finite()) {
-        return Some((val, None));
-    }
-
-    // Fall back to the locale-safe unit & arithmetic expression evaluator (e.g. `89 mm`, `3,5 in`, `180 / 2`).
-    let dec_locale = if preset.decimal_separator == ',' {
-        curvebook_tools::unit_expr::DecimalLocale::CommaSemicolon
-    } else {
-        curvebook_tools::unit_expr::DecimalLocale::DotComma
-    };
-    let expr_default_unit = match default_unit {
-        ScrubUnitKind::Points | ScrubUnitKind::Percent | ScrubUnitKind::Generic => curvebook_tools::unit_expr::DimensionUnit::Points,
-        ScrubUnitKind::Millimeters => curvebook_tools::unit_expr::DimensionUnit::Millimeters,
-        ScrubUnitKind::Inches => curvebook_tools::unit_expr::DimensionUnit::Inches,
-    };
-    if let Ok(pt_val) = curvebook_tools::unit_expr::eval_dimension_pt(
-        trimmed,
-        curvebook_tools::unit_expr::UnitExprOptions { locale: dec_locale, default_unit: expr_default_unit, dpi: 96.0 },
-    ) {
-        let converted = ScrubUnitKind::Points.convert(pt_val, default_unit);
-        if converted.is_finite() {
-            return Some((converted, Some(default_unit)));
-        }
-    }
-    None
-}
-
-fn format_display_number(value: f64, decimals: usize, preset: &LocalePreset) -> String {
-    let min_fixed = 0.5 * 10f64.powi(-(decimals.min(12) as i32));
-    let raw = if value != 0.0 && value.is_finite() && value.abs() < min_fixed {
-        curvebook_math::format::format_sig_figs_trimmed(value, decimals.max(3))
-    } else {
-        format!("{value:.prec$}", prec = decimals)
-    };
-    crate::grid_view::localize_decimal_str(raw, preset)
 }
 
 #[cfg(test)]

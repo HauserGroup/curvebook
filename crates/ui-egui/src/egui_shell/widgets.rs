@@ -27,19 +27,27 @@ fn next_label_id() -> egui::Id {
 }
 
 fn paint_chevron(ui: &Ui, rect: Rect, down: bool, color: Color32) {
-    let c = rect.center();
+    let ppp = ui.painter().pixels_per_point();
+    let cx = super::ui_kit::snap_px(rect.center().x, ppp);
+    let cy = super::ui_kit::snap_px(rect.center().y, ppp);
     let r = (rect.width().min(rect.height()) * 0.28).max(2.5);
-    let stroke = Stroke::new(1.5, color);
+    let stroke = Stroke::new(super::ui_kit::snap_stroke_px(1.5, ppp), color);
     if down {
-        let left = pos2(c.x - r, c.y - r * 0.4);
-        let tip = pos2(c.x, c.y + r * 0.55);
-        let right = pos2(c.x + r, c.y - r * 0.4);
+        let left = pos2(cx - r, cy - r * 0.4);
+        let tip = pos2(cx, cy + r * 0.55);
+        let right = pos2(cx + r, cy - r * 0.4);
         ui.painter().line_segment([left, tip], stroke);
         ui.painter().line_segment([tip, right], stroke);
+    } else if i18n::is_rtl_locale(Tokens::get(ui.ctx()).locale) {
+        let top = pos2(cx + r * 0.4, cy - r);
+        let tip = pos2(cx - r * 0.55, cy);
+        let bottom = pos2(cx + r * 0.4, cy + r);
+        ui.painter().line_segment([top, tip], stroke);
+        ui.painter().line_segment([tip, bottom], stroke);
     } else {
-        let top = pos2(c.x - r * 0.4, c.y - r);
-        let tip = pos2(c.x + r * 0.55, c.y);
-        let bottom = pos2(c.x - r * 0.4, c.y + r);
+        let top = pos2(cx - r * 0.4, cy - r);
+        let tip = pos2(cx + r * 0.55, cy);
+        let bottom = pos2(cx - r * 0.4, cy + r);
         ui.painter().line_segment([top, tip], stroke);
         ui.painter().line_segment([tip, bottom], stroke);
     }
@@ -61,7 +69,7 @@ fn choice_row(ui: &mut Ui, text: &str, enabled: bool) -> (Rect, Response) {
     let t = Tokens::get(ui.ctx());
     let min_hit = t.metrics.min_hit_target_pt;
     let indicator_size = 15.0_f32;
-    let label_gap = 6.0_f32;
+    let label_gap = t.metrics.space_md;
     let fg = if enabled { t.text_primary } else { t.text_disabled };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(t.metrics.font_ui_body_pt), fg);
     let alloc_w = if text.is_empty() { min_hit } else { (1.0 + indicator_size + label_gap + galley.size().x).max(min_hit) };
@@ -204,7 +212,7 @@ fn radio_row(ui: &mut Ui, text: &str, name: &str, selected: bool, enabled: bool)
     let (bx, resp) = choice_row(ui, text, enabled);
     let ppp = ui.painter().pixels_per_point();
     let c = pos2(super::ui_kit::snap_px(bx.center().x, ppp), super::ui_kit::snap_px(bx.center().y, ppp));
-    let r = 7.0_f32;
+    let r = 8.0_f32;
     let hovered = enabled && resp.hovered();
     let pressed = enabled && resp.is_pointer_button_down_on();
     let (fill, border) = choice_indicator_colors(&t, selected, enabled, hovered, pressed);
@@ -276,7 +284,7 @@ pub fn section_header(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     let shown = tr_text(ui, text).into_owned();
     let font = super::fonts::section_heading_font_id(ui.ctx(), &t);
-    ui.add_space(t.metrics.space_md);
+    ui.add_space(t.metrics.space_lg);
     ui.label(egui::RichText::new(shown).font(font).color(t.text_strong));
     ui.add_space(t.metrics.space_xs);
 }
@@ -290,12 +298,22 @@ pub fn section_toggle(ui: &mut Ui, text: &str, open: bool) -> bool {
 /// [`section_toggle`] taking a literal untranslated name and returning the full `Response`.
 pub fn section_toggle_name(ui: &mut Ui, text: &str, open: bool) -> Response {
     let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    paint_hover_row(ui, rect, CornerRadius::same(t.metrics.radius_md), resp.hovered(), false, &t);
+    let radius = CornerRadius::same(t.metrics.radius_md);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), t.metrics.min_hit_target_pt), Sense::click());
+    if resp.is_pointer_button_down_on() {
+        super::ui_kit::paint_rect_snapped(ui.painter(), rect, radius, t.pressed_bg, Stroke::NONE, StrokeKind::Inside);
+    } else {
+        paint_hover_row(ui, rect, radius, resp.hovered(), false, &t);
+    }
+    if resp.has_focus() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), rect, radius, &t);
+    }
     let chevron = Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(12.0, 12.0));
     paint_chevron(ui, chevron, open, if resp.hovered() { t.text_strong } else { t.icon });
     let font = super::fonts::section_heading_font_id(ui.ctx(), &t);
-    ui.painter().with_clip_rect(rect).text(pos2(rect.left() + 18.0, rect.center().y), egui::Align2::LEFT_CENTER, text, font, t.text_strong);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, t.text_strong);
+    let text_y = super::ui_kit::centered_singleline_text_y(ui.painter(), rect, &galley);
+    ui.painter().with_clip_rect(rect).galley(pos2(rect.left() + 18.0, text_y), galley, t.text_strong);
     let accessible = text.to_owned();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, accessible.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
@@ -397,11 +415,26 @@ pub fn label_row(ui: &mut Ui, label: &str, label_width: f32, add: impl FnOnce(&m
         });
         return;
     }
+    let alloc_w = capped_w.max(measured_w).min(cap);
     ui.horizontal(|ui| {
-        let (r, resp) = ui.allocate_exact_size(vec2(capped_w, t.metrics.min_hit_target_pt), super::ui_kit::static_text_sense(ui));
-        let galley = ui.painter().layout_no_wrap(shown.clone(), egui::FontId::proportional(t.metrics.font_ui_body_pt), t.text_primary);
+        let (r, mut resp) =
+            ui.allocate_exact_size(vec2(alloc_w, t.metrics.min_hit_target_pt), super::ui_kit::static_text_sense(ui).union(Sense::hover()));
+        let (galley, elided) = super::ui_kit::elided_galley(
+            ui.painter(),
+            &shown,
+            egui::FontId::proportional(t.metrics.font_ui_body_pt),
+            t.text_primary,
+            alloc_w.max(8.0),
+            false,
+        );
         let text_pos = egui::pos2(r.left(), super::ui_kit::centered_singleline_text_y(ui.painter(), r, &galley));
+        let prev_clip = ui.clip_rect();
+        ui.set_clip_rect(r.intersect(prev_clip));
         super::ui_kit::paint_static_text(ui, &resp, text_pos, galley, t.text_primary);
+        ui.set_clip_rect(prev_clip);
+        if elided && !shown.trim().is_empty() {
+            resp = super::ui_kit::show_tooltip(&resp, &t, super::ui_kit::TooltipSpec::new(&shown));
+        }
         let accessible = shown.clone();
         let ui_enabled = ui.is_enabled();
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, ui_enabled, accessible.clone()));
@@ -463,10 +496,10 @@ pub fn panel_footer(ui: &mut Ui, height: f32, add: impl FnOnce(&mut Ui)) {
     ui.advance_cursor_after_rect(rect);
 }
 
-/// Bordered container frame for list views.
+/// Bordered container frame for list views (`V6.3`: quiet `divider` hairline, not `input_border`).
 pub fn list_box<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.stroke(Stroke::new(1.0, t.input_border)).inner_margin(egui::Margin::same(1)).show(ui, add).inner
+    egui::Frame::NONE.stroke(Stroke::new(t.metrics.stroke_thin_pt, t.divider)).inner_margin(egui::Margin::same(1)).show(ui, add).inner
 }
 
 /// Bottom button bar separated by a divider, blocking click-through onto scrolled content behind it.
@@ -565,16 +598,25 @@ pub fn entry_to_focus(opened_from_keys: bool, chosen: impl IntoIterator<Item = b
 pub fn chevron_cell(ui: &mut Ui, h: f32) -> Response {
     let t = Tokens::get(ui.ctx());
     let label = tr_text(ui, "Presets").into_owned();
-    let (dr, dresp) = ui.allocate_exact_size(vec2(t.metrics.min_hit_target_pt.max(24.0), h), Sense::CLICK);
-    super::ui_kit::paint_rect_snapped(
-        ui.painter(),
-        dr,
-        CornerRadius { nw: 0, sw: 0, ne: t.metrics.radius_md, se: t.metrics.radius_md },
-        t.input_bg,
-        Stroke::new(t.metrics.stroke_thin_pt, t.input_border),
-        StrokeKind::Inside,
-    );
-    let c = if !ui.is_enabled() {
+    let enabled = ui.is_enabled();
+    let eff_h = h.max(t.metrics.min_hit_target_pt);
+    let (dr, dresp) = ui.allocate_exact_size(vec2(t.metrics.min_hit_target_pt.max(24.0), eff_h), Sense::CLICK);
+    let dresp = dresp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+    let radius = CornerRadius { nw: 0, sw: 0, ne: t.metrics.radius_md, se: t.metrics.radius_md };
+    let bg = if !enabled {
+        t.panel_bg
+    } else if dresp.is_pointer_button_down_on() {
+        t.pressed_bg
+    } else if dresp.hovered() {
+        t.hover_bg
+    } else {
+        t.input_bg
+    };
+    super::ui_kit::paint_rect_snapped(ui.painter(), dr, radius, bg, Stroke::new(t.metrics.stroke_thin_pt, t.input_border), StrokeKind::Inside);
+    if enabled && dresp.has_focus() {
+        super::ui_kit::paint_focus_ring_snapped(ui.painter(), dr, radius, &t);
+    }
+    let c = if !enabled {
         t.text_disabled
     } else if dresp.hovered() {
         t.text_strong
@@ -582,8 +624,7 @@ pub fn chevron_cell(ui: &mut Ui, h: f32) -> Response {
         t.icon
     };
     paint_chevron(ui, Rect::from_center_size(dr.center(), Vec2::splat(12.0)), true, c);
-    let ui_enabled = ui.is_enabled();
-    dresp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, ui_enabled, label.clone()));
+    dresp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
     dresp
 }
 
@@ -613,6 +654,7 @@ pub struct Dropdown<S> {
     height: Option<f32>,
     max_popup_height: f32,
     enabled: bool,
+    disabled_reason: Option<String>,
     emphasized_border: bool,
     accessible_name: Option<String>,
 }
@@ -627,6 +669,7 @@ pub fn dropdown<S: std::hash::Hash + std::fmt::Debug>(id_salt: S, selected_text:
         height: None,
         max_popup_height: DEFAULT_DROPDOWN_MAX_HEIGHT,
         enabled: true,
+        disabled_reason: None,
         emphasized_border: false,
         accessible_name: None,
     }
@@ -640,7 +683,7 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
         self
     }
 
-    /// Override the trigger button height in logical points.
+    /// Override the trigger button height in logical points (clamped to `min_hit_target_pt`, `V4.6`).
     #[must_use]
     pub const fn height(mut self, height: f32) -> Self {
         self.height = Some(height);
@@ -661,6 +704,13 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
         self
     }
 
+    /// Attach a localized explanation surfaced via tooltip and AccessKit when disabled (`I5.9`).
+    #[must_use]
+    pub fn disabled_reason(mut self, reason: impl Into<Option<String>>) -> Self {
+        self.disabled_reason = reason.into();
+        self
+    }
+
     /// Use the stronger `input_border` hairline at rest in Light/Dark themes (`V7.8`).
     #[must_use]
     pub const fn emphasized_border(mut self, emphasized: bool) -> Self {
@@ -677,9 +727,20 @@ impl<S: std::hash::Hash + std::fmt::Debug> Dropdown<S> {
 
     /// Render the dropdown trigger button and, when open, its dynamically sized scrollable popup.
     pub fn show_ui<R>(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> DropdownOutput<R> {
-        let Self { id_salt, selected_text, width, height, max_popup_height, enabled, emphasized_border, accessible_name } = self;
+        let Self { id_salt, selected_text, width, height, max_popup_height, enabled, disabled_reason, emphasized_border, accessible_name } = self;
         ui.push_id(id_salt, |ui| {
-            show_dropdown_inner(ui, selected_text, width, height, max_popup_height, enabled, emphasized_border, accessible_name, add_contents)
+            show_dropdown_inner(
+                ui,
+                selected_text,
+                width,
+                height,
+                max_popup_height,
+                enabled,
+                disabled_reason.as_deref(),
+                emphasized_border,
+                accessible_name,
+                add_contents,
+            )
         })
         .inner
     }
@@ -693,6 +754,7 @@ fn show_dropdown_inner<R>(
     height: Option<f32>,
     max_popup_height: f32,
     enabled: bool,
+    disabled_reason: Option<&str>,
     emphasized_border: bool,
     accessible_name: Option<String>,
     add_contents: impl FnOnce(&mut Ui) -> R,
@@ -709,37 +771,93 @@ fn show_dropdown_inner<R>(
     let ellipsized = galley.elided;
     let full_text = galley.text().to_owned();
     let pad_y = ui.spacing().button_padding.y.max(2.0);
-    let button_h = height.unwrap_or_else(|| ui.spacing().interact_size.y.max(galley.size().y + pad_y * 2.0));
+    let button_h = height.unwrap_or_else(|| ui.spacing().interact_size.y.max(galley.size().y + pad_y * 2.0)).max(t.metrics.min_hit_target_pt);
 
     let (rect, mut resp) = ui.allocate_exact_size(vec2(button_w, button_h), if row_enabled { Sense::click() } else { Sense::hover() });
     resp = if row_enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
     let popup_id = egui::Popup::default_response_id(&resp);
+    let was_open_key = popup_id.with("cb_dropdown_was_open");
+    let was_open = ui.ctx().data(|d| d.get_temp::<bool>(was_open_key)).unwrap_or(false);
+
     if !row_enabled {
         egui::Popup::close_id(ui.ctx(), popup_id);
+        super::ui_kit::clear_popover_opener(ui.ctx(), popup_id);
     }
-    let is_open = row_enabled && egui::Popup::is_id_open(ui.ctx(), popup_id);
+
+    let mut opened_by_kb = false;
+    if row_enabled
+        && resp.has_focus()
+        && !egui::Popup::is_id_open(ui.ctx(), popup_id)
+        && super::ui_kit::consume_key_if(ui, true, egui::Modifiers::ALT, egui::Key::ArrowDown)
+    {
+        egui::Popup::open_id(ui.ctx(), popup_id);
+        super::ui_kit::capture_popover_opener(ui.ctx(), popup_id, Some(resp.id));
+        opened_by_kb = true;
+    }
+
+    let mut is_open = row_enabled && egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let mut dismissed_by_kb = false;
+    if is_open {
+        super::ui_kit::capture_popover_opener(ui.ctx(), popup_id, Some(resp.id));
+        if super::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape) {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+            let _ = super::ui_kit::restore_popover_opener(ui.ctx(), popup_id);
+            is_open = false;
+            dismissed_by_kb = true;
+        }
+    }
 
     if ui.is_rect_visible(rect) {
         paint_dropdown_trigger(ui, &t, rect, &resp, is_open, row_enabled, emphasized_border, galley, pad_x, icon_size, icon_gap);
     }
 
+    let none_fallback = i18n::tr_or_fallback(t.locale, "transform.extract.option.none", "(None)");
     let accessible = accessible_name
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| if full_text.trim().is_empty() { String::from("(None)") } else { full_text.clone() });
+        .unwrap_or_else(|| if full_text.trim().is_empty() { none_fallback.to_owned() } else { full_text.clone() });
+    let a11y_title = accessible.clone();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ComboBox, row_enabled, accessible.clone()));
-    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(is_open));
-    if ellipsized && !full_text.is_empty() {
-        resp = super::ui_kit::show_tooltip(&resp, &t, super::ui_kit::TooltipSpec::new(&full_text));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_expanded(is_open);
+        if !row_enabled && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
+            node.set_description(reason.to_owned());
+        }
+    });
+
+    let tip_mode = if ui.layer_id().order == egui::Order::Foreground {
+        super::ui_kit::TooltipMode::ModalAlwaysOpen
+    } else {
+        super::ui_kit::TooltipMode::Standard
+    };
+    if !row_enabled && let Some(reason) = disabled_reason.map(str::trim).filter(|s| !s.is_empty()) {
+        resp = super::ui_kit::show_tooltip_with_mode(&resp, &t, super::ui_kit::TooltipSpec::new(&a11y_title).with_disabled_reason(reason), tip_mode);
+    } else if ellipsized && !full_text.is_empty() {
+        resp = super::ui_kit::show_tooltip_with_mode(&resp, &t, super::ui_kit::TooltipSpec::new(&full_text), tip_mode);
     }
 
+    let kb_enter_before = is_open && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
     let (popup_response, inner) = if row_enabled {
-        match show_dropdown_popup(ui, &t, &resp, popup_id, button_w, max_popup_height, add_contents) {
+        match show_dropdown_popup(ui, &t, &resp, popup_id, button_w, max_popup_height, opened_by_kb, add_contents) {
             Some((p_resp, out)) => (Some(p_resp), Some(out)),
             None => (None, None),
         }
     } else {
         (None, None)
     };
+
+    let still_open = row_enabled && egui::Popup::is_id_open(ui.ctx(), popup_id);
+    if was_open && !still_open && !dismissed_by_kb {
+        if kb_enter_before {
+            let _ = super::ui_kit::restore_popover_opener(ui.ctx(), popup_id);
+        } else {
+            super::ui_kit::clear_popover_opener(ui.ctx(), popup_id);
+        }
+    }
+    if still_open {
+        ui.ctx().data_mut(|d| d.insert_temp(was_open_key, true));
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<bool>(was_open_key));
+    }
 
     DropdownOutput { response: resp, popup_response, inner, ellipsized }
 }
@@ -814,6 +932,7 @@ fn dropdown_opens_above(space_above: f32, space_below: f32, desired_height: f32)
     space_below < desired_height && space_above > space_below
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_dropdown_popup<R>(
     ui: &Ui,
     t: &Tokens,
@@ -821,6 +940,7 @@ fn show_dropdown_popup<R>(
     popup_id: egui::Id,
     button_w: f32,
     max_popup_height: f32,
+    opened_by_kb: bool,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<(Response, R)> {
     let screen = ui.ctx().content_rect();
@@ -833,42 +953,69 @@ fn show_dropdown_popup<R>(
     let max_popup_w = (screen.width() - 24.0).max(button_w.min((screen.width() - 24.0).max(40.0)));
     let inner_min_w = (button_w - 8.0).max(40.0);
     let inner_max_w = (max_popup_w - 8.0).max(inner_min_w);
-    let popup_frame = egui::Frame::popup(ui.style())
-        .fill(t.surface_card)
-        .stroke(Stroke::new(t.metrics.stroke_thin_pt, super::ui_kit::float_edge_color(t)))
-        .corner_radius(CornerRadius::same(t.metrics.radius_lg))
-        .shadow(t.elevation_float.ambient)
-        .inner_margin(egui::Margin::same(t.metrics.space_xs as i8));
+
+    let ctx = ui.ctx();
+    let prev_anim = ctx.global_style().animation_time;
+    if prev_anim > 0.0 {
+        ctx.global_style_mut(|s| s.animation_time = 0.0);
+    }
 
     let popup = egui::Popup::from_toggle_button_response(trigger_resp)
         .align(if open_above { egui::RectAlign::TOP_START } else { egui::RectAlign::BOTTOM_START })
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
-        .frame(popup_frame);
+        .frame(egui::Frame::NONE);
 
-    popup
+    let out = popup
         .show(|ui| {
-            super::ui_kit::apply_platform_scroll_style(ui, t);
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            ui.set_min_width(inner_min_w);
-            ui.set_max_width(inner_max_w);
-            // Supply an explicit max-height budget to `ScrollArea` instead of inheriting the
-            // `Area`'s previous-frame height so dynamic item additions grow immediately (#5225).
-            let budget_rect = Rect::from_min_size(ui.next_widget_position(), vec2(inner_max_w, max_popup_h));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(budget_rect), |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt(popup_id.with("scroll"))
-                    .max_height(max_popup_h)
-                    .auto_shrink([true, true])
-                    .show(ui, |ui| {
-                        ui.set_min_width(inner_min_w);
-                        ui.set_max_width(inner_max_w);
-                        add_contents(ui)
+            ui.set_opacity(1.0);
+            if opened_by_kb
+                || super::ui_kit::consume_key_if(ui, !super::ui_kit::is_text_edit_focused(ui.ctx()), egui::Modifiers::NONE, egui::Key::ArrowDown)
+            {
+                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Down));
+            } else if super::ui_kit::consume_key_if(ui, !super::ui_kit::is_text_edit_focused(ui.ctx()), egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Up));
+            }
+            super::ui_kit::show_float_frame(ui, t, egui::Margin::same(t.metrics.space_xs as i8), CornerRadius::same(t.metrics.radius_lg), |ui| {
+                let saved_scroll = super::ui_kit::apply_muted_scroll_visuals(ui, t);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                ui.set_min_width(inner_min_w);
+                ui.set_max_width(inner_max_w);
+                // Supply an explicit max-height budget to `ScrollArea` instead of inheriting the
+                // `Area`'s previous-frame height so dynamic item additions grow immediately (#5225).
+                let budget_rect = Rect::from_min_size(ui.next_widget_position(), vec2(inner_max_w, max_popup_h));
+                let res = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(budget_rect), |ui| {
+                        let scroll_out = egui::ScrollArea::vertical()
+                            .id_salt(popup_id.with("scroll"))
+                            .max_height(max_popup_h)
+                            .auto_shrink([true, true])
+                            .show(ui, |ui| {
+                                saved_scroll.restore(ui);
+                                ui.set_min_width(inner_min_w);
+                                ui.set_max_width(inner_max_w);
+                                add_contents(ui)
+                            });
+                        super::ui_kit::paint_scroll_overflow_cue(
+                            ui,
+                            t,
+                            scroll_out.inner_rect,
+                            scroll_out.content_size,
+                            scroll_out.state.clamped_offset(),
+                        );
+                        scroll_out.inner
                     })
-                    .inner
+                    .inner;
+                saved_scroll.restore(ui);
+                res
             })
             .inner
         })
-        .map(|res| (res.response, res.inner))
+        .map(|res| (res.response, res.inner));
+
+    if prev_anim > 0.0 {
+        ctx.global_style_mut(|s| s.animation_time = prev_anim);
+    }
+    out
 }
 
 // ============================================================================
@@ -930,176 +1077,5 @@ impl WheelStream {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{PANEL_FOOTER, Tokens, WheelStream, WheelStreamOwner, bottom_bar, panel_footer};
-
-    fn test_font_definitions() -> egui::FontDefinitions {
-        let mut defs = egui::FontDefinitions::empty();
-        let minimal = curvebook_text::build_minimal_truetype_font();
-        let key = String::from("minimal-fallback");
-        defs.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData::from_owned(minimal)));
-        defs.families.insert(egui::FontFamily::Proportional, vec![key.clone()]);
-        defs.families.insert(egui::FontFamily::Monospace, vec![key]);
-        defs
-    }
-
-    #[test]
-    fn blank_footer_space_does_not_click_a_row_scrolled_behind_it() {
-        use egui::{Event, PointerButton, Rect, Sense, UiBuilder, UiStackInfo, pos2};
-        for custom in [false, true] {
-            let ctx = egui::Context::default();
-            ctx.set_fonts(test_font_definitions());
-            Tokens::default().apply_to_ctx(&ctx);
-            let mut clicked = false;
-            let at = pos2(150.0, 190.0);
-            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
-            for events in [vec![], vec![], vec![Event::PointerMoved(at), button(true)], vec![button(false)]] {
-                let input =
-                    egui::RawInput { screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0))), events, ..Default::default() };
-                let mut output = ctx.run_ui(input, |ui| {
-                    let info = UiStackInfo::default().with_tag_value(PANEL_FOOTER, Some(200.0_f32));
-                    ui.scope_builder(UiBuilder::new().ui_stack_info(info), |ui| {
-                        clicked |= ui.allocate_rect(Rect::from_min_max(pos2(0.0, 100.0), pos2(200.0, 200.0)), Sense::click()).clicked();
-                        let contents = |ui: &mut egui::Ui| {
-                            let _button = ui.button("Footer button");
-                        };
-                        if custom {
-                            panel_footer(ui, 31.0, contents);
-                        } else {
-                            bottom_bar(ui, contents);
-                        }
-                    });
-                });
-                output.textures_delta.clear();
-            }
-            assert!(!clicked, "custom={custom}: a hidden row received the footer click");
-        }
-    }
-
-    #[test]
-    fn wheel_stream_resets_owner_after_gap() {
-        let mut stream = WheelStream::default();
-        let field = egui::Id::unique("field");
-        stream.note_input(1.0);
-        stream.owner = Some(WheelStreamOwner::Field(field));
-        stream.note_input(1.2);
-        assert_eq!(stream.owner, Some(WheelStreamOwner::Field(field)));
-        stream.release(field);
-        assert_eq!(stream.owner, Some(WheelStreamOwner::Elsewhere));
-        stream.owner = Some(WheelStreamOwner::Field(field));
-        stream.release_any();
-        assert_eq!(stream.owner, Some(WheelStreamOwner::Elsewhere));
-        stream.note_taken_elsewhere(1.3);
-        assert_eq!(stream.owner, Some(WheelStreamOwner::Elsewhere));
-        stream.note_input(2.5);
-        assert_eq!(stream.owner, None);
-    }
-
-    #[test]
-    fn pure_egui_widget_primitives_render_without_panics() {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(test_font_definitions());
-        Tokens::default().apply_to_ctx(&ctx);
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0))), ..Default::default() };
-        let mut output = ctx.run_ui(input, |ui| {
-            let _ = super::check(ui, "menu.file.save", true, true);
-            let _ = super::check3_tip(ui, "Mixed", None, true, "Tooltip");
-            let _ = super::radio(ui, "Option A", true, true);
-            let _ = super::section_toggle(ui, "Details", true);
-            super::divider(ui);
-            let _ = super::dim_label(ui, "Label");
-            let _ = super::take_previous_label(ui);
-            super::label_row(ui, "Alpha", 64.0, |ui| {
-                let _ = ui.button("0.05");
-            });
-            let _ = super::chevron_cell(ui, 24.0);
-            let _ = super::dropdown("unit_dropdown", "Tukey HSD").width(140.0).show_ui(ui, |ui| {
-                let _ = ui.add(crate::egui_shell::ui_kit::egui_button(ui, "Tukey HSD", crate::egui_shell::ui_kit::ButtonRole::Toggle, true));
-            });
-        });
-        output.textures_delta.clear();
-    }
-
-    #[test]
-    fn dropdown_opens_below_when_it_fits_even_if_more_space_above() {
-        // Trigger in lower half of an 800pt window: 440pt above vs 300pt below, 260pt popup fits below.
-        assert!(!super::dropdown_opens_above(440.0, 300.0, 260.0));
-        // Near bottom edge: 80pt below cannot fit 260pt and 660pt above > 80pt below -> opens above.
-        assert!(super::dropdown_opens_above(660.0, 80.0, 260.0));
-        // Near top edge: doesn't fit below (only 80pt) AND even less space above (40pt) -> stays below.
-        assert!(!super::dropdown_opens_above(40.0, 80.0, 260.0));
-
-        // End-to-end egui popup placement check in lower half of an 800pt screen.
-        let ctx = egui::Context::default();
-        ctx.set_fonts(test_font_definitions());
-        Tokens::default().apply_to_ctx(&ctx);
-        let mut trigger_rect = egui::Rect::NOTHING;
-        let mut popup_rect = egui::Rect::NOTHING;
-        for frame in 0..3 {
-            let input =
-                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 800.0))), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                ui.add_space(450.0);
-                let out_dd = super::dropdown("lower_half_dropdown", "Item A").width(160.0).max_popup_height(180.0).show_ui(ui, |ui| {
-                    let _ = ui.add(crate::egui_shell::ui_kit::egui_button(ui, "Item A", crate::egui_shell::ui_kit::ButtonRole::Toggle, true));
-                    let _ = ui.add(crate::egui_shell::ui_kit::egui_button(ui, "Item B", crate::egui_shell::ui_kit::ButtonRole::Toggle, false));
-                });
-                trigger_rect = out_dd.response.rect;
-                if frame == 0 {
-                    egui::Popup::open_id(&ctx, egui::Popup::default_response_id(&out_dd.response));
-                }
-                if frame == 2
-                    && let Some(p_resp) = out_dd.popup_response
-                {
-                    popup_rect = p_resp.rect;
-                }
-            });
-            out.textures_delta.clear();
-        }
-        assert!(popup_rect.is_positive(), "expected open dropdown popup rect");
-        assert!(
-            popup_rect.top() >= trigger_rect.bottom() - 1.0,
-            "dropdown that fits below must open downward (trigger={trigger_rect:?}, popup={popup_rect:?})"
-        );
-    }
-
-    #[test]
-    fn dropdown_rest_uses_input_bg_quiet_divider_hairline_and_chevron_meets_24pt() {
-        fn has_rect_with(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32, stroke_col: egui::Color32) -> bool {
-            fn walk(s: &egui::Shape, fill: egui::Color32, stroke_col: egui::Color32) -> bool {
-                match s {
-                    egui::Shape::Rect(r) => r.fill == fill && r.stroke.color == stroke_col && r.stroke.width > 0.0,
-                    egui::Shape::Vec(v) => v.iter().any(|c| walk(c, fill, stroke_col)),
-                    _ => false,
-                }
-            }
-            shapes.iter().any(|cs| walk(&cs.shape, fill, stroke_col))
-        }
-
-        for mode in crate::theme::UiThemeMode::ALL {
-            let ctx = egui::Context::default();
-            ctx.set_fonts(test_font_definitions());
-            let tokens = Tokens::for_mode(mode);
-            tokens.apply_to_ctx(&ctx);
-            let mut chev_w = 0.0_f32;
-            let input =
-                egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 200.0))), ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                let _ = super::dropdown("quiet_dd", "Quiet").width(140.0).show_ui(ui, |_| {});
-                let _ = super::dropdown("emph_dd", "Emphasized").width(140.0).emphasized_border(true).show_ui(ui, |_| {});
-                chev_w = super::chevron_cell(ui, 24.0).rect.width();
-            });
-            let expected_rest_border = if matches!(mode, crate::theme::UiThemeMode::HighContrast) { tokens.input_border } else { tokens.divider };
-            assert!(
-                has_rect_with(&out.shapes, tokens.input_bg, expected_rest_border),
-                "{mode:?}: default dropdown at rest must paint input_bg + quiet hairline"
-            );
-            assert!(
-                has_rect_with(&out.shapes, tokens.input_bg, tokens.input_border),
-                "{mode:?}: emphasized dropdown at rest must paint input_bg + input_border"
-            );
-            assert!(chev_w >= 24.0, "{mode:?}: chevron_cell width must be >= 24 pt (V4.6), got {chev_w}");
-            out.textures_delta.clear();
-        }
-    }
-}
+#[path = "widgets_tests.rs"]
+mod tests;

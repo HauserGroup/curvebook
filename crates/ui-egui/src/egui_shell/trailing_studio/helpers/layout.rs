@@ -6,10 +6,11 @@ use egui::{Color32, Pos2, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
 use crate::egui_shell::form_ctx::FormCtx;
+use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 use crate::egui_shell::unit_spinners::{studio_control_col_width, studio_label_galley, studio_two_col_gap};
 use crate::egui_shell::{FrameInspectMeta, Tokens, ui_kit};
 use crate::grid_view::parse_localized_number_input;
-use crate::i18n::{LocalePreset, tr};
+use crate::i18n::{LocalePreset, is_rtl_locale, tr};
 use crate::inspect::ZLayer;
 
 use super::{StudioButtonSpec, StudioCtx, studio_sized_button};
@@ -43,11 +44,14 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button_with_tool
         return false;
     }
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), if enabled { Sense::click() } else { Sense::hover() });
+    let resp = resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
     let mut ellipsized = false;
     if ui.is_rect_visible(rect) {
         let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
         let fill = if !enabled {
             Color32::TRANSPARENT
+        } else if resp.is_pointer_button_down_on() {
+            tokens.pressed_bg
         } else if resp.hovered() {
             tokens.hover_bg
         } else {
@@ -56,15 +60,25 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button_with_tool
         let stroke = if high_contrast { Stroke::new(m.stroke_thin_pt, tokens.divider) } else { Stroke::NONE };
         let r = egui::CornerRadius::same(m.radius_md);
         crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
+        if enabled && resp.has_focus() {
+            ui_kit::paint_focus_ring_snapped(ui.painter(), rect, r, tokens);
+        }
 
-        let chev_cx = rect.left() + m.space_md;
-        let chev_cy = rect.center().y;
+        let ppp = ui.painter().pixels_per_point();
+        let chev_cx = ui_kit::snap_px(rect.left() + m.space_md, ppp);
+        let chev_cy = ui_kit::snap_px(rect.center().y, ppp);
         let chev_col = if enabled { tokens.text_muted } else { tokens.text_disabled };
-        let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, chev_col);
+        let chev_stroke = Stroke::new(ui_kit::snap_stroke_px(m.stroke_thin_pt * 1.5, ppp), chev_col);
         if open {
-            let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 2.0);
+            let p0 = Pos2::new(chev_cx - 3.5, chev_cy - 1.5);
             let p1 = Pos2::new(chev_cx, chev_cy + 2.0);
-            let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 2.0);
+            let p2 = Pos2::new(chev_cx + 3.5, chev_cy - 1.5);
+            ui.painter().line_segment([p0, p1], chev_stroke);
+            ui.painter().line_segment([p1, p2], chev_stroke);
+        } else if is_rtl_locale(tokens.locale) {
+            let p0 = Pos2::new(chev_cx + 2.0, chev_cy - 3.5);
+            let p1 = Pos2::new(chev_cx - 2.0, chev_cy);
+            let p2 = Pos2::new(chev_cx + 2.0, chev_cy + 3.5);
             ui.painter().line_segment([p0, p1], chev_stroke);
             ui.painter().line_segment([p1, p2], chev_stroke);
         } else {
@@ -85,7 +99,7 @@ pub(in crate::egui_shell::trailing_studio) fn studio_disclosure_button_with_tool
     }
 
     let acc_lbl = label.to_owned();
-    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, acc_lbl.clone()));
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, enabled, acc_lbl.clone()));
     ui.ctx().accesskit_node_builder(resp.id, |node| node.set_expanded(open));
     let disabled_reason = effective_disabled_reason(enabled, None, tokens.locale);
     let resp =
@@ -157,9 +171,12 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
     }
 
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), if spec.enabled { Sense::click() } else { Sense::hover() });
+    resp = resp.on_hover_cursor(if spec.enabled && !spec.selected { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
     if ui.is_rect_visible(rect) {
         let fill = if !spec.enabled {
             Color32::TRANSPARENT
+        } else if resp.is_pointer_button_down_on() {
+            tokens.pressed_bg
         } else if spec.selected {
             tokens.active_bg
         } else if resp.hovered() {
@@ -175,6 +192,9 @@ pub(in crate::egui_shell::trailing_studio) fn studio_series_chip(
         let r = egui::CornerRadius::same(m.radius_sm.max(4));
         if fill != Color32::TRANSPARENT || stroke != Stroke::NONE {
             crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, fill, stroke, StrokeKind::Inside);
+        }
+        if spec.enabled && resp.has_focus() {
+            ui_kit::paint_focus_ring_snapped(ui.painter(), rect, r, tokens);
         }
 
         let cy = rect.center().y;
@@ -283,8 +303,22 @@ pub(in crate::egui_shell::trailing_studio) fn record_studio_error_label(
     widget_id: &str,
     text: &str,
 ) {
-    let resp = ui.add(egui::Label::new(egui::RichText::new(text).color(tokens.link_red)).wrap());
-    FormCtx::workspace(ui, tokens, meta).record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "text", text));
+    let m = tokens.metrics;
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = m.space_xs;
+        let (icon_rect, _) = row.allocate_exact_size(Vec2::new(ICON_INLINE_PT, m.line_height_ui_small_pt), Sense::hover());
+        if row.is_rect_visible(icon_rect) {
+            paint_icon_at(row.painter(), icon_rect.center(), ICON_INLINE_PT, IconId::XCircle, IconWeight::Fill, tokens.error);
+        }
+        let resp = row.add(egui::Label::new(egui::RichText::new(text).size(m.font_ui_small_pt).color(tokens.error)).wrap());
+        let ak_text = text.to_owned();
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Alert, true, ak_text.clone()));
+        row.ctx().accesskit_node_builder(resp.id, |node| {
+            node.set_role(egui::accesskit::Role::Alert);
+            node.set_live(egui::accesskit::Live::Polite);
+        });
+        FormCtx::workspace(row, tokens, meta).record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new(widget_id, "alert", text));
+    });
 }
 
 /// Shared two-column split for Inspector property rows (`V4.11`, `V7.8`, `R10.65`).
@@ -352,9 +386,8 @@ fn studio_section_header_inner(ui: &mut egui::Ui, tokens: &Tokens, title: &str, 
 /// Compact subheader label with a concise domain tooltip (`R31.10`).
 pub(in crate::egui_shell::trailing_studio) fn studio_subheader_with_tooltip(ui: &mut egui::Ui, tokens: &Tokens, label: &str, tooltip: &str) {
     let clean = label.trim_end_matches([':', '：', ' ']);
-    let resp = ui.add(
-        egui::Label::new(egui::RichText::new(label).size(tokens.metrics.font_ui_small_pt).strong().color(tokens.text_strong)).sense(Sense::hover()),
-    );
+    let font = crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens);
+    let resp = ui.add(egui::Label::new(egui::RichText::new(label).font(font).color(tokens.text_strong)).sense(Sense::hover()));
     let _ = ui_kit::show_domain_tooltip(&resp, tokens, clean, false, ui_kit::TooltipSpec::new(clean).with_summary(tooltip));
 }
 
@@ -498,38 +531,69 @@ pub(in crate::egui_shell::trailing_studio) fn studio_stepper(
     let inc_rect = egui::Rect::from_min_size(Pos2::new(rect.right() - btn_w, rect.top()), Vec2::new(btn_w, h));
     let val_rect = egui::Rect::from_min_max(Pos2::new(dec_rect.right(), rect.top()), Pos2::new(inc_rect.left(), rect.bottom()));
 
-    let mut dec_resp = ui.interact(
-        dec_rect,
-        ui.make_persistent_id(("egui_shell.studio_stepper", spec.dec_widget_id)),
-        if spec.can_dec { Sense::click() } else { Sense::hover() },
-    );
-    let mut inc_resp = ui.interact(
-        inc_rect,
-        ui.make_persistent_id(("egui_shell.studio_stepper", spec.inc_widget_id)),
-        if spec.can_inc { Sense::click() } else { Sense::hover() },
-    );
+    let mut dec_resp = ui
+        .interact(
+            dec_rect,
+            ui.make_persistent_id(("egui_shell.studio_stepper", spec.dec_widget_id)),
+            if spec.can_dec { Sense::click() } else { Sense::hover() },
+        )
+        .on_hover_cursor(if spec.can_dec { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
+    let mut inc_resp = ui
+        .interact(
+            inc_rect,
+            ui.make_persistent_id(("egui_shell.studio_stepper", spec.inc_widget_id)),
+            if spec.can_inc { Sense::click() } else { Sense::hover() },
+        )
+        .on_hover_cursor(if spec.can_inc { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
 
     let r = egui::CornerRadius::same(m.radius_md);
+    let inner_r = m.radius_md.saturating_sub(1);
     let any_enabled = spec.can_dec || spec.can_inc;
     let outer_fill = if any_enabled { tokens.input_bg } else { tokens.panel_bg };
     let outer_border =
         if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) && any_enabled { tokens.input_border } else { tokens.divider };
     crate::egui_shell::ui_kit::paint_rect_snapped(ui.painter(), rect, r, outer_fill, Stroke::new(m.stroke_thin_pt, outer_border), StrokeKind::Inside);
-    let dec_bg = if spec.can_dec && dec_resp.hovered() { tokens.hover_bg } else { tokens.panel_bg };
-    let inc_bg = if spec.can_inc && inc_resp.hovered() { tokens.hover_bg } else { tokens.panel_bg };
-    ui.painter().rect_filled(
-        dec_rect.shrink(1.0),
-        egui::CornerRadius { nw: m.radius_md.saturating_sub(1), sw: m.radius_md.saturating_sub(1), ne: 0, se: 0 },
-        dec_bg,
-    );
-    ui.painter().rect_filled(
-        inc_rect.shrink(1.0),
-        egui::CornerRadius { nw: 0, sw: 0, ne: m.radius_md.saturating_sub(1), se: m.radius_md.saturating_sub(1) },
-        inc_bg,
-    );
+    let dec_bg = if !spec.can_dec {
+        Color32::TRANSPARENT
+    } else if dec_resp.is_pointer_button_down_on() {
+        tokens.pressed_bg
+    } else if dec_resp.hovered() {
+        tokens.hover_bg
+    } else {
+        Color32::TRANSPARENT
+    };
+    let inc_bg = if !spec.can_inc {
+        Color32::TRANSPARENT
+    } else if inc_resp.is_pointer_button_down_on() {
+        tokens.pressed_bg
+    } else if inc_resp.hovered() {
+        tokens.hover_bg
+    } else {
+        Color32::TRANSPARENT
+    };
+    if dec_bg != Color32::TRANSPARENT {
+        ui_kit::paint_rect_snapped(
+            ui.painter(),
+            dec_rect.shrink(m.stroke_thin_pt),
+            egui::CornerRadius { nw: inner_r, sw: inner_r, ne: 0, se: 0 },
+            dec_bg,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+    }
+    if inc_bg != Color32::TRANSPARENT {
+        ui_kit::paint_rect_snapped(
+            ui.painter(),
+            inc_rect.shrink(m.stroke_thin_pt),
+            egui::CornerRadius { nw: 0, sw: 0, ne: inner_r, se: inner_r },
+            inc_bg,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
+    }
     let sep = Stroke::new(m.stroke_thin_pt, tokens.divider);
-    ui.painter().line_segment([Pos2::new(dec_rect.right(), rect.top() + 1.0), Pos2::new(dec_rect.right(), rect.bottom() - 1.0)], sep);
-    ui.painter().line_segment([Pos2::new(inc_rect.left(), rect.top() + 1.0), Pos2::new(inc_rect.left(), rect.bottom() - 1.0)], sep);
+    ui_kit::paint_vline_snapped(ui.painter(), dec_rect.right(), rect.top() + 1.0, rect.bottom() - 1.0, sep);
+    ui_kit::paint_vline_snapped(ui.painter(), inc_rect.left(), rect.top() + 1.0, rect.bottom() - 1.0, sep);
 
     let dec_fg = if spec.can_dec { tokens.text_primary } else { tokens.text_disabled };
     let inc_fg = if spec.can_inc { tokens.text_primary } else { tokens.text_disabled };
@@ -540,14 +604,52 @@ pub(in crate::egui_shell::trailing_studio) fn studio_stepper(
     } else {
         tokens.text_strong
     };
-    ui.painter().text(dec_rect.center(), egui::Align2::CENTER_CENTER, "−", egui::FontId::proportional(m.font_ui_body_pt + 1.0), dec_fg);
-    ui.painter().text(inc_rect.center(), egui::Align2::CENTER_CENTER, "+", egui::FontId::proportional(m.font_ui_body_pt + 1.0), inc_fg);
-    ui.painter().text(val_rect.center(), egui::Align2::CENTER_CENTER, spec.value_text, egui::FontId::proportional(m.font_ui_body_pt), val_fg);
+    let ppp = ui.painter().pixels_per_point();
+    let sym_font = egui::FontId::proportional(m.font_ui_body_pt);
+    let dec_galley = ui.painter().layout_no_wrap(String::from("\u{2212}"), sym_font.clone(), dec_fg);
+    let inc_galley = ui.painter().layout_no_wrap(String::from("+"), sym_font, inc_fg);
+    let val_font = crate::egui_shell::fonts::aligned_numeral_font_id(ui.ctx(), tokens);
+    let val_galley = ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font, val_fg);
+    ui.painter().galley(
+        Pos2::new(
+            ui_kit::snap_px(dec_rect.center().x - dec_galley.size().x * 0.5, ppp),
+            ui_kit::centered_singleline_text_y(ui.painter(), dec_rect, &dec_galley),
+        ),
+        dec_galley,
+        dec_fg,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            ui_kit::snap_px(inc_rect.center().x - inc_galley.size().x * 0.5, ppp),
+            ui_kit::centered_singleline_text_y(ui.painter(), inc_rect, &inc_galley),
+        ),
+        inc_galley,
+        inc_fg,
+    );
+    ui.painter().with_clip_rect(val_rect.shrink(m.stroke_thin_pt)).galley(
+        Pos2::new(
+            ui_kit::snap_px(val_rect.center().x - val_galley.size().x * 0.5, ppp),
+            ui_kit::centered_singleline_text_y(ui.painter(), val_rect, &val_galley),
+        ),
+        val_galley,
+        val_fg,
+    );
+    if spec.can_dec && dec_resp.has_focus() {
+        ui_kit::paint_focus_ring_snapped(ui.painter(), dec_rect, egui::CornerRadius { nw: m.radius_md, sw: m.radius_md, ne: 0, se: 0 }, tokens);
+    }
+    if spec.can_inc && inc_resp.has_focus() {
+        ui_kit::paint_focus_ring_snapped(ui.painter(), inc_rect, egui::CornerRadius { nw: 0, sw: 0, ne: m.radius_md, se: m.radius_md }, tokens);
+    }
 
+    let clean_tip = spec.tooltip.trim().trim_end_matches([':', '：', ' ']);
+    let dec_name = if clean_tip.is_empty() { String::from("Decrease") } else { format!("Decrease {clean_tip}") };
+    let inc_name = if clean_tip.is_empty() { String::from("Increase") } else { format!("Increase {clean_tip}") };
     let can_dec = spec.can_dec;
-    dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_dec, String::from("-")));
+    let dec_a11y = dec_name.clone();
+    dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_dec, dec_a11y.clone()));
     let can_inc = spec.can_inc;
-    inc_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_inc, String::from("+")));
+    let inc_a11y = inc_name.clone();
+    inc_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_inc, inc_a11y.clone()));
     if !spec.tooltip.is_empty() || spec.dec_disabled_reason.is_some() {
         let mut tip = crate::egui_shell::ui_kit::TooltipSpec::new(spec.tooltip);
         if !spec.can_dec

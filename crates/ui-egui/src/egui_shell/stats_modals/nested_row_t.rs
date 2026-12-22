@@ -313,7 +313,7 @@ fn render_manova_design(
         .enumerate()
         .filter(|(idx, _)| ms.group_column != Some(*idx))
         .map(|(idx, t)| SegmentItem::new(format!("edit.manova.resp.{idx}"), t.as_str(), idx, ms.response_columns.contains(&idx)));
-    if let Some(idx) = form.segmented_row(resp_items) {
+    if let Some(idx) = form.toggle_row(resp_items) {
         edit_analysis_draft(spec, intents, |kind| {
             if let AnalysisKind::Manova(m) = kind {
                 toggle_sorted_col(&mut m.response_columns, idx);

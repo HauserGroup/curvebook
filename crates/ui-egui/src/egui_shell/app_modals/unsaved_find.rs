@@ -10,7 +10,7 @@ use super::super::form_ctx::FormCtx;
 use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
-use super::helpers::{AppBtn, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, app_destructive_button, modal_bounds, render_trailing_modal_footer};
 use super::{AppModalsEguiState, UnsavedChangesPromptContext, UnsavedCloseAction, WriteConflictAction, WriteConflictKind, WriteConflictPrompt};
 
 // ============================================================================
@@ -95,6 +95,7 @@ pub(super) fn render_unsaved_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -114,6 +115,7 @@ pub(super) fn render_unsaved_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -131,6 +133,7 @@ pub(super) fn render_unsaved_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -241,6 +244,7 @@ pub(super) fn render_write_conflict_modal(
                                 selected: false,
                                 enabled: true,
                                 disabled_reason: None,
+                                role: AppBtnRole::FooterSecondary,
                             },
                             tokens,
                         )
@@ -260,6 +264,7 @@ pub(super) fn render_write_conflict_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -277,6 +282,7 @@ pub(super) fn render_write_conflict_modal(
                             selected: true,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )
@@ -579,6 +585,7 @@ pub(super) fn render_find_replace_modal(
                             selected: false,
                             enabled: can_search,
                             disabled_reason: (!can_search).then_some("Enter search text first"),
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -596,6 +603,7 @@ pub(super) fn render_find_replace_modal(
                             selected: false,
                             enabled: can_search,
                             disabled_reason: (!can_search).then_some("Enter search text first"),
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -621,6 +629,7 @@ pub(super) fn render_find_replace_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -638,6 +647,7 @@ pub(super) fn render_find_replace_modal(
                             selected: true,
                             enabled: can_search,
                             disabled_reason: (!can_search).then_some("Enter search text first"),
+                            role: AppBtnRole::Primary,
                         },
                         tokens,
                     )

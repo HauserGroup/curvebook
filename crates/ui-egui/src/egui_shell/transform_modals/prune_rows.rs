@@ -2,7 +2,6 @@
 
 use crate::modal_predicates::ControlEnablement;
 use curvebook_doc::{AnalysisKind, AnalysisSpec, TransformAnalysisSpec};
-use egui::RichText;
 
 use super::super::form_ctx::FormCtx;
 use super::super::{PendingUiIntents, UiIntent};
@@ -11,7 +10,6 @@ use super::helpers::{TransformModalCtx, modal_checkbox, modal_text_field};
 pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformModalCtx<'_>) {
     let app = cx.app;
     let from_edit = cx.from_edit;
-    let tokens = form.tokens;
     let state = &mut *cx.state;
     let intents = &mut *cx.intents;
     let mut draft_spec = app.canvas_dialogs.edit_params.draft.clone();
@@ -27,12 +25,12 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
         }
     };
 
-    form.ui.label(RichText::new("Row Pruning Options:").strong().color(tokens.text_primary));
+    form.section_title("Row Pruning Options");
     form.horizontal(|row| {
         row.ui.label("Keep every K rows:");
         let min_pt = row.tokens.metrics.min_hit_target_pt;
         let can_dec = every_k > 1;
-        let (_, minus_clicked) = crate::egui_shell::ui_kit::secondary_button(
+        let (_, minus_clicked) = crate::egui_shell::ui_kit::ghost_button(
             row.ui,
             row.tokens,
             Some(row.meta),
@@ -80,7 +78,7 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
         }
 
         let can_inc = every_k < 1000;
-        let (_, plus_clicked) = crate::egui_shell::ui_kit::secondary_button(
+        let (_, plus_clicked) = crate::egui_shell::ui_kit::ghost_button(
             row.ui,
             row.tokens,
             Some(row.meta),

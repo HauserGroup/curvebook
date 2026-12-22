@@ -10,7 +10,7 @@ use super::super::inspect_bridge::ModalCaptureReport;
 use super::super::ui_kit::{ScrolledModalCfg, show_scrolled_modal};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds};
 
 pub(super) fn render_checkpoints_modal(
     ctx: &Context,
@@ -78,14 +78,16 @@ pub(super) fn render_checkpoints_modal(
             });
             ui.add_space(6.0);
             let can_create = !name_draft.trim().is_empty();
+            let create_role = if state.checkpoint_pending_restore_id.is_some() { AppBtnRole::Ghost } else { AppBtnRole::Primary };
             let create_resp = {
                 let _btn = AppBtn {
                     widget_id: "checkpoints.create",
                     label: tr(locale, "cmd.project.createCheckpoint"),
                     command_id: Some("project.createCheckpoint"),
-                    selected: can_create,
+                    selected: can_create && create_role == AppBtnRole::Primary,
                     enabled: can_create,
                     disabled_reason: (!can_create).then_some(tr(locale, "checkpoints.disabled.enter_name")),
+                    role: create_role,
                 };
                 let (_lbl, _en) = (_btn.label, _btn.enabled);
                 let _resp = app_button(ui, meta, _btn, tokens);
@@ -141,6 +143,7 @@ pub(super) fn render_checkpoints_modal(
                                             selected: true,
                                             enabled: true,
                                             disabled_reason: None,
+                                            role: AppBtnRole::Primary,
                                         },
                                         tokens,
                                     )
@@ -161,6 +164,7 @@ pub(super) fn render_checkpoints_modal(
                                             selected: false,
                                             enabled: true,
                                             disabled_reason: None,
+                                            role: AppBtnRole::Ghost,
                                         },
                                         tokens,
                                     )
@@ -177,6 +181,7 @@ pub(super) fn render_checkpoints_modal(
                                         selected: false,
                                         enabled: true,
                                         disabled_reason: None,
+                                        role: AppBtnRole::Ghost,
                                     };
                                     let (_lbl, _en) = (_btn.label, _btn.enabled);
                                     let _resp = app_button(ui, meta, _btn, tokens);
@@ -199,6 +204,7 @@ pub(super) fn render_checkpoints_modal(
                                         selected: false,
                                         enabled: true,
                                         disabled_reason: None,
+                                        role: AppBtnRole::Ghost,
                                     };
                                     let (_lbl, _en) = (_btn.label, _btn.enabled);
                                     let _resp = app_button(ui, meta, _btn, tokens);
@@ -230,7 +236,15 @@ pub(super) fn render_checkpoints_modal(
                 if app_button(
                     ui,
                     meta,
-                    AppBtn { widget_id: "modal.cancel", label: close_lbl, command_id: None, selected: false, enabled: true, disabled_reason: None },
+                    AppBtn {
+                        widget_id: "modal.cancel",
+                        label: close_lbl,
+                        command_id: None,
+                        selected: false,
+                        enabled: true,
+                        disabled_reason: None,
+                        role: AppBtnRole::FooterSecondary,
+                    },
                     tokens,
                 )
                 .clicked()

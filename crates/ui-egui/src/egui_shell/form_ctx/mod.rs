@@ -11,14 +11,15 @@ use std::collections::BTreeMap;
 
 use curvebook_doc::{AnalysisKind, AnalysisSpec};
 use curvebook_math::SafeClamp;
-use egui::{CornerRadius, FontId, Id, Pos2, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2};
 use serde_json::{Value, json};
 
+use crate::egui_shell::icons::{ICON_INLINE_PT, IconId, IconWeight, paint_icon_at};
 pub use crate::egui_shell::ui_kit::ModalButtonSpec;
 use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, SwitchRowSpec, TooltipMode, TooltipSpec};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
-use crate::i18n::LocalePreset;
+use crate::i18n::{LocalePreset, normalize_locale};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
@@ -44,6 +45,76 @@ pub(super) enum NumericBounds {
     ClosedRange(f64, f64),
 }
 
+fn clean_validation_field_label(label: &str) -> &str {
+    label.trim().trim_end_matches([':', '：', ' '])
+}
+
+fn localized_numeric_error_empty(locale: &str) -> String {
+    match normalize_locale(locale) {
+        "de" => String::from("Bitte eine endliche Zahl eingeben."),
+        "es" => String::from("Introduzca un número finito."),
+        "fr" => String::from("Entrez un nombre fini."),
+        _ => String::from("enter a finite number."),
+    }
+}
+
+fn localized_numeric_error_invalid(locale: &str, trimmed: &str) -> String {
+    match normalize_locale(locale) {
+        "de" => format!("Ungültige Zahl `{trimmed}`."),
+        "es" => format!("Número no válido `{trimmed}`."),
+        "fr" => format!("Nombre invalide `{trimmed}`."),
+        _ => format!("invalid number `{trimmed}`."),
+    }
+}
+
+fn localized_numeric_error_non_negative(locale: &str) -> String {
+    match normalize_locale(locale) {
+        "de" => String::from("Wert muss >= 0 sein."),
+        "es" => String::from("El valor debe ser >= 0."),
+        "fr" => String::from("La valeur doit être >= 0."),
+        _ => String::from("value must be >= 0."),
+    }
+}
+
+fn localized_numeric_error_positive(locale: &str) -> String {
+    match normalize_locale(locale) {
+        "de" => String::from("Wert muss > 0 sein."),
+        "es" => String::from("El valor debe ser > 0."),
+        "fr" => String::from("La valeur doit être > 0."),
+        _ => String::from("value must be > 0."),
+    }
+}
+
+fn localized_numeric_error_open_range(locale: &str, lo: &str, hi: &str) -> String {
+    match normalize_locale(locale) {
+        "de" => format!("Wert muss strikt zwischen {lo} und {hi} liegen."),
+        "es" => format!("El valor debe estar estrictamente entre {lo} y {hi}."),
+        "fr" => format!("La valeur doit être strictement comprise entre {lo} et {hi}."),
+        _ => format!("value must be strictly between {lo} and {hi}."),
+    }
+}
+
+fn localized_numeric_error_closed_range(locale: &str, lo: &str, hi: &str) -> String {
+    match normalize_locale(locale) {
+        "de" => format!("Wert muss zwischen {lo} und {hi} liegen."),
+        "es" => format!("El valor debe estar entre {lo} y {hi}."),
+        "fr" => format!("La valeur doit être comprise entre {lo} et {hi}."),
+        _ => format!("value must be between {lo} and {hi}."),
+    }
+}
+
+fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
+    if let Some(lid) = label_id {
+        let _ = resp.clone().labelled_by(lid);
+        return;
+    }
+    let clean = clean_validation_field_label(fallback_label);
+    if !clean.is_empty() {
+        let owned = clean.to_owned();
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(owned));
+    }
+}
+
 impl NumericBounds {
     /// Return `true` when `value` is finite and satisfies this bound.
     #[must_use]
@@ -60,24 +131,39 @@ impl NumericBounds {
         }
     }
 
-    /// Validate a localized numeric draft string against `self` with a descriptive error message.
+    /// Validate a localized numeric draft string against `self` with a localized, descriptive error message.
+    ///
+    /// Never leaks raw internal `widget_id` strings (`I6.8`) and formats numeric bounds with
+    /// `locale_preset` (`I6.10`).
     pub fn validate_draft(self, raw: &str, locale_preset: &LocalePreset, label: &str) -> Result<f64, String> {
+        let clean_label = clean_validation_field_label(label);
+        let with_label = |body: String| {
+            if clean_label.is_empty() { body } else { format!("{clean_label}: {body}") }
+        };
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err(format!("{label}: enter a finite number."));
+            return Err(with_label(localized_numeric_error_empty(&locale_preset.locale)));
         }
         let Some(parsed) = parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) else {
-            return Err(format!("{label}: invalid number `{trimmed}`."));
+            return Err(with_label(localized_numeric_error_invalid(&locale_preset.locale, trimmed)));
         };
         if self.contains_f64(parsed) {
             return Ok(parsed);
         }
         match self {
             Self::AnyFinite => Ok(parsed),
-            Self::NonNegative => Err(format!("{label}: value must be >= 0.")),
-            Self::StrictlyPositive => Err(format!("{label}: value must be > 0.")),
-            Self::OpenRange(lo, hi) => Err(format!("{label}: value must be strictly between {lo} and {hi}.")),
-            Self::ClosedRange(lo, hi) => Err(format!("{label}: value must be between {lo} and {hi}.")),
+            Self::NonNegative => Err(with_label(localized_numeric_error_non_negative(&locale_preset.locale))),
+            Self::StrictlyPositive => Err(with_label(localized_numeric_error_positive(&locale_preset.locale))),
+            Self::OpenRange(lo, hi) => {
+                let lo_s = format_localized_draft_f64(lo, locale_preset);
+                let hi_s = format_localized_draft_f64(hi, locale_preset);
+                Err(with_label(localized_numeric_error_open_range(&locale_preset.locale, &lo_s, &hi_s)))
+            }
+            Self::ClosedRange(lo, hi) => {
+                let lo_s = format_localized_draft_f64(lo, locale_preset);
+                let hi_s = format_localized_draft_f64(hi, locale_preset);
+                Err(with_label(localized_numeric_error_closed_range(&locale_preset.locale, &lo_s, &hi_s)))
+            }
         }
     }
 }
@@ -299,20 +385,33 @@ impl<'a> FormCtx<'a> {
         let ModalTextboxSpec { widget_id, label, hint, width } = spec;
         let avail_w = self.ui.available_width();
         let row_h = self.tokens.metrics.min_hit_target_pt;
+        let tip_mode = self.tooltip_mode();
+        let z_layer = self.z_layer;
         self.ui.horizontal(|ui| {
             let te_id = egui::Id::unique(widget_id);
-            if avail_w >= 260.0 {
+            let lbl_id = if avail_w >= 260.0 {
                 let gap = self.tokens.metrics.space_md;
                 let label_w = (avail_w - width - gap).clamp_or_lo(80.0, 280.0);
-                ui.allocate_ui_with_layout(Vec2::new(label_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |lbl_ui| {
-                    lbl_ui.add(egui::Label::new(egui::RichText::new(label).color(self.tokens.text_primary)).truncate());
-                });
+                let font = FontId::proportional(self.tokens.metrics.font_ui_body_pt);
+                let fg = self.tokens.text_primary;
+                let (galley, ellipsized) = ui_kit::elided_galley(ui.painter(), label, font, fg, label_w, false);
+                let (lbl_rect, lbl_resp) = ui.allocate_exact_size(Vec2::new(label_w, row_h), ui_kit::static_text_sense(ui).union(Sense::hover()));
+                let text_pos = Pos2::new(lbl_rect.left(), ui_kit::centered_singleline_text_y(ui.painter(), lbl_rect, &galley));
+                ui_kit::paint_static_text(ui, &lbl_resp, text_pos, galley, fg);
+                let a11y_lbl = label.to_owned();
+                lbl_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, a11y_lbl.clone()));
+                if ellipsized && !label.trim().is_empty() {
+                    let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, self.tokens, TooltipSpec::new(label), tip_mode);
+                }
+                (!label.trim().is_empty()).then_some(lbl_resp.id)
             } else {
-                ui.label(egui::RichText::new(label).color(self.tokens.text_primary));
-            }
+                let lbl_resp = ui.add(egui::Label::new(egui::RichText::new(label).color(self.tokens.text_primary)).wrap());
+                (!label.trim().is_empty()).then_some(lbl_resp.id)
+            };
             let resp = ui_kit::input_border_scope(ui, self.tokens, |ui| {
-                ui.add_sized(Vec2::new(width, 22.0), super::ui_kit::singleline_text_edit(draft).id(te_id).hint_text(hint))
+                ui.add_sized(Vec2::new(width, row_h), super::ui_kit::singleline_text_edit(draft).id(te_id).hint_text(hint))
             });
+            attach_text_input_a11y(ui, &resp, lbl_id, if label.trim().is_empty() { hint } else { label });
             if resp.changed() {
                 intents.push(UiIntent::SetTextFieldBuffer { widget_id: widget_id.into(), text: draft.clone() });
             }
@@ -320,10 +419,7 @@ impl<'a> FormCtx<'a> {
                 ui,
                 self.meta,
                 &resp,
-                ui_kit::WidgetMetaSpec {
-                    value: Some(json!(draft.as_str())),
-                    ..ui_kit::WidgetMetaSpec::new(widget_id, "textbox", label, ZLayer::ModalDialog)
-                },
+                ui_kit::WidgetMetaSpec { value: Some(json!(draft.as_str())), ..ui_kit::WidgetMetaSpec::new(widget_id, "textbox", label, z_layer) },
             );
         });
     }
@@ -392,7 +488,8 @@ impl<'a> FormCtx<'a> {
 
     /// Render a strong label with a domain hover tooltip, trimming trailing colons from the tooltip title.
     pub fn strong_label_with_tooltip(&mut self, label: &str, tooltip: &str) {
-        let resp = self.ui.add(egui::Label::new(egui::RichText::new(label).strong().color(self.tokens.text_primary)).sense(egui::Sense::hover()));
+        let font = super::fonts::section_heading_font_id(self.ui.ctx(), self.tokens);
+        let resp = self.ui.add(egui::Label::new(egui::RichText::new(label).font(font).color(self.tokens.text_strong)).sense(egui::Sense::hover()));
         let title = label.trim_end_matches([':', '：', ' ']);
         let _ = ui_kit::show_tooltip_with_mode(&resp, self.tokens, TooltipSpec::new(title).with_summary(tooltip), self.tooltip_mode());
     }
@@ -414,76 +511,199 @@ impl<'a> FormCtx<'a> {
         self.attach_button_tooltip(resp, label, enabled, tooltip)
     }
 
-    /// Render a self-recording modal `- [value] +` stepper row, returning `-1`, `0`, or `+1`.
+    /// Render a self-recording unified §7 `[ − | value | + ]` stepper row, returning `-1`, `0`, or `+1`.
     pub fn stepper_row(&mut self, spec: StepperRowSpec<'_>) -> i8 {
         let enabled = spec.enablement.enabled;
         let mut delta: i8 = 0;
         let avail_w = self.ui.available_width();
-        let row_h = self.tokens.metrics.min_hit_target_pt;
+        let m = self.tokens.metrics;
+        let row_h = m.min_hit_target_pt;
+        let vis_clip =
+            if self.meta.viewport_rect.is_positive() { self.ui.clip_rect().intersect(self.meta.viewport_rect) } else { self.ui.clip_rect() };
+        let row_top = self.ui.cursor().top();
+        if row_top >= vis_clip.bottom() || row_top + row_h <= vis_clip.top() {
+            self.ui.allocate_space(Vec2::new(avail_w.max(64.0), row_h));
+            return 0;
+        }
+        let btn_w = m.min_hit_target_pt.max(26.0);
+        let clean_label = clean_validation_field_label(spec.label);
         self.horizontal(|row| {
-            row.ui.spacing_mut().item_spacing.x = 4.0;
+            let tip_mode = row.tooltip_mode();
             let text_col = if enabled { row.tokens.text_strong } else { row.tokens.text_disabled };
-            let val_font = FontId::monospace(row.tokens.metrics.font_ui_small_pt);
+            let val_font = super::fonts::aligned_numeral_font_id(row.ui.ctx(), row.tokens);
             let natural_galley = row.ui.painter().layout_no_wrap(spec.value_text.to_owned(), val_font.clone(), text_col);
-            let val_w = (natural_galley.size().x + 12.0).clamp_or_lo(42.0, 96.0);
-            let controls_w = val_w + 72.0;
-            let gap = row.tokens.metrics.space_md;
+            let val_w = (natural_galley.size().x + m.space_md * 2.0).clamp_or_lo(44.0, 104.0);
+            let stepper_w = val_w + btn_w * 2.0;
+            let gap = m.space_md;
+            row.ui.spacing_mut().item_spacing.x = gap;
             let lbl_w = if avail_w >= 260.0 {
-                (avail_w - controls_w - gap).clamp_or_lo(80.0, 280.0)
+                (avail_w - stepper_w - gap).clamp_or_lo(80.0, 280.0)
             } else {
-                (row.ui.available_width() - controls_w).max(60.0)
+                (row.ui.available_width() - stepper_w - gap).max(60.0)
             };
-            let z_layer = row.z_layer;
-            let tokens = row.tokens;
-            let meta = &mut *row.meta;
-            row.ui.allocate_ui_with_layout(Vec2::new(lbl_w, row_h), egui::Layout::left_to_right(egui::Align::Center), |sub_ui| {
-                let _ = ui_kit::clipped_label(
-                    sub_ui,
-                    meta,
-                    ClippedLabelSpec {
-                        widget_id: &format!("{}.label", spec.id_prefix),
-                        role: "label",
-                        text: spec.label,
-                        max_w: sub_ui.available_width().max(24.0),
-                        fixed_width: false,
-                        min_h: 18.0,
-                        font: FontId::proportional(tokens.metrics.font_ui_body_pt),
-                        color: if enabled { tokens.text_primary } else { tokens.text_disabled },
-                        z_layer,
-                        tooltip: spec.enablement.disabled_reason.as_deref(),
-                        record_meta: false,
-                        record_value: true,
-                        skip_offscreen: false,
-                    },
-                );
-            });
-            if row.modal_seg_btn(&format!("{}.dec", spec.id_prefix), "-", false, &spec.enablement) {
-                delta = -1;
+            let lbl_fg = if enabled { row.tokens.text_primary } else { row.tokens.text_disabled };
+            let (lbl_galley, lbl_elided) =
+                ui_kit::elided_galley(row.ui.painter(), spec.label, FontId::proportional(m.font_ui_body_pt), lbl_fg, lbl_w.max(24.0), false);
+            let (lbl_rect, lbl_resp) = row.ui.allocate_exact_size(Vec2::new(lbl_w, row_h), ui_kit::static_text_sense(row.ui).union(Sense::hover()));
+            let lbl_pos = Pos2::new(lbl_rect.left(), ui_kit::centered_singleline_text_y(row.ui.painter(), lbl_rect, &lbl_galley));
+            ui_kit::paint_static_text(row.ui, &lbl_resp, lbl_pos, lbl_galley, lbl_fg);
+            if let Some(reason) = spec.enablement.disabled_reason.as_deref() {
+                let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, row.tokens, TooltipSpec::new(clean_label).with_disabled_reason(reason), tip_mode);
+            } else if lbl_elided {
+                let _ = ui_kit::show_tooltip_with_mode(&lbl_resp, row.tokens, TooltipSpec::new(spec.label), tip_mode);
             }
-            let (val_rect, val_resp) = row.ui.allocate_exact_size(Vec2::new(val_w, row_h), Sense::hover());
-            let val_border = if enabled { row.tokens.input_border } else { row.tokens.divider };
-            ui_kit::paint_rect_snapped(
-                row.ui.painter(),
-                val_rect,
-                CornerRadius::same(row.tokens.metrics.radius_md),
-                row.tokens.input_bg,
-                Stroke::new(row.tokens.metrics.stroke_thin_pt, val_border),
-                StrokeKind::Inside,
-            );
-            let (galley, ellipsized) = ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - 6.0).max(16.0), true);
-            let text_pos =
-                Pos2::new(val_rect.center().x - galley.size().x * 0.5, ui_kit::centered_singleline_text_y(row.ui.painter(), val_rect, &galley));
-            row.ui.painter().with_clip_rect(val_rect.shrink(2.0)).galley(text_pos, galley, text_col);
-            let val_name = format!("{}: {}", spec.label, spec.value_text);
+
+            let (stepper_rect, _) = row.ui.allocate_exact_size(Vec2::new(stepper_w, row_h), Sense::hover());
+            let dec_rect = Rect::from_min_size(stepper_rect.min, Vec2::new(btn_w, row_h));
+            let inc_rect = Rect::from_min_size(Pos2::new(stepper_rect.right() - btn_w, stepper_rect.top()), Vec2::new(btn_w, row_h));
+            let val_rect = Rect::from_min_max(Pos2::new(dec_rect.right(), stepper_rect.top()), Pos2::new(inc_rect.left(), stepper_rect.bottom()));
+
+            let btn_sense = if enabled { Sense::click() } else { Sense::hover() };
+            let mut dec_resp = row.ui.interact(dec_rect, row.ui.make_persistent_id(("form_ctx.stepper.dec", spec.id_prefix)), btn_sense);
+            let mut inc_resp = row.ui.interact(inc_rect, row.ui.make_persistent_id(("form_ctx.stepper.inc", spec.id_prefix)), btn_sense);
+            let val_resp = row.ui.interact(val_rect, row.ui.make_persistent_id(("form_ctx.stepper.val", spec.id_prefix)), Sense::hover());
+            dec_resp = dec_resp.on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+            inc_resp = inc_resp.on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+
+            if row.ui.is_rect_visible(stepper_rect) {
+                let outer_r = CornerRadius::same(m.radius_md);
+                let inner_r = m.radius_md.saturating_sub(1);
+                let outer_bg = if enabled { row.tokens.input_bg } else { row.tokens.panel_bg };
+                let outer_border = if enabled { row.tokens.input_border } else { row.tokens.divider };
+                ui_kit::paint_rect_snapped(
+                    row.ui.painter(),
+                    stepper_rect,
+                    outer_r,
+                    outer_bg,
+                    Stroke::new(m.stroke_thin_pt, outer_border),
+                    StrokeKind::Inside,
+                );
+
+                let dec_bg = if !enabled {
+                    row.tokens.panel_bg
+                } else if dec_resp.is_pointer_button_down_on() {
+                    row.tokens.pressed_bg
+                } else if dec_resp.hovered() {
+                    row.tokens.hover_bg
+                } else {
+                    row.tokens.surface_recessed
+                };
+                ui_kit::paint_rect_snapped(
+                    row.ui.painter(),
+                    dec_rect.shrink(m.stroke_thin_pt),
+                    CornerRadius { nw: inner_r, sw: inner_r, ne: 0, se: 0 },
+                    dec_bg,
+                    Stroke::NONE,
+                    StrokeKind::Inside,
+                );
+
+                let inc_bg = if !enabled {
+                    row.tokens.panel_bg
+                } else if inc_resp.is_pointer_button_down_on() {
+                    row.tokens.pressed_bg
+                } else if inc_resp.hovered() {
+                    row.tokens.hover_bg
+                } else {
+                    row.tokens.surface_recessed
+                };
+                ui_kit::paint_rect_snapped(
+                    row.ui.painter(),
+                    inc_rect.shrink(m.stroke_thin_pt),
+                    CornerRadius { nw: 0, sw: 0, ne: inner_r, se: inner_r },
+                    inc_bg,
+                    Stroke::NONE,
+                    StrokeKind::Inside,
+                );
+
+                let div_stroke = Stroke::new(m.stroke_thin_pt, row.tokens.divider);
+                ui_kit::paint_vline_snapped(row.ui.painter(), dec_rect.right(), stepper_rect.top() + 1.0, stepper_rect.bottom() - 1.0, div_stroke);
+                ui_kit::paint_vline_snapped(row.ui.painter(), inc_rect.left(), stepper_rect.top() + 1.0, stepper_rect.bottom() - 1.0, div_stroke);
+
+                let btn_fg = if enabled { row.tokens.text_primary } else { row.tokens.text_disabled };
+                let sym_font = FontId::proportional(m.font_ui_body_pt);
+                let minus_galley = row.ui.painter().layout_no_wrap(String::from("\u{2212}"), sym_font.clone(), btn_fg);
+                let plus_galley = row.ui.painter().layout_no_wrap(String::from("+"), sym_font, btn_fg);
+                let ppp = row.ui.painter().pixels_per_point();
+                row.ui.painter().galley(
+                    Pos2::new(
+                        ui_kit::snap_px(dec_rect.center().x - minus_galley.size().x * 0.5, ppp),
+                        ui_kit::centered_singleline_text_y(row.ui.painter(), dec_rect, &minus_galley),
+                    ),
+                    minus_galley,
+                    btn_fg,
+                );
+                row.ui.painter().galley(
+                    Pos2::new(
+                        ui_kit::snap_px(inc_rect.center().x - plus_galley.size().x * 0.5, ppp),
+                        ui_kit::centered_singleline_text_y(row.ui.painter(), inc_rect, &plus_galley),
+                    ),
+                    plus_galley,
+                    btn_fg,
+                );
+
+                let (val_galley, _) =
+                    ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font.clone(), text_col, (val_w - m.space_xs).max(16.0), true);
+                let text_pos = Pos2::new(
+                    ui_kit::snap_px(val_rect.center().x - val_galley.size().x * 0.5, ppp),
+                    ui_kit::centered_singleline_text_y(row.ui.painter(), val_rect, &val_galley),
+                );
+                row.ui.painter().with_clip_rect(val_rect.shrink(m.stroke_thin_pt)).galley(text_pos, val_galley, text_col);
+
+                if enabled && dec_resp.has_focus() {
+                    ui_kit::paint_focus_ring_snapped(
+                        row.ui.painter(),
+                        dec_rect,
+                        CornerRadius { nw: m.radius_md, sw: m.radius_md, ne: 0, se: 0 },
+                        row.tokens,
+                    );
+                }
+                if enabled && inc_resp.has_focus() {
+                    ui_kit::paint_focus_ring_snapped(
+                        row.ui.painter(),
+                        inc_rect,
+                        CornerRadius { nw: 0, sw: 0, ne: m.radius_md, se: m.radius_md },
+                        row.tokens,
+                    );
+                }
+            }
+
+            let (_, val_ellipsized) =
+                ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - m.space_xs).max(16.0), true);
+            let dec_name = if clean_label.is_empty() { String::from("Decrease") } else { format!("Decrease {clean_label}") };
+            let inc_name = if clean_label.is_empty() { String::from("Increase") } else { format!("Increase {clean_label}") };
+            let val_name = if clean_label.is_empty() { spec.value_text.to_owned() } else { format!("{clean_label}: {}", spec.value_text) };
+
+            let dec_a11y = dec_name.clone();
+            dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, dec_a11y.clone()));
+            let inc_a11y = inc_name.clone();
+            inc_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, enabled, inc_a11y.clone()));
             val_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, enabled, val_name.clone()));
-            let tip_mode = if row.z_layer == ZLayer::ModalDialog { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard };
+
+            if let Some(reason) = spec.enablement.disabled_reason.as_deref() {
+                dec_resp = ui_kit::show_tooltip_with_mode(&dec_resp, row.tokens, TooltipSpec::new(&dec_name).with_disabled_reason(reason), tip_mode);
+                inc_resp = ui_kit::show_tooltip_with_mode(&inc_resp, row.tokens, TooltipSpec::new(&inc_name).with_disabled_reason(reason), tip_mode);
+            }
             let val_resp = if let Some(reason) = spec.enablement.disabled_reason.as_deref() {
-                ui_kit::show_tooltip_with_mode(&val_resp, row.tokens, ui_kit::TooltipSpec::new(spec.label).with_disabled_reason(reason), tip_mode)
-            } else if ellipsized {
-                ui_kit::show_tooltip_with_mode(&val_resp, row.tokens, ui_kit::TooltipSpec::new(spec.value_text), tip_mode)
+                ui_kit::show_tooltip_with_mode(&val_resp, row.tokens, TooltipSpec::new(clean_label).with_disabled_reason(reason), tip_mode)
+            } else if val_ellipsized {
+                ui_kit::show_tooltip_with_mode(&val_resp, row.tokens, TooltipSpec::new(spec.value_text), tip_mode)
             } else {
                 val_resp
             };
+
+            let dec_wid = format!("{}.dec", spec.id_prefix);
+            let inc_wid = format!("{}.inc", spec.id_prefix);
+            let val_wid = format!("{}.val", spec.id_prefix);
+            ui_kit::record_widget(
+                row.ui,
+                row.meta,
+                &dec_resp,
+                ui_kit::WidgetMetaSpec {
+                    enabled,
+                    disabled_reason: spec.enablement.disabled_reason.as_deref(),
+                    ..ui_kit::WidgetMetaSpec::new(&dec_wid, "button", &dec_name, row.z_layer)
+                },
+            );
             ui_kit::record_widget(
                 row.ui,
                 row.meta,
@@ -492,12 +712,25 @@ impl<'a> FormCtx<'a> {
                     value: Some(json!(spec.value_text)),
                     enabled,
                     disabled_reason: spec.enablement.disabled_reason.as_deref(),
-                    ellipsized,
-                    full_label: ellipsized.then_some(spec.value_text),
-                    ..ui_kit::WidgetMetaSpec::new(&format!("{}.val", spec.id_prefix), "textbox", spec.label, row.z_layer)
+                    ellipsized: val_ellipsized,
+                    full_label: val_ellipsized.then_some(spec.value_text),
+                    ..ui_kit::WidgetMetaSpec::new(&val_wid, "label", spec.label, row.z_layer)
                 },
             );
-            if row.modal_seg_btn(&format!("{}.inc", spec.id_prefix), "+", false, &spec.enablement) {
+            ui_kit::record_widget(
+                row.ui,
+                row.meta,
+                &inc_resp,
+                ui_kit::WidgetMetaSpec {
+                    enabled,
+                    disabled_reason: spec.enablement.disabled_reason.as_deref(),
+                    ..ui_kit::WidgetMetaSpec::new(&inc_wid, "button", &inc_name, row.z_layer)
+                },
+            );
+
+            if enabled && dec_resp.clicked() {
+                delta = -1;
+            } else if enabled && inc_resp.clicked() {
                 delta = 1;
             }
         });
@@ -531,12 +764,12 @@ impl<'a> FormCtx<'a> {
         let canonical = format_canonical(current_value, locale_preset);
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), spec.draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(spec.draft_id)).unwrap_or_else(|| canonical.clone());
-        if !spec.label.is_empty() {
-            self.ui.label(spec.label);
-        }
+        let min_h = self.tokens.metrics.min_hit_target_pt;
+        let lbl_id = (!spec.label.is_empty()).then(|| self.ui.label(spec.label).id);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
-            ui.add_sized(Vec2::new(spec.width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(spec.draft_id))
+            ui.add_sized(Vec2::new(spec.width_pt, min_h), ui_kit::singleline_text_edit(&mut draft).id(spec.draft_id))
         });
+        attach_text_input_a11y(self.ui, &resp, lbl_id, spec.label);
         self.record_visible(&resp, FrameInspectEntryInput::new(spec.widget_id, "textbox", spec.label).value(Some(json!(draft))));
         let mut accepted = None;
         if resp.changed() {
@@ -566,13 +799,13 @@ impl<'a> FormCtx<'a> {
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
-        let err_label = if label.is_empty() { widget_id } else { label };
-        if !label.is_empty() {
-            self.ui.label(label);
-        }
+        let err_label = clean_validation_field_label(label);
+        let lbl_id = (!label.is_empty()).then(|| self.ui.label(label).id);
+        let eff_h = height_pt.max(self.tokens.metrics.min_hit_target_pt);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
-            ui.add_sized(Vec2::new(width_pt, height_pt), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+            ui.add_sized(Vec2::new(width_pt, eff_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
+        attach_text_input_a11y(self.ui, &resp, lbl_id, err_label);
         self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
@@ -615,12 +848,12 @@ impl<'a> FormCtx<'a> {
         let canonical = if current_value.is_finite() { format_localized_draft_f64(current_value, locale_preset) } else { String::new() };
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
-        if !label.is_empty() {
-            self.ui.label(label);
-        }
+        let min_h = self.tokens.metrics.min_hit_target_pt;
+        let lbl_id = (!label.is_empty()).then(|| self.ui.label(label).id);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
-            ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+            ui.add_sized(Vec2::new(width_pt, min_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
+        attach_text_input_a11y(self.ui, &resp, lbl_id, label);
         self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
@@ -646,13 +879,13 @@ impl<'a> FormCtx<'a> {
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
         let mut updated = None;
-        let err_label = if label.is_empty() { widget_id } else { label };
-        if !label.is_empty() {
-            self.ui.label(label);
-        }
+        let err_label = clean_validation_field_label(label);
+        let min_h = self.tokens.metrics.min_hit_target_pt;
+        let lbl_id = (!label.is_empty()).then(|| self.ui.label(label).id);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
-            ui.add(ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(hint).desired_width(width_pt))
+            ui.add_sized(Vec2::new(width_pt, min_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id).hint_text(hint))
         });
+        attach_text_input_a11y(self.ui, &resp, lbl_id, if err_label.is_empty() { hint } else { err_label });
         self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         if resp.changed() {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
@@ -660,11 +893,16 @@ impl<'a> FormCtx<'a> {
             if trimmed.is_empty() {
                 numeric_field_errors.remove(error_key);
                 updated = Some(None);
-            } else if let Some(parsed) = parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) {
-                numeric_field_errors.remove(error_key);
-                updated = Some(Some(parsed));
             } else {
-                numeric_field_errors.insert(error_key.to_owned(), format!("{err_label}: invalid number `{trimmed}`."));
+                match NumericBounds::AnyFinite.validate_draft(trimmed, locale_preset, err_label) {
+                    Ok(parsed) => {
+                        numeric_field_errors.remove(error_key);
+                        updated = Some(Some(parsed));
+                    }
+                    Err(err) => {
+                        numeric_field_errors.insert(error_key.to_owned(), err);
+                    }
+                }
             }
         } else if !resp.has_focus() && !numeric_field_errors.contains_key(error_key) && draft != canonical {
             self.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
@@ -679,12 +917,12 @@ impl<'a> FormCtx<'a> {
         let canonical = current_value.map_or_else(String::new, |v| format!("{v}"));
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
-        if !label.is_empty() {
-            self.ui.label(label);
-        }
+        let min_h = self.tokens.metrics.min_hit_target_pt;
+        let lbl_id = (!label.is_empty()).then(|| self.ui.label(label).id);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
-            ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+            ui.add_sized(Vec2::new(width_pt, min_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
+        attach_text_input_a11y(self.ui, &resp, lbl_id, label);
         self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         let mut accepted = None;
         if resp.changed() {
@@ -711,10 +949,12 @@ impl<'a> FormCtx<'a> {
         let U32InputSpec { widget_id, error_key, draft_id, label, width_pt, current_value, min, max, invalid_message } = spec;
         crate::egui_shell::keep_alive_temp::<String>(self.ui.ctx(), draft_id);
         let mut draft: String = self.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| format!("{current_value}"));
-        self.ui.label(label);
+        let min_h = self.tokens.metrics.min_hit_target_pt;
+        let lbl_id = (!label.is_empty()).then(|| self.ui.label(label).id);
         let resp = ui_kit::input_border_scope(self.ui, self.tokens, |ui| {
-            ui.add_sized(Vec2::new(width_pt, 22.0), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
+            ui.add_sized(Vec2::new(width_pt, min_h), ui_kit::singleline_text_edit(&mut draft).id(draft_id))
         });
+        attach_text_input_a11y(self.ui, &resp, lbl_id, label);
         self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "textbox", label).value(Some(json!(draft))));
         let mut accepted = None;
         if resp.changed() {
@@ -736,17 +976,43 @@ impl<'a> FormCtx<'a> {
         accepted
     }
 
-    /// Render an inline validation alert label with a one-click Copy icon button and record it with `"alert"` metadata.
+    /// Render an inline validation alert with a status icon (`V2.5`), `540 pt` prose width cap
+    /// (`V5.9`), AccessKit `Role::Alert` + `Live::Polite` (`I9.4`), and a one-click Copy icon button.
     pub fn inline_field_error(&mut self, widget_id: &str, message: &str) {
+        let m = self.tokens.metrics;
         let copy_tip = crate::i18n::tr(self.tokens.locale, "status.copy_message");
-        let resp = self.ui.add(egui::Label::new(egui::RichText::new(message).small().color(self.tokens.error)).wrap().selectable(true));
-        self.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "alert", message));
-        let copy_resp = ui_kit::icon_button(self.ui, super::icons::IconId::Copy, copy_tip, false, self.tokens.metrics.min_hit_target_pt);
-        let copy_wid = format!("{widget_id}.copy");
-        self.record_visible(&copy_resp, FrameInspectEntryInput::new(&copy_wid, "button", copy_tip));
-        if copy_resp.clicked() {
-            self.ui.ctx().copy_text(message.to_owned());
-        }
+        let avail_w = self.ui.available_width();
+        let copy_sz = m.min_hit_target_pt;
+        let icon_slot = ICON_INLINE_PT + m.space_xs;
+        let prose_w = (avail_w - icon_slot - copy_sz - m.space_md).clamp_or_lo(120.0, ui_kit::PROSE_MAX_WIDTH_PT);
+        self.horizontal(|row| {
+            row.ui.spacing_mut().item_spacing.x = m.space_xs;
+            let (icon_rect, _) = row.ui.allocate_exact_size(Vec2::new(ICON_INLINE_PT, copy_sz), Sense::hover());
+            if row.ui.is_rect_visible(icon_rect) {
+                paint_icon_at(row.ui.painter(), icon_rect.center(), ICON_INLINE_PT, IconId::XCircle, IconWeight::Fill, row.tokens.error);
+            }
+            let resp = row
+                .ui
+                .allocate_ui_with_layout(Vec2::new(prose_w, copy_sz), egui::Layout::left_to_right(egui::Align::Center), |text_ui| {
+                    text_ui.set_max_width(prose_w);
+                    text_ui
+                        .add(egui::Label::new(egui::RichText::new(message).size(m.font_ui_small_pt).color(row.tokens.error)).wrap().selectable(true))
+                })
+                .inner;
+            let ak_msg = message.to_owned();
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Alert, true, ak_msg.clone()));
+            row.ui.ctx().accesskit_node_builder(resp.id, |node| {
+                node.set_role(egui::accesskit::Role::Alert);
+                node.set_live(egui::accesskit::Live::Polite);
+            });
+            row.record_visible(&resp, FrameInspectEntryInput::new(widget_id, "alert", message));
+            let copy_resp = ui_kit::icon_button(row.ui, IconId::Copy, copy_tip, false, copy_sz);
+            let copy_wid = format!("{widget_id}.copy");
+            row.record_visible(&copy_resp, FrameInspectEntryInput::new(&copy_wid, "button", copy_tip));
+            if copy_resp.clicked() {
+                row.ui.ctx().copy_text(message.to_owned());
+            }
+        });
     }
 
     /// Render a self-recording workspace switch row with standard modal-active disabled reason.
@@ -797,18 +1063,4 @@ impl<'a> FormCtx<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::NumericBounds;
-
-    #[test]
-    fn numeric_bounds_reject_non_finite_and_out_of_range_values() {
-        assert!(NumericBounds::AnyFinite.contains_f64(0.0));
-        assert!(NumericBounds::AnyFinite.contains_f64(-42.5));
-        assert!(!NumericBounds::AnyFinite.contains_f64(f64::NAN));
-        assert!(!NumericBounds::AnyFinite.contains_f64(f64::INFINITY));
-
-        assert!(NumericBounds::StrictlyPositive.contains_f64(1e-12));
-        assert!(!NumericBounds::StrictlyPositive.contains_f64(0.0));
-        assert!(!NumericBounds::StrictlyPositive.contains_f64(-1.0));
-    }
-}
+mod tests;

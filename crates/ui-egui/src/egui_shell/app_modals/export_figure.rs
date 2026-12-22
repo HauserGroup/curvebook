@@ -22,14 +22,14 @@ use super::super::ui_kit::{
 use super::super::unit_spinners::{ScrubUnitFieldConfig, render_scrub_unit_field};
 use super::super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use super::AppModalsEguiState;
-use super::helpers::{AppBtn, app_button, modal_bounds, render_trailing_modal_footer};
+use super::helpers::{AppBtn, AppBtnRole, app_button, modal_bounds, render_trailing_modal_footer};
 
 fn export_toggle_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>) -> bool {
     export_toggle_button_with_tooltip(ui, tokens, meta, entry, None)
 }
 
 fn export_toggle_button_with_tooltip(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, entry: AppBtn<'_>, tooltip: Option<&str>) -> bool {
-    let role = if entry.selected { ButtonRole::Toggle } else { ButtonRole::Secondary };
+    let role = if entry.selected { ButtonRole::Toggle } else { ButtonRole::Ghost };
     let (_, clicked) = button(
         ui,
         tokens,
@@ -47,7 +47,7 @@ fn export_toggle_button_with_tooltip(ui: &mut Ui, tokens: &Tokens, meta: &mut Fr
             radius: Some(tokens.metrics.radius_md),
             selected: entry.selected,
             enabled: entry.enabled,
-            border_override: (!entry.selected && entry.enabled).then_some(tokens.border),
+            border_override: (!entry.selected).then_some(tokens.divider),
             disabled_reason: entry.disabled_reason,
             value: Some(json!(entry.selected)),
             z_layer: ZLayer::ModalDialog,
@@ -212,6 +212,7 @@ pub(super) fn render_export_modal(
                             selected: false,
                             enabled: true,
                             disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
                         },
                         tokens,
                     )
@@ -222,7 +223,15 @@ pub(super) fn render_export_modal(
                     if app_button(
                         ui,
                         meta,
-                        AppBtn { widget_id: "modal.ok", label: export_lbl, command_id: None, selected: true, enabled: can_export, disabled_reason },
+                        AppBtn {
+                            widget_id: "modal.ok",
+                            label: export_lbl,
+                            command_id: None,
+                            selected: true,
+                            enabled: can_export,
+                            disabled_reason,
+                            role: AppBtnRole::Primary,
+                        },
                         tokens,
                     )
                     .clicked()
@@ -494,6 +503,7 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
                     selected: !state.export_selected_gallery_scope,
                     enabled: is_graph || is_layout,
                     disabled_reason: (!(is_graph || is_layout)).then_some("No active Graph or Layout sheet"),
+                    role: AppBtnRole::Toggle,
                 },
             ) {
                 state.export_selected_gallery_scope = false;
@@ -510,6 +520,7 @@ fn render_export_scope_and_target_section(ui: &mut Ui, ctx: &ExportBodyCtx<'_>, 
                     selected: state.export_selected_gallery_scope,
                     enabled: !selected_renderables.is_empty(),
                     disabled_reason: None,
+                    role: AppBtnRole::Toggle,
                 },
             ) {
                 state.export_selected_gallery_scope = true;
@@ -616,7 +627,15 @@ fn render_export_format_section(
                         ui,
                         tokens,
                         meta,
-                        AppBtn { widget_id: wid, label: lbl, command_id: None, selected, enabled: target_valid, disabled_reason: None },
+                        AppBtn {
+                            widget_id: wid,
+                            label: lbl,
+                            command_id: None,
+                            selected,
+                            enabled: target_valid,
+                            disabled_reason: None,
+                            role: AppBtnRole::Toggle,
+                        },
                     ) {
                         let mut next = ef.clone();
                         next.format = fmt;
@@ -735,6 +754,7 @@ fn render_export_dimensions_section(
                                     selected: false,
                                     enabled: !is_vector,
                                     disabled_reason: dim_disabled_reason,
+                                    role: AppBtnRole::Ghost,
                                 },
                             ) {
                                 let mut next = ef.clone();
@@ -932,6 +952,7 @@ fn render_export_appearance_and_defaults_section(
                         selected: emf_selected,
                         enabled: target_valid,
                         disabled_reason: emf_disabled,
+                        role: AppBtnRole::Toggle,
                     },
                     Some(tr(locale, "tooltip.app.export.fmt_emf")),
                 ) && !emf_selected
@@ -979,6 +1000,7 @@ fn render_export_appearance_and_defaults_section(
                             selected: cs_selected,
                             enabled: cs_enabled,
                             disabled_reason: cs_reason,
+                            role: AppBtnRole::Toggle,
                         },
                         tip_key.map(|k| tr(locale, k)),
                     ) {

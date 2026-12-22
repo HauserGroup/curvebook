@@ -73,8 +73,9 @@ fn studio_trigger_shell(
     } else {
         row_rect
     };
-    let resp =
-        ui.interact(trigger_rect, ui.make_persistent_id((spec.id_salt, spec.widget_id)), if spec.enabled { Sense::click() } else { Sense::hover() });
+    let resp = ui
+        .interact(trigger_rect, ui.make_persistent_id((spec.id_salt, spec.widget_id)), if spec.enabled { Sense::click() } else { Sense::hover() })
+        .on_hover_cursor(if spec.enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default });
 
     let mut val_ellipsized = false;
     if ui.is_rect_visible(row_rect) {
@@ -90,6 +91,8 @@ fn studio_trigger_shell(
 
         let fill = if !spec.enabled {
             tokens.panel_bg
+        } else if resp.is_pointer_button_down_on() {
+            tokens.pressed_bg
         } else if spec.open {
             tokens.active_bg
         } else if resp.hovered() {
@@ -110,6 +113,9 @@ fn studio_trigger_shell(
         };
         let r = egui::CornerRadius::same(m.radius_md);
         ui_kit::paint_rect_snapped(ui.painter(), trigger_rect, r, fill, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+        if spec.enabled && resp.has_focus() {
+            ui_kit::paint_focus_ring_snapped(ui.painter(), trigger_rect, r, tokens);
+        }
 
         let mut cursor_x = trigger_rect.left() + m.space_sm;
         match spec.swatch {
@@ -147,10 +153,11 @@ fn studio_trigger_shell(
             }
         }
 
-        let chev_x = trigger_rect.right() - m.space_md;
-        let chev_y = trigger_rect.center().y;
+        let ppp = ui.painter().pixels_per_point();
+        let chev_x = ui_kit::snap_px(trigger_rect.right() - m.space_md, ppp);
+        let chev_y = ui_kit::snap_px(trigger_rect.center().y, ppp);
         let chev_col = if spec.enabled { tokens.text_muted } else { tokens.text_disabled };
-        let chev_stroke = Stroke::new(m.stroke_thin_pt * 1.5, chev_col);
+        let chev_stroke = Stroke::new(ui_kit::snap_stroke_px(m.stroke_thin_pt * 1.5, ppp), chev_col);
         ui.painter().line_segment([Pos2::new(chev_x - 3.0, chev_y - 1.5), Pos2::new(chev_x, chev_y + 2.0)], chev_stroke);
         ui.painter().line_segment([Pos2::new(chev_x, chev_y + 2.0), Pos2::new(chev_x + 3.0, chev_y - 1.5)], chev_stroke);
 
