@@ -349,7 +349,7 @@ pub(super) fn render_axes_tab(
     let frame_rows: [&[(FramePreset, &str, &str)]; 2] = [
         &[
             (FramePreset::OpenL, "inspector.graph.frame.OpenL", tr(locale, "inspector.axes.frame.open_l")),
-            (FramePreset::OffsetRangeTufte, "inspector.graph.frame.OffsetRangeTufte", "Tufte"),
+            (FramePreset::OffsetRangeTufte, "inspector.graph.frame.OffsetRangeTufte", tr(locale, "inspector.axes.frame.tufte")),
             (FramePreset::PlainBoxed, "inspector.graph.frame.PlainBoxed", tr(locale, "inspector.axes.frame.boxed")),
         ],
         &[
@@ -470,10 +470,11 @@ fn render_categorical_guard_banner(
     let tokens = ctx_in.tokens;
     let locale = tokens.locale;
     let gap = tokens.metrics.space_xs;
-    egui::Frame::group(ui.style())
-        .fill(tokens.header_bg)
-        .stroke(Stroke::new(tokens.metrics.stroke_focus_pt, tokens.accent))
+    egui::Frame::NONE
+        .fill(tokens.surface_recessed)
+        .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, tokens.warning))
         .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+        .inner_margin(egui::Margin::same(tokens.metrics.space_md as i8))
         .show(ui, |ui| {
             record_studio_error_label(ui, tokens, meta, "inspector.graph.axes.guard.warning", tr(locale, "axes.guard.warning"));
             if FormCtx::workspace(ui, tokens, meta).workspace_checkbox_row(

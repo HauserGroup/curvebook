@@ -278,3 +278,132 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
         );
     }
 }
+
+#[derive(Clone, Copy)]
+enum ZOrderGlyph {
+    Front,
+    Forward,
+    Backward,
+    Back,
+}
+
+fn paint_zorder_glyph(painter: &egui::Painter, rect: egui::Rect, glyph: ZOrderGlyph, color: egui::Color32, stroke_w: f32) {
+    let cx = rect.center().x;
+    let cy = rect.center().y;
+    let stroke = egui::Stroke::new(stroke_w, color);
+    let draw_chev = |y_tip: f32, y_wing: f32| {
+        let p0 = egui::pos2(cx - 4.0, y_wing);
+        let p1 = egui::pos2(cx, y_tip);
+        let p2 = egui::pos2(cx + 4.0, y_wing);
+        painter.line_segment([p0, p1], stroke);
+        painter.line_segment([p1, p2], stroke);
+    };
+    match glyph {
+        ZOrderGlyph::Front => {
+            painter.line_segment([egui::pos2(cx - 4.5, cy - 4.5), egui::pos2(cx + 4.5, cy - 4.5)], stroke);
+            draw_chev(cy - 1.5, cy + 1.5);
+            draw_chev(cy + 2.0, cy + 5.0);
+        }
+        ZOrderGlyph::Forward => {
+            draw_chev(cy - 3.5, cy + 0.5);
+            painter.line_segment([egui::pos2(cx, cy - 3.0), egui::pos2(cx, cy + 4.5)], stroke);
+        }
+        ZOrderGlyph::Backward => {
+            painter.line_segment([egui::pos2(cx, cy - 4.5), egui::pos2(cx, cy + 3.0)], stroke);
+            draw_chev(cy + 3.5, cy - 0.5);
+        }
+        ZOrderGlyph::Back => {
+            draw_chev(cy - 2.0, cy - 5.0);
+            draw_chev(cy + 1.5, cy - 1.5);
+            painter.line_segment([egui::pos2(cx - 4.5, cy + 4.5), egui::pos2(cx + 4.5, cy + 4.5)], stroke);
+        }
+    }
+}
+
+pub(super) struct LayoutZOrderStripSpec<'a> {
+    pub(super) sheet_id: &'a str,
+    pub(super) target_panel_idx: usize,
+    pub(super) can_reorder: bool,
+    pub(super) disabled_reason: Option<&'a str>,
+}
+
+pub(super) fn render_layout_zorder_strip(
+    ui: &mut egui::Ui,
+    tokens: &crate::egui_shell::Tokens,
+    meta: &mut FrameInspectMeta,
+    spec: &LayoutZOrderStripSpec<'_>,
+    intents: &mut PendingUiIntents,
+) {
+    let LayoutZOrderStripSpec { sheet_id, target_panel_idx, can_reorder, disabled_reason } = *spec;
+    let m = tokens.metrics;
+    let locale = tokens.locale;
+    let gap = m.space_xs;
+    let btn_h = m.min_hit_target_pt;
+    let avail_w = ui.available_width().max(btn_h * 4.0 + gap * 3.0);
+    let vis_clip = if meta.viewport_rect.is_positive() { ui.clip_rect().intersect(meta.viewport_rect) } else { ui.clip_rect() };
+    let row_top = ui.cursor().top();
+    if row_top >= vis_clip.bottom() || row_top + btn_h <= vis_clip.top() {
+        ui.allocate_space(egui::Vec2::new(avail_w, btn_h));
+        return;
+    }
+    let cell_w = ((avail_w - gap * 3.0) / 4.0).max(btn_h);
+    let eff_reason = effective_disabled_reason(can_reorder, disabled_reason, locale);
+    let items = [
+        ("inspector.layout.zorder.front", ZOrderGlyph::Front, tr(locale, "cmd.ui.layout.bringToFront"), "bring_to_front"),
+        ("inspector.layout.zorder.forward", ZOrderGlyph::Forward, tr(locale, "cmd.ui.layout.bringForward"), "bring_forward"),
+        ("inspector.layout.zorder.backward", ZOrderGlyph::Backward, tr(locale, "cmd.ui.layout.sendBackward"), "send_backward"),
+        ("inspector.layout.zorder.back", ZOrderGlyph::Back, tr(locale, "cmd.ui.layout.sendToBack"), "send_to_back"),
+    ];
+    let high_contrast = matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast);
+    ui.horizontal(|row| {
+        row.spacing_mut().item_spacing.x = gap;
+        for (wid, glyph, label, action_str) in items {
+            let (rect, mut resp) =
+                row.allocate_exact_size(egui::Vec2::new(cell_w, btn_h), if can_reorder { egui::Sense::click() } else { egui::Sense::hover() });
+            if row.is_rect_visible(rect) {
+                let fill = if !can_reorder {
+                    egui::Color32::TRANSPARENT
+                } else if resp.is_pointer_button_down_on() {
+                    tokens.pressed_bg
+                } else if resp.hovered() {
+                    tokens.hover_bg
+                } else {
+                    egui::Color32::TRANSPARENT
+                };
+                let stroke = if resp.has_focus() {
+                    egui::Stroke::new(m.stroke_focus_pt, tokens.focus_ring)
+                } else if high_contrast {
+                    egui::Stroke::new(m.stroke_thin_pt, tokens.border)
+                } else {
+                    egui::Stroke::new(m.stroke_thin_pt, tokens.divider)
+                };
+                ui_kit::paint_rect_snapped(row.painter(), rect, egui::CornerRadius::same(m.radius_md), fill, stroke, egui::StrokeKind::Inside);
+                let fg = if !can_reorder {
+                    tokens.text_disabled
+                } else if resp.hovered() {
+                    tokens.text_strong
+                } else {
+                    tokens.text_primary
+                };
+                paint_zorder_glyph(row.painter(), rect, glyph, fg, (m.stroke_thin_pt * 1.35).max(1.25));
+            }
+            let acc_lbl = label.to_owned();
+            resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_reorder, acc_lbl.clone()));
+            let mut tip = ui_kit::TooltipSpec::new(label);
+            if let Some(reason) = eff_reason {
+                tip = tip.with_disabled_reason(reason);
+            }
+            resp = ui_kit::show_tooltip(&resp, tokens, tip);
+            crate::egui_shell::form_ctx::FormCtx::workspace(row, tokens, meta).record_visible(
+                &resp,
+                crate::egui_shell::FrameInspectEntryInput::new(wid, "button", label)
+                    .command_id(Some("layout.reorderPanel"))
+                    .enabled(can_reorder)
+                    .disabled_reason(eff_reason),
+            );
+            if can_reorder && resp.clicked() {
+                intents.push_engine("layout.reorderPanel", json!({ "sheet_id": sheet_id, "panel_index": target_panel_idx, "action": action_str }));
+            }
+        }
+    });
+}

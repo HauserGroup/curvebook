@@ -211,7 +211,7 @@ pub(super) fn render_series_color_picker(
     let popup_id = egui::Id::unique(("inspector_graph_color_popup", gs.id.as_str()));
     let popup_w = trig_resp.rect.width().max(168.0);
     let row_h = tokens.metrics.min_hit_target_pt.max(24.0);
-    let pad = 6.0_f32;
+    let pad = tokens.metrics.space_xs;
     let total_h = (choices.len() as f32) * row_h + pad * 2.0;
     let screen = ui.ctx().content_rect();
     let pos_x = trig_resp.rect.left().clamp_or_lo(screen.left() + 4.0, (screen.right() - popup_w - 4.0).max(screen.left() + 4.0));
@@ -219,6 +219,8 @@ pub(super) fn render_series_color_picker(
     let pos_y = if below_y + total_h <= screen.bottom() - 4.0 { below_y } else { (trig_resp.rect.top() - total_h - 2.0).max(screen.top() + 4.0) };
 
     let mut picked: Option<(Rgba8, Option<usize>)> = None;
+    let mut row_ids: Vec<egui::Id> = Vec::with_capacity(choices.len());
+    let mut focused_idx: Option<usize> = None;
     // popup-size-exempt: fixed-width series color swatch popover with painted color circles
     let area_resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
@@ -228,26 +230,42 @@ pub(super) fn render_series_color_picker(
             egui::Frame::NONE
                 .fill(tokens.surface_bg)
                 .stroke(egui::Stroke::new(tokens.metrics.stroke_thin_pt, tokens.border))
-                .corner_radius(CornerRadius::same(tokens.metrics.radius_md))
+                .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
                 .inner_margin(egui::Margin::same(pad as i8))
                 .shadow(tokens.elevation_float.ambient)
                 .show(ui, |ui| {
                     ui.set_min_width(popup_w - pad * 2.0);
                     ui.set_max_width(popup_w - pad * 2.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (wid, lbl, col, slot_opt) in &choices {
+                    for (idx, (wid, lbl, col, slot_opt)) in choices.iter().enumerate() {
                         let is_selected = uniform.is_some_and(|cur| col.r == cur.r && col.g == cur.g && col.b == cur.b);
-                        let (row_rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                        let (row_rect, mut resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                        row_ids.push(resp.id);
+                        if resp.has_focus() {
+                            focused_idx = Some(idx);
+                        }
+                        let mut ellipsized = false;
                         if ui.is_rect_visible(row_rect) {
-                            let bg = if resp.hovered() {
+                            let bg = if resp.is_pointer_button_down_on() {
+                                tokens.pressed_bg
+                            } else if resp.hovered() {
                                 tokens.hover_bg
                             } else if is_selected {
                                 tokens.active_bg
                             } else {
                                 Color32::TRANSPARENT
                             };
-                            if bg != Color32::TRANSPARENT {
-                                ui.painter().rect_filled(row_rect, CornerRadius::same(tokens.metrics.radius_sm), bg);
+                            let focus_stroke =
+                                if resp.has_focus() { Stroke::new(tokens.metrics.stroke_focus_pt, tokens.focus_ring) } else { Stroke::NONE };
+                            if bg != Color32::TRANSPARENT || focus_stroke != Stroke::NONE {
+                                crate::egui_shell::ui_kit::paint_rect_snapped(
+                                    ui.painter(),
+                                    row_rect,
+                                    CornerRadius::same(tokens.metrics.radius_sm),
+                                    bg,
+                                    focus_stroke,
+                                    StrokeKind::Inside,
+                                );
                             }
                             let dot_r = 5.5_f32;
                             let dot_center = egui::pos2(row_rect.left() + 12.0, row_rect.center().y);
@@ -256,7 +274,7 @@ pub(super) fn render_series_color_picker(
                             let fg = if is_selected { tokens.text_strong } else { tokens.text_primary };
                             let text_x = dot_center.x + dot_r + 8.0;
                             let max_lbl_w = (row_rect.right() - text_x - 18.0).max(24.0);
-                            let (galley, _) = crate::egui_shell::ui_kit::elided_galley(
+                            let (galley, elided) = crate::egui_shell::ui_kit::elided_galley(
                                 ui.painter(),
                                 lbl,
                                 egui::FontId::proportional(tokens.metrics.font_ui_body_pt),
@@ -264,6 +282,7 @@ pub(super) fn render_series_color_picker(
                                 max_lbl_w,
                                 false,
                             );
+                            ellipsized = elided;
                             let text_y = crate::egui_shell::ui_kit::centered_singleline_text_y(ui.painter(), row_rect, &galley);
                             ui.painter().with_clip_rect(row_rect).galley(egui::pos2(text_x, text_y), galley, fg);
                             if is_selected {
@@ -278,6 +297,9 @@ pub(super) fn render_series_color_picker(
                         }
                         let ak_lbl = lbl.clone();
                         resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::MenuItem, true, is_selected, ak_lbl.clone()));
+                        if ellipsized {
+                            resp = crate::egui_shell::ui_kit::show_tooltip(&resp, tokens, crate::egui_shell::ui_kit::TooltipSpec::new(lbl));
+                        }
                         meta.record_response(
                             ui,
                             &resp,
@@ -290,8 +312,8 @@ pub(super) fn render_series_color_picker(
                                 enabled: true,
                                 disabled_reason: None,
                                 z_layer: crate::inspect::ZLayer::DropdownMenu,
-                                ellipsized: false,
-                                full_label: None,
+                                ellipsized,
+                                full_label: ellipsized.then_some(lbl.as_str()),
                             },
                         );
                         if resp.clicked() {
@@ -328,12 +350,30 @@ pub(super) fn render_series_color_picker(
         return;
     }
 
+    if !row_ids.is_empty() {
+        let down = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::ArrowDown);
+        let up = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::ArrowUp);
+        if down || up {
+            let len = row_ids.len();
+            let next_idx = match (focused_idx, down) {
+                (Some(cur), true) => (cur + 1) % len,
+                (Some(cur), false) => (cur + len - 1) % len,
+                (None, true) => 0,
+                (None, false) => len - 1,
+            };
+            ui.ctx().memory_mut(|m| m.request_focus(row_ids[next_idx]));
+        }
+    }
+
     let esc_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Escape);
     let clicked_outside = !trig_clicked
         && ui.input(|i| i.pointer.any_pressed())
         && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !area_resp.rect.contains(p) && !trig_resp.rect.contains(p));
     if esc_pressed || clicked_outside {
         state.graph_inspector.active_popup = None;
+        if esc_pressed {
+            ui.ctx().memory_mut(|m| m.request_focus(trig_resp.id));
+        }
     }
 }
 

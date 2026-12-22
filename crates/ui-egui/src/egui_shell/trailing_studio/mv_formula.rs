@@ -67,7 +67,7 @@ fn ensure_mv_formula_eval(mv_state: &mut MvFormulaStudioState, eval_ctx: &MvForm
     let operand_highlights = resolve_formula_operand_highlights(&eval_ctx.mv.variables, formula);
     let valid_msg = || {
         format!(
-            "{} • {}: {}",
+            "{} · {}: {}",
             tr(eval_ctx.locale, "inspector.mv.formula_valid"),
             tr(eval_ctx.locale, "inspector.mv.operand_highlights"),
             operand_highlights.len()
@@ -467,42 +467,52 @@ fn render_mv_function_reference(
     } else {
         let clamped_h = fn_scroll_h.min(avail_vis_h);
         let resp = ui.scope(|ui| {
-            crate::egui_shell::ui_kit::apply_platform_scroll_style(ui, tokens);
-            egui::ScrollArea::vertical().id_salt("egui_shell.mv_fn_ref.scroll").max_height(clamped_h).auto_shrink([false, true]).show(ui, |ui| {
-                ui.set_max_width(fn_inner_max_w);
-                let mut matched_any = false;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-                    for (idx, func) in STUDIO_FORMULA_FUNCS.iter().enumerate() {
-                        if !filter_lower.is_empty()
-                            && !func.name.to_ascii_lowercase().contains(&filter_lower)
-                            && !func.signature.to_ascii_lowercase().contains(&filter_lower)
-                            && !func.summary.to_ascii_lowercase().contains(&filter_lower)
-                        {
-                            continue;
+            let saved_scroll = crate::egui_shell::ui_kit::apply_muted_scroll_visuals(ui, tokens);
+            let scroll_out =
+                egui::ScrollArea::vertical().id_salt("egui_shell.mv_fn_ref.scroll").max_height(clamped_h).auto_shrink([false, true]).show(ui, |ui| {
+                    saved_scroll.restore(ui);
+                    ui.set_max_width(fn_inner_max_w);
+                    let mut matched_any = false;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
+                        for (idx, func) in STUDIO_FORMULA_FUNCS.iter().enumerate() {
+                            if !filter_lower.is_empty()
+                                && !func.name.to_ascii_lowercase().contains(&filter_lower)
+                                && !func.signature.to_ascii_lowercase().contains(&filter_lower)
+                                && !func.summary.to_ascii_lowercase().contains(&filter_lower)
+                            {
+                                continue;
+                            }
+                            matched_any = true;
+                            let wid = format!("inspector.mv.fn.{idx}");
+                            let r = studio_chip(
+                                ui,
+                                tokens,
+                                meta,
+                                &StudioChipSpec::new(&wid, func.name, func.summary, chip_max_w, editable)
+                                    .with_selected(state.mv.selected_fn == func.name)
+                                    .with_pick_one(true)
+                                    .with_disabled_reason(frozen_reason),
+                            );
+                            if r {
+                                state.mv.selected_fn = String::from(func.name);
+                                state.mv.formula_draft.push_str(func.insert);
+                                state.mv.draft_dirty = true;
+                            }
                         }
-                        matched_any = true;
-                        let wid = format!("inspector.mv.fn.{idx}");
-                        let r = studio_chip(
-                            ui,
-                            tokens,
-                            meta,
-                            &StudioChipSpec::new(&wid, func.name, func.summary, chip_max_w, editable)
-                                .with_selected(state.mv.selected_fn == func.name)
-                                .with_pick_one(true)
-                                .with_disabled_reason(frozen_reason),
-                        );
-                        if r {
-                            state.mv.selected_fn = String::from(func.name);
-                            state.mv.formula_draft.push_str(func.insert);
-                            state.mv.draft_dirty = true;
-                        }
+                    });
+                    if !matched_any {
+                        widgets::dim_name(ui, tr(locale, "mv.panel.no_matching_funcs"));
                     }
                 });
-                if !matched_any {
-                    widgets::dim_name(ui, tr(locale, "mv.panel.no_matching_funcs"));
-                }
-            });
+            saved_scroll.restore(ui);
+            crate::egui_shell::ui_kit::paint_scroll_overflow_cue(
+                ui,
+                tokens,
+                scroll_out.inner_rect,
+                scroll_out.content_size,
+                scroll_out.state.clamped_offset(),
+            );
         });
         let used_h = resp.response.rect.height();
         if used_h + 0.5 < fn_scroll_h && clamped_h + 0.5 < fn_scroll_h {

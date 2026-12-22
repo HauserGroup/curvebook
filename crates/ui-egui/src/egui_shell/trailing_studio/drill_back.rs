@@ -114,7 +114,7 @@ pub(super) fn render_data_point_drill_back_studio(
             ui.label(egui::RichText::new(src_title).font(super::super::fonts::section_heading_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
             ui.label(
                 egui::RichText::new(format!(
-                    "{} {}  •  {} {}  •  {} {}",
+                    "{} {}  ·  {} {}  ·  {} {}",
                     tr(locale, "inspector.drill_back.row"),
                     brushed.row + 1,
                     tr(locale, "inspector.drill_back.col"),

@@ -15,8 +15,8 @@ use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, widgets};
 use crate::i18n::tr;
 
 use super::helpers::{
-    MediaControlsSpec, StudioButtonSpec, StudioChipOption, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec,
-    effective_disabled_reason, render_canvas_media_buttons, studio_action_grid, studio_chip, studio_full_button, studio_segmented_patch_row,
+    MediaControlsSpec, StudioButtonSpec, StudioChipSpec, StudioCtx, StudioSegmentedOption, StudioSwitchPatchSpec, effective_disabled_reason,
+    render_canvas_media_buttons, studio_chip, studio_disclosure_button_with_tooltip, studio_full_button, studio_segmented_patch_row,
     studio_subheader_with_tooltip, studio_switch_patch_row,
 };
 use super::{
@@ -163,9 +163,7 @@ fn render_layout_section_header(
     enabled: bool,
 ) {
     let (widget_id, label, tooltip) = header;
-    let prefix = if *open { "▾" } else { "▸" };
-    let title = format!("{prefix} {label}");
-    if studio_full_button(ui, tokens, meta, &StudioButtonSpec::new(widget_id, &title, tooltip, enabled)) {
+    if studio_disclosure_button_with_tooltip(ui, tokens, meta, (widget_id, label, Some(tooltip)), *open, enabled) {
         *open = !*open;
     }
 }
@@ -379,8 +377,13 @@ pub(super) fn render_page_layout_composer_studio(
             ui,
             tokens,
             meta,
-            &StudioSwitchPatchSpec::new("inspector.layout.snap", tr(locale, "inspector.layout.snap_on"), state.layout.snap_enabled, ctx_in.enabled)
-                .with_tooltip(tr(locale, "studio.tip.layout_snap")),
+            &StudioSwitchPatchSpec::new(
+                "inspector.layout.snap",
+                tr(locale, "inspector.layout.snap_to_grid"),
+                state.layout.snap_enabled,
+                ctx_in.enabled,
+            )
+            .with_tooltip(tr(locale, "studio.tip.layout_snap")),
             |next| {
                 state.layout.snap_enabled = next;
                 super::set_studio_snap_enabled(&snap_ctx, next);
@@ -496,26 +499,12 @@ pub(super) fn render_page_layout_composer_studio(
 
         studio_subheader_with_tooltip(ui, tokens, tr(locale, "inspector.layout.zorder_scaling"), tr(locale, "tooltip.studio.layout.zorder_scaling"));
         let zorder_disabled = (!can_reorder).then_some(tr(locale, "studio.disabled.need_two_panels"));
-        studio_action_grid(
+        grid::render_layout_zorder_strip(
             ui,
-            &mut StudioCtx::new(tokens, meta),
-            4,
-            false,
-            Some("layout.reorderPanel"),
-            [
-                ("inspector.layout.zorder.front", "⇑", tr(locale, "inspector.layout.zorder_front"), "bring_to_front"),
-                ("inspector.layout.zorder.forward", "↑", tr(locale, "inspector.layout.zorder_forward"), "bring_forward"),
-                ("inspector.layout.zorder.backward", "↓", tr(locale, "inspector.layout.zorder_backward"), "send_backward"),
-                ("inspector.layout.zorder.back", "⇓", tr(locale, "inspector.layout.zorder_back"), "send_to_back"),
-            ]
-            .into_iter()
-            .map(|(wid, icon, tip_lbl, action_str)| {
-                StudioChipOption::new(wid, icon, tip_lbl, false, can_reorder, action_str).with_disabled_reason(zorder_disabled)
-            }),
-            |action_str| {
-                intents
-                    .push_engine("layout.reorderPanel", json!({ "sheet_id": ls.id.as_str(), "panel_index": target_panel_idx, "action": action_str }));
-            },
+            tokens,
+            meta,
+            &grid::LayoutZOrderStripSpec { sheet_id: ls.id.as_str(), target_panel_idx, can_reorder, disabled_reason: zorder_disabled },
+            intents,
         );
 
         ui.add_space(2.0);
