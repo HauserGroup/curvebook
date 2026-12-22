@@ -574,3 +574,127 @@ fn aud_02_04_10_15_22_24_and_ext_01_fit_graph_validation_and_x_scale_warnings() 
         "agonist_vs_response_4pl"
     );
 }
+
+#[test]
+fn engine_analysis_run_supports_r34_7_d1_options_and_xy_x_scope() {
+    use curvebook_doc::{
+        AnalysisKind, Cell, ColumnDesignHint, ColumnTable, ContingencyTable, DataSheet, DiagnosticCiMethod, ProjectDocument, RmSphericityCorrection,
+        SubcolumnMode, TableArchetype, XColumnMode, XyTable, analysis_uses_xy_x, count_excluded_cells_scoped,
+    };
+
+    // 1. Linear Working-Hotelling bands + XY Descriptive include_x_column + scope & DAG recalc on X edit.
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 5).unwrap();
+    xy.x_title = String::from("Conc");
+    for (r, (x, y)) in [(1.0, 2.2), (2.0, 4.1), (3.0, 6.3), (4.0, 8.0), (5.0, 10.4)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    let mut doc = ProjectDocument::new("D1 Wire").unwrap();
+    doc.add_data_sheet(DataSheet::new("xy-1", "XY", TableArchetype::Xy(xy)).unwrap()).unwrap();
+
+    // 2. Duplicate-pair Deming table.
+    let mut dup =
+        XyTable::new_with_x_mode(XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) }, SubcolumnMode::RawReplicates(2), 1, 5)
+            .unwrap();
+    for (r, ((x1, x2), (y1, y2))) in [
+        ((10.0, 10.8), (12.0, 12.2)),
+        ((20.0, 20.9), (24.1, 24.3)),
+        ((30.0, 29.2), (35.9, 36.2)),
+        ((40.0, 40.7), (48.0, 48.2)),
+        ((50.0, 49.1), (60.1, 59.8)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        dup.x_cells[r][0] = Cell::number(x1);
+        dup.x_cells[r][1] = Cell::number(x2);
+        dup.data_sets[0].cells[r][0] = Cell::number(y1);
+        dup.data_sets[0].cells[r][1] = Cell::number(y2);
+    }
+    doc.add_data_sheet(DataSheet::new("xy-dup", "Dup", TableArchetype::Xy(dup)).unwrap()).unwrap();
+
+    // 3. Contingency 2x2 table.
+    let mut ct = ContingencyTable::new(2, 2).unwrap();
+    ct.data_sets[0].cells[0][0] = Cell::number(42.0);
+    ct.data_sets[1].cells[0][0] = Cell::number(8.0);
+    ct.data_sets[0].cells[1][0] = Cell::number(5.0);
+    ct.data_sets[1].cells[1][0] = Cell::number(45.0);
+    doc.add_data_sheet(DataSheet::new("ct-1", "CT", TableArchetype::Contingency(ct)).unwrap()).unwrap();
+
+    // 4. RM-ANOVA table.
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 4, 5).unwrap();
+    for (r, row) in [[10.0, 12.0, 15.0, 19.0], [11.0, 13.0, 18.0, 22.0], [9.0, 14.0, 16.0, 25.0], [13.0, 15.0, 21.0, 29.0], [12.0, 14.0, 19.0, 24.0]]
+        .into_iter()
+        .enumerate()
+    {
+        for (c, v) in row.into_iter().enumerate() {
+            col.data_sets[c].cells[r][0] = Cell::number(v);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("col-rm", "RM", TableArchetype::Column(col)).unwrap()).unwrap();
+
+    let mut session = Session::from_document(doc);
+
+    // Run Working-Hotelling linear regression via JSON params.
+    ok_cmd(&mut session, "fit.run", json!({ "sheet_id": "r-wh", "source_sheet_id": "xy-1", "kind": "linear", "working_hotelling_bands": true }));
+    let r_wh = session.document().result_sheet(&curvebook_doc::SheetId::new("r-wh")).unwrap();
+    assert!(matches!(r_wh.analysis.kind, AnalysisKind::LinearRegression(ref s) if s.working_hotelling_bands));
+    assert!(r_wh.scalars.iter().any(|s| s.key == "WorkingHotellingMultiplier"));
+
+    // Run Deming from duplicates via JSON params.
+    ok_cmd(
+        &mut session,
+        "fit.run",
+        json!({ "sheet_id": "r-dem", "source_sheet_id": "xy-dup", "kind": "deming", "deming_error_from_duplicates": true }),
+    );
+    let r_dem = session.document().result_sheet(&curvebook_doc::SheetId::new("r-dem")).unwrap();
+    assert!(matches!(r_dem.analysis.kind, AnalysisKind::LinearRegression(ref s) if s.deming_error_from_duplicates));
+    assert!(r_dem.scalars.iter().any(|s| s.key == "DemingRepeatabilitySdX"));
+
+    // Run Contingency with Clopper-Pearson diagnostic CIs via JSON params.
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({
+            "sheet_id": "r-cp",
+            "source_sheet_id": "ct-1",
+            "kind": "fisher_exact",
+            "compute_sensitivity_specificity": true,
+            "diagnostic_ci_method": "clopper_pearson"
+        }),
+    );
+    let r_cp = session.document().result_sheet(&curvebook_doc::SheetId::new("r-cp")).unwrap();
+    assert!(matches!(r_cp.analysis.kind, AnalysisKind::Contingency(ref s) if s.diagnostic_ci_method == DiagnosticCiMethod::ClopperPearson));
+    assert!(r_cp.tabs.iter().find(|t| t.id == "contingency-ratios").unwrap().row_labels.iter().any(|l| l.contains("Clopper-Pearson")));
+
+    // Run RM-ANOVA with Huynh-Feldt primary correction via JSON params.
+    ok_cmd(
+        &mut session,
+        "stats.run",
+        json!({ "sheet_id": "r-hf", "source_sheet_id": "col-rm", "kind": "rm_one_way_anova", "sphericity_correction": "huynh_feldt" }),
+    );
+    let r_hf = session.document().result_sheet(&curvebook_doc::SheetId::new("r-hf")).unwrap();
+    assert!(matches!(
+        r_hf.analysis.kind,
+        AnalysisKind::OneWayAnova(ref s) if s.effective_sphericity_correction() == RmSphericityCorrection::HuynhFeldt
+    ));
+
+    // Run XY Descriptive Statistics with include_x_column: true and verify scope + DAG recalc on X edit.
+    ok_cmd(&mut session, "stats.run", json!({ "sheet_id": "r-desc-x", "source_sheet_id": "xy-1", "kind": "descriptive", "include_x_column": true }));
+    let r_dx = session.document().result_sheet(&curvebook_doc::SheetId::new("r-desc-x")).unwrap();
+    assert!(analysis_uses_xy_x(&r_dx.analysis.kind));
+    let mean_before = r_dx.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index.is_none()).unwrap().value;
+    assert!((mean_before - 3.0).abs() < 1e-12);
+
+    // Edit an X cell -> DAG must invalidate and recompute X Mean!
+    ok_cmd(&mut session, "table.setXCells", json!({ "sheet_id": "xy-1", "row": 4, "value": 15.0 }));
+    let r_dx_after = session.document().result_sheet(&curvebook_doc::SheetId::new("r-desc-x")).unwrap();
+    let mean_after = r_dx_after.scalars.iter().find(|s| s.key == "Mean" && s.data_set_index.is_none()).unwrap().value;
+    assert!((mean_after - 5.0).abs() < 1e-12, "X Mean must recompute after X edit, got {mean_after}");
+
+    // Exclude an X cell -> count_excluded_cells_scoped counts it when include_x_column == true.
+    ok_cmd(&mut session, "table.excludeCells", json!({ "sheet_id": "xy-1", "target": "x", "row": 0, "excluded": true }));
+    let ds_xy = session.document().data_sheet(&curvebook_doc::SheetId::new("xy-1")).unwrap();
+    let r_dx_ex = session.document().result_sheet(&curvebook_doc::SheetId::new("r-desc-x")).unwrap();
+    assert_eq!(count_excluded_cells_scoped(ds_xy, &r_dx_ex.analysis, &[0]), 1);
+}

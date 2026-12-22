@@ -134,7 +134,7 @@ pub(super) fn describe_area_under_curve(s: &AreaUnderCurveSpec) -> Vec<ReportBlo
     ))])]
 }
 
-pub(super) fn describe_linear_regression(s: &LinearRegressionSpec) -> Vec<ReportBlock> {
+pub(super) fn describe_linear_regression(s: &LinearRegressionSpec, res: &ResultSheet) -> Vec<ReportBlock> {
     let range = s.x_range_filter.filter(|(lo, hi)| lo.is_some() || hi.is_some()).map_or_else(String::new, |(lo, hi)| {
         format!(" The fit included observations within X bounds [{}, {}].", opt_bound_str(lo), opt_bound_str(hi))
     });
@@ -145,13 +145,20 @@ pub(super) fn describe_linear_regression(s: &LinearRegressionSpec) -> Vec<Report
         (None, None) => String::new(),
     };
     if s.deming_model_ii {
-        let error_desc = match s.deming_error {
-            curvebook_doc::DemingErrorSpec::EqualError => String::from("assuming equal X and Y error variances (lambda = 1)"),
-            curvebook_doc::DemingErrorSpec::StandardDeviations { sd_x, sd_y } => {
-                format!("with specified error SDs (SD_X = {sd_x}, SD_Y = {sd_y})")
+        let error_desc = if s.deming_error_from_duplicates {
+            let find = |k: &str| res.scalars.iter().find(|sc| sc.key == k).map(|sc| format_exact_float(sc.value));
+            let base = "with measurement-error SDs estimated from duplicate replicate pairs via Dahlberg's repeatability formula (Dahlberg 1940; Linnet 1990; Bland & Altman 1996";
+            match (res.is_computed_readable(), find("DemingRepeatabilitySdX"), find("DemingRepeatabilitySdY"), find("DemingLambda")) {
+                (true, Some(sx), Some(sy), Some(l)) => format!("{base}; SD_X = {sx}, SD_Y = {sy}, lambda = {l})"),
+                _ => format!("{base})"),
             }
-            curvebook_doc::DemingErrorSpec::VarianceRatio { lambda } => {
-                format!("with error variance ratio lambda = {lambda}")
+        } else {
+            match s.deming_error {
+                curvebook_doc::DemingErrorSpec::EqualError => String::from("assuming equal X and Y error variances (lambda = 1)"),
+                curvebook_doc::DemingErrorSpec::StandardDeviations { sd_x, sd_y } => {
+                    format!("with specified error SDs (SD_X = {sd_x}, SD_Y = {sd_y})")
+                }
+                curvebook_doc::DemingErrorSpec::VarianceRatio { lambda } => format!("with error variance ratio lambda = {lambda}"),
             }
         };
         let extend_str = if s.extend_line_to_x_intercept { " Enabled outputs: fitted line extended to X-intercept." } else { "" };
@@ -164,22 +171,18 @@ pub(super) fn describe_linear_regression(s: &LinearRegressionSpec) -> Vec<Report
         Some((x0, y0)) => format!("constrained through fixed point ({x0}, {y0}) (Y - {y0} = Slope * (X - {x0}))"),
         None => String::from("with free Y-intercept (Y = Slope * X + YIntercept)"),
     };
-    let mut extras = Vec::new();
-    if s.confidence_bands {
-        extras.push("confidence bands");
-    }
-    if s.prediction_bands {
-        extras.push("prediction bands");
-    }
-    if s.interpolate_unknowns {
-        extras.push("standard-curve inverse/forward unknown interpolation");
-    }
-    if s.standard_addition {
-        extras.push("standard-addition unknown concentration (-X-intercept) with Fieller CI");
-    }
-    if s.extend_line_to_x_intercept {
-        extras.push("fitted line extended to X-intercept");
-    }
+    let cb_label =
+        if s.working_hotelling_bands { "Working-Hotelling (1929) simultaneous confidence bands" } else { "pointwise Student-t confidence bands" };
+    let extras: Vec<&str> = [
+        (s.confidence_bands, cb_label),
+        (s.prediction_bands, "prediction bands"),
+        (s.interpolate_unknowns, "standard-curve inverse/forward unknown interpolation"),
+        (s.standard_addition, "standard-addition unknown concentration (-X-intercept) with Fieller CI"),
+        (s.extend_line_to_x_intercept, "fitted line extended to X-intercept"),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, label)| enabled.then_some(label))
+    .collect();
     let replicate_mode = if s.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         " Replicates within each row were collapsed to unweighted row means (1 observation per row)."
     } else {

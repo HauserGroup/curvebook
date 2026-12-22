@@ -44,6 +44,7 @@ pub use curvebook_fit_models::{dsl, error, library, tex_format, types};
 pub mod diagnostics;
 pub mod distribution_plot;
 pub mod linear;
+mod linear_deming;
 pub mod result;
 pub mod solver;
 
@@ -67,9 +68,10 @@ pub use diagnostics::{
 };
 pub use distribution_plot::{ShadedDistributionSeries, TheoreticalDistributionPlot, evaluate_theoretical_distribution};
 pub use linear::{
-    DemingOptions, DemingResult, InverseCalibrationResult, InverseIntervalSet, LinearComparisonResult, LinearInterpolation, LinearResidual,
-    SimpleLinearOptions, SimpleLinearResult, compare_linear_lines, compare_linear_lines_at_alpha, deming_regression, duplicate_pair_repeatability_sd,
-    interpolate_x_from_y, simple_linear_regression,
+    DemingDuplicatePairResult, DemingOptions, DemingRepeatabilityEstimate, DemingResult, InverseCalibrationResult, InverseIntervalSet,
+    LinearComparisonResult, LinearInterpolation, LinearResidual, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines,
+    compare_linear_lines_at_alpha, deming_regression, deming_regression_from_duplicate_pairs, deming_repeatability_from_duplicate_pairs,
+    duplicate_pair_repeatability_sd, interpolate_x_from_y, simple_linear_regression, working_hotelling_multiplier,
 };
 pub use result::{
     RawXScaleWarning, compare_nonlinear_analysis_vs_horizontal_line, detect_dose_response_x_scale_mismatch, detect_log_x_scale_mismatch,

@@ -1097,11 +1097,10 @@ fn complete_contingency_and_roc(session: &mut Session) -> Result<(), EngineError
         compute_odds_and_risk_ratios: true,
         compute_sensitivity_specificity: true,
         compute_phi_and_cramers_v: true,
-        expected_proportions: None,
-        null_proportion: None,
         nnt_treatment_row: Some(0),
         nnt_outcome_column: Some(0),
         nnt_outcome_is_adverse: Some(false),
+        ..ContingencySpec::default()
     });
     session.execute(
         "analysis.run",

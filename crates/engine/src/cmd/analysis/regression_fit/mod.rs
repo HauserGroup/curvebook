@@ -60,6 +60,10 @@ pub(crate) struct AnalysisFitExtrasSchema {
     extend_line_to_x_intercept: Option<bool>,
     /// Model II Deming error model (`EqualError`, `StandardDeviations`, or `VarianceRatio`).
     deming_error: Option<Value>,
+    /// Estimate Deming error SDs and variance ratio lambda directly from duplicate X/Y replicate pairs via Dahlberg's formula.
+    deming_error_from_duplicates: Option<bool>,
+    /// Use Working-Hotelling simultaneous confidence bands instead of pointwise Student-t confidence bands on simple linear regression.
+    working_hotelling_bands: Option<bool>,
     /// Optional [min, max] Y inclusion filter.
     y_range_filter: Option<Value>,
     /// Assess nonlinear parameter identifiability.
@@ -794,7 +798,7 @@ pub(super) fn validate_regression_fit_spec_semantics(spec: &AnalysisSpec) -> Res
             {
                 return Err(bad_input("`fixed_point` coordinates (x0, y0) must be finite numbers"));
             }
-            if lr.deming_error.resolved_lambda().is_none() {
+            if !lr.deming_error_from_duplicates && lr.deming_error.resolved_lambda().is_none() {
                 return Err(bad_input("`deming_error` standard deviations and variance ratio lambda must be finite and strictly positive"));
             }
         }

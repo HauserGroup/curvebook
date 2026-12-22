@@ -146,6 +146,11 @@ pub struct OneWayAnovaSpec {
     /// Proportion trimmed from each tail in `[0.0, 0.5)` for [`OneWayMethod::TrimmedMeansAnova`] (default `0.20`; Wilcox 2017).
     #[serde(default = "default_trim_proportion", skip_serializing_if = "is_default_trim_proportion")]
     pub trim_proportion: f64,
+    /// Optional primary sphericity epsilon correction (`None`, `GreenhouseGeisser`, or `HuynhFeldt`)
+    /// for repeated-measures one-way ANOVA (Greenhouse & Geisser 1959; Huynh & Feldt 1976).
+    /// When `None`, falls back to the legacy `geisser_greenhouse` flag on `method`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sphericity_correction: Option<RmSphericityCorrection>,
 }
 
 impl OneWayAnovaSpec {
@@ -160,6 +165,25 @@ impl OneWayAnovaSpec {
             compute_effect_sizes: false,
             multiplicity: MultiplicitySpec { method: method.default_all_pairs_multiplicity(), ..MultiplicitySpec::default() },
             trim_proportion: DEFAULT_TRIM_PROPORTION,
+            sphericity_correction: None,
+        }
+    }
+
+    /// Resolve the effective primary [`RmSphericityCorrection`] for repeated-measures one-way ANOVA.
+    ///
+    /// Honors an explicit [`Self::sphericity_correction`] when `Some`, otherwise falls back to the
+    /// legacy `geisser_greenhouse` boolean on [`OneWayMethod::RepeatedMeasures`] /
+    /// [`OneWayMethod::LognormalRepeatedMeasures`].
+    #[must_use]
+    pub const fn effective_sphericity_correction(&self) -> RmSphericityCorrection {
+        if let Some(corr) = self.sphericity_correction {
+            return corr;
+        }
+        match self.method {
+            OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true } => {
+                RmSphericityCorrection::GreenhouseGeisser
+            }
+            _ => RmSphericityCorrection::None,
         }
     }
 }
@@ -475,6 +499,19 @@ impl Default for ContingencyMethod {
     }
 }
 
+/// Confidence-interval method for `2 × 2` diagnostic accuracy metrics (sensitivity, specificity,
+/// PPV, NPV) in [`ContingencySpec`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+pub enum DiagnosticCiMethod {
+    /// Two-sided Wilson (1927) score binomial proportion interval (default).
+    #[default]
+    #[serde(alias = "wilson", alias = "wilson_score")]
+    Wilson,
+    /// Two-sided exact Clopper–Pearson (1934) Beta-quantile binomial proportion interval.
+    #[serde(alias = "clopper_pearson", alias = "exact")]
+    ClopperPearson,
+}
+
 /// Categorical contingency, goodness-of-fit, diagnostic accuracy, or kappa specification.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ContingencySpec {
@@ -482,8 +519,11 @@ pub struct ContingencySpec {
     pub method: ContingencyMethod,
     /// When `true` on `2 × 2` tables, reports Odds Ratio (Baptista–Pike exact conditional mid-*p* / Fisher CI; Baptista & Pike 1977), Relative Risk (Koopman asymptotic score CI; Koopman 1984), Difference in Proportions (Newcombe Wilson score CI; Newcombe 1998), and Number Needed to Treat (`NNT = 1 / |RD|`).
     pub compute_odds_and_risk_ratios: bool,
-    /// When `true` on `2 × 2` tables, reports diagnostic Sensitivity, Specificity, and Positive/Negative Predictive Values (`PPV`/`NPV`) with Wilson score CIs (Wilson 1927).
+    /// When `true` on `2 × 2` tables, reports diagnostic Sensitivity, Specificity, and Positive/Negative Predictive Values (`PPV`/`NPV`) with Wilson score (Wilson 1927) or exact Clopper–Pearson (Clopper & Pearson 1934) CIs according to [`Self::diagnostic_ci_method`].
     pub compute_sensitivity_specificity: bool,
+    /// Confidence-interval method (`Wilson` default or `ClopperPearson` exact) for `2 × 2` diagnostic accuracy proportions when [`Self::compute_sensitivity_specificity`] is `true`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub diagnostic_ci_method: DiagnosticCiMethod,
     /// When `true`, reports Pearson's `phi` (`2 × 2`) and Cramér's `V = sqrt(X^2 / (N * min(r - 1, c - 1)))` association coefficients (Cramér 1946).
     pub compute_phi_and_cramers_v: bool,
     /// Optional non-negative expected category weights for one-way goodness-of-fit on [`TableKind::PartsOfWhole`] tables (normalized internally to sum to `1.0`); `None` tests discrete uniform `1 / k` proportions.

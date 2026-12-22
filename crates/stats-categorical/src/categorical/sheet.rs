@@ -22,8 +22,8 @@
 //!   Bulletin*, 76(5), 378-382. `doi:10.1037/h0031619`.
 
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, ChecklistStatus, ContingencyMethod, ContingencySpec, DataSheet, KappaWeighting, ObservationAccounting, PValueFormat,
-    ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype,
+    AnalysisKind, AnalysisSpec, ChecklistStatus, ContingencyMethod, ContingencySpec, DataSheet, DiagnosticCiMethod, KappaWeighting,
+    ObservationAccounting, PValueFormat, ResultCell, ResultSheet, ResultTabKind, SubcolumnMode, TableArchetype,
 };
 use curvebook_math::dist::chi2_sf;
 use curvebook_math::{ConfidenceLevel, format_adaptive_scalar};
@@ -378,20 +378,17 @@ fn append_2x2_ratios_tab(
     );
     let mut tab = TabBuilder::new("contingency-ratios", "Effect sizes & diagnostic proportions", ResultTabKind::ParametersAndConfidenceIntervals)
         .headers([String::from("Estimate"), format!("{}% CI", confidence.percent())]);
+    let mut push_opt = |k: &str, v: Option<f64>| {
+        if let Some(x) = v {
+            push_scalar(out, k, None, x);
+        }
+    };
     if cont_spec.compute_odds_and_risk_ratios {
-        if let Some(or_val) = r2x2.odds_ratio {
-            push_scalar(out, "Odds ratio", None, or_val);
-        }
-        if let Some(rec_or_val) = r2x2.reciprocal_odds_ratio {
-            push_scalar(out, "Reciprocal odds ratio", None, rec_or_val);
-        }
-        if let Some(rr_val) = r2x2.relative_risk {
-            push_scalar(out, "Relative risk", None, rr_val);
-        }
-        push_scalar(out, "Risk difference", None, r2x2.risk_difference);
-        if let Some(nnt_v) = nnt_val {
-            push_scalar(out, "NNT", None, nnt_v);
-        }
+        push_opt("Odds ratio", r2x2.odds_ratio);
+        push_opt("Reciprocal odds ratio", r2x2.reciprocal_odds_ratio);
+        push_opt("Relative risk", r2x2.relative_risk);
+        push_opt("Risk difference", Some(r2x2.risk_difference));
+        push_opt("NNT", nnt_val);
         tab.push_row("Odds ratio (Baptista-Pike CI)", [opt_ratio_cell(r2x2.odds_ratio), opt_ci_cell(r2x2.or_baptista_pike_ci)])
             .push_row("Relative risk (Koopman CI)", [opt_ratio_cell(r2x2.relative_risk), opt_ci_cell(r2x2.rr_koopman_ci)])
             .push_row("Reciprocal of odds ratio (1/OR)", [opt_ratio_cell(r2x2.reciprocal_odds_ratio), opt_ci_cell(r2x2.reciprocal_or_ci)])
@@ -401,18 +398,26 @@ fn append_2x2_ratios_tab(
             .push_footnote(nnt_basis);
     }
     if cont_spec.compute_sensitivity_specificity {
-        if let Some(sens) = r2x2.sensitivity {
-            push_scalar(out, "Sensitivity", None, sens);
-        }
-        if let Some(spec_v) = r2x2.specificity {
-            push_scalar(out, "Specificity", None, spec_v);
-        }
-        push_scalar(out, "PPV", None, r2x2.ppv);
-        push_scalar(out, "NPV", None, r2x2.npv);
-        tab.push_row("Sensitivity (Wilson CI)", [opt_num_cell(r2x2.sensitivity), opt_ci_cell(r2x2.sensitivity_wilson_ci)])
-            .push_row("Specificity (Wilson CI)", [opt_num_cell(r2x2.specificity), opt_ci_cell(r2x2.specificity_wilson_ci)])
-            .push_row("PPV (Wilson CI)", [num_cell(r2x2.ppv), ci_cell(r2x2.ppv_wilson_ci.0, r2x2.ppv_wilson_ci.1)])
-            .push_row("NPV (Wilson CI)", [num_cell(r2x2.npv), ci_cell(r2x2.npv_wilson_ci.0, r2x2.npv_wilson_ci.1)]);
+        push_opt("Sensitivity", r2x2.sensitivity);
+        push_opt("Specificity", r2x2.specificity);
+        push_opt("PPV", Some(r2x2.ppv));
+        push_opt("NPV", Some(r2x2.npv));
+        let (ci_lbl, sens_ci, spec_ci, ppv_ci, npv_ci) = match cont_spec.diagnostic_ci_method {
+            DiagnosticCiMethod::Wilson => {
+                ("Wilson CI", r2x2.sensitivity_wilson_ci, r2x2.specificity_wilson_ci, r2x2.ppv_wilson_ci, r2x2.npv_wilson_ci)
+            }
+            DiagnosticCiMethod::ClopperPearson => (
+                "Clopper-Pearson CI",
+                r2x2.sensitivity_clopper_pearson_ci,
+                r2x2.specificity_clopper_pearson_ci,
+                r2x2.ppv_clopper_pearson_ci,
+                r2x2.npv_clopper_pearson_ci,
+            ),
+        };
+        tab.push_row(format!("Sensitivity ({ci_lbl})"), [opt_num_cell(r2x2.sensitivity), opt_ci_cell(sens_ci)])
+            .push_row(format!("Specificity ({ci_lbl})"), [opt_num_cell(r2x2.specificity), opt_ci_cell(spec_ci)])
+            .push_row(format!("PPV ({ci_lbl})"), [num_cell(r2x2.ppv), ci_cell(ppv_ci.0, ppv_ci.1)])
+            .push_row(format!("NPV ({ci_lbl})"), [num_cell(r2x2.npv), ci_cell(npv_ci.0, npv_ci.1)]);
     }
     out.tabs.push(tab.build());
     Ok(())

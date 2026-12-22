@@ -54,7 +54,7 @@ pub(super) fn describe_analysis_kind(
         AnalysisKind::RocCurve(s) => describe_roc(s, res),
         AnalysisKind::GeneralizedLinearModel(s) => describe_glm(s, res, source_ds),
         AnalysisKind::Multivariate(s) => describe_multivariate(s, res, source_ds),
-        AnalysisKind::LinearRegression(s) => describe_linear_regression(s),
+        AnalysisKind::LinearRegression(s) => describe_linear_regression(s, res),
         AnalysisKind::NonlinearRegression(s) => describe_nonlinear_regression(s, res),
         AnalysisKind::FitSplineLowess(s) => describe_spline_lowess(s),
         AnalysisKind::AreaUnderCurve(s) => describe_area_under_curve(s),
@@ -276,6 +276,11 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
     let qq_note = if has_qq { " Normal and lognormal Q-Q coordinate tables were emitted." } else { "" };
     let norm = if has_normality { NORM_DESC } else { "" };
     let sig_note = s.significant_digits.map_or_else(String::new, |d| format!(" Results were formatted to {d} significant digits."));
+    let xy_x_note = if s.include_x_column && matches!(source_ds.map(|ds| &ds.archetype), Some(curvebook_doc::TableArchetype::Xy(_))) {
+        " The independent X column was included alongside the selected Y columns."
+    } else {
+        ""
+    };
 
     if is_summary {
         let base = match summary_tab_id {
@@ -305,12 +310,12 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         } else {
             String::new()
         };
-        return plain_para(format!("{base}{norm}{qq_note}{hypo}{sig_note}"));
+        return plain_para(format!("{base}{xy_x_note}{norm}{qq_note}{hypo}{sig_note}"));
     }
 
     if s.normality_only {
         return plain_para(format!(
-            "Normality and lognormality assessment ran the four-test battery (D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov/Lilliefors, and Anderson-Darling) on both raw and natural-logarithm-transformed strictly positive observations, together with exact Jacobian-corrected AICc relative likelihood comparing Gaussian versus lognormal distributions.{qq_note}"
+            "Normality and lognormality assessment ran the four-test battery (D'Agostino-Pearson, Shapiro-Wilk, Kolmogorov-Smirnov/Lilliefors, and Anderson-Darling) on both raw and natural-logarithm-transformed strictly positive observations, together with exact Jacobian-corrected AICc relative likelihood comparing Gaussian versus lognormal distributions.{xy_x_note}{qq_note}"
         ));
     }
     let agg = match s.aggregation {
@@ -401,7 +406,7 @@ fn describe_descriptive(s: &DescriptiveSpec, res: &ResultSheet, source_ds: Optio
         String::new()
     };
     plain_para(format!(
-        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
+        "Descriptive statistics (mean, SD, SEM, median, IQR, range, geometric mean, and confidence intervals) summarized {agg}.{xy_x_note}{quant_note}{pct_note}{robust_spread_note}{trimmed_note}{norm}{qq_note}{hypo}{boot_note}{sig_note}{vis_note}"
     ))
 }
 

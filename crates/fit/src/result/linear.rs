@@ -2,6 +2,11 @@
 //!
 //! Reference: Press, W. H., Teukolsky, S. A., Vetterling, W. T. & Flannery, B. P. (2007).
 //! *Numerical Recipes: The Art of Scientific Computing*, 3rd ed. Cambridge University Press.
+//! Reference: Working, H. & Hotelling, H. (1929). Applications of the theory of error to the
+//! interpretation of trends. *Journal of the American Statistical Association* 24(165A), 73–85.
+//! Reference: Dahlberg, G. (1940). *Statistical Methods for Medical and Biological Students*.
+//! Reference: Linnet, K. (1990). *Statistics in Medicine* 9(12), 1463–1473.
+//! Reference: Bland, J. M. & Altman, D. G. (1996). Measurement error. *BMJ* 313(7059), 744.
 
 use curvebook_doc::result_builder::{
     TabBuilder, append_observation_accounting_checklist, bool_cell, ci_cell, count_cell, num_cell, opt_num_cell, p_cell_opt_stars, text_cell,
@@ -9,6 +14,7 @@ use curvebook_doc::result_builder::{
 use curvebook_doc::{
     AnalysisKind, AnalysisSpec, ChecklistItem, ChecklistStatus, CiBound, CurveSamplePoint, DataSheet, DemingErrorSpec, FittedCurveOverlay,
     LinearRegressionSpec, ObservationAccounting, ReplicateFitMode, ResultCell, ResultScalarEntry, ResultSheet, ResultStatus, ResultTabKind,
+    SubcolumnMode, TableArchetype, XColumnMode,
 };
 
 use curvebook_math::format_adaptive_scalar;
@@ -16,13 +22,66 @@ use curvebook_math::format_adaptive_scalar;
 use super::auc::append_auc_scalars_and_tab;
 use super::{ci_bounds_cell, format_p_eq_or_lt, format_percent_label};
 use crate::linear::{
-    DemingOptions, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha, deming_regression, fit_linear_points,
-    linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
+    DemingOptions, DemingRepeatabilityEstimate, InverseIntervalSet, SimpleLinearOptions, SimpleLinearResult, compare_linear_lines_at_alpha,
+    deming_regression, deming_regression_from_duplicate_pairs, fit_linear_points, linear_grid, prepare_linear_points, resolve_linear_grid_bounds,
 };
 use curvebook_fit_models::error::FitError;
 use curvebook_fit_models::types::{
     DataPoint, DatasetSeries, ExtractedFitData, collapse_datasets_to_row_means, enforce_summary_mode_matrix, extract_fit_data,
 };
+
+fn record_linear_fit_scalars_and_checklist(result: &mut ResultSheet, data_set_index: usize, label: &str, fit: &SimpleLinearResult) {
+    result.scalars.push(ResultScalarEntry { key: "Slope".to_owned(), data_set_index: Some(data_set_index), value: fit.slope, units: None });
+    result.scalars.push(ResultScalarEntry { key: "YIntercept".to_owned(), data_set_index: Some(data_set_index), value: fit.intercept, units: None });
+    result.scalars.push(ResultScalarEntry { key: "R2".to_owned(), data_set_index: Some(data_set_index), value: fit.r_squared, units: None });
+    if let Some(x_int) = fit.x_intercept {
+        result.scalars.push(ResultScalarEntry { key: "XIntercept".to_owned(), data_set_index: Some(data_set_index), value: x_int, units: None });
+    }
+    if let Some(conc) = fit.standard_addition_concentration {
+        result.scalars.push(ResultScalarEntry {
+            key: "StandardAdditionConcentration".to_owned(),
+            data_set_index: Some(data_set_index),
+            value: conc,
+            units: None,
+        });
+    }
+    if fit.working_hotelling_bands
+        && let Some(mult) = fit.band_critical_multiplier
+    {
+        result.scalars.push(ResultScalarEntry {
+            key: "WorkingHotellingMultiplier".to_owned(),
+            data_set_index: Some(data_set_index),
+            value: mult,
+            units: None,
+        });
+    }
+
+    let runs = &fit.runs_test;
+    result.checklist.push(ChecklistItem {
+        assumption: format!("Linearity (Runs test — {label})"),
+        status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+        diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(runs.p_too_few_runs), runs.runs)),
+        explanation: if runs.deviates_significantly {
+            "Points deviate systematically from a straight line (too few runs).".to_owned()
+        } else {
+            "No significant systematic departure from linearity detected.".to_owned()
+        },
+        remediation: None,
+    });
+    if let Some(lof) = &fit.lack_of_fit {
+        result.checklist.push(ChecklistItem {
+            assumption: format!("Replicates lack-of-fit ({label})"),
+            status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
+            diagnostic_metric: Some(format!("F = {}, {}", format_adaptive_scalar(lof.f_stat, 4), format_p_eq_or_lt(lof.p_value))),
+            explanation: if lof.significant_lack_of_fit {
+                "Scatter around the line significantly exceeds pure replicate variation.".to_owned()
+            } else {
+                "Model agrees with replicate variation.".to_owned()
+            },
+            remediation: None,
+        });
+    }
+}
 
 /// Execute linear regression (OLS, origin-forced, ANCOVA line comparison, or Model II Deming)
 /// and populate a [`ResultSheet`].
@@ -52,6 +111,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         extend_line_to_x_intercept: lin_spec.extend_line_to_x_intercept,
         confidence_level: spec.confidence_level,
         compute_bands: lin_spec.confidence_bands || lin_spec.prediction_bands,
+        working_hotelling_bands: lin_spec.confidence_bands && lin_spec.working_hotelling_bands,
         band_grid_points: segments + 1,
         x_range_filter: x_filter,
         plot_x_range: Some((lin_spec.plot_x_min, lin_spec.plot_x_max)),
@@ -59,7 +119,19 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
         ..SimpleLinearOptions::default()
     };
     if lin_spec.deming_model_ii {
-        return build_deming_result_sheet(result, &datasets, &excluded, &options, lin_spec, accounting, &ignored_non_numeric);
+        return build_deming_result_sheet(
+            result,
+            DemingSheetContext {
+                sheet,
+                selected_data_sets: &spec.selected_data_sets,
+                datasets: &datasets,
+                excluded: &excluded,
+                options: &options,
+                lin_spec,
+                ignored_non_numeric: &ignored_non_numeric,
+            },
+            accounting,
+        );
     }
 
     let mut fits: Vec<(usize, String, SimpleLinearResult)> = Vec::with_capacity(datasets.len());
@@ -87,56 +159,7 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
             ambiguous: false,
             points: overlay_points,
         });
-        result.scalars.push(ResultScalarEntry { key: "Slope".to_owned(), data_set_index: Some(ds.data_set_index), value: fit.slope, units: None });
-        result.scalars.push(ResultScalarEntry {
-            key: "YIntercept".to_owned(),
-            data_set_index: Some(ds.data_set_index),
-            value: fit.intercept,
-            units: None,
-        });
-        result.scalars.push(ResultScalarEntry { key: "R2".to_owned(), data_set_index: Some(ds.data_set_index), value: fit.r_squared, units: None });
-        if let Some(x_int) = fit.x_intercept {
-            result.scalars.push(ResultScalarEntry {
-                key: "XIntercept".to_owned(),
-                data_set_index: Some(ds.data_set_index),
-                value: x_int,
-                units: None,
-            });
-        }
-        if let Some(conc) = fit.standard_addition_concentration {
-            result.scalars.push(ResultScalarEntry {
-                key: "StandardAdditionConcentration".to_owned(),
-                data_set_index: Some(ds.data_set_index),
-                value: conc,
-                units: None,
-            });
-        }
-
-        let runs = &fit.runs_test;
-        result.checklist.push(ChecklistItem {
-            assumption: format!("Linearity (Runs test — {})", ds.label),
-            status: if runs.deviates_significantly { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-            diagnostic_metric: Some(format!("{}, runs = {}", format_p_eq_or_lt(runs.p_too_few_runs), runs.runs)),
-            explanation: if runs.deviates_significantly {
-                "Points deviate systematically from a straight line (too few runs).".to_owned()
-            } else {
-                "No significant systematic departure from linearity detected.".to_owned()
-            },
-            remediation: None,
-        });
-        if let Some(lof) = &fit.lack_of_fit {
-            result.checklist.push(ChecklistItem {
-                assumption: format!("Replicates lack-of-fit ({})", ds.label),
-                status: if lof.significant_lack_of_fit { ChecklistStatus::Warn } else { ChecklistStatus::Pass },
-                diagnostic_metric: Some(format!("F = {}, {}", format_adaptive_scalar(lof.f_stat, 4), format_p_eq_or_lt(lof.p_value))),
-                explanation: if lof.significant_lack_of_fit {
-                    "Scatter around the line significantly exceeds pure replicate variation.".to_owned()
-                } else {
-                    "Model agrees with replicate variation.".to_owned()
-                },
-                remediation: None,
-            });
-        }
+        record_linear_fit_scalars_and_checklist(&mut result, ds.data_set_index, &ds.label, &fit);
         fits.push((ds.data_set_index, ds.label.clone(), fit));
     }
 
@@ -177,6 +200,17 @@ pub fn execute_linear_analysis(spec: &AnalysisSpec, lin_spec: &LinearRegressionS
     }
     if lin_spec.replicate_fit_mode == ReplicateFitMode::RowMeansOnly {
         summary_tab.push_footnote("Replicates within each row were collapsed to unweighted row means (1 observation per row).");
+    }
+    if lin_spec.confidence_bands && lin_spec.working_hotelling_bands {
+        if lin_spec.effective_fixed_point().is_some() {
+            summary_tab.push_footnote(
+                "Simultaneous confidence bands under a fixed-point constraint (1 free parameter) use sqrt(F_{1-alpha; 1, n-1}) = t_{1-alpha/2; n-1}.",
+            );
+        } else {
+            summary_tab.push_footnote(
+                "Simultaneous confidence bands use the Working-Hotelling (1929) multiplier sqrt(2 * F_{1-alpha; 2, n-2}) * SE(y_hat(x)).",
+            );
+        }
     }
     result.tabs.push(summary_tab.build());
 
@@ -298,15 +332,99 @@ fn append_linear_observation_counts(tab: &mut TabBuilder, counts: impl Iterator<
     }
 }
 
+struct DemingDuplicateDataset {
+    data_set_index: usize,
+    label: String,
+    x_pairs: Vec<(f64, f64)>,
+    y_pairs: Vec<(f64, f64)>,
+    mean_points: Vec<DataPoint>,
+    excluded_by_range: usize,
+}
+
+fn extract_deming_duplicate_datasets(
+    sheet: &DataSheet,
+    selected_data_sets: &[usize],
+    x_filter: Option<(Option<f64>, Option<f64>)>,
+) -> Result<Vec<DemingDuplicateDataset>, FitError> {
+    let TableArchetype::Xy(xy) = &sheet.archetype else {
+        return Err(FitError::InvalidParameter {
+            name: "deming_error_from_duplicates",
+            reason: String::from("estimating Deming repeatability SD from duplicate pairs requires an XY table"),
+        });
+    };
+    let x_is_dup = matches!(xy.x_mode, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(2) });
+    let y_is_dup = xy.y_subcolumn_mode == SubcolumnMode::RawReplicates(2);
+    if !x_is_dup || !y_is_dup {
+        return Err(FitError::InvalidParameter {
+            name: "deming_error_from_duplicates",
+            reason: String::from("estimating Deming repeatability SD from duplicate pairs requires RawReplicates(2) subcolumns on both X and Y"),
+        });
+    }
+    if let Some((min, max)) = x_filter
+        && (min.into_iter().chain(max).any(|x| !x.is_finite()) || matches!((min, max), (Some(a), Some(b)) if a > b))
+    {
+        return Err(FitError::InvalidParameter { name: "x_range_filter", reason: String::from("X bounds must be finite and ordered") });
+    }
+    let indices: Vec<usize> = if selected_data_sets.is_empty() { (0..xy.data_sets.len()).collect() } else { selected_data_sets.to_vec() };
+    let mut out = Vec::with_capacity(indices.len());
+    for ds_idx in indices {
+        let Some(ds) = xy.data_sets.get(ds_idx) else {
+            return Err(FitError::InvalidParameter { name: "selected_data_sets", reason: format!("dataset index {ds_idx} out of range") });
+        };
+        let mut x_pairs = Vec::new();
+        let mut y_pairs = Vec::new();
+        let mut mean_points = Vec::new();
+        let mut excluded_by_range = 0_usize;
+        for r in 0..xy.row_count() {
+            let Some([cx0, cx1, ..]) = xy.x_cells.get(r).map(Vec::as_slice) else {
+                continue;
+            };
+            let Some([cy0, cy1, ..]) = ds.cells.get(r).map(Vec::as_slice) else {
+                continue;
+            };
+            let (Some(x0), Some(x1), Some(y0), Some(y1)) = (cx0.active_number(), cx1.active_number(), cy0.active_number(), cy1.active_number())
+            else {
+                continue;
+            };
+            let x_mean = x0 + 0.5 * (x1 - x0);
+            let y_mean = y0 + 0.5 * (y1 - y0);
+            if !x_mean.is_finite() || !y_mean.is_finite() {
+                continue;
+            }
+            if let Some((min, max)) = x_filter
+                && (min.is_some_and(|lo| x_mean < lo) || max.is_some_and(|hi| x_mean > hi))
+            {
+                excluded_by_range += 1;
+                continue;
+            }
+            x_pairs.push((x0, x1));
+            y_pairs.push((y0, y1));
+            mean_points.push(DataPoint::xy(x_mean, y_mean));
+        }
+        out.push(DemingDuplicateDataset { data_set_index: ds_idx, label: ds.title.clone(), x_pairs, y_pairs, mean_points, excluded_by_range });
+    }
+    if out.is_empty() {
+        return Err(FitError::EmptyInput);
+    }
+    Ok(out)
+}
+
+struct DemingSheetContext<'a> {
+    sheet: &'a DataSheet,
+    selected_data_sets: &'a [usize],
+    datasets: &'a [DatasetSeries],
+    excluded: &'a [usize],
+    options: &'a SimpleLinearOptions,
+    lin_spec: &'a LinearRegressionSpec,
+    ignored_non_numeric: &'a [(String, usize)],
+}
+
 fn build_deming_result_sheet(
     mut result: ResultSheet,
-    datasets: &[DatasetSeries],
-    excluded: &[usize],
-    options: &SimpleLinearOptions,
-    lin_spec: &LinearRegressionSpec,
+    ctx: DemingSheetContext<'_>,
     mut accounting: ObservationAccounting,
-    ignored_non_numeric: &[(String, usize)],
 ) -> Result<ResultSheet, FitError> {
+    let DemingSheetContext { sheet, selected_data_sets, datasets, excluded, options, lin_spec, ignored_non_numeric } = ctx;
     if lin_spec.force_through_origin || lin_spec.fixed_point.is_some() {
         return Err(FitError::InvalidParameter {
             name: "fixed_point",
@@ -325,78 +443,169 @@ fn build_deming_result_sheet(
             reason: String::from("Model II Deming regression does not support unknown interpolation"),
         });
     }
-    let lambda = lin_spec.deming_error.resolved_lambda().ok_or_else(|| FitError::InvalidParameter {
-        name: "deming_error",
-        reason: String::from("Deming error SDs and variance ratio lambda must be finite and > 0"),
-    })?;
-    let opts = DemingOptions { variance_ratio_lambda: lambda, confidence_level: options.confidence_level };
-    let mut dems = Vec::with_capacity(datasets.len());
+    let mut dems: Vec<(String, crate::linear::DemingResult, usize, Option<DemingRepeatabilityEstimate>)> = Vec::with_capacity(datasets.len());
     let has_range = options.x_range_filter.is_some();
     let conf_pct = format_percent_label(options.confidence_level.percent());
 
-    for (ds, &n_excluded) in datasets.iter().zip(excluded) {
-        if ds.is_pre_summarized {
-            return Err(FitError::RequiresRawReplicates);
-        }
-        let dem = deming_regression(&ds.points, &opts)?;
-        let extend_x = if lin_spec.extend_line_to_x_intercept { dem.x_intercept } else { None };
-        result.fitted_curves.push(FittedCurveOverlay {
-            data_set_index: ds.data_set_index,
-            equation_id: "straight_line".to_owned(),
-            converged: true,
-            ambiguous: false,
-            points: build_linear_overlay_points(&ds.points, dem.slope, dem.intercept, options, extend_x)?,
-        });
-        result.scalars.push(ResultScalarEntry { key: "Slope".to_owned(), data_set_index: Some(ds.data_set_index), value: dem.slope, units: None });
-        result.scalars.push(ResultScalarEntry {
-            key: "YIntercept".to_owned(),
-            data_set_index: Some(ds.data_set_index),
-            value: dem.intercept,
-            units: None,
-        });
-        if let Some(x_int) = dem.x_intercept {
+    if lin_spec.deming_error_from_duplicates {
+        let dup_sets = extract_deming_duplicate_datasets(sheet, selected_data_sets, options.x_range_filter)?;
+        accounting.omitted_out_of_range = dup_sets.iter().map(|d| d.excluded_by_range).sum();
+        for ds in dup_sets {
+            let res = deming_regression_from_duplicate_pairs(&ds.x_pairs, &ds.y_pairs, options.confidence_level)?;
+            let extend_x = if lin_spec.extend_line_to_x_intercept { res.deming.x_intercept } else { None };
+            result.fitted_curves.push(FittedCurveOverlay {
+                data_set_index: ds.data_set_index,
+                equation_id: "straight_line".to_owned(),
+                converged: true,
+                ambiguous: false,
+                points: build_linear_overlay_points(&ds.mean_points, res.deming.slope, res.deming.intercept, options, extend_x)?,
+            });
             result.scalars.push(ResultScalarEntry {
-                key: "XIntercept".to_owned(),
+                key: "Slope".to_owned(),
                 data_set_index: Some(ds.data_set_index),
-                value: x_int,
+                value: res.deming.slope,
                 units: None,
             });
+            result.scalars.push(ResultScalarEntry {
+                key: "YIntercept".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: res.deming.intercept,
+                units: None,
+            });
+            result.scalars.push(ResultScalarEntry {
+                key: "DemingRepeatabilitySdX".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: res.repeatability.sd_x,
+                units: None,
+            });
+            result.scalars.push(ResultScalarEntry {
+                key: "DemingRepeatabilitySdY".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: res.repeatability.sd_y,
+                units: None,
+            });
+            result.scalars.push(ResultScalarEntry {
+                key: "DemingLambda".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: res.repeatability.lambda,
+                units: None,
+            });
+            result.scalars.push(ResultScalarEntry {
+                key: "DemingDuplicatePairs".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: res.repeatability.n_x_pairs as f64,
+                units: None,
+            });
+            if let Some(x_int) = res.deming.x_intercept {
+                result.scalars.push(ResultScalarEntry {
+                    key: "XIntercept".to_owned(),
+                    data_set_index: Some(ds.data_set_index),
+                    value: x_int,
+                    units: None,
+                });
+            }
+            result.checklist.push(ChecklistItem {
+                assumption: format!("Deming duplicate-pair repeatability ({})", ds.label),
+                status: ChecklistStatus::Info,
+                diagnostic_metric: Some(format!(
+                    "m = {} pairs, SD_X = {}, SD_Y = {}, lambda = {}",
+                    res.repeatability.n_x_pairs,
+                    format_adaptive_scalar(res.repeatability.sd_x, 5),
+                    format_adaptive_scalar(res.repeatability.sd_y, 5),
+                    format_adaptive_scalar(res.repeatability.lambda, 5),
+                )),
+                explanation: "Within-method repeatability SDs were estimated from duplicate pairs via Dahlberg's formula and used to set lambda = SD_X^2 / SD_Y^2 on specimen duplicate means.".to_owned(),
+                remediation: None,
+            });
+            dems.push((ds.label, res.deming, ds.excluded_by_range, Some(res.repeatability)));
         }
-        dems.push((ds.label.as_str(), dem, n_excluded));
+    } else {
+        let lambda = lin_spec.deming_error.resolved_lambda().ok_or_else(|| FitError::InvalidParameter {
+            name: "deming_error",
+            reason: String::from("Deming error SDs and variance ratio lambda must be finite and > 0"),
+        })?;
+        let opts = DemingOptions { variance_ratio_lambda: lambda, confidence_level: options.confidence_level };
+        for (ds, &n_excluded) in datasets.iter().zip(excluded) {
+            if ds.is_pre_summarized {
+                return Err(FitError::RequiresRawReplicates);
+            }
+            let dem = deming_regression(&ds.points, &opts)?;
+            let extend_x = if lin_spec.extend_line_to_x_intercept { dem.x_intercept } else { None };
+            result.fitted_curves.push(FittedCurveOverlay {
+                data_set_index: ds.data_set_index,
+                equation_id: "straight_line".to_owned(),
+                converged: true,
+                ambiguous: false,
+                points: build_linear_overlay_points(&ds.points, dem.slope, dem.intercept, options, extend_x)?,
+            });
+            result.scalars.push(ResultScalarEntry {
+                key: "Slope".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: dem.slope,
+                units: None,
+            });
+            result.scalars.push(ResultScalarEntry {
+                key: "YIntercept".to_owned(),
+                data_set_index: Some(ds.data_set_index),
+                value: dem.intercept,
+                units: None,
+            });
+            if let Some(x_int) = dem.x_intercept {
+                result.scalars.push(ResultScalarEntry {
+                    key: "XIntercept".to_owned(),
+                    data_set_index: Some(ds.data_set_index),
+                    value: x_int,
+                    units: None,
+                });
+            }
+            dems.push((ds.label.clone(), dem, n_excluded, None));
+        }
     }
 
-    let error_footnote = match lin_spec.deming_error {
-        DemingErrorSpec::EqualError => String::from("Orthogonal Deming regression uses equal error variances (lambda = 1.0)."),
-        DemingErrorSpec::StandardDeviations { sd_x, sd_y } => {
-            format!(
-                "Deming regression uses SD_X = {}, SD_Y = {} (variance ratio lambda = {}).",
-                format_adaptive_scalar(sd_x, 6),
-                format_adaptive_scalar(sd_y, 6),
-                format_adaptive_scalar(lambda, 6)
-            )
-        }
-        DemingErrorSpec::VarianceRatio { .. } => {
-            format!("Deming regression uses error variance ratio lambda = sigma_X^2 / sigma_Y^2 = {}.", format_adaptive_scalar(lambda, 6))
+    let error_footnote = if lin_spec.deming_error_from_duplicates {
+        String::from(
+            "Deming regression estimated within-method repeatability SDs from duplicate replicate pairs via Dahlberg's formula (Dahlberg 1940; Linnet 1990; Bland & Altman 1996) and fitted specimen duplicate means.",
+        )
+    } else {
+        let lambda = dems.first().map_or(1.0, |(_, d, _, _)| d.lambda);
+        match lin_spec.deming_error {
+            DemingErrorSpec::EqualError => String::from("Orthogonal Deming regression uses equal error variances (lambda = 1.0)."),
+            DemingErrorSpec::StandardDeviations { sd_x, sd_y } => {
+                format!(
+                    "Deming regression uses SD_X = {}, SD_Y = {} (variance ratio lambda = {}).",
+                    format_adaptive_scalar(sd_x, 6),
+                    format_adaptive_scalar(sd_y, 6),
+                    format_adaptive_scalar(lambda, 6)
+                )
+            }
+            DemingErrorSpec::VarianceRatio { .. } => {
+                format!("Deming regression uses error variance ratio lambda = sigma_X^2 / sigma_Y^2 = {}.", format_adaptive_scalar(lambda, 6))
+            }
         }
     };
     let mut tab = TabBuilder::new("deming_summary", "Deming (Model II) Linear Regression", ResultTabKind::MainSummary)
-        .headers(dems.iter().map(|(lbl, _, _)| *lbl))
-        .row("Slope", dems.iter().map(|(_, d, _)| num_cell(d.slope)))
-        .row("Y-intercept", dems.iter().map(|(_, d, _)| num_cell(d.intercept)))
-        .row("SE Slope (Jackknife)", dems.iter().map(|(_, d, _)| num_cell(d.se_slope)))
-        .row("SE Intercept (Jackknife)", dems.iter().map(|(_, d, _)| num_cell(d.se_intercept)))
-        .row(format!("{conf_pct}% CI Slope"), dems.iter().map(|(_, d, _)| ci_cell(d.ci_slope.0, d.ci_slope.1)))
-        .row(format!("{conf_pct}% CI Intercept"), dems.iter().map(|(_, d, _)| ci_cell(d.ci_intercept.0, d.ci_intercept.1)))
-        .row("Sy.x", dems.iter().map(|(_, d, _)| num_cell(d.sy_x)))
-        .row("Variance ratio (lambda)", dems.iter().map(|(_, d, _)| num_cell(d.lambda)))
-        .row("X-intercept", dems.iter().map(|(_, d, _)| opt_num_cell(d.x_intercept)))
+        .headers(dems.iter().map(|(lbl, _, _, _)| lbl.as_str()))
+        .row("Slope", dems.iter().map(|(_, d, _, _)| num_cell(d.slope)))
+        .row("Y-intercept", dems.iter().map(|(_, d, _, _)| num_cell(d.intercept)))
+        .row("SE Slope (Jackknife)", dems.iter().map(|(_, d, _, _)| num_cell(d.se_slope)))
+        .row("SE Intercept (Jackknife)", dems.iter().map(|(_, d, _, _)| num_cell(d.se_intercept)))
+        .row(format!("{conf_pct}% CI Slope"), dems.iter().map(|(_, d, _, _)| ci_cell(d.ci_slope.0, d.ci_slope.1)))
+        .row(format!("{conf_pct}% CI Intercept"), dems.iter().map(|(_, d, _, _)| ci_cell(d.ci_intercept.0, d.ci_intercept.1)))
+        .row("Sy.x", dems.iter().map(|(_, d, _, _)| num_cell(d.sy_x)))
+        .row("Variance ratio (lambda)", dems.iter().map(|(_, d, _, _)| num_cell(d.lambda)))
+        .row("X-intercept", dems.iter().map(|(_, d, _, _)| opt_num_cell(d.x_intercept)))
         .footnotes(["Standard errors computed by Leave-One-Out jackknife.".to_owned(), error_footnote]);
+    if lin_spec.deming_error_from_duplicates {
+        tab.push_row("Repeatability SD (X, Dahlberg)", dems.iter().map(|(_, _, _, rep)| opt_num_cell(rep.map(|r| r.sd_x))))
+            .push_row("Repeatability SD (Y, Dahlberg)", dems.iter().map(|(_, _, _, rep)| opt_num_cell(rep.map(|r| r.sd_y))))
+            .push_row("Duplicate pairs (m)", dems.iter().map(|(_, _, _, rep)| count_cell(rep.map_or(0, |r| r.n_x_pairs))));
+    }
     if has_range {
-        append_linear_observation_counts(&mut tab, dems.iter().map(|(_, d, n_excluded)| [d.n, *n_excluded, d.df]));
+        append_linear_observation_counts(&mut tab, dems.iter().map(|(_, d, n_excluded, _)| [d.n, *n_excluded, d.df]));
     }
     result.tabs.push(tab.build());
     append_auc_scalars_and_tab(&mut result, datasets, None);
-    accounting.analyzed = dems.iter().map(|(_, d, _)| d.n).sum();
+    accounting.analyzed = dems.iter().map(|(_, d, _, _)| d.n).sum();
     append_observation_accounting_checklist(&mut result, "Deming regression", &accounting, ignored_non_numeric);
     result.observation_accounting = Some(accounting);
     result.status = ResultStatus::UpToDate;

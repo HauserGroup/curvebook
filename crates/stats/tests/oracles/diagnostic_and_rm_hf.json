@@ -1,0 +1,958 @@
+{
+  "schema_version": 1,
+  "generator": "crates/stats/tests/reference/diagnostic_and_rm_hf_oracles.R",
+  "versions": {
+    "R": "4.6.1"
+  },
+  "notes": "Independent pinned R 4.6.1 oracles for 2x2 diagnostic Clopper-Pearson exact CIs (stats::binom.test) and one-way RM-ANOVA Huynh-Feldt sphericity correction (stats::anova.mlm).",
+  "cases": [
+    {
+      "id": "diagnostic_cp_standard_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::binom.test(..., conf.level = 0.95)$conf.int (Clopper & Pearson 1934)",
+      "inputs": {
+        "a": 42,
+        "b": 8,
+        "c": 5,
+        "d": 45,
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ppv",
+          "expected": 0.83999999999999997,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_lo",
+          "expected": 0.70887369340488915,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_hi",
+          "expected": 0.92829923281671389,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv",
+          "expected": 0.90000000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_lo",
+          "expected": 0.78186463356579772,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_hi",
+          "expected": 0.96672490641097752,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 0.8936170212765957,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_lo",
+          "expected": 0.76895237324901655,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_hi",
+          "expected": 0.96454369919278449,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "specificity",
+          "expected": 0.84905660377358494,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_lo",
+          "expected": 0.72407882114528299,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_hi",
+          "expected": 0.93250746188403622,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "diagnostic_cp_standard_99",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::binom.test(..., conf.level = 0.99)$conf.int (Clopper & Pearson 1934)",
+      "inputs": {
+        "a": 42,
+        "b": 8,
+        "c": 5,
+        "d": 45,
+        "confidence_percent": 99
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ppv",
+          "expected": 0.83999999999999997,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_lo",
+          "expected": 0.66650647822701614,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_hi",
+          "expected": 0.94612639780570995,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv",
+          "expected": 0.90000000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_lo",
+          "expected": 0.74195027118359125,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_hi",
+          "expected": 0.97778218519244953,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 0.8936170212765957,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_lo",
+          "expected": 0.72710679921447641,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_hi",
+          "expected": 0.97631701808124605,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "specificity",
+          "expected": 0.84905660377358494,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_lo",
+          "expected": 0.68340950904848052,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_hi",
+          "expected": 0.94931632557043499,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "diagnostic_cp_zero_top_left_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::binom.test(..., conf.level = 0.95)$conf.int (Clopper & Pearson 1934)",
+      "inputs": {
+        "a": 0,
+        "b": 12,
+        "c": 10,
+        "d": 8,
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ppv",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_lo",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_hi",
+          "expected": 0.26464846939705111,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv",
+          "expected": 0.44444444444444442,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_lo",
+          "expected": 0.21530150738729983,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_hi",
+          "expected": 0.69242834100124395,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_lo",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_hi",
+          "expected": 0.30849710781876083,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "specificity",
+          "expected": 0.40000000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_lo",
+          "expected": 0.19119006072530725,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_hi",
+          "expected": 0.63945741269251033,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "diagnostic_cp_perfect_diag_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::binom.test(..., conf.level = 0.95)$conf.int (Clopper & Pearson 1934)",
+      "inputs": {
+        "a": 15,
+        "b": 0,
+        "c": 0,
+        "d": 20,
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ppv",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_lo",
+          "expected": 0.78198063908946602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_lo",
+          "expected": 0.83156652901691464,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_lo",
+          "expected": 0.78198063908946602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "specificity",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_lo",
+          "expected": 0.83156652901691464,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "diagnostic_cp_zero_col1_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::binom.test(..., conf.level = 0.95)$conf.int (Clopper & Pearson 1934)",
+      "inputs": {
+        "a": 0,
+        "b": 10,
+        "c": 0,
+        "d": 15,
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ppv",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_lo",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_hi",
+          "expected": 0.30849710781876083,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_lo",
+          "expected": 0.78198063908946602,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "specificity",
+          "expected": 0.59999999999999998,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_lo",
+          "expected": 0.38665349625683981,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "spec_cp_hi",
+          "expected": 0.78874519353485795,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "diagnostic_cp_zero_col2_95",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::binom.test(..., conf.level = 0.95)$conf.int (Clopper & Pearson 1934)",
+      "inputs": {
+        "a": 10,
+        "b": 0,
+        "c": 15,
+        "d": 0,
+        "confidence_percent": 95
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "ppv",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_lo",
+          "expected": 0.69150289218123917,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "ppv_cp_hi",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_lo",
+          "expected": 0,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "npv_cp_hi",
+          "expected": 0.21801936091053398,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sensitivity",
+          "expected": 0.40000000000000002,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_lo",
+          "expected": 0.21125480646514203,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        },
+        {
+          "name": "sens_cp_hi",
+          "expected": 0.61334650374316024,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 9.9999999999999994e-12
+          }
+        }
+      ]
+    },
+    {
+      "id": "rm_one_way_hf_4cond",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::anova.mlm(..., test = 'Spherical') + stats::mauchly.test (Greenhouse & Geisser 1959; Huynh & Feldt 1976)",
+      "inputs": {
+        "blocks": [
+          [10, 12, 15, 19],
+          [11, 13, 18, 22],
+          [9, 14, 16, 25],
+          [13, 15, 21, 29],
+          [12, 14, 19, 24],
+          [8, 11, 14, 20]
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "f_treatment",
+          "expected": 95.789473684210648,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_uncorrected",
+          "expected": 5.2206169487605108e-10,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "eps_gg",
+          "expected": 0.5167806585016701,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "eps_hf",
+          "expected": 0.70558219599163907,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_greenhouse_geisser",
+          "expected": 5.3645870329900704e-06,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_huynh_feldt",
+          "expected": 1.4259528531301307e-07,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mauchly_w",
+          "expected": 0.057734363609855677,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mauchly_p",
+          "expected": 0.059561457325891194,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "rm_one_way_hf_3cond_high_eps",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::anova.mlm(..., test = 'Spherical') + stats::mauchly.test (Greenhouse & Geisser 1959; Huynh & Feldt 1976)",
+      "inputs": {
+        "blocks": [
+          [20.100000000000001, 22, 24.300000000000001],
+          [18.399999999999999, 20.5, 22.600000000000001],
+          [21.699999999999999, 23.800000000000001, 25.899999999999999],
+          [19.199999999999999, 21.399999999999999, 23.100000000000001],
+          [22.5, 24.199999999999999, 26.800000000000001],
+          [17.899999999999999, 20.100000000000001, 22],
+          [20.800000000000001, 22.899999999999999, 25.100000000000001],
+          [19.600000000000001, 21.699999999999999, 23.800000000000001]
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "f_treatment",
+          "expected": 1807.8148147951968,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_uncorrected",
+          "expected": 1.2701647884556773e-17,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "eps_gg",
+          "expected": 0.57887771307570501,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "eps_hf",
+          "expected": 0.62151141718014336,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_greenhouse_geisser",
+          "expected": 5.8005302289856847e-11,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_huynh_feldt",
+          "expected": 1.2222629884503077e-11,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mauchly_w",
+          "expected": 0.27251943301982151,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mauchly_p",
+          "expected": 0.020239157503264247,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    },
+    {
+      "id": "rm_one_way_hf_2cond_k2",
+      "kind": "tool",
+      "source": "R 4.6.1 stats::anova.mlm(..., test = 'Spherical') + stats::mauchly.test (Greenhouse & Geisser 1959; Huynh & Feldt 1976)",
+      "inputs": {
+        "blocks": [
+          [5.2000000000000002, 7.7999999999999998],
+          [6.0999999999999996, 8.4000000000000004],
+          [4.9000000000000004, 7.0999999999999996],
+          [7.2999999999999998, 9.5999999999999996],
+          [5.7999999999999998, 8.1999999999999993],
+          [6.4000000000000004, 9],
+          [5.5, 7.9000000000000004]
+        ]
+      },
+      "settings": {},
+      "assertions": [
+        {
+          "name": "f_treatment",
+          "expected": 1728.0000000000146,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_uncorrected",
+          "expected": 1.2963456964613783e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "eps_gg",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "eps_hf",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_greenhouse_geisser",
+          "expected": 1.2963456964613783e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "p_huynh_feldt",
+          "expected": 1.2963456964613783e-08,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 9.9999999999999994e-12,
+            "rel_tol": 1e-10
+          }
+        },
+        {
+          "name": "mauchly_w",
+          "expected": 1,
+          "comparator": {
+            "kind": "approx",
+            "abs_tol": 1e-10,
+            "rel_tol": 1e-10
+          }
+        }
+      ]
+    }
+  ]
+}

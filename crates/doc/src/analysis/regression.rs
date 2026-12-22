@@ -79,8 +79,21 @@ pub struct LinearRegressionSpec {
     /// Measurement-error variance specification for Model II Deming regression (`EqualError` by default).
     #[serde(default, skip_serializing_if = "DemingErrorSpec::is_equal_error")]
     pub deming_error: DemingErrorSpec,
-    /// When `true`, samples two-sided pointwise Student-*t* confidence bands (not simultaneous Working–Hotelling bands) around the fitted line at [`AnalysisSpec::confidence_level`].
+    /// When `true` alongside [`Self::deming_model_ii`], estimates measurement-error standard
+    /// deviations `SD_X` and `SD_Y` directly from duplicate `(X1, X2)` and `(Y1, Y2)` replicate
+    /// pairs via Dahlberg's repeatability formula (Dahlberg 1940; Linnet 1990; Bland & Altman 1996),
+    /// deriving `lambda = (SD_X / SD_Y)^2` and fitting specimen duplicate means `(mean_X, mean_Y)`.
+    /// Takes precedence over [`Self::deming_error`] when `true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deming_error_from_duplicates: bool,
+    /// When `true`, samples two-sided pointwise Student-*t* confidence bands (or Working–Hotelling simultaneous bands when [`Self::working_hotelling_bands`] is `true`) around the fitted line at [`AnalysisSpec::confidence_level`].
     pub confidence_bands: bool,
+    /// When `true` alongside [`Self::confidence_bands`], computes Working–Hotelling (1929) simultaneous
+    /// confidence bands (`sqrt(2 * F_{1-alpha; 2, n-2}) * SE(y_hat(x))` for unconstrained regression;
+    /// `sqrt(F_{1-alpha; 1, n-1}) = t_{1-alpha/2; n-1}` when constrained through a fixed point)
+    /// instead of pointwise Student-*t* confidence bands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working_hotelling_bands: bool,
     /// When `true`, samples two-sided single-observation prediction bands around the fitted line at [`AnalysisSpec::confidence_level`].
     pub prediction_bands: bool,
     /// When `true`, interpolates unpaired `(X, empty)` rows (`Y` from `X`) and `(empty, Y)` rows (`X` from `Y` via Fieller/inverse calibration) on the source sheet.
@@ -138,7 +151,9 @@ impl Default for LinearRegressionSpec {
             standard_addition: false,
             extend_line_to_x_intercept: false,
             deming_error: DemingErrorSpec::EqualError,
+            deming_error_from_duplicates: false,
             confidence_bands: true,
+            working_hotelling_bands: false,
             prediction_bands: false,
             interpolate_unknowns: false,
             x_range_filter: None,

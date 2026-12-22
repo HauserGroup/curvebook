@@ -63,7 +63,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::BrownForsytheAndWelch => vec![plain(
             "Groups with potentially unequal variances were compared using Welch's ANOVA (W) and the Brown-Forsythe F* ANOVA without assuming variance homogeneity.",
         )],
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse } => describe_rm_one_way_header(s, res, geisser_greenhouse),
+        OneWayMethod::RepeatedMeasures { .. } => describe_rm_one_way_header(s, res, s.effective_sphericity_correction()),
         OneWayMethod::KruskalWallis => {
             let p_desc = match res.runtime_p_value_method() {
                 Some(RuntimePValueMethod::ExactConditionalPermutation) => {
@@ -90,7 +90,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
         OneWayMethod::LognormalWelchBf => vec![plain(
             "Strictly positive group observations were natural-logarithm transformed and compared using Welch and Brown-Forsythe heteroscedastic one-way ANOVA, reporting back-transformed geometric mean ratios.",
         )],
-        OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
+        OneWayMethod::LognormalRepeatedMeasures { .. } => {
             let df_lbl = df_method_label(s.df_method);
             match resolve_one_way_rm_estimator(s, res) {
                 RmEstimator::Ar1Reml => vec![plain(format!(
@@ -103,9 +103,13 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
                     "Strictly positive matched observations were natural-logarithm transformed and analyzed via a compound-symmetry mixed-effects REML model with {df_lbl} degrees of freedom, reporting back-transformed geometric mean ratios."
                 ))],
                 RmEstimator::ClassicalBalancedOls | RmEstimator::None => {
-                    let gg = if geisser_greenhouse { "with Geisser-Greenhouse sphericity correction" } else { "assuming sphericity" };
+                    let sph = match s.effective_sphericity_correction() {
+                        RmSphericityCorrection::GreenhouseGeisser => "with Geisser-Greenhouse sphericity correction",
+                        RmSphericityCorrection::HuynhFeldt => "with Huynh-Feldt (1976) sphericity correction",
+                        RmSphericityCorrection::None => "assuming sphericity",
+                    };
                     vec![plain(format!(
-                        "Strictly positive matched observations were natural-logarithm transformed and analyzed via repeated-measures one-way ANOVA {gg}, reporting back-transformed geometric mean ratios."
+                        "Strictly positive matched observations were natural-logarithm transformed and analyzed via repeated-measures one-way ANOVA {sph}, reporting back-transformed geometric mean ratios."
                     ))]
                 }
             }
@@ -161,7 +165,7 @@ pub(crate) fn describe_one_way_anova(s: &OneWayAnovaSpec, res: &ResultSheet, sou
     vec![ReportBlock::Paragraph(runs)]
 }
 
-fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, geisser_greenhouse: bool) -> Vec<TextRun> {
+fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, sph_corr: RmSphericityCorrection) -> Vec<TextRun> {
     let df_lbl = df_method_label(s.df_method);
     match resolve_one_way_rm_estimator(s, res) {
         RmEstimator::Ar1Reml => vec![plain(format!(
@@ -173,17 +177,17 @@ fn describe_rm_one_way_header(s: &OneWayAnovaSpec, res: &ResultSheet, geisser_gr
         RmEstimator::CompoundSymmetryReml => vec![plain(format!(
             "Matched subject blocks were analyzed via a compound-symmetry mixed-effects REML model with {df_lbl} degrees of freedom."
         ))],
-        RmEstimator::ClassicalBalancedOls | RmEstimator::None => {
-            if geisser_greenhouse {
-                vec![plain(
-                    "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Geisser-Greenhouse sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
-                )]
-            } else {
-                vec![plain(
-                    "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA assuming compound symmetry / sphericity (with Geisser-Greenhouse and Huynh-Feldt epsilon diagnostics reported).",
-                )]
-            }
-        }
+        RmEstimator::ClassicalBalancedOls | RmEstimator::None => match sph_corr {
+            RmSphericityCorrection::GreenhouseGeisser => vec![plain(
+                "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Geisser-Greenhouse sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
+            )],
+            RmSphericityCorrection::HuynhFeldt => vec![plain(
+                "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA with the Huynh-Feldt (1976) sphericity correction applied to treatment degrees of freedom (reporting epsilon_GG, epsilon_HF, and Mauchly's sphericity test).",
+            )],
+            RmSphericityCorrection::None => vec![plain(
+                "Matched subject blocks were analyzed via classical repeated-measures one-way ANOVA assuming compound symmetry / sphericity (with Geisser-Greenhouse and Huynh-Feldt epsilon diagnostics reported).",
+            )],
+        },
     }
 }
 
@@ -201,7 +205,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));
             }
         }
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse } => {
+        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. } => {
             if matches!(
                 s.multiplicity.method,
                 MultiplicityMethod::GamesHowell | MultiplicityMethod::TamhaneT2 | MultiplicityMethod::DunnettT3 | MultiplicityMethod::DunnRankSum
@@ -218,8 +222,8 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                 runs.push(plain("A post-hoc test for linear trend across ordered condition means was performed."));
             } else {
                 let rm_est = resolve_one_way_rm_estimator(s, res);
-                let paired_gg = rm_est == RmEstimator::ClassicalBalancedOls
-                    && geisser_greenhouse
+                let paired_non_sphericity = rm_est == RmEstimator::ClassicalBalancedOls
+                    && s.effective_sphericity_correction() != RmSphericityCorrection::None
                     && (s.multiplicity.method.is_pairwise_adjustment()
                         || matches!(
                             s.multiplicity.method,
@@ -230,7 +234,7 @@ fn append_one_way_posthoc_runs(runs: &mut Vec<TextRun>, s: &OneWayAnovaSpec, res
                                 | MultiplicityMethod::Duncan
                                 | MultiplicityMethod::Scheffe
                         ));
-                if paired_gg {
+                if paired_non_sphericity {
                     runs.push(plain("Without assuming sphericity, matched-pair difference t contrasts (df = n - 1) were used: "));
                 }
                 runs.extend(describe_multiplicity_runs(&s.multiplicity, has_ci));

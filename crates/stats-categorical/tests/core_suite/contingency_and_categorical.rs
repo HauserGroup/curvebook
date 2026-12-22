@@ -1126,6 +1126,7 @@ fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
         method: ContingencyMethod::McNemarPaired,
         compute_odds_and_risk_ratios: true,
         compute_sensitivity_specificity: false,
+        diagnostic_ci_method: curvebook_doc::DiagnosticCiMethod::Wilson,
         compute_phi_and_cramers_v: true,
         expected_proportions: None,
         null_proportion: None,
@@ -1143,4 +1144,131 @@ fn fisher_rxc_cell_cap_fallback_binomial_sterne_large_n_and_mcnemar_titles() {
             .any(|c| matches!(c, ResultCell::Text(s) if s.contains("Before Drug") || s.contains("Positive")));
     assert!(has_custom_labels, "McNemar 2x2 ratios tab must use table row/column titles: footnotes={:?}", ratios_tab.footnotes);
     assert!(!ratios_tab.footnotes.iter().any(|f| f.contains("Row 1") || f.contains("Column 1")));
+}
+
+#[test]
+fn diagnostic_2x2_clopper_pearson_cis_match_r_4_6_1_oracle_and_edge_cases() {
+    use curvebook_doc::DiagnosticCiMethod;
+    use curvebook_stats_categorical::categorical::{analyze_2x2_ratios, clopper_pearson_ci};
+    use curvebook_testkit::oracle::{ActualValue, CaseFile};
+
+    let oracles = CaseFile::from_json_str(
+        "crates/stats/tests/oracles/diagnostic_and_rm_hf.json",
+        include_str!("../../../stats/tests/oracles/diagnostic_and_rm_hf.json"),
+    )
+    .expect("valid diagnostic_and_rm_hf.json");
+
+    for case_id in [
+        "diagnostic_cp_standard_95",
+        "diagnostic_cp_standard_99",
+        "diagnostic_cp_zero_top_left_95",
+        "diagnostic_cp_perfect_diag_95",
+        "diagnostic_cp_zero_col1_95",
+        "diagnostic_cp_zero_col2_95",
+    ] {
+        let case = oracles.case(case_id).unwrap();
+        let a = case.input_i64(&oracles.file, "a").unwrap() as u64;
+        let b = case.input_i64(&oracles.file, "b").unwrap() as u64;
+        let c = case.input_i64(&oracles.file, "c").unwrap() as u64;
+        let d = case.input_i64(&oracles.file, "d").unwrap() as u64;
+        let conf = ConfidenceLevel::from_percent(case.input_f64(&oracles.file, "confidence_percent").unwrap()).unwrap();
+
+        let res = analyze_2x2_ratios(a, b, c, d, conf).unwrap();
+        let mut actuals = vec![
+            ("ppv", ActualValue::from(res.ppv)),
+            ("ppv_cp_lo", ActualValue::from(res.ppv_clopper_pearson_ci.0)),
+            ("ppv_cp_hi", ActualValue::from(res.ppv_clopper_pearson_ci.1)),
+            ("npv", ActualValue::from(res.npv)),
+            ("npv_cp_lo", ActualValue::from(res.npv_clopper_pearson_ci.0)),
+            ("npv_cp_hi", ActualValue::from(res.npv_clopper_pearson_ci.1)),
+        ];
+        if a + c > 0 {
+            let (s_lo, s_hi) = res.sensitivity_clopper_pearson_ci.expect("sens CP CI");
+            actuals.push(("sensitivity", ActualValue::from(res.sensitivity.unwrap())));
+            actuals.push(("sens_cp_lo", ActualValue::from(s_lo)));
+            actuals.push(("sens_cp_hi", ActualValue::from(s_hi)));
+        } else {
+            assert!(res.sensitivity.is_none() && res.sensitivity_clopper_pearson_ci.is_none());
+        }
+        if b + d > 0 {
+            let (sp_lo, sp_hi) = res.specificity_clopper_pearson_ci.expect("spec CP CI");
+            actuals.push(("specificity", ActualValue::from(res.specificity.unwrap())));
+            actuals.push(("spec_cp_lo", ActualValue::from(sp_lo)));
+            actuals.push(("spec_cp_hi", ActualValue::from(sp_hi)));
+        } else {
+            assert!(res.specificity.is_none() && res.specificity_clopper_pearson_ci.is_none());
+        }
+        oracles.assert_case(case_id, &actuals);
+    }
+
+    // Direct n = 0 edge cases.
+    assert_eq!(clopper_pearson_ci(0, 0, ConfidenceLevel::DEFAULT_95).unwrap(), (0.0, 1.0));
+    assert!(matches!(analyze_2x2_ratios(0, 0, 5, 5, ConfidenceLevel::DEFAULT_95), Err(StatsError::EmptyInput)));
+
+    // End-to-end sheet switches between Wilson (default) and Clopper-Pearson exact CIs.
+    use curvebook_doc::{Cell, ContingencyTable, DataSheet, TableArchetype};
+    let mut tbl = ContingencyTable::new(2, 2).unwrap();
+    tbl.data_sets[0].cells[0][0] = Cell::number(42.0);
+    tbl.data_sets[1].cells[0][0] = Cell::number(8.0);
+    tbl.data_sets[0].cells[1][0] = Cell::number(5.0);
+    tbl.data_sets[1].cells[1][0] = Cell::number(45.0);
+    let sheet = DataSheet::new(SheetId::new("diag-cp"), "Diag CP", TableArchetype::Contingency(tbl)).unwrap();
+
+    let rs_wilson = run_kind(
+        &sheet,
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::FisherExact,
+            compute_sensitivity_specificity: true,
+            ..ContingencySpec::default()
+        }),
+    )
+    .unwrap();
+    let rs_cp = run_kind(
+        &sheet,
+        AnalysisKind::Contingency(ContingencySpec {
+            method: ContingencyMethod::FisherExact,
+            compute_sensitivity_specificity: true,
+            diagnostic_ci_method: DiagnosticCiMethod::ClopperPearson,
+            ..ContingencySpec::default()
+        }),
+    )
+    .unwrap();
+    let tab_w = tab_by_id(&rs_wilson, "contingency-ratios");
+    let tab_cp = tab_by_id(&rs_cp, "contingency-ratios");
+    assert!(tab_w.row_labels.iter().any(|l| l == "Sensitivity (Wilson CI)"));
+    assert!(tab_cp.row_labels.iter().any(|l| l == "Sensitivity (Clopper-Pearson CI)"));
+    assert!(tab_cp.row_labels.iter().any(|l| l == "Specificity (Clopper-Pearson CI)"));
+    assert!(tab_cp.row_labels.iter().any(|l| l == "PPV (Clopper-Pearson CI)"));
+    assert!(tab_cp.row_labels.iter().any(|l| l == "NPV (Clopper-Pearson CI)"));
+
+    // Verify exact sheet CI bounds match R 4.6.1 binom.test oracle for standard 95% case.
+    let extract_ci = |tab: &curvebook_doc::ResultTab, label: &str| -> (f64, f64) {
+        let idx = tab.row_labels.iter().position(|l| l == label).unwrap();
+        match tab.rows[idx][1] {
+            ResultCell::ConfidenceInterval { lower: CiBound::Finite(lo), upper: CiBound::Finite(hi) } => (lo, hi),
+            ref other => panic!("expected finite CI for {label}, got {other:?}"),
+        }
+    };
+    let (s_lo, s_hi) = extract_ci(tab_cp, "Sensitivity (Clopper-Pearson CI)");
+    let (sp_lo, sp_hi) = extract_ci(tab_cp, "Specificity (Clopper-Pearson CI)");
+    let (p_lo, p_hi) = extract_ci(tab_cp, "PPV (Clopper-Pearson CI)");
+    let (n_lo, n_hi) = extract_ci(tab_cp, "NPV (Clopper-Pearson CI)");
+    let sc = |k: &str| rs_cp.scalars.iter().find(|s| s.key == k).unwrap().value;
+    oracles.assert_case(
+        "diagnostic_cp_standard_95",
+        &[
+            ("sensitivity", ActualValue::from(sc("Sensitivity"))),
+            ("specificity", ActualValue::from(sc("Specificity"))),
+            ("ppv", ActualValue::from(sc("PPV"))),
+            ("npv", ActualValue::from(sc("NPV"))),
+            ("sens_cp_lo", ActualValue::from(s_lo)),
+            ("sens_cp_hi", ActualValue::from(s_hi)),
+            ("spec_cp_lo", ActualValue::from(sp_lo)),
+            ("spec_cp_hi", ActualValue::from(sp_hi)),
+            ("ppv_cp_lo", ActualValue::from(p_lo)),
+            ("ppv_cp_hi", ActualValue::from(p_hi)),
+            ("npv_cp_lo", ActualValue::from(n_lo)),
+            ("npv_cp_hi", ActualValue::from(n_hi)),
+        ],
+    );
 }

@@ -1042,3 +1042,122 @@ fn frozen_stale_result_preserves_executed_runtime_metadata_in_report() -> Result
     assert_eq!(normalized_frozen, fresh, "FrozenStale report must preserve the same executed-method description as UpToDate");
     Ok(())
 }
+
+#[test]
+fn methods_report_honestly_describes_r34_7_d1_options() -> Result<(), Box<dyn std::error::Error>> {
+    use curvebook_doc::{DiagnosticCiMethod, LinearRegressionSpec, OneWayMethod, RmSphericityCorrection, SubcolumnMode, XyTable};
+
+    let mut doc = ProjectDocument::new("R34.7 Report")?;
+    let mut xy = XyTable::new(SubcolumnMode::Single, 1, 4)?;
+    for (r, (x, y)) in [(1.0, 2.0), (2.0, 4.0), (3.0, 6.0), (4.0, 8.0)].into_iter().enumerate() {
+        xy.x_cells[r][0] = Cell::number(x);
+        xy.data_sets[0].cells[r][0] = Cell::number(y);
+    }
+    doc.add_data_sheet(DataSheet::new("ds-xy", "XY", TableArchetype::Xy(xy))?)?;
+    let mut col = ColumnTable::new(ColumnDesignHint::PairedRepeatedMeasures, 3, 4)?;
+    for r in 0..4 {
+        for c in 0..3 {
+            col.data_sets[c].cells[r][0] = Cell::number((r + c + 1) as f64);
+        }
+    }
+    doc.add_data_sheet(DataSheet::new("ds-col", "Col", TableArchetype::Column(col))?)?;
+    let mut ct = curvebook_doc::ContingencyTable::new(2, 2)?;
+    ct.data_sets[0].cells[0][0] = Cell::number(20.0);
+    ct.data_sets[1].cells[0][0] = Cell::number(5.0);
+    ct.data_sets[0].cells[1][0] = Cell::number(3.0);
+    ct.data_sets[1].cells[1][0] = Cell::number(22.0);
+    doc.add_data_sheet(DataSheet::new("ds-ct", "CT", TableArchetype::Contingency(ct))?)?;
+
+    // 1. Working-Hotelling bands reported when confidence_bands && working_hotelling_bands, omitted when confidence_bands == false.
+    let spec_wh = AnalysisSpec::new(
+        "r-wh",
+        "ds-xy",
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            confidence_bands: true,
+            working_hotelling_bands: true,
+            ..LinearRegressionSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_wh)?)?;
+    let md_wh = generate_methods_report(&doc, &SheetId::new("r-wh"), ReportFormat::Markdown)?;
+    assert!(md_wh.contains("Working-Hotelling (1929) simultaneous confidence bands"), "{md_wh}");
+
+    let spec_wh_off = AnalysisSpec::new(
+        "r-wh-off",
+        "ds-xy",
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            confidence_bands: false,
+            working_hotelling_bands: true,
+            ..LinearRegressionSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_wh_off)?)?;
+    let md_wh_off = generate_methods_report(&doc, &SheetId::new("r-wh-off"), ReportFormat::Markdown)?;
+    assert!(!md_wh_off.contains("Working-Hotelling"), "must not claim WH bands when confidence_bands is false: {md_wh_off}");
+
+    // 2. Deming duplicate-pair repeatability reports executed SD_X, SD_Y, lambda.
+    let spec_dem = AnalysisSpec::new(
+        "r-dem",
+        "ds-xy",
+        AnalysisKind::LinearRegression(LinearRegressionSpec {
+            deming_model_ii: true,
+            deming_error_from_duplicates: true,
+            ..LinearRegressionSpec::default()
+        }),
+    )?;
+    let mut rs_dem = ResultSheet::new(spec_dem)?;
+    rs_dem.status = ResultStatus::UpToDate;
+    rs_dem.scalars.push(ResultScalarEntry { key: String::from("DemingRepeatabilitySdX"), value: 0.75, units: None, data_set_index: Some(0) });
+    rs_dem.scalars.push(ResultScalarEntry { key: String::from("DemingRepeatabilitySdY"), value: 0.25, units: None, data_set_index: Some(0) });
+    rs_dem.scalars.push(ResultScalarEntry { key: String::from("DemingLambda"), value: 9.0, units: None, data_set_index: Some(0) });
+    doc.add_result_sheet(rs_dem)?;
+    let md_dem = generate_methods_report(&doc, &SheetId::new("r-dem"), ReportFormat::Markdown)?;
+    assert!(md_dem.contains("Dahlberg") && md_dem.contains("SD_X = 0.75") && md_dem.contains("lambda = 9"), "{md_dem}");
+
+    // 3. Contingency Clopper-Pearson diagnostic CIs.
+    use curvebook_doc::ContingencySpec;
+    let spec_cp = AnalysisSpec::new(
+        "r-cp",
+        "ds-ct",
+        AnalysisKind::Contingency(ContingencySpec {
+            compute_sensitivity_specificity: true,
+            diagnostic_ci_method: DiagnosticCiMethod::ClopperPearson,
+            ..ContingencySpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_cp)?)?;
+    let md_cp = generate_methods_report(&doc, &SheetId::new("r-cp"), ReportFormat::Markdown)?;
+    assert!(md_cp.contains("Clopper-Pearson (1934)"), "{md_cp}");
+
+    // 4. RM-ANOVA Huynh-Feldt primary correction.
+    let spec_hf = AnalysisSpec::new(
+        "r-hf",
+        "ds-col",
+        AnalysisKind::OneWayAnova(OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: false },
+            sphericity_correction: Some(RmSphericityCorrection::HuynhFeldt),
+            ..OneWayAnovaSpec::default()
+        }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_hf)?)?;
+    let md_hf = generate_methods_report(&doc, &SheetId::new("r-hf"), ReportFormat::Markdown)?;
+    assert!(md_hf.contains("Huynh-Feldt (1976) sphericity correction"), "{md_hf}");
+
+    // 5. XY Descriptive include_x_column reported on XY tables, omitted on Column tables.
+    let spec_dx =
+        AnalysisSpec::new("r-dx", "ds-xy", AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() }))?;
+    doc.add_result_sheet(ResultSheet::new(spec_dx)?)?;
+    let md_dx = generate_methods_report(&doc, &SheetId::new("r-dx"), ReportFormat::Markdown)?;
+    assert!(md_dx.contains("independent X column was included"), "{md_dx}");
+
+    let spec_dc = AnalysisSpec::new(
+        "r-dc",
+        "ds-col",
+        AnalysisKind::DescriptiveStats(DescriptiveSpec { include_x_column: true, ..DescriptiveSpec::default() }),
+    )?;
+    doc.add_result_sheet(ResultSheet::new(spec_dc)?)?;
+    let md_dc = generate_methods_report(&doc, &SheetId::new("r-dc"), ReportFormat::Markdown)?;
+    assert!(!md_dc.contains("independent X column"), "must not claim X column on non-XY table: {md_dc}");
+
+    Ok(())
+}
