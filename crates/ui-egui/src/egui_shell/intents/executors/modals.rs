@@ -181,6 +181,9 @@ pub(super) fn apply_modal_and_wizard_intent(app: &mut UiApp, intent: UiIntent) -
         | UiIntent::UpdateFormatImageState(_)
         | UiIntent::UpdateApplyStyleState(_)
         | UiIntent::UpdateApplyPipelineState(_)
+        | UiIntent::BrowseDonorProjectFile { .. }
+        | UiIntent::LoadDonorProjectFile { .. }
+        | UiIntent::ClearDonorProjectFile { .. }
         | UiIntent::UpdateRandomizeGroupsState(_)
         | UiIntent::UpdateRandomSampleRowsState(_)
         | UiIntent::UpdateSimulateDistributionsState(_)
@@ -492,6 +495,9 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         UiIntent::UpdateFormatImageState(state) => app.canvas_dialogs.format_image = *state,
         UiIntent::UpdateApplyStyleState(state) => app.canvas_dialogs.apply_style = *state,
         UiIntent::UpdateApplyPipelineState(state) => app.canvas_dialogs.apply_pipeline = *state,
+        UiIntent::BrowseDonorProjectFile { .. } => {}
+        UiIntent::LoadDonorProjectFile { target, path } => load_external_donor_for_target(app, target, &path),
+        UiIntent::ClearDonorProjectFile { target } => clear_external_donor_for_target(app, target),
         UiIntent::UpdateRandomizeGroupsState(state) => app.canvas_dialogs.randomize_groups = *state,
         UiIntent::UpdateRandomSampleRowsState(state) => app.canvas_dialogs.random_sample_rows = *state,
         UiIntent::UpdateSimulateDistributionsState(state) => app.canvas_dialogs.simulate_distributions = *state,
@@ -550,6 +556,57 @@ fn apply_modal_state_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiInten
         _ => {}
     }
     Ok(UiIntentOutcome::ShellUpdated)
+}
+
+fn load_external_donor_for_target(app: &mut UiApp, target: crate::egui_shell::DonorPickerTarget, raw_path: &str) {
+    use crate::egui_shell::DonorPickerTarget;
+    use crate::egui_shell::welcome_hub::CloneExternalDonorInfo;
+
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        let msg = String::from("Enter or browse for a .curvebook or .cbtemplate file path.");
+        match target {
+            DonorPickerTarget::ApplyPipeline => app.canvas_dialogs.apply_pipeline.set_external_error(String::new(), msg),
+            DonorPickerTarget::ApplyStyle => app.canvas_dialogs.apply_style.set_external_error(String::new(), msg),
+            DonorPickerTarget::ClonePipeline => app.egui_views.welcome_hub.set_external_clone_error(String::new(), msg),
+        }
+        return;
+    }
+    match app.session().path_policy().open_donor_document_via_policy(trimmed) {
+        Ok((donor_doc, _warnings)) => match target {
+            DonorPickerTarget::ApplyPipeline => {
+                let donors = crate::dialogs_canvas::discover_pipeline_donor_candidates(&donor_doc);
+                app.canvas_dialogs.apply_pipeline.set_external_donors(trimmed.to_owned(), donors);
+            }
+            DonorPickerTarget::ApplyStyle => {
+                let graphs = donor_doc.graph_sheets.into_iter().map(|g| (g.id, g.title, g.spec)).collect();
+                app.canvas_dialogs.apply_style.set_external_donors(trimmed.to_owned(), graphs);
+            }
+            DonorPickerTarget::ClonePipeline => {
+                let donors = donor_doc.data_sheets.iter().map(CloneExternalDonorInfo::from_data_sheet).collect();
+                app.egui_views.welcome_hub.set_external_clone_donors(trimmed.to_owned(), donors);
+            }
+        },
+        Err(err) => {
+            let msg = err.to_string();
+            match target {
+                DonorPickerTarget::ApplyPipeline => app.canvas_dialogs.apply_pipeline.set_external_error(trimmed.to_owned(), msg),
+                DonorPickerTarget::ApplyStyle => app.canvas_dialogs.apply_style.set_external_error(trimmed.to_owned(), msg),
+                DonorPickerTarget::ClonePipeline => app.egui_views.welcome_hub.set_external_clone_error(trimmed.to_owned(), msg),
+            }
+        }
+    }
+}
+
+fn clear_external_donor_for_target(app: &mut UiApp, target: crate::egui_shell::DonorPickerTarget) {
+    use crate::egui_shell::DonorPickerTarget;
+
+    let doc = app.session.document();
+    match target {
+        DonorPickerTarget::ApplyPipeline => app.shell.canvas_dialogs.apply_pipeline.use_current_project(doc),
+        DonorPickerTarget::ApplyStyle => app.shell.canvas_dialogs.apply_style.use_current_project(doc),
+        DonorPickerTarget::ClonePipeline => app.shell.egui_views.welcome_hub.clear_external_clone_donor(doc),
+    }
 }
 
 fn apply_app_modal_intent(app: &mut UiApp, intent: UiIntent) -> Result<UiIntentOutcome, EngineError> {

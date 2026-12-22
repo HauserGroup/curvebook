@@ -362,6 +362,7 @@ fn fa_sec02_09_nested_clone_preserves_custom_subcolumn_titles() -> TestRes {
             clear_column_titles: false,
             clear_row_titles: false,
             override_replicates: None,
+            override_subcolumn_mode: None,
         },
     )?;
     if let TableArchetype::Nested(nt) = &cloned_preserved.archetype {
@@ -380,6 +381,7 @@ fn fa_sec02_09_nested_clone_preserves_custom_subcolumn_titles() -> TestRes {
             clear_column_titles: false,
             clear_row_titles: false,
             override_replicates: Some(3),
+            override_subcolumn_mode: None,
         },
     )?;
     if let TableArchetype::Nested(nt) = &cloned_reset.archetype {
@@ -588,6 +590,7 @@ fn r1_s05_04_clone_structure_rejects_override_replicates_on_presummarized_and_in
         clear_column_titles: false,
         clear_row_titles: false,
         override_replicates: Some(3),
+        override_subcolumn_mode: None,
     };
 
     // Pre-summarized XY / Grouped must reject `override_replicates` when `clear_y_values == false`.

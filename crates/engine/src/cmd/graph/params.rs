@@ -453,6 +453,10 @@ pub struct GraphApplyStyleFromParams {
     /// Donor graph sheet ID to copy styling from.
     #[schemars(length(min = 1))]
     pub donor_sheet_id: String,
+    /// Optional external `.curvebook`, `.cbtemplate`, or `.curvebook.d/` donor file path (read-only).
+    #[schemars(length(min = 1))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_path: Option<String>,
     /// Copy color palette and series colors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_palette: Option<bool>,

@@ -460,6 +460,7 @@ fn welcome_wizard_all_archetypes_fixtures_and_clone_pipeline() {
         clear_column_titles: false,
         clear_row_titles: false,
         override_replicates: None,
+        override_subcolumn_mode: None,
     };
     let mut app = UiApp::from_session(Session::from_document(doc));
     let draft_only = ClonePipelineDraft {
@@ -707,6 +708,7 @@ fn emitted_intents_round_trip_through_ui_app_execute_command() {
             clear_column_titles: false,
             clear_row_titles: false,
             override_replicates: None,
+            override_subcolumn_mode: None,
         },
         ..ClonePipelineDraft::default()
     };

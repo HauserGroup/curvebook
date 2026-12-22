@@ -194,6 +194,7 @@ fn generated_sequence_x_exclusion_and_nested_clone_and_thousands_grouping() -> T
         clear_column_titles: false,
         clear_row_titles: false,
         override_replicates: Some(override_replicates),
+        override_subcolumn_mode: None,
     };
     let widened = ds.clone_structure("nest-wide", &opts(false, 4))?;
     let TableArchetype::Nested(ref wnt) = widened.archetype else { panic!("expected Nested") };

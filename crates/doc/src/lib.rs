@@ -741,6 +741,7 @@ mod tests {
                     clear_column_titles: false,
                     clear_row_titles: false,
                     override_replicates: Some(5),
+                    override_subcolumn_mode: None,
                 },
             )
             .unwrap();

@@ -680,6 +680,21 @@ impl ExternalPathPolicy {
         }
     }
 
+    /// Open a read-only donor project or template (`.curvebook`, `.cbtemplate`, or `.curvebook.d/`)
+    /// strictly through this path policy with bounded archive reads (`R34.3`).
+    ///
+    /// Never mutates the donor file on disk.
+    ///
+    /// # Errors
+    /// Returns [`EngineError`] with [`ErrorCode::PathEscape`] if `raw_path` escapes confinement or
+    /// external reads are disabled, [`ErrorCode::NotFound`] / [`ErrorCode::IoError`] if the file is
+    /// missing or unreadable, or [`ErrorCode::BadInput`] / [`ErrorCode::UnsupportedVersion`] if the
+    /// archive is invalid or from a newer release.
+    pub fn open_donor_document_via_policy(&self, raw_path: &str) -> Result<(ProjectDocument, Vec<String>), EngineError> {
+        let (doc, _format, _fallback, _unpacked, warnings) = self.open_merge_via_policy(raw_path, false)?;
+        Ok((doc, warnings))
+    }
+
     /// Open a merge source (`.curvebook`, `.cbtemplate`, or `.curvebook.d/`) strictly through this
     /// path policy, returning `(document, source_format, fallback_label, used_unpacked, warnings)`.
     pub(crate) fn open_merge_via_policy(

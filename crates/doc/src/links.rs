@@ -711,6 +711,9 @@ impl DataSheet {
         if let Some(n) = opts.override_replicates {
             validate_subcolumns(n)?;
         }
+        if let Some(mode) = opts.override_subcolumn_mode {
+            mode.validate()?;
+        }
 
         let mut cloned = self.clone();
         cloned.id = new_id;
@@ -752,6 +755,9 @@ pub struct CloneDataSheetOptions {
     pub clear_row_titles: bool,
     /// Optional raw replicate count (`1..=MAX_SUBCOLUMNS`) overriding subcolumn width on `Xy`, `Grouped`, or `Nested` tables; `None` preserves the source layout.
     pub override_replicates: Option<usize>,
+    /// Optional compatible [`SubcolumnMode`] override for `Xy`, `Column`, `Grouped`, or `Nested` tables; takes precedence over `override_replicates` when both are supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_subcolumn_mode: Option<SubcolumnMode>,
 }
 
 /// Losslessly transpose a 2D cell grid (`rows × cols` -> `cols × rows`) while preserving `excluded` flags.
@@ -795,20 +801,43 @@ fn subcolumn_upper_index(arch: &TableArchetype, col: usize) -> usize {
 }
 
 fn reject_incompatible_override(kind: TableKind, opts: &CloneDataSheetOptions) -> Result<(), DocError> {
+    if let Some(mode) = opts.override_subcolumn_mode
+        && !kind.allows_subcolumn_mode(mode)
+    {
+        return Err(DocError::IncompatibleSubcolumnMode { archetype: kind, mode });
+    }
     if let Some(n) = opts.override_replicates {
         return Err(DocError::IncompatibleSubcolumnMode { archetype: kind, mode: SubcolumnMode::RawReplicates(n) });
     }
     Ok(())
 }
 
+fn resolve_target_subcolumn_mode(kind: TableKind, current: SubcolumnMode, opts: &CloneDataSheetOptions) -> Result<Option<SubcolumnMode>, DocError> {
+    let requested = match (opts.override_subcolumn_mode, opts.override_replicates) {
+        (Some(SubcolumnMode::RawReplicates(_)), Some(n)) => Some(SubcolumnMode::RawReplicates(n)),
+        (Some(mode), _) => Some(mode),
+        (None, Some(n)) => Some(SubcolumnMode::RawReplicates(n)),
+        (None, None) => None,
+    };
+    let Some(mode) = requested else {
+        return Ok(None);
+    };
+    mode.validate()?;
+    if !kind.allows_subcolumn_mode(mode) {
+        return Err(DocError::IncompatibleSubcolumnMode { archetype: kind, mode });
+    }
+    if !opts.clear_y_values && mode != current && (current.is_pre_summarized() || mode.is_pre_summarized()) {
+        return Err(DocError::IncompatibleSubcolumnMode { archetype: kind, mode });
+    }
+    Ok(Some(mode))
+}
+
 fn apply_clone_options(arch: &mut TableArchetype, opts: &CloneDataSheetOptions) -> Result<(), DocError> {
     match arch {
         TableArchetype::Xy(t) => {
-            if let Some(n) = opts.override_replicates {
-                if !opts.clear_y_values && t.y_subcolumn_mode.is_pre_summarized() {
-                    return Err(DocError::IncompatibleSubcolumnMode { archetype: TableKind::Xy, mode: SubcolumnMode::RawReplicates(n) });
-                }
-                validate_cell_grid(t.row_count(), t.data_sets.len(), n, t.x_mode.subcolumn_count())?;
+            let target_mode = resolve_target_subcolumn_mode(TableKind::Xy, t.y_subcolumn_mode, opts)?;
+            if let Some(mode) = target_mode {
+                validate_cell_grid(t.row_count(), t.data_sets.len(), mode.subcolumn_count(), t.x_mode.subcolumn_count())?;
             }
             if !opts.keep_x_values {
                 clear_2d_cells(&mut t.x_cells);
@@ -816,32 +845,44 @@ fn apply_clone_options(arch: &mut TableArchetype, opts: &CloneDataSheetOptions) 
             if opts.clear_row_titles {
                 clear_strings(&mut t.row_titles);
             }
-            if let Some(n) = opts.override_replicates {
-                t.y_subcolumn_mode = SubcolumnMode::RawReplicates(n);
+            if let Some(mode) = target_mode {
+                t.y_subcolumn_mode = mode;
             }
             let subs = t.y_subcolumn_mode.subcolumn_count();
             reset_data_sets(&mut t.data_sets, subs, opts.clear_y_values, opts.clear_column_titles)?;
         }
         TableArchetype::Column(t) => {
-            reject_incompatible_override(TableKind::Column, opts)?;
+            if opts.override_subcolumn_mode.is_none() {
+                reject_incompatible_override(TableKind::Column, opts)?;
+            }
+            let target_mode = resolve_target_subcolumn_mode(TableKind::Column, t.subcolumn_mode, opts)?;
+            if let Some(mode) = target_mode {
+                validate_cell_grid(t.row_count(), t.data_sets.len(), mode.subcolumn_count(), 0)?;
+            }
             if opts.clear_row_titles {
                 clear_strings(&mut t.row_titles);
+            }
+            if let Some(mode) = target_mode {
+                t.subcolumn_mode = mode;
+                if mode.is_pre_summarized() {
+                    t.design_hint = crate::archetypes::ColumnDesignHint::PrecomputedError;
+                } else if t.design_hint == crate::archetypes::ColumnDesignHint::PrecomputedError {
+                    t.design_hint = crate::archetypes::ColumnDesignHint::UnpairedReplicates;
+                }
             }
             let subs = t.subcolumn_mode.subcolumn_count();
             reset_data_sets(&mut t.data_sets, subs, opts.clear_y_values, opts.clear_column_titles)?;
         }
         TableArchetype::Grouped(t) => {
-            if let Some(n) = opts.override_replicates {
-                if !opts.clear_y_values && t.subcolumn_mode.is_pre_summarized() {
-                    return Err(DocError::IncompatibleSubcolumnMode { archetype: TableKind::Grouped, mode: SubcolumnMode::RawReplicates(n) });
-                }
-                validate_cell_grid(t.row_count(), t.data_sets.len(), n, 0)?;
+            let target_mode = resolve_target_subcolumn_mode(TableKind::Grouped, t.subcolumn_mode, opts)?;
+            if let Some(mode) = target_mode {
+                validate_cell_grid(t.row_count(), t.data_sets.len(), mode.subcolumn_count(), 0)?;
             }
             if opts.clear_row_titles {
                 clear_strings(&mut t.row_titles);
             }
-            if let Some(n) = opts.override_replicates {
-                t.subcolumn_mode = SubcolumnMode::RawReplicates(n);
+            if let Some(mode) = target_mode {
+                t.subcolumn_mode = mode;
             }
             let subs = t.subcolumn_mode.subcolumn_count();
             reset_data_sets(&mut t.data_sets, subs, opts.clear_y_values, opts.clear_column_titles)?;
@@ -896,7 +937,13 @@ fn apply_clone_options(arch: &mut TableArchetype, opts: &CloneDataSheetOptions) 
 }
 
 fn reset_nested_groups(t: &mut crate::archetypes::NestedTable, opts: &CloneDataSheetOptions) -> Result<(), DocError> {
-    if let Some(n) = opts.override_replicates {
+    let nested_override = match (opts.override_subcolumn_mode, opts.override_replicates) {
+        (Some(SubcolumnMode::RawReplicates(n)), None) => Some(n),
+        (Some(SubcolumnMode::RawReplicates(_)), Some(n)) => Some(n),
+        (Some(other), _) => return Err(DocError::IncompatibleSubcolumnMode { archetype: TableKind::Nested, mode: other }),
+        (None, n) => n,
+    };
+    if let Some(n) = nested_override {
         validate_cell_grid(t.row_count(), t.groups.len(), n, 0)?;
     }
     if opts.clear_row_titles {
@@ -906,8 +953,8 @@ fn reset_nested_groups(t: &mut crate::archetypes::NestedTable, opts: &CloneDataS
         if opts.clear_column_titles {
             g.title = default_column_label(idx);
         }
-        let units = opts.override_replicates.unwrap_or_else(|| g.biological_unit_count());
-        if opts.clear_column_titles || opts.override_replicates.is_some() || g.subcolumn_titles.len() != units {
+        let units = nested_override.unwrap_or_else(|| g.biological_unit_count());
+        if opts.clear_column_titles || nested_override.is_some() || g.subcolumn_titles.len() != units {
             g.subcolumn_titles = (1..=units).map(|i| crate::archetypes::format_nested_subcolumn_title(&g.title, i)).collect();
         }
         if opts.clear_y_values {

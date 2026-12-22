@@ -23,6 +23,14 @@ pub struct ApplyPipelineDonorCandidate {
 /// one or more already-populated data tables (`sheet.applyPipeline`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ApplyPipelineState {
+    #[serde(default)]
+    pub donor_source_external: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_path: Option<String>,
+    #[serde(default)]
+    pub donor_path_draft: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub donor_error: Option<String>,
     pub donor_sheet_id: Option<SheetId>,
     pub donor_candidates: Vec<ApplyPipelineDonorCandidate>,
     pub target_sheet_id: Option<SheetId>,
@@ -113,25 +121,34 @@ pub fn has_applicable_pipeline_pair(doc: &ProjectDocument, preferred_targets: Op
     }
 }
 
+/// Discover all donor data tables in `doc` that own at least one live analysis or initialized graph.
+#[must_use]
+pub fn discover_pipeline_donor_candidates(doc: &ProjectDocument) -> Vec<ApplyPipelineDonorCandidate> {
+    doc.data_sheets
+        .iter()
+        .filter_map(|ds| {
+            let (analysis_count, graph_count, layout_count) = count_live_pipeline_sheets(doc, &ds.id);
+            (analysis_count > 0 || graph_count > 0).then(|| ApplyPipelineDonorCandidate {
+                sheet_id: ds.id.clone(),
+                title: ds.title.clone(),
+                kind: ds.kind(),
+                analysis_count,
+                graph_count,
+                layout_count,
+            })
+        })
+        .collect()
+}
+
 impl ApplyPipelineState {
     /// Discover donor tables with live pipelines and pre-select targets for `targets`.
     pub fn open_for_targets(&mut self, targets: &[SheetId], doc: &ProjectDocument) {
+        self.donor_source_external = false;
+        self.donor_path = None;
+        self.donor_path_draft.clear();
+        self.donor_error = None;
         self.all_data_candidates = doc.data_sheets.iter().map(|ds| (ds.id.clone(), ds.title.clone(), ds.kind())).collect();
-        self.donor_candidates = doc
-            .data_sheets
-            .iter()
-            .filter_map(|ds| {
-                let (analysis_count, graph_count, layout_count) = count_live_pipeline_sheets(doc, &ds.id);
-                (analysis_count > 0 || graph_count > 0).then(|| ApplyPipelineDonorCandidate {
-                    sheet_id: ds.id.clone(),
-                    title: ds.title.clone(),
-                    kind: ds.kind(),
-                    analysis_count,
-                    graph_count,
-                    layout_count,
-                })
-            })
-            .collect();
+        self.donor_candidates = discover_pipeline_donor_candidates(doc);
 
         let mut selected: Vec<SheetId> = Vec::new();
         for tid in targets {
@@ -184,6 +201,60 @@ impl ApplyPipelineState {
         self.reset_manual_axis_limits = true;
     }
 
+    /// Switch back to donors from the current in-memory project.
+    pub fn use_current_project(&mut self, doc: &ProjectDocument) {
+        let prev_targets = self.target_sheet_ids.clone();
+        self.donor_source_external = false;
+        self.donor_path = None;
+        self.donor_error = None;
+        self.donor_candidates = discover_pipeline_donor_candidates(doc);
+        let primary_kind = prev_targets.first().and_then(|id| doc.data_sheet(id)).map(curvebook_doc::DataSheet::kind);
+        let chosen = if let Some(kind) = primary_kind {
+            self.donor_candidates
+                .iter()
+                .find(|d| d.kind == kind && !(prev_targets.len() == 1 && prev_targets.first() == Some(&d.sheet_id)))
+                .or_else(|| self.donor_candidates.iter().find(|d| d.kind == kind))
+                .or_else(|| self.donor_candidates.first())
+        } else {
+            self.donor_candidates.first()
+        };
+        if let Some(donor) = chosen {
+            let id = donor.sheet_id.clone();
+            self.set_donor(id);
+        } else {
+            self.donor_sheet_id = None;
+        }
+    }
+
+    /// Populate cached external donor candidates loaded from `path` (read-only).
+    pub fn set_external_donors(&mut self, path: String, donors: Vec<ApplyPipelineDonorCandidate>) {
+        self.donor_source_external = true;
+        self.donor_path_draft = path.clone();
+        self.donor_path = Some(path);
+        self.donor_error = None;
+        self.donor_candidates = donors;
+        let preferred_kind =
+            self.target_sheet_ids.first().and_then(|tid| self.all_data_candidates.iter().find(|(id, _, _)| id == tid).map(|(_, _, k)| *k));
+        let chosen = preferred_kind
+            .and_then(|kind| self.donor_candidates.iter().find(|d| d.kind == kind))
+            .or_else(|| self.donor_candidates.first())
+            .map(|d| d.sheet_id.clone());
+        match chosen {
+            Some(id) => self.set_donor(id),
+            None => self.donor_sheet_id = None,
+        }
+    }
+
+    /// Record a failed external donor file load without mutating local target selection.
+    pub fn set_external_error(&mut self, path: String, error: String) {
+        self.donor_source_external = true;
+        self.donor_path_draft = path;
+        self.donor_path = None;
+        self.donor_candidates.clear();
+        self.donor_sheet_id = None;
+        self.donor_error = Some(error);
+    }
+
     /// Return the [`TableKind`] of the currently selected donor sheet.
     #[must_use]
     pub fn donor_kind(&self) -> Option<TableKind> {
@@ -191,7 +262,8 @@ impl ApplyPipelineState {
         self.donor_candidates.iter().find(|c| &c.sheet_id == donor_id).map(|c| c.kind)
     }
 
-    /// Return compatible target data sheet candidates (same archetype as the active donor, excluding the donor).
+    /// Return compatible target data sheet candidates (same archetype as the active donor, excluding
+    /// the donor when applying within the current project).
     #[must_use]
     pub fn compatible_target_candidates(&self) -> Vec<(SheetId, String)> {
         let Some(donor_id) = self.donor_sheet_id.as_ref() else {
@@ -200,9 +272,10 @@ impl ApplyPipelineState {
         let Some(donor_kind) = self.donor_kind() else {
             return Vec::new();
         };
+        let external = self.donor_path.is_some();
         self.all_data_candidates
             .iter()
-            .filter(|(id, _, kind)| id != donor_id && *kind == donor_kind)
+            .filter(|(id, _, kind)| (external || id != donor_id) && *kind == donor_kind)
             .map(|(id, title, _)| (id.clone(), title.clone()))
             .collect()
     }
@@ -223,11 +296,15 @@ impl ApplyPipelineState {
     /// Emit a `"sheet.applyPipeline"` command intent when valid donor, targets, and at least one apply flag are selected.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
+        if self.donor_source_external && self.donor_path.is_none() {
+            return None;
+        }
         let donor = self.donor_sheet_id.as_ref()?;
         if !self.apply_analyses && !self.apply_graphs && !self.apply_layouts {
             return None;
         }
-        let targets: Vec<&str> = self.target_sheet_ids.iter().filter(|id| *id != donor).map(SheetId::as_str).collect();
+        let external = self.donor_path.is_some();
+        let targets: Vec<&str> = self.target_sheet_ids.iter().filter(|id| external || *id != donor).map(SheetId::as_str).collect();
         if targets.is_empty() {
             return None;
         }
@@ -240,6 +317,9 @@ impl ApplyPipelineState {
             "reset_manual_axis_limits": self.reset_manual_axis_limits,
         });
         let obj = payload.as_object_mut()?;
+        if let Some(ref dp) = self.donor_path {
+            obj.insert(String::from("donor_path"), json!(dp));
+        }
         if let [single] = targets.as_slice() {
             obj.insert(String::from("sheet_id"), json!(single));
         } else {

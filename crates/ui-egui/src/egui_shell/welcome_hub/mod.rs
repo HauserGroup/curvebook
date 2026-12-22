@@ -16,7 +16,7 @@ mod hero_recent;
 pub mod recent_summary;
 #[cfg(test)]
 mod tests;
-pub use gallery::{build_sample_creation_intent, build_sample_creation_intent_with_options};
+pub use gallery::{CloneExternalDonorInfo, CloneExternalDonorState, build_sample_creation_intent, build_sample_creation_intent_with_options};
 
 use gallery::{
     ensure_clone_source_default, render_clone_options_submodal, render_middle_import_data, render_middle_new_table, render_middle_open_example,
@@ -253,6 +253,7 @@ pub struct WelcomeSchemaDraft {
     pub clone_rerun_analyses: bool,
     pub clone_override_replicates: bool,
     pub clone_override_replicates_count: usize,
+    pub clone_override_subcolumn_mode: Option<curvebook_doc::SubcolumnMode>,
 }
 
 impl Default for WelcomeSchemaDraft {
@@ -294,6 +295,7 @@ impl Default for WelcomeSchemaDraft {
             clone_rerun_analyses: true,
             clone_override_replicates: false,
             clone_override_replicates_count: 3,
+            clone_override_subcolumn_mode: None,
         }
     }
 }
@@ -309,8 +311,12 @@ pub struct WelcomeHubEguiState {
     pub additional_table_types_open: bool,
     /// Remembers whether **Reuse an Analysis** last showed **Clone Pipeline** (`true`) or **New from Template** (`false`).
     pub reuse_prefers_clone: bool,
+    /// Whether the **Clone Options** submodal is currently open over the Welcome Hub (`R34.3`).
     pub clone_options_open: bool,
+    /// Draft snapshot captured when opening **Clone Options** so **Cancel** restores prior choices.
     pub clone_options_snapshot: Option<WelcomeSchemaDraft>,
+    /// Cached external `.curvebook` / `.cbtemplate` donor metadata for Clone Pipeline (Pitfall #20).
+    pub clone_donor: CloneExternalDonorState,
     pub open_file_path_draft: String,
     pub open_file_request_count: u64,
     pub template_error: Option<String>,
@@ -1162,19 +1168,6 @@ fn render_int_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspec
         }
     });
     out
-}
-
-fn render_usize_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, usize>) -> usize {
-    let start = i64::try_from(*spec.range.start()).unwrap_or(0);
-    let end = i64::try_from(*spec.range.end()).unwrap_or(i64::MAX);
-    let val = i64::try_from(spec.value).unwrap_or(start);
-    let out = render_int_stepper(
-        ui,
-        tokens,
-        meta,
-        StepperSpec { widget_id: spec.widget_id, label: spec.label, value: val, range: start..=end, enabled: spec.enabled, z_layer: spec.z_layer },
-    );
-    usize::try_from(out).unwrap_or(*spec.range.start())
 }
 
 fn render_clipped_text_label(

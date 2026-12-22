@@ -896,3 +896,198 @@ fn apply_style_modal_live_preview_and_reset_target_overrides_toggle() {
     assert_eq!(intent.command_id, "graph.applyStyleFrom");
     assert_eq!(intent.params["reset_target_overrides"], json!(true));
 }
+
+#[test]
+fn cross_file_and_recent_project_donor_modals_cache_metadata_with_zero_per_frame_io_and_a11y() {
+    use curvebook_doc::{FramePreset, SheetId};
+    use curvebook_engine::Session;
+    use curvebook_palette::PaletteId;
+    use curvebook_render::RenderTargetSpec;
+    use curvebook_ui_egui::ScreenshotRegionTarget;
+
+    let dir = std::env::temp_dir().join(format!("cb-ui-donor-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Build a real external .curvebook donor project with an analyzed Column table and styled graph.
+    let mut donor_sess = Session::new();
+    donor_sess
+        .execute(
+            "sheet.createData",
+            json!({ "sheet_id": "col-donor", "title": "Assay Plate 1", "kind": "column", "cols": 2, "rows": 3, "auto_graph": false }),
+        )
+        .unwrap();
+    donor_sess.execute("table.setTitles", json!({ "sheet_id": "col-donor", "titles": ["Control", "Treated"] })).unwrap();
+    donor_sess
+        .execute(
+            "table.setCells",
+            json!({
+                "sheet_id": "col-donor",
+                "edits": [
+                    { "row": 0, "col": 0, "value": 10.0 }, { "row": 1, "col": 0, "value": 12.0 }, { "row": 2, "col": 0, "value": 14.0 },
+                    { "row": 0, "col": 1, "value": 20.0 }, { "row": 1, "col": 1, "value": 24.0 }, { "row": 2, "col": 1, "value": 28.0 }
+                ]
+            }),
+        )
+        .unwrap();
+    donor_sess.execute("stats.run", json!({ "sheet_id": "res-donor", "source_sheet_id": "col-donor", "kind": "descriptive" })).unwrap();
+    donor_sess.execute("graph.create", json!({ "sheet_id": "g-donor", "data_sheet_id": "col-donor", "title": "Publication Box Style" })).unwrap();
+    donor_sess.execute("graph.setSpec", json!({ "sheet_id": "g-donor", "palette": "PaulTolVibrant", "frame_preset": "PlainBoxed" })).unwrap();
+    donor_sess
+        .execute(
+            "sheet.createData",
+            json!({ "sheet_id": "xy-donor", "title": "Dose Curve Template", "kind": "xy", "cols": 2, "rows": 3, "replicates": 2, "auto_graph": false }),
+        )
+        .unwrap();
+
+    let donor_path = dir.join("lab_reference.curvebook");
+    let donor_path_str = donor_path.to_string_lossy().into_owned();
+    std::fs::write(&donor_path, curvebook_format::save_project_bytes(donor_sess.document()).unwrap()).unwrap();
+
+    // Target project with a populated Column table and graph + registered recent file.
+    let mut target_sess = Session::new();
+    target_sess
+        .execute(
+            "sheet.createData",
+            json!({ "sheet_id": "col-target", "title": "Assay Plate 2", "kind": "column", "cols": 2, "rows": 3, "auto_graph": true }),
+        )
+        .unwrap();
+    target_sess
+        .execute(
+            "table.setCells",
+            json!({
+                "sheet_id": "col-target",
+                "edits": [
+                    { "row": 0, "col": 0, "value": 50.0 }, { "row": 1, "col": 0, "value": 55.0 }, { "row": 2, "col": 0, "value": 60.0 },
+                    { "row": 0, "col": 1, "value": 90.0 }, { "row": 1, "col": 1, "value": 95.0 }, { "row": 2, "col": 1, "value": 100.0 }
+                ]
+            }),
+        )
+        .unwrap();
+    let target_graph_id = target_sess.document().graph_sheets[0].id.clone();
+
+    let mut app = UiApp::from_session(target_sess);
+    app.record_recent_file(&donor_path_str);
+    app.sync_views();
+
+    let audit_dir = std::env::var_os("CURVEBOOK_CAPTURE_DONOR_AUDIT_DIR").map(std::path::PathBuf::from);
+    if let Some(ref out_dir) = audit_dir {
+        std::fs::create_dir_all(out_dir).unwrap();
+    }
+
+    let mut driver = crate::common::ShellFixture::driver_for_locale(app, "en", 1.0, 1280.0, 800.0);
+
+    // 1. Apply Pipeline From: select recent project via dropdown, verify cached metadata + a11y + optional screenshot.
+    let _ = driver.state_mut().app.dispatch_control_line(r#"{"id":"ap-open","method":"ui.applyPipeline.open","params":{}}"#);
+    driver.run_settled();
+    driver.click_widget_id("apply_pipeline.source.external").expect("switch Apply Pipeline to Another File");
+    driver.click_widget_id("apply_pipeline.recent_project").expect("open recent dropdown");
+    driver.click_widget_id("apply_pipeline.recent.0").expect("pick recent project in Apply Pipeline");
+    driver.step_single_frame();
+    assert!(driver.frame_meta().find_by_widget_id("apply_pipeline.donor.0").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| n.enabled));
+    assert_eq!(driver.state().app.canvas_dialogs.apply_pipeline.donor_path.as_deref(), Some(donor_path_str.as_str()));
+    let inspect_ap = driver.state_mut().app.dispatch_control_line(r#"{"id":"i1","method":"ui.inspect","params":{}}"#);
+    assert!(inspect_ap.contains("\"widget_id\":\"modal.ok\""), "Apply Pipeline ui.inspect must expose modal.ok: {inspect_ap}");
+    assert!(inspect_ap.contains("\"widget_id\":\"modal.cancel\""), "Apply Pipeline ui.inspect must expose modal.cancel");
+    if let Some(ref out_dir) = audit_dir {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+            .unwrap();
+        std::fs::write(out_dir.join("apply_pipeline_external_donor.png"), png).unwrap();
+        std::fs::write(out_dir.join("apply_pipeline_external_donor_inspect.json"), inspect_ap).unwrap();
+    }
+    driver.click_widget_id("modal.cancel").expect("close Apply Pipeline");
+
+    // 2. Apply Style From: select recent project via dropdown, verify cached GraphSpec preview + a11y + optional screenshot.
+    let _ = driver.state_mut().app.dispatch_control_line(&format!(
+        r#"{{"id":"as-open","method":"ui.applyStyleFrom.open","params":{{"sheet_id":"{}"}}}}"#,
+        target_graph_id.as_str()
+    ));
+    driver.run_settled();
+    driver.click_widget_id("apply_style.source.external").expect("switch Apply Style to Another File");
+    driver.click_widget_id("apply_style.recent_project").expect("open recent dropdown in Apply Style");
+    driver.click_widget_id("apply_style.recent.0").expect("pick recent project in Apply Style");
+    driver.step_single_frame();
+    assert!(driver.frame_meta().find_by_widget_id("apply_style.donor.0").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("modal.ok").is_some_and(|n| n.enabled));
+    let preview =
+        driver.state().app.canvas_dialogs.apply_style.preview_applied_spec(driver.state().app.document()).expect("external donor style preview");
+    assert_eq!(preview.palette, PaletteId::PaulTolVibrant);
+    assert_eq!(preview.frame_preset, FramePreset::PlainBoxed);
+    let inspect_as = driver.state_mut().app.dispatch_control_line(r#"{"id":"i2","method":"ui.inspect","params":{}}"#);
+    assert!(inspect_as.contains("\"widget_id\":\"modal.ok\""), "Apply Style From ui.inspect must expose modal.ok: {inspect_as}");
+    assert!(inspect_as.contains("\"widget_id\":\"modal.cancel\""), "Apply Style From ui.inspect must expose modal.cancel");
+    if let Some(ref out_dir) = audit_dir {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+            .unwrap();
+        std::fs::write(out_dir.join("apply_style_external_donor.png"), png).unwrap();
+        std::fs::write(out_dir.join("apply_style_external_donor_inspect.json"), inspect_as).unwrap();
+    }
+
+    // 3. Pitfall #20 zero-per-frame-disk-I/O proof: delete donor file on disk, then render 5 frames of Apply Style.
+    std::fs::remove_file(&donor_path).unwrap();
+    for _ in 0..5 {
+        driver.step_single_frame();
+        assert!(driver.frame_meta().find_by_widget_id("apply_style.donor.0").is_some(), "cached donor must render without disk reads");
+        assert!(driver.state().app.canvas_dialogs.apply_style.donor_error.is_none());
+    }
+    driver.click_widget_id("modal.cancel").expect("close Apply Style");
+
+    // 4. Clone Pipeline + Clone Options submodal: restore file, pick via recent dropdown, open Clone Options, verify checkboxes & subcolumn dropdown.
+    std::fs::write(&donor_path, curvebook_format::save_project_bytes(donor_sess.document()).unwrap()).unwrap();
+    driver.click_widget_id("toolbar.home").expect("open Welcome Hub");
+    driver.click_widget_id("welcome.mode.reuse").expect("switch to Reuse an Analysis");
+    driver.click_widget_id("welcome.mode.clone").expect("switch to Clone Pipeline");
+    driver.click_widget_id("welcome.clone.source.external").expect("switch Clone Pipeline to Another File");
+    driver.click_widget_id("welcome.clone.recent_project").expect("open recent dropdown in Clone Pipeline");
+    driver.click_widget_id("welcome.clone.recent.0").expect("pick recent project in Clone Pipeline");
+    driver.click_widget_id("welcome.clone.source.xy-donor").expect("select external xy-donor");
+    driver.step_single_frame();
+    if let Some(ref out_dir) = audit_dir {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+            .unwrap();
+        std::fs::write(out_dir.join("clone_pipeline_external_donor.png"), png).unwrap();
+        let inspect = driver.state_mut().app.dispatch_control_line(r#"{"id":"i3a","method":"ui.inspect","params":{}}"#);
+        std::fs::write(out_dir.join("clone_pipeline_external_donor_inspect.json"), inspect).unwrap();
+    }
+    driver.click_widget_id("welcome.btn.clone_options").expect("open Clone Options submodal");
+    driver.click_widget_id("welcome.clone.clear_data").expect("enable clear Y");
+    driver.click_widget_id("welcome.clone.clear_column_titles").expect("enable clear_column_titles");
+    driver.click_widget_id("welcome.clone.clear_row_titles").expect("enable clear_row_titles");
+    driver.click_widget_id("welcome.clone.override_replicates").expect("enable subcolumn override");
+    driver.step_single_frame();
+    assert!(driver.frame_meta().find_by_widget_id("welcome.clone.clear_column_titles").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("welcome.clone.clear_row_titles").is_some());
+    assert!(driver.frame_meta().find_by_widget_id("welcome.clone.override_subcolumn_mode").is_some_and(|n| n.enabled));
+    assert!(driver.state().app.egui_views.welcome_hub.schema.clone_clear_column_titles);
+    assert!(driver.state().app.egui_views.welcome_hub.schema.clone_clear_row_titles);
+    if let Some(ref out_dir) = audit_dir {
+        let (png, _, _) = driver
+            .state_mut()
+            .app
+            .render_egui_shell_screenshot_png(RenderTargetSpec { width_px: 1280, height_px: 800, dpi: 96 }, ScreenshotRegionTarget::FullWindow)
+            .unwrap();
+        std::fs::write(out_dir.join("clone_pipeline_options_external_donor.png"), png).unwrap();
+        let inspect = driver.state_mut().app.dispatch_control_line(r#"{"id":"i3","method":"ui.inspect","params":{}}"#);
+        std::fs::write(out_dir.join("clone_pipeline_options_external_donor_inspect.json"), inspect).unwrap();
+    }
+
+    // Verify Pitfall #20 zero-per-frame-disk-I/O on Clone Pipeline too after deleting file.
+    std::fs::remove_file(&donor_path).unwrap();
+    for _ in 0..3 {
+        driver.step_single_frame();
+        assert!(driver.frame_meta().find_by_widget_id("welcome.clone.override_subcolumn_mode").is_some());
+        assert!(driver.state().app.egui_views.welcome_hub.clone_donor.error.is_none());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = SheetId::new("col-target");
+}

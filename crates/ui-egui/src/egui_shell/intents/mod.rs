@@ -98,6 +98,14 @@ pub enum FitUserEquationIntent {
     CloneBuiltin { builtin_id: String, new_id: Option<String>, new_name: Option<String>, overwrite: bool },
 }
 
+/// Which modal or hub dialog is selecting an external `.curvebook` / `.cbtemplate` donor file (`R34.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DonorPickerTarget {
+    ApplyPipeline,
+    ApplyStyle,
+    ClonePipeline,
+}
+
 /// User intent captured during an `egui` pass and deferred until `!ctx.will_discard()` settles.
 #[derive(Debug, Clone, PartialEq)]
 pub enum UiIntent {
@@ -462,6 +470,19 @@ pub enum UiIntent {
     UpdateFormatImageState(Box<FormatImageDialogState>),
     UpdateApplyStyleState(Box<ApplyStyleFromState>),
     UpdateApplyPipelineState(Box<ApplyPipelineState>),
+    /// Open native file chooser for a `.curvebook` / `.cbtemplate` donor file (intercepted by desktop host).
+    BrowseDonorProjectFile {
+        target: DonorPickerTarget,
+    },
+    /// Load read-only donor metadata from an external `.curvebook` / `.cbtemplate` file once outside `show()`.
+    LoadDonorProjectFile {
+        target: DonorPickerTarget,
+        path: String,
+    },
+    /// Return a donor picker dialog to using donors from the current project.
+    ClearDonorProjectFile {
+        target: DonorPickerTarget,
+    },
     UpdateRandomizeGroupsState(Box<RandomizeGroupsDialogState>),
     UpdateRandomSampleRowsState(Box<RandomSampleRowsDialogState>),
     UpdateSimulateDistributionsState(Box<SimulateDistributionsDialogState>),
@@ -1097,6 +1118,9 @@ impl UiIntent {
             | Self::UpdateFormatImageState(_)
             | Self::UpdateApplyStyleState(_)
             | Self::UpdateApplyPipelineState(_)
+            | Self::BrowseDonorProjectFile { .. }
+            | Self::LoadDonorProjectFile { .. }
+            | Self::ClearDonorProjectFile { .. }
             | Self::UpdateRandomizeGroupsState(_)
             | Self::UpdateRandomSampleRowsState(_)
             | Self::UpdateSimulateDistributionsState(_)

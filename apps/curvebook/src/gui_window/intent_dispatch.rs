@@ -25,6 +25,7 @@ struct PartitionedPendingIntents {
     remaining_intents: PendingUiIntents,
     host_commands: Vec<(String, serde_json::Value)>,
     spreadsheet_import_requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>,
+    donor_browse_requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>,
     after_host_intents: PendingUiIntents,
     host_copy: bool,
     host_cut: bool,
@@ -57,6 +58,9 @@ fn partition_pending_intents(raw_intents: PendingUiIntents, active_is_result: bo
         match &intent {
             UiIntent::RequestSpreadsheetImport(req) => {
                 out.spreadsheet_import_requests.push(req.clone());
+            }
+            UiIntent::BrowseDonorProjectFile { target } => {
+                out.donor_browse_requests.push(*target);
             }
             UiIntent::Exec(cmd)
                 if is_desktop_host_routed_command(cmd.command_id())
@@ -127,6 +131,14 @@ impl CurveBookNativeApp {
     fn dispatch_spreadsheet_import_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::SpreadsheetImportRequest>) {
         for req in requests {
             if let Err(err) = self.runtime.handle_spreadsheet_import_request(window_id, req) {
+                self.set_window_status_banner(window_id, err);
+            }
+        }
+    }
+
+    fn dispatch_donor_browse_requests(&mut self, window_id: DesktopWindowId, requests: Vec<curvebook_ui_egui::egui_shell::DonorPickerTarget>) {
+        for target in requests {
+            if let Err(err) = self.runtime.handle_donor_browse_request(window_id, target) {
                 self.set_window_status_banner(window_id, err);
             }
         }
@@ -285,6 +297,7 @@ impl CurveBookNativeApp {
             remaining_intents,
             host_commands,
             spreadsheet_import_requests,
+            donor_browse_requests,
             mut after_host_intents,
             host_copy,
             host_cut,
@@ -332,6 +345,7 @@ impl CurveBookNativeApp {
             self.apply_egui_write_conflict_action(Some(ctx), window_id, action, prompt);
         }
         self.dispatch_spreadsheet_import_requests(window_id, spreadsheet_import_requests);
+        self.dispatch_donor_browse_requests(window_id, donor_browse_requests);
         self.dispatch_host_clipboard_intents(ctx, window_id, host_copy, host_cut, host_paste);
         let dialog_before_host = if !after_host_intents.is_empty() {
             self.runtime.window(window_id).ok().map(|w| w.app().canvas_dialogs.active_dialog.clone())

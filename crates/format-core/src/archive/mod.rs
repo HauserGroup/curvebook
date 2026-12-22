@@ -579,6 +579,7 @@ pub fn strip_project_data_for_template(doc: &ProjectDocument) -> Result<ProjectD
             clear_column_titles: false,
             clear_row_titles: false,
             override_replicates: None,
+            override_subcolumn_mode: None,
         };
         let mut clean = ds.clone_structure(ds.id.clone(), &opts)?;
         clean.frozen = was_frozen;

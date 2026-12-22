@@ -14,7 +14,7 @@ use super::{
     WelcomeImportSource, WelcomeLeftMode, WelcomeMiddleCtx, WelcomeSchemaDraft, begin_pending_open, clear_pending_open, rect_visible_in_clip,
     render_action_button, render_check_toggle_mut, render_clipped_text_label, render_disclosure_button, render_glyph_row_button, render_int_stepper,
     render_pill_button, render_plain_clipped_label, render_plain_clipped_label_w, render_radio_grid_2col, render_radio_list, render_title_field,
-    render_usize_stepper, render_wrapped_status_text,
+    render_wrapped_status_text,
 };
 use crate::UiApp;
 use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent, doc_sheet_title};
@@ -32,9 +32,23 @@ pub(super) use builders::{build_empty_create_params, build_starter_template_byte
 pub use builders::{build_sample_creation_intent, build_sample_creation_intent_with_options};
 #[cfg(test)]
 pub(super) use builders::{dispatch_sample_creation, dispatch_sample_creation_from};
-pub(super) use clone_pipeline::{clone_override_replicates_capability, ensure_clone_source_default, render_clone_options_submodal};
+pub use clone_pipeline::{CloneExternalDonorInfo, CloneExternalDonorState};
+pub(super) use clone_pipeline::{build_clone_pipeline_params, ensure_clone_source_default, render_clone_options_submodal};
 #[cfg(test)]
-pub(super) use clone_pipeline::{format_clone_pipeline_summary, sync_clone_replicates_for_source};
+pub(super) use clone_pipeline::{clone_override_replicates_capability, format_clone_pipeline_summary, sync_clone_replicates_for_source};
+
+fn render_usize_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, usize>) -> usize {
+    let start = i64::try_from(*spec.range.start()).unwrap_or(0);
+    let end = i64::try_from(*spec.range.end()).unwrap_or(i64::MAX);
+    let val = i64::try_from(spec.value).unwrap_or(start);
+    let out = render_int_stepper(
+        ui,
+        tokens,
+        meta,
+        StepperSpec { widget_id: spec.widget_id, label: spec.label, value: val, range: start..=end, enabled: spec.enabled, z_layer: spec.z_layer },
+    );
+    usize::try_from(out).unwrap_or(*spec.range.start())
+}
 pub(super) use preview::render_right_pane;
 
 use clone_pipeline::render_middle_clone_pipeline;
@@ -439,7 +453,8 @@ pub(super) fn render_middle_reuse_analysis(ui: &mut egui::Ui, cx: &mut WelcomeMi
     let seg_w = ((content_w - 6.0) * 0.5).max(52.0);
     let tpl_sel = matches!(cx.state.left_mode, WelcomeLeftMode::StarterTemplates);
     let clone_sel = matches!(cx.state.left_mode, WelcomeLeftMode::ClonePipeline);
-    let clone_enabled = enabled && has_data;
+    let external_allowed = !matches!(cx.app.session().path_policy(), curvebook_engine::ExternalPathPolicy::RejectExternal);
+    let clone_enabled = enabled && (has_data || external_allowed);
     if rect_visible_in_clip(ui, Vec2::new(content_w, row_h)) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -462,12 +477,15 @@ pub(super) fn render_middle_reuse_analysis(ui: &mut egui::Ui, cx: &mut WelcomeMi
                 tokens,
                 cx.meta,
                 LabelSpec::tab("welcome.mode.clone", tr(locale, "btn.clone_pipeline"), clone_sel, clone_enabled, z_layer)
-                    .disabled_reason((!has_data).then_some("Create or open a Data table before cloning a pipeline")),
+                    .disabled_reason((!has_data && !external_allowed).then_some("Create or open a Data table before cloning a pipeline")),
             ) && clone_enabled
             {
                 clear_pending_open(cx.state);
                 cx.state.left_mode = WelcomeLeftMode::ClonePipeline;
                 cx.state.reuse_prefers_clone = true;
+                if !has_data && external_allowed {
+                    cx.state.clone_donor.external = true;
+                }
                 ensure_clone_source_default(cx.app, cx.state);
             }
         });

@@ -181,13 +181,17 @@ pub(super) fn validate_sheet_and_project_budget(
     Ok(())
 }
 
-pub(super) fn projected_cloned_sheet_cells(arch: &TableArchetype, override_replicates: Option<usize>) -> Result<usize, DocError> {
-    if let Some(n) = override_replicates {
+pub(super) fn projected_cloned_sheet_cells(arch: &TableArchetype, override_subcolumns: Option<usize>) -> Result<usize, DocError> {
+    if let Some(n) = override_subcolumns {
         validate_subcolumns(n)?;
         return match arch {
             TableArchetype::Xy(t) => {
                 let rows = t.x_cells.len().max(t.data_sets.first().map_or(0, |d| d.cells.len()));
                 validate_cell_grid(rows, t.data_sets.len(), n, t.x_mode.subcolumn_count())
+            }
+            TableArchetype::Column(t) => {
+                let rows = t.data_sets.first().map_or(0, |d| d.cells.len());
+                validate_cell_grid(rows, t.data_sets.len(), n, 0)
             }
             TableArchetype::Grouped(t) => {
                 let rows = t.data_sets.first().map_or(0, |d| d.cells.len());

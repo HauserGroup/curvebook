@@ -164,7 +164,18 @@ pub fn is_write_param_key(key: &str) -> bool {
 /// Whether a JSON parameter key unambiguously designates an input/read source.
 #[must_use]
 pub fn is_read_param_key(key: &str) -> bool {
-    matches!(key, "source_path" | "input_path" | "ttf_font" | "font_path" | "authorized_external_paths" | "csv_path" | "template_path")
+    matches!(
+        key,
+        "source_path"
+            | "donor_path"
+            | "donorPath"
+            | "input_path"
+            | "ttf_font"
+            | "font_path"
+            | "authorized_external_paths"
+            | "csv_path"
+            | "template_path"
+    )
 }
 
 #[derive(Clone, Copy)]
