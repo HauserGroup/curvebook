@@ -782,12 +782,17 @@ fn r13_1_human_linear_fit_range_controls() -> TestRes {
     let seg_meta = h.driver.frame_meta().find_by_widget_id("fit.lr.range.input.segments").ok_or("missing segments field")?;
     ensure(seg_meta.value.as_ref().and_then(|v| v.as_str()) == Some("0"), "segments draft should reflect 0")?;
 
-    // Invalid segments keeps the modal open and leaves stored fit unchanged.
-    h.click("modal.ok")?;
+    // Invalid segments shows inline error, disables modal.ok, keeps the modal open, and leaves stored fit unchanged.
+    let seg_err = h.driver.frame_meta().find_by_widget_id("fit.lr.range.input.segments.error").ok_or("missing Curve segments inline error")?;
+    ensure(seg_err.label.contains("Curve segments"), format!("expected Curve segments inline error, got {:?}", seg_err.label))?;
+    let ok_meta = h.driver.frame_meta().find_by_widget_id("modal.ok").ok_or("missing modal.ok")?;
+    ensure(!ok_meta.enabled, "modal.ok must be disabled when Curve segments is invalid")?;
     ensure(
-        h.driver.state().last_intent_error.as_deref().is_some_and(|e| e.contains("Curve segments")),
-        format!("expected Curve segments error, got {:?}", h.driver.state().last_intent_error),
+        ok_meta.disabled_reason.as_deref().is_some_and(|e| e.contains("Curve segments")),
+        format!("expected Curve segments disabled_reason, got {:?}", ok_meta.disabled_reason),
     )?;
+    let click_err = h.click("modal.ok").expect_err("clicking disabled modal.ok must fail");
+    ensure(click_err.contains("Curve segments"), format!("expected Curve segments error, got {click_err}"))?;
     ensure(matches!(h.app().canvas_dialogs.active_dialog, ActiveDialog::EditAnalysisParameters { .. }), "dialog must remain open")?;
     let unchanged = h.app().document().result_sheet(&fit_id).ok_or("missing unchanged result")?;
     ensure(matches!(&unchanged.analysis.kind, AnalysisKind::LinearRegression(spec) if spec.x_range_filter.is_none()), "range unchanged")?;
