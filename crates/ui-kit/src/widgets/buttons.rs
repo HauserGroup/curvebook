@@ -40,13 +40,12 @@ pub enum ButtonTextAlign {
     Left(f32),
 }
 
-/// Resting, hover, and selection outline for a text, chip, or row control (`docs/design-language.md` V6.3, §7).
+/// Resting, hover, and selection outline for a text, chip, or row control (`docs/design-language.md` V2.3, V2.9, V6.3, §7).
 ///
-/// `Light` and `Dark` draw no outline on standard buttons or toggles: selected toggles signal state
-/// via `active_bg` fill, `selected_accent_text()`, and filled/semibold weight (the `1 pt` accent
-/// border is reserved for visual `ButtonRole::Picker` swatches/cards and `HighContrast`, and the
-/// `2 pt` stroke stays reserved for keyboard focus, V6.4). `HighContrast` keeps every structural
-/// boundary (V2.10).
+/// `Light` and `Dark` draw no resting or hover border on standard buttons or rows (V6.3), while
+/// preserving the `1 pt` `tokens.accent` selection outline when `enabled && selected` (V2.3, V2.9;
+/// the `2 pt` stroke stays reserved for keyboard focus, V6.4). `HighContrast` keeps every
+/// structural boundary (V2.10).
 #[must_use]
 pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: bool) -> Stroke {
     let thin = tokens.metrics.stroke_thin_pt;
@@ -61,6 +60,8 @@ pub fn control_stroke(tokens: &Tokens, enabled: bool, selected: bool, hovered: b
             tokens.button_border
         };
         Stroke::new(thin, c)
+    } else if enabled && selected {
+        Stroke::new(thin, tokens.accent)
     } else {
         Stroke::NONE
     }

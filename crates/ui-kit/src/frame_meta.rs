@@ -143,8 +143,10 @@ impl<'a> FrameInspectEntryInput<'a> {
         self
     }
 
-    /// Construct modal-dialog inspection metadata with [`ZLayer::ModalDialog`] and the default
-    /// `"unavailable"` disabled reason when `enabled` is `false`.
+    /// Construct modal-dialog inspection metadata with [`ZLayer::ModalDialog`].
+    ///
+    /// Callers disabling a control must attach a real, localized user-intent reason via
+    /// [`.disabled_reason(...)`](Self::disabled_reason) (`I5.9`) rather than relying on a fallback.
     #[must_use]
     pub fn modal(widget_id: &'a str, role: &'a str, label: &'a str, value: Option<String>, enabled: bool) -> Self {
         Self {
@@ -154,7 +156,7 @@ impl<'a> FrameInspectEntryInput<'a> {
             command_id: None,
             value: value.map(serde_json::Value::String),
             enabled,
-            disabled_reason: (!enabled).then_some("unavailable"),
+            disabled_reason: None,
             z_layer: ZLayer::ModalDialog,
             ellipsized: false,
             full_label: None,
@@ -341,16 +343,13 @@ impl FrameInspectMeta {
 
     /// Record inspection metadata for a modal-dialog widget when its clipped interaction rectangle
     /// exceeds [`MODAL_INSPECT_MIN_CLIP_EXTENT_PT`] in both axes, enforcing [`ZLayer::ModalDialog`]
-    /// and a default `"unavailable"` disabled reason when `input.enabled` is `false`.
+    /// while preserving caller-supplied `disabled_reason` verbatim (`I5.9`).
     pub fn record_modal_response(&mut self, ui: &egui::Ui, resp: &egui::Response, mut input: FrameInspectEntryInput<'_>) {
         let clipped = resp.interact_rect.intersect(ui.clip_rect());
         if clipped.width() <= MODAL_INSPECT_MIN_CLIP_EXTENT_PT || clipped.height() <= MODAL_INSPECT_MIN_CLIP_EXTENT_PT {
             return;
         }
         input.z_layer = ZLayer::ModalDialog;
-        if !input.enabled && input.disabled_reason.is_none() {
-            input.disabled_reason = Some("unavailable");
-        }
         self.record_response(ui, resp, input);
     }
 
@@ -527,5 +526,30 @@ mod tests {
         output2.textures_delta.clear();
         assert_eq!(meta.len(), 1, "recording = true must record normally");
         assert!(meta.find_by_widget_id("toolbar.analyze").is_some());
+    }
+
+    #[test]
+    fn p6_modal_inspect_entries_do_not_inject_hardcoded_unavailable_fallback() {
+        let ctx = egui::Context::default();
+        let mut meta = FrameInspectMeta::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 420.0))), ..Default::default() },
+            |ui| {
+                meta.begin_pass(ui.ctx());
+                let (_, resp) = ui.allocate_exact_size(egui::vec2(120.0, 28.0), egui::Sense::hover());
+                meta.record_modal_response(ui, &resp, FrameInspectEntryInput::modal_button("modal.disabled_no_reason", "Apply", false));
+                meta.record_modal_response(
+                    ui,
+                    &resp,
+                    FrameInspectEntryInput::modal_button("modal.disabled_with_reason", "Run", false)
+                        .disabled_reason(Some("Select at least two groups")),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        let no_reason = meta.find_by_widget_id("modal.disabled_no_reason").expect("recorded");
+        assert_eq!(no_reason.disabled_reason, None, "must not fabricate hardcoded 'unavailable'");
+        let with_reason = meta.find_by_widget_id("modal.disabled_with_reason").expect("recorded");
+        assert_eq!(with_reason.disabled_reason.as_deref(), Some("Select at least two groups"));
     }
 }

@@ -119,7 +119,8 @@ fn choice_row_inner(
 
         if spec.is_radio {
             let c = Pos2::new(snap_px(bx.center().x, ppp), snap_px(bx.center().y, ppp));
-            let r = 7.0_f32;
+            // V6.8 round overshoot: 16 pt radio circle paired with 15 pt checkbox square.
+            let r = 8.0_f32;
             target_ui.painter().circle(c, r, fill, Stroke::new(snap_stroke_px(tokens.metrics.stroke_thin_pt, ppp), border));
             if spec.checked {
                 target_ui.painter().circle_filled(c, 3.0, if spec.enabled { tokens.on_accent } else { tokens.text_disabled });
@@ -146,7 +147,7 @@ fn choice_row_inner(
             }
         }
 
-        let text_x = bx.right() + 6.0;
+        let text_x = bx.right() + tokens.metrics.space_md;
         let text_rect = Rect::from_min_max(Pos2::new(text_x, rect.top()), rect.max);
         let text_y = centered_singleline_text_y(target_ui.painter(), rect, &galley);
         let text_painter = target_ui.painter().with_clip_rect(text_rect.intersect(target_ui.clip_rect()));
@@ -336,6 +337,7 @@ pub fn segmented_control(
     let ppp = ui.painter().pixels_per_point();
     let seg_r = nested_corner_radius(m.radius_md, m.space_xxs, tokens);
     let mut clicked = None;
+    let mut focus_targets: Vec<(egui::Id, bool)> = Vec::with_capacity(count);
     let mut cursor_x = inner.left();
     for (idx, opt) in options.iter().enumerate() {
         let opt_reason = opt.disabled_reason.map(str::trim).filter(|s| !s.is_empty());
@@ -352,6 +354,7 @@ pub fn segmented_control(
             ui.make_persistent_id(("egui_shell.seg", opt.widget_id)),
             if seg_enabled { Sense::click() } else { Sense::hover() },
         );
+        focus_targets.push((resp.id, seg_enabled));
         let is_sel = idx == selected;
         resp = if seg_enabled && !is_sel {
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -361,6 +364,8 @@ pub fn segmented_control(
         if is_sel {
             let border_col = if matches!(tokens.mode, crate::theme::UiThemeMode::HighContrast) { tokens.accent } else { tokens.card_edge };
             paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.surface_card, Stroke::new(m.stroke_thin_pt, border_col), StrokeKind::Inside);
+        } else if seg_enabled && resp.is_pointer_button_down_on() {
+            paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.pressed_bg, Stroke::NONE, StrokeKind::Inside);
         } else if seg_enabled && resp.hovered() {
             paint_rect_snapped(ui.painter(), seg_rect, seg_r, tokens.hover_bg, Stroke::NONE, StrokeKind::Inside);
         }
@@ -406,7 +411,58 @@ pub fn segmented_control(
             clicked = Some(idx);
         }
     }
+    if clicked.is_none()
+        && let Some(next_idx) = handle_horizontal_apg_nav(ui, &focus_targets)
+        && next_idx != selected
+    {
+        clicked = Some(next_idx);
+    }
     clicked
+}
+
+/// Shared WAI-ARIA APG horizontal arrow / `Home` / `End` keyboard navigation helper for
+/// `radiogroup` ([`segmented_control`]) and `tablist` ([`underline_tab_bar`]) (`I2`).
+fn handle_horizontal_apg_nav(ui: &Ui, targets: &[(egui::Id, bool)]) -> Option<usize> {
+    let ctx = ui.ctx();
+    let focused_idx = ctx.memory(|mem| targets.iter().position(|(id, enabled)| *enabled && mem.has_focus(*id)))?;
+    if let Some(&(focused_id, true)) = targets.get(focused_idx) {
+        ctx.memory_mut(|mem| {
+            mem.set_focus_lock_filter(focused_id, egui::EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: false, escape: false });
+        });
+    }
+    let step_enabled = |start: usize, step: isize| -> Option<usize> {
+        let len = targets.len();
+        let mut cur = start as isize;
+        for _ in 0..len {
+            cur = (cur + step).rem_euclid(len as isize);
+            let idx = cur as usize;
+            if targets.get(idx).is_some_and(|(_, en)| *en) {
+                return Some(idx);
+            }
+        }
+        None
+    };
+
+    let target_idx = if super::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::ArrowRight) {
+        step_enabled(focused_idx, 1)
+    } else if super::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+        step_enabled(focused_idx, -1)
+    } else if super::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::Home) {
+        targets.iter().position(|(_, en)| *en)
+    } else if super::consume_key_if(ui, true, egui::Modifiers::NONE, egui::Key::End) {
+        targets.iter().rposition(|(_, en)| *en)
+    } else {
+        None
+    };
+
+    if let Some(idx) = target_idx
+        && let Some(&(id, true)) = targets.get(idx)
+    {
+        ctx.memory_mut(|mem| mem.request_focus(id));
+        ctx.request_repaint();
+        return Some(idx);
+    }
+    None
 }
 
 /// Specification for one tab inside [`underline_tab_bar`].
@@ -539,6 +595,7 @@ fn underline_tab_bar_inner(
         rows.push(cur_row);
     }
 
+    let mut focus_targets: Vec<(egui::Id, bool)> = vec![(egui::Id::NULL, false); tabs.len()];
     for row in rows {
         if draw_bottom_hairline {
             let row_min = ui.cursor().min;
@@ -559,9 +616,14 @@ fn underline_tab_bar_inner(
                 let sel = idx == current;
                 let sense = if tab.enabled { Sense::click() } else { Sense::hover() };
                 let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, tab_h), sense);
-                if !tab.enabled {
-                    resp = resp.on_hover_cursor(egui::CursorIcon::Default);
+                if let Some(slot) = focus_targets.get_mut(idx) {
+                    *slot = (resp.id, tab.enabled);
                 }
+                resp = if tab.enabled && !sel {
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                } else {
+                    resp.on_hover_cursor(egui::CursorIcon::Default)
+                };
                 let fg = if !tab.enabled {
                     tokens.text_disabled
                 } else if sel || resp.hovered() {
@@ -569,7 +631,16 @@ fn underline_tab_bar_inner(
                 } else {
                     tokens.text_muted
                 };
-                if tab.enabled && !sel && resp.hovered() {
+                if tab.enabled && !sel && resp.is_pointer_button_down_on() {
+                    paint_rect_snapped(
+                        ui.painter(),
+                        rect.shrink(m.space_xxs),
+                        CornerRadius::same(m.radius_sm),
+                        tokens.pressed_bg,
+                        Stroke::NONE,
+                        StrokeKind::Inside,
+                    );
+                } else if tab.enabled && !sel && resp.hovered() {
                     paint_rect_snapped(
                         ui.painter(),
                         rect.shrink(m.space_xxs),
@@ -589,7 +660,7 @@ fn underline_tab_bar_inner(
                     let bar_rect = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - m.stroke_focus_pt), rect.right_bottom());
                     paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
                 }
-                if draw_bottom_hairline && tab.enabled && resp.has_focus() {
+                if tab.enabled && resp.has_focus() {
                     paint_focus_ring_snapped(ui.painter(), rect, CornerRadius::same(m.radius_sm), tokens);
                 }
                 let a11y_label = tab.label.to_owned();
@@ -630,6 +701,12 @@ fn underline_tab_bar_inner(
                 }
             }
         });
+    }
+    if clicked.is_none()
+        && let Some(next_idx) = handle_horizontal_apg_nav(ui, &focus_targets)
+        && next_idx != current
+    {
+        clicked = Some(next_idx);
     }
     clicked
 }

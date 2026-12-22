@@ -747,10 +747,22 @@ impl Tokens {
             ("role_lbl on surface_bg", self.role_lbl, self.surface_bg),
             ("role_fx on surface_bg", self.role_fx, self.surface_bg),
         ];
+        let is_hc = matches!(self.mode, UiThemeMode::HighContrast);
+        let min_text_ratio = if is_hc { crate::theme::WCAG_AAA_TEXT_MIN_RATIO } else { crate::theme::WCAG_AA_TEXT_MIN_RATIO };
         for (label, fg, bg) in text_pairs {
             let ratio = color32_to_rgba8(fg).contrast_ratio(color32_to_rgba8(bg));
-            if ratio < 4.5 {
-                violations.push(format!("{:?} {label}: contrast {ratio:.2}:1 < 4.5:1", self.mode));
+            if ratio < min_text_ratio {
+                violations.push(format!("{:?} {label}: contrast {ratio:.2}:1 < {min_text_ratio:.1}:1", self.mode));
+            }
+        }
+        if is_hc {
+            for (label, fg, bg) in
+                [("text_primary on surface_bg", self.text_primary, self.surface_bg), ("text_primary on panel_bg", self.text_primary, self.panel_bg)]
+            {
+                let ratio = color32_to_rgba8(fg).contrast_ratio(color32_to_rgba8(bg));
+                if ratio < 18.0 {
+                    violations.push(format!("{:?} {label}: primary text contrast {ratio:.2}:1 < 18.0:1", self.mode));
+                }
             }
         }
         // Text buttons are identified by their label, so `Light` and `Dark` draw no button or
@@ -1060,5 +1072,29 @@ mod tests {
         dark_to_hc.mode = UiThemeMode::HighContrast;
         let hc_tokens = Tokens::from_theme_spec(&dark_to_hc, "en");
         assert_eq!(hc_tokens.surface_backdrop, Tokens::for_mode(UiThemeMode::HighContrast).surface_backdrop);
+    }
+
+    #[test]
+    fn p14_contrast_violations_enforces_aaa_and_18_to_1_in_high_contrast() {
+        let canonical_hc = Tokens::for_mode(UiThemeMode::HighContrast);
+        assert!(canonical_hc.contrast_violations().is_empty(), "canonical HighContrast must have zero AAA/18:1 violations");
+
+        // A ~5.5:1 gray passes AA (4.5:1) but MUST fail HighContrast AAA (7.0:1).
+        let mut low_aaa = canonical_hc;
+        low_aaa.text_muted = egui::Color32::from_gray(135);
+        let aaa_violations = low_aaa.contrast_violations();
+        assert!(
+            aaa_violations.iter().any(|v| v.contains("text_muted") && v.contains("7.0:1")),
+            "HighContrast must enforce >= 7.0:1 AAA on text pairs, got {aaa_violations:?}"
+        );
+
+        // A ~12:1 gray passes AAA (7.0:1) but MUST fail HighContrast primary text 18.0:1 floor.
+        let mut low_primary = canonical_hc;
+        low_primary.text_primary = egui::Color32::from_gray(200);
+        let primary_violations = low_primary.contrast_violations();
+        assert!(
+            primary_violations.iter().any(|v| v.contains("text_primary") && v.contains("18.0:1")),
+            "HighContrast must enforce >= 18.0:1 on primary text, got {primary_violations:?}"
+        );
     }
 }

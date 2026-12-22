@@ -76,8 +76,10 @@ pub fn modal_button(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ModalButtonS
         egui_button(ui, spec.label, ButtonRole::Secondary, false)
     };
     let mut resp = ui.add_enabled(spec.enabled, btn);
-    if let Some(reason) = spec.disabled_reason {
-        resp = show_tooltip(&resp, tokens, TooltipSpec::new(spec.label).with_disabled_reason(reason));
+    if !spec.enabled
+        && let Some(reason) = spec.disabled_reason
+    {
+        resp = super::show_tooltip_with_mode(&resp, tokens, TooltipSpec::new(spec.label).with_disabled_reason(reason), TooltipMode::ModalAlwaysOpen);
     }
     let clipped = resp.interact_rect.intersect(ui.clip_rect());
     if clipped.width() > 0.0 && clipped.height() > 0.0 {
@@ -154,9 +156,17 @@ pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspec
     let TabButtonSpec { widget_id, label, full_label, width_pt, height_pt, selected, enabled, value } = spec;
     let desired = egui::vec2(width_pt.max(tokens.metrics.min_hit_target_pt), height_pt.max(tokens.metrics.min_hit_target_pt));
     let (rect, mut resp) = ui.allocate_exact_size(desired, if enabled { egui::Sense::click() } else { egui::Sense::hover() });
+    resp = if enabled && !selected { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_cursor(egui::CursorIcon::Default) };
     let hovered = enabled && resp.hovered();
+    let pressed = enabled && !selected && resp.is_pointer_button_down_on();
     if ui.is_rect_visible(rect) {
-        let bg = if hovered { tokens.hover_bg } else { Color32::TRANSPARENT };
+        let bg = if pressed {
+            tokens.pressed_bg
+        } else if hovered {
+            tokens.hover_bg
+        } else {
+            Color32::TRANSPARENT
+        };
         if bg != Color32::TRANSPARENT {
             paint_rect_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_sm), bg, Stroke::NONE, StrokeKind::Inside);
         }
@@ -174,7 +184,7 @@ pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspec
         } else {
             FontId::proportional(tokens.metrics.font_ui_body_pt)
         };
-        let pad_x = tokens.metrics.space_sm.max(8.0);
+        let pad_x = tokens.metrics.space_md;
         let max_text_w = (rect.width() - pad_x * 2.0).max(8.0);
         let (galley, elided) = elided_galley(ui.painter(), label, font_id, text_color, max_text_w, false);
         let text_pos = egui::Pos2::new(rect.left() + pad_x, super::centered_singleline_text_y(ui.painter(), rect, &galley));
@@ -186,6 +196,9 @@ pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspec
                 egui::Pos2::new(rect.right() - pad_x * 0.5, rect.bottom()),
             );
             paint_rect_snapped(ui.painter(), bar_rect, CornerRadius::ZERO, tokens.accent, Stroke::NONE, StrokeKind::Inside);
+        }
+        if enabled && resp.has_focus() {
+            paint_focus_ring_snapped(ui.painter(), rect, CornerRadius::same(tokens.metrics.radius_sm), tokens);
         }
         if elided || label != full_label {
             resp = show_tooltip(&resp, tokens, TooltipSpec::new(full_label));
@@ -202,7 +215,7 @@ pub fn underline_tab_button(ui: &mut Ui, tokens: &Tokens, meta: &mut FrameInspec
                 command_id: None,
                 value: Some(value.unwrap_or_else(|| json!({ "selected": selected }))),
                 enabled,
-                disabled_reason: (!enabled).then_some("disabled"),
+                disabled_reason: None,
                 z_layer: ZLayer::Workspace,
                 ellipsized: elided,
                 full_label: elided.then_some(full_label),
@@ -507,14 +520,9 @@ where
     let use_window_frame = spec.use_window_frame || spec.border_override.is_some();
     let mut modal = egui::Modal::new(spec.id_salt).backdrop_color(tokens.scrim);
     if use_window_frame {
-        #[allow(clippy::cast_possible_truncation)]
-        let frame = egui::Frame::window(&ctx.global_style())
-            .fill(tokens.panel_bg)
-            .stroke(spec.border_override.unwrap_or_else(|| Stroke::new(tokens.metrics.stroke_thin_pt, super::float_edge_color(tokens))))
-            .shadow(tokens.elevation_modal.ambient)
-            .corner_radius(CornerRadius::same(tokens.metrics.radius_lg))
-            .inner_margin(egui::Margin::same(tokens.metrics.space_lg as i8));
-        modal = modal.frame(frame);
+        // Dual-layer `elevation_modal` (.ambient + .key, V3.3) and elevated Dark/HC fill
+        // (`surface_card`, V3.2) are painted strictly behind the modal content inside `modal.show`.
+        modal = modal.frame(egui::Frame::NONE);
     }
     let area_id = if spec.constrain_to_screen { spec.id_salt.with("area") } else { spec.id_salt };
     super::capture_modal_opener_focus(ctx, area_id, None);
@@ -531,163 +539,203 @@ where
     modal = modal.area(area);
 
     let mut close_x_clicked = false;
-    let modal_resp = modal.show(ctx, |ui| {
-        let content_top = ui.cursor().top();
-        if spec.min_size.x > 0.0 {
-            ui.set_min_width(spec.min_size.x);
-        }
-        if spec.min_size.y > 0.0 {
-            ui.set_min_height(spec.min_size.y);
-        }
-        if spec.max_size.x > 0.0 {
-            ui.set_max_width(spec.max_size.x);
-        }
-        if spec.max_size.y > 0.0 {
-            ui.set_max_height(spec.max_size.y);
-        }
-        apply_platform_scroll_style(ui, tokens);
+    let modal_resp = modal.show(ctx, |outer_ui| {
+        let render_body = |ui: &mut Ui| {
+            let content_top = ui.cursor().top();
+            if spec.min_size.x > 0.0 {
+                ui.set_min_width(spec.min_size.x);
+            }
+            if spec.min_size.y > 0.0 {
+                ui.set_min_height(spec.min_size.y);
+            }
+            if spec.max_size.x > 0.0 {
+                ui.set_max_width(spec.max_size.x);
+            }
+            if spec.max_size.y > 0.0 {
+                ui.set_max_height(spec.max_size.y);
+            }
+            apply_platform_scroll_style(ui, tokens);
 
-        let inner_w = if spec.max_size.x > 0.0 {
-            spec.max_size.x
-        } else if spec.min_size.x > 0.0 {
-            spec.min_size.x
-        } else {
-            ui.available_width().max(120.0)
+            let inner_w = if spec.max_size.x > 0.0 {
+                spec.max_size.x
+            } else if spec.min_size.x > 0.0 {
+                spec.min_size.x
+            } else {
+                ui.available_width().max(120.0)
+            };
+
+            if spec.show_close_x {
+                ui.horizontal(|ui| {
+                    ui.set_min_width(inner_w);
+                    let close_side = tokens.metrics.min_hit_target_pt;
+                    let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
+                    let _ = super::clipped_label(
+                        ui,
+                        meta,
+                        super::ClippedLabelSpec {
+                            widget_id: "modal.title",
+                            role: "label",
+                            text: spec.title,
+                            max_w: title_w,
+                            fixed_width: false,
+                            min_h: close_side,
+                            font: crate::font_roles::title_font_id(ui.ctx(), tokens),
+                            color: tokens.text_strong,
+                            z_layer: ZLayer::ModalDialog,
+                            tooltip: None,
+                            record_meta: true,
+                            record_value: true,
+                            skip_offscreen: false,
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
+                        let close_lbl = spec.close_label.unwrap_or_else(|| tr(tokens.locale, "btn.cancel"));
+                        let close_wid = spec.close_widget_id.unwrap_or("modal.close");
+                        let close_resp = super::paint_icon_button_named(ui, close_alloc, crate::icons::IconId::X, close_lbl, close_lbl, false);
+                        record_widget(ui, meta, &close_resp, WidgetMetaSpec::new(close_wid, "button", close_lbl, ZLayer::ModalDialog));
+                        if close_resp.clicked() {
+                            close_x_clicked = true;
+                        }
+                    });
+                });
+            } else if spec.render_default_title {
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_max_width(inner_w);
+                    ui.label(egui::RichText::new(spec.title).font(crate::font_roles::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
+                });
+                if spec.header_bottom_space > 0.0 {
+                    ui.add_space(spec.header_bottom_space);
+                }
+            }
+
+            if let Some(banner_text) = spec.banner
+                && !banner_text.trim().is_empty()
+            {
+                ui.add_space(4.0);
+                let banner_frame = egui::Frame::NONE
+                    .fill(tokens.surface_recessed)
+                    .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, super::card_edge_color(tokens)))
+                    .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
+                    .inner_margin(egui::Margin::symmetric(8, 4));
+                let bw = (inner_w - 16.0).max(120.0);
+                banner_frame.show(ui, |ui| {
+                    ui.set_width(bw);
+                    ui.set_max_width(bw);
+                    super::render_clipped_text(
+                        ui,
+                        meta,
+                        super::ClippedTextSpec {
+                            widget_id: spec.banner_widget_id,
+                            role: "status",
+                            text: banner_text,
+                            font_size: 11.5,
+                            color: tokens.text_strong,
+                            z_layer: ZLayer::ModalDialog,
+                            tooltip: None,
+                            record_meta: true,
+                        },
+                    );
+                });
+            }
+
+            header_extra(ui, meta, shared);
+            if spec.post_header_space > 0.0 {
+                ui.add_space(spec.post_header_space);
+            }
+
+            match spec.scroll_mode {
+                ModalScrollMode::None => {
+                    if spec.footer_reserve_pt > 0.0 {
+                        let body_h = (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0);
+                        ui.allocate_ui(Vec2::new(inner_w, body_h), |ui| {
+                            ui.set_width(inner_w);
+                            ui.set_max_width(inner_w);
+                            body_fn(ui, inner_w, body_h, meta, shared);
+                        });
+                    } else {
+                        let body_h = ui.available_height().max(72.0);
+                        body_fn(ui, inner_w, body_h, meta, shared);
+                    }
+                }
+                ModalScrollMode::Vertical { drag_scroll, gutter_pt, always_visible } => {
+                    let header_h = (ui.cursor().top() - content_top).max(0.0);
+                    let max_avail =
+                        if !spec.fill_scroll_height && spec.max_size.y > 0.0 { (spec.max_size.y - header_h).max(0.0) } else { ui.available_height() };
+                    let body_h = spec.scroll_max_height.unwrap_or_else(|| (max_avail - spec.footer_reserve_pt - 6.0).max(72.0));
+                    let scroll_w = (inner_w - gutter_pt.max(0.0)).max(160.0);
+                    let _ = spec.muted_scroll_visuals;
+                    let saved_scroll = super::apply_muted_scroll_visuals(ui, tokens);
+                    let scroll_id = spec.scroll_id_salt.unwrap_or_else(|| spec.id_salt.with("scroll"));
+                    let mut sa = egui::ScrollArea::vertical()
+                        .id_salt(scroll_id)
+                        .max_height(body_h)
+                        .auto_shrink([false, !spec.fill_scroll_height])
+                        .scroll_bar_visibility(if always_visible {
+                            ScrollBarVisibility::AlwaysVisible
+                        } else {
+                            ScrollBarVisibility::VisibleWhenNeeded
+                        });
+                    if spec.fill_scroll_height {
+                        sa = sa.min_scrolled_height(body_h);
+                    }
+                    if !drag_scroll {
+                        sa = sa.scroll_source(egui::scroll_area::ScrollSource {
+                            mouse_wheel: true,
+                            scroll_bar: true,
+                            ..egui::scroll_area::ScrollSource::NONE
+                        });
+                    }
+                    let scroll_out = sa.show(ui, |ui| {
+                        saved_scroll.restore(ui);
+                        ui.set_width(scroll_w);
+                        ui.set_max_width(scroll_w);
+                        body_fn(ui, scroll_w, body_h, meta, shared);
+                    });
+                    saved_scroll.restore(ui);
+                    super::paint_scroll_overflow_cue(ui, tokens, scroll_out.inner_rect, scroll_out.content_size, scroll_out.state.clamped_offset());
+                }
+            }
+
+            if spec.footer_separator {
+                ui.add_space(tokens.metrics.space_xs);
+                let sep_w = ui.available_width().max(tokens.metrics.min_hit_target_pt);
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(sep_w, tokens.metrics.stroke_thin_pt), Sense::hover());
+                super::paint_hline_snapped(
+                    ui.painter(),
+                    sep_rect.left(),
+                    sep_rect.right(),
+                    sep_rect.center().y,
+                    Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+                );
+                ui.add_space(tokens.metrics.space_xs);
+            }
+            footer_fn(ui, meta, shared);
         };
 
-        if spec.show_close_x {
-            ui.horizontal(|ui| {
-                ui.set_min_width(inner_w);
-                let close_side = tokens.metrics.min_hit_target_pt;
-                let title_w = (inner_w - close_side - tokens.metrics.space_md).max(80.0);
-                let _ = super::clipped_label(
-                    ui,
-                    meta,
-                    super::ClippedLabelSpec {
-                        widget_id: "modal.title",
-                        role: "label",
-                        text: spec.title,
-                        max_w: title_w,
-                        fixed_width: false,
-                        min_h: close_side,
-                        font: crate::font_roles::title_font_id(ui.ctx(), tokens),
-                        color: tokens.text_strong,
-                        z_layer: ZLayer::ModalDialog,
-                        tooltip: None,
-                        record_meta: true,
-                        record_value: true,
-                        skip_offscreen: false,
-                    },
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (_, close_alloc) = ui.allocate_exact_size(Vec2::splat(close_side), Sense::click());
-                    let close_lbl = spec.close_label.unwrap_or_else(|| tr(tokens.locale, "btn.cancel"));
-                    let close_wid = spec.close_widget_id.unwrap_or("modal.close");
-                    let close_resp = super::paint_icon_button_named(ui, close_alloc, crate::icons::IconId::X, close_lbl, close_lbl, false);
-                    record_widget(ui, meta, &close_resp, WidgetMetaSpec::new(close_wid, "button", close_lbl, ZLayer::ModalDialog));
-                    if close_resp.clicked() {
-                        close_x_clicked = true;
-                    }
-                });
-            });
-        } else if spec.render_default_title {
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(inner_w);
-                ui.label(egui::RichText::new(spec.title).font(crate::font_roles::title_font_id(ui.ctx(), tokens)).color(tokens.text_strong));
-            });
-            if spec.header_bottom_space > 0.0 {
-                ui.add_space(spec.header_bottom_space);
+        if use_window_frame {
+            #[allow(clippy::cast_possible_truncation)]
+            let margin = egui::Margin::same(tokens.metrics.space_lg as i8);
+            let bg_idx = outer_ui.painter().add(egui::Shape::Noop);
+            let inner_resp = egui::Frame::NONE.inner_margin(margin).show(outer_ui, render_body);
+            let ppp = outer_ui.painter().pixels_per_point();
+            let snapped = super::snap_rect_px(inner_resp.response.rect, ppp);
+            let radius = CornerRadius::same(tokens.metrics.radius_lg);
+            let modal_fill = if tokens.dark { tokens.surface_card } else { tokens.panel_bg };
+            let raw_stroke = spec.border_override.unwrap_or_else(|| Stroke::new(tokens.metrics.stroke_thin_pt, super::float_edge_color(tokens)));
+            let modal_stroke = Stroke::new(super::snap_stroke_px(raw_stroke.width, ppp), raw_stroke.color);
+            let mut shapes = Vec::with_capacity(3);
+            if tokens.elevation_modal.ambient.color.a() > 0 {
+                shapes.push(egui::Shape::Rect(tokens.elevation_modal.ambient.as_shape(snapped, radius)));
             }
-        }
-
-        if let Some(banner_text) = spec.banner
-            && !banner_text.trim().is_empty()
-        {
-            ui.add_space(4.0);
-            let banner_frame = egui::Frame::NONE
-                .fill(tokens.surface_recessed)
-                .stroke(Stroke::new(tokens.metrics.stroke_thin_pt, super::card_edge_color(tokens)))
-                .corner_radius(CornerRadius::same(tokens.metrics.radius_sm))
-                .inner_margin(egui::Margin::symmetric(8, 4));
-            let bw = (inner_w - 16.0).max(120.0);
-            banner_frame.show(ui, |ui| {
-                ui.set_width(bw);
-                ui.set_max_width(bw);
-                super::render_clipped_text(
-                    ui,
-                    meta,
-                    super::ClippedTextSpec {
-                        widget_id: spec.banner_widget_id,
-                        role: "status",
-                        text: banner_text,
-                        font_size: 11.5,
-                        color: tokens.text_strong,
-                        z_layer: ZLayer::ModalDialog,
-                        tooltip: None,
-                        record_meta: true,
-                    },
-                );
-            });
-        }
-
-        header_extra(ui, meta, shared);
-        if spec.post_header_space > 0.0 {
-            ui.add_space(spec.post_header_space);
-        }
-
-        match spec.scroll_mode {
-            ModalScrollMode::None => {
-                if spec.footer_reserve_pt > 0.0 {
-                    let body_h = (ui.available_height() - spec.footer_reserve_pt - 6.0).max(72.0);
-                    ui.allocate_ui(Vec2::new(inner_w, body_h), |ui| {
-                        ui.set_width(inner_w);
-                        ui.set_max_width(inner_w);
-                        body_fn(ui, inner_w, body_h, meta, shared);
-                    });
-                } else {
-                    let body_h = ui.available_height().max(72.0);
-                    body_fn(ui, inner_w, body_h, meta, shared);
-                }
+            if tokens.elevation_modal.key.color.a() > 0 {
+                shapes.push(egui::Shape::Rect(tokens.elevation_modal.key.as_shape(snapped, radius)));
             }
-            ModalScrollMode::Vertical { drag_scroll, gutter_pt, always_visible } => {
-                let header_h = (ui.cursor().top() - content_top).max(0.0);
-                let max_avail =
-                    if !spec.fill_scroll_height && spec.max_size.y > 0.0 { (spec.max_size.y - header_h).max(0.0) } else { ui.available_height() };
-                let body_h = spec.scroll_max_height.unwrap_or_else(|| (max_avail - spec.footer_reserve_pt - 6.0).max(72.0));
-                let scroll_w = (inner_w - gutter_pt.max(0.0)).max(160.0);
-                let _ = spec.muted_scroll_visuals;
-                let saved_scroll = super::apply_muted_scroll_visuals(ui, tokens);
-                let scroll_id = spec.scroll_id_salt.unwrap_or_else(|| spec.id_salt.with("scroll"));
-                let mut sa = egui::ScrollArea::vertical()
-                    .id_salt(scroll_id)
-                    .max_height(body_h)
-                    .auto_shrink([false, !spec.fill_scroll_height])
-                    .scroll_bar_visibility(if always_visible { ScrollBarVisibility::AlwaysVisible } else { ScrollBarVisibility::VisibleWhenNeeded });
-                if spec.fill_scroll_height {
-                    sa = sa.min_scrolled_height(body_h);
-                }
-                if !drag_scroll {
-                    sa = sa.scroll_source(egui::scroll_area::ScrollSource {
-                        mouse_wheel: true,
-                        scroll_bar: true,
-                        ..egui::scroll_area::ScrollSource::NONE
-                    });
-                }
-                sa.show(ui, |ui| {
-                    saved_scroll.restore(ui);
-                    ui.set_width(scroll_w);
-                    ui.set_max_width(scroll_w);
-                    body_fn(ui, scroll_w, body_h, meta, shared);
-                });
-                saved_scroll.restore(ui);
-            }
+            shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(snapped, radius, modal_fill, modal_stroke, StrokeKind::Inside)));
+            outer_ui.painter().set(bg_idx, egui::Shape::Vec(shapes));
+        } else {
+            render_body(outer_ui);
         }
-
-        if spec.footer_separator {
-            ui.add_space(4.0);
-            ui.separator();
-        }
-        footer_fn(ui, meta, shared);
     });
 
     if !spec.fill_scroll_height {
@@ -815,8 +863,16 @@ where
         |ui, meta, shared| {
             if footer_sep {
                 ui.add_space(tokens.metrics.space_lg);
-                ui.separator();
-                ui.add_space(tokens.metrics.space_sm);
+                let sep_w = ui.available_width().max(tokens.metrics.min_hit_target_pt);
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(sep_w, tokens.metrics.stroke_thin_pt), Sense::hover());
+                super::paint_hline_snapped(
+                    ui.painter(),
+                    sep_rect.left(),
+                    sep_rect.right(),
+                    sep_rect.center().y,
+                    Stroke::new(tokens.metrics.stroke_thin_pt, tokens.divider),
+                );
+                ui.add_space(tokens.metrics.space_md);
             } else {
                 ui.add_space(tokens.metrics.space_lg);
             }
