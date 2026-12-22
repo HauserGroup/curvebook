@@ -425,9 +425,6 @@ fn negative_audit_catches_injected_untranslated_english_label() {
 const KNOWN_UNTRANSLATED_UI_DEBT: &[&str] = &[
     // `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/data_tab/palette.rs:130`
     "Blue",
-    // `crates/ui-egui/src/egui_shell/trailing_studio/table_selection.rs:604,677,684`
-    "Mode",
-    "Subcolumns",
     // `crates/ui-egui/src/egui_shell/welcome_hub/gallery/preview.rs:77`
     "Data + Info + Graph",
     // `crates/ui-egui/src/egui_shell/stats_modals/analyze_picker.rs:480,574,646,654`
