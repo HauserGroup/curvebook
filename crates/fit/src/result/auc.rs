@@ -15,15 +15,14 @@ use curvebook_fit_models::types::{DataPoint, DatasetSeries};
 
 fn collapse_duplicate_x(sorted_pts: &[(f64, f64)], out: &mut Vec<(f64, f64)>) {
     out.clear();
-    let mut idx = 0_usize;
-    while idx < sorted_pts.len() {
-        let x = sorted_pts[idx].0;
+    let mut iter = sorted_pts.iter().copied().peekable();
+    while let Some((x, first_y)) = iter.next() {
         let mut sum_y = NeumaierSum::new();
-        let mut count = 0_usize;
-        while idx < sorted_pts.len() && sorted_pts[idx].0 == x {
-            sum_y.add(sorted_pts[idx].1);
+        sum_y.add(first_y);
+        let mut count = 1_usize;
+        while let Some((_, y)) = iter.next_if(|&(px, _)| px == x) {
+            sum_y.add(y);
             count += 1;
-            idx += 1;
         }
         let mean_y = sum_y.total() / (count as f64);
         if mean_y.is_finite() {
@@ -68,8 +67,9 @@ fn trapezoidal_auc_over_interval(sorted_unique_pts: &[(f64, f64)], x_min: f64, x
     }
     let mut sum = NeumaierSum::new();
     for w in sorted_unique_pts.windows(2) {
-        let (x0, y0) = w[0];
-        let (x1, y1) = w[1];
+        let &[(x0, y0), (x1, y1)] = w else {
+            continue;
+        };
         if x1 <= x0 || x1 <= x_min || x0 >= x_max {
             continue;
         }
@@ -120,7 +120,7 @@ pub(crate) fn compute_curve_overlay_auc(
     if scratch.len() < 2 {
         return None;
     }
-    if scratch.windows(2).all(|w| w[0].0 < w[1].0) {
+    if scratch.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) {
         if !overlay_covers_interval(scratch, x_min, x_max) {
             return None;
         }
@@ -226,8 +226,9 @@ pub(super) fn append_auc_scalars_and_tab(
         if raw_scratch.len() < 2 || collapsed_scratch.is_empty() {
             continue;
         }
-        let x_min = collapsed_scratch[0].0;
-        let x_max = collapsed_scratch[collapsed_scratch.len() - 1].0;
+        let (Some(&(x_min, _)), Some(&(x_max, _))) = (collapsed_scratch.first(), collapsed_scratch.last()) else {
+            continue;
+        };
         let Some(emp_auc) = trapezoidal_auc_over_interval(&collapsed_scratch, x_min, x_max) else {
             continue;
         };

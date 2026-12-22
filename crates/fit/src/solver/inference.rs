@@ -432,20 +432,22 @@ pub(in crate::solver) fn compare_poisson_aicc(aicc_a: f64, aicc_b: f64) -> Resul
 pub(in crate::solver) fn group_pure_error_ss_ls(obs: &[ObsRecord], idxs: &[usize]) -> Option<f64> {
     let mut sum_within = 0.0_f64;
     for &i in idxs {
-        let sw = obs[i].sqrt_weight;
-        let y = obs[i].point.y;
-        if !sw.is_finite() || sw < 0.0 || !y.is_finite() || !obs[i].ss_within.is_finite() || obs[i].ss_within < 0.0 {
+        let rec = obs.get(i)?;
+        let sw = rec.sqrt_weight;
+        let y = rec.point.y;
+        if !sw.is_finite() || sw < 0.0 || !y.is_finite() || !rec.ss_within.is_finite() || rec.ss_within < 0.0 {
             return None;
         }
-        sum_within += obs[i].ss_within;
+        sum_within += rec.ss_within;
     }
     if idxs.len() <= 1 {
         return Some(sum_within);
     }
-    let y_bar_w = weighted_mean_scaled(idxs.iter().map(|&i| &obs[i]))?;
+    let y_bar_w = weighted_mean_scaled(idxs.iter().filter_map(|&i| obs.get(i)))?;
     let mut ss_between = NeumaierSum::new();
     for &i in idxs {
-        let wd = obs[i].sqrt_weight * (obs[i].point.y - y_bar_w);
+        let rec = obs.get(i)?;
+        let wd = rec.sqrt_weight * (rec.point.y - y_bar_w);
         ss_between.add(wd * wd);
     }
     let total = sum_within + ss_between.total();
@@ -459,11 +461,12 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
     let mut sum_y = 0.0_f64;
     let mut sum_n = 0.0_f64;
     for &i in idxs {
-        let y = obs[i].point.y;
+        let rec = obs.get(i)?;
+        let y = rec.point.y;
         if !y.is_finite() || y < 0.0 {
             return None;
         }
-        let w_rep = (obs[i].rep_n.max(1)) as f64;
+        let w_rep = (rec.rep_n.max(1)) as f64;
         sum_y += w_rep * y;
         sum_n += w_rep;
     }
@@ -476,8 +479,9 @@ pub(in crate::solver) fn group_pure_error_deviance_poisson(obs: &[ObsRecord], id
     }
     let mut acc = NeumaierSum::new();
     for &i in idxs {
-        let w_rep = (obs[i].rep_n.max(1)) as f64;
-        acc.add(2.0 * w_rep * deviance_bd0(obs[i].point.y, y_bar));
+        let rec = obs.get(i)?;
+        let w_rep = (rec.rep_n.max(1)) as f64;
+        acc.add(2.0 * w_rep * deviance_bd0(rec.point.y, y_bar));
     }
     let dev = acc.total();
     dev.is_finite().then_some(dev)

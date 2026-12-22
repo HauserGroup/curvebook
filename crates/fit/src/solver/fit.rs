@@ -173,12 +173,12 @@ pub(in crate::solver) fn fit_plot_function_only(
     let is_robust = config.method == FitMethod::RobustCauchy;
     let inference_availability = if is_robust { InferenceAvailability::NotApplicableInRobustMode } else { InferenceAvailability::Available };
     let mut parameters = Vec::with_capacity(k_free);
-    for (idx, slot) in layout.free_slots.iter().enumerate() {
+    for (idx, (slot, &estimate)) in layout.free_slots.iter().zip(theta.iter()).enumerate() {
         parameters.push(FittedParameterSummary {
             slot_index: idx,
             name: slot.name.clone(),
             dataset_index: slot.dataset_idx,
-            estimate: theta[idx],
+            estimate,
             se: f64::NAN,
             ci_lower: CiBound::Open,
             ci_upper: CiBound::Open,
@@ -200,7 +200,9 @@ pub(in crate::solver) fn fit_plot_function_only(
                 && !*flag
             {
                 *flag = true;
-                slot_ds_count[slot] += 1;
+                if let Some(count) = slot_ds_count.get_mut(slot) {
+                    *count += 1;
+                }
             }
         }
     }
@@ -455,9 +457,11 @@ pub(in crate::solver) fn solve_lm_by_method(
         let excluded = if outlier_handling == OutlierHandling::Eliminate {
             let mut is_out = vec![false; obs.len()];
             for &idx in &rout.outlier_indices {
-                is_out[idx] = true;
+                if let Some(flag) = is_out.get_mut(idx) {
+                    *flag = true;
+                }
             }
-            let clean_obs: Vec<ObsRecord> = obs.iter().enumerate().filter(|&(i, _)| !is_out[i]).map(|(_, r)| r.clone()).collect();
+            let clean_obs: Vec<ObsRecord> = obs.iter().zip(is_out.iter()).filter(|&(_, &out)| !out).map(|(r, _)| r.clone()).collect();
             if clean_obs.len() <= k_free {
                 return Err(FitError::InsufficientData { required: k_free + 1, actual: clean_obs.len() });
             }
@@ -573,24 +577,26 @@ fn apply_greedy_hessian_reduction(
     let red = identifiability::greedy_hessian_reduction_from_jacobian(j_mat, identifiability::hessian_kappa_threshold())?;
     if !red.unstable_indices.is_empty() && !red.stable_indices.is_empty() {
         let j_stable = identifiability::submatrix_columns(j_mat, &red.stable_indices)?;
-        let theta_stable: Vec<f64> = red.stable_indices.iter().map(|&i| theta[i]).collect();
+        let Some(theta_stable) = red.stable_indices.iter().map(|&i| theta.get(i).copied()).collect::<Option<Vec<f64>>>() else {
+            return Err(FitError::InvalidParameter { name: "theta", reason: "stable parameter index out of bounds".to_owned() });
+        };
         let cov_stable = if is_poisson {
             compute_poisson_covariance_diagnostics(&j_stable, df, &theta_stable, config.confidence)?
         } else {
             compute_covariance_diagnostics(&j_stable, weighted_ss, df, &theta_stable, config.confidence)?
         };
         for (sub_i, &orig_i) in red.stable_indices.iter().enumerate() {
-            if let Some(&se) = cov_stable.standard_errors.get(sub_i) {
-                cov.standard_errors[orig_i] = se;
+            if let (Some(&se), Some(dst)) = (cov_stable.standard_errors.get(sub_i), cov.standard_errors.get_mut(orig_i)) {
+                *dst = se;
             }
-            if let Some(&lo) = cov_stable.symmetric_ci_lower.get(sub_i) {
-                cov.symmetric_ci_lower[orig_i] = lo;
+            if let (Some(&lo), Some(dst)) = (cov_stable.symmetric_ci_lower.get(sub_i), cov.symmetric_ci_lower.get_mut(orig_i)) {
+                *dst = lo;
             }
-            if let Some(&hi) = cov_stable.symmetric_ci_upper.get(sub_i) {
-                cov.symmetric_ci_upper[orig_i] = hi;
+            if let (Some(&hi), Some(dst)) = (cov_stable.symmetric_ci_upper.get(sub_i), cov.symmetric_ci_upper.get_mut(orig_i)) {
+                *dst = hi;
             }
-            if let Some(&dep) = cov_stable.dependencies.get(sub_i) {
-                cov.dependencies[orig_i] = dep;
+            if let (Some(&dep), Some(dst)) = (cov_stable.dependencies.get(sub_i), cov.dependencies.get_mut(orig_i)) {
+                *dst = dep;
             }
             for (sub_j, &orig_j) in red.stable_indices.iter().enumerate() {
                 if let Some(v) = cov_stable.covariance_matrix.get(sub_i).and_then(|r| r.get(sub_j)).copied()
