@@ -330,3 +330,59 @@ fn p10_disclosure_emits_disclosure_triangle_and_mirrors_chevron_in_rtl() {
     assert!(ltr_xs[1] > ltr_xs[0], "LTR collapsed chevron should point right: {ltr_xs:?}");
     assert!(rtl_xs[1] < rtl_xs[0], "RTL collapsed chevron should point left: {rtl_xs:?}");
 }
+
+#[test]
+fn toggle_row_fires_on_selected_item_click_and_supports_multi_select() {
+    let tokens = Tokens::default();
+    let ctx = test_ctx_with_a11y(&tokens);
+    let raw = |events: Vec<egui::Event>| egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 120.0))),
+        events,
+        ..Default::default()
+    };
+
+    // Frame 1: render two simultaneously selected items and capture the first item's center.
+    let mut meta = FrameInspectMeta::default();
+    let mut clicked = None;
+    let mut out = ctx.run_ui(raw(Vec::new()), |ui| {
+        let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+        clicked = form.toggle_row([
+            SegmentItem::new("tog.a", "Alpha", 0usize, true),
+            SegmentItem::new("tog.b", "Beta", 1usize, true),
+            SegmentItem::new("tog.c", "Gamma", 2usize, false),
+        ]);
+    });
+    out.textures_delta.clear();
+    assert_eq!(clicked, None);
+    let a = meta.find_by_widget_id("tog.a").expect("tog.a");
+    let b = meta.find_by_widget_id("tog.b").expect("tog.b");
+    let c = meta.find_by_widget_id("tog.c").expect("tog.c");
+    assert_eq!(a.value, Some(serde_json::json!(true)));
+    assert_eq!(b.value, Some(serde_json::json!(true)));
+    assert_eq!(c.value, Some(serde_json::json!(false)));
+
+    // Frame 2–3: click the already-selected `tog.a` button; toggle_row must emit `Some(0)`.
+    let pos = a.unclipped_rect.center();
+    for ev in [
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
+        ],
+        vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }],
+    ] {
+        meta = FrameInspectMeta::default();
+        let mut step_out = ctx.run_ui(raw(ev), |ui| {
+            let mut form = FormCtx::modal(ui, &tokens, &mut meta);
+            let res = form.toggle_row([
+                SegmentItem::new("tog.a", "Alpha", 0usize, true),
+                SegmentItem::new("tog.b", "Beta", 1usize, true),
+                SegmentItem::new("tog.c", "Gamma", 2usize, false),
+            ]);
+            if res.is_some() {
+                clicked = res;
+            }
+        });
+        step_out.textures_delta.clear();
+    }
+    assert_eq!(clicked, Some(0), "clicking an already-selected toggle_row item must fire to toggle it off");
+}

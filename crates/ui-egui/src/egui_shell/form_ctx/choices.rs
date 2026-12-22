@@ -721,6 +721,62 @@ impl FormCtx<'_> {
         picked
     }
 
+    /// Render inline toggle buttons that fire on every enabled click (including clicking an
+    /// already-selected option to toggle it off) and support zero, one, or multiple selected items
+    /// simultaneously (`V3.6`: Ghost at rest when unselected, Toggle when selected).
+    pub fn toggle_row<'b, T>(&mut self, items: impl IntoIterator<Item = SegmentItem<'b, T>>) -> Option<T> {
+        let items: Vec<SegmentItem<'b, T>> = items.into_iter().collect();
+        if items.is_empty() {
+            return None;
+        }
+        let tokens = self.tokens;
+        let z_layer = self.z_layer;
+        let tip_mode = self.tooltip_mode();
+        let meta = &mut *self.meta;
+        let mut clicked_val = None;
+        self.ui.horizontal_wrapped(|ui| {
+            for item in items {
+                let reserve_w = if item.term_definition.is_some() { tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs } else { 0.0 };
+                let (resp_opt, clicked) = render_modal_seg_btn_inner(
+                    ui,
+                    tokens,
+                    meta,
+                    z_layer,
+                    tip_mode,
+                    ModalChoiceSpec {
+                        widget_id: &item.widget_id,
+                        label: &item.label,
+                        checked: item.selected,
+                        is_radio: false,
+                        enablement: &item.enablement,
+                        tooltip: item.tooltip,
+                        term_definition: item.term_definition,
+                    },
+                    reserve_w,
+                );
+                if let (Some(def), Some(ctrl_resp)) = (item.term_definition, resp_opt.as_ref()) {
+                    let trigger_wid = format!("{}.info", item.widget_id);
+                    let _ = ui_kit::term_definition_trigger(
+                        ui,
+                        tokens,
+                        meta,
+                        ui_kit::TermTriggerSpec {
+                            widget_id: &trigger_wid,
+                            control_rect: ctrl_resp.rect,
+                            def,
+                            parent_enabled: item.enablement.enabled,
+                            z_layer,
+                        },
+                    );
+                }
+                if clicked {
+                    clicked_val = Some(item.value);
+                }
+            }
+        });
+        clicked_val
+    }
+
     /// Render self-recording modal checkboxes with strict `I5.7` layout guards:
     /// `<= 3` short options that fit on one line stay on one inline row; larger sets or long
     /// translated labels switch automatically to an aligned 2-column grid or vertical stack.
