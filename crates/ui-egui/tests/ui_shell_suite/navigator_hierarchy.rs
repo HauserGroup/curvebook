@@ -908,3 +908,67 @@ fn navigator_per_table_kind_icons_and_inspector_structure_readout_parity() -> Bo
     }
     Ok(())
 }
+
+#[test]
+fn navigator_open_and_collapsed_toggle_buttons_keep_identical_size_and_icon_bounds() -> BoxRes {
+    use curvebook_ui_egui::egui_shell::frame_meta::ToolbarGridMark;
+
+    let mut app = build_publication_figure_app()?;
+    app.egui_views.leading_collapsed_rail = false;
+    let (open_shapes, open_meta, tokens) = render_settled_shapes(&mut app, UiThemeMode::Light, vec2(1440.0, 900.0));
+    let open_collapse = open_meta.find_by_widget_id("nav.collapse_rail").ok_or("missing nav.collapse_rail")?;
+    let open_tb = open_meta.find_by_widget_id("toolbar.pane_navigator").ok_or("missing open toolbar.pane_navigator")?;
+    let open_tb_icon = open_meta
+        .toolbar_grid
+        .iter()
+        .find_map(|m| match m {
+            ToolbarGridMark::Cell { widget_id, icon, .. } if widget_id == "toolbar.pane_navigator" => Some(*icon),
+            _ => None,
+        })
+        .ok_or("missing open toolbar.pane_navigator icon mark")?;
+
+    let mesh_size_in = |shapes: &[Shape], region: Rect| -> Option<Vec2> {
+        let mut flat = Vec::new();
+        collect_flat_shapes(shapes, &mut flat);
+        flat.into_iter().find_map(|s| match s {
+            Shape::Mesh(m) => {
+                let b = m.calc_bounds();
+                (b.is_positive() && b.width() <= 24.0 && b.height() <= 24.0 && region.expand(2.0).contains(b.center())).then_some(b.size())
+            }
+            _ => None,
+        })
+    };
+    let open_icon_sz = mesh_size_in(&open_shapes, open_collapse.unclipped_rect).ok_or("missing nav.collapse_rail icon mesh")?;
+
+    // Collapse Navigator to rail and re-measure both the rail toggle (`nav.rail.expand`) and toolbar button.
+    app.egui_views.leading_collapsed_rail = true;
+    let (closed_shapes, closed_meta, _) = render_settled_shapes(&mut app, UiThemeMode::Light, vec2(1440.0, 900.0));
+    let closed_expand = closed_meta.find_by_widget_id("nav.rail.expand").ok_or("missing nav.rail.expand")?;
+    let closed_tb = closed_meta.find_by_widget_id("toolbar.pane_navigator").ok_or("missing closed toolbar.pane_navigator")?;
+    let closed_tb_icon = closed_meta
+        .toolbar_grid
+        .iter()
+        .find_map(|m| match m {
+            ToolbarGridMark::Cell { widget_id, icon, .. } if widget_id == "toolbar.pane_navigator" => Some(*icon),
+            _ => None,
+        })
+        .ok_or("missing closed toolbar.pane_navigator icon mark")?;
+    let closed_icon_sz = mesh_size_in(&closed_shapes, closed_expand.unclipped_rect).ok_or("missing nav.rail.expand icon mesh")?;
+
+    let expected_sq = Vec2::splat(tokens.metrics.min_hit_target_pt);
+    assert_eq!(open_collapse.unclipped_rect.size(), expected_sq, "nav.collapse_rail must be 24×24 pt");
+    assert_eq!(closed_expand.unclipped_rect.size(), open_collapse.unclipped_rect.size(), "nav.rail.expand must match nav.collapse_rail size");
+    assert!(
+        (closed_expand.unclipped_rect.center().y - open_collapse.unclipped_rect.center().y).abs() <= 0.5,
+        "nav.rail.expand y_center ({:.1}) must match nav.collapse_rail y_center ({:.1})",
+        closed_expand.unclipped_rect.center().y,
+        open_collapse.unclipped_rect.center().y
+    );
+    assert!(
+        (closed_icon_sz.x - open_icon_sz.x).abs() <= 0.5 && (closed_icon_sz.y - open_icon_sz.y).abs() <= 0.5,
+        "nav.rail.expand icon mesh ({closed_icon_sz:?}) must match nav.collapse_rail icon mesh ({open_icon_sz:?})"
+    );
+    assert_eq!(closed_tb.unclipped_rect.size(), open_tb.unclipped_rect.size(), "toolbar.pane_navigator rect size must not change open vs closed");
+    assert_eq!(closed_tb_icon.size(), open_tb_icon.size(), "toolbar.pane_navigator icon rect size must not change open vs closed");
+    Ok(())
+}

@@ -467,7 +467,9 @@ pub(super) fn section_toolbar_ink(section: SheetSection) -> ToolbarIconInk {
 
 fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonSpec<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
-    let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    // Match `nav.collapse_rail` (`min_hit_target_pt`, 24×24 pt) so expanding/collapsing Navigator
+    // never changes the toggle button's size or vertical center in the 32 pt header band (`R10.65`).
+    let rail_btn_sz = tokens.metrics.min_hit_target_pt;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
     let is_expand_toggle = matches!(icon, RailIconKind::Expand { .. });
     crate::egui_shell::ui_kit::paint_interactive_chrome(
