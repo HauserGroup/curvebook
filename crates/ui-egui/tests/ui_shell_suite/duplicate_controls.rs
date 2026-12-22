@@ -37,8 +37,8 @@ fn make_button(widget_id: &str, label: &str, command_id: Option<&str>, value: Op
 fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_options_and_exemptions() {
     // 1. Reject two Parameters controls targeting the same result in single-pane mode.
     let mut dup_params = FrameInspectMeta::default();
-    dup_params.record(make_button("inspector.result.edit_params", "Parameters…", Some("ui.editParams.open"), None, 10.0));
-    dup_params.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), None, 140.0));
+    dup_params.record(make_button("inspector.result.edit_params", "Edit Parameters…", Some("ui.editParams.open"), None, 10.0));
+    dup_params.record(make_button("result.edit_params", "Edit Parameters", Some("ui.editParams.open"), None, 140.0));
     let violations = check_duplicate_workspace_controls(&dup_params);
     assert_eq!(violations.len(), 1, "expected 1 duplicate violation for same-target Parameters, got {violations:?}");
     assert_eq!(violations[0].check, "duplicate_workspace_control");
@@ -49,12 +49,18 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
     dup_explicit.record(make_button("split.header.secondary", "Split Pane Header", None, None, 0.0));
     dup_explicit.record(make_button(
         "inspector.result.edit_params",
-        "Parameters…",
+        "Edit Parameters…",
         Some("ui.editParams.open"),
         Some(json!({ "sheet_id": "res-1" })),
         10.0,
     ));
-    dup_explicit.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-1" })), 140.0));
+    dup_explicit.record(make_button(
+        "result.edit_params",
+        "Edit Parameters",
+        Some("ui.editParams.open"),
+        Some(json!({ "sheet_id": "res-1" })),
+        140.0,
+    ));
     assert_eq!(
         check_duplicate_workspace_controls(&dup_explicit).len(),
         1,
@@ -65,18 +71,24 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
     let mut diff_targets = FrameInspectMeta::default();
     diff_targets.record(make_button(
         "inspector.result.edit_params",
-        "Parameters…",
+        "Edit Parameters…",
         Some("ui.editParams.open"),
         Some(json!({ "sheet_id": "res-1" })),
         10.0,
     ));
-    diff_targets.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), Some(json!({ "sheet_id": "res-2" })), 140.0));
+    diff_targets.record(make_button(
+        "result.edit_params",
+        "Edit Parameters",
+        Some("ui.editParams.open"),
+        Some(json!({ "sheet_id": "res-2" })),
+        140.0,
+    ));
     assert!(check_duplicate_workspace_controls(&diff_targets).is_empty(), "distinct result sheet targets must be accepted");
 
     let mut split_fallback = FrameInspectMeta::default();
     split_fallback.record(make_button("split.header.secondary", "Split Pane Header", None, None, 0.0));
-    split_fallback.record(make_button("inspector.result.edit_params", "Parameters…", Some("ui.editParams.open"), None, 10.0));
-    split_fallback.record(make_button("result.edit_params", "Parameters", Some("ui.editParams.open"), None, 140.0));
+    split_fallback.record(make_button("inspector.result.edit_params", "Edit Parameters…", Some("ui.editParams.open"), None, 10.0));
+    split_fallback.record(make_button("result.edit_params", "Edit Parameters", Some("ui.editParams.open"), None, 140.0));
     assert!(
         check_duplicate_workspace_controls(&split_fallback).is_empty(),
         "split-pane local Parameters fallback must be accepted when split view is active"
@@ -101,10 +113,10 @@ fn duplicate_control_gate_rejects_same_target_and_accepts_distinct_targets_optio
 
     // 6. Accept documented contextual remediation exceptions alongside toolbar.edit_params.
     let mut exemptions = FrameInspectMeta::default();
-    exemptions.record(make_button("toolbar.edit_params", "Parameters…", Some("ui.editParams.open"), None, 10.0));
+    exemptions.record(make_button("toolbar.edit_params", "Edit Parameters…", Some("ui.editParams.open"), None, 10.0));
     exemptions.record(make_button("result.diagnostic_banner.constraints", "Constraints", Some("ui.editParams.open"), None, 140.0));
     exemptions.record(make_button("result.ambiguity_callout.constraints", "Constraints", Some("ui.editParams.open"), None, 260.0));
-    exemptions.record(make_button("result.failed.edit_params", "Parameters…", Some("ui.editParams.open"), None, 380.0));
+    exemptions.record(make_button("result.failed.edit_params", "Edit Parameters…", Some("ui.editParams.open"), None, 380.0));
     exemptions.record(make_button("toolbar.analyze", "Analyze…", Some("ui.analyze.open"), None, 500.0));
     exemptions.record(make_button("result.imported.rerun_analysis", "Re-run as a CurveBook analysis", Some("ui.analyze.open"), None, 620.0));
     exemptions.record(make_button("nav.collapse_rail", "Project Navigator", Some("ui.navigator.toggle"), None, 740.0));

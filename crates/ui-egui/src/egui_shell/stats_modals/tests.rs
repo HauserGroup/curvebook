@@ -525,3 +525,41 @@ fn result_viewer_and_power_studio_expose_accesskit_grids_and_target_power_disabl
         "SensitivityMatrix must emit AccessKit Cell role with row/column indices"
     );
 }
+
+#[test]
+fn retarget_picker_table_structure_summary_spells_out_dimensions_and_localizes() {
+    use super::analyze_picker::{format_retarget_candidate_label, format_table_structure_summary};
+    use curvebook_doc::{ColumnDesignHint, ColumnTable, GroupedTable, NestedTable, SubcolumnMode, TableKind, XyTable};
+
+    let mut doc = ProjectDocument::new("Picker Dims").unwrap();
+    let xy_rep =
+        DataSheet::new("xy-rep", "Dose response", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 7, 20).unwrap())).unwrap();
+    let xy_sd = DataSheet::new("xy-sd", "Summary curve", TableArchetype::Xy(XyTable::new(SubcolumnMode::MeanSd, 7, 20).unwrap())).unwrap();
+    let col_tbl =
+        DataSheet::new("col-1", "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 7, 20).unwrap())).unwrap();
+    let grp_tbl =
+        DataSheet::new("grp-1", "Factorial", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 10).unwrap())).unwrap();
+    let nested_tbl = DataSheet::new("nes-1", "Nested", TableArchetype::Nested(NestedTable::new(3, 4, 8).unwrap())).unwrap();
+
+    assert_eq!(format_table_structure_summary(&xy_rep, "en"), "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+    assert_eq!(format_table_structure_summary(&xy_sd, "en"), "XY table \u{00b7} 20 rows, 7 data sets (Mean / SD)");
+    assert_eq!(format_table_structure_summary(&col_tbl, "en"), "Column table \u{00b7} 20 rows, 7 columns");
+    assert_eq!(format_table_structure_summary(&grp_tbl, "en"), "Grouped table \u{00b7} 10 rows, 4 data sets, 2 replicates");
+    assert_eq!(format_table_structure_summary(&nested_tbl, "en"), "Nested table \u{00b7} 8 rows, 3 groups, 4 subcolumns");
+
+    // Pseudo locale wraps every localized noun in `⟦…⟧` so pseudo_locale_audit never flags bare ASCII prose.
+    let pseudo = format_table_structure_summary(&xy_rep, crate::i18n::PSEUDO_LOCALE);
+    assert!(
+        pseudo.contains("⟦XY⟧")
+            && pseudo.contains("⟦table⟧")
+            && pseudo.contains("⟦rows⟧")
+            && pseudo.contains("⟦data sets⟧")
+            && pseudo.contains("⟦replicates⟧"),
+        "pseudo={pseudo}"
+    );
+    assert!(!pseudo.contains('×'), "must not emit ambiguous × readout: {pseudo}");
+
+    doc.add_data_sheet(xy_rep).unwrap();
+    let cand_lbl = format_retarget_candidate_label(&doc, &SheetId::new("xy-rep"), "Dose response", TableKind::Xy, "en");
+    assert_eq!(cand_lbl, "Dose response \u{2014} XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+}

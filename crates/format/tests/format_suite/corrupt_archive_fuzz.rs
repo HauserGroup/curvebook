@@ -127,7 +127,7 @@ fn build_rich_eight_archetype_project() -> ProjectDocument {
     res.scalars.push(ResultScalarEntry { key: String::from("EC50"), data_set_index: Some(0), value: 1.25e-8, units: Some(String::from("M")) });
     res.tabs.push(ResultTab {
         id: String::from("params"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
         column_headers: vec![String::from("Value"), String::from("95% CI"), String::from("P value")],
         row_labels: vec![String::from("EC50")],

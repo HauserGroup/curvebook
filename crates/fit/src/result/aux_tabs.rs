@@ -876,7 +876,7 @@ pub(super) fn append_cleaned_data_tab_and_analyzable_sheet(result: &mut ResultSh
         _ => {}
     }
 
-    let mut tab = TabBuilder::new("cleaned_data", "Cleaned data", ResultTabKind::MainSummary)
+    let mut tab = TabBuilder::new("cleaned_data", "Cleaned Data", ResultTabKind::MainSummary)
         .headers(headers.iter().map(String::as_str))
         .footnote(format!("{} ROUT outlier cell(s) excluded from cleaned data table.", outlier_cells.len()));
     for (lbl, row_cells) in rows {
@@ -894,7 +894,7 @@ pub(super) fn append_nonlinear_interpolated_tab(result: &mut ResultSheet, fit: &
         result,
         fit,
         "nonlinear_interpolated",
-        "Interpolated unknowns",
+        "Interpolated Unknowns",
         inverse()
             .filter(|(item, _)| item.replicate_subcolumn.is_none() && item.replicate_mean_count.is_none())
             .chain(fit.interpolated_y.iter().map(|item| (item, "Y from X"))),
