@@ -453,8 +453,8 @@ fn render_dropdown_option_row(popup_ui: &mut Ui, tokens: &Tokens, meta: &mut Fra
     let mut text_x = row_rect.left() + pad_x;
 
     if let Some(b) = badge {
-        let badge_w = 34.0_f32;
-        let badge_h = 16.0_f32;
+        let badge_w = 40.0_f32;
+        let badge_h = 18.0_f32;
         let badge_rect = rect_center_y_min_x(text_x, row_rect.center().y, badge_w, badge_h);
         popup_ui.painter().rect_filled(badge_rect, CornerRadius::same(tokens.metrics.radius_sm), tokens.surface_recessed);
         popup_ui.painter().rect_stroke(
@@ -463,7 +463,7 @@ fn render_dropdown_option_row(popup_ui: &mut Ui, tokens: &Tokens, meta: &mut Fra
             Stroke::new(1.0, tokens.divider),
             StrokeKind::Inside,
         );
-        let badge_font = FontId::monospace((tokens.metrics.font_ui_small_pt - 1.5).max(9.0));
+        let badge_font = FontId::monospace(tokens.metrics.font_ui_small_pt);
         let badge_color = match b {
             "CAT" => tokens.role_cat,
             "LBL" => tokens.role_lbl,

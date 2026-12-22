@@ -52,10 +52,10 @@ pub(super) fn render_stage4_results(
 
     let Some(res) = &pw.result else {
         if let Some(err) = pw.validation_error.as_deref() {
-            let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.link_red)).wrap().selectable(true));
+            let resp = form.ui.add(egui::Label::new(egui::RichText::new(err).color(tokens.error)).wrap().selectable(true));
             form.record_response(
                 &resp,
-                crate::egui_shell::FrameInspectEntryInput::new("power.validation_error", "status", err).value(Some(json!(err))),
+                crate::egui_shell::FrameInspectEntryInput::new("power.validation_error", "alert", err).value(Some(json!(err))),
             );
         } else {
             form.ui.label(tr(tokens.locale, "pw.solving"));
@@ -190,7 +190,7 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, pr
             let hp = to_screen(pt.n, pt.power);
             state.hover_n = Some(pt.n.round().max(1.0) as u32);
             form.ui.painter().line_segment([Pos2::new(hp.x, plot.top()), Pos2::new(hp.x, plot.bottom())], Stroke::new(1.0, tokens.border));
-            form.ui.painter().circle_filled(hp, 4.0, tokens.link_blue);
+            form.ui.painter().circle_filled(hp, 4.0, tokens.accent);
             let pt_pwr = crate::grid_view::localize_decimal_str(format!("{:.1}", pt.power * 100.0), preset);
             hover_desc = format!("N = {:.0}, Power = {pt_pwr}%", pt.n);
         }
@@ -218,6 +218,8 @@ fn render_power_curve_plot(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, pr
         tokens.text_muted,
     );
 
+    let ak_label = format!("{}: {hover_desc}", tr(tokens.locale, "pw.results.curve_title"));
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Image, true, ak_label.clone()));
     form.record_response(
         &resp,
         crate::egui_shell::FrameInspectEntryInput::new("power.curve_hover", "image", &hover_desc)
@@ -234,34 +236,110 @@ fn render_sensitivity_matrix_table(
 ) {
     let tokens = form.tokens;
     let en = ControlEnablement::enabled();
+    let heading = tr(tokens.locale, "pw.section.sensitivity");
     form.section_title_with_tooltip(
-        tr(tokens.locale, "pw.section.sensitivity"),
+        heading,
         "Explore how required sample size or power shifts across a range of plausible effect sizes or dropout rates.",
     );
-    egui::Grid::new("power_sensitivity_grid").striped(true).num_columns(5).show(form.ui, |ui| {
-        let mut grid_form = FormCtx::modal(ui, tokens, form.meta);
-        for hdr in ["α", "Power", "N/grp", "Total N", "Select"] {
-            grid_form.ui.label(
-                egui::RichText::new(hdr).font(super::super::fonts::section_heading_font_id(grid_form.ui.ctx(), tokens)).color(tokens.text_strong),
+    let num_font = super::super::fonts::aligned_numeral_font_id(form.ui.ctx(), tokens);
+    let hdr_font = super::super::fonts::section_heading_font_id(form.ui.ctx(), tokens);
+    let col_gap = tokens.metrics.space_md;
+    let row_h = tokens.metrics.min_hit_target_pt;
+    let col_widths = [64.0_f32, 64.0, 72.0, 72.0, 84.0];
+    let headers = ["α", "Power", "N/group", "Total N", "Select"];
+    let row_count = res.sensitivity_table.len() + 1;
+
+    form.ui.scope_builder(
+        egui::UiBuilder::new().id_salt("power_sensitivity_grid").accessibility_role(egui::accesskit::Role::Grid).accessibility_label(heading),
+        |grid_ui| {
+            let grid_id = grid_ui.unique_id();
+            grid_ui.ctx().accesskit_node_builder(grid_id, |node| {
+                node.set_row_count(row_count);
+                node.set_column_count(headers.len());
+            });
+
+            grid_ui.scope_builder(
+                egui::UiBuilder::new()
+                    .id_salt("power_sensitivity_hdr_row")
+                    .accessibility_role(egui::accesskit::Role::Row)
+                    .accessibility_parent(grid_id),
+                |row_ui| {
+                    row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(0));
+                    row_ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = col_gap;
+                        for (col_i, (&hdr, &col_w)) in headers.iter().zip(col_widths.iter()).enumerate() {
+                            let layout = if col_i < 4 {
+                                egui::Layout::right_to_left(egui::Align::Center)
+                            } else {
+                                egui::Layout::left_to_right(egui::Align::Center)
+                            };
+                            let r = ui
+                                .allocate_ui_with_layout(egui::vec2(col_w, row_h), layout, |cui| {
+                                    cui.label(egui::RichText::new(hdr).font(hdr_font.clone()).color(tokens.text_strong))
+                                })
+                                .inner;
+                            r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, hdr.to_owned()));
+                            ui.ctx().accesskit_node_builder(r.id, |node| {
+                                node.set_row_index(0);
+                                node.set_column_index(col_i);
+                            });
+                        }
+                    });
+                },
             );
-        }
-        grid_form.ui.end_row();
-        for (idx, cell) in res.sensitivity_table.iter().enumerate() {
-            let alpha_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", cell.alpha), preset);
-            grid_form.ui.label(egui::RichText::new(alpha_txt).size(tokens.metrics.font_ui_body_pt));
-            grid_form.ui.label(egui::RichText::new(format!("{:.0}%", cell.target_power * 100.0)).size(tokens.metrics.font_ui_body_pt));
-            grid_form.ui.label(egui::RichText::new(cell.sample_size.to_string()).size(tokens.metrics.font_ui_body_pt));
-            grid_form.ui.label(egui::RichText::new(cell.total_n.to_string()).size(tokens.metrics.font_ui_body_pt));
-            let active = (pw.alpha - cell.alpha).abs() < 1e-4 && (pw.target_power - cell.target_power).abs() < 1e-3;
-            if grid_form.modal_seg_btn(&format!("power.sensitivity.row.{idx}"), "Apply", active, &en) {
-                edit_power_state(pw, intents, |next| {
-                    next.alpha = cell.alpha;
-                    next.target_power = cell.target_power;
-                });
+
+            for (idx, cell) in res.sensitivity_table.iter().enumerate() {
+                let stripe_bg = if idx % 2 == 1 { tokens.surface_recessed } else { egui::Color32::TRANSPARENT };
+                let alpha_txt = crate::grid_view::localize_decimal_str(format!("{:.3}", cell.alpha), preset);
+                let pwr_txt = format!("{:.0}%", cell.target_power * 100.0);
+                let n_grp_txt = cell.sample_size.to_string();
+                let total_n_txt = cell.total_n.to_string();
+                let active = (pw.alpha - cell.alpha).abs() < 1e-4 && (pw.target_power - cell.target_power).abs() < 1e-3;
+                grid_ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt(("power_sensitivity_row", idx))
+                        .accessibility_role(egui::accesskit::Role::Row)
+                        .accessibility_parent(grid_id),
+                    |row_ui| {
+                        row_ui.ctx().accesskit_node_builder(row_ui.unique_id(), |node| node.set_row_index(idx + 1));
+                        egui::Frame::NONE.fill(stripe_bg).show(row_ui, |row_ui| {
+                            row_ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = col_gap;
+                                for (col_i, (txt, &col_w)) in
+                                    [alpha_txt, pwr_txt, n_grp_txt, total_n_txt].into_iter().zip(col_widths.iter()).enumerate()
+                                {
+                                    let acc = txt.clone();
+                                    let r = ui
+                                        .allocate_ui_with_layout(egui::vec2(col_w, row_h), egui::Layout::right_to_left(egui::Align::Center), |cui| {
+                                            cui.label(egui::RichText::new(&txt).font(num_font.clone()).color(tokens.text_primary))
+                                        })
+                                        .inner;
+                                    r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Cell, true, acc.clone()));
+                                    ui.ctx().accesskit_node_builder(r.id, |node| {
+                                        node.set_row_index(idx + 1);
+                                        node.set_column_index(col_i);
+                                    });
+                                }
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(col_widths[4], row_h),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |cui| {
+                                        let mut cell_form = FormCtx::modal(cui, tokens, form.meta);
+                                        if cell_form.modal_seg_btn(&format!("power.sensitivity.row.{idx}"), "Apply", active, &en) {
+                                            edit_power_state(pw, intents, |next| {
+                                                next.alpha = cell.alpha;
+                                                next.target_power = cell.target_power;
+                                            });
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    },
+                );
             }
-            grid_form.ui.end_row();
-        }
-    });
+        },
+    );
 }
 
 /// Format the human-readable methods paragraph for the active power calculation result.

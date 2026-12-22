@@ -145,3 +145,51 @@ fn friedman_nonparametric_disables_rm_tab_and_sphericity_reml_controls() {
     let sph = meta.entries.iter().find(|e| e.widget_id == "edit.rm.assume_sphericity").expect("sph");
     assert_eq!(sph.value, Some(serde_json::json!(false)), "Assume sphericity must not show checked for Friedman");
 }
+
+#[test]
+fn reml_block_info_formats_localized_df_label_without_rust_debug_ident() {
+    use super::TabRenderCtx;
+    use super::design_tab::render_tab_repeated_measures;
+    use curvebook_doc::{MixedModelDfMethod, OneWayMethod, PValueFormat};
+
+    let anova = OneWayAnovaSpec {
+        method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+        mixed_effects_reml: true,
+        df_method: MixedModelDfMethod::KenwardRoger,
+        ..Default::default()
+    };
+    let doc = ProjectDocument::new("REML Label").expect("doc");
+    let res_id = SheetId::try_new("res-reml").expect("res id");
+    let spec = AnalysisSpec::new(res_id.clone(), SheetId::try_new("col-1").expect("col"), AnalysisKind::OneWayAnova(anova.clone())).expect("spec");
+    let ep = EditAnalysisParametersState { paired_or_matched: true, assume_gaussian: true, draft: Some(spec), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut meta = FrameInspectMeta::default();
+    let mut intents = PendingUiIntents::default();
+    let preset = crate::i18n::LocalePreset::for_locale("en");
+    let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        let mut form = super::super::form_ctx::FormCtx::modal(ui, &tokens, &mut meta);
+        render_tab_repeated_measures(
+            &mut form,
+            TabRenderCtx {
+                ep: &ep,
+                anova: &anova,
+                doc: &doc,
+                result_sheet_id: &res_id,
+                locale: "en",
+                locale_preset: &preset,
+                spec_p_fmt: PValueFormat::FourDecimal,
+                spec_show_stars: true,
+                conf_pct: 95.0,
+            },
+            &mut intents,
+        );
+    });
+    out.textures_delta.clear();
+
+    let info = meta.entries.iter().find(|e| e.widget_id == "edit.rm.block_info").expect("edit.rm.block_info");
+    assert!(info.label.contains("Kenward\u{2013}Roger"), "expected human Kenward–Roger label, got `{}`", info.label);
+    assert!(!info.label.contains("KenwardRoger"), "must not leak raw Rust Debug enum `KenwardRoger`");
+}

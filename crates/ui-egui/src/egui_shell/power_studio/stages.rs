@@ -328,7 +328,7 @@ pub(super) fn render_stage2_effect(
             widget_id: "power.effect.derived_summary",
             role: "status",
             text: &format!("Derived Standardized {}: {derived_eff_str}", pw.family.default_effect_label()),
-            font_size: 12.0,
+            font_size: tokens.metrics.font_ui_small_pt,
             color: tokens.text_strong,
             z_layer: ZLayer::ModalDialog,
             tooltip: None,
@@ -401,13 +401,15 @@ pub(super) fn render_stage3_alpha_power(
         TickSliderStop { value: 0.90, label: "90%", widget_id: Some("power.stage3.power.90") },
         TickSliderStop { value: 0.95, label: "95%", widget_id: Some("power.stage3.power.95") },
     ];
+    let pwr_enabled = pw.solve_target != PowerSolveTarget::Power;
+    let pwr_disabled_reason = (!pwr_enabled).then_some("Target power is solved automatically when solving for Power.");
     if let Some(val) = tick_slider(
         form.ui,
         form.tokens,
         form.meta,
         &TickSliderSpec {
             widget_id: "power.stage3.power_slider",
-            label: "Target Power (1 - β)",
+            label: "Target Power (1 \u{2212} \u{03b2})",
             value: pw.target_power,
             min: 0.50,
             max: 0.99,
@@ -416,9 +418,9 @@ pub(super) fn render_stage3_alpha_power(
             ticks: &pwr_stops,
             width: None,
             compact: false,
-            enabled: true,
-            disabled_reason: None,
-            tooltip: Some("Target statistical power (1 - β) from 50% to 99%"),
+            enabled: pwr_enabled,
+            disabled_reason: pwr_disabled_reason,
+            tooltip: Some("Target statistical power (1 \u{2212} \u{03b2}) from 50% to 99%"),
             z_layer: ZLayer::ModalDialog,
         },
     ) {

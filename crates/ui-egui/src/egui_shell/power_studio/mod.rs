@@ -307,6 +307,7 @@ pub fn render_power_studio_modal(
                             enablement: &ControlEnablement::enabled(),
                         },
                     ) {
+                        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
                         reset_results_transient_state(footer_state);
                         if is_edit_mode {
                             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
@@ -327,6 +328,7 @@ pub fn render_power_studio_modal(
         can_next.enabled
     };
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
+        let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         reset_results_transient_state(state);
         if is_edit_mode {
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });

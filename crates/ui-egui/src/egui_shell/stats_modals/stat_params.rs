@@ -53,7 +53,6 @@ fn tabs_for_spec(app: &UiApp, spec: &curvebook_doc::AnalysisSpec, locale: &str) 
     match &spec.kind {
         AnalysisKind::TwoGroupComparison(_) => vec![
             StatTabDef { slug: "experimental_design", label: tr(locale, "stat_params.tab.design_test") },
-            StatTabDef { slug: "repeated_measures", label: tr(locale, "stat_params.tab.repeated_measures") },
             StatTabDef { slug: "options", label: tr(locale, "stat_params.tab.options") },
             StatTabDef { slug: "diagnostics", label: tr(locale, "stat_params.tab.diagnostics") },
         ],
@@ -935,7 +934,7 @@ fn render_stat_params_tab_body(
     let doc = app.document();
     match tab_slug {
         "data" => render_stat_mv_data_tab(ui, doc, spec, tokens, meta, intents),
-        "range" => render_linear_range_tab(ui, state, spec, tokens, meta, intents),
+        "range" => render_linear_range_tab(ui, app, state, spec, tokens, meta, intents),
         "repeated_measures" => {
             let mut rcx = crate::egui_shell::ShellRenderCtx::new(app, tokens, meta, intents, crate::inspect::ZLayer::ModalDialog);
             render_stat_rm_tab(ui, &mut rcx, ep, spec, state);
@@ -955,6 +954,7 @@ fn render_stat_params_tab_body(
 
 fn render_linear_range_tab(
     ui: &mut Ui,
+    app: &UiApp,
     state: &mut StatsModalsEguiState,
     spec: &curvebook_doc::AnalysisSpec,
     tokens: &Tokens,
@@ -1020,6 +1020,7 @@ fn render_linear_range_tab(
         },
         &mut state.lin_segments_draft,
     );
+    super::linear_regression::validate_and_render_linear_range_errors(&mut form, &app.locale_preset, state);
 }
 
 fn render_stat_design_tab(
@@ -1087,100 +1088,77 @@ fn render_stat_rm_tab(
     let intents = &mut *rcx.intents;
     let reml_active = state.predicate_cache.is_reml_mixed_effects_active(app.mutation_seq(), ep, app.document());
     let mut form = FormCtx::modal(ui, tokens, meta);
-    match &spec.kind {
-        AnalysisKind::FactorialAnova(f) => {
-            let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
-            let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
-            let sph_en = r1b_sphericity_correction(rm_active, reml_active);
-            form.section_title_with_tooltip(
-                "Repeated-Measures Matching Axis",
-                "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
-            );
-            if let Some(rm) = form.radio_grid(
-                [
-                    RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
-                    RadioItem::new("edit.fac.rm.row", "Matched along Row Factor", RepeatedMeasuresDesign::RowFactorMatched),
-                    RadioItem::new("edit.fac.rm.col", "Matched along Column Factor", RepeatedMeasuresDesign::ColumnFactorMatched),
-                    RadioItem::new("edit.fac.rm.both", "Repeated measures in both factors", RepeatedMeasuresDesign::BothFactorsMatched),
-                ],
-                |&r| f.repeated_measures == r,
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.repeated_measures = rm;
-                    }
-                });
-            }
-            form.ui.add_space(4.0);
-            form.section_title_with_tooltip(
-                tr(form.tokens.locale, "stat_params.fac.sphericity_title"),
-                "Correct within-subject F-test degrees of freedom when variances of differences are unequal (Geisser-Greenhouse).",
-            );
-            if let Some(corr) = form.radio_grid(
-                [
-                    RadioItem::new(
-                        "edit.fac.sphericity.none",
-                        tr(form.tokens.locale, "stat_params.fac.sphericity.none"),
-                        RmSphericityCorrection::None,
-                    )
+    if let AnalysisKind::FactorialAnova(f) = &spec.kind {
+        let rm_active = f.repeated_measures != RepeatedMeasuresDesign::None;
+        let fac_reml_ctrl_en = r1_sphericity_or_reml_control(rm_active);
+        let sph_en = r1b_sphericity_correction(rm_active, reml_active);
+        form.section_title_with_tooltip(
+            "Repeated-Measures Matching Axis",
+            "Specify whether repeated measurements on the same subject are arranged across rows or columns.",
+        );
+        if let Some(rm) = form.radio_grid(
+            [
+                RadioItem::new("edit.fac.rm.none", "No matching (independent cells)", RepeatedMeasuresDesign::None),
+                RadioItem::new("edit.fac.rm.row", "Matched along Row Factor", RepeatedMeasuresDesign::RowFactorMatched),
+                RadioItem::new("edit.fac.rm.col", "Matched along Column Factor", RepeatedMeasuresDesign::ColumnFactorMatched),
+                RadioItem::new("edit.fac.rm.both", "Repeated measures in both factors", RepeatedMeasuresDesign::BothFactorsMatched),
+            ],
+            |&r| f.repeated_measures == r,
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FactorialAnova(fa) = kind {
+                    fa.repeated_measures = rm;
+                }
+            });
+        }
+        form.ui.add_space(4.0);
+        form.section_title_with_tooltip(
+            tr(form.tokens.locale, "stat_params.fac.sphericity_title"),
+            "Correct within-subject F-test degrees of freedom when variances of differences are unequal (Greenhouse\u{2013}Geisser).",
+        );
+        if let Some(corr) = form.radio_grid(
+            [
+                RadioItem::new("edit.fac.sphericity.none", tr(form.tokens.locale, "stat_params.fac.sphericity.none"), RmSphericityCorrection::None)
                     .with_enablement(sph_en.clone()),
-                    RadioItem::new(
-                        "edit.fac.sphericity.gg",
-                        tr(form.tokens.locale, "stat_params.fac.sphericity.gg"),
-                        RmSphericityCorrection::GreenhouseGeisser,
-                    )
-                    .with_enablement(sph_en.clone())
-                    .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::GeisserGreenhouse)),
-                    RadioItem::new(
-                        "edit.fac.sphericity.hf",
-                        tr(form.tokens.locale, "stat_params.fac.sphericity.hf"),
-                        RmSphericityCorrection::HuynhFeldt,
-                    )
+                RadioItem::new(
+                    "edit.fac.sphericity.gg",
+                    tr(form.tokens.locale, "stat_params.fac.sphericity.gg"),
+                    RmSphericityCorrection::GreenhouseGeisser,
+                )
+                .with_enablement(sph_en.clone())
+                .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::GeisserGreenhouse)),
+                RadioItem::new("edit.fac.sphericity.hf", tr(form.tokens.locale, "stat_params.fac.sphericity.hf"), RmSphericityCorrection::HuynhFeldt)
                     .with_enablement(sph_en)
                     .with_definition(super::anova_term_definition(form.tokens.locale, super::AnovaTerm::HuynhFeldt)),
-                ],
-                |&c| f.sphericity_correction == c,
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.sphericity_correction = corr;
-                    }
-                });
-            }
-            form.ui.add_space(4.0);
-            let reml_chk_en = if reml_active && !f.mixed_effects_reml {
-                ControlEnablement::disabled(
-                    "Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.",
-                )
-            } else {
-                fac_reml_ctrl_en.clone()
-            };
-            if form.modal_checkbox_with_definition(
-                "edit.rm.mixed_effects_reml",
-                "Fit Mixed-Effects REML (handles missing cells)",
-                f.mixed_effects_reml || reml_active,
-                &reml_chk_en,
-                super::anova_term_definition(form.tokens.locale, super::AnovaTerm::MixedEffectsReml),
-            ) {
-                edit_analysis_draft(spec, intents, |kind| {
-                    if let AnalysisKind::FactorialAnova(fa) = kind {
-                        fa.mixed_effects_reml = !f.mixed_effects_reml;
-                    }
-                });
-            }
-            render_df_method_picker(form.ui, spec, f.df_method, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
-            render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+            ],
+            |&c| f.sphericity_correction == c,
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FactorialAnova(fa) = kind {
+                    fa.sphericity_correction = corr;
+                }
+            });
         }
-        AnalysisKind::TwoGroupComparison(_) => {
-            let paired_en = state.predicate_cache.paired_or_matched_allowed(app.mutation_seq(), app.document(), spec.source_sheet_id.as_ref());
-            form.section_title_with_tooltip(
-                "Within-Subject Matching",
-                "Indicate whether each row represents repeated measurements on the same subject or matched block.",
-            );
-            if form.modal_checkbox("edit.paired_or_matched", "Each row is a matched subject pair", ep.paired_or_matched, &paired_en) {
-                intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.paired_or_matched") });
-            }
+        form.ui.add_space(4.0);
+        let reml_chk_en = if reml_active && !f.mixed_effects_reml {
+            ControlEnablement::disabled("Mixed-Effects REML is automatically required by incomplete RM blocks, unstructured, or AR(1) covariance.")
+        } else {
+            fac_reml_ctrl_en.clone()
+        };
+        if form.modal_checkbox_with_definition(
+            "edit.rm.mixed_effects_reml",
+            "Fit Mixed-Effects REML (handles missing cells)",
+            f.mixed_effects_reml || reml_active,
+            &reml_chk_en,
+            super::anova_term_definition(form.tokens.locale, super::AnovaTerm::MixedEffectsReml),
+        ) {
+            edit_analysis_draft(spec, intents, |kind| {
+                if let AnalysisKind::FactorialAnova(fa) = kind {
+                    fa.mixed_effects_reml = !f.mixed_effects_reml;
+                }
+            });
         }
-        _ => {}
+        render_df_method_picker(form.ui, spec, f.df_method, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+        render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
     }
 }

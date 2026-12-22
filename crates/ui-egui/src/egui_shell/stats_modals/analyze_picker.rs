@@ -70,6 +70,7 @@ pub fn render_analyze_sheet_modal(
 
     let ok_en = evaluate_dialog_button(&app.canvas_dialogs, doc, "ok").unwrap_or_else(ControlEnablement::enabled);
     let validation_error = az.validation_error();
+    let wants_kb_before = ctx.egui_wants_keyboard_input();
 
     let capture = show_analysis_modal(
         AnalysisModalHost { ctx, tokens, meta, intents, state },
@@ -208,7 +209,11 @@ pub fn render_analyze_sheet_modal(
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Escape) {
         let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ctx);
         intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
-    } else if ok_en.enabled && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter) {
+    } else if !wants_kb_before
+        && !ctx.egui_wants_keyboard_input()
+        && ok_en.enabled
+        && crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, true, Modifiers::NONE, Key::Enter)
+    {
         intents.push(UiIntent::DialogButtonAction { action: String::from("ok") });
     }
     capture
@@ -243,6 +248,7 @@ fn render_ok_cancel_footer(
                 enablement: &ControlEnablement::enabled(),
             },
         ) {
+            let _ = crate::egui_shell::ui_kit::restore_modal_opener_focus_on_dismiss(ui.ctx());
             intents.push(UiIntent::DialogButtonAction { action: String::from("cancel") });
         }
     });
@@ -844,7 +850,7 @@ fn render_analyze_corr_options(form: &mut FormCtx<'_>, az: &AnalyzeDialogState, 
     }
     if !az.mv_corr.correlation_all_pairs {
         form.ui.label(
-            egui::RichText::new("Engine computes all selected column pairs; unchecking disables heatmap graph creation.")
+            egui::RichText::new("All selected column pairs are computed; unchecking disables heatmap graph creation.")
                 .small()
                 .color(form.tokens.text_muted),
         );
@@ -999,7 +1005,7 @@ pub fn render_duplicate_analysis_modal(
             let is_create = az.duplicate_choice == DuplicateChoice::CreateNew;
             if let Some(choice) = form.radio_grid(
                 [
-                    RadioItem::new("analyze_picker.dup.create_new", "Create a new ResultSheet", DuplicateChoice::CreateNew),
+                    RadioItem::new("analyze_picker.dup.create_new", "Create a new result sheet", DuplicateChoice::CreateNew),
                     RadioItem::new(
                         "analyze_picker.dup.modify_existing",
                         "Modify existing analysis parameters & results",
@@ -1058,7 +1064,7 @@ pub fn render_change_data_analyzed_modal(
         .selected_target_id
         .as_ref()
         .map(|_| ControlEnablement::enabled())
-        .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source DataSheet."));
+        .unwrap_or_else(|| ControlEnablement::disabled("Select a compatible source data table."));
     let locale = normalize_locale(&app.locale);
 
     let capture = show_analysis_modal(
@@ -1070,7 +1076,7 @@ pub fn render_change_data_analyzed_modal(
         |ui, _state, _w, _h, meta, intents| {
             let mut form = FormCtx::modal(ui, tokens, meta);
             form.section_title_with_tooltip(
-                "Compatible Source DataSheets",
+                "Compatible Source Data Tables",
                 "Choose a compatible data table to feed this analysis. Incompatible table types are shown grayed out with the reason.",
             );
             if cd.candidates.is_empty() {
@@ -1080,8 +1086,8 @@ pub fn render_change_data_analyzed_modal(
                     ClippedTextSpec {
                         widget_id: "change_data.empty",
                         role: "status",
-                        text: "No DataSheets available in document.",
-                        font_size: 11.5,
+                        text: "No data tables available in document.",
+                        font_size: tokens.metrics.font_ui_small_pt,
                         color: tokens.text_muted,
                         z_layer: ZLayer::ModalDialog,
                         tooltip: None,
@@ -1094,7 +1100,7 @@ pub fn render_change_data_analyzed_modal(
                     let en = if cand.compatible {
                         ControlEnablement::enabled()
                     } else {
-                        ControlEnablement::disabled(cand.incompatible_reason.as_deref().unwrap_or("Incompatible table archetype"))
+                        ControlEnablement::disabled(cand.incompatible_reason.as_deref().unwrap_or("Incompatible table format"))
                     };
                     let (rows, cols, _) = source_table_shape(doc, Some(&cand.sheet_id));
                     let lbl = format!("{} [{} — {}×{}]", cand.title, cand.table_kind.label(), rows, cols);

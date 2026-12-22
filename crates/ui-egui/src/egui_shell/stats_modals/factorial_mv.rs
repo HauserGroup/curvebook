@@ -242,7 +242,7 @@ pub(super) fn render_multivariate_design_controls(
             }
             if !ep.mv_corr.correlation_all_pairs {
                 form.ui.label(
-                    egui::RichText::new("Engine computes all selected column pairs; unchecking disables heatmap graph creation.")
+                    egui::RichText::new("All selected column pairs are computed; unchecking disables heatmap graph creation.")
                         .small()
                         .color(form.tokens.text_muted),
                 );

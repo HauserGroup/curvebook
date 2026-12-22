@@ -48,9 +48,133 @@ pub(super) fn render_linear_numeric_input(
 pub(super) fn render_numeric_field_errors(form: &mut FormCtx<'_>, state: &StatsModalsEguiState, widget_ids: &[&str]) {
     for &wid in widget_ids {
         if let Some(err) = state.numeric_field_errors.get(wid) {
-            form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.link_red)).wrap().selectable(true));
+            let err_resp = form.ui.add(egui::Label::new(egui::RichText::new(err).small().color(form.tokens.error)).wrap().selectable(true));
+            form.record_visible(&err_resp, crate::egui_shell::FrameInspectEntryInput::new(&format!("{wid}.error"), "alert", err));
         }
     }
+}
+
+/// Render a localized numeric textbox whose visible label is already provided by an adjacent checkbox,
+/// while still exposing a non-empty localized AccessKit name and validation label (`I9.2`/`I6.8`).
+fn render_checkbox_paired_numeric_input(
+    form: &mut FormCtx<'_>,
+    state: &mut StatsModalsEguiState,
+    locale_preset: &LocalePreset,
+    input: NumericInputSpec<'_>,
+) -> Option<f64> {
+    let session_tag = state.open_session_sheet_id.as_deref().unwrap_or("");
+    let draft_id = Id::unique((input.salt.0, session_tag, state.open_generation, input.salt.1));
+    let canonical = if input.current.is_finite() { crate::i18n::format_localized_draft_f64(input.current, locale_preset) } else { String::new() };
+    crate::egui_shell::keep_alive_temp::<String>(form.ui.ctx(), draft_id);
+    let mut draft: String = form.ui.ctx().data(|d| d.get_temp(draft_id)).unwrap_or_else(|| canonical.clone());
+    let resp = crate::egui_shell::ui_kit::input_border_scope(form.ui, form.tokens, |ui| {
+        ui.add_sized(
+            egui::Vec2::new(72.0, form.tokens.metrics.min_hit_target_pt),
+            crate::egui_shell::ui_kit::singleline_text_edit(&mut draft).id(draft_id),
+        )
+    });
+    let acc_label = input.label.to_owned();
+    resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, acc_label.clone()));
+    form.record_visible(
+        &resp,
+        crate::egui_shell::FrameInspectEntryInput::new(input.widget_id, "textbox", input.label).value(Some(serde_json::json!(draft))),
+    );
+    let mut updated = None;
+    if resp.changed() {
+        form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, draft.clone()));
+        match input.bounds.validate_draft(&draft, locale_preset, input.label) {
+            Ok(parsed) => {
+                state.numeric_field_errors.remove(input.widget_id);
+                updated = Some(parsed);
+            }
+            Err(err) => {
+                state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
+            }
+        }
+    } else if resp.has_focus() || resp.lost_focus() {
+        match input.bounds.validate_draft(&draft, locale_preset, input.label) {
+            Ok(parsed) => {
+                state.numeric_field_errors.remove(input.widget_id);
+                if (parsed - input.current).abs() > 1e-12 {
+                    updated = Some(parsed);
+                }
+            }
+            Err(err) => {
+                state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
+            }
+        }
+    } else if let Err(err) = input.bounds.validate_draft(&draft, locale_preset, input.label) {
+        state.numeric_field_errors.insert(input.widget_id.to_owned(), err);
+    } else {
+        state.numeric_field_errors.remove(input.widget_id);
+        if draft != canonical {
+            form.ui.ctx().data_mut(|d| d.insert_temp(draft_id, canonical));
+        }
+    }
+    updated
+}
+
+const LIN_RANGE_ERR_KEYS: [&str; 7] = [
+    "fit.lr.range.input.x_min",
+    "fit.lr.range.input.x_max",
+    "fit.lr.range.input.x_order",
+    "fit.lr.range.input.plot_min",
+    "fit.lr.range.input.plot_max",
+    "fit.lr.range.input.plot_order",
+    "fit.lr.range.input.segments",
+];
+
+/// Validate Linear Regression Range & Curve draft bounds inline and display field alerts (`I7.1`).
+pub(super) fn validate_and_render_linear_range_errors(form: &mut FormCtx<'_>, locale_preset: &LocalePreset, state: &mut StatsModalsEguiState) {
+    let parse_opt = |raw: &str, key: &str, label: &str, errs: &mut std::collections::BTreeMap<String, String>| -> Option<f64> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            errs.remove(key);
+            return None;
+        }
+        match crate::grid_view::parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) {
+            Some(v) => {
+                errs.remove(key);
+                Some(v)
+            }
+            None => {
+                errs.insert(key.to_owned(), format!("Enter a finite number for “{label}”."));
+                None
+            }
+        }
+    };
+    let lo = parse_opt(&state.lin_x_min_draft, "fit.lr.range.input.x_min", "Restrict fit X >=", &mut state.numeric_field_errors);
+    let hi = parse_opt(&state.lin_x_max_draft, "fit.lr.range.input.x_max", "Restrict fit X <=", &mut state.numeric_field_errors);
+    if matches!((lo, hi), (Some(a), Some(b)) if a > b) {
+        state
+            .numeric_field_errors
+            .insert(String::from("fit.lr.range.input.x_order"), String::from("The lower X filter bound must be at or below the upper bound."));
+    } else {
+        state.numeric_field_errors.remove("fit.lr.range.input.x_order");
+    }
+    let plot_lo = parse_opt(&state.lin_plot_min_draft, "fit.lr.range.input.plot_min", "Plot curve start X", &mut state.numeric_field_errors);
+    let plot_hi = parse_opt(&state.lin_plot_max_draft, "fit.lr.range.input.plot_max", "Plot curve end X", &mut state.numeric_field_errors);
+    if matches!((plot_lo.or(lo), plot_hi.or(hi)), (Some(a), Some(b)) if a >= b) {
+        state
+            .numeric_field_errors
+            .insert(String::from("fit.lr.range.input.plot_order"), String::from("The curve start X must be strictly less than the curve end X."));
+    } else {
+        state.numeric_field_errors.remove("fit.lr.range.input.plot_order");
+    }
+    let seg_trimmed = state.lin_segments_draft.trim();
+    if seg_trimmed.is_empty() {
+        state.numeric_field_errors.remove("fit.lr.range.input.segments");
+    } else {
+        let max = curvebook_doc::LinearRegressionSpec::MAX_PLOT_SEGMENTS;
+        if seg_trimmed.parse::<usize>().ok().is_some_and(|n| (1..=max).contains(&n)) {
+            state.numeric_field_errors.remove("fit.lr.range.input.segments");
+        } else {
+            state
+                .numeric_field_errors
+                .insert(String::from("fit.lr.range.input.segments"), format!("Curve segments needs a whole number from 1 to {max}."));
+        }
+    }
+    render_numeric_field_errors(form, state, &LIN_RANGE_ERR_KEYS);
 }
 
 pub(super) struct OptionalNumericInputSpec<'a> {
@@ -440,14 +564,14 @@ pub(super) fn render_simple_logistic_design(
             });
         }
         if let Some(x_min) = sl.plot_x_min {
-            if let Some(new_min) = render_linear_numeric_input(
+            if let Some(new_min) = render_checkbox_paired_numeric_input(
                 row,
                 state,
                 &app.locale_preset,
                 NumericInputSpec {
                     salt: ("edit_sl_plot_xmin", sid),
                     widget_id: "edit.sl.plot_x_min",
-                    label: "",
+                    label: tr(locale, "simple_logistic.plot_x_min"),
                     current: x_min,
                     bounds: NumericBounds::AnyFinite,
                 },
@@ -470,14 +594,14 @@ pub(super) fn render_simple_logistic_design(
             });
         }
         if let Some(x_max) = sl.plot_x_max {
-            if let Some(new_max) = render_linear_numeric_input(
+            if let Some(new_max) = render_checkbox_paired_numeric_input(
                 row,
                 state,
                 &app.locale_preset,
                 NumericInputSpec {
                     salt: ("edit_sl_plot_xmax", sid),
                     widget_id: "edit.sl.plot_x_max",
-                    label: "",
+                    label: tr(locale, "simple_logistic.plot_x_max"),
                     current: x_max,
                     bounds: NumericBounds::AnyFinite,
                 },

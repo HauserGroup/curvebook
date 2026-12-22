@@ -136,6 +136,12 @@ fn sync_localized_fit_drafts(effective_nl: &NonlinearFitSpec, preset: &LocalePre
     };
     state.x_min_draft = xmin_str;
     state.x_max_draft = xmax_str;
+    state.compare_theoretical_draft = match effective_nl.effective_comparison() {
+        Some((_, curvebook_doc::ModelComparisonQuestion::ParameterEqualsTheoretical { theoretical_value, .. })) => {
+            format_fit_number(theoretical_value, preset)
+        }
+        _ => String::new(),
+    };
     state.initial_override_drafts.clear();
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
@@ -168,6 +174,7 @@ pub(super) fn sync_fit_modal_state(sync_ctx: FitSyncCtx<'_>, state: &mut FitModa
         state.show_method_reference = false;
         state.method_reference_focus = None;
         state.model_search.clear();
+        state.compare_search.clear();
         state.active_category_filter = None;
         state.last_scrolled_equation_id = None;
         state.hook_search_draft.clear();
@@ -239,6 +246,16 @@ fn check_draft_numeric_alerts(
         }
         if !state.x_max_draft.trim().is_empty() && parse_fit_number(&state.x_max_draft, preset).is_none() {
             record_blocking(format!("Range alert: X max (`{}`) must be a finite number.", state.x_max_draft.trim()));
+        }
+    }
+    if let Some((_, curvebook_doc::ModelComparisonQuestion::ParameterEqualsTheoretical { param, .. })) = nl.effective_comparison() {
+        let raw = state.compare_theoretical_draft.trim();
+        if raw.is_empty() {
+            if state.open_session_sheet_id.is_some() {
+                record_blocking(format!("Comparison alert on {param}: enter a finite numeric theoretical value."));
+            }
+        } else if parse_fit_number(raw, preset).is_none() {
+            record_blocking(format!("Comparison alert on {param}: theoretical value \u{201c}{raw}\u{201d} must be a finite number."));
         }
     }
     if state.custom_dsl_enabled
@@ -372,9 +389,12 @@ pub(super) fn compute_fit_alerts(
         alerts.push(msg);
     } else if let Some((method, curvebook_doc::ModelComparisonQuestion::AlternativeEquation { alternative_equation_id })) = nl.effective_comparison()
     {
+        let display_eq_name =
+            |id: &str| -> String { super::builtin_catalog().iter().find(|e| e.id == id).map_or_else(|| id.replace('_', " "), |e| e.name.clone()) };
+        let alt_name = display_eq_name(&alternative_equation_id);
         if nl.custom_dsl.is_none() && alternative_equation_id == nl.equation_id {
             let msg = format!(
-                "Comparison alert: alternative equation cannot be the same as the primary equation (`{alternative_equation_id}`). Select a different alternative equation on the Compare tab."
+                "Comparison alert: alternative equation cannot be the same as the primary equation ({alt_name}). Select a different alternative equation on the Compare tab."
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());
@@ -385,9 +405,9 @@ pub(super) fn compute_fit_alerts(
             curvebook_doc::ModelComparisonMethod::ExtraSumOfSquaresF | curvebook_doc::ModelComparisonMethod::LikelihoodRatioTest
         ) && (nl.custom_dsl.is_some() || curvebook_fit::builtin_nesting_relation(&nl.equation_id, &alternative_equation_id).is_none())
         {
+            let primary_name = if nl.custom_dsl.is_some() { String::from("Custom equation") } else { display_eq_name(&nl.equation_id) };
             let msg = format!(
-                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models (`{}` vs. `{alternative_equation_id}` are not nested). Switch to AICc or pick a nested equation.",
-                if nl.custom_dsl.is_some() { "custom_equation" } else { nl.equation_id.as_str() }
+                "Comparison alert: Extra-SS F-test and Likelihood Ratio Test require nested models ({primary_name} vs. {alt_name} are not nested). Switch to AICc or pick a nested equation."
             );
             if blocking.is_none() {
                 blocking = Some(msg.clone());

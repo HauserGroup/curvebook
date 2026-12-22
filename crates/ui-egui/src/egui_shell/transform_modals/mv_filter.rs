@@ -163,10 +163,13 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
                     push_select_transform_draft(&mut draft_spec, &filter_formula, target_arch, derived.clone(), intents);
                 }
             }
-            form.ui.horizontal(|row| {
-                if crate::egui_shell::ui_kit::secondary_button(row, tokens, None, crate::egui_shell::ui_kit::ButtonSpec::new("+ Add Predicate Rule"))
-                    .1
-                {
+            form.horizontal(|row| {
+                let add_spec = crate::egui_shell::ui_kit::ButtonSpec {
+                    widget_id: "edit.transform.mv_filter.add_rule",
+                    z_layer: crate::inspect::ZLayer::ModalDialog,
+                    ..crate::egui_shell::ui_kit::ButtonSpec::new("+ Add Filter Rule")
+                };
+                if crate::egui_shell::ui_kit::secondary_button(row.ui, tokens, Some(row.meta), add_spec).1 {
                     state.mv_filter.filter_rows.push(MvFilterPredicateRow {
                         left_col: 0,
                         op: String::from(">"),
@@ -176,34 +179,96 @@ pub(super) fn render_mv_filter_transform_body(form: &mut FormCtx<'_>, cx: &mut T
                 }
             });
             let mut rebuild_synth = false;
+            let mut remove_idx: Option<usize> = None;
             for (idx, pred) in state.mv_filter.filter_rows.iter_mut().enumerate() {
-                form.horizontal(|prow| {
+                form.horizontal_wrapped(|prow| {
                     let col_lbl = ds.map_or_else(|| format!("Col{}", pred.left_col + 1), |s| s.title_at(pred.left_col));
-                    if choice_pill(prow.ui, tokens, &col_lbl, false, true).clicked()
+                    let col_resp = choice_pill(prow.ui, tokens, &col_lbl, false, true);
+                    let col_acc = format!("Rule {} column: {col_lbl}", idx + 1);
+                    col_resp.widget_info({
+                        let acc = col_acc.clone();
+                        move || egui::WidgetInfo::labeled(egui::Role::Button, true, acc.clone())
+                    });
+                    prow.record_modal(&col_resp, &format!("edit.transform.mv_filter.row.{idx}.col"), "button", &col_acc, None, true);
+                    if col_resp.clicked()
                         && let Some(s) = ds
                     {
                         pred.left_col = (pred.left_col + 1) % s.archetype.column_count().max(1);
                     }
-                    for op in [">", ">=", "<", "<=", "=="] {
-                        if choice_pill(prow.ui, tokens, op, pred.op == op, true).clicked() {
-                            pred.op = op.to_owned();
+                    for (op_idx, op) in [">", ">=", "<", "<=", "==", "!="].iter().enumerate() {
+                        let active = pred.op == *op;
+                        let op_resp = choice_pill(prow.ui, tokens, op, active, true);
+                        let op_acc = format!("Rule {} operator {op}", idx + 1);
+                        op_resp.widget_info({
+                            let acc = op_acc.clone();
+                            move || egui::WidgetInfo::selected(egui::Role::RadioButton, true, active, acc.clone())
+                        });
+                        prow.record_response(
+                            &op_resp,
+                            crate::egui_shell::FrameInspectEntryInput::new(
+                                &format!("edit.transform.mv_filter.row.{idx}.op.{op_idx}"),
+                                "radio",
+                                &op_acc,
+                            )
+                            .value(Some(serde_json::json!(active))),
+                        );
+                        if op_resp.clicked() {
+                            pred.op = (*op).to_owned();
                         }
                     }
                     if prow.modal_checkbox(
                         &format!("edit.transform.mv_filter.row.{idx}.vs_var"),
-                        "vs Var",
+                        "Compare to variable",
                         pred.compare_variable,
                         &ControlEnablement::enabled(),
                     ) {
                         pred.compare_variable = !pred.compare_variable;
                     }
-                    let _ = crate::egui_shell::ui_kit::input_border_scope(prow.ui, tokens, |ui| {
-                        ui.add(crate::egui_shell::ui_kit::singleline_text_edit(&mut pred.right_value_or_col).hint_text("Value").desired_width(90.0))
+                    let val_resp = crate::egui_shell::ui_kit::input_border_scope(prow.ui, tokens, |ui| {
+                        ui.add_sized(
+                            egui::vec2(96.0, tokens.metrics.min_hit_target_pt),
+                            crate::egui_shell::ui_kit::singleline_text_edit(&mut pred.right_value_or_col)
+                                .id(egui::Id::unique(("edit.transform.mv_filter.row.value", idx)))
+                                .hint_text("Value"),
+                        )
                     });
-                    if choice_pill(prow.ui, tokens, "Build", false, true).clicked() {
+                    let val_acc = format!("Rule {} comparison value", idx + 1);
+                    val_resp.widget_info({
+                        let acc = val_acc.clone();
+                        move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, acc.clone())
+                    });
+                    prow.record_response(
+                        &val_resp,
+                        crate::egui_shell::FrameInspectEntryInput::new(&format!("edit.transform.mv_filter.row.{idx}.value"), "textbox", &val_acc)
+                            .value(Some(serde_json::json!(pred.right_value_or_col))),
+                    );
+                    let build_resp = choice_pill(prow.ui, tokens, "Apply Rule", false, true);
+                    let build_acc = format!("Apply rule {} to filter formula", idx + 1);
+                    build_resp.widget_info({
+                        let acc = build_acc.clone();
+                        move || egui::WidgetInfo::labeled(egui::Role::Button, true, acc.clone())
+                    });
+                    prow.record_modal(&build_resp, &format!("edit.transform.mv_filter.row.{idx}.build"), "button", &build_acc, None, true);
+                    if build_resp.clicked() {
                         rebuild_synth = true;
                     }
+                    let remove_wid = format!("edit.transform.mv_filter.row.{idx}.remove");
+                    let remove_tip = format!("Remove filter rule {}", idx + 1);
+                    let remove_spec = crate::egui_shell::ui_kit::ButtonSpec {
+                        widget_id: &remove_wid,
+                        tooltip: Some(&remove_tip),
+                        z_layer: crate::inspect::ZLayer::ModalDialog,
+                        ..crate::egui_shell::ui_kit::ButtonSpec::new("Remove")
+                    };
+                    if crate::egui_shell::ui_kit::secondary_button(prow.ui, tokens, Some(prow.meta), remove_spec).1 {
+                        remove_idx = Some(idx);
+                    }
                 });
+            }
+            if let Some(rm) = remove_idx
+                && rm < state.mv_filter.filter_rows.len()
+            {
+                state.mv_filter.filter_rows.remove(rm);
             }
             if rebuild_synth {
                 let synth = state

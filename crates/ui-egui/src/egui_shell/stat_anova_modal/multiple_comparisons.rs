@@ -186,7 +186,7 @@ pub(super) fn render_tab_multiple_comparisons(
                     let edit_w = (row.ui.available_width() - if state.selected_pairs_filter.is_empty() { 4.0 } else { 56.0 }).max(96.0);
                     let resp = super::super::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
                         ui.add_sized(
-                            [edit_w, 22.0],
+                            [edit_w, row.tokens.metrics.min_hit_target_pt],
                             super::super::ui_kit::singleline_text_edit(&mut state.selected_pairs_filter)
                                 .id_salt("edit.selected_pairs.filter")
                                 .hint_text("Filter column names..."),
@@ -215,7 +215,7 @@ pub(super) fn render_tab_multiple_comparisons(
             };
 
             const PAIRS_PER_ROW: usize = 2;
-            const ROW_H: f32 = 26.0;
+            const ROW_H: f32 = 28.0;
             let num_rows = pair_count.div_ceil(PAIRS_PER_ROW);
             let chosen_lookup: Option<std::collections::HashSet<(usize, usize)>> =
                 (chosen.len() > 16).then(|| chosen.iter().map(|&(a, b)| (a.min(b), a.max(b))).collect());
@@ -266,12 +266,16 @@ pub(super) fn render_tab_multiple_comparisons(
                                     let lbl_b = titles.get(col_b).map_or("Col", String::as_str);
                                     let chip_lbl = format!("{lbl_a} vs. {lbl_b}");
                                     let wid = format!("edit.selected_pair.{col_a}.{col_b}");
-                                    ui.allocate_ui_with_layout(egui::vec2(slot_w, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                        let mut slot = FormCtx::modal(ui, card_tokens, card_meta);
-                                        if slot.modal_seg_btn(&wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
-                                            intents.push(UiIntent::StatParams(StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
-                                        }
-                                    });
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(slot_w, card_tokens.metrics.min_hit_target_pt),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            let mut slot = FormCtx::modal(ui, card_tokens, card_meta);
+                                            if slot.modal_seg_btn(&wid, &chip_lbl, is_chosen, &ControlEnablement::enabled()) {
+                                                intents.push(UiIntent::StatParams(StatParamsIntent::ToggleSelectedPair { a: col_a, b: col_b }));
+                                            }
+                                        },
+                                    );
                                 }
                             });
                         }

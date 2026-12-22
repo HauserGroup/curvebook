@@ -30,11 +30,27 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
     form.ui.label(RichText::new("Row Pruning Options:").strong().color(tokens.text_primary));
     form.horizontal(|row| {
         row.ui.label("Keep every K rows:");
+        let min_pt = row.tokens.metrics.min_hit_target_pt;
         let can_dec = every_k > 1;
-        let minus =
-            row.ui.add_enabled(can_dec, crate::egui_shell::ui_kit::egui_button(row.ui, "-", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        row.record_modal(&minus, "edit.transform.prune.every_k.minus", "button", "-", None, can_dec);
-        if minus.clicked() {
+        let (_, minus_clicked) = crate::egui_shell::ui_kit::secondary_button(
+            row.ui,
+            row.tokens,
+            Some(row.meta),
+            crate::egui_shell::ui_kit::ButtonSpec {
+                widget_id: "edit.transform.prune.every_k.minus",
+                a11y_label_override: Some("Decrease keep-every-K-rows"),
+                tooltip_title: Some("Decrease keep-every-K-rows"),
+                tooltip: Some("Decrease the row-keeping interval by 1."),
+                enabled: can_dec,
+                disabled_reason: (!can_dec).then_some("Already at minimum interval (1 row)."),
+                tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
+                z_layer: crate::inspect::ZLayer::ModalDialog,
+                width: crate::egui_shell::ui_kit::ButtonWidth::Fixed(min_pt),
+                height: min_pt,
+                ..crate::egui_shell::ui_kit::ButtonSpec::new("\u{2212}")
+            },
+        );
+        if minus_clicked {
             let next_k = every_k.saturating_sub(1).max(1);
             state.transpose_prune.prune_every_k_rows = next_k;
             state.transpose_prune.prune_every_k_draft = next_k.to_string();
@@ -64,10 +80,25 @@ pub(super) fn render_prune_rows_body(form: &mut FormCtx<'_>, cx: &mut TransformM
         }
 
         let can_inc = every_k < 1000;
-        let plus =
-            row.ui.add_enabled(can_inc, crate::egui_shell::ui_kit::egui_button(row.ui, "+", crate::egui_shell::ui_kit::ButtonRole::Secondary, false));
-        row.record_modal(&plus, "edit.transform.prune.every_k.plus", "button", "+", None, can_inc);
-        if plus.clicked() {
+        let (_, plus_clicked) = crate::egui_shell::ui_kit::secondary_button(
+            row.ui,
+            row.tokens,
+            Some(row.meta),
+            crate::egui_shell::ui_kit::ButtonSpec {
+                widget_id: "edit.transform.prune.every_k.plus",
+                a11y_label_override: Some("Increase keep-every-K-rows"),
+                tooltip_title: Some("Increase keep-every-K-rows"),
+                tooltip: Some("Increase the row-keeping interval by 1."),
+                enabled: can_inc,
+                disabled_reason: (!can_inc).then_some("Already at maximum interval (1000 rows)."),
+                tooltip_mode: crate::egui_shell::ui_kit::TooltipMode::ModalAlwaysOpen,
+                z_layer: crate::inspect::ZLayer::ModalDialog,
+                width: crate::egui_shell::ui_kit::ButtonWidth::Fixed(min_pt),
+                height: min_pt,
+                ..crate::egui_shell::ui_kit::ButtonSpec::new("+")
+            },
+        );
+        if plus_clicked {
             let next_k = (every_k + 1).min(1000);
             state.transpose_prune.prune_every_k_rows = next_k;
             state.transpose_prune.prune_every_k_draft = next_k.to_string();

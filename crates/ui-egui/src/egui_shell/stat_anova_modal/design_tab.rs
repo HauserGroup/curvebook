@@ -67,8 +67,8 @@ fn render_design_controls_left(
     intents: &mut PendingUiIntents,
 ) {
     form.section_title_with_tooltip(
-        tr(rc.locale, "stat_params.section.datasets"),
-        "Select which data columns (groups) are included in this statistical test.",
+        tr(rc.locale, "stat_params.tab.experimental_design"),
+        "Choose parametric vs. nonparametric assumptions, subject matching, and log-scale analysis.",
     );
     let is_lognormal = matches!(
         rc.anova.method,
@@ -230,7 +230,11 @@ fn render_design_right_pane(form: &mut FormCtx<'_>, rc: &TabRenderCtx<'_>, reml_
     );
     draw_experimental_design_schematic(form, rc, reml_active, intents);
 
-    form.ui.add_space(8.0);
+    form.ui.add_space(form.tokens.metrics.space_md);
+    form.section_title_with_tooltip(
+        tr(rc.locale, "stat_params.section.datasets"),
+        "Select which data columns (groups) are included in this statistical test.",
+    );
     let source_sheet_id = rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref());
     let selected_sets = rc.ep.draft.as_ref().map_or(&[][..], |d| d.selected_data_sets.as_slice());
     super::super::stats_modals::render_dataset_checklist_with_title(form, rc.doc, source_sheet_id, selected_sets, false, intents);
@@ -279,14 +283,14 @@ fn draw_experimental_design_schematic(form: &mut FormCtx<'_>, rc: &TabRenderCtx<
                 Pos2::new(cols_x[1], plot.top() + plot.height() * offsets[1]),
                 Pos2::new(cols_x[2], plot.top() + plot.height() * offsets[2]),
             ];
-            let line_col = if reml_active && s_idx == 1 { form.tokens.link_red } else { form.tokens.accent };
+            let line_col = if reml_active && s_idx == 1 { form.tokens.error } else { form.tokens.accent };
             form.ui.painter().line_segment([pts[0], pts[1]], Stroke::new(1.5, line_col));
             if !(reml_active && s_idx == 1) {
                 form.ui.painter().line_segment([pts[1], pts[2]], Stroke::new(1.5, line_col));
             }
             for (c_idx, pt) in pts.iter().enumerate() {
                 if reml_active && s_idx == 1 && c_idx == 2 {
-                    form.ui.painter().circle_stroke(*pt, 4.0, Stroke::new(1.4, form.tokens.link_red));
+                    form.ui.painter().circle_stroke(*pt, 4.0, Stroke::new(1.4, form.tokens.error));
                 } else {
                     form.ui.painter().circle_filled(*pt, 4.0, palette[c_idx]);
                 }
@@ -341,7 +345,7 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
 
     form.section_title_with_tooltip(
         "Repeated-Measures Sphericity & Mixed-Effects REML",
-        "Control sphericity correction (Geisser-Greenhouse) or REML mixed-effects modeling for repeated measures and missing values.",
+        "Control sphericity correction (Greenhouse\u{2013}Geisser) or REML mixed-effects modeling for repeated measures and missing values.",
     );
     if form.modal_checkbox_with_definition(
         "edit.sphericity.geisser_greenhouse",
@@ -409,10 +413,13 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
 
     form.ui.add_space(6.0);
     let (rows, cols, _) = source_table_shape(rc.doc, rc.ep.draft.as_ref().and_then(|d| d.source_sheet_id.as_ref()).or(Some(rc.result_sheet_id)));
+    let df_label = match rc.anova.df_method {
+        MixedModelDfMethod::KenwardRoger => tr(rc.locale, "stat_params.rm.df_kenward_roger"),
+        MixedModelDfMethod::Satterthwaite => tr(rc.locale, "stat_params.rm.df_satterthwaite"),
+    };
     let info = if reml_active {
         format!(
-            "Mixed-Effects REML active ({:?}): {rows} rows x {cols} groups (classical sphericity & Tukey/Dunnett/Games\u{2013}Howell disabled)",
-            rc.anova.df_method
+            "Mixed-Effects REML active ({df_label}): {rows} rows \u{00d7} {cols} groups (classical sphericity & Tukey/Dunnett/Games\u{2013}Howell disabled)",
         )
     } else {
         format!("Subject blocks: {rows} matched rows across {cols} conditions")

@@ -117,7 +117,7 @@ pub(super) fn render_contingency_design(
     form.ui.add_space(6.0);
     form.section_title_with_tooltip(
         "2×2 Effect-Size CI Methods",
-        "Confidence interval estimators computed automatically by the engine for proportions, odds ratios, and relative risks in 2×2 tables.",
+        "Confidence interval estimators computed automatically for proportions, odds ratios, and relative risks in 2×2 tables.",
     );
     let or_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_odds_ratio_checked || c.compute_odds_and_risk_ratios, "Baptista-Pike");
     let rr_ci_en = r6_contingency_ci_selector(rows, cols, ep.contingency_relative_risk_checked || c.compute_odds_and_risk_ratios, "Koopman");
@@ -141,12 +141,12 @@ pub(super) fn render_contingency_design(
             let inner = egui::Frame::NONE
                 .fill(bg)
                 .stroke(egui::Stroke::new(1.0, border))
-                .corner_radius(egui::CornerRadius::same(4))
-                .inner_margin(egui::Vec2::new(8.0, 4.0))
+                .corner_radius(egui::CornerRadius::same(row.tokens.metrics.radius_sm))
+                .inner_margin(egui::Vec2::new(row.tokens.metrics.space_md, row.tokens.metrics.space_xs))
                 .show(row.ui, |ui| {
                     ui.label(egui::RichText::new(label).size(row.tokens.metrics.font_ui_small_pt).color(text_color));
                 });
-            let tip = en.disabled_reason.as_deref().unwrap_or("Read-only indicator: computed automatically by the engine for 2×2 tables.");
+            let tip = en.disabled_reason.as_deref().unwrap_or("Read-only indicator: computed automatically for 2×2 tables.");
             let resp = inner.response.on_hover_ui(|ui| {
                 ui.add(egui::Label::new(tip).wrap());
             });
@@ -168,7 +168,7 @@ pub(super) fn render_cmh_design(
 ) {
     let mut form = FormCtx::modal(ui, tokens, meta);
     form.section_title_with_tooltip(
-        "Cochran-Mantel-Haenszel Chi-Square Test",
+        "Cochran\u{2013}Mantel\u{2013}Haenszel Chi-Square Test",
         "Test association across stratified 2×2 tables while controlling for a confounding stratum variable.",
     );
     if let Some(cc) = form.radio_grid(
@@ -187,7 +187,7 @@ pub(super) fn render_cmh_design(
     form.ui.add_space(4.0);
     form.ui.label(
         egui::RichText::new(
-            "Reports both corrected and uncorrected CMH chi-square, common Mantel-Haenszel OR with Robins-Breslow-Greenland CI, and Breslow-Day/Tarone homogeneity test.",
+            "Reports both corrected and uncorrected CMH chi-square, common Mantel\u{2013}Haenszel OR with Robins\u{2013}Breslow\u{2013}Greenland CI, and Breslow\u{2013}Day/Tarone homogeneity test.",
         )
         .small()
         .color(form.tokens.text_muted),
