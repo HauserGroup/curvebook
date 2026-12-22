@@ -131,13 +131,13 @@ Preserves high-volume metadata currently dropped during `.prism` and `.pzfx` cle
 - [ ] **`.pzfx` formatting metadata:** Preserve `YColumn@Scientific="1"`, rich-text `<U>` (underline) and `<Font Color="#RRGGBB">` in `pzfx/richtext.rs`, and `<XAdvancedColumn>` time display formatting alongside numeric `<XColumn>`.
 
 ### R34.13 Wire safe `R23.3`–`R23.6` desktop GUI controls (User Equation Library, constraints and stats options)
-Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from Parked `R23.3`–`R23.6`) · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: codex · Status: in progress — claimed: codex, 2026-12-22, branch feature/R34.13-wire-r23-desktop-gui-controls · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from Parked `R23.3`–`R23.6`) · Depends on: none · Gate: post-Beta (non-blocking)
 
 Surfaces already-implemented headless `R23.3`–`R23.6` capabilities that require straightforward modal controls without complex layout risk (leaving the interactive GLM/Cox `ModelFormulaSpec` builder and Theoretical Distribution Plotting UI parked).
 
-- [ ] **User Equation Library & relational constraints (`fit_modal/`):** Add User Equation Library picker, save, clone-from-builtin, and delete controls (`fit.listUserEquations`, `fit.getUserEquation`, `fit.saveUserEquation`, `fit.deleteUserEquation`, `fit.cloneBuiltinEquation`) in `fit_modal/model_data.rs`, and add `NonlinearFitSpec::relational_constraints` rows in `fit_modal/constrain_initial.rs`.
-- [ ] **Survival, Factorial, PCA & Clustering modal options (`stats_modals/`):** Expose KM/Cox `event_code`, `censored_code`, `treat_other_as`, and `ratio_median_ci` in `model_formula.rs`; expose Factorial ANOVA `comparison_family_mode`, `preselected_pairs`, and `fit_reml_on_missing`; expose PCA `retention_rule` and `parallel_analysis_seed`; expose Clustering `consensus_optimal_k`, `kmeans_algorithm`, `cluster_direction`, and `cut_height` in `factorial_mv.rs`.
-- [ ] **Verification:** Add `catalog.tsv` keys and five-stage `WorkflowRun` desktop tests covering saved user equations and the wired statistical options.
+- [x] **User Equation Library & relational constraints (`fit_modal/`):** Add User Equation Library picker, save, clone-from-builtin, and delete controls (`fit.listUserEquations`, `fit.getUserEquation`, `fit.saveUserEquation`, `fit.deleteUserEquation`, `fit.cloneBuiltinEquation`) in `fit_modal/model_data.rs`, and add `NonlinearFitSpec::relational_constraints` rows in `fit_modal/constrain_initial.rs`.
+- [x] **Survival, Factorial, PCA & Clustering modal options (`stats_modals/`):** Expose KM/Cox `event_code`, `censored_code`, `treat_other_as`, and `ratio_median_ci` in `model_formula.rs`; expose Factorial ANOVA `comparison_family_mode`, `preselected_pairs`, and `fit_reml_on_missing`; expose PCA `retention_rule` and `parallel_analysis_seed`; expose Clustering `consensus_optimal_k`, `kmeans_algorithm`, `cluster_direction`, and `cut_height` in `factorial_mv.rs`.
+- [x] **Verification:** Add `catalog.tsv` keys and five-stage `WorkflowRun` desktop tests covering saved user equations and the wired statistical options.
 
 ### R34.15 Linear `ReplicateFitMode`, contingency ratios and safe archive live recompute
 Owner: open · Status: partial (PR #527 landed linear ReplicateFitMode and contingency ratios; .prism corpus promotion deferred pending local .prism corpus run) · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from `R24.3` and `.prism` interop) · Depends on: none · Gate: post-Beta (non-blocking)

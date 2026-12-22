@@ -8,6 +8,7 @@ mod hook_picker;
 mod model_data;
 mod output;
 mod range_weight;
+mod user_equations;
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -32,6 +33,7 @@ use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 pub(crate) use helpers::collect_sheet_active_x_values;
 pub use hook_picker::render_hook_constant_modal;
 pub use output::{FitCiChoice, fit_ci_hover_help};
+pub(crate) use user_equations::apply_fit_user_equation_intent;
 
 use compare::{FitCompareTabCtx, render_fit_compare_tab};
 use constrain_initial::{render_fit_constrain_tab, render_fit_initial_tab};
@@ -220,6 +222,7 @@ pub struct FitModalEguiState {
     pub compare_theoretical_draft: String,
     pub active_category_filter: Option<EquationCategory>,
     pub last_scrolled_equation_id: Option<String>,
+    pub last_builtin_equation_id: Option<String>,
     pub custom_equation_draft: String,
     pub custom_dsl_enabled: bool,
     pub hook_search_draft: String,
@@ -236,6 +239,16 @@ pub struct FitModalEguiState {
     pub lower_bound_drafts: BTreeMap<String, String>,
     pub upper_bound_drafts: BTreeMap<String, String>,
     pub constant_drafts: BTreeMap<String, String>,
+    pub relational_margin_drafts: Vec<String>,
+    pub user_equations: Vec<curvebook_engine::UserEquationEntry>,
+    pub user_equations_loaded: bool,
+    pub selected_user_equation_id: Option<String>,
+    pub user_eq_name_draft: String,
+    pub user_eq_id_draft: String,
+    pub user_eq_category_draft: String,
+    pub user_eq_overwrite: bool,
+    pub user_eq_status_message: Option<String>,
+    pub user_eq_error_message: Option<String>,
     pub saved_default_spec: Option<AnalysisSpec>,
     pub output_advanced_open: bool,
     pub weight_advanced_open: bool,
@@ -257,6 +270,7 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.compare_theoretical_draft.clear();
     state.active_category_filter = None;
     state.last_scrolled_equation_id = None;
+    state.last_builtin_equation_id = None;
     state.hook_search_draft.clear();
     state.custom_dsl_enabled = false;
     state.custom_equation_draft.clear();
@@ -267,6 +281,15 @@ pub(crate) fn reset_session_drafts(state: &mut FitModalEguiState) {
     state.lower_bound_drafts.clear();
     state.upper_bound_drafts.clear();
     state.constant_drafts.clear();
+    state.relational_margin_drafts.clear();
+    state.user_equations_loaded = false;
+    state.selected_user_equation_id = None;
+    state.user_eq_name_draft.clear();
+    state.user_eq_id_draft.clear();
+    state.user_eq_category_draft.clear();
+    state.user_eq_overwrite = false;
+    state.user_eq_status_message = None;
+    state.user_eq_error_message = None;
     state.output_advanced_open = false;
     state.weight_advanced_open = false;
     state.show_method_reference = false;
@@ -412,6 +435,7 @@ pub fn render_fit_modal(
                     fit.equation_id = alt_id;
                     fit.custom_dsl = None;
                     fit.parameter_rules.clear();
+                    fit.relational_constraints.clear();
                     sync_summary_parameter_for_fit(fit, &state.dsl_compile_cache);
                 });
                 state.custom_dsl_enabled = false;

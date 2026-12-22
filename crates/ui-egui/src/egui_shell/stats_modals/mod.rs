@@ -161,6 +161,7 @@ pub(crate) fn apply_saved_default_to_create_spec(doc: &curvebook_doc::ProjectDoc
             a.custom_dsl.clone_from(&f.custom_dsl);
             if !same_equation {
                 a.parameter_rules.clone_from(&f.parameter_rules);
+                a.relational_constraints.clone_from(&f.relational_constraints);
             }
             a.mv_group_columns.clone_from(&f.mv_group_columns);
             a.mv_x_columns.clone_from(&f.mv_x_columns);

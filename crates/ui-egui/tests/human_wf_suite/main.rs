@@ -18,5 +18,6 @@ mod human_wf_51_58;
 mod human_wf_59_65;
 mod human_wf_extract_roles;
 mod human_wf_import_export;
+mod human_wf_user_equations_and_options;
 mod workflow_run_failure_png;
 mod xlsx_live_link_wf;

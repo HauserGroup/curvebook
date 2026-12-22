@@ -1069,7 +1069,14 @@ fn render_stat_design_tab(
         AnalysisKind::Survival(surv) => render_survival_design(ui, rcx, state, spec, surv),
         AnalysisKind::Contingency(c) => render_contingency_design(ui, ContingencyDesignCtx { doc, ep, spec, c }, rcx.tokens, rcx.meta, rcx.intents),
         AnalysisKind::Multivariate(mv) => {
-            render_multivariate_design_controls(ui, MultivariateDesignCtx { doc, ep, spec, mv }, rcx.tokens, rcx.meta, rcx.intents);
+            render_multivariate_design_controls(
+                ui,
+                MultivariateDesignCtx { doc, ep, spec, mv, locale_preset: &rcx.app.locale_preset },
+                state,
+                rcx.tokens,
+                rcx.meta,
+                rcx.intents,
+            );
         }
         _ => render_misc_stats_design(ui, rcx, state, spec),
     }
@@ -1160,5 +1167,6 @@ fn render_stat_rm_tab(
         }
         render_df_method_picker(form.ui, spec, f.df_method, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
         render_cov_structure_picker(form.ui, spec, f.residual_covariance, &fac_reml_ctrl_en, form.tokens, form.meta, intents);
+        super::factorial_mv::render_factorial_reml_on_missing(&mut form, spec, f, &fac_reml_ctrl_en, intents);
     }
 }

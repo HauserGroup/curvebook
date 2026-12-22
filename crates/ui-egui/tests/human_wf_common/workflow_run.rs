@@ -403,6 +403,15 @@ impl WorkflowRun {
         Self::start_with_adapters(wf_id, clipboard, Arc::new(StubPlatformFileDialogAdapter::new()))
     }
 
+    /// Start a five-stage GUI workflow test for `wf_id` from an empty `UiApp` confined to `workdir`
+    /// (for tests exercising file-backed libraries such as `UserEquationLibrary` without touching user config).
+    pub fn start_with_workdir(wf_id: &str, workdir: &std::path::Path) -> Result<Self, String> {
+        let mut run = Self::start(wf_id);
+        let policy = curvebook_engine::ExternalPathPolicy::workdir(workdir).map_err(|e| e.to_string())?;
+        run.harness.driver.state_mut().app.session_mut().set_path_policy(policy);
+        Ok(run)
+    }
+
     /// Start a five-stage GUI workflow test for `wf_id` wired to OS-boundary clipboard and file-dialog stubs.
     #[must_use]
     pub fn start_with_adapters(wf_id: &str, clipboard: Arc<StubPlatformClipboardAdapter>, file_dialog: Arc<StubPlatformFileDialogAdapter>) -> Self {

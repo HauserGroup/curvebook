@@ -563,3 +563,248 @@ fn retarget_picker_table_structure_summary_spells_out_dimensions_and_localizes()
     let cand_lbl = format_retarget_candidate_label(&doc, &SheetId::new("xy-rep"), "Dose response", TableKind::Xy, "en");
     assert_eq!(cand_lbl, "Dose response \u{2014} XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
 }
+
+#[test]
+fn survival_km_and_cox_expose_status_coding_and_reject_duplicate_codes() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{SurvivalAnalysisSpec, SurvivalOtherValuePolicy};
+
+    let (doc, mv_id) = make_mv_doc(&["Time", "Status", "Group", "Age"]);
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+
+    // 1. Kaplan-Meier exposes event_code, censored_code, treat_other_as, ratio_median_ci
+    let mut app_km = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc.clone()));
+    let km_spec = AnalysisSpec::new(
+        "res-km",
+        mv_id.clone(),
+        AnalysisKind::Survival(SurvivalAnalysisSpec::KaplanMeier {
+            log_rank_mantel_cox: true,
+            gehan_breslow_wilcoxon: false,
+            trend_test: false,
+            asymmetrical_greenwood_ci: true,
+            multiplicity: Default::default(),
+            mv_time_column: Some(0),
+            mv_status_column: Some(1),
+            mv_group_column: Some(2),
+            event_code: Some(1.0),
+            censored_code: Some(1.0), // duplicate code must trigger validation error
+            treat_other_as: SurvivalOtherValuePolicy::Exclude,
+            ratio_median_ci: true,
+            mv_status_columns: Vec::new(),
+            mv_group_columns: Vec::new(),
+            compute_rmst: false,
+            rmst_horizon: None,
+        }),
+    )
+    .unwrap();
+    app_km.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-km") };
+    app_km.canvas_dialogs.edit_params =
+        EditAnalysisParametersState { draft: Some(km_spec), active_tab: String::from("experimental_design"), ..Default::default() };
+
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let mut state = StatsModalsEguiState::default();
+    let mut meta = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_km, &mut state, &tokens, &mut meta, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    for wid in [
+        "edit.km.ratio_median_ci",
+        "edit.surv.event_code",
+        "edit.surv.censored_code",
+        "edit.surv.other.exclude",
+        "edit.surv.other.censor",
+        "edit.surv.other.event",
+    ] {
+        assert!(meta.find_by_widget_id(wid).is_some(), "KM modal must expose `{wid}`");
+    }
+    assert!(state.numeric_field_errors.contains_key("edit.surv.code_conflict"), "identical event/censored codes must block OK");
+
+    // 2. Cox PH exposes event_code, censored_code, treat_other_as
+    let mut app_cox = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc));
+    let cox_spec = AnalysisSpec::new(
+        "res-cox",
+        mv_id,
+        AnalysisKind::Survival(SurvivalAnalysisSpec::CoxProportionalHazards {
+            time_column: 0,
+            status_column: 1,
+            predictor_columns: vec![3],
+            reference_levels: Vec::new(),
+            tie_method: Default::default(),
+            formula: None,
+            covariate_profiles: Vec::new(),
+            nested_comparison: None,
+            emit_cox_snell_residuals: false,
+            ci_method: Default::default(),
+            event_code: Some(2.0),
+            censored_code: Some(0.0),
+            treat_other_as: SurvivalOtherValuePolicy::Censor,
+        }),
+    )
+    .unwrap();
+    app_cox.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-cox") };
+    app_cox.canvas_dialogs.edit_params =
+        EditAnalysisParametersState { draft: Some(cox_spec), active_tab: String::from("experimental_design"), ..Default::default() };
+    let mut state_cox = StatsModalsEguiState::default();
+    let mut meta_cox = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_cox = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_cox, &mut state_cox, &tokens, &mut meta_cox, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    for wid in ["edit.surv.event_code", "edit.surv.censored_code", "edit.surv.other.exclude", "edit.surv.other.censor", "edit.surv.other.event"] {
+        assert!(meta_cox.find_by_widget_id(wid).is_some(), "Cox modal must expose `{wid}`");
+    }
+    assert!(!state_cox.numeric_field_errors.contains_key("edit.surv.code_conflict"), "distinct event/censored codes must be valid");
+}
+
+#[test]
+fn pca_clustering_and_factorial_modals_expose_wired_options_and_validation() {
+    use super::super::{FrameInspectMeta, PendingUiIntents, Tokens};
+    use super::{StatsModalsEguiState, render_stat_params_modal};
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use curvebook_doc::{
+        ClusterDirection, FactorialComparisonFamilyMode, GroupedTable, KMeansAlgorithm, MultiplicityMethod, MultivariateSpec, PcaRetentionRule,
+        RepeatedMeasuresDesign, SubcolumnMode,
+    };
+
+    let (doc_mv, mv_id) = make_mv_doc(&["X1", "X2", "X3", "X4"]);
+    let raw = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 900.0))), ..Default::default() };
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+
+    // 1. PCA: retention_rule + parallel_analysis_seed
+    let mut app_pca = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv.clone()));
+    let pca_spec = AnalysisSpec::new(
+        "res-pca",
+        mv_id.clone(),
+        AnalysisKind::Multivariate(MultivariateSpec::Pca {
+            standardize: true,
+            parallel_analysis_seed: Some(77),
+            pcr_outcome_column: None,
+            retention_rule: PcaRetentionRule::CumulativeVariancePercent(85.0),
+            emit_extra_matrices: false,
+        }),
+    )
+    .unwrap();
+    app_pca.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-pca") };
+    app_pca.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(pca_spec), ..Default::default() };
+    let mut st_pca = StatsModalsEguiState::default();
+    let mut meta_pca = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_pca = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_pca, &mut st_pca, &tokens, &mut meta_pca, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    for wid in ["edit.pca.parallel_seed", "edit.pca.retention_rule", "edit.pca.retention.cum_var_val"] {
+        assert!(meta_pca.find_by_widget_id(wid).is_some(), "PCA modal must expose `{wid}`");
+    }
+
+    // 2. Clustering: cluster_direction, cut_height (negative rejected), kmeans_algorithm, consensus_optimal_k
+    let mut app_cl = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_mv));
+    let cl_spec = AnalysisSpec::new(
+        "res-cl",
+        mv_id,
+        AnalysisKind::Multivariate(MultivariateSpec::Clustering {
+            k_means_k: Some(3),
+            distance: Default::default(),
+            linkage: Default::default(),
+            k_sweep_max: Some(6),
+            consensus_optimal_k: true,
+            kmeans_algorithm: KMeansAlgorithm::HartiganWong,
+            cluster_direction: ClusterDirection::Both,
+            cut_height: Some(-1.0), // negative cut height must block OK
+            emit_anova_tab: false,
+        }),
+    )
+    .unwrap();
+    app_cl.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-cl") };
+    app_cl.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(cl_spec), ..Default::default() };
+    let mut st_cl = StatsModalsEguiState::default();
+    let mut meta_cl = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_cl = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_cl, &mut st_cl, &tokens, &mut meta_cl, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    for wid in [
+        "edit.cluster.dir.rows",
+        "edit.cluster.dir.cols",
+        "edit.cluster.dir.both",
+        "edit.cluster.cut_height",
+        "edit.cluster.kmeans_alg.lloyd",
+        "edit.cluster.kmeans_alg.hartigan_wong",
+        "edit.cluster.kmeans_alg.macqueen",
+        "edit.cluster.consensus_optimal_k",
+    ] {
+        assert!(meta_cl.find_by_widget_id(wid).is_some(), "Clustering modal must expose `{wid}`");
+    }
+    assert!(st_cl.numeric_field_errors.contains_key("edit.cluster.cut_height_neg"), "negative cut_height must populate numeric_field_errors");
+
+    // 3. Factorial ANOVA: fit_reml_on_missing on RM tab + comparison_family_mode & preselected_pairs on Comparisons tab
+    let mut doc_grp = ProjectDocument::new("Fac Test").unwrap();
+    let grp = DataSheet::new("grp-1", "Two-Way", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(3), 2, 2).unwrap())).unwrap();
+    doc_grp.add_data_sheet(grp).unwrap();
+    let mut app_fac = crate::UiApp::from_session(curvebook_engine::Session::from_document(doc_grp));
+    let mut fac = FactorialAnovaSpec {
+        repeated_measures: RepeatedMeasuresDesign::RowFactorMatched,
+        fit_reml_on_missing: true,
+        comparison_family_mode: FactorialComparisonFamilyMode::PreselectedPairs,
+        preselected_pairs: vec![(0, 1)],
+        ..Default::default()
+    };
+    fac.multiplicity.method = MultiplicityMethod::Dunnett { control_column: 0 };
+    let fac_spec = AnalysisSpec::new("res-fac", "grp-1", AnalysisKind::FactorialAnova(fac)).unwrap();
+    app_fac.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-fac") };
+    app_fac.canvas_dialogs.edit_params = EditAnalysisParametersState {
+        draft: Some(fac_spec),
+        paired_or_matched: true,
+        active_tab: String::from("repeated_measures"),
+        ..Default::default()
+    };
+    let mut st_fac = StatsModalsEguiState::default();
+    let mut meta_rm = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_rm = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_fac, &mut st_fac, &tokens, &mut meta_rm, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    assert!(meta_rm.find_by_widget_id("edit.fac.fit_reml_on_missing").is_some(), "Factorial RM tab must expose fit_reml_on_missing");
+
+    st_fac.active_tab = String::from("multiple_comparisons");
+    let mut meta_mc = FrameInspectMeta::default();
+    for _ in 0..2 {
+        meta_mc = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            let _ = render_stat_params_modal(ui.ctx(), &app_fac, &mut st_fac, &tokens, &mut meta_mc, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+    }
+    for wid in [
+        "edit.fac.comparison_family_mode",
+        "edit.fac.preselected.0.a",
+        "edit.fac.preselected.0.b",
+        "edit.fac.preselected.0.remove",
+        "edit.fac.preselected.add",
+    ] {
+        assert!(meta_mc.find_by_widget_id(wid).is_some(), "Factorial Comparisons tab must expose `{wid}`");
+    }
+    assert!(
+        st_fac.numeric_field_errors.contains_key("edit.fac.preselected_pairs"),
+        "PreselectedPairs + Dunnett conflict must populate numeric_field_errors"
+    );
+}
