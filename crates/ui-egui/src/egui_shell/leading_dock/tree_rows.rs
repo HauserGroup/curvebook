@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use curvebook_doc::{LayoutItem, ProjectDocument, SheetId, SheetSection};
+use curvebook_doc::{LayoutItem, ProjectDocument, SheetId, SheetSection, TableKind};
 use egui::{Align, Color32, CornerRadius, FontId, Id, Key, Layout, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Vec2};
 use serde_json::json;
 
@@ -483,6 +483,30 @@ pub(super) const fn should_show_nav_row_icon(section: SheetSection, mixed_contex
     mixed_context || matches!(section, SheetSection::Graphs)
 }
 
+/// Map a data-table [`TableKind`] to its Navigator/Family icon (`R10.65`), matching the
+/// Welcome Hub gallery (`welcome_hub/gallery/mod.rs`).
+#[must_use]
+pub const fn data_sheet_table_kind_icon(kind: TableKind) -> IconId {
+    match kind {
+        TableKind::Xy => IconId::ScatterCurve,
+        TableKind::Column | TableKind::Grouped => IconId::BarChart,
+        TableKind::Survival => IconId::SurvivalSteps,
+        TableKind::PartsOfWhole => IconId::ChartDonut,
+        TableKind::Contingency | TableKind::MultipleVariables | TableKind::Nested => IconId::Table,
+    }
+}
+
+/// Resolve the Navigator/Family icon for a sheet row (`Graphs` use per-plot icons, `Data` uses
+/// per-[`TableKind`] icons in mixed-type views, other sections use their section icon).
+#[must_use]
+pub(super) fn nav_sheet_icon_id(doc: &ProjectDocument, section: SheetSection, sheet_id: &SheetId) -> IconId {
+    match section {
+        SheetSection::Data => doc.data_sheet(sheet_id).map_or_else(|| sheet_section_icon(section), |ds| data_sheet_table_kind_icon(ds.kind())),
+        SheetSection::Graphs => doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon),
+        SheetSection::Info | SheetSection::Analyses | SheetSection::Layouts => sheet_section_icon(section),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint_nav_sheet_icon(
     painter: &egui::Painter,
@@ -494,11 +518,7 @@ pub(super) fn paint_nav_sheet_icon(
     enabled: bool,
     tone: NavIconTone,
 ) {
-    let icon_id = if section == SheetSection::Graphs {
-        doc.graph_sheet(sheet_id).map_or(IconId::ScatterCurve, graph_sheet_icon)
-    } else {
-        sheet_section_icon(section)
-    };
+    let icon_id = nav_sheet_icon_id(doc, section, sheet_id);
     // Section colour lives on the group header and dock rail; rows use neutral ink at rest,
     // `text_strong` for quiet Family current-focus, and `selected_accent_text()` on primary
     // `active_bg` selection so icon contrast stays >= 4.5:1 Light/Dark and >= 7:1 HighContrast.

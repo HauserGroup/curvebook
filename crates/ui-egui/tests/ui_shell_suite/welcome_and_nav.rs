@@ -852,11 +852,11 @@ fn r10_41_navigator_and_family_previews_use_shared_table_kind_labels_including_p
     let mut driver = ShellFixture::driver_at(app, 1440.0, 720.0);
     assert_clean_parity(&driver, "parts_of_whole navigator default")?;
     assert!(driver.state().app.family_open);
-    for (wid, expected_prefix) in [("family.node.pow-1", "Data (Parts of Whole)"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
+    for (wid, exp) in [("family.node.pow-1", "Parts of Whole table · 4 rows, 1 column"), ("family.node.g-pow", "Graph (Parts of Whole)")] {
         driver.hover_widget_id(wid)?;
         let preview = driver.frame_meta().find_by_widget_id("family.hover_preview").ok_or_else(|| format!("missing hover preview for {wid}"))?;
         let summary = preview.value.as_ref().and_then(|v| v.get("summary")).and_then(|s| s.as_str()).unwrap_or("");
-        assert!(summary.contains(expected_prefix) && !summary.contains("PartsOfWhole"), "{wid}: got `{summary}`");
+        assert!(summary.contains(exp) && !summary.contains("PartsOfWhole"), "{wid}: got `{summary}`");
     }
     assert_clean_parity(&driver, "parts_of_whole family hover preview")?;
     Ok(())

@@ -84,7 +84,10 @@ pub(super) fn format_result_cell_semantic_with_se(
                 if let Some(p) = prefix {
                     out.push_str(p);
                 }
-                out.push_str(&curvebook_doc::format_with_decimal_places(*value, d));
+                // Snap IEEE-754 near-zero floating-point noise (e.g. `4.441e-16` in Dependency /
+                // Hougaard |g1|) to exact unsigned zero for fixed-decimal display (`R10.65`).
+                let display_val = if d <= 10 && value.abs() < 1e-12 { 0.0 } else { *value };
+                out.push_str(&curvebook_doc::format_with_decimal_places(display_val, d));
                 if let Some(u) = units.as_deref().filter(|u| !u.is_empty()) {
                     out.push(' ');
                     out.push_str(u);

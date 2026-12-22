@@ -244,16 +244,128 @@ pub(super) fn render_table_selection_studio(
     render_table_linked_regions_and_format_section(ui, doc, ds, &ctx_in, meta, intents);
 }
 
+fn count_localized_noun(n: usize, is_en: bool, en_singular: &str, en_plural: &str, loc_singular: &str, loc_plural: &str) -> String {
+    let noun = if is_en {
+        if n == 1 { en_singular } else { en_plural }
+    } else if n == 1 {
+        loc_singular
+    } else {
+        loc_plural
+    };
+    format!("{n} {noun}")
+}
+
+fn format_subcolumn_structure(
+    rows_lbl: &str,
+    cols: usize,
+    mode: SubcolumnMode,
+    use_column_noun_when_single: bool,
+    locale: &str,
+    is_en: bool,
+) -> String {
+    let ds_lbl =
+        count_localized_noun(cols, is_en, "data set", "data sets", tr(locale, "welcome.field.datasets"), tr(locale, "welcome.field.datasets"));
+    if let SubcolumnMode::RawReplicates(n) = mode
+        && n > 1
+    {
+        let reps_lbl = count_localized_noun(
+            n,
+            is_en,
+            "replicate",
+            "replicates",
+            tr(locale, "transform.extract.role.replicate"),
+            tr(locale, "subcol.mode.raw_replicates"),
+        );
+        format!("{rows_lbl}, {ds_lbl}, {reps_lbl}")
+    } else if mode.is_pre_summarized() {
+        let mode_lbl = subcolumn_mode_label(locale, mode).replace(" / ", "/");
+        format!("{rows_lbl}, {ds_lbl} ({mode_lbl})")
+    } else if use_column_noun_when_single {
+        let cols_lbl = count_localized_noun(cols, is_en, "column", "columns", tr(locale, "table.column"), tr(locale, "import_preview.unit.columns"));
+        format!("{rows_lbl}, {cols_lbl}")
+    } else {
+        format!("{rows_lbl}, {ds_lbl}")
+    }
+}
+
+/// Format a [`DataSheet`]'s table type and structure clearly without ambiguous `"R×C"` shorthand
+/// (`R10.65`, `V8.5`).
+///
+/// Examples:
+/// - `"XY table · 20 rows, 7 data sets, 3 replicates"`
+/// - `"XY table · 20 rows, 7 data sets (Mean/SD)"`
+/// - `"Column table · 20 rows, 7 columns"`
+#[must_use]
+pub fn format_data_sheet_structure_summary(ds: &DataSheet, locale: &str) -> String {
+    let is_en = crate::i18n::normalize_locale(locale) == "en";
+    let kind_lbl = table_kind_label(locale, ds.kind());
+    let table_word = if is_en { "table" } else { tr(locale, "import_preview.table_generic") };
+    let rows_lbl = count_localized_noun(
+        ds.archetype.row_count(),
+        is_en,
+        "row",
+        "rows",
+        tr(locale, "inspector.drill_back.row"),
+        tr(locale, "import_preview.unit.rows"),
+    );
+    let cols = ds.archetype.column_count();
+
+    let structure = match &ds.archetype {
+        TableArchetype::Xy(t) => format_subcolumn_structure(&rows_lbl, cols, t.y_subcolumn_mode, false, locale, is_en),
+        TableArchetype::Column(t) => format_subcolumn_structure(&rows_lbl, cols, t.subcolumn_mode, true, locale, is_en),
+        TableArchetype::Grouped(t) => format_subcolumn_structure(&rows_lbl, cols, t.subcolumn_mode, false, locale, is_en),
+        TableArchetype::Nested(t) => {
+            let groups_lbl = count_localized_noun(cols, is_en, "group", "groups", tr(locale, "plate.group.label"), tr(locale, "plate.group.label"));
+            let subcols = t.groups.first().map_or(0, |g| g.biological_unit_count());
+            let uniform = subcols > 1 && t.groups.iter().all(|g| g.biological_unit_count() == subcols);
+            if uniform {
+                let sub_lbl = count_localized_noun(
+                    subcols,
+                    is_en,
+                    "subcolumn",
+                    "subcolumns",
+                    tr(locale, "table.column"),
+                    tr(locale, "import_preview.unit.columns"),
+                );
+                format!("{rows_lbl}, {groups_lbl}, {sub_lbl}")
+            } else {
+                format!("{rows_lbl}, {groups_lbl}")
+            }
+        }
+        TableArchetype::Survival(_) => {
+            let cohorts_lbl =
+                count_localized_noun(cols, is_en, "cohort", "cohorts", tr(locale, "welcome.field.datasets"), tr(locale, "welcome.field.datasets"));
+            format!("{rows_lbl}, {cohorts_lbl}")
+        }
+        TableArchetype::MultipleVariables(_) => {
+            let vars_lbl =
+                count_localized_noun(cols, is_en, "variable", "variables", tr(locale, "table.column"), tr(locale, "import_preview.unit.columns"));
+            format!("{rows_lbl}, {vars_lbl}")
+        }
+        TableArchetype::Contingency(_) | TableArchetype::PartsOfWhole(_) => {
+            let cols_lbl =
+                count_localized_noun(cols, is_en, "column", "columns", tr(locale, "table.column"), tr(locale, "import_preview.unit.columns"));
+            format!("{rows_lbl}, {cols_lbl}")
+        }
+    };
+
+    format!("{kind_lbl} {table_word} \u{00b7} {structure}")
+}
+
 /// Paint a quiet, uniform metadata badge (`surface_recessed` fill, `radius_sm`, subtle hairline
 /// border, `text_primary` label) shared by table summary, excluded-cell count, and read-only mode
-/// readouts (`V1.2`, `V7.8`).
+/// readouts (`V1.2`, `V7.8`). Wraps gracefully when narrow so longer readouts never clip.
 fn paint_quiet_meta_badge(ui: &mut egui::Ui, tokens: &crate::egui_shell::Tokens, text: &str) -> egui::Response {
     let m = tokens.metrics;
     let font = FontId::proportional(m.font_ui_small_pt);
-    let galley = ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, tokens.text_primary));
     let pad_x = m.space_md;
     let pad_y = (m.space_xs * 0.75).max(3.0);
-    let badge_w = (galley.size().x + pad_x * 2.0).min(ui.available_width().max(40.0));
+    let avail_w = ui.available_width().max(40.0);
+    let max_text_w = (avail_w - pad_x * 2.0).max(24.0);
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, tokens.text_primary));
+    job.wrap = egui::text::TextWrapping { max_width: max_text_w, ..Default::default() };
+    let galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+    let badge_w = (galley.size().x + pad_x * 2.0).min(avail_w);
     let badge_h = (galley.size().y + pad_y * 2.0).max(22.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(badge_w, badge_h), Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -283,13 +395,16 @@ fn render_table_summary_and_excluded_pill(
 ) {
     let locale = tokens.locale;
     let doc = app.document();
-    let arch_label = table_kind_label(locale, ds.kind());
-    let meta_text = format!("{}  ·  {} × {}", arch_label, ds.archetype.row_count(), ds.archetype.column_count());
+    let meta_text = format_data_sheet_structure_summary(ds, locale);
     let excluded_count = excluded_cache.data_sheet_excluded_count(doc, app.mutation_seq(), &ds.id);
 
     ui.horizontal_wrapped(|row| {
         row.spacing_mut().item_spacing = Vec2::new(tokens.metrics.space_xs, tokens.metrics.space_xs);
-        let _ = paint_quiet_meta_badge(row, tokens, &meta_text);
+        let meta_resp = paint_quiet_meta_badge(row, tokens, &meta_text);
+        let meta_a11y = meta_text.clone();
+        meta_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Label, true, meta_a11y.clone()));
+        FormCtx::workspace(row, tokens, meta)
+            .record_response(&meta_resp, crate::egui_shell::FrameInspectEntryInput::new("inspector.table.structure_summary", "status", &meta_text));
         if excluded_count > 0 {
             let pill_title = tr(tokens.locale, "inspector.table.excluded_cells");
             let pill_label = format!("{pill_title}: {excluded_count}");
@@ -864,5 +979,44 @@ mod tests {
         ]);
         let summary = localized_selection_summary("en", &multi_rev);
         assert!(summary.starts_with("5 "), "expected 5 discontiguous cells, got {summary:?}");
+    }
+
+    #[test]
+    fn format_data_sheet_structure_summary_spells_out_type_rows_datasets_and_subcolumns() -> Result<(), Box<dyn std::error::Error>> {
+        use curvebook_doc::{ColumnDesignHint, ColumnTable, GroupedTable, NestedTable, SurvivalTable, XyTable};
+
+        let xy_rep = DataSheet::new(SheetId::new("ds-xy-rep"), "Dose", TableArchetype::Xy(XyTable::new(SubcolumnMode::RawReplicates(3), 7, 20)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&xy_rep, "en"), "XY table \u{00b7} 20 rows, 7 data sets, 3 replicates");
+
+        let xy_sum = DataSheet::new(SheetId::new("ds-xy-sum"), "Summary", TableArchetype::Xy(XyTable::new(SubcolumnMode::MeanSd, 7, 20)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&xy_sum, "en"), "XY table \u{00b7} 20 rows, 7 data sets (Mean/SD)");
+
+        let xy_single = DataSheet::new(SheetId::new("ds-xy-1"), "Single", TableArchetype::Xy(XyTable::new(SubcolumnMode::Single, 1, 1)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&xy_single, "en"), "XY table \u{00b7} 1 row, 1 data set");
+
+        let col_single =
+            DataSheet::new(SheetId::new("ds-col"), "Groups", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 7, 20)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&col_single, "en"), "Column table \u{00b7} 20 rows, 7 columns");
+
+        let col_sem = DataSheet::new(
+            SheetId::new("ds-col-sem"),
+            "MeanSEM",
+            TableArchetype::Column(ColumnTable::new_with_subcolumns(ColumnDesignHint::PrecomputedError, SubcolumnMode::MeanSem, 3, 12)?),
+        )?;
+        assert_eq!(format_data_sheet_structure_summary(&col_sem, "en"), "Column table \u{00b7} 12 rows, 3 data sets (Mean/SEM)");
+
+        let grp =
+            DataSheet::new(SheetId::new("ds-grp"), "TwoWay", TableArchetype::Grouped(GroupedTable::new(SubcolumnMode::RawReplicates(2), 4, 6)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&grp, "en"), "Grouped table \u{00b7} 6 rows, 4 data sets, 2 replicates");
+
+        let surv = DataSheet::new(SheetId::new("ds-surv"), "KM", TableArchetype::Survival(SurvivalTable::new(2, 15)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&surv, "en"), "Survival table \u{00b7} 15 rows, 2 cohorts");
+
+        let nested = DataSheet::new(SheetId::new("ds-nest"), "Nested", TableArchetype::Nested(NestedTable::new(2, 3, 5)?))?;
+        assert_eq!(format_data_sheet_structure_summary(&nested, "en"), "Nested table \u{00b7} 5 rows, 2 groups, 3 subcolumns");
+
+        // Never use heavy bullet `•` (V8.5).
+        assert!(!format_data_sheet_structure_summary(&xy_rep, "en").contains('•'));
+        Ok(())
     }
 }

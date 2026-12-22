@@ -35,6 +35,7 @@ use crate::workspace_nav::NavigatorNestingMode;
 pub(super) use context_menu::build_delete_confirm_state;
 pub(crate) use context_menu::render_navigator_delete_confirm_modal;
 pub use state::{NavigatorContextMenuState, NavigatorDeleteConfirmState, NavigatorKindChip, NavigatorTreeNode, collect_visible_sheet_ids};
+pub use tree_rows::data_sheet_table_kind_icon;
 
 use context_menu::render_navigator_context_menu;
 use drag_drop::finalize_drag_state;
@@ -193,7 +194,8 @@ pub fn render_leading_dock(
         let visible_nodes = collect_visible_nav_nodes(Some(ui.ctx()), app, state);
 
         let show_family_body = ctx_in.layout.family_visible && app.family_open && inner_h >= 220.0;
-        let family_bar_h = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xs + tokens.metrics.stroke_thin_pt;
+        let family_bar_h =
+            tokens.metrics.stroke_thin_pt + tokens.metrics.space_xs * 2.0 + tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
         let splitter_h = if show_family_body { tokens.metrics.splitter_visual_w } else { 0.0 };
         let family_h = if show_family_body {
             let nav_needed_h = estimate_navigator_needed_height(app, state, &visible_nodes, tokens);
@@ -465,7 +467,9 @@ pub(super) fn section_toolbar_ink(section: SheetSection) -> ToolbarIconInk {
 
 fn render_rail_icon_button(ui: &mut egui::Ui, app: &UiApp, spec: RailIconButtonSpec<'_>, tokens: &Tokens, meta: &mut FrameInspectMeta) -> Response {
     let RailIconButtonSpec { widget_id, icon, tooltip, command_id, selected, enabled } = spec;
-    let rail_btn_sz = tokens.metrics.min_hit_target_pt + tokens.metrics.space_xxs;
+    // Match `nav.collapse_rail` (`min_hit_target_pt`, 24×24 pt) so expanding/collapsing Navigator
+    // never changes the toggle button's size or vertical center in the 32 pt header band (`R10.65`).
+    let rail_btn_sz = tokens.metrics.min_hit_target_pt;
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(rail_btn_sz), if enabled { Sense::click() } else { Sense::hover() });
     let is_expand_toggle = matches!(icon, RailIconKind::Expand { .. });
     crate::egui_shell::ui_kit::paint_interactive_chrome(
