@@ -78,6 +78,7 @@ pub mod result;
 pub mod result_builder;
 pub mod schema;
 pub mod shared;
+pub mod table_format;
 pub mod warned;
 
 pub use analysis::{
@@ -202,6 +203,9 @@ pub use schema::{
     null_schema, nullable_schema, number_schema, object_schema, one_of_schema, project_document_schema, ref_schema, string_schema,
 };
 pub use shared::SharedVec;
+pub use table_format::{
+    CellAlignmentRange, CellHorizontalAlignment, CellRowRange, MAX_FORMAT_METADATA_RANGES, TableColumnTarget, TableFormatMetadata, XTimeDisplayFormat,
+};
 pub use warned::Warned;
 
 pub(crate) const fn default_true() -> bool {

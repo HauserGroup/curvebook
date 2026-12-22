@@ -122,13 +122,13 @@ Closes data-table, Info-sheet, and external live-link workflow gaps across `crat
 - [ ] **External live-link re-authorization & wizard fidelity:** Add a desktop UI action to re-authorize persisted external CSV/TSV links after reopening a `.curvebook` file (`UnauthorizedExternal` in `cmd/project.rs`), pass `missing_tokens_draft`, `filter_predicate_draft`, and `block_reshape` into live-link specs in `import_wizard/wizard_stages/steps.rs`, support arbitrary 2-column live-link unstacking (`unstack_value_column`), expose thousands-separator parsing in GUI, and persist Import Wizard presets across restarts.
 
 ### R34.10 Close interchange file import fidelity drops
-Owner: open · Status: todo · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
+Owner: open · Status: in progress — claimed: codex, 2026-12-22, branch feature/R34.10-interchange-import-fidelity · Was: spec-vs-code gap audit 2026-12-14 · Depends on: none · Gate: post-Beta (non-blocking)
 
 Preserves high-volume metadata currently dropped during `.prism` and `.pzfx` clean-room import in `crates/format`.
 
-- [ ] **`.prism` analysis notes & layouts:** Import `analyses/<uid>/floating_notes/*.json` into `ResultSheet::floating_notes`, and rebuild multi-panel `LayoutSheet`s from `layouts/<uid>/sheet.json` `linkedGraphSheets` when `preview.png` is absent.
-- [ ] **`.prism` cell & info metadata:** Preserve `xDataSetFormat == "date_se"` secondary error column, `cellAttributes` (`SCI_NOTATION`, `SECTION_TITLE`), `cellAlignments`, `subColumnTitleType`, `dateTimeConversion.zeroDate`, `pairwiseComparisonsDataUid`, and Info `alertText`.
-- [ ] **`.pzfx` formatting metadata:** Preserve `YColumn@Scientific="1"`, rich-text `<U>` (underline) and `<Font Color="#RRGGBB">` in `pzfx/richtext.rs`, and `<XAdvancedColumn>` time display formatting alongside numeric `<XColumn>`.
+- [x] **`.prism` analysis notes & layouts:** Import `analyses/<uid>/floating_notes/*.json` into `ResultSheet::floating_notes`, and rebuild multi-panel `LayoutSheet`s from `layouts/<uid>/sheet.json` `linkedGraphSheets` when `preview.png` is absent.
+- [x] **`.prism` cell & info metadata:** Preserve `xDataSetFormat == "date_se"` secondary error column, `cellAttributes` (`SCI_NOTATION`, `SECTION_TITLE`), `cellAlignments`, `subColumnTitleType`, `dateTimeConversion.zeroDate`, `pairwiseComparisonsDataUid`, and Info `alertText`.
+- [x] **`.pzfx` formatting metadata:** Preserve `YColumn@Scientific="1"`, rich-text `<U>` (underline) and `<Font Color="#RRGGBB">` in `pzfx/richtext.rs`, and `<XAdvancedColumn>` time display formatting alongside numeric `<XColumn>`.
 
 ### R34.13 Wire safe `R23.3`–`R23.6` desktop GUI controls (User Equation Library, constraints and stats options)
 Owner: codex · Status: in progress — claimed: codex, 2026-12-22, branch feature/R34.13-wire-r23-desktop-gui-controls · Was: spec-vs-code gap audit 2026-12-14 (promoted safe subset from Parked `R23.3`–`R23.6`) · Depends on: none · Gate: post-Beta (non-blocking)

@@ -11,6 +11,8 @@
 //! - ISO-8601 extended calendar date format (`YYYY-MM-DD`) validated structurally with static
 //!   per-month day bounds and zero Gregorian leap-year or calendar arithmetic (`AGENTS.md` §1).
 
+use std::borrow::Cow;
+
 use curvebook_doc::{ConstantValue, FloatingNote};
 use curvebook_palette::Rgba8;
 
@@ -289,15 +291,17 @@ pub(crate) fn pzfx_element_to_plain_text(el: &XmlElement) -> String {
 struct FontContext {
     bold: bool,
     italic: bool,
+    underline: bool,
     superscript: bool,
     subscript: bool,
     symbol_font: bool,
+    color: Option<Rgba8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RtToken {
-    Open(&'static str),
-    Close(&'static str),
+    Open(Cow<'static, str>),
+    Close(Cow<'static, str>),
     Text(String),
 }
 
@@ -328,34 +332,40 @@ impl RichTextConverter {
         }
 
         let mut next = ctx;
-        let mut open_tags: Vec<&'static str> = Vec::new();
-        let mut close_tags: Vec<&'static str> = Vec::new();
+        let mut open_tags: Vec<Cow<'static, str>> = Vec::new();
+        let mut close_tags: Vec<Cow<'static, str>> = Vec::new();
 
         if local.eq_ignore_ascii_case("b") || local.eq_ignore_ascii_case("strong") {
             if !next.bold {
                 next.bold = true;
-                open_tags.push("<b>");
-                close_tags.push("</b>");
+                open_tags.push(Cow::Borrowed("<b>"));
+                close_tags.push(Cow::Borrowed("</b>"));
             }
         } else if local.eq_ignore_ascii_case("i") || local.eq_ignore_ascii_case("em") {
             if !next.italic {
                 next.italic = true;
-                open_tags.push("<i>");
-                close_tags.push("</i>");
+                open_tags.push(Cow::Borrowed("<i>"));
+                close_tags.push(Cow::Borrowed("</i>"));
+            }
+        } else if local.eq_ignore_ascii_case("u") {
+            if !next.underline {
+                next.underline = true;
+                open_tags.push(Cow::Borrowed("<u>"));
+                close_tags.push(Cow::Borrowed("</u>"));
             }
         } else if local.eq_ignore_ascii_case("sup") {
             if !next.superscript {
                 next.superscript = true;
                 next.subscript = false;
-                open_tags.push("<sup>");
-                close_tags.push("</sup>");
+                open_tags.push(Cow::Borrowed("<sup>"));
+                close_tags.push(Cow::Borrowed("</sup>"));
             }
         } else if local.eq_ignore_ascii_case("sub") {
             if !next.subscript {
                 next.subscript = true;
                 next.superscript = false;
-                open_tags.push("<sub>");
-                close_tags.push("</sub>");
+                open_tags.push(Cow::Borrowed("<sub>"));
+                close_tags.push(Cow::Borrowed("</sub>"));
             }
         } else if local.eq_ignore_ascii_case("font") {
             apply_font_element_attrs(el, &mut next, &mut open_tags, &mut close_tags);
@@ -363,7 +373,7 @@ impl RichTextConverter {
 
         let open_pos = self.tokens.len();
         for tag in &open_tags {
-            self.tokens.push(RtToken::Open(tag));
+            self.tokens.push(RtToken::Open(tag.clone()));
         }
         let content_start = self.tokens.len();
 
@@ -374,7 +384,7 @@ impl RichTextConverter {
                 self.tokens.truncate(open_pos);
             } else {
                 self.has_formatting = true;
-                for tag in close_tags.iter().rev() {
+                for tag in close_tags.into_iter().rev() {
                     self.tokens.push(RtToken::Close(tag));
                 }
             }
@@ -400,31 +410,49 @@ impl RichTextConverter {
     }
 }
 
-fn apply_font_element_attrs(el: &XmlElement, ctx: &mut FontContext, open_tags: &mut Vec<&'static str>, close_tags: &mut Vec<&'static str>) {
+fn apply_font_element_attrs(el: &XmlElement, ctx: &mut FontContext, open_tags: &mut Vec<Cow<'static, str>>, close_tags: &mut Vec<Cow<'static, str>>) {
     if let Some(face) = attr_ci(el, "face").or_else(|| attr_ci(el, "name")).or_else(|| attr_ci(el, "family")) {
         ctx.symbol_font = is_symbol_font_face(face);
     }
+    if let Some(raw_color) = attr_ci(el, "color")
+        && let Some(rgba) = parse_pzfx_color(raw_color)
+        && ctx.color != Some(rgba)
+    {
+        ctx.color = Some(rgba);
+        let open = if rgba.a == 255 {
+            format!("<color=#{:02X}{:02X}{:02X}>", rgba.r, rgba.g, rgba.b)
+        } else {
+            format!("<color=#{:02X}{:02X}{:02X}{:02X}>", rgba.r, rgba.g, rgba.b, rgba.a)
+        };
+        open_tags.push(Cow::Owned(open));
+        close_tags.push(Cow::Borrowed("</color>"));
+    }
     if !ctx.bold && (attr_ci_is_truthy(el, "bold") || attr_ci(el, "weight").is_some_and(|w| w.trim().eq_ignore_ascii_case("bold"))) {
         ctx.bold = true;
-        open_tags.push("<b>");
-        close_tags.push("</b>");
+        open_tags.push(Cow::Borrowed("<b>"));
+        close_tags.push(Cow::Borrowed("</b>"));
     }
     if !ctx.italic && (attr_ci_is_truthy(el, "italic") || attr_ci(el, "style").is_some_and(|s| s.trim().eq_ignore_ascii_case("italic"))) {
         ctx.italic = true;
-        open_tags.push("<i>");
-        close_tags.push("</i>");
+        open_tags.push(Cow::Borrowed("<i>"));
+        close_tags.push(Cow::Borrowed("</i>"));
+    }
+    if !ctx.underline && attr_ci_is_truthy(el, "underline") {
+        ctx.underline = true;
+        open_tags.push(Cow::Borrowed("<u>"));
+        close_tags.push(Cow::Borrowed("</u>"));
     }
     if (attr_ci_is_truthy(el, "super") || attr_ci_is_truthy(el, "superscript")) && !ctx.superscript {
         ctx.superscript = true;
         ctx.subscript = false;
-        open_tags.push("<sup>");
-        close_tags.push("</sup>");
+        open_tags.push(Cow::Borrowed("<sup>"));
+        close_tags.push(Cow::Borrowed("</sup>"));
     }
     if (attr_ci_is_truthy(el, "sub") || attr_ci_is_truthy(el, "subscript")) && !ctx.subscript {
         ctx.subscript = true;
         ctx.superscript = false;
-        open_tags.push("<sub>");
-        close_tags.push("</sub>");
+        open_tags.push(Cow::Borrowed("<sub>"));
+        close_tags.push(Cow::Borrowed("</sub>"));
     }
 }
 
@@ -904,7 +932,7 @@ mod tests {
         assert_eq!(
             res,
             ConvertedRichText {
-                markup: String::from("<b><i>K</i><sub>d</sub></b> = 10<sup>-6</sup> μM <b>α</b> + x + β\nLine 2"),
+                markup: String::from("<b><i>K</i><sub>d</sub></b> = 10<sup>-6</sup> μM <b>α</b> + x + <color=#FF0000>β</color>\nLine 2"),
                 plain: String::from("Kd = 10-6 μM α + x + β\nLine 2"),
                 has_formatting: true,
             }

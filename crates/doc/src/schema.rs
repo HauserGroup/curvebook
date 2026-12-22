@@ -1064,6 +1064,7 @@ fn data_sheet_schema() -> SchemaNode {
             ("exclusion_notes", array_schema(ref_schema("CellExclusionNote"))),
             ("plate_well_origins", array_schema(ref_schema("PlateCellOrigin"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
+            ("format_metadata", nullable_schema(ref_schema("TableFormatMetadata"))),
         ],
         &["id", "title", "archetype", "frozen", "info_sheet_id", "linked_regions", "floating_notes", "color_tag"],
         false,
@@ -1082,6 +1083,7 @@ fn info_sheet_schema() -> SchemaNode {
             ("floating_notes", floating_notes_array_schema()),
             ("color_tag", nullable_schema(ref_schema("Rgba8"))),
             ("origin", nullable_schema(ref_schema(SheetOrigin::schema_name()))),
+            ("alert_text", nullable_schema(string_schema().with_max_length(crate::ids::MAX_FLOATING_NOTE_BODY_BYTES as u64))),
         ],
         &["id", "title", "linked_data_sheets", "constants", "notes_markdown", "floating_notes", "color_tag"],
         false,
@@ -1384,6 +1386,7 @@ pub fn project_document_schema() -> SchemaNode {
     .with_def("CellCoord", cell_coord_schema())
     .with_def("CellExclusionNote", cell_exclusion_note_schema())
     .with_def("PlateCellOrigin", plate_cell_origin_schema())
+    .with_def("TableFormatMetadata", crate::table_format::table_format_metadata_schema())
     .with_def("LinkedDataRegion", linked_data_region_schema())
     .with_def("TableArchetype", table_archetype_schema())
     .with_def("InfoConstant", info_constant_schema())

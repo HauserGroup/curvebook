@@ -26,6 +26,7 @@ use curvebook_format_core::zip::{BoundedByteCounter, ZipEntryClass, ZipIndex, Zi
 use curvebook_format_pzfx::{allocate_valid_unique_sheet_id, clamp_title};
 
 mod external;
+mod format_meta;
 mod legacy;
 mod meta_index;
 

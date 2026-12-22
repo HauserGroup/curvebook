@@ -697,6 +697,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                 let mut exclusion_notes: Option<Vec<CellExclusionNote>> = None;
                 let mut plate_well_origins: Option<Vec<PlateCellOrigin>> = None;
                 let mut origin: Option<Option<curvebook_doc::SheetOrigin>> = None;
+                let mut format_metadata: Option<Option<curvebook_doc::TableFormatMetadata>> = None;
 
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
@@ -726,6 +727,14 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                                 Some(map.next_value_seed(BoundedTypedSeed::<Vec<PlateCellOrigin>>::new(self.0, MAX_SHEET_CELLS, max_total))?);
                         }
                         "origin" => origin = Some(map.next_value()?),
+                        "format_metadata" => {
+                            let max_total = MAX_ROWS.saturating_mul(4).saturating_add(curvebook_doc::MAX_FORMAT_METADATA_RANGES.saturating_mul(4));
+                            format_metadata = Some(map.next_value_seed(BoundedTypedSeed::<Option<curvebook_doc::TableFormatMetadata>>::new(
+                                self.0,
+                                MAX_ROWS.max(curvebook_doc::MAX_FORMAT_METADATA_RANGES),
+                                max_total,
+                            ))?);
+                        }
                         _ => {
                             self.0.dom_budget.charge(0, key.len().saturating_add(64)).map_err(serde::de::Error::custom)?;
                             let _ = map.next_value_seed(BoundedValueSeed(&mut self.0.dom_budget))?;
@@ -745,6 +754,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for LegacyDataSheetSeed<'_> {
                     exclusion_notes: exclusion_notes.unwrap_or_default(),
                     plate_well_origins: plate_well_origins.unwrap_or_default(),
                     origin: origin.unwrap_or(None),
+                    format_metadata: format_metadata.unwrap_or(None),
                 };
                 sheet.validate_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;
                 sheet.validate_finite_metadata_with_mode(self.0.validation_mode, &mut self.0.warnings).map_err(serde::de::Error::custom)?;

@@ -398,6 +398,11 @@ fn write_info_sheet_entry(
     obj.insert(String::from("title"), encode_rich_text_value(&info.title));
     obj.insert(String::from("experimentDate"), Value::String(experiment_date));
     obj.insert(String::from("notesText"), encode_rich_text_value(&info.notes_markdown));
+    if let Some(ref alert) = info.alert_text
+        && !alert.trim().is_empty()
+    {
+        obj.insert(String::from("alertText"), encode_rich_text_value(alert));
+    }
     obj.insert(String::from("constants"), Value::Array(constants_arr));
     obj.insert(String::from("uiState"), json!({ "columnNamesWidth": 150, "columnValuesWidth": 250, "constantPanelProportion": 0.4 }));
     obj.insert(String::from("selectedCellsRange"), json!({ "startCell": { "row": 0, "column": 0 }, "endCell": { "row": 0, "column": 0 } }));

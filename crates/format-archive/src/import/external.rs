@@ -3,15 +3,17 @@ use std::collections::{BTreeMap, HashSet};
 use serde_json::Value;
 
 use curvebook_doc::{
-    Cell, CellValue, ConstantValue, DataSheet, FloatingNote, MAX_DATA_SETS, MAX_FLOATING_NOTES_PER_SHEET, MAX_ROWS, MAX_SHEET_CELLS, MAX_SUBCOLUMNS,
-    ProjectDocument, RectPt, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind, VariableRole, XColumnMode,
-    default_column_label,
+    Cell, CellValue, ConstantValue, DataSheet, FloatingNote, MAX_DATA_SETS, MAX_FLOATING_NOTE_BODY_BYTES, MAX_FLOATING_NOTES_PER_SHEET, MAX_ROWS,
+    MAX_SHEET_CELLS, MAX_SUBCOLUMNS, ProjectDocument, SequenceProgression, SheetId, SubcolumnMode, SurvivalTable, TableArchetype, TableKind,
+    VariableRole, XColumnMode, default_column_label, truncate_utf8_to_bytes,
 };
 
+use super::format_meta::build_external_format_metadata;
 use crate::schema::{
-    ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson,
-    FLOATING_NOTE_COLORS, IdLookup, parse_archive_color, parse_note_position, parse_rich_text_value, parse_strict_iso8601_date, resolve_sheet_title,
+    ArchiveIdIndex, ExternalDataSetJson, ExternalDataSheetJson, ExternalDocumentIndex, ExternalInfoSheetJson, ExternalSubColumnTitlesJson, IdLookup,
+    parse_strict_iso8601_date, resolve_sheet_title,
 };
+use crate::schema_meta::{parse_floating_note_json, parse_sheet_cell_alignments};
 use curvebook_format_core::archive::{BoundedJsonOutcome, parse_bounded_json_outcome};
 use curvebook_format_core::csv::{CsvOptions, parse_cell_token, parse_delimited_records};
 use curvebook_format_core::error::{BoundedImportWarnings, FormatError, ImportWarning, ImportWarningKind};
@@ -26,7 +28,7 @@ use super::MAX_PROJECT_CELLS;
 use super::legacy::accumulate_project_cells;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OffsetSubcolMapping {
+pub(super) enum OffsetSubcolMapping {
     Direct,
     /// `.prism` `[col0 = Y, col1 = +Err, col2 = -Err]` -> CurveBook `[Mean, -Err, +Err]`.
     SwapHighLowOffsets,
@@ -36,11 +38,11 @@ enum OffsetSubcolMapping {
 }
 
 #[derive(Debug, Clone)]
-struct ResolvedFormatPlan {
-    kind: TableKind,
-    subcolumn_mode: SubcolumnMode,
-    csv_stride: usize,
-    offset_mapping: OffsetSubcolMapping,
+pub(super) struct ResolvedFormatPlan {
+    pub(super) kind: TableKind,
+    pub(super) subcolumn_mode: SubcolumnMode,
+    pub(super) csv_stride: usize,
+    pub(super) offset_mapping: OffsetSubcolMapping,
 }
 
 fn resolve_data_sheet_path(id_index: &ArchiveIdIndex, sheet_uid: &str, warnings: &mut BoundedImportWarnings) -> Option<String> {
@@ -62,6 +64,32 @@ fn resolve_data_sheet_path(id_index: &ArchiveIdIndex, sheet_uid: &str, warnings:
                     ImportWarningKind::MissingMetadata,
                     sheet_uid,
                     format!("ambiguous `sheet.json` paths for data sheet `{sheet_uid}` ({} candidates); skipping table", candidates.len()),
+                )
+            });
+            None
+        }
+    }
+}
+
+fn resolve_table_csv_path(id_index: &ArchiveIdIndex, table_uid: &str, sheet_uid: &str, warnings: &mut BoundedImportWarnings) -> Option<String> {
+    match id_index.find_table_csv(table_uid) {
+        IdLookup::Found(p) => Some(p),
+        IdLookup::Missing => {
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    table_uid,
+                    format!("data table `{table_uid}` for sheet `{sheet_uid}` has no matching `data.csv`; skipping table"),
+                )
+            });
+            None
+        }
+        IdLookup::Ambiguous(candidates) => {
+            warnings.push_with(|| {
+                ImportWarning::new(
+                    ImportWarningKind::MissingMetadata,
+                    table_uid,
+                    format!("ambiguous `data.csv` paths for table `{table_uid}` ({} candidates); skipping table", candidates.len()),
                 )
             });
             None
@@ -130,28 +158,8 @@ pub(super) fn import_external_data_sheet(
         return Ok(None);
     };
 
-    let csv_path = match id_index.find_table_csv(table_uid) {
-        IdLookup::Found(p) => p,
-        IdLookup::Missing => {
-            warnings.push_with(|| {
-                ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    table_uid,
-                    format!("data table `{table_uid}` for sheet `{sheet_uid}` has no matching `data.csv`; skipping table"),
-                )
-            });
-            return Ok(None);
-        }
-        IdLookup::Ambiguous(candidates) => {
-            warnings.push_with(|| {
-                ImportWarning::new(
-                    ImportWarningKind::MissingMetadata,
-                    table_uid,
-                    format!("ambiguous `data.csv` paths for table `{table_uid}` ({} candidates); skipping table", candidates.len()),
-                )
-            });
-            return Ok(None);
-        }
+    let Some(csv_path) = resolve_table_csv_path(id_index, table_uid, sheet_uid, warnings) else {
+        return Ok(None);
     };
 
     // Resolve row titles, X dataset, Y datasets, and optional subcolumn titles by whole-stem ID.
@@ -231,28 +239,27 @@ pub(super) fn import_external_data_sheet(
     let sid = warnings.with_scratch(|buf| allocate_valid_unique_sheet_id(Some(sheet_uid), "data", idx + 1, used_ids, buf));
     let title = warnings.with_scratch(|buf| clamp_title(&raw_title, sid.as_str(), buf));
 
-    let archetype = warnings.with_scratch(|buf| {
-        build_external_archetype(
-            &ExternalBuildInput {
-                sheet_meta: &sheet_meta,
-                plan: &plan,
-                records: &records,
-                csv_opts: &csv_opts,
-                x_csv_cols,
-                x_mode,
-                row_titles_set: row_titles_set.as_ref(),
-                x_set: x_set.as_ref(),
-                y_sets: &y_sets,
-                subcol_titles: subcol_titles.as_ref(),
-                sheet_uid,
-            },
-            buf,
-        )
-    })?;
+    let sheet_alignments = parse_sheet_cell_alignments(&sheet_val, remaining_attr_ranges, true)?;
+    let build_input = ExternalBuildInput {
+        sheet_meta: &sheet_meta,
+        plan: &plan,
+        records: &records,
+        csv_opts: &csv_opts,
+        x_csv_cols,
+        x_mode,
+        row_titles_set: row_titles_set.as_ref(),
+        x_set: x_set.as_ref(),
+        y_sets: &y_sets,
+        subcol_titles: subcol_titles.as_ref(),
+        sheet_uid,
+    };
+    let archetype = warnings.with_scratch(|buf| build_external_archetype(&build_input, buf))?;
+    let format_metadata = warnings.with_scratch(|buf| build_external_format_metadata(&build_input, &sheet_alignments, row_count, ds_count, buf));
 
     let mut ds = DataSheet::new(sid, title, archetype)?;
     ds.frozen = attr.is_some_and(|a| a.is_frozen);
     ds.color_tag = attr.and_then(|a| a.highlight_color).or(sheet_meta.highlight_color);
+    ds.format_metadata = format_metadata;
     let note_refs: &[Value] = sheet_val.get("floatingNotes").and_then(Value::as_array).map_or(&[], Vec::as_slice);
     ds.floating_notes = import_data_floating_notes(zip_index, id_index, &sheet_path, note_refs, warnings)?;
 
@@ -299,37 +306,8 @@ fn import_data_floating_notes(
         let Some(payload) = zip_index.read_entry(&path)? else {
             continue;
         };
-        let value = match parse_bounded_json_outcome(&payload) {
-            BoundedJsonOutcome::Value(value) => value,
-            BoundedJsonOutcome::BudgetExceeded(err) => return Err(err),
-            BoundedJsonOutcome::SyntaxOrType(err) => {
-                warnings.push_with(|| ImportWarning::new(ImportWarningKind::MissingMetadata, path, format!("could not parse floating note: {err}")));
-                continue;
-            }
-        };
-        let Some(text) = value.get("text") else {
-            warnings.push_with(|| ImportWarning::new(ImportWarningKind::MissingMetadata, path, "floating note is missing text"));
-            continue;
-        };
-        let (body, _) = parse_rich_text_value(text);
-        let (x, y) = parse_note_position(value.get("position")).unwrap_or_default();
-        let size = value.get("size");
-        let width = size.and_then(|v| v.get("width")).and_then(Value::as_f64).unwrap_or(160.0);
-        let height = size.and_then(|v| v.get("height")).and_then(Value::as_f64).unwrap_or(90.0);
-        let mut note = FloatingNote::new(uid, RectPt::new(x, y, width, height), body);
-        if let Some(color) = value.get("color").and_then(Value::as_str) {
-            note.fill_color = FLOATING_NOTE_COLORS
-                .iter()
-                .find_map(|&(name, rgba)| name.eq_ignore_ascii_case(color.trim()).then_some(rgba))
-                .or_else(|| parse_archive_color(color))
-                .unwrap_or(FloatingNote::DEFAULT_FILL);
-        }
-        note.minimized = value.get("isCollapsed").and_then(Value::as_bool).unwrap_or(false);
-        match note.validate() {
-            Ok(()) => notes.push(note),
-            Err(err) => {
-                warnings.push_with(|| ImportWarning::new(ImportWarningKind::IgnoredSection, path, format!("skipped invalid floating note: {err}")));
-            }
+        if let Some(note) = parse_floating_note_json(uid, &path, &payload, warnings)? {
+            notes.push(note);
         }
     }
     Ok(notes)
@@ -550,18 +528,18 @@ fn resolve_external_table_plan(
     Some(ResolvedFormatPlan { kind, subcolumn_mode: mode, csv_stride, offset_mapping })
 }
 
-struct ExternalBuildInput<'a> {
-    sheet_meta: &'a ExternalDataSheetJson,
-    plan: &'a ResolvedFormatPlan,
-    records: &'a [Vec<String>],
-    csv_opts: &'a CsvOptions,
-    x_csv_cols: usize,
-    x_mode: XColumnMode,
-    row_titles_set: Option<&'a ExternalDataSetJson>,
-    x_set: Option<&'a ExternalDataSetJson>,
-    y_sets: &'a [ExternalDataSetJson],
-    subcol_titles: Option<&'a ExternalSubColumnTitlesJson>,
-    sheet_uid: &'a str,
+pub(super) struct ExternalBuildInput<'a> {
+    pub(super) sheet_meta: &'a ExternalDataSheetJson,
+    pub(super) plan: &'a ResolvedFormatPlan,
+    pub(super) records: &'a [Vec<String>],
+    pub(super) csv_opts: &'a CsvOptions,
+    pub(super) x_csv_cols: usize,
+    pub(super) x_mode: XColumnMode,
+    pub(super) row_titles_set: Option<&'a ExternalDataSetJson>,
+    pub(super) x_set: Option<&'a ExternalDataSetJson>,
+    pub(super) y_sets: &'a [ExternalDataSetJson],
+    pub(super) subcol_titles: Option<&'a ExternalSubColumnTitlesJson>,
+    pub(super) sheet_uid: &'a str,
 }
 
 fn estimate_external_sheet_cells(kind: TableKind, row_count: usize, x_subs: usize, ds_count: usize, y_subs: usize) -> Option<usize> {
@@ -617,7 +595,11 @@ fn resolve_x_layout(
             (1, XColumnMode::DateOrElapsedTime { unit_label })
         }
         "y_errorbar" => (2, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::MeanSd }),
-        "date_se" => (2, XColumnMode::DateOrElapsedTime { unit_label: String::from("Date") }),
+        "date_se" => {
+            let unit_label =
+                x_set.and_then(|s| s.date_time_units.clone()).or_else(|| sheet_meta.date_time_units.clone()).unwrap_or_else(|| String::from("Date"));
+            (2, XColumnMode::DateOrElapsedTime { unit_label })
+        }
         _ => (1, XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single }),
     }
 }
@@ -662,7 +644,7 @@ fn build_external_archetype(inp: &ExternalBuildInput<'_>, warnings: &mut Vec<Imp
         _ => None,
     };
     let x_subcolumns = match inp.plan.kind {
-        TableKind::Xy => extract_xy_x_subcolumns(inp, rt_cols, x_csv_cols, warnings),
+        TableKind::Xy => extract_xy_x_subcolumns(inp, rt_cols, x_csv_cols),
         TableKind::Survival => extract_survival_time_subcolumns(inp, row_count, rt_cols, x_csv_cols, x_mode),
         _ => Vec::new(),
     };
@@ -717,7 +699,7 @@ fn apply_generated_x_excluded_flags(xy: &mut curvebook_doc::XyTable, x_set: Opti
     }
 }
 
-fn parse_x_cell(raw: &str, r: usize, s: usize, elapsed_unit: Option<&str>, inp: &ExternalBuildInput<'_>) -> Cell {
+pub(super) fn parse_x_cell(raw: &str, r: usize, s: usize, elapsed_unit: Option<&str>, inp: &ExternalBuildInput<'_>) -> Cell {
     let mut cell = parse_cell_token(raw, inp.csv_opts);
     if let Some(unit_label) = elapsed_unit
         && let CellValue::Text(ref text) = cell.value
@@ -731,7 +713,7 @@ fn parse_x_cell(raw: &str, r: usize, s: usize, elapsed_unit: Option<&str>, inp: 
     cell
 }
 
-fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize, warnings: &mut Vec<ImportWarning>) -> Vec<Vec<Cell>> {
+fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_cols: usize) -> Vec<Vec<Cell>> {
     if x_csv_cols == 0 {
         return Vec::new();
     }
@@ -741,22 +723,11 @@ fn extract_xy_x_subcolumns(inp: &ExternalBuildInput<'_>, rt_cols: usize, x_csv_c
         _ => None,
     };
     let mut subcolumns = vec![Vec::with_capacity(inp.records.len()); expected_x_subs];
-    let mut dropped_date_se = false;
     for (r, rec) in inp.records.iter().enumerate() {
         for (s, subcol) in subcolumns.iter_mut().enumerate() {
             let raw = rec.get(rt_cols + s).map(String::as_str).unwrap_or("");
             subcol.push(parse_x_cell(raw, r, s, elapsed_unit, inp));
         }
-        if x_csv_cols > expected_x_subs && rec.get(rt_cols + expected_x_subs).is_some_and(|tok| !tok.trim().is_empty()) {
-            dropped_date_se = true;
-        }
-    }
-    if dropped_date_se {
-        warnings.push(ImportWarning::new(
-            ImportWarningKind::CoercedValue,
-            inp.sheet_uid,
-            format!("secondary date_se error column on `{}` is not represented in DateOrElapsedTime mode", inp.sheet_uid),
-        ));
     }
     subcolumns
 }
@@ -1103,6 +1074,24 @@ pub(super) fn import_external_info_sheets(
             notes_markdown: info_meta.notes_text,
             floating_notes: Vec::new(),
         })?;
+        if let Some(raw_alert) = info_meta.alert_text {
+            let alert = if raw_alert.len() > MAX_FLOATING_NOTE_BODY_BYTES {
+                let orig_len = raw_alert.len();
+                warnings.push_with(|| {
+                    ImportWarning::new(
+                        ImportWarningKind::CoercedValue,
+                        &path,
+                        format!(
+                            "info sheet `{info_uid}` alertText ({orig_len} bytes) exceeded {MAX_FLOATING_NOTE_BODY_BYTES} bytes and was truncated"
+                        ),
+                    )
+                });
+                truncate_utf8_to_bytes(&raw_alert, MAX_FLOATING_NOTE_BODY_BYTES).to_owned()
+            } else {
+                raw_alert
+            };
+            sheet.alert_text = Some(alert);
+        }
 
         if let Some(ref linked_uid) = info_meta.linked_data_sheet_id
             && let Some(mapped_ds_id) = data_uid_to_sheet_id.get(linked_uid)
