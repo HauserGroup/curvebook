@@ -113,7 +113,7 @@ fn donor_has_extracted_result_data_sheets(doc: &ProjectDocument, donor_result_id
         .filter(|ds| {
             ds.linked_regions.iter().any(|r| match &r.spec.source {
                 LinkSource::InternalSheet { sheet_id, .. } => donor_result_ids.contains(sheet_id),
-                LinkSource::Clipboard | LinkSource::ExternalDelimitedFile { .. } => false,
+                LinkSource::Clipboard | LinkSource::ExternalDelimitedFile { .. } | LinkSource::ExternalXlsx { .. } => false,
             })
         })
         .map(|ds| ds.id.as_str().to_owned())

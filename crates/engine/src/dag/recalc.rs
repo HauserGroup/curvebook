@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::analysis::{AnalysisRecomputeStrategy, descriptor_for_kind};
 use curvebook_doc::{
-    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, LinkSource, MAX_PROJECT_CELL_TEXT_BYTES,
+    AnalysisKind, AnalysisSpec, Cell, CellValue, CiBound, DataSetColumn, DataSheet, ErrorCode, HookSource, MAX_PROJECT_CELL_TEXT_BYTES,
     ProjectDocument, ResultCell, ResultSheet, ResultStatus, SheetId, TableArchetype, XColumnMode,
 };
 use curvebook_fit::HookContext;
@@ -271,7 +271,7 @@ pub(super) fn compute_dirty_closure(
     }
     if external_links.is_some() {
         for ds in &doc.data_sheets {
-            if !ds.frozen && ds.linked_regions.iter().any(|r| matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. })) {
+            if !ds.frozen && ds.linked_regions.iter().any(|r| r.spec.source.is_external()) {
                 enqueue(&ds.id);
             }
         }
@@ -546,7 +546,7 @@ fn analysis_uses_stale_upstream(analysis: &AnalysisSpec, stale_upstream: &HashSe
     analysis.kind.hooked_sources().into_iter().any(|hook| match hook {
         HookSource::ResultScalar { result_sheet_id, .. } => stale_upstream.contains(&result_sheet_id),
         HookSource::InfoConstant { info_sheet_id: Some(iid), .. } => stale_upstream.contains(&iid),
-        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } => false,
+        HookSource::InfoConstant { info_sheet_id: None, .. } | HookSource::ColumnTitleValue { .. } | HookSource::FileConstant(_) => false,
     })
 }
 

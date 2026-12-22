@@ -1,9 +1,9 @@
 //! Spreadsheet and delimited preview evaluation, delimited import preparation, and plate extraction.
 
-use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, infer_number_separators};
+use curvebook_doc::{Cell, CellValue, ImportFilterSpec, ProjectDocument, SheetId, SubcolumnMode, XlsxLinkTarget, infer_number_separators};
 use curvebook_format::{
-    CsvOptions, XlsxImportOptions, collapse_merged_header_rows, import_csv_sheets_with_filter, import_xlsx_bytes_preview_with_options,
-    import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
+    CsvOptions, XlsxExtractOptions, XlsxImportOptions, collapse_merged_header_rows, extract_xlsx_typed_grid, import_csv_sheets_with_filter,
+    import_xlsx_bytes_preview_with_options, import_xlsx_bytes_with_options, parse_delimited_records, write_delimited_records,
 };
 
 use crate::grid_view::parse_localized_number_input;
@@ -246,9 +246,31 @@ impl ImportState {
         }
     }
 
+    fn active_xlsx_link_target(&self) -> Option<XlsxLinkTarget> {
+        match self.xlsx_target_mode {
+            super::XlsxTargetMode::Table => self
+                .selected_xlsx_table
+                .as_ref()
+                .map(|name| XlsxLinkTarget::Table { table_name: name.clone(), include_totals_row: self.include_totals_row }),
+            super::XlsxTargetMode::DefinedName => {
+                self.selected_xlsx_defined_name.as_ref().map(|name| XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: None })
+            }
+            super::XlsxTargetMode::WorksheetRange => {
+                let selected = self.selected_xlsx_sheet_names();
+                if selected.len() != 1 {
+                    return None;
+                }
+                let sheet_name = selected.into_iter().next()?;
+                let range = (!self.cell_range.trim().is_empty()).then(|| self.cell_range.trim().to_owned());
+                Some(XlsxLinkTarget::WorksheetRange { sheet_name, cell_range: range })
+            }
+        }
+    }
+
     fn compute_xlsx_preview(&self) -> SpreadsheetPreviewSnapshot {
         let selected_names = self.selected_xlsx_sheet_names();
-        if !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
+        let is_named_target = matches!(self.xlsx_target_mode, super::XlsxTargetMode::Table | super::XlsxTargetMode::DefinedName);
+        if !is_named_target && !self.xlsx_sheets.is_empty() && selected_names.is_empty() {
             return SpreadsheetPreviewSnapshot {
                 error: Some(String::from("Select at least one worksheet to preview and import.")),
                 ..SpreadsheetPreviewSnapshot::default()
@@ -257,8 +279,10 @@ impl ImportState {
 
         let trimmed_range = self.cell_range.trim();
         let single_sheet = selected_names.len() <= 1;
-        let active_range = if !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
-        let use_explicit_sheets = !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+        let active_range = if !is_named_target && !trimmed_range.is_empty() && single_sheet { Some(trimmed_range.to_owned()) } else { None };
+        let use_explicit_sheets = !is_named_target && !self.xlsx_sheets.is_empty() && !self.all_eligible_xlsx_sheets_selected();
+        let table_name = (self.xlsx_target_mode == super::XlsxTargetMode::Table).then(|| self.selected_xlsx_table.clone()).flatten();
+        let defined_name = (self.xlsx_target_mode == super::XlsxTargetMode::DefinedName).then(|| self.selected_xlsx_defined_name.clone()).flatten();
         let opts = XlsxImportOptions {
             sheet_names: use_explicit_sheets.then_some(selected_names.clone()),
             sheet_indices: None,
@@ -275,6 +299,9 @@ impl ImportState {
             split_by_column: self.row_filter.split_by_column(),
             row_match: self.row_filter.row_match(),
             extract_preamble_info: self.extract_preamble_info,
+            table_name,
+            defined_name,
+            include_totals_row: self.include_totals_row,
         };
 
         let report = match import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts) {
@@ -284,16 +311,34 @@ impl ImportState {
             }
         };
 
+        let (cached_formula_cells, uncached_formula_cells, uncached_formula_examples) = self
+            .active_xlsx_link_target()
+            .and_then(|target| {
+                extract_xlsx_typed_grid(
+                    &self.raw_bytes_cache,
+                    &target,
+                    &XlsxExtractOptions {
+                        skip_rows: self.skip_rows,
+                        header_rows: self.header_rows,
+                        has_row_titles: self.has_row_titles,
+                        fill_merged_cells: self.reshape.fill_merged_cells,
+                        include_header_row: self.header_rows > 0,
+                    },
+                )
+                .ok()
+            })
+            .map_or((0, 0, Vec::new()), |g| (g.cached_formula_cells, g.uncached_formula_cells, g.uncached_formula_examples));
+
         let mut skipped_notices = Vec::new();
         if self.skip_rows > 0 {
             skipped_notices.push(format!("Skipping {} leading row(s) before headers.", self.skip_rows));
         }
         if let Some(ref rng) = active_range {
             skipped_notices.push(format!("Source range cropped to {rng}."));
-        } else if !trimmed_range.is_empty() && !single_sheet {
+        } else if !is_named_target && !trimmed_range.is_empty() && !single_sheet {
             skipped_notices.push(String::from("Cell range applies only when one worksheet is selected."));
         }
-        if !self.include_hidden_sheets && !use_explicit_sheets {
+        if !is_named_target && !self.include_hidden_sheets && !use_explicit_sheets {
             let hidden_count = self.xlsx_sheets.iter().filter(|s| s.hidden && !s.selected).count();
             if hidden_count > 0 {
                 skipped_notices.push(format!("Skipping {hidden_count} hidden worksheet(s)."));
@@ -310,9 +355,13 @@ impl ImportState {
         let warnings: Vec<String> = report.warnings.iter().map(format_import_warning_line).collect();
 
         let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());
-        let preview_ds = active_sheet_name
-            .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
-            .or_else(|| report.document.data_sheets.first());
+        let preview_ds = if is_named_target {
+            report.document.data_sheets.first()
+        } else {
+            active_sheet_name
+                .and_then(|name| report.document.data_sheets.iter().find(|ds| ds.title == name || ds.title.starts_with(&format!("{name} —"))))
+                .or_else(|| report.document.data_sheets.first())
+        };
 
         let emitted_sheet_titles: Vec<String> = report.document.data_sheets.iter().map(|ds| ds.title.clone()).collect();
         let preamble_entry_count: usize = report.document.info_sheets.iter().map(|info| info.constants.len()).sum();
@@ -325,7 +374,15 @@ impl ImportState {
             tbl
         });
 
-        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
+        SpreadsheetPreviewSnapshot {
+            table,
+            warnings,
+            skipped_notices,
+            error: None,
+            cached_formula_cells,
+            uncached_formula_cells,
+            uncached_formula_examples,
+        }
     }
 
     fn compute_delimited_preview(&self) -> SpreadsheetPreviewSnapshot {
@@ -374,21 +431,31 @@ impl ImportState {
             tbl
         });
 
-        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None }
+        SpreadsheetPreviewSnapshot { table, warnings, skipped_notices, error: None, ..SpreadsheetPreviewSnapshot::default() }
     }
 
-    /// Whether the current delimited configuration matches [`curvebook_doc::ImportLinkSpec`] semantics cleanly
-    /// (preview == unlinked == live-linked without silent divergence).
+    /// Whether the current delimited or `.xlsx` configuration matches [`curvebook_doc::ImportLinkSpec`]
+    /// semantics cleanly (preview == unlinked == live-linked without silent divergence).
     #[must_use]
     pub fn supports_live_link(&self) -> bool {
+        if self.file_path.trim().is_empty() {
+            return false;
+        }
+        if self.file_kind == SpreadsheetFileKind::Xlsx {
+            let single_target = match self.xlsx_target_mode {
+                super::XlsxTargetMode::Table => self.selected_xlsx_table.is_some(),
+                super::XlsxTargetMode::DefinedName => self.selected_xlsx_defined_name.is_some(),
+                super::XlsxTargetMode::WorksheetRange => self.selected_xlsx_sheet_names().len() == 1,
+            };
+            return single_target && self.effective_split_by_column().is_none();
+        }
         let transpose_with_post_filter = self.reshape.kind == SpreadsheetReshapeKind::Transpose
             && (self.row_filter.col_start.is_some()
                 || self.row_filter.col_end.is_some()
                 || self.row_filter.row_match().is_some()
                 || self.row_filter.decimate_every_k.is_some_and(|k| k > 1));
         let row_match_and_decimate = self.row_filter.row_match().is_some() && self.row_filter.decimate_every_k.is_some_and(|k| k > 1);
-        !self.file_path.trim().is_empty()
-            && matches!(self.file_kind, SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv)
+        matches!(self.file_kind, SpreadsheetFileKind::Csv | SpreadsheetFileKind::Tsv)
             && self.row_filter.split_by_column().is_none()
             && self.reshape.kind != SpreadsheetReshapeKind::RowWrapBlock
             && !self.reshape.skip_blank_rows
@@ -568,6 +635,11 @@ impl ImportState {
                     split_by_column: self.row_filter.split_by_column(),
                     row_match: self.row_filter.row_match(),
                     extract_preamble_info: self.extract_preamble_info,
+                    table_name: (self.xlsx_target_mode == super::XlsxTargetMode::Table).then(|| self.selected_xlsx_table.clone()).flatten(),
+                    defined_name: (self.xlsx_target_mode == super::XlsxTargetMode::DefinedName)
+                        .then(|| self.selected_xlsx_defined_name.clone())
+                        .flatten(),
+                    include_totals_row: self.include_totals_row,
                 };
                 let report = import_xlsx_bytes_with_options(&self.raw_bytes_cache, &opts).ok()?;
                 let active_sheet_name = self.xlsx_sheets.get(self.active_preview_sheet_index).map(|s| s.name.as_str());

@@ -63,7 +63,7 @@ impl CenteredRawPolyModel {
             return None;
         }
         let mut acc = last;
-        for &c in params[..self.degree].iter().rev() {
+        for &c in params.get(..self.degree)?.iter().rev() {
             if !c.is_finite() {
                 return None;
             }
@@ -86,17 +86,17 @@ impl CenteredRawPolyModel {
         // col k has coefficients of ((x - mu_x)/s_x)^k = (x / s_x - mu_x / s_x)^k.
         // Multiply column k-1 by (inv_s * x + ratio): M[j, k] = ratio * M[j, k-1] + inv_s * M[j-1, k-1].
         let mut m = vec![vec![0.0_f64; p]; p];
-        m[0][0] = 1.0;
+        *m.first_mut().and_then(|r| r.first_mut())? = 1.0;
         for k in 1..p {
             for j in 0..=k {
-                let mut val = ratio * m[j][k - 1];
+                let mut val = ratio * m.get(j).and_then(|r| r.get(k - 1)).copied()?;
                 if j > 0 {
-                    val += inv_s * m[j - 1][k - 1];
+                    val += inv_s * m.get(j - 1).and_then(|r| r.get(k - 1)).copied()?;
                 }
                 if !val.is_finite() {
                     return None;
                 }
-                m[j][k] = val;
+                *m.get_mut(j).and_then(|r| r.get_mut(k))? = val;
             }
         }
         Some(m)
@@ -140,8 +140,11 @@ impl ParametricModel for CenteredRawPolyModel {
         if !u.is_finite() {
             return false;
         }
+        let Some(out_slice) = out.get_mut(..=self.degree) else {
+            return false;
+        };
         let mut pow = 1.0_f64;
-        for slot in &mut out[..=self.degree] {
+        for slot in out_slice {
             if !pow.is_finite() {
                 return false;
             }
@@ -162,7 +165,9 @@ impl ParametricModel for CenteredRawPolyModel {
         }
         let mean_y = if count > 0 { y_sum.total() / (count as f64) } else { 0.0 };
         let mut init = vec![0.0_f64; self.degree + 1];
-        init[0] = mean_y;
+        if let Some(first) = init.first_mut() {
+            *first = mean_y;
+        }
         init
     }
 }
@@ -264,13 +269,13 @@ impl CenteredPolyContext {
     ) -> MappedRawUncertainty {
         let p = self.basis_m.len();
         let mut raw_theta = vec![0.0_f64; p];
-        for (j, row) in self.basis_m.iter().enumerate() {
+        for (dst, row) in raw_theta.iter_mut().zip(self.basis_m.iter()) {
             let mut acc = NeumaierSum::new();
             for (k, &m_jk) in row.iter().enumerate() {
                 let c_k = c_lm.theta.get(k).copied().unwrap_or(0.0);
                 acc.add(m_jk * c_k);
             }
-            raw_theta[j] = acc.total();
+            *dst = acc.total();
         }
 
         let is_robust = config.method == FitMethod::RobustCauchy;
@@ -310,7 +315,10 @@ impl CenteredPolyContext {
         // whenever inference is available and valid (NaN when robust or ambiguous/unmasked).
         let raw_hougaard: Vec<f64> = (0..p)
             .map(|j| {
-                if !is_robust && !c_unc.identifiability.unstable.get(j).copied().unwrap_or(false) && raw_cov.standard_errors[j].is_finite() {
+                if !is_robust
+                    && !c_unc.identifiability.unstable.get(j).copied().unwrap_or(false)
+                    && raw_cov.standard_errors.get(j).is_some_and(|v| v.is_finite())
+                {
                     0.0
                 } else {
                     f64::NAN
@@ -328,27 +336,30 @@ impl CenteredPolyContext {
         let ambiguous = c_unc.cov.ambiguous;
         let centered_deps = c_unc.cov.dependencies.as_slice();
         let p = self.basis_m.len();
+        if raw_theta.len() < p {
+            return None;
+        }
         let eig = sym_eigen(cov_unscaled).ok()?;
         let eigvals = &eig.eigenvalues;
         let eigvecs = &eig.eigenvectors;
 
         // Factor C_u = sum_r lambda_r v_r v_r^T, so Cov(B) = A A^T with A = M * (sigma_w * V * sqrt(lambda_+)).
         let mut a = vec![vec![0.0_f64; p]; p];
-        for r in 0..p {
-            let lam = eigvals.get(r).copied().unwrap_or(0.0);
+        for (r, &lam) in eigvals.iter().enumerate().take(p) {
             if !lam.is_finite() || lam <= 0.0 {
                 continue;
             }
             let scale = sigma_w * lam.sqrt();
-            for j in 0..p {
+            for (a_row, b_row) in a.iter_mut().zip(self.basis_m.iter()) {
                 let mut acc = NeumaierSum::new();
-                for k in 0..p {
-                    acc.add(self.basis_m[j][k] * eigvecs.get(k, r)?);
+                for (k, &m_jk) in b_row.iter().enumerate().take(p) {
+                    acc.add(m_jk * eigvecs.get(k, r)?);
                 }
-                a[j][r] = scale * acc.total();
-                if !a[j][r].is_finite() {
+                let val = scale * acc.total();
+                if !val.is_finite() {
                     return None;
                 }
+                *a_row.get_mut(r)? = val;
             }
         }
 
@@ -358,26 +369,28 @@ impl CenteredPolyContext {
         let mut cov_mat = vec![vec![0.0_f64; p]; p];
         let mut corr_mat = vec![vec![0.0_f64; p]; p];
 
-        for i in 0..p {
-            let se_i = scaled_norm2(&a[i]);
+        for (i, (((((a_row, cov_row), se_slot), lo_slot), hi_slot), &theta_i)) in
+            a.iter().zip(cov_mat.iter_mut()).zip(se.iter_mut()).zip(sym_lo.iter_mut()).zip(sym_hi.iter_mut()).zip(raw_theta.iter()).enumerate()
+        {
+            let se_i = scaled_norm2(a_row);
             if !se_i.is_finite() {
                 return None;
             }
-            cov_mat[i][i] = se_i * se_i;
-            se[i] = se_i;
+            *cov_row.get_mut(i)? = se_i * se_i;
+            *se_slot = se_i;
             if t_crit.is_finite() {
-                sym_lo[i] = raw_theta[i] - t_crit * se_i;
-                sym_hi[i] = raw_theta[i] + t_crit * se_i;
+                *lo_slot = theta_i - t_crit * se_i;
+                *hi_slot = theta_i + t_crit * se_i;
             }
         }
 
-        for i in 0..p {
-            corr_mat[i][i] = if se[i] > 0.0 { 1.0 } else { f64::NAN };
-            for j in (i + 1)..p {
-                let rho = if se[i] > 0.0 && se[j] > 0.0 {
+        for (i, (a_i, &se_i)) in a.iter().zip(se.iter()).enumerate() {
+            *corr_mat.get_mut(i).and_then(|r| r.get_mut(i))? = if se_i > 0.0 { 1.0 } else { f64::NAN };
+            for (j, (a_j, &se_j)) in a.iter().zip(se.iter()).enumerate().skip(i + 1) {
+                let rho = if se_i > 0.0 && se_j > 0.0 {
                     let mut corr_dot = NeumaierSum::new();
-                    for r in 0..p {
-                        corr_dot.add((a[i][r] / se[i]) * (a[j][r] / se[j]));
+                    for (&air, &ajr) in a_i.iter().zip(a_j.iter()) {
+                        corr_dot.add((air / se_i) * (ajr / se_j));
                     }
                     let val = corr_dot.total();
                     if val.is_finite() { val.clamp_or_lo(-1.0, 1.0) } else { f64::NAN }
@@ -385,21 +398,21 @@ impl CenteredPolyContext {
                     f64::NAN
                 };
                 let mut dot = NeumaierSum::new();
-                for r in 0..p {
-                    dot.add(a[i][r] * a[j][r]);
+                for (&air, &ajr) in a_i.iter().zip(a_j.iter()) {
+                    dot.add(air * ajr);
                 }
                 let raw_cov_ij = dot.total();
                 let cov_ij = if raw_cov_ij.is_finite() {
                     raw_cov_ij
                 } else if rho.is_finite() {
-                    (se[i] * rho) * se[j]
+                    (se_i * rho) * se_j
                 } else {
                     raw_cov_ij
                 };
-                cov_mat[i][j] = cov_ij;
-                cov_mat[j][i] = cov_ij;
-                corr_mat[i][j] = rho;
-                corr_mat[j][i] = rho;
+                *cov_mat.get_mut(i).and_then(|r| r.get_mut(j))? = cov_ij;
+                *cov_mat.get_mut(j).and_then(|r| r.get_mut(i))? = cov_ij;
+                *corr_mat.get_mut(i).and_then(|r| r.get_mut(j))? = rho;
+                *corr_mat.get_mut(j).and_then(|r| r.get_mut(i))? = rho;
             }
         }
 

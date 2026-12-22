@@ -840,9 +840,9 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
     assert!(compile_graph(&g_src, &check_doc).unwrap().plotted_points.is_empty());
 
     let mut linked_ds = xy_sheet("d-linked", "d-linked", "X", &[1.0, 2.0], &[("Y", &[0.0, 0.0])]);
-    linked_ds.linked_regions.push(LinkedDataRegion {
-        id: "link-1".into(),
-        spec: ImportLinkSpec {
+    linked_ds.linked_regions.push(LinkedDataRegion::new(
+        "link-1",
+        ImportLinkSpec {
             source: LinkSource::InternalSheet {
                 sheet_id: SheetId::new("tr"),
                 kind: InternalLinkKind::AnalyzableResultSheet,
@@ -852,10 +852,10 @@ fn r1_x2_01_failed_recompute_clears_stale_outputs_and_consumers_reject_failed() 
             filter: ImportFilterSpec::default(),
             placement: ImportPlacementSpec::default(),
         },
-        target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
-        provenance_summary: "from tr".into(),
-        owned_cells: None,
-    });
+        SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
+        "from tr",
+        None,
+    ));
     let mut dag_doc = s2.document().clone();
     dag_doc.add_data_sheet(linked_ds).unwrap();
     let linked_rep = recalculate_project_with_report(&mut dag_doc).unwrap();

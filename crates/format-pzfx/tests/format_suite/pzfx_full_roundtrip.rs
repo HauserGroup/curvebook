@@ -240,13 +240,16 @@ fn pzfx_export_preflight_and_report_list_every_dropped_and_unrepresentable_categ
     xy_sheet.linked_regions.push(LinkedDataRegion {
         id: String::from("link-1"),
         spec: curvebook_doc::ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("raw.csv"), delimiter: ',', decimal_separator: '.' },
+            source: LinkSource::ExternalDelimitedFile { path: String::from("raw.csv"), delimiter: ',', decimal_separator: '.', relative_path: None },
             filter: curvebook_doc::ImportFilterSpec::default(),
             placement: curvebook_doc::ImportPlacementSpec::default(),
         },
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("raw.csv"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     });
     let mut min_note = FloatingNote::new("n1", RectPt::new(10.0, 10.0, 120.0, 40.0), "Hidden note");
     min_note.minimized = true;

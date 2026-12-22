@@ -1426,6 +1426,14 @@
           "minLength": 1,
           "type": "string"
         },
+        "last_refreshed_at": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "owned_cells": {
           "items": {
             "$ref": "#/$defs/CellCoord"
@@ -1437,6 +1445,17 @@
         },
         "provenance_summary": {
           "type": "string"
+        },
+        "record_source_constants": {
+          "type": "boolean"
+        },
+        "source_digest": {
+          "description": "Title text capped at 4,096 UTF-8 bytes by runtime validate_title (JSON Schema maxLength bounds code points; multi-byte characters also count toward the 4,096 UTF-8 byte ceiling).",
+          "maxLength": 4096,
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "spec": {
           "type": "object"
@@ -3148,7 +3167,7 @@
       "type": "array"
     },
     "schema_version": {
-      "maximum": 14,
+      "maximum": 15,
       "minimum": 1,
       "type": "integer"
     },

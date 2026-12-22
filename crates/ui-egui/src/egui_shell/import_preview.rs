@@ -21,6 +21,9 @@ use crate::import_state::{
 };
 use crate::modal_predicates::ControlEnablement;
 
+#[path = "import_preview_xlsx.rs"]
+mod xlsx_ui;
+
 use super::form_ctx::{CheckItem, FormCtx, RadioItem};
 use super::inspect_bridge::ModalCaptureReport;
 use super::ui_kit::{self, ModalButtonSpec, ScrolledModalCfg, choice_pill, modal_button, record_modal_input, record_modal_text, show_scrolled_modal};
@@ -313,9 +316,12 @@ fn render_preview_body(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Previe
         ui.add_space(tokens.metrics.space_xs);
     }
 
-    // 2. Worksheet selector (XLSX workbooks).
+    // 2. Excel Target / Worksheet selector (XLSX workbooks).
     if sh.st.file_kind == SpreadsheetFileKind::Xlsx && !sh.st.xlsx_sheets.is_empty() {
-        render_worksheet_section(ui, meta, sh);
+        xlsx_ui::render_xlsx_target_section(ui, meta, sh);
+        if sh.st.xlsx_target_mode == crate::import_state::XlsxTargetMode::WorksheetRange {
+            render_worksheet_section(ui, meta, sh);
+        }
         ui.add_space(tokens.metrics.space_xs);
     }
 
@@ -664,6 +670,8 @@ fn render_inline_diagnostics(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &Prev
         render_callout_box(ui, meta, tokens, sh.body_w, "import_preview.validation_error_banner", true, &err_msg);
         ui.add_space(tokens.metrics.space_sm);
     }
+
+    xlsx_ui::render_xlsx_formula_diagnostics(ui, meta, sh);
 
     if sh.snapshot.skipped_notices.is_empty() && sh.snapshot.warnings.is_empty() {
         return;
@@ -1066,56 +1074,7 @@ fn render_more_reshaping(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut Prev
 }
 
 fn render_more_source_linking(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewModalShared<'_>) {
-    let tokens = sh.tokens;
-    let locale = sh.locale;
-    ui.label(RichText::new(tr(locale, "import_preview.section.source_linking")).strong().color(tokens.text_strong));
-    ui.add_space(tokens.metrics.space_xs);
-
-    if sh.st.file_kind.is_delimited() {
-        let link_supported = sh.st.supports_live_link();
-        let mut link_on = sh.st.is_live_link && link_supported;
-        let link_lbl = tr(locale, "import_preview.opt.link_source");
-        let link_en = if link_supported {
-            ControlEnablement::enabled()
-        } else {
-            ControlEnablement::disabled(tr(locale, "import_preview.link_source_disabled"))
-        };
-        if FormCtx::modal(ui, tokens, meta).modal_checkbox("import_preview.opt.link_source", link_lbl, link_on, &link_en) {
-            link_on = !link_on;
-            sh.st.to_mut().is_live_link = link_on;
-            sh.dirty = true;
-        }
-        if link_on {
-            ui.horizontal(|row| {
-                let link_id_lbl = tr(locale, "import_preview.link_id");
-                row.label(format!("{link_id_lbl}:"));
-                let lr = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
-                    ui.add(
-                        crate::egui_shell::ui_kit::singleline_text_edit(&mut sh.ui_state.link_id_draft)
-                            .hint_text(tr(locale, "import_preview.hint.optional"))
-                            .desired_width(140.0),
-                    )
-                });
-                record_modal_input(row, &lr, meta, "import_preview.input.link_id", link_id_lbl, &sh.ui_state.link_id_draft, true);
-                if lr.changed() {
-                    sh.st.to_mut().link_id = sh.ui_state.link_id_draft.clone();
-                    sh.dirty = true;
-                }
-            });
-        }
-    }
-
-    let ext_lbl = tr(locale, "import_preview.opt.extract_preamble");
-    if FormCtx::modal(ui, tokens, meta).modal_checkbox(
-        "import_preview.opt.extract_preamble",
-        ext_lbl,
-        sh.st.extract_preamble_info,
-        &ControlEnablement::enabled(),
-    ) {
-        let next_extract = !sh.st.extract_preamble_info;
-        sh.st.to_mut().extract_preamble_info = next_extract;
-        sh.dirty = true;
-    }
+    xlsx_ui::render_more_source_linking_unified(ui, meta, sh);
 }
 
 fn render_preview_footer(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut PreviewModalShared<'_>) {

@@ -225,6 +225,9 @@ impl<'a> HookContext<'a> {
                 self.resolve_result_scalar(result_sheet_id, parameter_key, *data_set_index)
             }
             HookSource::ColumnTitleValue { data_sheet_id, data_set_index } => self.resolve_column_title_value(data_sheet_id, *data_set_index),
+            HookSource::FileConstant(kind) => Err(FitError::HookResolutionError {
+                message: format!("file constant `{{{{file:{}}}}}` cannot be used as a numeric fit parameter constraint", kind.token_key()),
+            }),
         }
     }
 

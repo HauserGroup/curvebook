@@ -97,16 +97,18 @@ fn check_banned_crates(root: &Path, violations: &mut Vec<TelemetryViolation>, lo
         parse_toml_entries(&txt)
             .into_iter()
             .filter_map(|e| match e {
-                TomlEntry::Leaf { path, value, .. }
-                    if path.len() >= 4
-                        && path[0] == "workspace"
-                        && path[1] == "dependencies"
-                        && path[3] == "package"
-                        && value.as_str().is_some_and(|p| norm_crate_ident(p) == "web-sys") =>
-                {
-                    Some(norm_crate_ident(&path[2]))
-                }
-                _ => None,
+                TomlEntry::Leaf { path, value, .. } => match path.as_slice() {
+                    [w, d, alias, p, ..]
+                        if w == "workspace"
+                            && d == "dependencies"
+                            && p == "package"
+                            && value.as_str().is_some_and(|pkg| norm_crate_ident(pkg) == "web-sys") =>
+                    {
+                        Some(norm_crate_ident(alias))
+                    }
+                    _ => None,
+                },
+                TomlEntry::Section { .. } => None,
             })
             .collect()
     } else {
@@ -151,7 +153,9 @@ fn scan_manifest_for_banned_crates(rel: &str, toml: &str, ws_aliases: &BTreeSet<
                 && let Some(pkg) = value.as_str()
             {
                 let pn = norm_crate_ident(pkg);
-                dep_pkg.insert(path[..path.len() - 1].to_vec(), pn.clone());
+                if let Some((_, parent)) = path.split_last() {
+                    dep_pkg.insert(parent.to_vec(), pn.clone());
+                }
                 (if pn == "web-sys" { &mut local_ws } else { &mut local_other }).insert(dn);
             } else if sub == "workspace" && matches!(value, TomlVal::Other(s) if s == "true") {
                 local_inh.insert(dn);
@@ -217,14 +221,17 @@ fn scan_manifest_for_banned_crates(rel: &str, toml: &str, ws_aliases: &BTreeSet<
                     push_v(violations, 1, rel, *line, format!("banned telemetry/HTTP crate `{pkg}` (aliased via `package =`)"));
                 }
                 if sub == Some("features") {
-                    let pkg = dep_pkg.get(&path[..path.len() - 1]).map_or(dep, String::as_str);
+                    let parent = path.split_last().map_or(path.as_slice(), |(_, p)| p);
+                    let pkg = dep_pkg.get(parent).map_or(dep, String::as_str);
                     let mut feats = Vec::new();
                     value.collect_strings(&mut feats);
                     for f in feats.into_iter().map(str::trim).filter(|f| is_banned_dep_net_feature(pkg, f)) {
                         push_v(violations, 1, rel, *line, format!("banned `{pkg}` socket feature `{f}` in `Cargo.toml`"));
                     }
                 }
-                if sub == Some("features") && dep_pkg.get(&path[..path.len() - 1]).map_or_else(|| is_ws(dep), |p| p == "web-sys") {
+                if sub == Some("features")
+                    && dep_pkg.get(path.split_last().map_or(path.as_slice(), |(_, p)| p)).map_or_else(|| is_ws(dep), |p| p == "web-sys")
+                {
                     let mut feats = Vec::new();
                     value.collect_strings(&mut feats);
                     for val in feats.into_iter().map(str::trim).filter(|f| words_has(BANNED_WEB_SYS_NET_FEATURES, &f.to_ascii_lowercase())) {
@@ -472,8 +479,8 @@ fn push_non_loopback_numeric_ips(rel: &str, base_line: usize, fn_prod: &str, ctx
             search = pos + ctor.len();
         }
     }
-    for i in 0..bytes.len() {
-        if bytes[i] == b'['
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'['
             && let Some(close) = find_matching_delim(bytes, i, b'[', b']')
         {
             let inner = compact.get(i + 1..close).unwrap_or("");
@@ -533,9 +540,9 @@ fn parse_rust_int_u128(raw: &str) -> Option<u128> {
 
 fn parse_rust_int_array(inner: &str) -> Option<Vec<u128>> {
     let semi = split_top_level_delim(inner, b';');
-    if semi.len() == 2 {
-        let val = parse_rust_int_u128(semi[0])?;
-        let count = usize::try_from(parse_rust_int_u128(semi[1])?).ok()?;
+    if let [val_s, count_s] = semi.as_slice() {
+        let val = parse_rust_int_u128(val_s)?;
+        let count = usize::try_from(parse_rust_int_u128(count_s)?).ok()?;
         return matches!(count, 4 | 8 | 16).then(|| vec![val; count]);
     }
     let parts: Vec<&str> = split_top_level_delim(inner, b',').into_iter().filter(|s| !s.is_empty()).collect();
@@ -580,16 +587,19 @@ fn mask_spans_preserving_lines(prod_code: &str, lits_code: &str, spans: &[(usize
 
 fn collect_rust_fn_spans(prod_code: &str) -> Vec<(usize, usize, usize)> {
     let (bytes, mut spans, mut i, mut line) = (prod_code.as_bytes(), Vec::new(), 0usize, 1usize);
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\n' {
             line += 1;
-        } else if bytes[i..].starts_with(b"fn") && (i == 0 || !is_ident_byte(bytes[i - 1])) && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace) {
+        } else if bytes.get(i..i + 2) == Some(b"fn")
+            && i.checked_sub(1).and_then(|k| bytes.get(k)).is_none_or(|&prev| !is_ident_byte(prev))
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_whitespace)
+        {
             let mut p = i + 2;
-            while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+            while bytes.get(p).is_some_and(u8::is_ascii_whitespace) {
                 p += 1;
             }
-            if bytes.get(p).is_some_and(|b| is_ident_byte(*b)) {
-                while p < bytes.len() && is_ident_byte(bytes[p]) {
+            if bytes.get(p).is_some_and(|&c| is_ident_byte(c)) {
+                while bytes.get(p).is_some_and(|&c| is_ident_byte(c)) {
                     p += 1;
                 }
                 if let Some((_, close)) = find_fn_body_braces(bytes, p) {
@@ -723,13 +733,13 @@ fn contains_browser_fetch_call(lower_line: &str) -> bool {
     let (bytes, mut start) = (lower_line.as_bytes(), 0usize);
     while let Some(rel) = lower_line.get(start..).and_then(|s| s.find("fetch")) {
         let pos = start + rel;
-        let left_ok = pos == 0
-            || (bytes[pos - 1] != b'.' && !is_ident_byte(bytes[pos - 1]))
-            || (bytes[pos - 1] == b'.'
+        let prev = pos.checked_sub(1).and_then(|k| bytes.get(k)).copied();
+        let left_ok = prev.is_none_or(|b| b != b'.' && !is_ident_byte(b))
+            || (prev == Some(b'.')
                 && lower_line.get(..pos).is_some_and(|b| {
                     ["window.", "globalthis.", "self."]
                         .iter()
-                        .any(|r| b.trim_end().strip_suffix(r).is_some_and(|p| p.is_empty() || !is_ident_byte(p.as_bytes()[p.len() - 1])))
+                        .any(|r| b.trim_end().strip_suffix(r).is_some_and(|p| p.as_bytes().last().is_none_or(|&c| !is_ident_byte(c))))
                 }));
         if left_ok && lower_line.get(pos + 5..).unwrap_or("").trim_start().starts_with('(') {
             return true;

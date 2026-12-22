@@ -175,7 +175,12 @@ fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataShe
         .add_linked_region(LinkedDataRegion {
             id: String::from("link-ext"),
             spec: ImportLinkSpec {
-                source: LinkSource::ExternalDelimitedFile { path: String::from("data/assay.csv"), delimiter: ',', decimal_separator: '.' },
+                source: LinkSource::ExternalDelimitedFile {
+                    path: String::from("data/assay.csv"),
+                    delimiter: ',',
+                    decimal_separator: '.',
+                    relative_path: None,
+                },
                 filter: ImportFilterSpec {
                     row_window: Some((0, 10)),
                     col_window: Some((0, 3)),
@@ -199,6 +204,9 @@ fn fixture_add_all_eight_archetype_sheets(proj: &mut ProjectDocument) -> DataShe
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(2, 1, 2)),
             provenance_summary: String::from("CSV import"),
             owned_cells: None,
+            last_refreshed_at: None,
+            source_digest: None,
+            record_source_constants: false,
         })
         .unwrap();
     proj.add_data_sheet(xy_sheet.clone()).unwrap();
@@ -1299,7 +1307,12 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
     dst.add_linked_region(LinkedDataRegion {
         id: String::from("lnk-1"),
         spec: ImportLinkSpec {
-            source: LinkSource::ExternalDelimitedFile { path: String::from("plate.csv"), delimiter: ',', decimal_separator: '.' },
+            source: LinkSource::ExternalDelimitedFile {
+                path: String::from("plate.csv"),
+                delimiter: ',',
+                decimal_separator: '.',
+                relative_path: None,
+            },
             filter: ImportFilterSpec {
                 baseline: Some((0, BaselineOperation::PercentChange)),
                 exclude_row_predicate: Some(String::from("A < 0")),
@@ -1310,6 +1323,9 @@ fn fa_x2_01_import_filter_spec_baseline_and_predicate_serde_and_legacy_compat() 
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
         provenance_summary: String::from("CSV link"),
         owned_cells: None,
+        last_refreshed_at: None,
+        source_digest: None,
+        record_source_constants: false,
     })
     .unwrap();
     doc.add_data_sheet(dst).unwrap();

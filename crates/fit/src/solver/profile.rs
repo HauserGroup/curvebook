@@ -236,8 +236,8 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
     require_positive_mean: bool,
 ) -> Option<ReducedLmState> {
     let rel_layout = reduced_uses_relational_layout(eval.layout, map_indices).then_some(eval.layout);
-    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds[i]).collect();
-    let init_sub_theta: Vec<f64> = map_indices.iter().map(|&i| work[i]).collect();
+    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = map_indices.iter().map(|&i| full_bounds.get(i).copied()).collect::<Option<_>>()?;
+    let init_sub_theta: Vec<f64> = map_indices.iter().map(|&i| work.get(i).copied()).collect::<Option<_>>()?;
     let spec = ReducedLmSpec { init_sub_theta: &init_sub_theta, sub_bounds: &sub_bounds, max_iters, require_positive_mean, rel_layout };
     run_reduced_trust_region_lm(
         eval,
@@ -245,7 +245,9 @@ pub(in crate::solver) fn run_reduced_lm_with_domain(
         &spec,
         |sub, w| {
             for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
+                if let Some(slot) = w.get_mut(orig) {
+                    *slot = v;
+                }
             }
         },
         // Compute only the active nuisance columns without perturbing held-fixed parameters (`AUD-03-10`).
@@ -293,7 +295,7 @@ where
         if assign_poisson_irls_weights(&mut work_obs, &curr_y_hat).is_err() {
             return None;
         }
-        let curr_sub: Vec<f64> = active_indices.iter().map(|&i| work[i]).collect();
+        let curr_sub: Vec<f64> = active_indices.iter().map(|&i| work.get(i).copied()).collect::<Option<_>>()?;
         let mut trial = work.clone();
         let work_eval = eval.with_obs(&work_obs);
         let lm_spec = ReducedLmSpec { init_sub_theta: &curr_sub, sub_bounds, max_iters: 80, require_positive_mean: true, rel_layout };
@@ -315,7 +317,7 @@ where
             continue;
         }
         // Step-halving line search in reduced coordinates if linearization briefly overshot deviance.
-        let trial_sub: Vec<f64> = active_indices.iter().map(|&i| trial[i]).collect();
+        let trial_sub: Vec<f64> = active_indices.iter().map(|&i| trial.get(i).copied()).collect::<Option<_>>()?;
         let step_spec = PoissonStepHalvingSpec {
             curr_theta: work,
             curr_sub: &curr_sub,
@@ -339,12 +341,10 @@ where
         // Only declare convergence on unimproved step when the trial step is genuinely stationary
         // (small parameter change), not on a large unimproved deviance overshoot (`AUD-03-25`).
         if state.converged {
-            let theta_scale = active_indices.iter().map(|&idx| work[idx].abs().max(trial[idx].abs())).fold(0.0_f64, f64::max);
+            let theta_scale = curr_sub.iter().zip(trial_sub.iter()).map(|(&w, &t)| w.abs().max(t.abs())).fold(0.0_f64, f64::max);
             let abs_floor = (1e-8 * theta_scale).max(1e-12);
-            let max_step = active_indices
-                .iter()
-                .map(|&idx| (trial[idx] - work[idx]).abs() / work[idx].abs().max(trial[idx].abs()).max(abs_floor))
-                .fold(0.0_f64, f64::max);
+            let max_step =
+                curr_sub.iter().zip(trial_sub.iter()).map(|(&w, &t)| (t - w).abs() / w.abs().max(t.abs()).max(abs_floor)).fold(0.0_f64, f64::max);
             if max_step < 1e-8 {
                 irls_converged = true;
             }
@@ -364,12 +364,13 @@ pub(in crate::solver) fn check_profile_fixed_param(
         return None;
     }
     let full_bounds = layout.bounds();
-    if let Some(lb) = full_bounds[fixed_idx].0
+    let &(lb_opt, ub_opt) = full_bounds.get(fixed_idx)?;
+    if let Some(lb) = lb_opt
         && fixed_val < lb
     {
         return None;
     }
-    if let Some(ub) = full_bounds[fixed_idx].1
+    if let Some(ub) = ub_opt
         && fixed_val > ub
     {
         return None;
@@ -407,7 +408,7 @@ impl<'a> ProfileTarget<'a> {
             let (sub_layout, new_to_old) = layout.fix_slots_for_profile(fixed_idx, fixed_val, extra_fixed, seed)?;
             let sub_k = sub_layout.k_free();
             let mut out_theta = seed.to_vec();
-            out_theta[fixed_idx] = fixed_val;
+            *out_theta.get_mut(fixed_idx)? = fixed_val;
             let params = if sub_k == 0 { Vec::new() } else { sub_layout.u_init() };
             let bounds = if sub_k == 0 { Vec::new() } else { sub_layout.u_bounds() };
             let map_indices: Vec<usize> = (0..sub_k).collect();
@@ -422,7 +423,7 @@ impl<'a> ProfileTarget<'a> {
             let full_bounds = check_profile_fixed_param(layout, fixed_idx, fixed_val)?;
             let k = layout.k_free();
             let mut work = seed.to_vec();
-            work[fixed_idx] = fixed_val;
+            *work.get_mut(fixed_idx)? = fixed_val;
             let map_indices: Vec<usize> = (0..k).filter(|&i| i != fixed_idx && !extra_fixed.contains(&i)).collect();
             Some(Self { eval_layout: ProfileLayout::Borrowed(layout), params: work, map_indices, bounds: full_bounds, relational_scatter: None })
         }
@@ -434,7 +435,9 @@ impl<'a> ProfileTarget<'a> {
                 if !self.params.is_empty() {
                     let sub_theta = self.eval_layout.as_ref().u_to_theta(&self.params);
                     for (&orig_i, &v) in new_to_old.iter().zip(sub_theta.iter()) {
-                        out_theta[orig_i] = v;
+                        if let Some(slot) = out_theta.get_mut(orig_i) {
+                            *slot = v;
+                        }
                     }
                 }
                 out_theta
@@ -499,7 +502,7 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
         return None;
     }
     let mut target = ProfileTarget::new(eval.layout, seed, fixed_idx, fixed_val, extra_fixed)?;
-    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = target.map_indices.iter().map(|&i| target.bounds[i]).collect();
+    let sub_bounds: Vec<(Option<f64>, Option<f64>)> = target.map_indices.iter().map(|&i| target.bounds.get(i).copied()).collect::<Option<_>>()?;
     let map_indices = &target.map_indices;
     let full_bounds = &target.bounds;
     let eval_layout = target.eval_layout.as_ref();
@@ -513,7 +516,9 @@ pub(in crate::solver) fn solve_profile_subproblem_poisson(
         rel_layout,
         |sub, w| {
             for (&orig, &v) in map_indices.iter().zip(sub.iter()) {
-                w[orig] = v;
+                if let Some(slot) = w.get_mut(orig) {
+                    *slot = v;
+                }
             }
         },
         |cur_obs, w, y_hat, sweep_ref| compute_jacobian_subset_ordered(target_eval.with_obs(cur_obs), w, y_hat, full_bounds, map_indices, sweep_ref),

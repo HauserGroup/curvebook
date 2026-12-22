@@ -157,10 +157,9 @@ fn check_unique_titles_and_descriptions(facts: &BTreeMap<String, PageFacts>) -> 
         let mut seen: BTreeMap<String, &str> = BTreeMap::new();
         for (rel, f) in facts {
             let vals = if is_title { &f.titles } else { &f.meta_descriptions };
-            if vals.len() != 1 || vals[0].trim().is_empty() {
+            let Some(val) = (vals.len() == 1).then(|| vals.first().map(|v| v.trim())).flatten().filter(|v| !v.is_empty()) else {
                 return Err(format!("{rel}: expected exactly one non-empty {label}, found {}", vals.len()));
-            }
-            let val = vals[0].trim();
+            };
             if let Some(prev) = seen.insert(val.to_ascii_lowercase(), rel.as_str()) {
                 return Err(format!("{rel}: duplicate {label} already used by `{prev}`: \"{val}\""));
             }
@@ -1141,11 +1140,11 @@ fn find_repo_internal_path(text: &str) -> Option<&'static str> {
 fn find_forbidden_guide_id(line: &str) -> Option<&str> {
     let b = line.as_bytes();
     let digits = |from: usize| b.get(from..).map_or(0, |s| s.iter().take_while(|c| c.is_ascii_digit()).count());
-    for i in 0..b.len() {
+    for (i, &ch) in b.iter().enumerate() {
         if !is_word_boundary_byte(i.checked_sub(1).and_then(|p| b.get(p).copied())) {
             continue;
         }
-        let end = if b[i] == b'R' {
+        let end = if ch == b'R' {
             let d1 = digits(i + 1);
             let d2 = if d1 > 0 && b.get(i + 1 + d1) == Some(&b'.') { digits(i + 2 + d1) } else { 0 };
             (d2 > 0).then_some(i + 2 + d1 + d2)

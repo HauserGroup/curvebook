@@ -298,6 +298,10 @@ pub(crate) fn ui_command_menu_info(id: &str) -> (&'static str, &'static str) {
         "ui.image.format.open" => ("menu.change", "Change/Format Image"),
         "ui.clipboard.copyForSlides" => ("menu.edit", "Edit/Copy for Slides & Documents"),
         "ui.table.clear" => ("menu.edit", "Edit/Clear"),
+        "ui.links.refreshExternal" => ("menu.edit", "Edit/Linked Data/Refresh External Links"),
+        "ui.links.authorizeExternal" => ("menu.edit", "Edit/Linked Data/Authorize External Links"),
+        "ui.links.relinkExternal" => ("menu.edit", "Edit/Linked Data/Relink External Source"),
+        "ui.links.unlinkRegion" => ("menu.edit", "Edit/Linked Data/Unlink Region"),
         "ui.sheet.rename.open" => ("menu.edit", "Edit/Rename Sheet"),
         "ui.sheet.reorder.open" => ("menu.family", "Family/Reorder Sheets"),
         "ui.table.insertColumnOrRows.open" => ("menu.insert", "Insert/Insert Column or Rows"),
@@ -379,6 +383,12 @@ pub(crate) fn ui_command_enabled_for_doc(doc: &curvebook_doc::ProjectDocument, i
             .result_sheets
             .iter()
             .any(|rs| matches!(rs.analysis.kind, curvebook_doc::AnalysisKind::Multivariate(curvebook_doc::MultivariateSpec::Clustering { .. }))),
+        "ui.links.refreshExternal" | "ui.links.authorizeExternal" | "ui.links.relinkExternal" => {
+            doc.data_sheets.iter().any(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external()))
+        }
+        "ui.links.unlinkRegion" => {
+            doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen && !ds.linked_regions.is_empty())
+        }
         "ui.table.openFormulaBar" => doc.data_sheets.iter().any(|ds| matches!(ds.archetype, curvebook_doc::TableArchetype::MultipleVariables(_))),
         "ui.table.sortRowsAsc" | "ui.table.sortRowsDesc" | "ui.table.sortByRowTitles" => {
             doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| sort_rows_disabled_reason_for_sheet(ds).is_none())
@@ -783,7 +793,7 @@ mod tests {
                 assert!(seen.insert(item.command_id), "duplicate menu command {}", item.command_id);
             }
         }
-        assert!(seen.len() >= 60 && seen.len() <= 135, "expected curated menu size, got {}", seen.len());
+        assert!(seen.len() >= 60 && seen.len() <= 145, "expected curated menu size, got {}", seen.len());
         Ok(())
     }
 

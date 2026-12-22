@@ -25,11 +25,14 @@ struct Frame {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
-    if args.len() < 2 {
+    let Some((out_arg, rest)) = args.split_first() else {
+        return Err(String::from("usage: cargo xtask ico <out.ico> <in1.png> [in2.png ...]"));
+    };
+    if rest.is_empty() {
         return Err(String::from("usage: cargo xtask ico <out.ico> <in1.png> [in2.png ...]"));
     }
-    let out = PathBuf::from(&args[0]);
-    let inputs: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();
+    let out = PathBuf::from(out_arg);
+    let inputs: Vec<PathBuf> = rest.iter().map(PathBuf::from).collect();
     pack_files(&out, &inputs)?;
     println!("ico: packed {} PNG frame(s) -> {}", inputs.len(), out.display());
     Ok(())
@@ -62,19 +65,24 @@ pub fn pack_files(out: &Path, inputs: &[PathBuf]) -> Result<(), String> {
 }
 
 pub(crate) fn parse_png_ihdr_data(data: &[u8]) -> Result<PngIhdr, String> {
-    if data.len() != 13 {
+    let Ok([w0, w1, w2, w3, h0, h1, h2, h3, bit_depth, color_type, _, _, _]) = <[u8; 13]>::try_from(data) else {
         return Err(String::from("first PNG chunk must be 13-byte IHDR"));
-    }
-    let width = u32::from_be_bytes([data[0], data[1], data[2], data[3]]);
-    let height = u32::from_be_bytes([data[4], data[5], data[6], data[7]]);
-    Ok(PngIhdr { width, height, bit_depth: data[8], color_type: data[9] })
+    };
+    let width = u32::from_be_bytes([w0, w1, w2, w3]);
+    let height = u32::from_be_bytes([h0, h1, h2, h3]);
+    Ok(PngIhdr { width, height, bit_depth, color_type })
 }
 
 pub(crate) fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), String> {
-    if bytes.len() < MIN_PNG_IHDR_BYTES || bytes[..8] != PNG_SIG || bytes[8..12] != 13u32.to_be_bytes() || &bytes[12..16] != b"IHDR" {
+    if bytes.len() < MIN_PNG_IHDR_BYTES
+        || bytes.get(..8) != Some(PNG_SIG.as_slice())
+        || bytes.get(8..12) != Some(13u32.to_be_bytes().as_slice())
+        || bytes.get(12..16) != Some(b"IHDR".as_slice())
+    {
         return Err(String::from("not a valid PNG with leading 13-byte IHDR chunk"));
     }
-    let ihdr = parse_png_ihdr_data(&bytes[16..29])?;
+    let ihdr_data = bytes.get(16..29).ok_or_else(|| String::from("not a valid PNG with leading 13-byte IHDR chunk"))?;
+    let ihdr = parse_png_ihdr_data(ihdr_data)?;
     Ok((ihdr.width, ihdr.height))
 }
 

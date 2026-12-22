@@ -126,6 +126,12 @@ impl<'a> TransformContext<'a> {
                 })?;
                 parse_column_title_numeric_hook(title).map_err(|err| TransformError::MissingHook { description: err.to_string() })
             }
+            HookSource::FileConstant(kind) => match kind {
+                curvebook_doc::FileConstantKind::DataSheetCount => Ok(self.data_sheets.len() as f64),
+                _ => Err(TransformError::MissingHook {
+                    description: format!("file constant `{{{{file:{}}}}}` is not a finite numeric scalar", kind.token_key()),
+                }),
+            },
         }
     }
 

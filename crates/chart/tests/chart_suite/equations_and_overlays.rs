@@ -982,7 +982,7 @@ fn unstable_parameters_never_leak_to_equation_box_hooks_or_fit_summary() {
     let mut legacy = mk_4pl_unstable("res-unstable-legacy");
     legacy.tabs.push(ResultTab {
         id: String::from("nonlinear_parameters"),
-        title: String::from("Best-fit values & confidence intervals"),
+        title: String::from("Best-Fit Values & Confidence Intervals"),
         kind: ResultTabKind::ParametersAndConfidenceIntervals,
         column_headers: vec![String::from("Best-fit value")],
         row_labels: vec![String::from("Bottom"), String::from("Top (Unstable)"), String::from("LogEC50"), String::from("HillSlope")],

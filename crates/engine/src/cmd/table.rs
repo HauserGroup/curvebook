@@ -31,7 +31,7 @@ pub use exclude_clear::{
 pub(crate) use exclude_clear::{exec_clear_cells, exec_exclude_cells, exec_exclude_cells_with_reason, exec_exclusion_audit_report};
 pub use import::{
     ImportCsvParams, ImportPlateMapParams, ImportPrismParams, ImportPzfxParams, ImportTidyLongParams, ImportXlsxParams, PasteLinkParams,
-    PlateGeometryInput, PlateSourceInput, PlateValuesInput, TidyMappingInput,
+    PlateGeometryInput, PlateSourceInput, PlateValuesInput, RelinkSourceParams, TidyMappingInput,
 };
 pub use multivariate::{
     OrderParamValue, RecodeEntryInput, RecodeLevelsParams, RecodeMappingsInput, SetCalculatedVariableParams, SetCategoricalOrderParams,

@@ -194,6 +194,7 @@ pub(crate) fn validate_inline_hook_refs(doc: &ProjectDocument, sheet_id: &SheetI
             curvebook_doc::HookSource::ColumnTitleValue { data_sheet_id, .. } => {
                 let _ = crate::cmd::helpers::require_data_sheet(doc, data_sheet_id)?;
             }
+            curvebook_doc::HookSource::FileConstant(_) => {}
         }
     }
     Ok(())

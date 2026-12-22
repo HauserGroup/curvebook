@@ -12,7 +12,7 @@ pub const STRICT_CSP_NO_FORMS: &str = "default-src 'none'; style-src 'self'; img
 pub const SOCIAL_IMAGE_ALT: &str = "CurveBook dark-theme Page Layout Composer showing a two-panel publication figure with a 4PL dose-response curve, potency bar chart with significance brackets, embedded summary table, and millimeter rulers.";
 pub const SOCIAL_IMAGE_WIDTH: &str = "1440";
 pub const SOCIAL_IMAGE_HEIGHT: &str = "900";
-pub const FOOTER_AFFILIATION: &str = "Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a> at the University of Copenhagen.";
+pub const FOOTER_AFFILIATION: &str = "Developed in the <a href=\"https://hausergroup.org\">Hauser Group</a>.";
 pub const FOOTER_TEXT: &str = "<strong>Licence:</strong> <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-MIT\">MIT</a> OR <a href=\"https://github.com/HauserGroup/curvebook/blob/main/LICENSE-APACHE\">Apache-2.0</a>. CurveBook is an independently implemented clean-room project built from published scientific references and empirical file-format observations, without inspecting proprietary binaries or copying proprietary code or assets. It runs locally and sends no telemetry. This site is hosted on GitHub Pages, which logs visitor IP addresses for security.";
 
 #[must_use]

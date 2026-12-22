@@ -236,6 +236,10 @@ fn derive_data_subtitle(titles: &std::collections::HashMap<&SheetId, &str>, s: &
                 let file_name = path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path.as_str());
                 return Some(format!("Linked \u{2190} {file_name}"));
             }
+            LinkSource::ExternalXlsx { path, target, .. } => {
+                let file_name = path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path.as_str());
+                return Some(format!("Linked \u{2190} {file_name} \u{00B7} {}", target.display_label()));
+            }
             LinkSource::Clipboard => {}
         }
     }

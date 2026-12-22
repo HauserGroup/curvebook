@@ -200,7 +200,7 @@ fn r20_7_report_scope_parsing_and_methods_vs_full_report() -> Result<(), Box<dyn
     res.status = ResultStatus::UpToDate;
     res.tabs.push(ResultTab {
         id: String::from("best-fit"),
-        title: String::from("Best-fit values"),
+        title: String::from("Best-Fit Values"),
         kind: ResultTabKind::MainSummary,
         column_headers: vec![String::from("Vehicle")],
         row_labels: vec![String::from("LogEC50")],

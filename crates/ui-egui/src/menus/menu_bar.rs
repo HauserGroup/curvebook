@@ -334,6 +334,10 @@ fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     push_action(&mut paste_special_children, app, "table.pasteTranspose", Some("menu.edit.paste_transpose"));
     paste_special_children.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.linked_data")));
     push_action(&mut paste_special_children, app, "table.pasteLink", Some("menu.edit.paste_link"));
+    push_action(&mut paste_special_children, app, "ui.links.refreshExternal", Some("menu.edit.linked.refresh"));
+    push_action(&mut paste_special_children, app, "ui.links.authorizeExternal", Some("menu.edit.linked.authorize"));
+    push_action(&mut paste_special_children, app, "ui.links.relinkExternal", Some("menu.edit.linked.relink"));
+    push_action(&mut paste_special_children, app, "ui.links.unlinkRegion", Some("menu.edit.linked.unlink"));
     push_action(&mut paste_special_children, app, "edit.pasteResultTable", None);
     push_action(&mut paste_special_children, app, "edit.pasteImage", None);
     paste_special_children.push(CuratedMenuNode::Separator);

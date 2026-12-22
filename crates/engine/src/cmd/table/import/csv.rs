@@ -94,6 +94,9 @@ pub struct ImportCsvParams {
     /// Save skipped leading preamble `Key: Value` rows and plain-text notes into one shared linked InfoSheet (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extract_preamble_info: Option<bool>,
+    /// Upsert basename-only `Source File` / `Source Location` constants on a paired InfoSheet (defaults to true for live links, false for one-shot imports).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_source_constants: Option<bool>,
     /// Convert elapsed time text X values (`h:mm:ss` / `m:ss`) to numeric elapsed values for XY tables (`seconds`, `minutes`, `hours`).
     #[schemars(schema_with = "convert_x_time_unit_schema")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,19 +231,98 @@ pub(super) struct ExistingSheetCsvImport<'a> {
     pub(super) policy: &'a ExternalPathPolicy,
 }
 
+fn import_replace_linked_csv(
+    doc: &mut ProjectDocument,
+    id: &SheetId,
+    info_id: Option<&SheetId>,
+    title: String,
+    kind: TableKind,
+    req: &ExistingSheetCsvImport<'_>,
+) -> Result<(Option<SheetId>, Vec<String>), EngineError> {
+    let ExistingSheetCsvImport { p, filter, text, csv_opts, subcolumn_mode, policy, .. } = req;
+    let Some(path) = p.path.as_deref() else {
+        return Err(bad_input("`link: true` with `replace: true` requires a file `path` (cannot link inline `csv`)"));
+    };
+    if p.extract_preamble_info.unwrap_or(false) || csv_opts.has_row_titles {
+        return Err(bad_input("`link: true` with `replace: true` cannot be combined with `extract_preamble_info` or `has_row_titles`"));
+    }
+    let archetype = empty_archetype_for_linked_replace(kind, *subcolumn_mode)?;
+    let mut imported = DataSheet::new(id.clone(), title, archetype)?;
+    imported.info_sheet_id = info_id.cloned();
+
+    let mut source = LinkSource::ExternalDelimitedFile {
+        path: path.to_owned(),
+        relative_path: None,
+        delimiter: csv_opts.delimiter,
+        decimal_separator: csv_opts.decimal_separator,
+    };
+    policy.normalize_stored_link_source(&mut source)?;
+    let record_constants = p.record_source_constants.unwrap_or(true);
+    let mut placement = ImportPlacementSpec {
+        mode: PlacementMode::Overwrite,
+        anchor: CellCoord::default(),
+        propagate_title_header: p.placement.propagate_title_header.unwrap_or(csv_opts.header_rows >= 1),
+        skip_contiguous_blanks: p.placement.skip_contiguous_blanks.unwrap_or(false),
+        transpose: p.placement.transpose.unwrap_or(false),
+        ..ImportPlacementSpec::default()
+    };
+    let effective_filter = configure_header_placement_for_pipeline(filter, csv_opts.header_rows, p.placement.propagate_title_header, &mut placement);
+    let link_spec = ImportLinkSpec { source, filter: effective_filter, placement };
+    let opts = ImportPipelineOptions {
+        link_id: Some(mint_csv_link_id(None, id)),
+        provenance_summary: Some(String::from("Imported CSV link")),
+        ..ImportPipelineOptions::default()
+    };
+    let mut info_copy = info_id.and_then(|iid| doc.info_sheet(iid)).cloned();
+    let _report = apply_import_link_pipeline(
+        &mut imported,
+        &link_spec,
+        ImportSourcePayload::DelimitedText { text, delimiter: csv_opts.delimiter, decimal_separator: csv_opts.decimal_separator },
+        &opts,
+        info_copy.as_mut(),
+    )?;
+    if let Some(reg) = imported.linked_regions.last_mut() {
+        reg.source_digest = Some(super::provenance::short_sha256_hex(text.as_bytes()));
+        reg.record_source_constants = record_constants;
+    }
+    if record_constants && let Some(ref mut info) = info_copy {
+        super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None);
+    }
+    imported.prune_stale_exclusion_notes();
+    imported.prune_stale_plate_well_origins();
+    validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
+    if let (Some(iid), Some(updated_info)) = (info_id, info_copy)
+        && let Some(slot) = doc.info_sheet_mut(iid)
+    {
+        *slot = updated_info;
+    }
+    if let Some(slot) = doc.data_sheet_mut(id) {
+        *slot = imported;
+    }
+    Ok((None, Vec::new()))
+}
+
 pub(super) fn import_into_existing_sheet(
     doc: &mut ProjectDocument,
     id: &SheetId,
     req: ExistingSheetCsvImport<'_>,
 ) -> Result<(Option<SheetId>, Vec<String>), EngineError> {
-    let ExistingSheetCsvImport { p, filter, text, csv_opts, subcolumn_mode, convert_unit, policy } = req;
-    let delimiter = csv_opts.delimiter;
-    let decimal_separator = csv_opts.decimal_separator;
     let (info_id, cur_title, cur_kind, existing_rows_before) = {
         let ds = require_data_sheet(doc, id)?;
         ensure_sheet_not_frozen(ds)?;
         (ds.info_sheet_id.clone(), ds.title.clone(), ds.archetype.kind(), ds.archetype.row_count())
     };
+    if req.p.replace.unwrap_or(false) && req.p.link.unwrap_or(false) {
+        let title = req.p.title.as_deref().unwrap_or(&cur_title).to_owned();
+        let kind = match req.p.archetype.as_deref() {
+            Some(k) => parse_table_kind(k)?,
+            None => cur_kind,
+        };
+        return import_replace_linked_csv(doc, id, info_id.as_ref(), title, kind, &req);
+    }
+    let ExistingSheetCsvImport { p, filter, text, csv_opts, subcolumn_mode, convert_unit, policy } = req;
+    let delimiter = csv_opts.delimiter;
+    let decimal_separator = csv_opts.decimal_separator;
     let keep_link = p.link.unwrap_or(false);
     if p.replace.unwrap_or(false) {
         let title = p.title.as_deref().unwrap_or(&cur_title).to_owned();
@@ -249,56 +331,6 @@ pub(super) fn import_into_existing_sheet(
             None => cur_kind,
         };
         let extract_preamble = p.extract_preamble_info.unwrap_or(false);
-        if keep_link {
-            let Some(path) = p.path.as_deref() else {
-                return Err(bad_input("`link: true` with `replace: true` requires a file `path` (cannot link inline `csv`)"));
-            };
-            if extract_preamble || csv_opts.has_row_titles {
-                return Err(bad_input("`link: true` with `replace: true` cannot be combined with `extract_preamble_info` or `has_row_titles`"));
-            }
-            let archetype = empty_archetype_for_linked_replace(kind, subcolumn_mode)?;
-            let mut imported = DataSheet::new(id.clone(), title, archetype)?;
-            imported.info_sheet_id.clone_from(&info_id);
-
-            let mut source = LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator };
-            policy.normalize_stored_link_source(&mut source)?;
-            let mut placement = ImportPlacementSpec {
-                mode: PlacementMode::Overwrite,
-                anchor: CellCoord::default(),
-                propagate_title_header: p.placement.propagate_title_header.unwrap_or(csv_opts.header_rows >= 1),
-                skip_contiguous_blanks: p.placement.skip_contiguous_blanks.unwrap_or(false),
-                transpose: p.placement.transpose.unwrap_or(false),
-                ..ImportPlacementSpec::default()
-            };
-            let effective_filter =
-                configure_header_placement_for_pipeline(filter, csv_opts.header_rows, p.placement.propagate_title_header, &mut placement);
-            let link_spec = ImportLinkSpec { source, filter: effective_filter, placement };
-            let opts = ImportPipelineOptions {
-                link_id: Some(mint_csv_link_id(None, id)),
-                provenance_summary: Some(String::from("Imported CSV link")),
-                ..ImportPipelineOptions::default()
-            };
-            let mut info_copy = info_id.as_ref().and_then(|iid| doc.info_sheet(iid)).cloned();
-            let _report = apply_import_link_pipeline(
-                &mut imported,
-                &link_spec,
-                ImportSourcePayload::DelimitedText { text: &text, delimiter, decimal_separator },
-                &opts,
-                info_copy.as_mut(),
-            )?;
-            imported.prune_stale_exclusion_notes();
-            imported.prune_stale_plate_well_origins();
-            validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
-            if let (Some(iid), Some(updated_info)) = (info_id.as_ref(), info_copy)
-                && let Some(slot) = doc.info_sheet_mut(iid)
-            {
-                *slot = updated_info;
-            }
-            if let Some(slot) = doc.data_sheet_mut(id) {
-                *slot = imported;
-            }
-            return Ok((None, Vec::new()));
-        }
         let (mut imported, created_info, mut warnings) = if p.filter.is_some() || extract_preamble {
             let mut multi = import_csv_sheets_with_filter(id.clone(), title, &text, kind, subcolumn_mode, csv_opts, filter, None, extract_preamble)?;
             let ds = multi.sheets.pop().ok_or_else(|| EngineError::with_code(ErrorCode::InternalError, "CSV import returned no sheets"))?;
@@ -352,7 +384,7 @@ pub(super) fn import_into_existing_sheet(
     };
     let effective_filter = configure_header_placement_for_pipeline(filter, explicit_header_rows, p.placement.propagate_title_header, &mut placement);
     let mut source = match p.path.as_deref() {
-        Some(path) if keep_link => LinkSource::ExternalDelimitedFile { path: path.to_owned(), delimiter, decimal_separator },
+        Some(path) if keep_link => LinkSource::ExternalDelimitedFile { path: path.to_owned(), relative_path: None, delimiter, decimal_separator },
         _ => LinkSource::Clipboard,
     };
     policy.normalize_stored_link_source(&mut source)?;
@@ -373,8 +405,24 @@ pub(super) fn import_into_existing_sheet(
     });
     let pre_import_snapshot = doc.data_sheets.get(target_idx).cloned();
     let pre_info_snapshot = info_idx.and_then(|idx| doc.info_sheets.get(idx).cloned());
-    let payload = OwnedSourcePayload::Delimited { text, delimiter, decimal_separator };
+    let source_digest = super::provenance::short_sha256_hex(text.as_bytes());
+    let payload = OwnedSourcePayload::Delimited { text, delimiter, decimal_separator, source_digest: source_digest.clone() };
     let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &link_spec, &payload, &opts)?;
+    let record_constants = p.record_source_constants.unwrap_or(keep_link);
+    if keep_link
+        && let Some(ds) = doc.data_sheets.get_mut(target_idx)
+        && let Some(reg) = ds.linked_regions.last_mut()
+    {
+        reg.source_digest = Some(source_digest);
+        reg.record_source_constants = record_constants;
+    }
+    if record_constants
+        && link_spec.source.is_external()
+        && let Some(idx) = info_idx
+        && let Some(info) = doc.info_sheets.get_mut(idx)
+    {
+        super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None);
+    }
     if let Err(err) = validate_project_cell_budget(doc) {
         if let (Some(slot), Some(prev_ds)) = (doc.data_sheets.get_mut(target_idx), pre_import_snapshot) {
             *slot = prev_ds;

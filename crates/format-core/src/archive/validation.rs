@@ -386,6 +386,7 @@ fn resolve_hook_target(hook: &HookSource, fallback_info: Option<&SheetId>) -> Op
         HookSource::InfoConstant { info_sheet_id: None, .. } => fallback_info.cloned(),
         HookSource::ResultScalar { result_sheet_id, .. } => Some(result_sheet_id.clone()),
         HookSource::ColumnTitleValue { data_sheet_id, .. } => Some(data_sheet_id.clone()),
+        HookSource::FileConstant(_) => None,
     }
 }
 

@@ -1416,5 +1416,5 @@ pub(crate) use scientific_mult::compute_segment_major_ticks_with_multiplier;
 #[doc(hidden)]
 pub use template_hooks::format_scalar_clean;
 pub(super) use template_hooks::resolve_paired_info_id;
-pub use template_hooks::resolve_template_hooks;
 pub(crate) use template_hooks::resolve_template_hooks_with_info;
+pub use template_hooks::{FileHookContext, resolve_template_hooks, resolve_template_hooks_with_context};

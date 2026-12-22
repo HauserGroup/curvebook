@@ -96,6 +96,7 @@ fn format_normalize_anchor(
                     .map_or_else(|| format!("Column {}", data_set_index + 1), str::to_owned);
                 format!("Linked title ({sheet}: {col})")
             }
+            curvebook_doc::HookSource::FileConstant(kind) => format!("Linked file constant ({})", kind.token_key()),
         },
     }
 }

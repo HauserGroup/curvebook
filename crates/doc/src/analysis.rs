@@ -533,6 +533,7 @@ impl AnalysisKind {
             }
             HookSource::ResultScalar { result_sheet_id, .. } => f(result_sheet_id),
             HookSource::ColumnTitleValue { data_sheet_id, .. } => f(data_sheet_id),
+            HookSource::FileConstant(_) => {}
         });
         match self {
             Self::PowerAnalysis(p) => {
@@ -959,7 +960,7 @@ mod linear_spec_tests {
 
     #[test]
     fn linear_regression_spec_backward_compat_and_deming_error_spec() {
-        assert_eq!(CURRENT_SCHEMA_VERSION, 14);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 15);
 
         let levene_default: LeveneTestSpec = serde_json::from_str("{}").unwrap();
         assert_eq!(levene_default.center, LeveneCenter::Median);

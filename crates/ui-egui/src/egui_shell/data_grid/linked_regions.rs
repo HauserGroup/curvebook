@@ -1,6 +1,6 @@
 //! Unified linked-region provenance strip and read-only guard popover for all 8 data grid archetypes.
 
-use curvebook_doc::LinkedDataRegion;
+use curvebook_doc::{LinkSource, LinkedDataRegion};
 use egui::{Align, CornerRadius, FontId, Id, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use serde_json::json;
 
@@ -43,8 +43,12 @@ const fn provenance_fill(broken: bool, hovered: bool, tokens: &Tokens) -> egui::
 pub(super) fn open_link_popover(state: &mut ColumnGridEguiState, reg: &LinkedDataRegion, locale: &str) {
     let prompt = if reg.provenance_summary.starts_with("[Conflict] ") {
         "Refresh blocked by conflicting target cells or headers. Unlink to edit."
+    } else if reg.provenance_summary.starts_with("[Stale] ") {
+        "Cached values retained (refresh blocked or workbook has uncached formulas). Refresh, relink, or unlink to edit."
     } else if reg.provenance_summary.starts_with("[Unavailable] ") {
-        "Upstream source is unavailable or failed. Go to source or unlink to edit."
+        "Upstream source is unavailable or failed. Relink, go to source, or unlink to edit."
+    } else if reg.spec.source.is_external() {
+        "Linked to an external file. Refresh, relink, or unlink to edit."
     } else {
         grid_tr(locale, "w5.grid_core.linked_read_only_prompt", "Linked region is read-only. Go to source or unlink to edit.")
     };
@@ -72,13 +76,30 @@ pub(super) fn render_link_provenance_strip(ui: &mut Ui, mctx: &MultiGridCtx<'_>,
             let chip_rect = Rect::from_min_size(pos2(cursor_x, strip_rect.top() + 3.0), vec2(chip_w, (strip_rect.height() - 6.0).max(16.0)));
             let issue = linked_region_issue(mctx.app.document(), reg);
             let broken = issue.is_some();
-            let color = provenance_color(broken, tokens);
+            let external_stale = reg.spec.source.is_external()
+                && (reg.provenance_summary.starts_with("[Stale] ")
+                    || !crate::egui_shell::app_modals::is_external_link_authorized(mctx.app, &reg.spec.source));
+            let color = if broken {
+                provenance_color(true, tokens)
+            } else if external_stale {
+                tokens.stale
+            } else {
+                provenance_color(false, tokens)
+            };
             let clean_summary = reg
                 .provenance_summary
                 .strip_prefix("[Conflict] ")
                 .or_else(|| reg.provenance_summary.strip_prefix("[Unavailable] "))
+                .or_else(|| reg.provenance_summary.strip_prefix("[Stale] "))
                 .unwrap_or(reg.provenance_summary.as_str());
-            let raw_label = if clean_summary.is_empty() { format!("{badge_lbl} #{}", idx + 1) } else { format!("{badge_lbl}: {clean_summary}") };
+            let concise_source = match &reg.spec.source {
+                LinkSource::ExternalXlsx { path, target, .. } => {
+                    let fname = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+                    format!("{fname} · {}", target.display_label())
+                }
+                _ => clean_summary.to_owned(),
+            };
+            let raw_label = if concise_source.is_empty() { format!("{badge_lbl} #{}", idx + 1) } else { format!("{badge_lbl}: {concise_source}") };
             let label = match issue {
                 Some(LinkedRegionIssue::Conflict) => format!("Conflict {raw_label}"),
                 Some(LinkedRegionIssue::Broken) => format!("Broken {raw_label}"),
@@ -158,8 +179,12 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
 
     let card_w = 400.0_f32.min((mctx.geom.available_rect.width() - m.space_xl).max(260.0));
     let title = grid_tr(mctx.locale, "w5.grid_core.linked_region_title", "Linked Data Region");
-    let pop_broken = mctx.ds.linked_regions.iter().find(|r| r.id == pop.region_id).is_some_and(|r| is_linked_region_broken(mctx.app.document(), r));
+    let pop_region = mctx.ds.linked_regions.iter().find(|r| r.id == pop.region_id);
+    let pop_broken = pop_region.is_some_and(|r| is_linked_region_broken(mctx.app.document(), r));
+    let pop_is_external = pop_region.is_some_and(|r| r.spec.source.is_external());
+    let pop_is_authorized = pop_region.is_some_and(|r| crate::egui_shell::app_modals::is_external_link_authorized(mctx.app, &r.spec.source));
     let pop_border = provenance_color(pop_broken, tokens);
+    let card_w = (if pop_is_external { 480.0_f32 } else { card_w }).min((mctx.geom.available_rect.width() - m.space_xl).max(260.0));
 
     let mut spec = ModalShellSpec::new(Id::unique(("grid_link_guard_card", mctx.ds.id.as_str())), "grid.link_popover.panel", title);
     spec.min_size = vec2(card_w, 0.0);
@@ -169,7 +194,7 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
     spec.header_bottom_space = m.space_md;
     spec.footer_separator = true;
 
-    let mut action = (false, false, false);
+    let mut action = (false, false, false, false, false);
     let out = show_modal_shell(
         ctx,
         tokens,
@@ -190,7 +215,7 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
                 });
             });
         },
-        |footer, meta, (goto_hit, unlink_hit, close_hit)| {
+        |footer, meta, (goto_hit, unlink_hit, close_hit, refresh_hit, relink_hit)| {
             let wrap_footer = footer.ctx().content_rect().width() < 640.0;
             footer.with_layout(egui::Layout::right_to_left(Align::Center).with_main_wrap(wrap_footer), |row| {
                 row.spacing_mut().item_spacing.x = m.space_md;
@@ -211,25 +236,55 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
                 let (_, u_hit) = secondary_button(row, tokens, fstate.state.record_inspect_meta.then_some(&mut *meta), unlink_spec);
                 *unlink_hit |= u_hit;
 
-                let goto_lbl = grid_tr(mctx.locale, "w5.grid_core.go_to_source", "Go To Source");
-                let has_upstream = pop.upstream_sheet_id.is_some();
-                let goto_resp = link_button(
-                    row,
-                    tokens,
-                    meta,
-                    LinkButtonSpec {
-                        font_size: m.font_ui_body_pt,
-                        command_id: Some("sheet.select"),
-                        enabled: has_upstream,
-                        disabled_reason: (!has_upstream).then_some(tr(mctx.locale, "w5.grid_core.external_source_disabled")),
-                        tooltip: has_upstream.then(|| TooltipSpec::new(goto_lbl).with_summary(tr(mctx.locale, "w5.grid_core.go_to_source_tip"))),
-                        record_in_meta: fstate.state.record_inspect_meta,
-                        tooltip_mode: TooltipMode::ModalAlwaysOpen,
-                        pad_x: m.space_xs,
-                        ..LinkButtonSpec::new("grid.link_popover.goto", goto_lbl, ZLayer::ModalDialog)
-                    },
-                );
-                *goto_hit |= goto_resp.clicked() && has_upstream;
+                if pop_is_external {
+                    let relink_lbl = grid_tr(mctx.locale, "w5.grid_core.relink_file", "Relink File\u{2026}");
+                    let mut relink_spec = ButtonSpec::new(relink_lbl).with_widget_id("grid.link_popover.relink");
+                    relink_spec.height = m.min_hit_target_pt;
+                    relink_spec.command_id = Some("ui.links.relinkExternal");
+                    relink_spec.enabled = !mctx.ds.frozen;
+                    relink_spec.disabled_reason = mctx.ds.frozen.then_some(tr(mctx.locale, "tooltip.disabled.sheet_frozen"));
+                    relink_spec.z_layer = ZLayer::ModalDialog;
+                    let (_, rl_hit) = secondary_button(row, tokens, fstate.state.record_inspect_meta.then_some(&mut *meta), relink_spec);
+                    *relink_hit |= rl_hit;
+
+                    let (act_wid, act_lbl, act_cmd) = if pop_is_authorized {
+                        ("grid.link_popover.refresh", grid_tr(mctx.locale, "w5.grid_core.refresh", "Refresh"), "ui.links.refreshExternal")
+                    } else {
+                        (
+                            "grid.link_popover.authorize",
+                            grid_tr(mctx.locale, "dialog.external_links.btn_authorize_refresh", "Authorize & Refresh"),
+                            "ui.links.authorizeExternal",
+                        )
+                    };
+                    let mut act_spec = ButtonSpec::new(act_lbl).with_widget_id(act_wid);
+                    act_spec.height = m.min_hit_target_pt;
+                    act_spec.command_id = Some(act_cmd);
+                    act_spec.enabled = !mctx.ds.frozen;
+                    act_spec.disabled_reason = mctx.ds.frozen.then_some(tr(mctx.locale, "tooltip.disabled.sheet_frozen"));
+                    act_spec.z_layer = ZLayer::ModalDialog;
+                    let (_, rf_hit) = secondary_button(row, tokens, fstate.state.record_inspect_meta.then_some(&mut *meta), act_spec);
+                    *refresh_hit |= rf_hit;
+                } else {
+                    let goto_lbl = grid_tr(mctx.locale, "w5.grid_core.go_to_source", "Go To Source");
+                    let has_upstream = pop.upstream_sheet_id.is_some();
+                    let goto_resp = link_button(
+                        row,
+                        tokens,
+                        meta,
+                        LinkButtonSpec {
+                            font_size: m.font_ui_body_pt,
+                            command_id: Some("sheet.select"),
+                            enabled: has_upstream,
+                            disabled_reason: (!has_upstream).then_some(tr(mctx.locale, "w5.grid_core.external_source_disabled")),
+                            tooltip: has_upstream.then(|| TooltipSpec::new(goto_lbl).with_summary(tr(mctx.locale, "w5.grid_core.go_to_source_tip"))),
+                            record_in_meta: fstate.state.record_inspect_meta,
+                            tooltip_mode: TooltipMode::ModalAlwaysOpen,
+                            pad_x: m.space_xs,
+                            ..LinkButtonSpec::new("grid.link_popover.goto", goto_lbl, ZLayer::ModalDialog)
+                        },
+                    );
+                    *goto_hit |= goto_resp.clicked() && has_upstream;
+                }
             });
         },
     );
@@ -242,11 +297,22 @@ pub(super) fn render_linked_region_guard_popover(ui: &mut Ui, mctx: &MultiGridCt
         });
     }
 
-    let (goto_hit, unlink_hit, close_hit) = action;
+    let (goto_hit, unlink_hit, close_hit, refresh_hit, relink_hit) = action;
     if goto_hit && let Some(target_sid) = &pop.upstream_sheet_id {
         fstate.intents.push_engine("sheet.select", json!({ "sheet_id": target_sid.as_str(), "mode": "navigator" }));
         fstate.state.active_link_popover = None;
         let _ = restore_modal_opener_focus(ctx, None, true);
+        ctx.request_repaint();
+    } else if refresh_hit && !mctx.ds.frozen {
+        let cmd = if pop_is_authorized { "ui.links.refreshExternal" } else { "ui.links.authorizeExternal" };
+        fstate.intents.push_ui(cmd, json!({}));
+        fstate.state.active_link_popover = None;
+        let _ = restore_modal_opener_focus_on_dismiss(ctx);
+        ctx.request_repaint();
+    } else if relink_hit && !mctx.ds.frozen {
+        fstate.intents.push_ui("ui.links.relinkExternal", json!({ "sheet_id": mctx.ds.id.as_str(), "region_id": pop.region_id }));
+        fstate.state.active_link_popover = None;
+        let _ = restore_modal_opener_focus_on_dismiss(ctx);
         ctx.request_repaint();
     } else if unlink_hit && !mctx.ds.frozen {
         fstate

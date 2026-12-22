@@ -229,10 +229,10 @@ fn parse_yaml_string_list(lines: &[(usize, &str)], key_idx: usize, key_indent: u
 }
 
 fn parse_pull_request_trigger(lines: &[(usize, &str)]) -> Option<ParsedPrTrigger> {
-    let on_idx = lines.iter().position(|&(ind, t)| {
+    let (on_idx, &(_, on_line)) = lines.iter().enumerate().find(|&(_, &(ind, t))| {
         ind == 0 && (t == "on:" || t.starts_with("on: ") || t == "'on':" || t.starts_with("'on': ") || t == "\"on\":" || t.starts_with("\"on\": "))
     })?;
-    let on_val = lines[on_idx].1.split_once(':').map_or("", |(_, r)| r.trim());
+    let on_val = on_line.split_once(':').map_or("", |(_, r)| r.trim());
     if !on_val.is_empty() {
         let triggers = parse_yaml_string_list(lines, on_idx, 0, on_val);
         return triggers.iter().any(|t| t == "pull_request").then_some(ParsedPrTrigger { branches: Vec::new(), types: Vec::new() });
@@ -283,8 +283,7 @@ fn parse_workflow_jobs(lines: &[(usize, &str)]) -> Vec<ParsedJob> {
     let mut jobs: Vec<ParsedJob> = Vec::new();
     let mut job_indent: Option<usize> = None;
     let mut idx = jobs_idx + 1;
-    while idx < lines.len() {
-        let (indent, text) = lines[idx];
+    while let Some(&(indent, text)) = lines.get(idx) {
         if text.is_empty() {
             idx += 1;
             continue;
@@ -311,8 +310,7 @@ fn parse_workflow_jobs(lines: &[(usize, &str)]) -> Vec<ParsedJob> {
                 if matches!(trimmed, ">" | ">-" | "|" | "|-") {
                     let mut buf = Vec::new();
                     let mut j = idx + 1;
-                    while j < lines.len() {
-                        let (bi, bt) = lines[j];
+                    while let Some(&(bi, bt)) = lines.get(j) {
                         if bt.is_empty() {
                             j += 1;
                             continue;

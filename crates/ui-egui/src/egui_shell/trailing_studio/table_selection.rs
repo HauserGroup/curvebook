@@ -523,12 +523,21 @@ fn render_table_linked_regions_and_format_section(
             let up_id = reg.spec.source.upstream_sheet_id().cloned();
             let broken = crate::egui_shell::data_grid::is_linked_region_broken(doc, reg);
             let upstream_exists = up_id.as_ref().is_some_and(|sid| doc.sheet_section(sid).is_some());
-            let label = if broken {
-                format!("{}: {}", tr(locale, "inspector.table.link_broken"), reg.provenance_summary)
-            } else {
-                reg.provenance_summary.clone()
+            let short_provenance = match &reg.spec.source {
+                curvebook_doc::LinkSource::ExternalXlsx { path, .. } | curvebook_doc::LinkSource::ExternalDelimitedFile { path, .. } => {
+                    path.rsplit(['/', '\\']).find(|p| !p.is_empty()).unwrap_or(path.as_str()).to_owned()
+                }
+                _ => reg.provenance_summary.clone(),
             };
-            let tooltip = if broken { "Upstream linked sheet is missing or failed" } else { "Jump to upstream linked source sheet" };
+            let label = if broken { format!("{}: {short_provenance}", tr(locale, "inspector.table.link_broken")) } else { short_provenance };
+            let tooltip_owned = if broken {
+                format!("Upstream linked source is missing or failed: {}", reg.provenance_summary)
+            } else if up_id.is_none() {
+                reg.provenance_summary.clone()
+            } else {
+                String::from("Jump to upstream linked source sheet")
+            };
+            let tooltip = tooltip_owned.as_str();
             let disabled_reason = if !upstream_exists && up_id.is_some() {
                 Some(tr(locale, "studio.disabled.upstream_sheet_missing"))
             } else if up_id.is_none() {

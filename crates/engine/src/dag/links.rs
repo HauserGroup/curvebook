@@ -1,17 +1,22 @@
 //! Linked data-region refresh, conflict detection, and internal link source resolution.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{
     Cell, CellCoord, DataSheet, ErrorCode, ImportLinkSpec, InternalLinkKind, LinkSource, LinkedDataRegion, PlacementMode, ProjectDocument,
     ResultSheet, ResultStatus, SheetCellRange, SheetId, TableArchetype, VariableSource, default_column_label,
 };
-use curvebook_format::MAX_CSV_FILE_BYTES;
+use curvebook_format::{FormatError, MAX_ARCHIVE_FILE_BYTES, MAX_CSV_FILE_BYTES, XlsxExtractOptions, extract_xlsx_typed_grid};
 use curvebook_transform::{ImportPipelineOptions, ImportSourcePayload, apply_import_link_pipeline};
 
 use super::recalc::check_upstream_result_status;
-use super::{ExternalLinkRefreshContext, LinkRefreshWarning, LinkRefreshWarningKind, RecalcReport, check_recalc_cancelled};
+use super::{ExternalLinkRefreshContext, LinkRefreshDelta, LinkRefreshWarning, LinkRefreshWarningKind, RecalcReport, check_recalc_cancelled};
+use crate::cmd::table::import::provenance::{
+    apply_row_titles_to_sheet, format_uncached_formulas_message, join_relative_link_candidate, short_sha256_hex,
+    upsert_external_source_info_constants,
+};
 use crate::{EngineError, ExternalPathPolicy};
 
 fn clear_cell_range(target: &mut DataSheet, range: SheetCellRange) {
@@ -124,7 +129,7 @@ pub(super) fn data_sheet_has_stale_cached_links(ds: &DataSheet) -> bool {
         let p = r.provenance_summary.as_str();
         p.starts_with(CONFLICT_PROVENANCE_PREFIX)
             || p.starts_with(STALE_PROVENANCE_PREFIX)
-            || (p.starts_with(UNAVAILABLE_PROVENANCE_PREFIX) && matches!(r.spec.source, LinkSource::ExternalDelimitedFile { .. }))
+            || (p.starts_with(UNAVAILABLE_PROVENANCE_PREFIX) && r.spec.source.is_external())
     })
 }
 
@@ -144,6 +149,21 @@ fn subcolumn_count_for_col(arch: &TableArchetype, col: usize) -> usize {
         TableArchetype::Nested(t) => t.groups.get(col).map_or(1, |g| g.biological_unit_count().max(1)),
         _ => 1,
     }
+}
+
+pub(crate) fn clear_linked_region_cells_for_relink(target: &mut DataSheet, region: &LinkedDataRegion) {
+    clear_linked_region_cells(target, region);
+}
+
+pub(crate) fn find_link_expansion_conflict_for_relink(
+    before: &DataSheet,
+    reg_idx: usize,
+    old_region: &LinkedDataRegion,
+    new_range: SheetCellRange,
+    new_owned_cells: Option<&[CellCoord]>,
+    staged_arch: &TableArchetype,
+) -> Option<String> {
+    find_link_expansion_conflict(before, reg_idx, old_region, new_range, new_owned_cells, staged_arch)
 }
 
 fn clear_linked_region_cells(target: &mut DataSheet, region: &LinkedDataRegion) {
@@ -332,7 +352,8 @@ pub(crate) fn find_linked_mv_header_conflict(doc: &ProjectDocument, before: &Dat
 enum ResolvedRefreshSource<'a> {
     InternalData { sheet: &'a DataSheet, propagate_titles: bool },
     InternalResult(&'a ResultSheet),
-    Delimited { text: String, delimiter: char, decimal_separator: char },
+    Delimited { text: String, delimiter: char, decimal_separator: char, source_digest: String, resolved_path: PathBuf },
+    TypedGrid { rows: Vec<Vec<Cell>>, row_titles: Vec<String>, resolved_range: String, source_digest: String, resolved_path: PathBuf },
 }
 
 enum RefreshSourceResolution<'a> {
@@ -340,8 +361,75 @@ enum RefreshSourceResolution<'a> {
     UnavailableResult { detail: String },
     UnavailableExternal { path: String },
     UnauthorizedExternal { path: String },
+    UncachedFormulas { path: String, count: usize, examples: Vec<String> },
+    TargetNotFound { path: String, detail: String },
     UpstreamStale { upstream_id: SheetId },
     Ready(ResolvedRefreshSource<'a>),
+}
+
+enum ExternalPathCheck {
+    Unauthorized { display_path: String },
+    Authorized { read_path: PathBuf, display_path: String },
+}
+
+fn resolve_authorized_external_path(
+    ext: ExternalLinkRefreshContext<'_>,
+    path: &str,
+    relative_path: Option<&str>,
+) -> Result<ExternalPathCheck, EngineError> {
+    // Prefer a project-relative candidate when the enclosing folder moved and the relative file exists.
+    let relative_candidate: Option<PathBuf> = ext
+        .project_dir
+        .and_then(|dir| relative_path.and_then(|rel| join_relative_link_candidate(dir, rel)))
+        .filter(|cand| curvebook_platform::fs::FileFingerprint::capture(cand).ok().flatten().is_some());
+
+    let candidate_str_owned: String;
+    let effective_path = if let Some(rel_cand) = relative_candidate {
+        candidate_str_owned = rel_cand.to_string_lossy().into_owned();
+        candidate_str_owned.as_str()
+    } else {
+        if matches!(ext.policy, ExternalPathPolicy::Unconstrained) && !std::path::Path::new(path).is_absolute() {
+            return Err(EngineError::with_code(
+                ErrorCode::BadInput,
+                format!(
+                    "external link `{path}` is a relative path with an unknown base directory; resolve or relink it to an explicit path before refreshing"
+                ),
+            )
+            .with_remediation("Re-link the external file with an explicit path or open inside a `--workdir` session before refreshing."));
+        }
+        path
+    };
+
+    let resolved = ext.policy.resolve_target_path(effective_path, "linked file")?;
+    let (authorized, display_path, read_path) = match std::fs::canonicalize(&resolved) {
+        Ok(canon) => {
+            let canon_str = canon.to_string_lossy();
+            if let Some(guard) = ext.policy.guard_for_read(&canon_str)? {
+                let _ = guard.resolve(&canon_str)?;
+            }
+            let is_auth = ext.authorized_paths.contains(&canon);
+            let display = canon.to_string_lossy().into_owned();
+            (is_auth, display, canon)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // Grants hold canonical paths, so match a deleted file by the canonical path it
+            // had (canonical parent + leaf); otherwise a symlinked ancestor such as macOS
+            // `/var` misreports a missing source as unauthorized.
+            let canon_missing = curvebook_platform::fs::canonical_path_of_missing_leaf(&resolved);
+            let is_auth =
+                ext.authorized_paths.contains(&resolved) || canon_missing.as_ref().is_some_and(|canon| ext.authorized_paths.contains(canon));
+            let display = resolved.to_string_lossy().into_owned();
+            (is_auth, display, canon_missing.unwrap_or(resolved))
+        }
+        Err(_) => {
+            let display = resolved.to_string_lossy().into_owned();
+            (false, display, resolved)
+        }
+    };
+    if !authorized {
+        return Ok(ExternalPathCheck::Unauthorized { display_path });
+    }
+    Ok(ExternalPathCheck::Authorized { read_path, display_path })
 }
 
 fn resolve_refresh_source<'a>(
@@ -373,57 +461,75 @@ fn resolve_refresh_source<'a>(
                 None => RefreshSourceResolution::MissingOrStatic,
             })
         }
-        LinkSource::ExternalDelimitedFile { path, delimiter, decimal_separator } => {
+        LinkSource::ExternalDelimitedFile { path, relative_path, delimiter, decimal_separator } => {
             let Some(ext) = external_links else {
                 return Ok(RefreshSourceResolution::MissingOrStatic);
             };
-            if matches!(ext.policy, ExternalPathPolicy::Unconstrained) && !std::path::Path::new(path).is_absolute() {
-                return Err(EngineError::with_code(
-                    ErrorCode::BadInput,
-                    format!(
-                        "external link `{path}` is a relative path with an unknown base directory; resolve or relink it to an explicit path before refreshing"
-                    ),
-                )
-                .with_remediation("Re-link the external file with an explicit path or open inside a `--workdir` session before refreshing."));
-            }
-            let resolved = ext.policy.resolve_target_path(path, "linked file")?;
-            let (authorized, display_path, read_path) = match std::fs::canonicalize(&resolved) {
-                Ok(canon) => {
-                    let canon_str = canon.to_string_lossy();
-                    if let Some(guard) = ext.policy.guard_for_read(&canon_str)? {
-                        let _ = guard.resolve(&canon_str)?;
-                    }
-                    let is_auth = ext.authorized_paths.contains(&canon);
-                    let display = canon.to_string_lossy().into_owned();
-                    (is_auth, display, canon)
+            let (read_path, display_path) = match resolve_authorized_external_path(ext, path, relative_path.as_deref())? {
+                ExternalPathCheck::Unauthorized { display_path } => {
+                    return Ok(RefreshSourceResolution::UnauthorizedExternal { path: display_path });
                 }
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    // Grants hold canonical paths, so match a deleted file by the canonical path it
-                    // had (canonical parent + leaf); otherwise a symlinked ancestor such as macOS
-                    // `/var` misreports a missing source as unauthorized.
-                    let canon_missing = curvebook_platform::fs::canonical_path_of_missing_leaf(&resolved);
-                    let is_auth =
-                        ext.authorized_paths.contains(&resolved) || canon_missing.as_ref().is_some_and(|canon| ext.authorized_paths.contains(canon));
-                    let display = resolved.to_string_lossy().into_owned();
-                    (is_auth, display, canon_missing.unwrap_or(resolved))
-                }
-                Err(_) => {
-                    let display = resolved.to_string_lossy().into_owned();
-                    (false, display, resolved)
-                }
+                ExternalPathCheck::Authorized { read_path, display_path } => (read_path, display_path),
             };
-            if !authorized {
-                return Ok(RefreshSourceResolution::UnauthorizedExternal { path: display_path });
-            }
             let read_str = read_path.to_string_lossy();
-            match ext.policy.read_delimited_text_file_if_exists(&read_str, "linked file", MAX_CSV_FILE_BYTES)? {
-                Some(text) => Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
-                    text,
-                    delimiter: *delimiter,
-                    decimal_separator: *decimal_separator,
-                })),
-                None => Ok(RefreshSourceResolution::UnavailableExternal { path: path.clone() }),
+            match ext.policy.read_binary_file_if_exists(&read_str, "linked file", MAX_CSV_FILE_BYTES)? {
+                Some(bytes) => {
+                    let source_digest = short_sha256_hex(&bytes);
+                    let text = curvebook_format::decode_delimited_text_bytes(&bytes, "linked file")?;
+                    Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::Delimited {
+                        text,
+                        delimiter: *delimiter,
+                        decimal_separator: *decimal_separator,
+                        source_digest,
+                        resolved_path: read_path,
+                    }))
+                }
+                None => Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
             }
+        }
+        LinkSource::ExternalXlsx { path, relative_path, target, skip_rows, header_rows, has_row_titles, fill_merged_cells } => {
+            let Some(ext) = external_links else {
+                return Ok(RefreshSourceResolution::MissingOrStatic);
+            };
+            let (read_path, display_path) = match resolve_authorized_external_path(ext, path, relative_path.as_deref())? {
+                ExternalPathCheck::Unauthorized { display_path } => {
+                    return Ok(RefreshSourceResolution::UnauthorizedExternal { path: display_path });
+                }
+                ExternalPathCheck::Authorized { read_path, display_path } => (read_path, display_path),
+            };
+            let read_str = read_path.to_string_lossy();
+            let Some(bytes) = ext.policy.read_binary_file_if_exists(&read_str, "linked workbook", MAX_ARCHIVE_FILE_BYTES)? else {
+                return Ok(RefreshSourceResolution::UnavailableExternal { path: display_path });
+            };
+            let source_digest = short_sha256_hex(&bytes);
+            let extract_opts = XlsxExtractOptions {
+                skip_rows: *skip_rows,
+                header_rows: *header_rows,
+                has_row_titles: *has_row_titles,
+                fill_merged_cells: *fill_merged_cells,
+                include_header_row: *header_rows > 0,
+            };
+            let grid = match extract_xlsx_typed_grid(&bytes, target, &extract_opts) {
+                Ok(g) => g,
+                Err(FormatError::InvalidPipeline { reason }) => {
+                    return Ok(RefreshSourceResolution::TargetNotFound { path: display_path, detail: reason });
+                }
+                Err(err) => return Err(EngineError::from(err)),
+            };
+            if grid.uncached_formula_cells > 0 {
+                return Ok(RefreshSourceResolution::UncachedFormulas {
+                    path: display_path,
+                    count: grid.uncached_formula_cells,
+                    examples: grid.uncached_formula_examples,
+                });
+            }
+            Ok(RefreshSourceResolution::Ready(ResolvedRefreshSource::TypedGrid {
+                rows: grid.rows,
+                row_titles: grid.row_titles,
+                resolved_range: grid.resolved_range,
+                source_digest,
+                resolved_path: read_path,
+            }))
         }
     }
 }
@@ -495,6 +601,15 @@ struct RegionRefreshCtx<'a> {
     report: &'a mut RecalcReport,
     external_links: Option<ExternalLinkRefreshContext<'a>>,
     info_snapshot: &'a mut Option<curvebook_doc::InfoSheet>,
+    info_updates: &'a mut Vec<(LinkSource, Option<String>)>,
+}
+
+fn range_dims(region: &LinkedDataRegion) -> (usize, usize) {
+    if region.is_empty_footprint() {
+        return (0, 0);
+    }
+    let (min_r, max_r, (min_c, _), (max_c, _)) = normalized_range_bounds(region.target_range);
+    (max_r.saturating_sub(min_r).saturating_add(1), max_c.saturating_sub(min_c).saturating_add(1))
 }
 
 fn refresh_single_region(
@@ -551,6 +666,33 @@ fn refresh_single_region(
             });
             return Ok(RefreshRegionOutcome::StaticUnchanged);
         }
+        RefreshSourceResolution::UncachedFormulas { path, count, examples } => {
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, STALE_PROVENANCE_PREFIX);
+            }
+            ctx.report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::UncachedExcelFormulas,
+                message: format_uncached_formulas_message(&path, count, &examples),
+            });
+            return Ok(RefreshRegionOutcome::BlockedRetained);
+        }
+        RefreshSourceResolution::TargetNotFound { path, detail } => {
+            if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
+                slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, UNAVAILABLE_PROVENANCE_PREFIX);
+            }
+            ctx.report.link_warnings.push(LinkRefreshWarning {
+                target_sheet_id: target.id.clone(),
+                region_id: region.id.clone(),
+                kind: LinkRefreshWarningKind::TargetNotFound,
+                message: format!(
+                    "linked region `{}` on `{}` could not locate target in `{path}` ({detail}); cached cells were retained.",
+                    region.id, target.id
+                ),
+            });
+            return Ok(RefreshRegionOutcome::BlockedRetained);
+        }
         RefreshSourceResolution::UpstreamStale { upstream_id } => {
             if let Some(slot) = target.linked_regions.get_mut(reg_idx) {
                 slot.provenance_summary = with_link_status_prefix(&region.provenance_summary, STALE_PROVENANCE_PREFIX);
@@ -602,6 +744,11 @@ fn refresh_single_region(
     clear_linked_region_cells(&mut staged, &region);
 
     let saved_regions = std::mem::take(&mut staged.linked_regions);
+    let (rows_before, cols_before) = range_dims(&region);
+    let mut refreshed_digest: Option<String> = None;
+    let mut refreshed_range_label: Option<String> = None;
+    let mut refreshed_path: Option<PathBuf> = None;
+    let mut refreshed_row_titles: Vec<String> = Vec::new();
     let pipe_res = match &resolved {
         ResolvedRefreshSource::InternalData { sheet, propagate_titles } => {
             let payload =
@@ -611,9 +758,18 @@ fn refresh_single_region(
         ResolvedRefreshSource::InternalResult(src_rs) => {
             apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::InternalResult(src_rs), &opts, ctx.info_snapshot.as_mut())
         }
-        ResolvedRefreshSource::Delimited { text, delimiter, decimal_separator } => {
+        ResolvedRefreshSource::Delimited { text, delimiter, decimal_separator, source_digest, resolved_path } => {
+            refreshed_digest = Some(source_digest.clone());
+            refreshed_path = Some(resolved_path.clone());
             let payload = ImportSourcePayload::DelimitedText { text, delimiter: *delimiter, decimal_separator: *decimal_separator };
             apply_import_link_pipeline(&mut staged, &refresh_spec, payload, &opts, ctx.info_snapshot.as_mut())
+        }
+        ResolvedRefreshSource::TypedGrid { rows, row_titles, resolved_range, source_digest, resolved_path } => {
+            refreshed_digest = Some(source_digest.clone());
+            refreshed_range_label = Some(resolved_range.clone());
+            refreshed_path = Some(resolved_path.clone());
+            refreshed_row_titles.clone_from(row_titles);
+            apply_import_link_pipeline(&mut staged, &refresh_spec, ImportSourcePayload::TypedGrid(rows), &opts, ctx.info_snapshot.as_mut())
         }
     };
     staged.linked_regions = saved_regions;
@@ -671,13 +827,43 @@ fn refresh_single_region(
     if is_legacy_unverified && region.owned_cells.is_none() {
         preserve_unwritten_legacy_cells(target, &region, &pipe_report, &mut staged, ctx.report);
     }
+    if !refreshed_row_titles.is_empty() && !refresh_spec.placement.transpose {
+        apply_row_titles_to_sheet(&mut staged, pipe_report.target_range.start.row, &refreshed_row_titles);
+    }
     staged.prune_stale_exclusion_notes();
     staged.prune_stale_plate_well_origins();
+    let mut updated_source_for_info: Option<LinkSource> = None;
     if let Some(slot) = staged.linked_regions.get_mut(reg_idx) {
         slot.target_range = pipe_report.target_range;
         slot.provenance_summary = pipe_report.provenance_summary;
         slot.owned_cells = pipe_report.owned_cells;
+        if let Some(digest) = refreshed_digest {
+            slot.source_digest = Some(digest);
+        }
+        if let Some(ref resolved_p) = refreshed_path
+            && let Some(path_slot) = slot.spec.source.external_path_mut()
+        {
+            let resolved_str = resolved_p.to_string_lossy();
+            if *path_slot != resolved_str.as_ref() {
+                *path_slot = resolved_str.into_owned();
+            }
+        }
+        if slot.record_source_constants && slot.spec.source.is_external() {
+            updated_source_for_info = Some(slot.spec.source.clone());
+        }
     }
+    if let Some(src) = updated_source_for_info {
+        ctx.info_updates.push((src, refreshed_range_label.clone()));
+    }
+    ctx.report.link_deltas.push(LinkRefreshDelta {
+        target_sheet_id: target.id.clone(),
+        region_id: region.id,
+        rows_before,
+        rows_after: pipe_report.rows_placed,
+        cols_before,
+        cols_after: pipe_report.cols_placed,
+        resolved_range: refreshed_range_label,
+    });
     *target = staged;
     Ok(RefreshRegionOutcome::Refreshed)
 }
@@ -709,7 +895,9 @@ pub(super) fn refresh_data_sheet_links(
     let mut target = working.data_sheets.remove(ds_idx);
     let legacy_ids: HashSet<String> =
         working.legacy_unverified_links.iter().filter(|l| l.sheet_id == target.id).map(|l| l.region_id.clone()).collect();
-    let mut info_snapshot = target.info_sheet_id.as_ref().and_then(|iid| working.info_sheet(iid)).cloned();
+    let paired_info_id = target.info_sheet_id.clone();
+    let mut info_snapshot = paired_info_id.as_ref().and_then(|iid| working.info_sheet(iid)).cloned();
+    let mut info_updates: Vec<(LinkSource, Option<String>)> = Vec::new();
     let mut refreshed = 0usize;
     let mut blocked_retained = false;
     let mut resolved_legacy_ids = HashSet::new();
@@ -732,7 +920,8 @@ pub(super) fn refresh_data_sheet_links(
                 continue;
             }
             let region_id = region_ref.id.clone();
-            let mut region_ctx = RegionRefreshCtx { stale_upstream, report, external_links, info_snapshot: &mut info_snapshot };
+            let mut region_ctx =
+                RegionRefreshCtx { stale_upstream, report, external_links, info_snapshot: &mut info_snapshot, info_updates: &mut info_updates };
             match refresh_single_region(working, &mut target, reg_idx, is_legacy, &mut region_ctx)? {
                 RefreshRegionOutcome::Refreshed => {
                     refreshed = refreshed.saturating_add(1);
@@ -753,6 +942,14 @@ pub(super) fn refresh_data_sheet_links(
     let target_id = target.id.clone();
     working.data_sheets.insert(ds_idx, target);
     loop_res?;
+    if !info_updates.is_empty()
+        && let Some(ref iid) = paired_info_id
+        && let Some(info) = working.info_sheet_mut(iid)
+    {
+        for (src, range) in info_updates {
+            upsert_external_source_info_constants(info, &src, range.as_deref());
+        }
+    }
     if !resolved_legacy_ids.is_empty() {
         working.legacy_unverified_links.retain(|l| !(l.sheet_id == target_id && resolved_legacy_ids.contains(&l.region_id)));
     }

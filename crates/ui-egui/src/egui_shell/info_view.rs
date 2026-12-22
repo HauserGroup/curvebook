@@ -20,7 +20,7 @@ use crate::inspect::ZLayer;
 mod refs;
 
 pub use refs::{InfoHookReference, InfoSheetRefIndex, count_constant_hook_references};
-pub(crate) use refs::{build_info_sheet_ref_index, resolve_hook_preview};
+pub(crate) use refs::{build_info_sheet_ref_index, resolve_hook_preview_with_file};
 
 const DEFAULT_SPLIT_RATIO: f32 = 0.38;
 const MIN_SPLIT_RATIO: f32 = 0.24;
@@ -482,7 +482,8 @@ fn render_constants_pane(
                     }
 
                     let acc_name = if formatted_val.is_empty() { constant.name.clone() } else { format!("{}: {val_display}", constant.name) };
-                    row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, is_selected, acc_name.clone()));
+                    let acc_name_for_info = acc_name.clone();
+                    row_resp.widget_info(move || egui::WidgetInfo::selected(egui::Role::Button, enabled, is_selected, acc_name_for_info.clone()));
                     let row_wid = format!("info.const.{idx}");
                     meta.record_response(
                         ui,
@@ -497,7 +498,7 @@ fn render_constants_pane(
                             disabled_reason: (!enabled).then_some("modal dialog is active"),
                             z_layer: ZLayer::Workspace,
                             ellipsized: name_elided,
-                            full_label: name_elided.then_some(constant.name.as_str()),
+                            full_label: name_elided.then_some(acc_name.as_str()),
                         },
                     );
                     if row_resp.double_clicked() && enabled {
@@ -516,11 +517,91 @@ fn render_constants_pane(
                         let _ = super::ui_kit::show_tooltip(&row_resp, tokens, super::ui_kit::TooltipSpec::new(&constant.name));
                     }
                 }
+                ui.add_space(8.0);
+                render_file_and_linked_sources_summary(ui, app, doc, info, tokens, enabled, meta);
             });
         let _ = scroll_out.inner_rect;
     });
 
     hook_badge_count
+}
+
+fn render_file_and_linked_sources_summary(
+    ui: &mut egui::Ui,
+    app: &UiApp,
+    doc: &ProjectDocument,
+    info: &InfoSheet,
+    tokens: &Tokens,
+    enabled: bool,
+    meta: &mut FrameInspectMeta,
+) {
+    let heading = tr_or_fallback(tokens.locale, "info.file_sources.heading", "File & Linked Sources");
+    egui::CollapsingHeader::new(RichText::new(heading).small().strong().color(tokens.text_strong))
+        .id_salt(("egui_shell.info.file_sources", info.id.as_str()))
+        .default_open(false)
+        .show(ui, |ui| {
+            let file_name = app.session().file_path().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or(tr_or_fallback(
+                tokens.locale,
+                "info.file_sources.unsaved",
+                "Unsaved project",
+            ));
+            ui.horizontal_wrapped(|row| {
+                row.label(
+                    RichText::new(tr_or_fallback(tokens.locale, "info.file_sources.project_file", "Project file")).small().color(tokens.text_muted),
+                );
+                row.label(RichText::new(file_name).small().strong().color(tokens.text_primary));
+                let copy_lbl = tr_or_fallback(tokens.locale, "info.file_sources.copy_hook", "Copy {{file:name}}");
+                let copy_resp = row
+                    .add_enabled(enabled, crate::egui_shell::ui_kit::egui_button(row, copy_lbl, crate::egui_shell::ui_kit::ButtonRole::Ghost, false));
+                meta.record_response(
+                    row,
+                    &copy_resp,
+                    FrameInspectEntryInput {
+                        widget_id: "info.file_sources.copy_name_hook",
+                        role: "button",
+                        label: copy_lbl,
+                        command_id: None,
+                        value: None,
+                        enabled,
+                        disabled_reason: (!enabled).then_some("modal dialog is active"),
+                        z_layer: ZLayer::Workspace,
+                        ellipsized: false,
+                        full_label: None,
+                    },
+                );
+                if copy_resp.clicked() && enabled {
+                    row.ctx().copy_text(String::from("{{file:name}}"));
+                }
+            });
+
+            let mut linked_sources: Vec<(String, String)> = Vec::new();
+            for ds in &doc.data_sheets {
+                if ds.info_sheet_id.as_ref() != Some(&info.id) && !info.linked_data_sheets.contains(&ds.id) {
+                    continue;
+                }
+                for reg in &ds.linked_regions {
+                    if let Some(raw_path) = reg.spec.source.external_path() {
+                        let base = std::path::Path::new(raw_path).file_name().and_then(|n| n.to_str()).unwrap_or(raw_path);
+                        let loc = match &reg.spec.source {
+                            curvebook_doc::LinkSource::ExternalXlsx { target, .. } => format!("{base} · {}", target.display_label()),
+                            _ => base.to_owned(),
+                        };
+                        linked_sources.push((ds.title.clone(), loc));
+                    }
+                }
+            }
+            if !linked_sources.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(tr_or_fallback(tokens.locale, "info.file_sources.linked_heading", "Linked external data"))
+                        .small()
+                        .color(tokens.text_muted),
+                );
+                for (ds_title, loc) in linked_sources {
+                    ui.label(RichText::new(format!("• {ds_title}: {loc}")).small().color(tokens.text_primary));
+                }
+            }
+        });
 }
 
 struct InlineConstantTarget<'a> {
@@ -1002,7 +1083,9 @@ fn render_notes_pane(
             egui::ScrollArea::vertical().id_salt(("egui_shell.info.notes", info.id.as_str())).auto_shrink([false, false]).show(ui, |ui| {
                 if state.notes_preview_mode {
                     let raw = state.notes_draft.as_ref().map_or(info.notes_markdown.as_str(), |(_, s)| s.as_str());
-                    let expanded = expand_template_hooks(raw, |token| resolve_hook_preview(doc, Some(info), &ctx.app.locale_preset, token));
+                    let expanded = expand_template_hooks(raw, |token| {
+                        resolve_hook_preview_with_file(doc, Some(info), &ctx.app.locale_preset, ctx.app.session().file_path(), token)
+                    });
                     render_formatted_markdown_preview(ui, &expanded, tokens);
                 } else if let Some((_, draft)) = state.notes_draft.as_mut() {
                     let avail_w = ui.available_width().max(80.0);

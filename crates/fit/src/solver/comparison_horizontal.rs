@@ -8,8 +8,7 @@ pub(super) fn finalize_horizontal_line_report(
     per_dataset: Vec<HorizontalLineDatasetDiagnostic>,
     alpha: f64,
 ) -> HorizontalLineComparisonReport {
-    if per_dataset.len() == 1 {
-        let only = &per_dataset[0];
+    if let [only] = per_dataset.as_slice() {
         return HorizontalLineComparisonReport {
             equation_id: primary_fit.equation_id.clone(),
             equation_name: primary_fit.equation_name.clone(),
@@ -74,7 +73,10 @@ pub(super) fn finalize_horizontal_line_report(
         )
     };
 
-    let (p_value, delta_aicc) = if per_dataset.len() == 1 { (per_dataset[0].p_value, per_dataset[0].delta_aicc) } else { (None, None) };
+    let (p_value, delta_aicc) = match per_dataset.as_slice() {
+        [only] => (only.p_value, only.delta_aicc),
+        _ => (None, None),
+    };
 
     HorizontalLineComparisonReport {
         equation_id: primary_fit.equation_id.clone(),
