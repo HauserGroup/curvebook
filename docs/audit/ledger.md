@@ -1344,3 +1344,134 @@ _CB-1530 and CB-1533–CB-1535 were reproduced at `ba7c061d` with temporary engi
 ### Audit wave: whole sections at `ba7c061d` (Passes 1–4)
 
 _Scope: all current production code in each section, not only recent changes. Sections are taken in order of risk: numerical code first, then saving and loading, then the engine and interface. Findings are added as each section is verified. "Reproduced" means the behaviour was observed by running code; everything else was confirmed by reading._
+
+#### Section: regression, power and categorical statistics
+
+##### Pass 1: bugs
+
+### CB-1581 — Out-of-sample prediction intervals ignore the weighting of a weighted linear fit
+- **Severity:** `P2`
+- **Location:** `crates/stats-regression/src/glm_ext/diagnostics_oos.rs:403` (`predict_linear_oos`); `crates/stats-regression/src/regression/sheet/mod.rs:542-552`
+- **Evidence:** The interval uses `sqrt(mse + var_fit)`, that is, a new observation with weight 1. The doc comment says "at unit weight", but the result tab shows only "95% PI". Reproduced with weights 1/Y², X = 1, 2, 5, 10, 20, 50, 100 and Y = 2.2, 3.7, 10.8, 19, 42, 96, 210: at X = 80 the fit is 159.385, the confidence half-width 14.576 and the prediction half-width 14.577. With the variance MSE·fit² implied by the weights, the prediction half-width is about 33.6.
+- **Trigger / Impact:** Any weighted linear model with rows to predict. The prediction interval collapses onto the confidence interval and is far too narrow.
+- **Suggested Fix:** Use the weight implied at the new row, or leave the interval out and say why when the weight is unknown.
+
+### CB-1582 — Passing–Bablok reports method bias when the confidence interval is unbounded
+- **Severity:** `P2`
+- **Location:** `crates/stats-regression/src/regression/passing_bablok.rs:304`, `:600-623`, `:704-708`
+- **Evidence:** `prop_ok` and `sys_ok` require finite limits, and every other case prints "CI excludes 1 (proportional bias)" and "CI excludes 0 (systematic bias)". Reproduced with X = 1, 1, 2, 3, 4 and Y = 1, 1.1, 2, 3, 4: slope 1, intercept 0 and both intervals (−inf, inf), which the sheet code then words as excluding identity. The fallback at line 304 also discards a limit that is finite (here 0.9).
+- **Trigger / Impact:** Small data sets with tied X values. Near-perfect agreement is described as bias in the table and in the checklist.
+- **Suggested Fix:** Test containment with infinite limits allowed, keep a finite limit, and say "interval unbounded; no conclusion" when neither limit exists.
+
+### CB-1583 — The Baptista–Pike odds-ratio interval can stop at an inner root and be too short
+- **Severity:** `P2`
+- **Location:** `crates/stats-categorical/src/categorical/ratios_nnt.rs:511` (`baptista_pike_solve_side`)
+- **Evidence:** The exact *P* value is not monotone in the odds ratio, but the search accepts the first step where *P* falls below alpha and solves there. Reproduced: `[[35,26],[1,35]]` returns a lower limit of 7.2357, while an independent evaluation accepts odds ratios from 6.5506 to 6.5685 as well; `[[2,23],[24,24]]` returns an upper limit of 0.41206, while 0.43578 to 0.43628 is also accepted.
+- **Trigger / Impact:** Rare (3 of 1,500 random tables in the reviewer's scan, not repeated). The interval leaves out odds ratios that the test does not reject, so it is no longer guaranteed to cover. The reciprocal interval inherits the error.
+- **Suggested Fix:** Scan the jump points outward and take the outermost accepted value, then refine.
+
+### CB-1584 — A logistic model without an intercept is wrongly reported as separated
+- **Severity:** `P2`
+- **Location:** `crates/stats-regression/src/regression/logistic.rs:53` (`has_logistic_separation`), `:280`, `:313`
+- **Evidence:** The check accepts any threshold between the two groups. Without an intercept only a threshold at zero separates them. Reproduced with X = 1–6, Y = 0, 0, 0, 1, 1, 1 and no intercept: `separation_detected: true`, `converged: false`, slope 0.21450 and SE 0.23951. The maximum-likelihood fit exists (reference values from R: slope 0.21637, SE 0.24003).
+- **Trigger / Impact:** The user gets a separation warning and a ridge-shrunk estimate for an ordinary model.
+- **Suggested Fix:** Pass whether the design has an intercept and compare with zero when it does not. Test both cases.
+
+### CB-1585 — Poisson regression fails when one group has only zero counts
+- **Severity:** `P2`
+- **Location:** `crates/stats-regression/src/regression/poisson.rs` (`multiple_poisson_regression_with_options`); `crates/stats-regression/src/regression/logistic.rs:610` (`invert_glm_fisher_information`)
+- **Evidence:** Reproduced with X = 0, 0, 0, 1, 1, 1 and Y = 0, 0, 0, 3, 5, 4: `SingularMatrix { rank: 1, expected_rank: 2 }`. The sheet has wording for exactly this case ("possible zero-count boundary separation", `sheet/families.rs:432`), but the analysis fails before it is reached.
+- **Trigger / Impact:** A control group with no events, which is common in count data, gives a linear-algebra error with no explanation or remedy.
+- **Suggested Fix:** Detect the zero-count boundary and return either a typed explanation or the fit with unavailable standard errors and the existing warning.
+
+### CB-1586 — The Passing–Bablok confidence band is much wider than the interval pair supports
+- **Severity:** `P3`
+- **Location:** `crates/stats-regression/src/regression/passing_bablok.rs:660-667`
+- **Evidence:** The band is the range over all four combinations of slope and intercept limits, although the lower intercept limit belongs to the upper slope limit. Reproduced limits for X = 10, 10, 20, 30, 40, 50 and Y = 10, 11, 20, 31, 39, 51 are slope (0.9, 1.2) and intercept (−4.5, 2.5). At X = 30 the band is therefore 22.5 to 38.5, against 29.5 to 31.5 from the paired lines.
+- **Trigger / Impact:** The plotted band overstates the uncertainty, most of all in the middle of the data.
+- **Suggested Fix:** Use the paired lines, or a bootstrap band, and name the method in the caption.
+
+### CB-1587 — Floating-point rounding adds one subject to the second group
+- **Severity:** `P3`
+- **Location:** `crates/stats-power/src/power/sheet.rs:83` (`checked_two_sample_or_total_counts`)
+- **Evidence:** `(n1 as f64 * ratio).ceil()` has no tolerance. 100 × 1.1 is 110.00000000000001 and gives 111; 100 × 0.07 gives 8 instead of 7. The arithmetic was run; the sheet was not.
+- **Trigger / Impact:** The reported sample size is one too high for common allocation ratios.
+- **Suggested Fix:** Round to the nearest integer when the product is within a relative tolerance of it, then apply the ceiling.
+
+### CB-1588 — Design analysis is always two-sided, with no label, beside a one-sided power analysis
+- **Severity:** `P3`
+- **Location:** `crates/stats-power/src/power/sheet.rs:439` (`compute_design_analysis`), `:920-985`; `crates/stats-power/src/retrodesign.rs:137`
+- **Evidence:** `ctx.tail_mode` is never read, and the two-sided threshold is always used. The rows and tabs ("Design-analysis power (at assumed D)", "Power") do not say so.
+- **Trigger / Impact:** With a one-sided test the sheet shows two powers that differ for no stated reason.
+- **Suggested Fix:** Support the one-sided threshold, or label the block "two-sided".
+
+##### Pass 2: hardening
+
+### CB-1589 — Histogram bins collapse for large values with a narrow bin width
+- **Severity:** `P3`
+- **Location:** `crates/stats-categorical/src/frequency.rs:520` (`edge_fuzz`)
+- **Evidence:** The tolerance is `1e-12 * max(bin_width, |edge|)`, so it exceeds the bin width once the edge is about 10¹² bin widths. Reproduced with the ten values 10¹³ + 0…9 and width 1: all ten fall in the first bin.
+- **Trigger / Impact:** Large offsets such as nanosecond time stamps give a wrong histogram without a warning.
+- **Suggested Fix:** Cap the tolerance at a small fraction of the bin width.
+
+##### Pass 4: simplification
+
+### CB-1590 — Count-model residual formulas exist in two copies that already differ
+- **Severity:** `P3`
+- **Location:** `crates/stats-regression/src/regression/sheet/families.rs:345`, `:565`; `crates/stats-regression/src/glm_ext/diagnostics_oos.rs:272` (`poisson_row_stats`)
+- **Evidence:** The sheet computes Pearson and deviance residuals itself and returns no value for a zero mean. The diagnostics helper raises the mean to 1e-12 instead.
+- **Trigger / Impact:** The residual table and the diagnostics table can disagree for the same row.
+- **Suggested Fix:** Use one helper with one rule for vanishing means.
+
+#### Coverage: regression, power and categorical statistics
+
+- All production code in `stats-regression`, `stats-power` and `stats-categorical` was read, except `power/tests.rs`, the `lib.rs` files and the oracle data. Integration tests were searched, not read. No performance finding.
+- Reproduced: CB-1581 (fit and half-widths), CB-1582 (intervals; wording read), CB-1583, CB-1584, CB-1585, CB-1586 (limits; band worked out from them), CB-1589. Read only: CB-1588, CB-1590 and the sheet output of CB-1587.
+- Read as sound: ROC, contingency and Fisher labels, kappa, noncentral distributions, Welch power, log-rank sample size, HC1, Hosmer–Lemeshow, quasi-Poisson, negative binomial theta and likelihood ratio, profile intervals, and the Passing–Bablok offset, rank interval and CUSUM.
+
+#### Section: saving, loading and recovery
+
+##### Pass 1: bugs
+
+### CB-1591 — A project with an uneven linked CSV over 10,000 cells saves but will not open again
+- **Severity:** `P1`
+- **Location:** `crates/format-core/src/archive/streaming.rs:713` (`LegacyDataSheetSeed`, `linked_regions`); `crates/transform/src/import.rs` (`place_grid`, `is_ragged`); `crates/doc/src/project_checks.rs` (linked-region validation)
+- **Evidence:** If any row has a different width, the link stores every cell coordinate in `owned_cells`. Reading limits every nested array under `linked_regions` to 10,000 items, but validation allows `MAX_SHEET_CELLS` and saving does not check. Reproduced end to end with `table.pasteLink`, `project.save` and `project.open`: 3 columns × 3,400 rows with one short row (10,199 cells) links and saves normally, then fails to open with "JSON array length exceeds limit 10000". The same file without the short row opens, and so does a 3,000-row file with it.
+- **Trigger / Impact:** One missing trailing value in a linked file. The user learns of it only on the next open, and the error suggests a damaged file. The data is still in the archive. v0.3.0 has the same limit, so affected files may already exist.
+- **Suggested Fix:** Raise the limit for `owned_cells` to `MAX_SHEET_CELLS`, which also makes existing files openable, and keep the region count limited separately. Add a save-and-open test above both 10,000 and 100,000 cells.
+
+### CB-1592 — v0.3.0 projects with more than 64 MiB of checkpoints cannot be opened after upgrading
+- **Severity:** `P1`
+- **Location:** `crates/format-core/src/archive/streaming.rs` (`HybridDocumentSeed`); `crates/format-core/src/archive/streaming_dom.rs:7-20` (`JsonDomBudget::for_doc_len`)
+- **Evidence:** Current files read checkpoints as typed values; older schemas send them through a JSON budget capped at 64 MiB. v0.3.0 writes schema 14 and reads its own checkpoints through the typed path, so it accepts such files. Reproduced with five checkpoints: 5 × 16 MiB opens as schema 15 and fails as schema 14 with "JSON DOM allocation exceeds migration memory budget"; 5 × 12 MiB opens as both. The snapshots were padded with white space in place of image data, and the schema number was changed by hand; no file written by v0.3.0 was used.
+- **Trigger / Impact:** Checkpoints include embedded images as text, so a 12 MB image and five checkpoints are enough. The file is intact but the new release refuses it.
+- **Suggested Fix:** Read `checkpoints` as typed values in the older-schema path too, under the existing checkpoint size limit. Review the same budget for each checkpoint's own snapshot.
+
+### CB-1593 — A manifest above 4 MiB can be saved but not opened
+- **Severity:** `P3`
+- **Location:** `crates/format-core/src/archive/io.rs:248`, `:927` (`validate_archive_save_limits`)
+- **Evidence:** Opening enforces `MAX_MANIFEST_BYTES`; the save path does not check it. Established by reading; not run.
+- **Trigger / Impact:** Needs hundreds of sheets with very long titles full of characters that expand when escaped, so it is unlikely, but the saved file cannot be opened.
+- **Suggested Fix:** Check the limit when saving and return the usual size error.
+
+##### Pass 2: hardening
+
+### CB-1594 — Saving a `.curvebook.d` project checks for outside changes before taking the lock
+- **Severity:** `P3`
+- **Location:** `crates/engine/src/path_policy/mod.rs:613` (`guard_unpacked_project_write_in`), `:784-786`, `:828-830`
+- **Evidence:** The fingerprint is compared before `save_project_unpacked_dir_in` runs and is not compared again inside it. The new fingerprint is captured after the save returns. The single-file path repeats the check under its lock. Established by reading; not run.
+- **Trigger / Impact:** Another process or a version-control checkout that changes the folder in either gap is overwritten, or taken as this session's own version, without a conflict message.
+- **Suggested Fix:** Pass the expected fingerprint into the save, compare under the lock, and compute the new one before releasing it.
+
+### CB-1595 — A new recovery journal is not synced into its folder
+- **Severity:** `P3`
+- **Location:** `crates/format/src/recovery/backend_dir.rs:410` (`open_or_get_journal_handle`), `:812` (`append_journal_line`)
+- **Evidence:** `clear_journal` deletes the file and syncs the folder. The next edit creates it again and syncs only the file's data; other file creations in the module also call `sync_dir`. Established by reading; the effect depends on the file system.
+- **Trigger / Impact:** After a power loss the journal may be missing, and recovery returns to the last snapshot without the later edits or a warning. An ordinary crash is not affected.
+- **Suggested Fix:** Sync the folder once when the journal is created.
+
+#### Coverage: saving, loading and recovery
+
+- Read in full: `format-core` archive reading, writing, migration, validation and unpacked saves, ZIP parsing and writing, `platform/src/fs` (locks, sweep, atomic writes), `engine` undo, recovery, effects and project commands, and `format/src/recovery`. Read in part: `zip/index.rs`, `unpacked/mod.rs`, `platform/src/fs/read.rs`, `engine/src/lib.rs`, `path_policy`, `doc/src/project.rs`, `transform/src/import.rs` and the desktop recovery code. Not read: `confined_fs.rs`, `private_fs`, `zip/cp437.rs`, `services/formats.rs`, `doc/src/ids.rs`, `runtime.rs` and the tests.
+- Reproduced: CB-1591 and CB-1592. The others were read only. No performance or simplification finding, and no timings were taken.
+- Read as sound: exact number round trips, field-complete saving, ZIP entry checks, the atomic write order, unpacked commit and rollback, undo symmetry, snapshot order, journal truncation after a failed write, and the guard against overwriting newer files.
