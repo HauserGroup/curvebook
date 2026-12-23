@@ -1688,3 +1688,100 @@ _Scope: all current production code in each section, not only recent changes. Se
 - Reproduced: CB-1609–CB-1615 and CB-1617–CB-1619. CB-1616 and CB-1620 rest on reading.
 - No hardening or performance finding; nothing was timed.
 - Read as sound: one-way, Welch, Brown–Forsythe and trimmed-means ANOVA; effect sizes; sphericity corrections; factorial Type I and III sums of squares; two- and three-way repeated measures; nested ANOVA; Kruskal–Wallis; ANCOVA; the REML likelihoods and the Kenward–Roger and Satterthwaite df.
+
+#### Section: survival, clustering and multivariate
+
+##### Pass 1: bugs
+
+### CB-1621 — Cluster ANOVA gives a constant variable P = 0
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:1704-1711` (`kmeans_feature_anova`)
+- **Evidence:** The test for "no variation" is exact, but rounding leaves tiny sums of squares. Reproduced: a column that is 0.1 everywhere gives F = ∞ and *P* = 0 with clusters of 5 and 5, and *P* = 0.016 with 3 and 3. A constant 37.2 with 3 and 3 also gives *P* = 0.
+- **Trigger / Impact:** The cluster ANOVA table with a constant variable, for some values and cluster sizes.
+- **Suggested Fix:** Treat a column as constant when its maximum equals its minimum, or compare the sums with a rounding limit based on the data.
+
+### CB-1622 — Cluster ANOVA shows P values that are not valid tests, without a warning
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/multivariate/sheet/mod.rs:466-483`
+- **Evidence:** The clusters were chosen to separate these same variables, so F does not follow its usual distribution. Reproduced on 299 data sets of pure noise (30 rows, 3 variables, *k* = 2): every one had at least one variable with *P* < 0.05, and so did 593 of the 897 variables. The tab has no footnote and the checklist does not mention it.
+- **Trigger / Impact:** Any use of the table. Noise looks like strong evidence.
+- **Suggested Fix:** Drop *P* and the stars, or add a clear footnote that F is only descriptive.
+
+### CB-1623 — Cosine and Pearson k-means can keep the worse grouping
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/multivariate/clustering.rs:533-551` (`kmeans_pp_lloyd_unchecked`), used by `kmeans_multistart_core`
+- **Evidence:** The algorithm minimises the sum of 1 − cos, but starts are compared by the sum of (1 − cos)². Reproduced with six rows and *k* = 2: the four end results have sums of 1.30, 1.46, 2.29 and 2.52, but the squared score is lowest for the 2.52 one. Two of the five multi-start runs returned that worst grouping.
+- **Trigger / Impact:** Consensus clustering with cosine or Pearson distance. "Total WCSS" and the elbow curve also report the squared quantity, for all runs with these distances.
+- **Suggested Fix:** Sum the distance unsquared, as Manhattan does, and name the quantity in the label.
+
+### CB-1624 — The nested Cox comparison gives a P value for models that are not nested
+- **Severity:** `P2`
+- **Location:** `crates/stats-survival/src/survival/sheet/cox_sheet.rs:217-263` (`append_cox_nested_comparison`); the same gap in `crates/stats-regression/src/regression/sheet/mod.rs:317-357` (`append_linear_nested_comparison`)
+- **Evidence:** Only the number of parameters, convergence and the order of the likelihoods are checked. Reproduced: `x1 + x2` against `x3` gives χ² = 5.61, df 1, *P* = 0.018 under the title "Nested Cox PH likelihood-ratio test", with no footnote. The linear version has no nesting check either, and turns a negative difference into F = 0 (read only).
+- **Trigger / Impact:** The user picks two models that do not contain each other. The test does not apply, so the *P* value means nothing.
+- **Suggested Fix:** Check that every column of the smaller model lies in the column space of the larger one. If not, leave out the test, say why, and keep AICc.
+
+### CB-1625 — Ordinary k-means uses a single random start
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:444-459` (`kmeans_with_algorithm_from_dist`), called from `sheet/mod.rs:331`, `:342`, `:360`
+- **Evidence:** Consensus mode uses eight starts; the ordinary fit and the sweep use one. Reproduced on 200 simulated data sets with six clusters, using one fixed seed: the single start was more than 5% above the best of 50 starts in 163 of them, and the elbow curve rose with *k* in 15. The reviewer's separate simulation gave 35% and 21%, so the rate depends on the seed and data.
+- **Trigger / Impact:** Every k-means analysis without consensus. The grouping can be clearly worse than the best one, can change when consensus is turned on, and the sheet does not mention the single start.
+- **Suggested Fix:** Use the multi-start routine for all paths and state the number of starts. Some stored test results will change.
+
+### CB-1626 — The Marriott index votes for the smallest k when it underflows
+- **Severity:** `P3`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:857`, `:1354-1386` (`vote_second_diff`)
+- **Evidence:** Reproduced with 90 rows, 20 variables and three clear clusters: the vote is 3. With the same data multiplied by 1e-10, every value is 0 and the vote is 2.
+- **Trigger / Impact:** Many variables in very small units. The vote should not depend on units.
+- **Suggested Fix:** Vote on the value relative to the total scatter, and show nothing when the displayed value underflows.
+
+### CB-1627 — The proportional-hazards check says "no violation" when it cannot be computed
+- **Severity:** `P3`
+- **Location:** `crates/stats-survival/src/survival/cox.rs:1145-1153` (`schoenfeld_schur_score_tests`)
+- **Evidence:** A variance of zero or below gives a statistic of 0 and *P* = 1. Reproduced with seven subjects whose covariate varies at only one event time: the fit converges and the global test gives χ² = 0, *P* = 1. The checklist then uses its "No violation detected" text, although it has a "test unavailable" branch.
+- **Trigger / Impact:** Small studies in which the covariate varies at one event time only.
+- **Suggested Fix:** Return `NaN` when the variance is negligible compared with its starting value. One existing test expects *P* = 1 here and must be changed on purpose.
+
+### CB-1628 — Some clustering results are on a changed scale without saying so
+- **Severity:** `P3`
+- **Location:** `crates/stats-multivariate/src/multivariate/clustering.rs:218` (`recompute_cluster_centroid`); `sheet/mod.rs:394`; `sheet/clustering.rs:102-170` (`append_column_hierarchical_tabs`)
+- **Evidence:** Cosine and Pearson centroids are means of rows scaled to length 1, but the header says only "Centroid (X)". Column clustering standardises each column first, while row clustering does not. Reproduced: neither table has a footnote. With both directions selected, one cut height is applied to both scales (read only).
+- **Trigger / Impact:** Centroids look like values in the user's units, and column distances cannot be reproduced from the table.
+- **Suggested Fix:** Show centroids in data units or add a footnote. State the standardisation and the shared cut height.
+
+### CB-1629 — The hazard-ratio table does not say which group is A
+- **Severity:** `P3`
+- **Location:** `crates/stats-survival/src/survival/sheet/km_sheet.rs:604-668`
+- **Evidence:** Reproduced: the rows are "Log-rank", "Mantel-Haenszel" and "Peto one-step", and the columns say "Group A" and "Group B". No label, footnote or checklist item names the groups or gives the direction of the ratio.
+- **Trigger / Impact:** A ratio of 0.5 can be read either way. If neither median is reached, the table offers no clue.
+- **Suggested Fix:** Add a footnote naming groups A and B and stating that the ratio is A relative to B.
+
+### CB-1630 — The Frey index can never suggest a single cluster
+- **Severity:** `P3`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:1404`, `:1553-1571`
+- **Evidence:** At *k* = 1 the distance between clusters is set to 0 instead of "none", which makes the index negative there. Reproduced on noise: in all 6 of 600 runs where the index was at least 1 for every *k* from 2, it voted for 2 instead of using the code's own message "suggests k = 1". The original paper was not checked.
+- **Trigger / Impact:** Adds a vote for two clusters when the index found none. Rare in this test.
+- **Suggested Fix:** Leave the value empty at *k* = 1, and recheck the stored consensus result that counts Frey among the votes for 2.
+
+##### Pass 2: hardening
+
+### CB-1631 — Consensus clustering fails from 1,415 rows although 2,000 are allowed
+- **Severity:** `P2`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:1147-1153`, `:1539-1542`
+- **Evidence:** The gap statistic has a work limit of 50 million, and 25 × 1,415² is just above it. Its error stops the whole analysis. Reproduced: 1,414 rows work; 1,415 rows fail with `InvalidParameter { name: "gap_work" }`.
+- **Trigger / Impact:** Data sets of 1,415–2,000 rows with consensus turned on. The user gets no clusters at all, although the other 16 indices could be computed.
+- **Suggested Fix:** Check the limit first, record the gap vote as skipped with a reason, and continue.
+
+### CB-1632 — One Hartigan check compares two different units
+- **Severity:** `P3`
+- **Location:** `crates/stats-multivariate/src/multivariate/kmeans_consensus.rs:1398` (`build_k1_validity_indices`)
+- **Evidence:** For cosine and Pearson distance, a sum of squares in data units is compared with a limit in cosine units. Reproduced with two clear clusters: the vote is 2, but it becomes 4 when the data are multiplied by 1e-14. For *k* ≥ 2 the code uses the right limit (`coord_floor`).
+- **Trigger / Impact:** Only extremely small values.
+- **Suggested Fix:** Use `coord_floor` in both comparisons.
+
+#### Coverage: survival, clustering and multivariate
+
+- All production code in `stats-survival` and `stats-multivariate` was read, except the end of `stats-multivariate/src/lib.rs` and of `multivariate/mod.rs`. Integration tests were searched only.
+- Reproduced: all twelve findings, apart from the parts marked "read only".
+- No performance or simplification finding; nothing was timed.
+- Read as sound: Kaplan–Meier estimates and intervals, restricted mean survival, log-rank and Gehan tests, hazard ratios, Cox likelihood and residuals, competing risks, MANOVA, principal components, correlation matrices, multiple imputation, hierarchical clustering and the other cluster indices.
