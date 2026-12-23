@@ -477,8 +477,9 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
         super::provenance::upsert_external_source_info_constants(info, &spec.source, None, payload_resolved_range.as_deref());
     }
 
+    let mut extra_warnings = Vec::new();
     if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed);
+        extra_warnings = remap_after_insert_rows(doc, &target_id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?;
     }
 
     let mut dirty_seeds = vec![target_id.clone()];
@@ -489,6 +490,7 @@ pub(crate) fn exec_paste_link(ctx: &mut Ctx<'_>, p: PasteLinkParams) -> Result<C
     }
     let (recalc, mut link_warnings) =
         recalculate_dirty_with_links_and_warnings(doc, &dirty_seeds, None, Some(ctx.cancelled), &mut session.recalc_fingerprints)?;
+    link_warnings.extend(extra_warnings);
     prune_shortened_series_overrides(doc, &target_id, &before_active);
     let failed_count = recalc.failed_result_sheets.len();
     let failed_json = recalc.failed_json();

@@ -1,6 +1,9 @@
 //! Graph specification series, point override, and multivariate encoding remapping.
 
-use curvebook_doc::{ColorChannelMapping, DataSheet, GraphSpec, PointStyleOverride, SheetId, SizeChannelMapping};
+use curvebook_doc::{
+    AnalysisKind, ColorChannelMapping, DataSheet, FactorialComparisonFamilyMode, GraphSpec, PointStyleOverride, ResultSheet, SheetId,
+    SizeChannelMapping, TableKind,
+};
 
 use super::super::super::helpers::column_subcolumn_count;
 use super::col_plan::{ColMapTarget, ConversionColPlan};
@@ -191,9 +194,60 @@ fn remap_graph_point_overrides_for_conversion(
     spec.point_overrides = kept_overrides;
 }
 
+fn map_grouped_comparison_index(
+    idx: usize,
+    plan: &ConversionColPlan,
+    result_sheet: Option<&ResultSheet>,
+    source_row_count: Option<usize>,
+    role: &str,
+) -> Result<usize, String> {
+    let old_cols = plan.cols.len();
+    let new_cols = plan.converted_col_count;
+    let map_flat_cell = || -> Result<usize, String> {
+        if old_cols == 0 {
+            return Err(format!("{role} (cell {idx}) cannot be mapped with zero columns"));
+        }
+        let row = idx / old_cols;
+        let col = idx % old_cols;
+        let mapped_col = plan.map_one(col, role)?;
+        row.checked_mul(new_cols)
+            .and_then(|base| base.checked_add(mapped_col))
+            .ok_or_else(|| format!("{role} (cell {idx}) overflowed remapped flat index"))
+    };
+    match result_sheet.map(|rs| &rs.analysis.kind) {
+        Some(AnalysisKind::FactorialAnova(fac)) if fac.multifactor_columns.is_empty() && fac.response_column.is_none() => {
+            if fac.three_way {
+                Ok(idx)
+            } else if fac.comparison_family_mode == FactorialComparisonFamilyMode::Standard {
+                if let Some(old_rows) = source_row_count {
+                    if idx < old_rows {
+                        Ok(idx)
+                    } else if idx < old_rows.saturating_add(old_cols) {
+                        let col = idx.saturating_sub(old_rows);
+                        let mapped_col = plan.map_one(col, role)?;
+                        old_rows.checked_add(mapped_col).ok_or_else(|| format!("{role} index overflow"))
+                    } else if old_cols == new_cols {
+                        Ok(idx)
+                    } else {
+                        Err(format!("{role} (simple-effects group {idx}) cannot be mapped after Grouped column count changed"))
+                    }
+                } else {
+                    map_flat_cell()
+                }
+            } else {
+                map_flat_cell()
+            }
+        }
+        None => map_flat_cell(),
+        Some(_) => plan.map_one(idx, role),
+    }
+}
+
 fn remap_graph_comparisons_and_equations_for_conversion(
     spec: &mut GraphSpec,
     plan: &ConversionColPlan,
+    result_sheets: &[ResultSheet],
+    source_row_count: Option<usize>,
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
@@ -204,7 +258,16 @@ fn remap_graph_comparisons_and_equations_for_conversion(
 
     let mut kept_comparisons = Vec::with_capacity(spec.comparisons.len());
     for mut cmp in std::mem::take(&mut spec.comparisons) {
-        match (plan.map_one(cmp.group_a, "graph comparison group_a"), plan.map_one(cmp.group_b, "graph comparison group_b")) {
+        let mapped = if plan.target_table_kind == TableKind::Grouped {
+            let rs = result_sheets.iter().find(|r| r.id == cmp.result_sheet_id);
+            (
+                map_grouped_comparison_index(cmp.group_a, plan, rs, source_row_count, "graph comparison group_a"),
+                map_grouped_comparison_index(cmp.group_b, plan, rs, source_row_count, "graph comparison group_b"),
+            )
+        } else {
+            (plan.map_one(cmp.group_a, "graph comparison group_a"), plan.map_one(cmp.group_b, "graph comparison group_b"))
+        };
+        match mapped {
             (Ok(ga), Ok(gb)) => {
                 cmp.group_a = ga;
                 cmp.group_b = gb;
@@ -236,11 +299,14 @@ fn remap_graph_comparisons_and_equations_for_conversion(
     spec.annotations = kept_annotations;
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn remap_graph_spec_for_conversion(
     spec: &mut GraphSpec,
     target_sheet_id: &SheetId,
     plan: &ConversionColPlan,
     converted_bounds: Option<&ConvertedSheetBounds>,
+    result_sheets: &[ResultSheet],
+    source_row_count: Option<usize>,
     warnings: &mut Vec<String>,
     graph_id: &SheetId,
 ) {
@@ -296,7 +362,7 @@ pub(crate) fn remap_graph_spec_for_conversion(
     }
 
     if spec.primary_source_sheet_id == *target_sheet_id {
-        remap_graph_comparisons_and_equations_for_conversion(spec, plan, warnings, graph_id);
+        remap_graph_comparisons_and_equations_for_conversion(spec, plan, result_sheets, source_row_count, warnings, graph_id);
     }
 
     if spec.primary_source_sheet_id == *target_sheet_id

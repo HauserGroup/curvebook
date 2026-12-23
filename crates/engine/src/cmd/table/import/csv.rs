@@ -516,7 +516,7 @@ pub(super) fn import_into_existing_sheet(
         apply_xy_temporal_x_handling(target_ds, convert_unit, &mut placement_warnings)?;
     }
     if link_spec.placement.mode == PlacementMode::InsertRows && link_spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-        remap_after_insert_rows(doc, id, link_spec.placement.anchor.row, report.rows_placed);
+        placement_warnings.extend(remap_after_insert_rows(doc, id, link_spec.placement.anchor.row, report.rows_placed, existing_rows_before)?);
     }
     Ok((info_idx.and(info_id), placement_warnings))
 }

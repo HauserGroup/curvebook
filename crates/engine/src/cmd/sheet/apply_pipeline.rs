@@ -22,7 +22,7 @@ use crate::cmd::helpers::{bad_input, parse_sheet_id};
 use crate::cmd::project::{
     collect_all_sheet_ids, collect_slice_referenced_sheet_ids, plan_external_donor_isolation_remap, recalculate_dirty_with_links_and_warnings,
 };
-use crate::cmd::table::convert::{ConversionColPlan, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion};
+use crate::cmd::table::convert::{ConversionColPlan, SourceRemapMeta, remap_analysis_spec_for_conversion, remap_graph_spec_for_conversion};
 use crate::{CommandOutcome, EngineError};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -423,6 +423,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
         }
 
         let (col_plan, plan_warnings) = ConversionColPlan::between_same_kind_sheets(&donor_ds, target_ds);
+        let donor_meta = SourceRemapMeta::from_data_sheet(&donor_ds);
         warnings.extend(plan_warnings);
 
         let id_prefix = target_data_id.as_str();
@@ -453,7 +454,7 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             };
 
             if updated_spec.source_sheet_id.as_ref() == Some(&target_data_id) {
-                if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &target_data_id, &col_plan, &mut warnings) {
+                if let Err(reason) = remap_analysis_spec_for_conversion(&mut updated_spec, &target_data_id, &col_plan, &donor_meta, &mut warnings) {
                     return Err(bad_input(format!(
                         "cannot apply analysis `{}` to target table `{}`: {reason}",
                         updated_spec.effective_title(),
@@ -498,9 +499,23 @@ pub(crate) fn exec_sheet_apply_pipeline(ctx: &mut Ctx<'_>, parsed: ApplyPipeline
             let template_info = donor_graph_id.as_ref().and_then(|dgid| donor_graph_templates.get(dgid));
 
             let mut graph_hooks = Vec::new();
+            let doc_results_snapshot = if doc.graph_sheet(&created_graph_id).is_some_and(|g| !g.spec.comparisons.is_empty()) {
+                doc.result_sheets.clone()
+            } else {
+                Vec::new()
+            };
             if let Some(gs) = doc.graph_sheet_mut(&created_graph_id) {
                 gs.spec.point_overrides.clear();
-                remap_graph_spec_for_conversion(&mut gs.spec, &target_data_id, &col_plan, None, &mut warnings, &created_graph_id);
+                remap_graph_spec_for_conversion(
+                    &mut gs.spec,
+                    &target_data_id,
+                    &col_plan,
+                    None,
+                    &doc_results_snapshot,
+                    donor_meta.row_count,
+                    &mut warnings,
+                    &created_graph_id,
+                );
 
                 // Extend series when the target structured table has more datasets than the donor.
                 if !matches!(target_ds.archetype, TableArchetype::MultipleVariables(_))

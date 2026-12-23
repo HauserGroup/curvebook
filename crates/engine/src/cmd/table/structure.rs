@@ -14,7 +14,7 @@ use super::convert;
 use super::multivariate::parse_variable_role;
 use super::titles::{is_derived_extract_role, resolve_mv_role_title_index};
 use crate::cmd::Ctx;
-use crate::cmd::helpers::{bad_input, require_unfrozen_data_sheet_mut, shift_point_overrides_on_insert_rows};
+use crate::cmd::helpers::{bad_input, require_unfrozen_data_sheet_mut};
 use crate::{CommandOutcome, EngineError, ErrorCode};
 
 /// Parameters for `table.insertRows`.
@@ -210,9 +210,18 @@ pub(crate) fn shift_outbound_live_links_on_insert_rows(doc: &mut ProjectDocument
     }
 }
 
-pub(crate) fn remap_after_insert_rows(doc: &mut ProjectDocument, source_sheet_id: &SheetId, start_row: usize, count: usize) {
+pub(crate) fn remap_after_insert_rows(
+    doc: &mut ProjectDocument,
+    source_sheet_id: &SheetId,
+    start_row: usize,
+    count: usize,
+    old_rows: usize,
+) -> Result<Vec<String>, EngineError> {
+    let mut warnings = Vec::new();
+    let row_map = convert::RowMap::Insert { start_row, count, old_rows };
+    convert::remap_dependents_for_row_edit(doc, source_sheet_id, &row_map, &mut warnings)?;
     shift_outbound_live_links_on_insert_rows(doc, source_sheet_id, start_row, count);
-    shift_point_overrides_on_insert_rows(doc, source_sheet_id, start_row, count);
+    Ok(warnings)
 }
 
 fn remap_after_insert_columns(
@@ -221,9 +230,10 @@ fn remap_after_insert_columns(
     table_kind: TableKind,
     insert_idx: usize,
     existing_cols: usize,
-) -> Result<(), EngineError> {
+    source_meta: &convert::SourceRemapMeta,
+) -> Result<Vec<String>, EngineError> {
     if insert_idx >= existing_cols {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let ds = require_unfrozen_data_sheet_mut(doc, target_sheet_id)?;
     for note in &mut ds.exclusion_notes {
@@ -256,8 +266,7 @@ fn remap_after_insert_columns(
         }
     }
     shift_outbound_live_links_on_insert_column(doc, target_sheet_id, insert_idx);
-    convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols);
-    Ok(())
+    Ok(convert::remap_dependents_on_insert_column(doc, target_sheet_id, table_kind, insert_idx, existing_cols, source_meta))
 }
 
 fn validate_outbound_live_links_on_insert_column(doc: &ProjectDocument, source_sheet_id: &SheetId, insert_idx: usize) -> Result<(), EngineError> {
@@ -445,7 +454,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
     }
     let raw_id = p.sheet_id.clone();
     let at_row_opt = p.at_row;
-    let (id, (start_row, new_rows), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+    let (id, (start_row, new_rows, remap_warnings), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
         let (existing_rows, start_row, new_rows) = {
@@ -483,12 +492,14 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
         if start_row < existing_rows {
             ds.shift_rows_down(start_row, count, existing_rows);
         }
-        if start_row < existing_rows {
-            remap_after_insert_rows(doc, id, start_row, count);
-        }
-        Ok((start_row, new_rows))
+        let remap_warnings = if start_row < existing_rows {
+            remap_after_insert_rows(doc, id, start_row, count, existing_rows)?
+        } else {
+            Vec::new()
+        };
+        Ok((start_row, new_rows, remap_warnings))
     })?;
-    Ok(recalc.outcome(
+    Ok(recalc.outcome_with_warnings(
         "table.insertRows",
         "inserted rows",
         json!({
@@ -497,6 +508,7 @@ pub(crate) fn exec_insert_rows(ctx: &mut Ctx<'_>, p: InsertRowsParams) -> Result
             "rows_inserted": count,
             "row_count": new_rows,
         }),
+        remap_warnings,
     ))
 }
 
@@ -520,8 +532,9 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
         validate_title(title)?;
     }
 
-    let (id, (insert_idx, resolved_title, new_col_count), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
+    let (id, (insert_idx, resolved_title, new_col_count, remap_warnings), recalc) = mutate_doc_data_sheet_and_recalc(ctx, &raw_id, false, |doc, id| {
         let cur_slots = doc.data_sheet(id).map_or(0, |d| d.archetype.allocated_cell_slots());
+        let source_meta = doc.data_sheet(id).map_or_else(convert::SourceRemapMeta::default, convert::SourceRemapMeta::from_data_sheet);
         let other_cells = doc.total_allocated_cells()?.saturating_sub(cur_slots);
         let (table_kind, existing_cols, insert_idx, next_cols, row_count, title) = {
             let ds = require_unfrozen_data_sheet_mut(doc, id)?;
@@ -630,14 +643,15 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
             apply_mv_insert_formula_rewrites(doc, id, rewrites);
         }
 
-        if insert_idx < existing_cols {
-            remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols)?;
+        let remap_warnings = if insert_idx < existing_cols {
+            remap_after_insert_columns(doc, id, table_kind, insert_idx, existing_cols, &source_meta)?
         } else {
             extend_matching_graph_series(doc, id, existing_cols, next_cols);
-        }
-        Ok((insert_idx, title, next_cols))
+            Vec::new()
+        };
+        Ok((insert_idx, title, next_cols, remap_warnings))
     })?;
-    Ok(recalc.outcome(
+    Ok(recalc.outcome_with_warnings(
         "table.insertColumn",
         "inserted column",
         json!({
@@ -646,6 +660,7 @@ pub(crate) fn exec_insert_column(ctx: &mut Ctx<'_>, p: InsertColumnParams) -> Re
             "title": resolved_title,
             "column_count": new_col_count,
         }),
+        remap_warnings,
     ))
 }
 

@@ -917,7 +917,7 @@ fn run_paste_common(ctx: &mut Ctx<'_>, command_id: &'static str, p: PasteParams,
             }
         }
         if spec.placement.mode == PlacementMode::InsertRows && spec.placement.anchor.row < existing_rows_before && report.rows_placed > 0 {
-            remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed);
+            let _ = remap_after_insert_rows(doc, id, spec.placement.anchor.row, report.rows_placed, existing_rows_before)?;
         }
         Ok(report)
     })?;
