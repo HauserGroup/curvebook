@@ -264,18 +264,31 @@ impl GraphStyleSnapshot {
     }
 }
 
+/// Stored widths and sizes at which an unflagged series inherits the figure's role.
+const INHERITED_LINE_WIDTH_PT: f64 = 1.5;
+const INHERITED_MARKER_SIZE_PT: f64 = 5.0;
+
+/// Line width set on the first series that sets one. A series that only stores the inherited value
+/// has no width of its own to copy.
 fn first_series_line_width_pt(spec: &GraphSpec) -> Option<f64> {
-    spec.series.iter().find_map(|s| match &s.gdo {
-        GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => Some(l.stroke_width_pt),
-        GraphicalDataObject::BeforeAfterLines { stroke_width_pt, .. } | GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => {
-            Some(*stroke_width_pt)
-        }
-        _ => None,
+    spec.series.iter().find_map(|s| {
+        let stored = match &s.gdo {
+            GraphicalDataObject::ScatterAndLine { line: Some(l), .. } => l.stroke_width_pt,
+            GraphicalDataObject::BeforeAfterLines { stroke_width_pt, .. } | GraphicalDataObject::KaplanMeierStep { stroke_width_pt, .. } => {
+                *stroke_width_pt
+            }
+            _ => return None,
+        };
+        (s.style_overrides.line_stroke_width_pt || (stored - INHERITED_LINE_WIDTH_PT).abs() > 1e-9).then_some(stored)
     })
 }
 
+/// Marker size set on the first series that sets one.
 fn first_series_marker_size_pt(spec: &GraphSpec) -> Option<f64> {
-    spec.series.iter().find_map(|s| s.gdo.marker_style().map(|m| m.size_pt))
+    spec.series.iter().find_map(|s| {
+        let stored = s.gdo.marker_style()?.size_pt;
+        (s.style_overrides.marker_size_pt || (stored - INHERITED_MARKER_SIZE_PT).abs() > 1e-9).then_some(stored)
+    })
 }
 
 fn first_y_error_bar(spec: &GraphSpec) -> Option<crate::graph::ErrorBarSpec> {
@@ -433,17 +446,6 @@ impl GraphSpec {
                     _ => {}
                 }
             }
-            if let Some(eb) = &mut series.y_error_bars {
-                if let Some(dash) = snapshot.default_error_bar_dash {
-                    eb.dash_style = Some(dash);
-                }
-                if let Some(w) = snapshot.default_error_bar_stroke_width_pt.filter(|v| v.is_finite() && *v > 0.0) {
-                    eb.stroke_width_pt = Some(w);
-                }
-                if let Some(c) = snapshot.default_error_bar_cap_width_pt.filter(|v| v.is_finite() && *v > 0.0) {
-                    eb.cap_width_pt = Some(c);
-                }
-            }
         }
     }
 }
@@ -572,5 +574,42 @@ mod tests {
 
         snap.default_line_width_pt = Some(0.0);
         assert!(snap.validate().is_err());
+    }
+
+    #[test]
+    fn copying_a_style_takes_only_the_widths_and_sizes_the_user_set() {
+        let mut donor = make_xy_graph("data-donor", "Donor", "X", "Y");
+        assert_eq!(donor.extract_style().default_marker_size_pt, None, "an inherited size is not a size of the donor");
+        assert_eq!(donor.extract_style().default_line_width_pt, None);
+
+        // The default value set by hand is still a choice.
+        let series = donor.series.first_mut().expect("series");
+        series.style_overrides.marker_size_pt = true;
+        let stored = series.gdo.marker_style().expect("marker").size_pt;
+        assert_eq!(donor.extract_style().default_marker_size_pt, Some(stored));
+    }
+
+    #[test]
+    fn applying_a_style_keeps_error_bar_styling_of_single_series() {
+        use curvebook_palette::LineDashStyle;
+
+        let mut target = make_xy_graph("data-target", "Target", "X", "Y");
+        let own = crate::graph::ErrorBarSpec {
+            stroke_width_pt: Some(3.0),
+            cap_width_pt: Some(9.0),
+            dash_style: Some(LineDashStyle::Dotted),
+            ..Default::default()
+        };
+        target.series.first_mut().expect("series").y_error_bars = Some(own);
+        let snap = GraphStyleSnapshot {
+            default_error_bar_stroke_width_pt: Some(0.75),
+            default_error_bar_cap_width_pt: Some(4.0),
+            default_error_bar_dash: Some(LineDashStyle::Solid),
+            ..GraphStyleSnapshot::default()
+        };
+        target.apply_style(&snap);
+        assert_eq!(target.series.first().expect("series").y_error_bars, Some(own));
+        assert_eq!(target.figure_style.stroke_roles.error_bar_pt, Some(0.75));
+        assert_eq!(target.figure_style.stroke_roles.error_cap_width_pt, Some(4.0));
     }
 }

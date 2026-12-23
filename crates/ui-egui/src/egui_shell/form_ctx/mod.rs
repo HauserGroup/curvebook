@@ -19,7 +19,7 @@ pub use crate::egui_shell::ui_kit::ModalButtonSpec;
 use crate::egui_shell::ui_kit::{self, ChoiceRowSpec, ClippedLabelSpec, SwitchRowSpec, TooltipMode, TooltipSpec};
 use crate::egui_shell::{FrameInspectEntryInput, FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 use crate::grid_view::{format_localized_draft_f64, parse_localized_number_input};
-use crate::i18n::{LocalePreset, normalize_locale};
+use crate::i18n::{LocalePreset, tr};
 use crate::inspect::ZLayer;
 use crate::modal_predicates::ControlEnablement;
 
@@ -47,60 +47,6 @@ pub(super) enum NumericBounds {
 
 fn clean_validation_field_label(label: &str) -> &str {
     label.trim().trim_end_matches([':', '：', ' '])
-}
-
-fn localized_numeric_error_empty(locale: &str) -> String {
-    match normalize_locale(locale) {
-        "de" => String::from("Bitte eine endliche Zahl eingeben."),
-        "es" => String::from("Introduzca un número finito."),
-        "fr" => String::from("Entrez un nombre fini."),
-        _ => String::from("enter a finite number."),
-    }
-}
-
-fn localized_numeric_error_invalid(locale: &str, trimmed: &str) -> String {
-    match normalize_locale(locale) {
-        "de" => format!("Ungültige Zahl `{trimmed}`."),
-        "es" => format!("Número no válido `{trimmed}`."),
-        "fr" => format!("Nombre invalide `{trimmed}`."),
-        _ => format!("invalid number `{trimmed}`."),
-    }
-}
-
-fn localized_numeric_error_non_negative(locale: &str) -> String {
-    match normalize_locale(locale) {
-        "de" => String::from("Wert muss >= 0 sein."),
-        "es" => String::from("El valor debe ser >= 0."),
-        "fr" => String::from("La valeur doit être >= 0."),
-        _ => String::from("value must be >= 0."),
-    }
-}
-
-fn localized_numeric_error_positive(locale: &str) -> String {
-    match normalize_locale(locale) {
-        "de" => String::from("Wert muss > 0 sein."),
-        "es" => String::from("El valor debe ser > 0."),
-        "fr" => String::from("La valeur doit être > 0."),
-        _ => String::from("value must be > 0."),
-    }
-}
-
-fn localized_numeric_error_open_range(locale: &str, lo: &str, hi: &str) -> String {
-    match normalize_locale(locale) {
-        "de" => format!("Wert muss strikt zwischen {lo} und {hi} liegen."),
-        "es" => format!("El valor debe estar estrictamente entre {lo} y {hi}."),
-        "fr" => format!("La valeur doit être strictement comprise entre {lo} et {hi}."),
-        _ => format!("value must be strictly between {lo} and {hi}."),
-    }
-}
-
-fn localized_numeric_error_closed_range(locale: &str, lo: &str, hi: &str) -> String {
-    match normalize_locale(locale) {
-        "de" => format!("Wert muss zwischen {lo} und {hi} liegen."),
-        "es" => format!("El valor debe estar entre {lo} y {hi}."),
-        "fr" => format!("La valeur doit être comprise entre {lo} et {hi}."),
-        _ => format!("value must be between {lo} and {hi}."),
-    }
 }
 
 fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
@@ -142,27 +88,27 @@ impl NumericBounds {
         };
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return Err(with_label(localized_numeric_error_empty(&locale_preset.locale)));
+            return Err(with_label(tr(&locale_preset.locale, "numeric_error.empty").to_owned()));
         }
         let Some(parsed) = parse_localized_number_input(trimmed, locale_preset).filter(|v| v.is_finite()) else {
-            return Err(with_label(localized_numeric_error_invalid(&locale_preset.locale, trimmed)));
+            return Err(with_label(tr(&locale_preset.locale, "numeric_error.invalid").replace("{value}", trimmed)));
         };
         if self.contains_f64(parsed) {
             return Ok(parsed);
         }
         match self {
             Self::AnyFinite => Ok(parsed),
-            Self::NonNegative => Err(with_label(localized_numeric_error_non_negative(&locale_preset.locale))),
-            Self::StrictlyPositive => Err(with_label(localized_numeric_error_positive(&locale_preset.locale))),
+            Self::NonNegative => Err(with_label(tr(&locale_preset.locale, "numeric_error.non_negative").to_owned())),
+            Self::StrictlyPositive => Err(with_label(tr(&locale_preset.locale, "numeric_error.positive").to_owned())),
             Self::OpenRange(lo, hi) => {
                 let lo_s = format_localized_draft_f64(lo, locale_preset);
                 let hi_s = format_localized_draft_f64(hi, locale_preset);
-                Err(with_label(localized_numeric_error_open_range(&locale_preset.locale, &lo_s, &hi_s)))
+                Err(with_label(tr(&locale_preset.locale, "numeric_error.open_range").replace("{lo}", &lo_s).replace("{hi}", &hi_s)))
             }
             Self::ClosedRange(lo, hi) => {
                 let lo_s = format_localized_draft_f64(lo, locale_preset);
                 let hi_s = format_localized_draft_f64(hi, locale_preset);
-                Err(with_label(localized_numeric_error_closed_range(&locale_preset.locale, &lo_s, &hi_s)))
+                Err(with_label(tr(&locale_preset.locale, "numeric_error.closed_range").replace("{lo}", &lo_s).replace("{hi}", &hi_s)))
             }
         }
     }
@@ -671,8 +617,12 @@ impl<'a> FormCtx<'a> {
 
             let (_, val_ellipsized) =
                 ui_kit::elided_galley(row.ui.painter(), spec.value_text, val_font, text_col, (val_w - m.space_xs).max(16.0), true);
-            let dec_name = if clean_label.is_empty() { String::from("Decrease") } else { format!("Decrease {clean_label}") };
-            let inc_name = if clean_label.is_empty() { String::from("Increase") } else { format!("Increase {clean_label}") };
+            let locale = row.tokens.locale;
+            let step_name = |plain: &str, named: &str| {
+                if clean_label.is_empty() { tr(locale, plain).to_owned() } else { tr(locale, named).replace("{name}", clean_label) }
+            };
+            let dec_name = step_name("a11y.stepper.decrease", "a11y.stepper.decrease_named");
+            let inc_name = step_name("a11y.stepper.increase", "a11y.stepper.increase_named");
             let val_name = if clean_label.is_empty() { spec.value_text.to_owned() } else { format!("{clean_label}: {}", spec.value_text) };
 
             let dec_a11y = dec_name.clone();

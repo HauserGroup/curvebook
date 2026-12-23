@@ -311,7 +311,6 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Internal link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });
@@ -375,7 +374,6 @@ fn section_10_2_consolidated_remap_updates_every_sheet_id_field_and_inline_hook(
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 0, 0)),
         provenance_summary: String::from("Derived link"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

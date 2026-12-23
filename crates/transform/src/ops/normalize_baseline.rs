@@ -72,7 +72,7 @@ pub fn execute_normalize(
     remap_swapped_error_coords_batch(&mut out.exclusion_notes, &all_swapped);
     snapshot_calculated_variables(&mut out.archetype);
 
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
     if let TableArchetype::Contingency(t) = &out.archetype {
         t.validate_counts()?;
     }
@@ -191,7 +191,7 @@ pub fn execute_remove_baseline_with_options(
         }
     }
 
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
     if let TableArchetype::Contingency(t) = &out.archetype {
         t.validate_counts()?;
     }

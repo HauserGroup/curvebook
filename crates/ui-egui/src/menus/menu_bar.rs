@@ -96,6 +96,8 @@ fn push_os_adaptive_app_item(
 fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandTooltip> {
     let doc = app.document();
     let has_sheet = doc.total_sheet_count() > 0;
+    let active_figure_editable =
+        doc.active_sheet_id.as_ref().is_some_and(|id| (doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some()) && !doc.is_sheet_frozen(id));
     let active_data_editable = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| !ds.frozen);
     match command_id {
         "file.open_unpacked_dir" => Some(CommandTooltip {
@@ -158,10 +160,10 @@ fn host_routed_tooltip(app: &UiApp, command_id: &'static str) -> Option<CommandT
             label: i18n::tr("en", "menu.edit.paste"),
             localized_label: Cow::Borrowed(app.tr("menu.edit.paste")),
             shortcut: app.shortcuts.active_combo("edit.paste").unwrap_or_default().to_owned(),
-            summary: "Paste tabular values from the clipboard into the active sheet.",
-            beginner: "Paste clipboard text or TSV rows starting at the selected cell.",
+            summary: "Paste clipboard values into the active table, or an image or copied result table onto the active figure.",
+            beginner: "On a table, paste rows starting at the selected cell. On a graph or layout, place a copied picture or result table.",
             menu_path: "Edit/Paste",
-            enabled: active_data_editable,
+            enabled: active_data_editable || active_figure_editable,
             read_only: false,
             destructive: false,
             needs_consent: false,
@@ -318,7 +320,7 @@ fn push_history_action(
 fn build_edit_menu(app: &UiApp) -> CuratedMenuSection {
     let mut nodes = Vec::new();
     nodes.push(CuratedMenuNode::SectionHeader(app.tr("menu.section.history")));
-    let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+    let has_pending_edit = app.egui_views.has_pending_edit(app.document());
     let undo_meta = (!has_pending_edit).then(|| app.session().undo_metadata()).flatten();
     let redo_meta = (!has_pending_edit).then(|| app.session().redo_metadata()).flatten();
     push_history_action(&mut nodes, app, "edit.undo", "menu.edit.undo", "menu.edit.undo_action", undo_meta);

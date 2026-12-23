@@ -440,6 +440,9 @@ pub struct NewProjectParams {
     /// Title for the new project (defaults to `Untitled Project`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// `false` refuses with a conflict when the open project has unsaved changes (default: replace it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discard_unsaved: Option<bool>,
 }
 
 pub(crate) fn exec_file_new(ctx: &mut Ctx<'_>, parsed: NewProjectParams) -> Result<CommandOutcome, EngineError> {
@@ -451,13 +454,19 @@ pub(crate) fn exec_project_new(ctx: &mut Ctx<'_>, parsed: NewProjectParams) -> R
 }
 
 fn exec_new_project_with_id(ctx: &mut Ctx<'_>, command_id: &str, parsed: NewProjectParams) -> Result<CommandOutcome, EngineError> {
+    let was_dirty = ctx.session.is_dirty();
+    if was_dirty && parsed.discard_unsaved == Some(false) {
+        return Err(EngineError::with_code(ErrorCode::Conflict, "active project has unsaved changes; refusing to discard")
+            .with_remediation("Save the project first, or pass `discard_unsaved: true` to discard unsaved edits.")
+            .with_details(json!({ "pointer": "/discard_unsaved" })));
+    }
     let title = parsed.title.unwrap_or_else(|| String::from("Untitled Project"));
     let doc = ProjectDocument::new(title)?;
     let result_title = doc.title.clone();
     ctx.session.doc = doc;
     ctx.session.clear_authorized_external_link_paths();
     ctx.session.set_file_path(None, false);
-    Ok(CommandOutcome::mutated(command_id, "created new project", json!({ "title": result_title })))
+    Ok(CommandOutcome::mutated(command_id, "created new project", json!({ "title": result_title, "discarded_unsaved": was_dirty })))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

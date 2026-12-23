@@ -278,7 +278,7 @@ impl UnifiedQueryCache {
     pub fn query(&mut self, app: &UiApp, raw_query: &str, max_rows: usize, recents: &SearchRecents) -> Arc<Vec<UnifiedSearchItem>> {
         let doc = app.document();
         let active_sheet = doc.active_sheet_id.as_ref();
-        let has_pending_studio_edit = app.egui_views.trailing_studio.has_effective_pending_edit(doc);
+        let has_pending_studio_edit = app.egui_views.has_pending_edit(doc);
         let undo_depth = app.session().undo_depth();
         let redo_depth = app.session().redo_depth();
         let fresh = self.key.as_ref().is_some_and(|k| {
@@ -665,9 +665,9 @@ fn recent_action_is_enabled(app: &UiApp, action: &UnifiedSearchAction) -> bool {
             if *is_ui_command {
                 crate::menus::ui_command_enabled_for_doc(doc, command_id)
             } else if command_id == "edit.undo" {
-                app.session().undo_depth() > 0 || app.egui_views.trailing_studio.has_effective_pending_edit(doc)
+                app.session().undo_depth() > 0 || app.egui_views.has_pending_edit(doc)
             } else if command_id == "edit.redo" {
-                !app.egui_views.trailing_studio.has_effective_pending_edit(doc) && app.session().redo_depth() > 0
+                !app.egui_views.has_pending_edit(doc) && app.session().redo_depth() > 0
             } else if let Some(spec) = curvebook_engine::cmd::registry().get(command_id.as_str()) {
                 (spec.enabled)(app.session()) && crate::menus::tooltips::engine_command_ui_enabled(doc, command_id)
             } else {
@@ -1042,7 +1042,7 @@ pub(crate) fn localize_menu_path_prefix(locale: &str, raw_menu_path: &str) -> St
 
 fn index_commands(app: &UiApp, query: &str, out: &mut Vec<UnifiedSearchItem>) {
     let cmd_badge = UnifiedSearchKind::Command.localized_badge(&app.locale);
-    let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+    let has_pending_edit = app.egui_views.has_pending_edit(app.document());
     let entries = crate::egui_shell::command_palette::filter_palette_commands(app, query, 512);
     for entry in entries {
         let loc_prefix = localize_menu_path_prefix(&app.locale, entry.menu_path);

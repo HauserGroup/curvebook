@@ -166,7 +166,7 @@ pub(crate) fn engine_command_ui_enabled(doc: &curvebook_doc::ProjectDocument, co
 pub fn command_tooltip(app: &UiApp, command_id: &str) -> Option<CommandTooltip> {
     if let Some(spec) = cmd::registry().get(command_id) {
         let shortcut = app.shortcuts.active_combo(spec.id).unwrap_or(spec.shortcut).to_owned();
-        let has_pending_edit = app.egui_views.trailing_studio.has_effective_pending_edit(app.document());
+        let has_pending_edit = app.egui_views.has_pending_edit(app.document());
         let enabled = match spec.id {
             "edit.undo" => (app.session().undo_depth() > 0 || has_pending_edit) && engine_command_ui_enabled(app.document(), spec.id),
             "edit.redo" => !has_pending_edit && app.session().redo_depth() > 0 && engine_command_ui_enabled(app.document(), spec.id),
@@ -580,7 +580,14 @@ pub(crate) fn command_disabled_reason_for_app(app: &UiApp, command_id: &str) -> 
         }
         "ui.result.appendClusterColumn" => i18n::tr(loc, "tooltip.disabled.need_clustering"),
         "ui.table.openFormulaBar" => i18n::tr(loc, "tooltip.disabled.need_mv"),
-        "edit.cut" | "edit.paste" | "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
+        "edit.paste" => {
+            if doc.active_sheet_id.as_ref().is_some_and(|id| doc.is_sheet_frozen(id)) {
+                i18n::tr(loc, "tooltip.disabled.sheet_frozen")
+            } else {
+                i18n::tr(loc, "tooltip.disabled.need_paste_target")
+            }
+        }
+        "edit.cut" | "table.paste" | "table.pasteTranspose" | "ui.table.clear" | "ui.table.insertColumnOrRows.open" => {
             if doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).is_some_and(|ds| ds.frozen) {
                 i18n::tr(loc, "tooltip.disabled.sheet_frozen")
             } else {

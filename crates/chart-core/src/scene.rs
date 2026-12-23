@@ -455,6 +455,8 @@ pub enum ChartWarningSeverity {
     Error,
     /// Non-blocking figure-design suggestion that can be dismissed per graph (`F5.10`).
     Advisory,
+    /// States how a correct figure or table is to be read. Nothing was lost or degraded.
+    Notice,
 }
 
 /// Non-fatal compilation warning emitted alongside a compiled scene.
@@ -473,6 +475,12 @@ impl ChartWarning {
     #[must_use]
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self { code: code.into(), message: message.into(), severity: ChartWarningSeverity::Error, suggestion: None }
+    }
+
+    /// Construct a [`ChartWarningSeverity::Notice`]: information about a correct result.
+    #[must_use]
+    pub fn notice(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { code: code.into(), message: message.into(), severity: ChartWarningSeverity::Notice, suggestion: None }
     }
 
     /// Construct a dismissible figure-design advisory warning (`F5.10`).

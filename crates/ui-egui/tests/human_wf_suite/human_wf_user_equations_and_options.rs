@@ -448,27 +448,71 @@ fn wf_human_factorial_anova_family_mode_preselected_and_reml_missing() -> TestRe
         multiplicity: MultiplicitySpec { method: MultiplicityMethod::TukeyHsd, ..Default::default() },
         ..Default::default()
     };
-    let rows_vals = [[10.2_f64, 11.1, 10.6, 14.5, 15.2, 14.8], [18.1, 19.0, 18.4, 28.5, 29.4, 28.9]];
+    let rows_vals = [[10.2_f64, 11.1, 10.6, 14.5, 15.2, 14.8], [18.1, 19.0, 18.4, 28.5, 29.4, 28.9]].map(|row| row.map(Some));
+    // The family mode only shows in the adjusted P values, so compare those of both preselected pairs.
+    let (tab, col) = adjusted_p_location(&run, &rs_id, 2)?;
     run.verify_reference(
-        ReferenceSpec::for_result(rs_id.clone(), move |sess| {
-            let ds_out = exec(sess, "sheet.createData", json!({ "kind": "Grouped", "title": "Ref Fac", "cols": 2, "rows": 2, "replicates": 3 }))?;
-            let ref_ds_id = payload_sheet_id(&ds_out)?;
-            for (r, vals) in rows_vals.iter().enumerate() {
-                for c in 0..2 {
-                    for s in 0..3 {
-                        let _ =
-                            exec(sess, "table.setCell", json!({ "sheet_id": ref_ds_id, "row": r, "col": c, "subcol": s, "value": vals[c * 3 + s] }))?;
-                    }
-                }
-            }
-            let _ = exec(sess, "analysis.run", json!({ "source_sheet_id": ref_ds_id, "kind": AnalysisKind::FactorialAnova(oracle_fac) }))?;
-            Ok(())
-        })
-        .scalar("MS residual", None, 1e-6, 1e-6),
+        ReferenceSpec::for_result(rs_id.clone(), factorial_reference(rows_vals, oracle_fac.clone()))
+            .scalar("MS residual", None, 1e-6, 1e-6)
+            .tab_cell(tab, 0, col, 1e-9, 1e-6)
+            .tab_cell(tab, 1, col, 1e-9, 1e-6),
     )?;
 
     // Stage 5 (LiveEdit): edit one cell and verify reactive recompute.
-    run.live_edit(LiveEditTarget::sheet_grid_cell(ds_id, 1, 1, 0, "40.0"), LiveEditExpectation::scalar_changed(rs_id, "MS residual", None, 1e-2))?;
+    run.live_edit(
+        LiveEditTarget::sheet_grid_cell(ds_id.clone(), 1, 1, 0, "40.0"),
+        LiveEditExpectation::scalar_changed(rs_id.clone(), "MS residual", None, 1e-2),
+    )?;
+
+    // With the REML option back on, a missing cell must give the mixed-model estimates.
+    run.select_sheet(&rs_id)?;
+    run.open_cmd_t()?;
+    run.click("edit.tab.repeated_measures")?;
+    run.click("edit.fac.fit_reml_on_missing")?;
+    run.commit_modal_ok()?;
+    run.select_sheet(&ds_id)?;
+    run.click("grid.cell.1.1.2")?;
+    run.press_egui_key(egui::Key::Delete, egui::Modifiers::NONE)?;
+    let mut with_missing = rows_vals;
+    with_missing[1][3] = Some(40.0);
+    with_missing[1][5] = None;
+    let (tab, col) = adjusted_p_location(&run, &rs_id, 2)?;
+    run.verify_reference(
+        ReferenceSpec::for_result(rs_id, factorial_reference(with_missing, FactorialAnovaSpec { fit_reml_on_missing: true, ..oracle_fac }))
+            .scalar("REML sigma^2 (residual)", None, 1e-6, 1e-6)
+            .scalar("REML log-likelihood", None, 1e-6, 1e-6)
+            .tab_cell(tab, 0, col, 1e-9, 1e-6)
+            .tab_cell(tab, 1, col, 1e-9, 1e-6),
+    )?;
 
     run.finish()
+}
+
+/// Build the headless 2x2 reference table (3 replicates, `None` = missing) and run `spec` on it.
+fn factorial_reference(rows: [[Option<f64>; 6]; 2], spec: FactorialAnovaSpec) -> impl FnOnce(&mut Session) -> Result<(), String> {
+    move |sess| {
+        let ds_out = exec(sess, "sheet.createData", json!({ "kind": "Grouped", "title": "Ref Fac", "cols": 2, "rows": 2, "replicates": 3 }))?;
+        let ref_ds_id = payload_sheet_id(&ds_out)?;
+        for (r, vals) in rows.iter().enumerate() {
+            for (i, value) in vals.iter().enumerate().filter_map(|(i, v)| v.map(|v| (i, v))) {
+                let _ = exec(sess, "table.setCell", json!({ "sheet_id": ref_ds_id, "row": r, "col": i / 3, "subcol": i % 3, "value": value }))?;
+            }
+        }
+        let _ = exec(sess, "analysis.run", json!({ "source_sheet_id": ref_ds_id, "kind": AnalysisKind::FactorialAnova(spec) }))?;
+        Ok(())
+    }
+}
+
+/// Locate `(tab, column)` of the adjusted *P* values and require exactly `pairs` comparison rows.
+fn adjusted_p_location(run: &WorkflowRun, rs_id: &SheetId, pairs: usize) -> Result<(usize, usize), String> {
+    let rs = run.document().result_sheet(rs_id).ok_or("missing Factorial result sheet")?;
+    let found = rs.tabs.iter().enumerate().find_map(|(t, tab)| {
+        let col = tab.column_headers.iter().position(|h| h.to_ascii_lowercase().contains("adjusted p"))?;
+        Some((t, col, tab.rows.len()))
+    });
+    let (tab, col, rows) = found.ok_or_else(|| {
+        format!("no adjusted P column in {:?}", rs.tabs.iter().map(|t| (t.title.as_str(), t.column_headers.clone())).collect::<Vec<_>>())
+    })?;
+    ensure(rows == pairs, format!("expected {pairs} preselected comparisons, got {rows}"))?;
+    Ok((tab, col))
 }

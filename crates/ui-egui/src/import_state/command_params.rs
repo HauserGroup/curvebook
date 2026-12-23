@@ -61,6 +61,12 @@ impl ImportState {
         self.filter.row_match.clone().or_else(|| self.row_filter.row_match())
     }
 
+    /// Select `info` (name and worksheet scope together), or clear the selection.
+    pub(crate) fn select_xlsx_defined_name(&mut self, info: Option<&curvebook_format::XlsxDefinedNameInfo>) {
+        self.selected_xlsx_defined_name = info.map(|d| d.name.clone());
+        self.selected_xlsx_defined_name_scope = info.and_then(|d| d.scope_sheet.clone());
+    }
+
     /// Build exact JSON parameters for `table.importXlsx`.
     #[must_use]
     pub fn build_xlsx_import_params(&self) -> Option<Value> {
@@ -89,6 +95,9 @@ impl ImportState {
             super::XlsxTargetMode::DefinedName => {
                 if let Some(ref name) = self.selected_xlsx_defined_name {
                     obj.insert(String::from("defined_name"), json!(name));
+                    if let Some(ref scope) = self.selected_xlsx_defined_name_scope {
+                        obj.insert(String::from("defined_name_scope"), json!(scope));
+                    }
                 }
             }
             super::XlsxTargetMode::WorksheetRange => {

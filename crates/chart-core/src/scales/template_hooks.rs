@@ -1,21 +1,38 @@
 //! Template hook resolution (`{{info:...}}`, `{{result:...}}`, and `{{file:...}}`) and compact scalar formatting.
 
+use std::cell::RefCell;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
 use curvebook_doc::{FileConstantKind, ProjectDocument, SheetId};
 use curvebook_text::expand_template_hooks;
 
 use super::trim_decimal_str;
 
-/// Optional runtime file metadata supplied when expanding `{{file:...}}` template hooks.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FileHookContext<'a> {
-    /// Active project file basename including extension (e.g. `"qpcr_run3.curvebook"`).
-    pub file_name: Option<&'a str>,
-    /// Active project file stem without extension (e.g. `"qpcr_run3"`).
-    pub file_stem: Option<&'a str>,
-    /// Running CurveBook version string (defaults to `env!("CARGO_PKG_VERSION")` when `None`).
-    pub curvebook_version: Option<&'a str>,
-    /// Last saved UTC date/timestamp when known.
-    pub saved_date: Option<&'a str>,
+thread_local! {
+    static ACTIVE_FILE_HOOK_PATH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Run `f` with `path` as the project file that `{{file:name}}` and `{{file:stem}}` refer to on this thread.
+///
+/// Hosts wrap scene compilation and export in this scope. With `None` the enclosing scope (if any)
+/// stays in effect; outside every scope the two tokens remain literal, because the project has no file.
+pub fn with_file_hook_path<R>(path: Option<&Path>, f: impl FnOnce() -> R) -> R {
+    struct Guard(Option<PathBuf>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            ACTIVE_FILE_HOOK_PATH.set(self.0.take());
+        }
+    }
+    let Some(path) = path else {
+        return f();
+    };
+    let _guard = Guard(ACTIVE_FILE_HOOK_PATH.replace(Some(path.to_path_buf())));
+    f()
+}
+
+fn active_file_name_part(part: impl Fn(&Path) -> Option<&OsStr>) -> Option<String> {
+    ACTIVE_FILE_HOOK_PATH.with_borrow(|path| path.as_deref().and_then(part).map(|name| name.to_string_lossy().into_owned())).filter(|s| !s.is_empty())
 }
 
 pub(in crate::scales) fn resolve_paired_info_id<'a>(doc: &'a ProjectDocument, primary_or_info_id: Option<&'a SheetId>) -> Option<&'a SheetId> {
@@ -27,46 +44,19 @@ pub(in crate::scales) fn resolve_paired_info_id<'a>(doc: &'a ProjectDocument, pr
 #[must_use]
 pub fn resolve_template_hooks(template: &str, doc: &ProjectDocument, primary_data_id: Option<&SheetId>) -> String {
     let paired_info_id = resolve_paired_info_id(doc, primary_data_id);
-    resolve_template_hooks_with_info_and_file(template, doc, paired_info_id, None)
-}
-
-/// Resolve `{{info:...}}`, `{{result:...}}`, and `{{file:...}}` template hooks using `doc`, an
-/// optional primary sheet identifier, and explicit [`FileHookContext`] metadata.
-#[must_use]
-pub fn resolve_template_hooks_with_context(
-    template: &str,
-    doc: &ProjectDocument,
-    primary_data_id: Option<&SheetId>,
-    file_ctx: Option<&FileHookContext<'_>>,
-) -> String {
-    let paired_info_id = resolve_paired_info_id(doc, primary_data_id);
-    resolve_template_hooks_with_info_and_file(template, doc, paired_info_id, file_ctx)
+    resolve_template_hooks_with_info(template, doc, paired_info_id)
 }
 
 /// Resolve template hooks using `doc` and an already-resolved `paired_info_id` (`InfoSheet` identifier).
 pub(crate) fn resolve_template_hooks_with_info(template: &str, doc: &ProjectDocument, paired_info_id: Option<&SheetId>) -> String {
-    resolve_template_hooks_with_info_and_file(template, doc, paired_info_id, None)
-}
-
-pub(crate) fn resolve_template_hooks_with_info_and_file(
-    template: &str,
-    doc: &ProjectDocument,
-    paired_info_id: Option<&SheetId>,
-    file_ctx: Option<&FileHookContext<'_>>,
-) -> String {
     if !template.contains("{{") {
         return template.to_owned();
     }
     let paired_info = paired_info_id.and_then(|id| doc.info_sheet(id)).or_else(|| doc.info_sheets.first());
-    expand_template_hooks(template, |token| resolve_single_hook(token, doc, paired_info, file_ctx))
+    expand_template_hooks(template, |token| resolve_single_hook(token, doc, paired_info))
 }
 
-fn resolve_single_hook(
-    token: &str,
-    doc: &ProjectDocument,
-    paired_info: Option<&curvebook_doc::InfoSheet>,
-    file_ctx: Option<&FileHookContext<'_>>,
-) -> Option<String> {
+fn resolve_single_hook(token: &str, doc: &ProjectDocument, paired_info: Option<&curvebook_doc::InfoSheet>) -> Option<String> {
     let parts: Vec<&str> = token.split(':').map(str::trim).collect();
     match parts.as_slice() {
         ["info", name] if !name.is_empty() => {
@@ -151,13 +141,9 @@ fn resolve_single_hook(
             Some(format_scalar_clean(val))
         }
         ["file", key] => match FileConstantKind::from_token(key)? {
-            FileConstantKind::FileName => file_ctx.and_then(|c| c.file_name).filter(|s| !s.is_empty()).map(str::to_owned),
-            FileConstantKind::FileStem => file_ctx.and_then(|c| c.file_stem).filter(|s| !s.is_empty()).map(str::to_owned),
-            FileConstantKind::CurveBookVersion => {
-                let ver = file_ctx.and_then(|c| c.curvebook_version).unwrap_or(env!("CARGO_PKG_VERSION"));
-                (!ver.is_empty()).then(|| ver.to_owned())
-            }
-            FileConstantKind::SavedDate => file_ctx.and_then(|c| c.saved_date).filter(|s| !s.is_empty()).map(str::to_owned),
+            FileConstantKind::FileName => active_file_name_part(Path::file_name),
+            FileConstantKind::FileStem => active_file_name_part(Path::file_stem),
+            FileConstantKind::CurveBookVersion => Some(env!("CARGO_PKG_VERSION").to_owned()),
             FileConstantKind::DataSheetCount => Some(doc.data_sheets.len().to_string()),
             FileConstantKind::GraphSheetCount => Some(doc.graph_sheets.len().to_string()),
         },
@@ -176,32 +162,29 @@ pub fn format_scalar_clean(v: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use curvebook_doc::{ColumnDesignHint, ColumnTable, DataSheet, ProjectDocument, TableArchetype};
 
-    use super::{FileHookContext, resolve_template_hooks, resolve_template_hooks_with_context};
+    use super::{resolve_template_hooks, with_file_hook_path};
 
     #[test]
-    fn file_constant_hooks_expand_with_context_and_doc_counts() {
+    fn file_constant_hooks_expand_inside_the_file_scope_only() {
         let mut doc = ProjectDocument::new("qPCR Study").unwrap();
         let col = ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
         doc.add_data_sheet(DataSheet::new("ds-1", "dCt", TableArchetype::Column(col)).unwrap()).unwrap();
+        let expand = |template: &str| resolve_template_hooks(template, &doc, None);
 
-        let ctx = FileHookContext {
-            file_name: Some("qpcr_run3.curvebook"),
-            file_stem: Some("qpcr_run3"),
-            curvebook_version: Some("0.3.0-test"),
-            saved_date: Some("2026-12-22"),
-        };
-        let rendered = resolve_template_hooks_with_context(
-            "{{file:name}} | {{file:stem}} | {{file:version}} | {{file:saved_date}} | {{file:data_sheets}} | {{file:graphs}}",
-            &doc,
-            None,
-            Some(&ctx),
-        );
-        assert_eq!(rendered, "qpcr_run3.curvebook | qpcr_run3 | 0.3.0-test | 2026-12-22 | 1 | 0");
+        let rendered = with_file_hook_path(Some(Path::new("/lab/qpcr_run3.curvebook")), || {
+            let nested = with_file_hook_path(Some(Path::new("other.curvebook")), || expand("{{file:stem}}"));
+            assert_eq!(nested, "other");
+            // A host without a path of its own keeps the enclosing scope.
+            assert_eq!(with_file_hook_path(None, || expand("{{file:stem}}")), "qpcr_run3");
+            expand("{{file:name}} | {{file:stem}} | {{file:version}} | {{file:data_sheets}} | {{file:graphs}}")
+        });
+        assert_eq!(rendered, format!("qpcr_run3.curvebook | qpcr_run3 | {} | 1 | 0", env!("CARGO_PKG_VERSION")));
 
-        // Without runtime FileHookContext, count & crate version hooks still resolve while path hooks remain literal.
-        let no_ctx = resolve_template_hooks("{{file:name}} / {{file:data_sheets}}", &doc, None);
-        assert_eq!(no_ctx, "{{file:name}} / 1");
+        // An unsaved project has no file name: only the count and version hooks resolve.
+        assert_eq!(expand("{{file:name}} / {{file:data_sheets}}"), "{{file:name}} / 1");
     }
 }

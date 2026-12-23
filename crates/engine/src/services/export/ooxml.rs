@@ -579,7 +579,7 @@ pub(super) fn export_docx_artifact_with_typography(
         };
         ensure_result_sheet_csv_exportable(rs)?;
         if let Some(msg) = result_sheet_export_warning(rs) {
-            warnings.push(ChartWarning::new("imported_result_provenance", msg));
+            warnings.push(super::imported_result_warning(rs, msg));
             warned_result_ids.push(sid.clone());
         }
         if matches!(rs.status, ResultStatus::Dirty) {
@@ -605,7 +605,7 @@ pub(super) fn export_docx_artifact_with_typography(
                 if !warned_result_ids.contains(sid)
                     && let Some(msg) = result_sheet_export_warning(rs)
                 {
-                    warnings.push(ChartWarning::new("imported_result_provenance", msg));
+                    warnings.push(super::imported_result_warning(rs, msg));
                     warned_result_ids.push(sid.clone());
                 }
                 if req.methods_scope == ReportScope::Methods && multi_methods {

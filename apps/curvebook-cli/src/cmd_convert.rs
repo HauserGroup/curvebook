@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 
 use curvebook_doc::{ColumnEqualsFilter, ErrorCode, ProjectDocument, ResultStatus, SheetId};
 use curvebook_engine::EngineError;
+use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{
     self, DEFAULT_EXPORT_DPI, DocumentExportFormat, ExportArtifactRequest, ExportOptionsSpec, ExportTarget, RasterSizingPolicy,
     export_document_artifact, find_sheet_id_by_name, format_import_or_archive_warning, format_pzfx_export_warning, has_unpacked_dir_suffix,
@@ -208,7 +209,7 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             }
         }
 
-        let summary = export_from_document(&ExportRequest {
+        let export = ExportRequest {
             doc: &loaded.doc,
             out_path,
             format,
@@ -221,7 +222,8 @@ fn run_convert_or_export(args: &[String], command_name: &str, verb: &str) -> Res
             experimental: parsed.experimental,
             advanced: parsed.advanced.clone(),
             cancelled: None,
-        })?;
+        };
+        let summary = with_file_hook_path(Some(Path::new(&parsed.input_path)), || export_from_document(&export))?;
 
         if parsed.json {
             let mut combined_warnings = loaded.warnings;
@@ -479,6 +481,19 @@ pub fn load_project_from_path_with_policy(
         .map_err(|err| map_project_load_error(Path::new(raw_path), err))
 }
 
+/// Refusal of a `--strict` export, raised before anything is written.
+fn strict_refusal(issues: &[String], remediation: &str) -> CliError {
+    let (count, plural) = (issues.len(), if issues.len() == 1 { "" } else { "s" });
+    CliError::Engine(
+        EngineError::with_code(
+            ErrorCode::Conflict,
+            format!("strict export refused `cli.export_from_document` ({count} issue{plural}): {}", issues.join("; ")),
+        )
+        .with_remediation(remediation)
+        .with_details(json!({ "strict_export_refused": true, "issue_count": count, "issues": issues })),
+    )
+}
+
 /// Write an exported sheet or whole document to `req.out_path` using atomic writes and [`FormatRegistry`].
 pub fn export_from_document(req: &ExportRequest<'_>) -> Result<ExportOutcomeSummary, CliError> {
     export_from_document_with_policy(req, &ExternalPathPolicy::Unconstrained)
@@ -539,16 +554,25 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
         }
 
         if matches!(req.format, ExportFormat::Pzfx | ExportFormat::ExternalArchive) {
-            let (bytes, export_warnings) = if req.format == ExportFormat::Pzfx {
+            // `lost` counts content that is missing or changed in the file, not remarks about it.
+            let (bytes, export_warnings, lost) = if req.format == ExportFormat::Pzfx {
                 let report = export_pzfx_bytes(req.doc)?;
-                let warns: Vec<String> = report.warnings.iter().map(format_pzfx_export_warning).collect();
-                (report.bytes, warns)
+                let is_loss = |w: &&curvebook_format::PzfxExportWarning| w.kind == curvebook_format::PzfxExportWarningKind::DroppedContent;
+                let lost: Vec<String> = report.warnings.iter().filter(is_loss).map(format_pzfx_export_warning).collect();
+                (report.bytes, report.warnings.iter().map(format_pzfx_export_warning).collect::<Vec<_>>(), lost)
             } else {
                 let _ = req.experimental;
                 let report = export_prism_bytes(req.doc)?;
-                let warns: Vec<String> = report.warnings.iter().map(format_import_or_archive_warning).collect();
-                (report.bytes, warns)
+                // The file name stands in for the project title in this format.
+                let is_loss = |w: &&curvebook_format::ImportWarning| {
+                    !(w.kind == curvebook_format::ImportWarningKind::MissingMetadata && w.source == "document")
+                };
+                let lost: Vec<String> = report.warnings.iter().filter(is_loss).map(format_import_or_archive_warning).collect();
+                (report.bytes, report.warnings.iter().map(format_import_or_archive_warning).collect::<Vec<_>>(), lost)
             };
+            if req.advanced.strict && !lost.is_empty() {
+                return Err(strict_refusal(&lost, "Omit `--strict` to write the file without the listed content."));
+            }
             let out_str = req.out_path.to_string_lossy();
             let _ = policy.write_guarded_bytes(&out_str, &bytes, WriteTargetKind::Export(req.format.as_str()), &WriteGuardContext::default())?;
             return Ok(ExportOutcomeSummary {
@@ -589,22 +613,9 @@ pub fn export_from_document_with_policy(req: &ExportRequest<'_>, policy: &Extern
             }
         }
         if req.advanced.strict && !stale_warnings.is_empty() {
-            let summary = stale_warnings.join("; ");
-            return Err(CliError::Engine(
-                EngineError::with_code(
-                    ErrorCode::Conflict,
-                    format!(
-                        "strict export refused `cli.export_from_document` ({} issue{}): {summary}",
-                        stale_warnings.len(),
-                        if stale_warnings.len() == 1 { "" } else { "s" }
-                    ),
-                )
-                .with_remediation("Recalculate pending result sheets before exporting, or omit `--strict` to allow stale data.")
-                .with_details(json!({
-                    "strict_export_refused": true,
-                    "issue_count": stale_warnings.len(),
-                    "issues": stale_warnings,
-                })),
+            return Err(strict_refusal(
+                &stale_warnings,
+                "Recalculate pending result sheets before exporting, or omit `--strict` to allow stale data.",
             ));
         }
         warnings.extend(stale_warnings);

@@ -286,10 +286,10 @@ fn import_replace_linked_csv(
         reg.record_source_constants = record_constants;
     }
     if record_constants && let Some(ref mut info) = info_copy {
-        super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None);
+        super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None, None);
     }
     imported.prune_stale_exclusion_notes();
-    imported.prune_stale_plate_well_origins();
+    imported.prune_stale_cell_metadata();
     validate_project_cell_budget_after_change(doc, Some(id), imported.archetype.allocated_cell_slots())?;
     if let (Some(iid), Some(updated_info)) = (info_id, info_copy)
         && let Some(slot) = doc.info_sheet_mut(iid)
@@ -433,7 +433,7 @@ pub(super) fn import_into_existing_sheet(
         && let Some(idx) = info_idx
         && let Some(info) = doc.info_sheets.get_mut(idx)
     {
-        super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None);
+        super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None, None);
     }
     if let Err(err) = validate_project_cell_budget(doc) {
         if let (Some(slot), Some(prev_ds)) = (doc.data_sheets.get_mut(target_idx), pre_import_snapshot) {

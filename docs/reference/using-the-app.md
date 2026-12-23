@@ -71,7 +71,7 @@ Every project organizes sheets into five folders in the **Project Navigator**: *
 | **Insert** | New sheets, sheet/family duplication, pipeline cloning, calculated variables, simulations, graph/layout objects, and pairwise comparisons. |
 | **Analyze** | Analyses (`Cmd/Ctrl+Shift+A`), parameter edits (`Cmd/Ctrl+Shift+R`), data retargeting, recalculation, power planning, diagnostics, and methods reports. |
 | **Change** | Table conversion, randomization, row sampling, graph type (`Cmd/Ctrl+Shift+C`), formatting, point styling, style copying, and canvas presets. |
-| **Arrange** | **Page Layout Composer**, **Equalize Scaling**, and **Align Plot Origins**. |
+| **Arrange** | **Page Layout Composer**, **Equalize Scaling**, **Align Plot Origins**, and distributing layout panels evenly. |
 | **Family** | **Show Family Pane** (`Cmd/Ctrl+Shift+L`), select family, and jump to source or downstream sheets. |
 | **Window** | **Split Comparison** (`Cmd/Ctrl+\`), **Workspace Presets**, **Reset Workspace**, and **Cycle Pane** (`F6`). |
 | **Help** | **Cite CurveBook** and **Send Feedback**. |

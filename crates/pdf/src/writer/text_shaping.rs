@@ -47,8 +47,8 @@ pub(super) struct ShapedPdfRun {
 /// Shape a contiguous LTR UTF-8 `run_text` using `harfrust` against `face`, computing nominal
 /// `/W` glyph widths, `TJ` kerning/positioning adjustments, and `/ToUnicode` cluster strings.
 ///
-/// Returns `None` if `face` cannot be shaped by `harfrust` or if shaping produces `.notdef`
-/// (GID 0) or an out-of-range GID, allowing the caller to fall back cleanly.
+/// Returns `None` if `face` cannot be shaped by `harfrust` if the shaping budget runs
+/// out (the buffer then holds truncated text), or if shaping produces `.notdef` (GID 0) or an out-of-range GID, allowing the caller to fall back cleanly.
 pub(super) fn shape_embedded_pdf_run(face: &EmbeddedTrueTypeFace<'_>, run_text: &str, size_pt: f64, tabular_nums: bool) -> Option<ShapedPdfRun> {
     if run_text.is_empty() {
         return Some(ShapedPdfRun { glyphs: Vec::new(), trailing_adj_1000: 0.0, width_pt: 0.0 });
@@ -68,7 +68,7 @@ pub(super) fn shape_embedded_pdf_run(face: &EmbeddedTrueTypeFace<'_>, run_text: 
     let features: &[Feature] = if tabular_nums { &[kern_feat, tnum_feat] } else { &[kern_feat] };
 
     let shaper = ShaperFont::new(harf_font);
-    if harfrust::shape(&shaper, &mut buf, ShapeOptions::new().features(features)).is_err() {
+    if harfrust::shape(&shaper, &mut buf, ShapeOptions::new().features(features)).is_err() || !buf.allocation_successful() {
         return None;
     }
 

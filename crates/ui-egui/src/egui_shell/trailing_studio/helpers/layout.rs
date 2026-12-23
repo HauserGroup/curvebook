@@ -646,8 +646,11 @@ pub(in crate::egui_shell::trailing_studio) fn studio_stepper(
     }
 
     let clean_tip = spec.tooltip.trim().trim_end_matches([':', '：', ' ']);
-    let dec_name = if clean_tip.is_empty() { String::from("Decrease") } else { format!("Decrease {clean_tip}") };
-    let inc_name = if clean_tip.is_empty() { String::from("Increase") } else { format!("Increase {clean_tip}") };
+    let step_name = |plain: &str, named: &str| {
+        if clean_tip.is_empty() { tr(tokens.locale, plain).to_owned() } else { tr(tokens.locale, named).replace("{name}", clean_tip) }
+    };
+    let dec_name = step_name("a11y.stepper.decrease", "a11y.stepper.decrease_named");
+    let inc_name = step_name("a11y.stepper.increase", "a11y.stepper.increase_named");
     let can_dec = spec.can_dec;
     let dec_a11y = dec_name.clone();
     dec_resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Button, can_dec, dec_a11y.clone()));

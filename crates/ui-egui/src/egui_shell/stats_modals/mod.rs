@@ -331,6 +331,17 @@ struct IncompleteRmCacheEntry {
     has_incomplete: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FactorialCellsCacheEntry {
+    mutation_seq: u64,
+    source_sheet_id: Option<curvebook_doc::SheetId>,
+    selected_data_sets: Vec<usize>,
+    three_way: bool,
+    response_column: Option<usize>,
+    multifactor_columns: Vec<usize>,
+    cells: std::sync::Arc<[(usize, String)]>,
+}
+
 /// Memoized stats-modal enablement predicates keyed by `(mutation_seq, source_sheet_id, ...)` (`CB-1221`).
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -338,9 +349,50 @@ pub struct StatsModalPredicateCache {
     paired_allowed: Option<(u64, Option<curvebook_doc::SheetId>, crate::modal_predicates::ControlEnablement)>,
     incomplete_rm: Option<IncompleteRmCacheEntry>,
     survival_groups: Option<(u64, Option<curvebook_doc::SheetId>, Option<usize>, usize)>,
+    factorial_cells: Option<FactorialCellsCacheEntry>,
 }
 
 impl StatsModalPredicateCache {
+    /// Cells of the factorial design with data, as `(index, label)` in the numbering of `preselected_pairs`.
+    pub(super) fn factorial_cells(
+        &mut self,
+        mutation_seq: u64,
+        doc: &curvebook_doc::ProjectDocument,
+        spec: &curvebook_doc::AnalysisSpec,
+        fac: &curvebook_doc::FactorialAnovaSpec,
+    ) -> std::sync::Arc<[(usize, String)]> {
+        const MAX_CELLS: usize = 256;
+        if let Some(e) = self.factorial_cells.as_ref()
+            && e.mutation_seq == mutation_seq
+            && e.source_sheet_id == spec.source_sheet_id
+            && e.selected_data_sets == spec.selected_data_sets
+            && e.three_way == fac.three_way
+            && e.response_column == fac.response_column
+            && e.multifactor_columns == fac.multifactor_columns
+        {
+            return e.cells.clone();
+        }
+        let cells: std::sync::Arc<[(usize, String)]> = spec
+            .source_sheet_id
+            .as_ref()
+            .and_then(|src| helpers::resolve_source_data_sheet(doc, src))
+            .map(|ds| curvebook_stats::anova::factorial_design_cells(&ds.archetype, &spec.selected_data_sets, fac, MAX_CELLS))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (c.index, c.levels.join(" / ")))
+            .collect();
+        self.factorial_cells = Some(FactorialCellsCacheEntry {
+            mutation_seq,
+            source_sheet_id: spec.source_sheet_id.clone(),
+            selected_data_sets: spec.selected_data_sets.clone(),
+            three_way: fac.three_way,
+            response_column: fac.response_column,
+            multifactor_columns: fac.multifactor_columns.clone(),
+            cells: cells.clone(),
+        });
+        cells
+    }
+
     pub(super) fn paired_or_matched_allowed(
         &mut self,
         mutation_seq: u64,

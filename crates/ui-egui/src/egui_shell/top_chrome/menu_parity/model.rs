@@ -428,7 +428,7 @@ impl MenuBarCacheKey {
             locale: app.locale.clone(),
             shortcut_rev: app.shortcuts.revision(),
             has_open_modal: app.has_open_modal(),
-            has_pending_edit: has_pending_edit || app.egui_views.trailing_studio.has_effective_pending_edit(doc),
+            has_pending_edit: has_pending_edit || app.egui_views.has_pending_edit(doc),
             live,
             undo_depth: app.session().undo_depth(),
             redo_depth: app.session().redo_depth(),

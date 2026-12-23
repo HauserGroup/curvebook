@@ -207,6 +207,13 @@ const EXPORT_CONVERT_FLAGS: &[CliFlagSpec] = &[
         default_value: "none",
         description: "Optional TrueType `.ttf` font file embedded as `/FontFile2` in `pdf` exports.",
     },
+    CliFlagSpec {
+        long: "--strict",
+        short: None,
+        value_placeholder: None,
+        default_value: "false",
+        description: "Refuse the export, and write nothing, if content would be missing, stale or drawn with a substitute.",
+    },
     FLAG_JSON,
 ];
 
@@ -307,7 +314,7 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     },
     CliCommandSpec {
         id: "convert",
-        usage_line: "convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]",
+        usage_line: "convert <in> <out> [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--strict] [--json]",
         summary: "convert archives/unpacked `.curvebook.d` dirs or export tables and figures (curvebook, curvebook.d, svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx)",
         positionals: &[
             CliPositionalSpec { syntax: "<in>", required: true, description: "Input project archive, `.curvebook.d/`, template, or data file." },
@@ -317,7 +324,7 @@ pub const CLI_COMMANDS: &[CliCommandSpec] = &[
     },
     CliCommandSpec {
         id: "export",
-        usage_line: "export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--json]",
+        usage_line: "export <in> (<out> | --out <out>) [--format <fmt>] [--sheet <id>] [--dpi <u16>] [--pdf-version <1.4|1.7>] [--ttf-font <path>] [--strict] [--json]",
         summary: "export a table, graph, layout, or project to svg, pdf, emf, png, tiff, csv, tsv, json, pptx, docx, or .curvebook/.curvebook.d",
         positionals: &[
             CliPositionalSpec { syntax: "<in>", required: true, description: "Input project archive, `.curvebook.d/`, template, or data file." },

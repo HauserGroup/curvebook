@@ -408,6 +408,28 @@ mod tests {
     }
 
     #[test]
+    fn shift_drag_snaps_only_along_the_constrained_axis() {
+        use super::super::state::keep_snap_on_constrained_axis;
+        use curvebook_chart::RectPt;
+        use curvebook_tools::canvas::{SnapGuide, SnapOrientation, SnapSource};
+
+        let raw = RectPt::new(60.0, 40.0, 100.0, 80.0);
+        let snapped = RectPt::new(62.0, 43.0, 100.0, 80.0);
+        let guide = |orientation| SnapGuide { orientation, position_pt: 0.0, span_start_pt: 0.0, span_end_pt: 10.0, source: SnapSource::PageEdge };
+        let guides = || vec![guide(SnapOrientation::Vertical), guide(SnapOrientation::Horizontal)];
+
+        let (r, g) = keep_snap_on_constrained_axis((20.0, 0.0), raw, snapped, guides());
+        assert_eq!((r.x, r.y), (62.0, 40.0));
+        assert_eq!(g.iter().map(|g| g.orientation).collect::<Vec<_>>(), vec![SnapOrientation::Vertical]);
+        let (r, g) = keep_snap_on_constrained_axis((0.0, 20.0), raw, snapped, guides());
+        assert_eq!((r.x, r.y), (60.0, 43.0));
+        assert_eq!(g.iter().map(|g| g.orientation).collect::<Vec<_>>(), vec![SnapOrientation::Horizontal]);
+        let (r, g) = keep_snap_on_constrained_axis((20.0, 20.0), raw, snapped, guides());
+        assert_eq!((r.x, r.y), (60.0, 40.0));
+        assert!(g.is_empty());
+    }
+
+    #[test]
     fn alt_hover_distance_guides_paint_for_sibling_and_page_and_hide_during_drag_or_self_hover() {
         let ctx = egui::Context::default();
         let tokens = Tokens::for_mode(crate::UiThemeMode::Light);

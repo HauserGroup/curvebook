@@ -677,3 +677,31 @@ fn cli_strict_flag_parses_succeeds_when_clean_and_refuses_degraded_exports_witho
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn strict_refuses_interchange_files_that_would_lose_content() {
+    let dir = unique_temp_dir("strict-interchange");
+    let with_graph = build_sample_doc_with_graph_and_layout().unwrap();
+    let mut data_only = curvebook_doc::ProjectDocument::new("Data only").unwrap();
+    data_only.add_data_sheet(with_graph.data_sheets.first().unwrap().clone()).unwrap();
+
+    for (name, input) in [("graph", &with_graph), ("data", &data_only)] {
+        let source = dir.join(format!("{name}.curvebook"));
+        save_project_file(&source, input).unwrap();
+        for ext in ["pzfx", "prism"] {
+            let out = dir.join(format!("{name}.{ext}"));
+            let args = [source.to_string_lossy().into_owned(), out.to_string_lossy().into_owned(), String::from("--strict")];
+            let res = run_export(&args);
+            if name == "data" {
+                res.unwrap_or_else(|err| panic!("{ext}: nothing is lost, got {err:?}"));
+                assert!(out.exists(), "{ext}");
+            } else {
+                let err = res.expect_err("the graph is dropped");
+                assert!(matches!(err, CliError::Engine(ref e) if e.code == curvebook_doc::ErrorCode::Conflict), "{ext}: {err:?}");
+                assert!(!out.exists(), "{ext}: a refused export writes nothing");
+                run_export(&args[..2]).expect("allowed without --strict");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -109,12 +109,12 @@ impl std::fmt::Display for ResourceError {
 /// `resources/read` (leaving headroom below `MAX_RESPONSE_BYTES` (`16 MiB`) for JSON-RPC framing).
 pub(crate) const MAX_RESOURCE_TEXT_WIRE_BYTES: usize = crate::protocol::MAX_RESPONSE_BYTES - 64 * 1024;
 
-pub(crate) const SHEET_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?detail=summary`, `?include_curves=false`, `?tab_id=<id>`, or `?max_rows=<N>` on `sheet://`, or export to disk via the `export` tool with `output_path`.";
+pub(crate) const SHEET_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?detail=summary`, `?include_curves=false`, `?tab_id=<id>`, or `?max_rows=<N>` on `sheet://`, or export to disk via the `export_file` tool with `output_path`.";
 
-pub(crate) const RESULT_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?include_curves=false`, `?detail=summary`, `?tab_id=<id>`, or `?max_rows=<N>` on `result://`, or export to disk via the `export` tool with `output_path`.";
+pub(crate) const RESULT_RESOURCE_REMEDIATION: &str = "Pass query parameters such as `?include_curves=false`, `?detail=summary`, `?tab_id=<id>`, or `?max_rows=<N>` on `result://`, or export to disk via the `export_file` tool with `output_path`.";
 
 pub(crate) const GRAPH_RESOURCE_REMEDIATION: &str =
-    "Use a lower `?dpi=<18..600>` or `?format=svg`, or call the `export` tool with `output_path` to write large figures to disk.";
+    "Use a lower `?dpi=<18..600>` or `?format=svg`, or call the `export_file` tool with `output_path` to write large figures to disk.";
 
 pub(crate) fn check_resource_inline_bytes(uri: &str, raw_bytes_len: usize, remediation: &str) -> Result<(), ResourceError> {
     let limit = crate::formats::MAX_INLINE_EXPORT_BYTES;

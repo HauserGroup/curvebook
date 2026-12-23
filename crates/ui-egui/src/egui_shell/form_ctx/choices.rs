@@ -642,7 +642,8 @@ impl FormCtx<'_> {
                     disabled_reason: (!it.enablement.enabled).then_some(it.enablement.disabled_reason.as_deref()).flatten(),
                 })
                 .collect();
-            let chosen = ui_kit::segmented_control(self.ui, self.tokens, self.meta, &seg_opts, selected_idx, any_enabled, self.z_layer);
+            let (chosen, seg_rects) =
+                ui_kit::segmented_control_with_rects(self.ui, self.tokens, self.meta, &seg_opts, selected_idx, any_enabled, self.z_layer);
             if items.iter().any(|it| it.term_definition.is_some()) {
                 let m = self.tokens.metrics;
                 let trig_sz = m.min_hit_target_pt;
@@ -653,15 +654,13 @@ impl FormCtx<'_> {
                     self.ui.allocate_space(Vec2::new(avail_w, trig_sz));
                 } else {
                     let (strip_rect, _) = self.ui.allocate_exact_size(Vec2::new(avail_w, trig_sz), Sense::hover());
-                    let seg_rects: Vec<Option<egui::Rect>> =
-                        items.iter().map(|it| self.meta.find_by_widget_id(&it.widget_id).map(|e| e.unclipped_rect)).collect();
                     let slot_w = (avail_w / (items.len() as f32)).max(trig_sz);
                     let mut min_x = strip_rect.left();
-                    for (idx, (it, seg_rect_opt)) in items.iter().zip(seg_rects).enumerate() {
+                    for (idx, it) in items.iter().enumerate() {
                         let Some(def) = it.term_definition else {
                             continue;
                         };
-                        let ctrl_rect = seg_rect_opt.unwrap_or_else(|| {
+                        let ctrl_rect = seg_rects.get(idx).copied().unwrap_or_else(|| {
                             egui::Rect::from_min_size(
                                 Pos2::new(strip_rect.left() + slot_w * (idx as f32), strip_rect.top() - trig_sz),
                                 Vec2::new(slot_w, trig_sz),

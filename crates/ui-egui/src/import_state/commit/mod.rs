@@ -104,6 +104,7 @@ pub fn commit_spreadsheet_import_preview(app: &mut UiApp) -> Result<UiIntentOutc
                 if !merge {
                     a.execute_session_typed_cmd(curvebook_engine::EngineCommand::ProjectNew(curvebook_engine::cmd::project::NewProjectParams {
                         title: Some(title.clone()),
+                        discard_unsaved: None,
                     }))?;
                 }
                 let (cmd_id, out) = if use_live_link {

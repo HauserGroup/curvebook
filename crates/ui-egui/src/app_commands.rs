@@ -454,15 +454,12 @@ impl UiApp {
         if matches!(command_id, "project.open" | "project.restoreCheckpoint") {
             self.arm_reopen_rollup_if_needed();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
-            self.snapshot_authorized_external_link_fingerprints();
+            self.sync_external_link_baselines();
         } else if matches!(command_id, "project.new" | "file.new" | "project.instantiateTemplate") {
             self.clear_reopen_rollup();
             self.external_link_watch.0 = crate::shell_state::ExternalLinkWatchState::default();
-        } else if matches!(
-            command_id,
-            "project.recalculate" | "project.save" | "table.importCsv" | "table.importXlsx" | "table.pasteLink" | "table.relinkSource"
-        ) {
-            self.snapshot_authorized_external_link_fingerprints();
+        } else if matches!(command_id, "project.recalculate" | "table.importCsv" | "table.importXlsx" | "table.pasteLink" | "table.relinkSource") {
+            self.sync_external_link_baselines();
         }
         self.surface_figure_export_warnings(command_id, &outcome.warnings);
         self.surface_pzfx_export_status(command_id, &outcome);
@@ -734,6 +731,12 @@ impl UiApp {
         } else {
             self.shell.egui_views.trailing_studio.take_pending_buffered_command(doc)
         }
+    }
+
+    /// Take the commands that commit arrow-key nudges still waiting for their pause, so an undo,
+    /// save or close that arrives first acts on what the user sees.
+    pub fn take_pending_nudge_commands(&mut self) -> Vec<(String, serde_json::Value)> {
+        egui_shell::canvas_view::take_pending_nudge_commands(self)
     }
 
     /// Prepare the active data sheet's clipboard selection as TSV using disjoint field borrows,

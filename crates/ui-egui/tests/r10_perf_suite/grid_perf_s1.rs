@@ -31,7 +31,6 @@ fn make_link(id: &str, source: LinkSource, start: CellCoord, end: CellCoord, sum
         target_range: SheetCellRange::new(start, end),
         owned_cells: None,
         provenance_summary: summary.into(),
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     }

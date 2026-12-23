@@ -457,7 +457,7 @@ pub(super) fn get_or_compile_preview<'a>(
     if !hit {
         let mut temp: GraphSheet = gs.clone();
         let _ = cgt.apply_to_spec(&mut temp.spec);
-        let compiled = compile_graph(&temp, doc).map_err(|e| e.to_string());
+        let compiled = app.session().with_file_hooks(|| compile_graph(&temp, doc)).map_err(|e| e.to_string());
         state.graph_type_preview_cache = Some(GraphTypePreviewCache {
             graph_sheet_id: gid.clone(),
             selected_option_id: cgt.selected_option_id.clone(),

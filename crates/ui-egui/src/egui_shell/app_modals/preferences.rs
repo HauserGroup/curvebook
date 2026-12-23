@@ -67,6 +67,11 @@ pub(super) fn render_preferences_modal(
 
     let wants_kb_before = ctx.egui_wants_keyboard_input();
 
+    // Typing into a text field (shortcut search, combination box) is text, not a key to bind.
+    if state.preferences.shortcut_capture_armed && ctx.text_edit_focused() {
+        state.preferences.shortcut_capture_armed = false;
+    }
+
     // Optional live key-capture when armed on Keyboard Shortcuts tab.
     let mut captured_this_frame = false;
     if state.preferences.active_category == PreferencesCategory::KeyboardShortcuts

@@ -470,3 +470,42 @@ fn p5_unit_spinner_wires_unit_meta_child_a11y_no_drag_focus_ring_and_invalid_ale
     assert_eq!(ak_err.live(), Some(egui::accesskit::Live::Polite));
     out3.textures_delta.clear();
 }
+
+#[test]
+fn invalid_value_message_is_localized_and_stays_with_its_sheet_and_value() {
+    let ctx = egui::Context::default();
+    let tokens = Tokens { locale: "de", ..Tokens::default() };
+    let cfg = ScrubUnitFieldConfig::new("test.shared_width", "Breite", 0.0, 100.0);
+    let error_shown = |owner: &str, value: f64, state: &mut ScrubUnitFieldState, events: Vec<egui::Event>| -> Option<String> {
+        let mut label = None;
+        ctx.run_ui(
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 120.0))), events, ..Default::default() },
+            |ui| {
+                set_scrub_owner_scope(ui.ctx(), owner);
+                let mut meta = FrameInspectMeta::default();
+                let _ = render_scrub_unit_field(ui, value, state, cfg, &tokens, &mut meta);
+                label = meta.find_by_widget_id("test.shared_width.error").map(|e| e.label.clone());
+            },
+        )
+        .drop_without_applying_deltas();
+        label
+    };
+    let enter = || vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+    let expected = Some(String::from("Breite: ungültiger Wert `zwölf`."));
+    let type_invalid = || {
+        let mut state = ScrubUnitFieldState::new(ScrubUnitKind::Points);
+        state.editing = true;
+        state.draft_text = String::from("zwölf");
+        state
+    };
+
+    let mut state = type_invalid();
+    assert_eq!(error_shown("graph-1", 8.0, &mut state, enter()), expected);
+    assert_eq!(error_shown("graph-1", 8.0, &mut state, Vec::new()), expected, "the message stays until something changes");
+    assert_eq!(error_shown("graph-2", 8.0, &mut state, Vec::new()), None, "another sheet must not inherit the message");
+    assert_eq!(error_shown("graph-1", 8.0, &mut state, Vec::new()), None, "the dropped message must not come back");
+
+    let mut state = type_invalid();
+    assert_eq!(error_shown("graph-1", 8.0, &mut state, enter()), expected);
+    assert_eq!(error_shown("graph-1", 9.0, &mut state, Vec::new()), None, "a changed value must clear the message");
+}

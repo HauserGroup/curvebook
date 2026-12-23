@@ -47,6 +47,10 @@ pub enum LinkRefreshWarningKind {
     /// External `.xlsx` target (worksheet, table, or defined name) could not be found in the workbook;
     /// prior cached cells were retained.
     TargetNotFound,
+    /// External source file exists but could not be read or parsed; prior cached cells were retained.
+    ExternalSourceUnreadable,
+    /// The refreshed source has content worth checking (Excel error cells, dates, or no rows left).
+    SourceContent,
     /// Upstream linked sheet retained stale/conflicted/unavailable cached cells, so this dependent link retained prior values.
     UpstreamLinkStale,
     /// Migrated pre-v10 linked region had no recorded footprint; non-empty cells outside the refreshed link were preserved.

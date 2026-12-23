@@ -4,6 +4,7 @@
 
 use curvebook_doc::{SheetId, SheetSection};
 use curvebook_ui_egui::control_io::host_routing::resolve_renderable_sheet_id;
+use curvebook_ui_egui::egui_shell::PendingUiIntents;
 use curvebook_ui_egui::interaction::InlineEditorTarget;
 use curvebook_ui_egui::{ClipboardBundle, FIGURE_CLIPBOARD_DPI, OsAdapterStatus, UiOsError};
 use serde_json::{Value, json};
@@ -252,6 +253,27 @@ impl DesktopHostRuntime {
                 *command_result = Some(json!({ "os_clipboard": note }));
             }
         }
+    }
+
+    /// Edit › Paste: place an image or copied result table on an active graph or layout (the same
+    /// path as Cmd/Ctrl+V there), and paste tabular text into a data table otherwise.
+    pub(super) fn handle_menu_paste(&mut self, window_id: DesktopWindowId) -> Result<DesktopEventOutcome, DesktopHostError> {
+        let win = self.window_mut(window_id)?;
+        let doc = win.app.document();
+        let on_figure = !win.app.inline_editor.active
+            && doc.active_sheet_id.as_ref().is_some_and(|id| doc.graph_sheet(id).is_some() || doc.layout_sheet(id).is_some());
+        if !on_figure {
+            return self.handle_clipboard_paste(window_id, None);
+        }
+        let seq_before = win.app.mutation_seq();
+        let mut intents = PendingUiIntents::default();
+        intents.push_ui("edit.paste", json!({}));
+        win.commit_ui_intent_batch(&mut intents)?
+            .into_first_error_result()
+            .map_err(|err| DesktopHostError::InvalidInput(err.message().to_owned()))?;
+        let pasted = win.app.mutation_seq() != seq_before;
+        let action = if pasted { "clipboard.pasted_figure_object" } else { "clipboard.paste_nothing_for_figure" };
+        Ok(DesktopEventOutcome { handled: pasted, ..DesktopEventOutcome::command(window_id, action, "edit.paste", None) })
     }
 
     pub(super) fn handle_clipboard_paste(

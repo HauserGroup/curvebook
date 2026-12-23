@@ -602,9 +602,9 @@ pub(crate) fn run_rm_grouped_reml(
     let (factor_source_indices, source_factor_radices) = if is_three_way {
         let active_a: Vec<usize> = (0..2).filter(|&i| obs_a[i]).collect();
         let active_b: Vec<usize> = (0..2).filter(|&i| obs_b[i]).collect();
-        (vec![Some(active_a), Some(active_b), Some(active_rows.to_vec())], vec![2, 2, grouped.row_count()])
+        (vec![Some(active_a), Some(active_b), Some(active_rows.to_vec())], super::cells::grouped_cell_radices(grouped, true))
     } else {
-        (vec![Some(active_rows.to_vec()), Some(active_cols.to_vec())], vec![grouped.row_count(), grouped.data_sets.len()])
+        (vec![Some(active_rows.to_vec()), Some(active_cols.to_vec())], super::cells::grouped_cell_radices(grouped, false))
     };
     let (accounting, ignored_non_numeric) = scan_grouped_rm_cell_accounting(
         grouped,

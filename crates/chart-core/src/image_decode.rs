@@ -5,7 +5,8 @@ use std::io::Cursor;
 
 use curvebook_doc::{
     CropInsetsPt, ImageBorderSpec, ImageMimeKind, MAX_IMAGE_ASSET_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_DECODER_SCRATCH_BYTES, MAX_IMAGE_DIM_PX,
-    MAX_IMAGE_PIXELS, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, SharedVec, validate_encoded_image_headers,
+    MAX_IMAGE_PIXELS, MAX_STORED_IMAGE_WORKING_BYTES, ProjectDocument, ProjectImageAsset, RectPt as DocRectPt, SharedVec,
+    validate_encoded_image_headers,
 };
 use curvebook_text::parse_markup;
 use image::{ImageDecoder, ImageFormat, ImageReader, Limits};
@@ -47,7 +48,7 @@ pub fn decode_asset_rgba8(asset: &ProjectImageAsset) -> Result<((u32, u32), Vec<
     if sniffed != asset.media_type {
         return Err(format!("embedded image asset `{}` declares {:?} but magic bytes indicate {:?}", asset.asset_id, asset.media_type, sniffed));
     }
-    validate_encoded_image_headers(&asset.bytes, asset.media_type, MAX_IMAGE_DECODED_BYTES)
+    validate_encoded_image_headers(&asset.bytes, asset.media_type, MAX_STORED_IMAGE_WORKING_BYTES)
         .map_err(|err| format!("embedded image asset `{}` failed header pre-check: {err}", asset.asset_id))?;
     let decoder = bounded_reader(&asset.bytes, asset.media_type)
         .into_decoder()
@@ -83,6 +84,35 @@ pub struct EmbeddedImageDrawSpec<'a> {
     pub border: Option<ImageBorderSpec>,
     pub clip: Option<RectPt>,
     pub badge_override: Option<&'a str>,
+}
+
+/// Outline of the visible part of an image turned about the centre of its full `bounds`, optionally
+/// with both diagonals.
+fn rotated_frame_path(bounds: RectPt, vis: RectPt, rotation_deg: f64, crossed: bool) -> Path2D {
+    let cx = bounds.x + 0.5 * bounds.width;
+    let cy = bounds.y + 0.5 * bounds.height;
+    let (sin_t, cos_t) = rotation_deg.to_radians().sin_cos();
+    let rot = |x: f64, y: f64| -> PointPt {
+        let dx = x - cx;
+        let dy = y - cy;
+        PointPt::new(cx + dx * cos_t - dy * sin_t, cy + dx * sin_t + dy * cos_t)
+    };
+    let mut commands = vec![
+        PathCmd::MoveTo(rot(vis.x, vis.y)),
+        PathCmd::LineTo(rot(vis.right(), vis.y)),
+        PathCmd::LineTo(rot(vis.right(), vis.bottom())),
+        PathCmd::LineTo(rot(vis.x, vis.bottom())),
+        PathCmd::Close,
+    ];
+    if crossed {
+        commands.extend([
+            PathCmd::MoveTo(rot(vis.x, vis.y)),
+            PathCmd::LineTo(rot(vis.right(), vis.bottom())),
+            PathCmd::MoveTo(rot(vis.right(), vis.y)),
+            PathCmd::LineTo(rot(vis.x, vis.bottom())),
+        ]);
+    }
+    Path2D { commands }
 }
 
 type CachedImageDecode = Result<((u32, u32), SharedVec<u8>), String>;
@@ -185,6 +215,13 @@ pub fn emit_embedded_image_primitive_cached(
         Ok(decoded) => decoded,
         Err(msg) => {
             scene.warnings.push(ChartWarning::new("invalid_embedded_image", msg));
+            // A crossed box keeps the gap visible in the figure instead of silently closing it up.
+            scene.primitives.push(ScenePrimitive::Path {
+                path: rotated_frame_path(RectPt::from(spec.bounds_pt), RectPt::from(vis_doc), spec.rotation_deg, true),
+                fill: None,
+                stroke: Some(StrokePaint { color: curvebook_palette::Rgba8::rgb(128, 128, 128), width_pt: 0.75, ..StrokePaint::default() }),
+                clip: spec.clip,
+            });
             return;
         }
     };
@@ -219,24 +256,7 @@ pub fn emit_embedded_image_primitive_cached(
         && border.width_pt > 0.0
         && border.color.a > 0
     {
-        let vis = RectPt::from(vis_doc);
-        let cx = bounds.x + 0.5 * bounds.width;
-        let cy = bounds.y + 0.5 * bounds.height;
-        let (sin_t, cos_t) = spec.rotation_deg.to_radians().sin_cos();
-        let rot = |x: f64, y: f64| -> PointPt {
-            let dx = x - cx;
-            let dy = y - cy;
-            PointPt::new(cx + dx * cos_t - dy * sin_t, cy + dx * sin_t + dy * cos_t)
-        };
-        let path = Path2D {
-            commands: vec![
-                PathCmd::MoveTo(rot(vis.x, vis.y)),
-                PathCmd::LineTo(rot(vis.right(), vis.y)),
-                PathCmd::LineTo(rot(vis.right(), vis.bottom())),
-                PathCmd::LineTo(rot(vis.x, vis.bottom())),
-                PathCmd::Close,
-            ],
-        };
+        let path = rotated_frame_path(bounds, RectPt::from(vis_doc), spec.rotation_deg, false);
         scene.primitives.push(ScenePrimitive::Path {
             path,
             fill: None,
@@ -270,6 +290,30 @@ mod tests {
 
     use super::{DecodedImageCache, EmbeddedImageDrawSpec, decode_asset_rgba8, emit_embedded_image_primitive_cached};
     use crate::scene::{ChartScene, ScenePrimitive};
+
+    #[test]
+    fn an_image_that_cannot_be_decoded_leaves_a_crossed_box_and_a_warning() {
+        let bytes = b"\x89PNG\r\n\x1a\nnot really".to_vec();
+        let mut doc = ProjectDocument::new("Broken picture").unwrap();
+        let asset_id = content_addressed_asset_id(&bytes);
+        doc.image_assets.push(ProjectImageAsset { asset_id: asset_id.clone(), media_type: ImageMimeKind::Png, pixel_size: (8, 8), bytes });
+        let mut scene = ChartScene::new("s", "t", 100.0, 100.0, None);
+        let spec = EmbeddedImageDrawSpec {
+            asset_id: &asset_id,
+            bounds_pt: DocRectPt { x: 10.0, y: 20.0, width: 40.0, height: 30.0 },
+            rotation_deg: 0.0,
+            crop: CropInsetsPt::default(),
+            border: None,
+            clip: None,
+            badge_override: None,
+        };
+        emit_embedded_image_primitive_cached(&mut scene, &doc, &spec, None, None);
+        assert!(matches!(scene.warnings.as_slice(), [w] if w.code == "invalid_embedded_image"), "{:?}", scene.warnings);
+        let [ScenePrimitive::Path { path, stroke: Some(_), .. }] = scene.primitives.as_slice() else {
+            panic!("expected one stroked path, got {:?}", scene.primitives);
+        };
+        assert_eq!(path.commands.iter().filter(|c| matches!(c, crate::scene::PathCmd::MoveTo(_))).count(), 3, "outline plus two diagonals");
+    }
 
     fn make_png_bytes(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_pixel(w, h, image::Rgba([10, 120, 200, 255]));
@@ -389,12 +433,13 @@ mod tests {
         assert!(err.contains("compression code 7"), "unexpected error: {err}");
 
         let mut prog_jpeg = vec![0xFF, 0xD8, 0xFF, 0xC2];
-        prog_jpeg.extend_from_slice(&17u16.to_be_bytes());
+        // Four full-resolution components at the largest drawable size need 256 MiB to decode.
+        prog_jpeg.extend_from_slice(&20u16.to_be_bytes());
         prog_jpeg.push(8);
         prog_jpeg.extend_from_slice(&4096u16.to_be_bytes());
         prog_jpeg.extend_from_slice(&4096u16.to_be_bytes());
-        prog_jpeg.push(3);
-        prog_jpeg.extend_from_slice(&[1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        prog_jpeg.push(4);
+        prog_jpeg.extend_from_slice(&[1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0, 4, 0x11, 0]);
         prog_jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
         let jpeg_asset = ProjectImageAsset {
             asset_id: content_addressed_asset_id(&prog_jpeg),

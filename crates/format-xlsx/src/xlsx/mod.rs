@@ -23,7 +23,7 @@ use quick_xml::events::Event;
 
 use curvebook_format_core::archive::{MAX_ARCHIVE_FILE_BYTES, validate_archive_save_limits, validate_project_document_with_mode};
 use curvebook_format_core::csv::MAX_IMPORT_CELLS;
-use curvebook_format_core::error::{FormatError, ImportReport, ImportWarning, ImportWarningKind};
+use curvebook_format_core::error::{FormatError, FormulaCellCounts, ImportReport, ImportWarning, ImportWarningKind};
 use curvebook_format_core::xml::{MAX_XML_BYTES, XmlLimits, parse_xml_with_limits};
 use curvebook_format_core::zip::{ZipIndex, ZipLimits, sanitize_zip_path};
 
@@ -155,6 +155,8 @@ pub struct XlsxImportOptions {
     /// Optional single-area workbook `<definedName>` (mutually exclusive with `cell_range` and `table_name`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_name: Option<String>,
+    /// Worksheet that owns `defined_name` when the name is sheet-scoped (needed when several sheets define it).
+    pub defined_name_scope: Option<String>,
     /// When importing a structured Excel `table_name`, include its trailing totals row (`totalsRowCount > 0`); default `false`.
     #[serde(default)]
     pub include_totals_row: bool,
@@ -180,6 +182,7 @@ impl Default for XlsxImportOptions {
             extract_preamble_info: false,
             table_name: None,
             defined_name: None,
+            defined_name_scope: None,
             include_totals_row: false,
         }
     }
@@ -499,7 +502,7 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
         table_header_override = resolved.table_header_rows;
         vec![resolved.sheet]
     } else if let Some(ref defined_name) = opts.defined_name {
-        let target = curvebook_doc::XlsxLinkTarget::DefinedName { name: defined_name.clone(), scope_sheet: None };
+        let target = curvebook_doc::XlsxLinkTarget::DefinedName { name: defined_name.clone(), scope_sheet: opts.defined_name_scope.clone() };
         let resolved = resolve_xlsx_target(&manifest, &[], &target)?;
         parsed_range = resolved.range;
         vec![resolved.sheet]
@@ -531,6 +534,7 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
     let mut used_ids: HashSet<String> = HashSet::new();
     let mut cumulative_cells = 0_usize;
     let mut cumulative_text_bytes = 0_usize;
+    let mut formula_cells = FormulaCellCounts::default();
 
     let effective_header_rows = match table_header_override {
         Some(0) => 0,
@@ -564,6 +568,10 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
             parsed_range,
             &mut warnings,
         );
+        formula_cells.cached = formula_cells.cached.saturating_add(parsed.cached_formula_cells);
+        formula_cells.uncached = formula_cells.uncached.saturating_add(parsed.uncached_formula_cells.count());
+        let example_room = MAX_UNCACHED_FORMULA_EXAMPLES.saturating_sub(formula_cells.uncached_examples.len());
+        formula_cells.uncached_examples.extend(parsed.uncached_formula_cells.samples().iter().take(example_room).cloned());
         if opts.fill_merged_cells {
             expand_merged_cells(&mut parsed, parsed_range, opts.skip_rows, &mut cumulative_text_bytes)?;
         }
@@ -614,7 +622,9 @@ fn import_xlsx_bytes_inner(bytes: &[u8], opts: &XlsxImportOptions, skip_archive_
     if !skip_archive_limit_check {
         validate_archive_save_limits(&doc)?;
     }
-    Ok(ImportReport::new(doc, warnings))
+    let mut report = ImportReport::new(doc, warnings);
+    report.formula_cells = formula_cells;
+    Ok(report)
 }
 
 fn has_zip_entry(index: &ZipIndex<'_>, target: &str) -> bool {

@@ -737,6 +737,18 @@ fn r23_atomic_user_equation_library_save_list_get_delete_clone_and_fit_run() {
         "fit.saveUserEquation",
         json!({ "id": "custom_two_exp", "name": "Updated Two-Phase", "dsl_source": "Y = A * exp(-K * X)", "overwrite": true }),
     );
+    // Fields the overwrite did not mention stay; an empty description clears it.
+    let kept = ok_cmd(&mut session, "fit.getUserEquation", json!({ "id": "custom_two_exp" }));
+    assert_eq!(kept.payload["equation"]["name"], json!("Updated Two-Phase"));
+    assert_eq!(kept.payload["equation"]["category"], json!("Exponential"));
+    assert_eq!(kept.payload["equation"]["description"], json!("Ordered two-phase exponential with derived half-lives"));
+    let cleared = ok_cmd(
+        &mut session,
+        "fit.saveUserEquation",
+        json!({ "id": "custom_two_exp", "name": "Updated Two-Phase", "description": "", "dsl_source": "Y = A * exp(-K * X)", "overwrite": true }),
+    );
+    assert_eq!(cleared.payload["equation"]["description"], json!(""));
+    assert_eq!(cleared.payload["equation"]["category"], json!("Exponential"));
 
     // Invalid DSL & built-in ID collision rejected.
     assert_err_code(&mut session, "fit.saveUserEquation", json!({ "id": "bad_eq", "name": "Broken", "dsl_source": "Y = ((" }), ErrorCode::BadInput);

@@ -503,7 +503,7 @@ pub(crate) fn exec_sheet_extract_result_tab(ctx: &mut Ctx<'_>, parsed: ExtractRe
     };
     let report = apply_import_link_pipeline(&mut sheet, &link_spec, ImportSourcePayload::InternalResult(&res), &opts, None)?;
     sheet.prune_stale_exclusion_notes();
-    sheet.prune_stale_plate_well_origins();
+    sheet.prune_stale_cell_metadata();
     apply_result_tab_metadata_to_sheet(&mut sheet, &tab);
     let mut warnings = Vec::new();
     if is_imported_snapshot {

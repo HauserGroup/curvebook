@@ -143,3 +143,65 @@ fn table_format_metadata_and_alert_text_enforce_bounds_and_normalization() {
     assert!(!warnings.is_empty());
     assert!(info.alert_text.as_deref().unwrap().len() <= MAX_FLOATING_NOTE_BODY_BYTES);
 }
+
+/// Four annotated rows in a table with two blank rows below them.
+fn row_bound_sheet() -> DataSheet {
+    let xy = XyTable::new(SubcolumnMode::Single, 2, 6).unwrap();
+    let mut ds = DataSheet::new("data-rows", "Rows", TableArchetype::Xy(xy)).unwrap();
+    let y0 = TableColumnTarget::Data { col: 0, subcol: 0 };
+    ds.format_metadata = Some(TableFormatMetadata {
+        x_error_cells: (0..4).map(|r| Cell::number(f64::from(r))).collect(),
+        scientific_columns: vec![1],
+        scientific_ranges: vec![CellRowRange::new(y0, 1, 2)],
+        cell_alignments: vec![
+            CellAlignmentRange::new(y0, 0, 3, CellHorizontalAlignment::Left),
+            CellAlignmentRange::new(y0, 2, 2, CellHorizontalAlignment::Decimal),
+        ],
+        x_time_display: Some(XTimeDisplayFormat { formatted_labels: ["a", "b", "c", "d"].map(String::from).to_vec(), ..Default::default() }),
+        ..TableFormatMetadata::default()
+    });
+    ds
+}
+
+/// What each row carries: X error, X label, scientific flag and alignment of the first Y column.
+fn row_view(ds: &DataSheet) -> Vec<(Option<f64>, String, bool, Option<CellHorizontalAlignment>)> {
+    let fmt = ds.format_metadata.as_ref().unwrap();
+    let y0 = TableColumnTarget::Data { col: 0, subcol: 0 };
+    let label = |r: usize| fmt.x_time_display.as_ref().and_then(|t| t.formatted_labels.get(r)).cloned().unwrap_or_default();
+    (0..ds.archetype.row_count())
+        .map(|r| (fmt.x_error_cells.get(r).and_then(Cell::active_number), label(r), fmt.is_cell_scientific(y0, r), fmt.cell_alignment(y0, r)))
+        .collect()
+}
+
+#[test]
+fn format_metadata_follows_its_rows_through_sorting_and_insertion() {
+    let before = row_view(&row_bound_sheet());
+
+    let mut sorted = row_bound_sheet();
+    let perm = [2, 0, 3, 1, 5, 4];
+    sorted.permute_rows(&perm).unwrap();
+    sorted.validate().unwrap();
+    assert_eq!(row_view(&sorted), perm.map(|r| before[r].clone()));
+
+    let mut inserted = row_bound_sheet();
+    inserted.shift_rows_down(1, 2, 4);
+    inserted.validate().unwrap();
+    let after = row_view(&inserted);
+    assert_eq!(after.len(), 6);
+    assert_eq!((after[0].clone(), after[3..].to_vec()), (before[0].clone(), before[1..4].to_vec()));
+    assert_eq!((after[1].0, after[1].1.as_str(), after[1].2), (None, "", false), "inserted rows start blank");
+}
+
+#[test]
+fn format_metadata_is_renumbered_with_its_columns_and_cut_to_the_table() {
+    let mut fmt = row_bound_sheet().format_metadata.unwrap();
+    fmt.map_columns(|c| (c == 1).then_some(0));
+    assert_eq!(fmt.scientific_columns, vec![0]);
+    assert!(fmt.scientific_ranges.is_empty() && fmt.cell_alignments.is_empty(), "attributes of a removed column go with it");
+
+    let mut fmt = row_bound_sheet().format_metadata.unwrap();
+    fmt.fit_to_table(2, 1);
+    assert_eq!((fmt.x_error_cells.len(), fmt.scientific_columns.len()), (2, 0));
+    assert_eq!(fmt.scientific_ranges, vec![CellRowRange::new(TableColumnTarget::Data { col: 0, subcol: 0 }, 1, 1)]);
+    assert_eq!(fmt.cell_alignments.len(), 1, "the alignment that started past the last row is gone");
+}

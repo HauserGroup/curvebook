@@ -448,7 +448,7 @@ pub(crate) fn exec_set_subcolumn_mode(ctx: &mut Ctx<'_>, p: SetSubcolumnModePara
         ds_mut.linked_regions.retain(|r| !preview.detached_incoming_link_ids.iter().any(|id| id == &r.id));
     }
     ds_mut.prune_stale_exclusion_notes();
-    ds_mut.prune_stale_plate_well_origins();
+    ds_mut.prune_stale_cell_metadata();
     ds_mut.archetype.validate()?;
 
     if !outgoing_targets.is_empty() {

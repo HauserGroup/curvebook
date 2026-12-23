@@ -4,15 +4,19 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use curvebook_doc::{
-    BaselineOperation, Cell, CellCoord, CellParseMode, CellValue, CiBound, DataSetColumn, DataSheet, DelimitedField, DelimitedScanError,
-    DelimitedScanOptions, DelimitedVisitorError, ImportFilterSpec, ImportLinkSpec, ImportReshapeMode, InfoSheet, LinkSource, LinkedDataRegion,
-    MAX_DATA_SETS, MAX_ROWS, MAX_SUBCOLUMNS, NestedGroupColumn, PlacementMode, ResultCell, ResultSheet, SheetCellRange, SheetId, TableArchetype,
-    VariableColumn, XColumnMode, default_column_label, default_missing_sentinels, parse_delimited_field_cell, parse_delimited_field_cell_with_mode,
-    scan_delimited, transpose_cell_grid, validate_data_sets, validate_rows, validate_sheet_cells, validate_subcolumns, validate_title,
+    BaselineOperation, Cell, CellCoord, CellParseMode, CellValue, CiBound, DataSheet, DelimitedField, DelimitedScanError, DelimitedScanOptions,
+    DelimitedVisitorError, ImportFilterSpec, ImportLinkSpec, ImportReshapeMode, InfoSheet, LinkSource, LinkedDataRegion, MAX_DATA_SETS, MAX_ROWS,
+    MAX_SUBCOLUMNS, MAX_TITLE_BYTES, NestedGroupColumn, PlacementMode, ResultCell, ResultSheet, SheetCellRange, SheetId, TableArchetype, XColumnMode,
+    default_column_label, default_missing_sentinels, parse_delimited_field_cell, parse_delimited_field_cell_with_mode, scan_delimited,
+    transpose_cell_grid, truncate_utf8_to_bytes, validate_data_sets, validate_rows, validate_sheet_cells, validate_title,
 };
 
 use crate::error::TransformError;
 use crate::formula::{FormulaContext, FormulaValue, ScalarEnv, eval_column_expr, parse_formula};
+
+mod growth;
+pub(crate) use growth::validate_cell_budget;
+use growth::{check_transform_cell_budget, ensure_sheet_columns, ensure_sheet_rows};
 
 /// Maximum total dense `Cell` slots allowed in a target sheet during transform/import placement.
 pub const MAX_IMPORT_CELLS: usize = 10_000_000;
@@ -52,6 +56,15 @@ pub enum ImportSourcePayload<'a> {
     },
     /// Pre-parsed structured 2D grid of [`Cell`]s (preserving newlines, quotes, and explicit exclusion flags).
     TypedGrid(&'a [Vec<Cell>]),
+    /// Grid extracted from an external `.xlsx` target, with row titles already split from the data columns.
+    WorkbookGrid {
+        /// Dense typed cells (row 0 holds the column headers when `has_header_row` is true).
+        rows: &'a [Vec<Cell>],
+        /// Row titles aligned with the data rows (empty when the link has no row-title column).
+        row_titles: &'a [String],
+        /// Whether the source really has a header row (Excel tables can switch theirs off).
+        has_header_row: bool,
+    },
 }
 
 /// Summary of a completed 4-stage import pipeline run.
@@ -138,6 +151,23 @@ fn find_sheet_cycle(sheets: &[DataSheet], adj: &[Vec<usize>], remaining: &[usize
     remaining.iter().filter_map(|&i| sheets.get(i).map(|s| s.id.to_string())).collect()
 }
 
+/// Write the X, time or slice cells split off a whole-table import, and the title of that column.
+fn place_row_keys(arch: &mut TableArchetype, start_row: usize, row_keys: Vec<Vec<Cell>>, title: Option<&Cell>) -> Result<(), TransformError> {
+    let end_row =
+        start_row.checked_add(row_keys.len()).ok_or_else(|| TransformError::InvalidSpec { message: String::from("target row offset overflow") })?;
+    ensure_sheet_rows(arch, end_row)?;
+    write_row_keys(arch, start_row, row_keys);
+    if let Some(title) = title.and_then(header_cell_title) {
+        validate_title(&title)?;
+        match arch {
+            TableArchetype::Xy(t) => t.x_title = title,
+            TableArchetype::Survival(t) => t.time_title = title,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Execute the 4-stage [`ImportLinkSpec`] pipeline into `target` (respecting `target.frozen`),
 /// optionally updating `info_sheet` provenance notes.
 pub fn apply_import_link_pipeline(
@@ -156,7 +186,14 @@ pub fn apply_import_link_pipeline(
     }
 
     // Stage 1: Extract raw grid and any source column/row headers.
-    let is_tabular_header_source = matches!(payload, ImportSourcePayload::DelimitedText { .. } | ImportSourcePayload::TypedGrid(_));
+    let is_tabular_header_source = matches!(
+        payload,
+        ImportSourcePayload::DelimitedText { .. }
+            | ImportSourcePayload::TypedGrid(_)
+            | ImportSourcePayload::WorkbookGrid { has_header_row: true, .. }
+    );
+    let has_titled_rows =
+        matches!(payload, ImportSourcePayload::WorkbookGrid { .. }) && matches!(spec.source, LinkSource::ExternalXlsx { has_row_titles: true, .. });
     let has_internal_row_titles = matches!(payload, ImportSourcePayload::InternalData(_)) && spec.filter.unstack_group_column.is_none();
     let needs_literal_reparse = target_needs_literal_reparse(target, spec, opts);
     let retain_raw = needs_literal_reparse || spec.filter.row_match.is_some();
@@ -182,6 +219,7 @@ pub fn apply_import_link_pipeline(
         needs_literal_reparse,
         promote_first_row_header,
         promote_post_transpose_header,
+        has_titled_rows,
         decimal_separator,
     };
     let mut shaped = apply_stage2_filter(raw_grid, raw_fields, &mut header_row, &mut row_headers, &stage2_ctx)?;
@@ -203,12 +241,22 @@ pub fn apply_import_link_pipeline(
         if promote_post_transpose_header && header_row.is_empty() && !shaped.is_empty() {
             header_row = shaped.remove(0);
         } else if has_internal_row_titles {
-            header_row = row_headers;
+            header_row = std::mem::take(&mut row_headers);
         }
     }
     if !spec.placement.reshape.is_none() {
         shaped = apply_stage3_reshape(shaped, &spec.placement.reshape)?;
         header_row.clear();
+    }
+
+    // Whole-table imports keep the leading X, time or slice column outside the data-set columns.
+    let keeps_row_order = !spec.placement.transpose && spec.placement.reshape.is_none();
+    let key_width = if spec.placement.import_layout && keeps_row_order { row_key_width(&target.archetype, has_titled_rows) } else { 0 };
+    let mut row_keys: Vec<Vec<Cell>> = Vec::new();
+    let mut key_headers: Vec<Cell> = Vec::new();
+    if key_width > 0 {
+        row_keys = shaped.iter_mut().map(|row| row.drain(..key_width.min(row.len())).collect()).collect();
+        key_headers = header_row.drain(..key_width.min(header_row.len())).collect();
     }
 
     let rows_placed = shaped.len();
@@ -223,7 +271,14 @@ pub fn apply_import_link_pipeline(
     let validated_headers: Vec<Option<String>> = if propagate_headers {
         let mut titles = Vec::with_capacity(header_col_limit.min(header_row.len()));
         for hdr in header_row.iter().take(header_col_limit) {
-            let title_opt = header_cell_title(hdr);
+            let title_opt = header_cell_title(hdr).map(|title| {
+                let is_group_header = subcolumns_at_column(&target.archetype, 0) > 1 || matches!(target.archetype, TableArchetype::Nested(_));
+                if spec.placement.import_layout && is_group_header {
+                    title.rsplit_once(':').map_or(title.clone(), |(base, _)| base.trim().to_owned())
+                } else {
+                    title
+                }
+            });
             if let Some(ref title) = title_opt {
                 validate_title(title)?;
             }
@@ -245,6 +300,19 @@ pub fn apply_import_link_pipeline(
                 && let Ok((col, 0)) = advance_col_sub(&target.archetype, base_col, base_sub, offset)
             {
                 set_column_title_if_possible(&mut target.archetype, col, title);
+            }
+        }
+    }
+
+    if !row_keys.is_empty() {
+        let title = key_headers.first().filter(|_| spec.placement.propagate_title_header && key_width == 1);
+        place_row_keys(&mut target.archetype, target_range.start.row, row_keys, title)?;
+    }
+    if has_titled_rows && keeps_row_order {
+        let titles = target.archetype.row_titles_mut();
+        for (offset, label) in row_headers.iter().enumerate() {
+            if let Some(slot) = titles.get_mut(target_range.start.row.saturating_add(offset)) {
+                *slot = row_label_text(label);
             }
         }
     }
@@ -427,6 +495,17 @@ fn extract_stage1(
             check_transform_cell_budget(total_cells, "typed grid paste")?;
             Ok(ExtractedStage1::grid_only(grid.to_vec()))
         }
+        (LinkSource::ExternalXlsx { .. }, ImportSourcePayload::WorkbookGrid { rows, row_titles, has_header_row }) => {
+            let total_cells = rows.iter().try_fold(0_usize, |acc, r| acc.checked_add(r.len()));
+            check_transform_cell_budget(total_cells, "linked workbook range")?;
+            let mut row_headers = Vec::new();
+            if !row_titles.is_empty() {
+                // The header row carries a blank title so titles stay aligned whether or not it is promoted.
+                row_headers.extend(has_header_row.then(Cell::empty));
+                row_headers.extend(row_titles.iter().map(|title| if title.trim().is_empty() { Cell::empty() } else { Cell::text(title.clone()) }));
+            }
+            Ok(ExtractedStage1 { grid: rows.to_vec(), raw_fields: Vec::new(), col_headers: Vec::new(), row_headers })
+        }
         _ => Err(TransformError::InvalidInput { message: String::from("mismatched LinkSource and ImportSourcePayload") }),
     }
 }
@@ -446,17 +525,7 @@ fn source_col_title_cell(arch: &TableArchetype, col: usize) -> Cell {
 }
 
 fn source_row_title_cell(arch: &TableArchetype, row: usize) -> Cell {
-    let titles = match arch {
-        TableArchetype::Xy(t) => &t.row_titles,
-        TableArchetype::Column(t) => &t.row_titles,
-        TableArchetype::Grouped(t) => &t.row_titles,
-        TableArchetype::Contingency(t) => &t.row_titles,
-        TableArchetype::Survival(t) => &t.row_titles,
-        TableArchetype::PartsOfWhole(t) => &t.slice_labels,
-        TableArchetype::MultipleVariables(t) => &t.row_titles,
-        TableArchetype::Nested(t) => &t.row_titles,
-    };
-    titles.get(row).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(Cell::empty, Cell::text)
+    arch.row_title(row).map(str::trim).filter(|s| !s.is_empty()).map_or_else(Cell::empty, Cell::text)
 }
 
 fn extract_internal_source_headers(sheet: &DataSheet, range: SheetCellRange) -> (Vec<Cell>, Vec<Cell>) {
@@ -647,6 +716,7 @@ struct Stage2TargetContext<'a> {
     needs_literal_reparse: bool,
     promote_first_row_header: bool,
     promote_post_transpose_header: bool,
+    has_titled_rows: bool,
     decimal_separator: char,
 }
 
@@ -693,7 +763,22 @@ fn apply_stage2_filter(
     }
 
     if let Some(ref row_match) = filter.row_match {
+        // `row_match.column` counts the raw source columns, so the row-title column takes part in the match.
+        if ctx.has_titled_rows && !row_headers.is_empty() {
+            for (row, title) in grid.iter_mut().zip(std::mem::take(row_headers)) {
+                row.insert(0, title);
+            }
+            if !header_row.is_empty() {
+                header_row.insert(0, Cell::empty());
+            }
+        }
         (grid, raw_fields) = apply_stage2_row_match(grid, raw_fields, row_match, header_row, row_headers)?;
+        if ctx.has_titled_rows {
+            *row_headers = grid.iter_mut().map(|row| if row.is_empty() { Cell::empty() } else { row.remove(0) }).collect();
+            if !header_row.is_empty() {
+                header_row.remove(0);
+            }
+        }
     }
 
     if !ctx.needs_literal_reparse {
@@ -1296,7 +1381,7 @@ fn place_grid(
         }
     }
     target.prune_stale_exclusion_notes();
-    target.prune_stale_plate_well_origins();
+    target.prune_stale_cell_metadata();
 
     let is_ragged = grid.iter().any(|row| row.len() != max_row_width);
     let owned_cells = is_ragged.then(|| {
@@ -1311,6 +1396,49 @@ fn place_grid(
         ),
         owned_cells,
     ))
+}
+
+/// Number of leading source columns that feed the X, time or slice column of `arch` instead of its data sets.
+fn row_key_width(arch: &TableArchetype, has_titled_rows: bool) -> usize {
+    match arch {
+        TableArchetype::Xy(t) => t.x_mode.subcolumn_count(),
+        TableArchetype::Survival(_) => 1,
+        // Row titles already fill the slice labels.
+        TableArchetype::PartsOfWhole(_) => usize::from(!has_titled_rows),
+        TableArchetype::Column(_)
+        | TableArchetype::Grouped(_)
+        | TableArchetype::Contingency(_)
+        | TableArchetype::MultipleVariables(_)
+        | TableArchetype::Nested(_) => 0,
+    }
+}
+
+fn row_label_text(cell: &Cell) -> String {
+    truncate_utf8_to_bytes(&cell_display_trimmed(cell), MAX_TITLE_BYTES).to_owned()
+}
+
+fn write_row_keys(arch: &mut TableArchetype, start_row: usize, row_keys: Vec<Vec<Cell>>) {
+    match arch {
+        // Generated X values are computed from the table's own start and step.
+        TableArchetype::Xy(t) if !matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) => {
+            for (slots, keys) in t.x_cells.iter_mut().skip(start_row).zip(row_keys) {
+                for (slot, cell) in slots.iter_mut().zip(keys) {
+                    *slot = cell;
+                }
+            }
+        }
+        TableArchetype::Survival(t) => {
+            for (slot, keys) in t.times.iter_mut().skip(start_row).zip(row_keys) {
+                *slot = keys.into_iter().next().unwrap_or_else(Cell::empty);
+            }
+        }
+        TableArchetype::PartsOfWhole(t) => {
+            for (slot, keys) in t.slice_labels.iter_mut().skip(start_row).zip(row_keys) {
+                *slot = keys.first().map(row_label_text).unwrap_or_default();
+            }
+        }
+        _ => {}
+    }
 }
 
 fn subcolumns_at_column(arch: &TableArchetype, col: usize) -> usize {
@@ -1370,234 +1498,6 @@ fn validate_grid_col_bounds(arch: &TableArchetype, base_col: usize, base_sub: us
     }
     let (end_col, _) = advance_col_sub(arch, base_col, base_sub, width - 1)?;
     end_col.checked_add(1).ok_or_else(|| TransformError::InvalidSpec { message: String::from("target column/subcolumn offset overflow") })
-}
-
-/// Enforce [`MAX_IMPORT_CELLS`] for a rectangular `(rows * cols * subcolumns) + (rows * extra_cols_per_row)`
-/// allocation using overflow-checked arithmetic prior to heap allocation.
-pub(crate) fn validate_cell_budget(
-    rows: usize,
-    cols: usize,
-    subcolumns: usize,
-    extra_cols_per_row: usize,
-    context: &str,
-) -> Result<(), TransformError> {
-    let per_col = rows.checked_mul(subcolumns);
-    let data_cells = per_col.and_then(|v| v.checked_mul(cols));
-    let extra_cells = rows.checked_mul(extra_cols_per_row);
-    let total = data_cells.and_then(|d| extra_cells.and_then(|e| d.checked_add(e)));
-    check_transform_cell_budget(total, context)
-}
-
-fn check_transform_cell_budget(total_cells: Option<usize>, context: &str) -> Result<(), TransformError> {
-    let total = total_cells
-        .ok_or_else(|| TransformError::InvalidSpec { message: format!("{context} cell allocation overflows budget cap {MAX_IMPORT_CELLS}") })?;
-    if total > MAX_IMPORT_CELLS {
-        return Err(TransformError::InvalidSpec {
-            message: format!("{context} cell allocation {total} exceeds import budget limit {MAX_IMPORT_CELLS}"),
-        });
-    }
-    Ok(())
-}
-
-fn sum_column_growth_cells(
-    col_dims: impl Iterator<Item = (usize, usize)>,
-    existing_cols: usize,
-    effective_cols: usize,
-    effective_rows: usize,
-    extra_col_subs: usize,
-    initial_cells: Option<usize>,
-) -> Result<(), TransformError> {
-    let mut total = initial_cells;
-    for (col_rows, col_subs) in col_dims {
-        let rows = col_rows.max(effective_rows);
-        let col_cells = rows.checked_mul(col_subs);
-        total = total.and_then(|acc| col_cells.and_then(|c| acc.checked_add(c)));
-        check_transform_cell_budget(total, "target sheet")?;
-    }
-    let extra_cols = effective_cols.saturating_sub(existing_cols);
-    if extra_cols > 0 {
-        let added = extra_cols.checked_mul(effective_rows).and_then(|v| v.checked_mul(extra_col_subs));
-        total = total.and_then(|acc| added.and_then(|c| acc.checked_add(c)));
-    }
-    check_transform_cell_budget(total, "target sheet")
-}
-
-fn validate_archetype_growth_budget(arch: &TableArchetype, min_cols: usize, min_rows: usize) -> Result<(), TransformError> {
-    let effective_rows = arch.row_count().max(min_rows);
-    validate_rows(effective_rows)?;
-    let effective_cols = arch.column_count().max(min_cols);
-    validate_data_sets(effective_cols)?;
-    let sum_ds = |data_sets: &[DataSetColumn], default_subs: usize, initial: Option<usize>| {
-        let dims = data_sets.iter().map(|ds| (ds.row_count(), ds.subcolumn_count().max(default_subs)));
-        sum_column_growth_cells(dims, data_sets.len(), effective_cols, effective_rows, default_subs, initial)
-    };
-    match arch {
-        TableArchetype::Xy(t) => {
-            t.x_mode.validate()?;
-            t.y_subcolumn_mode.validate()?;
-            let x_subs = t.x_mode.subcolumn_count().max(t.x_cells.first().map_or(0, Vec::len));
-            let x_cells = t.x_cells.len().max(effective_rows).checked_mul(x_subs);
-            sum_ds(&t.data_sets, t.y_subcolumn_mode.subcolumn_count(), x_cells)
-        }
-        TableArchetype::Column(t) => {
-            t.subcolumn_mode.validate()?;
-            sum_ds(&t.data_sets, t.subcolumn_mode.subcolumn_count(), Some(0))
-        }
-        TableArchetype::Grouped(t) => {
-            t.subcolumn_mode.validate()?;
-            sum_ds(&t.data_sets, t.subcolumn_mode.subcolumn_count(), Some(0))
-        }
-        TableArchetype::Contingency(t) => sum_ds(&t.data_sets, 1, Some(0)),
-        TableArchetype::Survival(t) => sum_ds(&t.cohorts, 1, Some(t.times.len().max(effective_rows))),
-        TableArchetype::PartsOfWhole(t) => sum_ds(&t.data_sets, 1, Some(0)),
-        TableArchetype::MultipleVariables(mv) => {
-            let dims = mv.variables.iter().map(|v| (v.cells.len(), 1));
-            sum_column_growth_cells(dims, mv.variables.len(), effective_cols, effective_rows, 1, Some(0))
-        }
-        TableArchetype::Nested(t) => {
-            for g in &t.groups {
-                validate_subcolumns(g.biological_unit_count())?;
-            }
-            let extra_units = t.groups.first().map_or(1, NestedGroupColumn::biological_unit_count).max(1);
-            let dims = t.groups.iter().map(|g| (g.cells.len(), g.biological_unit_count()));
-            sum_column_growth_cells(dims, t.groups.len(), effective_cols, effective_rows, extra_units, Some(0))
-        }
-    }
-}
-
-fn ensure_sheet_rows(arch: &mut TableArchetype, min_rows: usize) -> Result<(), TransformError> {
-    validate_archetype_growth_budget(arch, arch.column_count(), min_rows)?;
-    match arch {
-        TableArchetype::Xy(t) => {
-            let x_subs = t.x_mode.subcolumn_count().max(t.x_cells.first().map_or(0, Vec::len));
-            if t.row_titles.len() < min_rows {
-                t.row_titles.resize_with(min_rows, String::new);
-            }
-            let y_subs = t.y_subcolumn_mode.subcolumn_count();
-            for ds in &mut t.data_sets {
-                ds.ensure_rows(min_rows, y_subs)?;
-            }
-            if t.x_cells.len() < min_rows {
-                if matches!(t.x_mode, XColumnMode::GeneratedSequence { .. }) && x_subs == 1 {
-                    let old_len = t.x_cells.len();
-                    for r in old_len..min_rows {
-                        let cell = t.materialized_x_cell_at(r);
-                        t.x_cells.push(vec![cell]);
-                    }
-                } else {
-                    t.x_cells.resize_with(min_rows, || vec![Cell::empty(); x_subs]);
-                }
-            }
-        }
-        TableArchetype::Column(t) => {
-            if t.row_titles.len() < min_rows {
-                t.row_titles.resize_with(min_rows, String::new);
-            }
-            let subs = t.subcolumn_mode.subcolumn_count();
-            for ds in &mut t.data_sets {
-                ds.ensure_rows(min_rows, subs)?;
-            }
-        }
-        TableArchetype::Grouped(t) => {
-            if t.row_titles.len() < min_rows {
-                t.row_titles.resize_with(min_rows, String::new);
-            }
-            if let Some(spacing) = &mut t.row_numeric_spacing
-                && spacing.len() < min_rows
-            {
-                spacing.resize_with(min_rows, || None);
-            }
-            let subs = t.subcolumn_mode.subcolumn_count();
-            for ds in &mut t.data_sets {
-                ds.ensure_rows(min_rows, subs)?;
-            }
-        }
-        TableArchetype::Contingency(t) => {
-            if t.row_titles.len() < min_rows {
-                t.row_titles.resize_with(min_rows, String::new);
-            }
-            for ds in &mut t.data_sets {
-                ds.ensure_rows(min_rows, 1)?;
-            }
-        }
-        TableArchetype::Survival(t) => {
-            if t.times.len() < min_rows {
-                t.times.resize_with(min_rows, Cell::empty);
-            }
-            if t.row_titles.len() < min_rows {
-                t.row_titles.resize_with(min_rows, String::new);
-            }
-            for ds in &mut t.cohorts {
-                ds.ensure_rows(min_rows, 1)?;
-            }
-        }
-        TableArchetype::PartsOfWhole(t) => {
-            if t.slice_labels.len() < min_rows {
-                t.slice_labels.resize_with(min_rows, String::new);
-            }
-            for ds in &mut t.data_sets {
-                ds.ensure_rows(min_rows, 1)?;
-            }
-        }
-        TableArchetype::MultipleVariables(mv) => {
-            if mv.row_titles.len() < min_rows {
-                mv.row_titles.resize_with(min_rows, String::new);
-            }
-            for var in &mut mv.variables {
-                if var.cells.len() < min_rows {
-                    var.cells.resize_with(min_rows, Cell::empty);
-                }
-            }
-        }
-        TableArchetype::Nested(t) => {
-            if t.row_titles.len() < min_rows {
-                t.row_titles.resize_with(min_rows, String::new);
-            }
-            for grp in &mut t.groups {
-                let units = grp.biological_unit_count();
-                if grp.cells.len() < min_rows {
-                    grp.cells.resize_with(min_rows, || vec![Cell::empty(); units]);
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn push_dataset_columns(cols: &mut Vec<DataSetColumn>, min_cols: usize, row_count: usize, subs: usize) -> Result<(), TransformError> {
-    while cols.len() < min_cols {
-        let idx = cols.len();
-        cols.push(DataSetColumn::new(default_column_label(idx), row_count, subs)?);
-    }
-    Ok(())
-}
-
-fn ensure_sheet_columns(arch: &mut TableArchetype, min_cols: usize, min_rows: usize) -> Result<(), TransformError> {
-    let row_count = arch.row_count().max(min_rows);
-    validate_archetype_growth_budget(arch, min_cols, row_count)?;
-    ensure_sheet_rows(arch, row_count)?;
-    match arch {
-        TableArchetype::Xy(t) => push_dataset_columns(&mut t.data_sets, min_cols, row_count, t.y_subcolumn_mode.subcolumn_count())?,
-        TableArchetype::Column(t) => push_dataset_columns(&mut t.data_sets, min_cols, row_count, t.subcolumn_mode.subcolumn_count())?,
-        TableArchetype::Grouped(t) => push_dataset_columns(&mut t.data_sets, min_cols, row_count, t.subcolumn_mode.subcolumn_count())?,
-        TableArchetype::Contingency(t) => push_dataset_columns(&mut t.data_sets, min_cols, row_count, 1)?,
-        TableArchetype::Survival(t) => push_dataset_columns(&mut t.cohorts, min_cols, row_count, 1)?,
-        TableArchetype::PartsOfWhole(t) => push_dataset_columns(&mut t.data_sets, min_cols, row_count, 1)?,
-        TableArchetype::MultipleVariables(mv) => {
-            while mv.variables.len() < min_cols {
-                let idx = mv.variables.len();
-                mv.variables.push(VariableColumn::new(default_column_label(idx), row_count)?);
-            }
-        }
-        TableArchetype::Nested(t) => {
-            let units = t.groups.first().map_or(1, NestedGroupColumn::biological_unit_count).max(1);
-            while t.groups.len() < min_cols {
-                let idx = t.groups.len();
-                t.groups.push(NestedGroupColumn::new(default_column_label(idx), units, row_count)?);
-            }
-        }
-    }
-    Ok(())
 }
 
 fn set_column_title_if_possible(arch: &mut TableArchetype, col: usize, title: &str) {

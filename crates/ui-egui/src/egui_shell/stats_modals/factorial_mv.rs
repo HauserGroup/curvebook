@@ -211,58 +211,6 @@ fn record_mv_dropdown_popup(row: &mut FormCtx<'_>, popup_resp: Option<&egui::Res
     }
 }
 
-fn collect_factorial_cell_labels(doc: &ProjectDocument, spec: &AnalysisSpec) -> Vec<(usize, String)> {
-    const MAX_CELLS: usize = 64;
-    let Some(ds) = spec.source_sheet_id.as_ref().and_then(|src| resolve_source_data_sheet(doc, src)) else {
-        return (0..4).map(|i| (i, format!("Cell {}", i + 1))).collect();
-    };
-    if let TableArchetype::Grouped(grouped) = &ds.archetype {
-        let total_cols = grouped.data_sets.len();
-        let active_cols: Vec<usize> = if spec.selected_data_sets.is_empty() {
-            (0..total_cols).collect()
-        } else {
-            spec.selected_data_sets.iter().copied().filter(|&c| c < total_cols).collect()
-        };
-        let n_rows = grouped.row_count().min(MAX_CELLS);
-        let row_has_data = |r: usize| -> bool {
-            active_cols.iter().any(|&c| {
-                grouped.data_sets.get(c).is_some_and(|col| col.cells.get(r).is_some_and(|sub| sub.iter().any(|cell| cell.active_number().is_some())))
-            })
-        };
-        let col_has_data = |c: usize| -> bool {
-            grouped
-                .data_sets
-                .get(c)
-                .is_some_and(|col| (0..n_rows).any(|r| col.cells.get(r).is_some_and(|sub| sub.iter().any(|cell| cell.active_number().is_some()))))
-        };
-        let pop_rows: Vec<usize> = (0..n_rows).filter(|&r| row_has_data(r)).collect();
-        let pop_cols: Vec<usize> = active_cols.iter().copied().filter(|&c| col_has_data(c)).collect();
-        let use_rows: Vec<usize> = if pop_rows.is_empty() { (0..n_rows.min(4)).collect() } else { pop_rows };
-        let use_cols: Vec<usize> = if pop_cols.is_empty() { active_cols } else { pop_cols };
-        let mut labels = Vec::new();
-        for r in use_rows {
-            let row_title =
-                grouped.row_titles.get(r).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(|| format!("Row {}", r + 1), str::to_owned);
-            for &c in &use_cols {
-                if labels.len() >= MAX_CELLS {
-                    return labels;
-                }
-                let col_title = grouped
-                    .data_sets
-                    .get(c)
-                    .map(|ds| ds.title.trim())
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| format!("Col {}", c + 1), str::to_owned);
-                labels.push((r * total_cols + c, format!("{row_title} / {col_title}")));
-            }
-        }
-        if labels.len() >= 2 {
-            return labels;
-        }
-    }
-    (0..6).map(|i| (i, format!("Cell {}", i + 1))).collect()
-}
-
 /// Render Factorial ANOVA `comparison_family_mode` and `preselected_pairs` controls inside the Comparisons tab (`R34.13`).
 pub(super) fn render_factorial_comparison_family_controls(
     ui: &mut Ui,
@@ -275,6 +223,7 @@ pub(super) fn render_factorial_comparison_family_controls(
 ) {
     let AnalysisKind::FactorialAnova(f) = &spec.kind else {
         state.numeric_field_errors.remove("edit.fac.preselected_pairs");
+        state.numeric_field_errors.remove("edit.fac.comparison_family_mode");
         return;
     };
     let locale = tokens.locale;
@@ -297,15 +246,29 @@ pub(super) fn render_factorial_comparison_family_controls(
                     for &mode in &ALL_FAMILY_MODES {
                         let lbl = family_mode_label(locale, mode);
                         let is_sel = f.comparison_family_mode == mode;
-                        let resp = ui.add(egui::Button::selectable(is_sel, lbl));
+                        let supported = curvebook_stats::anova::factorial_family_mode_is_supported(mode, &f.multiplicity);
+                        let reason = (!supported).then(|| tr(locale, "stat_params.fac.family_conflict"));
+                        let mut resp = ui.add_enabled(supported, egui::Button::selectable(is_sel, lbl));
+                        if let Some(reason) = reason {
+                            resp = crate::egui_shell::ui_kit::show_tooltip(
+                                &resp,
+                                tokens,
+                                crate::egui_shell::ui_kit::TooltipSpec::new(lbl).with_disabled_reason(reason),
+                            );
+                        }
                         let wid = format!("edit.fac.family.{}", family_mode_slug(mode));
                         record_widget(
                             ui,
                             row.meta,
                             &resp,
-                            WidgetMetaSpec { value: Some(json!(is_sel)), ..WidgetMetaSpec::new(&wid, "option", lbl, ZLayer::DropdownMenu) },
+                            WidgetMetaSpec {
+                                value: Some(json!(is_sel)),
+                                enabled: supported,
+                                disabled_reason: reason,
+                                ..WidgetMetaSpec::new(&wid, "option", lbl, ZLayer::DropdownMenu)
+                            },
                         );
-                        if resp.clicked() {
+                        if supported && resp.clicked() {
                             picked_mode = Some(mode);
                         }
                     }
@@ -328,21 +291,37 @@ pub(super) fn render_factorial_comparison_family_controls(
                 },
             );
         });
-        let cell_labels = collect_factorial_cell_labels(app.document(), spec);
+        let is_preselected = f.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs;
+        let cell_labels = if is_preselected || picked_mode == Some(FactorialComparisonFamilyMode::PreselectedPairs) {
+            state.predicate_cache.factorial_cells(app.mutation_seq(), app.document(), spec, f)
+        } else {
+            std::sync::Arc::from([])
+        };
+        let first_pair = match &cell_labels[..] {
+            [(a, _), (b, _), ..] => Some((*a, *b)),
+            _ => None,
+        };
         if let Some(mode) = picked_mode {
-            let seed_pair = if cell_labels.len() >= 2 { (cell_labels[0].0, cell_labels[1].0) } else { (0, 1) };
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::FactorialAnova(fa) = kind {
                     fa.comparison_family_mode = mode;
                     if mode == FactorialComparisonFamilyMode::PreselectedPairs && fa.preselected_pairs.is_empty() {
-                        fa.preselected_pairs.push(seed_pair);
+                        fa.preselected_pairs.extend(first_pair);
                     }
                 }
             });
         }
 
-        let is_preselected = f.comparison_family_mode == FactorialComparisonFamilyMode::PreselectedPairs;
         let is_dunnett = matches!(f.multiplicity.method, MultiplicityMethod::Dunnett { .. });
+        let family_supported = curvebook_stats::anova::factorial_family_mode_is_supported(f.comparison_family_mode, &f.multiplicity);
+        if family_supported || (is_preselected && is_dunnett) {
+            state.numeric_field_errors.remove("edit.fac.comparison_family_mode");
+        } else {
+            state
+                .numeric_field_errors
+                .insert(String::from("edit.fac.comparison_family_mode"), String::from(tr(locale, "stat_params.fac.family_conflict")));
+        }
+        render_numeric_field_errors(&mut form, state, &["edit.fac.comparison_family_mode"]);
         if is_preselected {
             let label_for_cell = |flat_idx: usize| -> String {
                 cell_labels.iter().find(|(ci, _)| *ci == flat_idx).map(|(_, lbl)| lbl.clone()).unwrap_or_else(|| format!("Cell {}", flat_idx + 1))
@@ -362,7 +341,7 @@ pub(super) fn render_factorial_comparison_family_controls(
                         .emphasized_border(true)
                         .accessible_name(format!("Pair {} Cell A: {lbl_a}", idx + 1))
                         .show_ui(row.ui, |ui| {
-                            for (ci, clbl) in &cell_labels {
+                            for (ci, clbl) in cell_labels.iter() {
                                 let is_sel = cell_a == *ci;
                                 let resp = ui.add(egui::Button::selectable(is_sel, clbl));
                                 let opt_wid = format!("edit.fac.preselected.{idx}.a.{ci}");
@@ -400,7 +379,7 @@ pub(super) fn render_factorial_comparison_family_controls(
                         .emphasized_border(true)
                         .accessible_name(format!("Pair {} Cell B: {lbl_b}", idx + 1))
                         .show_ui(row.ui, |ui| {
-                            for (ci, clbl) in &cell_labels {
+                            for (ci, clbl) in cell_labels.iter() {
                                 let is_sel = cell_b == *ci;
                                 let resp = ui.add(egui::Button::selectable(is_sel, clbl));
                                 let opt_wid = format!("edit.fac.preselected.{idx}.b.{ci}");
@@ -481,13 +460,13 @@ pub(super) fn render_factorial_comparison_family_controls(
                     command_id: None,
                     selected: false,
                     primary: false,
-                    enabled: true,
-                    disabled_reason: None,
+                    enabled: first_pair.is_some(),
+                    disabled_reason: first_pair.is_none().then(|| tr(locale, "stat_params.fac.preselected_no_cells")),
                     ranked: false,
                 })
                 .clicked()
+                && let Some(mut next_pair) = first_pair
             {
-                let mut next_pair = if cell_labels.len() >= 2 { (cell_labels[0].0, cell_labels[1].0) } else { (0, 1) };
                 'find_pair: for (i, &(a, _)) in cell_labels.iter().enumerate() {
                     for &(b, _) in cell_labels.iter().skip(i + 1) {
                         if !f.preselected_pairs.contains(&(a, b)) && !f.preselected_pairs.contains(&(b, a)) {
@@ -640,8 +619,14 @@ fn render_pca_design_controls(
                 &mut state.numeric_field_errors,
             );
         });
+        if updated_seed == Some(None) {
+            // An emptied field is one being retyped. The checkbox is what turns the analysis off.
+            state
+                .numeric_field_errors
+                .insert(String::from("edit.pca.parallel_seed"), String::from(tr(locale, "stat_params.pca.parallel_seed_invalid")));
+        }
         render_numeric_field_errors(form, state, &["edit.pca.parallel_seed"]);
-        if let Some(next_seed) = updated_seed {
+        if let Some(next_seed @ Some(_)) = updated_seed {
             edit_analysis_draft(spec, intents, |kind| {
                 if let AnalysisKind::Multivariate(MultivariateSpec::Pca { parallel_analysis_seed: seed, .. }) = kind {
                     *seed = next_seed;

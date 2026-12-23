@@ -8,8 +8,8 @@ use curvebook_doc::{
 };
 use curvebook_format::registry::FormatRegistry;
 use curvebook_format::{
-    MAX_ARCHIVE_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XlsxExtractOptions, XlsxImportOptions, extract_xlsx_typed_grid, import_prism_bytes,
-    import_pzfx_bytes, import_pzfx_str, import_xlsx_bytes_with_options, inspect_xlsx_targets, list_xlsx_sheets,
+    MAX_ARCHIVE_FILE_BYTES, MAX_XML_OPAQUE_BYTES, XlsxImportOptions, import_prism_bytes, import_pzfx_bytes, import_pzfx_str,
+    import_xlsx_bytes_with_options, inspect_xlsx_targets, list_xlsx_sheets,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -317,6 +317,9 @@ pub struct ImportXlsxParams {
     #[schemars(length(min = 1))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defined_name: Option<String>,
+    /// Worksheet that owns `defined_name` (needed when several worksheets define the same name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defined_name_scope: Option<String>,
     /// Include trailing totals row when importing an Excel Table (`totalsRowCount > 0`; default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub include_totals_row: Option<bool>,
@@ -471,10 +474,23 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         extract_preamble_info: p.extract_preamble_info.unwrap_or(false),
         table_name: p.table_name.clone(),
         defined_name: p.defined_name.clone(),
+        defined_name_scope: p.defined_name_scope.clone(),
         include_totals_row: p.include_totals_row.unwrap_or(false),
     };
 
     let mut report = import_xlsx_bytes_with_options(&bytes, &opts)?;
+    let first_imported_sheet_name = || -> Result<String, EngineError> {
+        if let Some(name) = p.sheets.as_ref().and_then(|v| v.first()) {
+            return Ok(name.clone());
+        }
+        let all_sheets = list_xlsx_sheets(&bytes)?;
+        let is_visible = |state: Option<&str>| !state.is_some_and(|st| st.eq_ignore_ascii_case("hidden") || st.eq_ignore_ascii_case("veryHidden"));
+        let chosen = match p.sheet_indices.as_ref().and_then(|v| v.first()) {
+            Some(&idx) => all_sheets.get(idx),
+            None => all_sheets.iter().find(|s| opts.include_hidden || is_visible(s.state.as_deref())).or_else(|| all_sheets.first()),
+        };
+        chosen.map(|s| s.name.clone()).ok_or_else(|| EngineError::with_code(ErrorCode::BadInput, "workbook contains no matching worksheet"))
+    };
     let mut linked_target_info: Option<(LinkSource, String, String)> = None;
     if keep_link {
         if report.document.data_sheets.len() != 1 {
@@ -490,52 +506,11 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         let target = if let Some(ref table_name) = p.table_name {
             XlsxLinkTarget::Table { table_name: table_name.trim().to_owned(), include_totals_row: p.include_totals_row.unwrap_or(false) }
         } else if let Some(ref name) = p.defined_name {
-            XlsxLinkTarget::DefinedName { name: name.trim().to_owned(), scope_sheet: None }
+            XlsxLinkTarget::DefinedName { name: name.trim().to_owned(), scope_sheet: p.defined_name_scope.clone() }
         } else {
-            let sheet_name = if let Some(name) = p.sheets.as_ref().and_then(|v| v.first()) {
-                name.clone()
-            } else {
-                let all_sheets = list_xlsx_sheets(&bytes)?;
-                if let Some(idx) = p.sheet_indices.as_ref().and_then(|v| v.first()).copied() {
-                    all_sheets
-                        .get(idx)
-                        .map(|s| s.name.clone())
-                        .or_else(|| report.document.data_sheets.first().map(|s| s.title.clone()))
-                        .unwrap_or_else(|| String::from("Sheet1"))
-                } else {
-                    all_sheets
-                        .iter()
-                        .find(|s| {
-                            opts.include_hidden
-                                || !s.state.as_deref().is_some_and(|st| st.eq_ignore_ascii_case("hidden") || st.eq_ignore_ascii_case("veryHidden"))
-                        })
-                        .or_else(|| all_sheets.first())
-                        .map(|s| s.name.clone())
-                        .or_else(|| report.document.data_sheets.first().map(|s| s.title.clone()))
-                        .unwrap_or_else(|| String::from("Sheet1"))
-                }
-            };
+            let sheet_name = first_imported_sheet_name()?;
             XlsxLinkTarget::WorksheetRange { sheet_name, cell_range: p.cell_range.clone() }
         };
-        let extracted = extract_xlsx_typed_grid(
-            &bytes,
-            &target,
-            &XlsxExtractOptions {
-                skip_rows: opts.skip_rows,
-                header_rows: if opts.has_header { opts.header_rows.max(1) } else { 0 },
-                has_row_titles: opts.has_row_titles,
-                fill_merged_cells: opts.fill_merged_cells,
-                include_header_row: opts.has_header && opts.header_rows > 0,
-            },
-        )?;
-        if extracted.uncached_formula_cells > 0 {
-            let raw_p = source_path.as_deref().unwrap_or("workbook.xlsx");
-            return Err(EngineError::with_code(
-                ErrorCode::BadInput,
-                super::provenance::format_uncached_formulas_message(raw_p, extracted.uncached_formula_cells, &extracted.uncached_formula_examples),
-            )
-            .with_remediation("Open and save the workbook in Excel or LibreOffice Calc so cached formula values are written, then retry."));
-        }
         let raw_path = source_path.clone().unwrap_or_default();
         let mut source = LinkSource::ExternalXlsx {
             path: raw_path,
@@ -546,6 +521,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
             has_row_titles: opts.has_row_titles,
             fill_merged_cells: opts.fill_merged_cells,
         };
+        let extracted = super::workbook_source::extract_complete_workbook_source(&bytes, &source)?;
         ctx.session.path_policy.normalize_stored_link_source(&mut source)?;
         if let Some(proj_dir) = ctx.session.file_path().and_then(|fp| fp.parent())
             && let Some(norm_p) = source.external_path().map(str::to_owned)
@@ -576,6 +552,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
                         propagate_title_header: opts.has_header && opts.header_rows > 0,
                         skip_contiguous_blanks: false,
                         transpose: false,
+                        import_layout: true,
                         ..ImportPlacementSpec::default()
                     },
                 },
@@ -632,19 +609,16 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
                     info_sheet_id = Some(iid.as_str().to_owned());
                 }
                 if let Some(info) = doc.info_sheet_mut(&iid) {
-                    super::provenance::upsert_external_source_info_constants(info, src, Some(resolved_range.as_str()));
+                    super::provenance::upsert_external_source_info_constants(info, src, None, Some(resolved_range.as_str()));
                 }
             }
         } else if let Some(ref raw_p) = source_path {
             let fallback_target = if let Some(ref table_name) = p.table_name {
                 XlsxLinkTarget::Table { table_name: table_name.clone(), include_totals_row: p.include_totals_row.unwrap_or(false) }
             } else if let Some(ref name) = p.defined_name {
-                XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: None }
+                XlsxLinkTarget::DefinedName { name: name.clone(), scope_sheet: p.defined_name_scope.clone() }
             } else {
-                XlsxLinkTarget::WorksheetRange {
-                    sheet_name: p.sheets.as_ref().and_then(|v| v.first()).cloned().unwrap_or_else(|| String::from("Sheet1")),
-                    cell_range: p.cell_range.clone(),
-                }
+                XlsxLinkTarget::WorksheetRange { sheet_name: first_imported_sheet_name()?, cell_range: p.cell_range.clone() }
             };
             let temp_src = LinkSource::ExternalXlsx {
                 path: raw_p.clone(),
@@ -662,7 +636,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
                     info_sheet_id = Some(iid.as_str().to_owned());
                 }
                 if let Some(info) = doc.info_sheet_mut(&iid) {
-                    super::provenance::upsert_external_source_info_constants(info, &temp_src, None);
+                    super::provenance::upsert_external_source_info_constants(info, &temp_src, None, None);
                 }
             }
         }

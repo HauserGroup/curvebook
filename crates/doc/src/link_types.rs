@@ -345,6 +345,11 @@ pub struct ImportPlacementSpec {
     /// Optional block/plate reshaping applied after blank-skipping and transposition (`R10.33`).
     #[serde(default, skip_serializing_if = "ImportReshapeMode::is_none")]
     pub reshape: ImportReshapeMode,
+    /// When `true`, the region was created by importing a whole range as a new table, so a refresh
+    /// follows that table's import layout: the leading column(s) feed the XY `X`, Survival time or
+    /// Parts-of-whole slice column, and `:suffix` parts of subcolumn headers are not column titles.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub import_layout: bool,
 }
 
 /// Complete four-stage `Import & Paste Special` / `Paste Link` specification.
@@ -377,9 +382,6 @@ pub struct LinkedDataRegion {
     /// `Some(coords)` = exact owned coordinates for ragged/uneven links; `None` = dense `target_range`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owned_cells: Option<Vec<CellCoord>>,
-    /// Optional caller-supplied UTC timestamp recording when this external link last refreshed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_refreshed_at: Option<String>,
     /// Optional truncated SHA-256 hex digest of the last extracted external payload for auditability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_digest: Option<String>,
@@ -405,7 +407,6 @@ impl LinkedDataRegion {
             target_range,
             provenance_summary: provenance_summary.into(),
             owned_cells,
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         }

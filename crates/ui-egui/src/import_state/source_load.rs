@@ -111,7 +111,7 @@ impl ImportState {
                     })
                     .collect();
                 next.selected_xlsx_table = targets.tables.first().map(|t| t.display_name.clone());
-                next.selected_xlsx_defined_name = targets.defined_names.first().map(|d| d.name.clone());
+                next.select_xlsx_defined_name(targets.defined_names.first());
                 next.xlsx_tables = targets.tables;
                 next.xlsx_defined_names = targets.defined_names;
                 next.xlsx_target_mode = super::XlsxTargetMode::WorksheetRange;
@@ -169,7 +169,7 @@ impl ImportState {
         self.xlsx_loaded_from_path = false;
         self.xlsx_sheets = sheets;
         self.selected_xlsx_table = targets.tables.first().map(|t| t.display_name.clone());
-        self.selected_xlsx_defined_name = targets.defined_names.first().map(|d| d.name.clone());
+        self.select_xlsx_defined_name(targets.defined_names.first());
         self.xlsx_tables = targets.tables;
         self.xlsx_defined_names = targets.defined_names;
         self.xlsx_target_mode = super::XlsxTargetMode::WorksheetRange;

@@ -487,7 +487,6 @@ fn build_poisoned_archive_b64(secret_csv_path: &std::path::Path) -> Result<Strin
         target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
         provenance_summary: String::from("external"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });

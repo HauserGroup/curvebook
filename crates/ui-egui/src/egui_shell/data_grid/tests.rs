@@ -78,7 +78,6 @@ fn linked_region_guard_opens_on_double_click_and_blocks_outside_clicks() {
             target_range: SheetCellRange::new(curvebook_doc::CellCoord::new(0, 0, 0), curvebook_doc::CellCoord::new(2, 1, 0)),
             owned_cells: None,
             provenance_summary: String::from("Raw Plate › A1:B3"),
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         })
@@ -118,7 +117,6 @@ fn linked_region_popover_unlink_detaches_only_targeted_region() {
             target_range: SheetCellRange::new(curvebook_doc::CellCoord::new(0, 0, 0), curvebook_doc::CellCoord::new(2, 0, 0)),
             owned_cells: None,
             provenance_summary: String::from("Plate A › A1:A3"),
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         })
@@ -129,7 +127,6 @@ fn linked_region_popover_unlink_detaches_only_targeted_region() {
             target_range: SheetCellRange::new(curvebook_doc::CellCoord::new(0, 2, 0), curvebook_doc::CellCoord::new(2, 2, 0)),
             owned_cells: None,
             provenance_summary: String::from("Plate B › C1:C3"),
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         })

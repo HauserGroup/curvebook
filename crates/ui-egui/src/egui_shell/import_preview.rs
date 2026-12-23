@@ -498,9 +498,11 @@ fn render_source_options_row(ui: &mut Ui, meta: &mut FrameInspectMeta, sh: &mut 
 
         if sh.st.file_kind == SpreadsheetFileKind::Xlsx {
             let range_lbl = tr(locale, "import_preview.cell_range");
-            let range_enabled = sh.st.selected_xlsx_sheet_names().len() <= 1;
+            let named_target = !matches!(sh.st.xlsx_target_mode, crate::import_state::XlsxTargetMode::WorksheetRange);
+            let range_enabled = !named_target && sh.st.selected_xlsx_sheet_names().len() <= 1;
             row.label(RichText::new(range_lbl).strong().color(tokens.text_primary));
-            let range_reason = (!range_enabled).then_some("Select a single worksheet to specify a cell range");
+            let range_reason = (!range_enabled)
+                .then(|| tr(locale, if named_target { "import_preview.cell_range.named_target" } else { "import_preview.cell_range.single_sheet" }));
             let range_resp = crate::egui_shell::ui_kit::input_border_scope(row, tokens, |ui| {
                 ui.add_enabled(
                     range_enabled,

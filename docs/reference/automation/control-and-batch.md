@@ -24,6 +24,7 @@ Start the desktop app with `--control <port>` to open a loopback TCP listener on
 
 - Framing: Send one UTF-8 JSON object per line, ending with `\n`. Each line can be up to 16 MiB.
 - Authentication: Supply the bearer token either in an `"auth"` handshake or in a `"token"` field on each request. The token comes from `--control-token-file <path>` (a private regular file, `0600` on Unix), `CURVEBOOK_CONTROL_TOKEN`, or the auto-generated `control-<port>.token` file. Passing a raw token via `--control-token` on the command line is rejected. Note that `CURVEBOOK_CONTROL_TOKEN` avoids cross-user `argv` exposure in process listings, but environment variables do not protect a secret from hostile processes running under the same user account.
+- Authentication without sending the token: Use the two-step sign-in described [below](#challenge-response-sign-in).
 - Method name: Each request names its method in `"method"` or in the alias `"op"`.
 
 An example request and its response:
@@ -36,9 +37,36 @@ An example request and its response:
 {"id":1,"ok":true,"result":{"command_id":"sheet.createData","mutated":true,"message":"created data table sheet","payload":{"sheet_id":"data-1","title":"Data 1","kind":"xy","info_sheet_id":"info-1","graph_sheet_id":"graph-1"}},"error":null}
 ```
 
-The built-in control methods are `"auth"`, `"ping"`, `"command.list"`, `"command.run"`, `"command.batch"`, `"engine.execute"`, `"doc.inspect"`, `"doc.export"`, `"render.svg"`, `"render.pdf"`, `"render.preview"`, `"ui.state"` (alias `"state.snapshot"`), and `"app.quit"`. For interactive UI actions, the protocol adds `ui.inspect`, `ui.screenshot`, `ui.pointer_gesture`, `ui.type_text`, `ui.press_key`, `ui.invoke_menu`, and `ui.switch_tab`. You can also pass the ID of any registered engine command or `ui.*` command directly as `"method"` or `"op"`.
+The built-in control methods are `"auth"`, `"auth_challenge"`, `"auth_response"`, `"ping"`, `"command.list"`, `"command.run"`, `"command.batch"`, `"engine.execute"`, `"doc.inspect"`, `"doc.export"`, `"render.svg"`, `"render.pdf"`, `"render.preview"`, `"ui.state"` (alias `"state.snapshot"`), and `"app.quit"`. For interactive UI actions, the protocol adds `ui.inspect`, `ui.screenshot`, `ui.pointer_gesture`, `ui.type_text`, `ui.press_key`, `ui.invoke_menu`, and `ui.switch_tab`. You can also pass the ID of any registered engine command or `ui.*` command directly as `"method"` or `"op"`.
 
 The `doc.export` method supports `svg`, `pdf`, `emf`, `png`, `tiff`, `jpg`, `pptx`, `docx`, `csv`, `tsv`, and `json`. It accepts an optional `transparent_bg: true`, which works only for `svg`, `png`, and `tiff`. For opaque formats such as `pdf` or `emf`, `transparent_bg: true` fails with `bad_input`.
+
+### Challenge-response sign-in {#challenge-response-sign-in}
+
+With `"auth_challenge"` and `"auth_response"`, both sides prove that they know the token, and the token itself never crosses the socket.
+
+1. Send a fresh random 32-byte nonce as 64 hexadecimal characters:
+
+   ```json
+   {"id":1,"op":"auth_challenge","params":{"client_nonce":"<64 hex characters>"}}
+   ```
+
+   ```json
+   {"id":1,"ok":true,"result":{"server_nonce":"<64 hex characters>","server_proof":"<64 hex characters>"},"error":null}
+   ```
+
+2. Compute `HMAC-SHA256(token, "curvebook-control-v1:server" + client_nonce + server_nonce)` and compare it with `server_proof`. If they differ, close the connection.
+3. Send your own proof, `HMAC-SHA256(token, "curvebook-control-v1:client" + client_nonce + server_nonce)`:
+
+   ```json
+   {"id":2,"op":"auth_response","params":{"client_proof":"<64 hex characters>"}}
+   ```
+
+   ```json
+   {"id":2,"ok":true,"result":{"authenticated":true},"error":null}
+   ```
+
+In both formulas the token is the HMAC key, `+` joins bytes, and each nonce is its raw 32 bytes, not the hexadecimal text. A challenge works once: after a failed `"auth_response"`, start again with a new `"auth_challenge"`.
 
 ## Batch manifest format (`curvebook.batch.v1`) {#batch-manifest}
 

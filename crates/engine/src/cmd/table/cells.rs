@@ -762,13 +762,13 @@ fn apply_paste_payload(
     if !has_calc_mv && ds.linked_regions.is_empty() && !needs_budget_stage {
         let report = apply_import_link_pipeline(ds, spec, payload, opts, None)?;
         ds.prune_stale_exclusion_notes();
-        ds.prune_stale_plate_well_origins();
+        ds.prune_stale_cell_metadata();
         return Ok(report);
     }
     let mut staged = ds.clone();
     let report = apply_import_link_pipeline(&mut staged, spec, payload, opts, None)?;
     staged.prune_stale_exclusion_notes();
-    staged.prune_stale_plate_well_origins();
+    staged.prune_stale_cell_metadata();
     validate_project_cells(other_project_cells, staged.archetype.allocated_cell_slots())?;
     if has_calc_mv {
         ensure_mv_edit_preserves_calculated(ds, &staged, report.cols_placed, report.target_range)?;

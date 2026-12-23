@@ -222,6 +222,20 @@ impl TableArchetype {
         }
     }
 
+    /// Mutable counterpart of [`Self::row_titles`].
+    pub fn row_titles_mut(&mut self) -> &mut Vec<String> {
+        match self {
+            Self::Xy(t) => &mut t.row_titles,
+            Self::Column(t) => &mut t.row_titles,
+            Self::Grouped(t) => &mut t.row_titles,
+            Self::Contingency(t) => &mut t.row_titles,
+            Self::Survival(t) => &mut t.row_titles,
+            Self::PartsOfWhole(t) => &mut t.slice_labels,
+            Self::MultipleVariables(t) => &mut t.row_titles,
+            Self::Nested(t) => &mut t.row_titles,
+        }
+    }
+
     /// Raw row title (or slice label for [`TableArchetype::PartsOfWhole`]) at `row`, if present.
     #[must_use]
     pub fn row_title(&self, row: usize) -> Option<&str> {

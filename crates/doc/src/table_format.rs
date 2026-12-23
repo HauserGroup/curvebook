@@ -5,6 +5,8 @@
 //! Keeps optional interchange display metadata compact (interval-encoded row ranges rather than
 //! per-cell expansion) and strictly bounded so hostile files cannot amplify memory or JSON size.
 
+use std::collections::{BTreeMap, BinaryHeap};
+
 use crate::TableKind;
 use crate::cell::{Cell, CellValue};
 use crate::error::{
@@ -320,6 +322,87 @@ impl TableFormatMetadata {
         self.pairwise_comparisons_data_uid = None;
     }
 
+    /// Drop the *X* errors and formatted *X* labels, which describe the original *X* values and are
+    /// wrong once those values change.
+    pub fn clear_x_values(&mut self) {
+        self.x_error_cells.clear();
+        if let Some(td) = &mut self.x_time_display {
+            td.formatted_labels.clear();
+        }
+    }
+
+    /// Follow `insert_rows` blank rows being inserted at `at_row`. A range spanning the insertion
+    /// point grows over the new rows.
+    pub fn insert_rows(&mut self, at_row: usize, insert_rows: usize) {
+        if at_row < self.x_error_cells.len() {
+            self.x_error_cells.splice(at_row..at_row, std::iter::repeat_n(Cell::empty(), insert_rows));
+        }
+        if let Some(td) = &mut self.x_time_display
+            && at_row < td.formatted_labels.len()
+        {
+            td.formatted_labels.splice(at_row..at_row, std::iter::repeat_n(String::new(), insert_rows));
+        }
+        let moved = |row: usize| if row >= at_row { row.saturating_add(insert_rows) } else { row };
+        for r in self.scientific_ranges.iter_mut().chain(&mut self.section_title_ranges) {
+            (r.start_row, r.end_row) = (moved(r.start_row), moved(r.end_row));
+        }
+        for r in &mut self.cell_alignments {
+            (r.start_row, r.end_row) = (moved(r.start_row), moved(r.end_row));
+        }
+    }
+
+    /// Rebuild row-bound metadata so that new row `i` carries what row `source_rows[i]` had. Serves
+    /// both reordering and taking a subset of rows.
+    ///
+    /// Ranges can fragment when rows are shuffled. If that exceeds the persisted range limit, that
+    /// kind of display attribute is dropped rather than left on the wrong rows.
+    pub fn select_rows(&mut self, source_rows: &[usize]) {
+        if !self.x_error_cells.is_empty() {
+            self.x_error_cells = source_rows.iter().map(|&r| self.x_error_cells.get(r).cloned().unwrap_or_default()).collect();
+        }
+        if let Some(td) = &mut self.x_time_display
+            && !td.formatted_labels.is_empty()
+        {
+            td.formatted_labels = source_rows.iter().map(|&r| td.formatted_labels.get(r).cloned().unwrap_or_default()).collect();
+        }
+        for ranges in [&mut self.scientific_ranges, &mut self.section_title_ranges] {
+            let spans = ranges.iter().map(|r| (r.target, r.start_row, r.end_row, ()));
+            *ranges = select_span_rows(spans, source_rows).into_iter().map(|(t, a, b, ())| CellRowRange::new(t, a, b)).collect();
+        }
+        let spans = self.cell_alignments.iter().map(|r| (r.target, r.start_row, r.end_row, r.alignment));
+        self.cell_alignments = select_span_rows(spans, source_rows).into_iter().map(|(t, a, b, al)| CellAlignmentRange::new(t, a, b, al)).collect();
+    }
+
+    /// Renumber data columns through `new_index`; entries on columns mapped to `None` are dropped.
+    pub fn map_columns(&mut self, new_index: impl Fn(usize) -> Option<usize>) {
+        let map_target = |target: &mut TableColumnTarget| match target {
+            TableColumnTarget::RowTitles | TableColumnTarget::X { .. } => true,
+            TableColumnTarget::Data { col, .. } => new_index(*col).map(|c| *col = c).is_some(),
+        };
+        self.scientific_columns = self.scientific_columns.iter().filter_map(|&c| new_index(c)).collect();
+        self.scientific_columns.sort_unstable();
+        self.scientific_columns.dedup();
+        self.scientific_ranges.retain_mut(|r| map_target(&mut r.target));
+        self.section_title_ranges.retain_mut(|r| map_target(&mut r.target));
+        self.cell_alignments.retain_mut(|r| map_target(&mut r.target));
+    }
+
+    /// Cut entries that lie outside a `row_count` × `col_count` table.
+    pub fn fit_to_table(&mut self, row_count: usize, col_count: usize) {
+        self.x_error_cells.truncate(row_count);
+        if let Some(td) = &mut self.x_time_display {
+            td.formatted_labels.truncate(row_count);
+        }
+        self.map_columns(|c| (c < col_count).then_some(c));
+        let fit = |start: usize, end: &mut usize| {
+            *end = (*end).min(row_count.saturating_sub(1));
+            start < row_count
+        };
+        self.scientific_ranges.retain_mut(|r| fit(r.start_row, &mut r.end_row));
+        self.section_title_ranges.retain_mut(|r| fit(r.start_row, &mut r.end_row));
+        self.cell_alignments.retain_mut(|r| fit(r.start_row, &mut r.end_row));
+    }
+
     /// Return the first non-finite float location inside [`Self::x_error_cells`], if any.
     #[must_use]
     pub fn first_non_finite_float(&self, sheet_id: &str) -> Option<String> {
@@ -448,6 +531,49 @@ impl TableFormatMetadata {
         }
         total
     }
+}
+
+type RowSpan<T> = (TableColumnTarget, usize, usize, T);
+
+/// Row spans after new row `i` takes old row `source_rows[i]`, merged back into runs. On overlap the
+/// last span wins. Returns nothing when the result would exceed [`MAX_FORMAT_METADATA_RANGES`].
+fn select_span_rows<T: Copy + PartialEq>(spans: impl Iterator<Item = RowSpan<T>>, source_rows: &[usize]) -> Vec<RowSpan<T>> {
+    let mut by_target: BTreeMap<TableColumnTarget, Vec<(usize, usize, T)>> = BTreeMap::new();
+    for (target, start, end, value) in spans {
+        by_target.entry(target).or_default().push((start, end, value));
+    }
+    let mut out: Vec<RowSpan<T>> = Vec::new();
+    for (target, spans) in by_target {
+        // Spans sorted by start with a running "latest wins" lookup keep this linear in rows per
+        // target instead of rows times spans.
+        let mut order: Vec<usize> = (0..spans.len()).collect();
+        order.sort_by_key(|&i| spans.get(i).map(|s| s.0));
+        let row_end = source_rows.iter().max().map_or(0, |&r| r.saturating_add(1)).min(MAX_ROWS);
+        let mut value_at: Vec<Option<T>> = Vec::with_capacity(row_end);
+        let mut active: BinaryHeap<usize> = BinaryHeap::new();
+        let mut pending = order.into_iter().peekable();
+        for row in 0..row_end {
+            while let Some(i) = pending.next_if(|&i| spans.get(i).is_some_and(|s| s.0 <= row)) {
+                active.push(i);
+            }
+            while active.peek().is_some_and(|&i| spans.get(i).is_none_or(|s| s.1 < row)) {
+                active.pop();
+            }
+            value_at.push(active.peek().and_then(|&i| spans.get(i)).map(|s| s.2));
+        }
+        let first_of_target = out.len();
+        for (new_row, &old_row) in source_rows.iter().enumerate() {
+            let Some(value) = value_at.get(old_row).copied().flatten() else { continue };
+            let at_limit = out.len() >= MAX_FORMAT_METADATA_RANGES;
+            let run_continues = out.len() > first_of_target;
+            match out.last_mut() {
+                Some(last) if run_continues && last.2 + 1 == new_row && last.3 == value => last.2 = new_row,
+                _ if at_limit => return Vec::new(),
+                _ => out.push((target, new_row, new_row, value)),
+            }
+        }
+    }
+    out
 }
 
 fn validate_row_span(kind: TableKind, row_count: usize, start_row: usize, end_row: usize, reason: &'static str) -> Result<(), DocError> {

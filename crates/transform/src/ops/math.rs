@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use curvebook_doc::{
     AsymmetricCiTransformPolicy, Cell, CellValue, DataSetColumn, DataSheet, DocError, ErrorPropagationMode, InfoSheet, MathTransformPreset,
-    PharmacologyTransformPreset, ResultCell, SubcolumnMode, TableArchetype, TableKind, XColumnMode, default_column_label,
+    PharmacologyTransformPreset, ResultCell, SubcolumnMode, TableArchetype, TableFormatMetadata, TableKind, XColumnMode, default_column_label,
 };
 use curvebook_math::{dist, sum};
 
@@ -451,6 +451,7 @@ pub(crate) fn execute_math_transform_with_options_alpha(
             }
             _ => {}
         }
+        out.update_format_metadata(TableFormatMetadata::clear_x_values);
     }
 
     if let Some(ref cy) = compiled_y {
@@ -466,7 +467,7 @@ pub(crate) fn execute_math_transform_with_options_alpha(
         apply_interchange_xy(&mut out, &selected)?;
     }
 
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
     out.validate()?;
     let warnings = state.warnings.into_warnings();
     let summary_tab = build_summary_tab(
@@ -584,6 +585,7 @@ fn retain_single_xy_dataset(out: &mut DataSheet, keep_col: usize) {
                 false
             }
         });
+        out.update_format_metadata(|fmt| fmt.map_columns(|c| (c == keep_col).then_some(0)));
     }
 }
 
@@ -1431,6 +1433,7 @@ fn apply_interchange_xy(out: &mut DataSheet, selected: &[usize]) -> Result<(), T
     xy.data_sets = vec![target_ds];
     out.exclusion_notes.clear();
     out.plate_well_origins.clear();
+    out.format_metadata = None;
     Ok(())
 }
 

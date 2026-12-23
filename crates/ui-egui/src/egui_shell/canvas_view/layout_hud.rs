@@ -21,7 +21,7 @@ use super::spatial_hover::paint_hover_hud_card;
 use super::state::{
     ActiveUserGuideDrag, CanvasOverlayCtx, ImageGestureKind, InlineTextBoxEditState, LayoutPanelDragState, active_gesture_bounds, alt_modifier_held,
     bbox_cursor_to_egui, bbox_handle_screen_pos, bbox_handles_for_screen_rect, cancel_active_canvas_drag_on_escape, command_modifier_held,
-    constrain_move_delta_45, doc_rect_to_screen, shift_modifier_held, snap_suppressed_by_command,
+    constrain_move_delta_45, doc_rect_to_screen, keep_snap_on_constrained_axis, shift_modifier_held, snap_suppressed_by_command,
 };
 use super::task_bar::render_layout_task_bar;
 use super::{CanvasViewContext, CanvasViewEguiState, CanvasViewFrameReport, RULER_THICKNESS_PT};
@@ -311,7 +311,8 @@ pub(super) fn render_layout_hud_overlays(
                     PointPt::new(f64::from((ptr.x - paper_rect.left()) / sx.max(1e-4)), f64::from((ptr.y - paper_rect.top()) / sy.max(1e-4)));
                 let raw_dx = scene_pt.x - drag.start_scene_pt[0];
                 let raw_dy = scene_pt.y - drag.start_scene_pt[1];
-                let (dx, dy) = if shift_modifier_held(ui) { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
+                let constrained = shift_modifier_held(ui);
+                let (dx, dy) = if constrained { constrain_move_delta_45(raw_dx, raw_dy) } else { (raw_dx, raw_dy) };
                 let raw_x = round_tenth_pt(drag.initial_bounds_pt.x + dx);
                 let raw_y = round_tenth_pt(drag.initial_bounds_pt.y + dy);
                 let cand = curvebook_chart::RectPt::new(raw_x, raw_y, drag.initial_bounds_pt.width, drag.initial_bounds_pt.height);
@@ -320,6 +321,7 @@ pub(super) fn render_layout_hud_overlays(
                     && !snap_suppressed_by_command(command_modifier_held(ui), drag.cmd_held_at_start);
                 let (snapped, guides) =
                     if snap_on { snap_panel_with_tenth_precision(app, ls, idx, cand, &plot_origins, user_guides) } else { (cand, Vec::new()) };
+                let (snapped, guides) = if constrained { keep_snap_on_constrained_axis((dx, dy), cand, snapped, guides) } else { (snapped, guides) };
                 drag.current_bounds_pt = DocRectPt::new(snapped.x, snapped.y, snapped.width, snapped.height);
                 state.active_snap_guides = guides;
                 let dup_tag = if drag.duplicate_on_commit { " · +" } else { "" };

@@ -644,3 +644,92 @@ fn h2_transform_modal_exposes_method_reference_and_alert_validation_error() {
     assert_eq!(ak_err.role(), egui::accesskit::Role::Alert);
     assert_eq!(ak_err.live(), Some(egui::accesskit::Live::Polite));
 }
+
+#[test]
+fn removing_a_filter_rule_updates_the_formula_and_custom_zero_anchor_is_shown() {
+    use curvebook_doc::{DataSheet, MultipleVariablesTable, NormalizeAnchor, ProjectDocument, SheetId, TableArchetype};
+    use curvebook_engine::Session;
+
+    use super::TransformModalKind;
+    use crate::UiApp;
+    use crate::dialogs_canvas::{ActiveDialog, EditAnalysisParametersState};
+    use crate::egui_shell::{FrameInspectMeta, Tokens};
+
+    let mut doc = ProjectDocument::new("Filter").unwrap();
+    let mv = MultipleVariablesTable::new(2, 4).unwrap();
+    doc.add_data_sheet(DataSheet::new("mv-1", "MV Table", TableArchetype::MultipleVariables(mv)).unwrap()).unwrap();
+    let mut app = UiApp::from_session(Session::from_document(doc));
+    let ctx = egui::Context::default();
+    let tokens = Tokens::default();
+    let frame = |app: &UiApp, state: &mut TransformModalsEguiState, events: Vec<egui::Event>| {
+        let raw =
+            egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 680.0))), events, ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut out = ctx.run_ui(raw, |ui| {
+            let _ = render_transform_modal(ui.ctx(), app, state, &tokens, &mut meta, &mut PendingUiIntents::default());
+        });
+        out.textures_delta.clear();
+        (meta, out.shapes)
+    };
+    let click = |app: &UiApp, state: &mut TransformModalsEguiState, wid: &str| {
+        let pos = frame(app, state, Vec::new()).0.find_by_widget_id(wid).unwrap_or_else(|| panic!("`{wid}`")).clipped_rect.center();
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        let _ = frame(app, state, vec![egui::Event::PointerMoved(pos), button(true)]);
+        let _ = frame(app, state, vec![button(false)]);
+    };
+    let rule = |value: &str| super::state::MvFilterPredicateRow {
+        left_col: 0,
+        op: String::from(">"),
+        right_value_or_col: String::from(value),
+        compare_variable: false,
+    };
+
+    let mut state = TransformModalsEguiState {
+        open_kind: Some(TransformModalKind::MvFilterAndTransform),
+        target_sheet_id: Some(SheetId::new("mv-1")),
+        ..Default::default()
+    };
+    let _ = frame(&app, &mut state, Vec::new());
+    state.active_tab = 1;
+    state.mv_filter.filter_rows = vec![rule("5"), rule("9")];
+    click(&app, &mut state, "edit.transform.mv_filter.row.0.build");
+    assert!(state.mv_filter.filter_formula_draft.contains("> 5 && "), "{}", state.mv_filter.filter_formula_draft);
+    click(&app, &mut state, "edit.transform.mv_filter.row.0.remove");
+    assert!(!state.mv_filter.filter_formula_draft.contains("> 5"), "{}", state.mv_filter.filter_formula_draft);
+    assert!(state.mv_filter.filter_formula_draft.ends_with("> 9"));
+    click(&app, &mut state, "edit.transform.mv_filter.row.0.remove");
+    assert_eq!(state.mv_filter.filter_formula_draft, "", "removing the last rule must clear the filter");
+
+    // A formula written by hand is kept, and the dialog says that it differs from the rules.
+    state.mv_filter.filter_rows = vec![rule("5"), rule("9")];
+    state.mv_filter.filter_formula_draft = String::from("[Variable 1] < 2");
+    click(&app, &mut state, "edit.transform.mv_filter.row.0.remove");
+    assert_eq!(state.mv_filter.filter_formula_draft, "[Variable 1] < 2");
+    assert!(frame(&app, &mut state, Vec::new()).0.find_by_widget_id("edit.transform.mv_filter.formula_differs").is_some());
+
+    // Normalize names a 0% anchor that none of the choices covers.
+    let spec = AnalysisSpec::new(
+        "res-norm",
+        "mv-1",
+        AnalysisKind::Transform(TransformAnalysisSpec::Normalize {
+            zero_anchor: NormalizeAnchor::FixedValue(42.0),
+            hundred_anchor: NormalizeAnchor::ColumnMax,
+            output_percent: true,
+            per_data_set: true,
+        }),
+    )
+    .unwrap();
+    app.canvas_dialogs.active_dialog = ActiveDialog::EditAnalysisParameters { result_sheet_id: SheetId::new("res-norm") };
+    app.canvas_dialogs.edit_params = EditAnalysisParametersState { draft: Some(spec), ..Default::default() };
+    let mut norm = TransformModalsEguiState::default();
+    let _ = frame(&app, &mut norm, Vec::new());
+    let (_, shapes) = frame(&app, &mut norm, Vec::new());
+    let texts: Vec<String> = shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == "(Custom: 42)"), "{texts:?}");
+}

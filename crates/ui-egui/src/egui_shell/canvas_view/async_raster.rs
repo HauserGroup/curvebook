@@ -552,6 +552,8 @@ impl Write for FnvWriter {
 #[derive(Clone, Default)]
 struct SheetContentRevCache {
     mutation_seq: u64,
+    /// Project file the cached scenes were compiled for (`{{file:name}}` hooks read it).
+    file_path: Option<std::path::PathBuf>,
     global_hash: u64,
     revs: HashMap<SheetId, u64>,
 }
@@ -652,12 +654,19 @@ fn compute_sheet_content_rev_recursive(
 pub(super) fn resolve_sheet_content_rev(ctx: &egui::Context, app: &UiApp, sheet_id: &SheetId) -> u64 {
     let seq = app.mutation_seq();
     let doc = app.document();
+    let file_path = app.session().file_path();
     let cache_id = sheet_content_rev_cache_id();
     ctx.data_mut(|d| {
         let cache = d.get_temp_mut_or_default::<SheetContentRevCache>(cache_id);
-        if cache.mutation_seq != seq || cache.revs.is_empty() {
+        if cache.mutation_seq != seq || cache.revs.is_empty() || cache.file_path.as_deref() != file_path {
             cache.mutation_seq = seq;
-            cache.global_hash = hash_global_scene_context(doc);
+            cache.file_path = file_path.map(std::path::Path::to_path_buf);
+            let mut w = FnvWriter::new();
+            w.write_u64(hash_global_scene_context(doc));
+            if let Some(path) = file_path {
+                let _ = w.write_all(path.to_string_lossy().as_bytes());
+            }
+            cache.global_hash = w.0;
             cache.revs.clear();
         }
         if let Some(&rev) = cache.revs.get(sheet_id) {

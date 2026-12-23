@@ -291,3 +291,51 @@ fn layout_distribute_even_span_fixed_gap_degenerate_guards_and_undo_redo() {
         ErrorCode::BadInput
     );
 }
+
+fn layout_with_panels(bounds: &[[f64; 4]]) -> Session {
+    let mut s = session_with_two_graphs();
+    s.execute("layout.create", json!({ "sheet_id": "lay1", "width": 600.0, "height": 400.0, "unit": "pt" })).unwrap();
+    for b in bounds {
+        s.execute("layout.addPanel", json!({ "sheet_id": "lay1", "graph_sheet_id": "g1", "bounds_pt": b })).unwrap();
+    }
+    s
+}
+
+fn panel_origins(s: &Session) -> Vec<(f64, f64)> {
+    let layout = s.document().layout_sheet(&SheetId::new("lay1")).unwrap();
+    layout.spec.items.iter().map(|it| (it.bounds_pt().x, it.bounds_pt().y)).collect()
+}
+
+#[test]
+fn distribute_spaces_a_grid_row_by_row_and_column_by_column() {
+    // Two rows of three panels, with a different gap in each row.
+    let mut s = layout_with_panels(&[
+        [10.0, 20.0, 60.0, 50.0],
+        [80.0, 20.0, 60.0, 50.0],
+        [250.0, 20.0, 60.0, 50.0],
+        [10.0, 200.0, 60.0, 50.0],
+        [200.0, 200.0, 60.0, 50.0],
+        [310.0, 200.0, 60.0, 50.0],
+    ]);
+    let out = s.execute("layout.distribute", json!({ "sheet_id": "lay1", "axis": "horizontal", "mode": "even_span" })).unwrap();
+    assert_eq!(out.payload["moved_panels"], json!(2));
+    assert_eq!(panel_origins(&s), vec![(10.0, 20.0), (130.0, 20.0), (250.0, 20.0), (10.0, 200.0), (160.0, 200.0), (310.0, 200.0)]);
+
+    // A fixed vertical gap closes up each column on its own and leaves x alone.
+    s.execute("layout.distribute", json!({ "sheet_id": "lay1", "axis": "vertical", "mode": "fixed_gap", "gap_pt": 10.0 })).unwrap();
+    let after = panel_origins(&s);
+    assert_eq!(after[0], (10.0, 20.0));
+    assert_eq!(after[3], (10.0, 80.0));
+    assert_eq!(after.iter().map(|p| p.0).collect::<Vec<_>>(), vec![10.0, 130.0, 250.0, 10.0, 160.0, 310.0]);
+}
+
+#[test]
+fn distribute_refuses_panels_that_do_not_fit_between_the_outer_two() {
+    let bounds = [[10.0, 20.0, 100.0, 50.0], [40.0, 20.0, 100.0, 50.0], [120.0, 20.0, 100.0, 50.0]];
+    let mut s = layout_with_panels(&bounds);
+    let before = panel_origins(&s);
+    let err = s.execute("layout.distribute", json!({ "sheet_id": "lay1", "axis": "horizontal", "mode": "even_span" })).unwrap_err();
+    assert_eq!(err.code, ErrorCode::BadInput);
+    assert_eq!(err.details, Some(json!({ "pointer": "/axis" })));
+    assert_eq!(panel_origins(&s), before);
+}

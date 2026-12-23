@@ -7,13 +7,35 @@ use std::fmt::Write as _;
 
 use skrifa::MetadataProvider;
 use skrifa::raw::TableProvider;
-use skrifa::raw::types::Tag;
+use skrifa::raw::collections::IntSet;
+use skrifa::raw::tables::glyf::Glyph;
+use skrifa::raw::types::{GlyphId, Tag};
 
 const CMAP_TAG: Tag = Tag::new(b"cmap");
 const OS2_TAG: Tag = Tag::new(b"OS/2");
 const HEAD_TAG: Tag = Tag::new(b"head");
 const CFF_TAG: Tag = Tag::new(b"CFF ");
 const CFF2_TAG: Tag = Tag::new(b"CFF2");
+const GLYF_TAG: Tag = Tag::new(b"glyf");
+const LOCA_TAG: Tag = Tag::new(b"loca");
+const POST_TAG: Tag = Tag::new(b"post");
+
+/// Tables that decide kerning, ligatures and mark placement. They refer to glyphs by number.
+const LAYOUT_TAGS: [Tag; 5] = [Tag::new(b"GSUB"), Tag::new(b"GPOS"), Tag::new(b"GDEF"), Tag::new(b"BASE"), Tag::new(b"kern")];
+
+/// Tables copied unchanged by [`subset_keeping_layout`].
+const KEPT_TAGS: [Tag; 10] = [
+    Tag::new(b"hhea"),
+    Tag::new(b"hmtx"),
+    Tag::new(b"maxp"),
+    Tag::new(b"vhea"),
+    Tag::new(b"vmtx"),
+    Tag::new(b"cvt "),
+    Tag::new(b"fpgm"),
+    Tag::new(b"prep"),
+    Tag::new(b"gasp"),
+    Tag::new(b"name"),
+];
 
 /// Hard upper bound on assembled SFNT output size (64 MiB).
 const MAX_EMBEDDED_FONT_BYTES: usize = 64 << 20;
@@ -85,9 +107,11 @@ pub fn font_embedding_permission(sfnt_bytes: &[u8], face_index: u32) -> Option<F
 ///
 /// - Returns `None` when the font is unreadable or `OS/2.fsType` forbids outline embedding.
 /// - Returns the whole face (`subset: false`) when bit 8 (`0x0100`, No Subsetting) is set, when
-///   `chars` is empty, or when the subsetter cannot process the face's outlines.
-/// - Otherwise returns a minimal valid SFNT containing only the glyphs of `chars` plus `.notdef`,
-///   a freshly generated `cmap` (format 4 BMP and format 12 when needed), and a patched `OS/2` table.
+///   `chars` is empty, when the subsetter cannot process the face's outlines, or when a CFF face has
+///   kerning, ligature or mark-placement tables, which its subset could not keep.
+/// - Otherwise returns a valid SFNT with only the outlines that text made of `chars` can use, plus
+///   `.notdef`, a freshly generated `cmap` (format 4 BMP and format 12 when needed), and a patched
+///   `OS/2` table. TrueType faces keep their layout tables, so text is spaced as with the whole face.
 #[must_use]
 pub fn embed_font_subset(sfnt_bytes: &[u8], face_index: u32, chars: &[char]) -> Option<EmbeddedFont> {
     let font = skrifa::FontRef::from_index(sfnt_bytes, face_index).ok()?;
@@ -102,7 +126,13 @@ pub fn embed_font_subset(sfnt_bytes: &[u8], face_index: u32, chars: &[char]) -> 
             if chars.is_empty() {
                 return whole();
             }
-            match subset_sfnt(sfnt_bytes, face_index, &font, chars) {
+            let has_layout = LAYOUT_TAGS.iter().any(|&tag| font.table_data(tag).is_some());
+            let subset = match (has_layout, cff) {
+                (false, _) => subset_sfnt(sfnt_bytes, face_index, &font, chars),
+                (true, false) => subset_keeping_layout(&font, chars).map(|data| (data, false)),
+                (true, true) => None,
+            };
+            match subset {
                 Some((data, sub_cff)) => Some(EmbeddedFont { data, cff: sub_cff, subset: true }),
                 None => whole(),
             }
@@ -151,6 +181,72 @@ fn collect_tables<'a>(font: &skrifa::FontRef<'a>) -> Vec<(Tag, Cow<'a, [u8]>)> {
         .iter()
         .filter_map(|rec| font.table_data(rec.tag()).map(|d| (rec.tag(), Cow::Borrowed(d.as_bytes()))))
         .collect()
+}
+
+/// Subset a TrueType face without renumbering its glyphs, so that its layout tables stay valid.
+///
+/// Every glyph that a substitution or a composite outline can reach from `chars` keeps its outline;
+/// all others become empty. Returns `None` when a table cannot be read.
+fn subset_keeping_layout(font: &skrifa::FontRef<'_>, chars: &[char]) -> Option<Vec<u8>> {
+    let (glyf, loca, num_glyphs) = (font.glyf().ok()?, font.loca(None).ok()?, font.maxp().ok()?.num_glyphs());
+    let charmap = font.charmap();
+    let mut map: Vec<(u32, u16)> = chars
+        .iter()
+        .filter_map(|&ch| {
+            let gid = u16::try_from(charmap.map(ch)?.to_u32()).ok().filter(|&g| g != 0 && g < num_glyphs)?;
+            Some((u32::from(ch), gid))
+        })
+        .collect();
+    map.sort_unstable();
+    map.dedup_by_key(|m| m.0);
+    if map.is_empty() {
+        return None;
+    }
+
+    let mut keep: IntSet<GlyphId> = IntSet::empty();
+    let _ = keep.insert(GlyphId::NOTDEF);
+    keep.extend(map.iter().map(|&(_, gid)| GlyphId::from(gid)));
+    if font.table_data(Tag::new(b"GSUB")).is_some() {
+        font.gsub().ok()?.closure_glyphs_with_num_glyphs(&IntSet::all(), &mut keep, u32::from(num_glyphs)).ok()?;
+    }
+    let mut pending: Vec<GlyphId> = keep.iter().collect();
+    while let Some(gid) = pending.pop() {
+        if let Some(Glyph::Composite(composite)) = loca.get(gid, &glyf)?.into_glyph() {
+            pending.extend(composite.components().map(|c| c.glyph).filter(|&part| keep.insert(part)));
+        }
+    }
+
+    let outlines = font.table_data(GLYF_TAG)?.as_bytes();
+    let mut new_glyf: Vec<u8> = Vec::new();
+    let mut new_loca: Vec<u8> = Vec::with_capacity((usize::from(num_glyphs) + 1) * 4);
+    for gid in 0..num_glyphs {
+        new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
+        if keep.contains(GlyphId::from(gid)) {
+            let idx = usize::from(gid);
+            let (start, end) = (usize::try_from(loca.get_raw(idx)?).ok()?, usize::try_from(loca.get_raw(idx + 1)?).ok()?);
+            new_glyf.extend_from_slice(outlines.get(start..end)?);
+            new_glyf.resize(new_glyf.len().next_multiple_of(4), 0);
+        }
+    }
+    new_loca.extend_from_slice(&u32::try_from(new_glyf.len()).ok()?.to_be_bytes());
+
+    let mut head = font.table_data(HEAD_TAG)?.as_bytes().to_vec();
+    head.get_mut(50..52)?.copy_from_slice(&1i16.to_be_bytes()); // indexToLocFormat: 32-bit offsets
+    let mut tables: Vec<(Tag, Cow<'_, [u8]>)> =
+        KEPT_TAGS.iter().chain(&LAYOUT_TAGS).filter_map(|&tag| font.table_data(tag).map(|data| (tag, Cow::Borrowed(data.as_bytes())))).collect();
+    tables.push((HEAD_TAG, Cow::Owned(head)));
+    tables.push((GLYF_TAG, Cow::Owned(new_glyf)));
+    tables.push((LOCA_TAG, Cow::Owned(new_loca)));
+    tables.push((CMAP_TAG, Cow::Owned(build_cmap(&map)?)));
+    if let Some(os2) = font.table_data(OS2_TAG) {
+        tables.push((OS2_TAG, Cow::Owned(patch_os2_char_range(os2.as_bytes(), &map))));
+    }
+    if let Some(header) = font.table_data(POST_TAG).and_then(|post| post.as_bytes().get(..32)) {
+        let mut post = header.to_vec();
+        post.get_mut(..4)?.copy_from_slice(&0x0003_0000u32.to_be_bytes()); // version 3: no glyph names
+        tables.push((POST_TAG, Cow::Owned(post)));
+    }
+    assemble_sfnt(font.table_directory.sfnt_version(), tables)
 }
 
 fn subset_sfnt(sfnt_bytes: &[u8], face_index: u32, font: &skrifa::FontRef<'_>, chars: &[char]) -> Option<(Vec<u8>, bool)> {
@@ -419,6 +515,53 @@ mod tests {
         assert!(embed_font_subset(&restricted_ttf, 0, &['A']).is_none());
         let bitmap_ttf = patch_os2_fs_type(&base_ttf, 0x0200);
         assert!(embed_font_subset(&bitmap_ttf, 0, &['A']).is_none());
+    }
+
+    #[test]
+    fn subset_keeps_kerning_and_substitutions_but_only_reachable_outlines() {
+        use harfrust::{Direction, Feature, ShapeOptions, ShaperFont};
+
+        // `A` and `V` are kerned; tabular figures replace `1` (glyph 3) with glyph 4, which has no character of its own.
+        let whole = with_triangle_outlines(&curvebook_testkit::sfnt::kern_and_tnum_sfnt());
+        let shape = |sfnt: &[u8], text: &str| -> Vec<(u32, i32)> {
+            let font = harfrust::Font::new(std::sync::Arc::new(sfnt.to_vec()) as std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>, 0).expect("font");
+            let mut buf = harfrust::Buffer::new();
+            buf.push_str(text);
+            buf.set_direction(Direction::LeftToRight);
+            buf.guess_segment_properties();
+            let features = [Feature::new(harfrust::Tag::new(b"tnum"), 1, ..)];
+            harfrust::shape(&ShaperFont::new(&font), &mut buf, ShapeOptions::new().features(&features)).expect("shape");
+            buf.glyph_infos().iter().zip(buf.glyph_positions()).map(|(i, p)| (i.glyph_id, p.x_advance)).collect()
+        };
+        assert_eq!(shape(&whole, "AV1"), vec![(1, 530), (2, 620), (4, 600)]);
+
+        let sub = embed_font_subset(&whole, 0, &['A', 'V', '1']).expect("subset");
+        assert!(sub.subset);
+        assert_eq!(shape(&sub.data, "AV1"), shape(&whole, "AV1"));
+
+        let sub = embed_font_subset(&whole, 0, &['1']).expect("subset");
+        assert_eq!(sfnt_checksum(&sub.data), 0xB1B0_AFBA);
+        let font = skrifa::FontRef::new(&sub.data).expect("font");
+        let (loca, glyf) = (font.loca(None).expect("loca"), font.glyf().expect("glyf"));
+        let outlined: Vec<u32> = (0..5).filter(|&g| loca.get(g.into(), &glyf).expect("entry").glyph().is_some()).collect();
+        assert_eq!(outlined, vec![0, 3, 4], "only .notdef, `1` and its tabular form");
+        assert!(font.charmap().map('A').is_none());
+    }
+
+    /// Give every glyph of a font without outlines the same triangle.
+    fn with_triangle_outlines(sfnt: &[u8]) -> Vec<u8> {
+        let font = skrifa::FontRef::new(sfnt).expect("font");
+        let mut outline: Vec<u8> = [1i16, 0, 0, 100, 100, 2, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+        outline.extend([0x01; 3]); // three on-curve points with 16-bit deltas
+        outline.extend([0i16, 100, 0, 0, 0, 100].iter().flat_map(|v| v.to_be_bytes()));
+        outline.resize(outline.len().next_multiple_of(4), 0);
+        let count = usize::from(font.maxp().expect("maxp").num_glyphs());
+        let loca: Vec<u8> = (0..=count).flat_map(|i| u16::try_from(i * outline.len() / 2).expect("offset").to_be_bytes()).collect();
+        let mut tables = super::collect_tables(&font);
+        tables.retain(|(tag, _)| *tag != super::GLYF_TAG && *tag != super::LOCA_TAG);
+        tables.push((super::GLYF_TAG, outline.repeat(count).into()));
+        tables.push((super::LOCA_TAG, loca.into()));
+        super::assemble_sfnt(font.table_directory.sfnt_version(), tables).expect("assemble")
     }
 
     #[test]

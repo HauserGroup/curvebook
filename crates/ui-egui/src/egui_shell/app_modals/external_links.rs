@@ -36,6 +36,8 @@ pub struct RelinkExternalSourceState {
     pub target_mode: XlsxTargetMode,
     pub selected_table: Option<String>,
     pub selected_defined_name: Option<String>,
+    /// Worksheet that scopes [`Self::selected_defined_name`]; `None` for a workbook-wide name.
+    pub selected_defined_name_scope: Option<String>,
     pub selected_sheet: String,
     pub cell_range_draft: String,
     pub include_totals_row: bool,
@@ -75,16 +77,57 @@ pub fn resolve_external_link_display_path(app: &UiApp, source: &LinkSource) -> O
     if let Some(proj_dir) = app.session().file_path().and_then(|fp| fp.parent())
         && let Some(rel) = source.external_relative_path()
         && let Some(cand) = join_relative_candidate(proj_dir, rel)
-        && curvebook_platform::fs::FileFingerprint::capture(&cand).ok().flatten().is_some()
+        && cand.is_file()
     {
         return Some(cand.to_string_lossy().into_owned());
     }
     Some(raw.to_owned())
 }
 
+/// How long a cached authorization answer may outlive a file being moved outside the app.
+const LINK_AUTH_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Per-frame memo for [`is_external_link_authorized`], valid for one document revision, project
+/// file and set of grants.
+#[derive(Debug, Default)]
+pub struct LinkAuthCache {
+    mutation_seq: u64,
+    project_file: Option<PathBuf>,
+    granted: BTreeSet<PathBuf>,
+    computed_at: Option<std::time::Instant>,
+    answers: std::collections::BTreeMap<(String, Option<String>), bool>,
+}
+
 /// Return `true` when `source` is an external link whose resolved path is already authorized in `app`.
+///
+/// Called while painting, so the filesystem lookups behind the answer are memoized.
 #[must_use]
 pub fn is_external_link_authorized(app: &UiApp, source: &LinkSource) -> bool {
+    let Some(raw) = source.external_path() else {
+        return false;
+    };
+    let Ok(mut cache) = app.external_link_watch.0.auth_cache.lock() else {
+        return probe_external_link_authorized(app, source);
+    };
+    let granted = app.session().authorized_external_link_paths();
+    let fresh = cache.mutation_seq == app.mutation_seq()
+        && cache.project_file.as_deref() == app.session().file_path()
+        && cache.granted == *granted
+        && cache.computed_at.is_some_and(|at| at.elapsed() < LINK_AUTH_CACHE_TTL);
+    if !fresh {
+        *cache = LinkAuthCache {
+            mutation_seq: app.mutation_seq(),
+            project_file: app.session().file_path().map(Path::to_path_buf),
+            granted: granted.clone(),
+            computed_at: Some(std::time::Instant::now()),
+            answers: std::collections::BTreeMap::new(),
+        };
+    }
+    let key = (raw.to_owned(), source.external_relative_path().map(str::to_owned));
+    *cache.answers.entry(key).or_insert_with(|| probe_external_link_authorized(app, source))
+}
+
+fn probe_external_link_authorized(app: &UiApp, source: &LinkSource) -> bool {
     let Some(path_str) = resolve_external_link_display_path(app, source) else {
         return false;
     };
@@ -148,6 +191,10 @@ pub fn build_relink_external_source_modal(doc: &ProjectDocument, sheet_id: &Shee
                     (XlsxTargetMode::WorksheetRange, None, None, sheet_name.clone(), cell_range.clone().unwrap_or_default(), false)
                 }
             };
+            let selected_defined_name_scope = match target {
+                XlsxLinkTarget::DefinedName { scope_sheet, .. } => scope_sheet.clone(),
+                XlsxLinkTarget::Table { .. } | XlsxLinkTarget::WorksheetRange { .. } => None,
+            };
             RelinkExternalSourceState {
                 sheet_id: ds.id.clone(),
                 region_id: reg.id.clone(),
@@ -156,6 +203,7 @@ pub fn build_relink_external_source_modal(doc: &ProjectDocument, sheet_id: &Shee
                 target_mode,
                 selected_table,
                 selected_defined_name,
+                selected_defined_name_scope,
                 selected_sheet,
                 cell_range_draft,
                 include_totals_row,
@@ -173,6 +221,7 @@ pub fn build_relink_external_source_modal(doc: &ProjectDocument, sheet_id: &Shee
             target_mode: XlsxTargetMode::WorksheetRange,
             selected_table: None,
             selected_defined_name: None,
+            selected_defined_name_scope: None,
             selected_sheet: String::new(),
             cell_range_draft: String::new(),
             include_totals_row: false,
@@ -263,6 +312,7 @@ pub(super) fn render_relink_external_source_body(
                                 && let Some(first) = state.discovered_names.first()
                             {
                                 state.selected_defined_name = Some(first.name.clone());
+                                state.selected_defined_name_scope = first.scope_sheet.clone();
                             }
                         }
                         Err(err) => state.inspect_error = Some(err.to_string()),
@@ -336,7 +386,8 @@ pub(super) fn render_relink_external_source_body(
                     let names = state.discovered_names.clone();
                     ui.horizontal_wrapped(|row| {
                         for (idx, dn) in names.iter().enumerate() {
-                            let active = state.selected_defined_name.as_deref() == Some(dn.name.as_str());
+                            let active = state.selected_defined_name.as_deref() == Some(dn.name.as_str())
+                                && state.selected_defined_name_scope == dn.scope_sheet;
                             let lbl = format!("{} ({}!{})", dn.name, dn.sheet_name, dn.ref_range);
                             let resp = choice_pill(row, tokens, &lbl, active, true);
                             FormCtx::modal(row, tokens, meta).record_modal(
@@ -349,6 +400,7 @@ pub(super) fn render_relink_external_source_body(
                             );
                             if resp.clicked() {
                                 state.selected_defined_name = Some(dn.name.clone());
+                                state.selected_defined_name_scope = dn.scope_sheet.clone();
                             }
                         }
                     });
@@ -360,6 +412,7 @@ pub(super) fn render_relink_external_source_body(
                 record_modal_input(ui, &resp, meta, "dialog.relink.defined_name", lbl, &draft, true);
                 if resp.changed() {
                     state.selected_defined_name = (!draft.trim().is_empty()).then_some(draft);
+                    state.selected_defined_name_scope = None;
                 }
             }
             XlsxTargetMode::WorksheetRange => {
@@ -435,6 +488,9 @@ pub(super) fn emit_relink_external_source_commit(state: &RelinkExternalSourceSta
             XlsxTargetMode::DefinedName => {
                 if let Some(ref name) = state.selected_defined_name {
                     params.insert(String::from("xlsx_defined_name"), json!(name.trim()));
+                    if let Some(ref scope) = state.selected_defined_name_scope {
+                        params.insert(String::from("xlsx_defined_name_scope"), json!(scope));
+                    }
                 }
             }
             XlsxTargetMode::WorksheetRange => {

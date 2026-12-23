@@ -530,6 +530,27 @@ impl DistributeAxis {
             Self::Vertical => "vertical",
         }
     }
+
+    const fn across(self) -> Self {
+        match self {
+            Self::Horizontal => Self::Vertical,
+            Self::Vertical => Self::Horizontal,
+        }
+    }
+
+    const fn start(self, b: RectPt) -> f64 {
+        match self {
+            Self::Horizontal => b.x,
+            Self::Vertical => b.y,
+        }
+    }
+
+    const fn extent(self, b: RectPt) -> f64 {
+        match self {
+            Self::Horizontal => b.width,
+            Self::Vertical => b.height,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -606,125 +627,107 @@ pub(crate) fn exec_layout_distribute(ctx: &mut Ctx<'_>, params: LayoutDistribute
         target_indices.extend(0..candidate_spec.items.len());
     }
 
-    let axis_start = |b: RectPt| match axis {
-        DistributeAxis::Horizontal => b.x,
-        DistributeAxis::Vertical => b.y,
-    };
-    let axis_extent = |b: RectPt| match axis {
-        DistributeAxis::Horizontal => b.width,
-        DistributeAxis::Vertical => b.height,
-    };
-
-    // Sort target panels deterministically along the active axis.
-    target_indices.sort_by(|&a, &b| {
-        let sa = candidate_spec.items.get(a).map_or(0.0, |it| axis_start(layout_item_bounds_ref(it)));
-        let sb = candidate_spec.items.get(b).map_or(0.0, |it| axis_start(layout_item_bounds_ref(it)));
-        sa.total_cmp(&sb).then_with(|| a.cmp(&b))
-    });
+    let bounds_of = |idx: usize| candidate_spec.items.get(idx).map_or(RectPt::new(0.0, 0.0, 0.0, 0.0), layout_item_bounds_ref);
+    // Without an explicit selection, a grid is distributed row by row (or column by column).
+    let mut bands = if params.panel_indices.is_some() { vec![target_indices.clone()] } else { distribute_bands(&target_indices, axis, bounds_of) };
+    for band in &mut bands {
+        band.sort_by(|&a, &b| axis.start(bounds_of(a)).total_cmp(&axis.start(bounds_of(b))).then_with(|| a.cmp(&b)));
+    }
 
     let count = target_indices.len();
     let min_panels = match mode {
         DistributeMode::EvenSpan => 3,
         DistributeMode::FixedGap(_) => 2,
     };
-    if count < min_panels {
-        let existing_gap = if count == 2 {
-            let (Some(first_idx), Some(second_idx)) = (target_indices.first().copied(), target_indices.get(1).copied()) else {
-                return Ok(CommandOutcome::read_only(
-                    "layout.distribute",
-                    format!("fewer than {min_panels} panel(s) to distribute on layout `{id}`"),
-                    json!({ "sheet_id": id.as_str(), "axis": axis.as_str(), "mode": mode.as_str(), "moved_panels": 0, "panel_count": count, "gap_pt": 0.0, "panels": [] }),
-                ));
-            };
-            let b0 = candidate_spec.items.get(first_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-            let b1 = candidate_spec.items.get(second_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-            axis_start(b1) - (axis_start(b0) + axis_extent(b0))
-        } else {
-            0.0
+    let mut plans: Vec<(Vec<usize>, f64)> = Vec::new();
+    for band in bands.iter().filter(|b| b.len() >= min_panels) {
+        let gap = match mode {
+            DistributeMode::FixedGap(gap) => gap,
+            DistributeMode::EvenSpan => even_span_gap(band, axis, bounds_of),
+        };
+        if gap < -1e-6 {
+            return Err(bad_input_ptr(
+                "/axis",
+                format!(
+                    "the panels are {:.1} pt too wide in total to be spread along the {} axis without overlapping",
+                    -gap * (band.len() - 1) as f64,
+                    axis.as_str()
+                ),
+            )
+            .with_remediation("Make the panels smaller, move the outer ones apart, or set a `fixed_gap`."));
+        }
+        plans.push((band.clone(), gap));
+    }
+    let Some(gap_pt) = plans.first().map(|(_, gap)| *gap) else {
+        let gap_pt = match target_indices.as_slice() {
+            [a, b] => {
+                let (first, second) = if axis.start(bounds_of(*a)) <= axis.start(bounds_of(*b)) { (*a, *b) } else { (*b, *a) };
+                axis.start(bounds_of(second)) - axis.start(bounds_of(first)) - axis.extent(bounds_of(first))
+            }
+            _ => 0.0,
         };
         return Ok(CommandOutcome::read_only(
             "layout.distribute",
-            format!("no gaps changed on layout `{id}` ({count} panel(s) for `{}`)", mode.as_str()),
+            format!("no gaps changed on layout `{id}`: `{}` needs at least {min_panels} panels side by side", mode.as_str()),
             json!({
                 "sheet_id": id.as_str(),
                 "axis": axis.as_str(),
                 "mode": mode.as_str(),
                 "moved_panels": 0,
                 "panel_count": count,
-                "gap_pt": existing_gap,
+                "gap_pt": gap_pt,
                 "panels": [],
             }),
         ));
-    }
-
-    let (Some(&first_idx), Some(&last_idx)) = (target_indices.first(), target_indices.last()) else {
-        return Ok(CommandOutcome::read_only(
-            "layout.distribute",
-            format!("no panels to distribute on layout `{id}`"),
-            json!({ "sheet_id": id.as_str(), "axis": axis.as_str(), "mode": mode.as_str(), "moved_panels": 0, "panel_count": 0, "gap_pt": 0.0, "panels": [] }),
-        ));
-    };
-    let first_bounds = candidate_spec.items.get(first_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-    let last_bounds = candidate_spec.items.get(last_idx).map(layout_item_bounds_ref).unwrap_or(RectPt::new(0.0, 0.0, 0.0, 0.0));
-    let first_start = axis_start(first_bounds);
-    let last_end = axis_start(last_bounds) + axis_extent(last_bounds);
-
-    let effective_gap_pt = match mode {
-        DistributeMode::EvenSpan => {
-            let sum_extents: f64 =
-                target_indices.iter().filter_map(|&idx| candidate_spec.items.get(idx)).map(|it| axis_extent(layout_item_bounds_ref(it))).sum();
-            ((last_end - first_start) - sum_extents) / ((count - 1) as f64)
-        }
-        DistributeMode::FixedGap(gap) => gap,
     };
 
-    let mut cursor = first_start + axis_extent(first_bounds) + effective_gap_pt;
     let mut moved_panels: usize = 0;
     let mut panel_summaries = Vec::with_capacity(count);
-
-    for (order_pos, &idx) in target_indices.iter().enumerate() {
-        let Some(item) = candidate_spec.items.get_mut(idx) else {
-            continue;
-        };
-        let bounds = layout_item_bounds_mut(item);
-        let is_anchored_first = order_pos == 0;
-        let is_anchored_last_even = matches!(mode, DistributeMode::EvenSpan) && order_pos + 1 == count;
-        if !is_anchored_first && !is_anchored_last_even {
-            let old_start = axis_start(*bounds);
-            if (cursor - old_start).abs() > 1e-6 {
+    for (band, gap) in &plans {
+        let mut cursor: Option<f64> = None;
+        for (order_pos, &idx) in band.iter().enumerate() {
+            let Some(item) = candidate_spec.items.get_mut(idx) else {
+                continue;
+            };
+            let bounds = layout_item_bounds_mut(item);
+            let is_anchored_last_even = matches!(mode, DistributeMode::EvenSpan) && order_pos + 1 == band.len();
+            if let Some(start) = cursor
+                && !is_anchored_last_even
+                && (start - axis.start(*bounds)).abs() > 1e-6
+            {
                 match axis {
-                    DistributeAxis::Horizontal => bounds.x = cursor,
-                    DistributeAxis::Vertical => bounds.y = cursor,
+                    DistributeAxis::Horizontal => bounds.x = start,
+                    DistributeAxis::Vertical => bounds.y = start,
                 }
                 moved_panels = moved_panels.saturating_add(1);
             }
-            cursor += axis_extent(*bounds) + effective_gap_pt;
+            cursor = Some(axis.start(*bounds) + axis.extent(*bounds) + gap);
+            let b_after = *bounds;
+            panel_summaries.push(json!({
+                "panel_index": idx,
+                "panel_id": item.id(),
+                "x": b_after.x,
+                "y": b_after.y,
+                "width": b_after.width,
+                "height": b_after.height,
+            }));
         }
-        let b_after = *bounds;
-        let pid = item.id().to_owned();
-        panel_summaries.push(json!({
-            "panel_index": idx,
-            "panel_id": pid,
-            "x": b_after.x,
-            "y": b_after.y,
-            "width": b_after.width,
-            "height": b_after.height,
-        }));
     }
 
+    let payload = json!({
+        "sheet_id": id.as_str(),
+        "axis": axis.as_str(),
+        "mode": mode.as_str(),
+        "moved_panels": moved_panels,
+        "panel_count": count,
+        "gap_pt": gap_pt,
+        "panels": panel_summaries,
+    });
     if moved_panels == 0 {
         return Ok(CommandOutcome::read_only(
             "layout.distribute",
-            format!("panels on layout `{id}` are already distributed ({:.2} pt gap)", effective_gap_pt),
-            json!({
-                "sheet_id": id.as_str(),
-                "axis": axis.as_str(),
-                "mode": mode.as_str(),
-                "moved_panels": 0,
-                "panel_count": count,
-                "gap_pt": effective_gap_pt,
-                "panels": panel_summaries,
-            }),
+            format!("panels on layout `{id}` are already distributed ({gap_pt:.2} pt gap)"),
+            payload,
         ));
     }
 
@@ -732,20 +735,49 @@ pub(crate) fn exec_layout_distribute(ctx: &mut Ctx<'_>, params: LayoutDistribute
     let oob_warnings = collect_layout_out_of_bounds_warnings(&candidate_spec);
     require_layout_sheet_mut(&mut ctx.session.doc, &id)?.spec = candidate_spec;
 
+    let distributed: usize = plans.iter().map(|(band, _)| band.len()).sum();
     Ok(CommandOutcome::mutated(
         "layout.distribute",
-        format!("distributed {count} panel(s) along {} axis on layout `{id}` ({:.2} pt gap)", axis.as_str(), effective_gap_pt),
-        json!({
-            "sheet_id": id.as_str(),
-            "axis": axis.as_str(),
-            "mode": mode.as_str(),
-            "moved_panels": moved_panels,
-            "panel_count": count,
-            "gap_pt": effective_gap_pt,
-            "panels": panel_summaries,
-        }),
+        format!("distributed {distributed} panel(s) along {} axis on layout `{id}` ({gap_pt:.2} pt gap)", axis.as_str()),
+        payload,
     )
     .with_warnings(oob_warnings))
+}
+
+/// Gap that spreads `band` evenly between its first and last panel; negative when they do not fit.
+fn even_span_gap(band: &[usize], axis: DistributeAxis, bounds_of: impl Fn(usize) -> RectPt) -> f64 {
+    let (Some(&first), Some(&last)) = (band.first(), band.last()) else {
+        return 0.0;
+    };
+    let span = axis.start(bounds_of(last)) + axis.extent(bounds_of(last)) - axis.start(bounds_of(first));
+    let occupied: f64 = band.iter().map(|&idx| axis.extent(bounds_of(idx))).sum();
+    (span - occupied) / band.len().saturating_sub(1).max(1) as f64
+}
+
+/// Group panels that sit side by side along `axis`: rows for a horizontal axis, columns for a vertical one.
+///
+/// Two panels share a band when they overlap across the axis by at least half of the smaller one.
+/// When no two panels do, as in a staircase, all of them form one band.
+fn distribute_bands(indices: &[usize], axis: DistributeAxis, bounds_of: impl Fn(usize) -> RectPt) -> Vec<Vec<usize>> {
+    let cross = axis.across();
+    let mut order = indices.to_vec();
+    order.sort_by(|&a, &b| cross.start(bounds_of(a)).total_cmp(&cross.start(bounds_of(b))).then_with(|| a.cmp(&b)));
+    let mut bands: Vec<(RectPt, Vec<usize>)> = Vec::new();
+    for idx in order {
+        let b = bounds_of(idx);
+        let shares_band = |lead: &RectPt| {
+            let overlap = (cross.start(*lead) + cross.extent(*lead)).min(cross.start(b) + cross.extent(b)) - cross.start(*lead).max(cross.start(b));
+            overlap > 0.0 && overlap >= 0.5 * cross.extent(*lead).min(cross.extent(b))
+        };
+        match bands.iter_mut().find(|(lead, _)| shares_band(lead)) {
+            Some((_, members)) => members.push(idx),
+            None => bands.push((b, vec![idx])),
+        }
+    }
+    if bands.iter().all(|(_, members)| members.len() < 2) {
+        return vec![indices.to_vec()];
+    }
+    bands.into_iter().map(|(_, members)| members).collect()
 }
 
 /// Fit a natural `(nat_w, nat_h)` rectangle into `cell` preserving native size if it fits or

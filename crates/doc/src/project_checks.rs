@@ -27,9 +27,6 @@ pub(crate) fn validate_linked_regions(regions: &[LinkedDataRegion]) -> Result<()
         }
         validate_title(&region.id)?;
         validate_title(&region.provenance_summary)?;
-        if let Some(ts) = &region.last_refreshed_at {
-            validate_title(ts)?;
-        }
         if let Some(digest) = &region.source_digest {
             validate_title(digest)?;
         }

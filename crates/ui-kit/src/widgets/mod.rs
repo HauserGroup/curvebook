@@ -83,7 +83,8 @@ pub use buttons::{egui_button, role_colors};
 
 pub use choices_tabs::{ChoiceRowSpec, choice_row, choice_row_with_definition};
 pub use choices_tabs::{
-    MAX_SEGMENTED_OPTIONS, ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control, underline_tab_bar,
+    MAX_SEGMENTED_OPTIONS, ModalUnderlineTabSpec, SegmentedOption, UnderlineTabSpec, modal_underline_tab_bar, segmented_control,
+    segmented_control_with_rects, underline_tab_bar,
 };
 
 use modal_kit::record_visible_viewport_ranked;

@@ -8,8 +8,11 @@ use std::time::Duration;
 use crate::scan_util::sync_generated_file;
 
 const SRC_REL: &str = "crates/ui-egui/src/menus/ui_commands.rs";
-const ACTION_RANK_REL: &str = "crates/ui-kit/src/action_rank.rs";
-const ACTION_RANK_REEXPORT: &str = "pub use curvebook_ui_kit::ActionRank;";
+/// Re-exports replaced by the source of the module they name, in order (the first contains the second).
+const INLINED_MODULES: [(&str, &str); 2] = [
+    ("pub use super::ui_command_spec::{ActionRank, HeadlessReach, UiCommandSpec};", "crates/ui-egui/src/menus/ui_command_spec.rs"),
+    ("pub use curvebook_ui_kit::ActionRank;", "crates/ui-kit/src/action_rank.rs"),
+];
 const DST_REL: &str = "crates/mcp/src/ui_catalog.rs";
 
 const HEADER: &str = "\
@@ -22,13 +25,14 @@ const HEADER: &str = "\
 pub fn run(root: &Path, check: bool) -> Result<(), String> {
     let src_path = root.join(SRC_REL);
     let dst_path = root.join(DST_REL);
-    let src = std::fs::read_to_string(&src_path).map_err(|e| format!("{SRC_REL}: {e}"))?;
-    let src = if src.contains(ACTION_RANK_REEXPORT) {
-        let rank_src = std::fs::read_to_string(root.join(ACTION_RANK_REL)).map_err(|e| format!("{ACTION_RANK_REL}: {e}"))?;
-        src.replace(ACTION_RANK_REEXPORT, strip_leading_inner_doc(&rank_src).trim_end())
-    } else {
-        src
-    };
+    let mut src = std::fs::read_to_string(&src_path).map_err(|e| format!("{SRC_REL}: {e}"))?;
+    for (reexport, module_rel) in INLINED_MODULES {
+        if !src.contains(reexport) {
+            return Err(format!("{SRC_REL}: expected `{reexport}` to inline `{module_rel}`"));
+        }
+        let module_src = std::fs::read_to_string(root.join(module_rel)).map_err(|e| format!("{module_rel}: {e}"))?;
+        src = src.replace(reexport, strip_leading_inner_doc(&module_src).trim_end());
+    }
     let raw = render_catalog(&src)?;
     let formatted = rustfmt(root, &raw)?;
     sync_generated_file(&dst_path, &formatted, check, "ui-commands")?;

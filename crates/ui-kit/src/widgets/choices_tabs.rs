@@ -250,8 +250,25 @@ pub fn segmented_control(
     enabled: bool,
     z_layer: ZLayer,
 ) -> Option<usize> {
+    segmented_control_with_rects(ui, tokens, meta, options, selected, enabled, z_layer).0
+}
+
+/// [`segmented_control`] that also returns each segment's rectangle, for callers that align
+/// companion widgets under individual segments.
+///
+/// The list is empty when no segment track was laid out: no options, the vertical fallback for more
+/// than 4 options, or a row scrolled out of view.
+pub fn segmented_control_with_rects(
+    ui: &mut Ui,
+    tokens: &Tokens,
+    meta: &mut FrameInspectMeta,
+    options: &[SegmentedOption<'_>],
+    selected: usize,
+    enabled: bool,
+    z_layer: ZLayer,
+) -> (Option<usize>, Vec<Rect>) {
     if options.is_empty() {
-        return None;
+        return (None, Vec::new());
     }
     let m = tokens.metrics;
     let tooltip_mode = if z_layer == ZLayer::ModalDialog { TooltipMode::ModalAlwaysOpen } else { TooltipMode::Standard };
@@ -284,7 +301,7 @@ pub fn segmented_control(
                 clicked = Some(idx);
             }
         }
-        return clicked;
+        return (clicked, Vec::new());
     }
     let count = options.len();
     let total_w = ui.available_width().max(m.min_hit_target_pt * (count as f32) + m.space_xs);
@@ -293,7 +310,7 @@ pub fn segmented_control(
     let row_top = ui.cursor().top();
     if row_top >= vis_clip.bottom() || row_top + track_h <= vis_clip.top() {
         ui.allocate_space(Vec2::new(total_w, track_h));
-        return None;
+        return (None, Vec::new());
     }
     let (track_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, track_h), Sense::hover());
     let track_r = CornerRadius::same(m.radius_md);
@@ -339,6 +356,7 @@ pub fn segmented_control(
     let seg_r = nested_corner_radius(m.radius_md, m.space_xxs, tokens);
     let mut clicked = None;
     let mut focus_targets: Vec<(egui::Id, bool)> = Vec::with_capacity(count);
+    let mut seg_rects: Vec<Rect> = Vec::with_capacity(count);
     let mut cursor_x = inner.left();
     for (idx, opt) in options.iter().enumerate() {
         let opt_reason = opt.disabled_reason.map(str::trim).filter(|s| !s.is_empty());
@@ -350,6 +368,7 @@ pub fn segmented_control(
         let seg_right = if idx + 1 == count { inner.right().max(cursor_x + seg_w) } else { cursor_x + seg_w };
         let seg_rect = Rect::from_min_max(Pos2::new(cursor_x, inner.top()), Pos2::new(seg_right, inner.bottom()));
         cursor_x = seg_right;
+        seg_rects.push(seg_rect);
         let mut resp = ui.interact(
             seg_rect,
             ui.make_persistent_id(("egui_shell.seg", opt.widget_id)),
@@ -422,7 +441,7 @@ pub fn segmented_control(
     {
         clicked = Some(next_idx);
     }
-    clicked
+    (clicked, seg_rects)
 }
 
 /// Shared WAI-ARIA APG horizontal arrow / `Home` / `End` keyboard navigation helper for

@@ -236,6 +236,7 @@ fn remap_after_insert_columns(
             origin.coord.col = origin.coord.col.saturating_add(1);
         }
     }
+    ds.update_format_metadata(|fmt| fmt.map_columns(|c| Some(if c >= insert_idx { c.saturating_add(1) } else { c })));
     for region in &mut ds.linked_regions {
         if region.target_range.start.col >= insert_idx {
             region.target_range.start.col = region.target_range.start.col.saturating_add(1);

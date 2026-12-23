@@ -247,7 +247,8 @@ fn prepare_select_input(
         working.exclusion_notes = remap_rows(&working.exclusion_notes, &kept_indices);
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &kept_indices);
-        working.prune_stale_plate_well_origins();
+        working.update_format_metadata(|fmt| fmt.select_rows(&kept_indices));
+        working.prune_stale_cell_metadata();
         working
     } else {
         let mut keep_mask = vec![true; row_count];
@@ -291,7 +292,8 @@ fn prepare_explicit_mv_pivot(
         working.exclusion_notes = remap_rows(&working.exclusion_notes, &complete_rows);
         working.prune_stale_exclusion_notes();
         working.plate_well_origins = remap_rows(&working.plate_well_origins, &complete_rows);
-        working.prune_stale_plate_well_origins();
+        working.update_format_metadata(|fmt| fmt.select_rows(&complete_rows));
+        working.prune_stale_cell_metadata();
     }
     Ok(plan)
 }
@@ -524,7 +526,7 @@ fn finalize_select_output(input: SelectOutputInput) -> Result<TransformOutput, T
     out.exclusion_notes = projected_notes;
     out.prune_stale_exclusion_notes();
     out.plate_well_origins = projected_origins;
-    out.prune_stale_plate_well_origins();
+    out.prune_stale_cell_metadata();
 
     let mut summary_rows = vec![
         ("Original rows", ResultCell::Number { value: original_rows as f64, prefix: None, units: None }),
@@ -1074,7 +1076,8 @@ pub(crate) fn retain_sheet_columns_in_place(sheet: &mut DataSheet, selected: &[u
     sheet.exclusion_notes = remap_selected_column_coords(&sheet.exclusion_notes, selected, false);
     sheet.prune_stale_exclusion_notes();
     sheet.plate_well_origins = remap_selected_column_coords(&sheet.plate_well_origins, selected, false);
-    sheet.prune_stale_plate_well_origins();
+    sheet.update_format_metadata(|fmt| fmt.map_columns(|c| selected.iter().position(|&s| s == c)));
+    sheet.prune_stale_cell_metadata();
     Ok(())
 }
 

@@ -35,6 +35,7 @@ pub use async_raster::{CanvasAsyncWorkerStats, canvas_async_worker_busy, canvas_
 pub(super) use async_raster::{render_gallery_scene_thumbnail, resolve_cached_scene};
 pub use graph_overlays::resolve_live_equation_tex;
 pub use layout_hud::compute_ruler_ticks;
+pub(crate) use nudge::{flush_pending_nudge, take_pending_nudge_commands};
 pub use state::{
     ActiveUserGuideDrag, CanvasHoverReadout, CanvasPerSheetViewportState, CanvasSceneRenderSlot, DEFAULT_SCREEN_PPI, ImageGestureKind,
     ImageTransformGestureState, InlineTextBoxEditState, LayoutPanelDragState, actual_print_size_scale,
@@ -245,6 +246,12 @@ impl CanvasViewEguiState {
         }
     }
 
+    /// Whether an arrow-key nudge that moved something is still waiting for its pause.
+    #[must_use]
+    pub fn has_pending_nudge(&self) -> bool {
+        self.active_nudge.as_ref().is_some_and(|n| n.accum_dx_pt.abs() > 1e-9 || n.accum_dy_pt.abs() > 1e-9)
+    }
+
     /// Reconcile selected annotation, per-sheet saved selection, inline textbox editor,
     /// active drag/resize gesture, and context-menu target after removing annotation
     /// `removed_idx` from `sheet_id`.
@@ -272,6 +279,16 @@ impl CanvasViewEguiState {
                 self.image_gesture = None;
             } else if gesture.target_index > removed_idx {
                 gesture.target_index -= 1;
+            }
+        }
+        if let Some(nudge) = self.active_nudge.as_mut()
+            && let nudge::CanvasNudgeTarget::GraphAnnotation { sheet_id: nudged_sheet, ann_index } = &mut nudge.target
+            && nudged_sheet == sheet_id
+        {
+            if *ann_index == removed_idx {
+                self.active_nudge = None;
+            } else if *ann_index > removed_idx {
+                *ann_index -= 1;
             }
         }
         if let Some((menu_sheet_id, opt_idx, _, _)) = self.graph_context_menu.as_mut()

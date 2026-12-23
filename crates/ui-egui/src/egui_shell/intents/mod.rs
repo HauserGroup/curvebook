@@ -94,6 +94,8 @@ pub enum FitUserEquationIntent {
     Save { id: String, name: String, category: Option<String>, dsl_source: String, cloned_from_builtin: Option<String>, overwrite: bool },
     /// Delete a saved user equation via `fit.deleteUserEquation` and refresh the list.
     Delete { id: String },
+    /// Save the last deleted user equation again via `fit.saveUserEquation`.
+    RestoreDeleted,
     /// Clone a built-in equation into the user equation library via `fit.cloneBuiltinEquation` and load it.
     CloneBuiltin { builtin_id: String, new_id: Option<String>, new_name: Option<String>, overwrite: bool },
 }

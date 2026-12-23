@@ -87,7 +87,6 @@ fn aud_04_17_insert_rows_shifts_linked_regions_and_saturates_exclusion_notes() {
         target_range: rng((2, 1, 0), (3, 1, 0)),
         provenance_summary: String::from("existing"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     });
@@ -377,6 +376,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
     let mut header_row = Vec::new();
     let mut row_headers = Vec::new();
     let ctx_no_reparse = Stage2TargetContext {
+        has_titled_rows: false,
         target: &col,
         placement: &Ips::default(),
         filter: &rm_filter,
@@ -394,6 +394,7 @@ fn cb_1284_raw_fields_retention_drop_and_move_semantics() {
     // Stage 2 reparses LiteralText columns early (both normal and transposed) before returning grid.
     let default_filter = Ifs::default();
     let ctx_reparse = Stage2TargetContext {
+        has_titled_rows: false,
         target: &mv_cat,
         placement: &Ips::default(),
         filter: &default_filter,

@@ -102,9 +102,9 @@ pub(super) fn detect_bottom_banner(
         }
     }
 
-    let changed_files = &app.external_link_watch.0.changed_files;
-    if !changed_files.is_empty() && !app.external_link_watch.0.dismissed {
-        return Some(BottomBannerKind::ExternalFileChanged { sheet_id: sheet_id.clone(), files: changed_files.clone() });
+    if !app.external_link_watch.0.changed.is_empty() {
+        let files = app.external_link_watch.0.changed_file_names();
+        return Some(BottomBannerKind::ExternalFileChanged { sheet_id: sheet_id.clone(), files });
     }
 
     let reopen_armed = views.center_stage.reopen_rollup_armed || app.egui_views.center_stage.reopen_rollup_armed;
@@ -242,7 +242,9 @@ fn collect_graph_clipping_warnings(
     if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &gs.id, "canvas") {
         for w in &scene.warnings {
             match w.severity {
-                curvebook_chart::ChartWarningSeverity::Error => push_unique_notice(&mut notices, &w.code, &w.message),
+                curvebook_chart::ChartWarningSeverity::Error | curvebook_chart::ChartWarningSeverity::Notice => {
+                    push_unique_notice(&mut notices, &w.code, &w.message);
+                }
                 curvebook_chart::ChartWarningSeverity::Advisory => {
                     let message = humanize_graph_notice(&w.message);
                     if !message.is_empty() && !advisories.iter().any(|a: &GraphAdvisoryNotice| a.code == w.code) {
@@ -282,7 +284,7 @@ fn collect_layout_clipping_warnings(ctx: &egui::Context, app: &UiApp, ls: &curve
     let mut notices = Vec::new();
     if let Some(scene) = crate::egui_shell::canvas_view::resolve_cached_scene(ctx, app, &ls.id, "canvas") {
         for w in &scene.warnings {
-            if matches!(w.severity, curvebook_chart::ChartWarningSeverity::Error) {
+            if !matches!(w.severity, curvebook_chart::ChartWarningSeverity::Advisory) {
                 push_unique_notice(&mut notices, &w.code, &w.message);
             }
         }

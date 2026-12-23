@@ -68,6 +68,8 @@ pub fn execute_prune(source: &DataSheet, method: PruneMethod, ctx: &TransformCon
             let (kept_rows, warnings) = average_bins_archetype(&mut out.archetype, k)?;
             remap_binned_exclusion_notes(&mut out, k);
             out.plate_well_origins.clear();
+            // A bin has no single source row, so per-row labels, X errors and cell attributes go.
+            out.update_format_metadata(|fmt| fmt.clear_row_values(true));
             (out, kept_rows, warnings)
         }
         PruneMethod::MinMaxBins(k) => {
@@ -702,7 +704,9 @@ pub(crate) fn clone_sheet_subset_rows(source: &DataSheet, id: SheetId, title: St
     out.color_tag = source.color_tag;
     out.exclusion_notes = remap_rows(&source.exclusion_notes, indices);
     out.plate_well_origins = remap_rows(&source.plate_well_origins, indices);
-    out.prune_stale_plate_well_origins();
+    out.format_metadata = source.format_metadata.clone();
+    out.update_format_metadata(|fmt| fmt.select_rows(indices));
+    out.prune_stale_cell_metadata();
     Ok(out)
 }
 
@@ -803,7 +807,9 @@ fn retain_strings(items: &[String], indices: &[usize]) -> Vec<String> {
 mod tests {
     use super::{PruneMethod, execute_prune};
     use crate::ops::TransformContext;
-    use curvebook_doc::{Cell, DataSheet, MultipleVariablesTable, SubcolumnMode, TableArchetype, VariableRole, XColumnMode, XyTable};
+    use curvebook_doc::{
+        Cell, DataSheet, MultipleVariablesTable, SubcolumnMode, TableArchetype, TableFormatMetadata, VariableRole, XColumnMode, XyTable,
+    };
 
     #[test]
     fn minmax_bins_skips_label_first_column_and_respects_selected_data_sets() {
@@ -857,5 +863,29 @@ mod tests {
         let kept_x: Vec<f64> = (0..res_xy.row_count()).filter_map(|r| res_xy.x_summary_at(r).ok().flatten()).collect();
         // Uniform in log10(X) over [1, 1e4] with 3 points -> 1, 100, 10000 (rows 0, 2, 4).
         assert_eq!(kept_x, vec![1.0, 100.0, 10_000.0]);
+    }
+
+    #[test]
+    fn pruning_a_table_with_imported_format_metadata_keeps_it_on_the_kept_rows() {
+        let mut xy = XyTable::new(SubcolumnMode::Single, 1, 6).unwrap();
+        for r in 0..6 {
+            xy.set_x_cell(r, Cell::number(r as f64)).unwrap();
+            xy.data_sets[0].cells[r][0] = Cell::number(r as f64);
+        }
+        let mut sheet = DataSheet::new("xy-fmt", "Imported", TableArchetype::Xy(xy)).unwrap();
+        sheet.format_metadata = Some(TableFormatMetadata {
+            x_error_cells: (0..6).map(|r| Cell::number(f64::from(r) * 0.1)).collect(),
+            scientific_columns: vec![0],
+            ..TableFormatMetadata::default()
+        });
+
+        let binned = execute_prune(&sheet, PruneMethod::AverageBins(3), &TransformContext::default()).unwrap().data_sheet;
+        let fmt = binned.format_metadata.unwrap();
+        assert!(fmt.x_error_cells.is_empty(), "a bin mean has no single source error");
+        assert_eq!(fmt.scientific_columns, vec![0]);
+
+        let thinned = execute_prune(&sheet, PruneMethod::EveryNth(2), &TransformContext::default()).unwrap().data_sheet;
+        let kept: Vec<f64> = thinned.format_metadata.unwrap().x_error_cells.iter().filter_map(Cell::active_number).collect();
+        assert_eq!(kept, vec![0.0, 2.0 * 0.1, 4.0 * 0.1]);
     }
 }

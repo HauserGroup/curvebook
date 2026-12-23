@@ -428,8 +428,6 @@ pub enum FileConstantKind {
     FileStem,
     /// Running CurveBook version string (e.g. `"0.2.0"`).
     CurveBookVersion,
-    /// Last saved UTC timestamp/date when the project has been saved.
-    SavedDate,
     /// Current number of data-table sheets in the project.
     DataSheetCount,
     /// Current number of graph sheets in the project.
@@ -444,7 +442,6 @@ impl FileConstantKind {
             "name" => Some(Self::FileName),
             "stem" => Some(Self::FileStem),
             "version" => Some(Self::CurveBookVersion),
-            "saved_date" => Some(Self::SavedDate),
             "data_sheets" => Some(Self::DataSheetCount),
             "graphs" => Some(Self::GraphSheetCount),
             _ => None,
@@ -458,7 +455,6 @@ impl FileConstantKind {
             Self::FileName => "name",
             Self::FileStem => "stem",
             Self::CurveBookVersion => "version",
-            Self::SavedDate => "saved_date",
             Self::DataSheetCount => "data_sheets",
             Self::GraphSheetCount => "graphs",
         }
@@ -493,7 +489,7 @@ pub enum HookSource {
         data_set_index: usize,
     },
     /// Dynamic project/file metadata constant (`{{file:name}}`, `{{file:stem}}`, `{{file:version}}`,
-    /// `{{file:saved_date}}`, `{{file:data_sheets}}`, `{{file:graphs}}`).
+    /// `{{file:data_sheets}}`, `{{file:graphs}}`).
     FileConstant(FileConstantKind),
 }
 

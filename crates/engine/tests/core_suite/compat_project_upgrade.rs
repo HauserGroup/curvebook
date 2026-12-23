@@ -571,7 +571,6 @@ mod deprecation_and_migration {
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(1, 1, 0)),
             provenance_summary: String::from("v10 ragged"),
             owned_cells: None,
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         });
@@ -590,7 +589,6 @@ mod deprecation_and_migration {
             target_range: SheetCellRange::new(CellCoord::new(0, 0, 0), CellCoord::new(0, 0, 0)),
             provenance_summary: String::from("v10 empty"),
             owned_cells: None,
-            last_refreshed_at: None,
             source_digest: None,
             record_source_constants: false,
         });

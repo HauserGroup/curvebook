@@ -144,6 +144,20 @@ impl Drop for StagedSibling {
     }
 }
 
+enum StageError {
+    TempCreatePermissionDenied { staged_path: PathBuf, source: std::io::Error },
+    Other(PlatformError),
+}
+
+impl StageError {
+    fn into_platform_error(self) -> PlatformError {
+        match self {
+            Self::TempCreatePermissionDenied { staged_path, source } => io_err(&format!("create temp file `{}`", staged_path.display()), &source),
+            Self::Other(err) => err,
+        }
+    }
+}
+
 /// Create, write, permission-restore, and `sync_all` an exclusive sibling staging file in `parent`.
 ///
 /// The staged file is named `.{sanitized_stem}.{tag}.{pid}.{seq}`, where `sanitized_stem` keeps
@@ -159,20 +173,6 @@ impl Drop for StagedSibling {
 /// # Errors
 /// Returns [`PlatformError::Io`] if unique sibling creation is exhausted or if writing, restoring
 /// permissions, or syncing fails.
-enum StageError {
-    TempCreatePermissionDenied { staged_path: PathBuf, source: std::io::Error },
-    Other(PlatformError),
-}
-
-impl StageError {
-    fn into_platform_error(self) -> PlatformError {
-        match self {
-            Self::TempCreatePermissionDenied { staged_path, source } => io_err(&format!("create temp file `{}`", staged_path.display()), &source),
-            Self::Other(err) => err,
-        }
-    }
-}
-
 pub fn write_staged_sibling(
     parent: &Path,
     target: &Path,

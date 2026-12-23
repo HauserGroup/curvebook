@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use curvebook_doc::ErrorCode;
+use curvebook_engine::services::with_file_hook_path;
 use curvebook_engine::services::{BoundedVecWriter, serialized_json_len_bounded};
 use curvebook_engine::{EngineError, Session};
 use curvebook_format::BATCH_SCHEMA_V1;
@@ -282,7 +283,9 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
             eprintln!("warning: {w}");
             all_warnings.push_unique(w);
         }
-        let executed = execute_commands_with_budget(&mut session, manifest.commands, parsed.json, &budget)?;
+        let project_file = manifest.project_path.clone();
+        let executed =
+            with_file_hook_path(project_file.as_deref(), || execute_commands_with_budget(&mut session, manifest.commands, parsed.json, &budget))?;
         for w in executed.warnings {
             all_warnings.push_unique(w);
         }
@@ -299,8 +302,9 @@ pub fn run_batch(args: &[String]) -> Result<(), CliError> {
         budget.check()?;
         ensure_no_failed_result_sheets(&doc)?;
 
-        let exported =
-            execute_batch_exports(&doc, &path_policy, &manifest.exports, parsed.json, &budget, executed.retained_bytes, &mut all_warnings)?;
+        let exported = with_file_hook_path(project_file.as_deref(), || {
+            execute_batch_exports(&doc, &path_policy, &manifest.exports, parsed.json, &budget, executed.retained_bytes, &mut all_warnings)
+        })?;
         let warning_list = all_warnings.into_vec();
 
         if parsed.json {

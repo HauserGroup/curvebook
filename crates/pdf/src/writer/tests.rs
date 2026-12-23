@@ -342,3 +342,18 @@ fn subset_embedded_face_enforces_input_byte_and_glyph_budgets() {
     }
     assert!(matches!(subset_embedded_face(&small_face, &big_usage), Err(PdfError::ResourceLimit { .. })));
 }
+
+#[test]
+fn exhausted_shaping_budget_falls_back_instead_of_truncating_text() {
+    use super::fonts::EmbeddedTrueTypeFace;
+    use super::text_shaping::shape_embedded_pdf_run;
+    use curvebook_testkit::sfnt::{gsub_expansion_bomb_sfnt, kern_and_tnum_sfnt};
+
+    let info = curvebook_text::parse_truetype_font_info(&curvebook_text::build_minimal_truetype_font()).expect("info");
+    let (bomb, healthy) = (gsub_expansion_bomb_sfnt(), kern_and_tnum_sfnt());
+    let face = EmbeddedTrueTypeFace::stub_for_subset_test(&healthy, info.clone(), "Healthy");
+    assert_eq!(shape_embedded_pdf_run(&face, "AV", 10.0, false).expect("shaped").glyphs.len(), 2);
+    // The font expands one letter into 100,000 glyphs, more than the shaper allows.
+    let face = EmbeddedTrueTypeFace::stub_for_subset_test(&bomb, info, "Bomb");
+    assert!(shape_embedded_pdf_run(&face, "AAA", 10.0, false).is_none());
+}

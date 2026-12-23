@@ -175,7 +175,6 @@ fn detects_circular_hook_and_import_link_cycles_and_bounds() {
         target_range: SheetCellRange::default(),
         provenance_summary: format!("{target}->{id}"),
         owned_cells: None,
-        last_refreshed_at: None,
         source_digest: None,
         record_source_constants: false,
     };
@@ -817,4 +816,32 @@ fn validate_project_document_skip_image_assets_flags() {
     assert!(validate_project_document_skip_checkpoints_and_image_assets(&doc).is_ok());
     assert!(validate_project_document_with_flags(&doc, true, false).is_ok());
     assert!(validate_project_document_with_flags(&doc, false, false).is_ok());
+}
+
+/// A picture this release cannot decode must not lock the user out of the project around it.
+#[test]
+fn a_project_with_an_undrawable_picture_opens_with_the_picture_kept() {
+    use curvebook_doc::{ImageMimeKind, ProjectImageAsset, content_addressed_asset_id};
+    // Little-endian TIFF, 64 x 64, JPEG-in-TIFF compression (7), which no release decodes.
+    let mut tiff = vec![b'I', b'I', 42, 0, 8, 0, 0, 0, 3, 0];
+    for (tag, kind, value) in [(256_u16, 4_u16, 64_u32), (257, 4, 64), (259, 3, 7)] {
+        tiff.extend_from_slice(&tag.to_le_bytes());
+        tiff.extend_from_slice(&kind.to_le_bytes());
+        tiff.extend_from_slice(&1_u32.to_le_bytes());
+        tiff.extend_from_slice(&value.to_le_bytes());
+    }
+    tiff.extend_from_slice(&[0; 4]);
+    let mut doc = ProjectDocument::new("Has a picture").unwrap();
+    doc.image_assets.push(ProjectImageAsset {
+        asset_id: content_addressed_asset_id(&tiff),
+        media_type: ImageMimeKind::Tiff,
+        pixel_size: (64, 64),
+        bytes: tiff.clone(),
+    });
+
+    let saved = curvebook_format::save_project_bytes(&doc).unwrap();
+    let (reopened, warnings) = curvebook_format::open_project_bytes_with_warnings(&saved).unwrap();
+    assert_eq!(reopened.image_assets, doc.image_assets);
+    assert!(matches!(warnings.as_slice(), [w] if w.contains("cannot be drawn")), "{warnings:?}");
+    curvebook_format::save_project_bytes(&reopened).unwrap();
 }

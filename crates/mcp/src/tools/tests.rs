@@ -340,6 +340,8 @@ fn live_control_token_validation_file_discovery_and_wire_envelope() {
         .expect_err("unauthorized");
     assert_eq!(err.code, curvebook_doc::ErrorCode::BadInput);
     assert!(err.remediation.as_deref().is_some_and(|r| r.contains("--control-token-file")));
+    // 0.3.0 and older answer the first handshake step this way whatever the token is.
+    assert!(err.remediation.as_deref().is_some_and(|r| r.contains("older than this client")), "{err:?}");
 
     // Platform token file discovery and CURVEBOOK_CONTROL_TOKEN precedence.
     let tmp_dir = std::env::temp_dir().join(format!("cb_mcp_tok_test_{}", std::process::id()));

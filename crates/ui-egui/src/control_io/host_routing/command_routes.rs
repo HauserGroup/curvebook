@@ -127,22 +127,11 @@ pub fn resolve_host_command_route(app: &UiApp, session_file_path: Option<&Path>,
     Ok(HostCommandRoute::engine(base_cmd, json!({})))
 }
 
+/// Sheet whose external source the relink dialog should show: the active one, else the first with such a link.
 fn resolve_external_linked_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id
-        .as_ref()
-        .filter(|id| doc.data_sheet(id).is_some_and(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())))
-        .cloned()
-        .or_else(|| doc.data_sheets.iter().find(|ds| ds.linked_regions.iter().any(|r| r.spec.source.is_external())).map(|ds| ds.id.clone()))
-        .or_else(|| active_data_sheet_id(doc))
-}
-
-fn resolve_linked_sheet_id(doc: &ProjectDocument) -> Option<SheetId> {
-    doc.active_sheet_id
-        .as_ref()
-        .filter(|id| doc.data_sheet(id).is_some_and(|ds| !ds.linked_regions.is_empty()))
-        .cloned()
-        .or_else(|| doc.data_sheets.iter().find(|ds| !ds.linked_regions.is_empty()).map(|ds| ds.id.clone()))
-        .or_else(|| active_data_sheet_id(doc))
+    let has_external = |ds: &&curvebook_doc::DataSheet| ds.linked_regions.iter().any(|r| r.spec.source.is_external());
+    let active = doc.active_sheet_id.as_ref().and_then(|id| doc.data_sheet(id)).filter(has_external);
+    active.or_else(|| doc.data_sheets.iter().find(has_external)).map(|ds| ds.id.clone()).or_else(|| active_data_sheet_id(doc))
 }
 
 fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, variant: Option<&str>) -> Result<Option<HostCommandRoute>, String> {
@@ -160,7 +149,7 @@ fn resolve_host_or_ui_route(app: &UiApp, doc: &ProjectDocument, base_cmd: &str, 
         "edit.copyGraphStyle" | "edit.pasteGraphStyle" => HostCommandRoute::ui_sheet(base_cmd, resolve_graph_sheet_id(doc)),
         "ui.links.refreshExternal" | "ui.links.authorizeExternal" => HostCommandRoute::ui(base_cmd, json!({})),
         "ui.links.relinkExternal" => HostCommandRoute::ui_sheet(base_cmd, resolve_external_linked_sheet_id(doc)),
-        "ui.links.unlinkRegion" => HostCommandRoute::ui_sheet(base_cmd, resolve_linked_sheet_id(doc)),
+        "ui.links.unlinkRegion" => HostCommandRoute::ui_sheet(base_cmd, active_data_sheet_id(doc)),
         "table.pasteTranspose" => HostCommandRoute::host("table.pasteTranspose"),
         "toolbar.format" => HostCommandRoute::ui_sheet("ui.inspector.open", resolve_graph_sheet_id(doc)),
         "file.print" => HostCommandRoute::ui_sheet("ui.print.open", resolve_any_sheet_id(doc)),

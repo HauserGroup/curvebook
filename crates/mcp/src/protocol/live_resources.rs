@@ -264,7 +264,7 @@ fn map_live_resource_error(uri: &str, err: &StructuredErrorPayload) -> ResourceE
             remediation: err
                 .remediation
                 .clone()
-                .unwrap_or_else(|| String::from("Narrow the resource query parameters or use the `export` tool with `output_path`.")),
+                .unwrap_or_else(|| String::from("Narrow the resource query parameters or use the `export_file` tool with `output_path`.")),
         }
     } else {
         ResourceError::Internal(err.message.clone())

@@ -1,6 +1,5 @@
 //! Tabular CSV and JSON document/sheet export.
 
-use curvebook_chart::ChartWarning;
 use curvebook_doc::{DataSheet, ErrorCode, ProjectDocument, ResultSheet};
 use curvebook_format::{
     CsvOptions, export_datasheet_to_csv, export_result_sheet_json, try_export_result_sheet_tidy_csv_with_warnings,
@@ -116,7 +115,7 @@ pub(super) fn export_csv_artifact(
             } else {
                 try_export_result_sheet_tidy_csv_with_warnings(rs, options)?
             };
-            let warnings = raw_warnings.into_iter().map(|msg| ChartWarning::new("imported_result_provenance", msg)).collect();
+            let warnings = raw_warnings.into_iter().map(|msg| super::imported_result_warning(rs, msg)).collect();
             (rs.id.as_str().to_owned(), text, warnings)
         }
     };

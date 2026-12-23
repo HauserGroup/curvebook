@@ -910,7 +910,7 @@ fn ui_tool_result_reports_no_mutation(name: &str, result: &crate::tools::ToolCal
 }
 
 fn live_tool_result_reports_sheet_change(name: &str, result: &crate::tools::ToolCallResult) -> bool {
-    if name == "open_file" {
+    if matches!(name, "open_file" | "create_project") {
         return true;
     }
     let Some(sc) = result.structured_content.as_ref() else {
@@ -961,7 +961,8 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
     }
 
     let may_change_sheets = tool_may_change_sheet_inventory(name, &arguments);
-    let is_non_atomic_batch = name == "command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);
+    let is_non_atomic_batch =
+        crate::tools::canonical_core_tool_name(name) == "run_command_batch" && arguments.get("atomic").and_then(Value::as_bool) != Some(true);
     let before_hash = if may_change_sheets && state.control_port().is_none() { Some(state.sheet_inventory_hash()) } else { None };
     let prev_progress = state.set_active_progress_token(progress_token);
     let call_res = call_tool(state, name, arguments);
@@ -996,7 +997,7 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
                 format!("unknown tool: {unknown} (belongs to disabled `gui` toolset; call `enable_toolset` with `{{\"group\":\"gui\"}}`)")
             } else if let Some(spec) = crate::toolsets::find_command_spec_by_tool_name(&unknown) {
                 format!(
-                    "unknown tool: {unknown} (belongs to disabled `{}` toolset; call `enable_toolset` with `{{\"group\":\"{}\"}}` or run `command_run` with `command_id: \"{}\"`)",
+                    "unknown tool: {unknown} (belongs to disabled `{}` toolset; call `enable_toolset` with `{{\"group\":\"{}\"}}` or run `run_command` with `command_id: \"{}\"`)",
                     spec.group.as_str(),
                     spec.group.as_str(),
                     spec.id,
@@ -1006,9 +1007,11 @@ fn handle_tools_call(id: Value, params: Value, state: &mut McpServerState) -> Js
                 let names = tools.iter().map(|t| t.name.as_str());
                 match curvebook_engine::cmd::suggest::closest_match(&unknown, names) {
                     Some(suggestion) => {
-                        format!("unknown tool: {unknown}; did you mean `{suggestion}`? (check `tools/list` or call `list_toolsets` / `command_list`)")
+                        format!(
+                            "unknown tool: {unknown}; did you mean `{suggestion}`? (check `tools/list` or call `list_toolsets` / `list_commands`)"
+                        )
                     }
-                    None => format!("unknown tool: {unknown} (check `tools/list` or call `list_toolsets` / `command_list`)"),
+                    None => format!("unknown tool: {unknown} (check `tools/list` or call `list_toolsets` / `list_commands`)"),
                 }
             };
             JsonRpcResponse::err(id, ERR_INVALID_PARAMS, hint, None)
@@ -1048,7 +1051,11 @@ fn handle_resources_read(id: Value, params: &Value, state: &mut McpServerState) 
         return JsonRpcResponse::err(id, ERR_INVALID_PARAMS, "resources/read requires a non-empty string \"uri\"", None);
     };
     run_guarded_rpc(id, "mcp.resources_read", |req_id| {
-        let result = if state.control_port().is_some() { read_live_resource(state, uri) } else { read_resource(state.session().document(), uri) };
+        let result = if state.control_port().is_some() {
+            read_live_resource(state, uri)
+        } else {
+            state.session().with_file_hooks(|| read_resource(state.session().document(), uri))
+        };
         Ok(match result {
             Ok(contents) => JsonRpcResponse::ok(req_id.clone(), json!({ "contents": contents })),
             Err(ResourceError::InvalidUri(msg)) => JsonRpcResponse::err(req_id.clone(), ERR_INVALID_PARAMS, msg, None),

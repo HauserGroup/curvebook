@@ -519,6 +519,9 @@ fn collect_sheet_metadata_preflight_notes(
     if !ds.plate_well_origins.is_empty() {
         unrep_items.push(format!("{label}: {} microplate well origin(s)", ds.plate_well_origins.len()));
     }
+    if ds.format_metadata.as_ref().is_some_and(|fmt| !fmt.x_error_cells.is_empty()) {
+        unrep_items.push(format!("{label}: imported X error values"));
+    }
     if ds.origin.is_some() {
         unrep_items.push(format!("{label}: navigator origin badge metadata"));
     }
