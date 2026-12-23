@@ -811,3 +811,182 @@ _Line numbers in this wave refer to `ba7c061d`. Scope: every non-moved line adde
 
 - `bb6e4b237` and the production code of `a24226ba8` were read in full; the refactor's call sites use named fields and no changed argument or default was found. For `15e756929` the desktop, chart, PDF, text and UI diffs were read. The reformatted UI command table was compared by script for command IDs only.
 - Remediation read as fixed for the UI or chart side: CB-1434–CB-1438, CB-1442, CB-1444, CB-1448–CB-1450, CB-1452, CB-1454, CB-1456–CB-1461, CB-1466–CB-1472, CB-1475, CB-1483–CB-1492, CB-1494–CB-1501. These are the reviewer's verdicts from reading; no tests were run. Incomplete: CB-1455 and CB-1464 (above).
+
+#### Area: new dialogs, donor files and figure controls (`3106c5dc`, `fd0a12d9`, `ba7c061d`)
+
+### CB-1515 — The "versus control" contrast picker uses the wrong control when a fit covers some of the data sets
+- **Severity:** `P1`
+- **Location:** `crates/ui-egui/src/egui_shell/fit_modal/compare.rs:65-69`, `:262-272`, `:304-338`; `crates/fit/src/solver/contrasts.rs:550-551`
+- **Evidence:** The picker lists only `spec.selected_data_sets` and stores the position in that list as `control_dataset_index`. The solver looks for the curve whose `data_set_index`, the column index in the source table, equals that number. The column remapper also treats it as a column index.
+- **Trigger / Impact:** Fit columns 1, 2 and 3 of a table that starts at 0, and pick the second listed curve (column 2). Position 1 is stored, so column 1 becomes the control. Estimates, signs and *P* values then answer a different question from the one shown in the dialog; only the labels in the result table reveal it. Picking the first listed curve stores 0, and the contrasts are skipped with a checklist note. The workflow test selects all data sets, where the two meanings agree.
+- **Suggested Fix:** Carry column index and title together, store the column index, and default to the first selected column. Test with a subset.
+
+### CB-1516 — Cloning or applying a pipeline from another file can bind graphs to unrelated sheets in the open project
+- **Severity:** `P1`
+- **Location:** `crates/engine/src/cmd/sheet/clone_family.rs:781` (`clone_downstream_graphs_from_slice`), `:821` (`clone_downstream_layouts_from_slice`), `:597` (`clone_downstream_results_from_slice`); `crates/engine/src/cmd/sheet/apply_pipeline.rs:408-530`
+- **Evidence:** A donor graph is copied if any one of its references is in the cloned family, and only references in `id_map` are rewritten. Its other references keep the donor file's sheet IDs. `project.merge` guards against exactly this with `plan_dangling_host_collision_remap` (`crates/engine/src/cmd/project/io.rs:247`); the donor paths have no such step and no warning. Reproduced: with a donor and an open project that both hold `data-1` and `data-2`, `sheet.clonePipeline` of `data-1` returned a graph whose series point at `data-1-1` and the open project's `data-2`, with an empty warning list.
+- **Trigger / Impact:** The donor graph overlays `data-1` and `data-2`. Clone `data-1` into a project that has its own `data-2`, and the new graph plots the open project's unrelated data as the second series. Without such a sheet the reference dangles.
+- **Suggested Fix:** For external donors, clone the referenced sheets, or isolate or drop references outside the map and warn. Reuse the merge helper.
+
+### CB-1517 — Pictures are lost when a graph or layout is copied from another file
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/sheet/clone_family.rs:385` (`clone_family_into_doc`); `crates/engine/src/cmd/sheet/apply_pipeline.rs:450`, `:527`
+- **Evidence:** Embedded images refer to `ProjectDocument.image_assets` by ID. Nothing under `crates/engine/src/cmd/sheet` reads or copies that store, while `project.merge` does.
+- **Trigger / Impact:** The copied figure and its exports lack the picture.
+- **Suggested Fix:** Copy the referenced assets within the existing count and byte limits.
+
+### CB-1518 — The "Axis Stroke" control has no effect on most graphs
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/figure_style_section.rs:205-221`
+- **Evidence:** It writes `stroke_roles.axis_pt`. In the chart crates that value is read only for the parts-of-whole axis, a legend stroke, and brackets without a stored width. XY and column axes are drawn with `AxisSpec.stroke_width_pt`.
+- **Trigger / Impact:** Setting Axis Stroke to 3 pt on an XY graph is saved but changes nothing on the axes.
+- **Suggested Fix:** Let axes without an explicit width inherit `axis_pt`, or hide the control where it is ignored.
+
+### CB-1519 — Custom bracket text from one graph can overwrite every bracket label on another
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/legends_annotations_canvas.rs:504-517`, `:586-596`
+- **Evidence:** One draft text and one custom-mode flag serve all graphs. On a graph change they are replaced only if the new graph has a custom label, and the flag is cleared only if it has no brackets. When the text box loses focus the draft is written to every bracket whose label differs, whether or not the user typed anything.
+- **Trigger / Impact:** After using custom text on graph A, click into and out of the box on graph B: all of B's star or *P* labels become A's text. On a graph with different custom labels, the same action replaces them all with the first one. The change can be undone, but a wrong significance label can reach a figure.
+- **Suggested Fix:** Keep draft and flag per graph, commit only after an edit, and show a mixed state.
+
+### CB-1520 — Leaving the layout row or column label box splits labels at commas and drops blank ones
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/page_layout_grid.rs:294-296` (`parse_comma_labels`), `:361-366`, `:385-390`
+- **Evidence:** Labels are joined with `", "`, split on every comma with empty parts removed, and saved when the box loses focus if the result differs. The renderer places labels by position and skips blank ones on purpose (`crates/chart/src/multivariate_layout/layout_sheet.rs:477-481`).
+- **Trigger / Impact:** Visiting the box without typing turns `10 µM, 24 h` into two labels, and `["", "Treated"]` into `["Treated"]`, which then labels the first row instead of the second.
+- **Suggested Fix:** Use one field per row and column, or an editor that keeps blanks and commas, and commit only after an edit.
+
+### CB-1521 — "Restore Original Defaults" in the export dialog sets a size that distorts the figure
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/modals.rs:492-496`
+- **Evidence:** It assigns `ExportFigureState::default()`, a fixed pixel size. Opening the dialog afterwards calls `seed_from_sheet` to match the figure's shape; Restore does not. The rasterizer scales width and height independently (`crates/render/src/rasterizer/session.rs:138-139`).
+- **Trigger / Impact:** Restore, then export a PNG: any figure whose shape is not 3:2 is stretched. A portrait page comes out far too wide.
+- **Suggested Fix:** Call `seed_from_sheet` after restoring.
+
+### CB-1522 — Spaces cannot be typed in the retrodesign source field
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/power_studio/retrodesign.rs:274-299` (`render_source_input`)
+- **Evidence:** The text is rebuilt from the saved state each frame, and every change saves `draft.trim()`, so a trailing space is gone before the next key.
+- **Trigger / Impact:** "Smith 2020" is stored as "Smith2020". Tests insert the text in one step and miss it.
+- **Suggested Fix:** Keep the raw text while editing and trim on commit.
+
+### CB-1523 — Enter does not load a donor file, and OK can use a different file from the one shown
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/graph_modals/donor_picker.rs:187`; `crates/ui-egui/src/egui_shell/welcome_hub/gallery/clone_pipeline.rs:471`
+- **Evidence:** Both test `has_focus()` together with Enter after the field has been drawn, but egui 0.38 gives up focus on Enter inside a single-line field, so the test is false. Editing the path does not clear the donor already loaded.
+- **Trigger / Impact:** Load one file, type another path, press Enter and then OK: the first file is applied while the box shows the second.
+- **Suggested Fix:** Load on `lost_focus()` with Enter, and disable OK while the text differs from the loaded path.
+
+### CB-1524 — Loading a donor file blocks the interface
+- **Severity:** `P2`
+- **Location:** `crates/ui-egui/src/egui_shell/intents/executors/modals.rs:567-607`; `apps/curvebook/src/gui_window/background_task.rs:46-62`
+- **Evidence:** The donor archive is read and parsed in the intent handler on the interface thread, and parsed again by the command on OK. `sheet.clonePipeline` runs in the background; `sheet.applyPipeline` and `graph.applyStyleFrom` are not in that list.
+- **Trigger / Impact:** A large project, or one on a slow network folder, freezes the window without progress or cancel (pitfall #20). The delay was not measured.
+- **Suggested Fix:** Load through the background runner, and offload both commands when `donor_path` is set.
+
+### CB-1525 — Figure-style spinners change a value when the field is only visited, and "Fit Curve" shows the wrong width
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/trailing_studio/graph_inspector/figure_style_section.rs:54`, `:241-258`; `crates/chart-core/src/figure_style.rs:473-481`
+- **Evidence:** Stroke roles step by 0.25 but use one decimal, and the field saves its rounded text when it loses focus. Separately, the fit-curve field shows `fit_curve_pt` (1.5 by default) while XY fits are drawn with `resolve_xy_fit_curve_pt()`, which gives 1.75.
+- **Trigger / Impact:** A 1.25 pt line loses its second decimal after a click in and out. Entering 1.5 for an XY fit is ignored because the field already shows 1.5.
+- **Suggested Fix:** Use two decimals for strokes, save only edited text, and show the XY value on XY graphs.
+
+### CB-1526 — Style and clone previews can describe the wrong donor
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/graph_modals/apply_style.rs:281-310`; `crates/ui-egui/src/egui_shell/welcome_hub/gallery/clone_pipeline.rs:215-222`
+- **Evidence:** The style preview is cached by path and graph ID, not by load. The clone summary looks up an external donor's sheet ID in the open project.
+- **Trigger / Impact:** Reloading a donor that changed on disk keeps the old preview. The clone summary omits the replicate override or describes an unrelated table with the same ID.
+- **Suggested Fix:** Add a load counter to the key, and build the summary from the loaded donor.
+
+### CB-1527 — Retrodesign for a range of effects reports the midpoint without saying so
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/power_studio/retrodesign.rs:117`, `:305`, `:429`
+- **Evidence:** The sidebar, readout strip and graph marker use `range_points[len / 2]` under the label for the planned design. The exaggeration axis stops at 10 without marking clipped values.
+- **Trigger / Impact:** The headline Type S and exaggeration look better than at the low end of the range the user entered. The range table is correct.
+- **Suggested Fix:** Name the assumed effect beside each readout or show the span, and mark clipped values.
+
+### CB-1528 — Incomplete fix of CB-1491: new dialog text bypasses the translation catalogue
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/form_ctx/mod.rs:52-59`; `crates/ui-egui/src/egui_shell/power_studio/retrodesign.rs:537-575`; `crates/ui-egui/src/egui_shell/welcome_hub/gallery/clone_pipeline.rs:210`, `:233-243`; `crates/ui-egui/src/egui_shell/intents/executors/modals.rs:573`
+- **Evidence:** A new numeric message has its German, Spanish and French text written in Rust, and the retrodesign legend and the clone and donor messages are English literals.
+- **Trigger / Impact:** Dialogs mix languages, and the translation gate cannot see it.
+- **Suggested Fix:** Move the strings to catalogue keys.
+
+### CB-1529 — The clone-override test checks a test-only copy that contradicts the shipped rule
+- **Severity:** `P3`
+- **Location:** `crates/ui-egui/src/egui_shell/welcome_hub/gallery/clone_pipeline.rs:122-160`; `crates/ui-egui/src/egui_shell/welcome_hub/tests.rs:273-289`
+- **Evidence:** The test calls `clone_override_replicates_capability`, which is `#[cfg(test)]`; the dialog uses `info_override_capability`. For a Column table with cleared values the test expects an error, while the shipped function returns `Ok(1..=3)`.
+- **Trigger / Impact:** The assertions pass whatever the dialog does.
+- **Suggested Fix:** Delete the copy and test the shipped function.
+
+#### Coverage: new dialogs, donor files and figure controls
+
+- Production changes in all three commits were read in full, all four passes. The donor-cloning and layout/export workflow tests were skimmed; `power_wizard_tests.rs`, `makie_inspector_wiring.rs`, generated files, translation accuracy and rendered appearance were not checked.
+- Read as sound: donor path containment and limits, single-step undo, Type S and Type M formulas, locale-safe number parsing, and linked-axis propagation. CB-1445, CB-1446, CB-1452, CB-1485 and CB-1492 read as fixed.
+
+#### Area: numerics, linked files and automation (`946341ed`, `15e75692` engine side)
+
+_CB-1530 and CB-1533–CB-1535 were reproduced at `ba7c061d` with temporary engine tests, which were then removed._
+
+### CB-1530 — Deming fit from duplicates drops incomplete specimens without reporting them
+- **Severity:** `P2`
+- **Location:** `crates/fit/src/result/linear.rs:379-393` (`extract_deming_duplicate_datasets`), `:470-471`, `:606-608` (`build_deming_result_sheet`)
+- **Evidence:** A row that lacks any of its four replicates is skipped without being counted; only rows outside the X range are. Reproduced with six specimens, one without its second Y reading: the accounting said 5 analyzed and 0 omitted in every category. The AUC on the same sheet still used all six rows (35.5, against about 24 for the five fitted).
+- **Trigger / Impact:** The sample size falls silently, and two outputs on one sheet describe different data.
+- **Suggested Fix:** Count incomplete rows in the accounting, and compute the AUC from the pair means that were fitted.
+
+### CB-1531 — The methods report gives the first data set's Deming error SDs as if they applied to all
+- **Severity:** `P2`
+- **Location:** `crates/methods-report/src/describe_regression.rs:149-153`
+- **Evidence:** The values are found by key alone, ignoring `data_set_index`, although each data set estimates its own SD_X, SD_Y and lambda.
+- **Trigger / Impact:** With two or more Y data sets, text meant for a manuscript states one set of values that is wrong for all but the first (pitfall #10).
+- **Suggested Fix:** List the values per data set, or refer to the table when there is more than one.
+
+### CB-1532 — The one-way ANOVA sphericity control shows the wrong state and has no effect once `sphericity_correction` is set
+- **Severity:** `P2`
+- **Location:** `crates/ui-state/src/dialogs_canvas/edit_params/mutations.rs:514-534` (`set_geisser_greenhouse`); `crates/ui-egui/src/egui_shell/stat_anova_modal/design_tab.rs:377-384`; `crates/doc/src/analysis/biostats_anova.rs:178`
+- **Evidence:** The new `sphericity_correction` field takes precedence over the older `geisser_greenhouse` flag. The dialog reads and writes only the older flag, and no UI code reads or clears the new field for one-way designs.
+- **Trigger / Impact:** Create a repeated-measures analysis with `huynh_feldt` through the CLI or MCP and open it in the dialog. It shows a different choice, and changing that choice still runs Huynh-Feldt, so the reported *P* does not match the dialog.
+- **Suggested Fix:** Set or clear the new field in `set_geisser_greenhouse`, and show the state from `effective_sphericity_correction()`.
+
+### CB-1533 — Incomplete fix of CB-1430: with `header_rows: 0`, a refresh turns the header into a data row
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/import/interchange.rs:520`, `:552`; `crates/format-xlsx/src/xlsx/mod.rs:541`
+- **Evidence:** `has_header` defaults to true, so the import uses `header_rows.max(1)` and the stored link says one header row, but `propagate_title_header` is `has_header && header_rows > 0`, which is false. Reproduced on an unchanged workbook: a column read as 1, 2, 3 became blank, 1, 2, 3 after refresh, with no warning.
+- **Trigger / Impact:** Every value moves down one row, so exclusions and row titles no longer match their data.
+- **Suggested Fix:** Compute the effective header count once and use it in all three places. Consider treating an explicit 0 as "no header".
+
+### CB-1534 — Incomplete fix of CB-1443: each refresh can add another `Source File` pair to the Info sheet
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/cmd/table/import/provenance.rs:140-147`, `:175-183` (`source_identity`)
+- **Evidence:** A pair is recognised only if its recorded location begins with the link's own target text, compared case-sensitively, while worksheet lookup ignores case and the recorded text uses the workbook's spelling. Reproduced by linking `sheets: ["assay"]` to a worksheet named `Assay`: each refresh of the unchanged file added a pair, giving four after three refreshes. Separately, the identity of a defined name omits its sheet scope, so two links to the same name on different sheets share a pair.
+- **Trigger / Impact:** The Info sheet fills with duplicate source constants.
+- **Suggested Fix:** Store the resolved sheet name in the link, or key the pair by link ID.
+
+### CB-1535 — Incomplete fix of CB-1440: a linked file that cannot be read still aborts the whole refresh
+- **Severity:** `P2`
+- **Location:** `crates/engine/src/dag/links.rs:530`, `:559` (`resolve_refresh_source`)
+- **Evidence:** Decode and parse failures now become a warning, but the read itself still ends in `?`, and `read_binary_file_if_exists` returns "missing" only for an absent file. Reproduced by removing read permission: `project.recalculate` with external links failed with an I/O error instead of the warning.
+- **Trigger / Impact:** One file that is locked, unreadable or over the size limit stops every other link from refreshing.
+- **Suggested Fix:** Map read errors to `Unreadable` for both source types; keep path-policy errors as failures.
+
+### CB-1536 — The run-blocked ANOVA sheet does not say which correction its headline *P* uses
+- **Severity:** `P3`
+- **Location:** `crates/stats-anova/src/sheet/one_way/rm.rs:610-617`, `:627-680`
+- **Evidence:** The scalar "P value" follows the chosen sphericity correction, while the table column "P value" is always uncorrected. The only footnote describes run blocking.
+- **Trigger / Impact:** With a correction selected, the sheet shows two different numbers under the same name.
+- **Suggested Fix:** Add the correction footnote used for column tables.
+
+### CB-1537 — A Q-Q graph can plot X values under a Y data set's name
+- **Severity:** `P3`
+- **Location:** `crates/chart/src/multivariate_layout/diagnostics/mod.rs:339-357` (`resolve_selected_dataset_from_seen`); `crates/stats-core/src/series_extract.rs:509`, `:599`
+- **Evidence:** The graph matches rows by data-set title and otherwise takes the label at the same position. Per-subcolumn aggregation names the series `Title:1`, `Title:2`, so the title never matches, and `include_x_column` puts the X series first. The displayed name still comes from the Y data set. Established by reading; not run.
+- **Trigger / Impact:** For an XY table with replicates, per-subcolumn aggregation and the X column included, the graph for the first Y data set shows the distribution of X labelled as Y.
+- **Suggested Fix:** Match `Title:n` before falling back to position, and leave X out of the fallback.
+
+#### Coverage: numerics, linked files and automation
+
+- Production changes of `946341ed` outside the UI and the engine, format, transform, stats, fit, platform, MCP and CLI changes of `15e75692` were read, all four passes. Test bodies were read only in part, and moved code in `transform/src/import/growth.rs` and `testkit/src/sfnt.rs` was not reviewed.
+- Read as sound: Working-Hotelling multipliers, Clopper-Pearson intervals, Huynh-Feldt epsilon and degrees of freedom, Dahlberg SD, the Deming lambda convention and jackknife, and the independence of the new R oracles.
+- Remediation read as fixed: CB-1429, CB-1431–CB-1433, CB-1438, CB-1439, CB-1441, CB-1444–CB-1447, CB-1451, CB-1453, CB-1456, CB-1462, CB-1463, CB-1465, CB-1470, CB-1473, CB-1474, CB-1476, CB-1479–CB-1482, CB-1493. Incomplete: CB-1430, CB-1440, CB-1443 (above). These verdicts come from reading.
+- With this area the four passes over `66bcaf8d..ba7c061d` are complete.

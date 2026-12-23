@@ -343,3 +343,85 @@ fn unlinked_import_records_the_worksheet_it_read() {
     let info = link.session.document().info_sheet(&info_id).unwrap();
     assert_eq!(info.get_constant("Source Location").unwrap().value.display_text(), "Assay");
 }
+
+#[test]
+fn zzprobe_header_zero() {
+    let mut link = Linked::new("p1", &Workbook { sheets: vec![("S", PLAIN)], ..Workbook::default() });
+    let id = link.import(json!({ "archetype": "Column", "header_rows": 0 }));
+    println!("HDR before {:?}", link.column(&id, 0));
+    let out = link.refresh();
+    println!("HDR after {:?} warnings {:?}", link.column(&id, 0), out.warnings);
+}
+
+#[test]
+fn zzprobe_case_pairs() {
+    let mut link = Linked::new("p2", &Workbook { sheets: vec![("Assay", PLAIN)], ..Workbook::default() });
+    let id = link.import(json!({ "archetype": "Column", "sheets": ["assay"] }));
+    for i in 0..4 {
+        let info = link.session.document().paired_info_sheet_id(&id).unwrap().clone();
+        let names: Vec<_> = link.session.document().info_sheet(&info).unwrap().constants.iter().filter(|c| c.name.starts_with("Source File")).map(|c| c.name.clone()).collect();
+        println!("PAIRS {i} {names:?}");
+        link.refresh();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn zzprobe_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut link = Linked::new("p3", &Workbook { sheets: vec![("S", PLAIN)], ..Workbook::default() });
+    let _ = link.import(json!({ "archetype": "Column" }));
+    fs::set_permissions(&link.path, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = link.session.execute("project.recalculate", json!({ "include_external_links": true }));
+    println!("UNREADABLE {:?}", r.map(|o| o.warnings));
+}
+
+#[test]
+fn zzprobe_deming() {
+    let mut s = Session::from_document(ProjectDocument::new("d").unwrap());
+    let mut xy = curvebook_doc::XyTable::new_with_x_mode(
+        curvebook_doc::XColumnMode::Numbers { subcolumn_mode: curvebook_doc::SubcolumnMode::RawReplicates(2) },
+        curvebook_doc::SubcolumnMode::RawReplicates(2), 1, 6).unwrap();
+    for r in 0..6 {
+        let v = r as f64 + 1.0;
+        xy.x_cells[r][0] = Cell::number(v); xy.x_cells[r][1] = Cell::number(v + 0.1);
+        xy.data_sets[0].cells[r][0] = Cell::number(2.0 * v + 0.05 * (r % 2) as f64);
+        if r != 5 { xy.data_sets[0].cells[r][1] = Cell::number(2.0 * v + 0.2); }
+    }
+    s.execute("sheet.createData", json!({ "sheet_id": "tmp", "kind": "Column", "rows": 1, "cols": 1 })).unwrap();
+    let mut doc = s.document().clone();
+    doc.add_data_sheet(DataSheet::new("dup", "Dup", TableArchetype::Xy(xy)).unwrap()).unwrap();
+    let mut s = Session::from_document(doc);
+    s.execute("fit.run", json!({ "sheet_id": "r", "source_sheet_id": "dup", "kind": "deming", "deming_error_from_duplicates": true })).unwrap();
+    let r = s.document().result_sheet(&SheetId::new("r")).unwrap();
+    println!("DEMING {:?}", r.observation_accounting);
+    println!("DEMING {:?}", r.scalars.iter().map(|x| (x.key.clone(), x.value)).collect::<Vec<_>>());
+}
+
+#[test]
+fn zzprobe_donor() {
+    let ws = TempWorkspace::new("p5");
+    let path = ws.workdir.join("donor.curvebook");
+    let pol = || ExternalPathPolicy::workdir(&ws.workdir).unwrap();
+    let two = |name: &str| {
+        let mut s = Session::from_document(ProjectDocument::new(name).unwrap()).with_path_policy(pol());
+        for (id, g) in [("data-1", true), ("data-2", false)] {
+            s.execute("sheet.createData", json!({ "sheet_id": id, "kind": "xy", "cols": 1, "rows": 3, "auto_graph": g })).unwrap();
+            for r in 0..3 { s.execute("table.setCell", json!({ "sheet_id": id, "row": r, "col": 0, "value": r as f64 + 1.0 })).unwrap(); }
+        }
+        s
+    };
+    let mut doc = two("donor").document().clone();
+    let g = &mut doc.graph_sheets[0];
+    let mut extra = g.spec.series[0].clone();
+    extra.source_sheet_id = SheetId::new("data-2");
+    g.spec.series.push(extra);
+    let mut donor = Session::from_document(doc).with_path_policy(pol());
+    donor.execute("project.save", json!({ "path": path.display().to_string() })).unwrap();
+    let mut host = two("host");
+    let out = host.execute("sheet.clonePipeline", json!({ "donor_path": path.display().to_string(), "sheet_id": "data-1", "clear_y_values": false })).unwrap();
+    println!("DONOR payload {} warnings {:?}", out.payload, out.warnings);
+    for g in &host.document().graph_sheets {
+        println!("DONOR graph {} series {:?}", g.id.as_str(), g.spec.series.iter().map(|s| s.source_sheet_id.as_str().to_owned()).collect::<Vec<_>>());
+    }
+}
