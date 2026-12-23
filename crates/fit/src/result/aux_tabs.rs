@@ -396,15 +396,41 @@ fn collect_parameter_summary_rows(
     let ident_mode = nl_spec.effective_identifiability_mode();
     let unstable_as_text = !matches!(ident_mode, Some(IdentifiabilityMode::IdentifyAmbiguousFits | IdentifiabilityMode::ReportAll));
     let mut rows_data: Vec<ParamSummaryRow> = Vec::new();
+    let find_param_entry = |ds_index: usize, allow_shared: bool| {
+        let matches_ds = |p: &crate::solver::FittedParameterSummary| {
+            p.dataset_index == Some(ds_index) || (allow_shared && p.dataset_index.is_none())
+        };
+        if let Some(exact) = fit.parameters.iter().find(|p| p.name == target_param && matches_ds(p)) {
+            return Some(exact);
+        }
+        let mut ci_match = None;
+        for p in fit.parameters.iter().filter(|p| p.name.eq_ignore_ascii_case(target_param) && matches_ds(p)) {
+            if ci_match.is_some() {
+                return None;
+            }
+            ci_match = Some(p);
+        }
+        ci_match
+    };
+    let find_derived_entry = |ds_pos: usize| {
+        let list = fit.derived_scalars.get(ds_pos)?;
+        if let Some(exact) = list.iter().find(|d| d.name == target_param) {
+            return Some(exact);
+        }
+        let mut ci_match = None;
+        for d in list.iter().filter(|d| d.name.eq_ignore_ascii_case(target_param)) {
+            if ci_match.is_some() {
+                return None;
+            }
+            ci_match = Some(d);
+        }
+        ci_match
+    };
     for (idx, ds_res) in fit.datasets.iter().enumerate() {
         let label = ds_names.get(&ds_res.data_set_index).cloned().unwrap_or_else(|| ds_res.label.clone());
         let title_x = datasets.iter().find(|d| d.data_set_index == ds_res.data_set_index).and_then(|d| d.column_title_value);
         if !ds_res.is_converged_or_ambiguous() {
-            let raw_est = fit
-                .parameters
-                .iter()
-                .find(|p| p.name.eq_ignore_ascii_case(target_param) && p.dataset_index == Some(ds_res.data_set_index))
-                .map_or(f64::NAN, |p| p.estimate);
+            let raw_est = find_param_entry(ds_res.data_set_index, false).map_or(f64::NAN, |p| p.estimate);
             rows_data.push(ParamSummaryRow {
                 label,
                 title_x,
@@ -418,11 +444,7 @@ fn collect_parameter_summary_rows(
             });
             continue;
         }
-        if let Some(p) = fit
-            .parameters
-            .iter()
-            .find(|p| p.name.eq_ignore_ascii_case(target_param) && (p.dataset_index == Some(ds_res.data_set_index) || p.dataset_index.is_none()))
-        {
+        if let Some(p) = find_param_entry(ds_res.data_set_index, true) {
             let is_unstable = unstable_as_text && should_mask_parameter_as_unstable(p, fit, ident_mode);
             let prefix = (!is_unstable && is_ambiguous_param_estimate(p, fit, ident_mode)).then(|| "~".to_owned());
             let ci_cell = if p.estimate.is_finite() {
@@ -441,7 +463,7 @@ fn collect_parameter_summary_rows(
                 not_converged_label: None,
                 failure_detail: None,
             });
-        } else if let Some(d) = fit.derived_scalars.get(idx).and_then(|list| list.iter().find(|d| d.name.eq_ignore_ascii_case(target_param))) {
+        } else if let Some(d) = find_derived_entry(idx) {
             let is_robust = fit.is_robust_cauchy() || nl_spec.method == curvebook_doc::FitMethod::RobustCauchy;
             let ci_unavail = is_robust || dataset_ci_unavailable(fit, Some(ds_res.data_set_index));
             let se = if ci_unavail { f64::NAN } else { d.se.filter(|v| v.is_finite()).unwrap_or(f64::NAN) };
@@ -457,7 +479,7 @@ fn collect_parameter_summary_rows(
                 not_converged_label: None,
                 failure_detail: None,
             });
-        } else if let Some(pos) = ds_res.param_names.iter().position(|n| n.eq_ignore_ascii_case(target_param))
+        } else if let Some(pos) = crate::solver::find_param_index(&ds_res.param_names, target_param)
             && let Some(&val) = ds_res.params.get(pos)
         {
             rows_data.push(ParamSummaryRow {

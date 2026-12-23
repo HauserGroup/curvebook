@@ -257,6 +257,38 @@ impl CenteredPolyContext {
         Some(Self { model, basis_m })
     }
 
+    /// Convert raw monomial coefficients `B` (`sum_j B_j x^j`) into centered/scaled coordinates
+    /// `c` (`sum_k c_k ((x - mu_x)/s_x)^k`) via Horner Taylor shift at `mu_x` followed by `s_x^k`
+    /// scaling. Returns `None` if dimensions mismatch or any intermediate overflows.
+    pub(in crate::solver) fn raw_to_centered_theta(&self, raw: &[f64]) -> Option<Vec<f64>> {
+        let p = self.model.degree + 1;
+        if raw.len() != p || raw.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let mu = self.model.mu_x;
+        let sx = self.model.s_x;
+        let mut coeffs = raw.to_vec();
+        for k in 0..self.model.degree {
+            for j in (k..self.model.degree).rev() {
+                let next = coeffs.get(j + 1).copied()?;
+                let cur = coeffs.get_mut(j)?;
+                *cur += mu * next;
+                if !cur.is_finite() {
+                    return None;
+                }
+            }
+        }
+        let mut s_pow = 1.0_f64;
+        for c in &mut coeffs {
+            *c *= s_pow;
+            if !c.is_finite() {
+                return None;
+            }
+            s_pow *= sx;
+        }
+        Some(coeffs)
+    }
+
     /// Map centered fitted parameters, covariance, symmetric Wald CIs, Hougaard skewness, and
     /// profile CIs back to raw polynomial coordinates $B = M c$, preserving centered
     /// `dependencies`, `numerical_rank`, and `ambiguous` status.
