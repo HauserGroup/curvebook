@@ -110,14 +110,18 @@ fn x_is_in_window(x: f64, x_window: Option<(Option<f64>, Option<f64>)>) -> bool 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct XyReplicateAccountingOpts {
+    x_window: Option<(Option<f64>, Option<f64>)>,
+    col_analyzed: bool,
+    allow_blank_unknowns: bool,
+}
+
 fn account_xy_replicate_subcells(
     subcells: &[Cell],
     x_opt: Option<f64>,
     x_audit: (bool, bool, bool),
-    x_window: Option<(Option<f64>, Option<f64>)>,
-    col_analyzed: bool,
-    allow_blank_unknowns: bool,
+    opts: XyReplicateAccountingOpts,
     accounting: &mut ObservationAccounting,
     counted_analyzed: &mut usize,
 ) {
@@ -129,12 +133,12 @@ fn account_xy_replicate_subcells(
             record_omitted_row_reason(accounting, x_excl, true, false);
         } else if cell.active_number().is_some() {
             if let Some(x) = x_opt {
-                if !x_is_in_window(x, x_window) {
+                if !x_is_in_window(x, opts.x_window) {
                     accounting.omitted_out_of_range += 1;
-                } else if col_analyzed {
+                } else if opts.col_analyzed {
                     *counted_analyzed += 1;
                 }
-            } else if x_has_entry || !allow_blank_unknowns {
+            } else if x_has_entry || !opts.allow_blank_unknowns {
                 record_omitted_row_reason(accounting, x_excl, x_non_num, false);
             }
         }
@@ -205,9 +209,7 @@ pub(crate) fn compute_xy_observation_accounting(
                     subcells,
                     x_opt,
                     x_audit,
-                    x_window,
-                    col_analyzed,
-                    allow_blank_unknowns,
+                    XyReplicateAccountingOpts { x_window, col_analyzed, allow_blank_unknowns },
                     &mut accounting,
                     &mut counted_analyzed,
                 );

@@ -683,7 +683,7 @@ fn emit_placed_panel(
                 append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
             }
             let panel_plot_rect = transform_rect(sub.plot_rect_pt, panel.tx, panel.ty, panel.scale);
-            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), panel.tx, panel.ty, panel.scale);
+            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), (panel.tx, panel.ty, panel.scale));
             let sub_points = std::mem::take(&mut sub.plotted_points);
             scene.plotted_points.reserve(sub_points.len());
             for mut p in sub_points {
@@ -725,7 +725,7 @@ fn emit_placed_panel(
                 append_transformed_raster_layers(scene, &sub.raster_layers, panel.panel_idx, prim_base, (panel.tx, panel.ty, panel.scale), bounds);
             }
             let panel_plot_rect = transform_rect(sub.plot_rect_pt, panel.tx, panel.ty, panel.scale);
-            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), panel.tx, panel.ty, panel.scale);
+            scene.merge_panel_inlays(panel.panel_idx, panel_plot_rect, sub, (!skipped_any).then_some(prim_base), (panel.tx, panel.ty, panel.scale));
             scene.plotted_points.reserve(sub.plotted_points.len());
             for p in &sub.plotted_points {
                 scene.plotted_points.push(PlottedPointMeta {

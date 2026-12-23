@@ -839,17 +839,15 @@ impl ChartScene {
     /// Merge transformed inlay bounds and primitive spans from a compiled layout sub-panel into
     /// this layout scene so preflight overlap checks inspect layout figures (`CB-1539`).
     #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
     pub fn merge_panel_inlays(
         &mut self,
         panel_idx: usize,
         panel_plot_rect_pt: RectPt,
         sub: &Self,
         prim_base: Option<usize>,
-        tx: f64,
-        ty: f64,
-        scale: f64,
+        transform: (f64, f64, f64),
     ) {
+        let (tx, ty, scale) = transform;
         let transform_rect = |r: RectPt| RectPt::new(tx + r.x * scale, ty + r.y * scale, r.width * scale, r.height * scale);
         for inlay in &sub.inlay_bounds {
             let bounds_pt = transform_rect(inlay.bounds_pt);
