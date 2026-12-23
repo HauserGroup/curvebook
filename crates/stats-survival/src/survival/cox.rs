@@ -1131,9 +1131,7 @@ fn schoenfeld_schur_score_tests(
     } else {
         let i_tb_mat = DenseMatrix::from_row_major(p, p, i_tb)?;
         let quad = i_tb_mat.matmul(cov_beta)?.matmul(&i_tb_mat)?;
-        for (dst, &q) in i_score.iter_mut().zip(quad.as_slice()) {
-            *dst -= q;
-        }
+        i_score.iter_mut().zip(quad.as_slice()).for_each(|(dst, &q)| *dst -= q);
     }
     for j in 0..p {
         for k in (j + 1)..p {
