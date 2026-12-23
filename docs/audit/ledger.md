@@ -690,3 +690,7 @@ _Line numbers in this wave refer to `66bcaf8d`. Scope: every line added or chang
 _Wave method: eight area reviews by reading, then each recorded finding was re-checked against the source or by a throwaway test. The full test suites, linters and hosted CI were not run for this wave, and the desktop app was not driven by hand._
 
 _Remediation: every finding in this wave is fixed in the pull request that records it, except `CB-1477` and `CB-1478`, which were first withheld and are fixed in a later change._
+
+### Audit wave `66bcaf8d..ba7c061d` (Passes 1–4)
+
+_Line numbers in this wave refer to `ba7c061d`. Scope: every non-moved line added or changed in the eight commits after `66bcaf8d`: `bb6e4b23` (#635), `946341ed` (#638), `a24226ba` (#637), `15e75692` (#636, including whether each `CB-1429`–`CB-1501` fix is complete), `3106c5dc` (#640), `fd0a12d9` (#641), `29328652` (#642) and `ba7c061d` (#639). An incomplete fix is recorded as a new finding. Findings are appended as each area is verified; until a coverage note appears below, the wave is in progress._
