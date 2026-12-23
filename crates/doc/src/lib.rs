@@ -175,6 +175,7 @@ pub use profile::{
     ColumnProfile, ColumnProfileKind, ColumnProfileSeverity, SheetColumnProfiles, profile_data_column, profile_data_sheet, profile_x_column,
     sheet_populated_row_count,
 };
+pub use project_checks::MAX_LINKED_REGIONS_PER_SHEET;
 pub use project::{
     AxisLinkGroup, AxisSlot, LegacyLinkRef, MAX_AXIS_LINK_GROUPS, NamedCheckpoint, ProjectDocument, SheetFolderKind, SheetIndex,
     collect_graph_spec_deps, collect_layout_spec_deps,

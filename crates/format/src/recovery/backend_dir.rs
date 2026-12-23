@@ -427,8 +427,12 @@ impl DirectoryJournalBackend {
             if !fd_meta.file_type().is_file() {
                 return Err(FormatError::Io(format!("journal path `{}` must be a regular non-symlink file", journal_path.display())));
             }
+            let created = pre_meta.is_none();
             if let Some(ref pre) = pre_meta {
                 verify_same_file_identity(&journal_path, pre, &fd_meta)?;
+            }
+            if created {
+                curvebook_platform::fs::sync_dir(&self.dir)?;
             }
             let pre_len = fd_meta.len();
             let ends_with_newline = if pre_len > 0 {

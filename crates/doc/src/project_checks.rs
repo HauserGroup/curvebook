@@ -12,7 +12,7 @@ use crate::project::{LegacyLinkRef, MAX_LEGACY_UNVERIFIED_LINKS, MAX_PROJECT_CHE
 use crate::result::{CiBound, ResultCell, ResultSheet};
 
 /// Maximum number of live [`LinkedDataRegion`] entries allowed on a single [`crate::DataSheet`].
-pub(crate) const MAX_LINKED_REGIONS_PER_SHEET: usize = 256;
+pub const MAX_LINKED_REGIONS_PER_SHEET: usize = 256;
 
 /// Maximum number of custom missing-value sentinels allowed on an [`crate::ImportFilterSpec`].
 pub(crate) const MAX_IMPORT_MISSING_SENTINELS: usize = 128;

@@ -755,19 +755,7 @@ fn manifest_entry_upper_bound(id: &SheetId, title: &str) -> u64 {
     (id.as_str().len() as u64).saturating_add(title.len() as u64).saturating_mul(6).saturating_add(512)
 }
 
-pub(super) fn conservative_archive_total_upper_bound(doc: &ProjectDocument, doc_compact_bytes: u64, assets_bytes: u64, entry_count: usize) -> u64 {
-    // Exact zero-allocation CSV byte count (`CB-1198`) replaces the 330 B/cell worst-case bound
-    // so multi-million-cell numeric imports stay on the fast path without exporting CSV strings
-    // or test-deflating the archive.
-    let csv_opts = CsvOptions::csv();
-    let mut csv_exact = 0_u64;
-    for ds in &doc.data_sheets {
-        let Ok(sheet_csv_bytes) = measure_datasheet_csv_bytes(ds, &csv_opts) else {
-            return u64::MAX;
-        };
-        csv_exact = csv_exact.saturating_add(sheet_csv_bytes);
-    }
-
+fn conservative_manifest_upper_bound(doc: &ProjectDocument) -> u64 {
     let mut manifest_upper = (doc.title.len() as u64).saturating_mul(6).saturating_add(512);
     for s in &doc.data_sheets {
         manifest_upper = manifest_upper.saturating_add(manifest_entry_upper_bound(&s.id, &s.title));
@@ -787,7 +775,19 @@ pub(super) fn conservative_archive_total_upper_bound(doc: &ProjectDocument, doc_
     for a in &doc.image_assets {
         manifest_upper = manifest_upper.saturating_add((a.asset_id.len() as u64).saturating_mul(6).saturating_add(512));
     }
+    manifest_upper
+}
 
+pub(super) fn conservative_archive_total_upper_bound(doc: &ProjectDocument, doc_compact_bytes: u64, assets_bytes: u64, entry_count: usize) -> u64 {
+    let csv_opts = CsvOptions::csv();
+    let mut csv_exact = 0_u64;
+    for ds in &doc.data_sheets {
+        let Ok(sheet_csv_bytes) = measure_datasheet_csv_bytes(ds, &csv_opts) else {
+            return u64::MAX;
+        };
+        csv_exact = csv_exact.saturating_add(sheet_csv_bytes);
+    }
+    let manifest_upper = conservative_manifest_upper_bound(doc);
     let framing_upper = 22_u64.saturating_add((entry_count as u64).saturating_mul(512));
     doc_compact_bytes.saturating_add(csv_exact).saturating_add(assets_bytes).saturating_add(manifest_upper).saturating_add(framing_upper)
 }
@@ -913,6 +913,7 @@ fn collect_non_doc_entries<'a>(
         assets: manifest_assets,
     };
     let manifest_placeholder_bytes = serde_json::to_vec_pretty(&manifest)?;
+    check_manifest_size(manifest_placeholder_bytes.len())?;
     budget.charge(MANIFEST_PATH, manifest_placeholder_bytes.len() as u64)?;
     Ok(NonDocArchiveParts { csv_entries, asset_entries, manifest, manifest_placeholder_bytes, total_bytes: budget.total_bytes })
 }
@@ -954,7 +955,9 @@ pub fn validate_archive_save_limits(doc: &ProjectDocument) -> Result<(), FormatE
     // (including multi-subcolumn header repetition, `GeneratedSequence` rows, ragged rows, and
     // extreme `f64` formatting) + assets + full `manifest.json` + ZIP framing fits in
     // `MAX_ARCHIVE_FILE_BYTES` (128 MiB <= 256 MiB), uncompressed and compressed limits both hold.
-    if conservative_archive_total_upper_bound(doc, doc_compact_bytes, assets_bytes, entry_count) <= MAX_ARCHIVE_FILE_BYTES as u64 {
+    if conservative_manifest_upper_bound(doc) <= MAX_MANIFEST_BYTES
+        && conservative_archive_total_upper_bound(doc, doc_compact_bytes, assets_bytes, entry_count) <= MAX_ARCHIVE_FILE_BYTES as u64
+    {
         return Ok(());
     }
 
@@ -1068,12 +1071,22 @@ pub(super) fn save_archive_bytes_with_options(
     Ok(out)
 }
 
-fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits: ZipLimits) -> Result<(), FormatError> {
+fn check_manifest_size(len: usize) -> Result<(), FormatError> {
+    if (len as u64) > MAX_MANIFEST_BYTES {
+        return Err(FormatError::ZipBomb { reason: format!("entry `{MANIFEST_PATH}` size {len} exceeds security limit {MAX_MANIFEST_BYTES}") });
+    }
+    Ok(())
+}
+
+pub(super) fn validate_archive_entry_limits(entries: &[ArchiveEntry<'_>], limits: ZipLimits) -> Result<(), FormatError> {
     if entries.len() > limits.max_entries {
         return Err(FormatError::ZipBomb { reason: format!("archive entry count {} exceeds limit {}", entries.len(), limits.max_entries) });
     }
     let mut budget = ArchiveByteBudget::new(limits, 0);
     for entry in entries {
+        if entry.path == MANIFEST_PATH {
+            check_manifest_size(entry.bytes.len())?;
+        }
         budget.charge(&entry.path, entry.bytes.len() as u64)?;
     }
     Ok(())
@@ -1151,39 +1164,4 @@ fn build_archive_entries_with_options<'a>(
     entries.push(ArchiveEntry { path: String::from(MANIFEST_PATH), bytes: Cow::Owned(manifest_json), crc32: None });
     validate_archive_entry_limits(&entries, limits)?;
     Ok(entries)
-}
-
-#[cfg(test)]
-mod guard_tests {
-    use std::borrow::Cow;
-
-    use super::{ArchiveEntry, validate_archive_entry_limits};
-    use crate::FormatError;
-    use crate::zip::ZipLimits;
-
-    #[test]
-    fn validate_archive_entry_limits_enforces_entry_count_and_byte_budgets() {
-        let limits = ZipLimits { max_entries: 2, max_entry_uncompressed_bytes: 8, max_total_uncompressed_bytes: 12 };
-        let ok_entries = [
-            ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
-            ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"123456"), crc32: None },
-        ];
-        validate_archive_entry_limits(&ok_entries, limits).expect("entries within limits must pass");
-
-        let too_many = [
-            ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1"), crc32: None },
-            ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"2"), crc32: None },
-            ArchiveEntry { path: String::from("c.json"), bytes: Cow::Borrowed(b"3"), crc32: None },
-        ];
-        assert!(matches!(validate_archive_entry_limits(&too_many, limits), Err(FormatError::ZipBomb { .. })));
-
-        let entry_too_large = [ArchiveEntry { path: String::from("big.json"), bytes: Cow::Borrowed(b"123456789"), crc32: None }];
-        assert!(matches!(validate_archive_entry_limits(&entry_too_large, limits), Err(FormatError::ZipBomb { .. })));
-
-        let total_too_large = [
-            ArchiveEntry { path: String::from("a.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
-            ArchiveEntry { path: String::from("b.json"), bytes: Cow::Borrowed(b"1234567"), crc32: None },
-        ];
-        assert!(matches!(validate_archive_entry_limits(&total_too_large, limits), Err(FormatError::ZipBomb { .. })));
-    }
 }
