@@ -1542,3 +1542,52 @@ _Scope: all current production code in each section, not only recent changes. Se
 - Reproduced: all except CB-1601. Built-in gradients were checked by derivation, not by finite differences, and the special functions were not compared with an outside reference.
 - No separate hardening, performance or simplification finding. CB-1598 and CB-1602 share a cause: the formula table and the model code are kept by hand and have drifted.
 - Read as sound: operator precedence, implicit roots, the ODE solver and its cache key, budgets, bounds and constraint cycles, starting values, data-set filters, and the enzyme, binding, kinetic, allosteric and operational equations.
+
+#### Section: core statistics and descriptives
+
+##### Pass 1: bugs
+
+### CB-1604 — The default bootstrap interval for a median is lopsided, and missing when the median equals the minimum
+- **Severity:** `P2`
+- **Location:** `crates/stats/src/bootstrap/resampling.rs:79-82` (`finalize_bootstrap_interval_core`); `crates/stats/src/bootstrap/bca.rs:155` (`bca_adjusted_quantiles`)
+- **Evidence:** The bias correction counts only replicates strictly below the estimate. Bootstrap medians often equal the estimate, and every tie then counts as "above". Reproduced with the default settings (BCa, 2,000 resamples, seed 42): 1–5 gives [1, 4]; 1–9, symmetric about 5, gives [2, 7], while the negated data give [−8, −3], which mirrors to [3, 8]. The data 1, 1, 1, 1, 5, 6, 7 fail with `ZeroVariance` ("degenerate bootstrap distribution"), although the negated data give [−7, −1].
+- **Trigger / Impact:** Medians of small samples, using the default method. The interval depends on the sign of the data. The same code serves median differences and Cliff's delta, which can also tie; those were not run.
+- **Suggested Fix:** Count ties as one half, document the rule, and keep `ZeroVariance` for replicates that are all equal. Test that negating the data mirrors the interval.
+
+### CB-1605 — An interaction without both main effects silently forces one group's slope
+- **Severity:** `P2`
+- **Location:** `crates/stats-core/src/formula_design.rs:423-442` (`compile_formula_design`), `:170-189` (column budget)
+- **Evidence:** Interactions always use k − 1 columns for a factor, which is right only when the other main effect is in the model. With g = A×4, B×4, x = 1–4 twice and y = 2.1, 3.9, 6.2, 7.8, 1.2, 0.9, 1.1, 0.8, the formula `g + g:x` should give a slope per group and a residual sum of squares of 0.132, as the full model does. Reproduced through the design builder with sum-to-zero coding: 8.596. With reference coding, group A's slope is fixed at 0 and the sum is 18.95 (worked out by hand).
+- **Trigger / Impact:** Linear, logistic, count and Cox models given such a formula through a command or a stored analysis; the desktop interface has no control for it. Estimates, standard errors and *P* values are wrong for the model that was asked for, with no warning.
+- **Suggested Fix:** Use full coding for the factor when the matching main effect is absent, or refuse the formula and name the missing term. Update the column budget to match.
+
+### CB-1606 — Letters drawn at a custom FDR cutoff are captioned as α
+- **Severity:** `P3`
+- **Location:** `crates/stats/src/cld.rs:745-746` (`describe_cld_source`), `:384-385` (`build_significance_matrix`)
+- **Evidence:** The override branch always returns "not FDR", although the cutoff is compared with FDR-adjusted values. Reproduced: with Q = 0.05 the caption ends "Benjamini–Hochberg FDR, Q = 0.05"; with an override of 0.01 it ends "Benjamini–Hochberg FDR, α = 0.01". The two-stage method behaves the same way, and `pvalue_stack.rs:629` says that its values are valid only at the Q they were computed for.
+- **Trigger / Impact:** The caption names the wrong error rate. For the two-stage method the letters can also differ from a real run at the new Q (read only).
+- **Suggested Fix:** Keep the FDR flag when a cutoff is overridden. For the two-stage method, recompute or refuse.
+
+##### Pass 2: hardening
+
+### CB-1607 — A profile interval that cannot be computed is reported as unbounded
+- **Severity:** `P3`
+- **Location:** `crates/stats-core/src/primitives/regression.rs:101-152` (`solve_profile_ci_bound`)
+- **Evidence:** The exit that returns `NaN` needs the step to shrink below 1e-10 of its start, but 32 halvings reach only 2.3e-10. Reproduced: when every evaluation fails, the function returns −inf and inf.
+- **Trigger / Impact:** "Not computed" would read as "no limit". No data set that makes every refit fail is known.
+- **Suggested Fix:** Return `NaN` when no evaluation succeeded, and test it with a function that always fails.
+
+##### Pass 4: simplification
+
+### CB-1608 — Lognormal ANOVA and row-test functions are used only by their own tests
+- **Severity:** `P3`
+- **Location:** `crates/stats/src/lognormal.rs` (`lognormal_one_way_ordinary`, `lognormal_one_way_welch_bf`, `lognormal_one_way_rm`, `multiple_row_lognormal_t_tests`, `back_transform_pairwise_contrasts`)
+- **Evidence:** A search of `crates` and `apps` finds callers only in `prop_stats.rs` and `lognormal_anova_kmeans_oracles.rs`. The application uses `curvebook-stats-anova` and `two_group/multiple_row.rs` instead.
+- **Trigger / Impact:** The reference tests check code that users never run, and the two versions can drift apart.
+- **Suggested Fix:** Point the tests at `run_analysis` and delete the unused functions.
+
+#### Coverage: core statistics and descriptives
+
+- All production code in `stats` and `stats-core` was read. `bootstrap_tests.rs` and inline tests were searched only; `multiplicity_tests.rs` and `two_group/tests.rs` were not read, nor were the `curvebook-math` routines called from here.
+- Reproduced: CB-1604, CB-1605, CB-1606 (caption) and CB-1607. CB-1608 was confirmed by search. No performance finding.
+- Read as sound: *t* tests and their intervals, rank tests and exact *P* values, Kolmogorov–Smirnov, Brunner–Munzel, Yuen, equivalence tests, Bland–Altman, variance tests, descriptive moments, outlier tests, the *P*-value adjustments (Hommel was compared with brute force on 20,000 random families by the reviewer), post hoc tests and the letter-display algorithm.
