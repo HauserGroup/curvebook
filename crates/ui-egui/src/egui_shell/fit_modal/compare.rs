@@ -49,7 +49,7 @@ pub(super) struct FitCompareTabCtx<'a> {
     pub(super) locale_preset: &'a LocalePreset,
 }
 
-fn fit_dataset_titles_for_contrasts(doc: Option<&ProjectDocument>, spec: &curvebook_doc::AnalysisSpec) -> Vec<String> {
+fn fit_dataset_entries_for_contrasts(doc: Option<&ProjectDocument>, spec: &curvebook_doc::AnalysisSpec) -> Vec<(usize, String)> {
     let Some(doc) = doc else {
         return Vec::new();
     };
@@ -63,9 +63,23 @@ fn fit_dataset_titles_for_contrasts(doc: Option<&ProjectDocument>, spec: &curveb
         _ => Vec::new(),
     };
     if spec.selected_data_sets.is_empty() {
-        all_titles
+        all_titles.into_iter().enumerate().collect()
     } else {
-        spec.selected_data_sets.iter().filter_map(|&idx| all_titles.get(idx).cloned()).collect()
+        spec.selected_data_sets.iter().filter_map(|&idx| all_titles.get(idx).map(|title| (idx, title.clone()))).collect()
+    }
+}
+
+fn resolve_contrast_control_column(family: CurveContrastFamily, entries: &[(usize, String)]) -> usize {
+    let default_col = entries.first().map_or(0, |(col_idx, _)| *col_idx);
+    match family {
+        CurveContrastFamily::VsControl { control_dataset_index } => {
+            if entries.is_empty() || entries.iter().any(|(col_idx, _)| *col_idx == control_dataset_index) {
+                control_dataset_index
+            } else {
+                default_col
+            }
+        }
+        CurveContrastFamily::AllPairs => default_col,
     }
 }
 
@@ -234,8 +248,8 @@ fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompa
     form.ui.add_space(form.tokens.metrics.space_xs);
     form.section_title_with_tooltip(tr(locale, "fit.cmp.contrast.heading"), tr(locale, "fit.cmp.contrast.heading_tooltip"));
 
-    let dataset_titles = fit_dataset_titles_for_contrasts(doc, spec);
-    let dataset_count = dataset_titles.len();
+    let dataset_entries = fit_dataset_entries_for_contrasts(doc, spec);
+    let dataset_count = dataset_entries.len();
     let base_gate = if doc.is_some() { r_fit_parameter_contrasts(dataset_count) } else { ControlEnablement::enabled() };
     let enabled_gate = if !base_gate.enabled { ControlEnablement::disabled(tr(locale, "fit.cmp.contrast.need_two_datasets")) } else { base_gate };
     let is_active = nl.parameter_contrasts.is_some();
@@ -259,16 +273,7 @@ fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompa
     }
 
     let is_vs_control = matches!(pc.family, CurveContrastFamily::VsControl { .. });
-    let cur_control_idx = match pc.family {
-        CurveContrastFamily::VsControl { control_dataset_index } => {
-            if dataset_count > 0 {
-                control_dataset_index.min(dataset_count - 1)
-            } else {
-                control_dataset_index
-            }
-        }
-        CurveContrastFamily::AllPairs => 0,
-    };
+    let cur_control_col = resolve_contrast_control_column(pc.family, &dataset_entries);
 
     form.ui.add_space(form.tokens.metrics.space_xs);
     form.ui.label(egui::RichText::new(tr(locale, "fit.cmp.contrast.family_label")).small().color(form.tokens.text_muted));
@@ -279,7 +284,7 @@ fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompa
         edit_fit_draft(spec, intents, |fit| {
             let entry = fit.parameter_contrasts.get_or_insert_with(CurveParameterContrastSpec::default);
             entry.family = if pick_vs_control {
-                CurveContrastFamily::VsControl { control_dataset_index: cur_control_idx }
+                CurveContrastFamily::VsControl { control_dataset_index: cur_control_col }
             } else {
                 CurveContrastFamily::AllPairs
             };
@@ -293,7 +298,10 @@ fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompa
     form.ui.add_space(form.tokens.metrics.space_xs);
     form.horizontal_wrapped(|row| {
         row.ui.label(tr(locale, "fit.cmp.contrast.control_label"));
-        let cur_label = dataset_titles.get(cur_control_idx).cloned().unwrap_or_else(|| format!("Dataset {}", cur_control_idx + 1));
+        let cur_label = dataset_entries
+            .iter()
+            .find(|(col_idx, _)| *col_idx == cur_control_col)
+            .map_or_else(|| format!("Dataset {}", cur_control_col + 1), |(_, lbl)| lbl.clone());
         let mut picked_idx: Option<usize> = None;
         let drop_resp = row
             .ui
@@ -302,15 +310,26 @@ fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompa
                     .width(200.0)
                     .emphasized_border(true)
                     .show_ui(ui, |ui| {
-                        let count = dataset_titles.len().max(2);
-                        for idx in 0..count {
-                            let lbl = dataset_titles.get(idx).cloned().unwrap_or_else(|| format!("Dataset {}", idx + 1));
-                            let selected = is_vs_control && cur_control_idx == idx;
-                            if ui
-                                .add(crate::egui_shell::ui_kit::egui_button(ui, &lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected))
-                                .clicked()
-                            {
-                                picked_idx = Some(idx);
+                        if dataset_entries.is_empty() {
+                            for col_idx in 0..2 {
+                                let lbl = format!("Dataset {}", col_idx + 1);
+                                let selected = is_vs_control && cur_control_col == col_idx;
+                                if ui
+                                    .add(crate::egui_shell::ui_kit::egui_button(ui, &lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected))
+                                    .clicked()
+                                {
+                                    picked_idx = Some(col_idx);
+                                }
+                            }
+                        } else {
+                            for &(col_idx, ref lbl) in &dataset_entries {
+                                let selected = is_vs_control && cur_control_col == col_idx;
+                                if ui
+                                    .add(crate::egui_shell::ui_kit::egui_button(ui, lbl, crate::egui_shell::ui_kit::ButtonRole::Toggle, selected))
+                                    .clicked()
+                                {
+                                    picked_idx = Some(col_idx);
+                                }
                             }
                         }
                     })
@@ -330,7 +349,7 @@ fn render_parameter_contrasts_section(form: &mut FormCtx<'_>, tab_ctx: &FitCompa
             crate::egui_shell::FrameInspectEntryInput::new("fit.cmp.contrast.control_dataset", "combobox", &cur_label)
                 .enabled(ctrl_en.enabled)
                 .disabled_reason(ctrl_en.disabled_reason.as_deref())
-                .value(Some(serde_json::json!(cur_control_idx))),
+                .value(Some(serde_json::json!(cur_control_col))),
         );
         if let Some(next_idx) = picked_idx {
             edit_fit_draft(spec, intents, |fit| {
@@ -686,5 +705,110 @@ mod tests {
         state.compare_theoretical_draft = String::from("2.5");
         let (_alerts_ok, blocking_ok) = compute_fit_alerts(&nl, &params, &state, &preset);
         assert!(blocking_ok.is_none(), "valid compare_theoretical_draft must clear blocking alert");
+    }
+
+    #[test]
+    fn cb_1515_contrast_control_picker_uses_source_column_indices_for_subset() {
+        use super::{FitCompareTabCtx, fit_dataset_entries_for_contrasts, render_fit_compare_tab, resolve_contrast_control_column};
+        use crate::egui_shell::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
+        use curvebook_doc::{
+            AnalysisKind, AnalysisSpec, CurveContrastFamily, CurveParameterContrastSpec, DataSheet, ProjectDocument, SheetId, SubcolumnMode,
+            TableArchetype, XyTable,
+        };
+
+        let mut doc = ProjectDocument::new("Subset Contrasts").unwrap();
+        let mut xy = XyTable::new(SubcolumnMode::Single, 4, 3).unwrap();
+        xy.data_sets[0].title = String::from("Excluded0");
+        xy.data_sets[1].title = String::from("Ctrl1");
+        xy.data_sets[2].title = String::from("Drug2");
+        xy.data_sets[3].title = String::from("Drug3");
+        doc.data_sheets.push(DataSheet::new("xy-1", "Assay", TableArchetype::Xy(xy)).unwrap());
+
+        let mut nl = NonlinearFitSpec::new("michaelis_menten");
+        nl.parameter_contrasts = Some(CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, ..CurveParameterContrastSpec::default() });
+        let mut spec = AnalysisSpec::new(SheetId::new("res-fit"), SheetId::new("xy-1"), AnalysisKind::NonlinearRegression(Box::new(nl.clone()))).unwrap();
+        spec.selected_data_sets = vec![1, 2, 3];
+
+        let entries = fit_dataset_entries_for_contrasts(Some(&doc), &spec);
+        assert_eq!(entries, vec![(1, String::from("Ctrl1")), (2, String::from("Drug2")), (3, String::from("Drug3"))]);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::AllPairs, &entries), 1);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 0 }, &entries), 1);
+        assert_eq!(resolve_contrast_control_column(CurveContrastFamily::VsControl { control_dataset_index: 2 }, &entries), 2);
+
+        // Verify the rendered control combobox reports source column index 2 and label "Drug2".
+        nl.parameter_contrasts =
+            Some(CurveParameterContrastSpec { family: CurveContrastFamily::VsControl { control_dataset_index: 2 }, ..CurveParameterContrastSpec::default() });
+        spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl.clone()));
+        let params = vec![String::from("Vmax"), String::from("Km")];
+        let preset = crate::i18n::LocalePreset::for_locale("en");
+        let ctx = egui::Context::default();
+        let tokens = Tokens::default();
+        let mut state = crate::egui_shell::fit_modal::FitModalEguiState::default();
+        let raw =
+            || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), ..Default::default() };
+        let mut meta = FrameInspectMeta::default();
+        let mut intents = PendingUiIntents::default();
+        let mut out = ctx.run_ui(raw(), |ui| {
+            render_fit_compare_tab(
+                ui,
+                &FitCompareTabCtx { doc: Some(&doc), spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &mut state,
+                &tokens,
+                &mut meta,
+                &mut intents,
+            );
+        });
+        out.textures_delta.clear();
+        let combo = meta.find_by_widget_id("fit.cmp.contrast.control_dataset").expect("control combobox");
+        assert_eq!(combo.label, "Drug2");
+        assert_eq!(combo.value, Some(serde_json::json!(2)));
+
+        // Switching from AllPairs to VsControl must default to column 1 (first selected column), not 0.
+        nl.parameter_contrasts = Some(CurveParameterContrastSpec { family: CurveContrastFamily::AllPairs, ..CurveParameterContrastSpec::default() });
+        spec.kind = AnalysisKind::NonlinearRegression(Box::new(nl.clone()));
+        let mut meta_all = FrameInspectMeta::default();
+        let mut out2 = ctx.run_ui(raw(), |ui| {
+            render_fit_compare_tab(
+                ui,
+                &FitCompareTabCtx { doc: Some(&doc), spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                &mut state,
+                &tokens,
+                &mut meta_all,
+                &mut PendingUiIntents::default(),
+            );
+        });
+        out2.textures_delta.clear();
+        let vs_btn = meta_all.find_by_widget_id("fit.cmp.contrast.family.vs_control").expect("vs_control segment");
+        let click_pos = vs_btn.clipped_rect.center();
+        let mut click_intents = PendingUiIntents::default();
+        for pressed in [true, false] {
+            let mut raw_click = raw();
+            raw_click.events.push(egui::Event::PointerMoved(click_pos));
+            raw_click.events.push(egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut out_c = ctx.run_ui(raw_click, |ui| {
+                render_fit_compare_tab(
+                    ui,
+                    &FitCompareTabCtx { doc: Some(&doc), spec: &spec, nl: &nl, param_names: &params, locale: "en", locale_preset: &preset },
+                    &mut state,
+                    &tokens,
+                    &mut FrameInspectMeta::default(),
+                    &mut click_intents,
+                );
+            });
+            out_c.textures_delta.clear();
+        }
+        let updated_family = click_intents.intents().iter().find_map(|intent| match intent {
+            UiIntent::SetEditParamsDraft { spec } => match &spec.kind {
+                AnalysisKind::NonlinearRegression(fit) => fit.parameter_contrasts.as_ref().map(|c| c.family),
+                _ => None,
+            },
+            _ => None,
+        });
+        assert_eq!(updated_family, Some(CurveContrastFamily::VsControl { control_dataset_index: 1 }));
     }
 }

@@ -300,7 +300,7 @@ pub(super) fn paint_drag_preview(
                         ctx_wake: ctx,
                     })
                 }) {
-                    Some(AsyncRasterPoll::Ready(img)) => Some(img),
+                    Some(AsyncRasterPoll::Ready(img, _)) => Some(img),
                     Some(AsyncRasterPoll::InFlight) => None,
                     Some(AsyncRasterPoll::Unavailable) | None => Some(
                         render_viewport_words(&preview.base_scene, geom.width_px, geom.height_px, geom.view_affine, app.preview_filter)

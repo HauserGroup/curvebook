@@ -287,11 +287,72 @@ pub(super) fn render_protrusion_grid_and_shared_legend_controls(
 struct GridLabelsDraft {
     row_labels: String,
     col_labels: String,
+    row_dirty: bool,
+    col_dirty: bool,
     synced_seq: Option<u64>,
 }
 
-fn parse_comma_labels(raw: &str) -> Vec<String> {
-    raw.split(',').map(str::trim).filter(|s| !s.is_empty()).map(ToOwned::to_owned).collect()
+/// Format positional layout grid labels losslessly so embedded commas, quotes, and blank
+/// placeholder entries round-trip without shifting subsequent labels (`CB-1520`).
+fn format_grid_labels(labels: &[String]) -> String {
+    if labels.is_empty() {
+        return String::new();
+    }
+    if labels.len() == 1 && labels[0].is_empty() {
+        return String::from("\"\"");
+    }
+    labels
+        .iter()
+        .map(|lbl| {
+            let needs_quote = lbl.contains(',')
+                || lbl.contains('"')
+                || (!lbl.is_empty() && (lbl.starts_with(char::is_whitespace) || lbl.ends_with(char::is_whitespace)));
+            if needs_quote {
+                format!("\"{}\"", lbl.replace('"', "\"\""))
+            } else {
+                lbl.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parse positional layout grid labels while preserving quoted commas and blank slots (`CB-1520`).
+fn parse_grid_labels(raw: &str) -> Vec<String> {
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut was_quoted = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    let _ = chars.next();
+                    cur.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cur.push(ch);
+            }
+        } else if ch == '"' && cur.trim().is_empty() && !was_quoted {
+            cur.clear();
+            in_quotes = true;
+            was_quoted = true;
+        } else if ch == ',' {
+            out.push(if was_quoted { cur.clone() } else { cur.trim().to_owned() });
+            cur.clear();
+            was_quoted = false;
+        } else {
+            cur.push(ch);
+        }
+    }
+    out.push(if was_quoted { cur } else { cur.trim().to_owned() });
+    out
 }
 
 fn render_shared_linked_grid_labels_controls(
@@ -334,8 +395,10 @@ fn render_shared_linked_grid_labels_controls(
     let mut draft = ui.ctx().data(|d| d.get_temp::<GridLabelsDraft>(draft_key)).unwrap_or_default();
     if draft.synced_seq != Some(app.mutation_seq()) && !any_focused {
         draft.synced_seq = Some(app.mutation_seq());
-        draft.row_labels = spec.row_labels.join(", ");
-        draft.col_labels = spec.col_labels.join(", ");
+        draft.row_labels = format_grid_labels(&spec.row_labels);
+        draft.col_labels = format_grid_labels(&spec.col_labels);
+        draft.row_dirty = false;
+        draft.col_dirty = false;
     }
 
     let enter_pressed = ui.input(|i| i.key_pressed(Key::Enter));
@@ -358,8 +421,12 @@ fn render_shared_linked_grid_labels_controls(
         },
         None,
     );
-    if ctx_in.enabled && (row_resp.lost_focus() || (enter_pressed && row_resp.has_focus())) {
-        let next_rows = parse_comma_labels(&draft.row_labels);
+    if row_resp.changed() {
+        draft.row_dirty = true;
+    }
+    if ctx_in.enabled && draft.row_dirty && (row_resp.lost_focus() || (enter_pressed && row_resp.has_focus())) {
+        draft.row_dirty = false;
+        let next_rows = parse_grid_labels(&draft.row_labels);
         if next_rows != spec.row_labels {
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "row_labels": next_rows }));
         }
@@ -382,8 +449,12 @@ fn render_shared_linked_grid_labels_controls(
         },
         None,
     );
-    if ctx_in.enabled && (col_resp.lost_focus() || (enter_pressed && col_resp.has_focus())) {
-        let next_cols = parse_comma_labels(&draft.col_labels);
+    if col_resp.changed() {
+        draft.col_dirty = true;
+    }
+    if ctx_in.enabled && draft.col_dirty && (col_resp.lost_focus() || (enter_pressed && col_resp.has_focus())) {
+        draft.col_dirty = false;
+        let next_cols = parse_grid_labels(&draft.col_labels);
         if next_cols != spec.col_labels {
             intents.push_engine("layout.setSpec", json!({ "sheet_id": ls.id.as_str(), "col_labels": next_cols }));
         }
@@ -562,4 +633,29 @@ pub(super) fn render_layout_zorder_strip(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_grid_labels, parse_grid_labels};
+
+    #[test]
+    fn cb_1520_grid_labels_roundtrip_preserves_commas_quotes_and_blanks() {
+        let cases: &[Vec<String>] = &[
+            vec![],
+            vec![String::new()],
+            vec![String::from("Curve A"), String::from("Curve B")],
+            vec![String::from("10 µM, 24 h"), String::from("Vehicle")],
+            vec![String::new(), String::from("Treated"), String::new()],
+            vec![String::from("Say \"Hi\", now"), String::from(" leading ")],
+        ];
+        for expected in cases {
+            let formatted = format_grid_labels(expected);
+            let parsed = parse_grid_labels(&formatted);
+            assert_eq!(&parsed, expected, "formatted={formatted:?}");
+        }
+        // Plain human-typed comma list still parses identically.
+        assert_eq!(parse_grid_labels("Curve A, Curve B"), vec![String::from("Curve A"), String::from("Curve B")]);
+        assert_eq!(parse_grid_labels(", Treated"), vec![String::new(), String::from("Treated")]);
+    }
 }

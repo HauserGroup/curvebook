@@ -107,6 +107,9 @@ pub(super) fn apply_stat_params_intent(app: &mut UiApp, intent: StatParamsIntent
         StatParamsIntent::ToggleDataset { idx } => toggle_dataset_index(app, idx),
         StatParamsIntent::ToggleSchematic => handle_schematic_toggle(app)?,
         StatParamsIntent::ToggleGeisserGreenhouse => handle_toggle_gg(app)?,
+        StatParamsIntent::SetGeisserGreenhouse { enabled } => {
+            app.shell.canvas_dialogs.edit_params.set_geisser_greenhouse(enabled).map_err(conflict)?;
+        }
         StatParamsIntent::SetResidualCovariance { cov } => set_factorial_residual_cov(app, &cov)?,
         StatParamsIntent::SetMultiplicityMethod { slug } => set_multiplicity_method(app, &slug)?,
         StatParamsIntent::StepMultiplicityThreshold { delta } => step_multiplicity_threshold(app, delta),

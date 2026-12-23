@@ -374,14 +374,13 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     } else {
         r1_sphericity_or_reml_control(parametric_rm)
     };
-    let gg_checked = matches!(
+    let is_rm_method = matches!(
         rc.anova.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: true } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: true }
+        OneWayMethod::RepeatedMeasures { .. } | OneWayMethod::LognormalRepeatedMeasures { .. }
     );
-    let assume_sph_checked = matches!(
-        rc.anova.method,
-        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false } | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-    ) && !reml_active;
+    let eff_sphericity = rc.anova.effective_sphericity_correction();
+    let gg_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser;
+    let assume_sph_checked = is_rm_method && eff_sphericity == curvebook_doc::RmSphericityCorrection::None && !reml_active;
 
     form.section_title_with_tooltip(
         "Repeated-Measures Sphericity & Mixed-Effects REML",
@@ -396,8 +395,8 @@ pub(super) fn render_tab_repeated_measures(form: &mut FormCtx<'_>, rc: TabRender
     ) {
         intents.push(UiIntent::DialogWidgetClick { widget_id: String::from("edit.sphericity.geisser_greenhouse") });
     }
-    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && gg_checked {
-        intents.push(UiIntent::StatParams(StatParamsIntent::ToggleGeisserGreenhouse));
+    if form.modal_radio("edit.rm.assume_sphericity", "Assume sphericity (unadjusted df)", assume_sph_checked, &sph_en) && !assume_sph_checked {
+        intents.push(UiIntent::StatParams(StatParamsIntent::SetGeisserGreenhouse { enabled: false }));
     }
     if form.modal_checkbox_with_definition(
         "edit.rm.mixed_effects_reml",

@@ -51,12 +51,7 @@ fn clean_validation_field_label(label: &str) -> &str {
 }
 
 fn localized_numeric_error_half_open_range(locale: &str, lo: &str, hi: &str) -> String {
-    match crate::i18n::normalize_locale(locale) {
-        "de" => format!("Wert muss >= {lo} und < {hi} sein."),
-        "es" => format!("El valor debe ser >= {lo} y < {hi}."),
-        "fr" => format!("La valeur doit être >= {lo} et < {hi}."),
-        _ => format!("value must be >= {lo} and < {hi}."),
-    }
+    tr(locale, "numeric_error.half_open_range").replace("{lo}", lo).replace("{hi}", hi)
 }
 fn attach_text_input_a11y(ui: &Ui, resp: &Response, label_id: Option<Id>, fallback_label: &str) {
     if let Some(lid) = label_id {

@@ -496,15 +496,11 @@ impl EditAnalysisParametersState {
         if !gate.enabled {
             return Err(UiError::InvalidParam(gate.disabled_reason.unwrap_or_else(|| String::from("Sphericity control is disabled."))));
         }
-        let cur = self.draft.as_ref().is_none_or(|d| {
-            !matches!(
+        let cur = self.draft.as_ref().is_some_and(|d| {
+            matches!(
                 d.kind,
                 AnalysisKind::OneWayAnova(ref a)
-                    if matches!(
-                        a.method,
-                        OneWayMethod::RepeatedMeasures { geisser_greenhouse: false }
-                            | OneWayMethod::LognormalRepeatedMeasures { geisser_greenhouse: false }
-                    )
+                    if a.effective_sphericity_correction() == curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
             )
         });
         self.set_geisser_greenhouse(!cur)
@@ -525,6 +521,11 @@ impl EditAnalysisParametersState {
                 } else {
                     OneWayMethod::RepeatedMeasures { geisser_greenhouse: gg }
                 };
+                a.sphericity_correction = Some(if gg {
+                    curvebook_doc::RmSphericityCorrection::GreenhouseGeisser
+                } else {
+                    curvebook_doc::RmSphericityCorrection::None
+                });
                 Ok(true)
             }
             _ => Ok(false),
@@ -696,5 +697,34 @@ mod tests {
             assert_eq!(updated.method, OneWayMethod::OrdinaryAnova);
             assert_eq!(updated.multiplicity.method, MultiplicityMethod::TukeyHsd);
         }
+    }
+
+    #[test]
+    fn cb_1532_sphericity_control_updates_explicit_sphericity_correction() {
+        let doc = ProjectDocument::new("Sphericity").expect("doc");
+        let spec = OneWayAnovaSpec {
+            method: OneWayMethod::RepeatedMeasures { geisser_greenhouse: true },
+            sphericity_correction: Some(curvebook_doc::RmSphericityCorrection::HuynhFeldt),
+            ..OneWayAnovaSpec::default()
+        };
+        let rs = ResultSheet::new(AnalysisSpec::new("r-rm", "d-1", AnalysisKind::OneWayAnova(spec)).expect("spec")).expect("rs");
+        let mut ep = EditAnalysisParametersState::default();
+        ep.open_for_result(&rs);
+
+        // Effective sphericity is HuynhFeldt (not GG), so toggling GG switches to GreenhouseGeisser.
+        ep.toggle_geisser_greenhouse_for_doc(&doc).expect("toggle to GG");
+        let Some(AnalysisKind::OneWayAnova(a1)) = ep.draft.as_ref().map(|d| &d.kind) else {
+            panic!("expected OneWayAnova");
+        };
+        assert_eq!(a1.effective_sphericity_correction(), curvebook_doc::RmSphericityCorrection::GreenhouseGeisser);
+        assert_eq!(a1.sphericity_correction, Some(curvebook_doc::RmSphericityCorrection::GreenhouseGeisser));
+
+        // Disabling GG clears sphericity_correction to None (assuming sphericity).
+        ep.set_geisser_greenhouse(false).expect("clear sphericity");
+        let Some(AnalysisKind::OneWayAnova(a2)) = ep.draft.as_ref().map(|d| &d.kind) else {
+            panic!("expected OneWayAnova");
+        };
+        assert_eq!(a2.effective_sphericity_correction(), curvebook_doc::RmSphericityCorrection::None);
+        assert_eq!(a2.sphericity_correction, Some(curvebook_doc::RmSphericityCorrection::None));
     }
 }

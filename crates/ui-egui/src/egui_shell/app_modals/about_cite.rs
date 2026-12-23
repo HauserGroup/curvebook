@@ -195,12 +195,14 @@ pub(crate) fn render_about_modal(
                             ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
                             paint_inline_row_text(ui, &version_short, meta_font.clone(), muted_ink, row_h);
                             paint_inline_row_text(ui, "·", meta_font, muted_ink, row_h);
-                            let mut rel_spec = ui_kit::LinkButtonSpec::new("dialog.about.releases_link", "Releases ↗", ZLayer::ModalDialog);
+                            let releases_lbl = tr(locale, "dialog.about.releases");
+                            let releases_link_lbl = format!("{releases_lbl} ↗");
+                            let mut rel_spec = ui_kit::LinkButtonSpec::new("dialog.about.releases_link", &releases_link_lbl, ZLayer::ModalDialog);
                             rel_spec.font_size = tokens.metrics.font_ui_small_pt;
                             rel_spec.pad_x = tokens.metrics.space_xxs;
                             rel_spec.min_height = row_h;
                             rel_spec.tooltip = Some(ui_kit::TooltipSpec {
-                                title: "Releases",
+                                title: releases_lbl,
                                 shortcut: None,
                                 summary: Some(crate::os_integration::RELEASES_WEBSITE_URL),
                                 disabled_reason: None,
@@ -255,7 +257,7 @@ pub(crate) fn render_about_modal(
                             mail_spec.pad_x = tokens.metrics.space_xxs;
                             mail_spec.min_height = sig_row_h;
                             mail_spec.tooltip = Some(ui_kit::TooltipSpec {
-                                title: "Email for help",
+                                title: tr(locale, "dialog.about.email_tooltip"),
                                 shortcut: None,
                                 summary: Some(crate::os_integration::HELP_MAILTO_URL),
                                 disabled_reason: None,
@@ -290,7 +292,7 @@ pub(crate) fn render_about_modal(
                         cite_spec.tooltip = Some(ui_kit::TooltipSpec {
                             title: cite_lbl,
                             shortcut: None,
-                            summary: Some("Copy BibTeX or plain-text citation"),
+                            summary: Some(tr(locale, "dialog.about.cite_tooltip")),
                             disabled_reason: None,
                         });
                         cite_spec.tooltip_mode = ui_kit::TooltipMode::ModalAlwaysOpen;
@@ -310,12 +312,14 @@ pub(crate) fn render_about_modal(
                         paint_inline_row_text(ui, "© 2026 CurveBook Contributors · MIT OR Apache-2.0", footer_font, muted_ink, footer_h);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
-                            let mut gh_spec = ui_kit::LinkButtonSpec::new("dialog.about.github_link", "GitHub ↗", ZLayer::ModalDialog);
+                            let gh_lbl = tr(locale, "dialog.about.github");
+                            let gh_link_lbl = format!("{gh_lbl} ↗");
+                            let mut gh_spec = ui_kit::LinkButtonSpec::new("dialog.about.github_link", &gh_link_lbl, ZLayer::ModalDialog);
                             gh_spec.font_size = tokens.metrics.font_ui_small_pt;
                             gh_spec.pad_x = 0.0;
                             gh_spec.min_height = footer_h;
                             gh_spec.tooltip = Some(ui_kit::TooltipSpec {
-                                title: "GitHub",
+                                title: gh_lbl,
                                 shortcut: None,
                                 summary: Some(CURVEBOOK_CITATION.repository_url),
                                 disabled_reason: None,
@@ -427,7 +431,11 @@ pub(super) fn render_cite_modal(
     spec.scroll_max_height = Some((max_h - header_reserve).max(96.0));
 
     let is_hc = tokens.mode == crate::theme::UiThemeMode::HighContrast;
-    let link_lbl = if CURVEBOOK_CITATION.concept_doi.is_some() { "Zenodo DOI ↗" } else { "Repository ↗" };
+    let link_lbl = if CURVEBOOK_CITATION.concept_doi.is_some() {
+        format!("{} ↗", tr(locale, "dialog.cite.zenodo_doi"))
+    } else {
+        format!("{} ↗", tr(locale, "dialog.cite.repository"))
+    };
     let outer_pad = tokens.metrics.space_md;
     #[allow(clippy::cast_possible_truncation)]
     let outer_pad_i8 = outer_pad as i8;
@@ -451,9 +459,10 @@ pub(super) fn render_cite_modal(
                         let meta_font = egui::FontId::proportional(tokens.metrics.font_ui_small_pt);
                         ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = tokens.metrics.space_xs;
-                            paint_inline_row_text(ui, &format!("Version {version}"), meta_font.clone(), muted_ink, row_h);
+                            let ver_str = tr(locale, "dialog.cite.version").replace("{version}", version);
+                            paint_inline_row_text(ui, &ver_str, meta_font.clone(), muted_ink, row_h);
                             paint_inline_row_text(ui, "·", meta_font, muted_ink, row_h);
-                            let mut link_spec = ui_kit::LinkButtonSpec::new("dialog.cite.external_link", link_lbl, ZLayer::ModalDialog);
+                            let mut link_spec = ui_kit::LinkButtonSpec::new("dialog.cite.external_link", &link_lbl, ZLayer::ModalDialog);
                             link_spec.font_size = tokens.metrics.font_ui_small_pt;
                             link_spec.pad_x = tokens.metrics.space_xxs;
                             link_spec.min_height = row_h;
@@ -538,7 +547,7 @@ pub(super) fn render_cite_modal(
 
                     ui.add_space(tokens.metrics.space_xs);
                     ui.label(
-                        egui::RichText::new("Plain text for Methods and Acknowledgments")
+                        egui::RichText::new(tr(locale, "dialog.cite.plain_text_hint"))
                             .size(tokens.metrics.font_ui_small_pt)
                             .line_height(Some(tokens.metrics.line_height_ui_small_pt))
                             .color(muted_ink),

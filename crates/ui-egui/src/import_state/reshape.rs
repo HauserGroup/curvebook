@@ -189,11 +189,7 @@ impl Default for ImportReshapeState {
 }
 
 impl ImportReshapeState {
-    /// Parse pasted delimited or whitespace-separated well values using locale decimal rules.
-    ///
-    /// # Errors
-    /// Returns a descriptive error string when a token is not a finite number or sentinel.
-    pub fn parse_plate_values_text(&self, raw: &str, preset: &LocalePreset) -> Result<Vec<Option<f64>>, String> {
+    fn effective_plate_locale_preset(&self, preset: &LocalePreset) -> LocalePreset {
         let mut effective = preset.clone();
         if self.decimal_separator == ',' || self.decimal_separator == '.' {
             effective.decimal_separator = self.decimal_separator;
@@ -201,6 +197,36 @@ impl ImportReshapeState {
                 effective.thousands_separator = None;
             }
         }
+        effective
+    }
+
+    /// Format [`Self::plate_values`] as a locale-safe text buffer that round-trips through
+    /// [`Self::parse_plate_values_text`] under both dot- and comma-decimal locales (`CB-1568`).
+    #[must_use]
+    pub fn format_plate_values_text(&self, preset: &LocalePreset) -> String {
+        let effective = self.effective_plate_locale_preset(preset);
+        let sep = if effective.decimal_separator == ',' { "; " } else { ", " };
+        self.plate_values
+            .iter()
+            .map(|v| {
+                v.map_or_else(
+                    || String::from("NA"),
+                    |n| {
+                        let raw = format!("{n}");
+                        if effective.decimal_separator == ',' { raw.replace('.', ",") } else { raw }
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(sep)
+    }
+
+    /// Parse pasted delimited or whitespace-separated well values using locale decimal rules.
+    ///
+    /// # Errors
+    /// Returns a descriptive error string when a token is not a finite number or sentinel.
+    pub fn parse_plate_values_text(&self, raw: &str, preset: &LocalePreset) -> Result<Vec<Option<f64>>, String> {
+        let effective = self.effective_plate_locale_preset(preset);
         parse_plate_values_text_with_locale(raw, &effective)
     }
 
@@ -374,4 +400,27 @@ pub fn open_plate_map_editor_from_import_preview(app: &mut UiApp) {
     }
     app.canvas_dialogs.open_import_reshape();
     app.sync_views();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImportReshapeState;
+    use crate::i18n::LocalePreset;
+
+    #[test]
+    fn cb_1568_plate_values_format_roundtrips_under_decimal_comma_and_dot_locales() {
+        let values = vec![Some(1.5), None, Some(3.25), Some(1234.5)];
+
+        let en = LocalePreset::for_locale("en");
+        let mut st_en = ImportReshapeState { plate_values: values.clone(), decimal_separator: en.decimal_separator, ..Default::default() };
+        let text_en = st_en.format_plate_values_text(&en);
+        assert_eq!(text_en, "1.5, NA, 3.25, 1234.5");
+        assert_eq!(st_en.parse_plate_values_text(&text_en, &en).unwrap(), values);
+
+        let de = LocalePreset::for_locale("de");
+        st_en.decimal_separator = de.decimal_separator;
+        let text_de = st_en.format_plate_values_text(&de);
+        assert_eq!(text_de, "1,5; NA; 3,25; 1234,5");
+        assert_eq!(st_en.parse_plate_values_text(&text_de, &de).unwrap(), values);
+    }
 }

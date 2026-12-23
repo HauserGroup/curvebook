@@ -85,6 +85,16 @@ pub fn resolve_effective_ppi(detected_ppi: Option<f64>, display_ppi_override: Op
     DEFAULT_SCREEN_PPI
 }
 
+/// Resolve the active screen PPI (in egui logical points per physical inch) from an optional
+/// OS-detected 100%-UI-scale value, an optional user calibration override, and the active CurveBook
+/// `ui_scale` zoom factor (`CB-1570`).
+#[must_use]
+pub fn resolve_effective_ppi_for_ui_scale(detected_ppi: Option<f64>, display_ppi_override: Option<f64>, ui_scale: f64) -> f64 {
+    let base_ppi = resolve_effective_ppi(detected_ppi, display_ppi_override);
+    let scale = if ui_scale.is_finite() && (0.25..=8.0).contains(&ui_scale) { ui_scale } else { 1.0 };
+    base_ppi / scale
+}
+
 /// Parse `xrandr --query` stdout and compute the primary (or first connected) display's logical
 /// PPI given the current `scale_factor`.
 #[must_use]
@@ -186,6 +196,7 @@ pub struct ScreenDensityTracker {
     probe_in_flight: Arc<AtomicBool>,
     last_probed_scale_bits: Option<u32>,
     display_ppi_override: Option<f64>,
+    ui_scale: f64,
 }
 
 impl Default for ScreenDensityTracker {
@@ -195,19 +206,28 @@ impl Default for ScreenDensityTracker {
             probe_in_flight: Arc::new(AtomicBool::new(false)),
             last_probed_scale_bits: None,
             display_ppi_override: None,
+            ui_scale: 1.0,
         }
     }
 }
 
 impl ScreenDensityTracker {
     /// Update the cached user calibration override and trigger a bounded background OS probe when
-    /// `scale_factor` changes (or on first observation). Never blocks the UI thread.
+    /// `native_scale_factor` changes (or on first observation). Never blocks the UI thread.
     pub fn maybe_refresh(&mut self, scale_factor: f32, display_ppi_override: Option<f64>) {
+        self.maybe_refresh_for_ui_scale(scale_factor, 1.0, display_ppi_override);
+    }
+
+    /// Update the cached user calibration override, CurveBook UI scale factor, and trigger a
+    /// bounded background OS probe using the monitor's `native_scale_factor` (`CB-1570`).
+    pub fn maybe_refresh_for_ui_scale(&mut self, native_scale_factor: f32, ui_scale: f32, display_ppi_override: Option<f64>) {
         self.display_ppi_override = display_ppi_override;
+        let ui_scale_f64 = f64::from(ui_scale);
+        self.ui_scale = if ui_scale_f64.is_finite() && (0.25..=8.0).contains(&ui_scale_f64) { ui_scale_f64 } else { 1.0 };
         if display_ppi_override.is_some() {
             return;
         }
-        let scale = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 };
+        let scale = if native_scale_factor.is_finite() && native_scale_factor > 0.0 { native_scale_factor } else { 1.0 };
         let bits = scale.to_bits();
         if self.last_probed_scale_bits == Some(bits) {
             return;
@@ -230,20 +250,23 @@ impl ScreenDensityTracker {
         }
     }
 
-    /// Return the current effective screen PPI as `f32` without blocking.
+    /// Return the current effective screen PPI (egui points per physical inch) without blocking.
     #[must_use]
     pub fn effective_ppi(&self) -> f32 {
         let detected = self.detected_ppi.try_lock().ok().and_then(|g| *g);
         #[allow(clippy::cast_possible_truncation)]
         {
-            resolve_effective_ppi(detected, self.display_ppi_override) as f32
+            resolve_effective_ppi_for_ui_scale(detected, self.display_ppi_override, self.ui_scale) as f32
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DEFAULT_SCREEN_PPI, ScreenDensityTracker, compute_physical_ppi, parse_xrandr_primary_ppi, resolve_effective_ppi};
+    use super::{
+        DEFAULT_SCREEN_PPI, ScreenDensityTracker, compute_physical_ppi, parse_xrandr_primary_ppi, resolve_effective_ppi,
+        resolve_effective_ppi_for_ui_scale,
+    };
 
     #[test]
     fn compute_physical_ppi_computes_accurate_density_and_rejects_non_square_pixels() {
@@ -295,5 +318,19 @@ DP-1 connected primary 2560x1440+0+0 (normal left inverted right x axis y axis) 
         assert!((f64::from(tracker.effective_ppi()) - DEFAULT_SCREEN_PPI).abs() < 1e-3);
         tracker.maybe_refresh(1.0, Some(128.0));
         assert!((tracker.effective_ppi() - 128.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn cb_1570_effective_ppi_scales_inversely_with_ui_scale() {
+        // Default 96 PPI at 100%, 150%, 200%, 300% UI scale.
+        assert!((resolve_effective_ppi_for_ui_scale(None, None, 1.0) - 96.0).abs() < 1e-6);
+        assert!((resolve_effective_ppi_for_ui_scale(None, None, 1.5) - 64.0).abs() < 1e-6);
+        assert!((resolve_effective_ppi_for_ui_scale(None, None, 2.0) - 48.0).abs() < 1e-6);
+        assert!((resolve_effective_ppi_for_ui_scale(None, None, 3.0) - 32.0).abs() < 1e-6);
+
+        // User calibration override also divides by UI scale so physical print size stays constant.
+        let mut tracker = ScreenDensityTracker::default();
+        tracker.maybe_refresh_for_ui_scale(1.0, 1.5, Some(120.0));
+        assert!((tracker.effective_ppi() - 80.0).abs() < 1e-3);
     }
 }

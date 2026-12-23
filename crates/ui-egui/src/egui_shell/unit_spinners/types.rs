@@ -99,6 +99,7 @@ pub struct ScrubUnitFieldState {
     pub unit: ScrubUnitKind,
     pub editing: bool,
     pub draft_text: String,
+    pub opened_draft_text: String,
     pub dragging: bool,
     /// `true` while buffered keyboard arrow stepping is active (`R17.10`, `#125`).
     /// The widget owns no timer; callers own pause timing and boundary flushes.
@@ -123,6 +124,7 @@ impl ScrubUnitFieldState {
             unit,
             editing: false,
             draft_text: String::new(),
+            opened_draft_text: String::new(),
             dragging: false,
             stepping: false,
             drag_anchor_value: 0.0,

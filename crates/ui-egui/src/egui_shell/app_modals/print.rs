@@ -190,8 +190,10 @@ pub(super) fn render_print_modal(
                 TrailingModalFooterSpec { body_w, leading_labels: &[system_dialog_lbl], trailing_labels: &[cancel_lbl, print_lbl], tokens },
                 &mut **intents,
                 |ui, meta, intents| {
-                    if {
-                        let _btn = AppBtn {
+                    if super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
                             widget_id: "print.system_dialog",
                             label: system_dialog_lbl,
                             command_id: None,
@@ -199,11 +201,10 @@ pub(super) fn render_print_modal(
                             enabled: true,
                             disabled_reason: None,
                             role: AppBtnRole::FooterSecondary,
-                        };
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, "tooltip.app.print.system_dialog"))
-                    }
+                        },
+                        tokens,
+                        tr(locale, "tooltip.app.print.system_dialog"),
+                    )
                     .clicked()
                     {
                         intents.push(UiIntent::DialogButtonAction { action: String::from("__system_print_dialog") });

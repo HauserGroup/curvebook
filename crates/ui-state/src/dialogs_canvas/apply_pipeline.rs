@@ -296,7 +296,7 @@ impl ApplyPipelineState {
     /// Emit a `"sheet.applyPipeline"` command intent when valid donor, targets, and at least one apply flag are selected.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
-        if self.donor_source_external && self.donor_path.is_none() {
+        if self.donor_source_external && self.donor_path.as_deref() != Some(self.donor_path_draft.trim()) {
             return None;
         }
         let donor = self.donor_sheet_id.as_ref()?;

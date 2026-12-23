@@ -1,7 +1,7 @@
 //! Graph-level `FigureStyle` override and reset section (`F2.7`) rendered inside
 //! the Graph Inspector `Canvas` tab.
 
-use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphSheet};
+use curvebook_doc::{FigureStyle, FigureStyleProfile, GraphKind, GraphSheet};
 use curvebook_math::SafeClamp;
 use egui::Id;
 use serde_json::json;
@@ -34,6 +34,7 @@ struct StyleRoleSpinnerSpec<'a> {
     min: f64,
     max: f64,
     step: f64,
+    decimals: usize,
 }
 
 fn render_style_role_spinner(
@@ -51,7 +52,7 @@ fn render_style_role_spinner(
     let cfg = ScrubUnitFieldConfig {
         command_id: Some("graph.setSpec"),
         step_per_pt: spec.step,
-        decimals: 1,
+        decimals: spec.decimals,
         enabled: ctx_in.enabled,
         disabled_reason: effective_disabled_reason(ctx_in.enabled, None, locale),
         allow_unit_switch: false,
@@ -151,6 +152,7 @@ pub(super) fn render_figure_style_section(
             min: 6.0,
             max: 48.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -169,6 +171,7 @@ pub(super) fn render_figure_style_section(
             min: 4.0,
             max: 36.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -187,6 +190,7 @@ pub(super) fn render_figure_style_section(
             min: 4.0,
             max: 36.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,
@@ -202,24 +206,29 @@ pub(super) fn render_figure_style_section(
         tr(locale, "inspector.graph.figure_style.strokes_markers"),
         tr(locale, "inspector.graph.figure_style.tooltip"),
     );
-    render_style_role_spinner(
-        ui,
-        gs,
-        StyleRoleSpinnerSpec {
-            field: "axis_pt",
-            widget_id: "inspector.graph.figure_style.axis_pt",
-            label_key: "inspector.graph.figure_style.axis_pt",
-            value: resolved.axis_pt,
-            min: 0.25,
-            max: 6.0,
-            step: 0.25,
-        },
-        ctx_in,
-        meta,
-        intents,
-        |fs, v| fs.stroke_roles.axis_pt = Some(v),
-    );
-    ui.add_space(gap);
+    // `CB-1518`: `stroke_roles.axis_pt` drives Parts-of-Whole axis strokes; XY/Column/Grouped axes
+    // use per-axis `AxisSpec.stroke_width_pt`, so hide `axis_pt` where it has no effect on axes.
+    if matches!(gs.spec.kind, GraphKind::PartsOfWhole) {
+        render_style_role_spinner(
+            ui,
+            gs,
+            StyleRoleSpinnerSpec {
+                field: "axis_pt",
+                widget_id: "inspector.graph.figure_style.axis_pt",
+                label_key: "inspector.graph.figure_style.axis_pt",
+                value: resolved.axis_pt,
+                min: 0.25,
+                max: 6.0,
+                step: 0.25,
+                decimals: 2,
+            },
+            ctx_in,
+            meta,
+            intents,
+            |fs, v| fs.stroke_roles.axis_pt = Some(v),
+        );
+        ui.add_space(gap);
+    }
     render_style_role_spinner(
         ui,
         gs,
@@ -231,6 +240,7 @@ pub(super) fn render_figure_style_section(
             min: 0.25,
             max: 6.0,
             step: 0.25,
+            decimals: 2,
         },
         ctx_in,
         meta,
@@ -238,6 +248,7 @@ pub(super) fn render_figure_style_section(
         |fs, v| fs.stroke_roles.data_line_pt = Some(v),
     );
     ui.add_space(gap);
+    let fit_curve_value = if matches!(gs.spec.kind, GraphKind::Xy) { resolved.resolve_xy_fit_curve_pt() } else { resolved.fit_curve_pt };
     render_style_role_spinner(
         ui,
         gs,
@@ -245,10 +256,11 @@ pub(super) fn render_figure_style_section(
             field: "fit_curve_pt",
             widget_id: "inspector.graph.figure_style.fit_curve_pt",
             label_key: "inspector.graph.figure_style.fit_curve_pt",
-            value: resolved.fit_curve_pt,
+            value: fit_curve_value,
             min: 0.25,
             max: 6.0,
             step: 0.25,
+            decimals: 2,
         },
         ctx_in,
         meta,
@@ -267,6 +279,7 @@ pub(super) fn render_figure_style_section(
             min: 0.25,
             max: 6.0,
             step: 0.25,
+            decimals: 2,
         },
         ctx_in,
         meta,
@@ -285,6 +298,7 @@ pub(super) fn render_figure_style_section(
             min: 1.0,
             max: 24.0,
             step: 0.5,
+            decimals: 1,
         },
         ctx_in,
         meta,

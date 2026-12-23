@@ -636,13 +636,13 @@ fn handle_shell_global_shortcuts(
             "ui.palette.open" => intents.push(UiIntent::SetPaletteOpen { open: true }),
             "sheet.createData" => intents.push(UiIntent::SetLauncherOpen { open: true }),
             "edit.redo" => {
-                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                let has_pending = views.has_pending_edit(app.document());
                 if !has_pending && app.session().redo_depth() > 0 {
                     intents.push_engine("edit.redo", json!({}));
                 }
             }
             "edit.undo" => {
-                let has_pending = views.trailing_studio.has_effective_pending_edit(app.document());
+                let has_pending = views.has_pending_edit(app.document());
                 if app.session().undo_depth() > 0 || has_pending {
                     intents.push_engine("edit.undo", json!({}));
                 }
@@ -692,7 +692,7 @@ fn handle_shell_global_shortcuts(
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::COMMAND)
         && !has_registered_shortcut(app, on_result_sheet, Key::Y, Modifiers::CTRL);
     if crate::egui_shell::ui_kit::consume_key_if_ctx(ctx, redo_y_allowed, Modifiers::CTRL, Key::Y)
-        && !views.trailing_studio.has_effective_pending_edit(app.document())
+        && !views.has_pending_edit(app.document())
         && app.session().redo_depth() > 0
     {
         intents.push_engine("edit.redo", json!({}));

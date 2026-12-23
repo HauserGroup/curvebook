@@ -184,7 +184,7 @@ pub(super) fn render_donor_source_picker(ui: &mut Ui, gctx: &mut GraphModalCtx<'
             &edit_resp,
             FrameInspectEntryInput::new(&path_wid, "textbox", spec.str_file_label).value(Some(serde_json::json!(draft))),
         );
-        if edit_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        if (edit_resp.has_focus() || edit_resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) {
             trigger_load = true;
         }
         if record_button(

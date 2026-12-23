@@ -35,7 +35,7 @@ pub(super) use builders::{dispatch_sample_creation, dispatch_sample_creation_fro
 pub use clone_pipeline::{CloneExternalDonorInfo, CloneExternalDonorState};
 pub(super) use clone_pipeline::{build_clone_pipeline_params, ensure_clone_source_default, render_clone_options_submodal};
 #[cfg(test)]
-pub(super) use clone_pipeline::{clone_override_replicates_capability, format_clone_pipeline_summary, sync_clone_replicates_for_source};
+pub(super) use clone_pipeline::{format_clone_pipeline_summary, info_override_capability, sync_clone_replicates_for_source};
 
 fn render_usize_stepper(ui: &mut egui::Ui, tokens: &Tokens, meta: &mut FrameInspectMeta, spec: StepperSpec<'_, usize>) -> usize {
     let start = i64::try_from(*spec.range.start()).unwrap_or(0);

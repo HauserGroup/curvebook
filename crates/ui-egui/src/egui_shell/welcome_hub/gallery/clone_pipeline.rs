@@ -119,7 +119,10 @@ fn info_replicate_count(info: &CloneExternalDonorInfo) -> Option<(usize, std::op
     }
 }
 
-fn info_override_capability(info: &CloneExternalDonorInfo, clear_y_values: bool) -> Result<std::ops::RangeInclusive<usize>, &'static str> {
+pub(in crate::egui_shell::welcome_hub) fn info_override_capability(
+    info: &CloneExternalDonorInfo,
+    clear_y_values: bool,
+) -> Result<std::ops::RangeInclusive<usize>, &'static str> {
     match info.kind {
         TableKind::Xy | TableKind::Grouped if info.subcolumn_mode.is_some_and(SubcolumnMode::is_pre_summarized) && !clear_y_values => {
             Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
@@ -131,28 +134,6 @@ fn info_override_capability(info: &CloneExternalDonorInfo, clear_y_values: bool)
         TableKind::Contingency | TableKind::Survival | TableKind::PartsOfWhole | TableKind::MultipleVariables => {
             Err("Subcolumn overrides only apply to XY, Column, Grouped, and Nested tables")
         }
-    }
-}
-
-#[cfg(test)]
-pub(in crate::egui_shell::welcome_hub) fn clone_override_replicates_capability(
-    ds: &DataSheet,
-    clear_y_values: bool,
-) -> Result<std::ops::RangeInclusive<usize>, &'static str> {
-    match &ds.archetype {
-        TableArchetype::Xy(t) if t.y_subcolumn_mode.is_pre_summarized() && !clear_y_values => {
-            Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
-        }
-        TableArchetype::Grouped(t) if t.subcolumn_mode.is_pre_summarized() && !clear_y_values => {
-            Err("Enable Clear Y response cells to convert pre-summarized subcolumns into raw replicates")
-        }
-        TableArchetype::Xy(_) | TableArchetype::Grouped(_) => Ok(1..=256),
-        TableArchetype::Nested(_) => Ok(2..=64),
-        TableArchetype::Column(_)
-        | TableArchetype::Contingency(_)
-        | TableArchetype::Survival(_)
-        | TableArchetype::PartsOfWhole(_)
-        | TableArchetype::MultipleVariables(_) => Err("Replicate subcolumn overrides only apply to XY, Grouped, and Nested tables"),
     }
 }
 
@@ -207,20 +188,20 @@ pub(in crate::egui_shell::welcome_hub) fn sync_clone_replicates_for_source(schem
 
 fn mode_display_label(locale: &str, mode: SubcolumnMode, reps: usize) -> String {
     match mode {
-        SubcolumnMode::RawReplicates(_) => format!("Raw replicates (N = {reps})"),
+        SubcolumnMode::RawReplicates(_) => tr(locale, "clone.mode_raw_replicates").replace("{n}", &reps.to_string()),
         other => subcolumn_mode_label(locale, other).to_owned(),
     }
 }
 
-pub(in crate::egui_shell::welcome_hub) fn format_clone_pipeline_summary(doc: &ProjectDocument, schema: &WelcomeSchemaDraft, locale: &str) -> String {
-    let override_suffix = schema
-        .clone_source_sheet_id
-        .as_ref()
-        .and_then(|id| doc.data_sheet(id))
-        .map(CloneExternalDonorInfo::from_data_sheet)
+pub(in crate::egui_shell::welcome_hub) fn format_clone_pipeline_summary(
+    donor_info: Option<&CloneExternalDonorInfo>,
+    schema: &WelcomeSchemaDraft,
+    locale: &str,
+) -> String {
+    let override_suffix = donor_info
         .filter(|_| schema.clone_override_replicates)
         .and_then(|info| {
-            let range = info_override_capability(&info, schema.clone_clear_values).ok()?;
+            let range = info_override_capability(info, schema.clone_clear_values).ok()?;
             let reps = schema.clone_override_replicates_count.clamp_or_lo(*range.start(), *range.end());
             match schema.clone_override_subcolumn_mode {
                 Some(m) if !matches!(m, SubcolumnMode::RawReplicates(_)) && info.kind != TableKind::Nested => {
@@ -231,16 +212,19 @@ pub(in crate::egui_shell::welcome_hub) fn format_clone_pipeline_summary(doc: &Pr
         })
         .unwrap_or_default();
     let title_suffix = match (schema.clone_clear_column_titles, schema.clone_clear_row_titles) {
-        (true, true) => " · Clear col/row titles",
-        (true, false) => " · Clear col titles",
-        (false, true) => " · Clear row titles",
-        (false, false) => "",
+        (true, true) => format!(" · {}", tr(locale, "clone.summary.clear_col_row_titles")),
+        (true, false) => format!(" · {}", tr(locale, "clone.summary.clear_col_titles")),
+        (false, true) => format!(" · {}", tr(locale, "clone.summary.clear_row_titles")),
+        (false, false) => String::new(),
     };
     format!(
-        "Links: {} · Data: {} · Analyses: {}{}{}",
-        if schema.clone_include_downstream { "Preserve" } else { "Table only" },
-        if schema.clone_clear_values { "Clear" } else { "Copy" },
-        if schema.clone_rerun_analyses { "Re-run" } else { "Deferred" },
+        "{}: {} · {}: {} · {}: {}{}{}",
+        tr(locale, "clone.summary.links"),
+        if schema.clone_include_downstream { tr(locale, "clone.summary.preserve") } else { tr(locale, "clone.summary.table_only") },
+        tr(locale, "clone.summary.data"),
+        if schema.clone_clear_values { tr(locale, "clone.summary.clear") } else { tr(locale, "clone.summary.copy") },
+        tr(locale, "clone.summary.analyses"),
+        if schema.clone_rerun_analyses { tr(locale, "clone.summary.rerun") } else { tr(locale, "clone.summary.deferred") },
         title_suffix,
         override_suffix,
     )
@@ -288,7 +272,7 @@ pub(in crate::egui_shell::welcome_hub) fn ensure_clone_source_default(app: &UiAp
 
 /// Build the `"sheet.clonePipeline"` wire JSON payload from current Welcome Hub state.
 pub(in crate::egui_shell::welcome_hub) fn build_clone_pipeline_params(app: &UiApp, state: &mut WelcomeHubEguiState) -> Option<Value> {
-    if state.clone_donor.external && state.clone_donor.path.is_none() {
+    if state.clone_donor.external && state.clone_donor.path.as_deref() != Some(state.clone_donor.path_draft.trim()) {
         return None;
     }
     let src_id = state.schema.clone_source_sheet_id.as_ref()?.clone();
@@ -468,7 +452,7 @@ fn render_clone_donor_source_selector(ui: &mut egui::Ui, cx: &mut WelcomeMiddleC
     if cx.state.clone_donor.path_draft != prev_draft {
         cx.state.clone_donor.error = None;
     }
-    if enabled && edit_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+    if enabled && (edit_resp.has_focus() || edit_resp.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter)) {
         trigger_load = true;
     }
 
@@ -609,7 +593,8 @@ pub(super) fn render_middle_clone_pipeline(ui: &mut egui::Ui, cx: &mut WelcomeMi
     render_title_field(ui, cx, "Cloned Run");
 
     ui.add_space(6.0);
-    let summary = format_clone_pipeline_summary(cx.app.document(), &cx.state.schema, locale);
+    let donor_info = active_clone_donor_info(cx.app, cx.state);
+    let summary = format_clone_pipeline_summary(donor_info.as_ref(), &cx.state.schema, locale);
     render_plain_clipped_label(ui, &summary, FontId::proportional(tokens.metrics.font_ui_small_pt), tokens.text_muted);
     ui.add_space(4.0);
 

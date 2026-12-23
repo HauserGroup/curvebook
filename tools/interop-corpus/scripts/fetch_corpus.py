@@ -166,6 +166,7 @@ def extract_manifest_rows_from_hits(hits: list[dict]) -> dict[tuple[int, str], d
                 "ext": ext,
                 "licence": lic,
                 "bytes": str(fobj.get("size", "")),
+                "checksum": str(fobj.get("checksum") or ""),
                 "published": published,
                 "doi": doi,
                 "url": url,
@@ -209,7 +210,7 @@ def discover_zenodo_manifest(out_path: pathlib.Path, token: str | None = None) -
     buf = io.StringIO()
     writer = csv.DictWriter(
         buf,
-        fieldnames=["record", "file", "ext", "licence", "bytes", "published", "doi", "url"],
+        fieldnames=["record", "file", "ext", "licence", "bytes", "checksum", "published", "doi", "url"],
         delimiter="\t",
         lineterminator="\n",
     )
@@ -231,13 +232,30 @@ def resolve_confined_dest(corpus_root: pathlib.Path, rel_path: str) -> pathlib.P
     return dest
 
 
+def _parse_expected_checksum(raw: str | None) -> tuple[str, str] | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if ":" not in text:
+        raise ValueError(f"malformed checksum (expected alg:hex): {text!r}")
+    alg, hex_val = text.split(":", 1)
+    alg = alg.strip().lower()
+    hex_val = hex_val.strip().lower()
+    if alg not in ("md5", "sha256") or not re.fullmatch(r"[0-9a-f]+", hex_val):
+        raise ValueError(f"unsupported or malformed checksum: {text!r}")
+    return alg, hex_val
+
+
 def download_file(
     url: str,
     dest: pathlib.Path,
     token: str | None = None,
     max_attempts: int = 5,
+    expected_bytes: int | None = None,
+    expected_checksum: str | None = None,
 ) -> None:
     validate_https_url(url)
+    parsed_checksum = _parse_expected_checksum(expected_checksum)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
     headers = {"User-Agent": USER_AGENT}
@@ -247,14 +265,37 @@ def download_file(
     for attempt in range(max_attempts):
         try:
             written = 0
+            hasher = hashlib.new(parsed_checksum[0]) if parsed_checksum else None
             with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+                raw_cl = resp.headers.get("Content-Length") if resp.headers else None
+                content_length = int(raw_cl.strip()) if raw_cl and raw_cl.strip().isdigit() else None
+                if expected_bytes is not None and content_length is not None and content_length != expected_bytes:
+                    raise ValueError(
+                        f"Content-Length {content_length} != manifest bytes {expected_bytes} for {url}"
+                    )
                 while chunk := resp.read(CHUNK_BYTES):
                     written += len(chunk)
                     if written > MAX_CORPUS_FILE_BYTES:
                         raise ValueError(
                             f"download exceeded {MAX_CORPUS_FILE_BYTES} byte limit for {url}"
                         )
+                    if hasher is not None:
+                        hasher.update(chunk)
                     out.write(chunk)
+                if content_length is not None and written != content_length:
+                    raise ValueError(
+                        f"truncated download for {url}: received {written} of {content_length} bytes"
+                    )
+                if expected_bytes is not None and written != expected_bytes:
+                    raise ValueError(
+                        f"byte count mismatch for {url}: received {written}, expected {expected_bytes}"
+                    )
+                if parsed_checksum is not None and hasher is not None:
+                    actual_hex = hasher.hexdigest().lower()
+                    if actual_hex != parsed_checksum[1]:
+                        raise ValueError(
+                            f"{parsed_checksum[0]} checksum mismatch for {url}: got {actual_hex}, expected {parsed_checksum[1]}"
+                        )
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(tmp, dest)
@@ -287,12 +328,27 @@ def hash_and_classify(fp: pathlib.Path, ext: str) -> tuple[int, str, str]:
     return size, digest.hexdigest(), classify_magic(ext, head)
 
 
+def load_existing_provenance_hashes(prov_path: pathlib.Path) -> dict[str, str]:
+    """Read previously recorded `path -> sha256` hashes from `provenance.tsv`, if present."""
+    if not prov_path.is_file():
+        return {}
+    existing: dict[str, str] = {}
+    with prov_path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh, delimiter="\t"):
+            rel = (row.get("path") or "").strip()
+            sha = (row.get("sha256") or "").strip().lower()
+            if rel and sha:
+                existing[rel] = sha
+    return existing
+
+
 def build_provenance(
     corpus_dir: pathlib.Path,
     *,
     offline: bool,
     verify_only: bool,
     token: str | None,
+    allow_hash_update: bool = False,
 ) -> int:
     manifest_path = corpus_dir / "zenodo_manifest.tsv"
     if not manifest_path.is_file():
@@ -305,6 +361,7 @@ def build_provenance(
     prov_path = corpus_dir / "provenance.tsv"
     cls_path = corpus_dir / "classification.tsv"
     log_path = corpus_dir / "fetch.log"
+    existing_hashes = load_existing_provenance_hashes(prov_path)
 
     prov_buf = io.StringIO()
     prov_w = csv.writer(prov_buf, delimiter="\t")  # CRLF matches existing provenance.tsv
@@ -332,6 +389,7 @@ def build_provenance(
             dest = resolve_confined_dest(corpus_dir, rel_path)
             raw_bytes = (row.get("bytes") or "").strip()
             expected_bytes = int(raw_bytes) if raw_bytes.isdigit() else None
+            expected_checksum = (row.get("checksum") or "").strip() or None
 
             if dest.is_file() and (expected_bytes is None or dest.stat().st_size == expected_bytes):
                 stats["cached"] += 1
@@ -341,7 +399,13 @@ def build_provenance(
                 continue
             else:
                 try:
-                    download_file(row["url"], dest, token=token)
+                    download_file(
+                        row["url"],
+                        dest,
+                        token=token,
+                        expected_bytes=expected_bytes,
+                        expected_checksum=expected_checksum,
+                    )
                     stats["new"] += 1
                 except Exception as exc:
                     stats["fail"] += 1
@@ -349,6 +413,18 @@ def build_provenance(
                     continue
 
             size, sha256, container = hash_and_classify(dest, row["ext"])
+            if expected_bytes is not None and size != expected_bytes:
+                stats["fail"] += 1
+                print(f"byte count mismatch on disk for {rel_path}: got {size}, expected {expected_bytes}", file=sys.stderr)
+                continue
+            prior_sha = existing_hashes.get(rel_path)
+            if prior_sha is not None and sha256.lower() != prior_sha and not allow_hash_update and not verify_only:
+                stats["fail"] += 1
+                print(
+                    f"hash mismatch for {rel_path}: got {sha256}, recorded {prior_sha} (pass --allow-hash-update to accept)",
+                    file=sys.stderr,
+                )
+                continue
             prov_w.writerow(
                 ["zenodo", row["record"], row["doi"], licence, row["url"], rel_path, size, sha256]
             )
@@ -373,10 +449,18 @@ def build_provenance(
         print(f"provenance.tsv match: {ok_prov}; classification.tsv match: {ok_cls}")
         return 0 if (ok_prov and ok_cls and stats["fail"] == 0) else 1
 
+    if stats["fail"] > 0:
+        atomic_write_bytes(log_path, ("\n".join(log_lines) + "\n").encode("utf-8"))
+        print(
+            f"refusing to overwrite provenance.tsv/classification.tsv with {stats['fail']} failed entries",
+            file=sys.stderr,
+        )
+        return 1
+
     atomic_write_bytes(prov_path, prov_bytes)
     atomic_write_bytes(cls_path, cls_bytes)
     atomic_write_bytes(log_path, ("\n".join(log_lines) + "\n").encode("utf-8"))
-    return 0 if stats["fail"] == 0 else 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -402,6 +486,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Verify byte-for-byte match against existing provenance.tsv and classification.tsv",
     )
+    ap.add_argument(
+        "--allow-hash-update",
+        action="store_true",
+        help="Explicitly allow updating an existing recorded SHA-256 hash in provenance.tsv",
+    )
     args = ap.parse_args(argv)
 
     corpus_dir = args.corpus_dir or resolve_default_corpus_dir(workspace_root_from_script())
@@ -420,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
         offline=args.offline,
         verify_only=args.verify_only,
         token=token,
+        allow_hash_update=args.allow_hash_update,
     )
 
 

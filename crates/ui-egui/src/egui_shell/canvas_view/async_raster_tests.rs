@@ -17,11 +17,11 @@ fn evicted_raster_can_be_resubmitted_without_forgetting_newer_work() {
         let pending = RasterRequestKey { mutation_seq: u64::from(newer_pending), ..request.clone() };
         let mut results = RasterWorkerResults::default();
         results.last_submitted.push((slot_key.clone(), pending.clone()));
-        results.store_completed(slot_key.clone(), request, None);
+        results.store_completed(slot_key.clone(), request, None, 1.0);
         // Other jobs can complete later despite being submitted earlier after coalescing.
         for idx in 0..MAX_WORKER_RESULTS {
             let sheet_id = SheetId::new(format!("other-{idx}"));
-            results.store_completed((String::from("canvas"), sheet_id.clone()), RasterRequestKey { sheet_id, ..pending.clone() }, None);
+            results.store_completed((String::from("canvas"), sheet_id.clone()), RasterRequestKey { sheet_id, ..pending.clone() }, None, 1.0);
         }
         let (tx, rx) = mpsc::channel();
         let handle = AsyncRasterWorkerHandle {

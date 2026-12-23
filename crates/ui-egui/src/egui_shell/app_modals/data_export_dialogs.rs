@@ -89,26 +89,21 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                 TrailingModalFooterSpec { body_w, leading_labels: &[replace_lbl], trailing_labels: &[cancel_lbl, keep_lbl], tokens },
                 intents,
                 |ui, meta, intents| {
-                    let btn = AppBtn {
-                        widget_id: "export_existing_files.replace",
-                        label: replace_lbl,
-                        command_id: None,
-                        selected: false,
-                        enabled: true,
-                        disabled_reason: None,
-                        role: AppBtnRole::FooterSecondary,
-                    };
-                    if {
-                        let _btn = btn;
-                        let (_lbl, _en) = (_btn.label, _btn.enabled);
-                        let _resp = app_button(ui, meta, _btn, tokens);
-                        FormCtx::modal(ui, tokens, meta).attach_button_tooltip(
-                            _resp,
-                            _lbl,
-                            _en,
-                            tr(locale, "tooltip.app.csv_export.existing_replace"),
-                        )
-                    }
+                    if super::helpers::app_button_with_tooltip(
+                        ui,
+                        meta,
+                        AppBtn {
+                            widget_id: "export_existing_files.replace",
+                            label: replace_lbl,
+                            command_id: None,
+                            selected: false,
+                            enabled: true,
+                            disabled_reason: None,
+                            role: AppBtnRole::FooterSecondary,
+                        },
+                        tokens,
+                        tr(locale, "tooltip.app.csv_export.existing_replace"),
+                    )
                     .clicked()
                     {
                         push_export_existing_files_choice(intents, "replace");
@@ -122,12 +117,7 @@ pub(super) fn render_export_all_tables_existing_files_modal(
                         let role = if selected { AppBtnRole::Primary } else { AppBtnRole::FooterSecondary };
                         let btn = AppBtn { widget_id, label, command_id: None, selected, enabled: true, disabled_reason: None, role };
                         let resp = match tip_key {
-                            Some(k) => {
-                                let _btn = btn;
-                                let (_lbl, _en) = (_btn.label, _btn.enabled);
-                                let _resp = app_button(ui, meta, _btn, tokens);
-                                FormCtx::modal(ui, tokens, meta).attach_button_tooltip(_resp, _lbl, _en, tr(locale, k))
-                            }
+                            Some(k) => super::helpers::app_button_with_tooltip(ui, meta, btn, tokens, tr(locale, k)),
                             None => app_button(ui, meta, btn, tokens),
                         };
                         if resp.clicked() {

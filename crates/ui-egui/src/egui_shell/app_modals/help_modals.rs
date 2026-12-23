@@ -3,6 +3,7 @@
 use egui::{Stroke, Ui, Vec2};
 
 use crate::UiApp;
+use crate::i18n::tr;
 use crate::inspect::ZLayer;
 
 use super::super::icons::IconId;
@@ -152,9 +153,10 @@ fn render_resource_card(
     clip.galley(egui::pos2(rect.left() + pad, title_y), title_galley.clone(), tokens.text_strong);
     clip.galley(egui::pos2(rect.left() + pad, title_y + title_galley.size().y + tokens.metrics.space_xs), desc_galley, muted_ink);
 
-    let a11y = format!("{} (opens in browser)", card.title);
+    let locale = tokens.locale;
+    let a11y = tr(locale, "dialog.help.opens_in_browser").replace("{title}", card.title);
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Link, true, a11y.clone()));
-    let tip_summary = format!("Opens {}", card.tooltip_url);
+    let tip_summary = tr(locale, "dialog.help.opens_url").replace("{url}", card.tooltip_url);
     let resp = ui_kit::show_tooltip(
         &resp,
         tokens,
@@ -254,9 +256,10 @@ fn render_support_row(ui: &mut Ui, row: SupportRow<'_>, width: f32, tokens: &Tok
     clip.galley(egui::pos2(text_left, y0 + title_galley.size().y + tokens.metrics.space_xxs), sub_galley, muted_ink);
     clip.galley(egui::pos2(arrow_x, arrow_y), arrow_galley, arrow_col);
 
-    let a11y = format!("{} (opens in browser)", row.title);
+    let locale = tokens.locale;
+    let a11y = tr(locale, "dialog.help.opens_in_browser").replace("{title}", row.title);
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::Role::Link, true, a11y.clone()));
-    let tip_summary = format!("Opens {}", row.tooltip_url);
+    let tip_summary = tr(locale, "dialog.help.opens_url").replace("{url}", row.tooltip_url);
     let resp = ui_kit::show_tooltip(
         &resp,
         tokens,
@@ -284,12 +287,13 @@ fn render_support_row(ui: &mut Ui, row: SupportRow<'_>, width: f32, tokens: &Tok
 }
 
 fn render_copy_env_row(ui: &mut Ui, app: &UiApp, width: f32, tokens: &Tokens, meta: &mut FrameInspectMeta) {
+    let locale = tokens.locale;
     let copied_id = egui::Id::unique(HELP_ENV_COPIED_KEY);
     let copied = ui.ctx().data(|d| d.get_temp::<bool>(copied_id).unwrap_or(false));
-    let title = if copied { "Copied environment info" } else { "Copy environment info" };
+    let title = if copied { tr(locale, "dialog.help.copied_env") } else { tr(locale, "dialog.help.copy_env") };
     let version_line = format_about_version_line(env!("CARGO_PKG_VERSION"), option_env!("CURVEBOOK_BUILD_SHA"));
     let subtitle = format!("{version_line} · {} ({})", std::env::consts::OS, std::env::consts::ARCH);
-    let trailing_text = if copied { "Copied" } else { "Copy" };
+    let trailing_text = if copied { tr(locale, "dialog.help.copied") } else { tr(locale, "dialog.help.copy") };
 
     let pad_x = tokens.metrics.space_md;
     let pad_y = tokens.metrics.space_md;
@@ -357,9 +361,9 @@ fn render_copy_env_row(ui: &mut Ui, app: &UiApp, width: f32, tokens: &Tokens, me
         &resp,
         tokens,
         ui_kit::TooltipSpec {
-            title: "Copy environment info",
+            title: tr(locale, "dialog.help.copy_env"),
             shortcut: None,
-            summary: Some("Copy CurveBook version, build SHA, and OS/architecture for bug reports"),
+            summary: Some(tr(locale, "dialog.help.copy_env_tooltip")),
             disabled_reason: None,
         },
     );
@@ -403,19 +407,26 @@ pub(super) fn render_help_links_body(
     let content_w = (width - outer_pad * 2.0).max(160.0);
     let muted_ink = secondary_text_color(tokens);
 
+    let locale = tokens.locale;
     egui::Frame::NONE.inner_margin(egui::Margin::same(outer_pad_i8)).show(ui, |ui| {
         ui.set_width(content_w);
         ui.spacing_mut().item_spacing.y = 0.0;
 
         closed = render_modal_header(
             ui,
-            ModalHeaderSpec { width: content_w, show_brand_mark: false, title: "Help & Feedback", close_widget_id: "dialog.help.close", close_label },
+            ModalHeaderSpec {
+                width: content_w,
+                show_brand_mark: false,
+                title: tr(locale, "dialog.help.title"),
+                close_widget_id: "dialog.help.close",
+                close_label,
+            },
             tokens,
             meta,
             |ui, _| {
                 ui.add_space(tokens.metrics.space_xxs);
                 ui.label(
-                    egui::RichText::new("Documentation, releases, and direct support")
+                    egui::RichText::new(tr(locale, "dialog.help.subtitle"))
                         .size(tokens.metrics.font_ui_small_pt)
                         .line_height(Some(tokens.metrics.line_height_ui_small_pt))
                         .color(muted_ink),
@@ -434,8 +445,8 @@ pub(super) fn render_help_links_body(
             widget_id: "dialog.help.website",
             icon: IconId::BookOpen,
             badge: None,
-            title: "Online Manual",
-            description: "Guides, statistical methods, and figure recipes",
+            title: tr(locale, "dialog.help.manual_card_title"),
+            description: tr(locale, "dialog.help.manual_card_desc"),
             tooltip_url: crate::os_integration::MANUAL_WEBSITE_URL,
             intent: UiIntent::OpenManualWebsite,
         };
@@ -443,8 +454,8 @@ pub(super) fn render_help_links_body(
             widget_id: "dialog.help.releases",
             icon: IconId::Tag,
             badge: Some(&ver_badge),
-            title: "Releases",
-            description: "Check for newer versions and read release notes",
+            title: tr(locale, "dialog.help.releases_title"),
+            description: tr(locale, "dialog.help.releases_desc"),
             tooltip_url: crate::os_integration::RELEASES_WEBSITE_URL,
             intent: UiIntent::OpenReleasesWebsite,
         };
@@ -461,7 +472,7 @@ pub(super) fn render_help_links_body(
 
         // 2. Support & feedback section on clean `surface_card` + `card_edge` border with crisp divider.
         ui.label(
-            egui::RichText::new("Report a bug or get in touch")
+            egui::RichText::new(tr(locale, "dialog.help.support_heading"))
                 .font(crate::egui_shell::fonts::section_heading_font_id(ui.ctx(), tokens))
                 .color(tokens.text_strong),
         );
@@ -478,8 +489,8 @@ pub(super) fn render_help_links_body(
                 SupportRow {
                     widget_id: "dialog.help.github_issues",
                     icon: IconId::GithubLogo,
-                    title: "GitHub Issues",
-                    subtitle: "Bug reports, numerical edge cases, and feature requests",
+                    title: tr(locale, "dialog.help.github_title"),
+                    subtitle: tr(locale, "dialog.help.github_subtitle"),
                     tooltip_url: crate::os_integration::GITHUB_ISSUES_URL,
                     intent: UiIntent::OpenGitHubIssues,
                 },
@@ -501,7 +512,7 @@ pub(super) fn render_help_links_body(
                 SupportRow {
                     widget_id: "dialog.help.email",
                     icon: IconId::Mail,
-                    title: "Email Jakob",
+                    title: tr(locale, "dialog.help.email_title"),
                     subtitle: "jakob@curvebook.org",
                     tooltip_url: crate::os_integration::HELP_MAILTO_URL,
                     intent: UiIntent::OpenHelpEmail,
@@ -663,6 +674,7 @@ pub(super) fn render_user_manual_body(
     let content_w = (width - outer_pad * 2.0).max(200.0);
     let muted_ink = secondary_text_color(tokens);
 
+    let locale = tokens.locale;
     egui::Frame::NONE.inner_margin(egui::Margin::same(outer_pad_i8)).show(ui, |ui| {
         ui.set_width(content_w);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -672,7 +684,7 @@ pub(super) fn render_user_manual_body(
             ModalHeaderSpec {
                 width: content_w,
                 show_brand_mark: false,
-                title: "User Manual",
+                title: tr(locale, "dialog.help.manual_title"),
                 close_widget_id: "dialog.help.manual.close",
                 close_label,
             },
@@ -681,7 +693,7 @@ pub(super) fn render_user_manual_body(
             |ui, _| {
                 ui.add_space(tokens.metrics.space_xxs);
                 ui.label(
-                    egui::RichText::new("Quick reference for tables, analyses, and figures")
+                    egui::RichText::new(tr(locale, "dialog.help.manual_subtitle"))
                         .size(tokens.metrics.font_ui_small_pt)
                         .line_height(Some(tokens.metrics.line_height_ui_small_pt))
                         .color(muted_ink),

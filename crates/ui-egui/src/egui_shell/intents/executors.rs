@@ -8,6 +8,7 @@ mod plate_map;
 mod shell_commands;
 mod workspace;
 
+pub(crate) use find_replace::{match_cell_for_find, query_can_match_number};
 pub(crate) use shell_commands::{
     FamilyGoToDownstreamOutcome, FamilyGoToSourceOutcome, FamilySelectOutcome, SplitToggleRequest, apply_brush_point, apply_clear_brush,
     apply_locale, apply_preview_filter, apply_theme_mode, apply_workspace_preset, collect_downstream_sheets_in_nav_order,
@@ -60,6 +61,15 @@ pub(crate) fn finish_engine_intent_side_effects(
     prev_active_id: Option<&SheetId>,
 ) {
     super::finish_incremental_engine_side_effects(app, command_id, prev_active_id);
+    if command_id == "layout.reorderPanel"
+        && let Some(sheet_id_str) = outcome.payload.get("sheet_id").and_then(serde_json::Value::as_str)
+        && let Some(old_index) = outcome.payload.get("old_index").and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok())
+        && let Some(new_index) = outcome.payload.get("new_index").and_then(serde_json::Value::as_u64).and_then(|v| usize::try_from(v).ok())
+    {
+        let sheet_id = SheetId::new(sheet_id_str);
+        app.egui_views.canvas_view.on_layout_panel_reordered(&sheet_id, old_index, new_index);
+        app.egui_views.center_stage.secondary_canvas_view.on_layout_panel_reordered(&sheet_id, old_index, new_index);
+    }
     if !matches!(command_id, "sheet.select" | "sheet.delete")
         && let Some(created_id) = created_sheet_id_from_outcome(command_id, &outcome.payload)
         && app.session.document().sheet_section(&created_id).is_some()

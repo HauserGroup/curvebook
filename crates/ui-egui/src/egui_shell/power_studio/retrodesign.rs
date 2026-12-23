@@ -108,6 +108,30 @@ pub(super) fn render_retrodesign_tab(
     }
 }
 
+#[derive(Clone, Default)]
+struct RetroSourceDraft {
+    raw: String,
+    synced: Option<String>,
+}
+
+/// Format the range-mode assumed-effect cue (`D=mid (lo–hi)`) when `summary.single` is `None` (`CB-1527`).
+fn range_mode_effect_cue(summary: &DesignAnalysisSummary, preset: &LocalePreset) -> Option<String> {
+    if summary.single.is_some() || summary.range_points.is_empty() {
+        return None;
+    }
+    let mid = summary.range_points.get(summary.range_points.len() / 2)?;
+    let first = summary.range_points.first()?;
+    let last = summary.range_points.last()?;
+    let mid_s = localize_decimal_str(format!("{:.3}", mid.assumed_true_effect), preset);
+    if summary.range_points.len() >= 2 && (last.assumed_true_effect - first.assumed_true_effect).abs() > 1e-9 {
+        let lo_s = localize_decimal_str(format!("{:.3}", first.assumed_true_effect), preset);
+        let hi_s = localize_decimal_str(format!("{:.3}", last.assumed_true_effect), preset);
+        Some(format!("D={mid_s} ({lo_s}–{hi_s})"))
+    } else {
+        Some(format!("D={mid_s}"))
+    }
+}
+
 /// Render live Type S & exaggeration readouts in the 35% persistent Power Studio sidebar whenever
 /// retrodesign is computed for the active design.
 pub(super) fn render_sidebar_retrodesign_readout(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, preset: &LocalePreset) {
@@ -122,6 +146,11 @@ pub(super) fn render_sidebar_retrodesign_readout(form: &mut FormCtx<'_>, res: &P
     let m = tokens.metrics;
     form.ui.add_space(m.space_md);
     form.section_title_with_tooltip(tr(locale, "power.retrodesign.tab"), tr(locale, "power.retrodesign.heading_tooltip"));
+
+    if let Some(cue) = range_mode_effect_cue(summary, preset) {
+        let resp = form.ui.label(egui::RichText::new(&cue).small().color(tokens.text_muted));
+        form.record_visible(&resp, crate::egui_shell::FrameInspectEntryInput::new("power.sidebar.retrodesign.effect", "status", &cue));
+    }
 
     let pwr_str = format_percent(pt.power, preset);
     let type_s_str = format_opt_percent(pt.type_s, locale, preset);
@@ -275,27 +304,38 @@ fn render_source_input(form: &mut FormCtx<'_>, pw: &PowerWizardState, state: &Po
     let locale = form.tokens.locale;
     let label = tr(locale, "power.retrodesign.source_label");
     let hint = tr(locale, "power.retrodesign.source_hint");
-    let mut draft = pw.assumed_effect_source.clone().unwrap_or_default();
+    let source_id = Id::unique(("power_retro_source", state.retrodesign_open_generation));
+    let draft_key = Id::unique(("power_retro_source_draft", state.retrodesign_open_generation));
+    let is_focused = form.ui.ctx().memory(|m| m.has_focus(source_id));
+    let mut stored = form.ui.ctx().data(|d| d.get_temp::<RetroSourceDraft>(draft_key)).unwrap_or_else(|| RetroSourceDraft {
+        raw: pw.assumed_effect_source.clone().unwrap_or_default(),
+        synced: pw.assumed_effect_source.clone(),
+    });
+    if !is_focused && stored.synced != pw.assumed_effect_source {
+        stored.raw = pw.assumed_effect_source.clone().unwrap_or_default();
+        stored.synced = pw.assumed_effect_source.clone();
+    }
     let mut changed = false;
     form.horizontal_wrapped(|row| {
         row.ui.label(label);
         let resp = crate::egui_shell::ui_kit::input_border_scope(row.ui, row.tokens, |ui| {
             ui.add_sized(
                 Vec2::new(240.0, row.tokens.metrics.min_hit_target_pt),
-                crate::egui_shell::ui_kit::singleline_text_edit(&mut draft)
-                    .id(Id::unique(("power_retro_source", state.retrodesign_open_generation)))
-                    .hint_text(hint),
+                crate::egui_shell::ui_kit::singleline_text_edit(&mut stored.raw).id(source_id).hint_text(hint),
             )
         });
-        row.record_input(&resp, "power.retrodesign.source", label, &draft, true);
+        row.record_input(&resp, "power.retrodesign.source", label, &stored.raw, true);
         changed = resp.changed();
     });
     if changed {
-        let trimmed = draft.trim().to_owned();
+        let trimmed = stored.raw.trim().to_owned();
+        let next_source = (!trimmed.is_empty()).then_some(trimmed);
+        stored.synced = next_source.clone();
         edit_power_state(pw, intents, |next| {
-            next.assumed_effect_source = (!trimmed.is_empty()).then_some(trimmed);
+            next.assumed_effect_source = next_source;
         });
     }
+    form.ui.ctx().data_mut(|d| d.insert_temp(draft_key, stored));
 }
 
 fn render_retrodesign_readout_strip(form: &mut FormCtx<'_>, res: &PowerAnalysisResult, summary: &DesignAnalysisSummary, preset: &LocalePreset) {
@@ -319,12 +359,11 @@ fn render_retrodesign_readout_strip(form: &mut FormCtx<'_>, res: &PowerAnalysisR
         .show(form.ui, |ui| {
             let mut card = FormCtx::modal(ui, tokens, form.meta);
             card.horizontal_wrapped(|row| {
-                row.ui.label(
-                    egui::RichText::new(format!("{} (N={}, SE={se_str}):", tr(locale, "power.retrodesign.planned_marker"), res.n_per_group))
-                        .small()
-                        .strong()
-                        .color(tokens.text_strong),
-                );
+                let header_text = match range_mode_effect_cue(summary, preset) {
+                    Some(cue) => format!("{} ({cue}, N={}, SE={se_str}):", tr(locale, "power.retrodesign.planned_marker"), res.n_per_group),
+                    None => format!("{} (N={}, SE={se_str}):", tr(locale, "power.retrodesign.planned_marker"), res.n_per_group),
+                };
+                row.ui.label(egui::RichText::new(header_text).small().strong().color(tokens.text_strong));
                 for (wid, lbl, val) in [
                     ("power.retrodesign.readout.power", tr(locale, "power.retrodesign.design_power"), &pwr_str),
                     ("power.retrodesign.readout.type_s", tr(locale, "power.retrodesign.type_s"), &type_s_str),
@@ -344,7 +383,12 @@ fn render_retrodesign_range_table(form: &mut FormCtx<'_>, points: &[RetrodesignP
     let num_font = super::super::fonts::aligned_numeral_font_id(form.ui.ctx(), tokens);
     let hdr_font = super::super::fonts::section_heading_font_id(form.ui.ctx(), tokens);
     let col_widths = [72.0_f32, 72.0, 96.0, 104.0];
-    let headers = ["D", "Power", "Type S", "Exaggeration"];
+    let headers = [
+        tr(locale, "power.retrodesign.table_col_d"),
+        tr(locale, "power.retrodesign.table_col_power"),
+        tr(locale, "power.retrodesign.table_col_type_s"),
+        tr(locale, "power.retrodesign.table_col_exag"),
+    ];
     let row_h = tokens.metrics.min_hit_target_pt;
     let col_gap = tokens.metrics.space_md;
 
@@ -520,9 +564,21 @@ fn render_retrodesign_companion_graph(
         3.0,
         3.0,
     );
+    let sweep_exag_clipped = sweep.iter().filter_map(|p| p.exaggeration).any(|v| v.is_finite() && v > y_exag_max);
+    let planned_exag_clipped = planned_pt.and_then(|p| p.exaggeration).is_some_and(|v| v.is_finite() && v > y_exag_max);
     if let Some(pt) = planned_pt {
         if let Some(ex) = pt.exaggeration.filter(|v| v.is_finite()) {
-            form.ui.painter().circle_filled(Pos2::new(planned_x, to_y_exag(ex.clamp_or_lo(y_exag_min, y_exag_max))), 4.5, tokens.accent);
+            let cy = to_y_exag(ex.clamp_or_lo(y_exag_min, y_exag_max));
+            form.ui.painter().circle_filled(Pos2::new(planned_x, cy), 4.5, tokens.accent);
+            if ex > y_exag_max {
+                form.ui.painter().text(
+                    Pos2::new((planned_x + 6.0).min(plot.right() - 28.0), plot.top() + 2.0),
+                    Align2::LEFT_TOP,
+                    format!(">{y_exag_max:.0}\u{00d7}"),
+                    FontId::proportional(m.font_ui_small_pt),
+                    tokens.accent,
+                );
+            }
         }
         if let Some(ts) = pt.type_s.filter(|v| v.is_finite()) {
             let cy = to_y_types((ts * 100.0).clamp_or_lo(0.0, y_types_max));
@@ -532,15 +588,21 @@ fn render_retrodesign_companion_graph(
     }
 
     // Interactive pointer hover crosshair
+    let power_short = tr(locale, "power.retrodesign.power_short");
+    let type_s_short = tr(locale, "power.retrodesign.type_s_short");
+    let exag_short = tr(locale, "power.retrodesign.exag_short");
+    let planned_prefix = match range_mode_effect_cue(summary, preset) {
+        Some(cue) => format!("{} ({cue})", tr(locale, "power.retrodesign.planned_marker")),
+        None => tr(locale, "power.retrodesign.planned_marker").to_owned(),
+    };
     let mut readout = match planned_pt {
         Some(pt) => format!(
-            "{}: Power {}, Type S {}, Exag. {}",
-            tr(locale, "power.retrodesign.planned_marker"),
+            "{planned_prefix}: {power_short} {}, {type_s_short} {}, {exag_short} {}",
             format_percent(pt.power, preset),
             format_opt_percent(pt.type_s, locale, preset),
             format_opt_exag(pt.exaggeration, locale, preset),
         ),
-        None => tr(locale, "power.retrodesign.planned_marker").to_owned(),
+        None => planned_prefix,
     };
     if let Some(pos) = resp.hover_pos().filter(|p| plot.contains(*p)) {
         let frac = ((pos.x - plot.left()) / plot.width().max(1.0)).clamp_or_lo(0.0, 1.0);
@@ -549,7 +611,7 @@ fn render_retrodesign_companion_graph(
             let hx = to_x(x_val(nearest));
             form.ui.painter().line_segment([Pos2::new(hx, plot.top()), Pos2::new(hx, plot.bottom())], Stroke::new(1.0, tokens.border));
             readout = format!(
-                "N={:.0} | Power {} | Type S {} | Exag. {}",
+                "N={:.0} | {power_short} {} | {type_s_short} {} | {exag_short} {}",
                 nearest.n,
                 format_percent(nearest.power, preset),
                 format_opt_percent(nearest.type_s, locale, preset),
@@ -563,7 +625,13 @@ fn render_retrodesign_companion_graph(
     let legend_y = rect.top() + 13.0;
     let readout_y = rect.top() + 30.0;
     form.ui.painter().line_segment([Pos2::new(plot.left(), legend_y), Pos2::new(plot.left() + 16.0, legend_y)], Stroke::new(2.0, tokens.accent));
-    form.ui.painter().text(Pos2::new(plot.left() + 22.0, legend_y), Align2::LEFT_CENTER, "Exag. (M)", small_font.clone(), tokens.text_primary);
+    form.ui.painter().text(
+        Pos2::new(plot.left() + 22.0, legend_y),
+        Align2::LEFT_CENTER,
+        tr(locale, "power.retrodesign.legend_exag"),
+        small_font.clone(),
+        tokens.text_primary,
+    );
     paint_dashed_segment(
         form.ui.painter(),
         Pos2::new(plot.left() + 94.0, legend_y),
@@ -572,7 +640,13 @@ fn render_retrodesign_companion_graph(
         5.0,
         3.0,
     );
-    form.ui.painter().text(Pos2::new(plot.left() + 116.0, legend_y), Align2::LEFT_CENTER, "Type S (%)", small_font.clone(), tokens.text_primary);
+    form.ui.painter().text(
+        Pos2::new(plot.left() + 116.0, legend_y),
+        Align2::LEFT_CENTER,
+        tr(locale, "power.retrodesign.legend_type_s"),
+        small_font.clone(),
+        tokens.text_primary,
+    );
     paint_dashed_segment(
         form.ui.painter(),
         Pos2::new(plot.left() + 198.0, legend_y),
@@ -591,13 +665,12 @@ fn render_retrodesign_companion_graph(
     form.ui.painter().text(Pos2::new(plot.left(), readout_y), Align2::LEFT_CENTER, &readout, small_font.clone(), tokens.text_strong);
 
     // Axis ticks & labels (neutral tick ink per V2.4 & figure-design.md)
-    form.ui.painter().text(
-        Pos2::new(plot.left() - 6.0, plot.top()),
-        Align2::RIGHT_TOP,
-        format!("{y_exag_max:.0}\u{00d7}"),
-        small_font.clone(),
-        tokens.text_muted,
-    );
+    let top_exag_tick = if sweep_exag_clipped || planned_exag_clipped {
+        format!("\u{2265}{y_exag_max:.0}\u{00d7}")
+    } else {
+        format!("{y_exag_max:.0}\u{00d7}")
+    };
+    form.ui.painter().text(Pos2::new(plot.left() - 6.0, plot.top()), Align2::RIGHT_TOP, top_exag_tick, small_font.clone(), tokens.text_muted);
     form.ui.painter().text(Pos2::new(plot.left() - 6.0, y_ref_1), Align2::RIGHT_CENTER, "1\u{00d7}", small_font.clone(), tokens.text_muted);
     form.ui.painter().text(Pos2::new(plot.right() + 6.0, plot.top()), Align2::LEFT_TOP, "50%", small_font.clone(), tokens.text_muted);
     form.ui.painter().text(Pos2::new(plot.right() + 6.0, plot.bottom()), Align2::LEFT_BOTTOM, "0%", small_font.clone(), tokens.text_muted);
@@ -618,6 +691,7 @@ fn render_retrodesign_companion_graph(
             "planned_n": res.n_per_group,
             "x_axis": if state.retrodesign_x_axis_is_n { "n" } else { "power" },
             "ref_line": 1.0,
+            "exaggeration_clipped": sweep_exag_clipped || planned_exag_clipped,
         }))),
     );
 }
@@ -653,5 +727,41 @@ fn format_opt_exag(exag: Option<f64>, locale: &str, preset: &LocalePreset) -> St
     match exag.filter(|v| v.is_finite()) {
         Some(v) => localize_decimal_str(format!("{v:.2}\u{00d7}"), preset),
         None => tr(locale, "power.retrodesign.undefined").to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::range_mode_effect_cue;
+    use crate::i18n::LocalePreset;
+    use curvebook_stats::power::{DesignAnalysisSummary, RetrodesignPoint};
+
+    #[test]
+    fn cb_1527_range_mode_effect_cue_names_midpoint_and_span() {
+        let mk = |d: f64| RetrodesignPoint {
+            assumed_true_effect: d,
+            standard_error: 0.1,
+            alpha: 0.05,
+            df: f64::INFINITY,
+            critical_value: 1.96,
+            power: 0.3,
+            type_s: Some(0.05),
+            exaggeration: Some(2.1),
+        };
+        let summary = DesignAnalysisSummary {
+            single: None,
+            range_points: vec![mk(0.20), mk(0.35), mk(0.50)],
+            curve_assumed_effect: 0.35,
+            curve_sweep: Vec::new(),
+            assumed_effect_source: None,
+        };
+        let en = LocalePreset::for_locale("en");
+        assert_eq!(range_mode_effect_cue(&summary, &en).as_deref(), Some("D=0.350 (0.200–0.500)"));
+        let de = LocalePreset::for_locale("de");
+        assert_eq!(range_mode_effect_cue(&summary, &de).as_deref(), Some("D=0,350 (0,200–0,500)"));
+
+        // Single-effect mode returns None (no range suffix needed).
+        let single_summary = DesignAnalysisSummary { single: Some(mk(0.35)), ..summary };
+        assert!(range_mode_effect_cue(&single_summary, &en).is_none());
     }
 }

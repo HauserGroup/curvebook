@@ -7,7 +7,7 @@ pub(crate) use executors::{
     FamilyGoToDownstreamOutcome, FamilyGoToSourceOutcome, FamilySelectOutcome, SplitToggleRequest, apply_brush_point, apply_clear_brush,
     apply_locale, apply_preview_filter, apply_theme_mode, apply_workspace_preset, collect_downstream_sheets_in_nav_order,
     execute_family_go_to_downstream, execute_family_go_to_source, execute_family_select_in_navigator, execute_family_toggle, execute_split_toggle,
-    finish_engine_intent_side_effects, reset_workspace_layout, resolve_source_sheet_for,
+    finish_engine_intent_side_effects, match_cell_for_find, query_can_match_number, reset_workspace_layout, resolve_source_sheet_for,
 };
 
 use curvebook_doc::{ConfidenceLevel, LevelOrderSpec, PValueStackMethod, SheetId, SheetSection, SubcolumnMode, TableKind};
@@ -60,6 +60,7 @@ pub enum StatParamsIntent {
     ToggleDataset { idx: usize },
     ToggleSchematic,
     ToggleGeisserGreenhouse,
+    SetGeisserGreenhouse { enabled: bool },
     SetResidualCovariance { cov: String },
     SetMultiplicityMethod { slug: String },
     StepMultiplicityThreshold { delta: f64 },

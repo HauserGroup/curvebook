@@ -182,7 +182,9 @@ pub(super) fn render_export_modal(
             let export_lbl = tr(locale, "btn.export");
             let restore_lbl = tr(locale, "export.figure.restore_defaults");
             let ef = &app.canvas_dialogs.export_figure;
-            let is_default = *ef == crate::dialogs_canvas::ExportFigureState::default() && app.saved_export_figure_default().is_none();
+            let mut expected_default = crate::dialogs_canvas::ExportFigureState::default();
+            expected_default.seed_from_sheet(app.document(), &sheet_id);
+            let is_default = *ef == expected_default && app.saved_export_figure_default().is_none();
             let is_vector = ef.format.is_vector();
             let raster_dims_valid = is_vector || (ef.width_px > 0 && ef.height_px > 0 && ef.dpi > 0);
             let can_export = target_valid && raster_dims_valid;

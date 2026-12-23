@@ -191,6 +191,7 @@ fn render_scrub_text_editor(ui: &mut Ui, ctx: &ScrubFrameCtx<'_>, state: &mut Sc
     let escape_pressed = crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape);
     if escape_pressed {
         state.editing = false;
+        state.opened_draft_text.clear();
         state.draft_text.clear();
         state.drag_current_value = bounds.clamped_in;
         clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
@@ -198,39 +199,43 @@ fn render_scrub_text_editor(ui: &mut Ui, ctx: &ScrubFrameCtx<'_>, state: &mut Sc
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
         ui.ctx().request_repaint();
     } else if enter_pressed || edit.lost_focus() {
-        let relative_pct = (state.unit != ScrubUnitKind::Percent)
-            .then(|| parse_relative_percent_draft(&state.draft_text, state.drag_anchor_value, preset, bounds.min_val, bounds.max_val))
-            .flatten();
-        let mut parsed_ok = false;
-        if let Some(finalized) = relative_pct {
-            state.drag_current_value = finalized;
-            state.last_committed_value = Some(finalized);
-            out.committed_value = Some(finalized);
-            parsed_ok = true;
-        } else if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
-            let converted = match typed_unit {
-                Some(u) if u.is_length() && state.unit.is_length() => u.convert(parsed_val, state.unit),
-                _ => parsed_val,
-            };
-            if converted.is_finite() {
-                let finalized = converted.clamp_or_lo(bounds.min_val, bounds.max_val);
+        let was_dirty = state.draft_text != state.opened_draft_text;
+        state.opened_draft_text.clear();
+        if was_dirty {
+            let relative_pct = (state.unit != ScrubUnitKind::Percent)
+                .then(|| parse_relative_percent_draft(&state.draft_text, state.drag_anchor_value, preset, bounds.min_val, bounds.max_val))
+                .flatten();
+            let mut parsed_ok = false;
+            if let Some(finalized) = relative_pct {
                 state.drag_current_value = finalized;
                 state.last_committed_value = Some(finalized);
                 out.committed_value = Some(finalized);
                 parsed_ok = true;
+            } else if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
+                let converted = match typed_unit {
+                    Some(u) if u.is_length() && state.unit.is_length() => u.convert(parsed_val, state.unit),
+                    _ => parsed_val,
+                };
+                if converted.is_finite() {
+                    let finalized = converted.clamp_or_lo(bounds.min_val, bounds.max_val);
+                    state.drag_current_value = finalized;
+                    state.last_committed_value = Some(finalized);
+                    out.committed_value = Some(finalized);
+                    parsed_ok = true;
+                }
             }
-        }
-        if parsed_ok || state.draft_text.trim().is_empty() {
-            clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
-        } else {
-            let raw = state.draft_text.trim();
-            let err_msg = if clean_lbl.is_empty() {
-                tr(tokens.locale, "scrub.err.invalid_value").replace("{value}", raw)
+            if parsed_ok || state.draft_text.trim().is_empty() {
+                clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
             } else {
-                // Fill the label first: `raw` is user text and may itself contain `{name}`.
-                tr(tokens.locale, "scrub.err.invalid_value_named").replace("{name}", clean_lbl).replace("{value}", raw)
-            };
-            set_scrub_invalid_error(ui.ctx(), cfg.widget_id, bounds.clamped_in, err_msg);
+                let raw = state.draft_text.trim();
+                let err_msg = if clean_lbl.is_empty() {
+                    tr(tokens.locale, "scrub.err.invalid_value").replace("{value}", raw)
+                } else {
+                    // Fill the label first: `raw` is user text and may itself contain `{name}`.
+                    tr(tokens.locale, "scrub.err.invalid_value_named").replace("{name}", clean_lbl).replace("{value}", raw)
+                };
+                set_scrub_invalid_error(ui.ctx(), cfg.widget_id, bounds.clamped_in, err_msg);
+            }
         }
         state.editing = false;
         if enter_pressed {
@@ -329,6 +334,7 @@ fn render_scrub_value_chip(ui: &mut Ui, ctx: &ScrubFrameCtx<'_>, state: &mut Scr
             }
             state.drag_anchor_value = bounds.active_display;
             state.editing = true;
+            state.opened_draft_text = formatted.clone();
             state.draft_text = formatted;
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
         } else if has_chip_focus && !val_btn.lost_focus() {
@@ -436,6 +442,7 @@ fn handle_chip_keyboard(ui: &Ui, ctx: &ScrubFrameCtx<'_>, state: &mut ScrubUnitF
             state.drag_anchor_value = bounds.clamped_in;
             state.editing = true;
             state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
+            state.opened_draft_text = state.draft_text.clone();
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
         }
         return;
@@ -472,6 +479,7 @@ fn handle_chip_keyboard(ui: &Ui, ctx: &ScrubFrameCtx<'_>, state: &mut ScrubUnitF
         state.drag_anchor_value = bounds.clamped_in;
         state.editing = true;
         state.draft_text = format_display_number(bounds.clamped_in, bounds.decimals, preset);
+        state.opened_draft_text = state.draft_text.clone();
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
     }
 }
@@ -802,6 +810,7 @@ pub fn render_scrub_unit_field(
                     state.drag_anchor_value = bounds.active_display;
                     state.editing = true;
                     state.draft_text = format_display_number(bounds.active_display, bounds.decimals, &preset);
+                    state.opened_draft_text = state.draft_text.clone();
                     ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
                 }
                 ui.add_space(col_gap);

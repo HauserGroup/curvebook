@@ -625,6 +625,8 @@ pub struct ApplyStyleFromState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub donor_error: Option<String>,
     #[serde(skip)]
+    pub donor_load_seq: u64,
+    #[serde(skip)]
     pub external_donor_specs: Vec<(SheetId, GraphSpec)>,
     pub target_graph_id: Option<SheetId>,
     #[serde(default)]
@@ -654,6 +656,7 @@ impl ApplyStyleFromState {
         self.donor_path = None;
         self.donor_path_draft.clear();
         self.donor_error = None;
+        self.donor_load_seq = self.donor_load_seq.wrapping_add(1);
         self.external_donor_specs.clear();
         self.target_candidates = doc.graph_sheets.iter().map(|g| (g.id.clone(), g.title.clone())).collect();
         let mut selected: Vec<SheetId> = Vec::new();
@@ -695,6 +698,7 @@ impl ApplyStyleFromState {
         self.donor_source_external = false;
         self.donor_path = None;
         self.donor_error = None;
+        self.donor_load_seq = self.donor_load_seq.wrapping_add(1);
         self.external_donor_specs.clear();
         self.target_candidates = doc.graph_sheets.iter().map(|g| (g.id.clone(), g.title.clone())).collect();
         self.refresh_current_project_donors();
@@ -706,6 +710,7 @@ impl ApplyStyleFromState {
         self.donor_path_draft = path.clone();
         self.donor_path = Some(path);
         self.donor_error = None;
+        self.donor_load_seq = self.donor_load_seq.wrapping_add(1);
         self.donor_candidates = graphs.iter().map(|(id, title, _)| (id.clone(), title.clone())).collect();
         self.external_donor_specs = graphs.into_iter().map(|(id, _, spec)| (id, spec)).collect();
         self.donor_graph_id = self.donor_candidates.first().map(|(id, _)| id.clone());
@@ -716,6 +721,7 @@ impl ApplyStyleFromState {
         self.donor_source_external = true;
         self.donor_path_draft = path;
         self.donor_path = None;
+        self.donor_load_seq = self.donor_load_seq.wrapping_add(1);
         self.donor_candidates.clear();
         self.external_donor_specs.clear();
         self.donor_graph_id = None;
@@ -789,7 +795,7 @@ impl ApplyStyleFromState {
     /// Emit `graph.applyStyleFrom` command intent.
     #[must_use]
     pub fn commit_intent(&self) -> Option<ToolCommandIntent> {
-        if self.donor_source_external && self.donor_path.is_none() {
+        if self.donor_source_external && self.donor_path.as_deref() != Some(self.donor_path_draft.trim()) {
             return None;
         }
         let donor = self.donor_graph_id.as_ref()?;
@@ -1036,5 +1042,31 @@ mod tests {
         };
         let intent = st.cld_commit_intent().expect("cld intent");
         assert_eq!(intent.params.get("color"), Some(&json!([0, 0, 0, 255])));
+    }
+
+    #[test]
+    fn cb_1523_and_cb_1576_apply_style_external_draft_gating_and_load_seq() {
+        let col = ColumnTable::new(curvebook_doc::ColumnDesignHint::UnpairedReplicates, 2, 3).unwrap();
+        let ds = DataSheet::new("d-ext", "Ext Data", TableArchetype::Column(col)).unwrap();
+        let spec = GraphSpec::default_for_data_sheet(&ds);
+        let mut st = ApplyStyleFromState {
+            target_graph_id: Some(SheetId::new("g-target")),
+            target_graph_ids: vec![SheetId::new("g-target")],
+            ..ApplyStyleFromState::default()
+        };
+        let seq0 = st.donor_load_seq;
+        st.set_external_donors(String::from("/tmp/a.curvebook"), vec![(SheetId::new("g-1"), String::from("Graph 1"), spec.clone())]);
+        let seq1 = st.donor_load_seq;
+        assert_ne!(seq1, seq0);
+        assert!(st.commit_intent().is_some());
+
+        // Editing draft path without reloading must block commit_intent (CB-1523).
+        st.donor_path_draft = String::from("/tmp/b.curvebook");
+        assert!(st.commit_intent().is_none());
+
+        // Reloading the same path with new contents still bumps donor_load_seq (CB-1576).
+        st.set_external_donors(String::from("/tmp/a.curvebook"), vec![(SheetId::new("g-1"), String::from("Graph 1"), spec)]);
+        assert_ne!(st.donor_load_seq, seq1);
+        assert!(st.commit_intent().is_some());
     }
 }

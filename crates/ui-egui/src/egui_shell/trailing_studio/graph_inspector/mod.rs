@@ -67,6 +67,15 @@ pub(super) struct MvLevelsCacheKey {
 
 /// Persistent Graph Inspector UI state (collapsible Advanced sections, live draft inputs,
 /// scrub spinners, active popups, and inline categorical guard state).
+/// Per-graph custom bracket label draft state (`CB-1519`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BracketCustomLabelDraft {
+    pub custom_mode: bool,
+    pub draft: String,
+    pub dirty: bool,
+    pub synced_seq: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphInspectorEguiState {
     pub data_advanced_open: bool,
@@ -149,10 +158,8 @@ pub struct GraphInspectorEguiState {
     // Pairwise one-click auto-add brackets picker (`R10.51`)
     pub auto_brackets_picker_open: Option<SheetId>,
 
-    // Bracket custom label draft (`F4.6`) & Figure Style disclosure (`F2.7`)
-    pub bracket_custom_label_mode: bool,
-    pub bracket_custom_label_draft: String,
-    pub bracket_label_synced_key: Option<(SheetId, u64)>,
+    // Per-graph custom bracket label drafts (`F4.6`, `CB-1519`) & Figure Style disclosure (`F2.7`)
+    pub bracket_custom_labels: BTreeMap<SheetId, BracketCustomLabelDraft>,
     pub figure_style_open: bool,
 
     // Volcano plot spinners (`R26.11`)
@@ -238,9 +245,7 @@ impl Default for GraphInspectorEguiState {
             mv_min_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             mv_max_radius_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Points),
             auto_brackets_picker_open: None,
-            bracket_custom_label_mode: false,
-            bracket_custom_label_draft: String::new(),
-            bracket_label_synced_key: None,
+            bracket_custom_labels: BTreeMap::new(),
             figure_style_open: false,
             volcano_p_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
             volcano_fc_spinner: ScrubUnitFieldState::new(ScrubUnitKind::Generic),
