@@ -57,7 +57,7 @@ pub use term_definitions::{
     TermTriggerSpec, dismiss_active_term_definition_popover, record_modal_option_placement_hint, render_active_term_definition_popover,
     take_method_reference_drill_up, term_definition_trigger,
 };
-pub use tooltips::{TooltipMode, TooltipSpec};
+pub use tooltips::{ControlTooltipSpec, TooltipMode, TooltipSpec};
 #[allow(unused_imports)]
 pub use tooltips::{is_echo_tooltip, should_dismiss_tooltip};
 pub use tooltips::{
@@ -89,7 +89,8 @@ pub use choices_tabs::{
 
 use modal_kit::record_visible_viewport_ranked;
 pub use modal_kit::{
-    AnalysisParamFooterAction, AnalysisParamFooterSpec, ModalScrollMode, ModalShellSpec, render_analysis_param_footer, show_modal_shell,
+    AnalysisParamFooterAction, AnalysisParamFooterSpec, ModalCloseSpec, ModalFrameCtx, ModalScrollMode, ModalShellSpec, render_analysis_param_footer,
+    show_modal_shell,
 };
 pub use modal_kit::{LinkButtonSpec, link_button};
 pub use modal_kit::{
@@ -331,24 +332,29 @@ pub fn slot_visible_in_clip(ui: &Ui, meta: Option<&FrameInspectMeta>, size: Vec2
     rect.bottom() >= clip.top() && rect.top() <= clip.bottom() && rect.right() >= clip.left() && rect.left() <= clip.right()
 }
 
+/// Configuration for [`plain_clipped_label_with_tooltip`].
+pub struct PlainClippedLabelSpec<'a> {
+    pub text: &'a str,
+    pub max_w: f32,
+    pub min_h: f32,
+    pub font: FontId,
+    pub color: Color32,
+    pub skip_offscreen: bool,
+    pub tooltip: Option<&'a str>,
+    pub tooltip_mode: TooltipMode,
+}
+
 /// Paint a single-line plain elided, selectable label without `FrameInspectMeta` registration.
 pub fn plain_clipped_label(ui: &mut Ui, text: &str, max_w: f32, min_h: f32, font: FontId, color: Color32, skip_offscreen: bool) {
-    plain_clipped_label_with_tooltip(ui, text, max_w, min_h, font, color, skip_offscreen, None, TooltipMode::Standard);
+    plain_clipped_label_with_tooltip(
+        ui,
+        PlainClippedLabelSpec { text, max_w, min_h, font, color, skip_offscreen, tooltip: None, tooltip_mode: TooltipMode::Standard },
+    );
 }
 
 /// Paint a single-line plain elided label with an optional domain hover tooltip (`R31.10`).
-#[allow(clippy::too_many_arguments)]
-pub fn plain_clipped_label_with_tooltip(
-    ui: &mut Ui,
-    text: &str,
-    max_w: f32,
-    min_h: f32,
-    font: FontId,
-    color: Color32,
-    skip_offscreen: bool,
-    tooltip: Option<&str>,
-    tooltip_mode: TooltipMode,
-) {
+pub fn plain_clipped_label_with_tooltip(ui: &mut Ui, spec: PlainClippedLabelSpec<'_>) {
+    let PlainClippedLabelSpec { text, max_w, min_h, font, color, skip_offscreen, tooltip, tooltip_mode } = spec;
     let (galley, elided) = elided_galley(ui.painter(), text, font, color, max_w.max(12.0), false);
     let h = galley.size().y.max(min_h);
     let w = galley.size().x.min(max_w).max(4.0);
@@ -363,7 +369,11 @@ pub fn plain_clipped_label_with_tooltip(
     paint_static_text(ui, &resp, Pos2::new(rect.left(), centered_singleline_text_y(ui.painter(), rect, &galley)), galley, color);
     if has_tip || elided {
         let tokens = Tokens::get(ui.ctx());
-        let _ = show_domain_help_tooltip(ui, &tokens, resp, true, None, elided, text, tooltip, tooltip_mode);
+        let _ = show_domain_help_tooltip(
+            &tokens,
+            resp,
+            ControlTooltipSpec { enabled: true, disabled_reason: None, ellipsized: elided, label: text, custom_tip: tooltip, mode: tooltip_mode },
+        );
     }
 }
 
@@ -401,7 +411,11 @@ pub fn clipped_label(ui: &mut Ui, meta: &mut FrameInspectMeta, spec: ClippedLabe
     let enabled = ui.is_enabled();
     resp.widget_info(move || WidgetInfo::labeled(Role::Label, enabled, full.clone()));
     let tokens = Tokens::get(ui.ctx());
-    let resp = show_resolved_tooltip(ui, &tokens, resp, enabled, None, ellipsized, spec.text, spec.tooltip, TooltipMode::Standard);
+    let resp = show_resolved_tooltip(
+        &tokens,
+        resp,
+        ControlTooltipSpec { enabled, disabled_reason: None, ellipsized, label: spec.text, custom_tip: spec.tooltip, mode: TooltipMode::Standard },
+    );
     if spec.record_meta {
         let value = spec.record_value.then(|| json!(spec.text));
         record_visible_viewport(

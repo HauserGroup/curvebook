@@ -13,6 +13,8 @@
 //!   1309-1312.
 //! - Wilson, E. B. (1927). Probable inference, the law of succession, and statistical inference.
 //!   *Journal of the American Statistical Association*, 22(158), 209-212.
+//! - Clopper, C. J., & Pearson, E. S. (1934). The use of confidence or fiducial limits illustrated
+//!   in the case of the binomial. *Biometrika*, 26(4), 404-413.
 
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::SafeClamp;
@@ -21,7 +23,7 @@ use curvebook_math::roots::{RootOptions, brent_root};
 use curvebook_math::special::{digamma, ln_factorial, ln_gamma};
 use curvebook_math::sum::NeumaierSum;
 
-use super::binomial::wilson_score_ci;
+use super::binomial::{clopper_pearson_ci, wilson_score_ci};
 use super::types::{NntKind, TwoByTwoRatiosResult};
 use curvebook_stats_core::error::StatsError;
 
@@ -902,10 +904,20 @@ pub fn analyze_2x2_ratios(a: u64, b: u64, c: u64, d: u64, confidence: Confidence
     let (nnt_kind, nnt_value, nnt_point_label, nnt_ci_label, nnt_ci_bounds) = altman_nnt_from_rd(rd, rd_lo, rd_hi);
 
     // Standard diagnostic 2x2 orientation: Rows = Test +/-, Cols = Disease +/- (TP=a, FP=b, FN=c, TN=d).
-    let (sens, sens_ci) = if c1 > 0 { (Some((a as f64) / (c1 as f64)), Some(wilson_score_ci(a, c1, confidence))) } else { (None, None) };
-    let (spec, spec_ci) = if c2 > 0 { (Some((d as f64) / (c2 as f64)), Some(wilson_score_ci(d, c2, confidence))) } else { (None, None) };
+    let (sens, sens_ci, sens_cp_ci) = if c1 > 0 {
+        (Some((a as f64) / (c1 as f64)), Some(wilson_score_ci(a, c1, confidence)), Some(clopper_pearson_ci(a, c1, confidence)?))
+    } else {
+        (None, None, None)
+    };
+    let (spec, spec_ci, spec_cp_ci) = if c2 > 0 {
+        (Some((d as f64) / (c2 as f64)), Some(wilson_score_ci(d, c2, confidence)), Some(clopper_pearson_ci(d, c2, confidence)?))
+    } else {
+        (None, None, None)
+    };
     let ppv = p1;
     let npv = (d as f64) / (r2 as f64);
+    let ppv_cp_ci = clopper_pearson_ci(a, r1, confidence)?;
+    let npv_cp_ci = clopper_pearson_ci(d, r2, confidence)?;
 
     Ok(TwoByTwoRatiosResult {
         odds_ratio: or_val,
@@ -924,12 +936,16 @@ pub fn analyze_2x2_ratios(a: u64, b: u64, c: u64, d: u64, confidence: Confidence
         nnt_ci_bounds,
         sensitivity: sens,
         sensitivity_wilson_ci: sens_ci,
+        sensitivity_clopper_pearson_ci: sens_cp_ci,
         specificity: spec,
         specificity_wilson_ci: spec_ci,
+        specificity_clopper_pearson_ci: spec_cp_ci,
         ppv,
         ppv_wilson_ci: wilson_score_ci(a, r1, confidence),
+        ppv_clopper_pearson_ci: ppv_cp_ci,
         npv,
         npv_wilson_ci: wilson_score_ci(d, r2, confidence),
+        npv_clopper_pearson_ci: npv_cp_ci,
     })
 }
 

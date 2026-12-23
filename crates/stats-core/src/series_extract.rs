@@ -1,6 +1,8 @@
 //! `DataSheet` extraction helpers for descriptive and frequency-distribution analyses.
 
-use curvebook_doc::{DataSheet, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, SummaryPointError, TableArchetype, VariableRole};
+use curvebook_doc::{
+    DataSheet, SubcolumnAggregation, SubcolumnMode, SummarizedPoint, SummaryPointError, TableArchetype, VariableRole, XColumnMode, XyTable,
+};
 use curvebook_math::sum::SummaryMoments;
 
 use crate::common::{is_ignored_non_numeric_cell, try_resolve_selected_indices};
@@ -11,6 +13,8 @@ use crate::error::StatsError;
 pub struct IndexedRawSeries {
     /// Zero-based source dataset or variable column index on the originating `DataSheet`.
     pub data_set_index: usize,
+    /// `true` when this series was extracted from an [`XyTable`]'s independent *X* column.
+    pub is_x_column: bool,
     /// Display title of the dataset or subcolumn.
     pub label: String,
     /// Active finite numeric observations extracted in row order.
@@ -26,6 +30,8 @@ pub struct IndexedRawSeries {
 pub struct IndexedPooledSeries {
     /// Zero-based source dataset column index on the originating `DataSheet`.
     pub data_set_index: usize,
+    /// `true` when this series was extracted from an [`XyTable`]'s independent *X* column.
+    pub is_x_column: bool,
     /// Display title of the dataset.
     pub label: String,
     /// Reconstructed [`SummarizedPoint`] entries per active row.
@@ -37,6 +43,8 @@ pub struct IndexedPooledSeries {
 pub struct IndexedSpreadOnlySeries {
     /// Zero-based source dataset column index on the originating `DataSheet`.
     pub data_set_index: usize,
+    /// `true` when this series was extracted from an [`XyTable`]'s independent *X* column.
+    pub is_x_column: bool,
     /// Display title of the dataset.
     pub label: String,
     /// Pre-summarized subcolumn mode (`MeanSd` or `MeanSem`).
@@ -50,6 +58,8 @@ pub struct IndexedSpreadOnlySeries {
 pub struct IndexedIntervalSummarySeries {
     /// Zero-based source dataset column index on the originating `DataSheet`.
     pub data_set_index: usize,
+    /// `true` when this series was extracted from an [`XyTable`]'s independent *X* column.
+    pub is_x_column: bool,
     /// Display title of the dataset.
     pub label: String,
     /// Pre-summarized subcolumn mode.
@@ -133,7 +143,7 @@ fn extract_spread_only_series(
             rows.push((mean, spread));
         }
         if !rows.is_empty() {
-            out.push(IndexedSpreadOnlySeries { data_set_index: idx, label: ds.title.clone(), mode, rows });
+            out.push(IndexedSpreadOnlySeries { data_set_index: idx, is_x_column: false, label: ds.title.clone(), mode, rows });
         }
     }
     Ok(out)
@@ -169,7 +179,7 @@ fn extract_interval_summary_series(
             rows.push((center, sub1, sub2));
         }
         if !rows.is_empty() {
-            out.push(IndexedIntervalSummarySeries { data_set_index: idx, label: ds.title.clone(), mode, rows });
+            out.push(IndexedIntervalSummarySeries { data_set_index: idx, is_x_column: false, label: ds.title.clone(), mode, rows });
         }
     }
     Ok(out)
@@ -205,7 +215,14 @@ fn collect_single_cell_series<'a>(
             ignored.push((title.to_owned(), non_num));
         }
         if !vals.is_empty() {
-            raw.push(IndexedRawSeries { data_set_index: idx, label: title.to_owned(), values: vals, excluded_count: ex, row_indices });
+            raw.push(IndexedRawSeries {
+                data_set_index: idx,
+                is_x_column: false,
+                label: title.to_owned(),
+                values: vals,
+                excluded_count: ex,
+                row_indices,
+            });
         }
     }
     let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored);
@@ -246,7 +263,7 @@ fn extract_subcolumn_datasets_for_desc(
                 }
             }
             if !pts.is_empty() {
-                pooled.push(IndexedPooledSeries { data_set_index: idx, label: ds.title.clone(), points: pts });
+                pooled.push(IndexedPooledSeries { data_set_index: idx, is_x_column: false, label: ds.title.clone(), points: pts });
             }
         }
         let (total_excluded_cells, ignored_non_numeric) = count_dataset_cell_flags(data_sets, &indices);
@@ -277,6 +294,17 @@ pub fn extract_indexed_series_for_descriptive(
     selected: &[usize],
     aggregation: SubcolumnAggregation,
 ) -> Result<DescriptiveSeriesExtraction, StatsError> {
+    extract_indexed_series_for_descriptive_with_options(sheet, selected, aggregation, false)
+}
+
+/// Extract indexed raw or pre-summarized series from `sheet`, optionally prepending the independent
+/// *X* column on [`TableArchetype::Xy`] tables when `include_xy_x` is `true`.
+pub fn extract_indexed_series_for_descriptive_with_options(
+    sheet: &DataSheet,
+    selected: &[usize],
+    aggregation: SubcolumnAggregation,
+    include_xy_x: bool,
+) -> Result<DescriptiveSeriesExtraction, StatsError> {
     match &sheet.archetype {
         TableArchetype::Column(t) => extract_subcolumn_datasets_for_desc(
             &t.data_sets,
@@ -290,18 +318,24 @@ pub fn extract_indexed_series_for_descriptive(
                 })
             },
         ),
-        TableArchetype::Xy(t) => extract_subcolumn_datasets_for_desc(
-            &t.data_sets,
-            t.y_subcolumn_mode,
-            selected,
-            |r, idx| t.summarized_y_point(r, idx),
-            |indices| {
-                let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, indices, aggregation);
-                let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
-                out.raw = raw;
-                out
-            },
-        ),
+        TableArchetype::Xy(t) => {
+            let mut extracted = extract_subcolumn_datasets_for_desc(
+                &t.data_sets,
+                t.y_subcolumn_mode,
+                selected,
+                |r, idx| t.summarized_y_point(r, idx),
+                |indices| {
+                    let (raw, total_excluded_cells, ignored_non_numeric) = aggregate_replicate_datasets(&t.data_sets, indices, aggregation);
+                    let mut out = DescriptiveSeriesExtraction::empty(total_excluded_cells, ignored_non_numeric);
+                    out.raw = raw;
+                    out
+                },
+            )?;
+            if include_xy_x {
+                prepend_xy_x_series(t, aggregation, &mut extracted)?;
+            }
+            Ok(extracted)
+        }
         TableArchetype::Grouped(t) => extract_subcolumn_datasets_for_desc(
             &t.data_sets,
             t.subcolumn_mode,
@@ -316,6 +350,180 @@ pub fn extract_indexed_series_for_descriptive(
         ),
         TableArchetype::MultipleVariables(t) => extract_indexed_series_for_descriptive_mv(t, selected),
         other => Err(StatsError::IncompatibleTable { analysis: "descriptive statistics", actual: other.kind() }),
+    }
+}
+
+fn count_xy_x_cell_flags(t: &XyTable, label: &str) -> (usize, Option<(String, usize)>) {
+    let mut excluded = 0_usize;
+    let mut non_num = 0_usize;
+    match &t.x_mode {
+        XColumnMode::GeneratedSequence { .. } => {
+            for r in 0..t.row_count() {
+                if t.x_cells.get(r).and_then(|s| s.first()).is_some_and(|c| c.excluded) {
+                    excluded += 1;
+                }
+            }
+        }
+        XColumnMode::Numbers { .. } | XColumnMode::DateOrElapsedTime { .. } => {
+            for row in t.x_cells.iter() {
+                for c in row {
+                    if c.excluded {
+                        excluded += 1;
+                    } else if is_ignored_non_numeric_cell(c) {
+                        non_num += 1;
+                    }
+                }
+            }
+        }
+    }
+    (excluded, (non_num > 0).then(|| (label.to_owned(), non_num)))
+}
+
+fn record_xy_x_flags(t: &XyTable, label: &str, out: &mut DescriptiveSeriesExtraction) -> usize {
+    let (ex, ign) = count_xy_x_cell_flags(t, label);
+    out.total_excluded_cells += ex;
+    if let Some(entry) = ign {
+        out.ignored_non_numeric.insert(0, entry);
+    }
+    ex
+}
+
+fn prepend_xy_x_pooled(t: &XyTable, label: String, out: &mut DescriptiveSeriesExtraction) -> Result<(), StatsError> {
+    let mut pts = Vec::new();
+    let x_parametric = matches!(t.x_mode, XColumnMode::Numbers { subcolumn_mode } if subcolumn_mode.supports_parametric_moments());
+    for r in 0..t.row_count() {
+        if x_parametric {
+            if let Some(pt) = t.summarized_x_point(r)? {
+                pts.push(pt);
+            }
+        } else if let Some(x) = t.x_summary_at(r)? {
+            pts.push(SummarizedPoint { mean: x, sd: 0.0, n: 1.0, df_within: 0.0, ss_within: 0.0 });
+        }
+    }
+    let _ = record_xy_x_flags(t, &label, out);
+    if !pts.is_empty() {
+        out.pooled.insert(0, IndexedPooledSeries { data_set_index: 0, is_x_column: true, label, points: pts });
+    }
+    Ok(())
+}
+
+fn prepend_xy_x_spread_only(t: &XyTable, label: String, y_mode: SubcolumnMode, out: &mut DescriptiveSeriesExtraction) -> Result<(), StatsError> {
+    let x_same_spread = matches!(t.x_mode, XColumnMode::Numbers { subcolumn_mode } if subcolumn_mode == y_mode);
+    let mut rows = Vec::new();
+    for r in 0..t.row_count() {
+        let Some(mean) = t.x_summary_at(r)? else { continue };
+        let spread = if x_same_spread { t.x_cells.get(r).and_then(|s| s.get(1)).and_then(|c| c.active_number()) } else { None };
+        if let Some(s) = spread
+            && s < 0.0
+        {
+            return Err(StatsError::SummaryPoint(SummaryPointError::NegativeSpread { spread: s }));
+        }
+        rows.push((mean, spread));
+    }
+    let _ = record_xy_x_flags(t, &label, out);
+    if !rows.is_empty() {
+        out.no_n_summary.insert(0, IndexedSpreadOnlySeries { data_set_index: 0, is_x_column: true, label, mode: y_mode, rows });
+    }
+    Ok(())
+}
+
+fn prepend_xy_x_interval(t: &XyTable, label: String, y_mode: SubcolumnMode, out: &mut DescriptiveSeriesExtraction) -> Result<(), StatsError> {
+    let x_same_interval = matches!(t.x_mode, XColumnMode::Numbers { subcolumn_mode } if subcolumn_mode == y_mode);
+    let mut rows = Vec::new();
+    for r in 0..t.row_count() {
+        let Some(center) = t.x_summary_at(r)? else { continue };
+        let (sub1, sub2) = if x_same_interval {
+            let s1 = t.x_cells.get(r).and_then(|s| s.get(1)).and_then(|c| c.active_number());
+            let s2 = t.x_cells.get(r).and_then(|s| s.get(2)).and_then(|c| c.active_number());
+            (s1, s2)
+        } else {
+            (None, None)
+        };
+        rows.push((center, sub1, sub2));
+    }
+    let _ = record_xy_x_flags(t, &label, out);
+    if !rows.is_empty() {
+        out.interval_summary.insert(0, IndexedIntervalSummarySeries { data_set_index: 0, is_x_column: true, label, mode: y_mode, rows });
+    }
+    Ok(())
+}
+
+fn prepend_xy_x_raw(t: &XyTable, label: String, aggregation: SubcolumnAggregation, out: &mut DescriptiveSeriesExtraction) -> Result<(), StatsError> {
+    if let XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::RawReplicates(k) } = &t.x_mode
+        && *k > 1
+    {
+        let x_col = curvebook_doc::DataSetColumn {
+            title: label,
+            subcolumn_titles: t.x_subcolumn_titles.clone(),
+            display_decimals: t.x_display_decimals,
+            cells: t.x_cells.clone(),
+        };
+        let (mut x_raw, ex, ign) = aggregate_replicate_datasets(&[x_col], &[0], aggregation);
+        for s in &mut x_raw {
+            s.is_x_column = true;
+        }
+        out.total_excluded_cells += ex;
+        for (pos, entry) in ign.into_iter().enumerate() {
+            out.ignored_non_numeric.insert(pos, entry);
+        }
+        for (pos, s) in x_raw.into_iter().enumerate() {
+            out.raw.insert(pos, s);
+        }
+        return Ok(());
+    }
+    let mut vals = Vec::new();
+    let mut row_indices = Vec::new();
+    let ex = match &t.x_mode {
+        XColumnMode::GeneratedSequence { .. } => {
+            let mut ex = 0_usize;
+            for r in 0..t.row_count() {
+                let c = t.materialized_x_cell_at(r);
+                if c.excluded {
+                    ex += 1;
+                } else if let Some(v) = c.active_number() {
+                    vals.push(v);
+                    row_indices.push(r);
+                }
+            }
+            out.total_excluded_cells += ex;
+            ex
+        }
+        XColumnMode::DateOrElapsedTime { .. } | XColumnMode::Numbers { subcolumn_mode: SubcolumnMode::Single | SubcolumnMode::RawReplicates(_) } => {
+            for r in 0..t.row_count() {
+                if let Some(v) = t.x_cells.get(r).and_then(|s| s.first()).and_then(|c| c.active_number()) {
+                    vals.push(v);
+                    row_indices.push(r);
+                }
+            }
+            record_xy_x_flags(t, &label, out)
+        }
+        XColumnMode::Numbers { .. } => {
+            for r in 0..t.row_count() {
+                if let Some(v) = t.x_summary_at(r)? {
+                    vals.push(v);
+                    row_indices.push(r);
+                }
+            }
+            record_xy_x_flags(t, &label, out)
+        }
+    };
+    if !vals.is_empty() {
+        out.raw.insert(0, IndexedRawSeries { data_set_index: 0, is_x_column: true, label, values: vals, excluded_count: ex, row_indices });
+    }
+    Ok(())
+}
+
+fn prepend_xy_x_series(t: &XyTable, aggregation: SubcolumnAggregation, out: &mut DescriptiveSeriesExtraction) -> Result<(), StatsError> {
+    let label = if t.x_title.trim().is_empty() { String::from("X") } else { t.x_title.clone() };
+    let y_mode = t.y_subcolumn_mode;
+    if y_mode.supports_parametric_moments() {
+        prepend_xy_x_pooled(t, label, out)
+    } else if matches!(y_mode, SubcolumnMode::MeanSd | SubcolumnMode::MeanSem) {
+        prepend_xy_x_spread_only(t, label, y_mode, out)
+    } else if matches!(y_mode, SubcolumnMode::MeanLowHigh | SubcolumnMode::UpperLowerLimits | SubcolumnMode::MedianIqr) {
+        prepend_xy_x_interval(t, label, y_mode, out)
+    } else {
+        prepend_xy_x_raw(t, label, aggregation, out)
     }
 }
 
@@ -357,7 +565,14 @@ fn aggregate_replicate_datasets(
                     ignored.push((ds.title.clone(), non_num));
                 }
                 if !vals.is_empty() {
-                    out.push(IndexedRawSeries { data_set_index: idx, label: ds.title.clone(), values: vals, excluded_count: ex, row_indices });
+                    out.push(IndexedRawSeries {
+                        data_set_index: idx,
+                        is_x_column: false,
+                        label: ds.title.clone(),
+                        values: vals,
+                        excluded_count: ex,
+                        row_indices,
+                    });
                 }
             }
             SubcolumnAggregation::PerSubcolumn => {
@@ -384,7 +599,14 @@ fn aggregate_replicate_datasets(
                         ignored.push((lbl.clone(), non_num));
                     }
                     if !vals.is_empty() {
-                        out.push(IndexedRawSeries { data_set_index: idx, label: lbl, values: vals, excluded_count: ex, row_indices });
+                        out.push(IndexedRawSeries {
+                            data_set_index: idx,
+                            is_x_column: false,
+                            label: lbl,
+                            values: vals,
+                            excluded_count: ex,
+                            row_indices,
+                        });
                     }
                 }
             }
@@ -410,7 +632,14 @@ fn aggregate_replicate_datasets(
                     ignored.push((ds.title.clone(), non_num));
                 }
                 if !vals.is_empty() {
-                    out.push(IndexedRawSeries { data_set_index: idx, label: ds.title.clone(), values: vals, excluded_count: ex, row_indices });
+                    out.push(IndexedRawSeries {
+                        data_set_index: idx,
+                        is_x_column: false,
+                        label: ds.title.clone(),
+                        values: vals,
+                        excluded_count: ex,
+                        row_indices,
+                    });
                 }
             }
         }

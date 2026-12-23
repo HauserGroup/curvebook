@@ -31,7 +31,7 @@ pub use crate::assumptions::{SurvivalFollowupSummary, append_small_sample_note, 
 use crate::error::StatsError;
 pub use crate::series_extract::{
     DescriptiveSeriesExtraction, IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries,
-    extract_indexed_series_for_descriptive,
+    extract_indexed_series_for_descriptive, extract_indexed_series_for_descriptive_with_options,
 };
 
 /// Validate that `values` is non-empty and every entry is finite.

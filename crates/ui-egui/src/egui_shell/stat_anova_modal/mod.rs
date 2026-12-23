@@ -27,7 +27,7 @@ use crate::modal_predicates::{ControlEnablement, evaluate_dialog_button_for_app,
 
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
-use super::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
+use super::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
 pub use helpers::multiplicity_hover_help;
@@ -256,9 +256,7 @@ pub fn render_one_way_anova_modal(
 
     let mut shared = (state, intents);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         shell_spec,
         &mut shared,
         |ui, meta, (state, intents)| {

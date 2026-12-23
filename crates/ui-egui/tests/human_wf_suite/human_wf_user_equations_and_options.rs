@@ -511,7 +511,7 @@ fn adjusted_p_location(run: &WorkflowRun, rs_id: &SheetId, pairs: usize) -> Resu
         Some((t, col, tab.rows.len()))
     });
     let (tab, col, rows) = found.ok_or_else(|| {
-        format!("no adjusted P column in {:?}", rs.tabs.iter().map(|t| (t.title.as_str(), t.column_headers.to_vec())).collect::<Vec<_>>())
+        format!("no adjusted P column in {:?}", rs.tabs.iter().map(|t| (t.title.as_str(), t.column_headers.clone())).collect::<Vec<_>>())
     })?;
     ensure(rows == pairs, format!("expected {pairs} preselected comparisons, got {rows}"))?;
     Ok((tab, col))

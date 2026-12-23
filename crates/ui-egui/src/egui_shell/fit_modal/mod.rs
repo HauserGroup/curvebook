@@ -26,7 +26,9 @@ use crate::modal_predicates::ControlEnablement;
 use super::form_ctx::FormCtx;
 use super::inspect_bridge::ModalCaptureReport;
 use super::stat_anova_modal::{ClippedTextSpec, render_selectable_status_text};
-use super::stats_modals::{AnalysisModalHost, dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal};
+use super::stats_modals::{
+    AnalysisModalHost, XScaleWarningBannerSpec, dispatch_analysis_param_footer, render_x_scale_warning_banner, show_analysis_modal,
+};
 use super::ui_kit::ModalShellSpec;
 use super::{FrameInspectMeta, PendingUiIntents, Tokens, UiIntent};
 
@@ -425,13 +427,15 @@ pub fn render_fit_modal(
             if let Some(warn) = &log_x_warning
                 && let Some(alt_id) = render_x_scale_warning_banner(
                     &mut form,
-                    &nl.equation_id,
-                    &warn.reason,
-                    warn.suggested_equation_id.as_deref(),
-                    "fit.warning.log_x_scale",
-                    "fit.warning.switch_non_log",
-                    "fit.warning.switch_log",
-                    true,
+                    XScaleWarningBannerSpec {
+                        equation_id: &nl.equation_id,
+                        reason: &warn.reason,
+                        suggested_equation_id: warn.suggested_equation_id.as_deref(),
+                        status_widget_id: "fit.warning.log_x_scale",
+                        switch_non_log_widget_id: "fit.warning.switch_non_log",
+                        switch_log_widget_id: "fit.warning.switch_log",
+                        use_segmented_switch: true,
+                    },
                 )
             {
                 edit_fit_draft(spec, intents, |fit| {

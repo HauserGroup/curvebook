@@ -49,21 +49,34 @@ struct FinalizedSolvedUnit {
     assembled: AssembledDatasets,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finalize_solved_unit(
-    active_model: &dyn ParametricModel,
-    active_layout: &ParameterLayout,
-    orig_layout: &ParameterLayout,
-    centered: Option<&PreparedCenteredPoly>,
-    datasets: &[DatasetSeries],
-    obs: &[ObsRecord],
-    lm_out: &mut LmRunOutput,
+struct FinalizeSolvedUnitCtx<'a> {
+    active_model: &'a dyn ParametricModel,
+    active_layout: &'a ParameterLayout,
+    orig_layout: &'a ParameterLayout,
+    centered: Option<&'a PreparedCenteredPoly>,
+    datasets: &'a [DatasetSeries],
+    obs: &'a [ObsRecord],
     df: usize,
     use_rep_moments: bool,
     skip_stud_if_unconverged: bool,
-    config: &SolverConfig,
-    cancelled: Option<&AtomicBool>,
-) -> Result<FinalizedSolvedUnit, FitError> {
+    config: &'a SolverConfig,
+    cancelled: Option<&'a AtomicBool>,
+}
+
+fn finalize_solved_unit(ctx: &FinalizeSolvedUnitCtx<'_>, lm_out: &mut LmRunOutput) -> Result<FinalizedSolvedUnit, FitError> {
+    let FinalizeSolvedUnitCtx {
+        active_model,
+        active_layout,
+        orig_layout,
+        centered,
+        datasets,
+        obs,
+        df,
+        use_rep_moments,
+        skip_stud_if_unconverged,
+        config,
+        cancelled,
+    } = *ctx;
     let rel_bound_hits = active_layout.relational_bound_hits(&lm_out.theta);
     if active_layout.has_relational {
         let theta_orig = active_layout.u_to_theta(&lm_out.theta);
@@ -176,18 +189,20 @@ pub(in crate::solver) fn fit_single_or_shared(
     let n_obs = obs_replicate_count(&obs);
     let df = n_obs.saturating_sub(k_free);
     let finalized = finalize_solved_unit(
-        active_model,
-        active_layout,
-        &layout,
-        centered.as_ref(),
-        datasets,
-        &obs,
+        &FinalizeSolvedUnitCtx {
+            active_model,
+            active_layout,
+            orig_layout: &layout,
+            centered: centered.as_ref(),
+            datasets,
+            obs: &obs,
+            df,
+            use_rep_moments,
+            skip_stud_if_unconverged: false,
+            config,
+            cancelled,
+        },
         &mut lm_out,
-        df,
-        use_rep_moments,
-        false,
-        config,
-        cancelled,
     )?;
     let parameters = finalized.parameters;
     let raw_rss = finalized.raw_rss;
@@ -417,18 +432,20 @@ pub(in crate::solver) fn solve_single_dataset_unit(
     let df_d = n_d.saturating_sub(p_d);
     let is_robust = config.method == FitMethod::RobustCauchy;
     let finalized = finalize_solved_unit(
-        active_model,
-        active_layout,
-        &ds_layout,
-        centered.as_ref(),
-        ds_slice,
-        &ds_obs,
+        &FinalizeSolvedUnitCtx {
+            active_model,
+            active_layout,
+            orig_layout: &ds_layout,
+            centered: centered.as_ref(),
+            datasets: ds_slice,
+            obs: &ds_obs,
+            df: df_d,
+            use_rep_moments,
+            skip_stud_if_unconverged: true,
+            config,
+            cancelled,
+        },
         &mut lm_out,
-        df_d,
-        use_rep_moments,
-        true,
-        config,
-        cancelled,
     )?;
     let rel_bound_hits = finalized.rel_bound_hits;
     let cov = finalized.cov;

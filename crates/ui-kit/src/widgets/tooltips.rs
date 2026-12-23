@@ -388,67 +388,51 @@ pub fn show_tooltip_with_mode(resp: &Response, tokens: &Tokens, spec: TooltipSpe
     resp.clone()
 }
 
-fn resolve_structured_tooltip<'a>(
-    enabled: bool,
-    disabled_reason: Option<&'a str>,
-    ellipsized: bool,
-    label: &'a str,
-    custom_tip: Option<&'a str>,
-) -> Option<TooltipSpec<'a>> {
-    let summary = custom_tip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(label.trim()));
-    if !enabled {
-        let reason = disabled_reason.map(str::trim).filter(|s| !s.is_empty());
+/// Inputs for resolving and displaying a hover tooltip on a control via
+/// [`show_resolved_tooltip`] or [`show_domain_help_tooltip`].
+#[derive(Debug, Clone, Copy)]
+pub struct ControlTooltipSpec<'a> {
+    pub enabled: bool,
+    pub disabled_reason: Option<&'a str>,
+    pub ellipsized: bool,
+    pub label: &'a str,
+    pub custom_tip: Option<&'a str>,
+    pub mode: TooltipMode,
+}
+
+fn resolve_structured_tooltip<'a>(spec: ControlTooltipSpec<'a>) -> Option<TooltipSpec<'a>> {
+    let summary = spec.custom_tip.map(str::trim).filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(spec.label.trim()));
+    if !spec.enabled {
+        let reason = spec.disabled_reason.map(str::trim).filter(|s| !s.is_empty());
         if let Some(r) = reason {
-            return Some(TooltipSpec::new(label).with_disabled_reason(r));
+            return Some(TooltipSpec::new(spec.label).with_disabled_reason(r));
         }
-        return summary.map(|body| TooltipSpec::new(label).with_summary(body));
+        return summary.map(|body| TooltipSpec::new(spec.label).with_summary(body));
     }
-    if ellipsized {
-        let mut spec = TooltipSpec::new(label);
+    if spec.ellipsized {
+        let mut tip = TooltipSpec::new(spec.label);
         if let Some(body) = summary {
-            spec = spec.with_summary(body);
+            tip = tip.with_summary(body);
         }
-        return Some(spec);
+        return Some(tip);
     }
-    summary.map(|body| TooltipSpec::new(label).with_summary(body))
+    summary.map(|body| TooltipSpec::new(spec.label).with_summary(body))
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn show_resolved_tooltip(
-    _ui: &Ui,
-    tokens: &Tokens,
-    resp: Response,
-    enabled: bool,
-    disabled_reason: Option<&str>,
-    ellipsized: bool,
-    label: &str,
-    custom_tip: Option<&str>,
-    mode: TooltipMode,
-) -> Response {
-    let Some(spec) = resolve_structured_tooltip(enabled, disabled_reason, ellipsized, label, custom_tip) else {
+pub fn show_resolved_tooltip(tokens: &Tokens, resp: Response, spec: ControlTooltipSpec<'_>) -> Response {
+    let Some(tip) = resolve_structured_tooltip(spec) else {
         return resp;
     };
-    if spec.summary.is_some() {
-        show_domain_help_tooltip_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+    if tip.summary.is_some() {
+        show_domain_help_tooltip_with_mode(&resp, tokens, spec.label, spec.ellipsized, tip, spec.mode)
     } else {
-        show_tooltip_for_control_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+        show_tooltip_for_control_with_mode(&resp, tokens, spec.label, spec.ellipsized, tip, spec.mode)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn show_domain_help_tooltip(
-    _ui: &Ui,
-    tokens: &Tokens,
-    resp: Response,
-    enabled: bool,
-    disabled_reason: Option<&str>,
-    ellipsized: bool,
-    label: &str,
-    custom_tip: Option<&str>,
-    mode: TooltipMode,
-) -> Response {
-    let Some(spec) = resolve_structured_tooltip(enabled, disabled_reason, ellipsized, label, custom_tip) else {
+pub fn show_domain_help_tooltip(tokens: &Tokens, resp: Response, spec: ControlTooltipSpec<'_>) -> Response {
+    let Some(tip) = resolve_structured_tooltip(spec) else {
         return resp;
     };
-    show_domain_help_tooltip_with_mode(&resp, tokens, label, ellipsized, spec, mode)
+    show_domain_help_tooltip_with_mode(&resp, tokens, spec.label, spec.ellipsized, tip, spec.mode)
 }

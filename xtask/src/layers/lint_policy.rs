@@ -36,24 +36,6 @@ const LEGACY_INDEXING_ALLOWLIST: &[&str] = &[
 ];
 const DOC_SCREENSHOTS_REL: &str = "crates/ui-egui/examples/doc_screenshots.rs";
 
-/// Ratcheted baseline of production source files that already carry
-/// `#[allow(clippy::too_many_arguments)]`. Do not add new entries; remove entries as functions
-/// are refactored to take parameter structs.
-const ALLOWED_TOO_MANY_ARGS_BASELINE: &[&str] = &[
-    "crates/fit/src/solver/comparison.rs",
-    "crates/fit/src/solver/datasets.rs",
-    "crates/ui-egui/src/egui_shell/app_modals/helpers.rs",
-    "crates/ui-egui/src/egui_shell/app_modals/import_dialogs.rs",
-    "crates/ui-egui/src/egui_shell/app_modals/shell_actions.rs",
-    "crates/ui-egui/src/egui_shell/leading_dock/tree_rows.rs",
-    "crates/ui-egui/src/egui_shell/stats_modals/helpers.rs",
-    "crates/ui-kit/src/widgets/mod.rs",
-    "crates/ui-kit/src/widgets/modal_kit.rs",
-    "crates/ui-kit/src/widgets/tooltips.rs",
-    "crates/ui-egui/src/egui_shell/unit_spinners/mod.rs",
-    "crates/ui-egui/src/egui_shell/widgets.rs",
-];
-
 fn is_banned_test_stem(stem: &str) -> bool {
     // Tibshirani, Walther & Hastie (2001) Gap statistic is a domain statistical method name, not a gap-fix module.
     if stem == "gap_statistic" {
@@ -256,29 +238,16 @@ pub(super) fn check_integration_test_binaries_cached(root: &Path, cache: &mut Wo
 #[cfg(test)]
 #[must_use]
 pub fn check_lint_policy(root: &Path) -> Vec<HygieneViolation> {
-    check_lint_policy_with_baselines(root, &[], &[])
+    check_lint_policy_with_indexing_allowlist(root, &[])
 }
 
 #[cfg(test)]
 #[must_use]
-pub fn check_lint_policy_with_baseline(root: &Path, too_many_args_baseline: &[&str]) -> Vec<HygieneViolation> {
-    check_lint_policy_with_baselines(root, too_many_args_baseline, &[])
-}
-
-#[cfg(test)]
-#[must_use]
-pub fn check_lint_policy_with_baselines(root: &Path, too_many_args_baseline: &[&str], legacy_indexing_allowlist: &[&str]) -> Vec<HygieneViolation> {
+pub fn check_lint_policy_with_indexing_allowlist(root: &Path, legacy_indexing_allowlist: &[&str]) -> Vec<HygieneViolation> {
     let mut cache = WorkspaceRsCache::collect(root);
     let mut cfg_test_cache = CfgTestSubmoduleCache::default();
     let mut violations = cache.walk_violations.clone();
-    check_lint_policy_cached_with_baselines(
-        root,
-        &mut cache,
-        &mut cfg_test_cache,
-        too_many_args_baseline,
-        legacy_indexing_allowlist,
-        &mut violations,
-    );
+    check_lint_policy_cached_with_allowlist(root, &mut cache, &mut cfg_test_cache, legacy_indexing_allowlist, &mut violations);
     sort_dedup_hygiene(&mut violations);
     violations
 }
@@ -289,14 +258,13 @@ pub(super) fn check_lint_policy_cached(
     cfg_test_cache: &mut CfgTestSubmoduleCache,
     violations: &mut Vec<HygieneViolation>,
 ) {
-    check_lint_policy_cached_with_baselines(root, cache, cfg_test_cache, ALLOWED_TOO_MANY_ARGS_BASELINE, LEGACY_INDEXING_ALLOWLIST, violations);
+    check_lint_policy_cached_with_allowlist(root, cache, cfg_test_cache, LEGACY_INDEXING_ALLOWLIST, violations);
 }
 
-fn check_lint_policy_cached_with_baselines(
+fn check_lint_policy_cached_with_allowlist(
     root: &Path,
     cache: &mut WorkspaceRsCache,
     cfg_test_cache: &mut CfgTestSubmoduleCache,
-    too_many_args_baseline: &[&str],
     legacy_indexing_allowlist: &[&str],
     violations: &mut Vec<HygieneViolation>,
 ) {
@@ -365,7 +333,6 @@ fn check_lint_policy_cached_with_baselines(
     if std::fs::symlink_metadata(root.join(DOC_SCREENSHOTS_REL)).is_ok() || root.join("crates/ui-egui").is_dir() {
         require_indexing_slicing_deny(root, DOC_SCREENSHOTS_REL, cache, violations);
     }
-    let mut used_too_many_args_baseline: BTreeSet<String> = BTreeSet::new();
     let mut used_legacy_indexing: BTreeSet<&str> = BTreeSet::new();
     let files = cache.files.clone();
     for rel in files {
@@ -386,12 +353,8 @@ fn check_lint_policy_cached_with_baselines(
             && let Some(m) = find_lint_escape(file.prod(), "clippy::too_many_arguments")
             && !cfg_test_cache.is_cfg_test_only_submodule(root, &rel)
         {
-            if too_many_args_baseline.contains(&rel.as_str()) {
-                used_too_many_args_baseline.insert(rel.clone());
-            } else {
-                let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
-                push_hyg(violations, rel.clone(), line, "lint-policy", "allow(clippy::too_many_arguments)");
-            }
+            let line = file.src.lines().enumerate().find(|(_, l)| l.contains(m)).map_or(1, |(i, _)| i + 1);
+            push_hyg(violations, rel.clone(), line, "lint-policy", "allow(clippy::too_many_arguments)");
         }
         let legacy_pkg = in_any.then(|| legacy_indexing_allowlist.iter().copied().find(|p| rel == *p || rel.starts_with(&format!("{p}/")))).flatten();
         if let Some(m) = find_lint_escape(file.prod(), "clippy::indexing_slicing") {
@@ -403,29 +366,7 @@ fn check_lint_policy_cached_with_baselines(
             }
         }
     }
-    check_stale_too_many_args_baseline(cache, too_many_args_baseline, &used_too_many_args_baseline, violations);
     check_stale_legacy_indexing_allowlist(root, cache, legacy_indexing_allowlist, &used_legacy_indexing, violations);
-}
-
-fn check_stale_too_many_args_baseline(
-    cache: &WorkspaceRsCache,
-    too_many_args_baseline: &[&str],
-    used: &BTreeSet<String>,
-    violations: &mut Vec<HygieneViolation>,
-) {
-    for &entry in too_many_args_baseline {
-        if cache.files.binary_search_by(|f| f.as_str().cmp(entry)).is_err() {
-            push_hyg(violations, entry, 1, "stale-baseline", "ALLOWED_TOO_MANY_ARGS_BASELINE entry no longer exists; remove it");
-        } else if !used.contains(entry) {
-            push_hyg(
-                violations,
-                entry,
-                1,
-                "stale-baseline",
-                "ALLOWED_TOO_MANY_ARGS_BASELINE entry no longer carries allow(clippy::too_many_arguments); remove it",
-            );
-        }
-    }
 }
 
 fn check_stale_legacy_indexing_allowlist(
@@ -592,7 +533,7 @@ mod tests {
 
     #[cfg(unix)]
     use super::check_integration_test_binaries;
-    use super::{check_lint_policy, check_lint_policy_with_baseline, check_lint_policy_with_baselines};
+    use super::{check_lint_policy, check_lint_policy_with_indexing_allowlist};
     use crate::scan_util::test_support::TestDir;
 
     #[cfg(unix)]
@@ -631,31 +572,6 @@ mod tests {
     }
 
     #[test]
-    fn too_many_arguments_stale_baseline_flags_missing_and_cleaned_files() {
-        let dir = TestDir::new("lint-policy-too-many-args-stale");
-        dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
-        dir.write("crates/demo/Cargo.toml", "[package]\nname = \"demo\"\n[lints]\nworkspace = true\n");
-        dir.write(
-            "crates/demo/src/lib.rs",
-            "#![doc(test(attr(forbid(unsafe_code))))]\n#![deny(clippy::indexing_slicing)]\n#[allow(clippy::too_many_arguments)]\npub fn f(a: u8, b: u8, c: u8, d: u8, e: u8, f: u8, g: u8, h: u8) {}\n",
-        );
-        dir.write("crates/demo/src/cleaned.rs", "pub fn ok() {}\n");
-        let baseline = &["crates/demo/src/lib.rs", "crates/demo/src/cleaned.rs", "crates/demo/src/deleted.rs"];
-        let violations = check_lint_policy_with_baseline(dir.path(), baseline);
-        assert!(!violations.iter().any(|v| v.path == "crates/demo/src/lib.rs"), "active baseline entry should not be flagged: {violations:?}");
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.path == "crates/demo/src/cleaned.rs" && v.rule == "stale-baseline" && v.pattern.contains("no longer carries")),
-            "cleaned file in baseline must be flagged: {violations:?}"
-        );
-        assert!(
-            violations.iter().any(|v| v.path == "crates/demo/src/deleted.rs" && v.rule == "stale-baseline" && v.pattern.contains("no longer exists")),
-            "deleted file in baseline must be flagged: {violations:?}"
-        );
-    }
-
-    #[test]
     fn legacy_indexing_allowlist_flags_missing_and_cleaned_crates_while_keeping_active() {
         let dir = TestDir::new("lint-policy-legacy-indexing-stale");
         dir.write("Cargo.toml", "[workspace.lints.rust]\nunsafe_code = \"forbid\"\n[workspace.lints.clippy]\nstring_slice = \"deny\"\n");
@@ -676,7 +592,7 @@ mod tests {
 
         let allowlist =
             &["crates/active_no_deny", "crates/active_escape", "crates/active_main_no_deny", "crates/cleaned_crate", "crates/deleted_crate"];
-        let violations = check_lint_policy_with_baselines(dir.path(), &[], allowlist);
+        let violations = check_lint_policy_with_indexing_allowlist(dir.path(), allowlist);
         for active in ["crates/active_no_deny", "crates/active_escape", "crates/active_main_no_deny"] {
             assert!(!violations.iter().any(|v| v.path == active), "active allowlist crate {active} must not be flagged: {violations:?}");
         }

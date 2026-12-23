@@ -19,9 +19,9 @@ use curvebook_doc::{
 };
 use curvebook_fit::diagnostics::{compare_models_aicc, compute_covariance_diagnostics, compute_information_criteria};
 use curvebook_fit::{
-    DatasetSeries, FitIdentifiability, FitStatus, HookContext, ModelComparisonOutcome, NonlinearFitResult, ParameterNote, SolverConfig,
-    assemble_objective_hessian, compare_models_question, evaluate_fit_flags, get_builtin_model, greedy_hessian_reduction, hessian_condition_number,
-    hessian_kappa_threshold, is_fit_well_defined,
+    DatasetSeries, FitIdentifiability, FitStatus, HookContext, ModelComparisonOutcome, ModelComparisonQuestionRequest, NonlinearFitResult,
+    ParameterNote, SolverConfig, assemble_objective_hessian, compare_models_question, evaluate_fit_flags, get_builtin_model,
+    greedy_hessian_reduction, hessian_condition_number, hessian_kappa_threshold, is_fit_well_defined,
 };
 use curvebook_math::ConfidenceLevel;
 use curvebook_math::linalg::DenseMatrix;
@@ -208,7 +208,18 @@ fn r18_2_four_model_comparison_questions_and_prefer_well_defined_r_oracle() {
     let primary_ab = fit_with(model_4pl.as_ref(), &both, &cfg);
 
     let run_q = |fit: &NonlinearFitResult, ds: &[DatasetSeries], method, q: ModelComparisonQuestion, prefer, flags| {
-        compare_models_question(model_4pl.as_ref(), fit, ds, &HookContext::default(), &cfg, method, &q, prefer, flags).unwrap()
+        compare_models_question(&ModelComparisonQuestionRequest {
+            primary_model: model_4pl.as_ref(),
+            primary_fit: fit,
+            datasets: ds,
+            hooks: &HookContext::default(),
+            config: &cfg,
+            method,
+            question: &q,
+            prefer_well_defined_fit: prefer,
+            flag_rules: flags,
+        })
+        .unwrap()
     };
 
     // Q1, Q4, Q2, Q3 Extra-SS F oracles
@@ -328,17 +339,17 @@ fn r18_2_four_model_comparison_questions_and_prefer_well_defined_r_oracle() {
     ];
     let m3 = get_builtin_model("log_agonist_vs_response_3pl").unwrap();
     let p3 = fit_with(m3.as_ref(), &ds3, &cfg);
-    let q3 = compare_models_question(
-        m3.as_ref(),
-        &p3,
-        &ds3,
-        &HookContext::default(),
-        &cfg,
-        ModelComparisonMethod::ExtraSumOfSquaresF,
-        &ModelComparisonQuestion::SingleGlobalCurveVsSeparate,
-        false,
-        None,
-    )
+    let q3 = compare_models_question(&ModelComparisonQuestionRequest {
+        primary_model: m3.as_ref(),
+        primary_fit: &p3,
+        datasets: &ds3,
+        hooks: &HookContext::default(),
+        config: &cfg,
+        method: ModelComparisonMethod::ExtraSumOfSquaresF,
+        question: &ModelComparisonQuestion::SingleGlobalCurveVsSeparate,
+        prefer_well_defined_fit: false,
+        flag_rules: None,
+    })
     .unwrap();
     assert_eq!((q3.model_a_fit.k_free, q3.model_b_fit.k_free), (3, 6));
 }
@@ -633,17 +644,17 @@ fn derived_scalar_ci_non_log_x_scale_warning_equal_bounds_comparison_and_scale_i
     fixed_hill.upper_bound = Some(1.0);
     let cfg_eq = SolverConfig { parameter_rules: vec![fixed_hill], ..cfg_fast() };
     let fit_eq = fit_with(model_4pl.as_ref(), &ds_neg, &cfg_eq);
-    let cmp_eq = compare_models_question(
-        model_4pl.as_ref(),
-        &fit_eq,
-        &ds_neg,
-        &HookContext::default(),
-        &cfg_eq,
-        ModelComparisonMethod::ExtraSumOfSquaresF,
-        &ModelComparisonQuestion::ParameterEqualsTheoretical { param: "HillSlope".into(), theoretical_value: 1.0 },
-        false,
-        None,
-    )
+    let cmp_eq = compare_models_question(&ModelComparisonQuestionRequest {
+        primary_model: model_4pl.as_ref(),
+        primary_fit: &fit_eq,
+        datasets: &ds_neg,
+        hooks: &HookContext::default(),
+        config: &cfg_eq,
+        method: ModelComparisonMethod::ExtraSumOfSquaresF,
+        question: &ModelComparisonQuestion::ParameterEqualsTheoretical { param: "HillSlope".into(), theoretical_value: 1.0 },
+        prefer_well_defined_fit: false,
+        flag_rules: None,
+    })
     .expect("FT-19: ParameterEqualsTheoretical must clear equal box bounds in alt_config");
     assert!(cmp_eq.model_b_fit.k_free > cmp_eq.model_a_fit.k_free);
 

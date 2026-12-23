@@ -173,9 +173,20 @@ pub(super) fn describe_contingency(s: &ContingencySpec, spec: &AnalysisSpec, sou
         ));
     }
     if s.compute_sensitivity_specificity && is_2x2 {
-        runs.push(plain(
-            " Diagnostic accuracy metrics (sensitivity, specificity, PPV, NPV) were computed for the 2x2 table with Wilson score intervals.",
-        ));
+        let executed_cp = if res.is_computed_readable() {
+            res.tabs
+                .iter()
+                .find(|t| t.id == "contingency-ratios")
+                .map_or(s.diagnostic_ci_method == curvebook_doc::DiagnosticCiMethod::ClopperPearson, |t| {
+                    t.row_labels.iter().any(|l| l.contains("Clopper-Pearson"))
+                })
+        } else {
+            s.diagnostic_ci_method == curvebook_doc::DiagnosticCiMethod::ClopperPearson
+        };
+        let ci_desc = if executed_cp { "exact Clopper-Pearson (1934) intervals" } else { "Wilson score intervals" };
+        runs.push(plain(format!(
+            " Diagnostic accuracy metrics (sensitivity, specificity, PPV, NPV) were computed for the 2x2 table with {ci_desc}."
+        )));
     }
     if s.compute_phi_and_cramers_v {
         runs.push(plain(" Association strength was quantified with phi / Cramer's V."));

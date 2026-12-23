@@ -19,7 +19,7 @@ use crate::workspace_nav::{FamilyPaneNode, FamilyRelation};
 use super::family_info_cue::{render_situated_info_cue, resolve_paired_info_sheet, summarize_info_sheet};
 use super::section_headers::draw_disclosure_triangle;
 use super::state::{FamilyHoverPreviewInput, NavFrameSignals};
-use super::tree_rows::{NavIconTone, allocate_visible_slot, paint_nav_sheet_icon};
+use super::tree_rows::{NavIconTone, NavSheetIconSpec, allocate_visible_slot, paint_nav_sheet_icon};
 use super::{LeadingDockContext, LeadingDockEguiState, LeadingDockFrameReport};
 
 /// Estimate the natural scroll-area content height of `app.nav.family_nodes`.
@@ -552,7 +552,13 @@ fn render_family_node_row(
     let icon_x = rect.left() + tokens.metrics.space_sm + 1.0;
     let icon_rect = Rect::from_min_size(Pos2::new(icon_x, line1_y - ICON_TEXT_PT * 0.5), Vec2::splat(ICON_TEXT_PT));
     let icon_tone = if node.is_active { NavIconTone::CurrentFocus } else { NavIconTone::Neutral };
-    paint_nav_sheet_icon(ui.painter(), icon_rect, doc, node.section, &node.sheet_id, tokens, enabled, icon_tone);
+    paint_nav_sheet_icon(
+        ui.painter(),
+        icon_rect,
+        doc,
+        tokens,
+        NavSheetIconSpec { section: node.section, sheet_id: &node.sheet_id, enabled, tone: icon_tone },
+    );
 
     let upstream_sources = direct_upstream_sources(doc, &node.sheet_id);
     let source_count = upstream_sources.len();

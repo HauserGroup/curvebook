@@ -6,7 +6,7 @@ use super::{
     render_action_button, render_check_toggle_mut, render_clipped_text_label, render_pill_button, render_plain_clipped_label, render_radio_list,
     render_title_field, render_usize_stepper, tr, tr_or_fallback,
 };
-use crate::egui_shell::ui_kit::{ModalScrollMode, ModalShellSpec, show_modal_shell};
+use crate::egui_shell::ui_kit::{ModalFrameCtx, ModalScrollMode, ModalShellSpec, show_modal_shell};
 
 fn source_sheet_replicate_count(ds: &DataSheet) -> Option<(usize, std::ops::RangeInclusive<usize>)> {
     match &ds.archetype {
@@ -202,9 +202,7 @@ pub(in crate::egui_shell::welcome_hub) fn render_clone_options_submodal(
     let mut ok_clicked = false;
     let mut shared = (&mut *state, &mut cancel_clicked, &mut ok_clicked);
     let out = show_modal_shell(
-        ctx,
-        tokens,
-        meta,
+        ModalFrameCtx { ctx, tokens, meta },
         spec,
         &mut shared,
         |ui, meta, _| {

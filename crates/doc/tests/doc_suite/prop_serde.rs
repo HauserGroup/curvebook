@@ -872,6 +872,7 @@ fn wave20_contingency_and_two_group_seams() {
     assert_eq!(legacy_cont.method, ContingencyMethod::FisherExact);
     assert!(legacy_cont.compute_odds_and_risk_ratios);
     assert!(legacy_cont.compute_phi_and_cramers_v);
+    assert_eq!(legacy_cont.diagnostic_ci_method, curvebook_doc::DiagnosticCiMethod::Wilson);
     assert_eq!(legacy_cont.expected_proportions, None);
     assert_eq!(legacy_cont.null_proportion, None);
 
@@ -879,6 +880,7 @@ fn wave20_contingency_and_two_group_seams() {
         method: ContingencyMethod::ExactBinomial,
         compute_odds_and_risk_ratios: false,
         compute_sensitivity_specificity: false,
+        diagnostic_ci_method: curvebook_doc::DiagnosticCiMethod::ClopperPearson,
         compute_phi_and_cramers_v: false,
         expected_proportions: Some(vec![0.25, 0.75]),
         null_proportion: Some(0.5),

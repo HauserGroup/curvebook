@@ -48,7 +48,7 @@ use checkpoints::render_checkpoints_modal;
 use data_export_dialogs::{render_csv_export_options_modal, render_data_only_export_confirm_modal, render_export_all_tables_existing_files_modal};
 use export_figure::render_export_modal;
 use export_office::{render_export_docx_modal, render_export_pptx_modal};
-use import_dialogs::{render_import_project_mode_modal, render_import_warnings_modal};
+use import_dialogs::{ImportProjectModeSpec, render_import_project_mode_modal, render_import_warnings_modal};
 use preferences::render_preferences_modal;
 use print::render_print_modal;
 use shell_actions::render_shell_action_modal;
@@ -447,9 +447,14 @@ fn render_app_modal_inner(
         ActiveDialog::About => render_about_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::Cite => render_cite_modal(ctx, app, state, tokens, meta, intents),
         ActiveDialog::ImportWarnings => render_import_warnings_modal(ctx, app, tokens, meta, intents),
-        ActiveDialog::ImportProjectMode { command_id, path, has_unsaved_changes } => {
-            render_import_project_mode_modal(ctx, app, command_id, path, *has_unsaved_changes, tokens, meta, intents)
-        }
+        ActiveDialog::ImportProjectMode { command_id, path, has_unsaved_changes } => render_import_project_mode_modal(
+            ctx,
+            app,
+            ImportProjectModeSpec { command_id, path, has_unsaved_changes: *has_unsaved_changes },
+            tokens,
+            meta,
+            intents,
+        ),
         ActiveDialog::CsvExportOptions(target) => render_csv_export_options_modal(ctx, app, target, tokens, meta, intents),
         ActiveDialog::ExportAllTablesExistingFiles { dir, existing_files } => {
             render_export_all_tables_existing_files_modal(ctx, app, dir, existing_files, tokens, meta, intents)

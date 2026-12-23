@@ -147,17 +147,22 @@ struct ScrubChipBounds {
     focus_chip_flag: Id,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_scrub_text_editor(
-    ui: &mut Ui,
-    bounds: &ScrubChipBounds,
-    cfg: &ScrubUnitFieldConfig<'_>,
-    preset: &LocalePreset,
-    tokens: &Tokens,
-    state: &mut ScrubUnitFieldState,
-    committed_value: &mut Option<f64>,
-    step_cancelled: &mut bool,
-) {
+struct ScrubFrameCtx<'a> {
+    bounds: &'a ScrubChipBounds,
+    cfg: ScrubUnitFieldConfig<'a>,
+    preset: &'a LocalePreset,
+    tokens: &'a Tokens,
+}
+
+#[derive(Default)]
+struct ScrubInteractionOutcome {
+    committed_value: Option<f64>,
+    pending_step_value: Option<f64>,
+    step_cancelled: bool,
+}
+
+fn render_scrub_text_editor(ui: &mut Ui, ctx: &ScrubFrameCtx<'_>, state: &mut ScrubUnitFieldState, out: &mut ScrubInteractionOutcome) {
+    let ScrubFrameCtx { bounds, cfg, preset, tokens } = *ctx;
     let edit_id = Id::unique(("scrub_unit_edit", cfg.widget_id));
     let row_h = tokens.metrics.min_hit_target_pt;
     let edit = ui
@@ -189,7 +194,7 @@ fn render_scrub_text_editor(
         state.draft_text.clear();
         state.drag_current_value = bounds.clamped_in;
         clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
-        *step_cancelled = true;
+        out.step_cancelled = true;
         ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_chip_flag, true));
         ui.ctx().request_repaint();
     } else if enter_pressed || edit.lost_focus() {
@@ -200,7 +205,7 @@ fn render_scrub_text_editor(
         if let Some(finalized) = relative_pct {
             state.drag_current_value = finalized;
             state.last_committed_value = Some(finalized);
-            *committed_value = Some(finalized);
+            out.committed_value = Some(finalized);
             parsed_ok = true;
         } else if let Some((parsed_val, typed_unit)) = parse_scrub_text_input(&state.draft_text, state.unit, preset) {
             let converted = match typed_unit {
@@ -211,7 +216,7 @@ fn render_scrub_text_editor(
                 let finalized = converted.clamp_or_lo(bounds.min_val, bounds.max_val);
                 state.drag_current_value = finalized;
                 state.last_committed_value = Some(finalized);
-                *committed_value = Some(finalized);
+                out.committed_value = Some(finalized);
                 parsed_ok = true;
             }
         }
@@ -235,18 +240,8 @@ fn render_scrub_text_editor(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_scrub_value_chip(
-    ui: &mut Ui,
-    bounds: &ScrubChipBounds,
-    cfg: ScrubUnitFieldConfig<'_>,
-    preset: &LocalePreset,
-    tokens: &Tokens,
-    state: &mut ScrubUnitFieldState,
-    committed_value: &mut Option<f64>,
-    pending_step_value: &mut Option<f64>,
-    step_cancelled: &mut bool,
-) {
+fn render_scrub_value_chip(ui: &mut Ui, ctx: &ScrubFrameCtx<'_>, state: &mut ScrubUnitFieldState, out: &mut ScrubInteractionOutcome) {
+    let ScrubFrameCtx { bounds, cfg, preset, tokens } = *ctx;
     let m = tokens.metrics;
     let formatted = format_display_number(bounds.active_display, bounds.decimals, preset);
     let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
@@ -323,32 +318,32 @@ fn render_scrub_value_chip(
         if val_btn.hovered() && !state.dragging {
             ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
-        apply_drag_interaction(&val_btn, ui, cfg, bounds, state, committed_value, step_cancelled);
+        apply_drag_interaction(&val_btn, ui, cfg, bounds, state, &mut out.committed_value, &mut out.step_cancelled);
 
         let has_chip_focus = val_btn.has_focus() || just_focused;
         let kb_activate = has_chip_focus && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
         if val_btn.clicked() && !kb_activate && !state.dragging {
             if state.stepping {
                 state.stepping = false;
-                *step_cancelled = true;
+                out.step_cancelled = true;
             }
             state.drag_anchor_value = bounds.active_display;
             state.editing = true;
             state.draft_text = formatted;
             ui.ctx().data_mut(|d| d.insert_temp(bounds.focus_edit_flag, true));
         } else if has_chip_focus && !val_btn.lost_focus() {
-            handle_chip_keyboard(ui, bounds, &cfg, preset, state, committed_value, pending_step_value, step_cancelled);
+            handle_chip_keyboard(ui, ctx, state, out);
         } else if state.stepping {
             if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape) {
                 state.drag_current_value = state.drag_anchor_value;
                 state.stepping = false;
-                *step_cancelled = true;
+                out.step_cancelled = true;
             } else {
                 state.stepping = false;
                 let finalized = state.drag_current_value.clamp_or_lo(bounds.min_val, bounds.max_val);
                 if (finalized - bounds.clamped_in).abs() > 1e-9 {
                     state.last_committed_value = Some(finalized);
-                    *committed_value = Some(finalized);
+                    out.committed_value = Some(finalized);
                 }
             }
         }
@@ -392,17 +387,8 @@ fn apply_keyboard_step(
     raw_next.clamp_or_lo(bounds.min_val, bounds.max_val)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_chip_keyboard(
-    ui: &Ui,
-    bounds: &ScrubChipBounds,
-    cfg: &ScrubUnitFieldConfig<'_>,
-    preset: &LocalePreset,
-    state: &mut ScrubUnitFieldState,
-    committed_value: &mut Option<f64>,
-    pending_step_value: &mut Option<f64>,
-    step_cancelled: &mut bool,
-) {
+fn handle_chip_keyboard(ui: &Ui, ctx: &ScrubFrameCtx<'_>, state: &mut ScrubUnitFieldState, out: &mut ScrubInteractionOutcome) {
+    let ScrubFrameCtx { bounds, cfg, preset, .. } = *ctx;
     let mut total_step = 0.0_f64;
     let mut normal_steps: i32 = 0;
     let mut has_fine = false;
@@ -439,10 +425,10 @@ fn handle_chip_keyboard(
     if !cfg.buffer_keyboard_steps {
         if had_arrow {
             clear_scrub_invalid_error(ui.ctx(), cfg.widget_id);
-            let next = apply_keyboard_step(bounds.clamped_in, normal_steps, total_step, has_fine, bounds, cfg, preset);
+            let next = apply_keyboard_step(bounds.clamped_in, normal_steps, total_step, has_fine, bounds, &cfg, preset);
             state.drag_current_value = next;
             state.last_committed_value = Some(next);
-            *committed_value = Some(next);
+            out.committed_value = Some(next);
         } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
             || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
         {
@@ -462,14 +448,14 @@ fn handle_chip_keyboard(
             state.drag_current_value = bounds.clamped_in;
             state.stepping = true;
         }
-        let next = apply_keyboard_step(state.drag_current_value, normal_steps, total_step, has_fine, bounds, cfg, preset);
+        let next = apply_keyboard_step(state.drag_current_value, normal_steps, total_step, has_fine, bounds, &cfg, preset);
         state.drag_current_value = next;
-        *pending_step_value = Some(next);
+        out.pending_step_value = Some(next);
     } else if state.stepping {
         if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Escape) {
             state.drag_current_value = state.drag_anchor_value;
             state.stepping = false;
-            *step_cancelled = true;
+            out.step_cancelled = true;
         } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
             || crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Space)
         {
@@ -477,7 +463,7 @@ fn handle_chip_keyboard(
             let finalized = state.drag_current_value.clamp_or_lo(bounds.min_val, bounds.max_val);
             if (finalized - bounds.clamped_in).abs() > 1e-9 {
                 state.last_committed_value = Some(finalized);
-                *committed_value = Some(finalized);
+                out.committed_value = Some(finalized);
             }
         }
     } else if crate::egui_shell::ui_kit::consume_key_if(ui, true, egui::Modifiers::NONE, Key::Enter)
@@ -490,18 +476,14 @@ fn handle_chip_keyboard(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_scrub_unit_badge(
     ui: &mut Ui,
-    bounds: &ScrubChipBounds,
-    cfg: &ScrubUnitFieldConfig<'_>,
-    preset: &LocalePreset,
-    tokens: &Tokens,
+    ctx: &ScrubFrameCtx<'_>,
     meta: &mut FrameInspectMeta,
     state: &mut ScrubUnitFieldState,
-    committed_value: &mut Option<f64>,
-    pending_step_value: &mut Option<f64>,
+    out: &mut ScrubInteractionOutcome,
 ) -> bool {
+    let ScrubFrameCtx { bounds, cfg, preset, tokens } = *ctx;
     let m = tokens.metrics;
     let tip_mode = scrub_tooltip_mode(cfg.z_layer);
     let clean_label = cfg.label.trim_end_matches([':', '：', ' ']);
@@ -596,16 +578,16 @@ fn render_scrub_unit_badge(
             if let Some(prev_last) = state.last_committed_value {
                 state.last_committed_value = Some(prev.convert(prev_last, next));
             }
-            if let Some(prev_commit) = *committed_value {
-                *committed_value = Some(prev.convert(prev_commit, next));
+            if let Some(prev_commit) = out.committed_value {
+                out.committed_value = Some(prev.convert(prev_commit, next));
             }
-            if let Some(prev_pending) = *pending_step_value {
-                *pending_step_value = Some(prev.convert(prev_pending, next));
+            if let Some(prev_pending) = out.pending_step_value {
+                out.pending_step_value = Some(prev.convert(prev_pending, next));
             }
             state.unit = next;
             converted = true;
             if state.editing {
-                let display_val = committed_value.unwrap_or_else(|| prev.convert(bounds.clamped_in, next));
+                let display_val = out.committed_value.unwrap_or_else(|| prev.convert(bounds.clamped_in, next));
                 state.draft_text = format_display_number(display_val, bounds.decimals, preset);
             }
         }
@@ -825,17 +807,21 @@ pub fn render_scrub_unit_field(
                 ui.add_space(col_gap);
             }
 
+            let scrub_ctx = ScrubFrameCtx { bounds: &bounds, cfg, preset: &preset, tokens };
+            let mut outcome = ScrubInteractionOutcome { committed_value, pending_step_value, step_cancelled };
             if state.editing && cfg.enabled {
-                render_scrub_text_editor(ui, &bounds, &cfg, &preset, tokens, state, &mut committed_value, &mut step_cancelled);
+                render_scrub_text_editor(ui, &scrub_ctx, state, &mut outcome);
             } else {
-                render_scrub_value_chip(ui, &bounds, cfg, &preset, tokens, state, &mut committed_value, &mut pending_step_value, &mut step_cancelled);
+                render_scrub_value_chip(ui, &scrub_ctx, state, &mut outcome);
             }
 
             if has_unit_widget {
                 ui.add_space(gap);
-                unit_switched_conversion =
-                    render_scrub_unit_badge(ui, &bounds, &cfg, &preset, tokens, meta, state, &mut committed_value, &mut pending_step_value);
+                unit_switched_conversion = render_scrub_unit_badge(ui, &scrub_ctx, meta, state, &mut outcome);
             }
+            committed_value = outcome.committed_value;
+            pending_step_value = outcome.pending_step_value;
+            step_cancelled = outcome.step_cancelled;
         })
         .response;
 

@@ -219,6 +219,7 @@ pub const fn analysis_uses_xy_x(kind: &AnalysisKind) -> bool {
         | AnalysisKind::Multivariate(_)
         | AnalysisKind::RowStatistics(_) => true,
         AnalysisKind::BlandAltman(ba) => matches!(ba.xy_compare_x_vs_y, Some(true)),
+        AnalysisKind::DescriptiveStats(desc) => desc.include_x_column,
         AnalysisKind::Transform(tx) => matches!(
             tx,
             TransformAnalysisSpec::Math { x_transform: Some(_), .. }

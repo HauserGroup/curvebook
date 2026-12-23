@@ -26,9 +26,9 @@ use crate::bootstrap::{bootstrap_one_sample_harrell_davis_quantiles_sorted, boot
 use crate::common::{
     IndexedIntervalSummarySeries, IndexedPooledSeries, IndexedRawSeries, IndexedSpreadOnlySeries, TabBuilder,
     append_ignored_text_checklist_and_footnote, append_small_sample_note, append_uncheckable_assumptions, checklist_item, count_cell,
-    enforce_summary_mode_matrix, extract_indexed_series_for_descriptive, init_result_sheet, num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha,
-    push_opt_scalar, push_scalar, quartiles_hinge, sanitize_result_sheet_floats, sorted_finite, text_cell, try_resolve_selected_indices,
-    unpaired_observation_accounting, validate_finite_slice,
+    enforce_summary_mode_matrix, extract_indexed_series_for_descriptive, extract_indexed_series_for_descriptive_with_options, init_result_sheet,
+    num_cell, opt_ci_cell, opt_num_cell, p_cell_at_alpha, push_opt_scalar, push_scalar, quartiles_hinge, sanitize_result_sheet_floats, sorted_finite,
+    text_cell, try_resolve_selected_indices, unpaired_observation_accounting, validate_finite_slice,
 };
 use crate::error::StatsError;
 
@@ -74,7 +74,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
         validate_bootstrap_spec(boot_spec)?;
     }
     let mut res = init_result_sheet(spec)?;
-    let extracted = extract_indexed_series_for_descriptive(sheet, &spec.selected_data_sets, desc.aggregation)?;
+    let extracted = extract_indexed_series_for_descriptive_with_options(sheet, &spec.selected_data_sets, desc.aggregation, desc.include_x_column)?;
     let raw_series = extracted.raw;
     let pooled_series = extracted.pooled;
     let no_n_series = extracted.no_n_summary;
@@ -178,7 +178,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
     }
 
     for (series, s) in raw_series.iter().zip(&summaries) {
-        let ds_idx = Some(series.data_set_index);
+        let ds_idx = (!series.is_x_column).then_some(series.data_set_index);
         push_scalar(&mut res, "N", ds_idx, s.n as f64);
         if !desc.normality_only {
             push_scalar(&mut res, "Mean", ds_idx, s.mean);
@@ -233,7 +233,7 @@ pub fn run_descriptive_analysis(sheet: &DataSheet, spec: &AnalysisSpec, desc: &D
             batteries.push(normality_battery_with_sorted(&series.values, sorted, conf.alpha())?);
         }
         for (series, bat) in raw_series.iter().zip(&batteries) {
-            push_normality_battery_scalars(&mut res, Some(series.data_set_index), bat);
+            push_normality_battery_scalars(&mut res, (!series.is_x_column).then_some(series.data_set_index), bat);
         }
         res.tabs.push(build_normality_tab(&summaries, &batteries, p_fmt, conf.alpha()));
         append_normality_checklist(&mut res.checklist, &summaries, &batteries, conf.alpha());
@@ -511,7 +511,7 @@ fn populate_pooled_descriptive_sheet(
     let mut pooled = Vec::with_capacity(pooled_series.len());
     for ps in pooled_series {
         let p = summarize_pre_summarized_points(&ps.label, &ps.points, conf)?;
-        let ds_idx = Some(ps.data_set_index);
+        let ds_idx = (!ps.is_x_column).then_some(ps.data_set_index);
         push_scalar(res, "Mean", ds_idx, p.mean);
         if let Some(sd) = p.sd {
             push_scalar(res, "SD", ds_idx, sd);
@@ -617,7 +617,7 @@ fn populate_spread_only_descriptive_sheet(
         let (_, median_mean, _) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
         let moments = SummaryMoments::from_slice(&means)?;
         let single_row_spread = if s.rows.len() == 1 { s.rows[0].1 } else { None };
-        let ds_idx = Some(s.data_set_index);
+        let ds_idx = (!s.is_x_column).then_some(s.data_set_index);
         push_scalar(res, "Mean", ds_idx, moments.mean);
         if let Some(sp) = single_row_spread {
             push_scalar(res, spread_scalar_key, ds_idx, sp);
@@ -684,7 +684,7 @@ fn summarize_interval_series(res: &mut ResultSheet, s: &IndexedIntervalSummarySe
     let sorted = sorted_finite(&centers);
     let (_, median_center, _) = quartiles_hinge(&sorted).ok_or(StatsError::EmptyInput)?;
     let moments = SummaryMoments::from_slice(&centers)?;
-    let ds_idx = Some(s.data_set_index);
+    let ds_idx = (!s.is_x_column).then_some(s.data_set_index);
 
     let (single_center, single_sub1, single_sub2, single_lower, single_upper, single_width) = if s.rows.len() == 1 {
         let (c, a, b) = s.rows[0];
