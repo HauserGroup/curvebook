@@ -106,6 +106,55 @@ _Progress: this wave was interrupted on 2026-12-20 and resumed on 2026-12-23. Fi
 - Read in full, all four passes: every change in this range to `xtask/src/`, `scripts/`, `packaging/`, `.githooks/`, `.github/`, `site/search-worker/`, `tools/interop-corpus/`, `deny.toml` and the root `Cargo.toml`; test code in `xtask/tests/` was read for what it asserts. Signing and installer steps were read, not run.
 - Checked and not a defect: the pre-commit hook shares one `target/` between worktrees although `workspace_root()` is fixed at compile time. Cargo rebuilds `xtask` when the worktree changes, so the scan covers the committing tree.
 
+#### Area: charts, rendering, text and canvas tools (`b1afc5be`)
+
+### CB-1538 — Pasting dot-decimal data under a decimal-comma locale multiplies some values by 1000 and turns the rest into text, without a warning
+- **Severity:** P2
+- **Location:** `crates/transform/src/import.rs` (`parse_delimited_text_and_raw_with_blanks`, `thousands` selection); same rule in `crates/tools/src/grid/clipboard.rs` (`parse_tsv_clipboard_with_modes`, added in this range) and `crates/i18n/src/lib.rs` (`effective_thousands_separator`)
+- **Evidence:** When the decimal separator is `,`, `.` is always taken as the thousands separator, even if `infer_number_separators` has just reported `.` as the decimal separator of the same block. A temporary probe ran `table.paste` with `decimal_separator: ","` on `1.234`, `0.567`, `12.34`, `2.5`, `1.250`. It stored `1234`, text, text, text, `1250`, with an empty `warnings` list. The import rule predates this range (`1130e972`); this range copied it into the clipboard helper. `cb125_comma_decimal_paste_and_set_cell_parity` fixes the reading of a lone `1.234`, but no test covers a block that contradicts it.
+- **Trigger / Impact:** A user with a decimal-comma locale pastes instrument output written with decimal points. Values with exactly three decimals are stored 1000 times too large, next to cells that became text.
+- **Suggested Fix:** Keep the locale rule for ambiguous blocks. When other tokens in the block can only be dot decimals (`0.567`, `12.34`), read the block as dot decimal or stop and ask, and return a warning either way. Use one helper for all three places.
+
+### CB-1539 — Page layouts drop inlay bounds, so the overlap check never reports a legend, equation or result table covering data in a panel
+- **Severity:** P3
+- **Location:** `crates/chart/src/multivariate_layout/layout_sheet.rs` (panel placement, both the moved and the borrowed sub-scene branch); `crates/chart-core/src/scene_preflight.rs` (`detect_inlay_overlaps`)
+- **Evidence:** This range added `ChartScene::inlay_bounds` and `inlay_primitive_spans`, and `detect_inlay_overlaps` returns early when `inlay_bounds` is empty. Panel placement copies primitives, raster layers, plotted points, warnings and bracket labels into the page scene, but neither inlay field. `layout.applyCanvasPreset` and the export checks run `preflight_check_scene` on that page scene.
+- **Trigger / Impact:** A graph that reports `inlay_overlap` on its own sheet reports nothing once it is placed on a page, which is usually the version that is published.
+- **Suggested Fix:** Transform and append each panel's inlay bounds, offset its primitive spans, and compare inlays against the plot area of their own panel. Add a layout test that expects `inlay_overlap`.
+
+### CB-1540 — Categorical summary bars below the axis minimum are drawn as a thin bar on the axis
+- **Severity:** P3
+- **Location:** `crates/chart/src/multivariate_layout/categorical_summary.rs` (`draw_categorical_summary_slot`, `BarWithReplicates`)
+- **Evidence:** When zero is outside the axis, the bar base is `domain_min`. For a centre below `domain_min`, `map_interval(domain_min, center)` still returns a zero-length span, because the interval touches the segment edge, and the height is then raised to 0.5 pt. Before this range, `map_value(center)` returned `None` and no bar was drawn.
+- **Trigger / Impact:** With a manual axis minimum above a group mean (linear or log), that group shows a sliver that looks like a value at the axis minimum. No warning is raised.
+- **Suggested Fix:** Skip the bar when the centre is below the base on that axis, and add an off-axis warning. Test with a manual minimum above one group mean.
+
+### CB-1541 — The categorical connecting line still bridges a group whose centre is off the axis
+- **Severity:** P3
+- **Location:** `crates/chart/src/multivariate_layout/categorical_summary.rs` (`compile_categorical_summary`, `emit_categorical_connecting_line`)
+- **Evidence:** A centre that does not map (inside an axis break or outside the limits) is left out of `line_centers`. The line builder splits only where the segment index changes, so two mapped neighbours on the same segment are joined across the missing group. `emit_before_after_trajectory` in `crates/chart-core/src/column_grouped/items.rs`, changed for the same reason, ends the run at an unmapped point.
+- **Trigger / Impact:** Groups with means 5, 50 and 6 on an axis broken from 10 to 90 are drawn with a straight line from the first to the third, hiding that the second is missing.
+- **Suggested Fix:** Push a gap marker for unmapped centres and end the run there, as the sibling does.
+
+### CB-1542 — Survival step lookup scans the whole number-at-risk schedule for every curve point
+- **Severity:** P3
+- **Location:** `crates/chart-core/src/survival_cat/survival.rs` (`build_km_from_result_sheet`, `lookup_step_greenwood_se`)
+- **Evidence:** Each curve point runs a linear `find` over `nar_se` (or `computed_steps`). Both lists hold one entry per event time and are already in time order, so the work grows with the square of the number of event times. The result-sheet scan is new in this range.
+- **Trigger / Impact:** Cohorts with thousands of distinct times repeat this on every scene compile. Found by reading; not timed.
+- **Suggested Fix:** Walk both ordered lists together, or use `partition_point`.
+
+### CB-1543 — Duplicate group-closing code in the SVG writer, and clipboard parsers that only tests call
+- **Severity:** P3
+- **Location:** `crates/svg/src/writer/mod.rs` (`render_svg_core`, `PopClip` and `PopGroup`); `crates/tools/src/grid/clipboard.rs` (`parse_tsv_clipboard`, `parse_tsv_clipboard_with_modes`, `parse_tsv_clipboard_for_sheet`)
+- **Evidence:** The two SVG arms are the same close-and-reopen block of about 35 lines and differ only in the frame variant searched for. The three clipboard parsers have no caller outside `crates/tools`' own tests; grid paste goes through `table.paste` and `crates/transform/src/import.rs`. This range changed and tested the unused copy.
+- **Trigger / Impact:** Fixes can land in one copy only, and tests of the unused parser say nothing about real paste behaviour.
+- **Suggested Fix:** Move the SVG block into one method that takes the frame kind. Delete the unused parsers and move their useful cases to `table.paste` tests.
+
+#### Coverage: charts, rendering, text and canvas tools
+- Read for all four passes: the `b1afc5be` changes in `chart-core`, `chart`, `render`, `svg`, `pdf`, `text`, `tools` and `palette`, mostly as diffs, with the current code opened for each finding.
+- No defect found in: axis-segment splitting for bars, boxes, violins and confidence bands; forest plot intervals and pooled diamonds; Greenwood standard errors rebuilt from the number-at-risk table; tail shading; EMF text spacing and blending; raster image bounds guards; PDF image reuse; SVG primitive budget; snapping guides; curve hit-testing under clips.
+- CB-1538 was reproduced with a temporary probe test, since removed. The others were confirmed by reading.
+
 ### Audit wave PRs `#590`–`#607` (`4674f475..bf3ec824`, Pass 1)
 
 _Line numbers in this wave refer to `bf3ec824` unless a PR head SHA is given. Scope: every line added or changed by PRs #590–#607 as landed on `main` (`4674f475`, `c0dbbbbf`, `75b88be1`, `03f3da18`, `5776f9b7`, `43e6c4ff`, `330c8e5d`, `b5ab9799`, `3cf2a6fc`, `476f061e`, `f97764aa`, `90a9f231`, `fbeacf9e`, `89e8971c`, `1cab69bd`, `1ca823f0`, `7e269638`), the direct `main` commits `c64707f1` and `bf3ec824`, and open PR #607. Pass 1 only (bugs and unintended behaviour). Module-split PRs are checked for lines that were removed without reappearing. Findings are appended as each PR is audited._
