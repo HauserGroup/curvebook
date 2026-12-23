@@ -193,12 +193,18 @@ for wt in "$WT_ROOT_REAL"/*; do
   fi
 done
 
-uid="$(id -u)"
+uid="${UID:-}"
+if [ -z "$uid" ] && command -v id >/dev/null 2>&1; then
+  uid="$(id -u)"
+fi
 slot_roots=()
 if [ -n "${XDG_CACHE_HOME:-}" ]; then
   slot_roots+=("${XDG_CACHE_HOME}/curvebook-slots")
 fi
-slot_roots+=("/tmp/cb-slots-${uid}" "/tmp")
+if [ -n "$uid" ]; then
+  slot_roots+=("/tmp/cb-slots-${uid}")
+fi
+slot_roots+=("/tmp")
 
 printf '\nCargo slot directories:\n'
 found_slot=0

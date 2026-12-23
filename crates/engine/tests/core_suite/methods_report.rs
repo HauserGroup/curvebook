@@ -1994,14 +1994,14 @@ fn methods_report_gates_unavailable_tost_and_descriptive_bootstrap() {
     let mut tbl = ColumnTable::new(ColumnDesignHint::default(), 2, 5).unwrap();
     tbl.data_sets[0].title = String::from("Tied");
     tbl.data_sets[1].title = String::from("Other");
-    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 5.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
+    for (r, (&a, &b)) in [1.0, 1.0, 1.0, 1.0, 1.0].iter().zip([2.0, 2.5, 3.0, 3.5, 4.0].iter()).enumerate() {
         tbl.data_sets[0].cells[r][0] = Cell::number(a);
         tbl.data_sets[1].cells[r][0] = Cell::number(b);
     }
     let ds = DataSheet::new("col-gate", "Gating", TableArchetype::Column(tbl)).unwrap();
     let mut session = session_with("Methods Gate", vec![ds]);
 
-    // Descriptive bootstrap on single heavily-tied column where BCa fails: must not claim CIs "were computed".
+    // Descriptive bootstrap on single constant column where BCa fails (`ZeroVariance`): must not claim CIs "were computed".
     session
         .execute(
             "analysis.run",
