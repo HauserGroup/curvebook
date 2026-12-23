@@ -1455,10 +1455,8 @@ fn emit_xy_markers(scene: &mut ChartScene, data: &ExtractedXySeries, summary_mar
         for &(pt, row, vx, vy) in summary_markers {
             if data.omitted_small_n_rows.contains(&row) {
                 let rep_size = (ctx.marker.size_pt * 0.75).max(2.5);
-                for &(rx, ry, rrow, subcol) in &data.replicates {
-                    if rrow != row {
-                        continue;
-                    }
+                let rep_start = data.replicates.partition_point(|&(_, _, rrow, _)| rrow < row);
+                for &(rx, ry, rrow, subcol) in data.replicates.get(rep_start..).unwrap_or_default().iter().take_while(|&&(_, _, rrow, _)| rrow == row) {
                     let Some(rep_base) = ctx.override_idx.resolve_marker_for_cell(data.series_index, rrow, Some(subcol), ctx.marker) else {
                         continue;
                     };

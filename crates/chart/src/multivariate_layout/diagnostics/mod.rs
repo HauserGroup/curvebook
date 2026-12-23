@@ -335,23 +335,42 @@ fn resolve_analysis_source_data_sheet<'a>(res: &ResultSheet, graph: &GraphSheet,
         .or_else(|| crate::resolve_data_sheet_or_upstream(doc, &graph.spec.primary_source_sheet_id))
 }
 
+fn is_subcolumn_series_label(label: &str, base_title: &str) -> bool {
+    !base_title.is_empty()
+        && label
+            .strip_prefix(base_title)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn resolve_selected_dataset_from_seen(res: &ResultSheet, graph: &GraphSheet, doc: &ProjectDocument, seen: &[String]) -> Option<String> {
     let ds_idx = graph.spec.series.first().map_or(0, |s| s.data_set_index);
+    let mut fallback_offset = 0usize;
     if let Some(ds) = resolve_analysis_source_data_sheet(res, graph, doc) {
         let desired_title = match &ds.archetype {
             TableArchetype::Column(col) => col.data_sets.get(ds_idx).map(|d| d.title.as_str()),
             TableArchetype::Grouped(g) => g.data_sets.get(ds_idx).map(|d| d.title.as_str()),
-            TableArchetype::Xy(xy) => xy.data_sets.get(ds_idx).map(|d| d.title.as_str()),
+            TableArchetype::Xy(xy) => {
+                if matches!(&res.analysis.kind, AnalysisKind::DescriptiveStats(desc) if desc.include_x_column) {
+                    let x_title = if xy.x_title.trim().is_empty() { "X" } else { xy.x_title.trim() };
+                    fallback_offset = seen.iter().take_while(|s| s.as_str() == x_title || is_subcolumn_series_label(s, x_title)).count();
+                }
+                xy.data_sets.get(ds_idx).map(|d| d.title.as_str())
+            }
             TableArchetype::MultipleVariables(mv) => mv.variables.get(ds_idx).map(|v| v.title.as_str()),
             _ => None,
         };
-        if let Some(title) = desired_title
-            && seen.iter().any(|s| s == title)
-        {
-            return Some(title.to_owned());
+        if let Some(title) = desired_title {
+            if let Some(exact) = seen.iter().find(|s| s.as_str() == title) {
+                return Some(exact.clone());
+            }
+            if let Some(subcol) = seen.iter().find(|s| is_subcolumn_series_label(s, title)) {
+                return Some(subcol.clone());
+            }
         }
     }
-    seen.get(ds_idx).or_else(|| seen.first()).cloned()
+    let fallback_slice = seen.get(fallback_offset..).filter(|s| !s.is_empty()).unwrap_or(seen);
+    fallback_slice.get(ds_idx).or_else(|| fallback_slice.first()).cloned()
 }
 
 fn selected_dataset_label_in_tab(

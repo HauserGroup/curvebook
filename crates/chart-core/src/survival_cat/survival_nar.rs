@@ -171,8 +171,31 @@ pub(super) fn cohort_nar_rows(tab: &ResultTab, res: &ResultSheet, curve_idx: usi
     runs.into_iter().nth(rank).unwrap_or_default()
 }
 
+pub(super) fn find_by_schedule_time<T>(sorted: &[T], target_time: f64, time_of: impl Fn(&T) -> f64) -> Option<&T> {
+    if !target_time.is_finite() || sorted.is_empty() {
+        return None;
+    }
+    let idx = sorted.partition_point(|item| time_of(item) < target_time);
+    if let Some(cand) = sorted.get(idx)
+        && same_schedule_time(time_of(cand), target_time)
+    {
+        return Some(cand);
+    }
+    if let Some(prev_idx) = idx.checked_sub(1)
+        && let Some(cand) = sorted.get(prev_idx)
+        && same_schedule_time(time_of(cand), target_time)
+    {
+        return Some(cand);
+    }
+    None
+}
+
 pub(super) fn nar_at_time(rows: &[NarRow], t: f64) -> Option<usize> {
-    rows.iter().find(|&&(row_t, _, _)| row_t >= t - 1e-9).map(|&(_, risk, _)| risk)
+    if !t.is_finite() {
+        return None;
+    }
+    let idx = rows.partition_point(|&(row_t, _, _)| row_t < t - 1e-9);
+    rows.get(idx).map(|&(_, risk, _)| risk)
 }
 
 pub(super) fn extract_censored_from_nar_rows(rows: &[NarRow], col_idx: usize, out: &mut Vec<(f64, Option<usize>, usize)>) {
@@ -200,4 +223,38 @@ pub(super) fn greenwood_se_series_from_nar(nar_rows: &[NarRow]) -> Vec<(f64, f64
         out.push((t, surv * greenwood_sum.sqrt()));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_by_schedule_time, greenwood_se_series_from_nar, nar_at_time};
+
+    #[test]
+    fn ordered_schedule_lookups_match_exact_tolerance_and_missing_times() {
+        let nar = vec![(1.0, 10, 2), (2.5, 8, 1), (10.0, 5, 2), (1000.0, 2, 1)];
+        let se_series = greenwood_se_series_from_nar(&nar);
+        assert_eq!(se_series.len(), 4);
+
+        // Exact and relative-tolerance matches on both sides of `partition_point`.
+        let hit_exact = find_by_schedule_time(&se_series, 2.5, |&(t, _)| t).map(|&(_, s)| s);
+        assert_eq!(hit_exact, Some(se_series[1].1));
+        let hit_below = find_by_schedule_time(&se_series, 2.5 + 1e-11, |&(t, _)| t).map(|&(_, s)| s);
+        assert_eq!(hit_below, Some(se_series[1].1));
+        let hit_above = find_by_schedule_time(&se_series, 2.5 - 1e-11, |&(t, _)| t).map(|&(_, s)| s);
+        assert_eq!(hit_above, Some(se_series[1].1));
+        let hit_large = find_by_schedule_time(&se_series, 1000.0 + 1e-7, |&(t, _)| t).map(|&(_, s)| s);
+        assert_eq!(hit_large, Some(se_series[3].1));
+
+        // Misses outside tolerance and non-finite inputs.
+        assert!(find_by_schedule_time(&se_series, 0.0, |&(t, _)| t).is_none());
+        assert!(find_by_schedule_time(&se_series, 5.0, |&(t, _)| t).is_none());
+        assert!(find_by_schedule_time(&se_series, f64::NAN, |&(t, _)| t).is_none());
+
+        // Binary-searched number-at-risk lookup matches linear semantics.
+        assert_eq!(nar_at_time(&nar, 0.0), Some(10));
+        assert_eq!(nar_at_time(&nar, 1.0), Some(10));
+        assert_eq!(nar_at_time(&nar, 2.0), Some(8));
+        assert_eq!(nar_at_time(&nar, 10.0 + 1e-11), Some(5));
+        assert_eq!(nar_at_time(&nar, 2000.0), None);
+    }
 }

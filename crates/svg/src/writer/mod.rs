@@ -241,6 +241,42 @@ pub(super) enum SvgGroupFrame {
     Group(String),
 }
 
+fn pop_svg_frame(ctx: &mut SvgRenderCtx<'_>, matches_target: impl Fn(&SvgGroupFrame) -> bool) {
+    let Some(pos) = ctx.open_frames.iter().rposition(matches_target) else {
+        return;
+    };
+    let mut reopen = Vec::new();
+    while ctx.open_frames.len() > pos + 1 {
+        if let Some(frame) = ctx.open_frames.pop() {
+            ctx.push_indent(0);
+            ctx.body.push_str("</g>");
+            ctx.push_newline();
+            reopen.push(frame);
+        }
+    }
+    let _ = ctx.open_frames.pop();
+    ctx.push_indent(0);
+    ctx.body.push_str("</g>");
+    ctx.push_newline();
+    for frame in reopen.into_iter().rev() {
+        match frame {
+            SvgGroupFrame::Clip(clip_id) => {
+                ctx.push_indent(0);
+                let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
+                ctx.push_newline();
+                ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
+            }
+            SvgGroupFrame::Group(orig_id) => {
+                let unique_id = unique_group_id(&mut ctx.used_group_ids, &orig_id);
+                ctx.push_indent(0);
+                let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
+                ctx.push_newline();
+                ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
+            }
+        }
+    }
+}
+
 pub(super) struct SvgRenderCtx<'a> {
     pub(super) options: &'a SvgExportOptions,
     pub(super) typography: &'a ExportTypography,
@@ -859,40 +895,7 @@ fn render_svg_core(
                 ctx.push_newline();
                 ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
             }
-            ScenePrimitive::PopClip => {
-                if let Some(pos) = ctx.open_frames.iter().rposition(|f| matches!(f, SvgGroupFrame::Clip(_))) {
-                    let mut reopen = Vec::new();
-                    while ctx.open_frames.len() > pos + 1 {
-                        if let Some(frame) = ctx.open_frames.pop() {
-                            ctx.push_indent(0);
-                            ctx.body.push_str("</g>");
-                            ctx.push_newline();
-                            reopen.push(frame);
-                        }
-                    }
-                    let _ = ctx.open_frames.pop();
-                    ctx.push_indent(0);
-                    ctx.body.push_str("</g>");
-                    ctx.push_newline();
-                    for frame in reopen.into_iter().rev() {
-                        match frame {
-                            SvgGroupFrame::Clip(clip_id) => {
-                                ctx.push_indent(0);
-                                let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
-                                ctx.push_newline();
-                                ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
-                            }
-                            SvgGroupFrame::Group(orig_id) => {
-                                let unique_id = unique_group_id(&mut ctx.used_group_ids, &orig_id);
-                                ctx.push_indent(0);
-                                let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
-                                ctx.push_newline();
-                                ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
-                            }
-                        }
-                    }
-                }
-            }
+            ScenePrimitive::PopClip => pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Clip(_))),
             ScenePrimitive::PushGroup { id } => {
                 let unique_id = unique_group_id(&mut ctx.used_group_ids, id);
                 ctx.push_indent(0);
@@ -900,40 +903,7 @@ fn render_svg_core(
                 ctx.push_newline();
                 ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
             }
-            ScenePrimitive::PopGroup => {
-                if let Some(pos) = ctx.open_frames.iter().rposition(|f| matches!(f, SvgGroupFrame::Group(_))) {
-                    let mut reopen = Vec::new();
-                    while ctx.open_frames.len() > pos + 1 {
-                        if let Some(frame) = ctx.open_frames.pop() {
-                            ctx.push_indent(0);
-                            ctx.body.push_str("</g>");
-                            ctx.push_newline();
-                            reopen.push(frame);
-                        }
-                    }
-                    let _ = ctx.open_frames.pop();
-                    ctx.push_indent(0);
-                    ctx.body.push_str("</g>");
-                    ctx.push_newline();
-                    for frame in reopen.into_iter().rev() {
-                        match frame {
-                            SvgGroupFrame::Clip(clip_id) => {
-                                ctx.push_indent(0);
-                                let _ = write!(ctx.body, "<g clip-path=\"url(#{clip_id})\">");
-                                ctx.push_newline();
-                                ctx.open_frames.push(SvgGroupFrame::Clip(clip_id));
-                            }
-                            SvgGroupFrame::Group(orig_id) => {
-                                let unique_id = unique_group_id(&mut ctx.used_group_ids, &orig_id);
-                                ctx.push_indent(0);
-                                let _ = write!(ctx.body, "<g id=\"{unique_id}\">");
-                                ctx.push_newline();
-                                ctx.open_frames.push(SvgGroupFrame::Group(unique_id));
-                            }
-                        }
-                    }
-                }
-            }
+            ScenePrimitive::PopGroup => pop_svg_frame(&mut ctx, |f| matches!(f, SvgGroupFrame::Group(_))),
         }
         ctx.check_output_budget(0)?;
         idx += 1;

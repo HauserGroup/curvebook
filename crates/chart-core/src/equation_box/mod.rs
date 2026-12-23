@@ -205,22 +205,28 @@ pub(crate) fn is_unstable_masked_scalar(res: &ResultSheet, key: &str, data_set_i
     let Some(tab) = res.tabs.iter().find(|t| t.id == "nonlinear_parameters" || t.kind == ResultTabKind::ParametersAndConfidenceIntervals) else {
         return false;
     };
+    let key_trimmed = key.trim();
     let target_norm = normalize_scalar_key(key);
     let multi_ds = res.fitted_curves.iter().filter(|fc| !fc.equation_id.eq_ignore_ascii_case("ROC")).count() > 1;
     let ds_title = data_set_index.and_then(|idx| doc.and_then(|d| dataset_title_for_result(d, res, idx)));
+    fn extract_param_and_bracket(row_label: &str) -> (&str, Option<&str>) {
+        let trimmed = row_label.trim();
+        let without_suffix = trimmed.strip_suffix("(Unstable)").or_else(|| trimmed.strip_suffix("(unstable)")).unwrap_or(trimmed).trim();
+        match without_suffix.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
+            Some((before, inside)) => (before.trim(), Some(inside.trim())),
+            None => (without_suffix, None),
+        }
+    }
+    let has_exact_case_row = tab.row_labels.iter().any(|lbl| extract_param_and_bracket(lbl).0 == key_trimmed);
 
     for (row_label, row_cells) in tab.row_labels.iter().zip(tab.rows.iter()) {
         let is_marked_unstable = matches!(row_cells.first(), Some(ResultCell::Text(s)) if s.trim().eq_ignore_ascii_case("unstable"));
         if !is_marked_unstable {
             continue;
         }
-        let trimmed = row_label.trim();
-        let without_suffix = trimmed.strip_suffix("(Unstable)").or_else(|| trimmed.strip_suffix("(unstable)")).unwrap_or(trimmed).trim();
-        let (param_part, bracket_label) = match without_suffix.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
-            Some((before, inside)) => (before.trim(), Some(inside.trim())),
-            None => (without_suffix, None),
-        };
-        if normalize_scalar_key(param_part) != target_norm {
+        let (param_part, bracket_label) = extract_param_and_bracket(row_label);
+        let key_matches = if has_exact_case_row { param_part == key_trimmed } else { normalize_scalar_key(param_part) == target_norm };
+        if !key_matches {
             continue;
         }
         if !multi_ds || data_set_index.is_none() || bracket_label.is_none() {
@@ -243,7 +249,7 @@ pub(crate) fn is_unstable_masked_scalar(res: &ResultSheet, key: &str, data_set_i
 /// hasn't already claimed dataset-scoped parameters alone.
 fn collect_dataset_scalars_with_doc(doc: Option<&ProjectDocument>, res: &ResultSheet, data_set_index: usize) -> Vec<(String, f64)> {
     let mut out: Vec<(String, f64)> = Vec::new();
-    let mut seen_keys: Vec<String> = Vec::new();
+    let mut seen_keys: Vec<&str> = Vec::new();
 
     for scalar in &res.scalars {
         if scalar.data_set_index == Some(data_set_index)
@@ -251,9 +257,9 @@ fn collect_dataset_scalars_with_doc(doc: Option<&ProjectDocument>, res: &ResultS
             && !is_summary_or_gof_scalar(&scalar.key)
             && !is_unstable_masked_scalar(res, &scalar.key, Some(data_set_index), doc)
         {
-            let lower = scalar.key.trim().to_ascii_lowercase();
-            if !seen_keys.iter().any(|k| k == &lower) {
-                seen_keys.push(lower);
+            let trimmed = scalar.key.trim();
+            if !seen_keys.contains(&trimmed) {
+                seen_keys.push(trimmed);
                 out.push((scalar.key.clone(), scalar.value));
             }
         }
@@ -274,9 +280,9 @@ fn collect_dataset_scalars_with_doc(doc: Option<&ProjectDocument>, res: &ResultS
                 && !is_summary_or_gof_scalar(&scalar.key)
                 && !is_unstable_masked_scalar(res, &scalar.key, Some(data_set_index), doc)
             {
-                let lower = scalar.key.trim().to_ascii_lowercase();
-                if !seen_keys.iter().any(|k| k == &lower) {
-                    seen_keys.push(lower);
+                let trimmed = scalar.key.trim();
+                if !seen_keys.contains(&trimmed) {
+                    seen_keys.push(trimmed);
                     out.push((scalar.key.clone(), scalar.value));
                 }
             }
@@ -861,5 +867,21 @@ mod tests {
         let text_ys: Vec<f64> =
             s_wrap.primitives.iter().filter_map(|p| if let crate::scene::ScenePrimitive::Text(t) = p { Some(t.anchor_pt.y) } else { None }).collect();
         assert!(text_ys.len() >= 2 && text_ys.iter().all(|y| y.is_finite()));
+    }
+
+    #[test]
+    fn collect_dataset_scalars_preserves_case_distinct_k_and_k_parameters() {
+        let scalars = vec![
+            ResultScalarEntry { key: "K".to_owned(), data_set_index: Some(0), value: 120.0, units: None },
+            ResultScalarEntry { key: "k".to_owned(), data_set_index: Some(0), value: 0.35, units: None },
+            ResultScalarEntry { key: "K".to_owned(), data_set_index: None, value: 999.0, units: None },
+            ResultScalarEntry { key: "Y0".to_owned(), data_set_index: None, value: 5.0, units: None },
+        ];
+        let sheet = make_nonlinear_result("res-case", "logistic_growth", None, scalars, Vec::new());
+        let collected = super::collect_dataset_scalars_with_doc(None, &sheet, 0);
+        assert!(collected.iter().any(|(k, v)| k == "K" && (*v - 120.0).abs() < 1e-12), "missing K in {collected:?}");
+        assert!(collected.iter().any(|(k, v)| k == "k" && (*v - 0.35).abs() < 1e-12), "missing k in {collected:?}");
+        assert!(collected.iter().any(|(k, v)| k == "Y0" && (*v - 5.0).abs() < 1e-12), "missing shared Y0 in {collected:?}");
+        assert_eq!(collected.iter().filter(|(k, _)| k == "K").count(), 1, "dataset-scoped K must deduplicate shared K");
     }
 }

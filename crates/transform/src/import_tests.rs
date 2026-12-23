@@ -588,4 +588,21 @@ fn dot_decimal_paste_under_comma_locale_overrides_with_warning_while_ambiguous_k
     assert!(rep_mix.warnings.is_empty());
     assert_eq!(ds_mix.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("1.23"));
     assert_eq!(ds_mix.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(4.56));
+
+    // 4. Quoted multiline text, excluded numbers/text, and European multi-group thousands roundtrip cleanly.
+    let mut ds_quoted = make_sheet();
+    apply_import_link_pipeline(
+        &mut ds_quoted,
+        &clip(Ifs { parse_asterisk_exclusions: true, ..Default::default() }, Ips::default()),
+        ImportSourcePayload::DelimitedText { text: "\"a\"\"b\nc\"\t12.345.678\t\"9,5*\"\n9.000\t1,25\tctrl*", delimiter: '\t', decimal_separator: ',' },
+        &ImportPipelineOptions::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ds_quoted.cell(Cc::new(0, 0, 0)).unwrap(), &Cell::text("a\"b\nc"));
+    assert_eq!(ds_quoted.cell(Cc::new(0, 1, 0)).unwrap(), &Cell::number(12_345_678.0));
+    assert_eq!(ds_quoted.cell(Cc::new(0, 2, 0)).unwrap(), &Cell::excluded_number(9.5));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 0, 0)).unwrap(), &Cell::number(9000.0));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 1, 0)).unwrap(), &Cell::number(1.25));
+    assert_eq!(ds_quoted.cell(Cc::new(1, 2, 0)).unwrap(), &Cell::excluded_text("ctrl"));
 }

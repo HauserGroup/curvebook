@@ -576,3 +576,27 @@ fn estimation_plot_legacy_v1_preserves_legacy_effect_axis_ticks() -> TestResult 
     }
     Ok(())
 }
+
+#[test]
+fn xy_small_n_replicate_markers_binary_search_emits_all_replicates_accurately() -> TestResult {
+    use curvebook_doc::{ErrorBarSpec, SubcolumnMode, XyTable};
+
+    let n_rows = 400_usize;
+    let mut xy = XyTable::new(SubcolumnMode::RawReplicates(2), 1, n_rows)?;
+    xy.data_sets[0].title = String::from("Signal");
+    for r in 0..n_rows {
+        xy.x_cells[r][0] = Cell::number(r as f64);
+        xy.data_sets[0].cells[r][0] = Cell::number((r as f64) * 0.5);
+        xy.data_sets[0].cells[r][1] = Cell::number((r as f64) * 0.5 + 2.0);
+    }
+    let ds = DataSheet::new(SheetId::new("xy-small-n"), "SmallN", TableArchetype::Xy(xy))?;
+    let mut doc = ProjectDocument::default();
+    doc.add_data_sheet(ds.clone())?;
+    let mut gs = GraphSheet::new_uninitialized_for_data(SheetId::new("g-small-n"), &ds)?;
+    gs.spec.figure_style = FigureStyle::unified_v1();
+    gs.spec.series[0].y_error_bars = Some(ErrorBarSpec::default());
+    let scene = compile_graph(&gs, &doc)?;
+    assert_eq!(scene.plotted_points.len(), n_rows * 2, "every small-n row must emit both replicate markers");
+    assert_eq!(scene.overplotting_mitigated_points.len(), n_rows * 2, "all small-n replicate markers should be marked overplotting-mitigated");
+    Ok(())
+}

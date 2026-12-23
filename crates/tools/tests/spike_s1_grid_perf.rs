@@ -8,7 +8,7 @@ use curvebook_doc::{
     Cell, CellCoord, DataSheet, DocError, GroupedTable, ImportFilterSpec, ImportLinkSpec, ImportPlacementSpec, InternalLinkKind, LinkBorderColor,
     LinkSource, LinkedDataRegion, MAX_ROWS, SheetCellRange, SheetId, SubcolumnMode, TableArchetype, XyTable,
 };
-use curvebook_tools::grid::{GridDirection, GridNavAction, format_selection_tsv, parse_tsv_clipboard};
+use curvebook_tools::grid::{GridDirection, GridNavAction, format_selection_tsv};
 use curvebook_tools::{GridCellCoord, GridToolState, SelectionQuickStats};
 
 fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
@@ -177,9 +177,9 @@ fn spike_s1_link_border_and_tsv_roundtrip() {
     tool.select_single(GridCellCoord::new(0, 0, 0));
     tool.extend_selection(GridCellCoord::new(1, 0, 1));
     let tsv = format_selection_tsv(&sheet, GridCellCoord::new(0, 0, 0), GridCellCoord::new(1, 0, 1), ',');
-    let parsed = parse_tsv_clipboard(&tsv, ',', true).expect("parse european TSV");
-    assert_eq!(parsed.len(), 2);
-    assert!(parsed[0][0].excluded);
+    let lines: Vec<&str> = tsv.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].split('\t').next().is_some_and(|tok| tok.ends_with('*')));
 
     let paste_intent = tool.emit_paste_intent(&sheet.id, &tsv, false, true).expect("paste intent");
     assert_eq!(paste_intent.command_id, "table.paste");
