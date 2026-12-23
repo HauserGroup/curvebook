@@ -61,6 +61,7 @@ impl GraphSheet {
             if let Some(origin) = &mut self.origin {
                 origin.validate_with_mode(mode, warnings)?;
             }
+            self.spec.normalize_legacy_geometry(warnings);
         }
         self.validate()
     }
@@ -119,5 +120,70 @@ impl GraphSheet {
     /// Assign or clear the navigator color tag for this graph sheet.
     pub fn set_color_tag(&mut self, color: Option<Rgba8>) {
         self.color_tag = color;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use curvebook_palette::ColorRamp;
+
+    use crate::{
+        ColorChannelMapping, ColumnDesignHint, ColumnTable, DataSheet, GraphSheet, MultivariateGraphEncoding, MultivariatePlotMode,
+        SizeChannelMapping, TableArchetype, ValidationMode,
+    };
+
+    #[test]
+    fn normalize_mode_repairs_legacy_v02_axis_and_color_clamp_with_warnings_while_strict_rejects() {
+        let ds = DataSheet::new("d1", "Data", TableArchetype::Column(ColumnTable::new(ColumnDesignHint::UnpairedReplicates, 1, 2).unwrap())).unwrap();
+        let base = GraphSheet::new_uninitialized_for_data("g1", &ds).unwrap();
+
+        // 1. Zero major_tick_interval
+        let mut g_tick = base.clone();
+        g_tick.spec.y_axis.segments[0].major_tick_interval = Some(0.0);
+        assert!(g_tick.validate().is_err());
+        let mut warnings = Vec::new();
+        g_tick.validate_with_mode(ValidationMode::Normalize, &mut warnings).unwrap();
+        assert_eq!(g_tick.spec.y_axis.segments[0].major_tick_interval, None);
+        assert!(warnings.iter().any(|w| w.contains("major_tick_interval")), "expected warning: {warnings:?}");
+
+        // 2. Negative gap_width_pt
+        let mut g_gap = base.clone();
+        g_gap.spec.x_axis.gap_width_pt = -3.5;
+        assert!(g_gap.validate().is_err());
+        let mut warnings = Vec::new();
+        g_gap.validate_with_mode(ValidationMode::Normalize, &mut warnings).unwrap();
+        assert_eq!(g_gap.spec.x_axis.gap_width_pt, 8.0);
+        assert!(warnings.iter().any(|w| w.contains("gap_width_pt")), "expected warning: {warnings:?}");
+
+        // 3. Reversed multivariate color domain_clamp
+        let mut g_clamp = base;
+        g_clamp.spec.multivariate = Some(MultivariateGraphEncoding {
+            plot_mode: MultivariatePlotMode::BubbleScatter,
+            x_column: 0,
+            y_column: 0,
+            color: ColorChannelMapping::Continuous {
+                column: 0,
+                ramp: ColorRamp::default(),
+                domain_clamp: Some((10.0, 2.0)),
+                scale: Default::default(),
+                color_bins: None,
+                lowclip: None,
+                highclip: None,
+                nan_color: None,
+                center: None,
+            },
+            size: SizeChannelMapping::Constant { radius_pt: 3.0 },
+            label_column: None,
+            x_level_order_override: None,
+            show_convex_hulls: false,
+            show_confidence_ellipses: false,
+        });
+        assert!(g_clamp.validate().is_err());
+        let mut warnings = Vec::new();
+        g_clamp.validate_with_mode(ValidationMode::Normalize, &mut warnings).unwrap();
+        let Some(mv) = &g_clamp.spec.multivariate else { panic!("expected multivariate") };
+        let ColorChannelMapping::Continuous { domain_clamp, .. } = &mv.color else { panic!("expected continuous color") };
+        assert_eq!(*domain_clamp, Some((2.0, 10.0)));
+        assert!(warnings.iter().any(|w| w.contains("domain_clamp")), "expected warning: {warnings:?}");
     }
 }

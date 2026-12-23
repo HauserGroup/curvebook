@@ -116,8 +116,9 @@ pub use archetypes::{
     XColumnMode, XyTable, default_column_label, natural_case_insensitive_cmp,
 };
 pub use cell::{
-    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, SubcolumnMode, SubcolumnRole, SummarizedPoint, infer_number_separators,
-    parse_import_number, parse_numeric_text_cell, strip_asterisk_exclusion, strip_thousands_grouping,
+    Cell, CellParseMode, CellValue, ExplicitErrorBounds, ReplicateStacking, ResolvedNumberSeparators, SubcolumnMode, SubcolumnRole, SummarizedPoint,
+    infer_number_separators, parse_import_number, parse_numeric_text_cell, resolve_delimited_number_separators, strip_asterisk_exclusion,
+    strip_thousands_grouping,
 };
 pub use citation::{CURVEBOOK_CITATION, SoftwareAuthor, SoftwareCitation};
 pub use delimited::{

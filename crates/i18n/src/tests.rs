@@ -4,7 +4,7 @@ use curvebook_math::{AxisScale, PValueFormat};
 
 use super::{
     EN_STRINGS, KEYS, LOCALES, LocalePreset, MAX_UNPACKED_CATALOG_BYTES, PACKED_LOCALES, catalog_len, iter_locale_entries, normalize_locale,
-    synonym_for_locale, tr, try_tr, try_tr_command, try_tr_in_slices, try_tr_synonym, unpack_deflate_column, verify_command_catalog_coverage,
+    synonym_for_locale, tr, try_tr, try_tr_command, try_tr_synonym, unpack_deflate_column, verify_command_catalog_coverage,
     verify_untranslated_report_for_commands,
 };
 
@@ -72,23 +72,6 @@ fn pseudo_locale_wraps_every_resolved_catalog_string_in_brackets() {
 #[test]
 fn rtl_helpers_and_non_latin_scripts_behave_cleanly() {
     super::verify_rtl_and_non_latin_scripts().expect("RTL and non-Latin script check failed");
-}
-
-#[test]
-fn shard_catalog_aggregation_searches_extra_slices_cleanly() {
-    let eu_slice = &[super::CatalogEntry {
-        key: "shard.test.key",
-        translations: ["Test Key", "Testschlüssel", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""],
-    }];
-    let cjk_slice = &[super::CatalogEntry {
-        key: "shard.test.key",
-        translations: ["", "", "", "", "テストキー", "", "", "", "", "", "", "", "", "", "", "مفتاح اختبار", ""],
-    }];
-    let slices: &[&[super::CatalogEntry]] = &[eu_slice, cjk_slice];
-    assert_eq!(try_tr_in_slices(slices, "de", "shard.test.key"), Some("Testschlüssel"));
-    assert_eq!(try_tr_in_slices(slices, "ja", "shard.test.key"), Some("テストキー"));
-    assert_eq!(try_tr_in_slices(slices, "ar", "shard.test.key"), Some("مفتاح اختبار"));
-    assert_eq!(try_tr_in_slices(slices, "fr", "shard.test.key"), None);
 }
 
 #[test]

@@ -14,7 +14,7 @@ use crate::RenderTargetSpec;
 
 use super::supersample::{SUPERSAMPLE_ALIASING_THRESHOLD, downsample_2x_premul_to_rgba, supersampled_dims};
 use super::vello_backend::{AffineRenderSpec, render_scene_pixmap_with_affine, render_scene_with_affine, unpremultiply_pixel};
-use super::{RasterImage, RasterWords, RenderError, RenderOptions, apply_canvas_preview_filter, validate_raster_target_dims};
+use super::{RasterImage, RasterWords, RenderError, RenderOptions, validate_raster_target_dims};
 
 /// Maximum automatic worker threads for `vello_cpu` multi-threaded rasterization.
 const MAX_AUTO_RENDER_THREADS: usize = 8;
@@ -180,52 +180,6 @@ impl SceneRenderer {
     }
 
     /// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
-    /// `view_affine`, applying `filter`, reusing internal buffers.
-    ///
-    /// # Errors
-    /// Returns [`RenderError::InvalidTarget`] when scene dimensions, `view_affine`, or viewport
-    /// pixel dimensions are invalid or exceed resource budgets.
-    pub fn render_scene_viewport(
-        &mut self,
-        scene: &ChartScene,
-        width_px: u32,
-        height_px: u32,
-        view_affine: [f64; 6],
-        filter: CanvasPreviewFilter,
-    ) -> Result<RasterImage, RenderError> {
-        if !scene.width_pt.is_finite() || !scene.height_pt.is_finite() || scene.width_pt <= 0.0 || scene.height_pt <= 0.0 {
-            return Err(RenderError::InvalidTarget { message: String::from("scene dimensions must be finite and positive") });
-        }
-        if view_affine.iter().any(|c| !c.is_finite()) {
-            return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must contain only finite coefficients") });
-        }
-        let det = (view_affine[0] * view_affine[3] - view_affine[1] * view_affine[2]).abs();
-        if !det.is_finite() || det <= 0.0 {
-            return Err(RenderError::InvalidTarget { message: String::from("viewport affine transform must be invertible") });
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let dpi = (det.sqrt() * 72.0).round().clamp_or_lo(1.0, f64::from(u16::MAX)) as u16;
-        let mut img = render_scene_with_affine(
-            self,
-            scene,
-            AffineRenderSpec {
-                width_px,
-                height_px,
-                dpi,
-                view_affine,
-                options: RenderOptions { image_mips: true, snap_small_text: true, ..RenderOptions::default() },
-                aliasing_threshold: None,
-                typography: ExportTypography::global_default(),
-            },
-            None,
-        )?;
-        if filter != CanvasPreviewFilter::Normal {
-            apply_canvas_preview_filter(&mut img, filter);
-        }
-        Ok(img)
-    }
-
-    /// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
     /// `view_affine` into premultiplied 4-byte-aligned [`RasterWords`], applying `filter` and
     /// reusing internal buffers.
     ///
@@ -364,26 +318,7 @@ fn pixmap_to_raster_words(
             }
         }
     }
-    Ok(RasterWords { width_px, height_px, dpi, premultiplied: true, pixels })
-}
-
-/// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
-/// `view_affine` (`[a, b, c, d, tx, ty]`, document points -> viewport pixels), applying `filter`.
-///
-/// Enforces [`super::MAX_RASTER_DIM_PX`] and [`super::MAX_RASTER_PIXELS`] on the viewport target
-/// so high-zoom views (400%–3200%) rasterize only visible pixels within bounded memory.
-///
-/// # Errors
-/// Returns [`RenderError::InvalidTarget`] when scene dimensions, `view_affine`, or viewport pixel
-/// dimensions are invalid or exceed resource budgets.
-pub fn render_scene_viewport(
-    scene: &ChartScene,
-    width_px: u32,
-    height_px: u32,
-    view_affine: [f64; 6],
-    filter: CanvasPreviewFilter,
-) -> Result<RasterImage, RenderError> {
-    SceneRenderer::new().render_scene_viewport(scene, width_px, height_px, view_affine, filter)
+    Ok(RasterWords { width_px, height_px, dpi, pixels })
 }
 
 /// Rasterize only the visible viewport `(width_px x height_px)` of `scene` mapped through
