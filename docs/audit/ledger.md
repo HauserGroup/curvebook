@@ -1950,3 +1950,113 @@ No finding recorded.
 - Reproduced with temporary probes in `curvebook-engine`, removed afterwards: CB-1640 to CB-1647, apart from the parts marked "by reading only".
 - Rejected after probing: tidy import of JSON numbers with a comma decimal separator gives the right numbers; renaming a table did not change frozen results' titles, because automatic titles do not contain the table title. The rename code does lack a frozen check, which matters only if such a title is stored in the file.
 - Read as sound, not run: dependency order and cycle checks, frozen and imported sheets, recalculation fingerprints, batch rollback, direct dependents after a column insert, table conversions, variable renames, deletion, and plate-map import.
+
+#### Section: maths routines, formulas and Monte Carlo (`crates/math`, `crates/transform-formula`, `crates/monte-carlo`)
+
+##### Pass 1: bugs
+
+### CB-1650 — Bootstrapping a principal component analysis on a Column table destroys the pairing between columns
+- **Severity:** `P1`
+- **Location:** `crates/monte-carlo/src/lib.rs` (`infer_bootstrap_design_context`), `crates/monte-carlo/src/resample.rs` (`resample_column_table`)
+- **Evidence:** Rows are kept together only for paired two-group tests, Bland–Altman, Passing–Bablok and repeated-measures designs. Every other analysis falls into `_ => {}` and each column is resampled on its own, although multivariate analyses read Column tables row by row. Reproduced with ten nearly collinear rows (r = 0.998, first component 99.9% of the variance), 2,000 iterations: the same data give a mean first-component share of 99.9% from a Multiple Variables table and 63.6% (SD 9.5%) from a Column table.
+- **Trigger / Impact:** Monte Carlo on a PCA of a Column table. The result describes unrelated columns and is shown as up to date; the checklist mentions independent resampling only as information. A correlation matrix is resampled the same way, but exposes no value that can be tracked, so its Monte Carlo summary is unaffected today.
+- **Suggested Fix:** Keep rows together for `Multivariate`, and replace `_ => {}` with an exhaustive match. Decide the case for generalized linear models, row statistics and multiple row t tests at the same time; those were not traced.
+
+### CB-1651 — Bootstraps of XY, Multiple Variables and Survival tables also draw blank rows
+- **Severity:** `P2`
+- **Location:** `crates/monte-carlo/src/resample.rs` (`resample_xy_table`, `resample_mv_table`, `resample_survival_table`)
+- **Evidence:** Rows are drawn from the full table height, so the number of real points varies between iterations. The paired Column path filters blank rows first. Reproduced on XY with five points and a linear fit, 4,000 iterations: SD of the slope 0.206 with 11 failed iterations; with seven blank rows below, 0.234 with 257 failed. Multiple Variables and Survival use the same code and were only read.
+- **Trigger / Impact:** New tables start with 12 rows, so this is the normal case for small data sets. Trailing blank rows change the answer.
+- **Suggested Fix:** Draw only from rows with usable data, as `resample_column_paired` does.
+
+### CB-1652 — Parts-of-whole bootstrap gives meaningless results for fractions and percentages
+- **Severity:** `P2`
+- **Location:** `crates/monte-carlo/src/resample.rs` (`resample_multinomial_cols`)
+- **Evidence:** The sample size is the sum of each cell rounded to a whole number, with no check that cells are counts. Reproduced with 500 iterations each:
+  - 0.4, 0.3, 0.2, 0.1 gives a size of 0, so every iteration returns the original data and every SD is 0.
+  - 0.5, 0.3, 0.2, 0 gives a size of 1, so each iteration puts everything in one slice.
+  - 12.5, 37.5, 25, 25 gives a size of 101.
+  - The checklist says "Multinomial slice counts" in every case.
+- **Trigger / Impact:** Slices entered as fractions or percentages, which is common.
+- **Suggested Fix:** Refuse non-integer cells with a clear message before the first iteration.
+
+### CB-1653 — Rolling SD of constant data is not zero, and a rolling z-score then reports ±2.58
+- **Severity:** `P2`
+- **Location:** `crates/transform-formula/src/agg.rs` (`MomentsAgg::combine`), `crates/transform-formula/src/window.rs` (`compute_center_or_z_from_agg`)
+- **Evidence:** The running mean picks up rounding error, so the SD is tiny but not 0, and the z-score is blanked only when the SD is exactly 0. Reproduced with ten rows of 0.1 and a frame of the current and five preceding rows: SD 5.4e-18 and z = −2.58 in rows 6–9. With 0.7, z = +2.58. With 0.5 the values are blank, as they are without a frame.
+- **Trigger / Impact:** Any flat stretch in a series can show convincing outlier scores.
+- **Suggested Fix:** Track the smallest and largest value and return an SD of 0 when they are equal.
+
+### CB-1654 — `NOT (A + B) > 10` is read as `(NOT (A + B)) > 10`
+- **Severity:** `P3`
+- **Location:** `crates/transform-formula/src/parser/parse.rs` (`parse_prefix`)
+- **Evidence:** `not` followed by a bracket is always treated as a function. `docs/reference/tables.md` says `NOT` binds more loosely than comparisons. Reproduced with A + B = 5: the bracketed form gives 0; `NOT A + B > 10` and `NOT ((A + B) > 10)` give 1.
+- **Trigger / Impact:** The bracketed form can never be true, so a filter written this way drops every row.
+- **Suggested Fix:** Treat `not (` as the operator, or document the exception.
+
+### CB-1655 — A variable cannot be renamed when a formula writes its name in different letter case
+- **Severity:** `P3`
+- **Location:** `crates/transform-formula/src/parser/rewrite.rs` (`rewrite_formula_column_refs`), `crates/engine/src/cmd/table/titles.rs`
+- **Evidence:** Formulas find columns regardless of case, but the rename matches exactly. Reproduced with a column `Dose` and the formula `dose * 2`: renaming to `Conc` fails with "would no longer resolve", and the advice to choose unique titles cannot help.
+- **Trigger / Impact:** Blocked rename; no data are changed.
+- **Suggested Fix:** Accept a unique match that ignores case in both places.
+
+##### Pass 2: hardening
+
+### CB-1656 — Monte Carlo reports a 0% hit rate and "up to date" when no iteration was usable
+- **Severity:** `P2`
+- **Location:** `crates/monte-carlo/src/report.rs` (`build_monte_carlo_result_sheet`), `crates/monte-carlo/src/lib.rs` (`run_monte_carlo_with_executor`)
+- **Evidence:** With nothing retained the hit rate is set to 0 instead of left undefined. Reproduced with a misspelled tracked name: 0 of 50 iterations retained, `HitRate` = 0, status `UpToDate`, no command warning. A checklist warning gives the counts. By reading only: failure messages from the iterations are discarded.
+- **Trigger / Impact:** A power study with a wrong name or failing analyses reads as 0% power, and anything linked to `HitRate` receives 0.
+- **Suggested Fix:** Leave the hit rate empty, mark the result failed, and keep the first failure message.
+
+### CB-1657 — "Simulated SD" is recorded as 0 when it is undefined
+- **Severity:** `P3`
+- **Location:** `crates/monte-carlo/src/chain.rs` (`extract_builtin_summary`)
+- **Evidence:** `stats.sd.or(Some(0.0))`. Reproduced with a table holding one value: the SD is 0 in all 50 iterations.
+- **Trigger / Impact:** Tables with one active value. The report suggests no variation.
+- **Suggested Fix:** Return the missing value, and leave the SD out when a table can hold only one value.
+
+### CB-1658 — `hyp2f1` returns wrong values without an error for very large parameters
+- **Severity:** `P3`
+- **Location:** `crates/math/src/special/hypergeom/mod.rs` (`integrate_log_sum_exp_trap`)
+- **Evidence:** If the integral has not settled after the last refinement, the last value is returned as a success. Reproduced through the formula function: `hyp2f1(1, 1e12, 2e12, 0.9)` = 2.029, expected about 1.818; `hyp2f1(1, 1e13, 3e13, 0.9)` = 3.3e-5, expected about 1.429 (large-parameter limits). At 1e8 the value is right to about 1e-8. The confluent function U shares the code and was only read.
+- **Trigger / Impact:** Extreme parameters only.
+- **Suggested Fix:** Return `NotConverged` when the last change exceeds a loose limit such as 1e-8.
+
+### CB-1659 — Dunnett P values are off by up to about 20% in the far tail for very unbalanced designs
+- **Severity:** `P3`
+- **Location:** `crates/math/src/dist/dunnett.rs` (`integrate_z0_with_scales`)
+- **Evidence:** Extra integration panels are added only above a treatment-to-control size ratio of about 624. Reproduced against an independent integration in R (two-sided):
+
+  | Design | CurveBook | Reference | Error |
+  |---|---|---|---|
+  | ratio 99, 5 treatments, df = ∞, d = 4 | 1.0816e-4 | 9.850e-5 | +9.8% |
+  | ratio 600, 2 treatments, df = ∞, d = 4 | 5.455e-5 | 6.949e-5 | −21.5% |
+  | n = 1200 vs 2, 2 treatments, df = 2399, d = 3.5 | 4.877e-4 | 5.145e-4 | −5.2% |
+  | n = 1000 vs 10, 3 treatments, df = 3006, d = 4 | 9.151e-5 | 8.907e-5 | +2.7% |
+  | ratio 9, 3 treatments, df = ∞, d = 4 | 1.3902e-4 | 1.3902e-4 | < 0.001% |
+- **Trigger / Impact:** Very small P values with a tiny control group. The reviewer's port found at most 0.1% error near P = 0.05; that was not rerun.
+- **Suggested Fix:** Add the extra panels from a ratio of about 10, or always.
+
+### CB-1660 — Flagged fits kept in a Monte Carlo summary are not counted
+- **Severity:** `P3`
+- **Location:** `crates/monte-carlo/src/lib.rs` (`run_monte_carlo_with_executor`), `crates/monte-carlo/src/report.rs`
+- **Evidence:** With exclusion off, which is the default, flagged fits are marked only in the iteration list. Reproduced with 100 iterations of a decay fit: 52 are labelled flagged, while the overview shows 0 under "Excluded iterations (Flagged/Ambiguous/Unconverged)" and the checklist does not mention them. With exclusion on, the 52 are reported. `docs/reference/analyses/transforms.md` says the overview counts flagged iterations.
+- **Trigger / Impact:** Summaries can rest largely on poor fits without saying so.
+- **Suggested Fix:** Add a row for retained flagged iterations and a checklist warning when it is above 0.
+
+##### Pass 3: performance
+
+No finding recorded.
+
+##### Pass 4: simplification
+
+No finding recorded.
+
+#### Coverage: maths routines, formulas and Monte Carlo
+
+- One reviewer read all production code in the three crates. Tests in `math` and `transform-formula` were not audited.
+- Reproduced with temporary probes in `curvebook-engine` and `curvebook-math`, removed afterwards: all eleven findings, apart from the parts marked as only read.
+- Seen, not recorded as a finding: `0 < A < 10` is read as `(0 < A) < 10`, which is always true for a non-missing A. The documentation does not say how chained comparisons behave.
+- Reported sound by the reviewer, not rerun: error, gamma, beta and Bessel functions, normal, t, F and chi-square tails, noncentral distributions, studentized range, normality constants, quantiles, root finding, matrix decompositions, random number generation, formula budgets and cancellation, window frames, and iteration seeds.
