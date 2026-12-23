@@ -311,16 +311,11 @@ pub(crate) fn exec_relink_source(ctx: &mut Ctx<'_>, p: RelinkSourceParams) -> Re
         (resolved_range, source_digest, prov, pipe_report, staged)
     };
 
-    let prev_ds = doc.data_sheets.get(ds_idx).cloned();
+    // `Session::execute` rolls back the full document on any error (`CB-1648`).
     if let Some(slot) = doc.data_sheets.get_mut(ds_idx) {
         *slot = staged_ds;
     }
-    if let Err(err) = validate_project_cell_budget(doc) {
-        if let (Some(slot), Some(prev)) = (doc.data_sheets.get_mut(ds_idx), prev_ds) {
-            *slot = prev;
-        }
-        return Err(err);
-    }
+    validate_project_cell_budget(doc)?;
     if is_legacy_unverified {
         doc.legacy_unverified_links.retain(|l| !(l.sheet_id == sheet_id && l.region_id == old_region.id));
     }

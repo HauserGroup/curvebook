@@ -416,7 +416,6 @@ pub(super) fn import_into_existing_sheet(
         )
     });
     let pre_import_snapshot = doc.data_sheets.get(target_idx).cloned();
-    let pre_info_snapshot = info_idx.and_then(|idx| doc.info_sheets.get(idx).cloned());
     let source_digest = super::provenance::short_sha256_hex(text.as_bytes());
     let payload = OwnedSourcePayload::Delimited { text, delimiter, decimal_separator, source_digest: source_digest.clone() };
     let report = apply_pipeline_with_split_info(doc, target_idx, info_idx, &link_spec, &payload, &opts)?;
@@ -435,77 +434,32 @@ pub(super) fn import_into_existing_sheet(
     {
         super::provenance::upsert_external_source_info_constants(info, &link_spec.source, None, None);
     }
-    if let Err(err) = validate_project_cell_budget(doc) {
-        if let (Some(slot), Some(prev_ds)) = (doc.data_sheets.get_mut(target_idx), pre_import_snapshot) {
-            *slot = prev_ds;
-        }
-        if let (Some(idx), Some(prev_info)) = (info_idx, pre_info_snapshot)
-            && let Some(slot) = doc.info_sheets.get_mut(idx)
-        {
-            *slot = prev_info;
-        }
-        return Err(err);
-    }
+    // `Session::execute` rolls back the full document on any error (`CB-1648`).
+    validate_project_cell_budget(doc)?;
     if let (Some(prev_ds), Some(new_ds)) = (pre_import_snapshot.as_ref(), doc.data_sheets.get(target_idx)) {
-        let mv_err = if has_calc_mv { ensure_mv_edit_preserves_calculated(prev_ds, new_ds, report.cols_placed, report.target_range) } else { Ok(()) }
-            .and_then(|()| {
-                if let Some(conflict_detail) = dag::find_linked_mv_header_conflict(doc, prev_ds, new_ds) {
-                    Err(EngineError::with_code(ErrorCode::Conflict, conflict_detail)
-                        .with_remediation("Disable `propagate_title_header` or adjust calculated variable formulas before importing headers."))
-                } else {
-                    Ok(())
-                }
-            });
-        if let Err(err) = mv_err {
-            if let Some(slot) = doc.data_sheets.get_mut(target_idx) {
-                *slot = prev_ds.clone();
-            }
-            if let (Some(idx), Some(prev_info)) = (info_idx, pre_info_snapshot)
-                && let Some(slot) = doc.info_sheets.get_mut(idx)
-            {
-                *slot = prev_info;
-            }
-            return Err(err);
+        if has_calc_mv {
+            ensure_mv_edit_preserves_calculated(prev_ds, new_ds, report.cols_placed, report.target_range)?;
+        }
+        if let Some(conflict_detail) = dag::find_linked_mv_header_conflict(doc, prev_ds, new_ds) {
+            return Err(EngineError::with_code(ErrorCode::Conflict, conflict_detail)
+                .with_remediation("Disable `propagate_title_header` or adjust calculated variable formulas before importing headers."));
         }
         if link_before > 0 && report.rows_placed > 0 && report.cols_placed > 0 {
-            let link_conflict = ensure_range_outside_linked_regions(prev_ds, report.target_range, "import into").and_then(|()| {
-                if matches!(link_spec.placement.mode, PlacementMode::InsertRows) {
-                    let shift_span = SheetCellRange::new(
-                        CellCoord::new(link_spec.placement.anchor.row, report.target_range.start.col, report.target_range.start.subcol),
-                        CellCoord::new(usize::MAX, report.target_range.end.col, report.target_range.end.subcol),
-                    );
-                    ensure_range_outside_linked_regions(prev_ds, shift_span, "insert rows into")?;
-                    ensure_insert_rows_does_not_split_linked_regions(prev_ds, link_spec.placement.anchor.row)
-                } else {
-                    Ok(())
-                }
-            });
-            if let Err(err) = link_conflict {
-                if let Some(slot) = doc.data_sheets.get_mut(target_idx) {
-                    *slot = prev_ds.clone();
-                }
-                if let (Some(idx), Some(prev_info)) = (info_idx, pre_info_snapshot)
-                    && let Some(slot) = doc.info_sheets.get_mut(idx)
-                {
-                    *slot = prev_info;
-                }
-                return Err(err);
+            ensure_range_outside_linked_regions(prev_ds, report.target_range, "import into")?;
+            if matches!(link_spec.placement.mode, PlacementMode::InsertRows) {
+                let shift_span = SheetCellRange::new(
+                    CellCoord::new(link_spec.placement.anchor.row, report.target_range.start.col, report.target_range.start.subcol),
+                    CellCoord::new(usize::MAX, report.target_range.end.col, report.target_range.end.subcol),
+                );
+                ensure_range_outside_linked_regions(prev_ds, shift_span, "insert rows into")?;
+                ensure_insert_rows_does_not_split_linked_regions(prev_ds, link_spec.placement.anchor.row)?;
             }
         }
         if matches!(link_spec.placement.mode, PlacementMode::InsertRows)
             && link_spec.placement.anchor.row < existing_rows_before
             && report.rows_placed > 0
-            && let Err(err) = validate_outbound_live_links_on_insert_rows(doc, id, link_spec.placement.anchor.row)
         {
-            if let Some(slot) = doc.data_sheets.get_mut(target_idx) {
-                *slot = prev_ds.clone();
-            }
-            if let (Some(idx), Some(prev_info)) = (info_idx, pre_info_snapshot)
-                && let Some(slot) = doc.info_sheets.get_mut(idx)
-            {
-                *slot = prev_info;
-            }
-            return Err(err);
+            validate_outbound_live_links_on_insert_rows(doc, id, link_spec.placement.anchor.row)?;
         }
     }
     let mut placement_warnings = Vec::new();

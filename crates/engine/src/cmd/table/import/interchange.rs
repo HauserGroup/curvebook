@@ -442,11 +442,14 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
         return Err(EngineError::with_code(ErrorCode::BadInput, "table.importXlsx with `link: true` cannot be combined with `split_by_column`"));
     }
 
-    let has_header = p.has_header.unwrap_or(true);
-    let header_rows = match p.header_rows {
-        Some(n) => n,
-        None => usize::from(has_header),
+    let effective_header_rows = match (p.has_header, p.header_rows) {
+        (Some(false), _) => 0,
+        (None, Some(0)) => 0,
+        (_, Some(n)) => n.max(1),
+        (Some(true) | None, None) => 1,
     };
+    let has_header = effective_header_rows > 0;
+    let header_rows = effective_header_rows;
     let table_kind = p.archetype.as_deref().map(parse_table_kind).transpose()?;
     let subcolumn_mode = parse_subcolumn_mode(p.subcolumn_mode.as_ref(), 1, table_kind)?;
     let title = p.title.map(|t| t.trim().to_owned()).or_else(|| {
@@ -480,10 +483,10 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
 
     let mut report = import_xlsx_bytes_with_options(&bytes, &opts)?;
     let first_imported_sheet_name = || -> Result<String, EngineError> {
-        if let Some(name) = p.sheets.as_ref().and_then(|v| v.first()) {
-            return Ok(name.clone());
-        }
         let all_sheets = list_xlsx_sheets(&bytes)?;
+        if let Some(name) = p.sheets.as_ref().and_then(|v| v.first()) {
+            return Ok(all_sheets.iter().find(|s| s.name.eq_ignore_ascii_case(name)).map_or_else(|| name.clone(), |s| s.name.clone()));
+        }
         let is_visible = |state: Option<&str>| !state.is_some_and(|st| st.eq_ignore_ascii_case("hidden") || st.eq_ignore_ascii_case("veryHidden"));
         let chosen = match p.sheet_indices.as_ref().and_then(|v| v.first()) {
             Some(&idx) => all_sheets.get(idx),
@@ -517,7 +520,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
             relative_path: None,
             target: target.clone(),
             skip_rows: opts.skip_rows,
-            header_rows: if opts.has_header { opts.header_rows.max(1) } else { 0 },
+            header_rows: effective_header_rows,
             has_row_titles: opts.has_row_titles,
             fill_merged_cells: opts.fill_merged_cells,
         };
@@ -549,7 +552,7 @@ pub(crate) fn exec_import_xlsx(ctx: &mut Ctx<'_>, p: ImportXlsxParams) -> Result
                     placement: ImportPlacementSpec {
                         mode: PlacementMode::Overwrite,
                         anchor: CellCoord::default(),
-                        propagate_title_header: opts.has_header && opts.header_rows > 0,
+                        propagate_title_header: effective_header_rows > 0,
                         skip_contiguous_blanks: false,
                         transpose: false,
                         import_layout: true,

@@ -527,8 +527,8 @@ fn resolve_refresh_source<'a>(
                 ExternalPathCheck::Authorized { read_path, display_path } => (read_path, display_path),
             };
             let read_str = read_path.to_string_lossy();
-            match ext.policy.read_binary_file_if_exists(&read_str, "linked file", MAX_CSV_FILE_BYTES)? {
-                Some(bytes) => {
+            match ext.policy.read_binary_file_if_exists(&read_str, "linked file", MAX_CSV_FILE_BYTES) {
+                Ok(Some(bytes)) => {
                     let source_digest = short_sha256_hex(&bytes);
                     let text = match curvebook_format::decode_delimited_text_bytes(&bytes, "linked file") {
                         Ok(text) => text,
@@ -542,7 +542,11 @@ fn resolve_refresh_source<'a>(
                         resolved_path: read_path,
                     }))
                 }
-                None => Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
+                Ok(None) => Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
+                Err(err) if matches!(err.code, ErrorCode::IoError | ErrorCode::ResourceLimit) => {
+                    Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message })
+                }
+                Err(err) => Err(err),
             }
         }
         LinkSource::ExternalXlsx { path, relative_path, .. } => {
@@ -556,8 +560,13 @@ fn resolve_refresh_source<'a>(
                 ExternalPathCheck::Authorized { read_path, display_path } => (read_path, display_path),
             };
             let read_str = read_path.to_string_lossy();
-            let Some(bytes) = ext.policy.read_binary_file_if_exists(&read_str, "linked workbook", MAX_ARCHIVE_FILE_BYTES)? else {
-                return Ok(RefreshSourceResolution::UnavailableExternal { path: display_path });
+            let bytes = match ext.policy.read_binary_file_if_exists(&read_str, "linked workbook", MAX_ARCHIVE_FILE_BYTES) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => return Ok(RefreshSourceResolution::UnavailableExternal { path: display_path }),
+                Err(err) if matches!(err.code, ErrorCode::IoError | ErrorCode::ResourceLimit) => {
+                    return Ok(RefreshSourceResolution::Unreadable { path: display_path, detail: err.message });
+                }
+                Err(err) => return Err(err),
             };
             let source_digest = short_sha256_hex(&bytes);
             let grid = match extract_workbook_source(&bytes, source) {
